@@ -1,5 +1,12 @@
 package com.finance.tracker.presentation
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +48,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.KeyboardType
 import com.finance.tracker.resources.Res
@@ -195,6 +203,14 @@ internal class LedgerAssistantUi(
 
     fun canDeleteHistory(conversation: LedgerAssistantConversation): Boolean =
         conversation.id != historyWriteId && !conversation.hasUnresolvedWrite
+
+    var historyFocusFallback: (() -> Boolean)? = null
+
+    fun restoreHistoryFocus(trigger: (() -> Boolean)?) {
+        if (runCatching { trigger?.invoke() }.getOrNull() != true) {
+            runCatching { historyFocusFallback?.invoke() }
+        }
+    }
 
     fun requestHistoryDialog(dialog: AssistantHistoryDialog?) {
         if (historyActionPending) return
@@ -801,13 +817,13 @@ internal fun AssistantBottomSheet(
     val closeFocus = remember { FocusRequester() }
     val bodyHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } * 0.68f
     val sheetModifier = Modifier.testTag(tag).semantics { paneTitle = title }
-    val body: @Composable () -> Unit = {
+    val body: @Composable (() -> Unit) -> Unit = { close ->
         Row(
             Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-            IconButton(onClick = onDismiss, modifier = Modifier.focusRequester(closeFocus).testTag(closeTag)) {
+            IconButton(onClick = close, modifier = Modifier.focusRequester(closeFocus).testTag(closeTag)) {
                 Icon(painterResource(Res.drawable.ic_close), closeLabel)
             }
         }
@@ -816,34 +832,54 @@ internal fun AssistantBottomSheet(
         }
     }
     if (isWebPlatform) {
-        // Keep the Web sheet in the app canvas so pointer and focus coordinates share the root.
-        PlatformModalEscapeHandler(enabled = true, onEscape = onDismiss)
+        // Keep the Web sheet in the root canvas until its content and scrim finish exiting.
+        var open by remember { mutableStateOf(true) }
+        val close = { open = false }
+        val visibility = rememberAssistantOverlayTransition(open, onDismiss)
+        PlatformModalEscapeHandler(enabled = open || visibility.currentState || !visibility.isIdle, onEscape = close)
         WebRootOverlay {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                Box(
-                    Modifier.matchParentSize()
-                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
-                        .focusProperties { canFocus = false }.clearAndSetSemantics { }
-                        .clickable(interactionSource = null, indication = null, onClick = onDismiss),
-                )
-                Surface(
-                    modifier = sheetModifier.widthIn(max = 640.dp).fillMaxWidth().semantics { dialog() },
-                    shape = BottomSheetDefaults.ExpandedShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                ) {
-                    Column(Modifier.fillMaxWidth().focusProperties { onExit = { cancelFocusChange() } }.focusGroup()) {
-                        BottomSheetDefaults.DragHandle(Modifier.align(Alignment.CenterHorizontally))
-                        body()
+            val reducedMotion = rememberAssistantReducedMotion()
+            val motion = MaterialTheme.motionScheme
+            AnimatedVisibility(
+                visibility,
+                enter = if (reducedMotion) EnterTransition.None else fadeIn(motion.fastEffectsSpec()),
+                exit = if (reducedMotion) ExitTransition.None else fadeOut(motion.fastEffectsSpec()),
+            ) {
+                Box(Modifier.fillMaxSize().onPreviewKeyEvent { !open }, contentAlignment = Alignment.BottomCenter) {
+                    Box(
+                        Modifier.matchParentSize()
+                            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
+                            .focusProperties { canFocus = false }.clearAndSetSemantics { }
+                            .clickable(interactionSource = null, indication = null, onClick = close),
+                    )
+                    Surface(
+                        modifier = sheetModifier.widthIn(max = 640.dp).fillMaxWidth().semantics { dialog() }
+                            .animateEnterExit(
+                                enter = if (reducedMotion) EnterTransition.None else slideInVertically(motion.defaultSpatialSpec()) { it },
+                                exit = if (reducedMotion) ExitTransition.None else slideOutVertically(motion.fastSpatialSpec()) { it },
+                            ),
+                        shape = BottomSheetDefaults.ExpandedShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        Column(Modifier.fillMaxWidth().focusProperties { onExit = { cancelFocusChange() } }.focusGroup()
+                            .then(if (open) Modifier else Modifier.clearAndSetSemantics { })) {
+                            BottomSheetDefaults.DragHandle(Modifier.align(Alignment.CenterHorizontally))
+                            body(close)
+                        }
                     }
+                    if (!open) Box(Modifier.matchParentSize().focusProperties { canFocus = false }.clearAndSetSemantics { }
+                        .clickable(interactionSource = null, indication = null) {})
                 }
+                LaunchedEffect(closeFocus) { closeFocus.requestFocus() }
             }
-            LaunchedEffect(closeFocus) { closeFocus.requestFocus() }
         }
     } else {
         val sheetState = rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
             enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
         )
+        val scope = rememberCoroutineScope()
+        var closing by remember { mutableStateOf(false) }
         ModalBottomSheet(
             onDismissRequest = onDismiss,
             sheetState = sheetState,
@@ -851,7 +887,19 @@ internal fun AssistantBottomSheet(
             modifier = sheetModifier,
             properties = ModalBottomSheetProperties(shouldDismissOnBackPress = true),
         ) {
-            body()
+            body {
+                if (!closing) {
+                    closing = true
+                    scope.launch {
+                        try {
+                            sheetState.hide()
+                            if (!sheetState.isVisible) onDismiss()
+                        } finally {
+                            closing = false
+                        }
+                    }
+                }
+            }
             LaunchedEffect(sheetState.currentValue) {
                 if (sheetState.currentValue == SheetValue.Expanded) closeFocus.requestFocus()
             }

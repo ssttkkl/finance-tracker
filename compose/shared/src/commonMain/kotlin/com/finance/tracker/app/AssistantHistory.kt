@@ -1,5 +1,6 @@
 package com.finance.tracker.app
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +52,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.boundsInRoot
@@ -89,6 +92,10 @@ import com.finance.tracker.presentation.AssistantHistoryDialog
 import com.finance.tracker.presentation.LedgerAssistantUi
 import com.finance.tracker.presentation.AssistantHistoryMenuTarget
 import com.finance.tracker.presentation.localizedText
+import com.finance.tracker.presentation.assistantOverlayEnter
+import com.finance.tracker.presentation.assistantOverlayExit
+import com.finance.tracker.presentation.rememberAssistantOverlayTransition
+import com.finance.tracker.presentation.rememberAssistantReducedMotion
 import com.finance.tracker.resources.Res
 import com.finance.tracker.resources.ic_delete
 import com.finance.tracker.resources.ic_description
@@ -125,13 +132,19 @@ internal fun AssistantHistoryRow(
     var browserBounds by remember { mutableStateOf(Rect.Zero) }
     val density = LocalDensity.current
     val actionWidth = with(density) { 48.dp.toPx() }
+    var nativeRestoreRow by remember { mutableStateOf(true) }
+    fun restoreRowFocus(useRowFocus: Boolean): Boolean =
+        (!useRowFocus && runCatching { menuFocus.requestFocus() }.getOrDefault(false)) || rowFocus.requestFocus()
     fun openMenu(useRowFocus: Boolean = true) {
         if (isWebPlatform) {
             val anchor = Rect(rowBounds.right - actionWidth, rowBounds.top, rowBounds.right, rowBounds.bottom)
             assistant.historyMenu = AssistantHistoryMenuTarget(conversation.id, anchor, fromSidebar = true) {
-                if (useRowFocus) rowFocus.requestFocus() else menuFocus.requestFocus()
+                restoreRowFocus(useRowFocus)
             }
-        } else menuOpen = true
+        } else {
+            nativeRestoreRow = useRowFocus
+            menuOpen = true
+        }
     }
     if (isWebPlatform) DisposableEffect(Unit) {
         val remove = observeBrowserContextMenu { x, y ->
@@ -167,7 +180,7 @@ internal fun AssistantHistoryRow(
                         if (event.changes.any { it.type == PointerType.Touch }) touched = true
                         if (!isWebPlatform && event.buttons.isSecondaryPressed) {
                             event.changes.forEach { it.consume() }
-                            menuOpen = true
+                            openMenu()
                         }
                     }
                 }
@@ -216,7 +229,9 @@ internal fun AssistantHistoryRow(
                     Icon(painterResource(Res.drawable.ic_more_vert), menuLabel)
                 }
             }
-            AssistantNativeHistoryMenu(assistant, conversation, menuOpen) { menuOpen = false }
+            AssistantNativeHistoryMenu(assistant, conversation, menuOpen, { restoreRowFocus(nativeRestoreRow) }) {
+                menuOpen = false
+            }
         }
     }
 }
@@ -239,7 +254,7 @@ internal fun AssistantCurrentHistoryMenu(assistant: LedgerAssistantUi, conversat
         ) {
             Icon(painterResource(Res.drawable.ic_more_vert), localizedText("assistant_history_actions"))
         }
-        AssistantNativeHistoryMenu(assistant, conversation, expanded) { expanded = false }
+        AssistantNativeHistoryMenu(assistant, conversation, expanded, triggerFocus::requestFocus) { expanded = false }
     }
 }
 
@@ -248,51 +263,73 @@ private fun AssistantNativeHistoryMenu(
     assistant: LedgerAssistantUi,
     conversation: LedgerAssistantConversation,
     expanded: Boolean,
+    restoreFocus: () -> Boolean,
     close: () -> Unit,
 ) {
     if (!isWebPlatform) {
         DropdownMenu(expanded, onDismissRequest = close, modifier = Modifier.testTag("assistant.history.menu")) {
-            AssistantHistoryMenuItems(assistant, conversation, Modifier, close)
+            AssistantHistoryMenuItems(assistant, conversation, Modifier, close, restoreFocus)
         }
     }
 }
 
 @Composable
 internal fun AssistantWebHistoryMenu(assistant: LedgerAssistantUi?) {
-    val target = assistant?.historyMenu ?: return
-    val conversation = assistant.conversations.firstOrNull { it.id == target.id } ?: return
-    val firstAction = remember(target) { FocusRequester() }
-    val close = { assistant.historyMenu = null }
-    PlatformModalEscapeHandler(enabled = true) {
-        target.restoreFocus()
-        close()
+    if (!isWebPlatform || assistant == null) return
+    val requested = assistant.historyMenu
+    var previous by remember(assistant) { mutableStateOf<AssistantHistoryMenuTarget?>(null) }
+    val target = requested ?: previous ?: return
+    val conversation = assistant.conversations.firstOrNull { it.id == target.id }
+    val open = requested != null && conversation != null
+    SideEffect { if (open) previous = target }
+    val visibility = rememberAssistantOverlayTransition(open) {
+        previous = null
+        if (assistant.historyDialog == null) assistant.restoreHistoryFocus(target.restoreFocus)
     }
+    if (conversation == null) return
+    val close = { assistant.historyMenu = null }
+    val firstAction = remember(target) { FocusRequester() }
+    val reducedMotion = rememberAssistantReducedMotion()
+    PlatformModalEscapeHandler(enabled = open || visibility.currentState || !visibility.isIdle, onEscape = close)
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().focusProperties { canFocus = false }.clearAndSetSemantics { }.clickable(
-            interactionSource = null,
-            indication = null,
-            onClick = close,
-        ))
+        if (open || visibility.currentState) {
+            Box(Modifier.fillMaxSize().focusProperties { canFocus = false }.clearAndSetSemantics { }.clickable(
+                interactionSource = null,
+                indication = null,
+                onClick = close,
+            ))
+        }
         val width = minOf(208.dp, maxWidth)
         val density = LocalDensity.current
         val x = with(density) { target.anchor.left.toDp() }.coerceIn(0.dp, maxWidth - width)
         val bottom = with(density) { target.anchor.bottom.toDp() }
         val top = with(density) { target.anchor.top.toDp() }
         val height = if (assistant.canDeleteHistory(conversation)) 212.dp else 256.dp
-        val y = if (bottom + height <= maxHeight) bottom else (top - height).coerceAtLeast(0.dp)
-        Surface(
-            Modifier.offset(x, y).width(width).testTag("assistant.history.menu"),
-            shape = MaterialTheme.shapes.extraSmall,
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            shadowElevation = 3.dp,
+        val below = bottom + height <= maxHeight
+        val y = if (below) bottom else (top - height).coerceAtLeast(0.dp)
+        val anchorX = with(density) { target.anchor.center.x.toDp() }
+        val origin = TransformOrigin(((anchorX - x) / width).coerceIn(0f, 1f), if (below) 0f else 1f)
+        AnimatedVisibility(
+            visibility, Modifier.offset(x, y).width(width),
+            enter = assistantOverlayEnter(origin, reducedMotion),
+            exit = assistantOverlayExit(origin, reducedMotion),
         ) {
-            Column(Modifier.focusGroup().padding(vertical = 8.dp)) {
-                AssistantHistoryMenuItems(assistant, conversation, Modifier.focusRequester(firstAction), close)
+            Surface(
+                Modifier.testTag("assistant.history.menu"),
+                shape = MaterialTheme.shapes.extraSmall,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shadowElevation = 3.dp,
+            ) {
+                Column(Modifier.focusGroup().padding(vertical = 8.dp)) {
+                    AssistantHistoryMenuItems(assistant, conversation, Modifier.focusRequester(firstAction), close, target.restoreFocus, open)
+                }
             }
-        }
-        LaunchedEffect(target) {
-            androidx.compose.runtime.withFrameNanos { }
-            firstAction.requestFocus()
+            LaunchedEffect(target, open) {
+                if (open) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    firstAction.requestFocus()
+                }
+            }
         }
     }
 }
@@ -303,9 +340,11 @@ private fun AssistantHistoryMenuItems(
     conversation: LedgerAssistantConversation,
     firstModifier: Modifier,
     close: () -> Unit,
+    restoreFocus: () -> Boolean,
+    open: Boolean = true,
 ) {
     val canDelete = assistant.canDeleteHistory(conversation)
-    val pending = assistant.historyActionPending
+    val pending = !open || assistant.historyActionPending
     DropdownMenuItem(
         text = { Text(localizedText(if (conversation.pinned) "assistant_history_unpin" else "assistant_history_pin")) },
         leadingIcon = {
@@ -320,7 +359,7 @@ private fun AssistantHistoryMenuItems(
         text = { Text(localizedText("assistant_history_rename")) },
         leadingIcon = { Icon(painterResource(Res.drawable.ic_edit), contentDescription = null) },
         enabled = !pending,
-        onClick = { assistant.requestHistoryDialog(AssistantHistoryDialog.Rename(conversation.id)); close() },
+        onClick = { assistant.requestHistoryDialog(AssistantHistoryDialog.Rename(conversation.id, restoreFocus)); close() },
         modifier = Modifier.testTag("assistant.history.rename"),
     )
     DropdownMenuItem(
@@ -328,7 +367,7 @@ private fun AssistantHistoryMenuItems(
         leadingIcon = { Icon(painterResource(Res.drawable.ic_description), contentDescription = null) },
         enabled = !pending,
         onClick = {
-            assistant.requestHistoryDialog(AssistantHistoryDialog.Files(conversation.id, assistant.historyMenu?.restoreFocus))
+            assistant.requestHistoryDialog(AssistantHistoryDialog.Files(conversation.id, restoreFocus))
             close()
         },
         modifier = Modifier.testTag("assistant.history.files"),
@@ -347,7 +386,7 @@ private fun AssistantHistoryMenuItems(
             leadingIconColor = MaterialTheme.colorScheme.error,
         ),
         enabled = !pending && canDelete,
-        onClick = { assistant.requestHistoryDialog(AssistantHistoryDialog.Delete(conversation.id)); close() },
+        onClick = { assistant.requestHistoryDialog(AssistantHistoryDialog.Delete(conversation.id, restoreFocus)); close() },
         modifier = Modifier.testTag("assistant.history.delete"),
     )
 }
@@ -355,8 +394,26 @@ private fun AssistantHistoryMenuItems(
 @Composable
 internal fun AssistantHistoryDialogs(assistant: LedgerAssistantUi?) {
     val scope = rememberCoroutineScope()
-    val dialog = assistant?.historyDialog ?: return
-    val conversation = assistant.conversations.firstOrNull { it.id == dialog.id } ?: return
+    if (assistant == null) return
+    val requested = assistant.historyDialog
+    val target = requested?.let { dialog ->
+        assistant.conversations.firstOrNull { it.id == dialog.id }?.let { dialog to it }
+    }
+    var previousAlert by remember(assistant) { mutableStateOf<Pair<AssistantHistoryDialog, LedgerAssistantConversation>?>(null) }
+    val requestedAlert = target?.takeUnless { it.first is AssistantHistoryDialog.Files }
+    var nativeAlert by remember(assistant) { mutableStateOf<AssistantHistoryDialog?>(null) }
+    if (!isWebPlatform) {
+        SideEffect { if (requestedAlert != null) nativeAlert = requestedAlert.first }
+        LaunchedEffect(requested) {
+            if (requested == null && nativeAlert != null) {
+                androidx.compose.runtime.withFrameNanos { }
+                assistant.restoreHistoryFocus(nativeAlert?.restoreFocus)
+                nativeAlert = null
+            }
+        }
+    }
+    SideEffect { if (requestedAlert != null && isWebPlatform) previousAlert = requestedAlert }
+    val (dialog, conversation) = target ?: previousAlert ?: return
     val close = { assistant.requestHistoryDialog(null) }
     if (dialog is AssistantHistoryDialog.Files) {
         val files = remember(conversation.messages) { sentAssistantConversationFiles(conversation.messages) }
@@ -367,7 +424,7 @@ internal fun AssistantHistoryDialogs(assistant: LedgerAssistantUi?) {
                 scope.launch {
                     close()
                     androidx.compose.runtime.withFrameNanos { }
-                    dialog.restoreFocus?.invoke()
+                    assistant.restoreHistoryFocus(dialog.restoreFocus)
                 }
             },
         ) {
@@ -385,18 +442,36 @@ internal fun AssistantHistoryDialogs(assistant: LedgerAssistantUi?) {
         }
         return
     }
+    val open = requestedAlert != null
+    val visibility = if (isWebPlatform) rememberAssistantOverlayTransition(open) {
+        previousAlert = null
+        if (assistant.historyDialog == null) assistant.restoreHistoryFocus(dialog.restoreFocus)
+    } else null
     val renaming = dialog is AssistantHistoryDialog.Rename
     var title by remember(dialog) { mutableStateOf(conversation.historyTitle.orEmpty()) }
     val blocked = !assistant.canDeleteHistory(conversation) || assistant.historyDeleteBlocked
-    PlatformModalEscapeHandler(enabled = isWebPlatform, onEscape = close)
+    val dialogFocus = remember(dialog) { FocusRequester() }
+    PlatformModalEscapeHandler(
+        enabled = visibility != null && (open || visibility.currentState || !visibility.isIdle),
+        onEscape = close,
+    )
     FinanceAlertDialog(
         onDismissRequest = close,
+        assistantWebVisibility = visibility,
+        modifier = Modifier.testTag("assistant.history.dialog"),
         title = { Text(localizedText(if (renaming) "assistant_history_rename" else "assistant_history_delete")) },
         text = {
+            LaunchedEffect(dialog, open) {
+                if (isWebPlatform && open) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    dialogFocus.requestFocus()
+                }
+            }
             if (renaming) OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
-                modifier = Modifier.fillMaxWidth().testTag("assistant.history.title"),
+                modifier = Modifier.fillMaxWidth().focusRequester(dialogFocus).testTag("assistant.history.title"),
+                enabled = open,
                 singleLine = true,
                 label = { Text(localizedText("assistant_history_name")) },
             ) else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -405,10 +480,11 @@ internal fun AssistantHistoryDialogs(assistant: LedgerAssistantUi?) {
             }
         },
         dismissButton = {
-            TextButton(onClick = close, enabled = !assistant.historyActionPending) { Text(localizedText("assistant_cancel")) }
+            TextButton(onClick = close, enabled = open && !assistant.historyActionPending,
+                modifier = if (renaming) Modifier else Modifier.focusRequester(dialogFocus)) { Text(localizedText("assistant_cancel")) }
         },
         confirmButton = {
-            val enabled = !assistant.historyActionPending && if (renaming) title.isNotBlank() else !blocked
+            val enabled = open && !assistant.historyActionPending && if (renaming) title.isNotBlank() else !blocked
             Button(
                 onClick = {
                     if (renaming) assistant.renameHistory(conversation.id, title)

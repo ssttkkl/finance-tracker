@@ -1177,6 +1177,14 @@ private fun LedgerAssistantDestination(state: DestinationState, modifier: Modifi
     val assistant = state.ledgerAssistant
     val current = assistant?.current
     val colors = LocalFinanceColorRoles.current
+    val newConversationFocus = remember { FocusRequester() }
+    DisposableEffect(assistant, newConversationFocus) {
+        val restore: () -> Boolean = { newConversationFocus.requestFocus() }
+        assistant?.historyFocusFallback = restore
+        onDispose {
+            if (assistant?.historyFocusFallback === restore) assistant.historyFocusFallback = null
+        }
+    }
     Column(modifier.fillMaxSize().background(colors.background)) {
         TopAppBar(
             navigationIcon = state.navigationIcon,
@@ -1189,7 +1197,7 @@ private fun LedgerAssistantDestination(state: DestinationState, modifier: Modifi
             colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface, titleContentColor = colors.foreground),
             actions = {
                 if (assistant != null) {
-                    IconButton(onClick = { state.onOpenAssistantConversation(null) }, modifier = Modifier.testTag("assistant.header.new")) {
+                    IconButton(onClick = { state.onOpenAssistantConversation(null) }, modifier = Modifier.focusRequester(newConversationFocus).testTag("assistant.header.new")) {
                         Icon(painterResource(Res.drawable.ic_edit_square), localizedText("assistant_new"))
                     }
                     if (current?.historyTitle != null) AssistantCurrentHistoryMenu(assistant, current)

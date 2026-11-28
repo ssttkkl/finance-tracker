@@ -1,6 +1,13 @@
 package com.finance.tracker.presentation
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -10,7 +17,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.dialog
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.IntOffset
@@ -33,6 +43,7 @@ internal fun FinanceAlertDialog(
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
     webPopup: Boolean = false,
+    assistantWebVisibility: MutableTransitionState<Boolean>? = null,
 ) {
     if (!isWebPlatform) {
         AlertDialog(
@@ -65,7 +76,7 @@ internal fun FinanceAlertDialog(
         }
         return
     }
-    WebRootOverlay {
+    val alert: @Composable () -> Unit = {
         Box(
             modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f))
                 .clickable(interactionSource = null, indication = null, onClick = onDismissRequest),
@@ -73,6 +84,8 @@ internal fun FinanceAlertDialog(
         ) {
             Surface(
                 modifier = modifier.widthIn(max = 560.dp).padding(24.dp)
+                    .then(if (assistantWebVisibility == null) Modifier else Modifier.semantics { dialog() }
+                        .focusProperties { onExit = { cancelFocusChange() } }.focusGroup())
                     .clickable(interactionSource = null, indication = null) {},
                 shape = RoundedCornerShape(28.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -87,6 +100,19 @@ internal fun FinanceAlertDialog(
                     }
                 }
             }
+        }
+    }
+    WebRootOverlay {
+        if (assistantWebVisibility == null) {
+            alert()
+        } else {
+            val reducedMotion = rememberAssistantReducedMotion()
+            val motion = MaterialTheme.motionScheme
+            AnimatedVisibility(
+                assistantWebVisibility,
+                enter = if (reducedMotion) EnterTransition.None else fadeIn(motion.fastEffectsSpec()),
+                exit = if (reducedMotion) ExitTransition.None else fadeOut(motion.fastEffectsSpec()),
+            ) { alert() }
         }
     }
 }

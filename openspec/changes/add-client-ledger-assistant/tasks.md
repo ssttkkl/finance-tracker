@@ -33,6 +33,8 @@
 - [x] 共用菜单打开目标对话的文件面板，核对非当前历史、保留输入、倒序同名附件、空态、过期及直接保存。
 - [x] 有正文的已完成或中断回复显示一次复制和本地时间，核对原始 Markdown、卡片顺序、剪贴板反馈、中断恢复、跨午夜和跨年昨天。
 
+- [x] 助手弹层进出、减少动态效果、退出期交互隔离和焦点归还。
+
 ## 4. 构建
 
 - [x] 接入鉴权代理、设备历史、共享工具与恢复，并连接 Compose 对话页、A2UI 和现有详情。
@@ -80,6 +82,8 @@
 - 回复操作和对话文件的独立契约检查确认时间随会话事务保存，旧字段缺失仍可解码，查看文件绑定菜单所选对话 ID，面板只读已加载的消息。独立 UI 复用与 Hallmark 复核覆盖复制、红色中断提示及重试、文件菜单、底部面板和附件卡。中断重试使用独立 M3 按钮。复制反馈保持动作名称和图标，用统一的 Material 3 Snackbar 播报成功或失败，遮罩保留指针关闭并退出焦点与读屏动作树。共享 Compose 影响 Web、Android、iOS，Web 调用异步浏览器剪贴板及根弹层，原生复用现有系统剪贴板和 M3 底部面板。服务端协议与账本存储无变化。
 
 - 复制 Snackbar 为 B 类共享呈现调整。独立 UI 复用及 Hallmark 复核修复了跨对话遗留提示和相同结果反复播报。当前提示及协程随对话切换释放，连续同文案合并，不同文案取消旧提示并显示最新结果。提示在聊天主区底部居中，位于核对提示和输入区上方，随真实输入高度和键盘避让，沿用 M3 的无障碍播报。独立 UI 复核核对 Snackbar、核对提示及输入区的测量顺序，以及 Web 监听释放与 Android 窗口模式恢复。Web 按可视视口计算遮挡，原生沿用 Compose IME Insets。剪贴板底层、服务端及本机数据合同沿用既有实现。
+
+- 助手弹层动效 B 类独立 UI 复核确认根画布和原生控件复用，修复退出期附件键盘动作、Escape 穿透和触发点归还。Web 使用 M3 动效规格及浏览器减少动态效果偏好，原生菜单和面板继续使用默认转场，关闭按钮等待面板隐藏。
 
 ## 6. 测试与 QA
 
@@ -155,6 +159,8 @@
 - 复制 Snackbar 验收基线 `ea7e3de2`，2026-11-29（UTC+8）。Android 回复复制主机测试、Debug APK、iOS 模拟器共享编译和 Web Wasm 开发构建通过，见 `/tmp/ledger-copy-snackbar-final-build.log`。Chrome 18812 在 1440×900 亮色鼠标和 390×844 暗色触控核对完整与中断回复的真实剪贴板、相同提示合并、权限策略拒绝后「无法复制」、恢复复制后「已复制」、图标像素、输入及切换清除。记录 `/tmp/ledger-copy-snackbar-browser-final.log`，截图见 http://127.0.0.1:18816/copy-snackbar/。18815 更新后用模型替身生成月报，成功下载 51 字节附件并验证复制原文及 Snackbar，见 `/tmp/ledger-copy-snackbar-live.log`。原生设备读屏和剪贴板实机交互未运行。
 
 - Snackbar 锚点验收基线 `0ef5e990`，2026-11-29（UTC+8）。Chrome 基线在 1440×900 复现提示和核对文案相隔 660 px，见 `/tmp/ledger-snackbar-anchor-red.log`。修复后用 Chrome 1440×900 鼠标、390×844 触控在单行、三行、六行输入时核对底部居中、输入位置稳定、真实剪贴板及实际发送原文。额外模拟可视视口缩小 230 CSS px，窄屏输入区及 Snackbar 同时上移 230 px。两视口各两次推理，无浏览器未捕获异常。日志 `/tmp/ledger-snackbar-anchor-browser-final.log`，截图 http://127.0.0.1:18816/copy-snackbar-anchor/。Web Wasm 和 iOS 模拟器共享编译见 `/tmp/ledger-snackbar-anchor-verified-build.log`，Android 定向测试与 Debug APK 见 `/tmp/ledger-snackbar-anchor-android-final.log`。18815 以实际模型替身验证导出和复制提示，见 `/tmp/ledger-snackbar-anchor-live.log`。未运行真实系统软键盘或移动 Safari 验收。
+
+- 弹层动效基线 `70b5f4b8`。Chrome 1440×900、390×844 实测录制历史菜单、重命名和删除确认、文件与工具面板的进出，以及 Escape、遮罩、关闭按钮、菜单转面板、连续开关与键盘回焦。窄屏减少动态效果配置实测；文件夹具覆盖退出期 Escape 后立即 Enter 无意外下载、正常文件保存和过期，见 `/tmp/ledger-overlay-motion-browser-final.log` 与 `/tmp/ledger-overlay-files-motion.log`。录屏 http://127.0.0.1:18816/overlay-motion/ 。Android 定向测试、Debug APK、iOS 模拟器共享编译和 Web Wasm 开发构建通过，见 `/tmp/ledger-overlay-motion-final-build.log`。原生转场、返回和系统减少动态效果未实机验证。
 
 ## 7. 发布
 
