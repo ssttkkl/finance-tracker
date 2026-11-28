@@ -69,17 +69,19 @@ try {
     assert.equal(exit, 0, `Installed ft failed with ${value.error?.code ?? 'unknown'}`);
 
     const phases = readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse);
+    result.phases = phases;
+    result.cachePlainBytes = Buffer.byteLength(ledger);
     const phase = (name) => phases.find(({ phase }) => phase === name);
     assert.equal(value.page.items.length, 20);
-    assert.equal(value.page.total_count, count.entries);
+    // The command defaults to hiding zero net amounts, including the test transfer.
+    assert.equal(value.page.total_count, count.entries - count.transfers);
+    result.visibleEntries = value.page.total_count;
     assert.equal(value.offline, true);
     assert.equal(phase('ledger_projection_facts')?.count, count.transactions);
     assert.equal(phase('ledger_entries')?.count, count.entries);
     assert.equal(phase('ledger_option_transfer_views')?.count, count.transfers);
     assert.ok(phase('ledger_graph_start').timeMs < phase('ledger_query_constructed').timeMs);
     assert.ok(phase('ledger_query_constructed').timeMs < phase('ledger_items_ready').timeMs);
-    result.cachePlainBytes = Buffer.byteLength(ledger);
-    result.phases = phases;
     result.heapSnapshots = 1;
     result.retention = JSON.parse(execFileSync(process.execPath, [
         fileURLToPath(new URL('aggregate-cash-query-heap.mjs', import.meta.url)), heap,
