@@ -1,5 +1,6 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.business.contracts.LedgerAssistantBuiltinSkill
 import com.finance.tracker.business.domain.sha256Hex
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -12,7 +13,6 @@ import kotlin.time.Clock
 import kotlin.time.TimeSource
 
 internal val ledgerAssistantSkillToolNames = setOf("read_skill", "run_script", "send_file")
-private const val EXPORT_SKILL = "ledger-analysis-export"
 
 internal class LedgerAssistantSkillOutcome(
     val output: JsonObject,
@@ -38,12 +38,13 @@ internal class LedgerAssistantSkills(
     private val messageId: String,
     private val checkScope: suspend () -> Unit,
     private val findAttachment: (String) -> LedgerAssistantFile?,
+    private val defaultTimeZoneId: String? = null,
 ) {
     suspend fun execute(callId: String, name: String, fields: JsonObject): LedgerAssistantSkillOutcome = try {
         checkScope()
         if (callId.isBlank() || callId.length > 512) throw LedgerAssistantScriptFailure("invalid_tool_input")
         if (name == "read_skill") {
-            LedgerAssistantSkillOutcome(readSkill(fields))
+            LedgerAssistantSkillOutcome(readLedgerAssistantSkill(fields))
         } else {
             val fingerprint = sha256Hex("$messageId\u0000$name\u0000${fields.canonicalSkillArguments()}")
             val existing = store.skillReceipt(conversationId, callId)
@@ -64,19 +65,18 @@ internal class LedgerAssistantSkills(
     }
 
     private suspend fun runScript(callId: String, fingerprint: String, fields: JsonObject): LedgerAssistantSkillOutcome {
-        val code = fields["code"].skillText()
+        val code = resolveLedgerAssistantScript(fields)
         val input = when (val value = fields["input"]) {
             null -> JsonObject(emptyMap())
             is JsonObject -> value
             else -> throw LedgerAssistantScriptFailure("invalid_tool_input")
         }
-        if (fields.keys.any { it != "code" && it != "input" }) throw LedgerAssistantScriptFailure("invalid_tool_input")
         val directory = store.skillFiles(conversationId, now())
         val files = LedgerAssistantScriptFiles(directory, messageId) { id ->
             checkScope()
             store.readSkillFile(conversationId, id, now())?.text ?: throw LedgerAssistantScriptFailure("file_expired")
         }
-        val ledger = LedgerAssistantScriptLedger(reader, workspaceId, checkScope)
+        val ledger = LedgerAssistantScriptLedger(reader, workspaceId, defaultTimeZoneId, checkScope)
         val reads = mutableMapOf<String, Int>()
         val started = TimeSource.Monotonic.markNow()
         val value = runLedgerAssistantScript(code, input) { method, args ->
@@ -202,68 +202,91 @@ private fun JsonElement.canonicalSkillArguments(): JsonElement = when (this) {
 private fun JsonElement?.skillText(): String =
     (this as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw LedgerAssistantScriptFailure("invalid_arguments")
 
-private fun readSkill(fields: JsonObject): JsonObject {
-    val id = fields["skill_id"].skillText()
-    if (id != EXPORT_SKILL || fields.keys.any { it != "skill_id" && it != "resource" }) {
-        throw LedgerAssistantScriptFailure("skill_not_found")
-    }
-    val resource = fields["resource"]?.skillText() ?: "SKILL.md"
-    val text = exportSkillResources[resource] ?: throw LedgerAssistantScriptFailure("skill_resource_not_found")
+private data class BuiltinSkillResource(val text: String, val executable: Boolean = false)
+
+internal fun readLedgerAssistantSkill(fields: JsonObject): JsonObject {
+    if (fields.keys.any { it != "skill_id" && it != "resource" }) throw LedgerAssistantScriptFailure("skill_not_found")
+    val skill = builtinSkill(fields["skill_id"].skillText())
+    val path = fields["resource"]?.skillText() ?: "SKILL.md"
+    val resources = builtinSkillResources.getValue(skill)
+    val resource = resources[path] ?: throw LedgerAssistantScriptFailure("skill_resource_not_found")
     return buildJsonObject {
-        put("skill_id", EXPORT_SKILL)
+        put("skill_id", skill.id)
         put("version", "1")
-        put("resource", resource)
-        put("text", text)
+        put("resource", path)
+        put("text", if (path == "SKILL.md") "---\nname: ${skill.id}\ndescription: ${skill.description}\n---\n${resource.text}" else resource.text)
+        if (path == "SKILL.md") {
+            put("resources", JsonArray(resources.keys.map(::JsonPrimitive)))
+            put("executable_resources", JsonArray(resources.filterValues { it.executable }.keys.map(::JsonPrimitive)))
+        }
     }
 }
 
-private val exportSkillResources = mapOf(
-    "SKILL.md" to """
-        ---
-        name: ledger-analysis-export
-        description: Produce CSV, Markdown and plain text reports from the current ledger.
-        ---
-        Use the requested date range and the ledger time zone. If a relative period cannot be resolved, ask
-        for the missing date or time zone. Resolve account or category identifiers from ft when filtering by name. Use summarize for monthly totals and async iteration for rows. Keep currency totals separate
-        and use exact decimal strings. Keep full rows and private notes on the device. Return only small
-        counts and summaries, then call send_file using the file_ref returned by run_script.
-        Resources: reference.md, monthly.csv.js, summary.md.js.
-    """.trimIndent(),
-    "reference.md" to """
-        Call run_script with {"code":"<async function body>","input":{...}}. The runtime supplies input, ft, fs,
-        and csv. Pass only the function body, with no enclosing function declaration, imports, or Markdown fences.
-        await ft.accounts.list() and await ft.categories.list() return directory rows.
-        await ft.transactions.summarize(filter) returns ledger_seq and months[].currencies[] with exact decimals.
-        for await (const row of ft.transactions.list(filter)) iterates transactions without a manual cursor.
-        await ft.transactions.get(projection_id) takes a string projection ID.
-        Pass a flat filter object with string values. Use date_from and date_to as ISO calendar dates (YYYY-MM-DD)
-        and time_zone_id as an IANA zone name, such as Asia/Shanghai. Supply the first and last local dates
-        of the requested month. Optional filter keys are category_id, account_id, currency, economic_type,
-        counterparty, amount_min and amount_max. Omit unused keys. Use actual string identifiers.
-        Example input for monthly.csv.js, for November 2026 in Shanghai:
-        {"filter":{"date_from":"2026-11-01","date_to":"2026-11-30","time_zone_id":"Asia/Shanghai"}}
-        Replace the example dates and zone with the confirmed values for the requested report.
-        fs.list() lists this conversation's temporary files and previous attachments.
-        fs.readText(refOrPath) reads a temporary path, file_ref or attachment_id.
-        await fs.writeText(path, text) stages a .csv, .md or .txt file. fs.remove(path) removes a temporary file.
-        await csv.stringify(rows) makes CSV and await csv.parse(text) returns rows as strings.
-        Await all host calls. Files commit only when the script and version checks succeed.
-        Once run_script succeeds, call send_file with {"file_ref":"<files[0].file_ref from run_script>"}.
-        To make summary.md.js from a sent CSV, supply {"file":"<attachment_id returned by send_file>"} as input.
-    """.trimIndent(),
-    "monthly.csv.js" to """
-        const { months } = await ft.transactions.summarize(input.filter);
-        const rows = [["月份", "币种", "支出"]];
-        for (const { month, currencies } of months) {
-          for (const { currency, expense } of currencies) rows.push([month, currency, expense]);
-        }
-        await fs.writeText("月报.csv", await csv.stringify(rows));
-        return { dataRowCount: rows.length - 1 };
-    """.trimIndent(),
-    "summary.md.js" to """
-        const rows = await csv.parse(await fs.readText(input.file));
-        const count = Math.max(0, rows.length - 1);
-        await fs.writeText("月报摘要.md", "# 月报摘要\n\n共 " + count + " 条月度币种汇总。\n");
-        return { dataRowCount: count };
-    """.trimIndent(),
+internal fun resolveLedgerAssistantScript(fields: JsonObject): String = when (fields.keys - "input") {
+    setOf("code") -> fields["code"].skillText()
+    setOf("skill_id", "resource") -> {
+        val skill = builtinSkill(fields["skill_id"].skillText())
+        val resource = builtinSkillResources.getValue(skill)[fields["resource"].skillText()]
+            ?: throw LedgerAssistantScriptFailure("skill_resource_not_found")
+        if (!resource.executable) throw LedgerAssistantScriptFailure("skill_resource_not_executable")
+        resource.text
+    }
+    else -> throw LedgerAssistantScriptFailure("invalid_tool_input")
+}
+
+private fun builtinSkill(id: String): LedgerAssistantBuiltinSkill = LedgerAssistantBuiltinSkill.entries
+    .firstOrNull { it.id == id } ?: throw LedgerAssistantScriptFailure("skill_not_found")
+
+private val builtinSkillResources = mapOf(
+    LedgerAssistantBuiltinSkill.FT_API to mapOf("SKILL.md" to BuiltinSkillResource(ledgerAssistantFtApi)),
+    LedgerAssistantBuiltinSkill.EXPORT to mapOf(
+        "SKILL.md" to BuiltinSkillResource("""
+            Use the requested date range and time zone. Ask only when a relative period cannot be resolved
+            from the available context. Consult the ft-api skill when you need the ledger API contract.
+            Use monthly totals or stream matching rows, keep currencies separate, and keep private rows on
+            the device. After the script returns files, call send_file with the chosen files[].file_ref.
+
+            Run a registered script by reference. The examples below are report templates; set names
+            and text to match the request and the user's language.
+
+            Monthly CSV: input.filter contains the requested monthly range; optional input.file_name
+            and input.columns set the output filename and the three column headings. Returns the data row
+            count and stages a CSV. For example:
+            {"skill_id":"ledger-analysis-export","resource":"monthly.csv.js","input":{"filter":{"date_from":"2026-11-01","date_to":"2026-11-30","time_zone_id":"Asia/Shanghai"}}}
+
+            CSV summary: input.file is a readable file reference or attachment ID. Optional input.file_name,
+            input.title and input.row_label localize the output. Returns the data row count and stages Markdown.
+            {"skill_id":"ledger-analysis-export","resource":"summary.md.js","input":{"file":"<attachment_id>"}}
+        """.trimIndent()),
+        "reference.md" to BuiltinSkillResource("""
+            Use run_script with skill_id and resource for a registered script, or code for an original
+            async function body. Both accept an optional input object. Supply no imports, wrapping function,
+            or Markdown fences in code. The runtime supplies input, ft, fs and csv. For ft methods, use
+            read_skill on ft-api.
+
+            await fs.list() lists the conversation's available temporary files and attachments.
+            await fs.readText(refOrPath) reads a temporary path, file_ref or attachment_id.
+            await fs.writeText(path, text) stages a .csv, .md or .txt file; await fs.remove(path) removes a temporary file.
+            await csv.stringify(rows) builds CSV; await csv.parse(text) returns rows as strings.
+            Await every call. Files commit only when the script and ledger version check succeed.
+            After success, use send_file with a file_ref returned by run_script.
+        """.trimIndent()),
+        "monthly.csv.js" to BuiltinSkillResource("""
+            const { months } = await ft.transactions.summarize(input.filter);
+            const rows = [input.columns ?? ["Month", "Currency", "Expense"]];
+            for (const { month, currencies = [] } of months) {
+              for (const { currency, expense } of currencies) rows.push([month, currency, expense]);
+            }
+            await fs.writeText(input.file_name ?? "monthly-report.csv", await csv.stringify(rows));
+            return { dataRowCount: rows.length - 1 };
+        """.trimIndent(), executable = true),
+        "summary.md.js" to BuiltinSkillResource("""
+            const rows = await csv.parse(await fs.readText(input.file));
+            const count = Math.max(0, rows.length - 1);
+            const heading = input.title ?? "Report summary";
+            const label = input.row_label ?? "Monthly currency rows";
+            await fs.writeText(input.file_name ?? "report-summary.md", "# " + heading + "\n\n" + label + ": " + count + "\n");
+            return { dataRowCount: count };
+        """.trimIndent(), executable = true),
+    ),
 )

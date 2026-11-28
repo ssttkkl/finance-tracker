@@ -37,7 +37,7 @@ internal fun ledgerAssistantTraceParameters(tool: String, fields: JsonObject?): 
         "summarize_transactions" -> ledgerQueryParameters
         "get_transaction" -> setOf("projection_id")
         "read_skill" -> setOf("skill_id", "resource")
-        "run_script" -> setOf("code")
+        "run_script" -> setOf("code", "skill_id", "resource")
         else -> emptySet()
     }
     return JsonObject(fields.orEmpty().filter { (key, value) -> key in allowed && value is JsonPrimitive })

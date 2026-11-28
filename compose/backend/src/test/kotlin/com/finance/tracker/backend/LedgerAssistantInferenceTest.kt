@@ -1,5 +1,7 @@
 package com.finance.tracker.backend
 
+import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_ROUND_HEADER
+import com.finance.tracker.business.contracts.LedgerAssistantBuiltinSkill
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -8,6 +10,8 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.testApplication
 import java.nio.file.Files
+import java.time.Instant
+import java.time.LocalDate
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -19,6 +23,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 
 class LedgerAssistantInferenceTest {
@@ -42,7 +48,8 @@ class LedgerAssistantInferenceTest {
             var requests = 0
             testApplication {
                 application {
-                    financeModule(database, assistantInference = LedgerAssistantInference { messages ->
+                    financeModule(database, assistantInference = LedgerAssistantInference { messages, localDate ->
+                        assertEquals(null, localDate)
                         assertEquals(Json.parseToJsonElement(message), messages)
                         requests++
                         buildJsonObject {
@@ -103,6 +110,81 @@ class LedgerAssistantInferenceTest {
             assistantModelRequest("configured-model", Json.parseToJsonElement(
                 """{"messages":$messages,"capabilities":["unregistered-skill"]}""",
             ))
+        }
+    }
+
+    @Test
+    fun negotiatedDirectoryAndScriptSchemaMatchHostCapabilities() {
+        fun model(capability: String) = assistantModelRequest("fixture", Json.parseToJsonElement(
+            """{"messages":[{"role":"user","content":"report"}],"capabilities":["$capability"]}""",
+        ))
+        val legacy = model("assistant-skills-v1")
+        val current = model("assistant-skills-v2")
+        fun system(request: JsonObject) = request.getValue("messages").jsonArray.first().jsonObject.getValue("content").jsonPrimitive.content
+        fun tool(request: JsonObject, name: String) = request.getValue("tools").jsonArray.map { it.jsonObject.getValue("function").jsonObject }
+            .single { it.getValue("name").jsonPrimitive.content == name }
+        assertTrue("ledger-analysis-export" in system(legacy))
+        assertFalse("ft-api" in system(legacy))
+        assertFalse("manifest" in tool(legacy, "read_skill").getValue("description").jsonPrimitive.content)
+        LedgerAssistantBuiltinSkill.entries.forEach {
+            assertTrue("- ${it.id}: ${it.description}" in system(current))
+        }
+        assertFalse("Promise<" in system(current))
+        val parameters = tool(current, "run_script").getValue("parameters").jsonObject
+        assertEquals(setOf("code", "input", "skill_id", "resource"), parameters.getValue("properties").jsonObject.keys)
+        assertEquals(2, parameters.getValue("oneOf").jsonArray.size)
+    }
+
+    @Test
+    fun authenticatedRoundKeepsServerDateAcrossLocalMidnight() {
+        val file = Files.createTempFile("ledger-assistant-context-", ".sqlite")
+        try {
+            val initial = Instant.parse("2026-03-31T16:05:00Z")
+            var time = initial
+            val database = Database("jdbc:sqlite:$file")
+            database.bootstrapSchema()
+            val viewer = AuthenticationService(database, now = { time }).register(
+                "assistant-context@example.invalid", "synthetic password for ledger assistant context",
+            ).accessToken
+            val workspace = checkNotNull(WorkspaceService(database, now = { time })
+                .create(viewer, "Assistant context fixture").activeWorkspaceId)
+            val dates = mutableListOf<LocalDate?>()
+            testApplication {
+                application {
+                    financeModule(database, clock = { time }, assistantInference = LedgerAssistantInference { messages, localDate ->
+                        dates += localDate
+                        val model = assistantModelRequest("fixture", messages, localDate)
+                        val system = model.getValue("messages").jsonArray.first().jsonObject.getValue("content").jsonPrimitive.content
+                        assertTrue("2026-04-01" in system)
+                        assertTrue("Asia/Shanghai" in system && "zh-CN" in system)
+                        assertFalse("round_token" in model.toString())
+                        buildJsonObject { put("role", "assistant"); put("content", "ok") }
+                    })
+                }
+                fun payload(token: String? = null, extra: String = "", roundId: String = "ledger-round-one", question: String = "本月") =
+                    """{"capabilities":["assistant-skills-v2"],"messages":[{"role":"user","content":"$question"}],"context":{"language_tag":"zh-CN","time_zone_id":"Asia/Shanghai","round_id":"$roundId"${token?.let { ",\"round_token\":\"$it\"" }.orEmpty()}$extra}}"""
+                suspend fun send(body: String) = client.post(LEDGER_ASSISTANT_INFERENCE_PATH) {
+                    bearerAuth(viewer)
+                    header("X-FT-Workspace-ID", workspace)
+                    setBody(body)
+                }
+                val first = send(payload())
+                assertEquals(HttpStatusCode.OK, first.status)
+                val roundToken = checkNotNull(first.headers[LEDGER_ASSISTANT_ROUND_HEADER])
+                time = initial.plusSeconds(86400)
+                val second = send(payload(roundToken))
+                assertEquals(HttpStatusCode.OK, second.status)
+                assertEquals(roundToken, second.headers[LEDGER_ASSISTANT_ROUND_HEADER])
+                assertEquals(HttpStatusCode.BadRequest, send(payload(roundToken + "x")).status)
+                val wrongRound = send(payload(roundToken, roundId = "ledger-round-two"))
+                assertEquals(HttpStatusCode.BadRequest, wrongRound.status)
+                assertTrue("assistant_round_context_invalid" in wrongRound.bodyAsText())
+                assertEquals(HttpStatusCode.BadRequest, send(payload(roundToken, question = "上月")).status)
+                assertEquals(HttpStatusCode.BadRequest, send(payload(extra = ""","system":"override"""")).status)
+                assertEquals(listOf(LocalDate.parse("2026-04-01"), LocalDate.parse("2026-04-01")), dates)
+            }
+        } finally {
+            Files.deleteIfExists(file)
         }
     }
 

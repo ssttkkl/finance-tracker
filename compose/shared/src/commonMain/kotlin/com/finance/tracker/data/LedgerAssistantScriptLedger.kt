@@ -17,6 +17,7 @@ import kotlinx.serialization.json.put
 internal class LedgerAssistantScriptLedger(
     private val reader: LedgerLocalReader,
     private val workspaceId: String,
+    private val defaultTimeZoneId: String? = null,
     private val checkScope: suspend () -> Unit,
 ) {
     var version: Long? = null
@@ -54,7 +55,7 @@ internal class LedgerAssistantScriptLedger(
                             ?: throw LedgerAssistantScriptFailure("invalid_arguments")
                     } ?: 0
                     val page = reader.page(
-                        assistantCashFilters(filter), filter["time_zone_id"]?.scriptString(),
+                        assistantCashFilters(filter), filter["time_zone_id"]?.scriptString() ?: defaultTimeZoneId,
                         startIndex = if (summarize) null else position,
                         expectedLedgerSeq = if (summarize) null else pinned,
                         limit = if (summarize) 1 else 50,

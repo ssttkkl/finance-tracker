@@ -1,6 +1,8 @@
 package com.finance.tracker.data
 
 import ai.koog.agents.core.tools.ToolDescriptor
+import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_ROUND_HEADER
+import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_SKILLS_V2
 import ai.koog.prompt.Prompt
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLModel
@@ -36,13 +38,24 @@ internal class LedgerAssistantPromptExecutor(
     private val credentials: ApiCredentialSnapshot,
     private val checkScope: suspend () -> Unit,
     private val skillsAvailable: Boolean = false,
+    private val context: () -> LedgerAssistantDeviceContext? = { null },
+    private val onRoundToken: suspend (String) -> Unit = {},
+
     private val onPreview: suspend (String) -> Unit,
 ) : PromptExecutor() {
     override suspend fun execute(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): Message.Assistant {
         val history = assistantInferenceHistory(prompt.messages)
         val body = if (!skillsAvailable) history else buildJsonObject {
             put("messages", history)
-            put("capabilities", JsonArray(listOf(JsonPrimitive("assistant-skills-v1"))))
+            put("capabilities", JsonArray(listOf(JsonPrimitive(LEDGER_ASSISTANT_SKILLS_V2))))
+            context()?.let { device ->
+                put("context", buildJsonObject {
+                    device.languageTag?.let { put("language_tag", it) }
+                    device.timeZoneId?.let { put("time_zone_id", it) }
+                    device.roundToken?.let { put("round_token", it) }
+                    device.roundId?.let { put("round_id", it) }
+                })
+            }
         }
         val endpoint = normalizeApiOrigin(credentials.apiOrigin, api.allowInsecureHttp) + "/api/v1/ledger-assistant/inference"
         val statement = api.httpClient.preparePost(endpoint) {
@@ -68,6 +81,7 @@ internal class LedgerAssistantPromptExecutor(
                 if (response.status.value !in 200..299) {
                     api.rejectApiPayload(response.status.value, response.bodyAsText(), credentials.token, false)
                 }
+                response.headers[LEDGER_ASSISTANT_ROUND_HEADER]?.let { onRoundToken(it) }
                 if (response.contentType()?.match(ContentType.Text.EventStream) != true) {
                     parseAssistantObject(response.bodyAsText())
                 } else {

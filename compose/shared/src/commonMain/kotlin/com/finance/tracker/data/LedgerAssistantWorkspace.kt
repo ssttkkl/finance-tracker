@@ -319,13 +319,17 @@ internal class LedgerAssistantWorkspace(
     ): LedgerAssistantConversation {
         var saved = initial
         val inputIndex = initial.messages.indexOfLast { it.delivery != null }
-        var replyStartedAt = initial.messages.getOrNull(inputIndex)?.replyStartedAt
+        val originalInput = initial.messages.getOrNull(inputIndex)
+        var replyStartedAt = originalInput?.replyStartedAt
+        var device = originalInput?.assistantContext ?: currentLedgerAssistantDeviceContext().copy(
+            roundId = originalInput?.delivery?.messageId,
+        )
         fun markReplyVisible(visible: Boolean) {
             if (visible && replyStartedAt == null) replyStartedAt = Clock.System.now().toString()
         }
-        fun LedgerAssistantConversation.withReplyTime(interruptedAt: String? = null) = copy(
+        fun LedgerAssistantConversation.withRoundProgress(interruptedAt: String? = null) = copy(
             messages = messages.mapIndexed { index, message ->
-                if (index == inputIndex) message.copy(replyStartedAt = replyStartedAt, replyInterruptedAt = interruptedAt)
+                if (index == inputIndex) message.copy(replyStartedAt = replyStartedAt, replyInterruptedAt = interruptedAt, assistantContext = device)
                 else message
             },
         )
@@ -336,7 +340,7 @@ internal class LedgerAssistantWorkspace(
         }
         suspend fun finishInterrupted(): LedgerAssistantConversation = update(saved) {
             val interrupted = copy(messages = messages.interruptActiveReads())
-                .withReplyTime(interruptedAt = replyStartedAt?.let { Clock.System.now().toString() })
+                .withRoundProgress(interruptedAt = replyStartedAt?.let { Clock.System.now().toString() })
             if (delivery == null) interrupted else interrupted.replaceDelivery(delivery.interrupted())
         }
 
@@ -344,20 +348,27 @@ internal class LedgerAssistantWorkspace(
             val round = useApi(write = false) { api, _ ->
                 val messageId = delivery?.messageId ?: initial.messages.lastOrNull { it.delivery != null }?.delivery?.messageId
                 val skills = messageId?.let {
-                    LedgerAssistantSkills(reader, store, workspaceId, initial.id, it, api.requireCurrentRequest, attachments::get)
+                    LedgerAssistantSkills(reader, store, workspaceId, initial.id, it, api.requireCurrentRequest, attachments::get, device.timeZoneId)
                 }
                 val executor = LedgerAssistantPromptExecutor(
                     api, checkNotNull(api.boundCredentials), api.requireCurrentRequest, skillsAvailable = skills != null,
+                    context = { device },
+                    onRoundToken = { token ->
+                        if (device.roundToken != token) {
+                            device = device.copy(roundToken = token)
+                            saved = update(saved, touchesActivity = false) { withRoundProgress() }.also(onUpdate)
+                        }
+                    },
                 ) { partial ->
                     markReplyVisible(partial.isNotBlank())
-                    saved = update(saved) { copy(incompleteReply = partial).withReplyTime() }.also(onUpdate)
+                    saved = update(saved) { copy(incompleteReply = partial).withRoundProgress() }.also(onUpdate)
                 }
                 runLedgerAssistantAgent(
                     executor, initial.id, initial.checkpoint, continuation,
                     onReadMessages = { observed ->
                         markReplyVisible(observed.any { !it.reply.isNullOrBlank() })
                         saved = update(saved) {
-                            copy(messages = initial.messages + withAttachmentDeadlines(observed), incompleteReply = null).withReplyTime()
+                            copy(messages = initial.messages + withAttachmentDeadlines(observed), incompleteReply = null).withRoundProgress()
                         }.also(onUpdate)
                     },
                     executeSkill = skills?.let { it::execute },
@@ -376,7 +387,7 @@ internal class LedgerAssistantWorkspace(
                                 if (file == null) message else message.copy(attachment = file)
                             },
                             incompleteReply = null,
-                        ).withReplyTime()
+                        ).withRoundProgress()
                         val committed = try {
                             store.commitSkillRun(saved, next, work.removed, work.files, work.receipt,
                                 committedAt.toEpochMilliseconds(), work.requiredSource, work.expectedLedgerVersion)
@@ -391,16 +402,17 @@ internal class LedgerAssistantWorkspace(
                         attachments.putAll(sent)
                         saved = next.also(onUpdate)
                     },
-                    readTool = ::readAssistantTool,
+                    readTool = { name, fields -> readAssistantTool(name, fields, device.timeZoneId) },
                 )
             }
             markReplyVisible(round.messages.any { !it.reply.isNullOrBlank() })
             update(saved) {
                 val completed = copy(messages = initial.messages + withAttachmentDeadlines(round.messages),
-                    checkpoint = round.checkpoint, draft = round.draft, incompleteReply = null).withReplyTime()
+                    checkpoint = round.checkpoint, draft = round.draft, incompleteReply = null).withRoundProgress()
                 if (delivery == null) completed else completed.replaceDelivery(checkNotNull(delivery.delivered(delivery.attempt)))
             }
-        } catch (_: ApiFailure) {
+        } catch (failure: ApiFailure) {
+            if (failure.code == "assistant_round_context_invalid") device = device.copy(roundToken = null)
             finishInterrupted()
         } catch (_: FinanceTransportFailure) {
             finishInterrupted()
@@ -409,9 +421,9 @@ internal class LedgerAssistantWorkspace(
         }
     }
 
-    private suspend fun readAssistantTool(name: String, fields: JsonObject): JsonObject {
+    private suspend fun readAssistantTool(name: String, fields: JsonObject, defaultTimeZoneId: String?): JsonObject {
         val filters = assistantCashFilters(fields)
-        val timeZone = fields.text("time_zone_id")
+        val timeZone = fields.text("time_zone_id") ?: defaultTimeZoneId
         return when (name) {
             "list_accounts" -> buildJsonObject {
                 put("accounts", Json.encodeToJsonElement(

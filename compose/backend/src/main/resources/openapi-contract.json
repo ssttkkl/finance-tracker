@@ -13415,7 +13415,18 @@
                     "required": ["messages", "capabilities"],
                     "properties": {
                       "messages": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["role"] } },
-                      "capabilities": { "type": "array", "minItems": 1, "maxItems": 1, "items": { "enum": ["assistant-skills-v1"] } }
+                      "capabilities": { "type": "array", "minItems": 1, "maxItems": 1, "items": { "enum": ["assistant-skills-v1", "assistant-skills-v2"] } },
+                      "context": {
+                        "description": "Optional device context for assistant-skills-v2. Copy the server-issued round token only within the same turn.",
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "language_tag": { "type": "string", "maxLength": 72 },
+                          "time_zone_id": { "type": "string", "maxLength": 128 },
+                          "round_token": { "type": "string", "maxLength": 96 },
+                          "round_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{16,64}$" }
+                        }
+                      }
                     }
                   }
                 ]
@@ -13426,6 +13437,7 @@
         "responses": {
           "200": {
             "description": "JSON assistant message, or server-sent text and terminal message frames when Accept is text/event-stream",
+            "headers": { "X-FT-Assistant-Round": { "description": "Opaque proof of the server-resolved round time when a device zone is supplied.", "schema": { "type": "string" } } },
             "content": {
               "application/json": { "schema": { "type": "object" } },
               "text/event-stream": { "schema": { "type": "string" } }

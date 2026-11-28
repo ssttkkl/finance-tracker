@@ -1,5 +1,7 @@
 package com.finance.tracker.backend
 
+import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_ROUND_HEADER
+
 import io.ktor.server.application.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
@@ -566,7 +568,9 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
             if (acceptedOrigin) {
                 call.response.headers.append(HttpHeaders.AccessControlAllowOrigin, origin)
                 call.response.headers.append(HttpHeaders.Vary, "Origin")
-                call.response.headers.append(HttpHeaders.AccessControlExposeHeaders, REQUEST_ID_HEADER)
+                call.response.headers.append(HttpHeaders.AccessControlExposeHeaders,
+                    if (call.request.path() == LEDGER_ASSISTANT_INFERENCE_PATH) "$REQUEST_ID_HEADER, $LEDGER_ASSISTANT_ROUND_HEADER"
+                    else REQUEST_ID_HEADER)
             }
             val path = call.request.path()
             if (path.startsWith("/api/v1") && !path.startsWith("/api/v1/auth")) {
@@ -594,7 +598,7 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
     val router = routing {
         cashImportWriteSetRoutes(writeSetSubmissions, requestPrincipalKey)
         ledgerReadRoutes(ledgerReads, requestPrincipalKey)
-        ledgerAssistantInferenceRoute(requestPrincipalKey, assistantInference)
+        ledgerAssistantInferenceRoute(requestPrincipalKey, assistantInference, clock)
         cashPdfParseRoutes(pdfParses, services, requestPrincipalKey)
         cashXlsParseRoutes(xlsParses, services, requestPrincipalKey)
         get("/health") { call.respondText("ok") }

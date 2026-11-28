@@ -41,6 +41,7 @@ internal data class LedgerAssistantMessage(
     val attachment: LedgerAssistantFile? = null,
     val replyStartedAt: String? = null,
     val replyInterruptedAt: String? = null,
+    val assistantContext: LedgerAssistantDeviceContext? = null,
 ) {
     override fun toString(): String = "LedgerAssistantMessage"
 }
