@@ -87,6 +87,7 @@ fun readDiagnosticCashList(
     startIndex: Int?,
     expectedLedgerSeq: Long?,
     limit: Int,
+    sample: (String) -> Unit = {},
 ): CashPageDto {
     val version = directory.ledgerSeq.toLong()
     if (limit !in 1..50) throw CashProjectionDomainFailure("invalid_filter")
@@ -103,6 +104,7 @@ fun readDiagnosticCashList(
     var filtered = 0
     var pending = 0L
     var hasNext = false
+    sample("diagnostic_column_scan_start")
     repeat(directory.blocks) { block ->
         val rows = Json.decodeFromString<List<DiagnosticCashListRow>>(read(block, false))
         for ((offset, row) in rows.withIndex()) {
@@ -120,10 +122,12 @@ fun readDiagnosticCashList(
             if (selected.size < limit) selected.add(CashListLocation(block, offset, row.id, order)) else hasNext = true
         }
     }
+    sample("diagnostic_column_scan_ready")
     val items = selected.groupBy { it.block }.flatMap { (block, locations) ->
         val details = Json.decodeFromString<List<CashProjectionDto>>(read(block, true))
         locations.map { location -> details[location.offset].also { check(it.projectionId == location.id) } }
     }
+    sample("diagnostic_detail_scan_ready")
     val monthly = summaries?.result()
     return CashPageDto(version, items = items,
         nextCursor = if (startIndex == null && hasNext) selected.last().let { scope.encode(it.sortAt, it.id) } else null,

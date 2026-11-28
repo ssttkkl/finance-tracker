@@ -157,7 +157,7 @@ internal suspend fun diagnosticCashPage(
     if (mode != "build") {
         val scope = operations.diagnosticListScope(expectedWorkspace)
         val hit = store.diagnosticListRead(scope.workspace, scope.ledgerSeq, mode == "strict") { header, read ->
-            readDiagnosticCashList(header.directory, read, nodeCalendar::monthAt, input(), cursor, startIndex, expectedSeq, limit)
+            readDiagnosticCashList(header.directory, read, nodeCalendar::monthAt, input(), cursor, startIndex, expectedSeq, limit) { traceCashPhase(it) }
         }
         operations.requireDiagnosticListScope(scope)
         if (hit != null) return@withHost DiagnosticCashPage(scope.workspace, hit.first.directory.ledgerSeq,

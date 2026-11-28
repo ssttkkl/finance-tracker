@@ -543,16 +543,17 @@ export function openStore(origin, createKey) {
                 return item ? createHash('sha256').update(item.payload).digest('hex') : null;
             },
             authenticateDiagnosticLedger(slot) {
+                traceCashPhase('diagnostic_source_auth_start');
                 const associated = aad(slot);
                 const row = database.prepare(
                     'SELECT rowid, length(wrapped_key) AS key, length(payload) AS size FROM client_state WHERE server = ? AND slot = ?',
                 ).get(server, slot);
                 if (!row || row.key !== 60 || row.size < 28 || row.size > 0x7fffffff) throw new Error('Unrecognized ciphertext');
                 const chunk = database.prepare('SELECT ft_ciphertext_chunk(?, ?, ?) AS payload');
-                const prefix = Buffer.from(chunk.get(row.rowid, 0, 28).payload);
                 const wrapped = database.prepare('SELECT wrapped_key FROM client_state WHERE rowid = ?').get(row.rowid).wrapped_key;
                 const dataKey = open(key, associated, wrapped);
                 try {
+                    const prefix = Buffer.from(chunk.get(row.rowid, 0, 28).payload);
                     const decipher = createDecipheriv('aes-256-gcm', dataKey, prefix.subarray(0, 12));
                     decipher.setAAD(associated);
                     decipher.setAuthTag(prefix.subarray(12, 28));
@@ -566,6 +567,7 @@ export function openStore(origin, createKey) {
                     traceCashPhase('diagnostic_source_authenticated');
                 } finally {
                     dataKey.fill(0);
+                    chunk.get(row.rowid, 0, 0);
                 }
             },
             read(slot, diagnosticLabel = null) {
