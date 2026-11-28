@@ -42,7 +42,8 @@ const server = createServer((request, response) => {
         { ...session, active_workspace_id: null, workspaces: [] } : session));
     else if (path === '/api/v1/ledger/version') response.end(JSON.stringify({ ledger_seq: remote.ledger_seq }));
     else if (path === '/api/v1/ledger/snapshot') {
-        if (failSnapshot === 'bad') response.end('{');
+        if (failSnapshot === 'disconnect') request.socket.destroy();
+        else if (failSnapshot === 'bad') response.end('{');
         else if (failSnapshot === 'revoked') {
             network = 'revoked';
             response.writeHead(403).end('{"error":{"code":"workspace_forbidden"}}');
@@ -218,6 +219,15 @@ try {
         assert.deepEqual(witness(failed), previous);
         network = 'offline';
         parity(initialPage.value, (await run(failed, 'offline-after-bad')).value);
+        const disconnected = copy(legacy, 'disconnected-during-fetch');
+        const prior = witness(disconnected);
+        network = 'online';
+        failSnapshot = 'disconnect';
+        const fallback = await run(disconnected, 'disconnect-after-version', { observe: true });
+        assert.deepEqual(fallback.entry.requests.slice(0, 2), versionReads.slice(0, 2));
+        assert(fallback.entry.requests.length >= 3 && fallback.entry.requests.slice(2).every(path => path === versionReads[2]));
+        parity(initialPage.value, fallback.value);
+        assert.deepEqual(witness(disconnected), prior);
         const revoked = copy(legacy, 'revoked-during-fetch');
         network = 'online';
         failSnapshot = 'revoked';

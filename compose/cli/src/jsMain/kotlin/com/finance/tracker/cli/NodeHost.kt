@@ -42,6 +42,7 @@ import com.finance.tracker.client.ClientHttpResponse
 import com.finance.tracker.client.ClientAccessOperations
 import com.finance.tracker.client.ClientLedgerState
 import com.finance.tracker.client.ClientLedgerCacheVersion
+import com.finance.tracker.client.ClientLedgerRead
 import com.finance.tracker.client.ClientNetworkUnavailable
 import com.finance.tracker.client.ClientOperationFailure
 import com.finance.tracker.client.ClientSessionOperations
@@ -160,17 +161,16 @@ internal suspend fun defaultCashPage(
 ): CashListRead = withHost(server, false) { operations, store ->
     val bounds = nodeCalendar.bounds(null, null, null)
     val input = normalizeLocalCashLedgerQueryInput(CashFiltersDto(), bounds.timeZoneId) { _, _, _ -> bounds }
-    val scope = operations.diagnosticListScope(expectedWorkspace)
-    val cached = store.cachedFirstPage(scope.workspace, scope.ledgerSeq, input, limit)
-    operations.requireDiagnosticListScope(scope)
-    if (cached != null) return@withHost cached.copy(offline = scope.offline)
-    val current = operations.ledger(scope)
-    val snapshot = current.ledger.snapshot
-    val query = LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, ::traceCashPhase)
-    val first = query.cacheFirstPage(input)
-    store.cacheFirstPage(current.ledger, first)
-    CashListRead(snapshot.workspaceId, snapshot.ledgerSeq, current.ledger.syncedAt, current.offline,
-        first.firstPage(snapshot.workspaceId, input, limit))
+    operations.withCachedLedger(expectedWorkspace, { workspace, seq, offline ->
+        store.cachedFirstPage(workspace, seq, input, limit)?.copy(offline = offline)
+    }) { current ->
+        val snapshot = current.ledger.snapshot
+        val query = LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, ::traceCashPhase)
+        val first = query.cacheFirstPage(input)
+        store.cacheFirstPage(current.ledger, first)
+        CashListRead(snapshot.workspaceId, snapshot.ledgerSeq, current.ledger.syncedAt, current.offline,
+            first.firstPage(snapshot.workspaceId, input, limit))
+    }
 }
 
 internal suspend fun diagnosticCashPage(
@@ -184,9 +184,16 @@ internal suspend fun diagnosticCashPage(
         val bounds = nodeCalendar.bounds(null, null, null)
         normalizeLocalCashLedgerQueryInput(CashFiltersDto(), bounds.timeZoneId) { _, _, _ -> bounds }
     } else null
-    if (mode != "build") {
-        val scope = operations.diagnosticListScope(expectedWorkspace)
-        val hit = store.diagnosticListRead(scope.workspace, scope.ledgerSeq, mode == "strict") { header, read, readFirst ->
+    val calculate: suspend (ClientLedgerRead) -> CashListRead = { current ->
+        val snapshot = current.ledger.snapshot
+        val query = LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, { stage, count -> traceCashPhase(stage, count) })
+        val page = query.page(input(), cursor, startIndex, expectedSeq, limit)
+        store.diagnosticListBuild(snapshot.workspaceId, snapshot.rulesVersion, current.ledger.syncedAt, query, defaultInput)
+        CashListRead(snapshot.workspaceId, snapshot.ledgerSeq, current.ledger.syncedAt, current.offline, page)
+    }
+    if (mode == "build") calculate(operations.ledger(expectedWorkspace))
+    else operations.withCachedLedger(expectedWorkspace, { workspace, seq, offline ->
+        val hit = store.diagnosticListRead(workspace, seq, mode == "strict") { header, read, readFirst ->
             val queryInput = input()
             if (defaultInput != null && cursor == null && startIndex == null && expectedSeq == null &&
                 queryInput.filters == defaultInput.filters && queryInput.start == null && queryInput.end == null) {
@@ -201,16 +208,8 @@ internal suspend fun diagnosticCashPage(
                 columnProbe = probe, splitDecode = process.env.FT_DIAGNOSTIC_COLUMN_SPLIT == "1",
                 scopeColumn = process.env.FT_DIAGNOSTIC_COLUMN_SCOPE == "1") { traceCashPhase(it) }
         }
-        operations.requireDiagnosticListScope(scope)
-        if (hit != null) return@withHost CashListRead(scope.workspace, hit.first.directory.ledgerSeq,
-            hit.first.syncedAt, scope.offline, hit.second)
-    }
-    val current = operations.ledger(expectedWorkspace)
-    val snapshot = current.ledger.snapshot
-    val query = LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, { stage, count -> traceCashPhase(stage, count) })
-    val page = query.page(input(), cursor, startIndex, expectedSeq, limit)
-    store.diagnosticListBuild(snapshot.workspaceId, snapshot.rulesVersion, current.ledger.syncedAt, query, defaultInput)
-    CashListRead(snapshot.workspaceId, snapshot.ledgerSeq, current.ledger.syncedAt, current.offline, page)
+        hit?.let { CashListRead(workspace, it.first.directory.ledgerSeq, it.first.syncedAt, offline, it.second) }
+    }, calculate)
 }
 
 @Serializable
@@ -397,9 +396,11 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         manifest
     }
 
-    override suspend fun indexedLedgerVersion(session: ClientStoredSession, workspaceId: String): ClientLedgerCacheVersion? {
+    override suspend fun indexedLedgerVersion(session: ClientStoredSession, workspaceId: String,
+        remoteSeq: String): ClientLedgerCacheVersion? {
         val slot = slot(session, workspaceId)
         val manifest = ledgerManifest(slot, workspaceId) ?: return null
+        if (manifest.ledgerSeq == remoteSeq) return null
         readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
         return ClientLedgerCacheVersion(manifest.generation as String, manifest.ledgerSeq as String)
     }

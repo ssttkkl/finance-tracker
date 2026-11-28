@@ -1799,6 +1799,16 @@
       ]
     },
     {
+      "signature": "ClientSessionOperations.withCachedLedger|withCachedLedger(kotlin.String?;kotlin.coroutines.SuspendFunction3<kotlin.String,kotlin.String?,kotlin.Boolean,0:0?>;kotlin.coroutines.SuspendFunction1<com.finance.tracker.client.ClientLedgerRead,0:0>){0§<kotlin.Any>}",
+      "scenarios": [
+        "cash.first-page",
+        "large.cash-first",
+        "large.cash-online",
+        "large.cash-offline",
+        "large.cash-refresh"
+      ]
+    },
+    {
       "signature": "ClientSessionStore.authenticate|authenticate(com.finance.tracker.client.ClientStoredSession?;com.finance.tracker.client.ClientStoredSession){}",
       "disposition": "spi",
       "reason": "Host I/O, persistence or recovery adapter exercised through its owning operation"
@@ -1812,6 +1822,11 @@
       "signature": "ClientSessionStore.forgetWorkspace|forgetWorkspace(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
       "disposition": "spi",
       "reason": "Host I/O, persistence or recovery adapter exercised through its owning operation"
+    },
+    {
+      "signature": "ClientSessionStore.indexedLedgerVersion|indexedLedgerVersion(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Verified host generation lookup exercised through the cached ledger read"
     },
     {
       "signature": "ClientSessionStore.ledgerState|ledgerState(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
@@ -2560,6 +2575,9 @@
         "ClientInvitation.role.<get-role>|<get-role>(){}",
         "ClientInvitation.toString|toString(){}",
         "ClientInvitation.token.<get-token>|<get-token>(){}",
+        "ClientLedgerCacheVersion.<init>|<init>(kotlin.String;kotlin.String){}",
+        "ClientLedgerCacheVersion.generation.<get-generation>|<get-generation>(){}",
+        "ClientLedgerCacheVersion.ledgerSeq.<get-ledgerSeq>|<get-ledgerSeq>(){}",
         "ClientLedgerRead.canWrite.<get-canWrite>|<get-canWrite>(){}",
         "ClientLedgerRead.ledger.<get-ledger>|<get-ledger>(){}",
         "ClientLedgerRead.offline.<get-offline>|<get-offline>(){}",

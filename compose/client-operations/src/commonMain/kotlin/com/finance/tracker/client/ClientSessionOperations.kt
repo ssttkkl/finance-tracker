@@ -106,7 +106,7 @@ interface ClientSessionStore {
     suspend fun verify(previous: ClientStoredSession, session: ClientStoredSession): Boolean
     suspend fun ledgerState(session: ClientStoredSession, workspaceId: String): ClientLedgerState
     /** Returns an authenticated version only after verifying the complete authoritative source. */
-    suspend fun indexedLedgerVersion(session: ClientStoredSession, workspaceId: String): ClientLedgerCacheVersion? = null
+    suspend fun indexedLedgerVersion(session: ClientStoredSession, workspaceId: String, remoteSeq: String): ClientLedgerCacheVersion? = null
     /** Compare both the original active session and the read generation, including prior invalidations. */
     suspend fun saveLedger(session: ClientStoredSession, expectedGeneration: String?, ledger: ClientStoredLedger): Boolean
     suspend fun forgetWorkspace(session: ClientStoredSession, workspaceId: String)
@@ -130,8 +130,8 @@ internal val ClientLedgerRead.importWorkspace: ClientImportWorkspace
 
 internal data class ClientImportWorkspace(val binding: ClientStoredSession, val id: String, val offline: Boolean)
 
-class DiagnosticCashListScope internal constructor(
-    internal val scope: ClientImportWorkspace,
+private class LedgerReadScope(
+    val scope: ClientImportWorkspace,
     val ledgerSeq: String?,
     val offline: Boolean,
 ) {
@@ -550,31 +550,40 @@ class ClientSessionOperations(
         return ClientImportWorkspace(binding, verifiedLedgerWorkspace(binding, expected), offline = false)
     }
 
-    suspend fun diagnosticListScope(expected: String?): DiagnosticCashListScope {
+    private suspend fun ledgerReadScope(expected: String?): LedgerReadScope {
         val scope = localImportWorkspace(expected)
-        if (scope.offline) return DiagnosticCashListScope(scope, null, true)
+        if (scope.offline) return LedgerReadScope(scope, null, true)
         val suffix = "?workspace_id=${encodeComponent(scope.id)}"
         return try {
             val remote = ledgerRequest<LedgerVersionDto>("/api/v1/ledger/version$suffix", scope.binding, scope.id)
             requireCurrent(scope.binding)
             revision(remote.ledgerSeq)
-            DiagnosticCashListScope(scope, remote.ledgerSeq, false)
+            LedgerReadScope(scope, remote.ledgerSeq, false)
         } catch (_: ClientNetworkUnavailable) {
             requireCurrent(scope.binding)
-            DiagnosticCashListScope(scope, null, true)
+            LedgerReadScope(scope, null, true)
         }
     }
 
-    suspend fun requireDiagnosticListScope(scope: DiagnosticCashListScope) = requireCurrent(scope.scope.binding)
+    suspend fun <T : Any> withCachedLedger(
+        expectedWorkspace: String?,
+        cached: suspend (workspace: String, ledgerSeq: String?, offline: Boolean) -> T?,
+        read: suspend (ClientLedgerRead) -> T,
+    ): T {
+        val scope = ledgerReadScope(expectedWorkspace)
+        val result = cached(scope.workspace, scope.ledgerSeq, scope.offline)
+        requireCurrent(scope.scope.binding)
+        return result ?: read(ledger(scope))
+    }
 
-    suspend fun ledger(scope: DiagnosticCashListScope): ClientLedgerRead {
+    private suspend fun ledger(scope: LedgerReadScope): ClientLedgerRead {
         val binding = scope.scope.binding
         val workspace = scope.workspace
         requireCurrent(binding)
         val remoteSeq = scope.ledgerSeq
         if (scope.offline || remoteSeq == null) return offlineLedger(binding, workspace)
         return try {
-            val index = store.indexedLedgerVersion(binding, workspace)
+            val index = store.indexedLedgerVersion(binding, workspace, remoteSeq)
             val state = if (index == null) store.ledgerState(binding, workspace) else null
             val generation = index?.generation ?: state?.generation
             val cachedSeq = index?.ledgerSeq ?: state?.ledger?.snapshot?.ledgerSeq
