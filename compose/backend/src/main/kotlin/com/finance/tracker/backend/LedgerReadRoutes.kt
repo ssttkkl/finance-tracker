@@ -34,7 +34,20 @@ internal fun Route.ledgerReadRoutes(service: LedgerReadService, principalKey: At
         if (page.workspace != request.workspaceId) throw AccessFailure(true)
         val token = bearerToken(call.request.headers[HttpHeaders.Authorization])
         val encoding = call.readPageEncoding()
-        val body = runInterruptible(Dispatchers.IO) { service.snapshotPage(token, request, page, encoding) }
+        val diagnosticId = if (System.getenv("FT_DIAGNOSTIC_ADJACENT_SNAPSHOT") == "1")
+            call.request.headers["x-ft-diagnostic-snapshot"]?.toIntOrNull()?.takeIf { it > 0 } else null
+        val body = runInterruptible(Dispatchers.IO) {
+            if (diagnosticId == null) service.snapshotPage(token, request, page, encoding)
+            else {
+                val timings = linkedMapOf<String, SnapshotReadTrace.Timing>()
+                val started = System.nanoTime()
+                val result = SnapshotReadTrace.capture(timings) { service.snapshotPage(token, request, page, encoding) }
+                val elapsed = System.nanoTime() - started
+                val values = timings.entries.joinToString(" ") { (stage, timing) -> "$stage=${timing.calls}:${timing.elapsedNs}" }
+                println("FT_SNAPSHOT_PHASES $diagnosticId $elapsed $values")
+                result
+            }
+        }
         call.respondReadPage(body)
     }
 
