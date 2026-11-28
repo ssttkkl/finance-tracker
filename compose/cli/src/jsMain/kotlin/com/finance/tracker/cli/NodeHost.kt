@@ -41,6 +41,7 @@ import com.finance.tracker.client.ClientHttpBody
 import com.finance.tracker.client.ClientHttpResponse
 import com.finance.tracker.client.ClientAccessOperations
 import com.finance.tracker.client.ClientLedgerState
+import com.finance.tracker.client.ClientLedgerCacheVersion
 import com.finance.tracker.client.ClientNetworkUnavailable
 import com.finance.tracker.client.ClientOperationFailure
 import com.finance.tracker.client.ClientSessionOperations
@@ -159,13 +160,11 @@ internal suspend fun defaultCashPage(
 ): CashListRead = withHost(server, false) { operations, store ->
     val bounds = nodeCalendar.bounds(null, null, null)
     val input = normalizeLocalCashLedgerQueryInput(CashFiltersDto(), bounds.timeZoneId) { _, _, _ -> bounds }
-    if (store.hasCachedFirstPage(expectedWorkspace)) {
-        val scope = operations.diagnosticListScope(expectedWorkspace)
-        val cached = store.cachedFirstPage(scope.workspace, scope.ledgerSeq, input, limit)
-        operations.requireDiagnosticListScope(scope)
-        if (cached != null) return@withHost cached.copy(offline = scope.offline)
-    }
-    val current = operations.ledger(expectedWorkspace)
+    val scope = operations.diagnosticListScope(expectedWorkspace)
+    val cached = store.cachedFirstPage(scope.workspace, scope.ledgerSeq, input, limit)
+    operations.requireDiagnosticListScope(scope)
+    if (cached != null) return@withHost cached.copy(offline = scope.offline)
+    val current = operations.ledger(scope)
     val snapshot = current.ledger.snapshot
     val query = LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, ::traceCashPhase)
     val first = query.cacheFirstPage(input)
@@ -392,21 +391,26 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     private fun ledgerStamp(slot: String): String? =
         (database.stateStamp("$slot.snapshot.manifest", true) as String?) ?: stateStamp(slot)
 
-    suspend fun hasCachedFirstPage(expectedWorkspace: String?): Boolean {
-        val current = session() ?: return false
-        val workspace = current.session.activeWorkspaceId ?: return false
-        return (expectedWorkspace == null || expectedWorkspace == workspace) &&
-            readLocalState { database.hasLedgerFirstPage(slot(current, workspace)) as Boolean }
+    private fun ledgerManifest(slot: String, workspace: String): dynamic = readLocalState {
+        val manifest = database.readLedgerManifest(slot)
+        if (manifest != null) check(manifest.workspace == workspace)
+        manifest
+    }
+
+    override suspend fun indexedLedgerVersion(session: ClientStoredSession, workspaceId: String): ClientLedgerCacheVersion? {
+        val slot = slot(session, workspaceId)
+        val manifest = ledgerManifest(slot, workspaceId) ?: return null
+        readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
+        return ClientLedgerCacheVersion(manifest.generation as String, manifest.ledgerSeq as String)
     }
 
     suspend fun cachedFirstPage(workspace: String, remoteSeq: String?, input: LocalCashLedgerQueryInput,
         limit: Int): CashListRead? {
         val current = session() ?: return null
         val slot = slot(current, workspace)
-        val manifest = readLocalState { database.readLedgerManifest(slot) } ?: return null
+        val manifest = ledgerManifest(slot, workspace) ?: return null
         val seq = manifest.ledgerSeq as String
         val rules = manifest.rules as String
-        if (manifest.workspace != workspace) throw ClientOperationFailure("local_state_unreadable")
         if (rules != CASH_RULES_VERSION || remoteSeq != null && seq != remoteSeq) return null
         val cached = try {
             val text = database.read("$slot.snapshot.first", "ledger_snapshot_first_payload") as String?
@@ -477,8 +481,12 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     override suspend fun saveLedger(session: ClientStoredSession, expectedGeneration: String?, ledger: ClientStoredLedger): Boolean {
         val workspace = ledger.snapshot.workspaceId
-        if (!sameState(session, session()) || ledgerState(session, workspace).generation != expectedGeneration) return false
-        writeLedgerSnapshot(slot(session, workspace), newReference(), ledger)
+        if (!sameState(session, session())) return false
+        val slot = slot(session, workspace)
+        val manifest = ledgerManifest(slot, workspace)
+        val generation = if (manifest == null) ledgerState(session, workspace).generation else manifest.generation as String
+        if (generation != expectedGeneration) return false
+        writeLedgerSnapshot(slot, newReference(), ledger)
         observedLedger = null
         return true
     }

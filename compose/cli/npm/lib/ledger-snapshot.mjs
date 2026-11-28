@@ -123,7 +123,6 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
     }
 
     return {
-        hasLedgerFirstPage(slot) { return exists.get(server, slot + '.snapshot.first') !== undefined; },
         readLedgerManifest,
         writeLedgerSnapshot(slot, meta, createCursor) {
             validateIdentity(meta);
