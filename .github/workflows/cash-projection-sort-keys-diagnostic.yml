@@ -1,0 +1,67 @@
+name: Cash query sort key diagnostic
+
+on:
+  push:
+    branches: [perf/compare-projection-sort-keys]
+
+permissions:
+  contents: read
+
+jobs:
+  cash-projection-sort-keys:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Verify exact sorting semantics and install both production bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cash-sort-key-report"
+          mkdir -p "$out"
+          git rev-parse HEAD > "$out/source.txt"
+          base_source=3facf24ea32cf86563b1094e1340aee4dc1787c7
+          domain=compose/business-domain/src/commonMain/kotlin/com/finance/tracker/business/domain/LocalCashProjections.kt
+          test "$(git diff --name-only "$base_source" HEAD -- compose/business-domain/src/commonMain compose/cli compose/client-operations/src/commonMain)" = "$domain"
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 \
+            :client-operations:jvmTest --tests '**.ProjectionSortKeyTest' \
+            :business-domain:jvmTest --tests '**.LocalCashLedgerQueryTest')
+          install_ft() {
+            local variant="$1" installation package
+            installation="$RUNNER_TEMP/cash-sort-${variant}"
+            mkdir -p "$installation"
+            (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :cli:stageNpm)
+            package=$(npm pack --pack-destination "$installation" "$GITHUB_WORKSPACE/compose/cli/build/npm" --silent)
+            sha256sum "$installation/$package" | cut -d' ' -f1 > "$out/npm-$variant.txt"
+            npm --prefix "$installation" install --no-audit --no-fund --ignore-scripts "$installation/$package"
+          }
+          install_ft candidate
+          trap 'git restore --worktree -- "$domain"' EXIT
+          git show "$base_source:$domain" > "$domain"
+          test "$(git diff --name-only)" = "$domain"
+          install_ft baseline
+          compiled="$RUNNER_TEMP/cash-sort-baseline/node_modules/finance-tracker-cli/lib/FinanceTracker-business-domain.mjs"
+          grep -Fn -B 2 -A 3 'buildLocalCashProjections$lambda_2' "$compiled" > "$out/selector-source.txt" || true
+          (cd compose && ./gradlew --stop)
+      - name: Compare only the same authenticated mixed cash list
+        run: node compose/client-operations/perf/diagnosis/compare-cash-projection-sort-keys.mjs "$RUNNER_TEMP/cash-sort-baseline" "$RUNNER_TEMP/cash-sort-candidate" "$RUNNER_TEMP/cash-sort-key-report/report.json"
+      - name: Retain aggregate resource evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cash-sort-keys
+          path: ${{ runner.temp }}/cash-sort-key-report
+          if-no-files-found: error
+          retention-days: 30

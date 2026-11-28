@@ -1,5 +1,6 @@
 package com.finance.tracker.business.domain
 
+import com.finance.tracker.business.contracts.LedgerCashTransactionFactDto
 import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import kotlin.time.Instant
 
@@ -14,8 +15,8 @@ internal fun buildLocalCashProjections(snapshot: LedgerSnapshotDto,
         { runCatching { formatPythonCashTimestamp(it) }.isSuccess }, ::pythonCashUpper)
     val projections = CashProjectionRules(values, ::localCashInstantText)
     val graph = CashRelationGraphRules(values, projections, { it as? Long }, String::toLong)
-    val rows = data.cashTransactions.filter { it.deletedAt == null }.sortedBy { it.id.toLong() }
-    val live = rows.map { it.id }.toSet()
+    val rows = activeProjectionRows(data.cashTransactions)
+    val live = rows.map { it.fact.id }.toSet()
     sample("ledger_live_facts", rows.size)
     fun touches(primary: String, secondary: String?, anchor: String, ids: Set<String>) =
         primary in ids || secondary in ids || anchor in ids
@@ -35,11 +36,11 @@ internal fun buildLocalCashProjections(snapshot: LedgerSnapshotDto,
     }
     val bindings = data.cashSourceBindings.groupBy { it.transactionId }
     sample("ledger_fact_dependencies", data.cashSourceBindings.size)
-    val facts = rows.map { row ->
+    val facts = rows.map { (row, id) ->
         val key = cashSourceOrderKey(row.sourceType, row.recordId, bindings[row.id].orEmpty().map {
             listOf(it.sourceType, it.sourceScopeKind, it.sourceScopeKey, it.identityKind, it.identityKey)
         }, row.recordOrigin, row.manualTransferId, row.amount?.let { parseSourceAccountAmount(it).signum })
-        CashProjectionFact.create(values, row.id.toLong(), row.accountId?.toLong(),
+        CashProjectionFact.create(values, id ?: row.id.toLong(), row.accountId?.toLong(),
             row.occurredAt?.let { parsePythonCashTimestamp(it) }, row.amount, row.currency, row.counterparty,
             row.categoryId, row.note, row.sourceType, row.recordId, fundingByParent[row.id], row.cashGranularity,
             row.state, parsePythonCashTimestamp(row.createdAt), row.id in attention, row.recordType, row.recordSubtype,
@@ -79,4 +80,19 @@ internal fun buildLocalCashProjections(snapshot: LedgerSnapshotDto,
     }
     sample("ledger_relation_closure", resolved.size)
     return projections.build(facts, resolved).also { sample("ledger_projections", it.projections.size) }
+}
+
+private data class ActiveProjectionRow(val fact: LedgerCashTransactionFactDto, val id: Long?)
+
+private fun activeProjectionRows(transactions: List<LedgerCashTransactionFactDto>): List<ActiveProjectionRow> {
+    val live = transactions.filter { it.deletedAt == null }
+    val keyed = ArrayList<ActiveProjectionRow>(live.size)
+    for (row in live) {
+        // Malformed inputs follow the original traversal and error order, including a single invalid row.
+        val id = row.id.toLongOrNull()
+            ?: return live.sortedBy { it.id.toLong() }.map { ActiveProjectionRow(it, null) }
+        keyed.add(ActiveProjectionRow(row, id))
+    }
+    keyed.sortBy { it.id }
+    return keyed
 }
