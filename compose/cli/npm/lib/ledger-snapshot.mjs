@@ -1,0 +1,193 @@
+import { createHash, randomBytes } from 'node:crypto';
+
+const blockBytes = 128 * 1024;
+const envelopeBytes = 28;
+const wrappedBytes = 60;
+const manifestSlot = slot => slot + '.snapshot.manifest';
+const blocksPrefix = slot => slot + '.snapshot.blocks.';
+const blockSlot = (slot, generation, index) => blocksPrefix(slot) + generation + '.' + index;
+
+function integrity(cause) {
+    return new Error('Ledger snapshot integrity check failed', { cause });
+}
+
+function snapshotHash(slot, meta) {
+    return createHash('sha256').update(JSON.stringify([
+        'ft-ledger-snapshot-v1', slot, meta.generation, meta.workspace, meta.ledgerSeq, meta.rules,
+    ]));
+}
+
+function releaseSqliteBlob(bytes) {
+    // Each BLOB returned by node:sqlite owns its ArrayBuffer.
+    if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) bytes.buffer.transfer(0);
+}
+
+function validateIdentity(meta) {
+    if (typeof meta?.generation !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(meta.generation) ||
+        typeof meta.workspace !== 'string' || !meta.workspace ||
+        typeof meta.ledgerSeq !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(meta.ledgerSeq) ||
+        typeof meta.rules !== 'string' || !meta.rules) throw integrity();
+}
+
+export function ledgerSnapshots({ database, server, key, aad, seal, open, generatedStateText, trace }) {
+    const put = database.prepare('INSERT OR REPLACE INTO client_state VALUES (?, ?, ?, ?)');
+    const remove = database.prepare('DELETE FROM client_state WHERE server = ? AND slot = ?');
+    const removeRange = database.prepare('DELETE FROM client_state WHERE server = ? AND slot >= ? AND slot < ?');
+    const countRange = database.prepare('SELECT count(*) AS count FROM client_state WHERE server = ? AND slot >= ? AND slot < ?');
+    const read = database.prepare(`SELECT wrapped_key, payload FROM client_state
+        WHERE server = ? AND slot = ? AND length(wrapped_key) = ? AND length(payload) BETWEEN ? AND ?`);
+    const exists = database.prepare('SELECT 1 FROM client_state WHERE server = ? AND slot = ?');
+    const upper = prefix => prefix.slice(0, -1) + '/';
+
+    function write(slot, bytes, digest) {
+        const associated = aad(slot);
+        // Each block and the manifest have independent keys and associated data.
+        const dataKey = randomBytes(32);
+        try {
+            const wrapped = seal(key, associated, dataKey);
+            const payload = seal(dataKey, associated, bytes);
+            put.run(server, slot, wrapped, payload);
+            if (digest) digest.update(wrapped).update(payload);
+        } finally {
+            dataKey.fill(0);
+        }
+    }
+
+    function decrypt(slot, row) {
+        const associated = aad(slot);
+        const dataKey = open(key, associated, row.wrapped_key);
+        try {
+            return open(dataKey, associated, row.payload);
+        } finally {
+            dataKey.fill(0);
+        }
+    }
+
+    function readLedgerManifest(slot) {
+        const name = manifestSlot(slot);
+        const row = read.get(server, name, wrappedBytes, envelopeBytes, 8192 + envelopeBytes);
+        if (!row) {
+            const prefix = blocksPrefix(slot);
+            if (exists.get(server, name) || countRange.get(server, prefix, upper(prefix)).count !== 0) throw integrity();
+            return null;
+        }
+        try {
+            const text = decrypt(name, row);
+            try {
+                const manifest = JSON.parse(text.toString('utf8'));
+                validateIdentity(manifest);
+                if (manifest.format !== 1 || !Number.isSafeInteger(manifest.bytes) ||
+                    manifest.bytes <= 0 || manifest.bytes > 0x7fffffff ||
+                    manifest.blocks !== Math.ceil(manifest.bytes / blockBytes) ||
+                    typeof manifest.digest !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.digest)) throw integrity();
+                return manifest;
+            } finally {
+                text.fill(0);
+            }
+        } catch (error) {
+            throw integrity(error);
+        } finally {
+            releaseSqliteBlob(row.payload);
+            releaseSqliteBlob(row.wrapped_key);
+        }
+    }
+
+    function walk(slot, manifest, consume) {
+        const prefix = blocksPrefix(slot);
+        if (countRange.get(server, prefix, upper(prefix)).count !== manifest.blocks) throw integrity();
+        const digest = snapshotHash(slot, manifest);
+        const observed = process.env.FT_DIAGNOSTIC_CASH_PHASES;
+        for (let index = 0; index < manifest.blocks; index++) {
+            const name = blockSlot(slot, manifest.generation, index);
+            const size = Math.min(blockBytes, manifest.bytes - index * blockBytes) + envelopeBytes;
+            const row = read.get(server, name, wrappedBytes, size, size);
+            if (!row) throw integrity();
+            try {
+                digest.update(row.wrapped_key).update(row.payload);
+                if (observed && index % 32 === 0) trace('ledger_snapshot_block_loaded', size + wrappedBytes);
+                if (consume) {
+                    const plaintext = decrypt(name, row);
+                    try { consume(plaintext); }
+                    finally { plaintext.fill(0); }
+                }
+            } catch (error) {
+                throw integrity(error);
+            } finally {
+                releaseSqliteBlob(row.payload);
+                releaseSqliteBlob(row.wrapped_key);
+            }
+        }
+        if (digest.digest('hex') !== manifest.digest) throw integrity();
+        trace('ledger_snapshot_verified', manifest.bytes + manifest.blocks * (wrappedBytes + envelopeBytes));
+    }
+
+    return {
+        readLedgerManifest,
+        writeLedgerSnapshot(slot, meta, createCursor) {
+            validateIdentity(meta);
+            database.exec('SAVEPOINT write_ledger_snapshot');
+            const buffer = Buffer.allocUnsafe(blockBytes);
+            try {
+                const prefix = blocksPrefix(slot);
+                removeRange.run(server, prefix, upper(prefix));
+                const digest = snapshotHash(slot, meta);
+                let count = 0;
+                let bytes = 0;
+                let used = 0;
+                for (const part of generatedStateText(createCursor)) {
+                    const encoded = Buffer.from(part, 'utf8');
+                    try {
+                        for (let offset = 0; offset < encoded.length;) {
+                            const length = Math.min(buffer.length - used, encoded.length - offset);
+                            encoded.copy(buffer, used, offset, offset + length);
+                            offset += length;
+                            used += length;
+                            bytes += length;
+                            if (used === blockBytes) {
+                                write(blockSlot(slot, meta.generation, count++), buffer, digest);
+                                used = 0;
+                            }
+                        }
+                    } finally {
+                        encoded.fill(0);
+                    }
+                }
+                if (bytes <= 0 || bytes > 0x7fffffff) throw integrity();
+                if (used > 0) write(blockSlot(slot, meta.generation, count++), buffer.subarray(0, used), digest);
+                const manifest = Buffer.from(JSON.stringify({ ...meta, format: 1, blocks: count, bytes, digest: digest.digest('hex') }));
+                try {
+                    if (manifest.length > 8192) throw integrity();
+                    write(manifestSlot(slot), manifest);
+                } finally {
+                    manifest.fill(0);
+                }
+                remove.run(server, slot);
+                remove.run(server, slot + '.snapshot.first');
+                database.exec('RELEASE write_ledger_snapshot');
+                trace('ledger_snapshot_written', bytes + count * (wrappedBytes + envelopeBytes));
+            } catch (error) {
+                if (database.isTransaction) {
+                    try { database.exec('ROLLBACK TO write_ledger_snapshot; RELEASE write_ledger_snapshot'); }
+                    catch (rollback) {
+                        database.exec('ROLLBACK');
+                        throw new AggregateError([error, rollback], 'Ledger snapshot rollback failed');
+                    }
+                }
+                throw error;
+            } finally {
+                buffer.fill(0);
+            }
+        },
+        verifyLedgerSnapshot(slot, manifest) {
+            trace('ledger_snapshot_verify_start');
+            walk(slot, manifest, null);
+        },
+        readLedgerSnapshot(slot, manifest) {
+            const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+            let text = '';
+            walk(slot, manifest, chunk => { text += decoder.decode(chunk, { stream: true }); });
+            trace('ledger_snapshot_decrypted', manifest.bytes);
+            return text + decoder.decode();
+        },
+    };
+}

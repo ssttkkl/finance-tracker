@@ -114,12 +114,17 @@ internal suspend fun cash(action: String?, args: List<String>): TerminalResult {
             filters(options), options["--timezone"], options["--cursor"], startIndex, expectedSeq, limit)
         return listResult(value.page, value.workspace, value.ledgerSeq, value.syncedAt, value.offline)
     }
+    val zone = options["--timezone"]
+    if (action == "list" && startIndex == null && expectedSeq == null && options["--cursor"] == null &&
+        limit in 1..50 && (zone == null || zone == "UTC") && filters(options) == CashFiltersDto()) {
+        val value = defaultCashPage(options["--server"], options["--workspace"], limit)
+        return listResult(value.page, value.workspace, value.ledgerSeq, value.syncedAt, value.offline)
+    }
     return withClient(options["--server"]) { client ->
         val read = client.ledger(options["--workspace"])
         traceCashPhase("ledger_graph_start")
         val cash = CashLedgerOperations(read.ledger.snapshot, nodeCalendar, ::traceCashPhase)
         val filter = filters(options)
-        val zone = options["--timezone"]
         when (action) {
             "list" -> {
                 val page = cash.page(filter, zone, options["--cursor"], startIndex, expectedSeq, limit)

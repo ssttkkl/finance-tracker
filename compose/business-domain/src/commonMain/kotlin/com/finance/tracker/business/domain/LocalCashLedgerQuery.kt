@@ -1,6 +1,7 @@
 package com.finance.tracker.business.domain
 
 import com.finance.tracker.business.contracts.*
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -13,6 +14,23 @@ class LocalCashLedgerQueryInput internal constructor(filters: Map<String, String
     val filters: Map<String, String?> get() = normalizedFilters.toMap()
     internal val minimum = normalizedFilters["amount_min"]?.let(LedgerArithmeticValue::fromCanonical)
     internal val maximum = normalizedFilters["amount_max"]?.let(LedgerArithmeticValue::fromCanonical)
+}
+
+@Serializable
+data class CachedCashFirstPage(
+    val page: CashPageDto,
+    val positions: List<String>,
+) {
+    fun firstPage(workspace: String, input: LocalCashLedgerQueryInput, limit: Int): CashPageDto {
+        val count = checkNotNull(page.totalCount)
+        check(count >= 0 && positions.size == minOf(count, 50) && page.items.size == positions.size)
+        check(page.filters == input.normalizedFilters && limit in 1..50)
+        val items = page.items.take(limit)
+        val next = if (limit < count) CashLedgerCursorScope(workspace, page.projectionVersion, input.normalizedFilters)
+            .encode(Instant.parse(positions[limit - 1]), items.last().projectionId) else null
+        return page.copy(items = items, nextCursor = next, pageSize = limit, startIndex = null,
+            totalCount = null, itemsBefore = null, itemsAfter = null, monthPositions = emptyList())
+    }
 }
 
 /** One committed snapshot; filtering, counts and pagination cannot observe different captures. */
@@ -147,7 +165,19 @@ class LocalCashLedgerQuery(snapshot: LedgerSnapshotDto, private val monthAt: (In
     }
 
     fun page(input: LocalCashLedgerQueryInput, cursor: String? = null, startIndex: Int? = null,
-        expectedLedgerSeq: Long? = null, limit: Int = 20): CashPageDto {
+        expectedLedgerSeq: Long? = null, limit: Int = 20): CashPageDto =
+        selectPage(input, cursor, startIndex, expectedLedgerSeq, limit)
+
+    fun cacheFirstPage(input: LocalCashLedgerQueryInput): CachedCashFirstPage {
+        var positions = emptyList<String>()
+        val page = selectPage(input, null, 0, null, 50) { items ->
+            positions = items.map { it.projection.sortAt.toString() }
+        }
+        return CachedCashFirstPage(page.copy(monthPositions = emptyList()), positions)
+    }
+
+    private fun selectPage(input: LocalCashLedgerQueryInput, cursor: String?, startIndex: Int?,
+        expectedLedgerSeq: Long?, limit: Int, capture: ((List<LocalCashLedgerEntry>) -> Unit)? = null): CashPageDto {
         if (limit !in 1..50) throw CashProjectionDomainFailure("invalid_filter")
         if (startIndex != null && (startIndex < 0 || cursor != null) ||
             expectedLedgerSeq != null && (startIndex == null || expectedLedgerSeq < 0)) throw CashProjectionDomainFailure("invalid_cursor")
@@ -182,6 +212,7 @@ class LocalCashLedgerQuery(snapshot: LedgerSnapshotDto, private val monthAt: (In
         }
         val monthly = summaries?.result()
         sample("ledger_scan_ready", filteredCount)
+        capture?.invoke(items)
         val rendered = items.map(renderer::render)
         sample("ledger_items_ready", rendered.size)
         return CashPageDto(version, items = rendered,

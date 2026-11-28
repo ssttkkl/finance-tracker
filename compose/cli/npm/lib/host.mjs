@@ -1,3 +1,4 @@
+import { ledgerSnapshots } from './ledger-snapshot.mjs';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, mkdtempSync, lstatSync, fstatSync, closeSync, openSync, readSync, readFileSync, writeSync, fsyncSync, readdirSync, rmSync, constants } from 'node:fs';
 import { homedir } from 'node:os';
@@ -537,7 +538,15 @@ export function openStore(origin, createKey) {
                 dataKey.fill(0);
             }
         };
+        let snapshots;
+        const snapshotStore = () => snapshots ??= ledgerSnapshots({
+            database, server, key, aad, seal, open, generatedStateText, trace: traceCashPhase,
+        });
         return {
+            readLedgerManifest(slot) { return snapshotStore().readLedgerManifest(slot); },
+            writeLedgerSnapshot(slot, meta, cursor) { snapshotStore().writeLedgerSnapshot(slot, meta, cursor); },
+            verifyLedgerSnapshot(slot, manifest) { snapshotStore().verifyLedgerSnapshot(slot, manifest); },
+            readLedgerSnapshot(slot, manifest) { return snapshotStore().readLedgerSnapshot(slot, manifest); },
             openImportWorkset(batch) {
                 return worksets.open(batch);
             },

@@ -67,6 +67,7 @@ class LocalCashLedgerQueryTest {
         assertEquals(1L, cached.pending)
         for (limit in listOf(1, 2, 4, 20, 50)) {
             assertEquals(live.page(default, limit = limit), readDiagnosticCashFirstPage(directory, cached, read, default, limit))
+            assertEquals(live.page(default, limit = limit), live.cacheFirstPage(default).firstPage(directory.workspace, default, limit))
         }
         assertNull(readDiagnosticCashFirstPage(directory, cached, read, input(mapOf("counterparty" to "Cafe")), 1))
         assertNull(readDiagnosticCashFirstPage(directory, cached, read, input(mapOf("timezone" to "Asia/Tokyo")), 1))

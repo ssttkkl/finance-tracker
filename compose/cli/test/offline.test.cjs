@@ -136,7 +136,7 @@ test('installed ft restores the original snapshot in a new process when disconne
         assert.equal(cached.status, 0);
         assert.deepEqual(cached.value, online);
         assert.equal(downloads, 1);
-        assert.equal(readFileSync(readCount, 'utf8'), '1');
+        assert.equal(readFileSync(readCount, 'utf8'), '0');
         const disk = readFileSync(join(state, 'client.sqlite'));
         for (const secret of ['synthetic-token', 'person@example.test', '合成-交易号']) assert.equal(disk.includes(secret), false);
 
