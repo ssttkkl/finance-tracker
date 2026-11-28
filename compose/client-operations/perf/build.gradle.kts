@@ -31,8 +31,8 @@ kotlin {
 tasks.register<Sync>("stageBenchmark") {
     from(tasks.named("compileProductionExecutableKotlinJs"))
     from(rootProject.file("cli/npm/lib")) {
-        include("host.mjs")
-        rename("host.mjs", "production-host.mjs")
+        include("*.mjs")
+        rename("host[.]mjs", "production-host.mjs")
     }
     from("regular-cli-host.mjs") { rename("regular-cli-host.mjs", "host.mjs") }
     from("regular-host.mjs")

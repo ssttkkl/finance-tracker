@@ -47,12 +47,14 @@ jobs:
           } > "$output/source.txt"
           (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :client-operations-perf:stageBenchmark)
           cp -a "$staging" "$current"
+          node --input-type=module -e 'await import(process.argv[1])' "$current/host.mjs"
           trap 'git restore --worktree -- "$calendar"' EXIT
           git show "$legacy_formula:$calendar" > "$calendar"
           test "$(git diff --name-only)" = "$calendar"
           test "$(git hash-object "$calendar")" = "$(git rev-parse "$legacy_formula:$calendar")"
           (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :client-operations-perf:stageBenchmark)
           cp -a "$staging" "$legacy"
+          node --input-type=module -e 'await import(process.argv[1])' "$legacy/host.mjs"
           (cd compose && ./gradlew --stop)
           for arm in current legacy; do
             (cd "$RUNNER_TEMP/cash-${arm}-bundle" && find . -type f -name '*.mjs' -print0 | sort -z | xargs -0 sha256sum) > "$output/${arm}-bundle.sha256"
