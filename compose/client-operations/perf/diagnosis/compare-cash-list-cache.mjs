@@ -18,7 +18,8 @@ const installed = await import(pathToFileURL(resolve(installDir, 'node_modules/f
 const ft = resolve(installDir, 'node_modules/.bin/ft');
 const atScale = process.env.FT_DIAGNOSTIC_SCALE === '1';
 const columnsOnly = process.env.FT_DIAGNOSTIC_COLUMNS_ONLY === '1';
-assert(!(atScale && columnsOnly), 'Column profiling uses only the small fixture');
+const scopedOnly = process.env.FT_DIAGNOSTIC_COLUMN_SCOPE_COMPARE === '1';
+assert([atScale, columnsOnly, scopedOnly].filter(Boolean).length <= 1, 'Select one synthetic fixture diagnostic');
 const old = atScale ? cashListScaleFixture() : cashListFixture();
 const email = 'cash-phase@example.invalid';
 const token = 'synthetic-offline-fixture';
@@ -334,10 +335,60 @@ try {
         reportData.checks.sameDirectory = true;
     }
 
+    async function compareColumnScope() {
+        reportData.fixturePlainBytes = writeLedger(offline, old);
+        const first = await run('scope-first-base', offline, null, [], undefined, false);
+        const built = await run('scope-build', offline, 'build', []);
+        parity(first.value, built.value);
+        assert(built.entry.ciphertextBytesWritten > 0 && first.value.page.next_cursor);
+        const directory = directoryWitness(offline);
+        const cases = [
+            ['first', [], null],
+            ['keyword-next', ['--keyword', 'orchard', '--start-index', '20'], 171],
+            ['cursor-next', ['--cursor', first.value.page.next_cursor], null],
+            ['indexed-first', ['--start-index', '0'], 512],
+        ];
+        for (const [name, options, count] of cases) {
+            const base = options.length ? await run('scope-' + name + '-original', offline, null, options, undefined, false) : first;
+            assert.equal(base.value.page.total_count ?? null, count);
+            const series = ['first', 'keyword-next'].includes(name) ? [false, true, true, false, false, true] : [false, true];
+            for (const [index, scoped] of series.entries()) {
+                const exact = await run('scope-' + name + '-' + (index + 1), offline, 'strict', options, undefined, false, {
+                    FT_DIAGNOSTIC_COLUMN_SCOPE: scoped ? '1' : '0',
+                });
+                parity(base.value, exact.value);
+                exact.entry.columnScope = scoped ? 'scoped' : 'inlined';
+            }
+        }
+        reportData.blockBoundaries = {};
+        for (const [name, flag] of [['inlined', '0'], ['scoped', '1']]) {
+            const sample = await run('scope-heap-' + name, offline, 'strict', [], undefined, true, {
+                FT_DIAGNOSTIC_COLUMN_EVIDENCE: join(root, 'scope-heap-' + name + '.jsonl'),
+                FT_DIAGNOSTIC_COLUMN_HEAP_DIR: root,
+                FT_DIAGNOSTIC_COLUMN_SCOPE: flag,
+            });
+            parity(first.value, sample.value);
+            assert(sample.entry.hit && sample.entry.sourceStreamReads === 1 && sample.entry.columnBytes === 216760);
+            const before = summarizeHeap(join(root, 'diagnostic_column_block_before.heapsnapshot'));
+            const loaded = summarizeHeap(join(root, 'diagnostic_column_block_loaded.heapsnapshot'));
+            reportData.blockBoundaries[name] = { before, loaded };
+            if (before && loaded) {
+                assert(before.locations === 20 && loaded.locations === 20);
+                assert(loaded.rows >= 32, 'Heap decoder must identify the loaded 32-row block');
+            }
+        }
+        assert(directoryWitness(offline) === directory, 'The scope comparison must not rebuild the directory');
+        reportData.checks.fullPageExactAmountCountAndCursorParity = true;
+        reportData.checks.originalArchiveStillAuthenticated = true;
+        reportData.checks.sameDirectory = true;
+    }
+
     if (atScale) {
         await measureScale();
     } else if (columnsOnly) {
         await measureColumns();
+    } else if (scopedOnly) {
+        await compareColumnScope();
     } else {
         reportData.fixturePlainBytes = writeLedger(offline, old);
         const first = await run('first-cold-base', offline, null, []);
@@ -447,7 +498,13 @@ try {
         reportData.checks.transferAndScopeParity = true;
     }
 } finally {
-    writeFileSync(report, JSON.stringify(reportData, null, 2));
-    await new Promise(resolve => api.close(resolve));
-    rmSync(root, { recursive: true, force: true });
+    try {
+        writeFileSync(report, JSON.stringify(reportData, null, 2));
+    } finally {
+        try {
+            await new Promise(resolve => api.close(resolve));
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    }
 }

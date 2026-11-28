@@ -43,7 +43,7 @@ jobs:
           package=$(npm pack --pack-destination "$installed" ./compose/cli/build/npm --silent)
           sha256sum "$installed/$package" | cut -d' ' -f1 > "$out/npm-sha256.txt"
           npm --prefix "$installed" install --no-audit --no-fund --ignore-scripts "$installed/$package"
-          FT_DIAGNOSTIC_COLUMNS_ONLY=1 node compose/client-operations/perf/diagnosis/compare-cash-list-cache.mjs "$installed" "$out/results.json"
+          FT_DIAGNOSTIC_COLUMN_SCOPE_COMPARE=1 node compose/client-operations/perf/diagnosis/compare-cash-list-cache.mjs "$installed" "$out/results.json"
       - name: Upload only synthetic measurements and boolean checks
         if: always()
         uses: actions/upload-artifact@v4

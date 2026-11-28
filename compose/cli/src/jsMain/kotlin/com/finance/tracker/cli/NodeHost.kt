@@ -160,7 +160,8 @@ internal suspend fun diagnosticCashPage(
         val hit = store.diagnosticListRead(scope.workspace, scope.ledgerSeq, mode == "strict") { header, read ->
             val probe = if (process.env.FT_DIAGNOSTIC_COLUMN_EVIDENCE != null) NodeHost::traceCashColumn else null
             readDiagnosticCashList(header.directory, read, nodeCalendar::monthAt, input(), cursor, startIndex, expectedSeq, limit,
-                columnProbe = probe, splitDecode = process.env.FT_DIAGNOSTIC_COLUMN_SPLIT == "1") { traceCashPhase(it) }
+                columnProbe = probe, splitDecode = process.env.FT_DIAGNOSTIC_COLUMN_SPLIT == "1",
+                scopeColumn = process.env.FT_DIAGNOSTIC_COLUMN_SCOPE == "1") { traceCashPhase(it) }
         }
         operations.requireDiagnosticListScope(scope)
         if (hit != null) return@withHost DiagnosticCashPage(scope.workspace, hit.first.directory.ledgerSeq,

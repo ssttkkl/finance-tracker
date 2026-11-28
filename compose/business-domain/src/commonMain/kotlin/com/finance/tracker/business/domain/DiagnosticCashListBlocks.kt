@@ -104,6 +104,22 @@ internal class DiagnosticColumnTimings {
 
 private data class CashListLocation(val block: Int, val offset: Int, val id: String, val sortAt: Instant)
 
+private inline fun visitColumnRows(
+    readRows: () -> List<DiagnosticCashListRow>,
+    loaded: () -> Unit,
+    visit: (Int, DiagnosticCashListRow) -> Unit,
+) {
+    val rows = readRows()
+    loaded()
+    for ((offset, row) in rows.withIndex()) visit(offset, row)
+}
+
+private fun visitColumnRowsScoped(
+    readRows: () -> List<DiagnosticCashListRow>,
+    loaded: () -> Unit,
+    visit: (Int, DiagnosticCashListRow) -> Unit,
+) = visitColumnRows(readRows, loaded, visit)
+
 fun readDiagnosticCashList(
     directory: DiagnosticCashListDirectory,
     read: (Int, Boolean) -> String,
@@ -115,6 +131,7 @@ fun readDiagnosticCashList(
     limit: Int,
     columnProbe: ((String, Double, Int) -> Unit)? = null,
     splitDecode: Boolean = false,
+    scopeColumn: Boolean = false,
     sample: (String) -> Unit = {},
 ): CashPageDto {
     val version = directory.ledgerSeq.toLong()
@@ -136,20 +153,22 @@ fun readDiagnosticCashList(
     sample("diagnostic_column_scan_start")
     repeat(directory.blocks) { block ->
         if (timings != null && block == 8) sample("diagnostic_column_block_before")
-        val text = read(block, false)
-        val rows = when {
-            timings == null -> Json.decodeFromString<List<DiagnosticCashListRow>>(text)
-            splitDecode -> {
-                val tree = timings.measure(ColumnStep.JSON_TREE) { Json.parseToJsonElement(text) }
-                timings.measure(ColumnStep.ROWS_FROM_TREE) { Json.decodeFromJsonElement<List<DiagnosticCashListRow>>(tree) }
+        val readRows = {
+            val text = read(block, false)
+            when {
+                timings == null -> Json.decodeFromString<List<DiagnosticCashListRow>>(text)
+                splitDecode -> {
+                    val tree = timings.measure(ColumnStep.JSON_TREE) { Json.parseToJsonElement(text) }
+                    timings.measure(ColumnStep.ROWS_FROM_TREE) { Json.decodeFromJsonElement<List<DiagnosticCashListRow>>(tree) }
+                }
+                else -> timings.measure(ColumnStep.DIRECT_DECODE) { Json.decodeFromString<List<DiagnosticCashListRow>>(text) }
             }
-            else -> timings.measure(ColumnStep.DIRECT_DECODE) { Json.decodeFromString<List<DiagnosticCashListRow>>(text) }
         }
-        if (timings != null && block == 8) sample("diagnostic_column_block_loaded")
-        for ((offset, row) in rows.withIndex()) {
+        val loaded: () -> Unit = { if (timings != null && block == 8) sample("diagnostic_column_block_loaded") }
+        val visit: (Int, DiagnosticCashListRow) -> Unit = visit@{ offset, row ->
             val accepted = if (timings == null) row.accepts(input)
                 else timings.measure(ColumnStep.FILTER) { row.accepts(input, timings) }
-            if (!accepted) continue
+            if (!accepted) return@visit
             fun addMonth() {
                 summaries?.addAmount(row.occurred?.instant(), row.economicType, row.currency,
                     row.statisticsEligible, row.pending.toLong()) {
@@ -160,12 +179,14 @@ fun readDiagnosticCashList(
             else addMonth()
             if (summaries == null && row.pending > 0) pending++
             val index = filtered++
-            if (hasNext) continue
+            if (hasNext) return@visit
             val order = row.sortAt.instant()
             val inPage = if (startIndex != null) index >= startIndex else position == null || position.isAfter(order, row.id)
-            if (!inPage) continue
+            if (!inPage) return@visit
             if (selected.size < limit) selected.add(CashListLocation(block, offset, row.id, order)) else hasNext = true
         }
+        if (scopeColumn) visitColumnRowsScoped(readRows, loaded, visit)
+        else visitColumnRows(readRows, loaded, visit)
     }
     if (timings != null) timings.report(checkNotNull(columnProbe))
     sample("diagnostic_column_scan_ready")
