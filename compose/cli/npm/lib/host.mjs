@@ -1,4 +1,5 @@
 import { ledgerSnapshots } from './ledger-snapshot.mjs';
+import { snapshotSaveMark, snapshotSaveText } from './snapshot-save-diagnostic.mjs';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, mkdtempSync, lstatSync, fstatSync, closeSync, openSync, readSync, readFileSync, writeSync, fsyncSync, readdirSync, rmSync, constants } from 'node:fs';
 import { homedir } from 'node:os';
@@ -236,6 +237,7 @@ export function traceCashColumn(phase, ms, count) {
 }
 
 export function traceCashPhase(phase, count = null) {
+    snapshotSaveMark(phase);
     const destination = process.env.FT_DIAGNOSTIC_CASH_PHASES;
     if (!destination) return;
     const timeMs = performance.now();
@@ -544,7 +546,8 @@ export function openStore(origin, createKey) {
         };
         let snapshots;
         const snapshotStore = () => snapshots ??= ledgerSnapshots({
-            database, server, key, aad, seal, open, generatedStateText, trace: traceCashPhase,
+            database, server, key, aad, seal, open, trace: traceCashPhase,
+            generatedStateText: (cursor) => snapshotSaveText(generatedStateText, cursor),
         });
         return {
             readLedgerManifest(slot) { return snapshotStore().readLedgerManifest(slot); },

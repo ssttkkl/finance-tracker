@@ -1,0 +1,49 @@
+name: Snapshot save encoding diagnostic
+
+on:
+  push:
+    branches: [perf/snapshot-save-controls]
+
+permissions:
+  contents: read
+
+jobs:
+  one-snapshot-save-control:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install one pinned CLI package and server
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/snapshot-save-artifacts"
+          installed="$RUNNER_TEMP/snapshot-save-install"
+          mkdir -p "$out" "$installed"
+          git rev-parse HEAD > "$out/source.txt"
+          node --test compose/client-operations/perf/diagnosis/snapshot-save-stream.test.mjs
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :cli:stageNpm && ./gradlew --stop)
+          package=$(npm pack --pack-destination "$installed" "$GITHUB_WORKSPACE/compose/cli/build/npm" --silent)
+          sha256sum "$installed/$package" | cut -d' ' -f1 > "$out/package-sha256.txt"
+          npm --prefix "$installed" install --no-audit --no-fund --ignore-scripts "$installed/$package"
+      - name: Compare only the save window of the seeded 3,000-row snapshot
+        run: node compose/client-operations/perf/diagnosis/compare-snapshot-row-decoding.mjs "$RUNNER_TEMP/snapshot-save-install/node_modules/.bin/ft" "$RUNNER_TEMP/snapshot-save-artifacts/report.json" save
+      - name: Keep only counts, fingerprints and memory observations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshot-save-control
+          path: ${{ runner.temp }}/snapshot-save-artifacts
+          if-no-files-found: error
+          retention-days: 30

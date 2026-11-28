@@ -136,7 +136,9 @@ private suspend fun <T> withHost(
     (database.error as String?)?.let { throw ClientOperationFailure(it) }
 
     val store = NodeSessionStore(database)
-    val operations = ClientSessionOperations(nodeTransport(origin), store, ::encodeUrlComponent, { Date().toISOString() })
+    val operations = ClientSessionOperations(nodeTransport(origin), store, ::encodeUrlComponent, {
+        if (process.env.FT_DIAGNOSTIC_SNAPSHOT_SAVE != null) "2026-01-01T00:00:00.000Z" else Date().toISOString()
+    })
     operations.useDirectSnapshotRows = process.env.FT_DIAGNOSTIC_DIRECT_SNAPSHOT_ROWS == "1"
     if (process.env.FT_DIAGNOSTIC_CASH_PHASES != null) {
         operations.snapshotLoadDiagnostic = { stage, count -> traceCashPhase(stage, count) }
@@ -485,13 +487,15 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     }
 
     override suspend fun saveLedger(session: ClientStoredSession, expectedGeneration: String?, ledger: ClientStoredLedger): Boolean {
+        traceCashPhase("diagnostic_snapshot_save_begin")
         val workspace = ledger.snapshot.workspaceId
         if (!sameState(session, session())) return false
         val slot = slot(session, workspace)
         val manifest = ledgerManifest(slot, workspace)
         val generation = if (manifest == null) ledgerState(session, workspace).generation else manifest.generation as String
         if (generation != expectedGeneration) return false
-        writeLedgerSnapshot(slot, newReference(), ledger)
+        val nextGeneration = if (process.env.FT_DIAGNOSTIC_SNAPSHOT_SAVE != null) "snapshot-save-control" else newReference()
+        writeLedgerSnapshot(slot, nextGeneration, ledger)
         observedLedger = null
         return true
     }
