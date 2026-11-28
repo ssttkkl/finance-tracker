@@ -60,6 +60,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -601,27 +602,27 @@ internal fun LedgerAssistantScreen(
                     }
                 }
 
-                if (currentMessages.isNotEmpty()) {
-                    Text(
-                        localizedText("assistant_accuracy_notice"),
-                        Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    )
+                Column(Modifier.fillMaxWidth().assistantComposerKeyboardPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    SnackbarHost(copyNotices, Modifier.testTag("assistant.copy-notice")) { notice ->
+                        Snackbar(notice, Modifier.padding(bottom = 8.dp))
+                    }
+                    if (currentMessages.isNotEmpty()) {
+                        Text(
+                            localizedText("assistant_accuracy_notice"),
+                            Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
+                    AssistantComposer(input, { input = it }, canSend && input.isNotBlank(), false, sizeClass, ::send)
                 }
-                AssistantComposer(input, { input = it }, canSend && input.isNotBlank(), false, sizeClass, ::send)
             }
             if (ui?.busy == true && !awaitingReply && !hasPreview) CircularProgressIndicator(Modifier.padding(8.dp).testTag("assistant.loading"))
             if (ui == null || ui.failed) StateMessage(localizedText("assistant_unavailable"), isError = true) {
                 if (ui != null && !ui.ready) TextButton(onClick = ui::load) { Text(localizedText("assistant_retry")) }
             }
         }
-        SnackbarHost(
-            copyNotices,
-            Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp, vertical = 8.dp)
-                .testTag("assistant.copy-notice"),
-        )
     }
     toolSheet?.let { selection ->
         AssistantToolSheet(selection.trace) {
@@ -633,6 +634,9 @@ internal fun LedgerAssistantScreen(
         AssistantRecordDetail(id, sizeClass, maintenance, recovery) { detail = null }
     }
 }
+
+@Composable
+internal expect fun Modifier.assistantComposerKeyboardPadding(): Modifier
 
 @Composable
 private fun AssistantComposer(
