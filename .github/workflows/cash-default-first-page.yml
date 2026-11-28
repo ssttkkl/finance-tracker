@@ -15,11 +15,6 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/checkout@v5
-        with:
-          ref: 2b5295dc2d092ed63a02d05cad6b119ae4b91ef8
-          path: .h10-baseline
-          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: '26.13.1'
@@ -29,6 +24,11 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
+      - uses: actions/checkout@v5
+        with:
+          ref: 2b5295dc2d092ed63a02d05cad6b119ae4b91ef8
+          path: .h10-baseline
+          persist-credentials: false
       - name: Install both revisions, then measure the same encrypted fixture in new processes
         shell: bash
         run: |
