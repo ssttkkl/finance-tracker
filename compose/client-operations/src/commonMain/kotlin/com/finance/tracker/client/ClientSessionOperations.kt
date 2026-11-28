@@ -145,6 +145,7 @@ class ClientSessionOperations(
     private val now: () -> String,
 ) : ClientCashWorkspaceTransport {
     private val access = ClientAccessOperations(http, encodeComponent)
+    var snapshotLoadDiagnostic: ((String, Int?) -> Unit)? = null
 
     suspend fun login(email: String, password: String): SessionDto =
         authenticate { access.login(email, password) }
@@ -667,10 +668,12 @@ class ClientSessionOperations(
         if (snapshot.workspaceId != workspace || revision(snapshot.ledgerSeq) < minimumSeq || snapshot.rulesVersion.isBlank())
             throw ClientOperationFailure("protocol_error")
         return ClientStoredLedger(snapshot, now()).also {
+            snapshotLoadDiagnostic?.invoke("snapshot_cache_save_start", snapshot.facts.cashTransactions.size)
             if (!store.saveLedger(binding, expectedGeneration, it)) {
                 requireCurrent(binding)
                 throw ClientOperationFailure("read_snapshot_changed")
             }
+            snapshotLoadDiagnostic?.invoke("snapshot_cache_save_end", null)
         }
     }
 
@@ -682,10 +685,14 @@ class ClientSessionOperations(
             requireCurrent(binding)
             val query = pagePositionQuery(position, "ledger_seq", assembly.ledgerSeq)
             val page = ledgerRequest<LedgerSnapshotReadPage>(path + query, binding, workspace, readPageBundlePreference)
+            snapshotLoadDiagnostic?.invoke("snapshot_page_json_ready", page.chunk.items.size + page.moreChunks.sumOf { it.items.size })
             requireCurrent(binding)
             assembly.append(page)
+            snapshotLoadDiagnostic?.invoke("snapshot_page_typed_ready", null)
         }
-        return assembly.complete()
+        return assembly.complete().also {
+            snapshotLoadDiagnostic?.invoke("snapshot_facts_ready", it.facts.cashTransactions.size)
+        }
     }
 
     private suspend fun readPagedCashImportReceipt(binding: ClientStoredSession, workspace: String, key: String): CashMutationReceiptDto {

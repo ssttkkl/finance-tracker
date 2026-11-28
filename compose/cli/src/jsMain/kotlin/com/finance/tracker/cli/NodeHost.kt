@@ -137,6 +137,9 @@ private suspend fun <T> withHost(
 
     val store = NodeSessionStore(database)
     val operations = ClientSessionOperations(nodeTransport(origin), store, ::encodeUrlComponent, { Date().toISOString() })
+    if (process.env.FT_DIAGNOSTIC_CASH_PHASES != null) {
+        operations.snapshotLoadDiagnostic = { stage, count -> traceCashPhase(stage, count) }
+    }
     var committed = false
     try {
         return action(operations, store).also { committed = true }

@@ -105,9 +105,12 @@ internal suspend fun category(action: String?, args: List<String>): TerminalResu
     }
     val options = parseOptions(if (id == null) args else args.drop(1), scopeOptions + allowed, flags)
     val workspace = options["--workspace"]
-    if (action == "list") return withClient(options["--server"]) { session ->
-        val directory = cashCategoryDirectory(session.ledger(workspace).ledger.snapshot)
-        terminal(CategoryDirectoryDto.serializer(), directory, buildString {
+    if (action == "list") {
+        traceCashPhase("snapshot_category_start")
+        val snapshot = withClient(options["--server"]) { session -> session.ledger(workspace).ledger.snapshot }
+        traceCashPhase("snapshot_category_return", snapshot.facts.cashTransactions.size)
+        val directory = cashCategoryDirectory(snapshot)
+        return terminal(CategoryDirectoryDto.serializer(), directory, buildString {
             appendLine("Revision ${directory.revision}")
             directory.items.forEach { appendLine("${it.id}  ${it.path.joinToString(" / ")}") }
         }.trimEnd())

@@ -79,7 +79,8 @@ export function splitLargeImportRequest(text, field, threshold) {
 
 class InvalidReadPage extends Error {}
 
-async function readPageBody(response, limit) {
+async function readPageBody(response, limit, traceSnapshot) {
+    if (traceSnapshot) traceCashPhase('snapshot_body_start');
     const reader = response.body?.getReader();
     if (!reader) throw new InvalidReadPage();
     const encoding = response.headers.get('Content-Encoding')?.toLowerCase();
@@ -101,8 +102,11 @@ async function readPageBody(response, limit) {
             try { body += decoder.decode(value, { stream: true }); }
             catch (error) { throw new InvalidReadPage('Invalid UTF-8 in read page', { cause: error }); }
         }
-        try { return body + decoder.decode(); }
-        catch (error) { throw new InvalidReadPage('Invalid UTF-8 in read page', { cause: error }); }
+        try {
+            const text = body + decoder.decode();
+            if (traceSnapshot) traceCashPhase('snapshot_utf8_ready', bytes);
+            return text;
+        } catch (error) { throw new InvalidReadPage('Invalid UTF-8 in read page', { cause: error }); }
     } catch (error) {
         await reader.cancel().catch(() => {});
         throw error;
@@ -129,7 +133,7 @@ export async function request(origin, method, path, token, body, suppliedHeaders
         }
         response = await fetch(url, options);
         const readPages = response.headers.get('X-FT-Read-Pages');
-        const text = maxResponseBytes > 0 ? await readPageBody(response, maxResponseBytes) : await response.text();
+        const text = maxResponseBytes > 0 ? await readPageBody(response, maxResponseBytes, url.pathname === '/api/v1/ledger/snapshot/pages') : await response.text();
         return { status: response.status, body: text, readPages };
     } catch (error) {
         if (response && !response.ok) return { status: response.status, body: '' };
@@ -235,10 +239,10 @@ export function traceCashPhase(phase, count = null) {
     const destination = process.env.FT_DIAGNOSTIC_CASH_PHASES;
     if (!destination) return;
     const timeMs = performance.now();
-    const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
+    const { rss, heapTotal, heapUsed, external, arrayBuffers } = process.memoryUsage();
     const io = process.platform === 'linux' ? readFileSync('/proc/self/io', 'utf8') : '';
     const physicalReadBytes = Number(/^read_bytes: ([0-9]+)$/m.exec(io)?.[1] ?? NaN);
-    appendFileSync(destination, JSON.stringify({ phase, timeMs, rss, heapUsed, external, arrayBuffers, count, physicalReadBytes }) + '\n');
+    appendFileSync(destination, JSON.stringify({ phase, timeMs, rss, heapTotal, heapUsed, external, arrayBuffers, count, physicalReadBytes }) + '\n');
     const snapshot = process.env.FT_DIAGNOSTIC_COLUMN_HEAP_DIR;
     if (snapshot && process.env.GITHUB_ACTIONS === 'true' && process.availableMemory() >= 2 * 1024 ** 3 &&
         (phase === 'diagnostic_column_block_before' || phase === 'diagnostic_column_block_loaded')) {
