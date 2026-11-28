@@ -188,7 +188,11 @@ internal suspend fun diagnosticCashPage(
         val snapshot = current.ledger.snapshot
         val query = LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, { stage, count -> traceCashPhase(stage, count) })
         val page = query.page(input(), cursor, startIndex, expectedSeq, limit)
-        store.diagnosticListBuild(snapshot.workspaceId, snapshot.rulesVersion, current.ledger.syncedAt, query, defaultInput)
+        try {
+            store.diagnosticListBuild(snapshot.workspaceId, snapshot.rulesVersion, current.ledger.syncedAt, query, defaultInput)
+        } catch (_: com.finance.tracker.business.domain.CashProjectionDomainFailure) {
+            traceCashPhase("diagnostic_list_derivation_rejected")
+        }
         CashListRead(snapshot.workspaceId, snapshot.ledgerSeq, current.ledger.syncedAt, current.offline, page)
     }
     if (mode == "build") calculate(operations.ledger(expectedWorkspace))
@@ -342,6 +346,8 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             val (directory, first) = query.writeDiagnosticCashList(defaultInput) { block, details, text ->
                 val name = if (details) "details" else "columns"
                 database.writeDiagnosticCashBlock("$prefix$name.$block", text, if (details) null else digest)
+                if (process.env.FT_DIAGNOSTIC_SEGMENTED_PAGE_FAILURE == "1")
+                    throw com.finance.tracker.business.domain.CashProjectionDomainFailure("projection.invalid_relation")
             }
             if (first != null) {
                 val summary = DiagnosticStoredCashFirstPage(CASH_PROJECTION_RULES_VERSION, digest.digest("hex") as String, first)
