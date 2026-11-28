@@ -17,9 +17,10 @@ class CompatibleReadPageAssemblyTest {
         val workspace = WorkspaceDto(legacy.workspaceId, "Fixture", Role.EDITOR)
         val session = ClientStoredSession("synthetic-token", SessionDto(UserDto("fixture@example.invalid"),
             workspace.id, listOf(workspace)))
-        for (mode in listOf("complete", "old-server", "closed", "missing", "duplicate", "premature-end", "wrong-scope",
-            "changed-version", "complete-bundle", "missing-chunk", "duplicate-chunk", "bundle-closed", "bundle-forbidden")) {
-            val cache = SnapshotStore(session, legacy)
+        val modes = listOf("complete", "old-server", "closed", "missing", "duplicate", "premature-end", "wrong-scope",
+            "changed-version", "complete-bundle", "missing-chunk", "duplicate-chunk", "bundle-closed", "bundle-forbidden", "bad-final-row", "rejected-cas")
+        for ((direct, mode) in listOf(false, true).flatMap { direct -> modes.map { direct to it } }) {
+            val cache = SnapshotStore(session, legacy).also { it.rejectSave = mode == "rejected-cas" }
             val paths = mutableListOf<String>()
             var pageIndex = 0
             val http = ClientHttp { request ->
@@ -37,7 +38,7 @@ class CompatibleReadPageAssemblyTest {
                         if (mode == "bundle-closed" && pageIndex == 1) throw ClientNetworkUnavailable()
                         if (mode == "bundle-forbidden" && pageIndex == 1)
                             return@ClientHttp ClientHttpResponse(403, """{"error":{"code":"workspace_forbidden"}}""")
-                        if (mode in setOf("complete-bundle", "missing-chunk", "duplicate-chunk", "bundle-closed", "bundle-forbidden")) {
+                        if (mode in setOf("complete-bundle", "missing-chunk", "duplicate-chunk", "bundle-closed", "bundle-forbidden", "bad-final-row", "rejected-cas")) {
                             assertEquals(0, pageIndex++)
                             val chunks = sections.mapIndexed { index, section ->
                                 val rows = sourceFacts.getValue(section).jsonArray
@@ -47,6 +48,12 @@ class CompatibleReadPageAssemblyTest {
                             val more = when (mode) {
                                 "missing-chunk" -> chunks.drop(2)
                                 "duplicate-chunk" -> listOf(chunks.first()) + chunks.drop(2)
+                                "bad-final-row" -> chunks.drop(1).let { remaining ->
+                                    val bad = remaining.indexOfLast { it.items.isNotEmpty() }
+                                    remaining.mapIndexed { i, chunk ->
+                                        if (i == bad) chunk.copy(items = chunk.items.dropLast(1) + JsonPrimitive(false)) else chunk
+                                    }
+                                }
                                 "bundle-closed", "bundle-forbidden" -> chunks.subList(1, 3)
                                 else -> chunks.drop(1)
                             }
@@ -75,7 +82,7 @@ class CompatibleReadPageAssemblyTest {
                     else -> error("Unexpected route $path")
                 }
             }
-            val operations = ClientSessionOperations(http, cache, { it }, { "2026-11-27T01:00:00Z" })
+            val operations = ClientSessionOperations(http, cache, { it }, { "2026-11-27T01:00:00Z" }).also { it.useDirectSnapshotRows = direct }
             when (mode) {
                 "complete", "old-server", "complete-bundle" -> {
                     val result = operations.ledger(workspace.id)
@@ -97,6 +104,7 @@ class CompatibleReadPageAssemblyTest {
                 else -> {
                     val failure = assertFailsWith<ClientOperationFailure>(mode) { operations.ledger(workspace.id) }
                     assertEquals(0, cache.writes, mode)
+                    if (mode == "rejected-cas") assertEquals("read_snapshot_changed", failure.code)
                     if (mode == "bundle-forbidden") {
                         assertEquals("workspace_forbidden", failure.code)
                         assertEquals(1, cache.forgets)
@@ -106,6 +114,76 @@ class CompatibleReadPageAssemblyTest {
             }
             if (mode != "old-server") assertTrue("/api/v1/ledger/snapshot" !in paths)
         }
+    }
+
+    @Test
+    fun directRowsMatchExactOpenValuesAndLegacyFallbackWithReorderedAndDuplicateKeys() {
+        val fixture = checkNotNull(javaClass.getResourceAsStream("/cash-operation-snapshot.json")).use { it.readBytes().decodeToString() }
+        val snapshot = Json.decodeFromString<LedgerSnapshotDto>(fixture)
+        val sections = LedgerSnapshotSection.entries.map { it.wireName }
+        val facts = Json.encodeToJsonElement(snapshot.facts).jsonObject
+        val chunks = sections.mapIndexed { i, section ->
+            val items = facts.getValue(section).jsonArray
+            val rows = if (section == "cash_transactions") listOf(JsonObject(items.single().jsonObject +
+                ("source_payload" to Json.parseToJsonElement("""{"big":9007199254740993,"decimal":-0.0100e+2}""")))) else items
+            val next = sections.getOrNull(i + 1)?.let { ReadPagePosition(it, 0) }
+            ReadPageChunk(ReadPagePosition(section, 0), rows.size, rows, null, next)
+        }
+        val page = LedgerSnapshotReadPage(snapshot.workspaceId, snapshot.ledgerSeq, snapshot.rulesVersion,
+            snapshot.facts.categoryDirectoryRevision, chunks.first(), chunks.drop(1))
+        val encoded = clientJson.encodeToString(page)
+        // Keep more_chunks ahead of chunk and also put position after items in every chunk.
+        fun reverseTree(value: JsonElement): JsonElement = when (value) {
+            is JsonObject -> JsonObject(value.entries.reversed().associate { it.key to reverseTree(it.value) })
+            is JsonArray -> JsonArray(value.map(::reverseTree))
+            else -> value
+        }
+        val reordered = reverseTree(Json.parseToJsonElement(encoded)).toString()
+        val repeatedEnvelope = reordered.replaceFirst("""{"more_chunks""", """{"workspace_id":"discarded","more_chunks""")
+        assertNotEquals(reordered, repeatedEnvelope)
+        val repeatedRow = reordered.replaceFirst(""""items":[{""", """"items":[{"id":{},""")
+        assertNotEquals(reordered, repeatedRow)
+        for ((wire, fallback) in listOf(encoded to false, reordered to false, repeatedEnvelope to true, repeatedRow to false)) {
+            val legacy = LedgerSnapshotAssembly(snapshot.workspaceId, 0)
+            legacy.append(readClientResponse(LedgerSnapshotReadPage.serializer(), ClientHttpResponse(200, wire)))
+            val direct = LedgerSnapshotAssembly(snapshot.workspaceId, 0)
+            val stages = mutableListOf<String>()
+            direct.decodeDirect(ClientHttpResponse(200, wire)) { stage, _ -> stages += stage }.invoke()
+            val expected = clientJson.encodeToString(legacy.complete())
+            assertEquals(expected, clientJson.encodeToString(direct.complete()))
+            assertContains(expected, "-0.0100e+2")
+            assertContains(expected, "9007199254740993")
+            assertEquals(listOf(if (fallback) "snapshot_direct_fallback" else "snapshot_direct_rows"), stages)
+        }
+    }
+
+    @Test
+    fun directPageKeepsLegacyFragmentContinuation() {
+        val fixture = checkNotNull(javaClass.getResourceAsStream("/cash-operation-snapshot.json")).use { it.readBytes().decodeToString() }
+        val snapshot = Json.decodeFromString<LedgerSnapshotDto>(fixture)
+        val facts = Json.encodeToJsonElement(snapshot.facts).jsonObject
+        val sections = LedgerSnapshotSection.entries.map { it.wireName }
+        val row = facts.getValue(sections.first()).jsonArray.single().toString().encodeToByteArray()
+        val midpoint = row.size / 2
+        val start = ReadPagePosition(sections.first(), 0)
+        val continuation = start.copy(fragmentOffset = midpoint)
+        val more = sections.drop(1).mapIndexed { i, section ->
+            val values = facts.getValue(section).jsonArray
+            ReadPageChunk(ReadPagePosition(section, 0), values.size, values, null,
+                sections.getOrNull(i + 2)?.let { ReadPagePosition(it, 0) })
+        }
+        val pages = listOf(
+            LedgerSnapshotReadPage(snapshot.workspaceId, snapshot.ledgerSeq, snapshot.rulesVersion, snapshot.facts.categoryDirectoryRevision,
+                ReadPageChunk(start, 1, emptyList(), ReadPageFragment(row.size, Base64.encode(row.copyOfRange(0, midpoint))), continuation)),
+            LedgerSnapshotReadPage(snapshot.workspaceId, snapshot.ledgerSeq, snapshot.rulesVersion, snapshot.facts.categoryDirectoryRevision,
+                ReadPageChunk(continuation, 1, emptyList(), ReadPageFragment(row.size, Base64.encode(row.copyOfRange(midpoint, row.size))),
+                    ReadPagePosition(sections[1], 0)), more),
+        )
+        val assembly = LedgerSnapshotAssembly(snapshot.workspaceId, 0)
+        for (page in pages) {
+            assembly.decodeDirect(ClientHttpResponse(200, clientJson.encodeToString(page)), null).invoke()
+        }
+        assertEquals(snapshot, assembly.complete())
     }
 
     @Test
@@ -224,6 +302,7 @@ class CompatibleReadPageAssemblyTest {
 
     private class SnapshotStore(private val original: ClientStoredSession, ledger: LedgerSnapshotDto) : ClientSessionStore {
         var writes = 0
+        var rejectSave = false
         var forgets = 0
         var current = ClientLedgerState("original", ClientStoredLedger(ledger, "2026-11-26T01:00:00Z"))
         override suspend fun session() = original
@@ -232,6 +311,7 @@ class CompatibleReadPageAssemblyTest {
         override suspend fun ledgerState(session: ClientStoredSession, workspaceId: String) = current
         override suspend fun saveLedger(session: ClientStoredSession, expectedGeneration: String?, ledger: ClientStoredLedger): Boolean {
             assertEquals("original", expectedGeneration)
+            if (rejectSave) return false
             writes++
             current = ClientLedgerState("next", ledger)
             return true

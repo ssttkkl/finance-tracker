@@ -137,6 +137,7 @@ private suspend fun <T> withHost(
 
     val store = NodeSessionStore(database)
     val operations = ClientSessionOperations(nodeTransport(origin), store, ::encodeUrlComponent, { Date().toISOString() })
+    operations.useDirectSnapshotRows = process.env.FT_DIAGNOSTIC_DIRECT_SNAPSHOT_ROWS == "1"
     if (process.env.FT_DIAGNOSTIC_CASH_PHASES != null) {
         operations.snapshotLoadDiagnostic = { stage, count -> traceCashPhase(stage, count) }
     }

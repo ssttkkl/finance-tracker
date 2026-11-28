@@ -3,7 +3,10 @@ package com.finance.tracker.client
 import com.finance.tracker.business.contracts.*
 import com.finance.tracker.business.domain.requireCashWriteSetReceipt
 import kotlin.io.encoding.Base64
+import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 
@@ -30,21 +33,36 @@ internal class ReadPageAssembly(
         }
     }
 
-    fun append(chunk: ReadPageChunk) {
+    fun append(chunk: ReadPageChunk) = append(chunk, chunk.items.size) { section ->
+        chunk.items.forEach { consume(section, it) }
+    }
+
+    fun appendStagedBundle(first: StagedSnapshotChunk, remaining: List<StagedSnapshotChunk>) {
+        if (remaining.size >= sections.size) invalidReadPage()
+        var prior: String? = null
+        for (chunk in sequenceOf(first) + remaining.asSequence()) {
+            val header = chunk.header
+            if (header.position.section == prior) invalidReadPage()
+            append(header, chunk.rows.count) { chunk.rows.publish() }
+            prior = header.position.section
+        }
+    }
+
+    private fun append(chunk: ReadPageChunk, itemCount: Int, consumeItems: (String) -> Unit) {
         val position = expected ?: invalidReadPage()
         val total = chunk.total
-        if (chunk.position != position || chunk.items.size > READ_PAGE_CHUNK_MAX_ITEMS || total < position.offset ||
+        if (chunk.position != position || itemCount > READ_PAGE_CHUNK_MAX_ITEMS || total < position.offset ||
             total == position.offset && total != 0 || sectionTotal?.let { total != it } == true)
             invalidReadPage()
         sectionTotal = total
         val fragment = chunk.fragment
         val offset = if (fragment == null) {
-            if (position.fragmentOffset != 0 || fragmentTotal != null || chunk.items.size > total - position.offset ||
-                chunk.items.isEmpty() && total != 0) invalidReadPage()
-            chunk.items.forEach { consume(position.section, it) }
-            position.offset + chunk.items.size
+            if (position.fragmentOffset != 0 || fragmentTotal != null || itemCount > total - position.offset ||
+                itemCount == 0 && total != 0) invalidReadPage()
+            consumeItems(position.section)
+            position.offset + itemCount
         } else {
-            if (chunk.items.isNotEmpty() || position.offset >= total) invalidReadPage()
+            if (itemCount != 0 || position.offset >= total) invalidReadPage()
             if (fragment.totalBytes <= position.fragmentOffset ||
                 fragmentTotal?.let { it != fragment.totalBytes } == true) invalidReadPage()
             val bytes = try { Base64.decode(fragment.base64) }
@@ -93,6 +111,17 @@ private class ReadPageRows<T>(private val serializer: KSerializer<T>) {
         values += try { clientJson.decodeFromJsonElement(serializer, value) }
         catch (_: SerializationException) { invalidReadPage() }
     }
+
+    fun stagedDecoder(): DeserializationStrategy<StagedSnapshotRows> {
+        val list = snapshotRowList(serializer)
+        return object : DeserializationStrategy<StagedSnapshotRows> {
+            override val descriptor: SerialDescriptor = list.descriptor
+            override fun deserialize(decoder: Decoder): StagedSnapshotRows {
+                val decoded = decoder.decodeSerializableValue(list)
+                return StagedSnapshotRows(decoded.size) { values.addAll(decoded) }
+            }
+        }
+    }
 }
 
 internal class LedgerSnapshotAssembly(private val workspace: String, private val minimumSeq: Long) {
@@ -112,11 +141,12 @@ internal class LedgerSnapshotAssembly(private val workspace: String, private val
     private val members = ReadPageRows(LedgerCashEntryMemberFactDto.serializer())
     private val fundingRelations = ReadPageRows(LedgerInvestmentFundingFactDto.serializer())
 
-    private val rows = LedgerSnapshotSection.entries.map { it.wireName }.zip(listOf(
+    private val sections = LedgerSnapshotSection.entries.map { it.wireName }
+    private val rows = sections.zip(listOf(
         accounts, accountAliases, mappings, categories, transactions, components, sourceBindings, emptyPages,
         relations, relationCandidates, issues, issueCandidates, entries, members, fundingRelations,
     )).toMap()
-    private val pages = ReadPageAssembly(LedgerSnapshotSection.entries.map { it.wireName }) { section, value ->
+    private val pages = ReadPageAssembly(sections) { section, value ->
         rows.getValue(section).add(value)
     }
     private var metadata: SnapshotPageMetadata? = null
@@ -124,11 +154,39 @@ internal class LedgerSnapshotAssembly(private val workspace: String, private val
     val ledgerSeq: String? get() = metadata?.ledgerSeq
 
     fun append(page: LedgerSnapshotReadPage) {
-        val presented = SnapshotPageMetadata(page.ledgerSeq, page.rulesVersion, page.categoryDirectoryRevision)
-        if (page.workspaceId != workspace || readPageSequence(page.ledgerSeq) < minimumSeq ||
-            page.rulesVersion.isBlank() || metadata?.let { it != presented } == true) invalidReadPage()
-        readPageSequence(page.categoryDirectoryRevision)
-        pages.appendBundle(page.chunk, page.moreChunks)
+        appendPage(page.workspaceId, SnapshotPageMetadata(page.ledgerSeq, page.rulesVersion, page.categoryDirectoryRevision)) {
+            pages.appendBundle(page.chunk, page.moreChunks)
+        }
+    }
+
+    fun decodeDirect(response: ClientHttpResponse, sample: ((String, Int?) -> Unit)?): () -> Unit {
+        if (response.status in 200..299) {
+            val start = position ?: invalidReadPage()
+            val decoded = try {
+                clientJson.decodeFromString(DirectSnapshotPageDecoder(sections, start.section) { rows.getValue(it).stagedDecoder() },
+                    response.body)
+            } catch (_: SerializationException) {
+                null
+            }
+            if (decoded != null) {
+                sample?.invoke("snapshot_direct_rows", decoded.chunk.rows.count + decoded.more.sumOf { it.rows.count })
+                return {
+                    appendPage(decoded.workspace, SnapshotPageMetadata(decoded.ledgerSeq, decoded.rules, decoded.categoryRevision)) {
+                        pages.appendStagedBundle(decoded.chunk, decoded.more)
+                    }
+                }
+            }
+            sample?.invoke("snapshot_direct_fallback", null)
+        }
+        val legacy = readClientResponse(LedgerSnapshotReadPage.serializer(), response)
+        return { append(legacy) }
+    }
+
+    private inline fun appendPage(scope: String, presented: SnapshotPageMetadata, append: () -> Unit) {
+        if (scope != workspace || readPageSequence(presented.ledgerSeq) < minimumSeq ||
+            presented.rulesVersion.isBlank() || metadata?.let { it != presented } == true) invalidReadPage()
+        readPageSequence(presented.categoryDirectoryRevision)
+        append()
         metadata = presented
     }
 

@@ -146,6 +146,7 @@ class ClientSessionOperations(
 ) : ClientCashWorkspaceTransport {
     private val access = ClientAccessOperations(http, encodeComponent)
     var snapshotLoadDiagnostic: ((String, Int?) -> Unit)? = null
+    var useDirectSnapshotRows: Boolean = false
 
     suspend fun login(email: String, password: String): SessionDto =
         authenticate { access.login(email, password) }
@@ -684,10 +685,22 @@ class ClientSessionOperations(
             val position = assembly.position ?: break
             requireCurrent(binding)
             val query = pagePositionQuery(position, "ledger_seq", assembly.ledgerSeq)
-            val page = ledgerRequest<LedgerSnapshotReadPage>(path + query, binding, workspace, readPageBundlePreference)
-            snapshotLoadDiagnostic?.invoke("snapshot_page_json_ready", page.chunk.items.size + page.moreChunks.sumOf { it.items.size })
-            requireCurrent(binding)
-            assembly.append(page)
+            if (useDirectSnapshotRows) {
+                val publish = authenticated(binding) {
+                    withWorkspaceRead(binding, workspace) {
+                        val response = http.request(ClientHttpRequest("GET", path + query, binding.token, body = null,
+                            headers = readPageBundlePreference))
+                        assembly.decodeDirect(response, snapshotLoadDiagnostic)
+                    }
+                }
+                requireCurrent(binding)
+                publish()
+            } else {
+                val page = ledgerRequest<LedgerSnapshotReadPage>(path + query, binding, workspace, readPageBundlePreference)
+                snapshotLoadDiagnostic?.invoke("snapshot_page_json_ready", page.chunk.items.size + page.moreChunks.sumOf { it.items.size })
+                requireCurrent(binding)
+                assembly.append(page)
+            }
             snapshotLoadDiagnostic?.invoke("snapshot_page_typed_ready", null)
         }
         return assembly.complete().also {
