@@ -27,10 +27,10 @@ FROM accounts CROSS JOIN generate_series(1, 12724) n ORDER BY n;
 WITH documents AS (
     SELECT kind, json_build_object(
         'start', '2026-01-01T00:00:00+08:00', 'end', '2026-02-01T00:00:00+08:00',
-        'complete', true, 'evidence', 'synthetic source date range', 'filters', '{}'::json,
+        'complete', true, 'evidence', 'synthetic source date range' || left(md5(kind::text), 27), 'filters', '{}'::json,
         'start_inclusive', true, 'end_inclusive', false, 'time_precision', 'second',
-        'strategy_version', 'source-coverage-v1', 'document_key', md5(kind::text),
-        'page_total', 1, 'page_fingerprints', '{}'::json
+        'strategy_version', 'source-coverage-v1', 'document_key', NULL::text,
+        'page_total', NULL::int, 'page_fingerprints', '{}'::json
     ) coverage
     FROM generate_series(0, 3) kind
 ), bindings AS (
@@ -43,7 +43,7 @@ INSERT INTO cash_source_bindings (
     identity_kind, identity_key, identity_strength, stable_evidence_key, strategy_version,
     coverage, created_at, updated_at)
 SELECT '00000000-0000-4000-8000-000000000007', b.transaction_id,
-       (ARRAY['alipay', 'wechat', 'bank', 'bank'])[b.kind + 1],
+       (ARRAY['alipay', 'wechat', 'icbc_credit', 'ccb_debit'])[b.kind + 1],
        'account', 'fixture-account-' || repeat('a', 34), 'provider_id', b.identity, 'provider',
        left(b.identity, 24), 'fixture-source-identity-v1', d.coverage, '2026-01-01 00:00:00+00', '2026-01-01 00:00:00+00'
 FROM bindings b JOIN documents d USING (kind) ORDER BY b.n;

@@ -34,18 +34,26 @@ internal fun Route.ledgerReadRoutes(service: LedgerReadService, principalKey: At
         if (page.workspace != request.workspaceId) throw AccessFailure(true)
         val token = bearerToken(call.request.headers[HttpHeaders.Authorization])
         val encoding = call.readPageEncoding()
-        val diagnosticId = if (System.getenv("FT_DIAGNOSTIC_ADJACENT_SNAPSHOT") == "1")
+        val diagnostics = System.getenv("FT_DIAGNOSTIC_ADJACENT_SNAPSHOT") == "1"
+        val diagnosticId = if (diagnostics)
             call.request.headers["x-ft-diagnostic-snapshot"]?.toIntOrNull()?.takeIf { it > 0 } else null
+        val prefetch = if (diagnostics && call.request.headers["x-ft-diagnostic-source-prefetch"] == "8") 8 else 1
         val body = runInterruptible(Dispatchers.IO) {
-            if (diagnosticId == null) service.snapshotPage(token, request, page, encoding)
-            else {
-                val timings = linkedMapOf<String, SnapshotReadTrace.Timing>()
-                val started = System.nanoTime()
-                val result = SnapshotReadTrace.capture(timings) { service.snapshotPage(token, request, page, encoding) }
-                val elapsed = System.nanoTime() - started
-                val values = timings.entries.joinToString(" ") { (stage, timing) -> "$stage=${timing.calls}:${timing.elapsedNs}" }
-                println("FT_SNAPSHOT_PHASES $diagnosticId $elapsed $values")
-                result
+            if (!diagnostics) return@runInterruptible service.snapshotPage(token, request, page, encoding)
+            SnapshotReadTrace.withFixturePrefetch(prefetch) {
+                if (diagnosticId == null) service.snapshotPage(token, request, page, encoding)
+                else {
+                    val timings = linkedMapOf<String, SnapshotReadTrace.Timing>()
+                    val executions = SnapshotReadTrace.PortalExecutions()
+                    val started = System.nanoTime()
+                    val result = SnapshotReadTrace.observePortalExecutions(executions) {
+                        SnapshotReadTrace.capture(timings) { service.snapshotPage(token, request, page, encoding) }
+                    }
+                    val elapsed = System.nanoTime() - started
+                    val values = timings.entries.joinToString(" ") { (stage, timing) -> "$stage=${timing.calls}:${timing.elapsedNs}" }
+                    println("FT_SNAPSHOT_PHASES $diagnosticId $elapsed ${executions.count} $values")
+                    result
+                }
             }
         }
         call.respondReadPage(body)

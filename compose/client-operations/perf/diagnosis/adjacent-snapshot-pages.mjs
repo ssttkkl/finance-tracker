@@ -24,9 +24,12 @@ const groupName = 'adjacent-snapshot';
 const groupPath = join(FT_PERF_CGROUP_PARENT, groupName);
 const memory = createServiceMemory(FT_PERF_CGROUP_PARENT, groupName);
 const workspace = '00000000-0000-4000-8000-000000000007';
+const wideWorkspace = '00000000-0000-4000-8000-00000000000a';
 const sourceSection = 'cash_source_bindings';
 const seedPosition = { section: sourceSection, offset: 4029, fragment_offset: 0 };
 const token = randomBytes(32).toString('base64url');
+const wideToken = randomBytes(32).toString('base64url');
+const widePosition = { ...seedPosition, offset: 0 };
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const logPath = join(privateDir, 'backend.log');
 const report = {
@@ -72,7 +75,7 @@ function requestPhases(sequence) {
     const prefix = 'FT_SNAPSHOT_PHASES ' + sequence + ' ';
     const line = readFileSync(logPath, 'utf8').split('\n').find((entry) => entry.startsWith(prefix));
     assert.ok(line, 'missing application timing line');
-    const [duration, ...parts] = line.slice(prefix.length).trim().split(' ');
+    const [duration, portalExecutes, ...parts] = line.slice(prefix.length).trim().split(' ');
     const phases = Object.fromEntries(parts.map((part) => {
         const [name, calls, ns] = part.split(/[=:]/);
         assert.ok(enabledStages.includes(name) && /^\d+$/.test(ns) && /^[1-9]\d*$/.test(calls));
@@ -80,16 +83,28 @@ function requestPhases(sequence) {
     }));
     assert.ok(enabledStages.every((stage) => phases[stage]), 'application stage missing');
     assert.equal(phases.database_count.calls, 1);
-    return { applicationMs: Number(duration) / 1e6, phases };
+    assert.ok(/^[1-9]\d*$/.test(portalExecutes), 'no pgJDBC portal Execute messages observed');
+    return { applicationMs: Number(duration) / 1e6, portalExecutes: Number(portalExecutes), phases };
 }
 
-function assertPage(page, coordinates, serverTrace, pin) {
-    assert.equal(page.workspace_id, workspace);
+function assertPage(page, coordinates, serverTrace, pin, widthControl) {
+    assert.equal(page.workspace_id, widthControl ? wideWorkspace : workspace);
     assert.equal(page.ledger_seq, pin);
     assert.ok(page.rules_version && page.category_directory_revision);
     assert.equal(page.more_chunks?.length ?? 0, 0);
     const { position, items, next, fragment, total } = page.chunk;
     assert.deepEqual(position, coordinates);
+    if (widthControl) {
+        assert.equal(total, 8);
+        assert.equal(items.length, 0);
+        assert.ok(fragment?.total_bytes >= 5 * 1024 * 1024);
+        const fragmentBytes = Buffer.from(fragment.base64, 'base64').length;
+        assert.ok(fragmentBytes > 0 && fragmentBytes < fragment.total_bytes);
+        assert.deepEqual(next, { ...coordinates, fragment_offset: fragmentBytes });
+        assert.deepEqual(serverTrace.pageChunks, [{ section: position.section, offset: position.offset,
+            fragmentOffset: 0, total, rows: 0, fragmentTotal: fragment.total_bytes, fragmentBytes }]);
+        return { next, rows: 0, total, fragmentBytes, fragmentTotal: fragment.total_bytes };
+    }
     assert.ok(fragment === null);
     assert.equal(total, report.seed.expectedBindings);
     assert.ok(items.length > 0);
@@ -161,12 +176,13 @@ try {
     assert.equal(pin, '3');
     report.seed.ledgerVersion = pin;
 
-    async function readPage(position, instrumentation, { expectedStatus = 200, errorCode } = {}) {
+    async function readPage(position, fetchSize, instrumentation, { expectedStatus = 200, errorCode, widthControl = false } = {}) {
         const sequence = ++requestNumber;
-        const headers = { authorization, 'accept-encoding': 'gzip, identity;q=0', [readPageBundleHeader]: '1',
-            [requestSequenceHeader]: String(sequence) };
+        const headers = { authorization: widthControl ? 'Bearer ' + wideToken : authorization, 'accept-encoding': 'gzip, identity;q=0', [readPageBundleHeader]: '1',
+            [requestSequenceHeader]: String(sequence), 'x-ft-diagnostic-source-prefetch': String(fetchSize) };
         if (instrumentation) headers['x-ft-diagnostic-snapshot'] = String(sequence);
-        const params = new URLSearchParams({ workspace_id: workspace, ledger_seq: pin, section: position.section,
+        const params = new URLSearchParams({ workspace_id: widthControl ? wideWorkspace : workspace, ledger_seq: pin,
+            section: position.section,
             offset: String(position.offset) });
         flow = { id: 'adjacent', errors: [], pending: [], started: 0, concurrent: false,
             beginRss: expectedStatus === 200 ? serviceWindows : undefined };
@@ -184,14 +200,14 @@ try {
         assert.equal(response.status, expectedStatus);
         if (errorCode) {
             assert.equal(JSON.parse(body).error.code, errorCode);
-            return { status: response.status, code: errorCode };
+            return { fetchSize, status: response.status, code: errorCode };
         }
         assert.equal(response.headers.get('content-encoding'), 'gzip');
         assert.equal(Buffer.byteLength(body), serverTrace.responseDecodedBytes);
         assert.equal(serverTrace.requestWireBytes, 0);
         assert.equal(serverTrace.requestDecodedBytes, 0);
         assert.ok(serverTrace.baselineServiceBytes > 0 && serverTrace.peakServiceBytes >= serverTrace.baselineServiceBytes);
-        const { next, rows, total } = assertPage(JSON.parse(body), position, serverTrace, pin);
+        const page = assertPage(JSON.parse(body), position, serverTrace, pin, widthControl);
         const budget = budgets.routes.snapshotPage;
         const resourceChecks = {
             serverMs: serverTrace.serverMs <= budget.maxServerMs,
@@ -200,19 +216,38 @@ try {
             responseWire: serverTrace.responseWireBytes <= budget.maxResponseBytes,
             responseDecoded: serverTrace.responseDecodedBytes <= budget.maxResponseBytes,
         };
-        return { next, digest: digest(body), observations: { ...serverTrace, clientMs, rows, total, next,
+        return { next: page.next, digest: digest(body), observations: { ...serverTrace, ...page, clientMs, fetchSize,
             baselineStat, endStat: serviceMemoryStat(), resourceChecks, ...(instrumentation ? requestPhases(sequence) : {}) } };
     }
 
     let reference;
-    for (const mode of ['warmup', 'warmup', 'plain', 'probed', 'probed', 'plain']) {
-        const first = await readPage(seedPosition, mode === 'probed');
-        const second = await readPage(first.next, mode === 'probed');
+    async function readPair(mode, fetchSize) {
+        const instrumented = mode === 'probed';
+        const first = await readPage(seedPosition, fetchSize, instrumented);
+        const second = await readPage(first.next, fetchSize, instrumented);
         const pageDigests = [first.digest, second.digest];
         reference ??= pageDigests;
         assert.ok(pageDigests.every((value, page) => value === reference[page]), 'pinned pages changed between samples');
-        if (mode !== 'warmup') report.samples.push({ mode, pages: [first.observations, second.observations] });
+        if (mode !== 'warmup') report.samples.push({ mode, fetchSize, pages: [first.observations, second.observations] });
     }
+    for (const fetchSize of [1, 8]) await readPair('warmup', fetchSize);
+    for (const fetchSize of [1, 8, 8, 1]) await readPair('plain', fetchSize);
+
+    sql(readFileSync(new URL('adjacent-snapshot-wide-seed.sql', import.meta.url), 'utf8'),
+        '-v', 'token_digest=' + digest(wideToken));
+    report.wide = [];
+    let wideDigest;
+    for (const fetchSize of [1, 8]) {
+        const width = await readPage(widePosition, fetchSize, false, { widthControl: true });
+        wideDigest ??= width.digest;
+        assert.ok(width.digest === wideDigest, 'fragment changed between fetch sizes');
+        report.wide.push(width.observations);
+    }
+
+    for (const fetchSize of [8, 1]) await readPair('probed', fetchSize);
+    const [probed8, probed1] = report.samples.filter(({ mode }) => mode === 'probed');
+    assert.ok(probed8.pages.every((page, index) => page.portalExecutes < probed1.pages[index].portalExecutes),
+        'larger JDBC window did not reduce portal Execute counts');
     const [first, second] = report.samples[0].pages;
     report.seed.comparison = [first, second].map((row, index) => {
         const historical = report.historicalV3[index];
@@ -223,11 +258,15 @@ try {
     report.queryPlans = statementPlans([first.page.offset, second.page.offset]);
 
     sql(`update workspaces set ledger_seq = ledger_seq + 1 where id = '${workspace}'`);
-    report.changedVersion = await readPage(first.next, false, { expectedStatus: 409, errorCode: 'read_page_changed' });
+    report.changedVersion = [];
+    for (const fetchSize of [1, 8]) report.changedVersion.push(
+        await readPage(first.next, fetchSize, false, { expectedStatus: 409, errorCode: 'read_page_changed' }));
     sql(`delete from workspace_memberships where workspace_id = '${workspace}'`);
-    report.revokedWorkspace = await readPage(first.next, false, { expectedStatus: 403, errorCode: 'workspace_forbidden' });
-    if (report.samples.filter(({ mode }) => mode === 'plain')
-        .some(({ pages }) => pages.some(({ resourceChecks }) => Object.values(resourceChecks).includes(false)))) {
+    report.revokedWorkspace = [];
+    for (const fetchSize of [1, 8]) report.revokedWorkspace.push(
+        await readPage(first.next, fetchSize, false, { expectedStatus: 403, errorCode: 'workspace_forbidden' }));
+    const normalPages = report.samples.filter(({ mode }) => mode === 'plain').flatMap(({ pages }) => pages);
+    if ([...normalPages, ...report.wide].some(({ resourceChecks }) => Object.values(resourceChecks).includes(false))) {
         process.exitCode = 1;
     }
 } finally {

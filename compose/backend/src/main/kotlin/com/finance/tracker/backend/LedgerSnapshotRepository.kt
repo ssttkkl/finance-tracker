@@ -63,7 +63,8 @@ internal class LedgerSnapshotRepository(connection: Connection, private val work
         } else {
             val fetchRows = if (page.fragmentOffset == 0) window.rows else 1
             val fetchSize = when (page.section) {
-                "cash_transactions", "cash_transaction_components", "cash_source_bindings", "cash_source_empty_pages",
+                "cash_source_bindings" -> SnapshotReadTrace.sourceBindingFetchSize()
+                "cash_transactions", "cash_transaction_components", "cash_source_empty_pages",
                 "transaction_relations", "cash_transaction_issues", "cash_entry_members" -> 1
                 else -> 8
             }
