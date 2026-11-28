@@ -17,7 +17,7 @@ const scenario = JSON.parse(readFileSync(new URL('budgets.json', import.meta.url
 assert.ok(scenario && scenario.warmups === 5 && scenario.samples === 30);
 const temp = mkdtempSync(join(tmpdir(), 'cash-boundary-'));
 const report = { productSha: '82bb0b03be1a0128f058b055642e9e114c87d700', node: process.version, scenario,
-    semantics: 'one fixture cloned before either arm; verify and encode after ending each measurement' };
+    semantics: 'both arms isolate the same client; only the unrelated query held before warmup changes' };
 const key = randomBytes(32).toString('base64');
 
 const socket = createServer();
@@ -26,11 +26,12 @@ await once(socket, 'listening');
 const port = socket.address().port;
 await new Promise((done) => socket.close(done));
 
-async function command(root, role) {
-    const events = join(temp, role + '.jsonl');
+async function command(root, role, label = role, { retain = false, profile = false } = {}) {
+    const events = join(temp, label + '.jsonl');
     writeFileSync(events, '', { mode: 0o600 });
     const env = { ...process.env, FT_PERF_CASH_BOUNDARY_ROOT: root, FT_PERF_CASH_BOUNDARY_PORT: String(port),
         FT_PERF_CASH_BOUNDARY_KEY: key, FT_PERF_CASH_BOUNDARY_ROLE: role, FT_PERF_KTOR: backend,
+        FT_PERF_CASH_BOUNDARY_RETAIN: retain ? '1' : '0', FT_PERF_CASH_BOUNDARY_PROFILE: profile ? '1' : '0',
         FT_PERF_KEEP_TEST_DATA: '1', FT_PERF_ARTIFACTS: root, FT_PERF_EVENTS: events };
     for (const setting of ['NODE_OPTIONS', 'FT_PERF_SELECT', 'FT_PERF_DIAGNOSTIC', 'FT_PERF_WARMUPS', 'FT_PERF_SAMPLES']) delete env[setting];
     const child = spawn(process.execPath, ['--import', 'data:text/javascript,globalThis.cashBoundaryStartupRss=process.memoryUsage.rss()', benchmark],
@@ -68,9 +69,9 @@ try {
     assert.deepEqual(manifest(baseline), manifest(isolated));
     report.initialFilesByteIdentical = true;
 
-    report.baseline = summarize(await command(baseline, 'baseline'));
-    report.isolated = summarize(await command(isolated, 'isolated'));
-    for (const arm of [report.baseline, report.isolated]) {
+    report.retained = summarize(await command(baseline, 'isolated', 'retained', { retain: true }));
+    report.firstPageOnly = summarize(await command(isolated, 'isolated', 'first-page-only'));
+    for (const arm of [report.retained, report.firstPageOnly]) {
         assert.equal(arm.exit, 0);
         assert.ok(arm.evaluation.valid);
         assert.ok(Object.values(arm.stages).every(Boolean));
@@ -80,15 +81,30 @@ try {
             sample.startRssBytes > 0 && sample.rssBytes >= sample.startRssBytes));
         assert.equal(new Set(measured.map(({ responseSha256 }) => responseSha256)).size, 1);
     }
-    const a = report.baseline.stages.traffic;
-    const b = report.isolated.stages.traffic;
+    assert.equal(report.retained.stages['client-before-warmup'].retainsOtherQuery, true);
+    assert.equal(report.firstPageOnly.stages['client-before-warmup'].retainsOtherQuery, false);
+    const a = report.retained.stages.traffic;
+    const b = report.firstPageOnly.stages.traffic;
     assert.ok(a.fixtureSha256 === b.fixtureSha256 && a.capture.comparableSha256 === b.capture.comparableSha256);
     assert.ok(a.capture.routes.some(({ method, path }) => method === 'GET' && path === '/api/v1/ledger/snapshot'));
     const digestOf = (arm) => arm.events.find(({ kind }) => kind === 'sample').responseSha256;
-    assert.ok(digestOf(report.baseline) === digestOf(report.isolated), 'Complete cash page output changed');
+    assert.ok(digestOf(report.retained) === digestOf(report.firstPageOnly), 'Complete cash page output changed');
     report.equalRequests = true;
     report.equalOutputs = true;
-    if (!report.baseline.evaluation.ok || !report.isolated.evaluation.ok) process.exitCode = 1;
+    if (!report.retained.evaluation.ok || !report.firstPageOnly.evaluation.ok) process.exitCode = 1;
+    if (!report.firstPageOnly.evaluation.ok) {
+        const profileSeed = join(temp, 'profile');
+        cpSync(root, profileSeed, { recursive: true, preserveTimestamps: true });
+        assert.deepEqual(manifest(root), manifest(profileSeed));
+        report.profile = await command(profileSeed, 'isolated', 'profile', { profile: true });
+        assert.equal(report.profile.exit, 0);
+        const phases = report.profile.events.filter(({ kind }) => kind === 'profile-phase');
+        assert.deepEqual(phases.map(({ phase }) => phase), ['construct', 'page']);
+        assert.ok(phases.every(({ cpuSamples }) => cpuSamples > 0));
+        const output = report.profile.events.find(({ kind }) => kind === 'profile-output');
+        assert.equal(output?.responseSha256, digestOf(report.firstPageOnly));
+        assert.deepEqual(report.profile.events.find(({ kind }) => kind === 'traffic')?.capture.routes, b.capture.routes);
+    }
 } finally {
     writeFileSync(resolve(output), JSON.stringify(report, null, 2) + '\n');
     rmSync(temp, { recursive: true, force: true });

@@ -4,6 +4,7 @@ import com.finance.tracker.business.contracts.CashFiltersDto
 import com.finance.tracker.business.contracts.CashMaintenanceInput
 import com.finance.tracker.business.contracts.CashMonthlySummaryDto
 import com.finance.tracker.business.contracts.CashPageDto
+import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import com.finance.tracker.business.domain.CashAmount
 import com.finance.tracker.client.CashAssociationQuery
 import com.finance.tracker.client.CashLedgerOperations
@@ -19,7 +20,7 @@ import kotlinx.serialization.json.put
 internal suspend fun Suite.cashBenchmarks() {
     select(workspace)
     val snapshot = withClient(origin) { it.ledger(workspace).ledger.snapshot }
-    val operations = CashLedgerOperations(snapshot, nodeCalendar)
+    val retainedOperations = lazy { CashLedgerOperations(snapshot, nodeCalendar) }
     val expectedRows = expectedCashRows(fixture)
     val monthly = expectedCashMonthly(expectedRows)
     val primary = fixture.rows[0]
@@ -34,18 +35,20 @@ internal suspend fun Suite.cashBenchmarks() {
         put("pageSize", 20)
     }
     scenario("cash.first-page") {
-        val value = measure { CashLedgerOperations(snapshot, nodeCalendar).page(timeZoneId = "UTC", startIndex = 0) }
+        val value = measure { benchmarkCashFirstPage(snapshot) }
         checkPage(value, expectedRows, 0, snapshot.ledgerSeq.toLong())
         checkMonthly(value.monthlySummaries, monthly)
         recordFixture(fixtureSummary)
     }
     scenario("cash.next-page") {
+        val operations = retainedOperations.value
         val bounds = nodeCalendar.bounds(null, null, "UTC")
         val value = measure { operations.page(CashFiltersDto(), bounds, cursor = null, startIndex = 20,
             expectedLedgerSeq = snapshot.ledgerSeq.toLong(), limit = 20) }
         checkPage(value, expectedRows, 20, snapshot.ledgerSeq.toLong())
     }
     scenario("cash.filter") {
+        val operations = retainedOperations.value
         val value = measure { operations.page(CashFiltersDto(accountId = account), timeZoneId = "UTC", startIndex = 0) }
         val filtered = expectedRows.filter { it.account == account }
         check(filtered.size == 60)
@@ -59,6 +62,7 @@ internal suspend fun Suite.cashBenchmarks() {
         recordFixture(fixtureSummary)
     }
     scenario("cash.detail") {
+        val operations = retainedOperations.value
         val value = measure { operations.record(transactionId, true) }
         check(value.getValue("transaction_id").jsonPrimitive.content == transactionId)
         val fields = value.getValue("fields").jsonObject
@@ -66,17 +70,20 @@ internal suspend fun Suite.cashBenchmarks() {
         check(fields.getValue("currency").jsonPrimitive.content == "CNY")
     }
     scenario("cash.current-group") {
+        val operations = retainedOperations.value
         val value = measure { operations.currentGroup(projectionId) }
         check(value.projectionVersion.toString() == snapshot.ledgerSeq &&
             value.members.single().transactionId == transactionId && value.members.single().rowRevision == 1L)
     }
     scenario("cash.evidence") {
+        val operations = retainedOperations.value
         val value = measure { operations.evidence(projectionId) }
         check(value.getValue("projection").jsonObject.getValue("projection_id").jsonPrimitive.content == projectionId)
         check(value.getValue("members").jsonArray.size == 1 && value.getValue("accepted_relations").jsonArray.isEmpty())
     }
     val indexed = (0 until 100).map { (fixture.rows[it].id as String) to (fixture.rows[it].entryId as String) }
     scenario("cash.locate") {
+        val operations = retainedOperations.value
         val value = measure { operations.projectionRefs(indexed.map { it.first }) }
         check(value.associate { it.transactionId to it.projectionId } == indexed.toMap())
     }
@@ -265,3 +272,6 @@ internal fun cashEquals(actual: String, expected: String): Boolean {
     val right = checkNotNull(CashAmount.parseOrNull(expected))
     return left.compareTo(right) == 0
 }
+
+internal fun benchmarkCashFirstPage(snapshot: LedgerSnapshotDto): CashPageDto =
+    CashLedgerOperations(snapshot, nodeCalendar).page(timeZoneId = "UTC", startIndex = 0)

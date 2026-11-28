@@ -1,4 +1,4 @@
-name: Shared cash first page boundary diagnostic
+name: Shared cash first page query ownership diagnostic
 
 on:
   push:
@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
@@ -32,10 +32,10 @@ jobs:
           out="$RUNNER_TEMP/cash-boundary"
           mkdir -p "$out"
           git rev-parse HEAD > "$out/source.txt"
-          git diff --exit-code HEAD^ HEAD -- compose/backend compose/cli compose/client-operations/src compose/business-domain
+          git diff --exit-code 82bb0b03be1a0128f058b055642e9e114c87d700 HEAD -- compose/backend compose/cli compose/client-operations/src compose/business-domain
           (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :client-operations-perf:stageBenchmark)
           (cd compose && ./gradlew --stop)
-      - name: Compare original and isolated client process boundaries
+      - name: Pair isolated first-page client with and without the extra retained query
         run: node compose/client-operations/perf/cash-boundary-bench.mjs "$RUNNER_TEMP/cash-boundary/report.json"
       - name: Retain aggregate evidence
         if: always()

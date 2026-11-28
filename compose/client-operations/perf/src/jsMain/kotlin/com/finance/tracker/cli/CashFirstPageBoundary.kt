@@ -17,6 +17,8 @@ private external object BoundaryRuntime {
     fun processHighWater(): Double
     fun holdQuery(value: CashLedgerOperations)
     fun releaseQuery()
+    fun startProfile(phase: String): Promise<Unit>
+    fun endProfile(): Promise<Unit>
     fun saveClientEvent(encoded: String): Promise<Unit>
     fun askController(index: Int, version: String, body: String): Promise<Unit>
     fun runCashWorker(origin: String, workspace: String, validate: (String, String) -> Unit): Promise<Unit>
@@ -84,18 +86,38 @@ private suspend fun runCashFirstPageSamples(
     withClient(origin) { it.selectWorkspace(workspace) }
     val snapshot = withClient(origin) { it.ledger(workspace).ledger.snapshot }
     check(snapshot.workspaceId == workspace && snapshot.facts.cashTransactions.size == 3000)
-    BoundaryRuntime.holdQuery(CashLedgerOperations(snapshot, nodeCalendar))
+    if (process.env.FT_PERF_CASH_BOUNDARY_PROFILE == "1") {
+        repeat(2) {
+            check(benchmarkCashFirstPage(snapshot).items.size == 20)
+        }
+        BoundaryRuntime.startProfile("construct").value()
+        val operations = CashLedgerOperations(snapshot, nodeCalendar)
+        BoundaryRuntime.endProfile().value()
+        BoundaryRuntime.startProfile("page").value()
+        val page = operations.page(timeZoneId = "UTC", startIndex = 0)
+        BoundaryRuntime.endProfile().value()
+        val encoded = benchmarkJson.encodeToString(CashPageDto.serializer(), page)
+        BoundaryRuntime.askController(0, snapshot.ledgerSeq, encoded).value()
+        BoundaryRuntime.saveClientEvent(buildJsonObject {
+            put("kind", "profile-output")
+            put("responseSha256", BoundaryRuntime.sha256(encoded))
+        }.toString()).value()
+        return
+    }
+    val retainOtherQuery = process.env.FT_PERF_CASH_BOUNDARY_RETAIN == "1"
+    if (retainOtherQuery) BoundaryRuntime.holdQuery(CashLedgerOperations(snapshot, nodeCalendar))
     try {
         val localCheck = buildLocalCheck?.invoke()
         BoundaryRuntime.saveClientEvent(buildJsonObject {
             put("kind", "client-before-warmup")
+            put("retainsOtherQuery", retainOtherQuery)
             put("startupRssBytes", startup)
             put("residentBytes", BoundaryRuntime.processRss())
         }.toString()).value()
 
         repeat(35) { index ->
             val sample = Sample(index)
-            val page = sample.measure { CashLedgerOperations(snapshot, nodeCalendar).page(timeZoneId = "UTC", startIndex = 0) }
+            val page = sample.measure { benchmarkCashFirstPage(snapshot) }
             val startRss = BenchmarkRuntime.operationStartRss()
             val peak = checkNotNull(sample.peakRss)
             check(peak >= startRss && startRss > 0)
@@ -121,7 +143,7 @@ private suspend fun runCashFirstPageSamples(
             }.toString()).value()
         }
     } finally {
-        BoundaryRuntime.releaseQuery()
+        if (retainOtherQuery) BoundaryRuntime.releaseQuery()
     }
 }
 
