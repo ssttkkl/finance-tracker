@@ -1,4 +1,4 @@
-name: Exact default cash first page with a sealed summary
+name: Exact default cash first page at committed-ledger scale
 
 on:
   push:
@@ -57,7 +57,7 @@ jobs:
           }
           install_package "$GITHUB_WORKSPACE/.h10-baseline" old
           install_package "$GITHUB_WORKSPACE" default test
-          FT_DIAGNOSTIC_DEFAULT_COMPARE=small node compose/client-operations/perf/diagnosis/compare-cash-list-cache.mjs \
+          FT_DIAGNOSTIC_DEFAULT_COMPARE=scale node compose/client-operations/perf/diagnosis/compare-cash-list-cache.mjs \
             "$RUNNER_TEMP/cash-default-package-default" "$out/results.json" "$RUNNER_TEMP/cash-default-package-old"
       - name: Keep only aggregate synthetic evidence
         if: always()

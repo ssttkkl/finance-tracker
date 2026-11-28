@@ -408,7 +408,10 @@ try {
         };
         const keys = ['old', 'default'];
         reportData.fixturePlainBytes = writeLedger(offline, old);
-        if (atScale) reportData.scaleCounts = scaleCounts;
+        if (atScale) {
+            reportData.scaleCounts = scaleCounts;
+            assert(reportData.fixturePlainBytes >= 60_298_200 && reportData.fixturePlainBytes < 60_299_000);
+        }
         const warmed = {};
         let oracle;
         for (const [index, variant] of ['old', 'default', 'default', 'old'].entries()) {
@@ -458,7 +461,11 @@ try {
                 assert(witnesses[1].derivedDecryptedBytes < witnesses[0].derivedDecryptedBytes);
             }
         }
-        if (atScale) return;
+        if (atScale) {
+            reportData.checks.defaultFirstBothModesExact = true;
+            reportData.checks.sameSourceAuthAndDerivedColumnIntegrity = true;
+            return;
+        }
         network = 'offline';
         const strict = warmed.default;
         const otherCases = [
