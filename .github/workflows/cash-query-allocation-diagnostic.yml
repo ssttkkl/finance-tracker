@@ -1,0 +1,48 @@
+name: Shared cash query allocation diagnostic
+
+on:
+  push:
+    branches: [perf/sample-cash-query-allocations]
+
+permissions:
+  contents: read
+
+jobs:
+  one-cash-query-allocation:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install one instrumented npm package
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/snapshot-phase-artifacts"
+          installed="$RUNNER_TEMP/snapshot-phase-install"
+          mkdir -p "$out" "$installed"
+          git rev-parse HEAD > "$out/source.txt"
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :cli:stageNpm && ./gradlew --stop)
+          package=$(npm pack --pack-destination "$installed" "$GITHUB_WORKSPACE/compose/cli/build/npm" --silent)
+          sha256sum "$installed/$package" | cut -d' ' -f1 > "$out/package-sha256.txt"
+          npm --prefix "$installed" install --no-audit --no-fund --ignore-scripts "$installed/$package"
+      - name: Sample allocations only in one query construction
+        run: node compose/client-operations/perf/diagnosis/sample-cash-query-allocations.mjs "$RUNNER_TEMP/snapshot-phase-install" "$RUNNER_TEMP/snapshot-phase-artifacts/report.json"
+      - name: Keep only counts and memory stages
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cash-query-allocation
+          path: ${{ runner.temp }}/snapshot-phase-artifacts
+          if-no-files-found: error
+          retention-days: 30

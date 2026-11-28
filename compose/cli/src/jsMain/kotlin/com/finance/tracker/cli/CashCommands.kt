@@ -122,10 +122,12 @@ internal suspend fun cash(action: String?, args: List<String>): TerminalResult {
     }
     return withClient(options["--server"]) { client ->
         val read = client.ledger(options["--workspace"])
+        val sampleAllocations = process.env.FT_DIAGNOSTIC_QUERY_ALLOCATION != null
+        if (sampleAllocations) startCashQueryAllocation()
         traceCashPhase("ledger_graph_start")
         val cash = CashLedgerOperations(read.ledger.snapshot, nodeCalendar, ::traceCashPhase)
         traceCashPhase("ledger_query_constructed")
-        if (process.env.FT_DIAGNOSTIC_QUERY_HEAP != null) observeCashQueryRetention(read.ledger.snapshot, cash)
+        if (sampleAllocations) finishCashQueryAllocation()
         val filter = filters(options)
         when (action) {
             "list" -> {

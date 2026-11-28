@@ -230,17 +230,12 @@ function seal(key, aad, payload) {
 
 const storageTextBlockUnits = 64 * 1024;
 
-export function captureCashQuery(snapshot, query) {
-    const path = process.env.FT_DIAGNOSTIC_QUERY_HEAP;
-    if (!path || process.env.GITHUB_ACTIONS !== 'true' || process.availableMemory() < 2 * 1024 ** 3) {
-        throw new Error('Hosted query diagnostic requires a private file and 2 GiB free memory');
-    }
-    globalThis.__ftCashQueryRetention = { strongSnapshot: snapshot, strongQuery: query };
-    try {
-        writeHeapSnapshot(path);
-    } finally {
-        delete globalThis.__ftCashQueryRetention;
-    }
+export async function startCashQueryAllocation() {
+    await (await import('./cash-query-allocation.mjs')).beginCashQueryAllocation();
+}
+
+export async function finishCashQueryAllocation() {
+    await (await import('./cash-query-allocation.mjs')).endCashQueryAllocation();
 }
 
 export function traceCashColumn(phase, ms, count) {
