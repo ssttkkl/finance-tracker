@@ -53,6 +53,7 @@ import kotlin.time.Instant
 @JsModule("./host.mjs")
 private external object NodeHost {
     fun traceCashPhase(phase: String, count: Int?)
+    fun traceCashColumn(phase: String, ms: Double, count: Int)
     fun serverOrigin(value: String): String?
     fun request(origin: String, method: String, path: String, token: String?, body: dynamic, headers: dynamic,
         maxResponseBytes: Int): Promise<dynamic>
@@ -157,7 +158,9 @@ internal suspend fun diagnosticCashPage(
     if (mode != "build") {
         val scope = operations.diagnosticListScope(expectedWorkspace)
         val hit = store.diagnosticListRead(scope.workspace, scope.ledgerSeq, mode == "strict") { header, read ->
-            readDiagnosticCashList(header.directory, read, nodeCalendar::monthAt, input(), cursor, startIndex, expectedSeq, limit) { traceCashPhase(it) }
+            val probe = if (process.env.FT_DIAGNOSTIC_COLUMN_EVIDENCE != null) NodeHost::traceCashColumn else null
+            readDiagnosticCashList(header.directory, read, nodeCalendar::monthAt, input(), cursor, startIndex, expectedSeq, limit,
+                columnProbe = probe, splitDecode = process.env.FT_DIAGNOSTIC_COLUMN_SPLIT == "1") { traceCashPhase(it) }
         }
         operations.requireDiagnosticListScope(scope)
         if (hit != null) return@withHost DiagnosticCashPage(scope.workspace, hit.first.directory.ledgerSeq,

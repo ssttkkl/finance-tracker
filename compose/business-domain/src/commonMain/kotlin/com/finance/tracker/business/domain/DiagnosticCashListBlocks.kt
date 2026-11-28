@@ -9,6 +9,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlin.time.Instant
+import kotlin.time.TimeSource
 
 @Serializable
 internal data class DiagnosticCashTime(val seconds: Long, val nanos: Int) {
@@ -36,7 +37,7 @@ internal data class DiagnosticCashListRow(
     val accounts: Set<String>,
     val members: List<String>,
 ) {
-    fun accepts(input: LocalCashLedgerQueryInput): Boolean {
+    fun accepts(input: LocalCashLedgerQueryInput, timings: DiagnosticColumnTimings? = null): Boolean {
         val filters = input.normalizedFilters
         if (input.transactionIds != null && members.none { it in input.transactionIds }) return false
         if (filters["state"] != "all" && state != filters["state"]) return false
@@ -52,7 +53,11 @@ internal data class DiagnosticCashListRow(
             ?: run { if (filters["uncategorized"] == "True" && category != null) return false }
         filters["economic_type"]?.let { if (economicType != it) return false }
         filters["business_label"]?.let { if (businessLabel != it) return false }
-        if (!cashLedgerKeywordMatches(counterparty, note, filters["counterparty"])) return false
+        val keyword = filters["counterparty"]
+        val keywordMatch = if (timings != null && keyword != null) timings.measure(ColumnStep.KEYWORD) {
+            cashLedgerKeywordMatches(counterparty, note, keyword)
+        } else cashLedgerKeywordMatches(counterparty, note, keyword)
+        if (!keywordMatch) return false
         if (input.minimum != null || input.maximum != null) {
             val value = projectedAmount ?: return false
             if (input.minimum != null && value < input.minimum || input.maximum != null && value > input.maximum) return false
@@ -76,6 +81,27 @@ data class DiagnosticCashListDirectory(
     val blocks: Int,
 )
 
+internal enum class ColumnStep { DIRECT_DECODE, JSON_TREE, ROWS_FROM_TREE, FILTER, KEYWORD, MONTHLY }
+
+internal class DiagnosticColumnTimings {
+    private val nanos = LongArray(ColumnStep.entries.size)
+    private val counts = IntArray(ColumnStep.entries.size)
+
+    fun <T> measure(step: ColumnStep, action: () -> T): T {
+        val start = TimeSource.Monotonic.markNow()
+        return action().also {
+            nanos[step.ordinal] += start.elapsedNow().inWholeNanoseconds
+            counts[step.ordinal]++
+        }
+    }
+
+    fun report(record: (String, Double, Int) -> Unit) {
+        for (step in ColumnStep.entries) {
+            if (counts[step.ordinal] > 0) record(step.name.lowercase(), nanos[step.ordinal] / 1_000_000.0, counts[step.ordinal])
+        }
+    }
+}
+
 private data class CashListLocation(val block: Int, val offset: Int, val id: String, val sortAt: Instant)
 
 fun readDiagnosticCashList(
@@ -87,6 +113,8 @@ fun readDiagnosticCashList(
     startIndex: Int?,
     expectedLedgerSeq: Long?,
     limit: Int,
+    columnProbe: ((String, Double, Int) -> Unit)? = null,
+    splitDecode: Boolean = false,
     sample: (String) -> Unit = {},
 ): CashPageDto {
     val version = directory.ledgerSeq.toLong()
@@ -104,15 +132,32 @@ fun readDiagnosticCashList(
     var filtered = 0
     var pending = 0L
     var hasNext = false
+    val timings = columnProbe?.let { DiagnosticColumnTimings() }
     sample("diagnostic_column_scan_start")
     repeat(directory.blocks) { block ->
-        val rows = Json.decodeFromString<List<DiagnosticCashListRow>>(read(block, false))
-        for ((offset, row) in rows.withIndex()) {
-            if (!row.accepts(input)) continue
-            summaries?.addAmount(row.occurred?.instant(), row.economicType, row.currency,
-                row.statisticsEligible, row.pending.toLong()) {
-                LedgerArithmeticValue.fromCanonical(requireNotNull(row.amount))
+        if (timings != null && block == 8) sample("diagnostic_column_block_before")
+        val text = read(block, false)
+        val rows = when {
+            timings == null -> Json.decodeFromString<List<DiagnosticCashListRow>>(text)
+            splitDecode -> {
+                val tree = timings.measure(ColumnStep.JSON_TREE) { Json.parseToJsonElement(text) }
+                timings.measure(ColumnStep.ROWS_FROM_TREE) { Json.decodeFromJsonElement<List<DiagnosticCashListRow>>(tree) }
             }
+            else -> timings.measure(ColumnStep.DIRECT_DECODE) { Json.decodeFromString<List<DiagnosticCashListRow>>(text) }
+        }
+        if (timings != null && block == 8) sample("diagnostic_column_block_loaded")
+        for ((offset, row) in rows.withIndex()) {
+            val accepted = if (timings == null) row.accepts(input)
+                else timings.measure(ColumnStep.FILTER) { row.accepts(input, timings) }
+            if (!accepted) continue
+            fun addMonth() {
+                summaries?.addAmount(row.occurred?.instant(), row.economicType, row.currency,
+                    row.statisticsEligible, row.pending.toLong()) {
+                    LedgerArithmeticValue.fromCanonical(requireNotNull(row.amount))
+                }
+            }
+            if (summaries != null && timings != null) timings.measure(ColumnStep.MONTHLY) { addMonth() }
+            else addMonth()
             if (summaries == null && row.pending > 0) pending++
             val index = filtered++
             if (hasNext) continue
@@ -122,6 +167,7 @@ fun readDiagnosticCashList(
             if (selected.size < limit) selected.add(CashListLocation(block, offset, row.id, order)) else hasNext = true
         }
     }
+    if (timings != null) timings.report(checkNotNull(columnProbe))
     sample("diagnostic_column_scan_ready")
     val items = selected.groupBy { it.block }.flatMap { (block, locations) ->
         val details = Json.decodeFromString<List<CashProjectionDto>>(read(block, true))

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { cpSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -17,6 +17,8 @@ const root = mkdtempSync(join(tmpdir(), 'private-ft-derived-cache-'));
 const installed = await import(pathToFileURL(resolve(installDir, 'node_modules/finance-tracker-cli/lib/host.mjs')));
 const ft = resolve(installDir, 'node_modules/.bin/ft');
 const atScale = process.env.FT_DIAGNOSTIC_SCALE === '1';
+const columnsOnly = process.env.FT_DIAGNOSTIC_COLUMNS_ONLY === '1';
+assert(!(atScale && columnsOnly), 'Column profiling uses only the small fixture');
 const old = atScale ? cashListScaleFixture() : cashListFixture();
 const email = 'cash-phase@example.invalid';
 const token = 'synthetic-offline-fixture';
@@ -75,7 +77,7 @@ try {
         }
     }
 
-    async function run(label, state, mode, options, expectedError, observe = true) {
+    async function run(label, state, mode, options, expectedError, observe = true, extraEnv = {}) {
         requests = [];
         const trace = join(root, label + '-trace.jsonl');
         const args = ['cash', 'list', '--timezone', 'UTC', '--limit', '20', ...options, '--json'];
@@ -85,7 +87,7 @@ try {
         try {
             measured = await measureCommand(ft, args, {
                 env: { ...env, FT_CLI_STATE_DIR: state, ...(observe ? { FT_DIAGNOSTIC_CASH_PHASES: trace } : {}),
-                    ...(mode ? { FT_DIAGNOSTIC_CASH_LIST: mode } : {}) },
+                    ...(mode ? { FT_DIAGNOSTIC_CASH_LIST: mode } : {}), ...extraEnv },
                 timeoutMs: atScale ? 120_000 : 30_000, outputDir: root, label,
             });
             value = measured.value;
@@ -240,8 +242,102 @@ try {
         reportData.checks.refreshParity = true;
     }
 
+    function summarizeHeap(file) {
+        if (!existsSync(file)) return null;
+        const { snapshot, nodes, strings } = JSON.parse(readFileSync(file, 'utf8'));
+        const { node_fields: fields, node_types: types } = snapshot.meta;
+        const kind = fields.indexOf('type');
+        const name = fields.indexOf('name');
+        const size = fields.indexOf('self_size');
+        assert(kind >= 0 && name >= 0 && size >= 0, 'Unrecognized V8 heap format');
+        const objects = types[kind].indexOf('object');
+        const result = { rows: 0, rowShallowBytes: 0, locations: 0 };
+        for (let index = 0; index < nodes.length; index += fields.length) {
+            if (nodes[index + kind] !== objects) continue;
+            const type = strings[nodes[index + name]];
+            if (type.includes('DiagnosticCashListRow')) {
+                result.rows++;
+                result.rowShallowBytes += nodes[index + size];
+            }
+            if (type.includes('CashListLocation')) result.locations++;
+        }
+        rmSync(file);
+        return result;
+    }
+
+    async function measureColumns() {
+        reportData.fixturePlainBytes = writeLedger(offline, old);
+        const first = await run('columns-base-first', offline, null, []);
+        const initial = await run('columns-build', offline, 'build', []);
+        parity(first.value, initial.value);
+        assert(initial.entry.projectionBuildMs !== null && first.value.page.next_cursor);
+        const directory = directoryWitness(offline);
+        const cases = [
+            { name: 'first', options: [], accepted: 512 },
+            { name: 'keyword-next', options: ['--keyword', 'orchard', '--start-index', '20'], accepted: 171 },
+        ];
+        for (const { name, options, accepted } of cases) {
+            const base = options.length ? await run('columns-base-' + name, offline, null, options) : first;
+            if (options.length) assert.equal(base.value.page.total_count, accepted);
+            assert(base.value.page.monthly_summaries.length > 0);
+            for (const [index, split] of [false, true, true, false, false, true].entries()) {
+                const label = 'columns-' + name + '-' + (index + 1);
+                const raw = join(root, label + '-columns.jsonl');
+                const sample = await run(label, offline, 'strict', options, undefined, true, {
+                    FT_DIAGNOSTIC_COLUMN_EVIDENCE: raw, FT_DIAGNOSTIC_COLUMN_SPLIT: split ? '1' : '0',
+                });
+                parity(base.value, sample.value);
+                assert(sample.entry.hit && sample.entry.fullOriginalDecodes === 0 && sample.entry.sourceStreamReads === 1);
+                const stages = {};
+                for (const line of readFileSync(raw, 'utf8').trim().split('\n')) {
+                    const { phase, ms, count } = JSON.parse(line);
+                    assert(Number.isFinite(ms) && ms >= 0 && count > 0);
+                    const stage = stages[phase] ??= { ms: 0, count: 0 };
+                    stage.ms += ms;
+                    stage.count += count;
+                }
+                const blockStages = ['sqlite_columns', 'authenticate_columns', 'utf8_columns',
+                    ...(split ? ['json_tree', 'rows_from_tree'] : ['direct_decode'])];
+                for (const stage of blockStages) assert.equal(stages[stage]?.count, 16);
+                assert.equal(stages.filter?.count, 512);
+                assert.equal(stages.keyword?.count ?? 0, options.length ? 512 : 0);
+                assert.equal(stages.monthly?.count, accepted);
+                assert.equal(sample.entry.columnBytes, 216760);
+                sample.entry.decoder = split ? 'two-pass' : 'direct';
+                sample.entry.columnStages = stages;
+            }
+        }
+        for (const [name, options, total] of [
+            ['cursor-next', ['--cursor', first.value.page.next_cursor], null],
+            ['indexed-first', ['--start-index', '0'], 512],
+        ]) {
+            const base = await run('columns-' + name + '-base', offline, null, options);
+            const hit = await run('columns-' + name + '-strict', offline, 'strict', options);
+            parity(base.value, hit.value);
+            assert(hit.entry.hit);
+            assert.equal(hit.value.page.total_count ?? null, total);
+        }
+        assert(directoryWitness(offline) === directory, 'The timed strict runs must not rebuild the directory');
+        const heap = await run('columns-heap-only', offline, 'strict', [], undefined, true, {
+            FT_DIAGNOSTIC_COLUMN_EVIDENCE: join(root, 'heap-only.jsonl'),
+            FT_DIAGNOSTIC_COLUMN_HEAP_DIR: root,
+        });
+        parity(first.value, heap.value);
+        assert(heap.entry.hit);
+        reportData.blockBoundary = {};
+        for (const phase of ['diagnostic_column_block_before', 'diagnostic_column_block_loaded']) {
+            reportData.blockBoundary[phase] = summarizeHeap(join(root, phase + '.heapsnapshot'));
+        }
+        // The snapshot's GC and serialization are outside the timing comparison.
+        reportData.checks.fullPageExactAmountCountAndCursorParity = true;
+        reportData.checks.originalArchiveStillAuthenticated = true;
+        reportData.checks.sameDirectory = true;
+    }
+
     if (atScale) {
         await measureScale();
+    } else if (columnsOnly) {
+        await measureColumns();
     } else {
         reportData.fixturePlainBytes = writeLedger(offline, old);
         const first = await run('first-cold-base', offline, null, []);

@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { writeHeapSnapshot } from 'node:v8';
 
 export function serverOrigin(value) {
     try {
@@ -224,6 +225,11 @@ function seal(key, aad, payload) {
 
 const storageTextBlockUnits = 64 * 1024;
 
+export function traceCashColumn(phase, ms, count) {
+    const destination = process.env.FT_DIAGNOSTIC_COLUMN_EVIDENCE;
+    if (destination) appendFileSync(destination, JSON.stringify({ phase, ms, count }) + '\n');
+}
+
 export function traceCashPhase(phase, count = null) {
     const destination = process.env.FT_DIAGNOSTIC_CASH_PHASES;
     if (!destination) return;
@@ -232,6 +238,11 @@ export function traceCashPhase(phase, count = null) {
     const io = process.platform === 'linux' ? readFileSync('/proc/self/io', 'utf8') : '';
     const physicalReadBytes = Number(/^read_bytes: ([0-9]+)$/m.exec(io)?.[1] ?? NaN);
     appendFileSync(destination, JSON.stringify({ phase, timeMs, rss, heapUsed, external, arrayBuffers, count, physicalReadBytes }) + '\n');
+    const snapshot = process.env.FT_DIAGNOSTIC_COLUMN_HEAP_DIR;
+    if (snapshot && process.env.GITHUB_ACTIONS === 'true' && process.availableMemory() >= 2 * 1024 ** 3 &&
+        (phase === 'diagnostic_column_block_before' || phase === 'diagnostic_column_block_loaded')) {
+        writeHeapSnapshot(join(snapshot, phase + '.heapsnapshot'));
+    }
 }
 
 function* stateTextChunks(payload) {
@@ -571,6 +582,8 @@ export function openStore(origin, createKey) {
                 }
             },
             read(slot, diagnosticLabel = null) {
+                const columns = diagnosticLabel === 'diagnostic_read_columns' && process.env.FT_DIAGNOSTIC_COLUMN_EVIDENCE;
+                const started = columns ? performance.now() : 0;
                 if (diagnosticLabel !== null) {
                     const sizes = database.prepare(
                         'SELECT length(payload) AS payload, length(wrapped_key) AS key FROM client_state WHERE server = ? AND slot = ?',
@@ -582,13 +595,22 @@ export function openStore(origin, createKey) {
                 if (ledger) traceCashPhase('cache_blob_start');
                 const item = database.prepare('SELECT wrapped_key, payload FROM client_state WHERE server = ? AND slot = ?').get(server, slot);
                 if (!item) return null;
+                const loaded = columns ? performance.now() : 0;
                 if (ledger) traceCashPhase('cache_blob_loaded', item.payload.length);
                 if (diagnosticLabel !== null) traceCashPhase(diagnosticLabel, item.payload.length);
+                const authStarted = columns ? performance.now() : 0;
                 const dataKey = open(key, aad(slot), item.wrapped_key);
                 try {
                     const plaintext = open(dataKey, aad(slot), item.payload);
                     if (ledger) traceCashPhase('cache_authenticated', item.payload.length);
+                    const authenticated = columns ? performance.now() : 0;
                     const text = plaintext.toString('utf8');
+                    if (columns) {
+                        const decoded = performance.now();
+                        traceCashColumn('sqlite_columns', loaded - started, 1);
+                        traceCashColumn('authenticate_columns', authenticated - authStarted, 1);
+                        traceCashColumn('utf8_columns', decoded - authenticated, 1);
+                    }
                     if (ledger) traceCashPhase('cache_utf8');
                     return text;
                 } finally {
