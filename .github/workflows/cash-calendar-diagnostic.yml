@@ -1,0 +1,73 @@
+name: Shared cash first page calendar diagnostic
+
+on:
+  push:
+    branches: [perf/diagnose-cash-calendar]
+
+permissions:
+  contents: read
+
+jobs:
+  one-shared-cash-calendar-pair:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build one pinned Ktor and two date variants of the same client
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/cash-calendar"
+          current="$RUNNER_TEMP/cash-current-bundle"
+          legacy="$RUNNER_TEMP/cash-legacy-bundle"
+          staging=compose/client-operations/perf/build/benchmark
+          calendar=compose/business-domain/src/commonMain/kotlin/com/finance/tracker/business/domain/PythonCashTimestamp.kt
+          current_formula=a97235854ddcfa72b784eafff3f44b526a3a2e5d
+          legacy_formula=ac6a9cda48e1b006f8da1939a749c7b33d80fc5c
+          mkdir -p "$output"
+          git diff --exit-code b43a482f4a56b5a9e10bbe0df17d71cb94abb40d HEAD -- compose/backend compose/cli compose/client-operations/src compose/business-domain
+          git diff --exit-code "$current_formula" HEAD -- "$calendar"
+          {
+            git rev-parse HEAD
+            echo integration=b43a482f4a56b5a9e10bbe0df17d71cb94abb40d
+            echo "current-calendar=$(git rev-parse "HEAD:$calendar")"
+            echo "legacy-calendar=$(git rev-parse "$legacy_formula:$calendar")"
+          } > "$output/source.txt"
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :client-operations-perf:stageBenchmark)
+          cp -a "$staging" "$current"
+          trap 'git restore --worktree -- "$calendar"' EXIT
+          git show "$legacy_formula:$calendar" > "$calendar"
+          test "$(git diff --name-only)" = "$calendar"
+          test "$(git hash-object "$calendar")" = "$(git rev-parse "$legacy_formula:$calendar")"
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :client-operations-perf:stageBenchmark)
+          cp -a "$staging" "$legacy"
+          (cd compose && ./gradlew --stop)
+          for arm in current legacy; do
+            (cd "$RUNNER_TEMP/cash-${arm}-bundle" && find . -type f -name '*.mjs' -print0 | sort -z | xargs -0 sha256sum) > "$output/${arm}-bundle.sha256"
+          done
+          if cmp -s "$output/current-bundle.sha256" "$output/legacy-bundle.sha256"; then
+            echo 'The two client bundles are identical' >&2
+            exit 1
+          fi
+      - name: Compare the shared cash first page with the fixed single-query workload
+        run: node compose/client-operations/perf/cash-boundary-bench.mjs "$RUNNER_TEMP/cash-calendar/report.json" "$RUNNER_TEMP/cash-legacy-bundle" "$RUNNER_TEMP/cash-current-bundle"
+      - name: Retain aggregate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shared-cash-calendar-diagnostic
+          if-no-files-found: error
+          path: ${{ runner.temp }}/cash-calendar
+          retention-days: 30
