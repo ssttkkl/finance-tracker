@@ -471,7 +471,8 @@ function importWorksets(server, root) {
 
 export function openStore(origin, createKey) {
     const root = resolve(process.env.FT_CLI_STATE_DIR || join(homedir(), '.finance-tracker-cli'));
-    const extension = process.env.FT_DIAGNOSTIC_SQLITE_EXTENSION;
+    const extension = process.env.FT_DIAGNOSTIC_CASH_LIST === 'strict' && new URL(origin).hostname === '127.0.0.1'
+        ? process.env.FT_DIAGNOSTIC_SQLITE_EXTENSION : undefined;
     const database = new DatabaseSync(privateFile(root), { allowExtension: extension !== undefined });
     let key;
     try {
@@ -526,7 +527,14 @@ export function openStore(origin, createKey) {
             workspaceSlot(token, email, workspace) {
                 return createHmac('sha256', key).update(JSON.stringify([server, token, email, workspace])).digest('hex');
             },
-            stateStamp(slot) {
+            stateStamp(slot, diagnosticBound = false) {
+                if (diagnosticBound) {
+                    const size = database.prepare(
+                        'SELECT length(wrapped_key) AS size FROM client_state WHERE server = ? AND slot = ?',
+                    ).get(server, slot)?.size;
+                    if (size === undefined) return null;
+                    if (size !== 60) throw new Error('Invalid diagnostic ledger key size');
+                }
                 const item = database.prepare('SELECT wrapped_key FROM client_state WHERE server = ? AND slot = ?').get(server, slot);
                 return item ? Buffer.from(item.wrapped_key).toString('base64') : null;
             },
@@ -537,12 +545,13 @@ export function openStore(origin, createKey) {
             authenticateDiagnosticLedger(slot) {
                 const associated = aad(slot);
                 const row = database.prepare(
-                    'SELECT rowid, wrapped_key, length(payload) AS size FROM client_state WHERE server = ? AND slot = ?',
+                    'SELECT rowid, length(wrapped_key) AS key, length(payload) AS size FROM client_state WHERE server = ? AND slot = ?',
                 ).get(server, slot);
-                if (!row || row.size < 28 || row.size > 0x7fffffff) throw new Error('Unrecognized ciphertext');
+                if (!row || row.key !== 60 || row.size < 28 || row.size > 0x7fffffff) throw new Error('Unrecognized ciphertext');
                 const chunk = database.prepare('SELECT ft_ciphertext_chunk(?, ?, ?) AS payload');
                 const prefix = Buffer.from(chunk.get(row.rowid, 0, 28).payload);
-                const dataKey = open(key, associated, row.wrapped_key);
+                const wrapped = database.prepare('SELECT wrapped_key FROM client_state WHERE rowid = ?').get(row.rowid).wrapped_key;
+                const dataKey = open(key, associated, wrapped);
                 try {
                     const decipher = createDecipheriv('aes-256-gcm', dataKey, prefix.subarray(0, 12));
                     decipher.setAAD(associated);
@@ -560,6 +569,13 @@ export function openStore(origin, createKey) {
                 }
             },
             read(slot, diagnosticLabel = null) {
+                if (diagnosticLabel !== null) {
+                    const sizes = database.prepare(
+                        'SELECT length(payload) AS payload, length(wrapped_key) AS key FROM client_state WHERE server = ? AND slot = ?',
+                    ).get(server, slot);
+                    if (!sizes) return null;
+                    if (sizes.payload > 1024 * 1024 + 28 || sizes.key !== 60) throw new Error('Invalid cash diagnostic block size');
+                }
                 const ledger = process.env.FT_DIAGNOSTIC_CASH_PHASES && /^[0-9a-f]{64}$/.test(slot);
                 if (ledger) traceCashPhase('cache_blob_start');
                 const item = database.prepare('SELECT wrapped_key, payload FROM client_state WHERE server = ? AND slot = ?').get(server, slot);

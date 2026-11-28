@@ -151,12 +151,13 @@ internal suspend fun diagnosticCashPage(
     server: String?, expectedWorkspace: String?, mode: String, filters: CashFiltersDto, zone: String?,
     cursor: String?, startIndex: Int?, expectedSeq: Long?, limit: Int,
 ): DiagnosticCashPage = withHost(server, false) { operations, store ->
-    val bounds = nodeCalendar.bounds(filters.dateFrom, filters.dateTo, zone)
-    val input = normalizeLocalCashLedgerQueryInput(filters, bounds.timeZoneId) { _, _, _ -> bounds }
+    fun input() = nodeCalendar.bounds(filters.dateFrom, filters.dateTo, zone).let { bounds ->
+        normalizeLocalCashLedgerQueryInput(filters, bounds.timeZoneId) { _, _, _ -> bounds }
+    }
     if (mode != "build") {
         val scope = operations.diagnosticListScope(expectedWorkspace)
         val hit = store.diagnosticListRead(scope.workspace, scope.ledgerSeq, mode == "strict") { header, read ->
-            readDiagnosticCashList(header.directory, read, nodeCalendar::monthAt, input, cursor, startIndex, expectedSeq, limit)
+            readDiagnosticCashList(header.directory, read, nodeCalendar::monthAt, input(), cursor, startIndex, expectedSeq, limit)
         }
         operations.requireDiagnosticListScope(scope)
         if (hit != null) return@withHost DiagnosticCashPage(scope.workspace, hit.first.directory.ledgerSeq,
@@ -165,7 +166,7 @@ internal suspend fun diagnosticCashPage(
     val current = operations.ledger(expectedWorkspace)
     val snapshot = current.ledger.snapshot
     val query = LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, { stage, count -> traceCashPhase(stage, count) })
-    val page = query.page(input, cursor, startIndex, expectedSeq, limit)
+    val page = query.page(input(), cursor, startIndex, expectedSeq, limit)
     store.diagnosticListBuild(snapshot.workspaceId, snapshot.rulesVersion, current.ledger.syncedAt) { write ->
         query.writeDiagnosticCashList(write)
     }
@@ -234,7 +235,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val session = session() ?: return null
         val slot = slot(session, workspace)
         val base = "$slot.diagnostic-cash-list."
-        val stamp = stateStamp(slot) ?: return null
+        val stamp = readLocalState { database.stateStamp(slot, true) as String? } ?: return null
         val header = try {
             val text = database.read(base + "directory", "diagnostic_read_directory") as String? ?: return null
             Json.decodeFromString<DiagnosticStoredCashList>(text)
@@ -254,7 +255,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         } catch (_: Throwable) {
             return null
         }
-        if (stateStamp(slot) != stamp) throw ClientOperationFailure("read_snapshot_changed")
+        if (readLocalState { database.stateStamp(slot, true) as String? } != stamp) throw ClientOperationFailure("read_snapshot_changed")
         traceCashPhase("diagnostic_list_hit")
         return header to result
     }
