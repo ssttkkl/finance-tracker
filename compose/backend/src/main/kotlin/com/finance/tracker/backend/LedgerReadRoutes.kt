@@ -34,26 +34,16 @@ internal fun Route.ledgerReadRoutes(service: LedgerReadService, principalKey: At
         if (page.workspace != request.workspaceId) throw AccessFailure(true)
         val token = bearerToken(call.request.headers[HttpHeaders.Authorization])
         val encoding = call.readPageEncoding()
-        val diagnostics = System.getenv("FT_DIAGNOSTIC_ADJACENT_SNAPSHOT") == "1"
-        val diagnosticId = if (diagnostics)
+        val diagnosticId = if (System.getenv("FT_DIAGNOSTIC_ADJACENT_SNAPSHOT") == "1")
             call.request.headers["x-ft-diagnostic-snapshot"]?.toIntOrNull()?.takeIf { it > 0 } else null
-        val prefetch = if (diagnostics && call.request.headers["x-ft-diagnostic-source-prefetch"] == "8") 8 else 1
+        val guarded = call.request.headers["x-ft-diagnostic-source-prefetch"] == "guarded"
         val body = runInterruptible(Dispatchers.IO) {
-            if (!diagnostics) return@runInterruptible service.snapshotPage(token, request, page, encoding)
-            SnapshotReadTrace.withFixturePrefetch(prefetch) {
-                if (diagnosticId == null) service.snapshotPage(token, request, page, encoding)
-                else {
-                    val timings = linkedMapOf<String, SnapshotReadTrace.Timing>()
-                    val executions = SnapshotReadTrace.PortalExecutions()
-                    val started = System.nanoTime()
-                    val result = SnapshotReadTrace.observePortalExecutions(executions) {
-                        SnapshotReadTrace.capture(timings) { service.snapshotPage(token, request, page, encoding) }
-                    }
-                    val elapsed = System.nanoTime() - started
-                    val values = timings.entries.joinToString(" ") { (stage, timing) -> "$stage=${timing.calls}:${timing.elapsedNs}" }
-                    println("FT_SNAPSHOT_PHASES $diagnosticId $elapsed ${executions.count} $values")
-                    result
-                }
+            if (diagnosticId == null) service.snapshotPage(token, request, page, encoding)
+            else {
+                val trace = SnapshotReadTrace.SourcePrefetch(guarded)
+                val result = SnapshotReadTrace.withFixturePrefetch(trace) { service.snapshotPage(token, request, page, encoding) }
+                println("FT_SNAPSHOT_PREFETCH $diagnosticId ${trace.selected} ${trace.preflightNs}")
+                result
             }
         }
         call.respondReadPage(body)

@@ -1,51 +1,34 @@
 package com.finance.tracker.backend
 
-import java.util.logging.Handler
-import java.util.logging.Level
-import java.util.logging.LogRecord
-import java.util.logging.Logger
-
 internal object SnapshotReadTrace {
     class Timing(var calls: Int = 0, var elapsedNs: Long = 0)
 
     private val active = ThreadLocal<MutableMap<String, Timing>>()
 
-    private val fixturePrefetch = ThreadLocal<Int>()
-    fun sourceBindingFetchSize(): Int = fixturePrefetch.get() ?: 1
+    class SourcePrefetch(val guarded: Boolean) {
+        var selected = 1
+            private set
+        var preflightNs = 0L
+            private set
 
-    fun <T> withFixturePrefetch(rows: Int, action: () -> T): T {
-        check(rows == 1 || rows == 8)
-        fixturePrefetch.set(rows)
-        try { return action() }
-        finally { fixturePrefetch.remove() }
+        fun preferEight(checkBound: () -> Boolean): Int {
+            if (!guarded) return 1
+            val start = System.nanoTime()
+            selected = if (checkBound()) 8 else 1
+            preflightNs += System.nanoTime() - start
+            return selected
+        }
     }
 
-    class PortalExecutions(var count: Int = 0)
+    private val fixturePrefetch = ThreadLocal<SourcePrefetch>()
 
-    fun <T> observePortalExecutions(executions: PortalExecutions, action: () -> T): T {
-        val logger = Logger.getLogger("org.postgresql.core.v3.QueryExecutorImpl")
-        check(logger.handlers.isEmpty())
-        val previousLevel = logger.level
-        val previousParentHandlers = logger.useParentHandlers
-        val owner = Thread.currentThread()
-        val handler = object : Handler() {
-            override fun publish(record: LogRecord) {
-                if (Thread.currentThread() !== owner || record.message.trimStart() != "FE=> Execute(portal={0},limit={1})") return
-                val parameters = record.parameters ?: return
-                if (parameters.getOrNull(0) != null && ((parameters.getOrNull(1) as? Int) ?: 0) > 0) executions.count++
-            }
-            override fun flush() = Unit
-            override fun close() = Unit
-        }
-        logger.useParentHandlers = false
-        logger.addHandler(handler)
-        logger.level = Level.FINEST
+    fun sourceBindingFetchSize(checkBound: () -> Boolean): Int =
+        fixturePrefetch.get()?.preferEight(checkBound) ?: 1
+
+    fun <T> withFixturePrefetch(value: SourcePrefetch, action: () -> T): T {
+        fixturePrefetch.set(value)
         try { return action() }
-        finally {
-            logger.level = previousLevel
-            logger.removeHandler(handler)
-            logger.useParentHandlers = previousParentHandlers
-        }
+        finally { fixturePrefetch.remove() }
     }
 
     fun <T> capture(samples: MutableMap<String, Timing>, action: () -> T): T {

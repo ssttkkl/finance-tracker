@@ -986,5 +986,8 @@ SQLite 同事务可发布源块、目录及可选的旧槽。当前宿主会提�
 
 游标窗口单变量对照仅在同一诊断分支启用。已入账合成后端同进程、同版本只对来源绑定比较现有 1 行和候选 8 行预取；正常无探针交错采样，另取带驱动游标执行次数和阶段计时样本。SQL、COUNT、事务、逻辑页宽及其他集合不动。来源覆盖字段没有足以保证 8 行总大小的上限，来源证明可变、既有大单行可分片。另用同一数据库内独立合成工作区测试首次分片前仅需一行时的 8 行预取，比较完整正文、游标和峰值。正常正式路径继续用 1 行，候选诊断不改变合同。独立静态核对确认所用 pgJDBC 版本的游标信号、合成宽行外键、切片及预算边界；单次有序宽行请求只能说明该序列中的预算结果。
 
+
+字节预检诊断限定 PostgreSQL 14 及以上、客户端和服务端 UTF-8、ISO 日期格式。对本来要读取的来源绑定按同一工作区、ID、OFFSET／LIMIT 先定界，在外层找压缩或过大的 JSON。已验证的账本版本、授权和快照事务覆盖预检和原 JDBC 游标。所有可能预取的候选都须通过，包括比实际响应多读的尾段。已经进入续片的窗口维持 1 行。预检使用原始 datum 上的 `pg_column_compression` 与 `pg_column_size`。有压缩或元数据不可证时回退 1，未压缩直接用原始存储长度作保守载荷界限，外置 TOAST 不读取块。UTF-8 双端下其它实选列按八个 varchar 共 576 字符的上限、三个 bigint 各 20 B、两个 ISO timestamptz 各 128 B、14 列 DataRow 包络 63 B，合计保留 2,683 B；以现有 4 MiB 页目标除八作为单行传输界限。该界限适用于 PG 行数据，服务 cgroup 仍需实测。预检只做一次索引窗扫描和一趟 JDBC，请求计入检查耗时。诊断用窄页和窗口尾端突发宽行验证，正式路径继续用 1。 [PostgreSQL 压缩标记](https://github.com/postgres/postgres/blob/REL_18_6/src/backend/access/common/toast_compression.c#L233-L258) · [TOAST 存储字节](https://github.com/postgres/postgres/blob/REL_18_6/src/backend/access/common/detoast.c#L557-L607) · [DataRow 格式](https://www.postgresql.org/docs/18/protocol-message-formats.html#PROTOCOL-MESSAGE-FORMATS-DATAROW)
+
 ## 7. 发布
 - [ ] 同步规格并归档，推当前分支；校准后增量读取验证 main 必需检查。

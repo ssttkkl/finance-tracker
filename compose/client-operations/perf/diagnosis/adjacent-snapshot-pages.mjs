@@ -24,12 +24,9 @@ const groupName = 'adjacent-snapshot';
 const groupPath = join(FT_PERF_CGROUP_PARENT, groupName);
 const memory = createServiceMemory(FT_PERF_CGROUP_PARENT, groupName);
 const workspace = '00000000-0000-4000-8000-000000000007';
-const wideWorkspace = '00000000-0000-4000-8000-00000000000a';
 const sourceSection = 'cash_source_bindings';
 const seedPosition = { section: sourceSection, offset: 4029, fragment_offset: 0 };
 const token = randomBytes(32).toString('base64url');
-const wideToken = randomBytes(32).toString('base64url');
-const widePosition = { ...seedPosition, offset: 0 };
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const logPath = join(privateDir, 'backend.log');
 const report = {
@@ -68,43 +65,22 @@ function serviceMemoryStat() {
     }));
 }
 
-const enabledStages = ['database_count', 'jdbc_cursor_open', 'jdbc_cursor_next', 'dto_json_tree',
-    'row_json_and_size', 'page_envelope_utf8', 'page_gzip'];
-
-function requestPhases(sequence) {
-    const prefix = 'FT_SNAPSHOT_PHASES ' + sequence + ' ';
+function prefetchDecision(sequence) {
+    const prefix = 'FT_SNAPSHOT_PREFETCH ' + sequence + ' ';
     const line = readFileSync(logPath, 'utf8').split('\n').find((entry) => entry.startsWith(prefix));
-    assert.ok(line, 'missing application timing line');
-    const [duration, portalExecutes, ...parts] = line.slice(prefix.length).trim().split(' ');
-    const phases = Object.fromEntries(parts.map((part) => {
-        const [name, calls, ns] = part.split(/[=:]/);
-        assert.ok(enabledStages.includes(name) && /^\d+$/.test(ns) && /^[1-9]\d*$/.test(calls));
-        return [name, { calls: Number(calls), ms: Number(ns) / 1e6 }];
-    }));
-    assert.ok(enabledStages.every((stage) => phases[stage]), 'application stage missing');
-    assert.equal(phases.database_count.calls, 1);
-    assert.ok(/^[1-9]\d*$/.test(portalExecutes), 'no pgJDBC portal Execute messages observed');
-    return { applicationMs: Number(duration) / 1e6, portalExecutes: Number(portalExecutes), phases };
+    assert.ok(line, 'missing prefetch decision');
+    const [size, ns] = line.slice(prefix.length).trim().split(' ');
+    assert.ok(/^(1|8)$/.test(size) && /^\d+$/.test(ns), 'invalid prefetch decision');
+    return { selected: Number(size), preflightMs: Number(ns) / 1e6 };
 }
 
-function assertPage(page, coordinates, serverTrace, pin, widthControl) {
-    assert.equal(page.workspace_id, widthControl ? wideWorkspace : workspace);
+function assertPage(page, coordinates, serverTrace, pin) {
+    assert.equal(page.workspace_id, workspace);
     assert.equal(page.ledger_seq, pin);
     assert.ok(page.rules_version && page.category_directory_revision);
     assert.equal(page.more_chunks?.length ?? 0, 0);
     const { position, items, next, fragment, total } = page.chunk;
     assert.deepEqual(position, coordinates);
-    if (widthControl) {
-        assert.equal(total, 8);
-        assert.equal(items.length, 0);
-        assert.ok(fragment?.total_bytes >= 5 * 1024 * 1024);
-        const fragmentBytes = Buffer.from(fragment.base64, 'base64').length;
-        assert.ok(fragmentBytes > 0 && fragmentBytes < fragment.total_bytes);
-        assert.deepEqual(next, { ...coordinates, fragment_offset: fragmentBytes });
-        assert.deepEqual(serverTrace.pageChunks, [{ section: position.section, offset: position.offset,
-            fragmentOffset: 0, total, rows: 0, fragmentTotal: fragment.total_bytes, fragmentBytes }]);
-        return { next, rows: 0, total, fragmentBytes, fragmentTotal: fragment.total_bytes };
-    }
     assert.ok(fragment === null);
     assert.equal(total, report.seed.expectedBindings);
     assert.ok(items.length > 0);
@@ -113,25 +89,6 @@ function assertPage(page, coordinates, serverTrace, pin, widthControl) {
     assert.deepEqual(serverTrace.pageChunks, [{ section: position.section, offset: position.offset,
         fragmentOffset: 0, total, rows: items.length, fragmentTotal: 0, fragmentBytes: 0 }]);
     return { next, rows: items.length, total };
-}
-
-function statementPlans(offsets) {
-    const fields = ['Node Type', 'Actual Rows', 'Actual Loops', 'Shared Hit Blocks', 'Shared Read Blocks', 'Heap Fetches', 'Plan Rows'];
-    function summary(plan) {
-        const selected = Object.fromEntries(fields.flatMap((field) => Object.hasOwn(plan, field) ? [[field, plan[field]]] : []));
-        if (plan.Plans) selected.children = plan.Plans.map(summary);
-        return selected;
-    }
-    const read = `select id, transaction_id, source_type, source_scope_kind, source_scope_key, identity_kind, identity_key,
-        identity_strength, stable_evidence_key, strategy_version, coverage, revision, created_at, updated_at
-        from cash_source_bindings where workspace_id = '${workspace}' order by id`;
-    const [count] = JSON.parse(sql(`explain (analyze, buffers, format json) select count(*) from (${read}) t`));
-    const cursors = offsets.map((offset) => {
-        const [{ Plan }] = JSON.parse(sql(`explain (format json) ${read} limit 8192 offset ${offset}`));
-        return { offset, plan: summary(Plan) };
-    });
-    return { scope: 'separate direct SQL equivalent; cursor plans are estimates', cursors,
-        count: { plan: summary(count.Plan), planningMs: count['Planning Time'], ownExecutionMs: count['Execution Time'] } };
 }
 
 try {
@@ -176,14 +133,13 @@ try {
     assert.equal(pin, '3');
     report.seed.ledgerVersion = pin;
 
-    async function readPage(position, fetchSize, instrumentation, { expectedStatus = 200, errorCode, widthControl = false } = {}) {
+    async function readPage(position, mode, { expectedStatus = 200, errorCode, ledgerVersion = pin } = {}) {
         const sequence = ++requestNumber;
-        const headers = { authorization: widthControl ? 'Bearer ' + wideToken : authorization, 'accept-encoding': 'gzip, identity;q=0', [readPageBundleHeader]: '1',
-            [requestSequenceHeader]: String(sequence), 'x-ft-diagnostic-source-prefetch': String(fetchSize) };
-        if (instrumentation) headers['x-ft-diagnostic-snapshot'] = String(sequence);
-        const params = new URLSearchParams({ workspace_id: widthControl ? wideWorkspace : workspace, ledger_seq: pin,
-            section: position.section,
-            offset: String(position.offset) });
+        const headers = { authorization, 'accept-encoding': 'gzip, identity;q=0', [readPageBundleHeader]: '1',
+            [requestSequenceHeader]: String(sequence), 'x-ft-diagnostic-source-prefetch': mode,
+            'x-ft-diagnostic-snapshot': String(sequence) };
+        const params = new URLSearchParams({ workspace_id: workspace, ledger_seq: ledgerVersion,
+            section: position.section, offset: String(position.offset) });
         flow = { id: 'adjacent', errors: [], pending: [], started: 0, concurrent: false,
             beginRss: expectedStatus === 200 ? serviceWindows : undefined };
         const baselineStat = serviceMemoryStat();
@@ -200,14 +156,14 @@ try {
         assert.equal(response.status, expectedStatus);
         if (errorCode) {
             assert.equal(JSON.parse(body).error.code, errorCode);
-            return { fetchSize, status: response.status, code: errorCode };
+            return { mode, status: response.status, code: errorCode };
         }
         assert.equal(response.headers.get('content-encoding'), 'gzip');
         assert.equal(Buffer.byteLength(body), serverTrace.responseDecodedBytes);
         assert.equal(serverTrace.requestWireBytes, 0);
         assert.equal(serverTrace.requestDecodedBytes, 0);
         assert.ok(serverTrace.baselineServiceBytes > 0 && serverTrace.peakServiceBytes >= serverTrace.baselineServiceBytes);
-        const page = assertPage(JSON.parse(body), position, serverTrace, pin, widthControl);
+        const page = assertPage(JSON.parse(body), position, serverTrace, ledgerVersion);
         const budget = budgets.routes.snapshotPage;
         const resourceChecks = {
             serverMs: serverTrace.serverMs <= budget.maxServerMs,
@@ -216,38 +172,26 @@ try {
             responseWire: serverTrace.responseWireBytes <= budget.maxResponseBytes,
             responseDecoded: serverTrace.responseDecodedBytes <= budget.maxResponseBytes,
         };
-        return { next: page.next, digest: digest(body), observations: { ...serverTrace, ...page, clientMs, fetchSize,
-            baselineStat, endStat: serviceMemoryStat(), resourceChecks, ...(instrumentation ? requestPhases(sequence) : {}) } };
+        const decision = prefetchDecision(sequence);
+        assert.ok(mode === 'baseline' ? decision.preflightMs === 0 : decision.preflightMs > 0, 'prefetch check evidence missing');
+        return { next: page.next, digest: digest(body), observations: { ...serverTrace, ...page, clientMs, mode, ...decision,
+            baselineStat, endStat: serviceMemoryStat(), resourceChecks } };
     }
 
     let reference;
-    async function readPair(mode, fetchSize) {
-        const instrumented = mode === 'probed';
-        const first = await readPage(seedPosition, fetchSize, instrumented);
-        const second = await readPage(first.next, fetchSize, instrumented);
+    async function readPair(mode, sampled) {
+        const first = await readPage(seedPosition, mode);
+        const second = await readPage(first.next, mode);
         const pageDigests = [first.digest, second.digest];
         reference ??= pageDigests;
         assert.ok(pageDigests.every((value, page) => value === reference[page]), 'pinned pages changed between samples');
-        if (mode !== 'warmup') report.samples.push({ mode, fetchSize, pages: [first.observations, second.observations] });
+        const pages = [first.observations, second.observations];
+        if (sampled) report.samples.push({ mode, pages });
+        assert.ok(pages.every((page) => page.selected === (mode === 'guarded' ? 8 : 1)), 'unexpected narrow-page prefetch');
     }
-    for (const fetchSize of [1, 8]) await readPair('warmup', fetchSize);
-    for (const fetchSize of [1, 8, 8, 1]) await readPair('plain', fetchSize);
+    for (const mode of ['baseline', 'guarded']) await readPair(mode, false);
+    for (const mode of ['baseline', 'guarded', 'guarded', 'baseline']) await readPair(mode, true);
 
-    sql(readFileSync(new URL('adjacent-snapshot-wide-seed.sql', import.meta.url), 'utf8'),
-        '-v', 'token_digest=' + digest(wideToken));
-    report.wide = [];
-    let wideDigest;
-    for (const fetchSize of [1, 8]) {
-        const width = await readPage(widePosition, fetchSize, false, { widthControl: true });
-        wideDigest ??= width.digest;
-        assert.ok(width.digest === wideDigest, 'fragment changed between fetch sizes');
-        report.wide.push(width.observations);
-    }
-
-    for (const fetchSize of [8, 1]) await readPair('probed', fetchSize);
-    const [probed8, probed1] = report.samples.filter(({ mode }) => mode === 'probed');
-    assert.ok(probed8.pages.every((page, index) => page.portalExecutes < probed1.pages[index].portalExecutes),
-        'larger JDBC window did not reduce portal Execute counts');
     const [first, second] = report.samples[0].pages;
     report.seed.comparison = [first, second].map((row, index) => {
         const historical = report.historicalV3[index];
@@ -255,18 +199,40 @@ try {
             wireBytes: row.responseWireBytes, gzipFraction: row.responseWireBytes / row.responseDecodedBytes,
             historicalGzipFraction: historical.wireBytes / historical.decodedBytes };
     });
-    report.queryPlans = statementPlans([first.page.offset, second.page.offset]);
 
-    sql(`update workspaces set ledger_seq = ledger_seq + 1 where id = '${workspace}'`);
+    const jdbcRowWindow = 8192;
+    const wideId = seedPosition.offset + jdbcRowWindow - 1;
+    sql(`begin;
+        update cash_source_bindings set coverage = json_build_object('evidence', repeat('x', 5 * 1024 * 1024))
+        where workspace_id = '${workspace}' and id = ${wideId};
+        update workspaces set ledger_seq = ledger_seq + 1 where id = '${workspace}';
+        commit;`);
+    const changed = '4';
+    report.mixed = { wideOrdinal: wideId, inspectedEndOrdinal: seedPosition.offset + jdbcRowWindow, pages: [] };
+    const mixedBase = await readPage(seedPosition, 'baseline', { ledgerVersion: changed });
+    report.mixed.pages.push(mixedBase.observations);
+    const mixedGuarded = await readPage(seedPosition, 'guarded', { ledgerVersion: changed });
+    report.mixed.pages.push(mixedGuarded.observations);
+    assert.equal(mixedBase.next.offset, first.next.offset);
+    assert.ok(mixedBase.next.offset < wideId && wideId <= report.mixed.inspectedEndOrdinal);
+    assert.ok(mixedBase.digest === mixedGuarded.digest, 'mixed-window page changed');
+    assert.equal(mixedGuarded.observations.selected, 1, 'guard missed wide row near the end of the cursor window');
+    const [storageBytes, compression, logicalBytes] = sql(`select pg_column_size(coverage),
+        pg_column_compression(coverage), octet_length(coverage::text)
+        from cash_source_bindings where workspace_id = '${workspace}' and id = ${wideId}`).split('|');
+    assert.ok(compression && Number(logicalBytes) >= 5 * 1024 * 1024 && Number(storageBytes) < 512 * 1024 - 2683,
+        'wide compressed row must be small enough on disk to fool a size-only check');
+    report.mixed.storage = { storageBytes: Number(storageBytes), compression, logicalBytes: Number(logicalBytes) };
+
     report.changedVersion = [];
-    for (const fetchSize of [1, 8]) report.changedVersion.push(
-        await readPage(first.next, fetchSize, false, { expectedStatus: 409, errorCode: 'read_page_changed' }));
+    for (const mode of ['baseline', 'guarded']) report.changedVersion.push(
+        await readPage(first.next, mode, { expectedStatus: 409, errorCode: 'read_page_changed' }));
     sql(`delete from workspace_memberships where workspace_id = '${workspace}'`);
     report.revokedWorkspace = [];
-    for (const fetchSize of [1, 8]) report.revokedWorkspace.push(
-        await readPage(first.next, fetchSize, false, { expectedStatus: 403, errorCode: 'workspace_forbidden' }));
-    const normalPages = report.samples.filter(({ mode }) => mode === 'plain').flatMap(({ pages }) => pages);
-    if ([...normalPages, ...report.wide].some(({ resourceChecks }) => Object.values(resourceChecks).includes(false))) {
+    for (const mode of ['baseline', 'guarded']) report.revokedWorkspace.push(
+        await readPage(first.next, mode, { expectedStatus: 403, errorCode: 'workspace_forbidden' }));
+    const normalPages = report.samples.flatMap(({ pages }) => pages);
+    if ([...normalPages, ...report.mixed.pages].some(({ resourceChecks }) => Object.values(resourceChecks).includes(false))) {
         process.exitCode = 1;
     }
 } finally {

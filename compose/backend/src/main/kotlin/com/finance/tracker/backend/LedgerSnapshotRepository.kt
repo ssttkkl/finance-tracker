@@ -8,7 +8,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import org.jooq.Record
 import org.jooq.SelectLimitStep
 
-internal class LedgerSnapshotRepository(connection: Connection, private val workspace: String, sqlite: Boolean) {
+internal class LedgerSnapshotRepository(private val connection: Connection, private val workspace: String, private val sqlite: Boolean) {
     private val sql = connection.jooq(sqlite)
     fun facts(): LedgerFactsDto = LedgerFactsDto(
         accounts = accounts().rows,
@@ -63,7 +63,9 @@ internal class LedgerSnapshotRepository(connection: Connection, private val work
         } else {
             val fetchRows = if (page.fragmentOffset == 0) window.rows else 1
             val fetchSize = when (page.section) {
-                "cash_source_bindings" -> SnapshotReadTrace.sourceBindingFetchSize()
+                "cash_source_bindings" -> SnapshotReadTrace.sourceBindingFetchSize {
+                    page.fragmentOffset == 0 && sourceBindingWindowAllowsEight(page.offset, fetchRows)
+                }
                 "cash_transactions", "cash_transaction_components", "cash_source_empty_pages",
                 "transaction_relations", "cash_transaction_issues", "cash_entry_members" -> 1
                 else -> 8
@@ -80,6 +82,35 @@ internal class LedgerSnapshotRepository(connection: Connection, private val work
             }
         }
         return SnapshotFacts(emptyList(), chunk)
+    }
+
+    private fun sourceBindingWindowAllowsEight(offset: Int, rows: Int): Boolean {
+        if (sqlite || connection.metaData.databaseMajorVersion < 14) return false
+
+        // Eight declared varchar widths in UTF-8, three bigint fields, two ISO timestamps, and DataRow framing.
+        val otherColumnAndFrameBytes = 4 * (64 + 16 + 256 + 32 + 64 + 16 + 64 + 64) + 3 * 20 + 2 * 128 + 1 + 4 + 2 + 14 * 4
+        val maxCoverageBytes = snapshotReadPageTargetBytes / 8 - otherColumnAndFrameBytes
+        val query = """
+            select case when current_setting('server_encoding') = 'UTF8'
+                    and current_setting('client_encoding') = 'UTF8'
+                    and current_setting('DateStyle') like 'ISO,%'
+                then not exists (
+                    select 1 from (
+                        select coverage from cash_source_bindings
+                        where workspace_id = ?
+                        order by id offset ? limit ?
+                    ) as source_binding_window
+                    where pg_catalog.pg_column_compression(coverage) is not null
+                        or pg_catalog.pg_column_size(coverage) > ?
+                ) else false end
+        """.trimIndent()
+        return connection.prepareStatement(query).use { statement ->
+            statement.setString(1, workspace)
+            statement.setInt(2, offset)
+            statement.setInt(3, rows)
+            statement.setInt(4, maxCoverageBytes)
+            statement.executeQuery().use { result -> result.next() && result.getBoolean(1) }
+        }
     }
 
     private data class SnapshotFacts<T>(val rows: List<T>, val chunk: EncodedReadPageChunk?)
