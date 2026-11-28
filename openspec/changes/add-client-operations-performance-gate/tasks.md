@@ -898,6 +898,8 @@ SQLite 同事务可发布源块、目录及可选的旧槽。当前宿主会提�
 用户已选定对已同步账本采用单一分块权威源。保留新版读旧及严格认证，旧包无需读取新版缓存。按既有性能门禁的 A 类变更继续，首个回归覆盖旧格式断网、损坏、提交中断及原导入材料共存。 [宿主事务](https://github.com/ssttkkl/finance-tracker/blob/cd063ab824ed3c967896f4dab5539f302b7405ed/compose/cli/npm/lib/host.mjs#L501-L551) [版本及会话围栏](https://github.com/ssttkkl/finance-tracker/blob/cd063ab824ed3c967896f4dab5539f302b7405ed/compose/client-operations/src/commonMain/kotlin/com/finance/tracker/client/ClientSessionOperations.kt#L583-L621)
 实现独立复核覆盖同事务的代次保存点、旧离线快照认证与授权、块顺序／缺失、派生首屏故障重建、撤权清理与原批次边界。找到未经大小约束的派生键存在检查和原生异常回退，已缩为只查询槽是否存在，坏派生首屏回权威快照重建。权威源校验失败仍拒绝。没有 UI 或后端数据库契约变化。首轮安包和共享查询测试构建完成，原离线测试探针漏传新的 SQL 参数，已保留失败并修复探针。 [首轮托管作业](https://github.com/ssttkkl/finance-tracker/actions/runs/46182290870)
 
+第二轮 JVM 查账、生产包构建及十项安包／宿主回归通过。装包诊断的强杀注入真实触发，GNU time 将信号转为 137，旧断言未识别。修复同时记录注入落在已写首块，重开仍须核实原代次和导入材料。 [第二轮托管作业](https://github.com/ssttkkl/finance-tracker/actions/runs/46182614332)
+
 
 ## 7. 发布
 - [ ] 同步规格并归档，推当前分支；校准后增量读取验证 main 必需检查。

@@ -23,6 +23,7 @@ import com.finance.tracker.business.domain.DiagnosticCashListDirectory
 import com.finance.tracker.business.domain.LocalCashLedgerQuery
 import com.finance.tracker.business.domain.normalizeLocalCashLedgerQueryInput
 import com.finance.tracker.business.domain.CASH_PROJECTION_RULES_VERSION
+import com.finance.tracker.business.domain.CASH_RULES_VERSION
 import com.finance.tracker.business.domain.CachedCashFirstPage
 import com.finance.tracker.business.domain.DiagnosticCashFirstPage
 import com.finance.tracker.business.domain.LocalCashLedgerQueryInput
@@ -295,10 +296,11 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         if (header.stamp != stamp || header.directory.workspace != workspace ||
             header.rules != com.finance.tracker.business.domain.CASH_RULES_VERSION ||
             remoteSeq != null && remoteSeq != header.directory.ledgerSeq) return null
-        if (strict) readLocalState {
+        readLocalState {
             val manifest = database.readLedgerManifest(slot)
-            if (manifest == null) database.authenticateDiagnosticLedger(slot)
-            else database.verifyLedgerSnapshot(slot, manifest)
+            if (manifest != null) database.verifyLedgerSnapshot(slot, manifest)
+            else if (strict) database.authenticateDiagnosticLedger(slot)
+            Unit
         }
         val prefix = base + header.generation + "."
         val result = try {
@@ -405,7 +407,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val seq = manifest.ledgerSeq as String
         val rules = manifest.rules as String
         if (manifest.workspace != workspace) throw ClientOperationFailure("local_state_unreadable")
-        if (remoteSeq != null && seq != remoteSeq) return null
+        if (rules != CASH_RULES_VERSION || remoteSeq != null && seq != remoteSeq) return null
         val cached = try {
             val text = database.read("$slot.snapshot.first", "ledger_snapshot_first_payload") as String?
             text?.let { Json.decodeFromString<StoredCashFirstPage>(it) }

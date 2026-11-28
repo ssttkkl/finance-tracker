@@ -99,7 +99,7 @@ try {
         } catch (failure) {
             if (!failure.measurement || !error) throw failure;
             const pathname = join(root, label + '.json');
-            if (error === 'SIGKILL') assert.match(failure.message, /SIGKILL/);
+            if (error === 'SIGKILL') assert.match(failure.message, /signal=SIGKILL|code=137,/);
             else assert.equal(JSON.parse(readFileSync(pathname, 'utf8')).error.code, error);
             measured = failure.measurement;
         }
@@ -194,13 +194,19 @@ DatabaseSync.prototype.prepare = function (sql) {
         const run = statement.run;
         statement.run = function (...args) {
             const value = run.apply(this, args);
-            if (args[1].includes('.snapshot.blocks.')) process.kill(process.pid, 'SIGKILL');
+            if (args[1].includes('.snapshot.blocks.')) {
+                require('node:fs').writeFileSync(process.env.FT_SNAPSHOT_KILL_WITNESS, 'block-written');
+                process.kill(process.pid, 'SIGKILL');
+            }
             return value;
         };
     }
     return statement;
 };`);
-        await run(killed, 'kill-during-migration', { error: 'SIGKILL', extra: { NODE_OPTIONS: '--require=' + script } });
+        const killWitness = join(root, 'kill-witness');
+        await run(killed, 'kill-during-migration', { error: 'SIGKILL',
+            extra: { NODE_OPTIONS: '--require=' + script, FT_SNAPSHOT_KILL_WITNESS: killWitness } });
+        assert.equal(readFileSync(killWitness, 'utf8'), 'block-written');
         assertFormat(killed, false);
         assertFiles(killed);
         parity(first.value, (await run(killed, 'after-interrupted-migration')).value);
