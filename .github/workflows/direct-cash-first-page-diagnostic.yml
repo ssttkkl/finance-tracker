@@ -1,0 +1,49 @@
+name: Direct snapshot shared cash first page diagnostic
+
+on:
+  push:
+    branches: [perf/verify-direct-cash-first-page]
+
+permissions:
+  contents: read
+
+jobs:
+  one-direct-shared-cash-first-page:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build the tested direct client and latest calendar with the original fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/direct-first-page"
+          mkdir -p "$out"
+          git rev-parse HEAD > "$out/source.txt"
+          git diff --exit-code 3facf24ea32cf86563b1094e1340aee4dc1787c7 HEAD -- compose/backend compose/cli compose/client-operations/src compose/business-domain
+          calendar=compose/business-domain/src/commonMain/kotlin/com/finance/tracker/business/domain/PythonCashTimestamp.kt
+          test "$(git hash-object "$calendar")" = 369121c39ceb0c04312059851cada8f852a7a113
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :client-operations-perf:stageBenchmark && ./gradlew --stop)
+          node --input-type=module -e 'await import("./compose/client-operations/perf/build/benchmark/host.mjs")'
+      - name: Validate only the original 20-entry shared first page
+        run: node compose/client-operations/perf/cash-boundary-bench.mjs "$RUNNER_TEMP/direct-first-page/report.json"
+      - name: Keep aggregate stages and fixed-budget windows
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: direct-shared-first-page
+          path: ${{ runner.temp }}/direct-first-page
+          if-no-files-found: error
+          retention-days: 30
