@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
@@ -11,8 +11,8 @@ import { seed, seedDeletion, deleteDeletionRemainder, restoreBalances, restoreMe
 import { startPeakRss } from './peak-rss.mjs';
 import { forwardedLoopbackHeaders } from './loopback-headers.mjs';
 
-async function listen(server) {
-    server.listen(0, '127.0.0.1');
+async function listen(server, port = 0) {
+    server.listen(port, '127.0.0.1');
     await once(server, 'listening');
     return server.address().port;
 }
@@ -25,12 +25,18 @@ async function reservePort() {
 }
 
 export async function startRegularHost() {
-    const root = mkdtempSync(join(tmpdir(), 'ft-operations-perf-'));
+    const boundaryRoot = process.env.FT_PERF_CASH_BOUNDARY_ROOT;
+    const root = boundaryRoot ?? mkdtempSync(join(tmpdir(), 'ft-operations-perf-'));
+    const boundaryPort = boundaryRoot ? Number(process.env.FT_PERF_CASH_BOUNDARY_PORT) : 0;
+    if (boundaryRoot && !(Number.isInteger(boundaryPort) && boundaryPort > 0 && boundaryPort <= 65535)) {
+        throw new Error('Missing isolated cash fixture port');
+    }
     const state = join(root, 'state');
     const databasePath = join(root, 'ledger_test.db');
     const artifacts = process.env.FT_PERF_ARTIFACTS;
     const logPath = join(artifacts ?? root, 'regular-backend.log');
-    const backendPort = await reservePort();
+    let backendPort = await reservePort();
+    while (backendPort === boundaryPort) backendPort = await reservePort();
     const output = openSync(logPath, 'w');
     const backend = spawn(process.env.FT_PERF_KTOR ?? resolve('compose/backend/build/install/backend/bin/backend'), [], {
         env: {
@@ -94,10 +100,11 @@ export async function startRegularHost() {
             if (attempt === 149) throw new Error('Performance backend did not become healthy');
             await sleep(100);
         }
-        const port = await listen(proxy);
+        const port = await listen(proxy, boundaryPort);
         const sqlite = new DatabaseSync(databasePath);
         sqlite.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=8000');
-        const master = randomBytes(32).toString('base64');
+        const master = boundaryRoot ? process.env.FT_PERF_CASH_BOUNDARY_KEY : randomBytes(32).toString('base64');
+        if (!master) throw new Error('Missing isolated cash fixture key');
         return {
             origin: `http://127.0.0.1:${port}`,
             fixturePath(name) { return join(root, name); },
@@ -224,6 +231,21 @@ export async function startRegularHost() {
                     .get(workspace, key)?.id ?? null;
             },
             requestMark() { return requests.length; },
+            boundaryTraffic() {
+                const full = requests.map(({ method, path, status }) => [method, path, status]);
+                return {
+                    comparableSha256: createHash('sha256').update(JSON.stringify(full)).digest('hex'),
+                    routes: full.map(([method, path, status]) => ({ method, path: path.split('?')[0], status })),
+                };
+            },
+            boundaryBackendRss() {
+                const status = readFileSync(`/proc/${backend.pid}/status`, 'utf8');
+                const bytes = (field) => Number(new RegExp(`^${field}:\\s+(\\d+) kB$`, 'm').exec(status)?.[1]) * 1024;
+                const current = bytes('VmRSS');
+                const processHighWater = bytes('VmHWM');
+                if (!(current > 0 && processHighWater >= current)) throw new Error('Missing backend diagnostic RSS');
+                return { current, processHighWater };
+            },
             requestCount(mark, method, path) {
                 return requests.slice(mark).filter((item) =>
                     item.method === method && item.path.split('?')[0] === path).length;
@@ -272,6 +294,7 @@ export async function startRegularHost() {
 }
 
 let operationMemory;
+let lastOperationStartRss;
 
 export function beginOperationMemory() {
     if (operationMemory) throw new Error('overlapping client RSS windows');
@@ -282,8 +305,12 @@ export function endOperationMemory() {
     if (!operationMemory) throw new Error('missing client RSS window');
     const recording = operationMemory;
     operationMemory = undefined;
-    return recording.readPeakBytes();
+    const peak = recording.readPeakBytes();
+    lastOperationStartRss = recording.baselineRssBytes;
+    return peak;
 }
+
+export function operationStartRss() { return lastOperationStartRss; }
 
 export function nowMs() { return performance.now(); }
 

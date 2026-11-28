@@ -16,11 +16,12 @@ import kotlin.coroutines.suspendCoroutine
 import kotlin.js.Promise
 
 @JsModule("./regular-host.mjs")
-private external object BenchmarkRuntime {
+internal external object BenchmarkRuntime {
     fun startRegularHost(): Promise<dynamic>
     fun nowMs(): Double
     fun beginOperationMemory()
     fun endOperationMemory(): Double
+    fun operationStartRss(): Double
     fun recordSample(encoded: String)
 }
 
@@ -162,6 +163,11 @@ internal class Suite(
 }
 
 suspend fun main() {
+    val boundaryRole = process.env.FT_PERF_CASH_BOUNDARY_ROLE as? String
+    if (boundaryRole != null) {
+        cashFirstPageBoundary(boundaryRole)
+        return
+    }
     val host = BenchmarkRuntime.startRegularHost().value()
     try {
         host.stateSlot("")

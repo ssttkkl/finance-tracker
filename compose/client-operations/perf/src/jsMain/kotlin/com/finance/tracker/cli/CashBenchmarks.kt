@@ -20,16 +20,8 @@ internal suspend fun Suite.cashBenchmarks() {
     select(workspace)
     val snapshot = withClient(origin) { it.ledger(workspace).ledger.snapshot }
     val operations = CashLedgerOperations(snapshot, nodeCalendar)
-    val expectedRows = (0 until 3000).map { index ->
-        val row = fixture.rows[index]
-        val date = (row.date as String).substringBefore('.').replace(' ', 'T') + "+00:00"
-        ExpectedCash(row.id as String, row.entryId as String, date, row.amount as String, row.account as String, row.note as String,
-            row.source as String?, row.sourceRef as String)
-    }.sortedWith(compareByDescending<ExpectedCash> { it.date }.thenByDescending { it.projection })
-    val monthly = expectedRows.groupBy { it.date.take(7) }.entries.sortedByDescending { it.key }.associate { (month, rows) ->
-        val values = rows.map { integerCents(it.amount) }
-        month to (values.filter { it > 0 }.sum() to values.filter { it < 0 }.sum())
-    }
+    val expectedRows = expectedCashRows(fixture)
+    val monthly = expectedCashMonthly(expectedRows)
     val primary = fixture.rows[0]
     val transactionId = primary.id as String
     val projectionId = primary.entryId as String
@@ -197,6 +189,25 @@ private data class ExpectedCash(
     val transaction: String, val projection: String, val date: String, val amount: String,
     val account: String, val note: String, val source: String?, val sourceRef: String,
 )
+
+private fun expectedCashRows(fixture: dynamic) = (0 until 3000).map { index ->
+        val row = fixture.rows[index]
+        val date = (row.date as String).substringBefore('.').replace(' ', 'T') + "+00:00"
+        ExpectedCash(row.id as String, row.entryId as String, date, row.amount as String, row.account as String, row.note as String,
+            row.source as String?, row.sourceRef as String)
+    }.sortedWith(compareByDescending<ExpectedCash> { it.date }.thenByDescending { it.projection })
+private fun expectedCashMonthly(expectedRows: List<ExpectedCash>) = expectedRows.groupBy { it.date.take(7) }.entries.sortedByDescending { it.key }.associate { (month, rows) ->
+        val values = rows.map { integerCents(it.amount) }
+        month to (values.filter { it > 0 }.sum() to values.filter { it < 0 }.sum())
+    }
+internal fun cashFirstPageVerifier(fixture: dynamic): (CashPageDto, Long) -> Unit {
+    val rows = expectedCashRows(fixture)
+    val monthly = expectedCashMonthly(rows)
+    return { page, version ->
+        checkPage(page, rows, 0, version)
+        checkMonthly(page.monthlySummaries, monthly)
+    }
+}
 
 private fun checkPage(value: CashPageDto, expected: List<ExpectedCash>, index: Int, version: Long) {
     check(value.totalCount == expected.size && value.startIndex == index && value.projectionVersion == version)

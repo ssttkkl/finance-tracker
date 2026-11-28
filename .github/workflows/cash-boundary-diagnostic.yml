@@ -1,0 +1,47 @@
+name: Shared cash first page boundary diagnostic
+
+on:
+  push:
+    branches: [perf/diagnose-shared-cash-boundary]
+
+permissions:
+  contents: read
+
+jobs:
+  one-shared-cash-case:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build the pinned backend and shared bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cash-boundary"
+          mkdir -p "$out"
+          git rev-parse HEAD > "$out/source.txt"
+          git diff --exit-code HEAD^ HEAD -- compose/backend compose/cli compose/client-operations/src compose/business-domain
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :client-operations-perf:stageBenchmark)
+          (cd compose && ./gradlew --stop)
+      - name: Compare original and isolated client process boundaries
+        run: node compose/client-operations/perf/cash-boundary-bench.mjs "$RUNNER_TEMP/cash-boundary/report.json"
+      - name: Retain aggregate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shared-cash-boundary-diagnostic
+          if-no-files-found: error
+          path: ${{ runner.temp }}/cash-boundary
+          retention-days: 30
