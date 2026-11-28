@@ -25,7 +25,12 @@ async function run(host, args, { input = '', capture = false } = {}) {
     child.stdout.on('data', (bytes) => chunks.push(bytes));
     child.stdin.end(input);
     const [code] = await once(child, 'close');
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    let body;
+    try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+        throw new Error('Installed ft did not return a valid JSON response');
+    }
     assert.equal(code, 0, `installed ft failed with ${body.error?.code ?? 'unknown'}`);
     return body;
 }
