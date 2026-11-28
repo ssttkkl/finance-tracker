@@ -492,6 +492,10 @@ H7 的实装 Node 小样本每次读取 512 笔及 1,984,331 B 快照，完整�
 
 两对结果支持继续判断逐行解码时能否复用与缓存完全等价的原始字节。当前 JSON 解码接口不提供行片段的原始偏移，旧读者的严格字段、精确数词、任意键序、重复键及跨页片段等价仍须证明。生产方案须继续返回完整类型化快照，并在现有版本、权限及原子发布检查内处理失败。此次将编码移出被测进程的结果是上界对照，尚无产品端节省或 PR 门禁通过证据。原始 `github/46199826709/report.json`，npm 包 SHA-256 `95931a7aaa6bb3014052ed828709cee7c52be5100338233dc3d38b39f65ed5b1`。
 
+固定的 Kotlinx Serialization 1.10.0 提供 Kotlin/JS 的 `json-io` 附加模块。其 `Json.encodeToSink` 和 `encodeToString` 走同一个 DTO JSON encoder。较窄的接法可在原 CAS 通过后同步把字节交给现有 128 KiB 封装和 savepoint，但附加模块按 JSON 转义分段调用 `Sink.writeString`。未转义的大字符串可以是一个完整分段，底层在整个分段进缓冲后才向自定义 RawSink 发送，无法把这部分限制在 128 KiB。`json-okio` 的 JS 缓冲有同一边界。另有字节反例：可被现有 JSON 解码器接收的独立代理码元，旧 Node UTF-8 输出 U+FFFD，`kotlinx-io` 输出问号。两处差异均发生在 SQLite 装块之前。使用稳定公开接口保持宽字段上界及旧缓存字节，目前需要上游支持或额外的完整值检查／回退。内部 writer 接口仅提供给该库的关联模块。 [固定版 JSON sink](https://github.com/Kotlin/kotlinx.serialization/blob/v1.10.0/formats/json-io/commonMain/src/kotlinx/serialization/json/io/internal/IoJsonStreams.kt) [缓冲边界](https://github.com/Kotlin/kotlinx-io/blob/0.6.0/core/common/src/Utf8.kt#L159-L163) [代理码元处理](https://github.com/Kotlin/kotlinx-io/blob/0.6.0/core/common/src/Utf8.kt#L523-L545)
+
+经验证的 HTTP 行只有在能证明与现有缓存规范字节相等时才可复用。现有公共 JSON 解码接口不暴露原始范围，网络解码忽略未知字段而缓存读取器严格解码。重复键、任意成员顺序、默认／空字段和精确数词应继续按旧路径判断，分片须完成重组与验证。流式接入需要隔离暂存，校验页位置、整份版本与会话，原 CAS 成功后才发布，并在末页错误、中断和撤权时清理暂存。调用方仍需完整类型化快照。当前两条路径均不具备低成本且可证明的生产接法，本轮仅做固定源码和最小 Node 编码对照，小金样与托管安包对照留待出现符合这些条件的候选。 [公共解码接口](https://github.com/Kotlin/kotlinx.serialization/blob/v1.10.0/formats/json/commonMain/src/kotlinx/serialization/json/JsonDecoder.kt#L50-L90)
+
 ##### 查询构造的已保留对象
 
 `122b677e` 的真实安装包在 Ubuntu／Node 26.13.1 读取一份 1,663,035 B 的认证合成快照，384 笔流水、320 个分录、1,152 个来源绑定、63 组退款和 1 组双账户转账。默认首屏返回 20 条，匹配 319 个分录，净零转账仍经过选项构造中的金额验证。前一次 `46196713035` 把 320 个领域分录写成了默认筛选命中数，真实命令正常退出但诊断拒收。修正后同 SHA 的第一次托管因 Compose 插件依赖解析失败而没有样本；第二次得到一个有效独立进程。 [持有图诊断](https://github.com/ssttkkl/finance-tracker/actions/runs/46197019107/attempts/2)
