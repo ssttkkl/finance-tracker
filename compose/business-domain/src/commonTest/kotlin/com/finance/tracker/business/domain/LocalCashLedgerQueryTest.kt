@@ -51,6 +51,27 @@ class LocalCashLedgerQueryTest {
             assertEquals(live.page(filter, startIndex = 1, limit = 1), read(index = 1))
         }
     }
+    @Test fun cachedFirstPageUsesTheCompleteDefaultScopeInStableOrder() {
+        val live = query()
+        val blocks = mutableMapOf<Pair<Int, Boolean>, String>()
+        val default = input()
+        val (directory, first) = live.writeDiagnosticCashList(default) { index, detail, text ->
+            blocks[index to detail] = text
+        }
+        val cached = assertNotNull(first)
+        val read = { block: Int, detail: Boolean ->
+            assertTrue(detail)
+            blocks.getValue(block to detail)
+        }
+        assertEquals(4, cached.total)
+        assertEquals(1L, cached.pending)
+        for (limit in listOf(1, 2, 4, 20, 50)) {
+            assertEquals(live.page(default, limit = limit), readDiagnosticCashFirstPage(directory, cached, read, default, limit))
+        }
+        assertNull(readDiagnosticCashFirstPage(directory, cached, read, input(mapOf("counterparty" to "Cafe")), 1))
+        assertNull(readDiagnosticCashFirstPage(directory, cached, read, input(mapOf("timezone" to "Asia/Tokyo")), 1))
+    }
+
     @Test fun callerMutationCannotSeparateCanonicalFiltersFromExecutedAmounts() {
         val input = normalizeLocalCashLedgerQueryInput(CashFiltersDto(amountMin = "0"), null) { _, _, _ ->
             CashLedgerDateBounds(null, null, "UTC", null, null)

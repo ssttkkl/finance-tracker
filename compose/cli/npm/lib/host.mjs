@@ -480,6 +480,14 @@ function importWorksets(server, root) {
     };
 }
 
+const diagnosticBlockMax = 1024 * 1024 + 28;
+
+function updateDiagnosticColumnDigest(digest, wrapped, payload) {
+    const count = Buffer.allocUnsafe(4);
+    count.writeUInt32BE(payload.byteLength);
+    digest.update(count).update(wrapped).update(payload);
+}
+
 export function openStore(origin, createKey) {
     const root = resolve(process.env.FT_CLI_STATE_DIR || join(homedir(), '.finance-tracker-cli'));
     const extension = process.env.FT_DIAGNOSTIC_CASH_LIST === 'strict' && new URL(origin).hostname === '127.0.0.1'
@@ -516,14 +524,14 @@ export function openStore(origin, createKey) {
             return { error: existing || createKey ? 'storage_key_unavailable' : 'authentication_required' };
         }
         const aad = (slot) => Buffer.from(`ft-client-v1\0${server}\0${slot}`);
-        const writeState = (slot, encode, fingerprint = false) => {
+        const writeState = (slot, encode, fingerprint = false, columnDigest = null) => {
             const dataKey = randomBytes(32);
             const associated = aad(slot);
             try {
                 const payload = encode(dataKey, associated);
-                database.prepare('INSERT OR REPLACE INTO client_state VALUES (?, ?, ?, ?)').run(
-                    server, slot, seal(key, associated, dataKey), payload,
-                );
+                const wrapped = seal(key, associated, dataKey);
+                database.prepare('INSERT OR REPLACE INTO client_state VALUES (?, ?, ?, ?)').run(server, slot, wrapped, payload);
+                if (columnDigest) updateDiagnosticColumnDigest(columnDigest, wrapped, payload);
                 if (fingerprint) return createHash('sha256').update(payload).digest('hex');
             } finally {
                 dataKey.fill(0);
@@ -581,6 +589,30 @@ export function openStore(origin, createKey) {
                     chunk.get(row.rowid, 0, 0);
                 }
             },
+            diagnosticColumnDigest() {
+                return createHash('sha256');
+            },
+            verifyDiagnosticColumnDigest(prefix, blocks, expected) {
+                traceCashPhase('diagnostic_column_verify_start');
+                const digest = createHash('sha256');
+                const sizes = database.prepare('SELECT length(payload) AS size, length(wrapped_key) AS key FROM client_state WHERE server = ? AND slot = ?');
+                const read = database.prepare('SELECT wrapped_key, payload FROM client_state WHERE server = ? AND slot = ?');
+                let payloadBytes = 0;
+                let wrappedBytes = 0;
+                for (let block = 0; block < blocks; block++) {
+                    const slot = prefix + 'columns.' + block;
+                    const size = sizes.get(server, slot);
+                    if (!size || size.size < 28 || size.size > diagnosticBlockMax || size.key !== 60) return false;
+                    const item = read.get(server, slot);
+                    updateDiagnosticColumnDigest(digest, item.wrapped_key, item.payload);
+                    payloadBytes += item.payload.byteLength;
+                    wrappedBytes += item.wrapped_key.byteLength;
+                }
+                traceCashPhase('diagnostic_verified_column_payload', payloadBytes);
+                traceCashPhase('diagnostic_verified_column_wrapped', wrappedBytes);
+                traceCashPhase('diagnostic_column_verify_ready');
+                return digest.digest('hex') === expected;
+            },
             read(slot, diagnosticLabel = null) {
                 const columns = diagnosticLabel === 'diagnostic_read_columns' && process.env.FT_DIAGNOSTIC_COLUMN_EVIDENCE;
                 const started = columns ? performance.now() : 0;
@@ -589,7 +621,7 @@ export function openStore(origin, createKey) {
                         'SELECT length(payload) AS payload, length(wrapped_key) AS key FROM client_state WHERE server = ? AND slot = ?',
                     ).get(server, slot);
                     if (!sizes) return null;
-                    if (sizes.payload > 1024 * 1024 + 28 || sizes.key !== 60) throw new Error('Invalid cash diagnostic block size');
+                    if (sizes.payload > diagnosticBlockMax || sizes.key !== 60) throw new Error('Invalid cash diagnostic block size');
                 }
                 const ledger = process.env.FT_DIAGNOSTIC_CASH_PHASES && /^[0-9a-f]{64}$/.test(slot);
                 if (ledger) traceCashPhase('cache_blob_start');
@@ -617,10 +649,13 @@ export function openStore(origin, createKey) {
                     dataKey.fill(0);
                 }
             },
-            writeDiagnosticCashBlock(slot, payload) {
+            writeDiagnosticCashBlock(slot, payload, columnDigest = null, optional = false) {
                 const bytes = Buffer.byteLength(payload);
-                if (bytes > 1024 * 1024) throw new Error('Cash diagnostic block exceeds one MiB');
-                writeState(slot, (key, aad) => sealStateText(key, aad, payload));
+                if (bytes > diagnosticBlockMax - 28) {
+                    if (optional) return;
+                    throw new Error('Cash diagnostic block exceeds one MiB');
+                }
+                writeState(slot, (key, aad) => sealStateText(key, aad, payload), false, columnDigest);
                 traceCashPhase('diagnostic_block_written', bytes + 28);
             },
             write(slot, payload, fingerprint = false) {

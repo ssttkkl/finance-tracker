@@ -11,15 +11,18 @@ import { cashListFixture, withTransfer } from './cash-list-cache-fixture.mjs';
 import { cashListScaleFixture, scaleCounts } from './cash-list-scale-fixture.mjs';
 import { measureCommand } from '../large-measure.mjs';
 
-const [installDir, report] = process.argv.slice(2);
+const [installDir, report, baselineDir] = process.argv.slice(2);
 assert(installDir && report && process.env.FT_DIAGNOSTIC_SQLITE_EXTENSION);
 const root = mkdtempSync(join(tmpdir(), 'private-ft-derived-cache-'));
 const installed = await import(pathToFileURL(resolve(installDir, 'node_modules/finance-tracker-cli/lib/host.mjs')));
 const ft = resolve(installDir, 'node_modules/.bin/ft');
-const atScale = process.env.FT_DIAGNOSTIC_SCALE === '1';
+const defaultPlan = process.env.FT_DIAGNOSTIC_DEFAULT_COMPARE;
+const atScale = process.env.FT_DIAGNOSTIC_SCALE === '1' || defaultPlan === 'scale';
 const columnsOnly = process.env.FT_DIAGNOSTIC_COLUMNS_ONLY === '1';
 const scopedOnly = process.env.FT_DIAGNOSTIC_COLUMN_SCOPE_COMPARE === '1';
-assert([atScale, columnsOnly, scopedOnly].filter(Boolean).length <= 1, 'Select one synthetic fixture diagnostic');
+assert([atScale && !defaultPlan, columnsOnly, scopedOnly, defaultPlan].filter(Boolean).length <= 1,
+    'Select one synthetic fixture diagnostic');
+assert(!defaultPlan || (baselineDir && ['small', 'scale'].includes(defaultPlan)));
 const old = atScale ? cashListScaleFixture() : cashListFixture();
 const email = 'cash-phase@example.invalid';
 const token = 'synthetic-offline-fixture';
@@ -78,15 +81,16 @@ try {
         }
     }
 
-    async function run(label, state, mode, options, expectedError, observe = true, extraEnv = {}) {
+    async function run(label, state, mode, options, expectedError, observe = true, extraEnv = {},
+        { binary = ft, limit = 20, zone = 'UTC' } = {}) {
         requests = [];
         const trace = join(root, label + '-trace.jsonl');
-        const args = ['cash', 'list', '--timezone', 'UTC', '--limit', '20', ...options, '--json'];
+        const args = ['cash', 'list', ...(zone ? ['--timezone', zone] : []), '--limit', String(limit), ...options, '--json'];
         const before = statSync(dbFile(state)).size;
         let value;
         let measured;
         try {
-            measured = await measureCommand(ft, args, {
+            measured = await measureCommand(binary, args, {
                 env: { ...env, FT_CLI_STATE_DIR: state, ...(observe ? { FT_DIAGNOSTIC_CASH_PHASES: trace } : {}),
                     ...(mode ? { FT_DIAGNOSTIC_CASH_LIST: mode } : {}), ...extraEnv },
                 timeoutMs: atScale ? 120_000 : 30_000, outputDir: root, label,
@@ -130,6 +134,14 @@ try {
             sourceStreamReads: events('diagnostic_source_authenticated'),
             projectionBuildMs: from && to ? to.timeMs - from.timeMs : null,
             hit: observe ? events('diagnostic_list_hit') === 1 : null,
+            defaultHit: observe ? events('diagnostic_default_first_hit') === 1 : null,
+            defaultCiphertextBytes: sum('diagnostic_read_default_first'),
+            verifiedColumnPayloadBytes: sum('diagnostic_verified_column_payload'),
+            verifiedColumnWrappedBytes: sum('diagnostic_verified_column_wrapped'),
+            verifyColumnMs: stage('diagnostic_column_verify_start', 'diagnostic_column_verify_ready'),
+            derivedDecryptedBytes: observe ? phases.filter(({ phase }) =>
+                ['diagnostic_read_directory', 'diagnostic_read_default_first', 'diagnostic_read_columns', 'diagnostic_read_details'].includes(phase))
+                .reduce((total, { count }) => total + count - 28, 0) : null,
             databaseBytesBefore: before, databaseBytesAfter: statSync(dbFile(state)).size,
             physicalReadBytes: phases.at(-1)?.physicalReadBytes ?? null,
             requests: [...requests], ...(expectedError ? { error: expectedError } : {}),
@@ -383,7 +395,179 @@ try {
         reportData.checks.sameDirectory = true;
     }
 
-    if (atScale) {
+    async function compareDefaultPage() {
+        const baseline = resolve(baselineDir, 'node_modules/.bin/ft');
+        const compare = (label, state, candidate, options = [], observe = false, extras = {}) =>
+            run(label, state, extras.mode ?? 'strict', options, extras.error, observe,
+                { FT_DIAGNOSTIC_CASH_DEFAULT: candidate ? '1' : '0' },
+                { binary: candidate ? ft : baseline, limit: extras.limit, zone: extras.zone });
+        const clone = (source, name) => {
+            const target = join(root, name);
+            cpSync(source, target, { recursive: true });
+            return target;
+        };
+        const keys = ['old', 'default'];
+        reportData.fixturePlainBytes = writeLedger(offline, old);
+        if (atScale) reportData.scaleCounts = scaleCounts;
+        const warmed = {};
+        let oracle;
+        for (const [index, variant] of ['old', 'default', 'default', 'old'].entries()) {
+            const path = clone(offline, 'initial-' + index);
+            const sample = await compare('initial-' + variant + '-' + index, path, variant === 'default');
+            oracle ??= sample.value;
+            parity(oracle, sample.value);
+            warmed[variant] = path;
+        }
+        for (const variant of keys) {
+            const sample = await compare('initial-witness-' + variant, clone(offline, 'initial-witness-' + variant),
+                variant === 'default', [], true);
+            assert(!sample.entry.hit && sample.entry.projectionBuildMs > 0);
+            parity(oracle, sample.value);
+        }
+        const cases = [['offline-first', false, []], ['same-version-first', true, []]];
+        if (!atScale) cases.push(['offline-keyword-next', false, ['--keyword', 'orchard', '--start-index', '20']]);
+        for (const [label, online, options] of cases) {
+            network = online ? 'online' : 'offline';
+            let expected;
+            for (const [index, variant] of ['old', 'default', 'default', 'old'].entries()) {
+                const sample = await compare(label + '-' + variant + '-' + index, warmed[variant], variant === 'default', options);
+                expected ??= sample.value;
+                parity(expected, sample.value);
+                assert.equal(sample.value.offline, !online);
+                assert.equal(sample.value.page.items.length, 20);
+                assert.equal(sample.entry.requests.length, online ? 2 : 0);
+                if (options.length) assert.equal(sample.value.page.total_count, 171);
+                else parity({ ...oracle, offline: !online }, sample.value);
+            }
+            for (const variant of keys) {
+                const accelerated = variant === 'default' && options.length === 0;
+                const state = warmed[variant];
+                const witness = directoryWitness(state);
+                const sample = await compare(label + '-witness-' + variant, state, variant === 'default', options, true);
+                parity(expected, sample.value);
+                assert(directoryWitness(state) === witness);
+                assert(sample.entry.hit && sample.entry.defaultHit === accelerated && !sample.entry.fullOriginalDecodes);
+                assert.equal(sample.entry.sourceStreamReads, 1);
+                assert.equal(sample.entry.originalCiphertextBytes, reportData.fixturePlainBytes + 28);
+                assert.equal(sample.entry.columnBytes > 0, !accelerated);
+                assert.equal(sample.entry.verifiedColumnPayloadBytes > 0, accelerated);
+            }
+            const witnesses = reportData.samples.filter(sample => sample.label.startsWith(label + '-witness-'));
+            if (!options.length) {
+                assert.equal(witnesses[0].columnBytes, witnesses[1].verifiedColumnPayloadBytes);
+                assert(witnesses[1].derivedDecryptedBytes < witnesses[0].derivedDecryptedBytes);
+            }
+        }
+        if (atScale) return;
+        network = 'offline';
+        const strict = warmed.default;
+        const otherCases = [
+            [[], { limit: 1 }, true],
+            [[], { limit: 32 }, true],
+            [[], { limit: 50 }, true],
+            [[], { zone: null }, true],
+            [[], { zone: 'Asia/Shanghai' }, false],
+            [['--cursor', oracle.page.next_cursor], {}, false],
+            [['--start-index', '0'], {}, false],
+            [['--hide-zero-amount', 'false'], {}, false],
+        ];
+        for (const [index, [options, extras, fast]] of otherCases.entries()) {
+            const left = await compare('scope-old-' + index, warmed.old, false, options, false, extras);
+            const right = await compare('scope-default-' + index, strict, true, options, true, extras);
+            parity(left.value, right.value);
+            assert(right.entry.hit && right.entry.defaultHit === fast);
+            if (!fast) assert(right.entry.columnBytes > 0 && !right.entry.verifiedColumnPayloadBytes);
+        }
+        const oldReadsNew = await compare('old-package-on-new-directory', strict, false, [], true);
+        const newReadsOld = await compare('new-package-on-old-directory', warmed.old, true, [], true);
+        parity(oracle, oldReadsNew.value);
+        parity(oracle, newReadsOld.value);
+        for (const compatible of [oldReadsNew, newReadsOld]) assert(compatible.entry.hit && !compatible.entry.defaultHit);
+
+        function alter(directory, sql) {
+            const db = new DatabaseSync(dbFile(directory));
+            try { assert.equal(db.prepare(sql).run().changes, 1); } finally { db.close(); }
+        }
+        const lastColumns = "slot LIKE '%.diagnostic-cash-list.%.columns.15'";
+        const corruption = [
+            ['last-column-body', path => tamper(path, lastColumns)],
+            ['last-column-key', path => alter(path, "UPDATE client_state SET wrapped_key = zeroblob(60) WHERE " + lastColumns)],
+            ['missing-last-column', path => alter(path, "DELETE FROM client_state WHERE " + lastColumns)],
+            ['replace-last-column', path => alter(path, "UPDATE client_state SET payload=(SELECT payload FROM client_state WHERE slot LIKE '%.diagnostic-cash-list.%.columns.14') WHERE " + lastColumns)],
+            ['selected-detail', path => tamper(path, "slot LIKE '%.diagnostic-cash-list.%.details.0'")],
+            ['unselected-detail', path => tamper(path, "slot LIKE '%.diagnostic-cash-list.%.details.15'")],
+        ];
+        for (const [name, breakCache] of corruption) {
+            for (const variant of keys) {
+                const state = clone(warmed[variant], 'broken-' + name + '-' + variant);
+                breakCache(state);
+                const same = name === 'unselected-detail';
+                const before = directoryWitness(state);
+                const sample = await compare('corrupt-' + name + '-' + variant, state, variant === 'default', [], true);
+                parity(oracle, sample.value);
+                assert(sample.entry.hit === same && (directoryWitness(state) === before) === same);
+                assert(sample.entry.defaultHit === (same && variant === 'default'));
+            }
+        }
+        const brokenFirst = clone(strict, 'bad-sidecar');
+        tamper(brokenFirst, "slot LIKE '%.diagnostic-cash-list.%.default-first'");
+        const repaired = await compare('corrupt-default-page', brokenFirst, true, [], true);
+        parity(oracle, repaired.value);
+        assert(!repaired.entry.hit && repaired.entry.projectionBuildMs > 0);
+        for (const variant of keys) {
+            const sourceBad = clone(warmed[variant], 'source-bad-' + variant);
+            tamper(sourceBad, 'length(slot) = 64');
+            await compare('corrupt-source-' + variant, sourceBad, variant === 'default', [], true, { error: 'local_state_unreadable' });
+        }
+
+        network = 'online';
+        version = String(BigInt(old.ledger_seq) + 1n);
+        snapshot = structuredClone(old);
+        snapshot.ledger_seq = version;
+        snapshot.facts.cash_entries.find(entry => entry.id === oracle.page.items[0].entry_id).note = 'H10 synthetic revision';
+        snapshotText = JSON.stringify(snapshot);
+        let refreshed;
+        const refreshedStates = {};
+        const untimed = ({ synced_at, ...rest }) => rest;
+        for (const [index, variant] of ['default', 'old', 'old', 'default'].entries()) {
+            const state = clone(warmed[variant], 'refresh-' + index);
+            const sample = await compare('refresh-' + variant + '-' + index, state, variant === 'default');
+            assert.equal(sample.value.ledger_seq, version);
+            assert.equal(sample.value.page.items[0].note, 'H10 synthetic revision');
+            refreshed ??= sample.value;
+            parity(untimed(refreshed), untimed(sample.value));
+            refreshedStates[variant] = state;
+        }
+        for (const variant of keys) {
+            const sample = await compare('refresh-witness-' + variant, clone(warmed[variant], 'refresh-witness-' + variant),
+                variant === 'default', [], true);
+            assert(!sample.entry.hit && sample.entry.projectionBuildMs > 0);
+            parity(untimed(refreshed), untimed(sample.value));
+        }
+        network = 'offline';
+        const updated = await compare('offline-new-version', refreshedStates.default, true, [], true);
+        assert(updated.entry.defaultHit);
+        parity({ ...untimed(refreshed), offline: true }, untimed(updated.value));
+        network = 'online';
+        version = String(BigInt(version) + 1n);
+        const retained = directoryWitness(refreshedStates.default);
+        await compare('failed-refresh', refreshedStates.default, true, [], true, { error: 'protocol_error' });
+        network = 'offline';
+        const recovered = await compare('offline-after-failed-refresh', refreshedStates.default, true, [], true);
+        assert(recovered.entry.defaultHit && directoryWitness(refreshedStates.default) === retained);
+        parity(updated.value, recovered.value);
+        network = 'online';
+        onlineSession = { ...session, active_workspace_id: null, workspaces: [] };
+        await compare('online-revocation', refreshedStates.default, true, [], true, { error: 'workspace_forbidden' });
+        reportData.checks.defaultAndPrecisePaths = true;
+        reportData.checks.damagedColumnsAndDetailsMatchOldBehavior = true;
+        reportData.checks.oldAndNewDirectoryCompatibility = true;
+        reportData.checks.changedAndFailedVersionAndRevocation = true;
+    }
+
+    if (defaultPlan) {
+        await compareDefaultPage();
+    } else if (atScale) {
         await measureScale();
     } else if (columnsOnly) {
         await measureColumns();

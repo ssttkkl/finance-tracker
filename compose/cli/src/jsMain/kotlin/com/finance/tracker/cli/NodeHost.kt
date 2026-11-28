@@ -22,6 +22,10 @@ import com.finance.tracker.business.contracts.CashPageDto
 import com.finance.tracker.business.domain.DiagnosticCashListDirectory
 import com.finance.tracker.business.domain.LocalCashLedgerQuery
 import com.finance.tracker.business.domain.normalizeLocalCashLedgerQueryInput
+import com.finance.tracker.business.domain.CASH_PROJECTION_RULES_VERSION
+import com.finance.tracker.business.domain.DiagnosticCashFirstPage
+import com.finance.tracker.business.domain.LocalCashLedgerQueryInput
+import com.finance.tracker.business.domain.readDiagnosticCashFirstPage
 import com.finance.tracker.business.domain.readDiagnosticCashList
 import com.finance.tracker.business.contracts.CashImportConfirmationStatus
 import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_VERSION
@@ -155,11 +159,24 @@ internal suspend fun diagnosticCashPage(
     fun input() = nodeCalendar.bounds(filters.dateFrom, filters.dateTo, zone).let { bounds ->
         normalizeLocalCashLedgerQueryInput(filters, bounds.timeZoneId) { _, _, _ -> bounds }
     }
+    val defaultInput = if (process.env.FT_DIAGNOSTIC_CASH_DEFAULT == "1" && mode in setOf("strict", "build")) {
+        val bounds = nodeCalendar.bounds(null, null, null)
+        normalizeLocalCashLedgerQueryInput(CashFiltersDto(), bounds.timeZoneId) { _, _, _ -> bounds }
+    } else null
     if (mode != "build") {
         val scope = operations.diagnosticListScope(expectedWorkspace)
-        val hit = store.diagnosticListRead(scope.workspace, scope.ledgerSeq, mode == "strict") { header, read ->
+        val hit = store.diagnosticListRead(scope.workspace, scope.ledgerSeq, mode == "strict") { header, read, readFirst ->
+            val queryInput = input()
+            if (defaultInput != null && cursor == null && startIndex == null && expectedSeq == null &&
+                queryInput.filters == defaultInput.filters && queryInput.start == null && queryInput.end == null) {
+                val first = readFirst()
+                if (first != null) readDiagnosticCashFirstPage(header.directory, first, read, queryInput, limit)?.let {
+                    traceCashPhase("diagnostic_default_first_hit")
+                    return@diagnosticListRead it
+                }
+            }
             val probe = if (process.env.FT_DIAGNOSTIC_COLUMN_EVIDENCE != null) NodeHost::traceCashColumn else null
-            readDiagnosticCashList(header.directory, read, nodeCalendar::monthAt, input(), cursor, startIndex, expectedSeq, limit,
+            readDiagnosticCashList(header.directory, read, nodeCalendar::monthAt, queryInput, cursor, startIndex, expectedSeq, limit,
                 columnProbe = probe, splitDecode = process.env.FT_DIAGNOSTIC_COLUMN_SPLIT == "1",
                 scopeColumn = process.env.FT_DIAGNOSTIC_COLUMN_SCOPE == "1") { traceCashPhase(it) }
         }
@@ -171,15 +188,18 @@ internal suspend fun diagnosticCashPage(
     val snapshot = current.ledger.snapshot
     val query = LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, { stage, count -> traceCashPhase(stage, count) })
     val page = query.page(input(), cursor, startIndex, expectedSeq, limit)
-    store.diagnosticListBuild(snapshot.workspaceId, snapshot.rulesVersion, current.ledger.syncedAt) { write ->
-        query.writeDiagnosticCashList(write)
-    }
+    store.diagnosticListBuild(snapshot.workspaceId, snapshot.rulesVersion, current.ledger.syncedAt, query, defaultInput)
     DiagnosticCashPage(snapshot.workspaceId, snapshot.ledgerSeq, current.ledger.syncedAt, current.offline, page)
 }
 
 @Serializable
 private data class DiagnosticStoredCashList(
     val stamp: String, val generation: String, val rules: String, val syncedAt: String, val directory: DiagnosticCashListDirectory,
+)
+
+@Serializable
+private data class DiagnosticStoredCashFirstPage(
+    val projectionRules: String, val columnDigest: String, val page: DiagnosticCashFirstPage,
 )
 
 internal suspend fun previewInvitation(server: String?, token: String) =
@@ -234,7 +254,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     suspend fun diagnosticListRead(
         workspace: String, remoteSeq: String?, strict: Boolean,
-        page: (DiagnosticStoredCashList, (Int, Boolean) -> String) -> CashPageDto,
+        page: (DiagnosticStoredCashList, (Int, Boolean) -> String, () -> DiagnosticCashFirstPage?) -> CashPageDto,
     ): Pair<DiagnosticStoredCashList, CashPageDto>? {
         val session = session() ?: return null
         val slot = slot(session, workspace)
@@ -250,10 +270,20 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         if (strict) readLocalState { database.authenticateDiagnosticLedger(slot) }
         val prefix = base + header.generation + "."
         val result = try {
-            page(header) { block, detail ->
+            page(header, { block, detail ->
                 val name = if (detail) "details" else "columns"
                 requireNotNull(database.read("$prefix$name.$block", "diagnostic_read_$name") as String?)
-            }
+            }, {
+                val text = database.read(prefix + "default-first", "diagnostic_read_default_first") as String?
+                text?.let {
+                    val first = Json.decodeFromString<DiagnosticStoredCashFirstPage>(it)
+                    if (first.projectionRules != CASH_PROJECTION_RULES_VERSION) null
+                    else {
+                        check(database.verifyDiagnosticColumnDigest(prefix, header.directory.blocks, first.columnDigest) as Boolean)
+                        first.page
+                    }
+                }
+            })
         } catch (failure: com.finance.tracker.business.domain.CashProjectionFailure) {
             throw failure
         } catch (_: Throwable) {
@@ -266,7 +296,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     suspend fun diagnosticListBuild(
         workspace: String, rules: String, syncedAt: String,
-        build: ((Int, Boolean, String) -> Unit) -> DiagnosticCashListDirectory,
+        query: LocalCashLedgerQuery, defaultInput: LocalCashLedgerQueryInput?,
     ) {
         val session = session() ?: return
         val slot = slot(session, workspace)
@@ -276,9 +306,17 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val prefix = base + generation + "."
         traceCashPhase("diagnostic_list_build_start")
         try {
-            val directory = build { block, details, text ->
+            val digest = if (defaultInput == null) null else database.diagnosticColumnDigest()
+            val (directory, first) = query.writeDiagnosticCashList(defaultInput) { block, details, text ->
                 val name = if (details) "details" else "columns"
-                database.writeDiagnosticCashBlock("$prefix$name.$block", text)
+                database.writeDiagnosticCashBlock("$prefix$name.$block", text, if (details) null else digest)
+            }
+            if (first != null) {
+                val summary = DiagnosticStoredCashFirstPage(CASH_PROJECTION_RULES_VERSION, digest.digest("hex") as String, first)
+                val text = Json.encodeToString(summary)
+                // Keep the base block format and its largest supported block unchanged. A large calendar
+                // summary can always use the complete original query.
+                database.writeDiagnosticCashBlock(prefix + "default-first", text, null, true)
             }
             if (stateStamp(slot) != stamp) throw ClientOperationFailure("read_snapshot_changed")
             database.writeDiagnosticCashBlock(base + "directory",

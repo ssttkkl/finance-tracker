@@ -1,0 +1,68 @@
+name: Exact default cash first page with a sealed summary
+
+on:
+  push:
+    branches: [perf/diagnose-cash-default-page]
+
+permissions:
+  contents: read
+
+jobs:
+  cash-default-first-page:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: 2b5295dc2d092ed63a02d05cad6b119ae4b91ef8
+          path: .h10-baseline
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install both revisions, then measure the same encrypted fixture in new processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cash-default-first-page"
+          mkdir -p "$out"
+          node --version > "$out/node.txt"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsqlite3-dev time
+          gcc -shared -fPIC -Wall -Wextra -Werror -o "$RUNNER_TEMP/ftciphertext.so" \
+            compose/client-operations/perf/diagnosis/sqlite-ciphertext.c
+          export FT_DIAGNOSTIC_SQLITE_EXTENSION="$RUNNER_TEMP/ftciphertext.so"
+          install_package() {
+            local source="$1" variant="$2" check="${3:-}"
+            local installed="$RUNNER_TEMP/cash-default-package-$variant" package
+            mkdir -p "$installed"
+            git -C "$source" rev-parse HEAD > "$out/source-$variant.txt"
+            local -a tasks=(:cli:stageNpm)
+            if [[ "$check" == test ]]; then
+              tasks+=(:business-domain:jvmTest --tests '**.LocalCashLedgerQueryTest')
+            fi
+            (cd "$source/compose" && ./gradlew --no-configuration-cache --max-workers=2 "${tasks[@]}" && ./gradlew --stop)
+            package=$(npm pack --pack-destination "$installed" "$source/compose/cli/build/npm" --silent)
+            sha256sum "$installed/$package" | cut -d' ' -f1 > "$out/npm-sha256-$variant.txt"
+            npm --prefix "$installed" install --no-audit --no-fund --ignore-scripts "$installed/$package"
+          }
+          install_package "$GITHUB_WORKSPACE/.h10-baseline" old
+          install_package "$GITHUB_WORKSPACE" default test
+          FT_DIAGNOSTIC_DEFAULT_COMPARE=small node compose/client-operations/perf/diagnosis/compare-cash-list-cache.mjs \
+            "$RUNNER_TEMP/cash-default-package-default" "$out/results.json" "$RUNNER_TEMP/cash-default-package-old"
+      - name: Keep only aggregate synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cash-default-first-page
+          path: ${{ runner.temp }}/cash-default-first-page
+          if-no-files-found: error

@@ -12,7 +12,7 @@ import kotlin.time.Instant
 import kotlin.time.TimeSource
 
 @Serializable
-internal data class DiagnosticCashTime(val seconds: Long, val nanos: Int) {
+data class DiagnosticCashTime(val seconds: Long, val nanos: Int) {
     constructor(time: Instant) : this(time.epochSeconds, time.nanosecondsOfSecond)
     fun instant(): Instant = Instant.fromEpochSeconds(seconds, nanos.toLong())
 }
@@ -80,6 +80,45 @@ data class DiagnosticCashListDirectory(
     val categoryIds: Set<String>,
     val blocks: Int,
 )
+
+@Serializable
+data class DiagnosticCashFirstLocation(
+    val block: Int,
+    val offset: Int,
+    val id: String,
+    val sortAt: DiagnosticCashTime,
+)
+
+@Serializable
+data class DiagnosticCashFirstPage(
+    val filters: Map<String, String?>,
+    val total: Int,
+    val locations: List<DiagnosticCashFirstLocation>,
+    val monthly: List<CashMonthlySummaryDto>,
+    val pending: Long,
+)
+
+fun readDiagnosticCashFirstPage(
+    directory: DiagnosticCashListDirectory,
+    first: DiagnosticCashFirstPage,
+    read: (Int, Boolean) -> String,
+    input: LocalCashLedgerQueryInput,
+    limit: Int,
+): CashPageDto? {
+    if (limit !in 1..50) throw CashProjectionDomainFailure("invalid_filter")
+    if (first.filters != input.normalizedFilters) return null
+    check(first.total >= 0 && first.locations.size == minOf(first.total, 50))
+    val version = directory.ledgerSeq.toLong()
+    val locations = first.locations.take(limit).map { position ->
+        check(position.block in 0 until directory.blocks && position.offset in 0 until 32)
+        CashListLocation(position.block, position.offset, position.id, position.sortAt.instant())
+    }
+    val cursor = if (limit < first.total) locations.last().let {
+        CashLedgerCursorScope(directory.workspace, version, input.normalizedFilters).encode(it.sortAt, it.id)
+    } else null
+    return CashPageDto(version, items = diagnosticPageDetails(locations, read), nextCursor = cursor, pageSize = limit,
+        filters = input.filters, filterOptions = directory.options, monthlySummaries = first.monthly, pendingItemCount = first.pending)
+}
 
 internal enum class ColumnStep { DIRECT_DECODE, JSON_TREE, ROWS_FROM_TREE, FILTER, KEYWORD, MONTHLY }
 
@@ -190,10 +229,7 @@ fun readDiagnosticCashList(
     }
     if (timings != null) timings.report(checkNotNull(columnProbe))
     sample("diagnostic_column_scan_ready")
-    val items = selected.groupBy { it.block }.flatMap { (block, locations) ->
-        val details = Json.decodeFromString<List<CashProjectionDto>>(read(block, true))
-        locations.map { location -> details[location.offset].also { check(it.projectionId == location.id) } }
-    }
+    val items = diagnosticPageDetails(selected, read)
     sample("diagnostic_detail_scan_ready")
     val monthly = summaries?.result()
     return CashPageDto(version, items = items,
@@ -206,3 +242,9 @@ fun readDiagnosticCashList(
         itemsBefore = startIndex?.coerceAtMost(filtered),
         itemsAfter = startIndex?.let { (filtered - it - items.size).coerceAtLeast(0) })
 }
+
+private fun diagnosticPageDetails(selected: List<CashListLocation>, read: (Int, Boolean) -> String): List<CashProjectionDto> =
+    selected.groupBy { it.block }.flatMap { (block, locations) ->
+        val details = Json.decodeFromString<List<CashProjectionDto>>(read(block, true))
+        locations.map { location -> details[location.offset].also { check(it.projectionId == location.id) } }
+    }

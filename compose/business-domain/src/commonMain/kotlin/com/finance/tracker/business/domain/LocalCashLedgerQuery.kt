@@ -50,12 +50,31 @@ class LocalCashLedgerQuery(snapshot: LedgerSnapshotDto, private val monthAt: (In
             }.also { sample("ledger_sort_ready", null) }
     }
 
-    fun writeDiagnosticCashList(write: (Int, Boolean, String) -> Unit): DiagnosticCashListDirectory {
+    fun writeDiagnosticCashList(write: (Int, Boolean, String) -> Unit): DiagnosticCashListDirectory =
+        writeDiagnosticCashList(null, write).first
+
+    fun writeDiagnosticCashList(
+        defaultInput: LocalCashLedgerQueryInput?,
+        write: (Int, Boolean, String) -> Unit,
+    ): Pair<DiagnosticCashListDirectory, DiagnosticCashFirstPage?> {
         val blockRows = 32
         var blocks = 0
+        val locations = defaultInput?.let { ArrayList<DiagnosticCashFirstLocation>(50) }
+        val summaries = defaultInput?.let { input ->
+            CashProjectionMonthlyRules<Instant>(monthAt = { monthAt(it, input.normalizedFilters.getValue("timezone")!!) })
+        }
         for (group in rows.asSequence().chunked(blockRows)) {
-            val metadata = group.map { row ->
+            val metadata = group.mapIndexed { offset, row ->
                 val projection = row.projection
+                if (defaultInput != null && accepts(row, defaultInput)) {
+                    checkNotNull(summaries).addAmount(projection.occurredAt, projection.economicType?.value,
+                        projection.primaryRecord.currency, projection.statisticsEligible, projection.attentionCount.toLong()) {
+                        LedgerArithmeticValue.fromCashAmount(requireNotNull(projection.netAmount))
+                    }
+                    val first = checkNotNull(locations)
+                    if (first.size < 50) first.add(DiagnosticCashFirstLocation(blocks, offset,
+                        row.projectionId, DiagnosticCashTime(projection.sortAt)))
+                }
                 val members = projection.memberIds.map { it.toString() }
                 val accounts = buildSet {
                     projection.primaryRecord.accountId?.toString()?.let(::add)
@@ -72,7 +91,12 @@ class LocalCashLedgerQuery(snapshot: LedgerSnapshotDto, private val monthAt: (In
             write(blocks, true, Json.encodeToString(group.map(renderer::render)))
             blocks++
         }
-        return DiagnosticCashListDirectory(workspace, version.toString(), options, categories.keys, blocks)
+        val directory = DiagnosticCashListDirectory(workspace, version.toString(), options, categories.keys, blocks)
+        val first = summaries?.result()?.let { values ->
+            DiagnosticCashFirstPage(checkNotNull(defaultInput).filters, values.total.toInt(), checkNotNull(locations),
+                values.summaries.map { Json.decodeFromJsonElement<CashMonthlySummaryDto>(it) }, values.pending)
+        }
+        return directory to first
     }
 
     /** Current stable entry locations, including members which are not the display representative. */
