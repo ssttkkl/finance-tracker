@@ -489,6 +489,12 @@ H7 的实装 Node 小样本每次读取 512 笔及 1,984,331 B 快照，完整�
 
 分配归因复用同 384 夹具，只在构造前至选项完成开 Inspector heap 分配抽样，保留自然大小回收事件和窗末记点。Node 26.13.1 对 `stopSampling` 的内部导出会完整回收，用户允许在已经封闭诊断时间窗后调用一次。窗口内保持自然运行，导出栈及探针自身不计业务分配，门禁仍用无探针样本。现有 H7 是 CPU 证据，其他已保存 allocation profile 属核对、确认、归档或后端，无法替代本例。 [Inspector 导出实现](https://github.com/nodejs/node/blob/v26.13.1/deps/v8/src/inspector/v8-heap-profiler-agent-impl.cc#L497-L531)
 
+`46197886280`（`16016f41`）同一 384 行认证夹具实际安包只启动一次。8,192 B 平均抽样间隔，保留大小回收已丢对象。仅构造窗口业务栈 11,163 个样本，Poisson 抽样校正估重 91,994,776 B。窗前／末 RSS 113,070,080／145,477,632 B，heapTotal 32,866,304／61,616,128 B，heapUsed 26,954,240／38,808,600 B，external 11,893,397／12,188,255 B。6 minor、1 incremental、1 major 自然回收，共 9.44 ms。探针窗 206.65 ms，含轻量阶段采样开销。封窗后仅一次 Inspector 导出，导出可能产生的完整回收和内存不参与此诊断数值或正式门禁。 [构造分配诊断](https://github.com/ssttkkl/finance-tracker/actions/runs/46197886280)
+
+`buildLocalCashProjections` 包含 89,405,936 B，`toLong` 包含 30,962,672 B，排序调用包含 19,080,904 B；这些祖先权重重叠，不相加。指向活动流水的排序选择器权重 15,769,352 B，前 50 条互斥分配路径中 18 条、合计 12,506,920 B 可追到该比较器对同一 ID 的十进制转 `Long`，下游是 Kotlin/JS `compare`、`subtract`、`add` 等。其他可见分配包括时间转换和确立关系的构造，对账本范围不能由此划成单一原因。V8 `selfSize` 是大小加权估算，`inclusive` 按同栈同帧只计一次，业务与导出／探针路径分离。原始 `github/46197886280/report.json`，SHA-256 `4d953dcedcdeaa08c9bba6b3efc796dd68e0564369f84c5cec995f88bd4537b1`。 [抽样权重实现](https://github.com/nodejs/node/blob/v26.13.1/deps/v8/src/profiler/sampling-heap-profiler.cc#L36-L47)
+
+小包单变量候选在活动流水排序前解析并记录一次有符号 64 位键，投影事实复用同一已验证键，保持稳定并列顺序；任何不可解析的键回到旧排序及错误顺序。其他排序、金额、关系、页外与显示校验维持。验证不使用 JavaScript Number 代替 64 位 ID，不重写日期及对象 ABI，经小金样检查边界和坏输入后再做同 384 安包无探针对照。
+
 ### 额外优化的固定预算对照
 
 - `527f5327` 用数组顺序遍历消除受理键排序结果的列表迭代器。无 profiler 的 3,000 行隔离受理最大增量 176,381,952→104,599,552 B，绝对峰值 715,055,104→615,731,200 B。真实并发为 995,737,600 B，且多走两次状态请求。该版本保持在独立诊断分支。原始 `local/ft-canonical-iteration-controls-linux.FODzim`、`local/ft-page-allocation-linux.QHPZZW`。
