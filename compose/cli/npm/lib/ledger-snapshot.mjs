@@ -26,7 +26,8 @@ function validateIdentity(meta) {
     if (typeof meta?.generation !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(meta.generation) ||
         typeof meta.workspace !== 'string' || !meta.workspace ||
         typeof meta.ledgerSeq !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(meta.ledgerSeq) ||
-        typeof meta.rules !== 'string' || !meta.rules) throw integrity();
+        typeof meta.rules !== 'string' || !meta.rules ||
+        typeof meta.syncedAt !== 'string' || !meta.syncedAt) throw integrity();
 }
 
 export function ledgerSnapshots({ database, server, key, aad, seal, open, generatedStateText, trace }) {
@@ -122,6 +123,7 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
     }
 
     return {
+        hasLedgerFirstPage(slot) { return exists.get(server, slot + '.snapshot.first') !== undefined; },
         readLedgerManifest,
         writeLedgerSnapshot(slot, meta, createCursor) {
             validateIdentity(meta);

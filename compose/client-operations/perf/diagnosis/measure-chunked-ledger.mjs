@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -85,6 +85,8 @@ try {
     async function run(directory, label, { args = baseArgs, observe = false, error, extra = {} } = {}) {
         requests = [];
         const trace = join(root, label + '.jsonl');
+        const file = join(directory, 'client.sqlite');
+        const databaseBefore = statSync(file).size;
         let measured;
         let value;
         try {
@@ -101,7 +103,8 @@ try {
             else assert.equal(JSON.parse(readFileSync(pathname, 'utf8')).error.code, error);
             measured = failure.measurement;
         }
-        const entry = { label, ms: measured.ms, rssBytes: measured.rssBytes, requests: [...requests], ...(error ? { error } : {}) };
+        const entry = { label, ms: measured.ms, rssBytes: measured.rssBytes, requests: [...requests], databaseBefore,
+            databaseAfter: statSync(file).size, ...(error ? { error } : {}) };
         if (observe) {
             const phases = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
             entry.sourceVerifiedBytes = phases.findLast(p => p.phase === 'ledger_snapshot_verified')?.count ?? 0;
@@ -130,8 +133,18 @@ try {
         });
     }
     seed(legacy, true);
+    let preparedBatch;
+    if (!scale) {
+        const prepare = await run(legacy, 'prepare-before-migration', { args: ['import', 'prepare', fileURLToPath(
+            new URL('../../../backend/src/test/resources/cash-import-slice/alipay-01.csv', import.meta.url)), '--json'] });
+        assert.equal(prepare.value.files[0].status, 'parsed');
+        preparedBatch = prepare.value.batch_id;
+    }
+    const exact = await run(copy(legacy, 'exact-old-page'), 'exact-old-page',
+        { args: [...baseArgs, '--hide-zero-amount', 'true'] });
     const upgraded = copy(legacy, 'upgraded');
     const first = await run(upgraded, 'offline-migration', { observe: true });
+    parity(exact.value, first.value);
     assert(first.value.offline && first.entry.legacyReadBytes > 0 && first.entry.sourceWrittenBytes > 0);
     assertFormat(upgraded, true);
     assertFiles(upgraded);
@@ -166,6 +179,8 @@ try {
     parity({ ...changed.value, offline: true }, current.value);
     assertFiles(fresh);
     reports.checks.upgradeFirstSyncRefreshAndCachedRead = true;
+    reports.fixedBudget = reports.samples.filter(sample => /^(offline-first|online-same-version)-[01]$/.test(sample.label))
+        .map(({ label, ms, rssBytes }) => ({ label, timePass: ms <= 1000, rssPass: rssBytes <= 128 * 1024 * 1024 }));
 
     if (!scale) {
         const legacyBroken = copy(legacy, 'legacy-broken');
@@ -200,6 +215,12 @@ DatabaseSync.prototype.prepare = function (sql) {
         }
         edit(legacyBroken, "UPDATE client_state SET payload=zeroblob(length(payload)) WHERE length(slot)=64");
         await run(legacyBroken, 'legacy-auth-failure', { error: 'local_state_unreadable' });
+        const brokenPage = copy(upgraded, 'broken-page');
+        edit(brokenPage, "UPDATE client_state SET wrapped_key=zeroblob(65536) WHERE slot LIKE '%.snapshot.first'");
+        const rebuilt = await run(brokenPage, 'rebuild-bad-first-page', { observe: true });
+        parity(first.value, rebuilt.value);
+        assert(!rebuilt.entry.cacheHit && rebuilt.entry.sourceDecryptedBytes > 0);
+        assert((await run(brokenPage, 'rebuilt-first-page', { observe: true })).entry.cacheHit);
         for (const [name, sql] of [
             ['missing-block', "DELETE FROM client_state WHERE slot LIKE '%.snapshot.blocks.%.1'"],
             ['changed-block', "UPDATE client_state SET payload=zeroblob(length(payload)) WHERE slot LIKE '%.snapshot.blocks.%.1'"],
@@ -211,9 +232,8 @@ DatabaseSync.prototype.prepare = function (sql) {
             await run(broken, name, { error: 'local_state_unreadable' });
             assertFiles(broken);
         }
-        const prepared = await run(upgraded, 'offline-preparation', { args: ['import', 'prepare', fileURLToPath(
-            new URL('../../../backend/src/test/resources/cash-import-slice/alipay-01.csv', import.meta.url)), '--json'] });
-        assert.equal(prepared.value.status, 'parsed');
+        const prepared = await run(upgraded, 'offline-preparation-after-migration', { args: ['import', 'batches', '--json'] });
+        assert(prepared.value.batches.some(batch => batch.batch_id === preparedBatch));
         assertFiles(upgraded);
         network = 'revoked';
         await run(upgraded, 'revoked', { error: 'workspace_forbidden' });

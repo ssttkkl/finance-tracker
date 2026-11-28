@@ -121,9 +121,9 @@ test('installed ft restores the original snapshot in a new process when disconne
                 const statement = prepare.call(this, sql);
                 if (sql.startsWith('SELECT wrapped_key, payload FROM client_state')) {
                     const get = statement.get;
-                    statement.get = function (server, slot) {
+                    statement.get = function (server, slot, ...args) {
                         if (/^[0-9a-f]{64}$/.test(slot)) reads++;
-                        return get.call(this, server, slot);
+                        return get.call(this, server, slot, ...args);
                     };
                 }
                 return statement;

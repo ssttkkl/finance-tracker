@@ -543,6 +543,7 @@ export function openStore(origin, createKey) {
             database, server, key, aad, seal, open, generatedStateText, trace: traceCashPhase,
         });
         return {
+            hasLedgerFirstPage(slot) { return snapshotStore().hasLedgerFirstPage(slot); },
             readLedgerManifest(slot) { return snapshotStore().readLedgerManifest(slot); },
             writeLedgerSnapshot(slot, meta, cursor) { snapshotStore().writeLedgerSnapshot(slot, meta, cursor); },
             verifyLedgerSnapshot(slot, manifest) { snapshotStore().verifyLedgerSnapshot(slot, manifest); },

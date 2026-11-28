@@ -11,7 +11,7 @@ test('snapshot blocks authenticate order, replace only the ledger, and roll back
     const key = Buffer.alloc(32, 17).toString('base64');
     const origin = 'https://chunked-ledger.test';
     const slot = 'workspace';
-    const meta = { generation: 'generation-a', workspace: 'book', ledgerSeq: '9007199254740993', rules: 'v1' };
+    const meta = { generation: 'generation-a', workspace: 'book', ledgerSeq: '9007199254740993', rules: 'v1', syncedAt: '2026-11-27T12:34:00Z' };
     const original = 'old state';
     const text = '来源😀'.repeat(33000);
     const open = () => {
@@ -39,6 +39,9 @@ test('snapshot blocks authenticate order, replace only the ledger, and roll back
         assert.equal(store.read(slot), null);
         assert.equal(store.read(slot + '.import.batch'), 'durable import');
         assert.equal(store.read(slot + '.result.receipt'), 'original receipt');
+        assert.throws(() => store.writeLedgerSnapshot(slot, { ...meta, generation: 'generation-b' }, parts([text, 42])), /state text/);
+        assert.deepEqual(store.readLedgerManifest(slot), manifest);
+        assert.equal(store.readLedgerSnapshot(slot, manifest), text);
         store.close(true);
         const peer = new DatabaseSync(join(root, 'client.sqlite'));
         peer.prepare("UPDATE client_state SET payload = zeroblob(length(payload)) WHERE slot LIKE '%.snapshot.blocks.%.1'").run();

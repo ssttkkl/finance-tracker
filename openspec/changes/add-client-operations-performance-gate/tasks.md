@@ -896,6 +896,8 @@ SQLite 同事务可发布源块、目录及可选的旧槽。当前宿主会提�
 独立加密文件可以复用现有块 I/O 与认证原语，临时核对的每进程密钥和退出清理规则不能用于离线持久状态。文件路线须逐代持久化并在 SQLite 发布指针前确保文件和目录耐久，读者固定代次，失败或进程退出时不发布未完成文件。撤权需即时删除包装密钥，另清理失去引用的文件，旧包不会主动删除它不认识的文件。现有 SQLite 前缀能由旧包同时移除对应块，减少跨介质恢复和清理成本。两种介质均须测量发布存取增量和实际 RSS，不能以块上限推断进程峰值。
 
 用户已选定对已同步账本采用单一分块权威源。保留新版读旧及严格认证，旧包无需读取新版缓存。按既有性能门禁的 A 类变更继续，首个回归覆盖旧格式断网、损坏、提交中断及原导入材料共存。 [宿主事务](https://github.com/ssttkkl/finance-tracker/blob/cd063ab824ed3c967896f4dab5539f302b7405ed/compose/cli/npm/lib/host.mjs#L501-L551) [版本及会话围栏](https://github.com/ssttkkl/finance-tracker/blob/cd063ab824ed3c967896f4dab5539f302b7405ed/compose/client-operations/src/commonMain/kotlin/com/finance/tracker/client/ClientSessionOperations.kt#L583-L621)
+实现独立复核覆盖同事务的代次保存点、旧离线快照认证与授权、块顺序／缺失、派生首屏故障重建、撤权清理与原批次边界。找到未经大小约束的派生键存在检查和原生异常回退，已缩为只查询槽是否存在，坏派生首屏回权威快照重建。权威源校验失败仍拒绝。没有 UI 或后端数据库契约变化。首轮安包和共享查询测试构建完成，原离线测试探针漏传新的 SQL 参数，已保留失败并修复探针。 [首轮托管作业](https://github.com/ssttkkl/finance-tracker/actions/runs/46182290870)
+
 
 ## 7. 发布
 - [ ] 同步规格并归档，推当前分支；校准后增量读取验证 main 必需检查。

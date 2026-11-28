@@ -394,7 +394,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val current = session() ?: return false
         val workspace = current.session.activeWorkspaceId ?: return false
         return (expectedWorkspace == null || expectedWorkspace == workspace) &&
-            readLocalState { stateStamp("${slot(current, workspace)}.snapshot.first") } != null
+            readLocalState { database.hasLedgerFirstPage(slot(current, workspace)) as Boolean }
     }
 
     suspend fun cachedFirstPage(workspace: String, remoteSeq: String?, input: LocalCashLedgerQueryInput,
@@ -409,14 +409,14 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val cached = try {
             val text = database.read("$slot.snapshot.first", "ledger_snapshot_first_payload") as String?
             text?.let { Json.decodeFromString<StoredCashFirstPage>(it) }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         } ?: return null
         if (cached.generation != manifest.generation || cached.stamp != readLocalState { ledgerStamp(slot) } ||
             cached.projectionRules != CASH_PROJECTION_RULES_VERSION ||
             cached.ledgerRules != rules || cached.first.page.projectionVersion.toString() != seq) return null
+        val page = try { cached.first.firstPage(workspace, input, limit) } catch (_: Throwable) { return null }
         readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
-        val page = readLocalState { cached.first.firstPage(workspace, input, limit) }
         traceCashPhase("ledger_snapshot_first_hit")
         return CashListRead(workspace, seq, manifest.syncedAt as String, false, page)
     }
