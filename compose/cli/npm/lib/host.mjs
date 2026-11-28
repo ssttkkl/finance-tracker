@@ -230,14 +230,17 @@ export function traceCashColumn(phase, ms, count) {
     if (destination) appendFileSync(destination, JSON.stringify({ phase, ms, count }) + '\n');
 }
 
-export function traceCashPhase(phase, count = null) {
+export function traceCashPhase(phase, count = null, offset = null) {
     const destination = process.env.FT_DIAGNOSTIC_CASH_PHASES;
     if (!destination) return;
     const timeMs = performance.now();
     const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
-    const io = process.platform === 'linux' ? readFileSync('/proc/self/io', 'utf8') : '';
+    const linux = process.platform === 'linux';
+    const io = linux && offset === null ? readFileSync('/proc/self/io', 'utf8') : '';
     const physicalReadBytes = Number(/^read_bytes: ([0-9]+)$/m.exec(io)?.[1] ?? NaN);
-    appendFileSync(destination, JSON.stringify({ phase, timeMs, rss, heapUsed, external, arrayBuffers, count, physicalReadBytes }) + '\n');
+    const maxRssBytes = linux ? process.resourceUsage().maxRSS * 1024 : null;
+    appendFileSync(destination, JSON.stringify({ phase, timeMs, rss, heapUsed, external, arrayBuffers, maxRssBytes,
+        count, physicalReadBytes, offset }) + '\n');
     const snapshot = process.env.FT_DIAGNOSTIC_COLUMN_HEAP_DIR;
     if (snapshot && process.env.GITHUB_ACTIONS === 'true' && process.availableMemory() >= 2 * 1024 ** 3 &&
         (phase === 'diagnostic_column_block_before' || phase === 'diagnostic_column_block_loaded')) {
@@ -537,6 +540,15 @@ export function openStore(origin, createKey) {
                 dataKey.fill(0);
             }
         };
+        const openDiagnosticSource = (slot) => {
+            const row = database.prepare(
+                'SELECT rowid, length(wrapped_key) AS key, length(payload) AS size FROM client_state WHERE server = ? AND slot = ?',
+            ).get(server, slot);
+            if (!row || row.key !== 60 || row.size < 28 || row.size > 0x7fffffff) throw new Error('Unrecognized ciphertext');
+            const query = database.prepare('SELECT ft_ciphertext_chunk(?, ?, ?) AS payload');
+            const wrapped = database.prepare('SELECT wrapped_key FROM client_state WHERE rowid = ?').get(row.rowid).wrapped_key;
+            return { row, wrapped, read: (offset, size) => query.get(row.rowid, offset, size).payload, close: () => query.get(row.rowid, 0, 0) };
+        };
         return {
             openImportWorkset(batch) {
                 return worksets.open(batch);
@@ -563,30 +575,52 @@ export function openStore(origin, createKey) {
             },
             authenticateDiagnosticLedger(slot) {
                 traceCashPhase('diagnostic_source_auth_start');
+                const { row, wrapped, read, close } = openDiagnosticSource(slot);
                 const associated = aad(slot);
-                const row = database.prepare(
-                    'SELECT rowid, length(wrapped_key) AS key, length(payload) AS size FROM client_state WHERE server = ? AND slot = ?',
-                ).get(server, slot);
-                if (!row || row.key !== 60 || row.size < 28 || row.size > 0x7fffffff) throw new Error('Unrecognized ciphertext');
-                const chunk = database.prepare('SELECT ft_ciphertext_chunk(?, ?, ?) AS payload');
-                const wrapped = database.prepare('SELECT wrapped_key FROM client_state WHERE rowid = ?').get(row.rowid).wrapped_key;
-                const dataKey = open(key, associated, wrapped);
+                const observe = process.env.FT_DIAGNOSTIC_SOURCE_MEMORY === '1';
+                let dataKey;
                 try {
-                    const prefix = Buffer.from(chunk.get(row.rowid, 0, 28).payload);
+                    dataKey = open(key, associated, wrapped);
+                    const prefix = Buffer.from(read(0, 28));
                     const decipher = createDecipheriv('aes-256-gcm', dataKey, prefix.subarray(0, 12));
                     decipher.setAAD(associated);
                     decipher.setAuthTag(prefix.subarray(12, 28));
+                    if (observe) traceCashPhase('diagnostic_source_gcm_ready');
                     for (let offset = 28; offset < row.size; offset += 256 * 1024) {
                         const size = Math.min(256 * 1024, row.size - offset);
-                        const { payload } = chunk.get(row.rowid, offset, size);
+                        const payload = read(offset, size);
+                        if (observe) traceCashPhase('diagnostic_source_chunk_read', size, offset - 28);
                         decipher.update(payload).fill(0);
+                        if (observe) traceCashPhase('diagnostic_source_chunk_update', size, offset - 28);
                     }
                     traceCashPhase('diagnostic_source_ciphertext_read', row.size);
                     decipher.final().fill(0);
                     traceCashPhase('diagnostic_source_authenticated');
                 } finally {
-                    dataKey.fill(0);
-                    chunk.get(row.rowid, 0, 0);
+                    dataKey?.fill(0);
+                    close();
+                    if (observe) traceCashPhase('diagnostic_source_closed');
+                }
+            },
+            observeDiagnosticSourceRead(slot) {
+                if (process.env.GITHUB_ACTIONS !== 'true' || process.env.FT_DIAGNOSTIC_SOURCE_MEMORY !== '1' || !extension) {
+                    throw new Error('Ciphertext read control requires an isolated synthetic diagnostic');
+                }
+                traceCashPhase('diagnostic_source_auth_start');
+                const { row, read, close } = openDiagnosticSource(slot);
+                try {
+                    Buffer.from(read(0, 28));
+                    traceCashPhase('diagnostic_source_read_control_ready');
+                    for (let offset = 28; offset < row.size; offset += 256 * 1024) {
+                        const size = Math.min(256 * 1024, row.size - offset);
+                        const payload = read(offset, size);
+                        if (payload.byteLength !== size) throw new Error('Unexpected byte count in diagnostic control');
+                        traceCashPhase('diagnostic_source_chunk_read', size, offset - 28);
+                    }
+                    traceCashPhase('diagnostic_source_ciphertext_read', row.size);
+                } finally {
+                    close();
+                    traceCashPhase('diagnostic_source_closed');
                 }
             },
             diagnosticColumnDigest() {
