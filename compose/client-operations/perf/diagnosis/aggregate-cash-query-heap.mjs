@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const snapshot = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+let snapshot;
+try {
+    snapshot = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+} catch {
+    throw new Error('Could not read the private V8 heap graph');
+}
 const { nodes, edges, strings } = snapshot;
 const { node_fields: nodeFields, edge_fields: edgeFields, node_types: nodeTypes, edge_types: edgeTypes } = snapshot.snapshot.meta;
 const width = nodeFields.length;

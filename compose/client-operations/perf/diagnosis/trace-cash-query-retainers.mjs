@@ -83,7 +83,7 @@ try {
     result.heapSnapshots = 1;
     result.retention = JSON.parse(execFileSync(process.execPath, [
         fileURLToPath(new URL('aggregate-cash-query-heap.mjs', import.meta.url)), heap,
-    ], { encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 }));
+    ], { encoding: 'utf8', maxBuffer: 2 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }));
     result.valid = true;
 } finally {
     try { writeFileSync(output, JSON.stringify(result, null, 2) + '\n'); }
