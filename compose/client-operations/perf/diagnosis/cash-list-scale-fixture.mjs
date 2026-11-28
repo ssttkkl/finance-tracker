@@ -4,7 +4,7 @@ import { cashListFixture } from './cash-list-cache-fixture.mjs';
 const targetSnapshotBytes = 60_298_200;
 export const scaleCounts = { transactions: 12724, entries: 9729, bindings: 38558, relations: 2995, transfers: 17 };
 
-export function cashListScaleFixture() {
+export function cashListScaleFixture(counts = scaleCounts, encodedTarget = targetSnapshotBytes) {
     const template = cashListFixture();
     const facts = template.facts;
     const [transaction] = facts.cash_transactions;
@@ -17,7 +17,7 @@ export function cashListScaleFixture() {
     const componentId = index => String(7001 + index);
     const entryId = index => 'scale-entry-' + String(index).padStart(5, '0');
     const id = index => 'scope-category-' + index;
-    const pairCount = scaleCounts.relations * 2;
+    const pairCount = counts.relations * 2;
     const { created_at } = transaction;
     const coverages = Array.from({ length: 4 }, (_, group) => ({
         evidence: 'synthetic-coverage-witness-' + group,
@@ -42,18 +42,18 @@ export function cashListScaleFixture() {
         'cash_entry_members', 'cash_source_bindings', 'transaction_relations']) facts[collection] = [];
 
     let bindingId = 0;
-    for (let index = 0; index < scaleCounts.transactions; index++) {
+    for (let index = 0; index < counts.transactions; index++) {
         const root = index < pairCount ? index - index % 2 : index;
         const group = Math.floor(root / 2);
         const primary = index === root;
-        const transfer = index < pairCount && group % 173 === 0 && group / 173 < scaleCounts.transfers;
+        const transfer = index < pairCount && group % 173 === 0 && group / 173 < counts.transfers;
         const date = new Date(Date.UTC(2026, 5 + root % 5, 1 + Math.floor(root / 5) % 27,
             3 + root % 10, (root * 11) % 58 + (primary ? 0 : 1))).toISOString();
         const amount = index >= pairCount ? (index % 11 === 0 ? '34.99' : '-12.340000000000000001')
             : (primary ? '-100' : transfer ? '100' : '20');
         const kind = index >= pairCount ? (amount.startsWith('-') ? 'consumption' : 'income')
             : transfer ? (primary ? 'transfer_out' : 'transfer_in') : (primary ? 'consumption' : 'refund');
-        const currency = index >= scaleCounts.transactions - 5 ? 'USD' : 'CNY';
+        const currency = index >= counts.transactions - 5 ? 'USD' : 'CNY';
         const accountId = transfer && !primary ? '20' : '10';
         const categoryId = index % 8 === 0 && !transfer ? id(1 + root % 5) : null;
         const counterparty = 'Synthetic ' + (root % 3 === 0 ? 'orchard ' : 'merchant ') + (root % 53);
@@ -71,7 +71,7 @@ export function cashListScaleFixture() {
                 identity_transaction_id: transactionId(root), category_id: categoryId, counterparty, note });
         }
         facts.cash_entry_members.push({ ...member, transaction_id: transactionId(index), entry_id: entryId(root) });
-        const extra = index < scaleCounts.bindings - 3 * scaleCounts.transactions ? 1 : 0;
+        const extra = index < counts.bindings - 3 * counts.transactions ? 1 : 0;
         for (let part = 0; part < 3 + extra; part++) {
             facts.cash_source_bindings.push({
                 ...binding, id: String(++bindingId), transaction_id: transactionId(index),
@@ -95,11 +95,12 @@ export function cashListScaleFixture() {
             rule_id: 'fixture', created_by: 'fixture', created_at: date, decided_by: 'fixture', decided_at: date, decision_reason: '',
         });
     }
-    assert.equal(facts.cash_entries.length, scaleCounts.entries);
-    assert.equal(facts.cash_source_bindings.length, scaleCounts.bindings);
-    assert.equal(facts.transaction_relations.length, scaleCounts.relations);
-    assert.equal(facts.transaction_relations.filter(item => item.kind === 'transfer_pair').length, scaleCounts.transfers);
-    const remaining = targetSnapshotBytes - Buffer.byteLength(JSON.stringify(template));
+    assert.equal(facts.cash_entries.length, counts.entries);
+    assert.equal(facts.cash_source_bindings.length, counts.bindings);
+    assert.equal(facts.transaction_relations.length, counts.relations);
+    assert.equal(facts.transaction_relations.filter(item => item.kind === 'transfer_pair').length, counts.transfers);
+    if (encodedTarget === null) return template;
+    const remaining = encodedTarget - Buffer.byteLength(JSON.stringify(template));
     assert(remaining > 0, 'Synthetic fact structure exceeded its calibrated body size');
     const width = Math.floor(remaining / facts.cash_transactions.length);
     const extra = remaining % facts.cash_transactions.length;

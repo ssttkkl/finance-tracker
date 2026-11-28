@@ -1,5 +1,7 @@
 package com.finance.tracker.cli
 
+import com.finance.tracker.business.contracts.LedgerSnapshotDto
+import com.finance.tracker.client.CashLedgerOperations
 import com.finance.tracker.client.CashLedgerCalendar
 import com.finance.tracker.client.CashImportFileInput
 import com.finance.tracker.client.CashImportFileSource
@@ -61,6 +63,7 @@ import kotlin.time.Instant
 @JsModule("./host.mjs")
 private external object NodeHost {
     fun traceCashPhase(phase: String, count: Int?)
+    fun captureCashQuery(snapshot: dynamic, query: dynamic)
     fun traceCashColumn(phase: String, ms: Double, count: Int)
     fun serverOrigin(value: String): String?
     fun request(origin: String, method: String, path: String, token: String?, body: dynamic, headers: dynamic,
@@ -159,6 +162,9 @@ private suspend fun <T> withHost(
 internal data class CashListRead(
     val workspace: String, val ledgerSeq: String, val syncedAt: String, val offline: Boolean, val page: CashPageDto,
 )
+
+internal fun observeCashQueryRetention(snapshot: LedgerSnapshotDto, query: CashLedgerOperations) =
+    NodeHost.captureCashQuery(snapshot, query)
 
 internal suspend fun defaultCashPage(
     server: String?, expectedWorkspace: String?, limit: Int,
