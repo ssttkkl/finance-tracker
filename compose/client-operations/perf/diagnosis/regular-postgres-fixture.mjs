@@ -111,18 +111,36 @@ export function postgresSeedEvidence(url, workspaces, account) {
     return { postgresVersion: query(url, 'SHOW server_version;'), shapes, restored };
 }
 
-export function encryptedClientEvidence(path) {
+export async function encryptedClientEvidence(root, origin, master, workspace) {
+    process.env.FT_CLI_STATE_DIR = root;
+    process.env.FT_CLI_STORAGE_KEY = master;
+    const { openStore } = await import('../production-host.mjs');
+    const store = openStore(origin, false);
+    assert(!store.error, 'Could not authenticate existing shared client storage');
+    let format;
+    try {
+        const binding = JSON.parse(store.read('session'));
+        const slot = store.workspaceSlot(binding.token, binding.session.user.email, workspace);
+        const manifest = store.readLedgerManifest(slot);
+        assert.equal(manifest?.workspace, workspace);
+        assert.equal(manifest.ledgerSeq, '1', 'Expected the original account directory cache generation');
+        store.verifyLedgerSnapshot(slot, manifest);
+        format = manifest.format;
+    } finally {
+        store.close(false);
+    }
+    const path = root + '/client.sqlite';
     const database = new DatabaseSync(path, { readOnly: true });
     try {
         const result = database.prepare(`
-            SELECT count(*) AS encryptedLedgerSlots, min(length(payload)) AS minEncryptedBytes
+            SELECT count(*) AS encryptedLedgerSlots, max(length(payload)) AS maxEncryptedBytes
             FROM client_state
-            WHERE length(slot)=64 AND typeof(wrapped_key)='blob' AND typeof(payload)='blob'
+            WHERE slot LIKE '%.snapshot.%' AND length(wrapped_key)=60 AND typeof(payload)='blob'
                 AND instr(payload, 'Perf statement 0')=0
         `).get();
-        assert(result.encryptedLedgerSlots >= 1 && result.minEncryptedBytes > 1000,
+        assert(result.encryptedLedgerSlots >= 1 && result.maxEncryptedBytes > 1000,
             'Expected an encrypted ledger slot from the real shared client');
-        return result;
+        return { ...result, format, authenticated: true };
     } finally {
         database.close();
     }

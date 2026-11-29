@@ -367,7 +367,8 @@ export async function startRegularHost() {
                     sqlite?.close();
                     if (postgresUrl && fixture && artifacts) {
                         const report = postgresSupport.postgresSeedEvidence(postgresUrl, fixture.workspaces.slice(0, 3), fixture.accounts[0]);
-                        const cache = postgresSupport.encryptedClientEvidence(join(root, 'state-owner', 'client.sqlite'));
+                        const cache = await postgresSupport.encryptedClientEvidence(
+                            join(root, 'state-owner'), this.origin, master, fixture.workspaces[0]);
                         writeFileSync(join(artifacts, 'postgres-account-contract.json'), JSON.stringify({ ...report, cache }, null, 2) + '\n');
                     }
                 } finally {
