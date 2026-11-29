@@ -17,9 +17,18 @@ internal fun buildLocalCashImportWriteSet(source: LedgerSnapshotDto, files: List
 fun buildLocalCashImportEntryWrites(source: LedgerSnapshotDto, plan: JsonObject, changes: CashWriteSetDto): CashWriteSetDto =
     LocalEntryWrites(source.facts, plan, changes).build()
 
-private class LocalEntryWrites(private val facts: LedgerFactsDto, private val plan: JsonObject, changes: CashWriteSetDto) {
+internal fun diagnoseLocalCashImportEntryMaterialization(
+    source: LedgerSnapshotDto, plan: JsonObject, changes: CashWriteSetDto, selectedOnly: Boolean,
+    phase: (String, Int) -> Unit,
+): CashWriteSetDto = LocalEntryWrites(source.facts, plan, changes, selectedOnly, phase).build()
+
+private class LocalEntryWrites(
+    private val facts: LedgerFactsDto, private val plan: JsonObject, changes: CashWriteSetDto,
+    selectedOnly: Boolean = false, private val phase: ((String, Int) -> Unit)? = null,
+) {
     private fun version(id: String, revision: String) = CashWriteVersionedReferenceDto(ExistingCashWriteReferenceDto(id), revision)
     private val prepared = prepareCashImportWriteSetEntryEdits(changes.copy(entryDependencies = facts.cashEntries.map { version(it.id, it.revision) }), facts)
+    init { phase?.invoke("prepareReferences", prepared.entryDependencies.size) }
     private val ids = WriteGraphIds(prepared.transactions.map { it.target.reference })
     private fun id(ref: CashWriteReferenceDto) = CashImportPreviewInteger.parse(ids.text(ref))
     private fun stored(id: String) = CashImportPreviewInteger.parse(id)
@@ -32,23 +41,59 @@ private class LocalEntryWrites(private val facts: LedgerFactsDto, private val pl
     private val topology = prepareCashWriteSetEntryTopology(prepared, facts, additionalParents = finalEdits.flatMap {
         it.getValue("target").jsonObject.getValue("parent_ids").jsonArray.map { parent -> reference(parent.jsonPrimitive.content) }
     }.toSet())
-    private val members = facts.cashEntryMembers.associateTo(linkedMapOf()) {
-        val key = stored(it.transactionId)
-        key to CashEntryMember(key, it.entryId, it.standaloneValues.jsonObject, flags(it.standaloneManualFields))
+    init { phase?.invoke("topology", topology.affected.size) }
+    // Noncanonical transaction identifiers may alias after parsing. Keep the legacy overwrite order there.
+    private val affected = if (selectedOnly && facts.cashEntryMembers.all {
+            val raw = it.transactionId
+            raw.isNotEmpty() && raw[0] in '1'..'9' && raw.all { digit -> digit in '0'..'9' }
+        }) topology.affected.mapTo(mutableSetOf()) { it.id } else null
+    private fun validateFlags(value: JsonElement) {
+        for (flag in value.jsonArray) check(flag is JsonPrimitive && flag.isString)
     }
+    private val members = if (affected == null) {
+        facts.cashEntryMembers.associateTo(linkedMapOf()) {
+            val key = stored(it.transactionId)
+            key to CashEntryMember(key, it.entryId, it.standaloneValues.jsonObject, flags(it.standaloneManualFields))
+        }
+    } else linkedMapOf<CashImportPreviewInteger, CashEntryMember<CashImportPreviewInteger>>().also { loaded ->
+        for (member in facts.cashEntryMembers) {
+            val key = stored(member.transactionId)
+            val values = member.standaloneValues.jsonObject
+            if (member.entryId in affected)
+                loaded[key] = CashEntryMember(key, member.entryId, values, flags(member.standaloneManualFields))
+            else validateFlags(member.standaloneManualFields)
+        }
+    }
+    init { phase?.invoke("oldMembers", members.size) }
     private val membersByEntry = members.values.groupBy { it.entryId }.mapValuesTo(linkedMapOf()) { (_, group) ->
         group.mapTo(linkedSetOf()) { it.transactionId }
     }
-    private val entries = facts.cashEntries.associateTo(linkedMapOf()) { entry ->
-        entry.id to CashEntry(entry.id, stored(entry.rootTransactionId), stored(entry.identityTransactionId), entry.revision.toLong(),
-            publicValues(entry.categoryId, entry.note, entry.counterparty, entry.counterpartyAccount, entry.counterpartyAccountAttrs),
-            flags(entry.manualFields), entry.splitInherit)
+    init { phase?.invoke("memberIndex", membersByEntry.size) }
+    private val entries = if (affected == null) {
+        facts.cashEntries.associateTo(linkedMapOf()) { entry ->
+            entry.id to CashEntry(entry.id, stored(entry.rootTransactionId), stored(entry.identityTransactionId), entry.revision.toLong(),
+                publicValues(entry.categoryId, entry.note, entry.counterparty, entry.counterpartyAccount, entry.counterpartyAccountAttrs),
+                flags(entry.manualFields), entry.splitInherit)
+        }
+    } else linkedMapOf<String, CashEntry<CashImportPreviewInteger>>().also { loaded ->
+        for (entry in facts.cashEntries) {
+            val root = stored(entry.rootTransactionId)
+            val identity = stored(entry.identityTransactionId)
+            val revision = entry.revision.toLong()
+            if (entry.id in affected) {
+                loaded[entry.id] = CashEntry(entry.id, root, identity, revision,
+                    publicValues(entry.categoryId, entry.note, entry.counterparty, entry.counterpartyAccount, entry.counterpartyAccountAttrs),
+                    flags(entry.manualFields), entry.splitInherit)
+            } else validateFlags(entry.manualFields)
+        }
     }
+    private val occupiedOldIds = affected?.let { facts.cashEntries.mapTo(mutableSetOf()) { entry -> entry.id } }.orEmpty()
+    init { phase?.invoke("oldEntries", entries.size) }
     private val sources = linkedMapOf<CashImportPreviewInteger, CashEntrySource>()
     private val edits = CashEntryEditRules(LocalCashRecordValues)
     private var nextEntry = 0
     private val coordinator = CashEntryReconciliationRules<CashImportPreviewInteger, CashImportPreviewInteger>(
-        { it }, { it }, { var key: String; do { key = "local-entry:${nextEntry++}" } while (key in entries); key },
+        { it }, { it }, { var key: String; do { key = "local-entry:${nextEntry++}" } while (key in entries || key in occupiedOldIds); key },
         { members[it.transactionId] = it })
 
     fun build(): CashWriteSetDto {
@@ -81,9 +126,11 @@ private class LocalEntryWrites(private val facts: LedgerFactsDto, private val pl
             @Suppress("UNCHECKED_CAST") val patch = decodeLocalCashValue(group.commonFields) as Map<String, Any?>
             edits.chooseCommon(parents, patch, {}, ::ensureEntry)
         }
+        phase?.invoke("commonChoices", topology.groups.size)
         val final = reconcile(topology.groups.mapIndexed { index, group ->
             CashEntryProjectionGroup("local-group:$index", id(group.root), group.members.map(::id), group.economicRoots.map(::id))
         })
+        phase?.invoke("reconciliation", final.size)
         val byMembers = topology.groups.withIndex().associate { it.value.members to it.index }
         val edited = mutableMapOf<Int, MutableSet<String>>()
         for (edit in finalEdits) {
@@ -105,6 +152,7 @@ private class LocalEntryWrites(private val facts: LedgerFactsDto, private val pl
         }
         return prepared.copy(entries = results, entryDependencies = topology.affected.map { version(it.id, it.revision) }).also {
             validateCashImportWriteSetEntryTopology(it, facts)
+            phase?.invoke("finalValidation", it.entryDependencies.size)
         }
     }
 
@@ -120,6 +168,8 @@ private class LocalEntryWrites(private val facts: LedgerFactsDto, private val pl
         val before = selected.associateWith { members[it]?.entryId }
         val owners = before.values.filterNotNull().toSet()
         val currentMembers = owners.flatMap(::entryMembers).associateBy { it.transactionId }
+        phase?.invoke("ownerClosureEntries", owners.size)
+        phase?.invoke("ownerClosureMembers", currentMembers.size)
         val result = coordinator.reconcileGroups(groups, currentMembers, owners.associateWith(entries::getValue), sources)
         result.newEntries.forEach { entries[it.id] = it }
         result.newMembers.forEach { members[it.transactionId] = it }

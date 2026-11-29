@@ -1,0 +1,43 @@
+name: Cash import entry materialization diagnostic
+
+on:
+  push:
+    branches: [perf/diagnose-entry-materialization]
+
+permissions:
+  contents: read
+
+jobs:
+  entry-materialization:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Run a small real Kotlin JS entry-write comparison
+        shell: bash
+        run: |
+          set -eu
+          export FT_ENTRY_DIAGNOSTIC="$RUNNER_TEMP/entry-materialization"
+          mkdir -p "$FT_ENTRY_DIAGNOSTIC"
+          git rev-parse HEAD > "$FT_ENTRY_DIAGNOSTIC/diagnostic-source.txt"
+          git rev-parse HEAD^ > "$FT_ENTRY_DIAGNOSTIC/baseline-source.txt"
+          cd compose
+          ./gradlew --no-configuration-cache --max-workers=2 :business-domain:jsNodeTest --tests '*.LocalCashImportEntryMaterializationDiagnosticTest'
+      - name: Preserve only numeric observations and check names
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: entry-materialization-diagnostic
+          path: ${{ runner.temp }}/entry-materialization
+          if-no-files-found: error
