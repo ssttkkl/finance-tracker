@@ -74,12 +74,11 @@ class CashRelationGraphRules<I:Comparable<I>,T:Comparable<T>>(private val values
             if(fact.state!="posted" || !values.positiveId(fact.id) || id in parents) relationFailure("relation_endpoint_incomplete")
             parents[id]=fact
         }
-        val rawByComponent=linkedMapOf<String,Any?>()
         val byComponent=linkedMapOf<String,CashRelationEndpointValues>();val byParent=mutableMapOf<String,MutableList<CashRelationEndpointValues>>()
         for(raw in partList) {
             val part=validateCashRelationEndpoint(raw)
             if(part.componentId in byComponent || part.transactionId !in parents) relationFailure("relation_endpoint_incomplete")
-            rawByComponent[part.componentId]=raw;byComponent[part.componentId]=part;byParent.getOrPut(part.transactionId) {mutableListOf()}.add(part)
+            byComponent[part.componentId]=part;byParent.getOrPut(part.transactionId) {mutableListOf()}.add(part)
         }
         for((id,fact) in parents) {
             val parts=byParent[id].orEmpty();val amount=fact.amount!!.number()
@@ -103,8 +102,7 @@ class CashRelationGraphRules<I:Comparable<I>,T:Comparable<T>>(private val values
             if(!edge.active || edge.state!="confirmed") continue
             val a=byComponent[edge.primaryComponentId];val b=byComponent[edge.secondaryComponentId]
             if(a==null || b==null || a.transactionId!=edge.primaryTransactionId || b.transactionId!=edge.secondaryTransactionId || a.transactionId==b.transactionId) relationFailure("relation_endpoint_incomplete")
-            val rawA=rawByComponent.getValue(a.componentId);val rawB=rawByComponent.getValue(b.componentId)
-            validateCashRelationRoles(edge.kind,rawA,rawB,edge.primaryRole,edge.secondaryRole)
+            validateCheckedCashRelationRoles(edge.kind,a,b,edge.primaryRole,edge.secondaryRole)
             val pair=a.componentId to b.componentId
             val sortedPair=if(cashRelationStringOrder.compare(pair.first,pair.second)<=0) pair else pair.second to pair.first
             if(!businessKeys.add(GraphBusinessKey(edge.kind,if(edge.kind=="payment_mirror") sortedPair else pair))) relationFailure("relation_data_invalid")

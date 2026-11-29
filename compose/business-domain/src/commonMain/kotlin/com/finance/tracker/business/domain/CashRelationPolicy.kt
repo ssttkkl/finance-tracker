@@ -53,6 +53,12 @@ private val transferInTypes=setOf("transfer_in","withdrawal_in","repayment","fx_
 
 fun validateCashRelationRoles(kind: Any?,primary: Any?,secondary: Any?,primaryRole: Any?,secondaryRole: Any?) {
     val a=validateCashRelationEndpoint(primary);val b=validateCashRelationEndpoint(secondary)
+    validateCheckedCashRelationRoles(kind,a,b,primaryRole,secondaryRole)
+}
+
+internal fun validateCheckedCashRelationRoles(
+    kind: Any?, a: CashRelationEndpointValues, b: CashRelationEndpointValues, primaryRole: Any?, secondaryRole: Any?,
+) {
     if(a.componentId==b.componentId || a.transactionId==b.transactionId) relationFailure("relation_endpoint_incompatible")
     val roles=primaryRole to secondaryRole
     val sameCurrency=a.currency.uppercase()==b.currency.uppercase()

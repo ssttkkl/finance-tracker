@@ -8,6 +8,34 @@ class CashRelationPolicyTest {
         discoverCashRelationRoles(kind,a,b,evidence)
     private fun validate(kind: String,a: CashRelationEndpoint,b: CashRelationEndpoint,roles: Pair<String,String>)=validateCashRelationRoles(kind,a,b,roles.first,roles.second)
     private fun rejected(code: String?=null,action:()->Unit) {val failure=assertFailsWith<CashRelationFailure>(block=action);if(code!=null) assertEquals(code,failure.code)}
+    @Test fun rawRoleBoundaryRejectsPrimaryThenSecondaryBeforeRoleErrors() {
+        val a = endpoint("expense").copy(amount = CashDecimalLiteral("NaN"))
+        val b = endpoint("refund", "refund", "100").copy(active = false)
+        rejected("relation_endpoint_incompatible") { validate("unknown", a, b, "wrong" to "wrong") }
+        rejected("relation_endpoint_incomplete") { validate("unknown", endpoint("expense"), b, "wrong" to "wrong") }
+    }
+
+    @Test fun checkedRoleBoundaryKeepsFinancialErrorOrder() {
+        val a = endpoint("first", amount = "-9007199254740993.01")
+        val b = endpoint("second", amount = "-9007199254740993.02")
+        val roles = "expense" to "expense"
+        val cases = listOf(
+            b.copy(accountId = "other", currency = "USD") to "relation_account_mismatch",
+            b.copy(currency = "USD") to "relation_currency_mismatch",
+            b to "relation_amount_invalid",
+        )
+        for ((secondary, code) in cases) {
+            rejected(code) { validate("payment_mirror", a, secondary, roles) }
+            rejected(code) {
+                validateCheckedCashRelationRoles("payment_mirror", validateCashRelationEndpoint(a),
+                    validateCashRelationEndpoint(secondary), roles.first, roles.second)
+            }
+        }
+        val equal = b.copy(amount = CashDecimalLiteral("-9007199254740993.010"))
+        validate("payment_mirror", a, equal, roles)
+        validateCheckedCashRelationRoles("payment_mirror", validateCashRelationEndpoint(a),
+            validateCashRelationEndpoint(equal), roles.first, roles.second)
+    }
     @Test fun existingExpenseRoleSurvivesSourceHintRemovalAndTypeChanges() {
         val a=endpoint("expense");val b=endpoint("refund","refund","100");val roles=roles("refund_offset",a,b)
         assertEquals("expense" to "refund",roles)
