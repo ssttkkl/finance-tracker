@@ -1,0 +1,90 @@
+name: PostgreSQL ledger change integration
+
+on:
+  push:
+    branches: [perf/postgres-ledger-change-pages]
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 28
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: synthetic_only
+        ports: [5432:5432]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 3s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://postgres:synthetic_only@127.0.0.1:5432/ft_ledger_changes_test
+      PGPASSWORD: synthetic_only
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - name: Prepare explicitly named synthetic databases
+        shell: bash
+        run: |
+          set -euo pipefail
+          createdb -h 127.0.0.1 -U postgres ft_ledger_changes_test
+          createdb -h 127.0.0.1 -U postgres ft_ledger_gateway_test
+          createdb -h 127.0.0.1 -U postgres ft_ledger_gateway_base_test
+          psql -Xq -v ON_ERROR_STOP=1 "$FT_TEST_POSTGRES_URL" \
+            -f compose/backend/src/main/resources/schema/postgresql-baseline.sql \
+            -f compose/backend/src/main/resources/schema/cash-import-confirmation.sql \
+            -f compose/backend/src/main/resources/schema/ledger-change-journal.sql \
+            -f compose/backend/src/test/resources/ledger-change-journal-contract.sql
+          psql -Xq -v ON_ERROR_STOP=1 "$FT_TEST_POSTGRES_URL" \
+            -c "UPDATE alembic_version SET version_num='20261129_56'"
+          psql -Xq -v ON_ERROR_STOP=1 "${FT_TEST_POSTGRES_URL%/*}/ft_ledger_gateway_base_test" \
+            -f compose/backend/src/main/resources/schema/postgresql-baseline.sql \
+            -f compose/backend/src/main/resources/schema/cash-import-confirmation.sql
+          mkdir -p "$RUNNER_TEMP/ledger-change-report"
+      - name: Build the actual packages and run only affected contracts
+        shell: bash
+        working-directory: compose
+        run: |
+          set -euo pipefail
+          ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :cli:stageNpm :client-operations:dumpPerformanceAbi
+          ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
+            --tests '**.LedgerChangeHttpContractTest' --tests '**.OpenApiContractTest' --tests '**.SchemaBootstrapPostgresTest'
+          ./gradlew --no-configuration-cache --max-workers=2 :client-operations:jvmTest \
+            --tests '**.CompatibleReadPageAssemblyTest' --tests '**.ClientSessionConcurrentReadTest'
+          ./gradlew --no-configuration-cache --max-workers=2 :business-domain:jvmTest --tests '**.LocalCashLedgerQueryTest'
+          ./gradlew --stop
+          cp client-operations/build/performance/client-operations.abi "$RUNNER_TEMP/ledger-change-report/"
+          node --test cli/test/chunked-ledger.test.cjs
+      - name: Observe actual installed ft against the same isolated PostgreSQL service
+        shell: bash
+        run: |
+          set -euo pipefail
+          package_dir="$RUNNER_TEMP/ledger-change-installed"
+          mkdir -p "$package_dir"
+          tarball=$(npm pack --silent --pack-destination "$package_dir" ./compose/cli/build/npm)
+          npm install --prefix "$package_dir" --no-audit --no-fund --ignore-scripts "$package_dir/$tarball"
+          sha256sum "$package_dir/$tarball" | cut -d' ' -f1 > "$RUNNER_TEMP/ledger-change-report/npm-sha256.txt"
+          git rev-parse HEAD > "$RUNNER_TEMP/ledger-change-report/source.txt"
+          node compose/client-operations/perf/diagnosis/measure-postgres-ledger-changes.mjs "$package_dir" "$RUNNER_TEMP/ledger-change-report/results.json"
+      - name: Keep only aggregate synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ledger-change-integration
+          path: ${{ runner.temp }}/ledger-change-report
+          if-no-files-found: ignore

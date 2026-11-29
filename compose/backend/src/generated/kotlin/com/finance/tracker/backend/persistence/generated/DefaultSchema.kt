@@ -23,6 +23,9 @@ import com.finance.tracker.backend.persistence.generated.tables.CashTransactionC
 import com.finance.tracker.backend.persistence.generated.tables.CashTransactionIssues
 import com.finance.tracker.backend.persistence.generated.tables.CashTransactions
 import com.finance.tracker.backend.persistence.generated.tables.InvestmentEvents
+import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeHeads
+import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeKeys
+import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeVersions
 import com.finance.tracker.backend.persistence.generated.tables.LedgerSnapshots
 import com.finance.tracker.backend.persistence.generated.tables.StatementAccountMappings
 import com.finance.tracker.backend.persistence.generated.tables.SyncCursors
@@ -86,6 +89,12 @@ internal open class DefaultSchema : SchemaImpl(DSL.name(""), DefaultCatalog.DEFA
 
     internal val INVESTMENT_EVENTS: InvestmentEvents get() = InvestmentEvents.INVESTMENT_EVENTS
 
+    internal val LEDGER_CHANGE_HEADS: LedgerChangeHeads get() = LedgerChangeHeads.LEDGER_CHANGE_HEADS
+
+    internal val LEDGER_CHANGE_KEYS: LedgerChangeKeys get() = LedgerChangeKeys.LEDGER_CHANGE_KEYS
+
+    internal val LEDGER_CHANGE_VERSIONS: LedgerChangeVersions get() = LedgerChangeVersions.LEDGER_CHANGE_VERSIONS
+
     internal val LEDGER_SNAPSHOTS: LedgerSnapshots get() = LedgerSnapshots.LEDGER_SNAPSHOTS
 
     internal val STATEMENT_ACCOUNT_MAPPINGS: StatementAccountMappings get() = StatementAccountMappings.STATEMENT_ACCOUNT_MAPPINGS
@@ -126,6 +135,9 @@ internal open class DefaultSchema : SchemaImpl(DSL.name(""), DefaultCatalog.DEFA
         CashTransactionIssues.CASH_TRANSACTION_ISSUES,
         CashTransactions.CASH_TRANSACTIONS,
         InvestmentEvents.INVESTMENT_EVENTS,
+        LedgerChangeHeads.LEDGER_CHANGE_HEADS,
+        LedgerChangeKeys.LEDGER_CHANGE_KEYS,
+        LedgerChangeVersions.LEDGER_CHANGE_VERSIONS,
         LedgerSnapshots.LEDGER_SNAPSHOTS,
         StatementAccountMappings.STATEMENT_ACCOUNT_MAPPINGS,
         SyncCursors.SYNC_CURSORS,

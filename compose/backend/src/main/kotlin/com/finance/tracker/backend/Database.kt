@@ -33,6 +33,8 @@ class Database(private val jdbcUrl: String, private val user: String? = null, pr
     private val decorateConnection: (Connection)->Connection = {it}) {
     val sqlite = jdbcUrl.startsWith("jdbc:sqlite:")
     val runtimeNotices: List<String> = if (sqlite) sqlitePermissionNotices() else emptyList()
+    internal var ledgerChangeJournalEnabled: Boolean = false
+        private set
 
     init {
         if (!sqlite && !jdbcUrl.startsWith("jdbc:postgresql:")) throw StorageFailure("storage.config")
@@ -213,7 +215,30 @@ class Database(private val jdbcUrl: String, private val user: String? = null, pr
         }
     }
 
-    fun validateSchema() = read { connection ->
+    internal fun upgradeLedgerChangeJournalSchema() = write { connection ->
+        if (sqlite) throw StorageFailure("storage.schema")
+        connection.createStatement().use { it.execute("SELECT pg_advisory_xact_lock(7210319053)") }
+        val tables = postgresTables(connection)
+        if ("alembic_version" !in tables || !tables.containsAll(requiredTables)) throw StorageFailure("storage.schema")
+        connection.createStatement().use { statement ->
+            val version = statement.executeQuery("SELECT version_num FROM alembic_version").use { rows ->
+                if (!rows.next()) throw StorageFailure("storage.schema")
+                rows.getString(1).also { if (rows.next()) throw StorageFailure("storage.schema") }
+            }
+            when {
+                version == "20261129_56" && tables.containsAll(ledgerChangeTables) -> Unit
+                version == "20261127_55" && tables.none { it in ledgerChangeTables } ->
+                    SchemaSql.ledgerChangeJournal().forEach(statement::execute)
+                else -> throw StorageFailure("storage.schema")
+            }
+        }
+    }
+
+    fun validateSchema() {
+        ledgerChangeJournalEnabled = read(::validatedLedgerChangeSchema)
+    }
+
+    private fun validatedLedgerChangeSchema(connection: Connection): Boolean {
         try {
             val tables = mutableSetOf<String>()
             connection.createStatement().use { statement ->
@@ -225,8 +250,14 @@ class Database(private val jdbcUrl: String, private val user: String? = null, pr
                 throw StorageFailure("storage.schema")
             connection.createStatement().use { statement ->
                 statement.executeQuery("SELECT version_num FROM alembic_version").use { rows ->
-                    if (!rows.next() || rows.getString(1) != "20261127_55" || rows.next())
-                        throw StorageFailure("storage.schema")
+                    if (!rows.next()) throw StorageFailure("storage.schema")
+                    val version = rows.getString(1)
+                    if (rows.next()) throw StorageFailure("storage.schema")
+                    return when {
+                        version == "20261127_55" && tables.none { it in ledgerChangeTables } -> false
+                        version == "20261129_56" && !sqlite && tables.containsAll(ledgerChangeTables) -> true
+                        else -> throw StorageFailure("storage.schema")
+                    }
                 }
             }
         } catch (failure: StorageFailure) { throw failure }
@@ -234,6 +265,7 @@ class Database(private val jdbcUrl: String, private val user: String? = null, pr
     }
 
     private companion object {
+        val ledgerChangeTables = setOf("ledger_change_heads", "ledger_change_versions", "ledger_change_keys")
         val requiredTables = setOf(
             "workspaces", "accounts", "cash_transactions", "cash_transaction_components", "investment_events",
             "ledger_snapshots", "transaction_relations", "account_aliases", "sync_cursors",

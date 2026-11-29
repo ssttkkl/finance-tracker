@@ -3508,6 +3508,261 @@
         ],
         "type": "object"
       },
+      "LedgerChanges": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "base_ledger_seq": {
+            "description": "Non-negative signed 64-bit version encoded as exact decimal text",
+            "maxLength": 19,
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "type": "string"
+          },
+          "ledger_seq": {
+            "description": "Non-negative signed 64-bit version encoded as exact decimal text",
+            "maxLength": 19,
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "type": "string"
+          },
+          "rules_version": {
+            "type": "string"
+          },
+          "epoch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changes": {
+            "description": "Null requests a complete snapshot. Each changed row carries its zero-based position in the target snapshot section. Remove changed and deleted keys from the base, insert the changed rows at the supplied positions, and fill the remaining positions with the unchanged rows in their original order.",
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "cash_transactions"
+                        },
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "position": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 2147483647
+                              },
+                              "value": {
+                                "$ref": "#/components/schemas/LedgerCashTransactionFactDto"
+                              }
+                            },
+                            "required": [
+                              "position",
+                              "value"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "deleted": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "rows",
+                        "deleted"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "cash_transaction_components"
+                        },
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "position": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 2147483647
+                              },
+                              "value": {
+                                "$ref": "#/components/schemas/LedgerCashComponentFactDto"
+                              }
+                            },
+                            "required": [
+                              "position",
+                              "value"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "deleted": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "rows",
+                        "deleted"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "cash_entries"
+                        },
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "position": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 2147483647
+                              },
+                              "value": {
+                                "$ref": "#/components/schemas/LedgerCashEntryFactDto"
+                              }
+                            },
+                            "required": [
+                              "position",
+                              "value"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "deleted": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "rows",
+                        "deleted"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "cash_entry_members"
+                        },
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "position": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 2147483647
+                              },
+                              "value": {
+                                "$ref": "#/components/schemas/LedgerCashEntryMemberFactDto"
+                              }
+                            },
+                            "required": [
+                              "position",
+                              "value"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "deleted": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "rows",
+                        "deleted"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "workspace_id",
+          "base_ledger_seq",
+          "ledger_seq",
+          "rules_version",
+          "epoch",
+          "changes"
+        ],
+        "additionalProperties": false
+      },
+      "LedgerVersionWithEpoch": {
+        "type": "object",
+        "properties": {
+          "ledger_seq": {
+            "description": "Non-negative signed 64-bit version encoded as exact decimal text",
+            "maxLength": 19,
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "type": "string"
+          },
+          "epoch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "ledger_seq",
+          "epoch"
+        ],
+        "additionalProperties": false
+      },
       "LedgerVersion": {
         "additionalProperties": false,
         "properties": {
@@ -13796,6 +14051,97 @@
         ]
       }
     },
+    "/api/v1/ledger/changes": {
+      "get": {
+        "operationId": "getLedgerChanges",
+        "summary": "Refresh the selected workspace from a proven ledger version",
+        "tags": [
+          "ledger-sync"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "description": "Expected selected workspace for the local cache. A mismatch is forbidden; it does not select a workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "name": "base_ledger_seq",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "description": "Non-negative signed 64-bit version encoded as exact decimal text",
+              "maxLength": 19,
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "type": "string"
+            },
+            "description": "Version of the authenticated local snapshot."
+          },
+          {
+            "name": "ledger_seq",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "description": "Non-negative signed 64-bit version encoded as exact decimal text",
+              "maxLength": 19,
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "type": "string"
+            },
+            "description": "Pinned target version."
+          },
+          {
+            "name": "epoch",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Opaque evidence returned with the cached ledger basis."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Changes between the authenticated base and target, or a full-snapshot fallback.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerChanges"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid change request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Selected workspace is not accessible"
+          },
+          "406": {
+            "description": "Unsupported response encoding"
+          },
+          "409": {
+            "description": "Pinned target changed"
+          },
+          "503": {
+            "description": "Storage unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/ledger/version": {
       "get": {
         "operationId": "getLedgerVersion",
@@ -13809,6 +14155,18 @@
               "minLength": 1,
               "type": "string"
             }
+          },
+          {
+            "name": "changes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            },
+            "description": "Request a change epoch for the selected workspace. A missing epoch requires a full snapshot."
           }
         ],
         "responses": {
@@ -13816,7 +14174,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/LedgerVersion"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/LedgerVersion"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LedgerVersionWithEpoch"
+                    }
+                  ]
                 }
               }
             },

@@ -5,9 +5,14 @@ import java.io.InputStream
 internal object SchemaSql {
     fun sqlite(): List<String> = load("sqlite-baseline.sql") + cashImportConfirmation()
 
-    fun postgresql(): List<String> = load("postgresql-baseline.sql") + cashImportConfirmation()
+    fun postgresql(): List<String> = load("postgresql-baseline.sql") + cashImportConfirmation() + ledgerChangeJournal()
 
     fun cashImportConfirmation(): List<String> = load("cash-import-confirmation.sql")
+
+    fun ledgerChangeJournal(): List<String> = listOf(
+        resource("ledger-change-journal.sql").bufferedReader(Charsets.UTF_8).use { it.readText() },
+        "UPDATE alembic_version SET version_num='20261129_56' WHERE version_num='20261127_55'",
+    )
 
     private fun load(name: String): List<String> {
         val text = resource(name).bufferedReader(Charsets.UTF_8).use { it.readText() }

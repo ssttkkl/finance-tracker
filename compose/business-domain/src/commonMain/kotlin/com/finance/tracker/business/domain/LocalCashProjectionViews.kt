@@ -8,9 +8,9 @@ fun buildLocalCashProjectionViews(snapshot:LedgerSnapshotDto):List<CashProjectio
 /** Options describe the whole ledger's base visibility, independently of a selected page/filter. */
 fun buildLocalCashFilterOptions(snapshot: LedgerSnapshotDto): CashFilterOptionsDto = LocalCashProjectionViews(snapshot).options()
 
-internal class LocalCashProjectionViews(private val snapshot: LedgerSnapshotDto, private val sample: (String, Int?) -> Unit = { _, _ -> }) {
-    val entries: List<LocalCashLedgerEntry> = buildLocalCashLedgerEntries(snapshot, sample)
-    private val facts=snapshot.facts
+internal class LocalCashProjectionViews(private val facts: CashLedgerReadFacts, private val sample: (String, Int?) -> Unit = { _, _ -> }) {
+    constructor(snapshot: LedgerSnapshotDto) : this(snapshot.cashLedgerReadFacts())
+    val entries: List<LocalCashLedgerEntry> = buildLocalCashLedgerEntries(facts, sample)
     private val accounts=facts.accounts.associateBy {it.id}
     private val categories=facts.cashCategories.associateBy {it.id}
     private val categoryCache=mutableMapOf<String,CashCategoryDto?>()
@@ -107,7 +107,7 @@ internal class LocalCashProjectionViews(private val snapshot: LedgerSnapshotDto,
     private val views by lazy { entries.map(::render) }
 
     fun render(row: LocalCashLedgerEntry): CashProjectionDto {
-        val version = snapshot.ledgerSeq.toLong()
+        val version = facts.ledgerSeq.toLong()
         val projection=row.projection;val primary=projection.primaryRecord
         val kinds=projection.relations.map {it.kind}
         val codes=projection.memberIds.flatMap {id ->

@@ -8,6 +8,79 @@ import kotlinx.serialization.json.*
 
 class CompatibleReadPageAssemblyTest {
     @Test
+    fun cashRefreshChecksEpochBeforePublishingAndAllowsAProvenRestoredVersion() = runBlocking {
+        val fixture = checkNotNull(javaClass.getResourceAsStream("/cash-operation-snapshot.json")).use { it.readBytes().decodeToString() }
+        val saved = Json.decodeFromString<LedgerSnapshotDto>(fixture)
+        val workspace = WorkspaceDto(saved.workspaceId, "Fixture", Role.EDITOR)
+        val binding = ClientStoredSession("synthetic-token", SessionDto(UserDto("fixture@example.invalid"),
+            workspace.id, listOf(workspace)))
+        for (mode in listOf("same-sequence-epoch-changed", "offline-before-publication", "restored", "failed-publication")) {
+            val cache = SnapshotStore(binding, saved)
+            val target = if (mode == "restored") (saved.ledgerSeq.toLong() - 1).toString() else saved.ledgerSeq
+            val snapshot = saved.copy(ledgerSeq = target)
+            val sections = LedgerSnapshotSection.entries.map { it.wireName }
+            val facts = Json.encodeToJsonElement(snapshot.facts).jsonObject
+            var pageIndex = 0
+            var versionReads = 0
+            val transport = ClientHttp { request ->
+                when (request.path.substringBefore('?')) {
+                    "/api/v1/auth/session" -> ClientHttpResponse(200, Json.encodeToString(binding.session), true)
+                    "/api/v1/ledger/version" -> {
+                        assertTrue(request.path.endsWith("&changes=1"))
+                        versionReads++
+                        assertEquals(0, cache.writes)
+                        if (versionReads == 2 && mode == "offline-before-publication") throw ClientNetworkUnavailable()
+                        val epoch = if (versionReads == 2 && mode == "same-sequence-epoch-changed") "replaced" else "initial"
+                        ClientHttpResponse(200, Json.encodeToString(LedgerChangeVersionDto(target, epoch)))
+                    }
+                    LEDGER_SNAPSHOT_PAGE_PATH -> {
+                        val part = sections[pageIndex++]
+                        val rows = facts.getValue(part).jsonArray
+                        val next = sections.getOrNull(pageIndex)?.let { ReadPagePosition(it, 0) }
+                        val page = LedgerSnapshotReadPage(workspace.id, target, snapshot.rulesVersion,
+                            snapshot.facts.categoryDirectoryRevision, ReadPageChunk(ReadPagePosition(part, 0), rows.size, rows, null, next))
+                        ClientHttpResponse(200, Json.encodeToString(page))
+                    }
+                    else -> error("Unexpected route")
+                }
+            }
+            val client = ClientSessionOperations(transport, cache, { it }, { "2026-11-27T01:00:00Z" })
+            var publications = 0
+            suspend fun read() = client.withCashLedgerRefresh(workspace.id, publish = { session, generation, ledger, epoch ->
+                publications++
+                assertEquals("initial", epoch)
+                if (mode == "failed-publication") throw ClientOperationFailure("local_state_unreadable")
+                cache.saveLedger(session, generation, ledger)
+            }) { refresh -> refresh.fullRead(true, mode == "restored") }
+            when (mode) {
+                "same-sequence-epoch-changed" -> {
+                    assertEquals("read_snapshot_changed", assertFailsWith<ClientOperationFailure> { read() }.code)
+                    assertEquals(0, cache.writes)
+                    assertEquals(saved, cache.current.ledger?.snapshot)
+                }
+                "offline-before-publication" -> {
+                    val offline = read()
+                    assertTrue(offline.offline)
+                    assertEquals(saved, offline.ledger.snapshot)
+                    assertEquals(0, cache.writes)
+                }
+                "failed-publication" -> {
+                    assertEquals("local_state_unreadable", assertFailsWith<ClientOperationFailure> { read() }.code)
+                    assertEquals(0, cache.writes)
+                    assertEquals(saved, cache.current.ledger?.snapshot)
+                }
+                else -> {
+                    assertEquals(snapshot, read().ledger.snapshot)
+                    assertEquals(1, cache.writes)
+                }
+            }
+            assertEquals(if (mode == "restored" || mode == "failed-publication") 1 else 0, publications)
+            assertEquals(2, versionReads)
+            assertEquals(sections.size, pageIndex)
+        }
+    }
+
+    @Test
     fun pagedSnapshotOnlyPublishesACompleteVersionAndFallsBackOnlyWithoutNegotiation() = runBlocking {
         val legacyJson = checkNotNull(javaClass.getResourceAsStream("/cash-operation-snapshot.json")).use { it.readBytes().decodeToString() }
         val legacy = Json.decodeFromString<LedgerSnapshotDto>(legacyJson)

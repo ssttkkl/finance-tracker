@@ -17,8 +17,15 @@ fun main(args: Array<String>) {
                     validateSchema()
                 }
             }
+            args.contentEquals(arrayOf("upgrade-ledger-change-journal")) -> {
+                val config = databaseConnectionConfig(System.getenv())
+                Database(config.jdbcUrl, config.user, config.password).apply {
+                    upgradeLedgerChangeJournalSchema()
+                    validateSchema()
+                }
+            }
             else -> {
-                System.err.println("Usage: backend [upgrade-cash-import-confirmation]")
+                System.err.println("Usage: backend [upgrade-cash-import-confirmation|upgrade-ledger-change-journal]")
                 kotlin.system.exitProcess(2)
             }
         }

@@ -8,8 +8,11 @@ fun buildLocalCashProjections(snapshot: LedgerSnapshotDto): CashProjectionBuild<
     buildLocalCashProjections(snapshot) { _, _ -> }
 
 internal fun buildLocalCashProjections(snapshot: LedgerSnapshotDto,
+    sample: (String, Int?) -> Unit): CashProjectionBuild<Long, Instant> =
+    buildLocalCashProjections(snapshot.cashLedgerReadFacts(), sample)
+
+internal fun buildLocalCashProjections(data: CashLedgerReadFacts,
     sample: (String, Int?) -> Unit): CashProjectionBuild<Long, Instant> {
-    val data = snapshot.facts
     val values = CashProjectionValues<Long, Instant>({ it > 0 },
         { runCatching { formatPythonCashTimestamp(it) }.isSuccess }, ::pythonCashUpper)
     val projections = CashProjectionRules(values, ::localCashInstantText)
@@ -33,12 +36,11 @@ internal fun buildLocalCashProjections(snapshot: LedgerSnapshotDto,
     for (item in funding) components[item.cashTransactionComponentId]?.let { component ->
         if (component.cashTransactionId !in fundingByParent) fundingByParent[component.cashTransactionId] = item.id.toLong()
     }
-    val bindings = data.cashSourceBindings.groupBy { it.transactionId }
-    sample("ledger_fact_dependencies", data.cashSourceBindings.size)
+    val bindings = data.sourceOrder()
+    sample("ledger_fact_dependencies", bindings.count)
     val facts = rows.map { row ->
-        val key = cashSourceOrderKey(row.sourceType, row.recordId, bindings[row.id].orEmpty().map {
-            listOf(it.sourceType, it.sourceScopeKind, it.sourceScopeKey, it.identityKind, it.identityKey)
-        }, row.recordOrigin, row.manualTransferId, row.amount?.let { parseSourceAccountAmount(it).signum })
+        val key = cashSourceOrderKey(row.sourceType, row.recordId, bindings.keys(row.id),
+            row.recordOrigin, row.manualTransferId, row.amount?.let { parseSourceAccountAmount(it).signum })
         CashProjectionFact.create(values, row.id.toLong(), row.accountId?.toLong(),
             row.occurredAt?.let { parsePythonCashTimestamp(it) }, row.amount, row.currency, row.counterparty,
             row.categoryId, row.note, row.sourceType, row.recordId, fundingByParent[row.id], row.cashGranularity,

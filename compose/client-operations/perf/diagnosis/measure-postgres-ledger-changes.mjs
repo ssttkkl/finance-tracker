@@ -1,0 +1,236 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { createServer, request } from 'node:http';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+
+const installed = resolve(process.argv[2]);
+const output = resolve(process.argv[3]);
+const root = mkdtempSync(join(tmpdir(), 'ft-verified-ledger-change-'));
+const cli = join(installed, 'node_modules/.bin/ft');
+const { openStore } = await import(pathToFileURL(join(installed, 'node_modules/finance-tracker-cli/lib/host.mjs')));
+const executable = resolve('compose/backend/build/install/backend/bin/backend');
+const baseUrl = new URL(process.env.FT_TEST_POSTGRES_URL);
+assert.equal(baseUrl.hostname, '127.0.0.1');
+assert.equal(baseUrl.pathname, '/ft_ledger_changes_test');
+const key = randomBytes(32).toString('base64');
+const syntheticPassword = randomBytes(24).toString('base64');
+const backendChildren = [];
+const proxies = [];
+const sha = text => createHash('sha256').update(text).digest('hex');
+const routes = new Map([
+    ['/api/v1/auth/session','session'], ['/api/v1/ledger/version','version'],
+    ['/api/v1/ledger/changes','changes'], ['/api/v1/ledger/snapshot/pages','snapshotPage'],
+    ['/api/v1/ledger/snapshot','snapshot'],
+]);
+const data = { node: process.version, backend: 'Same Ktor installDist binary, PostgreSQL 55 and 56',
+    sample: '512 synthetic posted transactions and 1536 source bindings per workspace; 1 run per command/backend', cases: [] };
+function save() { writeFileSync(output, JSON.stringify(data,null,2)); }
+function fail(check, label) { if (!check) throw new Error(label); }
+async function port() {
+    const socket = createServer().listen(0,'127.0.0.1');
+    await once(socket,'listening');
+    const result = socket.address().port;
+    await new Promise(resolve => socket.close(resolve));
+    return result;
+}
+function sql(ctx, args) {
+    return execFileSync('psql',['-XqAt','-v','ON_ERROR_STOP=1',ctx.url,...args],
+        {encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).trim();
+}
+async function start(label, database) {
+    const work = join(root,label);
+    mkdirSync(work,{mode:0o700});
+    const url = new URL(baseUrl);
+    url.pathname = '/'+database;
+    const number = await port();
+    const origin = 'http://127.0.0.1:'+number;
+    const backend = spawn(executable,[],{env:{...process.env,FT_DATABASE_URL:url.href,PORT:String(number),
+        FT_HOST:'127.0.0.1',FT_WEB_ORIGIN:'http://127.0.0.1:5173',
+        FT_IMPORT_STAGING_BACKEND:'memory',FT_IMPORT_STAGING_ALLOW_MEMORY:'1'},stdio:['ignore','ignore','ignore']});
+    backendChildren.push(backend);
+    let healthy = false;
+    for (let i=0; i<120; i++) {
+        healthy = (await fetch(origin+'/health',{signal:AbortSignal.timeout(1000)}).catch(()=>null))?.ok;
+        if (healthy||backend.exitCode!==null) break;
+        await sleep(125);
+    }
+    fail(healthy,label+':backend_health');
+    const context = { label, url: url.href, state:join(work,'client'), work, observations:[], offline:false };
+    const proxy = createServer((incoming, outgoing) => {
+        if (context.offline) { incoming.socket.destroy(); return; }
+        const route = routes.get(new URL(incoming.url,origin).pathname) ?? 'other';
+        const started = performance.now();
+        const forwarded = request(new URL(incoming.url,origin),{method:incoming.method,headers:incoming.headers}, response=>{
+            outgoing.writeHead(response.statusCode,response.headers);
+            let bytes=0;
+            response.on('data',chunk=>{ bytes+=chunk.length; });
+            response.on('end',()=>{
+                context.observations.push({route,status:response.statusCode,wireBytes:bytes,readThroughMs:performance.now()-started});
+            });
+            response.pipe(outgoing);
+        });
+        forwarded.on('error',()=>outgoing.destroy());
+        incoming.pipe(forwarded);
+    });
+    proxy.listen(0,'127.0.0.1');
+    await once(proxy,'listening');
+    proxies.push(proxy);
+    context.server='http://127.0.0.1:'+proxy.address().port;
+    return context;
+}
+let sampleNumber=0;
+async function run(ctx,args,label,input,allowed=null) {
+    ctx.observations.length=0;
+    const measurementFile = join(ctx.work,'time-'+sampleNumber++);
+    const started = performance.now();
+    const env = {...process.env,FT_CLI_SERVER:ctx.server,FT_CLI_STATE_DIR:ctx.state,FT_CLI_STORAGE_KEY:key};
+    const result = await new Promise((resolve,reject)=>{
+        const child=execFile('/usr/bin/time',['-f','%M','-o',measurementFile,cli,...args,'--json'],
+            {env,timeout:20000,maxBuffer:2*1024*1024},(error,stdout)=>{
+                let value;
+                try { value=JSON.parse(stdout); } catch { reject(new Error(label+':nonjson_output')); return; }
+                const code=value.error?.code;
+                if (error && code!==allowed) { reject(new Error(label+':'+(code??'process_failure'))); return; }
+                resolve(value);
+            });
+        child.stdin.end(input);
+    });
+    const ms=performance.now()-started;
+    const rssKiB=Number(readFileSync(measurementFile,'utf8').trim().split('\n').at(-1));
+    fail(Number.isFinite(rssKiB)&&rssKiB>0,label+':rss');
+    return {result,sample:{label,arm:ctx.label,ms,rssBytes:rssKiB*1024,requests:ctx.observations.slice()}};
+}
+function state(ctx,reader) {
+    process.env.FT_CLI_STATE_DIR=ctx.state;
+    process.env.FT_CLI_STORAGE_KEY=key;
+    const store=openStore(ctx.server,false);
+    fail(!store.error,'open_cache');
+    try {
+        const binding=JSON.parse(store.read('session'));
+        const slot=store.workspaceSlot(binding.token,binding.session.user.email,ctx.workspace);
+        return reader(store,slot);
+    } finally { store.close(false); }
+}
+function cacheMetrics(ctx) {
+    return state(ctx,(store,slot)=>{
+        const manifest=store.readLedgerManifest(slot);
+        fail(manifest,'missing_authoritative_cache');
+        const doc=JSON.parse(store.readLedgerSnapshot(slot,manifest));
+        const dbPath=join(ctx.state,'client.sqlite');
+        const db=new DatabaseSync(dbPath,{readOnly:true});
+        let sizes;
+        try { sizes=db.prepare('SELECT count(*) rows,coalesce(sum(length(wrapped_key)+length(payload)),0) bytes FROM client_state').get(); }
+        finally { db.close(); }
+        return { format:manifest.format,seq:manifest.ledgerSeq,canonicalFacts:sha(JSON.stringify(doc.ledger.snapshot.facts)),
+            cashTransactions:doc.ledger.snapshot.facts.cash_transactions.length,
+            bindings:doc.ledger.snapshot.facts.cash_source_bindings.length,
+            digestCount:manifest.sections?.filter(row=>row.name!=='binding_index').length??null,
+            sqliteBytes:statSync(dbPath).size,walBytes:existsSync(dbPath+'-wal')?statSync(dbPath+'-wal').size:0,
+            allocatedRows:sizes.rows,logicalCiphertextBytes:sizes.bytes,
+        };
+    });
+}
+async function prepare(ctx) {
+    await run(ctx,['auth','register','--email','synthetic-'+ctx.label+'@example.invalid','--password-stdin'],'registration',syntheticPassword);
+    const created=await run(ctx,['workspace','create','--name','Synthetic ledger change'],'workspace');
+    ctx.workspace=created.result.active_workspace_id;
+    const account=await run(ctx,['account','create','--name','Synthetic wallet','--type','cash','--currency','CNY',
+        '--workspace',ctx.workspace],'account');
+    ctx.account=account.result.account.account_id;
+    assert.match(ctx.workspace,/^[A-Za-z0-9-]+$/);
+    assert.match(ctx.account,/^[0-9]+$/);
+    sql(ctx,['-v','workspace_id='+ctx.workspace,'-v','account_id='+ctx.account,
+        '-f','compose/client-operations/perf/diagnosis/postgres-ledger-change-seed.sql']);
+}
+const reportPage = value => ({items:value.page.items.length,months:value.page.monthly_summaries.length,
+    cursorPresent:!!value.page.next_cursor,pageDigest:sha(JSON.stringify(value.page))});
+const defaultArgs = ['cash','list','--limit','20'];
+async function refresh(ctx,label,incremental) {
+    const {result,sample}=await run(ctx,defaultArgs,label);
+    const routeNames=sample.requests.map(item=>item.route);
+    const cached=cacheMetrics(ctx);
+    if (incremental) fail(routeNames.join(',')==='session,version,changes',label+':not_incremental:'+routeNames.join(','));
+    if (!incremental) fail(routeNames.some(route=>route==='snapshotPage'||route==='snapshot'),label+':no_full_fallback');
+    fail(cached.format===(ctx.label==='journal'?2:1),label+':cache_format');
+    fail(result.ledger_seq===cached.seq,label+':displayed_version');
+    const page=reportPage(result);
+    fail(page.items===20&&page.months>0&&page.cursorPresent,label+':incomplete_page');
+    data.cases.push({...sample,page,cached});
+    save();
+    return result;
+}
+async function verifyOffline(ctx,label,expected) {
+    ctx.offline=true;
+    try {
+        const {result,sample}=await run(ctx,defaultArgs,label);
+        fail(result.offline===true,label+':online');
+        assert.deepEqual(reportPage(result),reportPage(expected),label+':different_page');
+        const explicit=await run(ctx,['cash','list','--start-index','0','--limit','20'],label+'-full-cache');
+        fail(explicit.result.offline===true&&explicit.result.ledger_seq===expected.ledger_seq,label+':full_cache_unreadable');
+        data.cases.push({...sample,page:reportPage(result),offlineFull:explicit.sample});
+        save();
+    } finally { ctx.offline=false; }
+}
+async function ordinaryWrite(ctx,step) {
+    if (step==='add') {
+        const {sample}=await run(ctx,['cash','add','--account',ctx.account,'--amount','35.10','--currency','CNY',
+            '--occurred-at','2026-12-01T12:00:00Z','--type','income','--subtype','not_applicable','--note','Synthetic ordinary'],
+        'cash.add');
+        data.cases.push(sample);
+        ctx.transaction=sql(ctx,['-c',"SELECT max(id) FROM cash_transactions WHERE workspace_id='"+ctx.workspace+"'"]);
+        return;
+    }
+    const cash=(await run(ctx,['cash','record',ctx.transaction],'find-record')).result.record;
+    if (step==='edit') {
+        const path=join(ctx.work,'edit.json');
+        writeFileSync(path,JSON.stringify({intent:'edit_entry',transaction_id:cash.transaction_id,expected_revision:Number(cash.row_revision),
+            entry_id:cash.entry.entry_id,expected_entry_revision:Number(cash.entry.revision),patch:{note:'Synthetic changed note'}}));
+        const preview=(await run(ctx,['cash','edit','--input',path],'edit-preview')).result;
+        fail(preview.can_commit,'edit_can_commit');
+        data.cases.push((await run(ctx,['cash','commit',preview.plan_id,'--review',String(preview.plan_revision)],'cash.edit-note')).sample);
+    } else {
+        const before=(await run(ctx,defaultArgs,'position-for-delete')).result;
+        const item=before.page.items.find(row=>row.transaction_id===ctx.transaction);
+        fail(item?.projection_id,'delete_projection');
+        data.cases.push((await run(ctx,['cash','delete',item.projection_id,'--ledger-seq',before.ledger_seq,'--confirm'],'cash.delete')).sample);
+    }
+}
+function usage(ctx) {
+    if (ctx.label!=='journal') return null;
+    return JSON.parse(sql(ctx,['-c',`SELECT json_object_agg(relname,json_build_object(
+        'heap_bytes',pg_relation_size(relid),'index_bytes',pg_indexes_size(relid),'wal_total_position',pg_current_wal_insert_lsn()::text))
+      FROM pg_stat_user_tables WHERE relname LIKE 'ledger_change_%'`]));
+}
+
+try {
+    const base=await start('base','ft_ledger_gateway_base_test');
+    const journal=await start('journal','ft_ledger_gateway_test');
+    for (const ctx of [base,journal]) { await prepare(ctx); await refresh(ctx,'initial',false); }
+    for (const [i,step] of ['add','edit','delete'].entries()) {
+        for (const ctx of (i===1?[journal,base]:[base,journal])) {
+            await ordinaryWrite(ctx,step);
+            const result=await refresh(ctx,'refresh-after-'+step,ctx===journal);
+            await verifyOffline(ctx,'offline-after-'+step,result);
+        }
+    }
+    const beforeUnknown=usage(journal);
+    await run(journal,['account','create','--name','Synthetic unknown write','--type','cash','--currency','CNY'],'unsupported-write');
+    await refresh(journal,'full-after-unsupported-write',false);
+    data.journalAllocated = {afterOrdinaryWrites:beforeUnknown,afterUnknown:usage(journal)};
+    data.complete=true;
+    save();
+} catch (error) {
+    data.error=error.message.slice(0,250);
+    save();
+    process.exitCode=1;
+} finally {
+    for (const proxy of proxies) proxy.close();
+    for (const backend of backendChildren) if (backend.exitCode===null&&backend.signalCode===null) backend.kill('SIGTERM');
+}

@@ -73,9 +73,9 @@ class SchemaBootstrapPostgresTest {
                     }
                 }
             }
-            assertEquals(29, tableCount)
+            assertEquals(32, tableCount)
             upgradePreservesOriginalReceipt(database)
-            for (table in listOf("cash_entries", "cash_entry_members", "cash_relation_migration_audit")) {
+            for (table in listOf("cash_entries", "cash_entry_members", "cash_relation_migration_audit", "ledger_change_keys")) {
                 database.write { connection ->
                     connection.createStatement().use {
                         it.execute("DROP SCHEMA public CASCADE")
@@ -97,7 +97,7 @@ class SchemaBootstrapPostgresTest {
                         }
                     }
                 }
-                assertEquals(28, remaining)
+                assertEquals(tableCount - 1, remaining)
             }
         } finally {
             DriverManager.getConnection(adminUrl, properties).use { admin ->
@@ -113,7 +113,10 @@ class SchemaBootstrapPostgresTest {
         val now = Instant.parse("2026-11-14T00:00:00Z")
         val original = database.write { connection ->
             connection.createStatement().use {
-                it.execute("DROP TABLE cash_import_confirmations")
+                it.execute("DROP SCHEMA public CASCADE")
+                it.execute("CREATE SCHEMA public")
+                val baseline = checkNotNull(javaClass.getResourceAsStream("/schema/postgresql-baseline.sql"))
+                baseline.bufferedReader().use { sql -> it.execute(sql.readText()) }
                 it.execute("UPDATE alembic_version SET version_num='20261104_54'")
             }
             val sql = connection.jooq(false)
@@ -142,7 +145,13 @@ class SchemaBootstrapPostgresTest {
         }
         repeat(2) { database.upgradeCashImportConfirmationSchema() }
         database.validateSchema()
+        assertFalse(database.ledgerChangeJournalEnabled)
+        repeat(2) { database.upgradeLedgerChangeJournalSchema() }
+        database.validateSchema()
+        kotlin.test.assertTrue(database.ledgerChangeJournalEnabled)
         database.read { connection ->
+            val epoch = LedgerChangeJournal(connection, workspace).epoch()
+            kotlin.test.assertTrue(epoch.token.endsWith(epoch.persisted))
             assertEquals(original, ReceiptRepository(connection, workspace, false).lookupKey(user, key))
             val status = CashImportConfirmationRepository(connection, false).view(CashImportOperationKey(workspace, user, key))
             assertEquals(ReceiptRepositoryView.strip(original)["receipt_id"]?.jsonPrimitive?.content, status?.receiptId)

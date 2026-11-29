@@ -233,7 +233,7 @@ class OpenApiContractTest {
     }
     @Test fun fullRuntimeDocumentsExactlyConnectedOperationsAndCanonicalParameterAliases() = testApplication {
         module(); val document = document(); val paths = document.getValue("paths").jsonObject
-        assertEquals(82, paths.values.sumOf { it.jsonObject.keys.count { method -> method in setOf("get", "post", "put", "patch", "delete") } })
+        assertEquals(83, paths.values.sumOf { it.jsonObject.keys.count { method -> method in setOf("get", "post", "put", "patch", "delete") } })
         assertFalse("get" in paths.getValue("/api/v1/cash-projections").jsonObject)
         assertTrue("delete" in paths.getValue("/api/v1/cash-projections").jsonObject)
         for (retired in listOf("/api/v1/cash-projections/{projection_id}", "/api/v1/evidence/cash-projections/{projection_id}",
@@ -242,6 +242,23 @@ class OpenApiContractTest {
         }
         val ledgerVersion = paths.getValue("/api/v1/ledger/version").jsonObject.getValue("get").jsonObject
         assertEquals(JsonPrimitive("getLedgerVersion"), ledgerVersion["operationId"])
+        val negotiation = ledgerVersion.getValue("parameters").jsonArray.single { it.jsonObject["name"] == JsonPrimitive("changes") }.jsonObject
+        assertEquals(JsonPrimitive(false), negotiation["required"])
+        val changes = paths.getValue("/api/v1/ledger/changes").jsonObject.getValue("get").jsonObject
+        val inputs = changes.getValue("parameters").jsonArray.map { it.jsonObject }
+        assertEquals(setOf("workspace_id", "base_ledger_seq", "ledger_seq", "epoch"), inputs.map { it.getValue("name").jsonPrimitive.content }.toSet())
+        assertTrue(inputs.all { it["required"] == JsonPrimitive(true) })
+        assertTrue("409" in changes.getValue("responses").jsonObject)
+        val schemas = document.getValue("components").jsonObject.getValue("schemas").jsonObject
+        val changeList = schemas.getValue("LedgerChanges").jsonObject.getValue("properties").jsonObject
+            .getValue("changes").jsonObject.getValue("anyOf").jsonArray.single { it.jsonObject["type"] == JsonPrimitive("array") }
+        val sections = changeList.jsonObject.getValue("items").jsonObject.getValue("oneOf").jsonArray
+        assertEquals(4, sections.size)
+        for (section in sections) {
+            val row = section.jsonObject.getValue("properties").jsonObject.getValue("rows").jsonObject.getValue("items").jsonObject
+            assertEquals(setOf("position", "value"), row.getValue("required").jsonArray.map { it.jsonPrimitive.content }.toSet())
+            assertEquals(JsonPrimitive(0), row.getValue("properties").jsonObject.getValue("position").jsonObject["minimum"])
+        }
         assertEquals(JsonPrimitive("string"), document.getValue("components").jsonObject.getValue("schemas").jsonObject
             .getValue("LedgerVersion").jsonObject.getValue("properties").jsonObject.getValue("ledger_seq").jsonObject["type"])
         assertTrue("post" in paths.getValue("/api/v1/cash-import/accounts/currency-requirements").jsonObject)

@@ -34,14 +34,20 @@ data class CachedCashFirstPage(
 }
 
 /** One committed snapshot; filtering, counts and pagination cannot observe different captures. */
-class LocalCashLedgerQuery(snapshot: LedgerSnapshotDto, private val monthAt: (Instant, String) -> String,
-    private val sample: (String, Int?) -> Unit) {
+class LocalCashLedgerQuery private constructor(
+    facts: CashLedgerReadFacts,
+    private val monthAt: (Instant, String) -> String,
+    private val sample: (String, Int?) -> Unit,
+    detailSnapshot: LedgerSnapshotDto?,
+) {
+    constructor(snapshot: LedgerSnapshotDto, monthAt: (Instant, String) -> String, sample: (String, Int?) -> Unit) :
+        this(snapshot.cashLedgerReadFacts(), monthAt, sample, snapshot)
     constructor(snapshot: LedgerSnapshotDto, monthAt: (Instant, String) -> String) : this(snapshot, monthAt, { _, _ -> })
-    private val workspace = snapshot.workspaceId
-    private val version = snapshot.ledgerSeq.toLong()
-    private val renderer = LocalCashProjectionViews(snapshot, sample).also { sample("ledger_graph_ready", null) }
-    private val details by lazy { LocalCashEntryRead(snapshot, renderer) }
-    private val records by lazy { LocalCashRecordRead(snapshot, renderer) }
+    private val workspace = facts.workspaceId
+    private val version = facts.ledgerSeq.toLong()
+    private val renderer = LocalCashProjectionViews(facts, sample).also { sample("ledger_graph_ready", null) }
+    private val details by lazy { LocalCashEntryRead(checkNotNull(detailSnapshot), renderer) }
+    private val records by lazy { LocalCashRecordRead(checkNotNull(detailSnapshot), renderer) }
     private val projectionByTransactionId by lazy {
         buildMap {
             for (entry in renderer.entries) for (id in entry.projection.memberIds) {
@@ -50,10 +56,10 @@ class LocalCashLedgerQuery(snapshot: LedgerSnapshotDto, private val monthAt: (In
         }
     }
     private val options = renderer.options().also { sample("ledger_options_ready", null) }
-    private val categories = snapshot.facts.cashCategories.associateBy { it.id }
+    private val categories = facts.cashCategories.associateBy { it.id }
     private val componentAccounts by lazy {
         buildMap<String, MutableSet<String>> {
-            for (part in snapshot.facts.cashTransactionComponents) {
+            for (part in facts.cashTransactionComponents) {
                 val account = part.accountId ?: continue
                 getOrPut(part.cashTransactionId) { mutableSetOf() }.add(account)
             }
@@ -174,6 +180,12 @@ class LocalCashLedgerQuery(snapshot: LedgerSnapshotDto, private val monthAt: (In
             positions = items.map { it.projection.sortAt.toString() }
         }
         return CachedCashFirstPage(page.copy(monthPositions = emptyList()), positions)
+    }
+
+    companion object {
+        fun cacheFirstPage(facts: CashLedgerReadFacts, monthAt: (Instant, String) -> String,
+            input: LocalCashLedgerQueryInput, sample: (String, Int?) -> Unit): CachedCashFirstPage =
+            LocalCashLedgerQuery(facts, monthAt, sample, detailSnapshot = null).cacheFirstPage(input)
     }
 
     private fun selectPage(input: LocalCashLedgerQueryInput, cursor: String?, startIndex: Int?,

@@ -12,13 +12,13 @@ data class LocalCashLedgerEntry(val entry:LedgerCashEntryFactDto,val projection:
 
 /** Bind one complete committed snapshot to its existing stable entries, without allocating identities. */
 fun buildLocalCashLedgerEntries(snapshot:LedgerSnapshotDto):List<LocalCashLedgerEntry> =
-    buildLocalCashLedgerEntries(snapshot) { _, _ -> }
+    buildLocalCashLedgerEntries(snapshot.cashLedgerReadFacts()) { _, _ -> }
 
-internal fun buildLocalCashLedgerEntries(snapshot: LedgerSnapshotDto, sample: (String, Int?) -> Unit): List<LocalCashLedgerEntry> {
-    val projections=buildLocalCashProjections(snapshot, sample)
+internal fun buildLocalCashLedgerEntries(facts: CashLedgerReadFacts, sample: (String, Int?) -> Unit): List<LocalCashLedgerEntry> {
+    val projections=buildLocalCashProjections(facts, sample)
         .projections
-    val members=snapshot.facts.cashEntryMembers.associateBy {it.transactionId}
-    val entries=snapshot.facts.cashEntries.associateBy {it.id}
+    val members=facts.cashEntryMembers.associateBy {it.transactionId}
+    val entries=facts.cashEntries.associateBy {it.id}
     sample("ledger_entry_indexes", members.size)
     val used=mutableSetOf<String>()
     fun incomplete():Nothing=throw CashProjectionDomainFailure("projection.incomplete")

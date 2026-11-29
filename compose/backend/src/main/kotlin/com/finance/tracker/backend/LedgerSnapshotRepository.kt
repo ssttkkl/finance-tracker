@@ -3,12 +3,13 @@ package com.finance.tracker.backend
 import com.finance.tracker.backend.persistence.generated.tables.references.*
 import com.finance.tracker.business.contracts.*
 import java.sql.Connection
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.encodeToJsonElement
 import org.jooq.Record
 import org.jooq.SelectLimitStep
 
-internal class LedgerSnapshotRepository(connection: Connection, private val workspace: String, sqlite: Boolean) {
+internal class LedgerSnapshotRepository(private val connection: Connection, private val workspace: String, sqlite: Boolean) {
     private val sql = connection.jooq(sqlite)
     fun facts(): LedgerFactsDto = LedgerFactsDto(
         accounts = accounts().rows,
@@ -31,6 +32,55 @@ internal class LedgerSnapshotRepository(connection: Connection, private val work
 
     internal fun categoryDirectoryRevision(): String = sql.select(CASH_CATEGORY_STATES.REVISION).from(CASH_CATEGORY_STATES)
         .where(CASH_CATEGORY_STATES.WORKSPACE_ID.eq(workspace)).fetchOne(CASH_CATEGORY_STATES.REVISION)?.toString() ?: "0"
+
+    internal fun changedRow(key: LedgerChangeKey): JsonElement? = when (key.section) {
+        LedgerSnapshotSection.CASH_TRANSACTIONS ->
+            cashTransactions(id = key.id.toLong()).rows.singleOrNull()?.let { compatibleReadPageJson.encodeToJsonElement(it) }
+        LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS ->
+            cashTransactionComponents(id = key.id.toLong()).rows.singleOrNull()?.let { compatibleReadPageJson.encodeToJsonElement(it) }
+        LedgerSnapshotSection.CASH_ENTRIES ->
+            cashEntries(id = key.id).rows.singleOrNull()?.let { compatibleReadPageJson.encodeToJsonElement(it) }
+        LedgerSnapshotSection.CASH_ENTRY_MEMBERS ->
+            cashEntryMembers(id = key.id.toLong()).rows.singleOrNull()?.let { compatibleReadPageJson.encodeToJsonElement(it) }
+        else -> error("ledger.change_section_unsupported")
+    }
+
+    internal fun changedRowUpperBytes(key: LedgerChangeKey): Long? {
+        val (idColumn, variableFields) = when (key.section) {
+            LedgerSnapshotSection.CASH_TRANSACTIONS -> "id" to
+                listOf("note", "delete_reason", "source_payload", "relation_metadata", "manual_overrides", "counterparty_account_attrs")
+            LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS -> "id" to listOf("metadata_json")
+            LedgerSnapshotSection.CASH_ENTRIES -> "id" to listOf("note", "counterparty_account_attrs", "manual_fields")
+            LedgerSnapshotSection.CASH_ENTRY_MEMBERS -> "transaction_id" to listOf("standalone_values", "standalone_manual_fields")
+            else -> error("ledger.change_section_unsupported")
+        }
+        val lengths = variableFields.joinToString(" + ") { "coalesce(octet_length($it::text)::bigint, 0)" }
+        val placeholder = if (key.section == LedgerSnapshotSection.CASH_ENTRIES) "?" else "?::bigint"
+        return connection.prepareStatement(
+            "SELECT $lengths FROM public.${key.section.wireName} WHERE workspace_id=? AND $idColumn=$placeholder",
+        ).use { statement ->
+            statement.setString(1, workspace)
+            statement.setString(2, key.id)
+            statement.executeQuery().use { rows ->
+                if (!rows.next()) null else 32_768L + 6L * rows.getLong(1)
+            }
+        }
+    }
+
+    internal fun changedRowPosition(key: LedgerChangeKey): Int? {
+        val idColumn = if (key.section == LedgerSnapshotSection.CASH_ENTRY_MEMBERS) "transaction_id" else "id"
+        val placeholder = if (key.section == LedgerSnapshotSection.CASH_ENTRIES) "?" else "?::bigint"
+        return connection.prepareStatement(
+            "SELECT count(*) FROM public.${key.section.wireName} WHERE workspace_id=? AND $idColumn < $placeholder",
+        ).use { statement ->
+            statement.setString(1, workspace)
+            statement.setString(2, key.id)
+            statement.executeQuery().use { rows ->
+                check(rows.next())
+                rows.getLong(1).takeIf { it < Int.MAX_VALUE }?.toInt()
+            }
+        }
+    }
 
     internal fun page(section: LedgerSnapshotSection, window: ReadPageWindow): EncodedReadPageChunk = checkNotNull(when (section) {
         LedgerSnapshotSection.ACCOUNTS -> accounts(window).chunk
@@ -158,7 +208,7 @@ internal class LedgerSnapshotRepository(connection: Connection, private val work
             ) }
     }
 
-    private fun cashTransactions(window: ReadPageWindow? = null): SnapshotFacts<LedgerCashTransactionFactDto> {
+    private fun cashTransactions(window: ReadPageWindow? = null, id: Long? = null): SnapshotFacts<LedgerCashTransactionFactDto> {
         val table = CASH_TRANSACTIONS
         return sql.select(listOf(
             table.ID, table.ACCOUNT_ID, table.STATE, table.RECORD_ORIGIN,
@@ -168,7 +218,7 @@ internal class LedgerSnapshotRepository(connection: Connection, private val work
             table.COUNTERPARTY, table.COUNTERPARTY_ACCOUNT, table.COUNTERPARTY_ACCOUNT_ATTRS, table.NOTE,
             table.CATEGORY_ID, table.RECORD_TYPE, table.RECORD_SUBTYPE, table.CREATED_AT,
             table.DELETED_AT, table.DELETED_BY, table.DELETE_REASON,
-        )).from(table).where(table.WORKSPACE_ID.eq(workspace))
+        )).from(table).where(table.WORKSPACE_ID.eq(workspace)).and(id?.let(table.ID::eq) ?: org.jooq.impl.DSL.noCondition())
             .orderBy(table.ID).fetchFacts(window) { row -> LedgerCashTransactionFactDto(
                 id = row[table.ID]!!.toString(),
                 accountId = row[table.ACCOUNT_ID]?.toString(),
@@ -200,13 +250,13 @@ internal class LedgerSnapshotRepository(connection: Connection, private val work
             ) }
     }
 
-    private fun cashTransactionComponents(window: ReadPageWindow? = null): SnapshotFacts<LedgerCashComponentFactDto> {
+    private fun cashTransactionComponents(window: ReadPageWindow? = null, id: Long? = null): SnapshotFacts<LedgerCashComponentFactDto> {
         val table = CASH_TRANSACTION_COMPONENTS
         return sql.select(listOf(
             table.ID, table.CASH_TRANSACTION_ID, table.ACCOUNT_ID, table.AMOUNT,
             table.CURRENCY, table.ORDINAL, table.LABEL, table.SOURCE_KEY,
             table.METADATA_JSON, table.CREATED_AT,
-        )).from(table).where(table.WORKSPACE_ID.eq(workspace))
+        )).from(table).where(table.WORKSPACE_ID.eq(workspace)).and(id?.let(table.ID::eq) ?: org.jooq.impl.DSL.noCondition())
             .orderBy(table.ID).fetchFacts(window) { row -> LedgerCashComponentFactDto(
                 id = row[table.ID]!!.toString(),
                 cashTransactionId = row[table.CASH_TRANSACTION_ID]!!.toString(),
@@ -351,13 +401,13 @@ internal class LedgerSnapshotRepository(connection: Connection, private val work
             ) }
     }
 
-    private fun cashEntries(window: ReadPageWindow? = null): SnapshotFacts<LedgerCashEntryFactDto> {
+    private fun cashEntries(window: ReadPageWindow? = null, id: String? = null): SnapshotFacts<LedgerCashEntryFactDto> {
         val table = CASH_ENTRIES
         return sql.select(listOf(
             table.ID, table.ROOT_TRANSACTION_ID, table.IDENTITY_TRANSACTION_ID, table.REVISION,
             table.CATEGORY_ID, table.NOTE, table.COUNTERPARTY, table.COUNTERPARTY_ACCOUNT,
             table.COUNTERPARTY_ACCOUNT_ATTRS, table.MANUAL_FIELDS, table.SPLIT_INHERIT,
-        )).from(table).where(table.WORKSPACE_ID.eq(workspace))
+        )).from(table).where(table.WORKSPACE_ID.eq(workspace)).and(id?.let(table.ID::eq) ?: org.jooq.impl.DSL.noCondition())
             .orderBy(table.ID).fetchFacts(window) { row -> LedgerCashEntryFactDto(
                 id = row[table.ID]!!,
                 rootTransactionId = row[table.ROOT_TRANSACTION_ID]!!.toString(),
@@ -373,11 +423,11 @@ internal class LedgerSnapshotRepository(connection: Connection, private val work
             ) }
     }
 
-    private fun cashEntryMembers(window: ReadPageWindow? = null): SnapshotFacts<LedgerCashEntryMemberFactDto> {
+    private fun cashEntryMembers(window: ReadPageWindow? = null, id: Long? = null): SnapshotFacts<LedgerCashEntryMemberFactDto> {
         val table = CASH_ENTRY_MEMBERS
         return sql.select(listOf(
             table.TRANSACTION_ID, table.ENTRY_ID, table.STANDALONE_VALUES, table.STANDALONE_MANUAL_FIELDS,
-        )).from(table).where(table.WORKSPACE_ID.eq(workspace))
+        )).from(table).where(table.WORKSPACE_ID.eq(workspace)).and(id?.let(table.TRANSACTION_ID::eq) ?: org.jooq.impl.DSL.noCondition())
             .orderBy(table.TRANSACTION_ID).fetchFacts(window) { row -> LedgerCashEntryMemberFactDto(
                 transactionId = row[table.TRANSACTION_ID]!!.toString(),
                 entryId = row[table.ENTRY_ID]!!,

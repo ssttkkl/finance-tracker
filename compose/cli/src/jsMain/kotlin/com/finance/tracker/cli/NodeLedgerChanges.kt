@@ -1,0 +1,84 @@
+package com.finance.tracker.cli
+
+import com.finance.tracker.business.contracts.LedgerCashComponentFactDto
+import com.finance.tracker.business.contracts.LedgerCashEntryFactDto
+import com.finance.tracker.business.contracts.LedgerCashEntryMemberFactDto
+import com.finance.tracker.business.contracts.LedgerCashTransactionFactDto
+import com.finance.tracker.business.contracts.LedgerSectionChangesDto
+import com.finance.tracker.business.contracts.LedgerSnapshotSection
+import com.finance.tracker.business.contracts.LedgerSourceBindingFactDto
+import com.finance.tracker.client.ClientOperationFailure
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
+
+internal const val BINDING_ORDER_INDEX = "binding_index"
+internal val ledgerDeltaSections = setOf(
+    LedgerSnapshotSection.CASH_TRANSACTIONS.wireName, LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS.wireName,
+    LedgerSnapshotSection.CASH_ENTRIES.wireName, LedgerSnapshotSection.CASH_ENTRY_MEMBERS.wireName,
+)
+private val ledgerChangeJson = Json { ignoreUnknownKeys = true }
+
+internal fun sourceOrderBindings(bindings: List<LedgerSourceBindingFactDto>): List<List<String>> =
+    bindings.map { listOf(it.transactionId, it.sourceType, it.sourceScopeKind, it.sourceScopeKey, it.identityKind, it.identityKey) }
+
+internal fun newLedgerSection(name: String, content: Sequence<String>): dynamic {
+    val section = js("Object.create(null)")
+    section.name = name
+    section.cursor = {
+        val parts = content.iterator()
+        val next: () -> String? = { if (parts.hasNext()) parts.next() else null }
+        next
+    }
+    return section
+}
+
+internal fun reusedLedgerSection(name: String, sourceGeneration: String): dynamic {
+    val section = js("Object.create(null)")
+    section.name = name
+    section.sourceGeneration = sourceGeneration
+    return section
+}
+
+internal fun ledgerSectionChanges(section: LedgerSnapshotSection, oldText: String, patch: LedgerSectionChangesDto): Sequence<String> =
+    when (section) {
+        LedgerSnapshotSection.CASH_TRANSACTIONS ->
+            ledgerCacheRows(mergeLedgerSection<LedgerCashTransactionFactDto>(oldText, patch, true) { it.id })
+        LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS ->
+            ledgerCacheRows(mergeLedgerSection<LedgerCashComponentFactDto>(oldText, patch, true) { it.id })
+        LedgerSnapshotSection.CASH_ENTRIES ->
+            ledgerCacheRows(mergeLedgerSection<LedgerCashEntryFactDto>(oldText, patch, false) { it.id })
+        LedgerSnapshotSection.CASH_ENTRY_MEMBERS ->
+            ledgerCacheRows(mergeLedgerSection<LedgerCashEntryMemberFactDto>(oldText, patch, true) { it.transactionId })
+        else -> throw ClientOperationFailure("protocol_error")
+    }
+
+private inline fun <reified T : Any> mergeLedgerSection(
+    oldText: String, patch: LedgerSectionChangesDto, numeric: Boolean, key: (T) -> String,
+): List<T> {
+    val old = try { Json.decodeFromString<List<T>>(oldText) }
+    catch (failure: SerializationException) { throw ClientOperationFailure("local_state_unreadable", cause = failure) }
+    val current = old.associateBy(key)
+    if (current.size != old.size || current.keys.any { !validLedgerKey(it, numeric) })
+        throw ClientOperationFailure("local_state_unreadable")
+    val touched = mutableSetOf<String>()
+    for (id in patch.deleted) if (!validLedgerKey(id, numeric) || !touched.add(id)) throw ClientOperationFailure("protocol_error")
+    val replacements = patch.rows.map { row ->
+        val value = try { ledgerChangeJson.decodeFromJsonElement<T>(row.value) }
+        catch (failure: SerializationException) { throw ClientOperationFailure("protocol_error", cause = failure) }
+        val id = key(value)
+        if (!validLedgerKey(id, numeric) || !touched.add(id)) throw ClientOperationFailure("protocol_error")
+        row.position to value
+    }
+    val unchanged = old.asSequence().filter { key(it) !in touched }.iterator()
+    val finalSize = old.size - touched.count(current::containsKey) + replacements.size
+    val result = MutableList<T?>(finalSize) { null }
+    for ((position, value) in replacements) {
+        if (position !in result.indices || result[position] != null) throw ClientOperationFailure("protocol_error")
+        result[position] = value
+    }
+    return result.map { value -> value ?: unchanged.next() }.also { check(!unchanged.hasNext()) }
+}
+
+private fun validLedgerKey(value: String, numeric: Boolean): Boolean =
+    if (numeric) value.toLongOrNull()?.let { it > 0 && it.toString() == value } == true else value.length in 1..64

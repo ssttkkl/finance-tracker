@@ -34,6 +34,28 @@ class LocalCashLedgerQueryTest {
         LocalCashLedgerQueryInput(mapOf("state" to "all", "hide_zero_amount" to "True", "uncategorized" to "False", "timezone" to "UTC") + filters,
             start?.let(Instant::parse), end?.let(Instant::parse))
     private fun query(snapshot: LedgerSnapshotDto = snapshot()) = LocalCashLedgerQuery(snapshot) { instant, _ -> cashLedgerMonthAtOffset(instant, 0) }
+    @Test fun defaultPageFromNarrowFactsMatchesCompleteSnapshotAndValidation() {
+        val snapshot = snapshot()
+        val data = snapshot.facts
+        fun narrow(facts: LedgerFactsDto) = CashLedgerReadFacts(snapshot.workspaceId, snapshot.ledgerSeq, facts.accounts,
+            facts.cashCategories, facts.cashTransactions, facts.cashTransactionComponents, facts.transactionRelations,
+            facts.cashTransactionIssues, facts.cashEntries, facts.cashEntryMembers, facts.cashInvestmentFundingRelations,
+            facts.cashSourceBindings.map {
+                listOf(it.transactionId, it.sourceType, it.sourceScopeKind, it.sourceScopeKey, it.identityKind, it.identityKey)
+            })
+        val month: (Instant, String) -> String = { instant, _ -> cashLedgerMonthAtOffset(instant, 0) }
+        val first = LocalCashLedgerQuery.cacheFirstPage(narrow(data), month, input()) { _, _ -> }
+        assertEquals(query(snapshot).cacheFirstPage(input()), first)
+        for (limit in listOf(1, 2, 20)) assertEquals(
+            query(snapshot).cacheFirstPage(input()).firstPage(snapshot.workspaceId, input(), limit),
+            first.firstPage(snapshot.workspaceId, input(), limit))
+        val dangling = data.copy(cashEntryMembers = data.cashEntryMembers.dropLast(1))
+        val full = assertFailsWith<CashProjectionDomainFailure> { query(snapshot.copy(facts = dangling)).cacheFirstPage(input()) }
+        val slim = assertFailsWith<CashProjectionDomainFailure> {
+            LocalCashLedgerQuery.cacheFirstPage(narrow(dangling), month, input()) { _, _ -> }
+        }
+        assertEquals(full.code, slim.code)
+    }
     @Test fun diagnosticColumnsKeepTheLiveCursorFiltersTotalsAndAmount() {
         val live = query()
         val saved = mutableMapOf<Pair<Int, Boolean>, String>()

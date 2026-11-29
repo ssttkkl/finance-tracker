@@ -24,6 +24,9 @@ import com.finance.tracker.backend.persistence.generated.tables.CashTransactionC
 import com.finance.tracker.backend.persistence.generated.tables.CashTransactionIssues
 import com.finance.tracker.backend.persistence.generated.tables.CashTransactions
 import com.finance.tracker.backend.persistence.generated.tables.InvestmentEvents
+import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeHeads
+import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeKeys
+import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeVersions
 import com.finance.tracker.backend.persistence.generated.tables.LedgerSnapshots
 import com.finance.tracker.backend.persistence.generated.tables.StatementAccountMappings
 import com.finance.tracker.backend.persistence.generated.tables.SyncCursors
@@ -73,6 +76,12 @@ internal val CASH_TRANSACTION_ISSUES: CashTransactionIssues = CashTransactionIss
 internal val CASH_TRANSACTIONS: CashTransactions = CashTransactions.CASH_TRANSACTIONS
 
 internal val INVESTMENT_EVENTS: InvestmentEvents = InvestmentEvents.INVESTMENT_EVENTS
+
+internal val LEDGER_CHANGE_HEADS: LedgerChangeHeads = LedgerChangeHeads.LEDGER_CHANGE_HEADS
+
+internal val LEDGER_CHANGE_KEYS: LedgerChangeKeys = LedgerChangeKeys.LEDGER_CHANGE_KEYS
+
+internal val LEDGER_CHANGE_VERSIONS: LedgerChangeVersions = LedgerChangeVersions.LEDGER_CHANGE_VERSIONS
 
 internal val LEDGER_SNAPSHOTS: LedgerSnapshots = LedgerSnapshots.LEDGER_SNAPSHOTS
 
