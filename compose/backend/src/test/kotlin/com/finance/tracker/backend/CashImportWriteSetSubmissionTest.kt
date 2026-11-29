@@ -382,10 +382,13 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
     @Test fun postgresConfirmedImportPreservesGroupsAcrossTheRelationBatchBoundary() {
         org.junit.Assume.assumeTrue(backend == "postgres")
         var recursiveQueries = 0
+        var headChecks = 0
         val observe = { connection: Connection ->
             Proxy.newProxyInstance(Connection::class.java.classLoader, arrayOf(Connection::class.java)) { _, method, args ->
-                if (method.name == "prepareStatement" && (args?.firstOrNull() as? String)?.contains("current_relation_closure") == true) {
-                    recursiveQueries++
+                if (method.name == "prepareStatement") {
+                    val sql = args?.firstOrNull() as? String
+                    if (sql?.contains("current_relation_closure") == true) recursiveQueries++
+                    if (sql?.contains("pg_current_xact_id_if_assigned") == true) headChecks++
                 }
                 try { method.invoke(connection, *(args ?: emptyArray())) }
                 catch (failure: InvocationTargetException) { throw failure.targetException }
@@ -485,12 +488,14 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
                 .flatMap { listOf(it.primaryTransactionId.toLong(), checkNotNull(it.secondaryTransactionId).toLong()) }
             val independentParent = after.cashTransactions.first { it.recordId.contains("-independent-") }.id.toLong()
             val allParents = after.cashTransactions.mapTo(sortedSetOf()) { it.id.toLong() }
-            verifyPostwriteClosure(db, ws, mirrorParents + independentParent, allParents, oldFacts.cashTransactions.size) { recursiveQueries }
+            verifyPostwriteClosure(db, ws, mirrorParents + independentParent, allParents, oldFacts.cashTransactions.size) {
+                recursiveQueries to headChecks
+            }
         }
     }
 
     private fun verifyPostwriteClosure(db: Database, workspace: String, parents: List<Long>,
-        allParents: Set<Long>, previousParentCount: Int, recursiveQueries: () -> Int) {
+        allParents: Set<Long>, previousParentCount: Int, queryCounts: () -> Pair<Int, Int>) {
         withCashWriteSetTestWorkspace(backend) { _, foreignWorkspace, foreignAccount ->
             val outside = db.write { c ->
                 check(c.lockWorkspace(false, foreignWorkspace))
@@ -500,16 +505,19 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
             val crossing = parents.take(501).toSet()
             fun read(c: Connection, wanted: Set<Long>, expectedQueries: Int, afterWrite: Boolean = true): CashRelationSqlContext {
                 val repository = CashRelationReadRepository(CashSqlContext(c, workspace, false))
-                val before = recursiveQueries()
+                val before = queryCounts().first
                 val result = if (afterWrite) repository.readConfirmedImportContext(wanted) else repository.readContext(wanted)
-                assertEquals(expectedQueries, recursiveQueries() - before)
+                assertEquals(expectedQueries, queryCounts().first - before)
                 return result
             }
-            fun outer(c: Connection, seeds: Set<Long>, expectedQueries: Int): Set<Long> {
+            fun outer(c: Connection, seeds: Set<Long>, expectedQueries: Int, previousCount: Int = previousParentCount,
+                expectedHeadChecks: Int = 1): Set<Long> {
                 val repository = CashRelationReadRepository(CashSqlContext(c, workspace, false))
-                val before = recursiveQueries()
-                val result = repository.confirmedImportClosure(seeds, previousParentCount)
-                assertEquals(expectedQueries, recursiveQueries() - before)
+                val (beforeQueries, beforeHead) = queryCounts()
+                val result = repository.confirmedImportClosure(seeds, previousCount)
+                val (afterQueries, afterHead) = queryCounts()
+                assertEquals(expectedQueries, afterQueries - beforeQueries)
+                assertEquals(expectedHeadChecks, afterHead - beforeHead)
                 return result
             }
             db.write { c ->
@@ -524,7 +532,10 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
                 val savepoint = c.setSavepoint()
                 c.markLedgerChanged(workspace)
                 assertEquals(expected, read(c, closed, 0))
-                assertEquals(allParents, outer(c, allParents + outside, 0))
+                val selected = outer(c, allParents + outside + Long.MAX_VALUE, 0)
+                assertEquals(allParents.sorted(), selected.toList())
+                assertFailsWith<UnsupportedOperationException> { (selected as MutableSet<Long>).remove(parents[1]) }
+                assertEquals(allParents, outer(c, allParents, 2, previousCount = allParents.size, expectedHeadChecks = 0))
                 assertEquals(closed, outer(c, closed, 2))
                 val expanded = read(c, crossing, 2)
                 assertEquals(closed, expanded.transactionIds)
