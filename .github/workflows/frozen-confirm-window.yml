@@ -64,6 +64,14 @@ jobs:
           python3 .github/frozen-confirm-window/trace.py "$trace_host"
           python3 .github/frozen-confirm-window/driver.py "$perf"
           node --check "$trace_host"
+          smoke_work=$(mktemp -d "$RUNNER_TEMP/frozen-window-smoke.XXXXXX")
+          smoke_trace="$out/trace-smoke.jsonl"
+          (
+            cd "$smoke_work"
+            FT_FROZEN_WINDOW_TRACE="$smoke_trace" node --input-type=module -e 'await import(process.argv[1])' "$trace_host"
+          )
+          rmdir "$smoke_work"
+          python3 -c 'import json,sys; assert [json.loads(s)["phase"] for s in open(sys.argv[1])] == ["host_module_entry", "output_complete"]' "$smoke_trace"
           node --check "$perf/large-bench.mjs"
           node --check "$perf/large-support.mjs"
           node "$perf/large-bench.mjs" | tee "$out/run.log"
