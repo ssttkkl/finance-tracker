@@ -1,0 +1,76 @@
+name: One installed cold import resume after a proven old base rejection
+
+on:
+  push:
+    branches: [perf/diagnose-import-resume-rebase]
+
+permissions:
+  contents: read
+
+jobs:
+  resume-rebase:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 28
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_resume_rebase_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_resume_rebase_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      RESUME_PRODUCT: 677360808e76b4315070be8585ac208abf704c59
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build the pinned Ktor and the installed diagnostic ft package
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/resume-rebase"
+          checkout="$RUNNER_TEMP/resume-original"
+          npm_root="$RUNNER_TEMP/resume-installed"
+          mkdir -p "$out" "$npm_root"
+          git worktree add --detach "$checkout" "$RESUME_PRODUCT"
+          git rev-parse HEAD > "$out/diagnostic-source.txt"
+          git -C "$checkout" rev-parse HEAD > "$out/production-source.txt"
+          node --version > "$out/node.txt"
+          java -version 2> "$out/java.txt"
+          (cd "$checkout/compose" && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist)
+          (cd "$checkout" && python3 "$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/instrument-resume-rebase.py") > "$out/instrumentation.json"
+          (cd "$checkout/compose" && ./gradlew --no-configuration-cache --max-workers=2 :cli:stageNpm && ./gradlew --stop)
+          package=$(npm pack --pack-destination "$npm_root" "$checkout/compose/cli/build/npm" --silent)
+          sha256sum "$npm_root/$package" | cut -d' ' -f1 > "$out/npm-sha256.txt"
+          npm --prefix "$npm_root" install --engine-strict --no-audit --no-fund --ignore-scripts "$npm_root/$package"
+      - name: Persist one old attempt, then measure one real installed resume
+        env:
+          FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_resume_rebase_test
+        shell: bash
+        run: |
+          set -euo pipefail
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/resume-rebase"
+          export FT_PERF_FT="$RUNNER_TEMP/resume-installed/node_modules/.bin/ft"
+          export FT_PERF_BACKEND="$RUNNER_TEMP/resume-original/compose/backend/build/install/backend/bin/backend"
+          node compose/client-operations/perf/diagnosis/run-resume-rebase.mjs
+      - name: Upload only scalar probes and synthetic verification summaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resume-rebase-diagnostic
+          path: ${{ runner.temp }}/resume-rebase
+          if-no-files-found: error
