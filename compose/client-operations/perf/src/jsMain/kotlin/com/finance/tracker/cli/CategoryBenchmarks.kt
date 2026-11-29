@@ -31,9 +31,7 @@ internal suspend fun Suite.categoryBenchmarks() {
             measure { it.updateCategory(workspace, first, CashCategoryPatch(revision, name = name)) }
         }
         check(value.id == first && value.name == name && value.path == listOf(name))
-        withMaintenance(origin) {
-            check(it.updateCategory(workspace, first, CashCategoryPatch(categoryRevision(workspace), name = "Perf Category 0000")).id == first)
-        }
+        hostCall("clientFixture", "restore-edited-category", workspace, first, categoryRevision(workspace).toString())
     }
     scenario("category.reorder") {
         val revision = categoryRevision(workspace)
@@ -41,9 +39,7 @@ internal suspend fun Suite.categoryBenchmarks() {
             measure { it.reorderCategory(workspace, second, "before", revision, null) }
         }
         check(value.id == second && value.sortOrder == 0)
-        withMaintenance(origin) {
-            check(it.reorderCategory(workspace, second, "after", categoryRevision(workspace), null).sortOrder == 1)
-        }
+        hostCall("clientFixture", "restore-category-order", workspace, second, categoryRevision(workspace).toString())
     }
     scenario("category.delete-impact") {
         val value = withMaintenance(origin) { measure { it.categoryDeletionImpact(workspace, first) } }
