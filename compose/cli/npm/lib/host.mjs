@@ -568,7 +568,7 @@ export function openStore(origin, createKey) {
             },
             releaseImportRead() { database.exec('COMMIT'); },
             resumeImportWrite() { database.exec('BEGIN IMMEDIATE'); },
-            async resumeLedgerReadAfterDenial() {
+            async resumeLedgerReadWaitingForLock() {
                 for (;;) {
                     try {
                         database.exec('BEGIN IMMEDIATE');

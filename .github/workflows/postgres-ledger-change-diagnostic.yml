@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -108,27 +108,23 @@ jobs:
           ./gradlew --no-configuration-cache --max-workers=2 :client-operations:jvmTest \
             --tests '**.CompatibleReadPageAssemblyTest' --tests '**.ClientSessionConcurrentReadTest'
           ./gradlew --stop
-      - name: Verify both installed clients against one PostgreSQL ledger and a paused GET
+      - name: Verify permission recheck contention with the installed ft and real PostgreSQL
         shell: bash
         run: |
           set -euo pipefail
           package_dir="$RUNNER_TEMP/ledger-change-installed"
-          previous_dir="$RUNNER_TEMP/ledger-change-previous-installed"
           product="$RUNNER_TEMP/ledger-change-product"
-          mkdir -p "$package_dir" "$previous_dir"
+          mkdir -p "$package_dir"
           mkdir -p compose/backend/build/install
           tar -C compose/backend/build/install -xzf "$product/backend.tar.gz"
           cp "$product/client-operations.abi" "$RUNNER_TEMP/ledger-change-report/"
           tarball=$(find "$product" -maxdepth 1 -name '*.tgz' -print)
-          previous=$(find "$RUNNER_TEMP/ledger-change-previous" -maxdepth 1 -name '*.tgz' -print)
           npm install --prefix "$package_dir" --no-audit --no-fund --ignore-scripts "$tarball"
-          npm install --prefix "$previous_dir" --no-audit --no-fund --ignore-scripts "$previous"
           sha256sum "$tarball" | cut -d' ' -f1 > "$RUNNER_TEMP/ledger-change-report/npm-sha256.txt"
-          sha256sum "$previous" | cut -d' ' -f1 > "$RUNNER_TEMP/ledger-change-report/previous-npm-sha256.txt"
-          git rev-parse fe6d588fd87b3646e8b86563e07de68de4e67efe > "$RUNNER_TEMP/ledger-change-report/previous-source.txt"
+          git rev-parse fe6d588fd87b3646e8b86563e07de68de4e67efe > "$RUNNER_TEMP/ledger-change-report/server-source.txt"
           printf '%s\n' '${{ steps.source.outputs.fingerprint }}' > "$RUNNER_TEMP/ledger-change-report/product-source-fingerprint.txt"
           git rev-parse HEAD > "$RUNNER_TEMP/ledger-change-report/source.txt"
-          node compose/client-operations/perf/diagnosis/measure-postgres-ledger-changes.mjs "$package_dir" "$RUNNER_TEMP/ledger-change-report/results.json" "$previous_dir"
+          node compose/client-operations/perf/diagnosis/measure-postgres-ledger-changes.mjs "$package_dir" "$RUNNER_TEMP/ledger-change-report/results.json" --permission-recheck
       - name: Keep only aggregate synthetic evidence
         if: always()
         uses: actions/upload-artifact@v4

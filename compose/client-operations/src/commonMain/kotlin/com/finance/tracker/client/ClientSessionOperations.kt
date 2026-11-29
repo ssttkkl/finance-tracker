@@ -873,7 +873,7 @@ class ClientSessionOperations(
             val fresh = try {
                 onlineSession(session)
             } catch (recheck: Exception) {
-                if (recheck is ClientOperationFailure && recheck.code == "session_changed") throw recheck
+                if (recheck is ClientOperationFailure && recheck.code in setOf("session_changed", "local_state_unreadable")) throw recheck
                 withContext(NonCancellable) {
                     val current = store.session()
                     if (current?.token == session.token && current.session == session.session)

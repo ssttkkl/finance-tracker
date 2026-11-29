@@ -161,7 +161,7 @@ private suspend fun <T> withHost(
     val store = NodeSessionStore(database)
     val transport = nodeTransport(origin)
     val http = if (releaseDuringRequests) ClientHttp { request ->
-        store.withoutLedgerWriteLock { transport.request(request) }
+        store.withoutLedgerWriteLock(request.path == "/api/v1/auth/session") { transport.request(request) }
     } else transport
     val operations = ClientSessionOperations(http, store, ::encodeUrlComponent, { Date().toISOString() })
     var committed = false
@@ -418,7 +418,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     private fun sameState(first: ClientStoredSession?, second: ClientStoredSession?): Boolean =
         first?.token == second?.token && first?.session == second?.session
 
-    suspend fun withoutLedgerWriteLock(request: suspend () -> ClientHttpResponse): ClientHttpResponse {
+    suspend fun withoutLedgerWriteLock(sessionCheck: Boolean, request: suspend () -> ClientHttpResponse): ClientHttpResponse {
         observedLedger = null
         readLocalState { database.releaseImportRead() }
         var denied = false
@@ -426,7 +426,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             return request().also { denied = it.status == 401 || it.status == 403 }
         } finally {
             readLocalState {
-                if (denied) database.resumeLedgerReadAfterDenial().unsafeCast<Promise<Unit>>().await()
+                if (sessionCheck || denied) database.resumeLedgerReadWaitingForLock().unsafeCast<Promise<Unit>>().await()
                 else database.resumeImportWrite()
             }
         }

@@ -167,13 +167,16 @@ class ClientSessionConcurrentReadTest {
             val client = ClientSessionOperations(ClientHttp { request ->
                 when (request.path.substringBefore('?')) {
                     "/api/v1/auth/session" -> {
-                        val current = if (++sessionChecks == 2 && mode == "switch")
+                        if (++sessionChecks == 2 && mode == "recheck-offline") throw ClientNetworkUnavailable()
+                        if (sessionChecks == 2 && mode == "recheck-local-failure") throw ClientOperationFailure("local_state_unreadable")
+                        val current = if (sessionChecks == 2 && mode == "switch")
                             session.session.copy(activeWorkspaceId = "other-workspace") else session.session
                         ClientHttpResponse(200, Json.encodeToString(current))
                     }
                     "/api/v1/ledger/version" -> when (mode) {
                         "offline" -> throw ClientNetworkUnavailable()
-                        "denied", "switch" -> ClientHttpResponse(403, """{"error":{"code":"workspace_forbidden"}}""")
+                        "denied", "switch", "recheck-offline", "recheck-local-failure" ->
+                            ClientHttpResponse(403, """{"error":{"code":"workspace_forbidden"}}""")
                         else -> ClientHttpResponse(200, """{"ledger_seq":"$remote"}""")
                     }
                     "/api/v1/ledger/snapshot" -> {
@@ -222,6 +225,10 @@ class ClientSessionConcurrentReadTest {
         assertFailure("denied", "workspace_forbidden")
         assertEquals(true, store.forgotten)
         assertFailure("switch", "workspace_conflict")
+        assertEquals(false, store.forgotten)
+        assertFailure("recheck-offline", "workspace_forbidden")
+        assertEquals(true, store.forgotten)
+        assertFailure("recheck-local-failure", "local_state_unreadable")
         assertEquals(false, store.forgotten)
     }
 

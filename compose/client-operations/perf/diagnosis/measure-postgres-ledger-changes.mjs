@@ -12,7 +12,8 @@ import { DatabaseSync } from 'node:sqlite';
 
 const installed = resolve(process.argv[2]);
 const output = resolve(process.argv[3]);
-const previousInstall = process.argv[4] ? resolve(process.argv[4]) : null;
+const permissionRecheck = process.argv[4] === '--permission-recheck';
+const previousInstall = process.argv[4] && !permissionRecheck ? resolve(process.argv[4]) : null;
 const root = mkdtempSync(join(tmpdir(), 'ft-verified-ledger-change-'));
 const cli = join(installed, 'node_modules/.bin/ft');
 const { openStore } = await import(pathToFileURL(join(installed, 'node_modules/finance-tracker-cli/lib/host.mjs')));
@@ -357,16 +358,57 @@ async function delayAuthorization(ctx, route, label, allowed, beforeResponse) {
     try {
         const arrived = await Promise.race([pause.arrived.then(()=>true), pending.then(()=>false), timeout(5000,false)]);
         fail(arrived,label+':missing_held_request');
-        const details = await beforeResponse(pause);
+        const details = await beforeResponse(pause, trace);
         const {result,sample} = await pending;
         fail(result.error?.code===allowed,label+':wrong_failure');
-        const retryCodes = existsSync(trace) ? readFileSync(trace,'utf8').trim().split('\n').filter(Boolean)
-            .map(line=>JSON.parse(line)).filter(row=>row.phase==='ledger_denial_lock_busy').map(row=>row.count) : [];
-        return {...sample,...details,retryCodes,errorCode:result.error.code};
+        return {...sample,...details,retryCodes:observedLockRetries(trace),errorCode:result.error.code};
     } finally {
         pause.close();
         await pending.catch(()=>{});
     }
+}
+
+function observedLockRetries(trace) {
+    if (!existsSync(trace)) return [];
+    return readFileSync(trace,'utf8').split('\n').filter(line=>line.endsWith('}'))
+        .map(line=>JSON.parse(line)).filter(row=>row.phase==='ledger_denial_lock_busy').map(row=>row.count);
+}
+
+async function verifyAuthorizationRecheck() {
+    const ctx=await start('journal','ft_ledger_gateway_test');
+    await prepare(ctx);
+    await refresh(ctx,'initial',false);
+    await run(ctx,['workspace','create','--name','Synthetic replacement workspace'],'create-replacement-workspace');
+    await run(ctx,['workspace','use',ctx.workspace],'select-original-workspace');
+    await ordinaryWrite(ctx,'add');
+    const revoke=copyCache(ctx,'recheck-revoker');
+    const report=await delayAuthorization(ctx,'changes','permission-recheck-while-busy','workspace_forbidden',async (primary,trace)=>{
+        await run(revoke,['workspace','delete','--workspace',ctx.workspace,'--confirm-name','Synthetic ledger change'],'revoke-original-workspace');
+        const recheck=pauseRequest(ctx,'session');
+        try {
+            primary.release();
+            fail(await heldStatus(primary)===403,'permission-recheck:missing_403');
+            fail(await Promise.race([recheck.arrived.then(()=>true),timeout(5000,false)]),'permission-recheck:missing_session_recheck');
+            const holder=new DatabaseSync(join(ctx.state,'client.sqlite'));
+            try {
+                holder.exec('BEGIN IMMEDIATE');
+                recheck.release();
+                fail(await heldStatus(recheck)===200,'permission-recheck:missing_200');
+                const locked=performance.now();
+                while (observedLockRetries(trace).length===0 && performance.now()-locked<13500) await sleep(25);
+                fail(observedLockRetries(trace).some(code=>code===5||code===6),'permission-recheck:missing_sqlite_busy');
+                return {initialStatus:403,recheckStatus:200,heldAfterRecheckMs:performance.now()-locked};
+            } finally { holder.close(); }
+        } finally { recheck.close(); }
+    });
+    state(ctx,(store,slot)=>fail(store.readLedgerManifest(slot)===null,'permission-recheck:kept_revoked_ledger'));
+    ctx.network.offline=true;
+    try {
+        const offline=await run(ctx,[...defaultArgs,'--workspace',ctx.workspace],'offline-after-recheck',undefined,'workspace_conflict');
+        fail(offline.result.error?.code==='workspace_conflict','permission-recheck:exposed_revoked_ledger');
+    } finally { ctx.network.offline=false; }
+    data.cases.push({...report,revokedAuthorityCleared:true,offlineDenied:true});
+    save();
 }
 
 async function verifyAuthorizationDuringRefresh(ctx) {
@@ -468,7 +510,11 @@ async function verifyWriteRefreshes() {
 }
 
 try {
-    if (previousInstall) {
+    if (permissionRecheck) {
+        data.backend = 'One sealed Ktor installDist and one PostgreSQL 56 workspace';
+        data.sample = 'One installed ft, real 403 and delayed authentication recheck with observed SQLite contention';
+        await verifyAuthorizationRecheck();
+    } else if (previousInstall) {
         data.backend = 'One sealed Ktor installDist and one PostgreSQL 56 workspace';
         data.sample = 'One identical synthetic posted ledger; previous and current installed packages, delayed real GET and access races';
         await verifyConcurrentRefresh();
