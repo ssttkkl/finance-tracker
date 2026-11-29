@@ -6,6 +6,7 @@ import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compare, evaluate, inventory, readEvents, readSignatures, requireMaximumEvidence, scenariosForJob } from './gate.mjs';
 import { evaluateMaximumHttpGate } from './maximum-http-gate.mjs';
+import { cleanupReplayDatabases } from './ledger-replay-checkpoints.mjs';
 
 const perf = fileURLToPath(new URL('./', import.meta.url));
 const root = resolve(perf, '../../..');
@@ -166,6 +167,9 @@ function measure(prepared, phase, selected, enforceBudget) {
   delete env.FT_PERF_PAYLOAD_PROFILE;
   delete env.FT_PERF_PAYLOAD_PROFILE_LEGACY;
   delete env.FT_PERF_ISOLATED_BACKEND;
+  delete env.FT_PERF_REPLAY_HANDOFF;
+  delete env.FT_PERF_REPLAY_SOURCE_DATABASE;
+  delete env.FT_PERF_REPLAY_ALIAS_DATABASE;
   delete env.FT_PERF_LEGACY_COMPARISON;
   const legacyComparison = !enforceBudget && !existsSync(join(prepared.checkout,
     'compose/backend/src/main/kotlin/com/finance/tracker/backend/CashImportConfirmationService.kt'));
@@ -179,21 +183,31 @@ function measure(prepared, phase, selected, enforceBudget) {
   let replayOk = true;
   if (job === 'maximum') {
     env.FT_TEST_POSTGRES_URL = postgresUrl(phase);
-    ok = run('large-bench.mjs');
-    if (enforceBudget) {
-      const replayDir = join(out, 'replay');
-      mkdirSync(replayDir);
-      replayOk = run('large-bench.mjs', {
-        FT_PERF_ISOLATED_BACKEND: '1',
-        FT_TEST_POSTGRES_URL: !process.env.FT_PERF_PG_ADMIN_URL && phase === 'head' && process.env.FT_PERF_REPLAY_POSTGRES_URL
-          ? process.env.FT_PERF_REPLAY_POSTGRES_URL : postgresUrl(`${phase}-replay`),
-        FT_PERF_ARTIFACTS: replayDir,
-        FT_PERF_EVENTS: join(replayDir, 'measurements.jsonl'),
-      });
-      if (existsSync(join(replayDir, 'large-details.json'))) {
-        replayDetails = JSON.parse(readFileSync(join(replayDir, 'large-details.json')));
+    const replayDatabase = enforceBudget && (!process.env.FT_PERF_PG_ADMIN_URL && phase === 'head' && process.env.FT_PERF_REPLAY_POSTGRES_URL
+      ? process.env.FT_PERF_REPLAY_POSTGRES_URL : postgresUrl(`${phase}-replay`));
+    const handoff = enforceBudget && process.env.FT_PERF_PG_ADMIN_URL ? temporaryDirectory('ft-perf-ledger-handoff-').path : null;
+    if (handoff) {
+      env.FT_PERF_REPLAY_HANDOFF = handoff;
+      env.FT_PERF_REPLAY_SOURCE_DATABASE = env.FT_TEST_POSTGRES_URL;
+      env.FT_PERF_REPLAY_ALIAS_DATABASE = replayDatabase;
+    }
+    try {
+      ok = run('large-bench.mjs');
+      if (enforceBudget && (ok || !handoff)) {
+        const replayDir = join(out, 'replay');
+        mkdirSync(replayDir);
+        replayOk = run('large-bench.mjs', {
+          FT_PERF_ISOLATED_BACKEND: '1',
+          FT_TEST_POSTGRES_URL: replayDatabase,
+          FT_PERF_ARTIFACTS: replayDir,
+          FT_PERF_EVENTS: join(replayDir, 'measurements.jsonl'),
+        });
+        if (existsSync(join(replayDir, 'large-details.json'))) {
+          replayDetails = JSON.parse(readFileSync(join(replayDir, 'large-details.json')));
+        }
       }
-
+    } finally {
+      if (handoff) cleanupReplayDatabases(handoff, process.env.FT_PERF_PG_ADMIN_URL, replayDatabase);
     }
   } else {
     const shared = selected.filter((scenario) => !scenario.id.startsWith('cli.'));
@@ -235,7 +249,7 @@ function measure(prepared, phase, selected, enforceBudget) {
     if (job === 'maximum') {
       const details = JSON.parse(readFileSync(join(out, 'large-details.json')));
       if (enforceBudget) {
-        const http = evaluateMaximumHttpGate(details, replayDetails, manifest.http);
+        const http = evaluateMaximumHttpGate(details, replayDetails, manifest.http, !!env.FT_PERF_REPLAY_HANDOFF);
         writeReport(`${phase}-http.json`, http);
         if (!http.ok || !replayOk) {
           console.error(`HTTP performance: ${http.errors.length} errors (see ${phase}-http.json)`);

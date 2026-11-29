@@ -141,17 +141,56 @@ function requestEvidence(details, phase) {
     return { errors, requests };
 }
 
+const exactFlows = ['cold-snapshot','refreshed-snapshot'];
+const sha256 = /^[a-f0-9]{64}$/;
+
 function replayKey(row) {
     // Match poll state and the decoded load of each read window, including equally positioned bundles.
     const responseShape = row.route === 'status' || row.page ? row.responseDecodedBytes : null;
     return JSON.stringify([row.flow, row.route, row.status, row.concurrent, row.requestWireBytes,
-        row.requestDecodedBytes, row.page ?? null, row.pageChunks ?? null, responseShape]);
+        row.requestDecodedBytes, row.page ?? null, row.pageChunks ?? null, responseShape, row.responseSha256 ?? null]);
 }
 
-export function evaluateMaximumHttpGate(details, replayDetails, http) {
+function requireCheckpointEvidence(details, replayDetails) {
+    const real = details?.ledgerReplay;
+    const replay = replayDetails?.ledgerReplay;
+    const faults = [];
+    if (!real?.identity || !replay?.identity ||
+        JSON.stringify(real.identity)!==JSON.stringify(replay.identity) ||
+        !sha256.test(real.identity.workspaceHash ?? '') || !Number.isInteger(real.identity.port) ||
+        real.identity.port<=1024 || real.identity.port>=65536 || real.identity.v2?.seq!=='2' || real.identity.v3?.seq!=='3' ||
+        !sha256.test(real.identity.v2.epochHash ?? '') || !sha256.test(real.identity.v3.epochHash ?? '') ||
+        real.identity.v2.epochHash===real.identity.v3.epochHash)
+        faults.push('Checkpoint scope, versions or epochs do not match');
+    const fences = replay?.fences ?? [];
+    const polls = replay?.polls ?? [];
+    if (JSON.stringify(fences.map(row=>row.next))!==JSON.stringify(['v2','original','v3','original']) ||
+        !fences.every(row=>Number.isInteger(row.workerPid) && row.workerPid>0 && Number.isInteger(row.ktorPid) &&
+            row.ktorPid>0 && row.workerPid!==row.ktorPid && row.workerPid===fences[0].workerPid && row.ktorPid===fences[0].ktorPid &&
+            Number.isInteger(row.port) && row.port>1024 && row.port<65536 && row.port===real?.identity?.port && row.ms>0) ||
+        JSON.stringify(polls.map(row=>row.version))!==JSON.stringify(['v2','v3']) || !polls.every(row=>row.count>0))
+        faults.push('Missing same-process replay fence or worker poll evidence');
+    for (const flow of exactFlows) {
+        const actual = (details?.requestReports ?? []).filter(row=>row.flow===flow);
+        const isolated = (replayDetails?.requestReports ?? []).filter(row=>row.flow===flow);
+        if (actual.length!==1 || isolated.length!==1) {
+            faults.push(`${flow}: expected one matched command per arm`);
+            continue;
+        }
+        const pages = row => row.requests.filter(request=>request.route==='snapshotPage');
+        const a = pages(actual[0]);
+        const b = pages(isolated[0]);
+        if (!a.length || a.length!==b.length || !a.every((page,index)=>sha256.test(page.responseSha256 ?? '') &&
+            replayKey(page)===replayKey(b[index]))) faults.push(`${flow}: mismatched ordered decoded page identity`);
+    }
+    return faults;
+}
+
+export function evaluateMaximumHttpGate(details, replayDetails, http, exactCheckpoints = false) {
     const real = requestEvidence(details, 'real');
     const replay = requestEvidence(replayDetails, 'replay');
-    const collectionErrors = [...real.errors, ...replay.errors];
+    const collectionErrors = [...real.errors, ...replay.errors,
+        ...(exactCheckpoints ? requireCheckpointEvidence(details,replayDetails) : [])];
     if (details?.payloadProfile || replayDetails?.payloadProfile) {
         collectionErrors.push('Payload shape profiling runs separately from the performance gate');
     }
