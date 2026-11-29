@@ -25,7 +25,7 @@ assert.equal(process.platform, 'linux');
 const work = await mkdtemp(join(tmpdir(), 'ft-binding-write-'));
 const results = { runner: collectRunnerFacts(), source: process.env.GITHUB_SHA, node: process.version,
     rows: 3000, warmups: 3, samples: [], comparison: sourcesOnly ? 'One instrumented confirmation for source-stage attribution' :
-        'Only the two source-binding writer files differ between server builds' };
+        process.env.FT_PERF_CONFIRM_COMPARE ?? 'Source binding insert comparison' };
 const postgres = name => new URL('/' + name, admin).href;
 const sql = (database, query) => execFileSync('psql', ['-XqAt', '-v', 'ON_ERROR_STOP=1', postgres(database), '-c', query],
     { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -107,7 +107,7 @@ delete cliEnv.NODE_OPTIONS;
 delete cliEnv.NODE_TLS_REJECT_UNAUTHORIZED;
 
 try {
-    assert.equal(sql('postgres', 'show server_version_num'), '180006');
+    assert.equal(sql('postgres', 'show server_version_num'), process.env.FT_PERF_CONFIRM_PG_VERSION ?? '180006');
     results.postgres = sql('postgres', 'show server_version');
     const reservation = createServer();
     const backendPort = await listen(reservation);

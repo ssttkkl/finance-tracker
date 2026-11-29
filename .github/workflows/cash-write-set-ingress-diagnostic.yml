@@ -1,4 +1,4 @@
-name: Cash write-set source binding diagnostic
+name: Cash write-set transaction and component diagnostic
 
 on:
   push:
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 40
     services:
       postgres:
-        image: postgres:18.6
+        image: postgres:17.12
         env:
           POSTGRES_USER: ft_performance
           POSTGRES_PASSWORD: disposable_ci_password
@@ -43,34 +43,68 @@ jobs:
         with:
           path: ${{ runner.temp }}/binding-build
           key: binding-write-50120151-ubuntu26-x64-jdk21-node26.13.1-v1
-      - name: Build the source phase probe and reuse the verified npm package
+      - name: Reproduce the first partial write on the row-by-row PostgreSQL writer
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/cash-source-binding"
+          mkdir -p "$report"
+          git rev-parse HEAD > "$report/source.txt"
+          writer=compose/backend/src/main/kotlin/com/finance/tracker/backend
+          restore() { git restore --source=HEAD -- "$writer/CashImportWriteSetSources.kt" "$writer/CashRecordValueWriter.kt"; }
+          trap restore EXIT
+          git restore --source=90017237 -- "$writer/CashImportWriteSetSources.kt" "$writer/CashRecordValueWriter.kt"
+          result=0
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
+            --tests '*postgresSecondParentGroupRollsBackAndRetainsOriginalKey[postgres]' \
+            --tests '*postgresSecondComponentGroupRollsBackAndRetainsOriginalKey[postgres]') || result=$?
+          test "$result" != 0
+          python3 - "$report/row-by-row.json" <<'PY'
+          import glob, json, sys, xml.etree.ElementTree as ET
+          failures = [x for path in glob.glob("compose/backend/build/test-results/test/TEST-*.xml")
+                      for x in ET.parse(path).iter("failure")]
+          assert len(failures) == 2
+          assert all("expected:<65> but was:<2>" in x.get("message", "") for x in failures)
+          with open(sys.argv[1], "w") as out:
+              json.dump({"expectedInTransactionRows": 65, "rowByRow": 2, "cases": len(failures)}, out)
+          PY
+      - name: Verify parent and component storage and confirmation on PostgreSQL 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/cash-source-binding"
+          cd compose
+          result=0
+          ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
+            --tests '*CashImportWriteSetSourcesTest.*[postgres]' \
+            --tests '*CashImportWriteSetHttpTest.*[postgres]' \
+            --tests '*CashImportTransportHttpTest.*[postgres]' || result=$?
+          python3 - "$report/contracts.json" <<'PY'
+          import glob, json, sys, xml.etree.ElementTree as ET
+          cases = [{
+              "name": x.get("name"),
+              "outcome": "failure" if x.find("failure") is not None else "skipped" if x.find("skipped") is not None else "success",
+          } for path in glob.glob("backend/build/test-results/test/TEST-*.xml") for x in ET.parse(path).iter("testcase")]
+          with open(sys.argv[1], "w") as evidence:
+              json.dump(cases, evidence, indent=2)
+          for required in ("postgresFreshSourceGroupsUseRequestOrderAndFallBackForWideRowsAndEarlierVersions",
+                           "postgresSecondParentGroupRollsBackAndRetainsOriginalKey",
+                           "postgresSecondComponentGroupRollsBackAndRetainsOriginalKey"):
+              assert any(required in x["name"] and x["outcome"] == "success" for x in cases)
+          PY
+          test "$result" = 0
+      - name: Install the candidate and verify the cached npm package and baseline Ktor
         shell: bash
         run: |
           set -euo pipefail
           report="$RUNNER_TEMP/cash-source-binding"
           out="$RUNNER_TEMP/binding-build"
-          mkdir -p "$report" "$out/cli"
-          git rev-parse HEAD > "$report/source.txt"
           git diff --exit-code 501201510d499a81e8075d2283638be277a066fe -- compose/cli
-          tasks=(:backend:installDist)
-          if [[ ! -x "$out/cli/node_modules/.bin/ft" ]]; then tasks+=(:cli:stageNpm); fi
-          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 "${tasks[@]}" && ./gradlew --stop)
-          if [[ ! -x "$out/cli/node_modules/.bin/ft" ]]; then
-            npm pack --pack-destination "$out" ./compose/cli/build/npm
-            npm install --prefix "$out/cli" --ignore-scripts --engine-strict --no-audit --no-fund "$out"/*.tgz
-          fi
+          test -x "$out/cli/node_modules/.bin/ft"
+          test -x "$out/candidate/bin/backend"
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist && ./gradlew --stop)
           shasum -a 256 "$out"/*.tgz | cut -d ' ' -f 1 > "$report/npm-sha256.txt"
-      - name: Compare fixed-size and full JDK UTF-8 decoding on synthetic input
-        shell: bash
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/cash-source-binding"
-          classes="$RUNNER_TEMP/binding-utf8-classes"
-          mkdir -p "$classes"
-          javac -d "$classes" compose/client-operations/perf/diagnosis/CashWriteSetUtf8Window.java
-          printf 'input_bytes\tdecoder\tmedian_thread_allocated_bytes\tmedian_elapsed_ns\n' > "$out/utf8-window.tsv"
-          java -Xmx64m -cp "$classes" CashWriteSetUtf8Window >> "$out/utf8-window.tsv"
-      - name: Observe one installed 3000-row confirmation
+      - name: Compare cloned 3000-row confirmations in both orders
         shell: bash
         run: |
           set -euo pipefail
@@ -79,12 +113,12 @@ jobs:
           parent=$(sudo mktemp -d /sys/fs/cgroup/ft-perf-XXXXXX)
           printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
           sudo chown "$(id -u):$(id -g)" "$parent"
-          export FT_PERF_CGROUP_PARENT="$parent" FT_PERF_CGROUP_SUDO=1 FT_PERF_TRACE_CASH_SOURCES=1
+          export FT_PERF_CGROUP_PARENT="$parent" FT_PERF_CGROUP_SUDO=1 FT_PERF_CONFIRM_PG_VERSION=170012
+          export FT_PERF_CONFIRM_COMPARE='New transactions and components versus row-by-row writers; source bindings batched in both arms'
           out="$RUNNER_TEMP/binding-build"
-          backend=compose/backend/build/install/backend/bin/backend
           node compose/client-operations/perf/diagnosis/compare-cash-source-binding-write.mjs \
-            "$backend" "$backend" "$out/cli/node_modules/.bin/ft" \
-            "$RUNNER_TEMP/cash-source-binding/source-phases.json"
+            "$out/candidate/bin/backend" compose/backend/build/install/backend/bin/backend "$out/cli/node_modules/.bin/ft" \
+            "$RUNNER_TEMP/cash-source-binding/installed-source-writers.json"
       - name: Save scalars only
         if: always()
         uses: actions/upload-artifact@v4
