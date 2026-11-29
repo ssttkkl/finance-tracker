@@ -10,8 +10,9 @@ import com.finance.tracker.business.domain.validateCashWriteSetEntryResults
 internal class CashImportEntryTiming(private val stage: (String, Long) -> Unit) {
     fun elapsed(name: String, nanos: Long) = stage(name, nanos / 1_000_000)
 
-    fun insertCounts(parents: Int, members: Int) {
-        serverDiagnosticLog.info("cash_import_entry_inserts parents={} members={}", parents, members)
+    fun insertCounts(parents: Int, members: Int, parentStatements: Int, memberStatements: Int) {
+        serverDiagnosticLog.info("cash_import_entry_inserts parents={} members={} parent_statements={} member_statements={}",
+            parents, members, parentStatements, memberStatements)
     }
 }
 
@@ -99,7 +100,7 @@ internal fun finishCashImportWriteSetEntries(context:CashSqlContext,changes:Cash
     if(declared!=actual) invalid()
     if(expected.entries.isEmpty()) return CashImportWriteSetEntryResult(null, 0)
     traceCashImportEntry(timing, "entry_reconcile") {
-        context.entries.reconcile(actualProjections, timing)
+        context.entries.reconcile(actualProjections, timing, batchFreshInPostgres = true)
     }
     var updatedEntries = 0
     for(row in expected.entries) {

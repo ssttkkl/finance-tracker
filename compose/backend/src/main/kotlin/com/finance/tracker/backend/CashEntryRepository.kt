@@ -2,7 +2,9 @@ package com.finance.tracker.backend
 
 import java.sql.Connection
 import com.finance.tracker.backend.persistence.generated.tables.references.*
+import org.jooq.Field
 import org.jooq.Record
+import org.jooq.Table
 import org.jooq.impl.DSL
 import java.util.UUID
 import kotlinx.serialization.json.*
@@ -233,17 +235,92 @@ internal class CashEntryRepository(private val connection:Connection,private val
         }
         return result
     }
-    private fun insert(e: CashEntry) {
-        connection.markLedgerChanged(workspace)
-        val table = CASH_ENTRIES
-        check(sql.insertInto(table).set(table.ID, e.id).set(table.WORKSPACE_ID, workspace).set(table.ROOT_TRANSACTION_ID, e.rootTransactionId)
-            .set(table.IDENTITY_TRANSACTION_ID, e.identityTransactionId).set(table.REVISION, 1L).set(table.CATEGORY_ID, e.values["category_id"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content)
-            .set(table.NOTE, e.values.getValue("note").jsonPrimitive.content).set(table.COUNTERPARTY, e.values.getValue("counterparty").jsonPrimitive.content)
-            .set(table.COUNTERPARTY_ACCOUNT, e.values.getValue("counterparty_account").jsonPrimitive.content)
-            .set(table.COUNTERPARTY_ACCOUNT_ATTRS, e.values.getValue("counterparty_account_attrs"))
-            .set(table.MANUAL_FIELDS, JsonArray(e.manualFields.map(::JsonPrimitive))).setNull(table.SPLIT_INHERIT).execute() == 1)
-        entries[e.id] = e; savedEntries[e.id] = e.copy(); knownEntries[e.id] = e
+    private fun entryInsertFields(entry: CashEntry): Map<Field<*>, Any?> = with(CASH_ENTRIES) {
+        linkedMapOf(
+            ID to entry.id,
+            WORKSPACE_ID to workspace,
+            ROOT_TRANSACTION_ID to entry.rootTransactionId,
+            IDENTITY_TRANSACTION_ID to entry.identityTransactionId,
+            REVISION to 1L,
+            CATEGORY_ID to entry.values["category_id"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content,
+            NOTE to entry.values.getValue("note").jsonPrimitive.content,
+            COUNTERPARTY to entry.values.getValue("counterparty").jsonPrimitive.content,
+            COUNTERPARTY_ACCOUNT to entry.values.getValue("counterparty_account").jsonPrimitive.content,
+            COUNTERPARTY_ACCOUNT_ATTRS to entry.values.getValue("counterparty_account_attrs"),
+            MANUAL_FIELDS to JsonArray(entry.manualFields.map(::JsonPrimitive)),
+            SPLIT_INHERIT to null,
+        )
     }
+
+    private fun memberInsertFields(member: CashEntryMember): Map<Field<*>, Any?> = with(CASH_ENTRY_MEMBERS) {
+        linkedMapOf(
+            WORKSPACE_ID to workspace,
+            TRANSACTION_ID to member.transactionId,
+            ENTRY_ID to member.entryId,
+            STANDALONE_VALUES to member.standaloneValues,
+            STANDALONE_MANUAL_FIELDS to JsonArray(member.standaloneManualFields.map(::JsonPrimitive)),
+        )
+    }
+
+    private fun rememberEntryInsert(entry: CashEntry) {
+        entries[entry.id] = entry
+        savedEntries[entry.id] = entry.copy()
+        knownEntries[entry.id] = entry
+    }
+
+    private fun rememberMemberInsert(member: CashEntryMember) {
+        savedMembers[member.transactionId] = member.copy()
+    }
+
+    private fun <T> insertReconciledRows(table: Table<*>, rows: List<T>, batch: Boolean,
+        fields: (T) -> Map<Field<*>, Any?>, remember: (T) -> Unit): Int {
+        if (!batch || rows.size < 2) {
+            for (row in rows) {
+                connection.markLedgerChanged(workspace)
+                check(sql.insertInto(table).set(fields(row)).execute() == 1)
+                remember(row)
+            }
+            return rows.size
+        }
+
+        val maximumRows = 64
+        val maximumBytes = 512 * 1024
+        val pending = ArrayList<Pair<T, Map<Field<*>, Any?>>>(maximumRows)
+        var pendingBytes = 0L
+        var statements = 0
+        fun flushPending() {
+            if (pending.isEmpty()) return
+            connection.markLedgerChanged(workspace)
+            val first = pending.first().second
+            val affected = if (pending.size == 1) sql.insertInto(table).set(first).execute() else {
+                val insert = sql.insertInto(table, first.keys)
+                for ((_, values) in pending) insert.values(values.values)
+                insert.execute()
+            }
+            check(affected == pending.size)
+            statements++
+            for ((row, _) in pending) remember(row)
+            pending.clear()
+            pendingBytes = 0L
+        }
+
+        for (row in rows) {
+            val values = try {
+                fields(row)
+            } catch (failure: RuntimeException) {
+                flushPending()
+                throw failure
+            }
+            val bytes = cashSourceInsertWeight(values)
+            if (pending.size == maximumRows || pendingBytes + bytes > maximumBytes) flushPending()
+            pending.add(row to values)
+            pendingBytes += bytes
+            if (bytes > maximumBytes) flushPending()
+        }
+        flushPending()
+        return statements
+    }
+
     private val entryEdits = com.finance.tracker.business.domain.CashEntryEditRules(CashRecordPolicy)
     fun patch(identifier:Long,patch:Any?,expectedRevision:Long?):CashEntry {
         val entry=current(identifier) ?: throw CashPolicyError("entry_changed",emptyList())
@@ -342,26 +419,22 @@ internal class CashEntryRepository(private val connection:Connection,private val
             .andNotExists(DSL.selectOne().from(member).where(member.WORKSPACE_ID.eq(workspace)).and(member.ENTRY_ID.eq(id))).execute()
         if (count == 1) { entries.remove(id); savedEntries.remove(id) }
     }
-    fun reconcile(projections:List<CashProjection>, timing: CashImportEntryTiming? = null):Map<String,CashEntry> {
+    fun reconcile(projections:List<CashProjection>, timing: CashImportEntryTiming? = null,
+        batchFreshInPostgres: Boolean = false):Map<String,CashEntry> {
         val ids=projections.flatMap {it.storedMemberIds()}.toSet();val (ms,es)=forTransactions(ids);val source=sources(ids)
         val reconciled = com.finance.tracker.business.domain.CashEntryReconciliationRules<java.math.BigInteger, Long>(
             { it.storedCashId() }, { it.longValueExact() }, nextEntryId,
             { member -> members[member.transactionId] = member; knownMembers[member.transactionId] = member }
         ).reconcile(projections, ms, es, source)
         val fresh = reconciled.newEntries; val freshMembers = reconciled.newMembers
-        timing?.insertCounts(fresh.size, freshMembers.size)
-        traceCashImportEntry(timing, "entry_fresh_parents") {
-            fresh.forEach(::insert)
+        val batch = batchFreshInPostgres && !sqlite
+        val parentStatements = traceCashImportEntry(timing, "entry_fresh_parents") {
+            insertReconciledRows(CASH_ENTRIES, fresh, batch, ::entryInsertFields, ::rememberEntryInsert)
         }
-        traceCashImportEntry(timing, "entry_fresh_members") {
-            for(m in freshMembers) {
-                connection.markLedgerChanged(workspace)
-                val table = CASH_ENTRY_MEMBERS
-                check(sql.insertInto(table).set(table.WORKSPACE_ID, workspace).set(table.TRANSACTION_ID, m.transactionId).set(table.ENTRY_ID, m.entryId)
-                    .set(table.STANDALONE_VALUES, m.standaloneValues).set(table.STANDALONE_MANUAL_FIELDS, JsonArray(m.standaloneManualFields.map(::JsonPrimitive))).execute() == 1)
-                savedMembers[m.transactionId] = m.copy()
-            }
+        val memberStatements = traceCashImportEntry(timing, "entry_fresh_members") {
+            insertReconciledRows(CASH_ENTRY_MEMBERS, freshMembers, batch, ::memberInsertFields, ::rememberMemberInsert)
         }
+        timing?.insertCounts(fresh.size, freshMembers.size, parentStatements, memberStatements)
         flush();es.values.forEach {it.splitInherit=null};flush()
         for (id in es.keys-reconciled.entriesByProjection.values.map {it.id}.toSet()) deleteEmptyEntry(id)
         return reconciled.entriesByProjection

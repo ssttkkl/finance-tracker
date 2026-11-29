@@ -18,7 +18,8 @@ import { createServiceMemory } from '../service-memory.mjs';
 
 const [baseline, candidate, ft, destination] = process.argv.slice(2).map(value => resolve(value));
 const sourcesOnly = process.env.FT_PERF_TRACE_CASH_SOURCES === '1';
-const entriesOnly = process.env.FT_PERF_TRACE_CASH_ENTRIES === '1';
+const traceEntries = process.env.FT_PERF_TRACE_CASH_ENTRIES === '1';
+const entriesOnly = traceEntries && !process.env.FT_PERF_CONFIRM_COMPARE;
 const admin = new URL(process.env.FT_PERF_PG_ADMIN_URL);
 assert.equal(admin.hostname, '127.0.0.1');
 assert.equal(admin.pathname, '/postgres');
@@ -228,12 +229,19 @@ try {
             assert.ok(stages.sources_parent_writer >= 0);
             assert.ok(stages.sources_component_writer >= 0);
         }
-        if (entriesOnly) {
-            const inserted = [...log.matchAll(/cash_import_entry_inserts parents=(\d+) members=(\d+)/g)];
+        if (traceEntries) {
+            const inserted = [...log.matchAll(/cash_import_entry_inserts parents=(\d+) members=(\d+)(?: parent_statements=(\d+) member_statements=(\d+))?/g)];
             assert.equal(inserted.length, 1);
             assert.equal(Number(inserted[0][1]), counts.entries);
             assert.equal(Number(inserted[0][2]), counts.members);
-            sample.freshInsertStatements = { parents: counts.entries, members: counts.members };
+            const parentStatements = Number(inserted[0][3] ?? inserted[0][1]);
+            const memberStatements = Number(inserted[0][4] ?? inserted[0][2]);
+            if (!entriesOnly) {
+                const expectedStatements = arm === 'candidate' ? Math.ceil(counts.entries / 64) : counts.entries;
+                assert.equal(parentStatements, expectedStatements);
+                assert.equal(memberStatements, expectedStatements);
+            }
+            sample.freshInsertStatements = { parents: parentStatements, members: memberStatements };
             for (const stage of ['entry_projection_closure', 'entry_fresh_parents', 'entry_fresh_members',
                 'entry_reconcile', 'entry_final_facts', 'entry_final_binding_facts', 'entry_result_validation']) {
                 assert.ok(Number.isSafeInteger(stages[stage]) && stages[stage] >= 0, `Missing entry stage ${stage}`);
