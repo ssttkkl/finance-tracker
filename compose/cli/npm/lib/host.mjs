@@ -239,7 +239,9 @@ export function traceCashPhase(phase, count = null) {
     const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
     const io = process.platform === 'linux' ? readFileSync('/proc/self/io', 'utf8') : '';
     const physicalReadBytes = Number(/^read_bytes: ([0-9]+)$/m.exec(io)?.[1] ?? NaN);
-    appendFileSync(destination, JSON.stringify({ phase, timeMs, rss, heapUsed, external, arrayBuffers, count, physicalReadBytes }) + '\n');
+    const { maxRSS, userCPUTime, systemCPUTime } = process.resourceUsage();
+    appendFileSync(destination, JSON.stringify({ phase, timeMs, rss, heapUsed, external, arrayBuffers, count, physicalReadBytes,
+        rssHighWaterBytes: maxRSS * 1024, userCPUTime, systemCPUTime }) + '\n');
     const snapshot = process.env.FT_DIAGNOSTIC_COLUMN_HEAP_DIR;
     if (snapshot && process.env.GITHUB_ACTIONS === 'true' && process.availableMemory() >= 2 * 1024 ** 3 &&
         (phase === 'diagnostic_column_block_before' || phase === 'diagnostic_column_block_loaded')) {

@@ -123,7 +123,7 @@ private suspend fun Suite.categoryDirectoryBenchmark(workspace: String) {
     if (!tracing) return
     check(takeDiagnosticInitialLedgerRows(ledger) == null)
     if (process.env.FT_DIAGNOSTIC_DETACHED_ROWS == "1") {
-        check(before.size == 4 && before.all { it.size == 5 && it[1] == 0 &&
+        check(before.size == 4 && before.all { it.size == 6 && it[1] == 0 &&
             it[2] > 0 && it[3] == 0 && it[4] in 1..64 })
     }
     val facts = snapshot.facts
