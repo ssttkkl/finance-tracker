@@ -163,7 +163,9 @@ private suspend fun <T> withHost(
     val http = if (releaseDuringRequests) ClientHttp { request ->
         store.withoutLedgerWriteLock(request.path == "/api/v1/auth/session") { transport.request(request) }
     } else transport
-    val operations = ClientSessionOperations(http, store, ::encodeUrlComponent, { Date().toISOString() })
+    val operations = ClientSessionOperations(http, store, ::encodeUrlComponent, { Date().toISOString() },
+        diagnosticLegacyCashRows = process.env.FT_DIAGNOSTIC_FORCE_LEGACY_CASH_ROWS == "1",
+        diagnosticSnapshotSample = ::traceCashPhase)
     var committed = false
     try {
         return action(operations, store).also { committed = true }
@@ -532,7 +534,9 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val parts = LedgerSnapshotSection.entries.map { section ->
             newLedgerSection(section.wireName, ledgerCacheSectionText(section, snapshot.facts))
         } + listOf<dynamic>(newLedgerSection(BINDING_ORDER_INDEX, ledgerCacheRows(sourceOrderBindings(snapshot.facts.cashSourceBindings))))
+        traceCashPhase("snapshot_format2_publish_start")
         return publishSections(slot, previous?.generation as String?, meta, parts, legacyStamp)
+            .also { traceCashPhase("snapshot_format2_publish_end") }
     }
 
     private fun validateLedgerChanges(workspace: String, base: String, remote: LedgerChangeVersionDto, patch: LedgerChangesDto) {
