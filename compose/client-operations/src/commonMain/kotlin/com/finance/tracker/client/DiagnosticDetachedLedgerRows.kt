@@ -77,10 +77,14 @@ internal class DetachedLedgerRows<T>(private val groups: List<DetachedLedgerGrou
 
     override fun get(index: Int): T {
         if (index !in indices) throw IndexOutOfBoundsException(index.toString())
-        val search = ends.binarySearch(index + 1)
-        val groupIndex = if (search >= 0) search else -search - 1
-        val start = if (groupIndex == 0) 0 else ends[groupIndex - 1]
-        return groups[groupIndex].rows[index - start]
+        var low = 0
+        var high = ends.lastIndex
+        while (low < high) {
+            val mid = low + (high - low) / 2
+            if (index < ends[mid]) high = mid else low = mid + 1
+        }
+        val start = if (low == 0) 0 else ends[low - 1]
+        return groups[low].rows[index - start]
     }
 
     fun initialText(): Sequence<String> = sequence {
