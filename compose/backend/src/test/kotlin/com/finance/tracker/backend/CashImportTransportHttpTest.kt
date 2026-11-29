@@ -258,6 +258,50 @@ class CashImportTransportHttpTest(private val backend: String) {
         }
     }
 
+    @Test fun frozenWriteSetBytesPersistAndReplayWithoutChangingRejectionOrder() = authenticated { db, ws, account, token ->
+        org.junit.Assume.assumeTrue("Asynchronous confirmation is validated on PostgreSQL", backend == "postgres")
+        val base = sequence(db, ws)
+        val body = json.encodeToString(CashWriteSetRequestDto(base.toString(), CASH_RULES_VERSION, changes(account, "合成 😀")))
+        val raw = body.encodeToByteArray()
+        val frozen = assertNotNull(cashWriteSetByteRanges(raw))
+        testApplication {
+            application { financeModule(db, clock = clock, runCashImportWorker = false) }
+            suspend fun submit(key: String, text: String) = client.post("/api/v1/cash-import/write-set?workspace_id=$ws") {
+                bearerAuth(token)
+                header("Idempotency-Key", key)
+                contentType(ContentType.Application.Json)
+                setBody(text)
+            }
+            val key = "async-frozen-byte-ranges"
+            assertEquals(202, submit(key, body).status.value)
+            db.read { connection ->
+                val jobs = CASH_IMPORT_CONFIRMATIONS
+                val queued = connection.jooq(db.sqlite).select(jobs.PAYLOAD, jobs.REQUEST_DIGEST).from(jobs)
+                    .where(jobs.WORKSPACE_ID.eq(ws).and(jobs.OPERATION_KEY.eq(key))).fetchSingle()
+                assertContentEquals(raw, queued.value1()!!.encodeToByteArray())
+                assertEquals(frozen.requestDigest, queued.value2())
+            }
+            val service = CashImportConfirmationService(db, CashImportWriteSetSubmissionService(db, now = clock), clock)
+            val unpaired = body.replace("\"issue_resolutions\":[]", """"issue_resolutions":[{"note":"\uD800"}]""")
+            val malformed = unpaired.replace("\"entry_split_choices\":[]", """"entry_split_choices":[{"late":[1 2]}]""")
+            for ((text, code) in listOf(malformed to "import_payload_invalid", unpaired to "write_set_payload_invalid")) {
+                val rejected = submit("async-frozen-invalid", text)
+                assertEquals(422, rejected.status.value)
+                assertEquals(code, Json.parseToJsonElement(rejected.bodyAsText())
+                    .jsonObject.getValue("error").jsonObject.getValue("code").jsonPrimitive.content)
+                assertFailsWith<CashImportConfirmationMissing> { service.status(token, ws, "async-frozen-invalid") }
+            }
+            service.workOnce()
+            val committed = service.status(token, ws, key)
+            assertEquals(CashImportConfirmationStatus.COMMITTED, committed.status)
+            val replay = submit(key, " " + body)
+            assertEquals(200, replay.status.value)
+            assertEquals(committed.receiptId,
+                Json.parseToJsonElement(replay.bodyAsText()).jsonObject.getValue("receipt_id").jsonPrimitive.content)
+            assertEquals(base + 1, sequence(db, ws))
+        }
+    }
+
     @Test fun expiredClaimCannotReplaceAnExecutingPostgresTransaction() = authenticated { db, ws, account, token ->
         org.junit.Assume.assumeTrue("Asynchronous confirmation is validated on PostgreSQL", backend == "postgres")
         val base = sequence(db, ws)

@@ -42,8 +42,8 @@ internal fun categoryDeleteRequest(source:PythonJsonText):DecodedPythonJson=Pyth
 internal fun strictCashJsonRequest(source:PythonJsonText):DecodedPythonJson=PythonJsonInput(source.text,source.rawSurrogates,
     rejectDuplicateKeys=true,rejectNonFiniteNumbers=true,maxDepth=128).decode()
 
-internal fun exactCashWriteSetJson(text: CharSequence): JsonElement = PythonJsonInput(text,
-    rejectDuplicateKeys = true, rejectNonFiniteNumbers = true, maxDepth = 128, preserveNumberLexemes = true).decode().value
+internal fun exactCashWriteSetJson(text: CharSequence, initialDepth: Int = 0): JsonElement = PythonJsonInput(text,
+    rejectDuplicateKeys = true, rejectNonFiniteNumbers = true, maxDepth = 128, preserveNumberLexemes = true).decode(initialDepth).value
 
 private val inputJsonLiterals = listOf(
     "null" to JsonNull, "true" to JsonPrimitive(true), "false" to JsonPrimitive(false),
@@ -74,8 +74,8 @@ private class PythonJsonInput(private val text:CharSequence,private val rawSurro
         throw CategoryFailure("$message: line $line column $column (char $position)")
     }
     private fun whitespace() {while(cursor<text.length && text[cursor] in " \t\r\n") cursor++}
-    fun decode():DecodedPythonJson {
-        whitespace();val result=value(0);whitespace()
+    fun decode(initialDepth: Int = 0):DecodedPythonJson {
+        whitespace();val result=value(initialDepth);whitespace()
         if(cursor!=text.length) failure("Extra data")
         return DecodedPythonJson(result,representations,rawSurrogatePositions)
     }
