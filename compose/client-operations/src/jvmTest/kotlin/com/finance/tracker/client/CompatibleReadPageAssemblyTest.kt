@@ -19,7 +19,9 @@ class CompatibleReadPageAssemblyTest {
         val packer = DetachedCoverage()
         val compact = old.map(packer::pack)
         packer.finish()
+        packer.finish()
         assertSame(old.last(), compact.last())
+        assertFailsWith<IllegalStateException> { packer.pack(old.first()) }
         for ((expected, actual) in old.zip(compact)) {
             assertEquals(expected, actual)
             assertEquals(actual, expected)
@@ -38,6 +40,23 @@ class CompatibleReadPageAssemblyTest {
         while (consumed.hasNext()) consumed.next()
         assertFailsWith<NoSuchElementException> { consumed.next() }
         assertFailsWith<SerializationException> { Json.parseToJsonElement("{") }
+    }
+
+    @Test
+    fun wideCoverageUsesTheOriginalValueWithoutHoldingOtherGroupsOpen() {
+        val manyKeys = JsonObject((1..17).associate { "key$it" to JsonPrimitive(it) })
+        val wideLeaf = JsonObject(mapOf("wide" to JsonPrimitive("界😀".repeat(100_000))))
+        val manyElements = JsonArray(List(80_000) { JsonNull })
+        val normal = JsonObject(mapOf("text" to JsonPrimitive("界".repeat(15_000))))
+        val packer = DetachedCoverage()
+        val repeated = List(20) { packer.pack(normal) }
+        val fallback = listOf(manyKeys, wideLeaf, manyElements)
+        val unpacked = fallback.map(packer::pack)
+        val ordinaryAfterFallback = packer.pack(normal)
+        packer.finish()
+        for ((expected, actual) in fallback.zip(unpacked)) assertSame(expected, actual)
+        for (item in repeated) assertEquals(normal, item)
+        assertEquals(normal, ordinaryAfterFallback)
     }
 
     @Test
@@ -80,7 +99,8 @@ class CompatibleReadPageAssemblyTest {
                     else -> error("Unexpected route")
                 }
             }
-            val client = ClientSessionOperations(transport, cache, { it }, { "2026-11-27T01:00:00Z" })
+            val client = ClientSessionOperations(transport, cache, { it }, { "2026-11-27T01:00:00Z" },
+                diagnosticPackDefaultCoverage = true)
             var publications = 0
             suspend fun read() = client.withCashLedgerRefresh(workspace.id) { refresh ->
                 refresh.fullRead(true, mode == "restored") { session, generation, ledger, epoch ->

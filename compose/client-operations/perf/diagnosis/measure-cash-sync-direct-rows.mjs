@@ -109,7 +109,7 @@ async function run(ctx,args,label,input,allowed=null,trace=null) {
     if (trace !== null) env.FT_DIAGNOSTIC_CASH_PHASES = trace;
     env.FT_DIAGNOSTIC_FORCE_LEGACY_CASH_ROWS = '0';
     env.FT_DIAGNOSTIC_PACK_CASH_COVERAGE = ctx.mode === 'compact' ? '1' : '0';
-    if (trace !== null && (label === 'first' || label === 'refresh'))
+    if (trace !== null)
         env.FT_DIAGNOSTIC_CLOSED_SNAPSHOT = trace + '.digest';
     const result = await new Promise((resolve,reject)=>{
         const child=execFile('/usr/bin/time',['-f','%M','-o',measurementFile,ctx.cli ?? cli,...args,'--json'],
@@ -190,7 +190,7 @@ const reportPage = value => ({items:value.page.items.length,months:value.page.mo
     cursorPresent:!!value.page.next_cursor,pageDigest:sha(JSON.stringify(value.page))});
 const defaultArgs = ['cash','list','--limit','20'];
 
-async function observe(initial, stage, mode, traced) {
+async function observe(initial, stage, mode, traced, expectedCompactRows = 6912) {
     const ctx = { ...copyCache(initial, stage + '-' + mode), mode };
     const traceFile = traced ? join(ctx.state, 'snapshot-phase.jsonl') : null;
     const { result, sample } = await run(ctx, defaultArgs, stage, undefined, null, traceFile);
@@ -214,7 +214,7 @@ async function observe(initial, stage, mode, traced) {
         assert.equal(phases.filter(entry => entry.phase === 'snapshot_detached_complete').at(-1).count, 6912);
         const compactRows = phases.filter(entry => entry.phase === 'snapshot_compact_binding_rows')
             .reduce((total, entry) => total + entry.count, 0);
-        assert.equal(compactRows, mode === 'compact' ? 6912 : 0);
+        assert.equal(compactRows, mode === 'compact' ? expectedCompactRows : 0);
         assert.equal(phases.filter(entry => entry.phase === phase).length, kinds.filter(x => x === 'snapshotPage').length);
         assert.ok(phases.every(entry => entry.phase !== 'snapshot_direct_fallback'));
         assert.equal(phases.filter(entry => entry.phase === 'snapshot_format2_publish_end').length, 1);
@@ -268,6 +268,16 @@ try {
     assert.equal(offline.result.offline, true);
     assert.deepEqual(offline.result.page, next.result.page);
     data.offline = offline.sample;
+    next.ctx.network.offline = false;
+    sql(ctx, ['-c', "BEGIN; UPDATE cash_source_bindings SET coverage=json_build_object('start','2025-12-31T16:00:00Z'," +
+        "'end','2026-12-31T16:00:00Z','complete',true,'evidence',repeat('界',1600000)) " +
+        "WHERE id=(SELECT min(id) FROM cash_source_bindings WHERE workspace_id='" + ctx.workspace + "'); " +
+        "UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id='" + ctx.workspace + "'; COMMIT"]);
+    const wideDirect = await observe(firstInput, 'fragmented-coverage', 'direct', true);
+    const wideCompact = await observe(firstInput, 'fragmented-coverage', 'compact', true, 6911);
+    assert.deepEqual(wideCompact.result.page, wideDirect.result.page);
+    assert.equal(wideCompact.cached.canonicalSnapshot, wideDirect.cached.canonicalSnapshot);
+    data.wide = { complete: true, sha: wideCompact.cached.canonicalSnapshot };
     data.complete = true;
     save();
 } finally {

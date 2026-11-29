@@ -8,19 +8,29 @@ private const val STRING = 1
 private const val LITERAL = 2
 private const val OBJECT = 3
 private const val ARRAY = 4
+private const val GROUP_LOGICAL_BYTES = 256 * 1024
+private const val MAX_OBJECT_KEYS = 16
 
 private class CoverageBuilder {
     private val text = StringBuilder()
     private val nodes = mutableListOf<Int>()
     private val children = mutableListOf<Int>()
 
+    private fun requireRoom(textUnits: Int = 0, slots: Int = 0) {
+        val remaining = GROUP_LOGICAL_BYTES - 2 * text.length - 4 * (nodes.size + children.size)
+        if (textUnits > remaining / 2 || slots > (remaining - 2 * textUnits) / 4)
+            throw CoverageUnrepresentable()
+    }
+
     private fun node(tag: Int, start: Int, size: Int): Int {
+        requireRoom(slots = 3)
         val id = nodes.size
         nodes.add(tag); nodes.add(start); nodes.add(size)
         return id
     }
 
     private fun addText(tag: Int, value: String): Int {
+        requireRoom(value.length, 3)
         val id = node(tag, text.length, value.length)
         text.append(value)
         return id
@@ -30,7 +40,7 @@ private class CoverageBuilder {
         val textSize = text.length
         val nodeSize = nodes.size
         val edgeSize = children.size
-        return try { append(value, 0) } catch (_: CoverageTooDeep) {
+        return try { append(value, 0) } catch (_: CoverageUnrepresentable) {
             text.setLength(textSize)
             nodes.subList(nodeSize, nodes.size).clear()
             children.subList(edgeSize, children.size).clear()
@@ -39,29 +49,32 @@ private class CoverageBuilder {
     }
 
     private fun append(value: JsonElement, depth: Int): Int {
-        if (depth > 96) throw CoverageTooDeep()
+        if (depth > 96) throw CoverageUnrepresentable()
         return when (value) {
-        JsonNull -> node(NULL, 0, 0)
-        is JsonPrimitive -> addText(if (value.isString) STRING else LITERAL, value.content)
-        is JsonObject -> {
-            val start = children.size
-            repeat(value.size * 2) { children.add(0) }
-            val id = node(OBJECT, start, value.size)
-            value.entries.forEachIndexed { index, entry ->
-                children[start + index * 2] = addText(STRING, entry.key)
-                children[start + index * 2 + 1] = append(entry.value, depth + 1)
+            JsonNull -> node(NULL, 0, 0)
+            is JsonPrimitive -> addText(if (value.isString) STRING else LITERAL, value.content)
+            is JsonObject -> {
+                if (value.size > MAX_OBJECT_KEYS) throw CoverageUnrepresentable()
+                requireRoom(slots = 2 * value.size + 3)
+                val start = children.size
+                repeat(value.size * 2) { children.add(0) }
+                val id = node(OBJECT, start, value.size)
+                value.entries.forEachIndexed { index, entry ->
+                    children[start + index * 2] = addText(STRING, entry.key)
+                    children[start + index * 2 + 1] = append(entry.value, depth + 1)
+                }
+                id
             }
-            id
+            is JsonArray -> {
+                if (value.size > GROUP_LOGICAL_BYTES / 4) throw CoverageUnrepresentable()
+                requireRoom(slots = value.size + 3)
+                val start = children.size
+                repeat(value.size) { children.add(0) }
+                val id = node(ARRAY, start, value.size)
+                value.forEachIndexed { index, element -> children[start + index] = append(element, depth + 1) }
+                id
+            }
         }
-        is JsonArray -> {
-            val start = children.size
-            repeat(value.size) { children.add(0) }
-            val id = node(ARRAY, start, value.size)
-            value.forEachIndexed { index, element -> children[start + index] = append(element, depth + 1) }
-            id
-        }
-    }
-
     }
 
     fun finish(): CoverageTape = CoverageTape(text.toString(), nodes.toIntArray(), children.toIntArray())
@@ -119,7 +132,7 @@ private class CoverageTape(private val text: String, private val nodes: IntArray
 }
 
 
-private class CoverageTooDeep : RuntimeException()
+private class CoverageUnrepresentable : RuntimeException()
 
 internal class DetachedCoverage {
     private class Group {
@@ -135,11 +148,24 @@ internal class DetachedCoverage {
 
     private var group = Group()
     private var count = 0
+    private var finished = false
+
+    private fun rotate() {
+        group.freeze()
+        group = Group()
+        count = 0
+    }
 
     fun pack(value: JsonElement): JsonElement {
+        check(!finished)
         if (value !is JsonObject && value !is JsonArray) return value
+        var packed = checkNotNull(group.builder).tryAppend(value)
+        if (packed == null && count != 0) {
+            rotate()
+            packed = checkNotNull(group.builder).tryAppend(value)
+        }
+        val ordinal = packed ?: return value
         val current = group
-        val ordinal = checkNotNull(current.builder).tryAppend(value) ?: return value
         val rootSize = when (value) {
             is JsonObject -> value.size
             is JsonArray -> value.size
@@ -159,13 +185,13 @@ internal class DetachedCoverage {
             })
             else -> value
         }
-        if (++count == 256) {
-            current.freeze()
-            group = Group()
-            count = 0
-        }
+        if (++count == 256) rotate()
         return wrapped
     }
 
-    fun finish() { group.freeze() }
+    fun finish() {
+        if (finished) return
+        group.freeze()
+        finished = true
+    }
 }
