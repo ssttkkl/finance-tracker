@@ -18,15 +18,14 @@ internal class CashProjectionSourceRepository(private val context:CashSqlContext
     fun confirmedTransactionClosure(ids:Set<Long>,inputIsComponents:Boolean=false):Set<Long> = relationReads.confirmedClosure(if(inputIsComponents) parentIdsForComponents(ids) else ids)
     fun relationContext(ids:Set<Long>,decisionGroups:List<String> = emptyList())=relationReads.readContext(ids,decisionGroups)
     fun readSourcesForFacts(ids: Set<Long>?, inputIsComponents: Boolean = false): CashProjectionSources =
-        readSourcesForFacts(ids, inputIsComponents, readImportContext = null)
+        readSourcesForFacts(ids, inputIsComponents, afterImportWrite = false)
 
-    fun readConfirmedImportSources(seeds: Set<Long>, previousParentCount: Int): CashProjectionSources =
-        relationReads.withConfirmedImportClosure(seeds, previousParentCount) { closure, readImportContext ->
-            readSourcesForFacts(closure, inputIsComponents = false, readImportContext = readImportContext)
-        }
+    fun readConfirmedImportSources(seeds: Set<Long>, previousParentCount: Int): CashProjectionSources {
+        val closure = relationReads.confirmedImportClosure(seeds, previousParentCount)
+        return readSourcesForFacts(closure, inputIsComponents = false, afterImportWrite = true)
+    }
 
-    private fun readSourcesForFacts(ids: Set<Long>?, inputIsComponents: Boolean,
-        readImportContext: ((Set<Long>) -> CashRelationSqlContext)?): CashProjectionSources {
+    private fun readSourcesForFacts(ids: Set<Long>?, inputIsComponents: Boolean, afterImportWrite: Boolean): CashProjectionSources {
         context.requireActive();if(ids!=null && ids.isEmpty()) return CashProjectionSources(emptyList(),emptyList())
         context.entries.flush()
         val requested=if(ids!=null && inputIsComponents) parentIdsForComponents(ids) else ids
@@ -36,8 +35,8 @@ internal class CashProjectionSourceRepository(private val context:CashSqlContext
         val facts=rows.map {it.projection(it.id in attention,stableSourceKey=sourceKeys[it.id].orEmpty())}
         val related=graphRows.filter {it.active && it.state=="confirmed"}.flatMap {listOfNotNull(it.primary,it.secondary)}.toSet()
         val relations=if(related.isEmpty()) emptyList() else {
-            val graphContext = if (readImportContext != null && identifiers.containsAll(related))
-                readImportContext(related) else relationContext(related)
+            val graphContext = if (afterImportWrite && identifiers.containsAll(related))
+                relationReads.readConfirmedImportContext(related) else relationContext(related)
             if(!identifiers.containsAll(graphContext.transactionIds)) throw CashProjectionDomainFailure("projection.incomplete")
             try {buildCashRelationGraph(graphContext.facts,graphContext.components,graphContext.relations,graphContext.fundingComponentIds).projections.flatMap {it.relations}.sortedBy {it.id}}
             catch(_:CashRelationFailure) {throw CashProjectionDomainFailure("projection.invalid_relation")}

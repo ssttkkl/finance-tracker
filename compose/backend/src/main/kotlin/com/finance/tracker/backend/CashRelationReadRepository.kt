@@ -104,28 +104,21 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
         for(row in relations) if(row.active && row.state=="draft") {if(row.primary in ids) pending+=row.primary;row.secondary?.takeIf {it in ids}?.let(pending::add)}
     }
     fun readContext(ids: Set<Long>, decisionGroups: List<String> = emptyList()): CashRelationSqlContext =
-        readContext(ids, decisionGroups, importWriteFence = null)
+        readContext(ids, decisionGroups, afterImportWrite = false)
 
-    fun <T> withConfirmedImportClosure(ids: Set<Long>, previousParentCount: Int,
-        read: (Set<Long>, (Set<Long>) -> CashRelationSqlContext) -> T): T {
+    fun readConfirmedImportContext(ids: Set<Long>): CashRelationSqlContext {
+        context.requireTransactionStamp()
+        return readContext(ids, emptyList(), afterImportWrite = true)
+    }
+
+    fun confirmedImportClosure(ids: Set<Long>, previousParentCount: Int): Set<Long> {
         context.requireTransactionStamp()
         val sorted = checked(ids)
-        val fence = lazy(LazyThreadSafetyMode.NONE) { !context.sqlite && ownsPostgresLedgerChangeHead() }
-        val fullScope = if (sorted.size > cashRelationClosureBatchSize &&
-            previousParentCount <= cashRelationClosureBatchSize && fence.value) readWorkspaceParentsForClosure(ids) else null
-        val closure = fullScope ?: confirmedClosureOfSorted(sorted)
-        val readerThread = Thread.currentThread()
-        var readOpen = true
-        (context.connection as CashSqlTransactionBoundary).cashOnSavepointRollback { readOpen = false }
-        return try {
-            read(closure) { seeds ->
-                check(Thread.currentThread() === readerThread && readOpen)
-                context.requireTransactionStamp()
-                readContext(seeds, emptyList(), importWriteFence = fence)
-            }
-        } finally {
-            readOpen = false
-        }
+        val fullScope = if (!context.sqlite && sorted.size > cashRelationClosureBatchSize &&
+            previousParentCount <= cashRelationClosureBatchSize && ownsPostgresLedgerChangeHead()) {
+            readWorkspaceParentsForClosure(ids)
+        } else null
+        return java.util.Collections.unmodifiableSet(fullScope ?: confirmedClosureOfSorted(sorted))
     }
 
     private fun readWorkspaceParentsForClosure(seeds: Set<Long>): Set<Long>? {
@@ -144,7 +137,7 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
             .and(head.INVALIDATED_XID.eq(xid)))
     }
 
-    private fun readContext(ids: Set<Long>, decisionGroups: List<String>, importWriteFence: Lazy<Boolean>?): CashRelationSqlContext {
+    private fun readContext(ids: Set<Long>, decisionGroups: List<String>, afterImportWrite: Boolean): CashRelationSqlContext {
         context.requireActive();checked(ids)
         val groups=decisionGroups.distinct().sortedWith(cashRelationStringOrder)
         if(groups.any {it.codePointCount(0,it.length) !in 1..128}) relationFailure("relation_data_invalid")
@@ -156,7 +149,8 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
         fun parentsFor(ids:Set<Long>)=ids.sorted().chunked(500).flatMap {readCashFactRows(context,it.toSet(),liveOnly=false,forContext=true)}.associateBy {it.id}
         val parents=parentsFor(wanted).toMutableMap()
         if(wanted!=parents.keys) relationFailure("relation_endpoint_incomplete")
-        val fixedPointRows = if (wanted.size > cashRelationClosureBatchSize && importWriteFence?.value == true) {
+        val fixedPointRows = if (afterImportWrite && !context.sqlite && wanted.size > cashRelationClosureBatchSize &&
+            ownsPostgresLedgerChangeHead()) {
             graphRowsForTransactions(wanted).takeIf { incident ->
                 incident.none { row ->
                     row.active && row.state == "confirmed" &&

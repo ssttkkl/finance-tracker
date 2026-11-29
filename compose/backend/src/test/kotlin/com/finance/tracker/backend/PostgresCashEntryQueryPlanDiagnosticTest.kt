@@ -341,7 +341,7 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
             val reader = CashRelationReadRepository(CashSqlContext(c, "target", false))
             val stage = "fixed_point/$name"
             val (result, wall) = capture.measure(stage) {
-                if (fixedPoint) reader.withConfirmedImportClosure(emptySet(), 0) { _, readContext -> readContext(input) }
+                if (fixedPoint) reader.readConfirmedImportContext(input)
                 else reader.readContext(input)
             }
             fun statements(suffix: String) = capture.observations.entries
@@ -491,7 +491,7 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
             val stage = "outer_scope/$name"
             val (result, wall) = capture.measure(stage) {
                 if (previous == null) reader.confirmedClosure(seeds)
-                else reader.withConfirmedImportClosure(seeds, previous) { closure, _ -> closure }
+                else reader.confirmedImportClosure(seeds, previous)
             }
             assertEquals(expected.sorted(), result.toList())
             fun queryTiming(suffix: String) = capture.observations["$stage/outer.$suffix"]?.positions.orEmpty()
@@ -544,17 +544,9 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
             val mark = c.setSavepoint()
             c.markLedgerChanged("target")
             measure(c, "small_existing_scope", requested, old.size, old.toSet(), 0, 1)
-            val reader = CashRelationReadRepository(CashSqlContext(c, "target", false))
-            val escaped = reader.withConfirmedImportClosure(requested, old.size) { _, readContext -> readContext }
-            assertFailsWith<IllegalStateException> { escaped(old.toSet()) }
-            reader.withConfirmedImportClosure(requested, old.size) { _, readContext ->
-                c.rollback(mark)
-                assertFailsWith<IllegalStateException> { readContext(old.toSet()) }
-            }
+            c.rollback(mark)
             c.releaseSavepoint(mark)
             measure(c, "scope_after_rollback", requested, old.size, old.toSet(), 2, 0)
-            report["expiredReadWindowRejected"] = JsonPrimitive(true)
-            persist()
         }
         database.read { c ->
             check(c.lockWorkspace(false, "target"))
@@ -568,17 +560,17 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
             val stage = "outer_scope/combined"
             val repository = CashRelationReadRepository(CashSqlContext(c, "target", false))
             val (combined, _) = capture.measure(stage) {
-                repository.withConfirmedImportClosure(all, old.size) { closure, readContext -> readContext(closure) }
+                repository.readConfirmedImportContext(repository.confirmedImportClosure(all, old.size))
             }
             assertEquals(all, combined.transactionIds)
             val heads = capture.observations.filterKeys { it.startsWith("$stage/") && it.endsWith(".head") }
                 .values.sumOf { it.positions.size }
-            assertEquals(1, heads)
+            assertEquals(2, heads)
             assertTrue(capture.observations.keys.none { it.startsWith("$stage/") && it.endsWith(".closure") })
             report["combinedHeadQueries"] = JsonPrimitive(heads)
             val invalid = assertFailsWith<CashRelationFailure> {
                 CashRelationReadRepository(CashSqlContext(c, "target", false))
-                    .withConfirmedImportClosure(all + 0L, old.size) { closure, _ -> closure }
+                    .confirmedImportClosure(all + 0L, old.size)
             }
             assertEquals("relation_data_invalid", invalid.code)
             DriverManager.getConnection(config.jdbcUrl, config.user, config.password).use { concurrent ->
@@ -593,6 +585,88 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
                 assertTrue(rejected.serverErrorMessage?.where?.contains("ledger_changes_barrier") == true)
             }
             report["blockedParentWriteInTrigger"] = JsonPrimitive(true)
+            persist()
+        }
+    }
+
+    @Test fun verifiesTheOuterAndInnerWriteFencesIndependently() {
+        val output = System.getenv("FT_PERF_OUTER_PLAN_REPORT")
+        assumeTrue("Dedicated relation diagnostic invocation required", output != null)
+        val base = URI(checkNotNull(System.getenv("FT_TEST_POSTGRES_URL")))
+        check(base.host == "127.0.0.1" && base.path == "/ft_entry_plan_114_test")
+        val uri = URI(base.scheme, base.userInfo, base.host, base.port, "/ft_entry_outer_test", null, null)
+        val config = databaseConnectionConfig(mapOf("FT_DATABASE_URL" to uri.toString()))
+        val capture = CashEntryPlanCapture()
+        val database = Database(config.jdbcUrl, config.user, config.password, capture::wrap)
+        database.bootstrapSchema()
+        database.validateSchema()
+        createWorkspace(database, "target")
+        val report = linkedMapOf<String, JsonElement>()
+        val samples = mutableListOf<JsonObject>()
+        fun persist() {
+            report["samples"] = JsonArray(samples.toList())
+            Files.writeString(Path.of(requireNotNull(output)), JsonObject(report.toMap()).toString())
+        }
+        fun times(stage: String, query: String) = capture.observations["$stage/$query"]?.positions.orEmpty()
+        database.read { c ->
+            check(c.lockWorkspace(false, "target"))
+            val all = seed(c, "target", 512, 250, 0)
+            val repository = CashRelationReadRepository(CashSqlContext(c, "target", false))
+            val expected = repository.readContext(all)
+            for (index in 0 until 8) {
+                val candidates = if (index % 2 == 0) listOf(false, true) else listOf(true, false)
+                for (useScopeProof in candidates) {
+                    val stage = "two_fences/$index/$useScopeProof"
+                    val (actual, window) = capture.measure(stage) {
+                        val selection = if (useScopeProof) repository.confirmedImportClosure(all, previousParentCount = 0)
+                            else repository.confirmedClosure(all)
+                        repository.readConfirmedImportContext(selection)
+                    }
+                    val outerCte = times(stage, "outer.closure").size
+                    val innerCte = times(stage, "related.closure").size
+                    val outerHead = times(stage, "outer.head")
+                    val innerHead = times(stage, "related.head")
+                    assertTrue(expected == actual, "independent proof changed the confirmed context")
+                    assertEquals(if (useScopeProof) 0 else 2, outerCte)
+                    assertEquals(0, innerCte)
+                    assertEquals(if (useScopeProof) 1 else 0, outerHead.size)
+                    assertEquals(1, innerHead.size)
+                    samples += buildJsonObject {
+                        put("sample", index + 1)
+                        put("outerOptimization", useScopeProof)
+                        put("wallNanos", window)
+                        put("outerCTE", outerCte)
+                        put("innerCTE", innerCte)
+                        put("outerHeadNanos", outerHead.sum())
+                        put("innerHeadNanos", innerHead.single())
+                    }
+                    persist()
+                }
+            }
+        }
+        val persisted = database.write { c ->
+            check(c.lockWorkspace(false, "target"))
+            seed(c, "target", 512, 250, 0)
+        }
+        database.read { c ->
+            check(c.lockWorkspace(false, "target"))
+            val repository = CashRelationReadRepository(CashSqlContext(c, "target", false))
+            val mark = c.setSavepoint()
+            c.markLedgerChanged("target")
+            // A small prior count only enables the experiment. All 512 stored IDs still have to be read.
+            val (selected, _) = capture.measure("two_fences/before_rollback") {
+                repository.confirmedImportClosure(persisted, previousParentCount = 0)
+            }
+            assertEquals(persisted.sorted(), selected.toList())
+            assertFailsWith<UnsupportedOperationException> { (selected as MutableSet<Long>).remove(selected.first()) }
+            assertEquals(1, times("two_fences/before_rollback", "outer.scope_parents").size)
+            c.rollback(mark)
+            c.releaseSavepoint(mark)
+            val (fresh, _) = capture.measure("two_fences/after_rollback") { repository.readConfirmedImportContext(selected) }
+            assertTrue(repository.readContext(selected) == fresh)
+            assertEquals(1, times("two_fences/after_rollback", "related.head").size)
+            assertEquals(2, times("two_fences/after_rollback", "related.closure").size)
+            report["originalInnerAfterRollback"] = JsonPrimitive(true)
             persist()
         }
     }

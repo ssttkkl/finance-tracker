@@ -499,7 +499,7 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
             fun read(c: Connection, wanted: Set<Long>, expectedQueries: Int, afterWrite: Boolean = true): CashRelationSqlContext {
                 val repository = CashRelationReadRepository(CashSqlContext(c, workspace, false))
                 val before = recursiveQueries()
-                val result = if (afterWrite) repository.withConfirmedImportClosure(emptySet(), 0) { _, readContext -> readContext(wanted) } else repository.readContext(wanted)
+                val result = if (afterWrite) repository.readConfirmedImportContext(wanted) else repository.readContext(wanted)
                 assertEquals(expectedQueries, recursiveQueries() - before)
                 return result
             }
@@ -521,7 +521,7 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
                 assertEquals(expected, read(c, closed, 2))
                 val repository = CashRelationReadRepository(CashSqlContext(c, workspace, false))
                 assertEquals("relation_endpoint_incomplete", assertFailsWith<CashRelationFailure> {
-                    repository.withConfirmedImportClosure(emptySet(), 0) { _, readContext -> readContext(closed + outside) }
+                    repository.readConfirmedImportContext(closed + outside)
                 }.code)
             }
             db.write { c ->

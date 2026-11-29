@@ -1,8 +1,8 @@
-name: Cash import complete workspace closure proof
+name: Cash import independent postwrite proof checks
 
 on:
   push:
-    branches: [perf/maximum-confirm-outer-fixed-point]
+    branches: [perf/maximum-confirm-outer-independent-fences]
 
 permissions:
   contents: read
@@ -33,7 +33,7 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - name: Compare the original closure and a bounded parent read
+      - name: Check both proofs in one PostgreSQL transaction
         shell: bash
         run: |
           set -euo pipefail
@@ -49,7 +49,7 @@ jobs:
           cd compose
           FT_PERF_OUTER_PLAN_REPORT="$report/outer.json" \
             ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
-            --tests '*PostgresCashEntryQueryPlanDiagnosticTest.comparesWholeWorkspaceClosureAgainstOriginalAtMaximumParentScale' \
+            --tests '*PostgresCashEntryQueryPlanDiagnosticTest.verifiesTheOuterAndInnerWriteFencesIndependently' \
             --tests '*CashImportWriteSetSubmissionTest.postgresConfirmedImportPreservesGroupsAcrossTheRelationBatchBoundary*'
           test -s "$report/outer.json"
       - name: Save scalar data and allowlisted plan node metrics
