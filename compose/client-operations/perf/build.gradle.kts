@@ -40,7 +40,7 @@ tasks.register<Sync>("stageBenchmark") {
     from("peak-rss.mjs")
     from("loopback-headers.mjs")
     from("regular-fixture.mjs")
-    from("diagnosis/regular-postgres-fixture.mjs") { into("diagnosis") }
+    from("regular-postgres-fixture.mjs")
     from("cli-fixture.mjs")
     into(layout.buildDirectory.dir("benchmark"))
 }

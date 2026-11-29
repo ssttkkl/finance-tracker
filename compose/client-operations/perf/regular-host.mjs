@@ -25,8 +25,8 @@ async function reservePort() {
 }
 
 export async function startRegularHost() {
-    const postgresFixture = process.env.FT_ORDINARY_TEST_PG;
-    const postgresSupport = postgresFixture && await import('./diagnosis/regular-postgres-fixture.mjs');
+    const postgresFixture = process.env.FT_TEST_POSTGRES_URL;
+    const postgresSupport = postgresFixture && await import('./regular-postgres-fixture.mjs');
     const postgresUrl = postgresSupport ? postgresSupport.postgresFixtureUrl(postgresFixture) : null;
     const root = mkdtempSync(join(tmpdir(), 'ft-operations-perf-'));
     const databasePath = join(root, 'ledger_test.db');

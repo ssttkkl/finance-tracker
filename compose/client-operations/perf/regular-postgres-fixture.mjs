@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { seed, seedDeletion } from '../regular-fixture.mjs';
+import { seed, seedDeletion } from './regular-fixture.mjs';
 
 const fixtureTables = [
     'users', 'workspaces', 'workspace_memberships', 'accounts', 'cash_category_states', 'cash_categories',
@@ -12,8 +12,9 @@ const identities = ['accounts', 'cash_transactions', 'cash_transaction_component
 
 export function postgresFixtureUrl(value) {
     const url = new URL(value);
-    assert(['postgres:', 'postgresql:'].includes(url.protocol) && /^\/[a-z][a-z0-9_]*_test$/.test(url.pathname),
-        'Ordinary PostgreSQL diagnostic requires an explicit dedicated _test database');
+    assert(url.protocol === 'postgresql:' && url.hostname === '127.0.0.1' &&
+        /^\/[a-z][a-z0-9_]*_test$/.test(url.pathname) && !url.search && !url.hash,
+        'The ordinary fixture requires a dedicated loopback PostgreSQL _test database');
     return url.href;
 }
 

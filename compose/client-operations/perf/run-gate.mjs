@@ -20,6 +20,7 @@ const lane = process.env.FT_PERF_ORDINARY_LANE ?? 'all';
 const scenarios = scenariosForJob(manifest, job, lane, true);
 const baseSha = process.env.FT_PERF_BASE_SHA;
 const ownedTemporary = [];
+const ownedOrdinaryDatabases = [];
 function temporaryDirectory(label) {
   const path = mkdtempSync(join(tmpdir(), label));
   const entry = { path };
@@ -135,18 +136,59 @@ function verifyFixture(first, second, cases) {
   }
 }
 
-function postgresUrl(phase) {
+function postgresUrl(phase, ownedDatabases) {
   if (!process.env.FT_PERF_PG_ADMIN_URL) {
     if (phase !== 'head') throw new Error('Repeat measurements need a PostgreSQL provisioner');
     return process.env.FT_TEST_POSTGRES_URL;
   }
   const admin = new URL(process.env.FT_PERF_PG_ADMIN_URL);
   if (admin.protocol !== 'postgresql:' || admin.hostname !== '127.0.0.1' || admin.pathname !== '/postgres' ||
-      !/^[a-z-]+$/.test(phase)) throw new Error('Expected a loopback PostgreSQL test provisioner');
+      !/^[a-z-]+$/.test(phase) || (ownedDatabases && (admin.search || admin.hash))) {
+    throw new Error('Expected a loopback PostgreSQL test provisioner');
+  }
   const database = `ft_perf_${phase.replaceAll('-', '_')}_${process.pid}_test`;
-  command('psql', [admin.toString(), '-v', 'ON_ERROR_STOP=1', '-c', `CREATE DATABASE "${database}"`]);
+  command('psql', ['-X', admin.toString(), '-v', 'ON_ERROR_STOP=1', '-c', `CREATE DATABASE "${database}"`]);
+  // Register only a successful CREATE. A collision or an explicitly supplied database never becomes ours.
+  ownedDatabases?.push({ admin: admin.toString(), database });
   admin.pathname = '/' + database;
   return admin.toString();
+}
+
+function ordinaryDatabase(phase, operationLane) {
+  const value = process.env.FT_PERF_PG_ADMIN_URL
+    ? postgresUrl(`${phase}-${operationLane}`, ownedOrdinaryDatabases)
+    : postgresUrl(phase);
+  if (!value) throw new Error('Set a fresh loopback PostgreSQL FT_TEST_POSTGRES_URL or configure FT_PERF_PG_ADMIN_URL');
+  const url = new URL(value);
+  if (url.protocol !== 'postgresql:' || url.hostname !== '127.0.0.1' ||
+      !/^\/[a-z][a-z0-9_]*_test$/.test(url.pathname) || url.search || url.hash) {
+    throw new Error('The ordinary performance gate requires a dedicated loopback PostgreSQL _test database');
+  }
+  const version = capture('psql', ['-XqAt', '--dbname', url.href, '-c', 'SHOW server_version_num']).trim();
+  if (!/^18[0-9]{4}$/.test(version) || (process.env.GITHUB_ACTIONS === 'true' && version !== '180006')) {
+    throw new Error('The ordinary performance gate requires PostgreSQL 18 (18.6 on GitHub Actions)');
+  }
+  writeReport(`${phase}-${operationLane}-backend.json`, {
+    backend: 'postgresql', serverVersionNum: Number(version), database: url.pathname.slice(1),
+    createdByGate: Boolean(process.env.FT_PERF_PG_ADMIN_URL),
+  });
+  return url.href;
+}
+
+function cleanupOrdinaryDatabases() {
+  if (!ownedOrdinaryDatabases.length) return;
+  const databases = [];
+  for (const { admin, database } of ownedOrdinaryDatabases) {
+    let dropped = false;
+    try {
+      dropped = command('psql', ['-X', admin, '-v', 'ON_ERROR_STOP=1', '-c', `DROP DATABASE "${database}"`], { allowFailure: true });
+    } catch (failure) {
+      console.error(`Could not drop ordinary test database ${database}: ${failure.code ?? failure.name}`);
+    }
+    if (!dropped) process.exitCode = 1;
+    databases.push({ database, dropped });
+  }
+  writeReport('ordinary-database-cleanup.json', { databases });
 }
 
 function measure(prepared, phase, selected, enforceBudget) {
@@ -218,7 +260,9 @@ function measure(prepared, phase, selected, enforceBudget) {
       const workerReportName = 'regular-client-processes.jsonl';
       const workerReport = join(out, workerReportName);
       rmSync(workerReport, { force: true });
-      ok = run('build/benchmark/operations-benchmarks.mjs', overrides) && ok;
+      ok = run('build/benchmark/operations-benchmarks.mjs', {
+        ...overrides, FT_TEST_POSTGRES_URL: ordinaryDatabase(phase, 'shared'),
+      }) && ok;
       writeReport(`${phase}-shared-process-scope.json`, existsSync(workerReport) ? {
         scope: 'isolated client workers',
         workerReport: join(phase, workerReportName),
@@ -230,7 +274,7 @@ function measure(prepared, phase, selected, enforceBudget) {
     if (cli.length) {
       const overrides = cli.length === scenarios.filter((scenario) => scenario.id.startsWith('cli.')).length
         ? {} : { FT_PERF_ONLY: cli.map(({ id }) => id).join(',') };
-      ok = run('cli-bench.mjs', overrides) && ok;
+      ok = run('cli-bench.mjs', { ...overrides, FT_TEST_POSTGRES_URL: ordinaryDatabase(phase, 'cli') }) && ok;
     }
   }
   const comparable = legacyComparison && job === 'maximum'
@@ -274,6 +318,10 @@ function measure(prepared, phase, selected, enforceBudget) {
 }
 
 function runGate() {
+  if (job === 'ordinary' && !process.env.FT_PERF_PG_ADMIN_URL &&
+      (lane === 'all' || baseSha || !process.env.FT_TEST_POSTGRES_URL)) {
+    throw new Error('Ordinary runs require a PostgreSQL provisioner, or one explicit test database for one lane without a baseline');
+  }
   const head = prepare(root, 'head');
   let inventoryError;
   if (job === 'ordinary' && lane !== 'cli') {
@@ -338,6 +386,7 @@ function runGate() {
 try {
   runGate();
 } finally {
+  cleanupOrdinaryDatabases();
   for (const item of ownedTemporary.reverse()) {
     if (item.worktree) {
       command('git', ['worktree', 'remove', '--force', item.worktree]);
