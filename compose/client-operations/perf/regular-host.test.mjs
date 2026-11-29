@@ -87,7 +87,10 @@ test('ordinary client cohorts run in independent processes sharing the controlle
                 assert.equal(fixture.pid, process.ppid);
                 assert.equal(fixture.state, process.env.FT_CLI_STATE_DIR);
             }
-            const mark = await controllerCall('requestMark');
+            const markRequest = controllerCall('requestMark');
+            assert.throws(beginOperationMemory, /Pending fixture request/);
+            await assert.rejects(controllerCall('requestMark'), /Overlapping fixture requests/);
+            const mark = await markRequest;
             const baselineRss = beginOperationMemory();
             await assert.rejects(controllerCall('requestMark'), /inside the client measurement window/);
             const response = await fetch(host.origin + '/test');

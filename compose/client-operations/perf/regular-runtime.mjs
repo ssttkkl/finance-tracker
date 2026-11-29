@@ -37,7 +37,7 @@ export async function startClientWorker(sessionOrder, sessionFixture) {
                 if (group === 'account' || group === 'category') {
                     await runWorker(host, group, undefined, undefined, 'snapshot');
                 }
-                if (group === 'import') {
+                if (group === 'import' && process.env.FT_PERF_DIAGNOSTIC_INLINE_IMPORT_SEED !== '1') {
                     await runWorker(host, group, undefined, undefined, 'fixture');
                 }
                 await runWorker(host, group);
@@ -83,19 +83,28 @@ function recordClientProcess(processInfo) {
     if (artifacts) appendFileSync(join(artifacts, 'regular-client-processes.jsonl'), JSON.stringify(processInfo) + '\n');
 }
 
+let fixtureRequestInProgress = false;
+
 export async function controllerCall(method, ...args) {
     if (operationMemory) throw new Error('Fixture work cannot run inside the client measurement window');
-    const response = once(process, 'message');
-    process.send({ method, args });
-    const [{ value, error }] = await response;
-    if (error !== undefined) throw new Error(error);
-    return value;
+    if (fixtureRequestInProgress) throw new Error('Overlapping fixture requests are unsupported');
+    fixtureRequestInProgress = true;
+    try {
+        const response = once(process, 'message');
+        process.send({ method, args });
+        const [{ value, error }] = await response;
+        if (error !== undefined) throw new Error(error);
+        return value;
+    } finally {
+        fixtureRequestInProgress = false;
+    }
 }
 
 let operationMemory;
 
 export function beginOperationMemory() {
     if (operationMemory) throw new Error('overlapping client RSS windows');
+    if (fixtureRequestInProgress) throw new Error('Pending fixture request at start of client measurement');
     operationMemory = startPeakRss();
     return operationMemory.baselineRssBytes ?? process.memoryUsage.rss();
 }

@@ -33,53 +33,42 @@ jobs:
           github-token: ${{ github.token }}
           run-id: 46288094487
           path: ${{ runner.temp }}/previous-ordinary-shared-artifacts
-      - name: Reuse the exact Ktor and previous isolated client
+      - name: Reuse the exact Ktor distribution from the verified archive
         shell: bash
         run: |
           bundle="$RUNNER_TEMP/previous-ordinary-shared-artifacts"
           (cd "$bundle" && sha256sum -c SHA256SUMS)
           tar -xzf "$bundle/executables.tar.gz" compose/backend/build/install/backend
-          mkdir -p "$RUNNER_TEMP/baseline"
-          tar -xzf "$bundle/executables.tar.gz" -C "$RUNNER_TEMP/baseline" compose/client-operations/perf/build/benchmark
-      - name: Build the exact candidate client once
+      - name: Build one shared Kotlin/JS client for both boundaries
         working-directory: compose
         run: |
-          ./gradlew :business-domain:jvmTest --tests '*LocalCashImportWriteConclusionTest' \
-            :client-operations-perf:stageBenchmark --no-configuration-cache
+          ./gradlew :client-operations-perf:stageBenchmark --no-configuration-cache
           ./gradlew --stop
-      - name: Verify original key, first receipt page and zero repeat POST
+      - name: Compare historical import setup in the client and in a finished fixture process
         shell: bash
         run: |
-          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/shared-scoped/receipt"
-          export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
-          export FT_PERF_SELECT=import.resume,import.result
-          mkdir -p "$FT_PERF_ARTIFACTS"
-          FT_PERF_DIAGNOSTIC=1 node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs \
-            2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
-      - name: Measure only account and category in the separate workers
-        shell: bash
-        run: |
-          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/shared-scoped/account-category"
-          export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
-          export FT_PERF_SELECT="$(node -p "require('./compose/client-operations/perf/budgets.json').scenarios.filter(({id}) => /^(account|category)\./.test(id)).map(({id}) => id).join(',')")"
-          mkdir -p "$FT_PERF_ARTIFACTS"
-          node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs \
-            2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
-      - name: Compare unchanged rebase workloads in the isolated client boundary
-        shell: bash
-        run: |
-          export FT_PERF_SELECT=import.rebase
-          benchmark=compose/client-operations/perf/build/benchmark
-          for phase in baseline candidate; do
-            export FT_PERF_ARTIFACTS="$RUNNER_TEMP/shared-scoped/$phase"
-            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
-            mkdir -p "$FT_PERF_ARTIFACTS"
-            entry="$benchmark/operations-benchmarks.mjs"
-            if [ "$phase" = baseline ]; then entry="$RUNNER_TEMP/baseline/$entry"; fi
-            sha256sum "$(dirname "$entry")/cli-fixture.mjs" | cut -d ' ' -f 1 > "$FT_PERF_ARTIFACTS/source-fixture.sha256"
-            node "$entry" 2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          benchmark=compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs
+          for arm in inline isolated; do
+            if [ "$arm" = inline ]; then
+              export FT_PERF_DIAGNOSTIC_INLINE_IMPORT_SEED=1
+            else
+              unset FT_PERF_DIAGNOSTIC_INLINE_IMPORT_SEED
+            fi
+            for mode in first-window warmed; do
+              export FT_PERF_ARTIFACTS="$RUNNER_TEMP/shared-scoped/$arm/$mode"
+              export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+              mkdir -p "$FT_PERF_ARTIFACTS"
+              if [ "$mode" = first-window ]; then
+                export FT_PERF_DIAGNOSTIC=1
+                export FT_PERF_SELECT="$(node -p "require('./compose/client-operations/perf/budgets.json').scenarios.filter(({id}) => id.startsWith('import.')).map(({id}) => id).join(',')")"
+              else
+                unset FT_PERF_DIAGNOSTIC
+                export FT_PERF_SELECT=import.batches,import.prepare
+              fi
+              node "$benchmark" 2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+            done
           done
-      - name: Record fixed-budget outcomes and verify target coverage
+      - name: Verify real business assertions and report operation-window evidence
         shell: bash
         run: |
           node --input-type=module <<'JS'
@@ -88,25 +77,28 @@ jobs:
           import { evaluate, readEvents } from './compose/client-operations/perf/gate.mjs';
           const { scenarios } = JSON.parse(readFileSync('compose/client-operations/perf/budgets.json', 'utf8'));
           const root = process.env.RUNNER_TEMP + '/shared-scoped';
-          const read = (arm, file) => readFileSync(root + '/' + arm + '/' + file, 'utf8');
-          assert.equal(read('baseline', 'source-fixture.sha256'), read('candidate', 'source-fixture.sha256'));
-          assert.equal(read('baseline', 'ordinary-shared-fixture.json'), read('candidate', 'ordinary-shared-fixture.json'));
-          const accountCategory = scenarios.filter(({ id }) => /^(account|category)\./.test(id));
-          const rebase = scenarios.filter(({ id }) => id === 'import.rebase');
-          const receipt = scenarios.filter(({ id }) => ['import.resume', 'import.result'].includes(id))
-            .map(({ ...scenario }) => ({ ...scenario, warmups: 0, samples: 1 }));
-          assert.equal(accountCategory.length, 19);
-          for (const [arm, cases] of [['receipt', receipt], ['account-category', accountCategory], ['baseline', rebase], ['candidate', rebase]]) {
-            const events = readEvents(root + '/' + arm + '/measurements.jsonl');
-            const result = evaluate(cases, events);
-            writeFileSync(root + '/' + arm + '/report.json', JSON.stringify(result, null, 2));
-            assert.equal(result.valid, true, JSON.stringify(result.errors));
-            console.log(arm, JSON.stringify(result));
+          const cases = scenarios.filter(({ id }) => id.startsWith('import.'));
+          const warmed = cases.filter(({ id }) => id === 'import.batches' || id === 'import.prepare');
+          for (const mode of ['first-window', 'warmed']) {
+            const directories = ['inline', 'isolated'].map(arm => root + '/' + arm + '/' + mode);
+            const fixture = path => readFileSync(path + '/ordinary-shared-fixture.json', 'utf8');
+            assert.equal(fixture(directories[0]), fixture(directories[1]));
+            for (const [index, path] of directories.entries()) {
+              const events = readEvents(path + '/measurements.jsonl');
+              const reported = readEvents(path + '/regular-client-processes.jsonl');
+              assert.deepEqual(reported.map(worker => worker.mode), index === 0 ? ['isolated'] : ['fixture', 'isolated']);
+              assert.equal(new Set(reported.map(worker => worker.pid)).size, reported.length);
+              const result = evaluate(mode === 'warmed' ? warmed : cases.map(s => ({ ...s, warmups: 0, samples: 1 })), events);
+              assert.equal(result.valid, true, JSON.stringify(result.errors));
+              const start = events.find(event => event.id === 'import.batches' && !event.warmup);
+              assert.ok(start?.baselineRssBytes > 0 && start.baselineRssBytes <= start.rssBytes);
+              writeFileSync(path + '/report.json', JSON.stringify({ result, firstMeasuredBatches: start }, null, 2));
+            }
           }
           JS
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: scoped-shared-isolation-evidence
+          name: import-historical-seed-boundary-evidence
           path: ${{ runner.temp }}/shared-scoped
           if-no-files-found: warn

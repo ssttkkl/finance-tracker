@@ -377,6 +377,9 @@ internal suspend fun Suite.importBenchmarks() {
         return
     }
 
+    if (process.env.FT_PERF_DIAGNOSTIC_INLINE_IMPORT_SEED == "1") {
+        prepareImportBenchmarks(includeReadScenarios)
+    }
     val prepared = hostCall("preparedImport")
     val files = Statements(this, prepared.files)
     if (includeReadScenarios) {
