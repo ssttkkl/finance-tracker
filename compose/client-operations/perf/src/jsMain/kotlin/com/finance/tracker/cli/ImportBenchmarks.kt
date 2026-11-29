@@ -87,40 +87,58 @@ private fun checkCommitted(result: CashImportResultContent, batchId: String) {
     check(receipt.summary["created_posted"] == 985L && receipt.summary["duplicate"] == 10L)
 }
 
-private data class ImportWorkspace(val id: String, val account: String)
+private data class ImportWorkspace(val id: String, val name: String, val account: String)
 
-private suspend fun Suite.inNewWorkspace(
-    block: suspend (ImportWorkspace) -> Unit,
-) {
+private suspend fun Suite.newImportWorkspace(): ImportWorkspace {
     val name = "Perf import " + newReference()
     val id = withClient(origin) { checkNotNull(it.createWorkspace(name).activeWorkspaceId) }
-    var firstFailure: Throwable? = null
     try {
         val account = withCashWrites(origin) {
             checkNotNull(it.createAccount(id, "Synthetic settlement", CashAccountType.CASH, listOf("CNY")).receipt.account)
         }
-        block(ImportWorkspace(id, account.accountId))
+        return ImportWorkspace(id, name, account.accountId)
+    } catch (failure: Throwable) {
+        deleteImportWorkspace(id, name, failure)
+        throw failure
+    }
+}
+
+private suspend fun Suite.deleteImportWorkspace(id: String, name: String, firstFailure: Throwable?) {
+    try {
+        withClient(origin) { it.deleteWorkspace(id, name) }
+        select(workspace)
+    } catch (failure: Throwable) {
+        val original = firstFailure ?: throw failure
+        original.addSuppressed(failure)
+    }
+}
+
+private suspend fun Suite.withImportWorkspace(ws: ImportWorkspace, block: suspend (ImportWorkspace) -> Unit) {
+    var firstFailure: Throwable? = null
+    try {
+        block(ws)
     } catch (failure: Throwable) {
         firstFailure = failure
         throw failure
     } finally {
-        try {
-            withClient(origin) { it.deleteWorkspace(id, name) }
-            select(workspace)
-        } catch (failure: Throwable) {
-            val original = firstFailure ?: throw failure
-            original.addSuppressed(failure)
-        }
+        deleteImportWorkspace(ws.id, ws.name, firstFailure)
     }
 }
+
+private suspend fun Suite.inNewWorkspace(block: suspend (ImportWorkspace) -> Unit) =
+    withImportWorkspace(newImportWorkspace(), block)
 
 private suspend fun Suite.seedLedger(workspace: ImportWorkspace, statements: Statements) {
     val batch = prepare(workspace.id, statements, listOf(statements.ledgerName))
     val choices = mapping(workspace.id, batch, workspace.account)
     val review = withCashImport(origin) { it.mapAccounts(workspace.id, batch.batchId, batch.revision, choices, "UTC") }
     check(review.plan.summary["create_posted"] == 3000L)
+    val before = count("receipts", workspace.id)
     val written = withCashImport(origin) { it.confirm(workspace.id, batch.batchId, review.plan.sessionRevision) }
-    check(written.hasServerItems && written.displayReceipt().summary["created_posted"] == 3000L)
+    val expectedReceipt = written.displayReceipt()
+    val storedReceipt = hostCall("receiptId", workspace.id, batch.batchId) as String?
+    check(written.hasServerItems && expectedReceipt.committed && expectedReceipt.summary["created_posted"] == 3000L)
+    check(expectedReceipt.receiptId == storedReceipt && count("receipts", workspace.id) == before + 1)
     check(count("rows", workspace.id) == 3000)
 }
 
@@ -334,22 +352,43 @@ private suspend fun Suite.writeImportBenchmarks(files: Statements) {
     }
 }
 
-internal suspend fun Suite.importBenchmarks() {
-    val selection = process.env.FT_PERF_SELECT as? String
-    if (selection != null && selection.split(",").none { it.startsWith("import.") }) return
-    val files = Statements(this, hostCall("createImportFixtures"))
-    val readScenarios = setOf("batches", "prepare", "add-file", "replace-file", "remove-file", "map-accounts",
-        "cancel", "review", "items", "item", "processing", "result-input", "rebase")
-    if (selection == null || selection.split(",").any { it.removePrefix("import.") in readScenarios }) {
-        inNewWorkspace { ws ->
+private val importReadScenarios = setOf("batches", "prepare", "add-file", "replace-file", "remove-file", "map-accounts",
+    "cancel", "review", "items", "item", "processing", "result-input", "rebase")
+
+private suspend fun Suite.prepareImportBenchmarks(includeReadScenarios: Boolean) {
+    val files = Statements(this, hostCall("prepareImportFixtures"))
+    if (includeReadScenarios) {
+        val ws = newImportWorkspace()
+        try {
             seedLedger(ws, files)
-            editingBenchmarks(ws, files)
-            reviewBenchmarks(ws, files)
+            hostCall("saveImportWorkspace", ws.id, ws.name, ws.account)
+        } catch (failure: Throwable) {
+            deleteImportWorkspace(ws.id, ws.name, failure)
+            throw failure
+        }
+    }
+}
+
+internal suspend fun Suite.importBenchmarks() {
+    val selection = (process.env.FT_PERF_SELECT as? String)?.split(",")
+    val includeReadScenarios = selection == null || selection.any { it.removePrefix("import.") in importReadScenarios }
+    if (fixtureSection) {
+        prepareImportBenchmarks(includeReadScenarios)
+        return
+    }
+
+    val prepared = hostCall("preparedImport")
+    val files = Statements(this, prepared.files)
+    if (includeReadScenarios) {
+        val ws = checkNotNull(prepared.workspace)
+        withImportWorkspace(ImportWorkspace(ws.id as String, ws.name as String, ws.account as String)) {
+            editingBenchmarks(it, files)
+            reviewBenchmarks(it, files)
         }
     }
     accountImportBenchmarks(files)
     writeImportBenchmarks(files)
-    if (selection == null || "import.result" in selection.split(",")) {
+    if (selection == null || "import.result" in selection) {
         inNewWorkspace { ws ->
             val review = openReview(ws.id, files, ws.account)
             val batch = review.plan.sessionId
