@@ -79,7 +79,7 @@ function close(server) {
     return new Promise((done, fail) => server.close(error => error ? fail(error) : done()));
 }
 
-async function run(args, { measured = false, stdin, trace, expectedError } = {}) {
+async function run(args, { measured = false, stdin, trace, expectedError, startedProcess } = {}) {
     const command = measured ? '/usr/bin/time' : installedFt;
     const timeArgs = process.platform === 'linux' ? ['-f', 'ft_rss_kib %M'] : ['-l'];
     const argv = [...(measured ? [...timeArgs, installedFt] : []), ...args, '--json'];
@@ -87,6 +87,7 @@ async function run(args, { measured = false, stdin, trace, expectedError } = {})
     const child = exec(command, argv, {
         env: trace ? { ...env, FT_DIAGNOSTIC_CASH_PHASES: trace } : env, timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
     child.child.stdin.end(stdin);
+    startedProcess?.(child.child);
     let output;
     try {
         output = await child;
@@ -202,7 +203,7 @@ async function runFixture() {
     assert.ok(workspace && created.workspaces.some(value => value.id === workspace && value.name === name));
     const scope = ['--workspace', workspace];
     const fixtureHash = createHash('sha256');
-    async function prepare(files) {
+    async function prepare(files, measured = false) {
         const paths = [];
         for (const [name, content] of files) {
             const path = join(work, name);
@@ -210,7 +211,9 @@ async function runFixture() {
             fixtureHash.update(name).update('\0').update(content);
             paths.push(path);
         }
-        const result = await run(['import', 'prepare', ...paths, ...scope]);
+        const command = await run(['import', 'prepare', ...paths, ...scope], { measured });
+        const result = measured ? command.value : command;
+        if (measured) await writeFile(join(reviewEvidence, 'prepare.json'), JSON.stringify({ ms: command.ms, rssBytes: command.rssBytes }));
         assert.equal(result.files.length, files.length);
         assert.ok(result.files.every(file => file.status === 'parsed'), JSON.stringify(result.files));
         assert.equal(result.source_accounts.length, 1);
@@ -286,7 +289,7 @@ async function runFixture() {
         },
     };
     if (needsImport) {
-        const batch = await prepare(ordinaryImportSources());
+        const batch = await prepare(ordinaryImportSources(), Boolean(reviewEvidence));
         const fixture = fixtureHash.digest('hex');
         const plan = await review(batch, Boolean(reviewEvidence));
         assert.deepEqual(plan.file_results.map(file => file.recognized_row_count), [300, 350, 350]);
@@ -341,12 +344,40 @@ async function runFixture() {
                 assert.deepEqual(after.items, firstPage.items);
                 assert.notEqual(after.next_cursor, firstPage.next_cursor);
                 await run([...list, '--cursor', firstPage.next_cursor], { expectedError: 'plan_cursor_invalid' });
-                interruptedReviewVersion = true;
+                db.prepare('DELETE FROM client_state WHERE slot = ?').run(manifest);
+                const sourceBefore = authority.get(parent).payload;
+                const commandBefore = authority.get(frozen).payload;
+                const trace = join(reviewEvidence, 'publication-race.jsonl');
+                let worker;
+                const publication = run(['import', 'review', batch.batch_id, ...scope], {
+                    expectedError: 'plan_changed', trace, startedProcess: child => { worker = child; },
+                });
+                // Hold the first independent process just after it releases SQLite. The second process only observes
+                // a newer version and loses the network, so the floor is the only publication fence that changes.
                 try {
+                    const released = async () => {
+                        for (let attempt = 0; attempt < 250; attempt++) {
+                            const events = await readFile(trace, 'utf8').catch(error => {
+                                if (error.code !== 'ENOENT') throw error;
+                                return '';
+                            });
+                            if (events.includes('"phase":"review_workspace_open"')) return true;
+                            await delay(20);
+                        }
+                        throw new Error('review did not release its SQLite transaction');
+                    };
+                    assert.equal(await Promise.race([released(), publication.then(() => false)]), true);
+                    assert.ok(worker?.kill('SIGSTOP'));
+                    interruptedReviewVersion = true;
                     await run(list, { expectedError: 'offline_sync_required' });
                 } finally {
                     interruptedReviewVersion = false;
+                    worker?.kill('SIGCONT');
+                    await publication;
                 }
+                assert.equal(authority.get(manifest), undefined);
+                assert.deepEqual(authority.get(parent).payload, sourceBefore);
+                assert.deepEqual(authority.get(frozen).payload, commandBefore);
                 offline = true;
                 try {
                     await run(list, { expectedError: 'offline_sync_required' });
@@ -358,12 +389,13 @@ async function runFixture() {
                     await run(list, { expectedError: 'workspace_forbidden' });
                     assert.equal(authority.get(parent), undefined);
                     assert.equal(authority.get(manifest), undefined);
+                    assert.equal(authority.get(parent.substring(0, parent.indexOf('.import.')) + '.snapshot.review-floor'), undefined);
                 } finally {
                     revoked = false;
                 }
                 await writeFile(evidenceFile, JSON.stringify({ nextPage: true, tamperedFileRejected: true,
                     tamperedPageOutsideRangeRejected: true, legacyReopened: true, originalFrozenCiphertextUnchanged: true,
-                    newVersionStaleCursorRejected: true, knownVersionFenceSurvivedReopen: true, syntheticRevocationRemovesWorkspace: true }));
+                    newVersionStaleCursorRejected: true, knownVersionFenceSurvivedReopen: true, concurrentHigherVersionBlocksPublication: true, syntheticRevocationRemovesWorkspace: true }));
             } finally {
                 db.close();
             }

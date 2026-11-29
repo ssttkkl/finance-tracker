@@ -578,14 +578,15 @@ class ClientSessionOperations(
         cached: suspend (ClientImportWorkspace, String?) -> T?,
         read: suspend (ClientLedgerRead) -> T,
         requiredRules: String? = null,
+        knownMinimum: () -> Long? = { null },
     ): T {
         val scope = ledgerReadScope(expectedWorkspace)
         val result = cached(scope.scope.copy(offline = scope.offline), scope.ledgerSeq)
         requireCurrent(scope.scope.binding)
-        return result ?: read(ledger(scope, requiredRules))
+        return result ?: read(ledger(scope, requiredRules, knownMinimum() ?: 0L))
     }
 
-    private suspend fun ledger(scope: LedgerReadScope, requiredRules: String?): ClientLedgerRead {
+    private suspend fun ledger(scope: LedgerReadScope, requiredRules: String?, knownMinimum: Long): ClientLedgerRead {
         val binding = scope.scope.binding
         val workspace = scope.workspace
         requireCurrent(binding)
@@ -593,6 +594,8 @@ class ClientSessionOperations(
         fun requireRules(result: ClientLedgerRead): ClientLedgerRead {
             if (requiredRules != null && result.ledger.snapshot.rulesVersion != requiredRules)
                 throw ClientOperationFailure("rules_version_changed", 409, commitState = "not_committed")
+            if (revision(result.ledger.snapshot.ledgerSeq) < knownMinimum)
+                throw ClientOperationFailure("offline_sync_required")
             return result
         }
         if (scope.offline || remoteSeq == null) return requireRules(offlineLedger(binding, workspace))
@@ -606,10 +609,11 @@ class ClientSessionOperations(
                 if (matching.generation != generation || matching.ledger?.snapshot?.ledgerSeq != cachedSeq)
                     throw ClientOperationFailure("read_snapshot_changed")
                 val ledger = checkNotNull(matching.ledger)
-                if (requiredRules == null || ledger.snapshot.rulesVersion == requiredRules) ledger else null
+                if (revision(ledger.snapshot.ledgerSeq) >= knownMinimum &&
+                    (requiredRules == null || ledger.snapshot.rulesVersion == requiredRules)) ledger else null
             } else null
             val ledger = current ?: fetchAndSaveLedger(binding, workspace, generation,
-                maxOf(revision(remoteSeq), cachedSeq?.let(::revision) ?: 0L), requiredRules)
+                maxOf(revision(remoteSeq), cachedSeq?.let(::revision) ?: 0L, knownMinimum), requiredRules)
             requireCurrent(binding)
             ClientLedgerRead(ledger, offline = false, binding)
         } catch (failure: ClientNetworkUnavailable) {

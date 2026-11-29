@@ -16,6 +16,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 
 class ClientSessionConcurrentReadTest {
     @Test
@@ -50,7 +51,8 @@ class ClientSessionConcurrentReadTest {
         val version = "9007199254740995"
         val store = Store()
         val previous = Json.decodeFromString<LedgerSnapshotDto>(snapshot(version).body).copy(rulesVersion = "old-rules")
-        store.cached = ClientLedgerState("original", ClientStoredLedger(previous, "2026-11-26T00:00:00Z"))
+        val initial = ClientLedgerState("original", ClientStoredLedger(previous, "2026-11-26T00:00:00Z"))
+        store.cached = initial
         val updated = previous.copy(rulesVersion = "current-rules")
         var reads = 0
         var offline = false
@@ -72,15 +74,15 @@ class ClientSessionConcurrentReadTest {
         }, store, { it }, { "2026-11-26T00:00:00Z" })
 
         var read: Result<ClientLedgerRead>? = null
-        fun readWithRules(rules: String) {
-            suspend { client.withVerifiedLedgerScope(null, { _, _ -> null }, { it }, requiredRules = rules) }
+        fun readWithRules(rules: String, minimum: Long? = null) {
+            suspend { client.withVerifiedLedgerScope(null, { _, _ -> null }, { it }, requiredRules = rules, knownMinimum = { minimum }) }
                 .startCoroutine(capture { read = it })
         }
 
         readWithRules("current-rules")
         val incompatible = assertFailsWith<ClientOperationFailure> { checkNotNull(read).getOrThrow() }
         assertEquals("rules_version_changed", incompatible.code)
-        assertEquals(ClientLedgerState("original", ClientStoredLedger(previous, "2026-11-26T00:00:00Z")), store.cached)
+        assertSame(initial, store.cached)
         available = updated
         readWithRules("current-rules")
         assertEquals(updated, checkNotNull(read).getOrThrow().ledger.snapshot)
@@ -101,6 +103,15 @@ class ClientSessionConcurrentReadTest {
         assertEquals("offline_sync_required", interrupted.code)
         assertEquals(updated, store.cached.ledger?.snapshot)
         assertEquals(3, reads)
+
+        val beforeOlderRemote = store.cached
+        failSnapshot = false
+        remoteVersion = version
+        readWithRules("current-rules", 9007199254740996L)
+        val olderRemote = assertFailsWith<ClientOperationFailure> { checkNotNull(read).getOrThrow() }
+        assertEquals("protocol_error", olderRemote.code)
+        assertEquals(beforeOlderRemote, store.cached)
+        assertEquals(4, reads)
     }
 
     private fun snapshot(revision: String): ClientHttpResponse {

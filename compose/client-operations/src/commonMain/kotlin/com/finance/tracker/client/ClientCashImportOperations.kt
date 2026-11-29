@@ -321,12 +321,7 @@ class ClientCashImportOperations(
             val observed = display.observeReviewLedgerVersion(scope.binding, scope.id, seq)
             minimum = observed
             cached(scope, seq, observed)
-        }, { ledger ->
-            val observed = minimum
-            if (observed != null && ledger.ledger.snapshot.ledgerSeq.toLong() < observed)
-                throw ClientOperationFailure("offline_sync_required")
-            read(ledger)
-        }, requiredRules = CASH_RULES_VERSION)
+        }, read, requiredRules = CASH_RULES_VERSION, knownMinimum = { minimum })
     }
 
     private fun requireEditable(batch: ClientCashImportBatch, revision: Long) {

@@ -273,7 +273,9 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     private data class SavedConfirmation(val key: String, val stamp: String, val batch: ClientCashImportBatch)
 
-    private data class ReviewRead(val ledgerSlot: String, val ledgerStamp: String?, val batchSlot: String, val batchStamp: String?)
+    private data class ReviewRead(
+        val ledgerSlot: String, val ledgerStamp: String?, val batchSlot: String, val batchStamp: String?, val floor: Long?,
+    )
 
     @Serializable
     private data class StoredReviewDisplayIndex(
@@ -575,12 +577,17 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     private fun displaySlots(root: String, count: Int): List<String> = List(count) { "$root.block.$it" }
 
+    private fun reviewFloorSlot(ledgerSlot: String): String = "$ledgerSlot.snapshot.review-floor"
+
+    private fun reviewFloor(ledgerSlot: String): Long? =
+        readLocalState { read<String>(reviewFloorSlot(ledgerSlot))?.toLong() }
+
     override fun observeReviewLedgerVersion(session: ClientStoredSession, workspaceId: String, remoteLedgerSeq: String?): Long? {
-        val key = "${slot(session, workspaceId)}.snapshot.review-floor"
-        val saved = readLocalState { read<String>(key)?.toLong() }
+        val ledgerSlot = slot(session, workspaceId)
+        val saved = reviewFloor(ledgerSlot)
         val remote = remoteLedgerSeq?.toLong()
         if (remote != null && (saved == null || remote > saved)) {
-            database.write(key, Json.encodeToString(remote.toString()))
+            database.write(reviewFloorSlot(ledgerSlot), Json.encodeToString(remote.toString()))
             return remote
         }
         return saved
@@ -799,10 +806,11 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val key = slot(session, workspaceId)
         val batch = "$key.import.$batchId"
         check(reviewRead == null)
-        reviewRead = ReviewRead(key, ledgerStamp(key), batch, stateStamp(batch))
+        reviewRead = ReviewRead(key, ledgerStamp(key), batch, stateStamp(batch), reviewFloor(key))
         database.releaseImportRead()
         val workset = database.openImportWorkset(batch)
         reviewWorkspace = workset
+        traceCashPhase("review_workspace_open")
         return object : CashImportReviewWorkspace {
             private var next = 0
             override fun write(text: String): Int = next.also { workset.write(it, text); next++ }
@@ -818,7 +826,8 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             reviewWorkspace = null
         }
         database.resumeImportWrite()
-        if (ledgerStamp(previous.ledgerSlot) != previous.ledgerStamp || stateStamp(previous.batchSlot) != previous.batchStamp)
+        if (ledgerStamp(previous.ledgerSlot) != previous.ledgerStamp || stateStamp(previous.batchSlot) != previous.batchStamp ||
+            reviewFloor(previous.ledgerSlot) != previous.floor)
             throw ClientOperationFailure("plan_changed", 409, commitState = "not_committed")
     }
 
