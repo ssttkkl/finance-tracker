@@ -120,6 +120,18 @@
 
 - [x] 2026-11-29 在托管 Ubuntu 26.04、Node 26.13.1 和真实 PostgreSQL 18.6，用标准 `cli-bench.mjs` 验证原 3,000 笔夹具。两个实装命令各 5 次预热及 30 次有效样本。候选产品为 `7d505a55`，诊断 HEAD 为 `bdd48f31`，基线为 `76d27e9f`。显式首页 p95 为 432.39 ms，峰值 RSS 为 128,020,480 B，基线为 1,167.85 ms 和 311,439,360 B。汇总 p95 为 393.86 ms，峰值 RSS 为 114,585,600 B，基线为 1,166.21 ms 和 311,283,712 B。两项均满足 1 秒／192 MiB。基线性能来自固定诊断的另一运行器，完整输出对照在同一运行器、同一工作区和逐字节相同的初始加密状态上执行。 [普通 CLI 基线](https://github.com/ssttkkl/finance-tracker/actions/runs/46273423468) [两项实装复验](https://github.com/ssttkkl/finance-tracker/actions/runs/46274379472)
 - [x] 托管复验通过 `:cli:stageNpm`、`:client-operations:dumpPerformanceAbi`、`LocalCashLedgerQueryTest` 和 `ClientSessionConcurrentReadTest`，编译 ABI 与预算清单一致。新旧完整 JSON 在 12 项对照中逐字段相同，覆盖按位置的 1、20、50 项、默认及 UTC 汇总、筛选、游标首屏交错与断网。已认证的派生命中不解码整账本。损坏的权威快照在收到会话响应后、发送版本请求前报 `local_state_unreadable`，真实撤权响应报 `workspace_forbidden`。安装包及 70 条原始采样位于 `authenticated-cli-cash-page` 产物。候选包 SHA-256 为 `c7f61844f19755391e709e83dab1fd624d9dd20310456d593c707471070cee95`，结果对照为 `4ed8c384a0313a60970a01cf55dfbbb870c3922009c99ba403df313548916d07`。本项复验只覆盖两个普通 CLI 场景。
+
+- [x] 同版固定验收产品为 `50399700`，诊断为 `fd278e6c`。Ubuntu 26.04 x64、Node 26.13.1、Temurin 21、真实 Ktor 与 PostgreSQL 18.6 专用库运行原 `ordinary` 的 CLI lane。真实 npm 安装包每项 5 次预热和 30 次有效冷进程采样，独立复算全部 p95／绝对峰值和原报告一致，完整编译 ABI 独立重校通过。原件 15332663121，ZIP SHA-256 `6c79add874e7f80ed09eafa266d5fbf42e11cd851e8b3fae1efd1a61f4b3f771`。完整六项既有基线的默认后端为 Ktor／SQLite，定向两项及本次为 Ktor／PostgreSQL。 [同版六项实装](https://github.com/ssttkkl/finance-tracker/actions/runs/46317921863)
+
+| 冷命令 | p95 ms | 绝对峰值 RSS B | 固定预算 ms／MiB |
+|---|---:|---:|---:|
+| 帮助 | 157.268 | 83,197,952 | 300／96 |
+| 现金按位置首页 | 325.341 | 127,844,352 | 1,000／192 |
+| 现金无筛选汇总 | 310.441 | 119,648,256 | 1,000／192 |
+| 导入核对项分页 | 346.134 | 134,471,680 | 1,000／192 |
+| 导入核对项详情 | 333.949 | 134,221,824 | 1,000／192 |
+| 导入处理记录分页 | 323.340 | 133,562,368 | 1,000／192 |
+
 - [x] 本地 `node --test compose/cli/test/{chunked-ledger,storage}.test.cjs` 通过 11 项，覆盖派生保留、超长派生拒绝及两种快照格式发布时的原子作废。Node v26.8.1，验证提交 `a974de73`，比较基线 `76d27e9f`。
 - [x] Node 宿主分节读取、逐块密文复用与事务发布先复现缺失 API，再运行 `node --test compose/cli/test/{chunked-ledger,storage}.test.cjs`。两项账本测试及九项原存储回归通过。包括旧单信封直接迁移、拒绝撤权前的旧印记、旧槽消失或中途写失败后保持原状态、格式 1 到 2 的宿主切换、写入异常回滚、真实子进程发布清单并在外层 COMMIT 前 SIGKILL 后重开旧版本、金额数词及跨块 UTF-8 重开、页外权威密文损坏拒绝、派生索引独立失效。本验证使用源码宿主与实际 SQLite，尚未覆盖安装包及远程接口。
 - [x] 安装包对原 3 文件／1,000 行分别跑三条冷命令的 5 次预热和 30 个样本，保留原断言和采样阈值，单列准备、首次核对含展示构建的成本及定向重算回归。
