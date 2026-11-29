@@ -66,6 +66,34 @@ class SourceOccurrenceTest {
     }
 
     @Test
+    fun identityBindingSpecsPreserveScopeAndOrder() {
+        val source = occurrence().copy(sourceType = "wechat")
+        val provider = SourceBindingKey("wechat", "account", "owner", "provider_id", checkNotNull(source.providerIdentity))
+        val account = SourceBindingKey("wechat", "account", "owner", "file_occurrence", source.occurrenceKey)
+        val file = SourceBindingKey("wechat", "file_local", source.fileScopeKey, "file_occurrence", source.occurrenceKey)
+        assertEquals(listOf(provider, account, file), source.identityBindingSpecs)
+        assertEquals(provider.key, source.providerBindingKey)
+
+        val unscoped = occurrence().copy(sourceAccountKey = null)
+        assertEquals(listOf(SourceBindingKey("bank", "file_local", unscoped.fileScopeKey, "file_occurrence", unscoped.occurrenceKey)),
+            unscoped.identityBindingSpecs)
+    }
+
+    @Test
+    fun providerBindingStillValidatesTheScopeSpecificOccurrence() {
+        val malformed = charArrayOf(0xd800.toChar()).concatToString()
+        val invalidOccurrence = occurrence().copy(tableKey = malformed)
+        assertFails { invalidOccurrence.identityBindingSpecs }
+        assertFails { invalidOccurrence.providerBindingKey }
+
+        val invalidScopedProvider = occurrence().copy(providerId = malformed)
+        assertFails { invalidScopedProvider.identityBindingSpecs }
+        val unscoped = invalidScopedProvider.copy(sourceAccountKey = null)
+        assertEquals(listOf("file_occurrence"), unscoped.identityBindingSpecs.map { it.identityKind })
+        assertEquals(null, unscoped.providerBindingKey)
+    }
+
+    @Test
     fun identityDigestsRejectMalformedUtf8() {
         // Build at runtime: Kotlin/JS replaces isolated surrogates in source string constants.
         val high = charArrayOf(0xd800.toChar()).concatToString()

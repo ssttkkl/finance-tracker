@@ -101,13 +101,15 @@ data class SourceOccurrence(
         get() {
             val specs = mutableListOf<SourceBindingKey>()
             val scope = accountScopeKey
-            if (scope != null) {
+            val scopedOccurrence = if (scope != null) {
                 val provider = providerIdentity
                 if (provider != null)
                     specs += SourceBindingKey(sourceType, "account", scope, "provider_id", provider)
-                specs += SourceBindingKey(sourceType, "account", scope, "file_occurrence", occurrenceKey)
-            }
-            specs += SourceBindingKey(sourceType, "file_local", fileScopeKey, "file_occurrence", occurrenceKey)
+                occurrenceKey.also {
+                    specs += SourceBindingKey(sourceType, "account", scope, "file_occurrence", it)
+                }
+            } else null
+            specs += SourceBindingKey(sourceType, "file_local", fileScopeKey, "file_occurrence", scopedOccurrence ?: occurrenceKey)
             return specs
         }
 
