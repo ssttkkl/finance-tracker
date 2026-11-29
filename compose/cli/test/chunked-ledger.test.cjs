@@ -57,3 +57,87 @@ test('snapshot blocks authenticate order, replace only the ledger, and roll back
         rmSync(root, { recursive: true, force: true });
     }
 });
+
+test('section publication reuses verified ciphertext and preserves the last committed ledger on failure', async t => {
+    const { openStore } = await import('../npm/lib/host.mjs');
+    const root = mkdtempSync(join(tmpdir(), 'ft-section-ledger-'));
+    const oldEnv = Object.fromEntries(['FT_CLI_STATE_DIR', 'FT_CLI_STORAGE_KEY'].map(k => [k, process.env[k]]));
+    t.after(() => {
+        for (const [k, v] of Object.entries(oldEnv)) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+        }
+        rmSync(root, { recursive: true, force: true });
+    });
+    process.env.FT_CLI_STATE_DIR = root;
+    const open = () => {
+        process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 8).toString('base64');
+        return openStore('https://sections.test', true);
+    };
+    const names = ['accounts','account_aliases','statement_account_mappings','cash_categories','cash_transactions',
+        'cash_transaction_components','cash_source_bindings','cash_source_empty_pages','transaction_relations',
+        'cash_relation_candidates','cash_transaction_issues','cash_issue_candidates','cash_entries','cash_entry_members',
+        'cash_investment_funding_relations'];
+    const cursor = (...parts) => () => { const it = parts[Symbol.iterator](); return () => it.next().value ?? null; };
+    const slot = 'book';
+    const meta = { workspace: 'w', generation: 'a', ledgerSeq: '1', rules: 'r', syncedAt: 'time',
+        categoryDirectoryRevision: '0', epoch: 'test-epoch' };
+    const next = { ...meta, generation: 'b', ledgerSeq: '2' };
+    const raw = '[{"amount":9007199254740993,"text":"' + '账😀'.repeat(30000) + '"}]';
+    const initial = names.map(name => ({ name, cursor: cursor(name === 'cash_source_bindings' ? raw : '[]') }));
+    const update = names.map(name => name === 'cash_entries' ? { name, cursor: cursor('[1]') } : { name, sourceGeneration: 'a' });
+    let store = open();
+    for (const payload of ['{"generation":"old","ledger":{}}', '{"generation":"revoked"}']) {
+        store.write(slot, payload);
+        assert.equal(store.publishLedgerSections(slot, null, meta, initial), false);
+        assert.equal(store.read(slot), payload);
+    }
+    store.writeLedgerSnapshot(slot, {...meta, generation:'legacy'}, cursor('{"generation":"legacy"}'));
+    initial.push({name:'binding_index', cursor:cursor('[]')});
+    assert.equal(store.publishLedgerSections(slot, 'legacy', meta, initial), true);
+    assert.throws(() => store.publishLedgerSections(slot, 'a', next, [
+        ...names.map(name => name === 'cash_source_bindings' ? {name, cursor:cursor('[2]')} : {name, sourceGeneration:'a'}),
+        {name:'binding_index', sourceGeneration:'a'},
+    ]), /integrity/);
+    store.close(true);
+    const brokenIndex = new DatabaseSync(join(root, 'client.sqlite'));
+    assert.equal(brokenIndex.prepare("DELETE FROM client_state WHERE slot LIKE '%.snapshot.binding_index.snapshot.blocks.%'").run().changes, 1);
+    brokenIndex.close();
+    store = open();
+    const a = store.readLedgerManifest(slot);
+    assert.doesNotThrow(() => store.verifyLedgerSnapshot(slot, a));
+    assert.throws(() => store.readLedgerSection(slot, a, 'binding_index'), /integrity/);
+    assert.equal(a.format, 2);
+    const old = store.readLedgerSnapshot(slot, a);
+    const facts = names.map(name => JSON.stringify(name) + ':' + (name === 'cash_source_bindings' ? raw : '[]'));
+    facts.push('"category_directory_revision":"0"');
+    assert.equal(old, '{"generation":"a","ledger":{"snapshot":{"workspace_id":"w","ledger_seq":"1","rules_version":"r","facts":{' +
+        facts.join(',') + '}},"synced_at":"time"}}');
+    store.checkpoint();
+    assert.equal(store.publishLedgerSections(slot, 'wrong', next, update), false);
+    assert.throws(() => store.publishLedgerSections(slot, 'a', next, update.map(s =>
+        s.name === 'cash_entry_members' ? { name: s.name, cursor: cursor('[]', 42) } : s)));
+    assert.equal(store.readLedgerSnapshot(slot, store.readLedgerManifest(slot)), old);
+    assert.equal(store.publishLedgerSections(slot, 'a', next, update), true);
+    store.close(true);
+    store = open();
+    const b = store.readLedgerManifest(slot);
+    assert.equal(b.generation, 'b');
+    assert.equal(store.readLedgerSection(slot, b, 'cash_entries'), '[1]');
+    assert.equal(store.readLedgerSection(slot, b, 'cash_source_bindings'), raw);
+    assert.ok(store.readLedgerSnapshot(slot, b).includes(raw));
+    const lookup = m => m.sections.find(s => s.name === 'cash_source_bindings');
+    assert.deepEqual(lookup(a), lookup(b));
+    store.close(true);
+    const db = new DatabaseSync(join(root, 'client.sqlite'));
+    const result = db.prepare("UPDATE client_state SET payload = zeroblob(length(payload)) WHERE slot LIKE '%cash_source_bindings%' AND length(payload)>10000").run();
+    db.close();
+    assert.ok(result.changes > 0);
+    store = open();
+    try {
+        assert.throws(() => store.verifyLedgerSnapshot(slot, store.readLedgerManifest(slot)), /integrity/);
+        assert.throws(() => store.publishLedgerSections(slot, 'b', {...next, generation:'c', ledgerSeq:'3'},
+            names.map(name => ({name,sourceGeneration:'b'}))), /integrity/);
+        assert.equal(store.readLedgerManifest(slot).generation, 'b');
+    } finally { store.close(false); }
+});
