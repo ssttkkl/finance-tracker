@@ -87,7 +87,14 @@ class CashImportRecoveryEntryParityTest {
     }
 
     @Test
-    fun aLaterUnreadableCaptureTakesPrecedenceOverInvalidFundingInAnEarlierFile() = runBlocking {
+    fun aLaterUnreadableCaptureTakesPrecedenceOverInvalidFundingInAnEarlierFile() =
+        lateUnreadableCapture(requireEarlyStaging = false)
+
+    @Test
+    fun terminalReviewStagesTheFirstCaptureBeforeReadingTheNextAndPreservesTheOldBatchOnFailure() =
+        lateUnreadableCapture(requireEarlyStaging = true)
+
+    private fun lateUnreadableCapture(requireEarlyStaging: Boolean) = runBlocking {
         val snapshot = Json.decodeFromString<LedgerSnapshotDto>(resource("cash-operation-snapshot.json").decodeToString())
         val workspace = WorkspaceDto(snapshot.workspaceId, "Synthetic", Role.EDITOR)
         val session = ClientStoredSession("test-token", SessionDto(UserDto("synthetic@example.test"), workspace.id, listOf(workspace)))
@@ -112,16 +119,35 @@ class CashImportRecoveryEntryParityTest {
         val firstKey = refs.first().storageId
         val captured = Json.decodeFromString<StoredCashImportFile>(store.files.getValue(firstKey))
         val document = checkNotNull(captured.document)
-        val invalid = document.copy(rows = document.rows.map { row ->
-            row.copy(fields = row.fields?.let { JsonObject(it + ("currency" to JsonPrimitive("invalid"))) })
+        val captureMarker = "synthetic-first-capture-row"
+        val invalid = document.copy(rows = document.rows.mapIndexed { index, row ->
+            row.copy(fields = row.fields?.let { JsonObject(it + ("currency" to JsonPrimitive("invalid"))) },
+                sourceExplanation = if (requireEarlyStaging && index == 0) JsonObject(row.sourceExplanation + ("marker" to JsonPrimitive(captureMarker)))
+                    else row.sourceExplanation)
         })
         store.files[firstKey] = clientJson.encodeToString(captured.copy(document = invalid))
         val funding = assertFailsWith<IllegalArgumentException> { imports.resume(workspace.id, prepared.batchId) }
         assertEquals("funding_currency_invalid", funding.message)
-        store.files.remove(refs.last().storageId)
-        val state = assertFailsWith<ClientOperationFailure> { imports.resume(workspace.id, prepared.batchId) }
+        val lateKey = refs.last().storageId
+        store.files.remove(lateKey)
+        val previous = checkNotNull(store.batch)
+        val captureEvents = mutableListOf<String>()
+        if (requireEarlyStaging) {
+            store.reviewWorkspaceEnabled = true
+            store.onCaptureRead = { captureEvents += it }
+            store.onReviewBlockWritten = { if (captureMarker in it) captureEvents += captureMarker }
+        }
+        val state = assertFailsWith<ClientOperationFailure> {
+            if (requireEarlyStaging) imports.reviewForOutput(workspace.id, prepared.batchId, "UTC", null) { _, _, _ ->
+                error("An unreadable capture must prevent rendering the review")
+            } else imports.resume(workspace.id, prepared.batchId)
+        }
         assertEquals("local_state_unreadable", state.code)
-        assertEquals(prepared.revision, checkNotNull(store.batch).revision)
+        assertEquals(previous, store.batch)
+        if (requireEarlyStaging) {
+            assertEquals(listOf(firstKey, captureMarker, lateKey), captureEvents)
+            assertTrue(!store.hasReviewWorkspace)
+        }
     }
 
     @Test
@@ -335,6 +361,9 @@ class CashImportRecoveryEntryParityTest {
         var reviewWorkspaceEnabled = false
         var failWorkspaceCleanup = false
         private var workspaceBlocks: MutableList<String>? = null
+        var onCaptureRead: ((String) -> Unit)? = null
+        var onReviewBlockWritten: ((String) -> Unit)? = null
+        val hasReviewWorkspace: Boolean get() = workspaceBlocks != null
         val removedWorkspaces = mutableSetOf<String>()
 
         override suspend fun session(): ClientStoredSession = binding
@@ -386,14 +415,22 @@ class CashImportRecoveryEntryParityTest {
             return true
         }
 
-        override suspend fun readFile(session: ClientStoredSession, workspaceId: String, batchId: String, storageId: String): String? =
-            files[storageId]
+        override suspend fun readFile(session: ClientStoredSession, workspaceId: String, batchId: String, storageId: String): String? {
+            onCaptureRead?.invoke(storageId)
+            return files[storageId]
+        }
 
         override fun openReviewWorkspace(session: ClientStoredSession, workspaceId: String, batchId: String): CashImportReviewWorkspace? {
             if (!reviewWorkspaceEnabled) return null
             workspaceBlocks = mutableListOf()
             return object : CashImportReviewWorkspace {
-                override fun write(text: String): Int = checkNotNull(workspaceBlocks).let { it.size.also { _ -> it += text } }
+                override fun write(text: String): Int {
+                    val blocks = checkNotNull(workspaceBlocks)
+                    val index = blocks.size
+                    blocks += text
+                    onReviewBlockWritten?.invoke(text)
+                    return index
+                }
                 override fun read(block: Int): String = checkNotNull(workspaceBlocks)[block]
             }
         }

@@ -2156,6 +2156,12 @@ SQLite 同事务可发布源块、目录及可选的旧槽。当前宿主会提�
 
 排序统计遍历原路径已构造的 ASCII 键，一次只保留一个字段的前三个顶层字段前缀指纹与计数。32 位指纹相等表示可能并列，浅表统计未保留完整键。展示 9,729 项、15,723,772 B，前三字段 `anticipated_state`、`attention_reasons`、`confirmation_status` 共用同一桶。操作 12,724 项、10,649,220 B，前三字段 `candidates`、`field_diffs`、`issues` 同样共用一桶。关系组 2,995 项共 4,563,425 B，读到第三个字段 `anchors` 才各异。行决定 14,424 项共 3,037,796 B，读到 `operation` 尚有 1,700 对同桶，第二个字段 `planned_action` 后各异。处理记录 1,700 项共 366,088 B，首字段 `operation` 已各异。无前缀扫描达到 16 KiB 上限。未测展示和操作在第四及更深字段的分布。源准备已超 512 MiB，键的实际字节数也远小于规范展示窗口的堆增量，不能用缩短键单独解释或解决整步峰值。原始 `stock-review-observations.json` SHA-256 为 `20d55a30b29f05da394decdae9b80f9325cfbc2da3a02e1891880e47dbfbc55e`。
 
+#### 文件读取到核对发布的分段证伪
+
+以 `50399700` 为源码基线。在隔离分支扩展晚坏捕获的共享回归。真实 `reviewForOutput` 读取两个合成捕获；第一份认证内容带有会导致资金校验错误的值，第二份由测试宿主播报不可读。新断言只允许两个原槽各读取一次，要求第一份完整解码后的源标记先进入临时块，再读取第二份。第二份错误应返回 `local_state_unreadable`，且不产生终端结果、不替换原批次或留下临时工作区。当前 `parsedFiles` 在 `openReviewWorkspace` 前同步读完两份，源码顺序断言如预期失败。未在本机编译或执行该 JVM 行为回归；此前安包和编译制品没有新断言。正式门禁未重跑。`openspec validate add-client-operations-performance-gate --strict` 和 `git diff --check` 通过。
+
+接线草案保留同一读事务中的捕获认证和原发布比较，先于下一份捕获释放已暂存的宽记录。审计确认只替换文件列表仍不足。`CashSourceRows.sourceBatchRows` 在任何匹配前深复制所有行的容器并组成 `LinkedHashMap<String, SourceOccurrence>`。现有 `SourceOccurrence.fields`、全文件资金解析和 `prepareOwned` 会继续物化宽值；晚些才分量化会重复已淘汰的整批物化后落盘。停留在红例。后续小型验收须以共享规则接收一次索引、有限回读的行视图，同时对照两组镜像及跨文件重复、同额同时间的相互反选、旧分录和 C／B／D 的规范写集、排序、摘要及单次原子发布。已存 `CashMirrorMatchOriginalReplayTest` 和 `LocalCashImportEntryWritesTest` 可作各自业务真值，不能替代新路径验证。待可用的隔离制品运行 `:client-operations:jvmTest --tests '*CashImportRecoveryEntryParityTest.terminalReviewStagesTheFirstCaptureBeforeReadingTheNextAndPreservesTheOldBatchOnFailure*'`。本切片没有调整预算、外部接口、后端或原任务分支。
+
 #### 私有操作有效值的固定布局
 
 候选 `a72feb87` 在新的流水有效值创建点使用同形共享键布局与每行值数组。已有来源效果计算仍保留原映射。只在实际 CLI 打开独占核对工作区并重新计算时使用，同版读取已发布展示继续走原读路径。写集、冻结与摘要仍用原阶段及原编码，实验没有加入提前释放或临时块回读。独立审查确认资金处理只更改原有 `account_id`、`components`、`state` 三键，新流水按原序写 `record_id`、`source_type`，原身份复用只重写 `record_id`。布局不同与已有流水仍走原映射。公开可变操作不会获得此私有映射。
