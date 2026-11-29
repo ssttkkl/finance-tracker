@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 DO $$
 BEGIN
-    IF current_database() <> 'ft_current_rebase_test' OR EXISTS (SELECT FROM cash_transactions) THEN
+    IF current_database() <> 'ft_refresh_page_target_test' OR EXISTS (SELECT FROM cash_transactions) THEN
         RAISE EXCEPTION 'This fixture requires the dedicated empty test database';
     END IF;
 END

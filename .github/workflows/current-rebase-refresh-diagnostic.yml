@@ -1,8 +1,8 @@
-name: Direct row decoding during installed rebase refresh
+name: Snapshot page target during installed rebase refresh
 
 on:
   push:
-    branches: [perf/diagnose-direct-rebase-refresh]
+    branches: [perf/diagnose-rebase-refresh-page-target]
 
 permissions:
   contents: read
@@ -17,10 +17,10 @@ jobs:
         env:
           POSTGRES_USER: ft_performance
           POSTGRES_PASSWORD: disposable_ci_password
-          POSTGRES_DB: ft_current_rebase_test
+          POSTGRES_DB: ft_refresh_page_target_test
         ports: ['5432:5432']
         options: >-
-          --health-cmd "pg_isready -U ft_performance -d ft_current_rebase_test"
+          --health-cmd "pg_isready -U ft_performance -d ft_refresh_page_target_test"
           --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v5
@@ -45,11 +45,9 @@ jobs:
           script=compose/client-operations/perf/diagnosis/current-rebase-refresh
           mkdir -p "$out" "$npm_root"
           git rev-parse HEAD > "$out/workflow-source.txt"
-          git rev-parse --verify 44f4e2c7 > "$out/production-source.txt"
-          git log -1 --format=%H -- compose/client-operations/src/commonMain > "$out/candidate-source.txt"
+          git rev-parse --verify 3f643a9c > "$out/production-source.txt"
           node --version > "$out/node.txt"
           java -version > "$out/java.txt" 2>&1
-          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :client-operations:jvmTest --tests '*CompatibleReadPageAssemblyTest' --tests '*ClientSessionConcurrentReadTest')
           python3 "$script/instrument-resume-rebase.py" candidate > "$out/instrumentation.json"
           (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :cli:stageNpm && ./gradlew --stop)
           archive=$(npm pack --pack-destination "$npm_root" compose/cli/build/npm --silent)
@@ -57,7 +55,7 @@ jobs:
           npm --prefix "$npm_root" install --engine-strict --no-audit --no-fund --ignore-scripts "$npm_root/$archive"
       - name: Read the advanced snapshot after the original rejected key
         env:
-          FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_current_rebase_test
+          FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_refresh_page_target_test
         shell: bash
         run: |
           set -euo pipefail
@@ -70,6 +68,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: current-rebase-refresh-diagnostic
+          name: rebase-refresh-page-target-diagnostic
           path: ${{ runner.temp }}/current-rebase-refresh
           if-no-files-found: error

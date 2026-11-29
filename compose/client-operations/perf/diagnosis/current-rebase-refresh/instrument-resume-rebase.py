@@ -21,7 +21,6 @@ def patch(path, old, new):
 
 p = client / 'ClientCashImportOperations.kt'
 patch(p, 'class CashImportFileInput(', '''var cashImportResumeProbe: ((String) -> Unit)? = null
-var useLegacyRebasePageDiagnostic = false
 
 class CashImportFileInput(''')
 patch(p, '''        var scope = session.localImportWorkspace(workspaceId)
@@ -62,7 +61,7 @@ patch(p, '            if (!store.saveLedger(binding, expectedGeneration, it)) {'
             if (!store.saveLedger(binding, expectedGeneration, it)) {'''.lstrip("\n"))
 patch(p, '            if (directRows) {', '''
             cashImportResumeProbe?.invoke("page_request:" + position.section + ":" + position.offset)
-            if (directRows && !useLegacyRebasePageDiagnostic) {'''.lstrip("\n"))
+            if (directRows) {'''.lstrip("\n"))
 patch(p, '                        assembly.decodeDirect(http.request(call), null)', '''
                         assembly.decodeDirect(http.request(call)) { stage, count ->
                             cashImportResumeProbe?.invoke(stage + ":" + (count ?: 0))
@@ -86,7 +85,6 @@ patch(p, 'suspend fun main() {', '''suspend fun main() {
     val resumeBoundary: dynamic = js("globalThis.recordCashImportResumeBoundary")
     if (resumeBoundary != null) {
         com.finance.tracker.client.cashImportResumeProbe = { site -> resumeBoundary(site) }
-        com.finance.tracker.client.useLegacyRebasePageDiagnostic = js("globalThis.useLegacyRebasePageDiagnostic") == true
     }
     com.finance.tracker.client.cashImportResumeProbe?.invoke("cli_main_enter")''')
 
@@ -115,6 +113,29 @@ patch(p, '        database.close(committed || store.accessInvalidated)', '''
         com.finance.tracker.client.cashImportResumeProbe?.invoke("local_commit_start")
         database.close(committed || store.accessInvalidated)
         com.finance.tracker.client.cashImportResumeProbe?.invoke("local_commit_finished")'''.lstrip("\n"))
+
+p = root / 'compose/backend/src/main/kotlin/com/finance/tracker/backend/LedgerReadService.kt'
+patch(p, '    internal fun snapshotPage(token:', '''
+    private val snapshotTargetProbe = System.getenv("FT_SNAPSHOT_TARGET_DIAGNOSTIC_FILE")?.let { java.io.File(it) }
+    private val snapshotFactsProbe = System.getenv("FT_SNAPSHOT_FACTS_DIAGNOSTIC_FILE")?.let { java.io.File(it) }
+
+    internal fun snapshotPage(token:'''.lstrip("\n"))
+patch(p, '        val (principal, header, chunks) = database.read { connection ->', '''
+        val target = when (snapshotTargetProbe?.readText()) {
+            null, "4" -> snapshotReadPageTargetBytes
+            "1" -> 1024 * 1024
+            else -> error("invalid_snapshot_page_target_diagnostic")
+        }
+        val (principal, header, chunks) = database.read { connection ->'''.lstrip("\n"))
+patch(p, 'val chunks = page.readChunks(snapshotReadPageTargetBytes)', 'val chunks = page.readChunks(target)')
+patch(p, '        val bytes = encoding.encode(encodedReadPageBytes(header, chunks), LEDGER_SNAPSHOT_PAGE_MAX_BYTES, page.chunkPositions(chunks))', '''
+        val bytes = encoding.encode(encodedReadPageBytes(header, chunks), LEDGER_SNAPSHOT_PAGE_MAX_BYTES, page.chunkPositions(chunks))
+        snapshotFactsProbe?.let { trace ->
+            val itemBytes = chunks.sumOf { it.itemBytes - (it.items.size - 1).coerceAtLeast(0) }
+            val itemCount = chunks.sumOf { it.items.size }
+            val fragments = chunks.count { it.fragment != null }
+            trace.appendText("$target,$itemBytes,$itemCount,$fragments\\n")
+        }'''.lstrip("\n"))
 
 print(json.dumps({str(path.relative_to(root)): {
     'original': original, 'instrumented': hashlib.sha256(path.read_bytes()).hexdigest(),
