@@ -80,5 +80,19 @@ private inline fun <reified T : Any> mergeLedgerSection(
     return result.map { value -> value ?: unchanged.next() }.also { check(!unchanged.hasNext()) }
 }
 
-private fun validLedgerKey(value: String, numeric: Boolean): Boolean =
-    if (numeric) value.toLongOrNull()?.let { it > 0 && it.toString() == value } == true else value.length in 1..64
+private fun validLedgerKey(value: String, numeric: Boolean): Boolean {
+    if (numeric) return value.toLongOrNull()?.toString() == value
+    // PostgreSQL varchar counts Unicode characters, while Kotlin/JS indexes UTF-16 code units.
+    var characters = 0
+    var expectsLowSurrogate = false
+    for (character in value) {
+        if (expectsLowSurrogate) {
+            if (!character.isLowSurrogate()) return false
+            expectsLowSurrogate = false
+        } else {
+            if (character == '\u0000' || character.isLowSurrogate() || ++characters > 64) return false
+            expectsLowSurrogate = character.isHighSurrogate()
+        }
+    }
+    return !expectsLowSurrogate
+}

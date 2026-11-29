@@ -151,7 +151,9 @@ class SchemaBootstrapPostgresTest {
         kotlin.test.assertTrue(database.ledgerChangeJournalEnabled)
         database.read { connection ->
             val epoch = LedgerChangeJournal(connection, workspace).epoch()
-            kotlin.test.assertTrue(epoch.token.endsWith(epoch.persisted))
+            assertEquals(epoch.persisted, UUID.fromString(epoch.persisted).toString())
+            kotlin.test.assertTrue(epoch.token.isNotEmpty())
+            assertEquals(epoch, LedgerChangeJournal(connection, workspace).epoch())
             assertEquals(original, ReceiptRepository(connection, workspace, false).lookupKey(user, key))
             val status = CashImportConfirmationRepository(connection, false).view(CashImportOperationKey(workspace, user, key))
             assertEquals(ReceiptRepositoryView.strip(original)["receipt_id"]?.jsonPrimitive?.content, status?.receiptId)

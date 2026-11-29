@@ -1809,6 +1809,15 @@
       ]
     },
     {
+      "signature": "ClientSessionOperations.withCashLedgerRefresh|withCashLedgerRefresh(kotlin.String?;kotlin.coroutines.SuspendFunction4<com.finance.tracker.client.ClientStoredSession,kotlin.String?,com.finance.tracker.client.ClientStoredLedger,kotlin.String?,kotlin.Boolean>?;kotlin.coroutines.SuspendFunction1<com.finance.tracker.client.ClientCashLedgerRefresh,0:0>){0§<kotlin.Any?>}",
+      "scenarios": [
+        "large.cash-first",
+        "large.cash-online",
+        "large.cash-offline",
+        "large.cash-refresh"
+      ]
+    },
+    {
       "signature": "ClientSessionStore.authenticate|authenticate(com.finance.tracker.client.ClientStoredSession?;com.finance.tracker.client.ClientStoredSession){}",
       "disposition": "spi",
       "reason": "Host I/O, persistence or recovery adapter exercised through its owning operation"
@@ -2629,6 +2638,11 @@
         "ClientImportSubmissionState.Pending.equals|equals(kotlin.Any?){}",
         "ClientImportSubmissionState.Pending.hashCode|hashCode(){}",
         "ClientImportSubmissionState.Pending.toString|toString(){}",
+        "ClientCashLedgerRefresh.fullRead.<get-fullRead>|<get-fullRead>(){}",
+        "ClientCashLedgerRefresh.offlineRead.<get-offlineRead>|<get-offlineRead>(){}",
+        "ClientCashLedgerRefresh.readChanges.<get-readChanges>|<get-readChanges>(){}",
+        "ClientCashLedgerRefresh.version.<get-version>|<get-version>(){}",
+        "ClientCashLedgerRefresh.workspace.<get-workspace>|<get-workspace>(){}",
         "ClientInvitation.component1|component1(){}",
         "ClientInvitation.component2|component2(){}",
         "ClientInvitation.component3|component3(){}",

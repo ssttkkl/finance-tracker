@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -41,8 +41,12 @@ async function port() {
     return result;
 }
 function sql(ctx, args) {
-    return execFileSync('psql',['-XqAt','-v','ON_ERROR_STOP=1',ctx.url,...args],
-        {encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).trim();
+    try {
+        return execFileSync('psql',['-XqAt','-v','ON_ERROR_STOP=1',ctx.url,...args],
+            {encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).trim();
+    } catch (failure) {
+        throw new Error(ctx.label+':postgres_control:'+(failure.code ?? failure.status ?? 'failed'));
+    }
 }
 async function start(label, database) {
     const work = join(root,label);
@@ -62,9 +66,9 @@ async function start(label, database) {
         await sleep(125);
     }
     fail(healthy,label+':backend_health');
-    const context = { label, url: url.href, state:join(work,'client'), work, observations:[], offline:false };
+    const context = { label, url: url.href, state:join(work,'client'), work, network:{observations:[],offline:false} };
     const proxy = createServer((incoming, outgoing) => {
-        if (context.offline) { incoming.socket.destroy(); return; }
+        if (context.network.offline) { incoming.socket.destroy(); return; }
         const route = routes.get(new URL(incoming.url,origin).pathname) ?? 'other';
         const started = performance.now();
         const forwarded = request(new URL(incoming.url,origin),{method:incoming.method,headers:incoming.headers}, response=>{
@@ -72,7 +76,7 @@ async function start(label, database) {
             let bytes=0;
             response.on('data',chunk=>{ bytes+=chunk.length; });
             response.on('end',()=>{
-                context.observations.push({route,status:response.statusCode,wireBytes:bytes,readThroughMs:performance.now()-started});
+                context.network.observations.push({route,status:response.statusCode,wireBytes:bytes,readThroughMs:performance.now()-started});
             });
             response.pipe(outgoing);
         });
@@ -87,7 +91,7 @@ async function start(label, database) {
 }
 let sampleNumber=0;
 async function run(ctx,args,label,input,allowed=null) {
-    ctx.observations.length=0;
+    ctx.network.observations.length=0;
     const measurementFile = join(ctx.work,'time-'+sampleNumber++);
     const started = performance.now();
     const env = {...process.env,FT_CLI_SERVER:ctx.server,FT_CLI_STATE_DIR:ctx.state,FT_CLI_STORAGE_KEY:key};
@@ -105,7 +109,7 @@ async function run(ctx,args,label,input,allowed=null) {
     const ms=performance.now()-started;
     const rssKiB=Number(readFileSync(measurementFile,'utf8').trim().split('\n').at(-1));
     fail(Number.isFinite(rssKiB)&&rssKiB>0,label+':rss');
-    return {result,sample:{label,arm:ctx.label,ms,rssBytes:rssKiB*1024,requests:ctx.observations.slice()}};
+    return {result,sample:{label,arm:ctx.label,ms,rssBytes:rssKiB*1024,requests:ctx.network.observations.slice()}};
 }
 function state(ctx,reader) {
     process.env.FT_CLI_STATE_DIR=ctx.state;
@@ -131,7 +135,7 @@ function cacheMetrics(ctx) {
         const end = text.lastIndexOf(',"synced_at":');
         assert.ok(start >= 0 && end > start);
         const snapshotText = text.slice(start + prefix.length, end);
-        assert.deepEqual(JSON.parse(snapshotText), doc.ledger.snapshot);
+        fail(JSON.stringify(JSON.parse(snapshotText))===JSON.stringify(doc.ledger.snapshot),'invalid_snapshot_envelope');
         const dbPath=join(ctx.state,'client.sqlite');
         const db=new DatabaseSync(dbPath,{readOnly:true});
         let sizes;
@@ -176,7 +180,7 @@ async function refresh(ctx,label,incremental) {
     return result;
 }
 async function verifyOffline(ctx,label,expected) {
-    ctx.offline=true;
+    ctx.network.offline=true;
     try {
         const {result,sample}=await run(ctx,defaultArgs,label);
         fail(result.offline===true,label+':online');
@@ -185,7 +189,7 @@ async function verifyOffline(ctx,label,expected) {
         fail(explicit.result.offline===true&&explicit.result.ledger_seq===expected.ledger_seq,label+':full_cache_unreadable');
         data.cases.push({...sample,page:reportPage(result),offlineFull:explicit.sample});
         save();
-    } finally { ctx.offline=false; }
+    } finally { ctx.network.offline=false; }
 }
 async function verifyAgainstCompleteSnapshot(ctx, step, expected) {
     const candidate = cacheMetrics(ctx);
@@ -209,17 +213,24 @@ async function verifyAgainstCompleteSnapshot(ctx, step, expected) {
     const complete = cacheMetrics(control);
     assert.equal(complete.seq, candidate.seq);
     assert.equal(complete.canonicalSnapshot, candidate.canonicalSnapshot);
-    assert.deepEqual(result.page, expected.page);
+    fail(JSON.stringify(result.page)===JSON.stringify(expected.page),'incremental_page_differs_from_full_snapshot');
     data.cases.push({...sample, control:true, canonicalSnapshot:complete.canonicalSnapshot,
         matchesIncrementalSnapshot:true, matchesIncrementalPage:true});
     save();
 }
 async function ordinaryWrite(ctx,step) {
+    async function measuredWrite(args, label) {
+        const before = sql(ctx, ['-c', 'SELECT pg_current_wal_insert_lsn()::text']);
+        const {sample} = await run(ctx,args,label);
+        assert.match(before,/^[0-9A-F]+\/[0-9A-F]+$/);
+        const walBytes = Number(sql(ctx, ['-c', "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '"+before+"'::pg_lsn)"]));
+        fail(Number.isSafeInteger(walBytes)&&walBytes>=0,label+':wal');
+        data.cases.push({...sample,serverWalBytes:walBytes});
+    }
     if (step==='add') {
-        const {sample}=await run(ctx,['cash','add','--account',ctx.account,'--amount','35.10','--currency','CNY',
+        await measuredWrite(['cash','add','--account',ctx.account,'--amount','35.10','--currency','CNY',
             '--occurred-at','2026-12-01T12:00:00Z','--type','income','--subtype','not_applicable','--note','Synthetic ordinary'],
         'cash.add');
-        data.cases.push(sample);
         ctx.transaction=sql(ctx,['-c',"SELECT max(id) FROM cash_transactions WHERE workspace_id='"+ctx.workspace+"'"]);
         return;
     }
@@ -230,12 +241,12 @@ async function ordinaryWrite(ctx,step) {
             entry_id:cash.entry.entry_id,expected_entry_revision:Number(cash.entry.revision),patch:{note:'Synthetic changed note'}}));
         const preview=(await run(ctx,['cash','edit','--input',path],'edit-preview')).result;
         fail(preview.can_commit,'edit_can_commit');
-        data.cases.push((await run(ctx,['cash','commit',preview.plan_id,'--review',String(preview.plan_revision)],'cash.edit-note')).sample);
+        await measuredWrite(['cash','commit',preview.plan_id,'--review',String(preview.plan_revision)],'cash.edit-note');
     } else {
         const before=(await run(ctx,defaultArgs,'position-for-delete')).result;
         const item=before.page.items.find(row=>row.transaction_id===ctx.transaction);
         fail(item?.projection_id,'delete_projection');
-        data.cases.push((await run(ctx,['cash','delete',item.projection_id,'--ledger-seq',before.ledger_seq,'--confirm'],'cash.delete')).sample);
+        await measuredWrite(['cash','delete',item.projection_id,'--ledger-seq',before.ledger_seq,'--confirm'],'cash.delete');
     }
 }
 function usage(ctx) {
@@ -243,6 +254,34 @@ function usage(ctx) {
     return JSON.parse(sql(ctx,['-c',`SELECT json_object_agg(relname,json_build_object(
         'heap_bytes',pg_relation_size(relid),'index_bytes',pg_indexes_size(relid),'wal_total_position',pg_current_wal_insert_lsn()::text))
       FROM pg_stat_user_tables WHERE relname LIKE 'ledger_change_%'`]));
+}
+
+async function restoredVersionAndRevocation(ctx) {
+    const old = cacheMetrics(ctx);
+    const legacyHome=join(ctx.work,'legacy-restore');
+    mkdirSync(legacyHome,{mode:0o700});
+    copyFileSync(join(ctx.state,'client.sqlite'),join(legacyHome,'client.sqlite'));
+    const legacy = {...ctx,state:legacyHome};
+    state(legacy,(store,slot)=>{
+        const manifest=store.readLedgerManifest(slot);
+        const raw=store.readLedgerSnapshot(slot,manifest);
+        store.removeByPrefix(slot+'.snapshot.');
+        store.write(slot,raw);
+        store.checkpoint();
+    });
+    const earlier = (BigInt(old.seq)-1n).toString();
+    sql(ctx,['-c',"UPDATE workspaces SET ledger_seq="+earlier+" WHERE id='"+ctx.workspace+"'"]);
+    for (const [name,scope] of [['sectioned',ctx],['legacy',legacy]]) {
+        const received = await refresh(scope,'full-after-lower-restored-version-'+name,false);
+        fail(received.ledger_seq===earlier,'discarded_restored_version');
+        await verifyOffline(scope,'offline-after-lower-restored-version-'+name,received);
+    }
+    await run(legacy,['workspace','delete','--workspace',ctx.workspace,'--confirm-name','Synthetic ledger change'],'revoke-workspace');
+    const revoked=await run(ctx,[...defaultArgs,'--workspace',ctx.workspace],'check-revoked',undefined,'workspace_forbidden');
+    fail(revoked.result.error?.code==='workspace_forbidden','revocation_not_rechecked');
+    state(ctx,(store,slot)=>fail(store.readLedgerManifest(slot)===null,'revocation_kept_authority'));
+    data.cases.push({...revoked.sample,revocationClearedAuthority:true});
+    save();
 }
 
 try {
@@ -261,6 +300,7 @@ try {
     await run(journal,['account','create','--name','Synthetic unknown write','--type','cash','--currency','CNY'],'unsupported-write');
     await refresh(journal,'full-after-unsupported-write',false);
     data.journalAllocated = {afterOrdinaryWrites:beforeUnknown,afterUnknown:usage(journal)};
+    await restoredVersionAndRevocation(journal);
     data.complete=true;
     save();
 } catch (error) {

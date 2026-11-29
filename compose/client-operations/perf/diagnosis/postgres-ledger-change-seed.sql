@@ -25,7 +25,8 @@ SELECT workspace_id, id, account_id, amount, currency, 0, created_at
 FROM cash_transactions WHERE workspace_id = :'workspace_id' ORDER BY id;
 INSERT INTO cash_entries (id, workspace_id, root_transaction_id, identity_transaction_id, revision, note,
                           counterparty, counterparty_account, counterparty_account_attrs, manual_fields)
-SELECT md5(record_id)::uuid::text, workspace_id, id, id, 1, note, counterparty, '', '[]', '[]'
+SELECT CASE WHEN record_id = '1000000000000' THEN repeat('🐾', 64) ELSE md5(record_id)::uuid::text END,
+    workspace_id, id, id, 1, note, counterparty, '', '[]', '[]'
 FROM cash_transactions WHERE workspace_id = :'workspace_id' ORDER BY id;
 INSERT INTO cash_entry_members (workspace_id, transaction_id, entry_id, standalone_values, standalone_manual_fields)
 SELECT workspace_id, root_transaction_id, id, json_build_object('category_id', category_id,
