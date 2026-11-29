@@ -296,13 +296,16 @@ class CashImportTransportHttpTest(private val backend: String) {
                     "Content-Length: $declared\r\nContent-Type: application/json\r\nContent-Encoding: $encoding\r\n" +
                     "Idempotency-Key: $key\r\nConnection: close\r\n\r\n").encodeToByteArray())
             }
-        fun readReply(socket: Socket): Int =
-            socket.getInputStream().bufferedReader().use { it.readText().lineSequence().first().split(' ')[1].toInt() }
-        fun send(port: Int, key: String, data: ByteArray, encoding: String = "identity"): Int =
+        fun readReply(socket: Socket, error: String? = null): Int {
+            val response = socket.getInputStream().bufferedReader().use { it.readText() }
+            if (error != null) assertTrue(response.contains("\"" + error + "\""))
+            return response.lineSequence().first().split(' ')[1].toInt()
+        }
+        fun send(port: Int, key: String, data: ByteArray, encoding: String = "identity", error: String? = null): Int =
             socket(port, data.size, key, encoding).use {
                 it.getOutputStream().write(data)
                 it.getOutputStream().flush()
-                readReply(it)
+                readReply(it, error)
             }
         try {
             val port = runBlocking { server.engine.resolvedConnectors().single().port }
@@ -349,7 +352,7 @@ class CashImportTransportHttpTest(private val backend: String) {
             assertEquals(expected.requestDigest, queued[jobs.REQUEST_DIGEST])
             assertEquals(original, Json.parseToJsonElement(stored.decodeToString()))
             val duplicate = """{"base_ledger_seq":"$base","base_ledger_se\u0071":"$base"}""".encodeToByteArray()
-            assertEquals(400, send(port, "framed-duplicate", duplicate))
+            assertEquals(422, send(port, "framed-duplicate", duplicate, error = "import_payload_invalid"))
             assertNull(pending("framed-duplicate"))
             val restarted = CashImportConfirmationService(db, CashImportWriteSetSubmissionService(db, now = clock), clock)
             restarted.workOnce()
