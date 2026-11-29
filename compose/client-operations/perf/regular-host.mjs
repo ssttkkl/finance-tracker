@@ -1,14 +1,14 @@
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { appendFileSync, closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { seed, seedDeletion, deleteDeletionRemainder, restoreBalances, restoreMember, rowCount } from './regular-fixture.mjs';
-import { startPeakRss } from './peak-rss.mjs';
+import { ordinaryImportSources, ordinaryLedgerCsv } from './cli-fixture.mjs';
+import { cashOracle, seed, seedDeletion, deleteDeletionRemainder, restoreBalances, restoreMember, rowCount } from './regular-fixture.mjs';
 import { forwardedLoopbackHeaders } from './loopback-headers.mjs';
 
 async function listen(server) {
@@ -26,7 +26,6 @@ async function reservePort() {
 
 export async function startRegularHost() {
     const root = mkdtempSync(join(tmpdir(), 'ft-operations-perf-'));
-    const state = join(root, 'state');
     const databasePath = join(root, 'ledger_test.db');
     const artifacts = process.env.FT_PERF_ARTIFACTS;
     const logPath = join(artifacts ?? root, 'regular-backend.log');
@@ -83,8 +82,7 @@ export async function startRegularHost() {
         incoming.on('error', (error) => upstream.destroy(error));
         incoming.pipe(upstream);
     });
-    // The proxy shares an event loop with the timed calculation. Close each completed response so a long
-    // sequence of local operations cannot leave an expired socket in the benchmark client's pool.
+    // Keep the ordinary benchmark connection policy consistent across client processes.
     proxy.maxRequestsPerSocket = 1;
     try {
         for (let attempt = 0; attempt < 150; attempt++) {
@@ -98,15 +96,21 @@ export async function startRegularHost() {
         const sqlite = new DatabaseSync(databasePath);
         sqlite.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=8000');
         const master = randomBytes(32).toString('base64');
+        let fixture;
+        let sessionWorkspaceName;
         return {
             origin: `http://127.0.0.1:${port}`,
-            fixturePath(name) { return join(root, name); },
-            stateSlot(name = '') {
-                process.env.FT_CLI_STATE_DIR = name ? join(state, name) : state + '-owner';
-                process.env.FT_CLI_STORAGE_KEY = master;
+            configuration() { return { root, master, origin: this.origin, fixtureSeeded: fixture !== undefined }; },
+            initialSessionWorkspaceName(name) {
+                if (name !== undefined) {
+                    if (sessionWorkspaceName !== undefined) throw new Error('Initial session workspace name is already set');
+                    sessionWorkspaceName = name;
+                }
+                return sessionWorkspaceName;
             },
             seed(owner, initialWorkspace) {
-                const fixture = seed(sqlite, owner, initialWorkspace);
+                if (fixture) throw new Error('Ordinary fixture was already seeded');
+                fixture = seed(sqlite, owner, initialWorkspace);
                 if (process.env.FT_PERF_ARTIFACTS) {
                     writeFileSync(join(process.env.FT_PERF_ARTIFACTS, 'ordinary-shared-fixture.json'), JSON.stringify({
                         backend: 'Ktor with a fresh SQLite database',
@@ -119,7 +123,42 @@ export async function startRegularHost() {
                         rowsInCategoryWorkspace: fixture.categoryRows.length,
                     }, null, 2) + '\n');
                 }
-                return fixture;
+            },
+            fixture(group) {
+                if (!fixture) throw new Error('Ordinary fixture is missing');
+                const { rows, workspaces, accounts, members, owner, categories, categoryRows, cashDigest } = fixture;
+                const workspace = workspaces[0];
+                switch (group) {
+                    case 'session':
+                        return { workspace, emptyWorkspace: workspaces[1], member: members[0], owner };
+                    case 'account':
+                        return { workspace, account: accounts[0] };
+                    case 'cash':
+                        return {
+                            workspace,
+                            account: accounts[0],
+                            transferAccount: accounts[1],
+                            cash: cashOracle(rows, accounts[0]),
+                            cashInputs: rows.slice(0, 100).map(({ id, entryId }) => ({ id, entryId })),
+                            cashPrimary: { amount: rows[0].amount, note: rows[0].note },
+                            cashAssociation: { sourceRef: rows[3].sourceRef, amount: rows[3].amount },
+                            cashEnd: rows.at(-1).id,
+                            cashDigest,
+                        };
+                    case 'category':
+                        return {
+                            workspace,
+                            categoryWorkspace: workspaces[2],
+                            firstCategory: categories[0],
+                            secondCategory: categories[1],
+                            unusedCategory: categories[999],
+                            categoryRows: categoryRows.slice(0, 100).map(({ id, entryId }) => ({ id, entryId })),
+                        };
+                    case 'import':
+                        return { workspace };
+                    default:
+                        throw new Error('Unknown ordinary fixture group');
+                }
             },
             seedDeletion(id, owner) { return seedDeletion(sqlite, id, owner); },
             deleteDeletionRemainder(id) { return deleteDeletionRemainder(sqlite, id); },
@@ -257,6 +296,25 @@ export async function startRegularHost() {
                 }
                 throw new Error('Backend timing missing');
             },
+            createImportFixtures() {
+                const sources = ordinaryImportSources();
+                const replacement = 'preview-replacement.csv';
+                const ledger = ordinaryLedgerCsv();
+                const digest = createHash('sha256');
+                for (const [name, content] of [ledger, ...sources]) {
+                    writeFileSync(join(root, name), content);
+                    digest.update(name + '\0');
+                    digest.update(content);
+                }
+                writeFileSync(join(root, replacement), sources[0][1].replace('合成日用品', '合成替换日用品'));
+                return {
+                    names: sources.map(([name]) => name),
+                    replacement,
+                    ledgerName: ledger[0],
+                    summary: { ledgerRows: 3000, sourceFiles: 3, sourceRows: 1000, posted: 985,
+                        duplicates: 10, unpaidClosed: 5, sha256: digest.digest('hex') },
+                };
+            },
             writeFixture(name, content) { writeFileSync(join(root, name), content); },
             async close() {
                 sqlite.close();
@@ -278,26 +336,4 @@ export async function startRegularHost() {
         }
         throw error;
     }
-}
-
-let operationMemory;
-
-export function beginOperationMemory() {
-    if (operationMemory) throw new Error('overlapping client RSS windows');
-    operationMemory = startPeakRss();
-}
-
-export function endOperationMemory() {
-    if (!operationMemory) throw new Error('missing client RSS window');
-    const recording = operationMemory;
-    operationMemory = undefined;
-    return recording.readPeakBytes();
-}
-
-export function nowMs() { return performance.now(); }
-
-export function recordSample(encoded) {
-    const output = process.env.FT_PERF_EVENTS;
-    if (!output) throw new Error('FT_PERF_EVENTS is required');
-    appendFileSync(output, encoded + '\n');
 }

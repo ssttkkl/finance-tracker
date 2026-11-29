@@ -135,6 +135,35 @@ export function seed(db, ownerEmail, initialWorkspace) {
     });
 }
 
+export function cashOracle(rows, account) {
+    const dated = rows.map((row) => ({
+        ...row, date: row.date.split('.')[0].replace(' ', 'T') + '+00:00',
+    }));
+    const monthly = {};
+    for (const row of dated) {
+        const month = row.date.slice(0, 7);
+        const [whole, fraction = ''] = row.amount.replace(/^-/, '').split('.');
+        const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+        const totals = (monthly[month] ??= { income: 0, expense: 0 });
+        if (row.amount.startsWith('-')) totals.expense -= cents;
+        else totals.income += cents;
+    }
+    dated.sort((left, right) => {
+        if (left.date !== right.date) return left.date > right.date ? -1 : 1;
+        if (left.entryId === right.entryId) return 0;
+        return left.entryId > right.entryId ? -1 : 1;
+    });
+    const filtered = dated.filter((row) => row.account === account);
+    return {
+        first: dated.slice(0, 20),
+        next: dated.slice(20, 40),
+        filtered: filtered.slice(0, 20),
+        total: dated.length,
+        filteredTotal: filtered.length,
+        monthly: Object.keys(monthly).sort().reverse().map((month) => ({ month, ...monthly[month] })),
+    };
+}
+
 export function restoreMember(db, workspace, user) {
     db.prepare("INSERT INTO workspace_memberships (workspace_id,user_id,role,created_at) VALUES (?, ?, 'viewer', ?)")
         .run(workspace, user, stamp);

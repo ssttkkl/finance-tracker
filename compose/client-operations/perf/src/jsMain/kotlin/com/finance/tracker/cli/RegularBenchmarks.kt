@@ -15,11 +15,15 @@ import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
 import kotlin.js.Promise
 
-@JsModule("./regular-host.mjs")
+@JsModule("./regular-runtime.mjs")
 private external object BenchmarkRuntime {
-    fun startRegularHost(): Promise<dynamic>
+    fun startClientWorker(
+        sessionOrder: Array<String>,
+        sessionFixture: (dynamic, String, String, String, String?) -> Promise<String?>,
+    ): Promise<dynamic>
+    fun controllerCall(method: String, vararg args: dynamic): Promise<dynamic>
     fun nowMs(): Double
-    fun beginOperationMemory()
+    fun beginOperationMemory(): Double
     fun endOperationMemory(): Double
     fun recordSample(encoded: String)
 }
@@ -28,6 +32,8 @@ private external object BenchmarkRuntime {
 private external object BenchmarkHttp {
     fun request(origin: String, method: String, path: String, token: String?, body: String?, headers: dynamic): Promise<dynamic>
 }
+
+internal const val benchmarkPassword = "perf-only synthetic password 832"
 
 internal val process: dynamic = js("globalThis.process")
 
@@ -59,6 +65,8 @@ internal fun realHttp(origin: String): ClientHttp = ClientHttp { call ->
 internal class Sample(val index: Int) {
     internal var elapsed: Double? = null
         private set
+    internal var baselineRss: Double? = null
+        private set
     internal var peakRss: Double? = null
         private set
     internal var serverElapsed: Double? = null
@@ -73,7 +81,7 @@ internal class Sample(val index: Int) {
 
     suspend fun <T> measure(block: suspend () -> T): T {
         check(elapsed == null) { "A single sample must measure exactly one operation" }
-        BenchmarkRuntime.beginOperationMemory()
+        baselineRss = BenchmarkRuntime.beginOperationMemory()
         val start = BenchmarkRuntime.nowMs()
         try {
             return block()
@@ -90,44 +98,33 @@ internal class Sample(val index: Int) {
 }
 
 internal class Suite(
-    internal val host: dynamic,
+    private val host: dynamic,
     val origin: String,
-    val ownerId: String,
     internal val fixture: dynamic,
 ) {
     private val selection = (process.env.FT_PERF_SELECT as? String)?.split(",")?.toSet()
-    val workspace: String = fixture.workspaces[0] as String
-    val emptyWorkspace: String = fixture.workspaces[1] as String
-    val categoryWorkspace: String = fixture.workspaces[2] as String
-    val account: String get() = accountId(workspace)
+    val workspace: String = fixture.workspace as String
+    val emptyWorkspace: String get() = fixture.emptyWorkspace as String
+    val categoryWorkspace: String get() = fixture.categoryWorkspace as String
+    val account: String get() = fixture.account as String
     val http = realHttp(origin)
     val access = ClientAccessOperations(http, ::encodeComponent)
-    val password = "perf-only synthetic password 832"
+    val password = benchmarkPassword
     val ownerEmail = "perf-owner@example.test"
-
-    fun accountId(workspaceId: String, offset: Int = 0): String =
-        when (workspaceId) {
-            workspace -> fixture.accounts[offset]
-            emptyWorkspace -> fixture.emptyAccounts[offset]
-            categoryWorkspace -> fixture.categoryAccounts[offset]
-            else -> error("No benchmark accounts for the workspace")
-        } as String
 
     fun fixturePath(name: String): String = host.fixturePath(name) as String
 
     fun stateSlot(name: String = "") { host.stateSlot(name) }
 
-    fun count(kind: String, workspaceId: String = workspace): Int = host.count(kind, workspaceId) as Int
+    suspend fun count(kind: String, workspaceId: String = workspace): Int = hostCall("count", kind, workspaceId) as Int
 
-    fun markRequests(): Int = host.requestMark() as Int
+    suspend fun markRequests(): Int = hostCall("requestMark") as Int
 
-    fun requestCount(mark: Int, method: String, path: String): Int = host.requestCount(mark, method, path) as Int
+    suspend fun requestCount(mark: Int, method: String, path: String): Int = hostCall("requestCount", mark, method, path) as Int
 
-    fun writeCount(mark: Int): Int = host.writeCount(mark) as Int
+    suspend fun writeCount(mark: Int): Int = hostCall("writeCount", mark) as Int
 
     suspend fun select(workspace: String): SessionDto = withClient(origin) { it.selectWorkspace(workspace) }
-
-    fun includesGroup(group: String): Boolean = selection?.any { it.startsWith("$group.") } ?: true
 
     suspend fun scenario(id: String, run: suspend Sample.() -> Unit) {
         if (selection != null && id !in selection) return
@@ -147,6 +144,7 @@ internal class Suite(
                         put("warmup", true)
                     } else {
                         put("ms", sample.serverElapsed ?: elapsed)
+                        put("baselineRssBytes", checkNotNull(sample.baselineRss))
                         put("rssBytes", checkNotNull(sample.peakRss))
                         sample.serverElapsed?.let { put("clientMs", elapsed) }
                     }
@@ -161,25 +159,32 @@ internal class Suite(
     }
 }
 
+internal suspend fun hostCall(method: String, vararg args: dynamic): dynamic =
+    BenchmarkRuntime.controllerCall(method, *args).value()
+
 suspend fun main() {
-    val host = BenchmarkRuntime.startRegularHost().value()
-    try {
-        host.stateSlot("")
-        val origin = host.origin as String
+    val sessionOrder = SessionBenchmark.entries.map { it.id }.toTypedArray()
+    val host = BenchmarkRuntime.startClientWorker(sessionOrder, ::runSessionFixture).value() ?: return
+    host.stateSlot("")
+    val origin = host.origin as String
+    if (host.fixtureSeeded != true) {
         val session = withClient(origin, createKey = true) {
-            it.register("perf-owner@example.test", "perf-only synthetic password 832")
+            it.register("perf-owner@example.test", benchmarkPassword)
         }
         val initialWorkspace = session.activeWorkspaceId ?: withClient(origin) {
             checkNotNull(it.createWorkspace("Perf main workspace").activeWorkspaceId)
         }
-        val fixture = host.seed(session.user.email, initialWorkspace)
-        val suite = Suite(host, origin, fixture.owner as String, fixture)
-        if (suite.includesGroup("session")) suite.sessionBenchmarks()
-        if (suite.includesGroup("account")) suite.accountBenchmarks()
-        if (suite.includesGroup("cash")) suite.cashBenchmarks()
-        if (suite.includesGroup("category")) suite.categoryBenchmarks()
-        if (suite.includesGroup("import")) suite.importBenchmarks()
-    } finally {
-        host.close().unsafeCast<Promise<Unit>>().value()
+        hostCall("seed", session.user.email, initialWorkspace)
+    }
+    val group = process.env.FT_PERF_SHARED_GROUP as String
+    val fixture = hostCall("fixture", group)
+    val suite = Suite(host, origin, fixture)
+    when (group) {
+        "session" -> suite.sessionBenchmarks()
+        "account" -> suite.accountBenchmarks()
+        "cash" -> suite.cashBenchmarks()
+        "category" -> suite.categoryBenchmarks()
+        "import" -> suite.importBenchmarks()
+        else -> error("Unknown ordinary benchmark group")
     }
 }
