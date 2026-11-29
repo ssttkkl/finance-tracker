@@ -2,7 +2,7 @@ name: Client operations performance
 
 on:
   push:
-    branches: [perf-calibration/async-import-cgroup]
+    branches: [perf/remaining-gates-baseline]
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, edited, ready_for_review]
