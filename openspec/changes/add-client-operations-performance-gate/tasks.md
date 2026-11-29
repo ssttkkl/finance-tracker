@@ -487,6 +487,8 @@ JFR 首次诊断缺容器 `jcmd`，保留失败和已写的安全 JFR；修正�
 
 独立复核在锁定的 Kotlinx Serialization 1.10.0 定位分隔符差异。既有实际 Kotlin/JS 产物复现成员及绑定两个已知字段间缺逗号时，旧行树拒绝而流式对象解码接受。使用与候选相同的字段索引位图依然接受，公开 `Decoder` 界面在该边界拿不到逗号。先坏后好可由已有回退保住，漏报的语法错误不会触发回退，故障可能导致坏页发布。原始 `local/typed-fact-grammar-and-cache-copy/grammar.jsonl` SHA-256 `ecdd0d5712a2864a34c1f268c55db381605daa6b15f5fc6d1b86bbde1112b343`。候选留在诊断分支，3,000 笔刷新继续使用已有逐行 JSON 树。
 
+Node 语法预验无法补足此等价性。复用 `db7841cb` 的 Kotlin/JS 产物（Kotlin 2.4.20、Kotlinx Serialization 1.10.0），在 Node 26.8.1 连续三个新进程中比较同一成员行。独立值由 199 层对象、一层数组和其内 9,000 或 16,000 层对象构成，两个合法文本分别为 55,292／97,292 B。V8 `JSON.parse` 均成功，旧逐行树构造抛 `RangeError`，直接 DTO 路径用生成的 Kotlin 序列器和同一字段索引位图均接受。旧树把成员行对象也计入对象读取深度。直接 DTO 对开放字段另起树，改变 Kotlinx 达到深层迭代路径的时点。该差异可改变失败发生在哪一页及后续错误顺序。本例复用本地编译物，未跑整页或正式门禁，也未定义对外深度上限。探针 `local/ft-v8-gate-known-deep-field.mjs` SHA-256 `82d377bf73315fb213b3753d0b4d28bd67d8fcedd15c4fd564c74817b54265ec`。
+
 #### 精确数词编码的容器复用
 
 `3ae1e9f5` 保留原数词验证和原顺序，只有子项确实发生数词转换时复制其父容器。用同版 Kotlin/JS 生成序列器和合成事实复验 384 笔的两类集合，按真实缓存的 64 行分组。典型无数词转换字段三遍编码的对象／数组副本为 11,520／2,304→0／0，输出 996,281 B 与摘要相同。宽整数、原指数、负零、非法前导零及 Unicode 控制等价。增加稀疏数词后仍有 1,728 个词法值按原方式重写。轻量复验有稳定的编码耗时收益，绝对 RSS 范围在两轮间仍有重叠。原始 `local/typed-fact-grammar-and-cache-copy/cache-copy.jsonl` SHA-256 `61631fbd636bce5223dbdaebb22251534adebc1fd0f66998ba6ae8d6c0c9de99`。
