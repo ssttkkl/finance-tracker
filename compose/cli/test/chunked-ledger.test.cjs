@@ -129,6 +129,26 @@ test('section publication reuses verified ciphertext and preserves the last comm
     const lookup = m => m.sections.find(s => s.name === 'cash_source_bindings');
     assert.deepEqual(lookup(a), lookup(b));
     store.close(true);
+    // publishLedgerSections releases its savepoint; the outer transaction still belongs to the command.
+    const child = require('node:child_process').spawnSync(process.execPath, ['--input-type=module', '--eval', `
+        import { openStore } from ${JSON.stringify(require('node:url').pathToFileURL(join(__dirname, '../npm/lib/host.mjs')).href)};
+        const store = openStore('https://sections.test', false);
+        const current = store.readLedgerManifest('book');
+        const sections = current.sections.map(({name}) => ({name, sourceGeneration:current.generation}));
+        const entries = sections.find(s => s.name === 'cash_entries');
+        delete entries.sourceGeneration;
+        entries.cursor = () => { const it = ['[2]'][Symbol.iterator](); return () => it.next().value ?? null; };
+        if (!store.publishLedgerSections('book', 'b', {...current, generation:'uncommitted', ledgerSeq:'3'}, sections))
+            throw Error('Publication did not reach the outer transaction');
+        process.kill(process.pid, 'SIGKILL');
+    `], { env: {...process.env, FT_CLI_STORAGE_KEY: Buffer.alloc(32, 8).toString('base64')}, timeout:5000 });
+    assert.equal(child.signal, 'SIGKILL', String(child.stderr));
+    store = open();
+    const recovered = store.readLedgerManifest(slot);
+    assert.deepEqual(recovered, b);
+    assert.equal(store.readLedgerSection(slot, recovered, 'cash_entries'), '[1]');
+    assert.doesNotThrow(() => store.verifyLedgerSnapshot(slot, recovered));
+    store.close(true);
     const db = new DatabaseSync(join(root, 'client.sqlite'));
     const result = db.prepare("UPDATE client_state SET payload = zeroblob(length(payload)) WHERE slot LIKE '%cash_source_bindings%' AND length(payload)>10000").run();
     db.close();

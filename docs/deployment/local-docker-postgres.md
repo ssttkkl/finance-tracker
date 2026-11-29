@@ -116,14 +116,19 @@ docker compose exec -T db pg_dump -U "$FT_POSTGRES_USER" -d "$FT_POSTGRES_DB" -F
   > "$HOME/finance-tracker-backups/finance-$(date +%Y%m%d-%H%M%S).dump"
 ```
 
-恢复前停止写入，确认备份文件可读，再执行：
+在仓库根目录确认备份文件可读，停止所有连接该库的应用写入进程。恢复完成后，在重开服务前为每个工作区更换增量同步标识，清除备份内的历史变更标记。支持增量同步的 `ft` 下次联网时重新获取完整快照，即使恢复后的账本版本号与设备缓存相同也适用。
 
 ```bash
+set -e
 docker compose stop caddy web api
 docker compose exec -T db pg_restore -U "$FT_POSTGRES_USER" -d "$FT_POSTGRES_DB" \
-  --clean --if-exists < "$HOME/finance-tracker-backups/<备份文件>.dump"
+  --clean --if-exists --single-transaction --exit-on-error < "$HOME/finance-tracker-backups/<备份文件>.dump"
+docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U "$FT_POSTGRES_USER" -d "$FT_POSTGRES_DB" \
+  < scripts/invalidate-restored-ledger-changes.sql
 docker compose start api web caddy
 ```
+
+跨数据库结构版本恢复时，先将旧备份还原到新建的空数据库，再按服务支持的迁移流程升级并切换。旧备份的清理清单不包含新版新增的数据表和约束。
 
 数据库密码通过 `.env` 和容器环境传递，不要写进命令行或提交到 Git。
 
