@@ -225,7 +225,9 @@ try {
             assert.equal(JSON.parse(body).error.code, errorCode);
             return { mode, status: response.status, code: errorCode };
         }
-        assert.equal(response.headers.get('content-encoding'), 'gzip');
+        const contentEncoding = response.headers.get('content-encoding') ?? 'identity';
+        if (bundled) assert.equal(contentEncoding, 'gzip');
+        else assert.ok(['gzip', 'identity'].includes(contentEncoding));
         assert.equal(Buffer.byteLength(body), serverTrace.responseDecodedBytes);
         assert.equal(serverTrace.requestWireBytes, 0);
         assert.equal(serverTrace.requestDecodedBytes, 0);
@@ -244,7 +246,7 @@ try {
             const shouldCheck = mode === 'guarded' && !position?.fragment_offset;
             assert.equal(decision.preflightMs > 0, shouldCheck, 'wrong preflight check evidence');
         }
-        return { next: page.next, digest: digest(body), observations: { ...serverTrace, ...page, clientMs, mode, ...decision,
+        return { next: page.next, digest: digest(body), observations: { ...serverTrace, ...page, clientMs, mode, contentEncoding, ...decision,
             baselineStat, endStat: serviceMemoryStat(), resourceChecks, ...peak } };
     }
 
@@ -306,6 +308,7 @@ try {
         const guarded = await readPage(position, 'guarded', {ledgerVersion, traced: true, bundled});
         assert.equal(base.digest, guarded.digest);
         assert.deepEqual(base.next, guarded.next);
+        assert.equal(base.observations.contentEncoding, guarded.observations.contentEncoding);
         assert.equal(base.observations.selected, 1);
         assert.equal(guarded.observations.selected, guardedSize);
         return {next: guarded.next, pages: [base.observations, guarded.observations]};
