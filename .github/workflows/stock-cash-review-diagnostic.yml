@@ -1,0 +1,92 @@
+name: Stock installed cash review attribution
+on:
+  push:
+    branches: [perf/bounded-cli-import-preparation]
+    paths: ['.github/workflows/stock-cash-review-diagnostic.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: 76d27e9f0dffccdad47225f911cc8e718d34abea
+          path: stock
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: authenticated-cli-cash-page
+          run-id: 46274379472
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/stock-package
+      - name: Build the backend and verify the cached stock CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/stock-review"
+          mkdir -p "$out"
+          (
+            cd stock/compose
+            ./gradlew --max-workers=2 --no-configuration-cache :backend:installDist
+            ./gradlew --stop
+          ) | tee "$out/build.log"
+          artifact="$RUNNER_TEMP/stock-package/base.tgz"
+          test "$(cat "$RUNNER_TEMP/stock-package/source-base.txt")" = "$(git -C stock rev-parse HEAD)"
+          printf '%s  %s\n' e1545bb8ae04013ad3d5d5404d6a81b4a1a054666b4a397cb29f9eb1dff5a300 "$artifact" | sha256sum -c
+          sha256sum "$artifact" > "$out/stock-package-sha256.txt"
+          printf 'FT_PERF_CLI_PACKAGE=%s\n' "$artifact" >> "$GITHUB_ENV"
+          git -C stock rev-parse HEAD > "$out/source.txt"
+      - name: Install the stock CLI and observe one review
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf time postgresql-client
+          out="$RUNNER_TEMP/stock-review"
+          install="$RUNNER_TEMP/stock-install"
+          npm install --prefix "$install" --engine-strict --ignore-scripts --no-audit --no-fund "$FT_PERF_CLI_PACKAGE"
+          module="$install/node_modules/finance-tracker-cli/lib/FinanceTracker-business-domain.mjs"
+          sha256sum "$module" > "$out/stock-module-sha256.txt"
+          python3 .github/stock-review-probe/instrument.py "$module"
+          node --check "$module"
+          sha256sum "$module" > "$out/observed-module-sha256.txt"
+          python3 .github/stock-review-probe/driver.py stock/compose/client-operations/perf/large-bench.mjs
+          admin=postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432
+          psql "$admin/postgres" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_stock_review_test'
+          export FT_TEST_POSTGRES_URL="$admin/ft_stock_review_test"
+          export FT_PERF_EVENTS="$out/measurements.jsonl" FT_PERF_ARTIFACTS="$out"
+          export FT_STOCK_REVIEW_PROBE=1 FT_PERF_LIVE_MEMORY_FLOWS=review
+          export FT_PERF_WORKSPACE_DIAGNOSTIC_INSTALL="$install"
+          node stock/compose/client-operations/perf/large-bench.mjs | tee "$out/run.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stock-cash-review-attribution
+          path: ${{ runner.temp }}/stock-review
+          if-no-files-found: error
