@@ -1102,6 +1102,52 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
         assertEquals(setOf("2"), after.cashEntries.map { it.revision }.toSet())
     }
 
+    @Test fun postgresFreshEntryGroupsReloadTheRealStateAfterASavepointRollback() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        inWorkspace { db, workspace, account ->
+            val transactions = (1..2).map { index ->
+                val row = fresh(account, "posted")
+                row.copy(target = CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("entry-row:$index"), null),
+                    values = row.values.copy(recordId = "entry-record:$index"), entryEdit = null,
+                    components = row.components.map { it.copy(reference = NewCashWriteReferenceDto("entry-part:$index")) })
+            }
+            val values = buildJsonObject {
+                put("category_id", JsonNull); put("note", "Source S"); put("counterparty", "Source party")
+                put("counterparty_account", ""); put("counterparty_account_attrs", array)
+            }
+            val entries = transactions.map { row ->
+                CashEntryWriteDto(row.target, null, "Source S", "Source party", "", array, emptyList(),
+                    listOf(CashEntryMemberWriteDto(row.target, values, emptyList())))
+            }
+            val version = sequence(db, workspace)
+            db.write { c ->
+                check(c.lockWorkspace(db.sqlite, workspace))
+                val context = CashSqlContext(c, workspace, db.sqlite) { deletionTime }
+                val saved = saveCashImportWriteSetSources(context, CashWriteSetDto(transactions = transactions, entries = entries))
+                val identifiers = saved.transactions.values.toSet()
+                val facts = CashProjectionSourceRepository(context).readSourcesForFacts(identifiers)
+                val projections = buildCashProjections(facts.facts, facts.relations).projections
+                val savepoint = c.setSavepoint()
+                fun finish() = checkNotNull(finishCashImportWriteSetEntries(context, saved.changes, projections,
+                    resolve = saved.transactions::getValue).facts)
+                val previous = finish()
+                assertEquals(2, previous.cashEntries.size)
+                assertTrue(identifiers.all { context.entries.current(it) != null })
+                c.rollback(savepoint)
+                assertTrue(identifiers.all { context.entries.current(it) == null })
+                assertEquals(emptyList(), LedgerSnapshotRepository(c, workspace, db.sqlite).facts().cashEntryMembers)
+                val savedAgain = finish()
+                assertEquals(previous.cashTransactions, savedAgain.cashTransactions)
+                val oldIds = previous.cashEntries.map { it.id }.toSet()
+                assertTrue(savedAgain.cashEntries.none { it.id in oldIds })
+                assertEquals(identifiers.map(Long::toString).toSet(), savedAgain.cashEntryMembers.map { it.transactionId }.toSet())
+                c.releaseSavepoint(savepoint)
+            }
+            assertEquals(version + 1, sequence(db, workspace))
+            assertEquals(2, facts(db, workspace).cashEntries.size)
+        }
+    }
+
     @Test fun realSourcePreEditRelationAndFinalEntryStagesKeepSeparateSCAndDValues() = inWorkspace { db, workspace, account ->
         val original = mirrorInput(account)
         val source = original.transactions[0].copy(entryEdit = CashEntryBeforeRelationEditDto(null, buildJsonObject { put("note", "C") }))
