@@ -7,7 +7,7 @@ import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
+import { promisify, isDeepStrictEqual } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { ordinaryImportSources } from '../../cli-fixture.mjs';
@@ -49,12 +49,13 @@ function parseExact(text) {
     return JSON.parse(text, (_, value, context) => typeof value === 'number' ? { numericToken: context.source } : value);
 }
 
-async function run(args, { stateDir = state, probe, hostPhases, stdin, binary = installed } = {}) {
+async function run(args, { stateDir = state, probe, hostPhases, stdin, legacyRows = false, binary = installed } = {}) {
     const started = performance.now();
     const specific = { ...env, FT_CLI_STATE_DIR: stateDir };
     if (probe) {
         specific.NODE_OPTIONS = '--import ' + pl;
         specific.FT_RESUME_REBASE_TRACE = probe;
+        specific.FT_RESUME_REBASE_LEGACY = legacyRows ? '1' : '0';
     }
     if (hostPhases) specific.FT_DIAGNOSTIC_CASH_PHASES = hostPhases;
     const child = exec(binary, [...args, '--json'], { env: specific, timeout: 150_000, maxBuffer: 24 * 1024 * 1024 });
@@ -159,7 +160,7 @@ async function onRequest(incoming, outgoing, port) {
         originalCommand.wire = null;
         return;
     }
-    if (phase === 'resume') {
+    if (phase.startsWith('resume-')) {
         assert.equal(method, 'GET', 'the comparison after seed is read only');
         if (path.startsWith('/api/v1/cash-import/write-set/receipt')) {
             throw new Error('the diagnostic passed the permitted refresh boundary');
@@ -284,64 +285,88 @@ try {
     report.verified.trueRejectedAttempt = true;
     report.measurements.originalRequestBytes = Buffer.byteLength(original.submission.request, 'utf8');
     report.measurements.originalTransactionCount = originalCommand.tx.length;
-    phase = 'resume';
-    const tracePath = join(archive, 'resume-process.json');
-    const hostPhases = join(archive, 'host.jsonl');
-    const outcome = await run(['import', 'resume', batch.batch_id, ...selected], { probe: tracePath, hostPhases });
-    assert.ok(!proxyFailure, 'resume proxy failed');
-    assert.equal(outcome.code, 'diagnostic_refresh_complete');
-    assert.equal(outcome.commitState, 'not_committed');
-    const { boundaries } = JSON.parse(await readFile(tracePath, 'utf8'));
-    const phaseReads = (await readFile(hostPhases, 'utf8')).trim().split('\n').map(JSON.parse);
-    const at = site => {
-        const found = boundaries.filter(item => item.site === site);
-        assert.equal(found.length, 1, site);
-        return found[0];
-    };
-    const start = at('rejected_base_refresh_start');
-    const end = at('local_commit_finished');
-    const decoded = at('fresh_snapshot_decoded');
-    const requests = scopeQueries.filter(item => item.phase === 'resume');
-    const pages = requests.filter(item => item.path === '/api/v1/ledger/snapshot/pages');
-    const payloads = boundaries.filter(item => item.site === 'page_body');
-    const assembled = boundaries.filter(item => item.site.startsWith('page_appended:'));
-    assert.ok(pages.length > 0 && pages.every(item => item.status === 200));
-    assert.equal(pages.length, payloads.length);
-    assert.equal(payloads.length, assembled.length);
-    assert.ok(requests.every(item => item.method === 'GET'));
-    assert.equal(requests.filter(item => item.keyKind === 'other').length, 0);
-    assert.equal(requests.at(-1).path, '/api/v1/ledger/snapshot/pages');
-    const rebuilt = inspect(state, batch.batch_id);
-    assert.equal(rebuilt.manifest.ledgerSeq, bumpVersion);
-    assert.notEqual(rebuilt.manifest.generation, original.manifest.generation);
-    assert.deepEqual(rebuilt.submission, original.submission);
-    const factCounts = Object.fromEntries(Object.entries(rebuilt.snapshot.facts)
-        .filter(([, value]) => Array.isArray(value)).map(([collection, rows]) => [collection, rows.length]));
-    for (const section of ['cash_transactions', 'cash_transaction_components', 'cash_entries', 'cash_entry_members'])
-        assert.equal(factCounts[section], 3000, section);
-    assert.equal(factCounts.cash_source_bindings, 9000);
-    const verified = phaseReads.filter(item => item.phase === 'ledger_snapshot_verified');
-    assert.deepEqual(verified.map(item => item.count), [original.manifest.bytes + 88 * original.manifest.blocks]);
-    const oldDecodes = boundaries.filter(item => item.site === 'old_snapshot_cache_decoded');
-    assert.equal(oldDecodes.length, 0);
-    assert.equal(phaseReads.filter(item => item.phase === 'ledger_snapshot_decrypted').length, 0);
-    assert.equal(boundaries.filter(item => item.site.startsWith('pure_')).length, 0);
+    let legacySnapshot = null;
+    let legacySizes;
+    for (const variant of ['legacy', 'direct']) {
+        phase = 'resume-' + variant;
+        const arm = join(work, variant);
+        await cp(state, arm, { recursive: true, preserveTimestamps: true });
+        const tracePath = join(archive, variant + '-process.json');
+        const hostPhases = join(archive, variant + '-host.jsonl');
+        const outcome = await run(['import', 'resume', batch.batch_id, ...selected], { stateDir: arm, probe: tracePath, hostPhases, legacyRows: variant === 'legacy' });
+        assert.ok(!proxyFailure, 'resume proxy failed');
+        assert.equal(outcome.code, 'diagnostic_refresh_complete');
+        assert.equal(outcome.commitState, 'not_committed');
+        const { boundaries } = JSON.parse(await readFile(tracePath, 'utf8'));
+        const phaseReads = (await readFile(hostPhases, 'utf8')).trim().split('\n').map(JSON.parse);
+        const at = site => {
+            const found = boundaries.filter(item => item.site === site);
+            assert.equal(found.length, 1, site);
+            return found[0];
+        };
+        const start = at('rejected_base_refresh_start');
+        const end = at('local_commit_finished');
+        const decoded = at('fresh_snapshot_decoded');
+        const requests = scopeQueries.filter(item => item.phase === phase);
+        const pages = requests.filter(item => item.path === '/api/v1/ledger/snapshot/pages');
+        const payloads = boundaries.filter(item => item.site === 'page_body');
+        const assembled = boundaries.filter(item => item.site.startsWith('page_appended:'));
+        assert.ok(pages.length > 0 && pages.every(item => item.status === 200));
+        assert.equal(pages.length, payloads.length);
+        assert.equal(payloads.length, assembled.length);
+        assert.ok(requests.every(item => item.method === 'GET'));
+        assert.equal(requests.filter(item => item.keyKind === 'other').length, 0);
+        assert.equal(requests.at(-1).path, '/api/v1/ledger/snapshot/pages');
+        const rebuilt = inspect(arm, batch.batch_id);
+        const direct = boundaries.filter(item => item.site.startsWith('snapshot_direct_rows:'));
+        const fallback = boundaries.filter(item => item.site.startsWith('snapshot_direct_fallback:'));
+        if (variant === 'direct') {
+            assert.equal(direct.length, pages.length);
+            assert.equal(fallback.length, 0);
+        } else {
+            assert.equal(direct.length + fallback.length, 0);
+        }
+        assert.equal(rebuilt.manifest.ledgerSeq, bumpVersion);
+        assert.notEqual(rebuilt.manifest.generation, original.manifest.generation);
+        assert.deepEqual(rebuilt.submission, original.submission);
+        const factCounts = Object.fromEntries(Object.entries(rebuilt.snapshot.facts)
+            .filter(([, value]) => Array.isArray(value)).map(([collection, rows]) => [collection, rows.length]));
+        for (const section of ['cash_transactions', 'cash_transaction_components', 'cash_entries', 'cash_entry_members'])
+            assert.equal(factCounts[section], 3000, section);
+        assert.equal(factCounts.cash_source_bindings, 9000);
+        const verified = phaseReads.filter(item => item.phase === 'ledger_snapshot_verified');
+        assert.deepEqual(verified.map(item => item.count), [original.manifest.bytes + 88 * original.manifest.blocks]);
+        const oldDecodes = boundaries.filter(item => item.site === 'old_snapshot_cache_decoded');
+        assert.equal(oldDecodes.length, 0);
+        assert.equal(phaseReads.filter(item => item.phase === 'ledger_snapshot_decrypted').length, 0);
+        assert.equal(boundaries.filter(item => item.site.startsWith('pure_')).length, 0);
+        const limit = 256 * 1024 * 1024;
+        const preceding = boundaries.findIndex(item => item.rss > limit || item.hwm > limit);
+        Object.assign(report.verified, { originalAttemptPreserved: true, oldChunksAuthenticated: true,
+            newLedgerPublished: true, zeroResumePosts: true, noRecalculation: true, originalReceiptAbsent: true });
+        report.measurements[variant] = { refreshMs: end.ms - start.ms, refreshStartRss: start.rss,
+            decodedRss: decoded.rss, beforeCommitRss: at('local_commit_start').rss, publishedRss: end.rss, peakRss: Math.max(...boundaries.map(item => Math.max(item.rss, item.hwm))),
+            oldDtoDecodes: oldDecodes.length, firstOverLimit: preceding < 0 ? null : boundaries[preceding].site,
+            preceding: preceding > 0 ? boundaries[preceding - 1].site : null, facts: factCounts, pages: pages.length,
+            decodedBytes: payloads.reduce((acc, item) => acc + item.bytes, 0), oldCipherBytes: verified[0].count,
+            oldPlainBytes: original.manifest.bytes, newPlainBytes: rebuilt.manifest.bytes, newBlocks: rebuilt.manifest.blocks, directPageCount: direct.length, fallbackPageCount: fallback.length,
+            activeDecodedRows: direct.reduce((total, row) => total + Number(row.site.split(':').at(-1)), 0) };
+        const sizes = payloads.map(item => item.bytes);
+        if (legacySnapshot === null) {
+            legacySnapshot = rebuilt.snapshot;
+            legacySizes = sizes;
+        } else {
+            assert.ok(isDeepStrictEqual(legacySnapshot, rebuilt.snapshot), 'published snapshot values differ');
+            assert.deepEqual(legacySizes, sizes, 'published snapshots did not come from the same page sizes');
+            report.verified.identicalPublishedSnapshot = true;
+        }
+    }
     phase = 'verify_end';
     const endVersion = await production('/api/v1/ledger/version');
     assert.equal((await endVersion.json()).ledger_seq, bumpVersion);
     const endStatus = await production('/api/v1/cash-import/write-set/status', originalCommand.key);
     assert.equal((await endStatus.json()).status, 'rejected');
     assert.equal((await production('/api/v1/cash-import/write-set/receipt', originalCommand.key)).status, 404);
-    const limit = 256 * 1024 * 1024;
-    const preceding = boundaries.findIndex(item => item.rss > limit || item.hwm > limit);
-    Object.assign(report.verified, { originalAttemptPreserved: true, oldChunksAuthenticated: true,
-        newLedgerPublished: true, zeroResumePosts: true, noRecalculation: true, originalReceiptAbsent: true });
-    Object.assign(report.measurements, { refreshMs: end.ms - start.ms, refreshStartRss: start.rss,
-        decodedRss: decoded.rss, beforeCommitRss: at('local_commit_start').rss, publishedRss: end.rss, peakRss: Math.max(...boundaries.map(item => Math.max(item.rss, item.hwm))),
-        oldDtoDecodes: oldDecodes.length, firstOverLimit: preceding < 0 ? null : boundaries[preceding].site,
-        preceding: preceding > 0 ? boundaries[preceding - 1].site : null, facts: factCounts, pages: pages.length,
-        decodedBytes: payloads.reduce((acc, item) => acc + item.bytes, 0), oldCipherBytes: verified[0].count,
-        oldPlainBytes: original.manifest.bytes, newPlainBytes: rebuilt.manifest.bytes, newBlocks: rebuilt.manifest.blocks });
 
 } finally {
     await writeFile(join(archive, 'resume-result.json'), JSON.stringify(report, null, 2) + '\n');

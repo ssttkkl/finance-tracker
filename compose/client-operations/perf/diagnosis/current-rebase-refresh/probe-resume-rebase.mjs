@@ -15,6 +15,7 @@ function sample(site, extra = {}) {
         heapUsed, heapTotal, external, arrayBuffers, ...extra });
 }
 sample('node_bootstrap');
+globalThis.useLegacyRebasePageDiagnostic = process.env.FT_RESUME_REBASE_LEGACY === '1';
 globalThis.recordCashImportResumeBoundary = site => {
     if (site === 'rejected_base_refresh_start') {
         sample('process_peak_before_reset');

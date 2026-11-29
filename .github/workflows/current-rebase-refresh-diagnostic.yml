@@ -1,8 +1,8 @@
-name: Installed rebase refresh at 3000 ledger rows
+name: Direct row decoding during installed rebase refresh
 
 on:
   push:
-    branches: [perf/diagnose-current-rebase-refresh]
+    branches: [perf/diagnose-direct-rebase-refresh]
 
 permissions:
   contents: read
@@ -46,8 +46,10 @@ jobs:
           mkdir -p "$out" "$npm_root"
           git rev-parse HEAD > "$out/workflow-source.txt"
           git rev-parse --verify 44f4e2c7 > "$out/production-source.txt"
+          git log -1 --format=%H -- compose/client-operations/src/commonMain > "$out/candidate-source.txt"
           node --version > "$out/node.txt"
           java -version > "$out/java.txt" 2>&1
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :client-operations:jvmTest --tests '*CompatibleReadPageAssemblyTest' --tests '*ClientSessionConcurrentReadTest')
           python3 "$script/instrument-resume-rebase.py" candidate > "$out/instrumentation.json"
           (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :cli:stageNpm && ./gradlew --stop)
           archive=$(npm pack --pack-destination "$npm_root" compose/cli/build/npm --silent)
