@@ -34,7 +34,9 @@ jobs:
           git rev-parse HEAD > "$FT_ENTRY_DIAGNOSTIC/diagnostic-source.txt"
           git rev-parse --verify ef34ccbfcca1ecc83bf3ca0da92718a1f86f5c96 > "$FT_ENTRY_DIAGNOSTIC/baseline-source.txt"
           cd compose
-          ./gradlew --no-configuration-cache --max-workers=2 :business-domain:jsNodeTest --tests '*.LocalCashImportEntryMaterializationDiagnosticTest'
+          ./gradlew --no-configuration-cache --max-workers=2 :business-domain:jsNodeTest --tests '*LocalCashImportEntryMaterializationDiagnosticTest*'
+          test -s "$FT_ENTRY_DIAGNOSTIC/entry-phases.csv"
+          test -s "$FT_ENTRY_DIAGNOSTIC/checks.txt"
       - name: Preserve only numeric observations and check names
         if: always()
         uses: actions/upload-artifact@v4
