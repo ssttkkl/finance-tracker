@@ -19,6 +19,7 @@ import io.ktor.server.http.content.suppressCompression
 import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.util.Base64
 import java.util.zip.GZIPOutputStream
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -186,19 +187,21 @@ internal fun boundedReadPageChunk(
     for (row in candidates) {
         val (encoded, size) = SnapshotReadTrace.stage("row_json_and_size") {
             val text = compatibleReadPageJson.encodeToString(ExactJsonElementSerializer, row)
-            text to text.encodeToByteArray().size
+            // JVM UTF-8 occupies at least one byte per UTF-16 unit, including replacement.
+            text to if (position.fragmentOffset > 0 || text.length >= remaining) null else text.encodeToByteArray().size
         }
-        if (items.isEmpty() && (position.fragmentOffset > 0 || size + 1 > remaining)) {
+        if (items.isEmpty() && (size == null || size >= remaining)) {
             // A continuation can refer to bytes emitted by the previous server version.
             val bytes = row.toString().encodeToByteArray()
             if (position.fragmentOffset >= bytes.size) throw ReadPageFailure()
             val end = position.fragmentOffset + minOf(bytes.size - position.fragmentOffset, remaining / 4 * 3)
+            val base64 = Base64.getEncoder().encode(ByteBuffer.wrap(bytes, position.fragmentOffset, end - position.fragmentOffset))
             val fragment = ReadPageFragment(bytes.size,
-                Base64.getEncoder().encodeToString(bytes.copyOfRange(position.fragmentOffset, end)))
+                String(base64.array(), base64.arrayOffset() + base64.position(), base64.remaining(), Charsets.ISO_8859_1))
             return EncodedReadPageChunk(position, total, emptyList(), fragment,
                 if (end < bytes.size) position.copy(fragmentOffset = end) else next(position.offset + 1))
         }
-        if (size + 1 > remaining || items.size == rowWindow) break
+        if (size == null || size >= remaining || items.size == rowWindow) break
         // Keep JSON emitted by the normal row serializer so the cursor's object graph can be reclaimed.
         if (items.isNotEmpty()) itemBytes++
         items += if (row == JsonNull) JsonNull else JsonUnquotedLiteral(encoded)
