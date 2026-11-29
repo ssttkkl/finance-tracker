@@ -679,7 +679,7 @@ class ClientSessionOperations(
                 checkNotNull(state?.ledger ?: matching.ledger)
             } else {
                 val minimumSeq = maxOf(seq, cachedSeq?.let(::revision) ?: 0L)
-                fetchAndSaveLedger(binding, workspace, generation, minimumSeq)
+                fetchAndSaveLedger(binding, workspace, generation, minimumSeq, directRows = authenticateCachedVersion)
             }
             requireCurrent(binding)
             ClientLedgerRead(ledger, offline = false, binding)
@@ -695,8 +695,8 @@ class ClientSessionOperations(
     }
 
     private suspend fun fetchAndSaveLedger(binding: ClientStoredSession, workspace: String,
-        expectedGeneration: String?, minimumSeq: Long, requiredRules: String? = null): ClientStoredLedger {
-        val snapshot = if (binding.supportsCompatibleReadPages) readPagedSnapshot(binding, workspace, minimumSeq)
+        expectedGeneration: String?, minimumSeq: Long, requiredRules: String? = null, directRows: Boolean = false): ClientStoredLedger {
+        val snapshot = if (binding.supportsCompatibleReadPages) readPagedSnapshot(binding, workspace, minimumSeq, directRows)
         else ledgerRequest<LedgerSnapshotDto>("/api/v1/ledger/snapshot?workspace_id=${encodeComponent(workspace)}", binding, workspace)
         if (snapshot.workspaceId != workspace || revision(snapshot.ledgerSeq) < minimumSeq || snapshot.rulesVersion.isBlank())
             throw ClientOperationFailure("protocol_error")
@@ -710,16 +710,29 @@ class ClientSessionOperations(
         }
     }
 
-    private suspend fun readPagedSnapshot(binding: ClientStoredSession, workspace: String, minimumSeq: Long): LedgerSnapshotDto {
+    private suspend fun readPagedSnapshot(binding: ClientStoredSession, workspace: String, minimumSeq: Long,
+        directRows: Boolean): LedgerSnapshotDto {
         val assembly = LedgerSnapshotAssembly(workspace, minimumSeq)
         val path = "$LEDGER_SNAPSHOT_PAGE_PATH?workspace_id=${encodeComponent(workspace)}"
         while (true) {
             val position = assembly.position ?: break
             requireCurrent(binding)
             val query = pagePositionQuery(position, "ledger_seq", assembly.ledgerSeq)
-            val page = ledgerRequest<LedgerSnapshotReadPage>(path + query, binding, workspace, readPageBundlePreference)
-            requireCurrent(binding)
-            assembly.append(page)
+            if (directRows) {
+                val append = authenticated(binding) {
+                    withWorkspaceRead(binding, workspace) {
+                        val call = ClientHttpRequest("GET", path + query, binding.token, body = null,
+                            headers = readPageBundlePreference)
+                        assembly.decodeDirect(http.request(call), null)
+                    }
+                }
+                requireCurrent(binding)
+                append()
+            } else {
+                val page = ledgerRequest<LedgerSnapshotReadPage>(path + query, binding, workspace, readPageBundlePreference)
+                requireCurrent(binding)
+                assembly.append(page)
+            }
         }
         return assembly.complete()
     }
