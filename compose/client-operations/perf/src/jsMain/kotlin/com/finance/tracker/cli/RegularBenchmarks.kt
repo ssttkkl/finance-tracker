@@ -184,7 +184,10 @@ suspend fun main() {
             }
             hostCall("seed", session.user.email, initialWorkspace)
         }
-        val fixture = hostCall("fixture", process.env.FT_PERF_SHARED_GROUP as? String)
+        val fixtureGroup = (process.env.FT_PERF_SHARED_GROUP as? String)
+            ?: (process.env.FT_PERF_SELECT as? String)?.split(',')
+                ?.map { it.substringBefore('.') }?.distinct()?.singleOrNull()
+        val fixture = hostCall("fixture", fixtureGroup)
         val suite = Suite(host, origin, fixture.owner as String, fixture)
         if (suite.includesGroup("session")) suite.sessionBenchmarks()
         if (suite.includesGroup("account")) suite.accountBenchmarks()

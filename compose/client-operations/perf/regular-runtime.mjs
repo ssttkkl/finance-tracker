@@ -29,6 +29,7 @@ export async function startClientWorker() {
     const host = await startRegularHost();
     if (process.env.FT_PERF_SHARED_DIAGNOSTIC_COLOCATED === '1') {
         sameProcessHost = host;
+        recordClientProcess({ mode: 'colocated', pid: process.pid });
         return connectClient(host.configuration());
     }
     try {
@@ -62,6 +63,7 @@ async function runWorker(host, group, scenario) {
         },
         stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     });
+    recordClientProcess({ mode: 'isolated', group, scenario, pid: child.pid });
     child.on('message', async ({ method, args }) => {
         try {
             if (typeof host[method] !== 'function' || !Object.hasOwn(host, method) || method === 'close') {
@@ -75,6 +77,11 @@ async function runWorker(host, group, scenario) {
     });
     const [code, signal] = await once(child, 'exit');
     if (code !== 0) throw new Error(`Ordinary ${scenario ?? group} client worker exited (${code ?? signal})`);
+}
+
+function recordClientProcess(processInfo) {
+    const artifacts = process.env.FT_PERF_ARTIFACTS;
+    if (artifacts) appendFileSync(join(artifacts, 'regular-client-processes.jsonl'), JSON.stringify(processInfo) + '\n');
 }
 
 export async function controllerCall(method, ...args) {

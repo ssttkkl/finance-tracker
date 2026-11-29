@@ -34,6 +34,7 @@ const tested = {
   clientPeakRss: {
     shared: type() === 'Linux' ? 'linux-vmhwm (operation window, kernel page accounting)' : 'darwin-process-lifetime-diagnostic',
     cold: 'OS child process high-water mark',
+    sharedProcessScope: 'separate client workers with scenario selection in regular-client-processes.jsonl',
   },
   runner: process.env.RUNNER_NAME ?? null, replica: process.env.FT_PERF_REPLICA ?? null,
   budgetsSha256: createHash('sha256').update(manifestBytes).digest('hex'),
