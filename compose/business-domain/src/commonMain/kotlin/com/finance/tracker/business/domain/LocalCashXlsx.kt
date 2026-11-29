@@ -87,7 +87,16 @@ private class LocalCashXlsx(
         val bytes = part(sheet)
         // A non-worksheet root did not get the coordinate guard during archive validation.
         if (sheet !in guardedWorksheets) validateCashWorksheetXml(bytes)
-        return CashPlatformStatementTextReader.collectRows(rows(bytes, strings, styles, use1904), source, "sheet:$active", padTrailing = true)
+        return CashPlatformStatementTextReader.collectProducedRows(source, "sheet:$active", padTrailing = true) { emit ->
+            var collectionFailure: StatementDocumentFailure? = null
+            readRows(bytes, strings, styles, use1904) { row ->
+                if (collectionFailure == null) {
+                    try { emit(row) }
+                    catch (failure: StatementDocumentFailure) { collectionFailure = failure }
+                }
+            }
+            collectionFailure?.let { throw it }
+        }
     }
     private fun contentTypes(): Map<String, String> {
         val defaults = mutableMapOf<String, String>()
@@ -149,8 +158,9 @@ private class LocalCashXlsx(
         } }
         return values
     }
-    private fun rows(bytes: ByteArray, strings: List<String>, styles: List<WorkbookStyle>, use1904: Boolean): List<List<String>> {
-        val rows = mutableListOf<List<String>>()
+    private fun readRows(bytes: ByteArray, strings: List<String>, styles: List<WorkbookStyle>, use1904: Boolean,
+        emit: (List<String>) -> Unit) {
+        var emitted = 0
         var rowIndex = 0
         var firstRow = 0
         var current: MutableList<String>? = null
@@ -167,7 +177,10 @@ private class LocalCashXlsx(
                 "row" -> {
                     rowIndex = reader.cashAttribute("r")?.toIntOrNull() ?: (rowIndex + 1)
                     if (firstRow == 0) firstRow = rowIndex
-                    while (rows.size < rowIndex - firstRow) rows += emptyList<String>()
+                    while (emitted < rowIndex - firstRow) {
+                        emit(emptyList())
+                        emitted++
+                    }
                     current = mutableListOf(); column = -1
                 }
                 "c" -> {
@@ -208,11 +221,14 @@ private class LocalCashXlsx(
                         else -> workbookUnreadable()
                     }
                 }
-                "row" -> { rows += (current ?: workbookUnreadable()); current = null }
+                "row" -> {
+                    emit(current ?: workbookUnreadable())
+                    emitted++
+                    current = null
+                }
             }
             else -> Unit
         } }
-        return rows.map { it.toList() }
     }
 }
 

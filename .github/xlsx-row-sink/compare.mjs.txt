@@ -1,0 +1,91 @@
+        const programs = JSON.parse(process.env.FT_XLSX_VARIANTS);
+        const supported = ['base', 'candidate', 'baseTrace', 'candidateTrace'];
+        assert.deepEqual(Object.keys(programs), supported);
+        const oldHost = await import(pathToFileURL(resolve(dirname(programs.base), '../finance-tracker-cli/lib/host.mjs')));
+        const digest = text => createHash('sha256').update(text).digest('hex');
+        function captured(state, batch) {
+            const names = ['FT_CLI_STATE_DIR', 'FT_CLI_STORAGE_KEY'];
+            const previous = names.map(name => process.env[name]);
+            process.env.FT_CLI_STATE_DIR = state;
+            process.env.FT_CLI_STORAGE_KEY = cliEnv.FT_CLI_STORAGE_KEY;
+            let store;
+            try {
+                store = oldHost.openStore(cliEnv.FT_CLI_SERVER, false);
+                assert(store && !store.error);
+                const auth = JSON.parse(store.read('session'));
+                const slot = store.workspaceSlot(auth.token, auth.session.user.email, workspace) + '.import.' + batch;
+                const metadata = JSON.parse(store.read(slot));
+                assert.equal(metadata.files.length, 1);
+                const { ref, storageId } = metadata.files[0];
+                const text = store.read(slot + '.file.' + storageId);
+                assert.ok(text);
+                const file = JSON.parse(text);
+                assert.equal(file.clientFileRef, ref);
+                if (file.version === 1) {
+                    const source = Buffer.from(file.bytes, 'base64');
+                    assert.equal(source.length, Number(file.size));
+                    assert.equal(digest(source), file.digest);
+                    assert.equal(file.digest, manifest.files[0].sha256);
+                } else assert(file.bytes == null && file.document == null);
+                return { version: file.version, status: file.status ?? 'parsed', code: file.errorCode ?? null,
+                    digest: digest(text.replace(`"clientFileRef":${JSON.stringify(ref)}`, '"clientFileRef":"fixed"')) };
+            } finally {
+                if (store && !store.error) store.close(false);
+                names.forEach((name, index) => {
+                    if (previous[index] === undefined) delete process.env[name];
+                    else process.env[name] = previous[index];
+                });
+            }
+        }
+
+        function canonicalOutput(data) {
+            const replace = value => {
+                if (Array.isArray(value)) return value.map(replace);
+                if (value === null || typeof value !== 'object') return value;
+                return Object.fromEntries(Object.entries(value).map(([key, child]) => [
+                    key, ['batch_id', 'ref', 'source_group_ref', 'session_group_ref'].includes(key) && typeof child === 'string'
+                        ? '[generated]' : replace(child),
+                ]));
+            };
+            return replace(data);
+        }
+
+        const samples = [];
+        checks.xlsxComparison = samples;
+        const reference = new Map();
+        const variants = [
+            ...['base', 'candidate', 'candidate', 'base'].map(program => [program, 'alipay-6.xlsx', null]),
+            ...['base', 'candidate'].flatMap(program => [
+                [program, 'missing-header.xlsx', 'statement_header_not_found'],
+                [program, 'invalid-late-cell.xlsx', 'statement_unreadable'],
+            ]),
+            ...['baseTrace', 'candidateTrace'].map(program => [program, 'alipay-6.xlsx', null]),
+        ];
+        for (const [index, [program, filename, code]] of variants.entries()) {
+            const state = join(work, `xlsx-lane-${index}`);
+            await cp(primaryState, state, { recursive: true });
+            try {
+                const tracked = program.endsWith('Trace');
+                const trace = join(evidenceDir, program + '.phases.jsonl');
+                const result = await run(['import', 'prepare', join(fixture, filename), ...scope],
+                    { state, client: programs[program], extra: tracked ? { FT_DIAGNOSTIC_CASH_PHASES: trace } : {} });
+                const data = result.value;
+                assert.equal(data.files.length, 1);
+                assert.equal(data.files[0].code, code);
+                assert.equal(data.files[0].status, code ? 'failed' : 'parsed');
+                assert.ok(code || data.source_accounts.length > 0);
+                const capture = captured(state, data.batch_id);
+                assert.equal(capture.version, code ? 2 : 1);
+                assert.equal(capture.code, code);
+                const evidence = { output: canonicalOutput(data), capture };
+                assert.deepEqual(evidence, reference.get(filename) ?? evidence);
+                reference.set(filename, evidence);
+                samples.push({ program, filename, code, completeCaptureDigest: capture.digest,
+                    wallMs: result.ms, rssBytes: result.rssBytes, traced: tracked,
+                    groups: data.source_accounts.length, files: data.files.length });
+                if (tracked) assert.match(await readFile(trace, 'utf8'), /capture_checkpoint_done/);
+            } finally {
+                await rm(state, { recursive: true, force: true });
+            }
+        }
+        assert.equal(samples.length, 10);

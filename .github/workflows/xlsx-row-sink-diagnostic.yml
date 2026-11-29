@@ -1,0 +1,87 @@
+name: Installed XLSX row collection
+on:
+  push:
+    branches: [perf/xlsx-row-sink]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_xlsx_row_sink_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_xlsx_row_sink_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: bounded-preparation
+          run-id: 46289601659
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/existing-xlsx-package
+      - name: Verify the workbook contracts and build the candidate package
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/xlsx-row-sink"
+          mkdir -p "$out"
+          (
+            cd compose
+            ./gradlew --max-workers=2 --no-configuration-cache :backend:installDist :cli:stageNpm \
+              :business-domain:jvmTest --tests '*Xlsx*' --tests '*PlatformStatementTextReaderTest'
+            ./gradlew --stop
+          ) | tee "$out/build.log"
+          baseline="$RUNNER_TEMP/existing-xlsx-package/baseline.tgz"
+          printf '%s  %s\n' 0805fb2f40bdaad79e759037cc15448e6ad588a4e547d776e923bce5aebc143a "$baseline" | sha256sum -c
+          candidate=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" compose/cli/build/npm --silent)
+          sha256sum "$baseline" "$RUNNER_TEMP/$candidate" > "$out/packages.sha256"
+          printf 'FT_PERF_CLI_PACKAGE=%s\nFT_XLSX_CANDIDATE=%s\n' "$baseline" "$RUNNER_TEMP/$candidate" >> "$GITHUB_ENV"
+      - name: Compare a cold exact workbook and the late error controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf time postgresql-client
+          export FT_TEST_POSTGRES_URL=postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_xlsx_row_sink_test
+          out="$RUNNER_TEMP/xlsx-row-sink"
+          perf=compose/client-operations/perf
+          export FT_PERF_ARTIFACTS="$out" FT_PERF_EVENTS="$out/measurements.jsonl"
+          export FT_PERF_WORKSPACE_DIAGNOSTIC_FIXTURE="$RUNNER_TEMP/xlsx-fixture"
+          python3 .github/xlsx-row-sink/fixture.py "$perf/fixtures/large-cash.py" "$FT_PERF_WORKSPACE_DIAGNOSTIC_FIXTURE" compose/backend/build/install/backend
+          for arm in base candidate; do
+            archive="$FT_PERF_CLI_PACKAGE"
+            if [ "$arm" = candidate ]; then archive="$FT_XLSX_CANDIDATE"; fi
+            npm install --prefix "$RUNNER_TEMP/$arm" --engine-strict --ignore-scripts --no-audit --no-fund "$archive"
+            cp -a "$RUNNER_TEMP/$arm" "$RUNNER_TEMP/${arm}Trace"
+            python3 .github/xlsx-row-sink/instrument.py "$RUNNER_TEMP/${arm}Trace/node_modules/finance-tracker-cli/lib/FinanceTracker-client-operations.mjs"
+          done
+          export FT_XLSX_VARIANTS=$(node -e 'console.log(JSON.stringify(Object.fromEntries(["base","candidate","baseTrace","candidateTrace"].map(arm => [arm,process.argv[1]+"/"+arm+"/node_modules/.bin/ft"]))))' "$RUNNER_TEMP")
+          python3 .github/xlsx-row-sink/driver.py "$perf/large-bench.mjs"
+          node --check "$perf/large-bench.mjs"
+          node "$perf/large-bench.mjs" | tee "$out/run.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-xlsx-row-sink
+          path: ${{ runner.temp }}/xlsx-row-sink
+          if-no-files-found: error

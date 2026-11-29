@@ -82,18 +82,25 @@ object CashPlatformStatementTextReader {
     private fun fail(code: String): Nothing = throw StatementDocumentFailure(code)
 
     fun collectRows(records: List<List<String>>, requestedSource: String?, tableKey: String,
-        padTrailing: Boolean): CashStatementDocument {
+        padTrailing: Boolean): CashStatementDocument =
+        collectProducedRows(requestedSource, tableKey, padTrailing) { emit -> records.forEach(emit) }
+
+    internal fun collectProducedRows(requestedSource: String?, tableKey: String, padTrailing: Boolean,
+        produce: ((List<String>) -> Unit) -> Unit): CashStatementDocument {
         if (requestedSource != null && !supportsSource(requestedSource)) fail("statement_source_unsupported")
         var source = requestedSource
         var header: List<String>? = null
         val metadata = mutableListOf<String>()
         val rows = mutableListOf<RawCashRow>()
         var parsedBytes = 0L
-        for ((position, raw) in records.withIndex()) {
+        var nextPosition = 0
+        produce { raw ->
+            val position = nextPosition++
             if (position + 1 > MAX_PHYSICAL_ROWS) fail("statement_rows_too_large")
-            val cells = raw.map { it }.toMutableList()
+            val cells = raw.toMutableList()
             if (cells.isNotEmpty() && cells[0].startsWith('﻿')) cells[0] = cells[0].substring(1)
-            if (header == null) {
+            val columnNames = header
+            if (columnNames == null) {
                 if (position + 1 > 50 || metadata.sumOf { it.length } > 65_536) fail("statement_header_not_found")
                 val matching = required.filterValues { it.all(cells::contains) }.keys
                 if (source == null && matching.size > 1) fail("statement_header_invalid")
@@ -107,19 +114,19 @@ object CashPlatformStatementTextReader {
                     val last = cells.indexOfLast { it.isNotEmpty() } + 1
                     metadata += cells.take(maxOf(last, 0)).joinToString(",")
                 }
-                continue
+                return@produce
             }
-            if (cells.all { platformStatementCellBlank(it) }) continue
-            if (padTrailing && cells.size < header.size) repeat(header.size - cells.size) { cells += "" }
+            if (cells.all { platformStatementCellBlank(it) }) return@produce
+            if (padTrailing && cells.size < columnNames.size) repeat(columnNames.size - cells.size) { cells += "" }
             if (rows.size >= MAX_ROWS) fail("statement_rows_too_large")
             parsedBytes += cells.sumOf { platformStatementUtf8Size(it) }
             if (parsedBytes > MAX_PARSED_BYTES) fail("statement_rows_too_large")
-            rows += if (cells.size != header.size) RawCashRow(position + 1, null, "row_shape_invalid")
-                else RawCashRow(position + 1, header.zip(cells).toMap())
+            rows += if (cells.size != columnNames.size) RawCashRow(position + 1, null, "row_shape_invalid")
+                else RawCashRow(position + 1, columnNames.zip(cells).toMap())
         }
-        if (header == null || source == null) fail("statement_header_not_found")
-        val declarations = declarations(metadata, source, rows.size, rows.all { it.errorCode == null })
-        return CashStatementDocument(source, tableKey, "platform-rows-v1", rows, declarations.first,
+        val detected = source?.takeIf { header != null } ?: fail("statement_header_not_found")
+        val declarations = declarations(metadata, detected, rows.size, rows.all { it.errorCode == null })
+        return CashStatementDocument(detected, tableKey, "platform-rows-v1", rows, declarations.first,
             declarations.second, declarations.fourth, declarations.third, rows.size, sourceNickname = declarations.fifth)
     }
 
