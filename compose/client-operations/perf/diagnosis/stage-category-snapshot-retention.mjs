@@ -15,6 +15,10 @@ function patch(name, transform) {
 
 function once(pattern, insert, label) {
     const matches=sources.flatMap(source=>[...source.content.matchAll(pattern)].map(match=>({source,match})));
+    if (matches.length!==1) for (const source of sources.filter(item=>item.content.includes('directRows'))) {
+        const start=source.content.indexOf('directRows');
+        console.error(source.name,source.content.slice(Math.max(start-175,0),start+650));
+    }
     assert.equal(matches.length,1,label);
     const [{source,match}]=matches;
     source.content=source.content.slice(0,match.index)+insert(match)+source.content.slice(match.index+match[0].length);

@@ -42,6 +42,7 @@ if (insideTest()) {
     observer.observe({entryTypes:['gc']});
 
     let saveDigest;
+    let snapshotDigest;
     let buildEncoding;
     let snapshot;
     let iteration=0;
@@ -97,16 +98,30 @@ if (insideTest()) {
             if (typeof write==='function') store.writeLedgerSnapshot=function(slot,meta,cursor) {
                 const hash=createHash('sha256');
                 let bytes=0;
+                const snapshotHash=createHash('sha256');
+                let snapshotState='header';
                 phase('save_start');
                 const result=write.call(this,slot,meta,()=>{
                     const read=cursor();
                     return ()=>{
                         const part=read();
-                        if (part!==null) {hash.update(part);bytes+=Buffer.byteLength(part);}
+                        if (part!==null) {
+                            hash.update(part);
+                            bytes+=Buffer.byteLength(part);
+                            if (snapshotState==='body' && part===',"synced_at":') snapshotState='complete';
+                            if (snapshotState==='body') snapshotHash.update(part);
+                            if (snapshotState==='header' && part.includes('"snapshot":')) {
+                                snapshotHash.update(part.split('"snapshot":')[1]);
+                                snapshotState='body';
+                            }
+                        }
                         return part;
                     };
                 });
                 saveDigest=hash.digest('hex');
+                assert.equal(snapshotState,'complete');
+                snapshotDigest=snapshotHash.digest('hex');
+                emit('snapshot_hash',{digest:snapshotDigest});
                 phase('save_finish',bytes);
                 return result;
             };
