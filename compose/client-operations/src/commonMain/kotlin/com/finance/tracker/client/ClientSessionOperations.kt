@@ -869,10 +869,16 @@ class ClientSessionOperations(
             return read()
         } catch (failure: ClientOperationFailure) {
             if (failure.status != 403 || failure.code != "workspace_forbidden") throw failure
+            requireCurrent(session)
             val fresh = try {
                 onlineSession(session)
             } catch (recheck: Exception) {
-                withContext(NonCancellable) { store.forgetWorkspace(session, workspace) }
+                if (recheck is ClientOperationFailure && recheck.code == "session_changed") throw recheck
+                withContext(NonCancellable) {
+                    val current = store.session()
+                    if (current?.token == session.token && current.session == session.session)
+                        store.forgetWorkspace(session, workspace)
+                }
                 if (recheck is ClientNetworkUnavailable) throw failure
                 throw recheck
             }

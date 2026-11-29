@@ -418,10 +418,18 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     private fun sameState(first: ClientStoredSession?, second: ClientStoredSession?): Boolean =
         first?.token == second?.token && first?.session == second?.session
 
-    suspend fun <T> withoutLedgerWriteLock(request: suspend () -> T): T {
+    suspend fun withoutLedgerWriteLock(request: suspend () -> ClientHttpResponse): ClientHttpResponse {
         observedLedger = null
         readLocalState { database.releaseImportRead() }
-        try { return request() } finally { readLocalState { database.resumeImportWrite() } }
+        var denied = false
+        try {
+            return request().also { denied = it.status == 401 || it.status == 403 }
+        } finally {
+            readLocalState {
+                if (denied) database.resumeLedgerReadAfterDenial().unsafeCast<Promise<Unit>>().await()
+                else database.resumeImportWrite()
+            }
+        }
     }
 
     private fun ledgerStamp(slot: String): String? =

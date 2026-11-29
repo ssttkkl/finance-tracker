@@ -20,6 +20,42 @@ import kotlin.test.assertSame
 
 class ClientSessionConcurrentReadTest {
     @Test
+    fun lateForbiddenDoesNotForgetTheWorkspaceAfterTheLocalSessionSwitches() {
+        for (switchDuringRecheck in listOf(false, true)) {
+            val store = Store()
+            val original = ClientLedgerState("original", ClientStoredLedger(
+                Json.decodeFromString<LedgerSnapshotDto>(snapshot("5").body), "2026-11-26T00:00:00Z"))
+            store.reset(original)
+            val other = ClientStoredSession(session.token, session.session.copy(activeWorkspaceId = "other-workspace"))
+            var checks = 0
+            val client = ClientSessionOperations(ClientHttp { request ->
+                when (request.path.substringBefore('?')) {
+                    "/api/v1/auth/session" -> {
+                        val response = if (++checks == 2 && switchDuringRecheck) {
+                            store.switchSession(other)
+                            other
+                        } else session
+                        ClientHttpResponse(200, Json.encodeToString(response.session))
+                    }
+                    "/api/v1/ledger/version" -> {
+                        if (!switchDuringRecheck) store.switchSession(other)
+                        ClientHttpResponse(403, """{"error":{"code":"workspace_forbidden"}}""")
+                    }
+                    else -> error("Unexpected path")
+                }
+            }, store, { it }, { "2026-11-26T00:00:00Z" })
+            var result: Result<Unit>? = null
+            suspend { client.withCashLedgerRefresh<Unit>("workspace-a") { error("Forbidden read continued") } }
+                .startCoroutine(capture { result = it })
+            val failure = assertFailsWith<ClientOperationFailure> { checkNotNull(result).getOrThrow() }
+            assertEquals("session_changed", failure.code)
+            assertEquals(if (switchDuringRecheck) 2 else 1, checks)
+            assertSame(original, store.cached)
+            assertEquals(false, store.forgotten)
+        }
+    }
+
+    @Test
     fun lateSnapshotCannotReplaceNewerFactsInTheSameSession() {
         val store = Store()
         var first: Continuation<ClientHttpResponse>? = null
@@ -212,6 +248,8 @@ class ClientSessionConcurrentReadTest {
             binding = session
             cached = state
         }
+
+        fun switchSession(session: ClientStoredSession) { binding = session }
 
         override suspend fun session(): ClientStoredSession = binding
         override suspend fun authenticate(previous: ClientStoredSession?, session: ClientStoredSession): Boolean = error("Unused")
