@@ -351,7 +351,7 @@ async function main() {
         const mutatingRequests = after => observed.slice(after)
             .filter(item => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(item.method));
 
-        if (!legacyComparison) {
+        if (!legacyComparison && process.env.FT_PREP_ONLY !== '1') {
             const [, controlCsv] = ordinaryLedgerCsv();
             const controlFile = join(work, 'confirmation-control.csv');
             await writeFile(controlFile, controlCsv);
@@ -458,12 +458,24 @@ async function main() {
         const encryptedFiles = manifest.files.filter(file => file.password_required).map(file => file.file);
         const expectedFiles = [...plainFiles];
         const preparationReport = [];
+        const preparationContent = [];
+        const normalizePreparation = (value, fixturePaths) => {
+            const groups = value.source_accounts.map((group) => ({
+                ...group, session_group_ref: group.session_group_ref == null ? null : 'session-group',
+            }));
+            preparationContent.push({
+                revision: value.revision,
+                files: value.files.map(({ ref, name, ...file }, index) => ({ ...file, name, ref: fixturePaths[index] })),
+                groups, interruption: value.interruption ?? null, remainingFiles: value.remaining_files ?? [],
+            });
+        };
         checks.preparation = preparationReport;
         const startPrepare = performance.now();
         const preparations = [await run(['import', 'prepare', ...plainFiles.map(file => join(fixture, file)), ...scope])];
         let prepared = preparations[0].value;
         verifyPreparedFiles(prepared, expectedFiles, 'prepare', preparationReport);
         const batch = prepared.batch_id;
+        if (process.env.FT_PREP_ONLY === '1') normalizePreparation(prepared, expectedFiles);
         for (const file of encryptedFiles) {
             const addition = await run(
                 ['import', 'file', 'add', batch, join(fixture, file), ...scope, '--revision', prepared.revision, '--password-stdin'],
@@ -473,6 +485,7 @@ async function main() {
             prepared = addition.value;
             expectedFiles.push(file);
             verifyPreparedFiles(prepared, expectedFiles, `add ${file}`, preparationReport);
+            if (process.env.FT_PREP_ONLY === '1') normalizePreparation(prepared, expectedFiles);
         }
         const prepareMs = performance.now() - startPrepare;
         assert.equal(prepared.batch_id, batch);
@@ -482,6 +495,11 @@ async function main() {
             files: prepared.files.length, groups: prepared.source_accounts.length, encryptedPdfs: 3,
             subprocesses: preparations.map(({ label, ms, rssBytes }) => ({ label, ms, rssBytes })),
         });
+        if (process.env.FT_PREP_ONLY === '1') {
+            evidence.preparationContent = preparationContent;
+            checks.completed = true;
+            return;
+        }
         const account = (await run([
             'import', 'account', 'create', batch, '--revision', prepared.revision, '--name', 'Synthetic settlement',
             '--type', 'cash', '--currency', 'CNY,USD', ...scope,
