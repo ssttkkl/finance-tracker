@@ -103,6 +103,7 @@ internal class Suite(
     internal val fixture: dynamic,
 ) {
     private val selection = (process.env.FT_PERF_SELECT as? String)?.split(",")?.toSet()
+    val snapshotSection = process.env.FT_PERF_SHARED_SECTION == "snapshot"
     val workspace: String = fixture.workspace as String
     val emptyWorkspace: String get() = fixture.emptyWorkspace as String
     val categoryWorkspace: String get() = fixture.categoryWorkspace as String
