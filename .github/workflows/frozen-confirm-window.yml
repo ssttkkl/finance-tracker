@@ -44,7 +44,7 @@ jobs:
           ) | tee "$out/build.log"
           npm pack --ignore-scripts --pack-destination "$out" compose/cli/build/npm --silent
           sha256sum "$out"/*.tgz > "$out/package.sha256"
-      - name: Use the same installed package with and without phase measurements
+      - name: Trace the installed package on the original control
         shell: bash
         run: |
           set -euo pipefail

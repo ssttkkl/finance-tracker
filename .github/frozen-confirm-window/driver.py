@@ -12,7 +12,7 @@ source = source.replace("const run = async (args, { input, state = primaryState,
 source = source.replace("requestFlow = { id: flow, concurrent, beginRss:", "requestFlow = { id: flow, concurrent, beforeSubmit, beginRss:")
 source = source.replace("env: { ...cliEnv, FT_CLI_STATE_DIR: state, ...(flow ? {",
                         """env: { ...cliEnv, FT_CLI_STATE_DIR: state,
-                        ...(trace ? { FT_FROZEN_WINDOW_TRACE: join(outputDir, label + '.frozen-window.jsonl') } : {}),
+                        ...(trace ? { FT_FROZEN_WINDOW_TRACE: join(evidenceDir, label + '.frozen-window.jsonl') } : {}),
                         ...(flow ? {""")
 source = source.replace("await measureCommand(ft,", "await measureCommand(client,")
 start = source.index("        const diagnosticFixture =")
