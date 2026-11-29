@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
 
 class SourceOccurrenceTest {
     private fun occurrence() = SourceOccurrence("bank", "owner", "f", "v1", "csv", 2,
@@ -63,6 +64,39 @@ class SourceOccurrenceTest {
         for ((text, expected) in vectors) {
             assertEquals(expected, SourceBindingKey("bank", "account", text, "provider_id", text).key)
         }
+    }
+
+    @Test
+    fun accessingIdentityDigestsDoesNotChangeDataClassValueOrCopy() {
+        val row = occurrence().copy(sourceType = "wechat")
+        val before = row.copy()
+        assertEquals(row.hashCode(), before.hashCode())
+        val identity = listOf(row.occurrenceKey, row.fileScopeKey, row.providerIdentity)
+        assertEquals(row, before)
+        assertEquals(row.hashCode(), before.hashCode())
+        assertEquals(identity, listOf(before.occurrenceKey, before.fileScopeKey, before.providerIdentity))
+        val moved = row.copy(position = row.position + 1, sourceAccountKey = "different owner", providerId = "different id")
+        assertNotEquals(row.occurrenceKey, moved.occurrenceKey)
+        assertNotEquals(row.fileScopeKey, moved.fileScopeKey)
+        assertNotEquals(row.providerIdentity, moved.providerIdentity)
+    }
+
+    @Test
+    fun readingIndependentKeysDoesNotValidateUnusedFieldsAndFailuresCanBeRetried() {
+        val malformed = charArrayOf(0xd800.toChar()).concatToString()
+        val row = occurrence().copy(tableKey = malformed)
+        assertEquals(occurrence().fileScopeKey, row.fileScopeKey)
+        assertEquals(occurrence().providerIdentity, row.providerIdentity)
+        val first = assertFails { row.occurrenceKey }
+        repeat(2) {
+            val retry = assertFails { row.occurrenceKey }
+            assertEquals(first::class, retry::class)
+            assertEquals(first.message, retry.message)
+        }
+        val badProvider = occurrence().copy(providerId = malformed)
+        assertEquals(occurrence().occurrenceKey, badProvider.occurrenceKey)
+        repeat(2) { assertFails { badProvider.providerIdentity } }
+        assertEquals(null, occurrence().copy(providerId = null).providerIdentity)
     }
 
     @Test
