@@ -52,7 +52,7 @@ class CashImportReviewWorkspaceTest {
         compact["state"] = "posted"
         compact["record_id"] = "original"
         compact["source_type"] = "alipay"
-        val expected = linkedMapOf("note" to null, "state" to "posted", "record_id" to "original", "source_type" to "alipay")
+        val expected = linkedMapOf<String, Any?>("note" to null, "state" to "posted", "record_id" to "original", "source_type" to "alipay")
         assertEquals(expected.keys.toList(), compact.keys.toList())
         assertEquals(expected, compact)
         assertEquals(expected.hashCode(), compact.hashCode())
