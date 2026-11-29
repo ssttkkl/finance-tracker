@@ -6,7 +6,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   preparation:
@@ -40,12 +39,11 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qpdf time postgresql-client
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
         with:
-          name: authenticated-cli-cash-page
-          run-id: 46274379472
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/reference-package
+          ref: 3c9bca1a9328a5f350f55291dc12cdee66a19cf5
+          persist-credentials: false
+          path: .preparation-base
       - name: Build the actual CLI and exercise preparation contracts
         shell: bash
         run: |
@@ -61,7 +59,13 @@ jobs:
           ) | tee "$out/build.log"
           package=$(npm pack --ignore-scripts --pack-destination "$out" compose/cli/build/npm --silent)
           mv "$out/$package" "$out/candidate.tgz"
-          cp "$RUNNER_TEMP/reference-package/base.tgz" "$out/baseline.tgz"
+          (
+            cd .preparation-base/compose
+            ./gradlew --max-workers=2 --no-configuration-cache :cli:stageNpm
+            ./gradlew --stop
+          ) | tee "$out/build-base.log"
+          package=$(npm pack --ignore-scripts --pack-destination "$out" .preparation-base/compose/cli/build/npm --silent)
+          mv "$out/$package" "$out/baseline.tgz"
           git rev-parse HEAD > "$out/source.txt"
           (cd "$out" && sha256sum ./*.tgz > package-sha256.txt)
       - name: Compare the original installed 19-file preparation
