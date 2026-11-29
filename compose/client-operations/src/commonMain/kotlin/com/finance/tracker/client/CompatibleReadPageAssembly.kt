@@ -108,8 +108,8 @@ internal class ReadPageAssembly(
 private class ReadPageRows<T>(
     private val serializer: KSerializer<T>,
     private val packRow: ((T, DetachedCoverage) -> T)? = null,
+    val values: MutableList<T> = mutableListOf(),
 ) {
-    val values = mutableListOf<T>()
     fun add(value: JsonElement) {
         values += try { clientJson.decodeFromJsonElement(serializer, value) }
         catch (_: SerializationException) { invalidReadPage() }
@@ -136,12 +136,13 @@ internal class LedgerSnapshotAssembly(
     private val workspace: String,
     private val minimumSeq: Long,
     private val packCoverage: Boolean = false,
+    private val stagedTransactions: DiagnosticCashTransactions? = null,
 ) {
     private val accounts = ReadPageRows(LedgerAccountFactDto.serializer())
     private val accountAliases = ReadPageRows(LedgerAccountAliasFactDto.serializer())
     private val mappings = ReadPageRows(LedgerStatementMappingFactDto.serializer())
     private val categories = ReadPageRows(LedgerCategoryFactDto.serializer())
-    private val transactions = ReadPageRows(LedgerCashTransactionFactDto.serializer())
+    private val transactions = ReadPageRows(LedgerCashTransactionFactDto.serializer(), values = stagedTransactions?.appendOnly ?: mutableListOf())
     private val components = ReadPageRows(LedgerCashComponentFactDto.serializer())
     private val sourceBindings = ReadPageRows<LedgerSourceBindingFactDto>(LedgerSourceBindingFactDto.serializer(),
         if (packCoverage) ({ row, packer -> row.copy(coverage = packer.pack(row.coverage)) }) else null)
@@ -207,7 +208,7 @@ internal class LedgerSnapshotAssembly(
         if (position != null) invalidReadPage()
         val value = metadata ?: invalidReadPage()
         val facts = LedgerFactsDto(accounts.values, accountAliases.values, mappings.values, categories.values,
-            transactions.values, components.values, sourceBindings.values, emptyPages.values, relations.values,
+            stagedTransactions?.finish() ?: transactions.values, components.values, sourceBindings.values, emptyPages.values, relations.values,
             relationCandidates.values, issues.values, issueCandidates.values, entries.values, members.values,
             fundingRelations.values, value.categoryDirectoryRevision)
         return LedgerSnapshotDto(workspace, value.ledgerSeq, value.rulesVersion, facts)

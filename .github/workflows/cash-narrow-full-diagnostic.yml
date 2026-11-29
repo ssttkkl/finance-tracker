@@ -1,0 +1,79 @@
+name: Default cash cold transaction retention diagnostic
+
+on:
+  push:
+    branches: [perf/diagnose-narrow-cash-full-transactions]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  cash-sync:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_ledger_changes_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_ledger_changes_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: integrated-ordinary-shared-executables
+          path: ${{ runner.temp }}/sealed
+          run-id: 46294305732
+          github-token: ${{ github.token }}
+      - name: Run snapshot contracts and install the production CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cash-full-sync"
+          installed="$RUNNER_TEMP/cash-full-sync-installed"
+          mkdir -p "$out" "$installed"
+          git rev-parse HEAD > "$out/source.txt"
+          node --version > "$out/node.txt"
+          bundle="$RUNNER_TEMP/sealed"
+          (cd "$bundle"; sha256sum -c SHA256SUMS)
+          tar -xzf "$bundle/executables.tar.gz" compose/backend/build/install/backend
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :cli:stageNpm \
+             :client-operations:jvmTest --tests '**.CompatibleReadPageAssemblyTest' \
+             :business-domain:jvmTest --tests '**.LocalCashLedgerQueryTest' )
+          (cd compose && ./gradlew --stop)
+          package=$(npm pack --pack-destination "$installed" compose/cli/build/npm --silent)
+          sha256sum "$installed/$package" | cut -d' ' -f1 > "$out/npm-sha256.txt"
+          npm --prefix "$installed" install --no-audit --no-fund --ignore-scripts "$installed/$package"
+      - name: Replay complete snapshots against the same ledger and package
+        env:
+          FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_ledger_changes_test
+        shell: bash
+        run: |
+          set -euo pipefail
+          node compose/client-operations/perf/diagnosis/measure-cash-narrow-full.mjs \
+            "$RUNNER_TEMP/cash-full-sync-installed" "$RUNNER_TEMP/cash-full-sync/results.json"
+      - name: Keep aggregate synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cash-narrow-full
+          path: ${{ runner.temp }}/cash-full-sync
+          if-no-files-found: error
+          retention-days: 30

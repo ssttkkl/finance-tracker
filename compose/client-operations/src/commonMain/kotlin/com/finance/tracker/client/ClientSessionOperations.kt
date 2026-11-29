@@ -603,6 +603,12 @@ class ClientSessionOperations(
     suspend fun <T> withCashLedgerRefresh(
         expectedWorkspace: String?,
         read: suspend (ClientCashLedgerRefresh) -> T,
+    ): T = withCashLedgerRefresh(expectedWorkspace, null, read)
+
+    suspend fun <T> withCashLedgerRefresh(
+        expectedWorkspace: String?,
+        stagedTransactions: DiagnosticCashTransactions?,
+        read: suspend (ClientCashLedgerRefresh) -> T,
     ): T {
         val scope = localImportWorkspace(expectedWorkspace)
         val binding = scope.binding
@@ -633,6 +639,7 @@ class ClientSessionOperations(
             },
             fullRead = { force, reset, publish ->
                 ledger(readScope, null, 0L, force, reset, directRows = true, packCoverage = true,
+                    stagedTransactions = stagedTransactions?.takeIf { remote?.epoch != null },
                     publish = { session, generation, snapshot -> publish(session, generation, snapshot, remote?.epoch) },
                     beforeSave = { received ->
                         if (remote?.epoch != null && (received.snapshot.ledgerSeq != remote.ledgerSeq || version() != remote))
@@ -660,6 +667,7 @@ class ClientSessionOperations(
     private suspend fun ledger(scope: LedgerReadScope, requiredRules: String?, knownMinimum: Long,
         forceRemote: Boolean = false, resetVersionFloor: Boolean = false, directRows: Boolean = false,
         packCoverage: Boolean = false,
+        stagedTransactions: DiagnosticCashTransactions? = null,
         publish: (suspend (ClientStoredSession, String?, ClientStoredLedger) -> Boolean)? = null,
         beforeSave: suspend (ClientStoredLedger) -> Unit = {}): ClientLedgerRead {
         val binding = scope.scope.binding
@@ -690,7 +698,7 @@ class ClientSessionOperations(
             val minimum = if (resetVersionFloor) revision(remoteSeq)
                 else maxOf(revision(remoteSeq), cachedSeq?.let(::revision) ?: 0L, knownMinimum)
             val ledger = current ?: fetchAndSaveLedger(binding, workspace, generation, minimum, requiredRules, directRows = directRows,
-                beforeSave = beforeSave, publish = publish, packCoverage = packCoverage)
+                beforeSave = beforeSave, publish = publish, packCoverage = packCoverage, stagedTransactions = stagedTransactions)
             requireCurrent(binding)
             ClientLedgerRead(ledger, offline = false, binding)
         } catch (failure: ClientNetworkUnavailable) {
@@ -791,8 +799,8 @@ class ClientSessionOperations(
         expectedGeneration: String?, minimumSeq: Long, requiredRules: String? = null, directRows: Boolean = false,
         beforeSave: suspend (ClientStoredLedger) -> Unit = {},
         publish: (suspend (ClientStoredSession, String?, ClientStoredLedger) -> Boolean)? = null,
-        packCoverage: Boolean = false): ClientStoredLedger {
-        val snapshot = if (binding.supportsCompatibleReadPages) readPagedSnapshot(binding, workspace, minimumSeq, directRows, packCoverage)
+        packCoverage: Boolean = false, stagedTransactions: DiagnosticCashTransactions? = null): ClientStoredLedger {
+        val snapshot = if (binding.supportsCompatibleReadPages) readPagedSnapshot(binding, workspace, minimumSeq, directRows, packCoverage, stagedTransactions)
         else ledgerRequest<LedgerSnapshotDto>("/api/v1/ledger/snapshot?workspace_id=${encodeComponent(workspace)}", binding, workspace)
         if (snapshot.workspaceId != workspace || revision(snapshot.ledgerSeq) < minimumSeq || snapshot.rulesVersion.isBlank())
             throw ClientOperationFailure("protocol_error")
@@ -808,8 +816,8 @@ class ClientSessionOperations(
     }
 
     private suspend fun readPagedSnapshot(binding: ClientStoredSession, workspace: String, minimumSeq: Long,
-        directRows: Boolean, packCoverage: Boolean): LedgerSnapshotDto {
-        val assembly = LedgerSnapshotAssembly(workspace, minimumSeq, packCoverage)
+        directRows: Boolean, packCoverage: Boolean, stagedTransactions: DiagnosticCashTransactions?): LedgerSnapshotDto {
+        val assembly = LedgerSnapshotAssembly(workspace, minimumSeq, packCoverage, stagedTransactions)
         val path = "$LEDGER_SNAPSHOT_PAGE_PATH?workspace_id=${encodeComponent(workspace)}"
         while (true) {
             val position = assembly.position ?: break

@@ -17,7 +17,7 @@ internal fun buildLocalCashProjections(data: CashLedgerReadFacts,
         { runCatching { formatPythonCashTimestamp(it) }.isSuccess }, ::pythonCashUpper)
     val projections = CashProjectionRules(values, ::localCashInstantText)
     val graph = CashRelationGraphRules(values, projections, { it as? Long }, String::toLong)
-    val rows = data.cashTransactions.filter { it.deletedAt == null }.sortedBy { it.id.toLong() }
+    val rows = data.projectionTransactions.filter { it.deletedAt == null }.sortedBy { it.id.toLong() }
     val live = rows.map { it.id }.toSet()
     sample("ledger_live_facts", rows.size)
     fun touches(primary: String, secondary: String?, anchor: String, ids: Set<String>) =
@@ -54,7 +54,7 @@ internal fun buildLocalCashProjections(data: CashLedgerReadFacts,
     val resolved = if (related.isEmpty()) emptyList() else {
         // Every live confirmed edge contributes both ends; this is already the complete confirmed closure.
         val formal = facts.filter { it.id.toString() in related && it.state == "posted" }
-        val parents = data.cashTransactions.associateBy { it.id }
+        val parents = data.projectionTransactions.associateBy { it.id }
         val formalIds = formal.map { it.id.toString() }.toSet()
         val parts = data.cashTransactionComponents.filter { it.cashTransactionId in formalIds }
             .sortedBy { it.id.toLong() }.map { component ->

@@ -83,36 +83,78 @@ data class LedgerCategoryFactDto(
     @SerialName("updated_at") val updatedAt: String,
 )
 
+interface CashProjectionTransaction {
+    val id: String
+    val accountId: String?
+    val state: String
+    val recordOrigin: String
+    val manualTransferId: String?
+    val cashGranularity: String
+    val sourceType: String?
+    val recordId: String
+    val occurredAt: String?
+    val amount: String?
+    val currency: String?
+    val counterparty: String
+    val note: String
+    val categoryId: String?
+    val recordType: String?
+    val recordSubtype: String?
+    val createdAt: String
+    val deletedAt: String?
+}
+
+class ScalarCashProjectionTransaction(row: CashProjectionTransaction) : CashProjectionTransaction {
+    override val id = row.id
+    override val accountId = row.accountId
+    override val state = row.state
+    override val recordOrigin = row.recordOrigin
+    override val manualTransferId = row.manualTransferId
+    override val cashGranularity = row.cashGranularity
+    override val sourceType = row.sourceType
+    override val recordId = row.recordId
+    override val occurredAt = row.occurredAt
+    override val amount = row.amount
+    override val currency = row.currency
+    override val counterparty = row.counterparty
+    override val note = row.note
+    override val categoryId = row.categoryId
+    override val recordType = row.recordType
+    override val recordSubtype = row.recordSubtype
+    override val createdAt = row.createdAt
+    override val deletedAt = row.deletedAt
+}
+
 @Serializable
 data class LedgerCashTransactionFactDto(
-    val id: String,
-    @SerialName("account_id") val accountId: String?,
-    val state: String,
-    @SerialName("record_origin") val recordOrigin: String,
-    @SerialName("manual_transfer_id") val manualTransferId: String?,
+    override val id: String,
+    @SerialName("account_id") override val accountId: String?,
+    override val state: String,
+    @SerialName("record_origin") override val recordOrigin: String,
+    @SerialName("manual_transfer_id") override val manualTransferId: String?,
     @SerialName("row_revision") val rowRevision: String,
-    @SerialName("cash_granularity") val cashGranularity: String,
-    @SerialName("source_type") val sourceType: String?,
-    @SerialName("record_id") val recordId: String,
+    @SerialName("cash_granularity") override val cashGranularity: String,
+    @SerialName("source_type") override val sourceType: String?,
+    @SerialName("record_id") override val recordId: String,
     @SerialName("source_payload") val sourcePayload: JsonElement,
     @SerialName("relation_metadata") val relationMetadata: JsonElement,
     @SerialName("source_fingerprint") val sourceFingerprint: String?,
     @SerialName("manual_overrides") val manualOverrides: JsonElement,
-    @SerialName("occurred_at") val occurredAt: String?,
-    val amount: String?,
-    val currency: String?,
-    val counterparty: String,
+    @SerialName("occurred_at") override val occurredAt: String?,
+    override val amount: String?,
+    override val currency: String?,
+    override val counterparty: String,
     @SerialName("counterparty_account") val counterpartyAccount: String,
     @SerialName("counterparty_account_attrs") val counterpartyAccountAttrs: JsonElement,
-    val note: String,
-    @SerialName("category_id") val categoryId: String?,
-    @SerialName("record_type") val recordType: String?,
-    @SerialName("record_subtype") val recordSubtype: String?,
-    @SerialName("created_at") val createdAt: String,
-    @SerialName("deleted_at") val deletedAt: String?,
+    override val note: String,
+    @SerialName("category_id") override val categoryId: String?,
+    @SerialName("record_type") override val recordType: String?,
+    @SerialName("record_subtype") override val recordSubtype: String?,
+    @SerialName("created_at") override val createdAt: String,
+    @SerialName("deleted_at") override val deletedAt: String?,
     @SerialName("deleted_by") val deletedBy: String,
     @SerialName("delete_reason") val deleteReason: String,
-)
+) : CashProjectionTransaction
 
 @Serializable
 data class LedgerCashComponentFactDto(

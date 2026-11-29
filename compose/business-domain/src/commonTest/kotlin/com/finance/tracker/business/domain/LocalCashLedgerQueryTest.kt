@@ -56,6 +56,24 @@ class LocalCashLedgerQueryTest {
         }
         assertEquals(full.code, slim.code)
     }
+    @Test fun scalarTransactionsMatchFullQueryAndItsValidationOrder() {
+        val original = snapshot()
+        val data = original.facts
+        val month: (Instant, String) -> String = { instant, _ -> cashLedgerMonthAtOffset(instant, 0) }
+        fun scalar(snapshot: LedgerSnapshotDto) = LocalCashLedgerQuery.cacheFirstPage(
+            snapshot.cashLedgerReadFacts(snapshot.facts.cashTransactions.map(::ScalarCashProjectionTransaction)),
+            month, input()) { _, _ -> }
+        assertEquals(query(original).cacheFirstPage(input()), scalar(original))
+        val bad = original.copy(facts = data.copy(cashEntryMembers = data.cashEntryMembers.dropLast(1)))
+        assertEquals(assertFailsWith<CashProjectionDomainFailure> { query(bad).cacheFirstPage(input()) }.code,
+            assertFailsWith<CashProjectionDomainFailure> { scalar(bad) }.code)
+        val multipleErrors = bad.copy(facts = bad.facts.copy(cashTransactions = data.cashTransactions.map {
+            if (it.id == "1") it.copy(id = "invalid") else it
+        }))
+        assertEquals(assertFailsWith<NumberFormatException> { query(multipleErrors).cacheFirstPage(input()) }.message,
+            assertFailsWith<NumberFormatException> { scalar(multipleErrors) }.message)
+    }
+
     @Test fun diagnosticColumnsKeepTheLiveCursorFiltersTotalsAndAmount() {
         val live = query()
         val saved = mutableMapOf<Pair<Int, Boolean>, String>()

@@ -1,5 +1,6 @@
 package com.finance.tracker.business.domain
 
+import com.finance.tracker.business.contracts.CashProjectionTransaction
 import com.finance.tracker.business.contracts.LedgerAccountFactDto
 import com.finance.tracker.business.contracts.LedgerCashComponentFactDto
 import com.finance.tracker.business.contracts.LedgerCashEntryFactDto
@@ -23,6 +24,7 @@ class CashLedgerReadFacts internal constructor(
     val cashEntries: List<LedgerCashEntryFactDto>,
     val cashEntryMembers: List<LedgerCashEntryMemberFactDto>,
     val cashInvestmentFundingRelations: List<LedgerInvestmentFundingFactDto>,
+    internal val projectionTransactions: List<CashProjectionTransaction> = cashTransactions,
     internal val sourceOrder: () -> CashLedgerSourceOrder,
 ) {
     constructor(
@@ -39,7 +41,7 @@ class CashLedgerReadFacts internal constructor(
         cashInvestmentFundingRelations: List<LedgerInvestmentFundingFactDto>,
         sourceBindingOrder: List<List<String>>,
     ) : this(workspaceId, ledgerSeq, accounts, cashCategories, cashTransactions, cashTransactionComponents,
-        transactionRelations, cashTransactionIssues, cashEntries, cashEntryMembers, cashInvestmentFundingRelations, {
+        transactionRelations, cashTransactionIssues, cashEntries, cashEntryMembers, cashInvestmentFundingRelations, sourceOrder = {
             val byTransaction = sourceBindingOrder.groupBy { it.first() }
             CashLedgerSourceOrder(sourceBindingOrder.size) { id -> byTransaction[id].orEmpty().map { it.subList(1, 6) } }
         })
@@ -47,10 +49,12 @@ class CashLedgerReadFacts internal constructor(
 
 internal class CashLedgerSourceOrder(val count: Int, val keys: (String) -> List<List<String>>)
 
-internal fun LedgerSnapshotDto.cashLedgerReadFacts(): CashLedgerReadFacts = CashLedgerReadFacts(
+fun LedgerSnapshotDto.cashLedgerReadFacts(
+    projectionTransactions: List<CashProjectionTransaction> = facts.cashTransactions,
+): CashLedgerReadFacts = CashLedgerReadFacts(
     workspaceId, ledgerSeq, facts.accounts, facts.cashCategories, facts.cashTransactions, facts.cashTransactionComponents,
     facts.transactionRelations, facts.cashTransactionIssues, facts.cashEntries, facts.cashEntryMembers,
-    facts.cashInvestmentFundingRelations,
+    facts.cashInvestmentFundingRelations, projectionTransactions,
 ) {
     val bindings = facts.cashSourceBindings.groupBy { it.transactionId }
     CashLedgerSourceOrder(facts.cashSourceBindings.size) { id ->

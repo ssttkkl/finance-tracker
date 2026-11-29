@@ -38,6 +38,8 @@ import com.finance.tracker.business.contracts.LedgerInvestmentFundingFactDto
 import com.finance.tracker.business.contracts.LedgerSnapshotSection
 import com.finance.tracker.business.contracts.LedgerSnapshotSection.*
 import com.finance.tracker.business.contracts.LedgerSourceBindingFactDto
+import com.finance.tracker.business.domain.cashLedgerReadFacts
+import com.finance.tracker.client.DiagnosticCashTransactions
 import com.finance.tracker.business.domain.CashLedgerReadFacts
 import com.finance.tracker.business.domain.CashProjectionDomainFailure
 import com.finance.tracker.business.domain.DiagnosticCashListDirectory
@@ -188,8 +190,13 @@ internal suspend fun defaultCashPage(
 ): CashListRead = withHost(server, false, releaseDuringRequests = true) { operations, store ->
     val bounds = nodeCalendar.bounds(null, null, null)
     val input = normalizeLocalCashLedgerQueryInput(CashFiltersDto(), bounds.timeZoneId) { _, _, _ -> bounds }
-    operations.withCashLedgerRefresh(expectedWorkspace) { refresh ->
-        store.defaultLedgerPage(refresh, input, limit)
+    val staged = when (process.env.FT_DIAGNOSTIC_CASH_TRANSACTION_READ as String?) {
+        "retained" -> DiagnosticCashTransactions(retainComplete = true)
+        "scalar" -> DiagnosticCashTransactions(retainComplete = false)
+        else -> null
+    }
+    operations.withCashLedgerRefresh(expectedWorkspace, staged) { refresh ->
+        store.defaultLedgerPage(refresh, input, limit, staged)
     }
 }
 
@@ -474,7 +481,8 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         return ClientLedgerCacheVersion(manifest.generation as String, manifest.ledgerSeq as String)
     }
 
-    suspend fun defaultLedgerPage(refresh: ClientCashLedgerRefresh, input: LocalCashLedgerQueryInput, limit: Int): CashListRead {
+    suspend fun defaultLedgerPage(refresh: ClientCashLedgerRefresh, input: LocalCashLedgerQueryInput, limit: Int,
+        staged: DiagnosticCashTransactions?): CashListRead {
         val binding = session() ?: throw ClientOperationFailure("session_changed")
         val workspace = refresh.workspace
         val slot = slot(binding, workspace)
@@ -512,9 +520,9 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val forceRemote = !validEpoch || remoteEpoch != null && manifest?.rules != CASH_RULES_VERSION
         val resetVersionFloor = remoteEpoch != null && !validEpoch
         val current = refresh.fullRead(forceRemote, resetVersionFloor) { session, generation, ledger, epoch ->
-            publishCashLedger(session, generation, ledger, epoch, stamp)
+            publishCashLedger(session, generation, ledger, epoch, stamp, staged)
         }
-        return withPublishedLedger { firstFromFull(current, input, limit) }
+        return withPublishedLedger { firstFromFull(current, input, limit, staged) }
     }
 
     private inline fun <T> withPublishedLedger(query: () -> T): T =
@@ -524,7 +532,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         }
 
     private suspend fun publishCashLedger(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger,
-        epoch: String?, expectedStamp: String?): Boolean {
+        epoch: String?, expectedStamp: String?, staged: DiagnosticCashTransactions?): Boolean {
         val snapshot = ledger.snapshot
         if (!sameState(binding, session())) return false
         val slot = slot(binding, snapshot.workspaceId)
@@ -547,10 +555,14 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         }
         val meta = sectionMetadata(snapshot.workspaceId, snapshot.ledgerSeq, snapshot.rulesVersion,
             snapshot.facts.categoryDirectoryRevision, ledger.syncedAt, epoch)
-        val parts = LedgerSnapshotSection.entries.map { section ->
-            newLedgerSection(section.wireName, ledgerCacheSectionText(section, snapshot.facts))
-        } + listOf<dynamic>(newLedgerSection(BINDING_ORDER_INDEX, ledgerCacheRows(sourceOrderBindings(snapshot.facts.cashSourceBindings))))
-        return publishSections(slot, previous?.generation as String?, meta, parts, legacyStamp)
+        fun write(transactionText: Sequence<String>?): Boolean {
+            val parts = LedgerSnapshotSection.entries.map { section ->
+                val prepared = transactionText?.takeIf { section == CASH_TRANSACTIONS }
+                newLedgerSection(section.wireName, prepared ?: ledgerCacheSectionText(section, snapshot.facts))
+            } + listOf<dynamic>(newLedgerSection(BINDING_ORDER_INDEX, ledgerCacheRows(sourceOrderBindings(snapshot.facts.cashSourceBindings))))
+            return publishSections(slot, previous?.generation as String?, meta, parts, legacyStamp)
+        }
+        return if (staged == null) write(null) else staged.publishOnce(snapshot.facts.cashTransactions, ::write)
     }
 
     private fun validateLedgerChanges(workspace: String, base: String, remote: LedgerChangeVersionDto, patch: LedgerChangesDto) {
@@ -630,9 +642,13 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     private inline fun <reified T> sectionRows(slot: String, manifest: dynamic, section: LedgerSnapshotSection): List<T> =
         readLocalState { Json.decodeFromString<List<T>>(database.readLedgerSection(slot, manifest, section.wireName) as String) }
 
-    private suspend fun firstFromFull(current: ClientLedgerRead, input: LocalCashLedgerQueryInput, limit: Int): CashListRead {
+    private suspend fun firstFromFull(current: ClientLedgerRead, input: LocalCashLedgerQueryInput, limit: Int,
+        staged: DiagnosticCashTransactions? = null): CashListRead {
         val snapshot = current.ledger.snapshot
-        val first = LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, ::traceCashPhase).cacheFirstPage(input)
+        val rows = staged?.projectionRows(snapshot.facts.cashTransactions)
+        val first = if (rows == null) LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, ::traceCashPhase).cacheFirstPage(input)
+        else LocalCashLedgerQuery.cacheFirstPage(snapshot.cashLedgerReadFacts(rows), nodeCalendar::monthAt, input, ::traceCashPhase)
+        staged?.packedStats()?.forEachIndexed { index, count -> traceCashPhase("diagnostic_transaction_count_$index", count) }
         cacheFirstPage(current.ledger, first)
         return CashListRead(snapshot.workspaceId, snapshot.ledgerSeq, current.ledger.syncedAt, current.offline,
             first.firstPage(snapshot.workspaceId, input, limit))

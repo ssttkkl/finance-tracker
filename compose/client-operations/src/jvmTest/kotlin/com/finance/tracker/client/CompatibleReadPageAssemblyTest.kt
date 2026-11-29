@@ -66,8 +66,12 @@ class CompatibleReadPageAssemblyTest {
         val workspace = WorkspaceDto(saved.workspaceId, "Fixture", Role.EDITOR)
         val binding = ClientStoredSession("synthetic-token", SessionDto(UserDto("fixture@example.invalid"),
             workspace.id, listOf(workspace)))
-        for (mode in listOf("same-sequence-epoch-changed", "offline-before-publication", "restored", "failed-publication",
-            "bad-last-page", "cas-rejected")) {
+        val modes = listOf("same-sequence-epoch-changed", "offline-before-publication", "restored", "failed-publication",
+            "bad-last-page", "cas-rejected", "revoked-at-version-check")
+        for ((strategy, mode) in listOf("old", "retained", "scalar").flatMap { strategy ->
+            modes.map { strategy to it }
+        }) {
+            val staged = if (strategy == "old") null else DiagnosticCashTransactions(strategy == "retained")
             val cache = SnapshotStore(binding, saved)
             val target = if (mode == "restored") (saved.ledgerSeq.toLong() - 1).toString() else saved.ledgerSeq
             val snapshot = saved.copy(ledgerSeq = target)
@@ -83,6 +87,8 @@ class CompatibleReadPageAssemblyTest {
                         versionReads++
                         assertEquals(0, cache.writes)
                         if (versionReads == 2 && mode == "offline-before-publication") throw ClientNetworkUnavailable()
+                        if (versionReads == 2 && mode == "revoked-at-version-check")
+                            return@ClientHttp ClientHttpResponse(403, """{"error":{"code":"workspace_forbidden"}}""")
                         val epoch = if (versionReads == 2 && mode == "same-sequence-epoch-changed") "replaced" else "initial"
                         ClientHttpResponse(200, Json.encodeToString(LedgerChangeVersionDto(target, epoch)))
                     }
@@ -101,7 +107,7 @@ class CompatibleReadPageAssemblyTest {
             }
             val client = ClientSessionOperations(transport, cache, { it }, { "2026-11-27T01:00:00Z" })
             var publications = 0
-            suspend fun read() = client.withCashLedgerRefresh(workspace.id) { refresh ->
+            suspend fun read() = client.withCashLedgerRefresh(workspace.id, staged) { refresh ->
                 refresh.fullRead(true, mode == "restored") { session, generation, ledger, epoch ->
                     publications++
                     assertEquals("initial", epoch)
@@ -127,6 +133,10 @@ class CompatibleReadPageAssemblyTest {
                     assertEquals(0, cache.writes)
                     assertEquals(saved, cache.current.ledger?.snapshot)
                 }
+                "revoked-at-version-check" -> {
+                    assertEquals(403, assertFailsWith<ClientOperationFailure> { read() }.status)
+                    assertEquals(0, cache.writes)
+                }
                 "failed-publication" -> {
                     assertEquals("local_state_unreadable", assertFailsWith<ClientOperationFailure> { read() }.code)
                     assertEquals(0, cache.writes)
@@ -140,6 +150,37 @@ class CompatibleReadPageAssemblyTest {
             assertEquals(if (mode in setOf("restored", "failed-publication", "cas-rejected")) 1 else 0, publications)
             assertEquals(if (mode == "bad-last-page") 1 else 2, versionReads)
             assertEquals(sections.size, pageIndex)
+        }
+    }
+
+    @Test
+    fun stagedCashTransactionsUseTheSameCanonicalGroupsAndRetainOpenJson() {
+        val fixture = checkNotNull(javaClass.getResourceAsStream("/cash-operation-snapshot.json")).use { it.readBytes().decodeToString() }
+        val base = Json.decodeFromString<LedgerSnapshotDto>(fixture).facts.cashTransactions.first()
+        val shallow = Json.parseToJsonElement("""{"b":1e9999,"a":-0,"text":"界🙂","list":[9007199254740993,null]}""")
+        val deep = Json.parseToJsonElement("[".repeat(40) + "null" + "]".repeat(40))
+        val original = List(65) { index -> base.copy(id = index.toString(), sourcePayload = if (index == 64) deep else shallow) }
+        val serializer = kotlinx.serialization.builtins.ListSerializer(LedgerCashTransactionFactDto.serializer())
+        val canonical = Json.encodeToString(serializer, original)
+        for (retain in listOf(true, false)) {
+            val staged = DiagnosticCashTransactions(retain)
+            staged.appendOnly.addAll(original.subList(0, 17))
+            staged.appendOnly.addAll(original.subList(17, 65))
+            val complete = staged.finish()
+            assertEquals(65, staged.projectionRows(complete)?.size)
+            assertEquals(if (retain) 65 else 0, staged.packedStats()[1])
+            assertEquals(1, staged.packedStats()[4])
+            var expired: Sequence<String>? = null
+            assertTrue(staged.publishOnce(complete) { chunks ->
+                expired = checkNotNull(chunks)
+                assertEquals(canonical, chunks.joinToString(""))
+                assertEquals(canonical, chunks.joinToString(""))
+                true
+            })
+            assertFailsWith<IllegalStateException> { checkNotNull(expired).joinToString("") }
+            assertEquals(0, staged.packedStats()[5])
+            assertEquals(original, complete)
+            assertSame(complete.first(), complete.first())
         }
     }
 
