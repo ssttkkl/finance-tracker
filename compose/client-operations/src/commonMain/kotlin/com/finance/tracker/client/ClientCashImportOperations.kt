@@ -213,23 +213,24 @@ class ClientCashImportOperations(
         var batch = original
         val failures = mutableListOf<CashImportPreparedFile>()
         for ((index, source) in sources.withIndex()) {
-            val captured = try {
-                capture(ledger, source.read().also { check(it.ref == source.ref) })
-            } catch (failure: ClientNetworkUnavailable) {
-                return prepared(ledger, batch).let {
-                    it.copy(files = it.files + failures, interruption = "network_unavailable",
+            val file = try {
+                captureAppendPayload(ledger, source)
+            } catch (failure: AppendCaptureReadFailure) {
+                val cause = failure.sourceFailure
+                val interrupted = when {
+                    cause is ClientNetworkUnavailable -> "network_unavailable"
+                    cause is ClientOperationFailure && cause.code == "online_required" -> cause.code
+                    else -> null
+                }
+                if (interrupted != null) return prepared(ledger, batch).let {
+                    it.copy(files = it.files + failures, interruption = interrupted,
                         remainingFiles = sources.drop(index).map { pending -> pending.name })
                 }
-            } catch (failure: ClientOperationFailure) {
-                if (failure.code == "online_required") return prepared(ledger, batch).let {
-                    it.copy(files = it.files + failures, interruption = failure.code,
-                        remainingFiles = sources.drop(index).map { pending -> pending.name })
-                }
-                if (failure.code !in setOf("import_file_read_failed", "import_file_too_large")) throw failure
-                failures += CashImportPreparedFile(source.ref, source.name, "failed", failure.code)
+                if (cause !is ClientOperationFailure ||
+                    cause.code !in setOf("import_file_read_failed", "import_file_too_large")) throw cause
+                failures += CashImportPreparedFile(source.ref, source.name, "failed", cause.code)
                 continue
             }
-            val file = capturePayload(captured)
             val selection = changeCashImportFiles(batch.files, source.ref, CashImportFileEdit.ADD,
                 ClientCashImportFileRef(source.ref, file.storageId), ClientCashImportFileRef::ref)
             val next = invalidateFileReview(batch, selection.selected, null)
@@ -272,6 +273,19 @@ class ClientCashImportOperations(
         val retained = batch.review?.let(LocalCashImportReview::decode)?.afterFilesChanged(setOfNotNull(obsoleteRef))
         return batch.copy(revision = nextRevision(batch), files = files, planId = null, ledgerSeq = null,
             review = retained?.encode(), reviewed = null)
+    }
+
+    private class AppendCaptureReadFailure(val sourceFailure: Exception) : Exception(sourceFailure)
+
+    private suspend fun captureAppendPayload(ledger: ClientLedgerRead, source: CashImportFileSource): ClientCapturedCashImportFile {
+        val captured = try {
+            capture(ledger, source.read().also { check(it.ref == source.ref) })
+        } catch (failure: ClientNetworkUnavailable) {
+            throw AppendCaptureReadFailure(failure)
+        } catch (failure: ClientOperationFailure) {
+            throw AppendCaptureReadFailure(failure)
+        }
+        return capturePayload(captured)
     }
 
     private fun capturePayload(file: StoredCashImportFile): ClientCapturedCashImportFile =
