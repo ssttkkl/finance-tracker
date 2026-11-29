@@ -114,7 +114,18 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
         val fullScope = if (sorted.size > cashRelationClosureBatchSize &&
             previousParentCount <= cashRelationClosureBatchSize && fence.value) readWorkspaceParentsForClosure(ids) else null
         val closure = fullScope ?: confirmedClosureOfSorted(sorted)
-        return read(closure) { seeds -> readContext(seeds, emptyList(), importWriteFence = fence) }
+        val readerThread = Thread.currentThread()
+        var readOpen = true
+        (context.connection as CashSqlTransactionBoundary).cashOnSavepointRollback { readOpen = false }
+        return try {
+            read(closure) { seeds ->
+                check(Thread.currentThread() === readerThread && readOpen)
+                context.requireTransactionStamp()
+                readContext(seeds, emptyList(), importWriteFence = fence)
+            }
+        } finally {
+            readOpen = false
+        }
     }
 
     private fun readWorkspaceParentsForClosure(seeds: Set<Long>): Set<Long>? {

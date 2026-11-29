@@ -544,9 +544,17 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
             val mark = c.setSavepoint()
             c.markLedgerChanged("target")
             measure(c, "small_existing_scope", requested, old.size, old.toSet(), 0, 1)
-            c.rollback(mark)
+            val reader = CashRelationReadRepository(CashSqlContext(c, "target", false))
+            val escaped = reader.withConfirmedImportClosure(requested, old.size) { _, readContext -> readContext }
+            assertFailsWith<IllegalStateException> { escaped(old.toSet()) }
+            reader.withConfirmedImportClosure(requested, old.size) { _, readContext ->
+                c.rollback(mark)
+                assertFailsWith<IllegalStateException> { readContext(old.toSet()) }
+            }
             c.releaseSavepoint(mark)
             measure(c, "scope_after_rollback", requested, old.size, old.toSet(), 2, 0)
+            report["expiredReadWindowRejected"] = JsonPrimitive(true)
+            persist()
         }
         database.read { c ->
             check(c.lockWorkspace(false, "target"))
