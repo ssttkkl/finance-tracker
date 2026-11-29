@@ -63,6 +63,10 @@ private class PythonJsonInput(private val text:CharSequence,private val rawSurro
     }
     private var cursor=0
     private fun failure(message:String,at:Int=cursor):Nothing {
+        if (text is CashWriteSetUtf8View) {
+            val position = text.position(at)
+            throw CategoryFailure("$message: line ${position.line} column ${position.column} (char ${position.points})")
+        }
         var line=1
         var start=0
         for (index in 0 until at) if (text[index]=='\n') {
