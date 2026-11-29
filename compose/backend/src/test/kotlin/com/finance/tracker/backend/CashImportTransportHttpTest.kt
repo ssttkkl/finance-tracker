@@ -309,19 +309,6 @@ class CashImportTransportHttpTest(private val backend: String) {
             }
         try {
             val port = runBlocking { server.engine.resolvedConnectors().single().port }
-            socket(port, raw.size, "framed-disconnect").use {
-                it.getOutputStream().write(raw, 0, split)
-                it.getOutputStream().flush()
-            }
-            socket(port, raw.size + 1, "framed-valid-prefix").use {
-                it.getOutputStream().write(raw)
-                it.getOutputStream().flush()
-            }
-            socket(port, CashImportProtocol.MAX_PLAN_INPUT_BYTES, "framed-slow-abandon").use {
-                it.getOutputStream().write("{\"base_ledger_seq\":".encodeToByteArray())
-                it.getOutputStream().flush()
-                assertNull(pending("framed-slow-abandon"))
-            }
             val probe = report?.let {
                 assertEquals(202, send(port, "framed-prepare-measurement", text.encodeToByteArray()))
                 val service = CashImportConfirmationService(db, CashImportWriteSetSubmissionService(db, now = clock), clock)
@@ -372,12 +359,33 @@ class CashImportTransportHttpTest(private val backend: String) {
                 assertEquals(listOf(committed.receiptId), connection.jooq(db.sqlite).select(receipts.ID).from(receipts)
                     .where(receipts.WORKSPACE_ID.eq(ws)).fetch(receipts.ID))
             }
+            val later = JsonObject(original.jsonObject + ("base_ledger_seq" to JsonPrimitive((base + 1).toString())))
+                .toString().encodeToByteArray()
+            socket(port, later.size, "framed-disconnect").use {
+                it.getOutputStream().write(later, 0, 17)
+                it.getOutputStream().flush()
+            }
+            socket(port, later.size + 1, "framed-valid-prefix").use {
+                it.getOutputStream().write(later)
+                it.getOutputStream().flush()
+            }
+            socket(port, CashImportProtocol.MAX_PLAN_INPUT_BYTES, "framed-slow-abandon").use {
+                it.getOutputStream().write("{\"base_ledger_seq\":".encodeToByteArray())
+                it.getOutputStream().flush()
+                assertNull(pending("framed-slow-abandon"))
+            }
         } finally {
             server.stop(100, 1000)
         }
+        val validPrefixQueued = pending("framed-valid-prefix") != null
+        if (report != null) {
+            val evidence = Json.parseToJsonElement(Files.readString(Path.of(report))).jsonObject
+            Files.writeString(Path.of(report), JsonObject(evidence + ("truncatedValidPrefixQueued" to JsonPrimitive(validPrefixQueued))).toString())
+        }
         assertNull(pending("framed-disconnect"))
-        assertNull(pending("framed-valid-prefix"))
         assertNull(pending("framed-slow-abandon"))
+        assertFalse(validPrefixQueued, "truncated declared HTTP request queued despite an incomplete frame")
+        assertEquals(base + 1, sequence(db, ws))
     }
 
     private fun measureSegmentedRequest(action: () -> Int): JsonObject {

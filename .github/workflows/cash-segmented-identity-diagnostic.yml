@@ -57,9 +57,23 @@ jobs:
               git restore --source=HEAD -- "$kotlin_module"
             fi
             export FT_PERF_SEGMENTED_HTTP_REPORT="$report/$arm.json"
+            result=0
             (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
-              --tests '*postgresIdentityAcrossActualNettyFramesKeepsTheRawBodyAndOriginalReceipt[postgres]')
+              --tests '*postgresIdentityAcrossActualNettyFramesKeepsTheRawBodyAndOriginalReceipt[postgres]') || result=$?
             test -s "$FT_PERF_SEGMENTED_HTTP_REPORT"
+            if test "$arm" = contiguous && test "$result" != 0; then
+              python3 - "$FT_PERF_SEGMENTED_HTTP_REPORT" <<'PY'
+          import glob, json, sys, xml.etree.ElementTree as ET
+          evidence = json.load(open(sys.argv[1]))
+          assert evidence["truncatedValidPrefixQueued"] is True
+          failures = [failure for path in glob.glob("compose/backend/build/test-results/test/TEST-*.xml")
+                      for failure in ET.parse(path).iter("failure")]
+          assert len(failures) == 1
+          assert "truncated declared HTTP request queued despite an incomplete frame" in failures[0].get("message", "")
+          PY
+            else
+              test "$result" = 0
+            fi
           done
       - name: Verify strict and compressed request contracts
         shell: bash
