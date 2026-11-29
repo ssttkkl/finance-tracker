@@ -26,7 +26,8 @@ const memory = createServiceMemory(FT_PERF_CGROUP_PARENT, groupName);
 const workspace = '00000000-0000-4000-8000-000000000007';
 const transactionSection = 'cash_transactions';
 const transactionCount = 12724;
-const totals = {accounts: 1, account_aliases: 0, statement_account_mappings: 0,
+const totals = {accounts: 2, account_aliases: 0, statement_account_mappings: 7,
+    cash_transaction_components: transactionCount,
     cash_categories: 0, cash_transactions: transactionCount};
 const token = randomBytes(32).toString('base64url');
 const digest = (value) => createHash('sha256').update(value).digest('hex');
@@ -102,9 +103,13 @@ function prefetchDecision(sequence) {
     const prefix = 'FT_SNAPSHOT_PREFETCH ' + sequence + ' ';
     const line = readFileSync(logPath, 'utf8').split('\n').find((entry) => entry.startsWith(prefix));
     assert.ok(line, 'missing prefetch decision');
-    const [size, ns] = line.slice(prefix.length).trim().split(' ');
-    assert.ok(/^(1|16)$/.test(size) && /^\d+$/.test(ns), 'invalid prefetch decision');
-    return { selected: Number(size), preflightMs: Number(ns) / 1e6 };
+    const fields = line.slice(prefix.length).trim().split(' ');
+    assert.equal(fields.length, 6);
+    assert.match(fields[0], /^(1|16)$/);
+    assert.ok(fields.slice(1).every(field => /^\d+$/.test(field)));
+    const [selected, ...milliseconds] = fields.map(Number);
+    const [preflightMs, countSqlMs, preflightSqlMs, cursorOpenMs, cursorNextMs] = milliseconds.map(ns => ns / 1e6);
+    return { selected, preflightMs, countSqlMs, preflightSqlMs, cursorOpenMs, cursorNextMs };
 }
 
 function assertPage(page, coordinates, serverTrace, pin) {
@@ -117,15 +122,29 @@ function assertPage(page, coordinates, serverTrace, pin) {
         assert.equal(total, totals[position.section] ?? 0);
         if (position.section === transactionSection) {
             assert.ok(items.every((row, i) => Number(row.id) === position.offset + i + 1), 'transactions missing or out of order');
-            assert.ok(items.every(row => row.amount === '-10.120000000000000001' &&
-                row.currency === 'CNY' && row.source_payload && row.relation_metadata));
+            for (const row of items) {
+                const id = Number(row.id);
+                assert.equal(row.amount, '-10.120000000000000001');
+                assert.equal(row.currency, 'CNY');
+                assert.equal(row.deleted_at, null);
+                if (id === transactionCount) {
+                    assert.equal(row.source_payload, null);
+                    assert.equal(row.relation_metadata, null);
+                    assert.equal(row.manual_overrides, null);
+                } else {
+                    const body = row.source_payload;
+                    assert.ok(body && row.relation_metadata);
+                    if (id !== 1 || pin === '2')
+                        assert.deepEqual(body.fixture_open.unrecognized, ['保留', id, null]);
+                }
+            }
         }
         if (index < chunks.length - 1) assert.deepEqual(next, chunks[index + 1].position);
         const fragmentBytes = fragment ? Buffer.from(fragment.base64, 'base64').length : 0;
         return {section: position.section, offset: position.offset, fragmentOffset: position.fragment_offset,
             total, rows: items.length, fragmentTotal: fragment?.total_bytes ?? 0, fragmentBytes};
     });
-    assert.deepEqual(serverTrace.pageChunks, summary);
+    if (serverTrace.bundled) assert.deepEqual(serverTrace.pageChunks, summary);
     return { next: chunks.at(-1).next, chunks: summary };
 }
 
@@ -171,9 +190,10 @@ try {
     report.seed.epochHash = digest(epoch);
     report.seed.ledgerVersion = pin;
 
-    async function readPage(position, mode, { expectedStatus = 200, errorCode, ledgerVersion = pin, traced = false } = {}) {
+    async function readPage(position, mode, { expectedStatus = 200, errorCode, ledgerVersion = pin, traced = false, bundled = true } = {}) {
         const sequence = ++requestNumber;
-        const headers = { authorization, 'accept-encoding': 'gzip, identity', [readPageBundleHeader]: '1',
+        const headers = { authorization, 'accept-encoding': 'gzip, identity',
+            ...(bundled ? {[readPageBundleHeader]: '1'} : {}),
             [requestSequenceHeader]: String(sequence), 'x-ft-diagnostic-transaction-prefetch': mode,
             ...(traced ? {'x-ft-diagnostic-transaction-snapshot': String(sequence)} : {}) };
         const params = new URLSearchParams({ workspace_id: workspace });
@@ -241,18 +261,33 @@ try {
         const facts = pages.flatMap(page => page.observations.chunks).filter(chunk => chunk.section === transactionSection);
         assert.equal(facts.length, 4);
         assert.equal(facts.reduce((count, item) => count + item.rows, 0), transactionCount);
+        assert.deepEqual(pages[0].observations.chunks.slice(0, 4).map(chunk => [chunk.section, chunk.rows]),
+            [['accounts', 2], ['account_aliases', 0], ['statement_account_mappings', 7], ['cash_categories', 0]]);
+        assert.ok(pages[3].observations.chunks.some(chunk => chunk.section === 'cash_transaction_components' && chunk.rows > 0));
         const digests = pages.map(page => page.digest);
         const positions = [null, ...pages.slice(0, 3).map(page => page.next)];
         reference ??= {digests, positions};
         assert.deepEqual({digests, positions}, reference);
-        if (traced) for (const page of pages)
-            assert.equal(page.observations.selected, mode === 'guarded' ? 16 : 1);
+        if (traced) for (const page of pages) {
+            const observed = page.observations;
+            assert.equal(observed.selected, mode === 'guarded' ? 16 : 1);
+            assert.ok(observed.countSqlMs > 0 && observed.cursorNextMs > 0);
+            assert.equal(observed.preflightSqlMs > 0, mode === 'guarded');
+        }
         if (sampled) (traced ? report.traced : report.samples).push({mode, pages: pages.map(page => page.observations), digests});
     }
     for (const mode of ['baseline', 'guarded']) await compare(mode, false);
     for (const mode of ['baseline', 'guarded', 'guarded', 'baseline']) await compare(mode, true);
     report.traced = [];
     for (const mode of ['guarded', 'baseline']) await compare(mode, true, true);
+    const [guardedTrace, baselineTrace] = report.traced.map(sample => sample.pages);
+    report.transactionCursorAttribution = guardedTrace.map((guarded, index) => {
+        const baseline = baselineTrace[index];
+        const cursorSavingsMs = baseline.cursorOpenMs + baseline.cursorNextMs - guarded.cursorOpenMs - guarded.cursorNextMs;
+        return {page: index + 1, extraGuardMs: guarded.preflightMs, extraGuardQueryMs: guarded.preflightSqlMs,
+            baselineCountSqlMs: baseline.countSqlMs, guardedCountSqlMs: guarded.countSqlMs,
+            cursorSavingsMs, cursorSavingsAfterGuardMs: cursorSavingsMs - guarded.preflightMs};
+    });
     const late = reference.positions[3];
     report.seed.transactionPositions = reference.positions;
 
@@ -266,15 +301,26 @@ try {
             octet_length(${field}::text) from cash_transactions where workspace_id='${workspace}' and id=${id}`).split('|');
         return {physical: Number(physical), compression: compression || null, logical: Number(logical)};
     }
-    async function controlPair(position, ledgerVersion, guardedSize) {
-        const base = await readPage(position, 'baseline', {ledgerVersion, traced: true});
-        const guarded = await readPage(position, 'guarded', {ledgerVersion, traced: true});
+    async function controlPair(position, ledgerVersion, guardedSize, bundled = true) {
+        const base = await readPage(position, 'baseline', {ledgerVersion, traced: true, bundled});
+        const guarded = await readPage(position, 'guarded', {ledgerVersion, traced: true, bundled});
         assert.equal(base.digest, guarded.digest);
         assert.deepEqual(base.next, guarded.next);
         assert.equal(base.observations.selected, 1);
         assert.equal(guarded.observations.selected, guardedSize);
         return {next: guarded.next, pages: [base.observations, guarded.observations]};
     }
+    report.historicalCursorControls = [];
+    for (const offset of report.historical.transactionOffsets.slice(1)) {
+        const position = {section: transactionSection, offset, fragment_offset: 0};
+        report.historicalCursorControls.push(await controlPair(position, pin, 16));
+    }
+    const oneRow = {section: transactionSection, offset: transactionCount - 1, fragment_offset: 0};
+    report.thin = await controlPair(oneRow, pin, 16, false);
+    const thin = report.thin.pages[1];
+    assert.equal(thin.chunks[0].rows, 1);
+    assert.ok(thin.responseDecodedBytes < 6 * 1024);
+
     const wideJson = "json_build_object('witness',repeat('x',5 * 1024 * 1024))";
     const outside = widen(1, 'source_payload', wideJson);
     assert.ok(outside.compression && outside.logical >= 5 * 1024 * 1024 && outside.physical < 64 * 1024);
@@ -290,10 +336,10 @@ try {
     report.fragments = [firstFragment, continuation];
 
     sql(`alter table cash_transactions alter column note set storage external;
-        update cash_transactions set source_payload='{}' where id=${transactionCount};`);
-    const outsideToast = widen(transactionCount, 'note', "repeat('z',5 * 1024 * 1024)");
-    assert.ok(!outsideToast.compression && outsideToast.physical > 64 * 1024 && outsideToast.logical >= 5 * 1024 * 1024);
-    report.tailExternal = {wide: outsideToast, ...(await controlPair(late, '5', 1))};
+        update cash_transactions set source_payload=NULL where id=${transactionCount};`);
+    const externalToast = widen(transactionCount, 'note', "repeat('z',5 * 1024 * 1024)");
+    assert.ok(!externalToast.compression && externalToast.physical > 64 * 1024 && externalToast.logical >= 5 * 1024 * 1024);
+    report.tailExternal = {wide: externalToast, ...(await controlPair(late, '5', 1))};
 
     report.changedVersion = [];
     for (const mode of ['baseline', 'guarded']) report.changedVersion.push(
@@ -303,7 +349,8 @@ try {
     for (const mode of ['baseline', 'guarded']) report.revokedWorkspace.push(
         await readPage(late, mode, { expectedStatus: 403, errorCode: 'workspace_forbidden', ledgerVersion: '5' }));
     report.complete = true;
-    const checked = [...report.samples.flatMap(({pages}) => pages), ...report.outside.pages, ...report.tailCompression.pages, ...report.tailExternal.pages, ...report.fragments.flatMap(({pages}) => pages)];
+    const checked = [...report.samples.flatMap(({pages}) => pages), ...report.historicalCursorControls.flatMap(({pages}) => pages), ...report.thin.pages,
+        ...report.outside.pages, ...report.tailCompression.pages, ...report.tailExternal.pages, ...report.fragments.flatMap(({pages}) => pages)];
     if (checked.some(({resourceChecks}) => Object.values(resourceChecks).includes(false))) process.exitCode = 1;
 
 } finally {

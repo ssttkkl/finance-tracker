@@ -26,11 +26,23 @@ SELECT accounts.workspace_id, accounts.id,
        CASE WHEN n % 3 = 0 THEN 'wechat' ELSE 'alipay' END, n::text,
        json_build_object('status', '交易成功', 'counterparty', '合成交易' || n,
          'description', '真实形状的测试 JSON', 'source_id', n,
-         'extra', (SELECT string_agg(md5(n::text || ':' || k), '') FROM generate_series(1, 11) AS k)),
+         'fixture_open', json_build_object('unrecognized', json_build_array('保留', n, null)),
+         'extra', (SELECT string_agg(md5(n::text || ':' || k), '') FROM generate_series(1, 9) AS k)),
        json_build_object('payment_order', md5(n::text), 'shape', json_build_array('付款', n, null)),
        '{}', '2026-01-01 00:00:00+00', '-10.120000000000000001', 'CNY', '合成商户' || n,
        '[{"label":"付款账户","value":"合成账户"}]'::json,
        '合成账单' || n, 'consumption', 'import', '2026-01-01 00:00:00+00'
 FROM accounts CROSS JOIN generate_series(1, 12724) n ORDER BY n;
+UPDATE cash_transactions SET source_payload=NULL, relation_metadata=NULL, manual_overrides=NULL
+WHERE id=(SELECT max(id) FROM cash_transactions);
+INSERT INTO cash_transaction_components(workspace_id, cash_transaction_id, account_id, amount, currency, ordinal, created_at)
+SELECT workspace_id, id, account_id, amount, currency, 0, created_at
+FROM cash_transactions ORDER BY id;
+INSERT INTO statement_account_mappings(workspace_id, source_type, identity_kind, source_account_key, account_id, created_at, updated_at)
+SELECT workspace_id, 'alipay', 'account', 'synthetic-' || n, id, created_at, updated_at
+FROM accounts CROSS JOIN generate_series(1, 7)n ORDER BY n;
+INSERT INTO accounts (workspace_id, name, type, metadata_json, created_at, updated_at, currencies)
+VALUES ('00000000-0000-4000-8000-000000000007', 'Synthetic marker', 'cash', '{}', '2026-01-01 00:00:00+00', '2026-01-01 00:00:00+00', '["CNY"]');
 COMMIT;
 ANALYZE cash_transactions;
+ANALYZE cash_transaction_components;

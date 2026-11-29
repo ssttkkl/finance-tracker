@@ -6,6 +6,7 @@ internal object SnapshotReadTrace {
     private val active = ThreadLocal<MutableMap<String, Timing>>()
 
     class TransactionPrefetch(private val guarded: Boolean, private val record: Boolean) {
+        val stages = if (record) linkedMapOf<String, Timing>() else null
         var selected = 1
             private set
         var preflightNs = 0L
@@ -24,6 +25,11 @@ internal object SnapshotReadTrace {
 
     fun chooseTransactionPrefetch(batchRows: Int, check: () -> Boolean): Int =
         transactionPrefetch.get()?.choose(batchRows, check) ?: if (check()) batchRows else 1
+
+    fun <T> traceTransactionStages(action: () -> T): T {
+        val stages = transactionPrefetch.get()?.stages ?: return action()
+        return capture(stages, action)
+    }
 
     fun <T> withTransactionPrefetch(trace: TransactionPrefetch, action: () -> T): T {
         check(transactionPrefetch.get() == null)

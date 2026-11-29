@@ -48,7 +48,11 @@ internal fun Route.ledgerReadRoutes(service: LedgerReadService, principalKey: At
             else {
                 val trace = SnapshotReadTrace.TransactionPrefetch(mode == "guarded", record != null)
                 val result = SnapshotReadTrace.withTransactionPrefetch(trace) { service.snapshotPage(token, request, page, encoding) }
-                if (record != null) println("FT_SNAPSHOT_PREFETCH $record ${trace.selected} ${trace.preflightNs}")
+                if (record != null) {
+                    val stages = listOf("database_count", "jdbc_prefetch_preflight", "jdbc_cursor_open", "jdbc_cursor_next")
+                    val times = stages.joinToString(" ") { trace.stages?.get(it)?.elapsedNs?.toString() ?: "0" }
+                    println("FT_SNAPSHOT_PREFETCH $record ${trace.selected} ${trace.preflightNs} $times")
+                }
                 result
             }
         }

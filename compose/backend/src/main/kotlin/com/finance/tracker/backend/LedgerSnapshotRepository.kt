@@ -91,7 +91,7 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
         LedgerSnapshotSection.ACCOUNT_ALIASES -> accountAliases(window).chunk
         LedgerSnapshotSection.STATEMENT_ACCOUNT_MAPPINGS -> statementAccountMappings(window).chunk
         LedgerSnapshotSection.CASH_CATEGORIES -> cashCategories(window).chunk
-        LedgerSnapshotSection.CASH_TRANSACTIONS -> cashTransactions(window).chunk
+        LedgerSnapshotSection.CASH_TRANSACTIONS -> SnapshotReadTrace.traceTransactionStages { cashTransactions(window).chunk }
         LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS -> cashTransactionComponents(window).chunk
         LedgerSnapshotSection.CASH_SOURCE_BINDINGS -> cashSourceBindings(window).chunk
         LedgerSnapshotSection.CASH_SOURCE_EMPTY_PAGES -> cashSourceEmptyPages(window).chunk
