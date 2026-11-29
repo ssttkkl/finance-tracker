@@ -118,10 +118,10 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
             val fetchRows = if (page.fragmentOffset == 0) window.rows else 1
             val selected = limit(page.offset, fetchRows)
             val fetchSize = when (page.section) {
-                "cash_source_bindings", "cash_transaction_components" ->
+                "cash_source_bindings", "cash_transaction_components", "cash_entry_members" ->
                     if (page.fragmentOffset == 0 && selected.fitsSnapshotFetchBatch()) snapshotFetchBatchRows else 1
                 "cash_transactions", "cash_source_empty_pages", "transaction_relations",
-                "cash_transaction_issues", "cash_entry_members" -> 1
+                "cash_transaction_issues" -> 1
                 else -> 8
             }
             SnapshotReadTrace.stage("jdbc_cursor_open") { selected.fetchSize(fetchSize).fetchLazy() }.use { cursor ->
@@ -141,8 +141,8 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
     private fun Select<*>.fitsSnapshotFetchBatch(): Boolean {
         if (sqlite || connection.metaData.databaseMajorVersion < 14) return false
         val candidateRows = asTable("snapshot_fetch_window")
-        // A DataRow has seven fixed bytes plus a length per field. These two sections have
-        // bigint, integer, NUMERIC(38,18) and ISO timestamps among their fixed-size wire values.
+        // A DataRow has seven fixed bytes plus a length per field. The guarded projections
+        // use bigint, integer, NUMERIC(38,18) and ISO timestamps among their fixed-size wire values.
         var wireBytes: Field<Long> = DSL.inline(7L)
         var compressed: Condition = DSL.falseCondition()
         for (column in candidateRows.fields()) {
