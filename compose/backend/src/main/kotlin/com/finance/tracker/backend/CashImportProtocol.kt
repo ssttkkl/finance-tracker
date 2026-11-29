@@ -48,16 +48,49 @@ internal object CashImportProtocol {
         strictCashJsonRequest(pythonJsonText(bytes)).value as? JsonObject ?: fail()
     } catch (_: CategoryFailure) { fail() }
 
+    private val pagedWriteSetInput = System.getenv("FT_PERF_UTF8_VIEW") != "0"
+    private val markWriteSetInput = System.getenv("FT_PERF_UTF8_MARK") == "1"
+
     fun writeSetInput(bytes: ByteArray): CashImportWriteSetUpload = try {
-        val decoded = CashWriteSetUtf8View(bytes)
+        val marked = if (markWriteSetInput) WriteSetInputMark() else null
+        val reads = if (marked != null && pagedWriteSetInput) CashWriteSetUtf8View.Reads() else null
+        val decoded = if (pagedWriteSetInput) CashWriteSetUtf8View(bytes, reads = reads) else strictCharacters(bytes)
+        marked?.mark(0)
         val body = exactCashWriteSetJson(decoded) as? JsonObject ?: fail()
+        marked?.mark(1)
         fun text(field: String) = (body[field] as? JsonPrimitive)?.takeIf { it.isString }?.content
         CashImportWriteSetUpload(bytes, cashWriteSetRequestBody(body, canonicalTree = false).digest,
-            text("base_ledger_seq"), text("rules_version"))
+            text("base_ledger_seq"), text("rules_version")).also {
+            marked?.mark(2)
+            if (marked != null) serverDiagnosticLog.info(
+                "cash_utf8_window size={} phaseNs={} phaseAllocation={} pages={} loadedBytes={} leaf={} heapMax={}",
+                bytes.size, marked.nanos.joinToString(","), marked.allocations.joinToString(","),
+                reads?.pageCount ?: 0, reads?.pageBytes ?: 0L, reads?.longestLeaf ?: 0, Runtime.getRuntime().maxMemory(),
+            )
+        }
     } catch (_: CharacterCodingException) {
         fail()
     } catch (_: CategoryFailure) {
         fail()
+    }
+
+    private class WriteSetInputMark {
+        private val bean = java.lang.management.ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        private val thread = Thread.currentThread().threadId()
+        private var latestAllocation = bean.getThreadAllocatedBytes(thread)
+        private var latestTime = System.nanoTime()
+        val nanos = LongArray(3)
+        val allocations = LongArray(3)
+
+        fun mark(index: Int) {
+            val time = System.nanoTime()
+            val allocation = bean.getThreadAllocatedBytes(thread)
+            check(latestAllocation >= 0 && allocation >= latestAllocation)
+            nanos[index] = time - latestTime
+            allocations[index] = allocation - latestAllocation
+            latestTime = time
+            latestAllocation = allocation
+        }
     }
 
     fun commitInput(text: String): Long = commitInput(text.encodeToByteArray())

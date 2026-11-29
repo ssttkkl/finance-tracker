@@ -1,0 +1,85 @@
+name: Cash import UTF-16 window diagnostic
+
+on:
+  push:
+    branches: [perf/maximum-confirm-paged-utf8]
+
+permissions:
+  contents: read
+
+jobs:
+  utf8-window:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_utf8_window_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_utf8_window_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_utf8_window_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - name: Verify UTF-8, JSON, and actual PostgreSQL contracts and build one backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/utf8-window"
+          mkdir -p "$report"
+          git rev-parse HEAD > "$report/source.txt"
+          lscpu | sed -n '/^Model name:/p' > "$report/cpu.txt"
+          java -version 2>"$report/java.txt"
+          if ! command -v psql; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+          export FT_PERF_UTF8_GOLD_REPORT="$report/gold.csv"
+          cd compose
+          result=0
+          ./gradlew --no-configuration-cache --max-workers=2 :backend:test :backend:installDist :backend:stagePerformanceReplayClasspath             --tests '*CashWriteSetUtf8ViewTest.*'             --tests '*CashWriteSetJsonInputTest.*'             --tests '*CashImportTransportHttpTest.*[postgres]' || result=$?
+          python3 - "$report/contracts.json" <<'PY'
+          import glob, json, sys, xml.etree.ElementTree as ET
+          cases = [{
+              "name": x.get("name"),
+              "outcome": "failure" if x.find("failure") is not None else "skipped" if x.find("skipped") is not None else "success",
+          } for path in glob.glob("backend/build/test-results/test/TEST-*.xml") for x in ET.parse(path).iter("testcase")]
+          with open(sys.argv[1], "w") as output:
+              json.dump(cases, output, indent=2)
+          assert any("exactGrammarKeepsLongTokensAndBoundsLateFailureReads" in x["name"] and x["outcome"] == "success" for x in cases)
+          PY
+          test "$result" = 0
+          sha256sum backend/build/install/backend/lib/backend*.jar | cut -d' ' -f1 > "$report/backend-sha256.txt"
+          ./gradlew --stop
+      - name: Compare complete serial Netty requests on the same runner with PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-perf-XXXXXX)
+          trap 'sudo rmdir "$parent"' EXIT
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          export FT_PERF_CGROUP_PARENT="$parent" FT_PERF_CGROUP_SUDO=1
+          node compose/client-operations/perf/diagnosis/measure-cash-utf8-window.mjs "$RUNNER_TEMP/utf8-window"
+      - name: Save scalar measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cash-utf8-window
+          path: ${{ runner.temp }}/utf8-window
