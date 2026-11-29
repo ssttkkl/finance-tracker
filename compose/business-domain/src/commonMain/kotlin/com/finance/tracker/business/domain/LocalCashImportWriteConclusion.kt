@@ -229,6 +229,5 @@ private fun conclusionHash(value: JsonElement): String {
     return sha256Hex(bytes)
 }
 
-private fun conclusionText(value: JsonElement): String = buildString {
-    writeConclusionText(canonicalConclusion(value).toString()) { append(it.toChar()) }
-}
+private fun conclusionText(value: JsonElement): String =
+    asciiConclusionSortKey(canonicalConclusion(value).toString())
