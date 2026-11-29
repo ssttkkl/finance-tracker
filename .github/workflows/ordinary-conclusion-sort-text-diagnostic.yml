@@ -35,16 +35,18 @@ jobs:
             cp "$domain/$file" "$workspace/$file"
             git show "$product:compose/$domain/$file" > "$domain/$file"
           done
-          ./gradlew :backend:installDist :client-operations-perf:stageBenchmark --no-configuration-cache
+          ./gradlew :backend:installDist :client-operations:dumpPerformanceAbi :client-operations-perf:stageBenchmark --no-configuration-cache
           mkdir -p "$RUNNER_TEMP/sort-key-base"
           cp -R client-operations/perf/build/benchmark/. "$RUNNER_TEMP/sort-key-base/"
+          cp client-operations/build/performance/client-operations.abi "$RUNNER_TEMP/sort-key-parts/base.abi"
           for file in CashImportConclusionEncoding.kt LocalCashImportWriteConclusion.kt; do
             cp "$workspace/$file" "$domain/$file"
           done
           ./gradlew :business-domain:jvmTest --tests '*LocalCashImportWriteConclusionTest' --tests '*LocalCashImportRecalculationTest' \
-            :client-operations-perf:stageBenchmark :business-domain:compileKotlinWasmJs --no-configuration-cache
-          ./gradlew :business-domain:jsNodeTest --tests '*LocalCashImportWriteConclusionTest' --tests '*LocalCashImportRecalculationTest' --no-configuration-cache
+            :client-operations:dumpPerformanceAbi :client-operations-perf:stageBenchmark :business-domain:compileKotlinWasmJs --no-configuration-cache
+          ./gradlew :business-domain:jsNodeTest --no-configuration-cache
           ./gradlew --stop
+          cmp client-operations/build/performance/client-operations.abi "$RUNNER_TEMP/sort-key-parts/base.abi"
           git diff --exit-code
       - name: Compare original ordinary mapping, review and rebase in ABBA order
         shell: bash
