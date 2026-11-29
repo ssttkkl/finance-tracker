@@ -366,8 +366,7 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
             members = listOf(oldMember.copy(standaloneValues = JsonObject(oldMember.standaloneValues.jsonObject + ("note" to JsonPrimitive("C"))),
                 standaloneManualFields = listOf("note")), b.entries.single().members.single()))
         val input = CashWriteSetDto(transactions = listOf(first, second), sourceBindings = listOf(a.sourceBindings.single(), provider), entries = listOf(entry),
-            relations = listOf(edge), relationGroups = listOf(CashRelationWriteGroupDto(listOf(edge.target.reference),
-                        if (withChoices) buildJsonObject { put("note", "B") } else empty)))
+            relations = listOf(edge), relationGroups = listOf(CashRelationWriteGroupDto(listOf(edge.target.reference), buildJsonObject { put("note", "B") })))
         val base = sequence(db, ws)
         val receipt = CashImportWriteSetSubmissionService(db, now = clock).submit(token, ws, payload(db, ws, input), "combined")
         assertActualSummary(receipt, mapOf("created_posted" to 2, "relations_confirmed" to 1, "updated_entries" to 1))
@@ -438,7 +437,8 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
             for ((index, repeat) in listOf(true, false, true, false, false, true).withIndex()) {
                 val comparison = RelationChoiceComparison(repeat)
                 relationChoiceComparison.set(comparison)
-                val result = try { measurePaymentMirrors(null, withChoices) } finally { relationChoiceComparison.remove() }
+                val result = try { measurePaymentMirrors(null, withChoices, verifyMissingChoice = withChoices && index < 2) }
+                finally { relationChoiceComparison.remove() }
                 assertEquals(if (repeat) 2 else 1, comparison.preparations.size)
                 if (index >= 2) results += JsonObject(result + mapOf(
                     "commonChoices" to JsonPrimitive(withChoices),
@@ -450,7 +450,9 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
         Files.writeString(Path.of(destination), JsonArray(results).toString())
     }
 
-    private fun measurePaymentMirrors(probe: FirstRelationSqlProbe?, withChoices: Boolean): JsonObject {
+    private fun measurePaymentMirrors(
+        probe: FirstRelationSqlProbe?, withChoices: Boolean, verifyMissingChoice: Boolean = false,
+    ): JsonObject {
         var measurement: JsonObject? = null
         authenticated({ connection -> probe?.decorate(connection) ?: connection }) { db, ws, account, token, user ->
             val groups = (0 until 48).map { index ->
@@ -474,10 +476,23 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
                         standaloneManualFields = listOf("note")) else previousMember, b.entries.single().members.single()))
                 CashWriteSetDto(transactions = listOf(first, second), sourceBindings = listOf(a.sourceBindings.single(), provider),
                     entries = listOf(entry), relations = listOf(edge),
-                    relationGroups = listOf(CashRelationWriteGroupDto(listOf(edge.target.reference), buildJsonObject { put("note", "B") })))
+                    relationGroups = listOf(CashRelationWriteGroupDto(listOf(edge.target.reference),
+                        if (withChoices) buildJsonObject { put("note", "B") } else empty)))
             }
             val input = CashWriteSetDto(transactions = groups.flatMap { it.transactions }, sourceBindings = groups.flatMap { it.sourceBindings },
                 entries = groups.flatMap { it.entries }, relations = groups.flatMap { it.relations }, relationGroups = groups.flatMap { it.relationGroups })
+            if (verifyMissingChoice) {
+                val beforeFailure = detailDatabaseState(db)
+                val missing = input.copy(relationGroups = input.relationGroups.map { it.copy(commonFields = empty) })
+                val failure = assertFailsWith<CashWriteSetSubmissionFailure> {
+                    CashImportWriteSetSubmissionService(db, now = clock).submit(token, ws, payload(db, ws, missing), "missing-before-merge-choice")
+                }
+                assertEquals("entry_result_invalid", failure.code)
+                assertEquals(listOf("relation_groups[0].common_fields"), failure.fields)
+                assertEquals("not_committed", failure.commitState)
+                assertEquals(beforeFailure, detailDatabaseState(db))
+                relationChoiceComparison.get().preparations.clear()
+            }
             val request = payload(db, ws, input)
             val before = sequence(db, ws)
             var relationStart = 0L
@@ -509,6 +524,9 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
             assertEquals(groups.size, relations.size)
             assertEquals(groups.size, entries.size)
             assertEquals(groups.size * 2, members.size)
+            assertEquals(setOf("CNY"), after.cashTransactions.map { it.currency }.toSet())
+            assertEquals(setOf(if (withChoices) "C" else "S", "S"),
+                members.values.map { it.standaloneValues.jsonObject.getValue("note").jsonPrimitive.content }.toSet())
             assertTrue(after.cashRelationCandidates.isEmpty())
             for ((index, found) in result.relations.withIndex()) {
                 val stored = relations.getValue(found.id)
