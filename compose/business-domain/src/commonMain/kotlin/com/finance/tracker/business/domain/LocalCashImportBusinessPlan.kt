@@ -13,6 +13,23 @@ fun buildLocalCashImportBusinessPlan(files: List<ParsedImportFile>, source: Ledg
     now: () -> Instant): MutableMap<String, Any?> = localCashImportBusinessPlan(files, source, input, previous, recordIds,
     requireActive, {}, now).plan
 
+/** Rebuild a confirmed local command without returning its display plan. */
+fun LocalCashImportReview.recalculateLocalCashImportWrites(files: List<ParsedImportFile>, source: LedgerSnapshotDto,
+    requireActive: () -> Unit, now: () -> Instant): CashWriteSetDto {
+    val result = recalculateLocalCashImportWritePlan(files, source, requireActive, now)
+    requireActive()
+    if (!result.conclusionUnchanged) throw CashImportPlanError("plan_changed")
+    return result.changes
+}
+
+internal fun LocalCashImportReview.recalculateLocalCashImportWritePlan(
+    files: List<ParsedImportFile>, source: LedgerSnapshotDto, requireActive: () -> Unit, now: () -> Instant,
+): LocalCashImportRecalculation = recalculateStages(source, returnsPreview = false) { facts, input, previous, ids, retainEntryTargetDetails ->
+    val calculated = calculateImportPlan(files, facts, input, previous, ids, requireActive, {}, now,
+        retainEntryTargetDetails = retainEntryTargetDetails)
+    calculated.plan to calculated.changes
+}
+
 /** Build the complete plan and command from the same source preparation and exclusive preview. */
 fun calculateLocalCashImportBusinessPlan(files: List<ParsedImportFile>, source: LedgerSnapshotDto, input: JsonObject,
     previous: Map<String, Any?>? = null, recordIds: Map<String, String> = emptyMap(), requireActive: () -> Unit,
@@ -54,9 +71,10 @@ private fun calculateImportPlan(
     files: List<ParsedImportFile>, source: LedgerSnapshotDto, input: JsonObject,
     previous: Map<String, Any?>?, recordIds: Map<String, String>, requireActive: () -> Unit,
     progress: (CashImportPlanningStage) -> Unit, now: () -> Instant,
-    workspace: CashImportReviewWorkspace? = null,
+    workspace: CashImportReviewWorkspace? = null, retainEntryTargetDetails: Boolean = true,
 ): CalculatedImportPlan {
-    val (plan, sources) = localCashImportBusinessPlan(files, source, input, previous, recordIds, requireActive, progress, now)
+    val (plan, sources) = localCashImportBusinessPlan(files, source, input, previous, recordIds, requireActive, progress, now,
+        retainEntryTargetDetails)
     progress(CashImportPlanningStage.BUILD_WRITE_SET)
     val empty = JsonArray(emptyList())
     val frozen = freezeLocalCashImportPreviewPlan(plan, workspace)
@@ -69,7 +87,8 @@ private data class LocalPreparedImportPlan(val plan: MutableMap<String, Any?>, v
 
 private fun localCashImportBusinessPlan(files: List<ParsedImportFile>, source: LedgerSnapshotDto, input: JsonObject,
     previous: Map<String, Any?>?, recordIds: Map<String, String>, requireActive: () -> Unit,
-    progress: (CashImportPlanningStage) -> Unit, now: () -> Instant): LocalPreparedImportPlan {
+    progress: (CashImportPlanningStage) -> Unit, now: () -> Instant,
+    retainEntryTargetDetails: Boolean = true): LocalPreparedImportPlan {
     requireActive()
     progress(CashImportPlanningStage.PREPARE_SOURCES)
     val empty = JsonArray(emptyList())
@@ -95,7 +114,8 @@ private fun localCashImportBusinessPlan(files: List<ParsedImportFile>, source: L
     progress(CashImportPlanningStage.DISCOVER_RELATIONS)
     val proposals = if (seeds.isEmpty()) emptyList() else discoverLocalCashImportRelations(
         source, preview, seeds, prepared.accounts, requireActive)
-    val plan = completeLocalCashImportPreviewPlan(source, prepared, preview, proposals, files, choices, previous, operations.candidateSets)
+    val plan = completeLocalCashImportPreviewPlan(source, prepared, preview, proposals, files, choices, previous,
+        operations.candidateSets, retainEntryTargetDetails)
     requireActive()
     return LocalPreparedImportPlan(plan, operations.source)
 }

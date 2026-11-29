@@ -7,8 +7,15 @@ fun presentLocalCashImportPreview(files: List<ParsedImportFile>,
     snapshot: CashImportPreviewSnapshot<CashImportPreviewInteger, Instant>,
     groups: List<Map<String, Any?>>, failures: List<Map<String, Any?>>, accounts: Map<String, Map<String, Any?>>,
     includeUnchanged: Boolean = false, entryParentIds: Set<String> = emptySet()): MutableMap<String, Any?> =
-    localCashImportPresentation.present(files, snapshot, snapshot.build(), groups, failures, accounts,
-        includeUnchanged, entryParentIds)
+    presentLocalCashImportPreview(files, snapshot, groups, failures, accounts, includeUnchanged, entryParentIds,
+        retainEntryTargetDetails = true)
+
+internal fun presentLocalCashImportPreview(files: List<ParsedImportFile>,
+    snapshot: CashImportPreviewSnapshot<CashImportPreviewInteger, Instant>,
+    groups: List<Map<String, Any?>>, failures: List<Map<String, Any?>>, accounts: Map<String, Map<String, Any?>>,
+    includeUnchanged: Boolean, entryParentIds: Set<String>, retainEntryTargetDetails: Boolean): MutableMap<String, Any?> =
+    localCashImportPresentation.present(files, snapshot, snapshot.build(), groups, failures, accounts, includeUnchanged,
+        entryParentIds, retainEntryTargetDetails)
 
 private fun previewIntegerOrNull(text: String): CashImportPreviewInteger? =
     try { CashImportPreviewInteger.parse(text) } catch (_: NumberFormatException) { null }

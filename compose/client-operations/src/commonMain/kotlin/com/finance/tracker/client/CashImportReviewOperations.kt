@@ -19,9 +19,8 @@ import com.finance.tracker.business.domain.cashWriteSetFitsBudget
 import com.finance.tracker.business.domain.LocalCashImportPlanReader
 import com.finance.tracker.business.domain.LocalCashImportResultInput
 import com.finance.tracker.business.domain.LocalCashImportReview
-import com.finance.tracker.business.domain.recalculate
+import com.finance.tracker.business.domain.recalculateLocalCashImportWrites
 import com.finance.tracker.business.domain.ParsedImportFile
-import com.finance.tracker.business.domain.calculateLocalCashImportBusinessPlan
 import com.finance.tracker.business.domain.prepareLocalCashImportReview
 import com.finance.tracker.business.domain.identifyCashImportPreview
 import com.finance.tracker.business.domain.parsePythonCashTimestamp
@@ -77,12 +76,8 @@ fun rebaseCashImportReview(
     requireActive: () -> Unit,
 ): CashWriteSetRequestDto {
     val evaluatedAt = Clock.System.now()
-    val result = review.recalculate(snapshot) { facts, choices, previous, ids ->
-        calculateLocalCashImportBusinessPlan(files, facts, choices, previous, ids, requireActive, now = { evaluatedAt })
-    }
-    requireActive()
-    if (!result.conclusionUnchanged) throw CashImportPlanError("plan_changed")
-    return CashWriteSetRequestDto(snapshot.ledgerSeq, CASH_RULES_VERSION, result.changes)
+    val changes = review.recalculateLocalCashImportWrites(files, snapshot, requireActive) { evaluatedAt }
+    return CashWriteSetRequestDto(snapshot.ledgerSeq, CASH_RULES_VERSION, changes)
 }
 
 /** Freeze the exact confirmed request and the result context used to present its permanent receipt. */

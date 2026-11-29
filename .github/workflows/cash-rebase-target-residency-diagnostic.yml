@@ -1,0 +1,43 @@
+name: Cash import rebase entry target residency
+
+on:
+  push:
+    branches: [perf/diagnose-rebase-target-residency]
+
+permissions:
+  contents: read
+
+jobs:
+  target-residency:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Compile the real client and run only the rebase residency comparison
+        shell: bash
+        run: |
+          set -eu
+          export FT_TARGET_DIAGNOSTIC="$RUNNER_TEMP/rebase-target-residency"
+          mkdir -p "$FT_TARGET_DIAGNOSTIC"
+          git rev-parse HEAD > "$FT_TARGET_DIAGNOSTIC/diagnostic-source.txt"
+          git rev-parse --verify 73b9ea4e > "$FT_TARGET_DIAGNOSTIC/baseline-source.txt"
+          cd compose
+          ./gradlew --no-configuration-cache --max-workers=2 :business-domain:jsNodeTest --tests '*CashImportTargetResidencyDiagnosticTest*' :client-operations:compileKotlinJs
+          test "$(wc -l < "$FT_TARGET_DIAGNOSTIC/rebase-target-phases.csv")" -eq 25
+          test "$(wc -l < "$FT_TARGET_DIAGNOSTIC/target-sizes.csv")" -eq 4
+          test "$(wc -l < "$FT_TARGET_DIAGNOSTIC/checks.txt")" -eq 3
+      - name: Preserve only scalar measurements and test outcomes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cash-rebase-target-residency
+          path: ${{ runner.temp }}/rebase-target-residency
+          if-no-files-found: error

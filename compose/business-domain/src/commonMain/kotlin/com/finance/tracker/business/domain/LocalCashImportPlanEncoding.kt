@@ -6,7 +6,24 @@ import kotlin.time.Instant
 /** Freeze a completed, exclusively computed plan without changing its values or raw JSON number kinds. */
 fun freezeLocalCashImportPreviewPlan(value: Map<String, Any?>): JsonObject = freezeLocalCashImportPreviewPlan(value, null)
 
-internal fun freezeLocalCashImportPreviewPlan(value: Map<String, Any?>, workspace: CashImportReviewWorkspace?): JsonObject {
+internal fun freezeLocalCashImportPreviewPlan(value: Map<String, Any?>, workspace: CashImportReviewWorkspace?): JsonObject =
+    encodePreviewPlanValue(value, emptyList(), workspace).jsonObject
+
+internal fun compactRecoveryEntryTarget(target: Map<String, Any?>): Map<String, Any?> {
+    // Leave invalid input intact so the original, ordered full-plan freeze reports the error.
+    try {
+        encodePreviewPlanValue(target, listOf("entry_targets", "target"), null)
+    } catch (_: InvalidCashValue) {
+        return target
+    } catch (_: CharacterCodingException) {
+        return target
+    } catch (_: NumberFormatException) {
+        return target
+    }
+    return mapOf("parent_ids" to target.getValue("parent_ids"))
+}
+
+private fun encodePreviewPlanValue(value: Any?, path: List<String>, workspace: CashImportReviewWorkspace?): JsonElement {
     fun count(value: Any?, nullable: Boolean = false): Any? {
         if ((value == null || value == JsonNull) && nullable) return null
         val exact = localCashIntegerText(value)
@@ -57,7 +74,7 @@ internal fun freezeLocalCashImportPreviewPlan(value: Map<String, Any?>, workspac
         }
         else -> encodeLocalCashValue(value)
     }
-    return encode(value, emptyList()).jsonObject
+    return encode(value, path)
 }
 
 internal val storedReviewArrays = setOf("items", "monthly_source", "processing_details", "row_decisions")

@@ -69,7 +69,12 @@ class CashImportPreviewPresentationRules<I : Comparable<I>, T : Comparable<T>>(
 
     fun present(files: List<ParsedImportFile>, snapshot: CashImportPreviewSnapshot<I, T>, build: CashProjectionBuild<I, T>,
         groups: List<Map<String, Any?>>, failures: List<Map<String, Any?>>, accounts: Map<String, Map<String, Any?>>,
-        includeUnchanged: Boolean = false, entryParentIds: Set<String> = emptySet()): MutableMap<String, Any?> {
+        includeUnchanged: Boolean = false, entryParentIds: Set<String> = emptySet()): MutableMap<String, Any?> =
+        present(files, snapshot, build, groups, failures, accounts, includeUnchanged, entryParentIds, retainEntryTargetDetails = true)
+
+    internal fun present(files: List<ParsedImportFile>, snapshot: CashImportPreviewSnapshot<I, T>, build: CashProjectionBuild<I, T>,
+        groups: List<Map<String, Any?>>, failures: List<Map<String, Any?>>, accounts: Map<String, Map<String, Any?>>,
+        includeUnchanged: Boolean, entryParentIds: Set<String>, retainEntryTargetDetails: Boolean): MutableMap<String, Any?> {
         val changed = snapshot.parentOps.filterValues { it["planned_action"] != "duplicate" }.keys
         val touched = (changed + entryParentIds).toMutableSet()
         if (includeUnchanged) touched += snapshot.parentOps.keys
@@ -167,7 +172,7 @@ class CashImportPreviewPresentationRules<I : Comparable<I>, T : Comparable<T>>(
             public?.forEach { (key, value) -> fields[key.toString()] = copy(value) }
             fields.putAll(mapOf("note" to root.note, "counterparty" to root.counterparty, "category_id" to root.categoryId))
             val (editRef, target) = entryChoices.target(targetSnapshot, parents, targetIndex, edgeOrder)
-            entryTargets[editRef] = target
+            entryTargets[editRef] = if (retainEntryTargetDetails) target else compactRecoveryEntryTarget(target)
             details[identifier] = linkedMapOf("entry" to linkedMapOf("fields" to fields,
                 "editable_fields" to commonCashFields.sorted(), "edit_ref" to editRef), "members" to members,
                 "relation_members" to relationMembers, "field_diffs" to diffs, "issues" to issues,
