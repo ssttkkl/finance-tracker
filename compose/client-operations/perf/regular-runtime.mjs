@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startPeakRss } from './peak-rss.mjs';
+import { ordinaryMapProfile } from './ordinary-map-profile.mjs';
 
 function connectClient(configuration) {
     return {
@@ -106,6 +107,7 @@ let operationMemory;
 export function beginOperationMemory() {
     if (operationMemory) throw new Error('overlapping client RSS windows');
     if (fixtureRequestInProgress) throw new Error('Pending fixture request at start of client measurement');
+    ordinaryMapProfile?.begin();
     operationMemory = startPeakRss();
     return operationMemory.baselineRssBytes ?? process.memoryUsage.rss();
 }
@@ -114,7 +116,9 @@ export function endOperationMemory() {
     if (!operationMemory) throw new Error('missing client RSS window');
     const recording = operationMemory;
     operationMemory = undefined;
-    return recording.readPeakBytes();
+    const peak = recording.readPeakBytes();
+    ordinaryMapProfile?.end();
+    return peak;
 }
 
 export function nowMs() { return performance.now(); }

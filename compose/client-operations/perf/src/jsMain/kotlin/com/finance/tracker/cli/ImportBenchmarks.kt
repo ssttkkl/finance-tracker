@@ -187,8 +187,20 @@ private suspend fun Suite.editingBenchmarks(ws: ImportWorkspace, files: Statemen
     scenario("import.map-accounts") {
         val batch = prepare(work, files)
         val choices = mapping(work, batch, ws.account)
-        val result = measure { withCashImport(origin) { it.mapAccounts(work, batch.batchId, batch.revision, choices, "UTC") } }
+        val profiling = process.env.FT_PERF_ORDINARY_MAP_PROFILE == "1"
+        val receiptsBefore = if (profiling) count("receipts", work) else null
+        val mark = if (profiling) markRequests() else null
+        val result = measure {
+            withCashImport(origin, reportProgress = profiling) {
+                it.mapAccounts(work, batch.batchId, batch.revision, choices, "UTC")
+            }
+        }
         checkReview(result, work, ws.account)
+        if (mark != null) {
+            check(count("rows", work) == 3000 && count("receipts", work) == receiptsBefore)
+            val authorized = hostCall("mapProfileAuthorization", mark, work) as Boolean
+            check(writeCount(mark) == 0 && authorized)
+        }
         cancel(work, batch.copy(revision = result.plan.sessionRevision))
     }
     scenario("import.cancel") {

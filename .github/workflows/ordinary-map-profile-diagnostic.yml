@@ -1,0 +1,71 @@
+name: Ordinary import map accounts CPU attribution
+on:
+  push:
+    branches: [perf/diagnose-ordinary-map-cpu]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  map-accounts:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: integrated-ordinary-shared-executables
+          path: ${{ runner.temp }}/sealed
+          run-id: 46294305732
+          github-token: ${{ github.token }}
+      - name: Verify unmodified production source and restore sealed Ktor
+        shell: bash
+        run: |
+          git diff --exit-code e8ac909a -- compose/backend/src compose/cli compose/business-domain compose/client-operations/src
+          bundle="$RUNNER_TEMP/sealed"
+          grep '^e8ac909a' "$bundle/environment.txt"
+          (cd "$bundle"; sha256sum -c SHA256SUMS)
+          tar -xzf "$bundle/executables.tar.gz" compose/backend/build/install/backend
+      - name: Stage the ordinary benchmark with opt-in phase reporting
+        working-directory: compose
+        run: |
+          ./gradlew :client-operations-perf:stageBenchmark --no-configuration-cache
+          ./gradlew --stop
+          cp client-operations/perf/ordinary-map-profile.mjs client-operations/perf/build/benchmark/
+      - name: Attribute one real ordinary map-accounts window
+        run: |
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/map-accounts"
+          export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+          export FT_PERF_DIAGNOSTIC=1 FT_PERF_SELECT=import.map-accounts FT_PERF_ORDINARY_MAP_PROFILE=1
+          mkdir -p "$FT_PERF_ARTIFACTS"
+          node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs 2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { readEvents } from './compose/client-operations/perf/gate.mjs';
+          const windows = readEvents(process.env.FT_PERF_EVENTS);
+          assert.equal(windows.length, 1);
+          assert.equal(windows[0].id, 'import.map-accounts');
+          assert.equal(windows[0].asserted, true);
+          const trace = JSON.parse(readFileSync(process.env.FT_PERF_ARTIFACTS + '/ordinary-map-profile.json'));
+          assert.deepEqual(trace.observations.map(({ phase }) => phase),
+            ['read_files', 'prepare_sources', 'discover_relations', 'build_write_set', 'save_review']);
+          console.log(JSON.stringify({ sample: windows[0], phases: trace.observations, count: trace.profile.samples.length }));
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ordinary-map-accounts-profile
+          path: ${{ runner.temp }}/map-accounts
+          retention-days: 14

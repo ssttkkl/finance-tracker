@@ -304,6 +304,13 @@ export async function startRegularHost() {
                     return url.pathname === '/api/v1/cash-mutations/receipts/by-key' && params.get('key') === key;
                 }).length;
             },
+            mapProfileAuthorization(mark, workspace) {
+                const scoped = requests.slice(mark).filter(({ method, status }) => method === 'GET' && status === 200)
+                    .map(({ path }) => new URL(path, this.origin));
+                return scoped.some(({ pathname }) => pathname === '/api/v1/auth/session') &&
+                    scoped.some(({ pathname, searchParams }) => pathname === '/api/v1/ledger/version' &&
+                        searchParams.get('workspace_id') === workspace);
+            },
             writeCount(mark) {
                 return requests.slice(mark).filter(({ method, path }) =>
                     !['GET', 'HEAD', 'OPTIONS'].includes(method) && !path.startsWith('/api/v1/cash-mutations/resolve')).length;
