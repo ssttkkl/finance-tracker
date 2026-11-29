@@ -203,6 +203,7 @@ private suspend fun clientFixture(
             check(withClient(origin) { it.removeMember(workspace, invited.userId) })
             null
         }
+        "prepare-account-receipt" -> prepareAccountReceiptFixture(origin, workspace)
         "restore-created-category" -> {
             restoreFixtureCategory(origin, workspace, input)
             null

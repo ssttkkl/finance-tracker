@@ -41,7 +41,7 @@ export async function startClientWorker(sessionOrder, clientFixture) {
                 if (group === 'import') {
                     await runWorker(host, group, undefined, undefined, 'fixture');
                 }
-                await runWorker(host, group, undefined, group === 'category' ? runFixture : undefined);
+                await runWorker(host, group, undefined, group === 'account' || group === 'category' ? runFixture : undefined);
             }
         }
     } finally {
