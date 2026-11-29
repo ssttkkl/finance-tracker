@@ -6,6 +6,7 @@ import com.finance.tracker.business.domain.CASH_RULES_VERSION
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.sql.Connection
+import java.sql.PreparedStatement
 import java.sql.DriverManager
 import java.time.Instant
 import java.util.UUID
@@ -379,6 +380,170 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
         val results = db.read { ReceiptRepository(it, ws, db.sqlite).results(user, receipt.getValue("receipt_id").jsonPrimitive.content)!! }.getValue("items").jsonArray
         assertEquals(after.transactionRelations.single().id, results.single { it.jsonObject["result_kind"] == JsonPrimitive("relation") }.jsonObject.getValue("relation_id").jsonPrimitive.content)
     }
+    private fun relationStageMirrors(account: Long, count: Int) = (0 until count).map { index ->
+        val source = changes(account, "-left-$index")
+        val linked = changes(account, "-right-$index")
+        val first = source.transactions.single()
+        val second = linked.transactions.single().let { it.copy(values = it.values.copy(sourceType = "wechat")) }
+        val relation = CashRelationWriteDto(CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("postwrite-mirror:$index"), null),
+            "payment_mirror", first.target, second.target, first.components.single().reference, second.components.single().reference,
+            first.target, first.components.single().reference, "expense", "expense", "confirmed", true, null, "rule",
+            empty, "12.30", "fixture-v1", "", emptyList())
+        val provider = linked.sourceBindings.single().copy(sourceType = "wechat", sourceScopeKind = "account",
+            sourceScopeKey = requireNotNull(com.finance.tracker.business.domain.CashSourceScope.sourceTransactionScopeKey("wechat")),
+            identityKind = "provider_id", identityStrength = "provider", identityKey = "postwrite-provider:$index")
+        val entry = linked.entries.single().copy(members = source.entries.single().members + linked.entries.single().members)
+        CashWriteSetDto(
+            transactions = listOf(first, second),
+            sourceBindings = listOf(source.sourceBindings.single(), provider),
+            entries = listOf(entry),
+            relations = listOf(relation),
+            relationGroups = listOf(CashRelationWriteGroupDto(listOf(relation.target.reference))),
+        )
+    }
+
+    @Test fun postgresAttributesConfirmedMirrorRelationStagesWithoutEntryEdits() {
+        val reportPath = System.getenv("FT_PERF_CASH_RELATION_STAGES")
+        org.junit.Assume.assumeTrue(backend == "postgres" && reportPath != null)
+        val reports = mutableListOf<JsonObject>()
+        for (mirrors in listOf(48, 258)) {
+            for (instrumented in listOf(false, true)) {
+                val connectionDecorator: (Connection) -> Connection = { connection ->
+                    if (instrumented) relationStageConnection(connection) else connection
+                }
+                authenticated(connectionDecorator) { db, workspace, account, token, user ->
+                    val batches = relationStageMirrors(account, mirrors)
+                    val changes = CashWriteSetDto(
+                        transactions = batches.flatMap { it.transactions },
+                        sourceBindings = batches.flatMap { it.sourceBindings },
+                        entries = batches.flatMap { it.entries },
+                        relations = batches.flatMap { it.relations },
+                        relationGroups = batches.flatMap { it.relationGroups },
+                    )
+                    assertTrue(changes.transactions.all { it.entryEdit == null })
+                    assertTrue(changes.relationGroups.all { it.commonFields.isEmpty() })
+                    assertTrue(changes.entries.all { it.editedFields.isEmpty() })
+                    val request = payload(db, workspace, changes)
+                    val version = sequence(db, workspace)
+                    val trace = CashImportRelationPhaseProbe.Sample()
+                    val boundary = linkedMapOf<String, Long>()
+                    val service = CashImportWriteSetSubmissionService(db, now = clock, afterStep = { stage ->
+                        boundary[stage] = System.nanoTime()
+                        if (instrumented && stage == "entry_pre_edits") CashImportRelationPhaseProbe.active.set(trace)
+                        if (instrumented && stage == "relations") CashImportRelationPhaseProbe.active.remove()
+                    })
+                    val start = System.nanoTime()
+                    val receipt = try { service.submit(token, workspace, request, "diagnostic-confirm") }
+                    finally { CashImportRelationPhaseProbe.active.remove() }
+                    val totalNanos = System.nanoTime() - start
+                    val relationNanos = boundary.getValue("relations") - boundary.getValue("entry_pre_edits")
+                    val entryNanos = boundary.getValue("entries") - boundary.getValue("relations")
+
+                    assertActualSummary(receipt, mapOf("created_posted" to mirrors * 2, "relations_confirmed" to mirrors))
+                    assertEquals(version + 1, sequence(db, workspace))
+                    val saved = facts(db, workspace)
+                    val transactionById = saved.cashTransactions.associateBy { it.id }
+                    val componentById = saved.cashTransactionComponents.associateBy { it.id }
+                    val memberByParent = saved.cashEntryMembers.associateBy { it.transactionId }
+                    val relationsById = saved.transactionRelations.associateBy { it.id }
+                    val originalIdentities = identityResult(receipt)
+                    assertEquals(mirrors * 2, saved.cashTransactions.size)
+                    assertEquals(mirrors * 2, saved.cashTransactionComponents.size)
+                    assertEquals(mirrors * 2, saved.cashSourceBindings.size)
+                    assertEquals(mirrors * 2, saved.cashEntryMembers.size)
+                    assertEquals(mirrors, saved.cashEntries.size)
+                    assertEquals(mirrors, saved.transactionRelations.size)
+                    assertEquals(mirrors, originalIdentities.relations.size)
+                    val pairs = originalIdentities.relations.mapIndexed { index, write ->
+                        val edge = relationsById.getValue(write.id)
+                        val other = checkNotNull(edge.secondaryTransactionId)
+                        val expected = batches[index].transactions.map { it.values.recordId }
+                        val primary = transactionById.getValue(edge.primaryTransactionId)
+                        val secondary = transactionById.getValue(other)
+                        assertEquals(expected, listOf(primary.recordId, secondary.recordId))
+                        assertEquals("payment_mirror", edge.kind)
+                        assertEquals("confirmed", edge.state)
+                        assertTrue(edge.active)
+                        assertEquals(write.revision, edge.rowRevision)
+                        assertEquals(0, "12.30".toBigDecimal().compareTo(edge.appliedAmount.toBigDecimal()))
+                        assertEquals(primary.id, componentById.getValue(checkNotNull(edge.primaryComponentId)).cashTransactionId)
+                        assertEquals(secondary.id, componentById.getValue(checkNotNull(edge.secondaryComponentId)).cashTransactionId)
+                        for (parent in listOf(primary, secondary)) {
+                            assertEquals("CNY", parent.currency)
+                            assertEquals(0, "-12.30".toBigDecimal().compareTo(checkNotNull(parent.amount).toBigDecimal()))
+                        }
+                        assertEquals(memberByParent.getValue(primary.id).entryId, memberByParent.getValue(secondary.id).entryId)
+                        listOf(primary.recordId, secondary.recordId, edge.appliedAmount, edge.rowRevision)
+                    }
+                    assertEquals(receipt, service.submit(token, workspace, request, "diagnostic-confirm"))
+                    assertEquals(receipt, ReceiptReadService(db, clock).receiptByKey(token, "diagnostic-confirm"))
+                    assertEquals(saved, facts(db, workspace))
+                    db.read { c ->
+                        val table = CASH_MUTATION_RECEIPTS
+                        assertEquals(1, c.jooq(false).fetchCount(table, table.WORKSPACE_ID.eq(workspace).and(table.USER_ID.eq(user))
+                            .and(table.IDEMPOTENCY_KEY.eq("diagnostic-confirm"))))
+                    }
+                    fun timings(times: Map<String, CashImportRelationPhaseProbe.Timing>) = buildJsonObject {
+                        for ((name, time) in times) put(name, buildJsonObject {
+                            put("calls", time.calls)
+                            put("nanos", time.nanos)
+                            put("maxNanos", time.maximumNanos)
+                        })
+                    }
+                    fun count(group: String) = trace.jdbc[group]?.calls ?: 0
+                    val exclusivelyTimedNanos = trace.wall.values.sumOf { it.nanos }
+                    assertTrue(exclusivelyTimedNanos <= relationNanos)
+                    if (instrumented) {
+                        for (name in listOf("graph.initial_read", "graph.reload", "graph.tokens", "graph.validation"))
+                            assertEquals(1, trace.wall[name]?.calls, name)
+                        for (name in listOf("add.parents", "add.components", "add.insert", "add.stored_row", "add.candidates"))
+                            assertEquals(mirrors, count(name), name)
+                    } else assertTrue(trace.wall.isEmpty() && trace.jdbc.isEmpty())
+                    val expectedBody = pairs.joinToString("\n") { it.joinToString("\t") }
+                    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(expectedBody.encodeToByteArray())
+                        .joinToString("") { "%02x".format(it) }
+                    if (instrumented) assertEquals(reports.last().getValue("outcomeDigest"), JsonPrimitive(digest))
+                    reports += buildJsonObject {
+                        put("mirrors", mirrors)
+                        put("instrumented", instrumented)
+                        put("totalNanos", totalNanos)
+                        put("relationsNanos", relationNanos)
+                        put("entriesNanos", entryNanos)
+                        put("unattributedRelationNanos", relationNanos - exclusivelyTimedNanos)
+                        put("outcomeDigest", digest)
+                        put("wall", timings(trace.wall))
+                        put("jdbc", timings(trace.jdbc))
+                    }
+                    java.nio.file.Files.writeString(java.nio.file.Path.of(requireNotNull(reportPath)), JsonArray(reports.toList()).toString())
+                }
+            }
+        }
+    }
+
+    private fun relationStageConnection(connection: Connection): Connection {
+        fun invoke(target: Any, method: java.lang.reflect.Method, args: Array<out Any?>?): Any? =
+            try { method.invoke(target, *(args ?: emptyArray())) }
+            catch (error: InvocationTargetException) { throw error.targetException }
+        return Proxy.newProxyInstance(Connection::class.java.classLoader, arrayOf(Connection::class.java)) { _, method, args ->
+            val statement = invoke(connection, method, args)
+            if (method.name != "prepareStatement" || statement !is PreparedStatement || CashImportRelationPhaseProbe.active.get() == null)
+                return@newProxyInstance statement
+            Proxy.newProxyInstance(PreparedStatement::class.java.classLoader, arrayOf(PreparedStatement::class.java)) { _, call, values ->
+                val trace = CashImportRelationPhaseProbe.active.get()
+                    ?: return@newProxyInstance invoke(statement, call, values)
+                val phase = trace.phase
+                if (phase == null || call.name !in setOf("execute", "executeQuery", "executeUpdate"))
+                    return@newProxyInstance invoke(statement, call, values)
+                val start = System.nanoTime()
+                try {
+                    invoke(statement, call, values)
+                } finally {
+                    trace.jdbc.getOrPut(phase, { CashImportRelationPhaseProbe.Timing() }).add(System.nanoTime() - start)
+                }
+            }
+        } as Connection
+    }
+
     @Test fun postgresConfirmedImportPreservesGroupsAcrossTheRelationBatchBoundary() {
         org.junit.Assume.assumeTrue(backend == "postgres")
         var recursiveQueries = 0
@@ -406,27 +571,7 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
             service.submit(token, ws, payload(db, ws, outside), "outside-old-draft")
             val oldFacts = facts(db, ws)
             val oldOutside = oldFacts.cashTransactions.single { it.state == "draft" }
-            val mirrors = (0 until 258).map { index ->
-                val source = changes(account, "-left-$index")
-                val linked = changes(account, "-right-$index")
-                val first = source.transactions.single()
-                val second = linked.transactions.single().let { it.copy(values = it.values.copy(sourceType = "wechat")) }
-                val relation = CashRelationWriteDto(CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("postwrite-mirror:$index"), null),
-                    "payment_mirror", first.target, second.target, first.components.single().reference, second.components.single().reference,
-                    first.target, first.components.single().reference, "expense", "expense", "confirmed", true, null, "rule",
-                    empty, "12.30", "fixture-v1", "", emptyList())
-                val provider = linked.sourceBindings.single().copy(sourceType = "wechat", sourceScopeKind = "account",
-                    sourceScopeKey = requireNotNull(com.finance.tracker.business.domain.CashSourceScope.sourceTransactionScopeKey("wechat")),
-                    identityKind = "provider_id", identityStrength = "provider", identityKey = "postwrite-provider:$index")
-                val entry = linked.entries.single().copy(members = source.entries.single().members + linked.entries.single().members)
-                CashWriteSetDto(
-                    transactions = listOf(first, second),
-                    sourceBindings = listOf(source.sourceBindings.single(), provider),
-                    entries = listOf(entry),
-                    relations = listOf(relation),
-                    relationGroups = listOf(CashRelationWriteGroupDto(listOf(relation.target.reference))),
-                )
-            }
+            val mirrors = relationStageMirrors(account, 258)
             val independent = (0 until 16).map { changes(account, "-independent-$it") }
             val parts = mirrors + refund + independent
             val input = CashWriteSetDto(

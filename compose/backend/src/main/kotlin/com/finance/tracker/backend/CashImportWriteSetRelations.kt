@@ -11,6 +11,7 @@ import kotlinx.serialization.json.*
 /** First writes only, after bindings and C. The command must consume exact duplicate batches and B before calling. */
 internal fun saveCashImportWriteSetFirstRelations(context: CashSqlContext, sources: CashImportWriteSetSourceResult,
     userId: String): Map<CashWriteReferenceDto, Long> {
+    val preparation = CashImportRelationPhaseProbe.start()
     sources.requireOwner(context)
     val changes = sources.changes
     val batches = prepareCashImportWriteSetCommonChoices(changes, sources.before, sources.aliases)
@@ -40,8 +41,10 @@ internal fun saveCashImportWriteSetFirstRelations(context: CashSqlContext, sourc
     val candidateIds = ordered.flatMap { it.candidates }.map { parent(it.transaction.reference) }.distinct()
     val parents = additions.flatMap { listOfNotNull(it.primaryTransactionId, it.secondaryTransactionId) }.map { it.toString().toLong() }.toSet()
     val graph = CashRelationContextService(context)
-    val current = graph.load(parents + candidateIds)
+    CashImportRelationPhaseProbe.finish("prepare", preparation)
+    val current = CashImportRelationPhaseProbe.time("graph.initial_read") { graph.load(parents + candidateIds) }
     val prepared = graph.validate(current, additions = additions).relations.associateBy { strictCashInteger(it.id)!! }
+    val afterGraph = CashImportRelationPhaseProbe.start()
     val endpoints = current.components.associateBy { it.componentId }
     for (row in ordered) {
         val anchor = endpoints[part(row.anchorComponent)] ?: continue
@@ -67,6 +70,7 @@ internal fun saveCashImportWriteSetFirstRelations(context: CashSqlContext, sourc
         .where(table.WORKSPACE_ID.eq(context.workspace).and(table.ID.`in`(ids)).and(table.DELETED_AT.isNull)).fetch() }
         .associate { it.value1()!! to it.value2()!! }
     applyCashImportWriteSetFirstCommonChoices(context, batches, rows, sources.aliases, ::parent)
+    CashImportRelationPhaseProbe.finish("after_graph", afterGraph)
     val repository = CurrentCashRelationWriteRepository(context)
     val result = linkedMapOf<CashWriteReferenceDto, Long>()
     for (batch in batches) {

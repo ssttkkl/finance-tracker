@@ -84,7 +84,8 @@ internal class CurrentCashRelationWriteRepository(private val context: CashSqlCo
     /** The same normalization and budget used by add, without writing or allocating identities. */
     fun validateEvidence(value: Any?): JsonObject = evidence(value)
     fun get(identifier: Any?): Map<String, Any?> {
-        return dictionaries(listOf(model(identifier)), false).single()
+        val row = CashImportRelationPhaseProbe.time("add.stored_row") { model(identifier) }
+        return dictionaries(listOf(row), false).single()
     }
     fun planningRows(identifiers: Set<Long>): List<Map<String, Any?>> {
         context.requireActive()
@@ -95,15 +96,19 @@ internal class CurrentCashRelationWriteRepository(private val context: CashSqlCo
     }
     private fun dictionaries(rows: List<Record>, includeCandidateIds: Boolean): List<Map<String, Any?>> {
         val grouped = linkedMapOf<Long, MutableList<Map<String, Any?>>>()
-        for (batch in rows.chunked(500)) context.sql.selectFrom(candidate).where(candidate.WORKSPACE_ID.eq(context.workspace)
-            .and(candidate.RELATION_ID.`in`(batch.map { it[relation.ID]!! })))
-            .orderBy(candidate.CANDIDATE_TRANSACTION_ID, candidate.CANDIDATE_COMPONENT_ID).fetch().forEach { item ->
+        for (batch in rows.chunked(500)) CashImportRelationPhaseProbe.time("add.candidates") {
+            context.sql.selectFrom(candidate).where(candidate.WORKSPACE_ID.eq(context.workspace)
+                .and(candidate.RELATION_ID.`in`(batch.map { it[relation.ID]!! })))
+                .orderBy(candidate.CANDIDATE_TRANSACTION_ID, candidate.CANDIDATE_COMPONENT_ID).fetch()
+        }.forEach { item ->
                 val fields = listOf("candidate_transaction_id", "candidate_component_id", "expected_row_revision", "evidence", "validity")
                 val value = fields.associateWith { item.get(it) } + if (includeCandidateIds) mapOf("id" to item[candidate.ID]) else emptyMap()
                 grouped.getOrPut(item[candidate.RELATION_ID]!!) { mutableListOf() }.add(value)
             }
-        return rows.map { row -> linkedMapOf("id" to row[relation.ID], "workspace_id" to context.workspace, "row_revision" to row[relation.ROW_REVISION],
-            "created_at" to row[relation.CREATED_AT]) + fields.associateWith { row.get(it) } + ("candidates" to grouped[row[relation.ID]].orEmpty()) }
+        return CashImportRelationPhaseProbe.time("add.dictionary") {
+            rows.map { row -> linkedMapOf("id" to row[relation.ID], "workspace_id" to context.workspace, "row_revision" to row[relation.ROW_REVISION],
+                "created_at" to row[relation.CREATED_AT]) + fields.associateWith { row.get(it) } + ("candidates" to grouped[row[relation.ID]].orEmpty()) }
+        }
     }
     private fun origin(rows: Collection<Record>, kind: String) {
         if (rows.any { it[parent.RECORD_ORIGIN] == "manual" }) fail("manual_relation_forbidden")
@@ -140,13 +145,18 @@ internal class CurrentCashRelationWriteRepository(private val context: CashSqlCo
     /** The original scalar/identity/evidence gates, before any replay is consumed. */
     fun validateInput(raw: Any?) { inputValues(raw) }
     private fun values(raw: Any?): Map<String, Any?> {
-        val result = inputValues(raw)
-        val parents = context.sql.selectFrom(parent).where(parent.WORKSPACE_ID.eq(context.workspace)
-            .and(parent.ID.`in`(listOfNotNull(result["primary_transaction_id"] as Long?, result["secondary_transaction_id"] as Long?, result["anchor_transaction_id"] as Long?))))
-            .fetch().associateBy { it[parent.ID]!! }
-        val parts = context.sql.selectFrom(component).where(component.WORKSPACE_ID.eq(context.workspace)
-            .and(component.ID.`in`(listOfNotNull(result["primary_component_id"] as Long?, result["secondary_component_id"] as Long?, result["anchor_component_id"] as Long?))))
-            .fetch().associateBy { it[component.ID]!! }
+        val result = CashImportRelationPhaseProbe.time("add.normalize") { inputValues(raw) }
+        val parents = CashImportRelationPhaseProbe.time("add.parents") {
+            context.sql.selectFrom(parent).where(parent.WORKSPACE_ID.eq(context.workspace)
+                .and(parent.ID.`in`(listOfNotNull(result["primary_transaction_id"] as Long?, result["secondary_transaction_id"] as Long?, result["anchor_transaction_id"] as Long?))))
+                .fetch().associateBy { it[parent.ID]!! }
+        }
+        val parts = CashImportRelationPhaseProbe.time("add.components") {
+            context.sql.selectFrom(component).where(component.WORKSPACE_ID.eq(context.workspace)
+                .and(component.ID.`in`(listOfNotNull(result["primary_component_id"] as Long?, result["secondary_component_id"] as Long?, result["anchor_component_id"] as Long?))))
+                .fetch().associateBy { it[component.ID]!! }
+        }
+        val endpointCheck = CashImportRelationPhaseProbe.start()
         for (role in listOf("primary", "secondary", "anchor")) {
             val p = result["${role}_transaction_id"] as Long?
             val c = result["${role}_component_id"] as Long?
@@ -166,15 +176,19 @@ internal class CurrentCashRelationWriteRepository(private val context: CashSqlCo
             }
             validateCashRelationRoles(result["kind"], endpoint("primary"), endpoint("secondary"), result["primary_role"], result["secondary_role"])
         }
+        CashImportRelationPhaseProbe.finish("add.endpoint_validation", endpointCheck)
         return result
     }
     private fun fields(values: Map<String, Any?>): Map<Field<*>, Any?> = values.mapKeys { relation.field(it.key)!! }
     fun add(raw: Any?): Map<String, Any?> {
         context.requireActive()
-        val prepared = fields(values(raw))
-        context.connection.markLedgerChanged(context.workspace)
-        val identifier = context.sql.insertInto(relation).set(prepared + mapOf(relation.WORKSPACE_ID to context.workspace,
-            relation.ROW_REVISION to 1L, relation.CREATED_AT to context.now())).returningResult(relation.ID).fetchSingle().value1()!!
+        val validated = values(raw)
+        val prepared = CashImportRelationPhaseProbe.time("add.field_encoding") { fields(validated) }
+        CashImportRelationPhaseProbe.time("add.version") { context.connection.markLedgerChanged(context.workspace) }
+        val identifier = CashImportRelationPhaseProbe.time("add.insert") {
+            context.sql.insertInto(relation).set(prepared + mapOf(relation.WORKSPACE_ID to context.workspace,
+                relation.ROW_REVISION to 1L, relation.CREATED_AT to context.now())).returningResult(relation.ID).fetchSingle().value1()!!
+        }
         return get(identifier)
     }
     private fun checkRevision(row: Record, expected: Any?): Long = integer(expected)?.takeIf { it == row[relation.ROW_REVISION]!!.toBigInteger() }

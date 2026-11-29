@@ -9,9 +9,12 @@ internal class CashRelationContextService(private val context:CashSqlContext) {
     fun load(ids:Set<Long>,decisionGroups:List<String> = emptyList())=repository.readContext(ids,decisionGroups)
     fun validate(expected:Any?,updates:Any?=emptyList<Any>(),additions:Any?=emptyList<Any>(),evidenceByRelation:Any?=null,cleanupGroupIds:Any?=emptySet<String>()):PreparedCashRelationGraph {
         val before=expected as? CashRelationSqlContext ?: relationFailure("relation_context_changed")
-        val current=load(before.seedIds,before.decisionGroupIds)
-        if(current.token()!=before.token()) relationFailure("relation_context_changed")
-        return validateCurrent(current,updates,additions,evidenceByRelation,cleanupGroupIds,before.jointMembers)
+        val current = CashImportRelationPhaseProbe.time("graph.reload") { load(before.seedIds, before.decisionGroupIds) }
+        val changed = CashImportRelationPhaseProbe.time("graph.tokens") { current.token() != before.token() }
+        if(changed) relationFailure("relation_context_changed")
+        return CashImportRelationPhaseProbe.time("graph.validation") {
+            validateCurrent(current, updates, additions, evidenceByRelation, cleanupGroupIds, before.jointMembers)
+        }
     }
     fun validateLoaded(current:CashRelationSqlContext,updates:List<CashRelationGraphEdge>,evidenceByRelation:Map<Long,CashRelationEvidence>,cleanupGroupIds:Set<String>):PreparedCashRelationGraph =
         validateCurrent(current,updates,emptyList<Any>(),evidenceByRelation,cleanupGroupIds,current.jointMembers)

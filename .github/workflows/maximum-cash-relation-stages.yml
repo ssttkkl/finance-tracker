@@ -1,0 +1,55 @@
+name: Cash import confirmed mirror stage diagnostic
+
+on:
+  push:
+    branches: [perf/diagnose-maximum-relations-stage]
+
+permissions:
+  contents: read
+
+jobs:
+  confirmed-mirrors:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_maximum_relation_stages_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_maximum_relation_stages_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_maximum_relation_stages_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Measure authenticated submissions with empty C, B and D
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/ft-relation-stages"
+          mkdir -p "$report"
+          git rev-parse HEAD > "$report/source.txt"
+          lscpu | sed -n '/^Model name:/p' > "$report/cpu.txt"
+          export FT_PERF_CASH_RELATION_STAGES="$report/stages.json"
+          cd compose
+          ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
+            --tests '*CashImportWriteSetSubmissionTest.postgresAttributesConfirmedMirrorRelationStagesWithoutEntryEdits*' \
+            --tests '*CashImportWriteSetSubmissionTest.failureAfterPermanentReceiptInsertRollsBackEverything*'
+          test -s "$FT_PERF_CASH_RELATION_STAGES"
+      - name: Save timing aggregates and outcome hashes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ft-relation-stages
+          path: ${{ runner.temp }}/ft-relation-stages
