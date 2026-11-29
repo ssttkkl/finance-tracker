@@ -11,7 +11,8 @@
                 const slot = db.workspaceSlot(auth.token, auth.session.user.email, workspace) + '.import.' + view.batch_id;
                 const parent = JSON.parse(db.read(slot));
                 assert.equal(parent.files.length, view.files.length);
-                return await Promise.all(parent.files.map(async ({ ref, storageId }, index) => {
+                const verified = [];
+                for (const [index, { ref, storageId }] of parent.files.entries()) {
                     assert.equal(view.files[index].ref, ref);
                     const text = db.read(slot + '.file.' + storageId);
                     const file = JSON.parse(text);
@@ -36,9 +37,10 @@
                     }
                     const refToken = '"clientFileRef":' + JSON.stringify(ref);
                     assert.equal(text.split(refToken).length, 2);
-                    return { version: file.version, status: file.status, code: file.errorCode, name: file.filename,
-                        hash: shaText(text.replace(refToken, '"clientFileRef":"@file"')) };
-                }));
+                    verified.push({ version: file.version, status: file.status, code: file.errorCode, name: file.filename,
+                        hash: shaText(text.replace(refToken, '"clientFileRef":"@file"')) });
+                }
+                return verified;
             } finally {
                 if (!db.error) db.close(false);
                 delete process.env.FT_CLI_STATE_DIR;
