@@ -26,6 +26,10 @@ internal class CashEntryPlanCapture {
     private var phase: String? = null
     val observations = linkedMapOf<String, Timing>()
     var failure: String? = null
+    var prepareThreshold: Int? = null
+        private set
+    var queryMode: String? = null
+        private set
 
     fun <T> measure(phase: String, work: () -> T): Pair<T, Long> {
         this.phase = phase
@@ -45,8 +49,11 @@ internal class CashEntryPlanCapture {
             throw exception.targetException
         }
 
-    fun wrap(connection: Connection): Connection =
-        Proxy.newProxyInstance(Connection::class.java.classLoader, arrayOf(Connection::class.java)) { _, method, args ->
+    fun wrap(connection: Connection): Connection {
+        val driver = connection as PGConnection
+        prepareThreshold = driver.prepareThreshold
+        queryMode = driver.preferQueryMode.name
+        return Proxy.newProxyInstance(Connection::class.java.classLoader, arrayOf(Connection::class.java)) { _, method, args ->
             val stage = phase
             val statement = call(connection, method, args)
             if (stage == null || method.name != "prepareStatement" || statement !is PreparedStatement) return@newProxyInstance statement
@@ -97,6 +104,7 @@ internal class CashEntryPlanCapture {
                 outcome
             }
         } as Connection
+    }
 
     fun plans(connection: Connection, include: (String) -> Boolean = { true }): JsonObject = buildJsonObject {
         for ((name, timing) in observations) {
@@ -209,9 +217,8 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
                     report["postgres"] = JsonPrimitive(scalar(connection, "SHOW server_version_num"))
                     report["planCacheMode"] = JsonPrimitive(scalar(connection, "SHOW plan_cache_mode"))
                     report["workMem"] = JsonPrimitive(scalar(connection, "SHOW work_mem"))
-                    val driver = connection.unwrap(PGConnection::class.java)
-                    report["driverPrepareThreshold"] = JsonPrimitive(driver.prepareThreshold)
-                    report["driverQueryMode"] = JsonPrimitive(driver.preferQueryMode.name)
+                    report["driverPrepareThreshold"] = JsonPrimitive(checkNotNull(probe.prepareThreshold))
+                    report["driverQueryMode"] = JsonPrimitive(checkNotNull(probe.queryMode))
                     report["driver"] = JsonPrimitive(connection.metaData.driverVersion)
                     report["beforeSeedStatistics"] = statistics(connection)
                     connection.markLedgerChanged("target")
