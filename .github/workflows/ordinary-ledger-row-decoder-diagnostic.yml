@@ -64,6 +64,40 @@ jobs:
               node "$bench/operations-benchmarks.mjs" > "$private/$arm.log" 2>&1
             fi
           done
+      - name: Validate both parser lanes and detached cache parity
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync,writeFileSync} from 'node:fs';
+          const base=process.env.RUNNER_TEMP+'/ordinary-ledger-rows';
+          const load=(name,file)=>readFileSync(base+'/'+name+'/'+file,'utf8').trim().split('\n').map(JSON.parse);
+          const runs=['tree-1','direct-1','direct-2','tree-2','tree-timeline','direct-timeline'].map(name=>{
+            const samples=load(name,'measurements.jsonl');
+            assert.equal(samples.length,35);
+            assert.ok(samples.every(row=>row.id==='category.directory' && row.asserted));
+            assert.equal(samples.filter(row=>row.warmup).length,5);
+            const timed=samples.filter(row=>!row.warmup);
+            const ms=timed.map(row=>row.ms).sort((a,b)=>a-b);
+            return {name,p95:ms[28],first:timed[0].baselineRssBytes,peak:Math.max(...timed.map(row=>row.rssBytes))};
+          });
+          const old=load('tree-timeline','phases.jsonl');
+          const candidate=load('direct-timeline','phases.jsonl');
+          const phases=(events,label)=>events.filter(event=>event.label===label);
+          const pageBytes=events=>phases(events,'snapshot_body_complete').map(event=>event.count);
+          assert.ok(pageBytes(old).length>=2);
+          assert.deepEqual(pageBytes(old),pageBytes(candidate));
+          const hash=events=>events.filter(event=>event.kind==='snapshot_hash').map(event=>event.digest);
+          assert.equal(hash(old).length,1);
+          assert.deepEqual(hash(old),hash(candidate));
+          assert.equal(phases(old,'typed_append_finish').length,pageBytes(old).length);
+          assert.equal(phases(old,'decode_staged_finish').length,0);
+          assert.equal(phases(candidate,'decode_staged_finish').length,pageBytes(candidate).length);
+          assert.equal(phases(candidate,'staged_append_finish').length,pageBytes(candidate).length);
+          assert.equal(phases(candidate,'typed_append_finish').length,0);
+          assert.equal(phases(old,'detached_serialize_finish')[0].count,phases(candidate,'detached_serialize_finish')[0].count);
+          writeFileSync(base+'/summary.json',JSON.stringify({runs,pages:pageBytes(old),snapshotSha256:hash(old)[0]},null,2)+'\n');
+          JS
       - name: Keep only aggregate values and synthetic measurements
         if: always()
         uses: actions/upload-artifact@v4
@@ -72,5 +106,6 @@ jobs:
           path: |
             ${{ runner.temp }}/ordinary-ledger-rows/*/measurements.jsonl
             ${{ runner.temp }}/ordinary-ledger-rows/*/phases.jsonl
+            ${{ runner.temp }}/ordinary-ledger-rows/summary.json
           if-no-files-found: warn
           retention-days: 14
