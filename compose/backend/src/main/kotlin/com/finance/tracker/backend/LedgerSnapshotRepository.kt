@@ -6,10 +6,14 @@ import java.sql.Connection
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.encodeToJsonElement
+import org.jooq.Condition
+import org.jooq.Field
 import org.jooq.Record
+import org.jooq.Select
 import org.jooq.SelectLimitStep
+import org.jooq.impl.DSL
 
-internal class LedgerSnapshotRepository(private val connection: Connection, private val workspace: String, sqlite: Boolean) {
+internal class LedgerSnapshotRepository(private val connection: Connection, private val workspace: String, private val sqlite: Boolean) {
     private val sql = connection.jooq(sqlite)
     fun facts(): LedgerFactsDto = LedgerFactsDto(
         accounts = accounts().rows,
@@ -112,12 +116,15 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
             boundedReadPageChunk(page, sections, total, emptySequence(), window.targetBytes, window.rows)
         } else {
             val fetchRows = if (page.fragmentOffset == 0) window.rows else 1
+            val selected = limit(page.offset, fetchRows)
             val fetchSize = when (page.section) {
-                "cash_transactions", "cash_transaction_components", "cash_source_bindings", "cash_source_empty_pages",
-                "transaction_relations", "cash_transaction_issues", "cash_entry_members" -> 1
+                "cash_source_bindings" ->
+                    if (page.fragmentOffset == 0 && selected.fitsSourceBindingFetchBatch()) sourceBindingFetchBatchRows else 1
+                "cash_transactions", "cash_transaction_components", "cash_source_empty_pages", "transaction_relations",
+                "cash_transaction_issues", "cash_entry_members" -> 1
                 else -> 8
             }
-            SnapshotReadTrace.stage("jdbc_cursor_open") { limit(page.offset, fetchRows).fetchSize(fetchSize).fetchLazy() }.use { cursor ->
+            SnapshotReadTrace.stage("jdbc_cursor_open") { selected.fetchSize(fetchSize).fetchLazy() }.use { cursor ->
                 val candidates = sequence {
                     val iterator = cursor.iterator()
                     while (SnapshotReadTrace.stage("jdbc_cursor_next") { iterator.hasNext() }) {
@@ -129,6 +136,41 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
             }
         }
         return SnapshotFacts(emptyList(), chunk)
+    }
+
+    private fun Select<*>.fitsSourceBindingFetchBatch(): Boolean {
+        if (sqlite || connection.metaData.databaseMajorVersion < 14) return false
+        val candidateRows = asTable("snapshot_fetch_window")
+        // A DataRow has seven fixed bytes plus a length per field. Source bindings' fixed-width
+        // fields are bigint and ISO timestamps.
+        var wireBytes: Field<Long> = DSL.inline(7L)
+        var compressed: Condition = DSL.falseCondition()
+        for (column in candidateRows.fields()) {
+            val type = column.dataType
+            if (type.isString || type.typeName == "json") {
+                // The uncompressed UTF-8 payload fits within the storage size. Check compression
+                // separately so even a large TOAST value needs no allocation or conversion here.
+                val storedBytes = DSL.field("pg_catalog.pg_column_size({0})", Long::class.javaObjectType, column)
+                wireBytes = wireBytes.plus(DSL.coalesce(storedBytes, 0L)).plus(4L)
+                compressed = compressed.or(DSL.condition("pg_catalog.pg_column_compression({0}) is not null", column))
+            } else if (type.typeName == "bigint" || type.isTemporal) {
+                wireBytes = wireBytes.plus(132L)
+            } else return false
+        }
+        val textualWireFormat = DSL.condition(
+            "current_setting('server_encoding') = 'UTF8' and current_setting('client_encoding') = 'UTF8'" +
+                " and current_setting('DateStyle') like 'ISO,%'",
+        )
+        val context = this@LedgerSnapshotRepository.sql
+        val wideRows = context.selectOne().from(candidateRows).where(compressed.or(wireBytes.gt(sourceBindingFetchRowMaxBytes)))
+        return SnapshotReadTrace.stage("jdbc_prefetch_preflight") {
+            context.select(textualWireFormat.andNotExists(wideRows)).fetchSingle().value1()
+        }
+    }
+
+    private companion object {
+        const val sourceBindingFetchBatchRows = 16
+        const val sourceBindingFetchRowMaxBytes = 64L * 1024
     }
 
     private data class SnapshotFacts<T>(val rows: List<T>, val chunk: EncodedReadPageChunk?)
