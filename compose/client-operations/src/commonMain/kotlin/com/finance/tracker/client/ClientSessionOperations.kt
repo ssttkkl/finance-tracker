@@ -622,7 +622,7 @@ class ClientSessionOperations(
                 delta
             },
             fullRead = { force, reset, publish ->
-                ledger(readScope, null, 0L, force, reset, directRows = true,
+                ledger(readScope, null, 0L, force, reset, directRows = true, packCoverage = true,
                     publish = { session, generation, snapshot -> publish(session, generation, snapshot, remote?.epoch) },
                     beforeSave = { received ->
                         if (remote?.epoch != null && (received.snapshot.ledgerSeq != remote.ledgerSeq || version() != remote))
@@ -649,6 +649,7 @@ class ClientSessionOperations(
 
     private suspend fun ledger(scope: LedgerReadScope, requiredRules: String?, knownMinimum: Long,
         forceRemote: Boolean = false, resetVersionFloor: Boolean = false, directRows: Boolean = false,
+        packCoverage: Boolean = false,
         publish: (suspend (ClientStoredSession, String?, ClientStoredLedger) -> Boolean)? = null,
         beforeSave: suspend (ClientStoredLedger) -> Unit = {}): ClientLedgerRead {
         val binding = scope.scope.binding
@@ -679,7 +680,7 @@ class ClientSessionOperations(
             val minimum = if (resetVersionFloor) revision(remoteSeq)
                 else maxOf(revision(remoteSeq), cachedSeq?.let(::revision) ?: 0L, knownMinimum)
             val ledger = current ?: fetchAndSaveLedger(binding, workspace, generation, minimum, requiredRules, directRows = directRows,
-                beforeSave = beforeSave, publish = publish)
+                beforeSave = beforeSave, publish = publish, packCoverage = packCoverage)
             requireCurrent(binding)
             ClientLedgerRead(ledger, offline = false, binding)
         } catch (failure: ClientNetworkUnavailable) {
@@ -758,8 +759,9 @@ class ClientSessionOperations(
     private suspend fun fetchAndSaveLedger(binding: ClientStoredSession, workspace: String,
         expectedGeneration: String?, minimumSeq: Long, requiredRules: String? = null, directRows: Boolean = false,
         beforeSave: suspend (ClientStoredLedger) -> Unit = {},
-        publish: (suspend (ClientStoredSession, String?, ClientStoredLedger) -> Boolean)? = null): ClientStoredLedger {
-        val snapshot = if (binding.supportsCompatibleReadPages) readPagedSnapshot(binding, workspace, minimumSeq, directRows)
+        publish: (suspend (ClientStoredSession, String?, ClientStoredLedger) -> Boolean)? = null,
+        packCoverage: Boolean = false): ClientStoredLedger {
+        val snapshot = if (binding.supportsCompatibleReadPages) readPagedSnapshot(binding, workspace, minimumSeq, directRows, packCoverage)
         else ledgerRequest<LedgerSnapshotDto>("/api/v1/ledger/snapshot?workspace_id=${encodeComponent(workspace)}", binding, workspace)
         if (snapshot.workspaceId != workspace || revision(snapshot.ledgerSeq) < minimumSeq || snapshot.rulesVersion.isBlank())
             throw ClientOperationFailure("protocol_error")
@@ -775,8 +777,8 @@ class ClientSessionOperations(
     }
 
     private suspend fun readPagedSnapshot(binding: ClientStoredSession, workspace: String, minimumSeq: Long,
-        directRows: Boolean): LedgerSnapshotDto {
-        val assembly = LedgerSnapshotAssembly(workspace, minimumSeq)
+        directRows: Boolean, packCoverage: Boolean): LedgerSnapshotDto {
+        val assembly = LedgerSnapshotAssembly(workspace, minimumSeq, packCoverage)
         val path = "$LEDGER_SNAPSHOT_PAGE_PATH?workspace_id=${encodeComponent(workspace)}"
         while (true) {
             val position = assembly.position ?: break
