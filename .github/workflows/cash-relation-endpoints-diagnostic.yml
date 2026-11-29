@@ -63,8 +63,21 @@ jobs:
               --tests '**.dynamicRawStateKeepsConfirmedEndpointCheckBeforeOtherEdgeFailures'); then
             exit 1
           fi
-          report=compose/business-domain/build/test-results/jvmTest/TEST-com.finance.tracker.business.domain.CommonCashRelationGraphMigrationTest.xml
-          grep -q 'relation_endpoint_incomplete.*relation_role_incompatible' "$report"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import xml.etree.ElementTree as ET
+          reports = Path('compose/business-domain/build/test-results/jvmTest')
+          report, = reports.glob('TEST-*CommonCashRelationGraphMigrationTest*.xml')
+          case, = ET.parse(report).findall('.//testcase')
+          assert 'dynamicRawStateKeepsConfirmedEndpointCheckBeforeOtherEdgeFailures' in case.attrib['name']
+          failure, = case.findall('failure')
+          message = failure.attrib['message']
+          assert 'endpoint_incomplete' in message and 'role_incompatible' in message, message
+          output = Path(os.environ['RUNNER_TEMP']) / 'cash-full-sync'
+          output.mkdir(exist_ok=True)
+          (output / 'first-red.txt').write_text(message + '\n')
+          PY
       - name: Run graph goldens and install the production CLI
         shell: bash
         run: |
