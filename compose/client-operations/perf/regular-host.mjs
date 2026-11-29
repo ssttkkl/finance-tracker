@@ -97,9 +97,17 @@ export async function startRegularHost() {
         sqlite.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=8000');
         const master = randomBytes(32).toString('base64');
         let fixture;
+        let sessionWorkspaceName;
         return {
             origin: `http://127.0.0.1:${port}`,
             configuration() { return { root, master, origin: this.origin, fixtureSeeded: fixture !== undefined }; },
+            initialSessionWorkspaceName(name) {
+                if (name !== undefined) {
+                    if (sessionWorkspaceName !== undefined) throw new Error('Initial session workspace name is already set');
+                    sessionWorkspaceName = name;
+                }
+                return sessionWorkspaceName;
+            },
             seed(owner, initialWorkspace) {
                 if (fixture) throw new Error('Ordinary fixture was already seeded');
                 fixture = seed(sqlite, owner, initialWorkspace);

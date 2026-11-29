@@ -37,6 +37,7 @@ tasks.register<Sync>("stageBenchmark") {
     from("regular-cli-host.mjs") { rename("regular-cli-host.mjs", "host.mjs") }
     from("regular-host.mjs")
     from("regular-runtime.mjs")
+    from("budgets.json")
     from("peak-rss.mjs")
     from("loopback-headers.mjs")
     from("regular-fixture.mjs")

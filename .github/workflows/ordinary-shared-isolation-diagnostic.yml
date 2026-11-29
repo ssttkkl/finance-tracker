@@ -29,10 +29,12 @@ jobs:
         run: |
           ./gradlew :backend:installDist :client-operations-perf:stageBenchmark --no-configuration-cache
           ./gradlew --stop
+      - name: Verify fixture and process boundary regressions
+        run: node --test compose/client-operations/perf/{gate,regular-host}.test.mjs
       - name: Compare the colocated and isolated session runner
-        env:
-          FT_PERF_SELECT: session.register,session.status
+        shell: bash
         run: |
+          export FT_PERF_SELECT="$(node -p "require('./compose/client-operations/perf/budgets.json').scenarios.filter(({id}) => id.startsWith('session.')).map(({id}) => id).join(',')")"
           for arm in colocated isolated; do
             export FT_PERF_ARTIFACTS="$RUNNER_TEMP/ordinary-session/$arm"
             mkdir -p "$FT_PERF_ARTIFACTS"
@@ -61,7 +63,13 @@ jobs:
               assert.ok(Number.isSafeInteger(event.baselineRssBytes));
               assert.ok(event.baselineRssBytes > 0 && event.baselineRssBytes <= event.rssBytes);
             }
-            console.log(arm, JSON.stringify(evaluate(cases, events)));
+            const result = evaluate(cases, events);
+            assert.equal(result.valid, true, JSON.stringify(result.errors));
+            const summary = { ...result, starts: cases.map(({id}) => {
+              const values = events.filter(event => event.id === id && !event.warmup).map(event => event.baselineRssBytes);
+              return { id, min: Math.min(...values), max: Math.max(...values) };
+            }) };
+            console.log(arm, JSON.stringify(summary));
           }
           JS
       - uses: actions/upload-artifact@v4

@@ -1,6 +1,6 @@
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startPeakRss } from './peak-rss.mjs';
 
@@ -33,9 +33,17 @@ export async function startClientWorker() {
     }
     try {
         const selected = process.env.FT_PERF_SELECT?.split(',');
-        for (const group of ['session', 'account', 'cash', 'category', 'import']) {
+        const manifest = selected
+            ? null
+            : JSON.parse(readFileSync(new URL('./budgets.json', import.meta.url), 'utf8'));
+        const sessionCases = (selected ?? manifest.scenarios.map(({ id }) => id))
+            .filter((id) => id.startsWith('session.'));
+        for (const scenario of sessionCases) {
+            await runWorker(host, 'session', scenario);
+        }
+        for (const group of ['account', 'cash', 'category', 'import']) {
             if (!selected || selected.some((id) => id.startsWith(group + '.'))) {
-                await runGroup(host, group);
+                await runWorker(host, group);
             }
         }
     } finally {
@@ -44,9 +52,14 @@ export async function startClientWorker() {
     return null;
 }
 
-async function runGroup(host, group) {
+async function runWorker(host, group, scenario) {
     const child = fork(process.argv[1], [], {
-        env: { ...process.env, FT_PERF_SHARED_WORKER: '1', FT_PERF_SHARED_GROUP: group },
+        env: {
+            ...process.env,
+            FT_PERF_SHARED_WORKER: '1',
+            FT_PERF_SHARED_GROUP: group,
+            ...(scenario === undefined ? {} : { FT_PERF_SELECT: scenario }),
+        },
         stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     });
     child.on('message', async ({ method, args }) => {
@@ -61,7 +74,7 @@ async function runGroup(host, group) {
         }
     });
     const [code, signal] = await once(child, 'exit');
-    if (code !== 0) throw new Error(`Ordinary ${group} client worker exited (${code ?? signal})`);
+    if (code !== 0) throw new Error(`Ordinary ${scenario ?? group} client worker exited (${code ?? signal})`);
 }
 
 export async function controllerCall(method, ...args) {

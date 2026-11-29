@@ -4,7 +4,9 @@ import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.client.ClientOperationFailure
 
 internal suspend fun Suite.sessionBenchmarks() {
-    val initialName = withClient(origin) { it.currentWorkspace().name }
+    val initialName = (hostCall("initialSessionWorkspaceName") as String?) ?: withClient(origin) {
+        it.currentWorkspace().name.also { name -> hostCall("initialSessionWorkspaceName", name) }
+    }
     val member = fixture.members[0] as String
     val invitationPath = "/api/v1/auth/invitations"
     scenario("session.register") {
