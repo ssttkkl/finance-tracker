@@ -177,4 +177,60 @@ class CashWriteSetJsonInputTest {
         }
         assertFalse(validated)
     }
+
+    @Test fun segmentedIdentityUsesTheSameStrictParserAndReleasesAfterTheConsumer() = runBlocking {
+        val input = (" ".repeat(8_190) + "{\"x\":\"\uD83D\uDE00\",\"number\":-0,\"scale\":1.2300}").encodeToByteArray()
+        val original = CashImportProtocol.writeSetInput(input)
+        val parsed = CashImportProtocol.withSegmentedWriteSetInput(ByteReadChannel(input), input.size) { payload ->
+            assertEquals(original.requestDigest, payload.requestDigest)
+            assertEquals(original.baseLedgerSeq, payload.baseLedgerSeq)
+            assertEquals(original.rulesVersion, payload.rulesVersion)
+            assertEquals(input.size, payload.utf8Size)
+            repeat(2) {
+                payload.openUtf8().use { stream ->
+                    val actual = java.io.ByteArrayOutputStream()
+                    val window = ByteArray(37)
+                    while (true) {
+                        val count = stream.read(window)
+                        if (count < 0) break
+                        actual.write(window, 0, count)
+                    }
+                    assertContentEquals(input, actual.toByteArray())
+                }
+            }
+            payload
+        }
+        assertFailsWith<IllegalStateException> { parsed.openUtf8() }
+        var discarded: CashImportWriteSetUpload? = null
+        assertFailsWith<kotlinx.coroutines.CancellationException> {
+            CashImportProtocol.withSegmentedWriteSetInput(ByteReadChannel(input), input.size) { payload ->
+                discarded = payload
+                throw kotlinx.coroutines.CancellationException("synthetic read cancellation")
+            }
+        }
+        assertFailsWith<IllegalStateException> { checkNotNull(discarded).openUtf8() }
+
+        val overflow = assertFailsWith<CashImportProtocolError> {
+            CashImportProtocol.withSegmentedWriteSetInput(ByteReadChannel(input), input.size - 1) { error("overflow was parsed") }
+        }
+        assertEquals("payload_too_large", overflow.code)
+        val truncated = assertFailsWith<CashImportProtocolError> {
+            CashImportProtocol.withSegmentedWriteSetInput(ByteReadChannel(input), input.size,
+                declaredLength = input.size.toLong() + 1) { error("truncated body was parsed") }
+        }
+        assertEquals("import_payload_invalid", truncated.code)
+        val invalid = listOf(
+            "{\"x\":1,\"\\u0078\":2}".encodeToByteArray(),
+            "{\"x\":1 \"y\":2}".encodeToByteArray(),
+            input + byteArrayOf(0xf0.toByte(), 0x9f.toByte()),
+        )
+        for (bytes in invalid) {
+            val expected = assertFailsWith<CashImportProtocolError> { CashImportProtocol.writeSetInput(bytes) }
+            val actual = assertFailsWith<CashImportProtocolError> {
+                CashImportProtocol.withSegmentedWriteSetInput(ByteReadChannel(bytes), bytes.size) { error("invalid body was parsed") }
+            }
+            assertEquals(expected.code, actual.code)
+        }
+    }
+
 }

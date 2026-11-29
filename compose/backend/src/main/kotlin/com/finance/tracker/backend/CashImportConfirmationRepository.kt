@@ -65,9 +65,11 @@ internal class CashImportConfirmationRepository(private val connection: Connecti
                 statement.setString(5, digest)
                 statement.setString(6, base)
                 statement.setString(7, rules)
-                statement.setBinaryStream(8, payload.openUtf8(), payload.utf8Size)
-                statement.setLong(9, now)
-                statement.executeUpdate()
+                payload.openUtf8().use { stream ->
+                    statement.setBinaryStream(8, stream, payload.utf8Size)
+                    statement.setLong(9, now)
+                    statement.executeUpdate()
+                }
             }
             return
         }

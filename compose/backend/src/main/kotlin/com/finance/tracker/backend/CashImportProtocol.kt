@@ -4,11 +4,16 @@ import com.finance.tracker.business.domain.CASH_WRITE_SET_MAX_BYTES
 import io.ktor.server.application.*
 import io.ktor.server.request.*
 import io.ktor.utils.io.*
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.io.InputStreamReader
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import kotlinx.io.Buffer
+import kotlinx.io.asInputStream
 import kotlinx.io.readByteArray
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -24,11 +29,11 @@ internal data class CashImportUploadMetadata(val files: List<CashImportFileMetad
 
 internal data class CashImportPreviewRequest(val expectedRevision: Long, val previousPlanId: String?, val input: Map<String, Any?>, val timezoneName: String = "UTC")
 
-internal class CashImportWriteSetUpload(private val utf8: ByteArray, val requestDigest: String,
-    val baseLedgerSeq: String?, val rulesVersion: String?) {
-    val validatedText: String get() = utf8.toString(StandardCharsets.UTF_8)
-    val utf8Size: Int get() = utf8.size
-    fun openUtf8() = utf8.inputStream()
+internal class CashImportWriteSetUpload(val utf8Size: Int, val requestDigest: String,
+    val baseLedgerSeq: String?, val rulesVersion: String?,
+    private val input: () -> InputStream, private val text: () -> String) {
+    val validatedText: String get() = text()
+    fun openUtf8(): InputStream = input()
 }
 
 internal object CashImportProtocol {
@@ -48,13 +53,59 @@ internal object CashImportProtocol {
         strictCashJsonRequest(pythonJsonText(bytes)).value as? JsonObject ?: fail()
     } catch (_: CategoryFailure) { fail() }
 
-    fun writeSetInput(bytes: ByteArray): CashImportWriteSetUpload = try {
-        val decoded = strictCharacters(bytes)
-        val body = exactCashWriteSetJson(decoded) as? JsonObject ?: fail()
-        fun text(field: String) = (body[field] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        CashImportWriteSetUpload(bytes, cashWriteSetRequestBody(body, canonicalTree = false).digest,
-            text("base_ledger_seq"), text("rules_version"))
+    fun writeSetInput(bytes: ByteArray): CashImportWriteSetUpload =
+        writeSetInput(strictCharacters(bytes), bytes.size, { bytes.inputStream() }, { bytes.toString(StandardCharsets.UTF_8) })
+
+    private fun writeSetInput(characters: CharBuffer, size: Int,
+        input: () -> InputStream, text: () -> String): CashImportWriteSetUpload = try {
+        val body = exactCashWriteSetJson(characters) as? JsonObject ?: fail()
+        fun header(field: String) = (body[field] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        CashImportWriteSetUpload(size, cashWriteSetRequestBody(body, canonicalTree = false).digest,
+            header("base_ledger_seq"), header("rules_version"), input, text)
     } catch (_: CategoryFailure) { fail() }
+
+    private fun Buffer.openReadOnly(): InputStream {
+        val cursor = copy()
+        return object : FilterInputStream(cursor.asInputStream()) {
+            override fun close() {
+                try { super.close() } finally { cursor.clear() }
+            }
+        }
+    }
+
+    private fun writeSetInput(body: Buffer): CashImportWriteSetUpload {
+        val size = body.size.toInt()
+        val open = {
+            check(body.size == size.toLong())
+            body.openReadOnly()
+        }
+        val characters = open().use { strictCharacters(it, size) }
+        return writeSetInput(characters, size, open) { open().use { it.reader(StandardCharsets.UTF_8).readText() } }
+    }
+
+    suspend fun <T> withWriteSetInput(call: ApplicationCall, segmentedIdentity: Boolean,
+        consume: suspend (CashImportWriteSetUpload) -> T): T {
+        val encoding = call.request.headers[io.ktor.http.HttpHeaders.ContentEncoding]?.trim()?.lowercase()
+        if (!segmentedIdentity || encoding !in setOf(null, "", "identity")) {
+            return consume(jsonInput(call, allowGzip = true, validate = ::writeSetInput))
+        }
+        val declaredLength = call.request.headers[io.ktor.http.HttpHeaders.ContentLength]?.toLongOrNull()
+        return withSegmentedWriteSetInput(call.receiveChannel(), MAX_PLAN_INPUT_BYTES, declaredLength, consume)
+    }
+
+    internal suspend fun <T> withSegmentedWriteSetInput(channel: ByteReadChannel, limit: Int, declaredLength: Long? = null,
+        consume: suspend (CashImportWriteSetUpload) -> T): T {
+        require(limit >= 0)
+        val body = channel.readBuffer(limit.toLong() + 1)
+        try {
+            if (body.size > limit) fail("payload_too_large")
+            if (declaredLength != null && body.size != declaredLength) fail()
+            val upload = withContext(Dispatchers.IO) { writeSetInput(body) }
+            return consume(upload)
+        } finally {
+            body.clear()
+        }
+    }
 
     fun commitInput(text: String): Long = commitInput(text.encodeToByteArray())
     fun commitInput(bytes: ByteArray): Long {
@@ -87,9 +138,26 @@ internal object CashImportProtocol {
 
     private fun strictText(bytes: ByteArray): String = strictCharacters(bytes).toString()
 
+    private fun utf8Decoder() = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+
     private fun strictCharacters(bytes: ByteArray): CharBuffer = try {
-        StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes))
+        utf8Decoder().decode(ByteBuffer.wrap(bytes))
+    } catch (_: CharacterCodingException) { fail() }
+
+    private fun strictCharacters(input: InputStream, size: Int): CharBuffer = try {
+        InputStreamReader(input, utf8Decoder()).use { reader ->
+            // UTF-8 produces at most one UTF-16 code unit per input byte, including surrogate pairs.
+            val output = CharArray(size)
+            var used = 0
+            while (used < output.size) {
+                val count = reader.read(output, used, output.size - used)
+                if (count < 0) break
+                used += count
+            }
+            check(reader.read() == -1)
+            CharBuffer.wrap(output, 0, used)
+        }
     } catch (_: CharacterCodingException) { fail() }
 
     private fun integer(value: JsonElement?, minimum: Long): Long? {

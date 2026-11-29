@@ -601,7 +601,7 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
         }
     }
     val router = routing {
-        cashImportWriteSetRoutes(cashImportConfirmations, receipts, requestPrincipalKey)
+        cashImportWriteSetRoutes(cashImportConfirmations, receipts, requestPrincipalKey, segmentedIdentity = !database.sqlite)
         ledgerReadRoutes(ledgerReads, requestPrincipalKey)
         cashPdfParseRoutes(pdfParses, services, requestPrincipalKey)
         cashXlsParseRoutes(xlsParses, services, requestPrincipalKey)

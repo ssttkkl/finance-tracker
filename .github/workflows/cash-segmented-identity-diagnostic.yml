@@ -1,0 +1,76 @@
+name: Cash write-set segmented identity diagnostic
+
+on:
+  push:
+    branches: [perf/maximum-confirm-segmented-ingress]
+
+permissions:
+  contents: read
+
+jobs:
+  segmented-identity:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_segmented_identity_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_segmented_identity_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_segmented_identity_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Compare both receive methods through Netty and PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/cash-segmented-identity"
+          mkdir -p "$report"
+          git rev-parse HEAD > "$report/source.txt"
+          lscpu | sed -n '/^Model name:/p' > "$report/cpu.txt"
+          kotlin_module=compose/backend/src/main/kotlin/com/finance/tracker/backend/FinanceModule.kt
+          trap 'git restore --source=HEAD -- "$kotlin_module"' EXIT
+          for arm in contiguous segmented; do
+            if test "$arm" = contiguous; then
+              python3 - "$kotlin_module" <<'PY'
+          import sys
+          from pathlib import Path
+          module = Path(sys.argv[1])
+          source = module.read_text()
+          assert source.count("segmentedIdentity = !database.sqlite") == 1
+          module.write_text(source.replace("segmentedIdentity = !database.sqlite", "segmentedIdentity = false"))
+          PY
+            else
+              git restore --source=HEAD -- "$kotlin_module"
+            fi
+            export FT_PERF_SEGMENTED_HTTP_REPORT="$report/$arm.json"
+            (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
+              --tests '*postgresIdentityAcrossActualNettyFramesKeepsTheRawBodyAndOriginalReceipt[postgres]')
+            test -s "$FT_PERF_SEGMENTED_HTTP_REPORT"
+          done
+      - name: Verify strict and compressed request contracts
+        shell: bash
+        run: |
+          cd compose
+          ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
+            --tests '*CashWriteSetJsonInputTest.*' \
+            --tests '*CashImportTransportHttpTest.*[postgres]'
+      - name: Save scalar evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cash-segmented-identity
+          path: ${{ runner.temp }}/cash-segmented-identity
