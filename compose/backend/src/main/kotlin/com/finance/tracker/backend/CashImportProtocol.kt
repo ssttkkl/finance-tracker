@@ -24,9 +24,11 @@ internal data class CashImportUploadMetadata(val files: List<CashImportFileMetad
 
 internal data class CashImportPreviewRequest(val expectedRevision: Long, val previousPlanId: String?, val input: Map<String, Any?>, val timezoneName: String = "UTC")
 
-internal class CashImportWriteSetUpload(private val decoded: CharBuffer, val requestDigest: String,
+internal class CashImportWriteSetUpload(private val utf8: ByteArray, val requestDigest: String,
     val baseLedgerSeq: String?, val rulesVersion: String?) {
-    val validatedText: String get() = decoded.toString()
+    val validatedText: String get() = utf8.toString(StandardCharsets.UTF_8)
+    val utf8Size: Int get() = utf8.size
+    fun openUtf8() = utf8.inputStream()
 }
 
 internal object CashImportProtocol {
@@ -50,7 +52,7 @@ internal object CashImportProtocol {
         val decoded = strictCharacters(bytes)
         val body = exactCashWriteSetJson(decoded) as? JsonObject ?: fail()
         fun text(field: String) = (body[field] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        CashImportWriteSetUpload(decoded, cashWriteSetRequestBody(body, canonicalTree = false).digest,
+        CashImportWriteSetUpload(bytes, cashWriteSetRequestBody(body, canonicalTree = false).digest,
             text("base_ledger_seq"), text("rules_version"))
     } catch (_: CategoryFailure) { fail() }
 

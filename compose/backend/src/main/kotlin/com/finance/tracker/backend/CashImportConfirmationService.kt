@@ -57,13 +57,12 @@ internal class CashImportConfirmationService(
             ?: throw CashWriteSetSubmissionFailure("write_set_payload_invalid", listOf(field))
         val base = text(input.baseLedgerSeq, "base_ledger_seq", 24)
         val rules = text(input.rulesVersion, "rules_version", 128)
-        val stored = input.validatedText
         return database.writeNonblocking(lockTimeoutMillis = 250) { c ->
             val grant = reads.importGrant(c, token, workspace)
             val id = CashImportOperationKey(workspace, grant.user, key)
             reads.requireCashImportMembership(c, grant.user, workspace, shared = true)
             replay(c, id)?.let { return@writeNonblocking it }
-            repository(c).insert(id, grant, digest, base, rules, stored, nowMillis())
+            repository(c).insert(id, grant, digest, base, rules, input, nowMillis())
             checkNotNull(replay(c, id))
         }
     }
