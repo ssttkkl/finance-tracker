@@ -1,0 +1,79 @@
+name: Ordinary category snapshot reachability diagnostic
+on:
+  push:
+    branches: [perf/diagnose-category-snapshot-retention]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  category:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v4
+        with:
+          name: integrated-ordinary-shared-executables
+          path: ${{ runner.temp }}/sealed
+          run-id: 46294305732
+          github-token: ${{ github.token }}
+      - name: Verify and stage the archived executables
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/sealed"
+          grep '^e8ac909a' "$bundle/environment.txt"
+          (cd "$bundle"; sha256sum -c SHA256SUMS)
+          tar -xzf "$bundle/executables.tar.gz"
+          bench=compose/client-operations/perf/build/benchmark
+          node compose/client-operations/perf/diagnosis/stage-category-snapshot-retention.mjs "$bench"
+          for module in "$bench"/*.mjs; do
+            node --check "$module"
+          done
+      - name: Record the validated full load and the directory output
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset NODE_OPTIONS FT_PERF_DIAGNOSTIC FT_PERF_WARMUPS FT_PERF_SAMPLES
+          bench=compose/client-operations/perf/build/benchmark
+          diagnosis=compose/client-operations/perf/diagnosis
+          artifacts="$RUNNER_TEMP/category-retention"
+          private=$(mktemp -d "$RUNNER_TEMP/category-private-XXXXXXXX")
+          export FT_PERF_SELECT=category.directory
+          for rows in 512 3000; do
+            export FT_CATEGORY_DIAGNOSTIC_ROWS="$rows"
+            for mode in normal timeline graph; do
+              export FT_CATEGORY_DIAGNOSTIC_MODE="$mode"
+              export FT_PERF_ARTIFACTS="$artifacts/$rows-$mode"
+              export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+              export FT_CATEGORY_DIAGNOSTIC_TRACE="$FT_PERF_ARTIFACTS/phases.jsonl"
+              export FT_CATEGORY_DIAGNOSTIC_PRIVATE_HEAP="$private/$rows.heapsnapshot"
+              mkdir -p "$FT_PERF_ARTIFACTS"
+              if [[ "$mode" == normal ]]; then
+                node "$bench/operations-benchmarks.mjs" > "$private/$rows-$mode.log" 2>&1
+              else
+                node --import "./$bench/category-snapshot-retention.mjs" "$bench/operations-benchmarks.mjs" > "$private/$rows-$mode.log" 2>&1
+              fi
+              if [[ "$mode" == graph ]]; then
+                node "$diagnosis/category-retention-graph.mjs" "$FT_CATEGORY_DIAGNOSTIC_PRIVATE_HEAP" "$rows" "$FT_PERF_ARTIFACTS/graph-summary.json"
+                unlink "$FT_CATEGORY_DIAGNOSTIC_PRIVATE_HEAP"
+              fi
+            done
+          done
+      - name: Keep only aggregate values and synthetic measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ordinary-category-snapshot-retention
+          path: ${{ runner.temp }}/category-retention
+          if-no-files-found: warn
+          retention-days: 14
