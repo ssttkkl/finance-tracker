@@ -25,6 +25,7 @@ test('preparation rechecks the exact committed capture in the current transactio
     try {
         const original = store.writePreparedCapture(slot, text);
         assert.equal(store.matchesPreparedCapture(slot, original), true);
+        assert.equal(store.matchesPreparedCapture(slot, { ...original, bytes: 8 * 1024 * 1024 }), false);
         assert.equal(store.matchesPreparedCapture(slot + '.unrelated', original), false);
         store.releaseImportRead();
         assert.equal(store.matchesPreparedCapture(slot, original), false);
@@ -51,6 +52,13 @@ test('preparation rechecks the exact committed capture in the current transactio
         assert.equal(store.matchesPreparedCapture(slot, original), false);
         assert.equal(store.read(slot), text);
         assert.equal(store.writePreparedCapture(slot, '中'.repeat(2 * 1024 * 1024 + 1)), null);
+        const unpaired = '{"file":"\ud800","source":"账户😀","open":{"value":"\udc00"}}';
+        assert.equal(store.writePreparedCapture(slot, unpaired), null);
+        assert.equal(store.read(slot), unpaired.toWellFormed());
+        const escaped = String.raw`{"file":"\ud800","source":"账户😀","open":{"value":"\udc00"}}`;
+        const escapedWrite = store.writePreparedCapture(slot, escaped);
+        assert.equal(store.matchesPreparedCapture(slot, escapedWrite), true);
+        assert.equal(store.read(slot), escaped);
     } finally { store.close(false); }
 });
 

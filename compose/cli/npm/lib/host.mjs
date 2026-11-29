@@ -482,6 +482,7 @@ function importWorksets(server, root) {
     };
 }
 
+const preparationCaptureMax = 6 * 1024 * 1024 + 28;
 const diagnosticBlockMax = 1024 * 1024 + 28;
 
 function updateStateCiphertextDigest(digest, wrapped, payload) {
@@ -709,7 +710,7 @@ export function openStore(origin, createKey) {
             },
             writePreparedCapture(slot, text) {
                 const bytes = Buffer.byteLength(text) + 28;
-                if (bytes > 6 * 1024 * 1024 + 28) {
+                if (bytes > preparationCaptureMax || !text.isWellFormed()) {
                     writeState(slot, (key, aad) => sealStateText(key, aad, text));
                     return null;
                 }
@@ -717,7 +718,8 @@ export function openStore(origin, createKey) {
                 return { bytes, digest, stamp: stateStamp(slot) };
             },
             matchesPreparedCapture(slot, written) {
-                if (!database.isTransaction) return false;
+                if (!database.isTransaction || !Number.isSafeInteger(written?.bytes) ||
+                    written.bytes < 28 || written.bytes > preparationCaptureMax) return false;
                 const row = database.prepare(
                     'SELECT wrapped_key, payload FROM client_state WHERE server = ? AND slot = ? ' +
                     'AND length(wrapped_key) = 60 AND length(payload) = ?',
