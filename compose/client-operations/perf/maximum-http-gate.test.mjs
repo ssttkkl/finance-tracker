@@ -99,7 +99,10 @@ test('committed checkpoint replays require ordered exact decoded health and keep
             v2:{seq:'2',epochHash:'b'.repeat(64)},v3:{seq:'3',epochHash:'c'.repeat(64)}};
         const fences = isolated ? ['v2','original','v3','original'].map(next=>
             ({next,workerPid:12,ktorPid:10,port:20000,ms:80})) : [];
-        const polls = isolated ? [{version:'v2',count:3},{version:'v3',count:2}] : [];
+        const polls = isolated ? [
+            {version:'v2',workerPid:12,windowCount:3,afterCount:0,waitMs:0},
+            {version:'v3',workerPid:12,windowCount:0,afterCount:1,waitMs:81},
+        ] : [];
         return {
             fixture:{}, checks:{completed:true,controls:{recovered:true,cancelled:true}},
             ledgerReplay:{identity,fences,polls},
@@ -127,6 +130,13 @@ test('committed checkpoint replays require ordered exact decoded health and keep
     assert.equal(initial.ok,false);
     assert.ok(initial.errors.some(error=>error.includes('peakServiceBytes 678723584 exceeds 536870912')));
     assert.ok(!initial.errors.some(error=>error.includes('mismatched ordered decoded page identity')));
+    assert.ok(!initial.errors.includes('Missing same-process replay fence or worker poll evidence'));
+    replay.ledgerReplay.polls[1].afterCount = 0;
+    assert.ok(exact().errors.includes('Missing same-process replay fence or worker poll evidence'));
+    replay.ledgerReplay.polls[1].afterCount = 1;
+    replay.ledgerReplay.polls[1].workerPid = 13;
+    assert.ok(exact().errors.includes('Missing same-process replay fence or worker poll evidence'));
+    replay.ledgerReplay.polls[1].workerPid = 12;
     replay.requestReports[1].requests[0].responseSha256 = 'd'.repeat(64);
     const corrupted = exact();
     assert.ok(corrupted.errors.includes('refreshed-snapshot: mismatched ordered decoded page identity'));
