@@ -42,7 +42,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends qpdf time postgresql-client
       - uses: actions/download-artifact@v4
         with:
-          name: wechat-preparation
+          name: lowercase-preparation
           run-id: 46311743472
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/sealed-prepare
