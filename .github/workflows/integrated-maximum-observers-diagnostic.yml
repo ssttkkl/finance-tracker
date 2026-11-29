@@ -1,0 +1,140 @@
+name: Integrated one-replica maximum performance evidence
+on:
+  push:
+    branches: [perf/verify-integrated-maximum-with-observers]
+permissions:
+  contents: read
+jobs:
+  maximum:
+    name: Maximum cash import, one absolute run
+    runs-on: ubuntu-26.04
+    timeout-minutes: 55
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PRODUCT_REVISION: '1bed3f54e6a00ed9ef9a5b95e0b145e8373c0013'
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Verify the exact integrated product and gate source
+        run: |
+          product="$(git rev-parse "$FT_PERF_PRODUCT_REVISION")"
+          [[ "$product" == "$FT_PERF_PRODUCT_REVISION" ]]
+          git diff --exit-code "$product" -- compose openspec \
+            ':(exclude)compose/client-operations/perf/large-bench.mjs' \
+            ':(exclude)compose/client-operations/perf/large-measure.mjs' \
+            ':(exclude)compose/client-operations/perf/large-measure.test.mjs' \
+            ':(exclude)compose/client-operations/perf/large-support.mjs' \
+            ':(exclude)compose/client-operations/perf/service-memory.mjs' \
+            ':(exclude)compose/client-operations/perf/service-residency.mjs' \
+            ':(exclude)compose/client-operations/perf/service-residency.test.mjs'
+          printf 'Product %s\nDiagnostic observers %s\nDiagnostic workflow %s\n' "$product" '1618e595' "$(git rev-parse HEAD)"
+      - name: Install synthetic fixture and measurement tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf postgresql-client time
+      - name: Allocate isolated Linux memory accounting
+        run: |
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-perf-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
+      - name: Verify subprocess failure handling
+        run: node --test compose/client-operations/perf/{large-measure,maximum-http-gate,payload-shape,request-gate,request-observation,service-memory,service-residency}.test.mjs
+      - name: Run permanent request grammar and HTTP tests in a separate PostgreSQL database
+        shell: bash
+        run: |
+          psql -Xq "$FT_PERF_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_maximum_transport_contract_test'
+          export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/postgres}/ft_maximum_transport_contract_test"
+          cd compose
+          ./gradlew :backend:test --tests '*CashImportTransportHttpTest*' --tests '*CashWriteSetJsonInputTest*' --no-configuration-cache
+          python3 - <<'PYREPORT'
+          import glob, xml.etree.ElementTree as ET
+          reports = {path.split('.')[-2]: ET.parse(path).getroot() for path in glob.glob('backend/build/test-results/test/TEST-*.xml')}
+          transport = [t for t in reports['CashImportTransportHttpTest'].findall('testcase') if '[postgres]' in t.attrib['name']]
+          assert transport and all(t.find('skipped') is None and t.find('failure') is None for t in transport)
+          grammar = reports['CashWriteSetJsonInputTest']
+          assert int(grammar.get('tests')) > 0 and grammar.get('skipped') == grammar.get('failures') == '0'
+          print(f'{len(transport)} real PostgreSQL HTTP contracts and {grammar.get("tests")} grammar contracts passed')
+          PYREPORT
+          find backend/build/classes/kotlin/main -type f -name "*.class" -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/backend-main-classes.sha256"
+          ./gradlew --stop
+      - name: Measure synthetic 19-file import and cold readback
+        id: absolute
+        env:
+          FT_PERF_REPLICA: '1'
+          FT_PERF_SERVICE_RESIDENCY: '1'
+          FT_PERF_NODE_PHASE_MEMORY: '1'
+        run: |
+          unset FT_PERF_BASE_SHA
+          node compose/client-operations/perf/run-gate.mjs maximum "$RUNNER_TEMP/client-operations-performance"
+      - name: Verify the reused backend classpath after packaging
+        if: always() && steps.absolute.outcome != 'skipped'
+        working-directory: compose
+        run: |
+          sha256sum -c "$RUNNER_TEMP/backend-main-classes.sha256" --quiet
+          python3 - <<'PYJAR'
+          import glob, hashlib, os, pathlib, zipfile
+          paths = glob.glob('backend/build/install/backend/lib/*.jar')
+          candidates = []
+          for path in paths:
+              with zipfile.ZipFile(path) as jar:
+                  if 'com/finance/tracker/backend/MainKt.class' in jar.namelist():
+                      candidates.append(path)
+          actual, = candidates
+          baseline = pathlib.Path(os.environ['RUNNER_TEMP'], 'backend-main-classes.sha256').read_text().splitlines()
+          assert baseline
+          classpath = pathlib.Path('backend/build/performance/replay-classpath').read_text().strip().split(os.pathsep)
+          folders = [pathlib.Path(p) for p in classpath if pathlib.Path(p).is_dir()]
+          main, = [p for p in folders if (p/'com/finance/tracker/backend/MainKt.class').is_file()]
+          replay, = [p for p in folders if (p/'com/finance/tracker/backend/PerformanceReplayServerKt.class').is_file()]
+          assert main.resolve() == pathlib.Path('backend/build/classes/kotlin/main').resolve()
+          assert replay.resolve() != main.resolve()
+          with zipfile.ZipFile(actual) as jar:
+              for line in baseline:
+                  sha, name = line.split(maxsplit=1)
+                  relative = name.removeprefix('backend/build/classes/kotlin/main/')
+                  assert hashlib.sha256(jar.read(relative)).hexdigest() == sha, relative
+                  assert hashlib.sha256((main/relative).read_bytes()).hexdigest() == sha, relative
+          print(f'{len(baseline)} PostgreSQL-tested Kotlin classes match {actual} and the isolated classpath')
+          PYJAR
+          cp "$RUNNER_TEMP/backend-main-classes.sha256" "$RUNNER_TEMP/client-operations-performance/backend-main-classes.sha256"
+      - name: Preserve permanent contract reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integrated-http-transport-contracts
+          path: compose/backend/build/test-results/test
+          if-no-files-found: warn
+      - name: Upload maximum measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integrated-maximum-performance
+          path: ${{ runner.temp }}/client-operations-performance
+          if-no-files-found: error
+          retention-days: 30
