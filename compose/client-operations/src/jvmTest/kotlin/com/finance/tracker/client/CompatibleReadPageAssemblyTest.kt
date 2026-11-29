@@ -205,7 +205,8 @@ class CompatibleReadPageAssemblyTest {
                         val section = sections[index]
                         val switchedOnLastPage = index == sections.lastIndex && mode.endsWith("after-switch")
                         if (switchedOnLastPage) {
-                            cache.binding = session.copy(session = session.session.copy(activeWorkspaceId = "other-workspace"))
+                            cache.binding = ClientStoredSession(session.token,
+                                session.session.copy(activeWorkspaceId = "other-workspace"))
                             if (mode == "malformed-final-page-after-switch") return@ClientHttp ClientHttpResponse(200, "{")
                         }
                         val data = if (switchedOnLastPage) listOf(JsonPrimitive(false))
