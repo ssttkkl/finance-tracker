@@ -1,7 +1,7 @@
 CREATE TEMP TABLE plan_input ON COMMIT DROP AS
 SELECT g, nextval('cash_transactions_id_seq') AS id, ?::varchar AS workspace, ?::bigint AS account,
        CASE WHEN g <= ?::integer AND g % 2 = 1 THEN 'ccb_debit' ELSE 'alipay' END AS source,
-       (1000000000000 + g)::text AS record
+       (1000000000000 + ?::bigint + g)::text AS record
 FROM generate_series(1, ?::integer) AS g
 ORDER BY g
 ;

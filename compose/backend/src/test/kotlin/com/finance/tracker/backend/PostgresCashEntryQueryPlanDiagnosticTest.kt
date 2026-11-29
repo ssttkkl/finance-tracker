@@ -72,6 +72,8 @@ internal class CashEntryPlanCapture {
             val name = when {
                 normalized.startsWith("with recursive") && has("confirmedClosure") -> "$related.closure"
                 has("graphRowsForTransactions") -> "$related.graph_rows"
+                has("readWorkspaceParentsForClosure") -> "$related.scope_parents"
+                has("ownsPostgresLedgerChangeHead") -> "$related.head"
                 has("readCashFactRows") -> "$related.parents"
                 has("cashSourceOrderKeys") -> "$related.ordering_keys"
                 has("forTransactions") -> "$related.entry_read"
@@ -100,7 +102,8 @@ internal class CashEntryPlanCapture {
                 } finally {
                     timings.positions += System.nanoTime() - start
                 }
-                if (name in plannedQueries || stage.startsWith("fixed_point/") && name.endsWith(".closure")) {
+                if (name in plannedQueries || stage.startsWith("fixed_point/") && name.endsWith(".closure") ||
+                stage.startsWith("outer_scope/full_") && (name.endsWith(".closure") || name.endsWith(".scope_parents"))) {
                     val candidate = Query(sql, bindings.values.toList(), timings.positions.size)
                     if (timings.first == null) timings.first = candidate
                     timings.last = candidate
@@ -338,7 +341,8 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
             val reader = CashRelationReadRepository(CashSqlContext(c, "target", false))
             val stage = "fixed_point/$name"
             val (result, wall) = capture.measure(stage) {
-                if (fixedPoint) reader.readConfirmedImportContext(input) else reader.readContext(input)
+                if (fixedPoint) reader.withConfirmedImportClosure(emptySet(), 0) { _, readContext -> readContext(input) }
+                else reader.readContext(input)
             }
             fun statements(suffix: String) = capture.observations.entries
                 .filter { (key, _) -> key.startsWith("$stage/") && key.endsWith(suffix) }
@@ -377,8 +381,8 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
             fun projection(name: String, afterWrite: Boolean, expectedRelatedQueries: Int): CashProjectionSources {
                 val stage = "fixed_point/$name"
                 val (sources, wall) = capture.measure(stage) {
-                    val initial = repository.confirmedTransactionClosure(closed)
-                    if (afterWrite) repository.readConfirmedImportSources(initial) else repository.readSourcesForFacts(initial)
+                    if (afterWrite) repository.readConfirmedImportSources(closed, previousParentCount = 512)
+                    else repository.readSourcesForFacts(repository.confirmedTransactionClosure(closed))
                 }
                 val counts = listOf("outer", "related").map { scope ->
                     capture.observations["$stage/$scope.closure"]?.positions?.size ?: 0
@@ -448,6 +452,143 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
         }
     }
 
+    @Test fun comparesWholeWorkspaceClosureAgainstOriginalAtMaximumParentScale() {
+        val output = System.getenv("FT_PERF_OUTER_PLAN_REPORT")
+        assumeTrue("Dedicated relation diagnostic invocation required", output != null)
+        val base = URI(checkNotNull(System.getenv("FT_TEST_POSTGRES_URL")))
+        check(base.host == "127.0.0.1" && base.path == "/ft_entry_plan_114_test")
+        val uri = URI(base.scheme, base.userInfo, base.host, base.port, "/ft_entry_outer_test", null, null)
+        val config = databaseConnectionConfig(mapOf("FT_DATABASE_URL" to uri.toString()))
+        val capture = CashEntryPlanCapture()
+        val database = Database(config.jdbcUrl, config.user, config.password, capture::wrap)
+        database.bootstrapSchema()
+        database.validateSchema()
+        createWorkspace(database, "control")
+        createWorkspace(database, "target")
+        val controlSize = 26000
+        val largestHistorySeeds = database.write { c ->
+            check(c.lockWorkspace(false, "control"))
+            val account = scalar(c, "SELECT id FROM accounts WHERE workspace_id='control'").toLong()
+            c.prepareStatement("""
+                INSERT INTO cash_transactions (
+                    workspace_id, account_id, occurred_at, amount, currency, created_at, record_type, record_subtype)
+                SELECT 'control', ?, '2026-01-20T02:00Z', -12.40, 'CNY', '2026-01-20T02:00Z', 'consumption', 'not_applicable'
+                FROM generate_series(1, ?)
+            """.trimIndent()).use {
+                it.setLong(1, account)
+                it.setInt(2, controlSize)
+                assertEquals(controlSize, it.executeUpdate())
+            }
+            query(c, "SELECT id FROM cash_transactions WHERE workspace_id='control' ORDER BY id LIMIT 510") { row ->
+                buildJsonObject { put("id", row.getLong(1)) }
+            }.mapTo(linkedSetOf()) { it.jsonObject.getValue("id").jsonPrimitive.long }
+        }
+        val report = linkedMapOf<String, JsonElement>()
+        fun persist() = Files.writeString(Path.of(requireNotNull(output)), JsonObject(report.toMap()).toString())
+        fun measure(c: Connection, name: String, seeds: Set<Long>, previous: Int?, expected: Set<Long>,
+            recursiveQueries: Int, scopeReads: Int, workspace: String = "target") {
+            val reader = CashRelationReadRepository(CashSqlContext(c, workspace, false))
+            val stage = "outer_scope/$name"
+            val (result, wall) = capture.measure(stage) {
+                if (previous == null) reader.confirmedClosure(seeds)
+                else reader.withConfirmedImportClosure(seeds, previous) { closure, _ -> closure }
+            }
+            assertEquals(expected.sorted(), result.toList())
+            fun queryTiming(suffix: String) = capture.observations["$stage/outer.$suffix"]?.positions.orEmpty()
+            val recursion = queryTiming("closure")
+            val narrow = queryTiming("scope_parents")
+            val proof = queryTiming("head")
+            report[name] = buildJsonObject {
+                put("seeds", seeds.size)
+                put("returned", result.size)
+                put("recursiveQueries", recursion.size)
+                put("scopeQueries", narrow.size)
+                put("scopeJdbcNanos", narrow.sum())
+                put("headQueries", proof.size)
+                put("wallNanos", wall)
+            }
+            persist()
+            assertEquals(recursiveQueries, recursion.size)
+            assertEquals(scopeReads, narrow.size)
+            if (scopeReads > 0) assertEquals(1, proof.size)
+        }
+        database.read { c ->
+            check(c.lockWorkspace(false, "control"))
+            c.markLedgerChanged("control")
+            guardedStatements(c)
+            measure(c, "large_history_small", largestHistorySeeds.take(2).toSet(), controlSize, largestHistorySeeds.take(2).toSet(), 1, 0, "control")
+            measure(c, "large_history_partial", largestHistorySeeds, controlSize, largestHistorySeeds, 2, 0, "control")
+        }
+        database.read { c ->
+            check(c.lockWorkspace(false, "target"))
+            c.markLedgerChanged("target")
+            val all = seed(c, "target", 12724, 2995, 386)
+            val requested = all + largestHistorySeeds.first() + Long.MAX_VALUE
+            guardedStatements(c)
+            report["controlSize"] = JsonPrimitive(controlSize)
+            report["beforePlanStatistics"] = statistics(c)
+            measure(c, "full_original", requested, null, all, 26, 0)
+            measure(c, "full_candidate", requested, 0, all, 0, 1)
+            report["plans"] = capture.plans(c) { it.startsWith("outer_scope/full_") }
+            persist()
+        }
+        val old = database.write { c ->
+            check(c.lockWorkspace(false, "target"))
+            seed(c, "target", 2, 1, 0).sorted()
+        }
+        database.read { c ->
+            check(c.lockWorkspace(false, "target"))
+            val absent = (Long.MAX_VALUE - 501..Long.MAX_VALUE).toSet()
+            val requested = old.toSet() + absent
+            measure(c, "unowned_head", requested, old.size, old.toSet(), 2, 0)
+            val mark = c.setSavepoint()
+            c.markLedgerChanged("target")
+            measure(c, "small_existing_scope", requested, old.size, old.toSet(), 0, 1)
+            c.rollback(mark)
+            c.releaseSavepoint(mark)
+            measure(c, "scope_after_rollback", requested, old.size, old.toSet(), 2, 0)
+        }
+        database.read { c ->
+            check(c.lockWorkspace(false, "target"))
+            c.markLedgerChanged("target")
+            val new = seed(c, "target", 510, 0, 0, recordOffset = 2)
+            assertEquals(1, c.jooq(false).update(CASH_TRANSACTIONS).set(CASH_TRANSACTIONS.DELETED_AT, deletionTime)
+                .where(CASH_TRANSACTIONS.ID.eq(old.last())).execute())
+            val all = new + old
+            measure(c, "includes_soft_deleted", all, old.size, all, 0, 1)
+            measure(c, "omits_other_endpoint", all - old.last(), old.size, all, 2, 1)
+            val stage = "outer_scope/combined"
+            val repository = CashRelationReadRepository(CashSqlContext(c, "target", false))
+            val (combined, _) = capture.measure(stage) {
+                repository.withConfirmedImportClosure(all, old.size) { closure, readContext -> readContext(closure) }
+            }
+            assertEquals(all, combined.transactionIds)
+            val heads = capture.observations.filterKeys { it.startsWith("$stage/") && it.endsWith(".head") }
+                .values.sumOf { it.positions.size }
+            assertEquals(1, heads)
+            assertTrue(capture.observations.keys.none { it.startsWith("$stage/") && it.endsWith(".closure") })
+            report["combinedHeadQueries"] = JsonPrimitive(heads)
+            val invalid = assertFailsWith<CashRelationFailure> {
+                CashRelationReadRepository(CashSqlContext(c, "target", false))
+                    .withConfirmedImportClosure(all + 0L, old.size) { closure, _ -> closure }
+            }
+            assertEquals("relation_data_invalid", invalid.code)
+            DriverManager.getConnection(config.jdbcUrl, config.user, config.password).use { concurrent ->
+                concurrent.createStatement().use { it.execute("SET lock_timeout = '250ms'") }
+                val rejected = assertFailsWith<org.postgresql.util.PSQLException> {
+                    concurrent.prepareStatement("UPDATE cash_transactions SET delete_reason='synthetic' WHERE id=?").use {
+                        it.setLong(1, old.first())
+                        it.executeUpdate()
+                    }
+                }
+                assertEquals("55P03", rejected.sqlState)
+                assertTrue(rejected.serverErrorMessage?.where?.contains("ledger_changes_barrier") == true)
+            }
+            report["blockedParentWriteInTrigger"] = JsonPrimitive(true)
+            persist()
+        }
+    }
+
     private fun guardedStatements(connection: Connection) {
         connection.createStatement().use { it.execute("SET LOCAL statement_timeout = '6s'") }
     }
@@ -493,11 +634,11 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
         deletionAccount(db, workspace)
     }
 
-    private fun seed(c: Connection, workspace: String, rows: Int, pairs: Int, additionalBindings: Int): Set<Long> {
+    private fun seed(c: Connection, workspace: String, rows: Int, pairs: Int, additionalBindings: Int, recordOffset: Int = 0): Set<Long> {
         require(workspace == "control" || workspace == "target")
         val account = scalar(c, "SELECT id FROM accounts WHERE workspace_id = '$workspace'").toLong()
         val args = listOf(
-            listOf(workspace, account, pairs * 2, rows),
+            listOf(workspace, account, pairs * 2, recordOffset, rows),
             emptyList(), emptyList(),
             listOf(requireNotNull(CashSourceScope.sourceTransactionScopeKey("alipay")), additionalBindings),
             listOf(pairs * 2),

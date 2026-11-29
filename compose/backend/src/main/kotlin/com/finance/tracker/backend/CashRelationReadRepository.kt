@@ -51,9 +51,11 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
         }
         return result.values.toList()
     }
-    fun confirmedClosure(ids:Set<Long>):Set<Long> {
+    fun confirmedClosure(ids: Set<Long>): Set<Long> = confirmedClosureOfSorted(checked(ids))
+
+    private fun confirmedClosureOfSorted(ids: List<Long>): Set<Long> {
         val result=sortedSetOf<Long>()
-        for(batch in checked(ids).chunked(cashRelationClosureBatchSize)) {
+        for(batch in ids.chunked(cashRelationClosureBatchSize)) {
             val seeds=batch.filter {it !in result};if(seeds.isEmpty()) continue
             val reached = DSL.table(DSL.name("current_relation_closure")).`as`("reached")
             val node = DSL.field(DSL.name("reached", "node"), Long::class.java)
@@ -102,11 +104,25 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
         for(row in relations) if(row.active && row.state=="draft") {if(row.primary in ids) pending+=row.primary;row.secondary?.takeIf {it in ids}?.let(pending::add)}
     }
     fun readContext(ids: Set<Long>, decisionGroups: List<String> = emptyList()): CashRelationSqlContext =
-        readContext(ids, decisionGroups, afterImportWrite = false)
+        readContext(ids, decisionGroups, importWriteFence = null)
 
-    fun readConfirmedImportContext(ids: Set<Long>): CashRelationSqlContext {
+    fun <T> withConfirmedImportClosure(ids: Set<Long>, previousParentCount: Int,
+        read: (Set<Long>, (Set<Long>) -> CashRelationSqlContext) -> T): T {
         context.requireTransactionStamp()
-        return readContext(ids, emptyList(), afterImportWrite = true)
+        val sorted = checked(ids)
+        val fence = lazy(LazyThreadSafetyMode.NONE) { !context.sqlite && ownsPostgresLedgerChangeHead() }
+        val fullScope = if (sorted.size > cashRelationClosureBatchSize &&
+            previousParentCount <= cashRelationClosureBatchSize && fence.value) readWorkspaceParentsForClosure(ids) else null
+        val closure = fullScope ?: confirmedClosureOfSorted(sorted)
+        return read(closure) { seeds -> readContext(seeds, emptyList(), importWriteFence = fence) }
+    }
+
+    private fun readWorkspaceParentsForClosure(seeds: Set<Long>): Set<Long>? {
+        val parent = CASH_TRANSACTIONS
+        // Include soft-deleted parents. The composite foreign keys keep both edge endpoints in this scope.
+        val stored = sql.select(parent.ID).from(parent).where(parent.WORKSPACE_ID.eq(workspace))
+            .limit(seeds.size + 1L).fetch { it.value1()!! }
+        return if (stored.size <= seeds.size && stored.all(seeds::contains)) stored.toSortedSet() else null
     }
 
     private fun ownsPostgresLedgerChangeHead(): Boolean {
@@ -117,7 +133,7 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
             .and(head.INVALIDATED_XID.eq(xid)))
     }
 
-    private fun readContext(ids: Set<Long>, decisionGroups: List<String>, afterImportWrite: Boolean): CashRelationSqlContext {
+    private fun readContext(ids: Set<Long>, decisionGroups: List<String>, importWriteFence: Lazy<Boolean>?): CashRelationSqlContext {
         context.requireActive();checked(ids)
         val groups=decisionGroups.distinct().sortedWith(cashRelationStringOrder)
         if(groups.any {it.codePointCount(0,it.length) !in 1..128}) relationFailure("relation_data_invalid")
@@ -129,8 +145,7 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
         fun parentsFor(ids:Set<Long>)=ids.sorted().chunked(500).flatMap {readCashFactRows(context,it.toSet(),liveOnly=false,forContext=true)}.associateBy {it.id}
         val parents=parentsFor(wanted).toMutableMap()
         if(wanted!=parents.keys) relationFailure("relation_endpoint_incomplete")
-        val fixedPointRows = if (afterImportWrite && !context.sqlite && wanted.size > cashRelationClosureBatchSize &&
-            ownsPostgresLedgerChangeHead()) {
+        val fixedPointRows = if (wanted.size > cashRelationClosureBatchSize && importWriteFence?.value == true) {
             graphRowsForTransactions(wanted).takeIf { incident ->
                 incident.none { row ->
                     row.active && row.state == "confirmed" &&

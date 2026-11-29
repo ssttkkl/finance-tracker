@@ -1,8 +1,8 @@
-name: Cash import postwrite relation closure proof
+name: Cash import complete workspace closure proof
 
 on:
   push:
-    branches: [perf/maximum-confirm-read-context-fixed-point]
+    branches: [perf/maximum-confirm-outer-fixed-point]
 
 permissions:
   contents: read
@@ -28,13 +28,12 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-          fetch-depth: 18
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - name: Compare authenticated imports and verify the PostgreSQL write fence
+      - name: Compare the original closure and a bounded parent read
         shell: bash
         run: |
           set -euo pipefail
@@ -46,28 +45,13 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends postgresql-client
           fi
-          for db_name in ft_entry_fixed_original_test ft_entry_fixed_scope_test; do
-            psql -Xq "$FT_TEST_POSTGRES_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db_name"
-          done
-          source_file=compose/backend/src/main/kotlin/com/finance/tracker/backend/CashImportWriteSetSubmissionService.kt
-          git rev-parse "40d47649:$source_file" > "$report/original-entry-source.txt"
-          git show "40d47649:$source_file" > "$source_file"
-          report_windows='*CashImportWriteSetSubmissionTest.postgresMeasuresConfirmedImportAfterWritingAcrossTheRelationBatchBoundary*'
+          psql -Xq "$FT_TEST_POSTGRES_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE ft_entry_outer_test"
           cd compose
-          FT_TEST_POSTGRES_URL="${FT_TEST_POSTGRES_URL%/*}/ft_entry_fixed_original_test" \
-            FT_PERF_FIXED_POINT_SUBMISSION="$report/original.json" \
-            ./gradlew --no-configuration-cache --max-workers=2 :backend:test --tests "$report_windows"
-          git -C .. restore -- "$source_file"
-          FT_PERF_FIXED_POINT_SUBMISSION="$report/candidate.json" FT_PERF_ENTRY_PLAN_REPORT="$report/contracts.json" \
+          FT_PERF_OUTER_PLAN_REPORT="$report/outer.json" \
             ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
-            --tests "$report_windows" \
-            --tests '*PostgresCashEntryQueryPlanDiagnosticTest.onlyOwnedPostgresPostwriteContextCanReuseItsFullIncidentRows' \
-            --tests '*CashImportWriteSetSourcesTest.refundsIncludeTheOldConfirmedClosureAndRejectCombinedOverconsumption*' \
-            --tests '*CashImportWriteSetSubmissionTest.concurrentSameKeyReturnsOneReceiptAndDifferentKeysRejectStaleBase*' \
-            --tests '*CashImportWriteSetSubmissionTest.failureAfterPermanentReceiptInsertRollsBackEverything*'
-          jq -S 'del(.entriesNanos,.totalNanos,.relationsNanos)' "$report/original.json" >"$report/original.outcome"
-          jq -S 'del(.entriesNanos,.totalNanos,.relationsNanos)' "$report/candidate.json" >"$report/candidate.outcome"
-          cmp "$report/original.outcome" "$report/candidate.outcome"
+            --tests '*PostgresCashEntryQueryPlanDiagnosticTest.comparesWholeWorkspaceClosureAgainstOriginalAtMaximumParentScale' \
+            --tests '*CashImportWriteSetSubmissionTest.postgresConfirmedImportPreservesGroupsAcrossTheRelationBatchBoundary*'
+          test -s "$report/outer.json"
       - name: Save scalar data and allowlisted plan node metrics
         if: always()
         uses: actions/upload-artifact@v4
