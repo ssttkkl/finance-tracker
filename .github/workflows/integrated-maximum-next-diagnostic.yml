@@ -1,0 +1,118 @@
+name: Integrated one-replica maximum performance evidence
+on:
+  push:
+    branches: [perf/verify-integrated-maximum-next]
+permissions:
+  contents: read
+jobs:
+  maximum:
+    name: Maximum cash import, one absolute run
+    runs-on: ubuntu-26.04
+    timeout-minutes: 55
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Verify the exact integrated product and gate source
+        run: |
+          product=$(git rev-parse HEAD^)
+          git diff --exit-code "$product" -- compose openspec \
+            ':(exclude)compose/client-operations/perf/diagnosis/measure-maximum-transaction-fetch-windows.mjs'
+          printf 'Product %s\nDiagnostic workflow %s\n' "$(git rev-parse "$product")" "$(git rev-parse HEAD)"
+      - name: Install synthetic fixture and measurement tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf postgresql-client time
+      - name: Allocate isolated Linux memory accounting
+        run: |
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-perf-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
+      - name: Verify subprocess failure handling
+        run: node --test compose/client-operations/perf/{large-measure,maximum-http-gate,payload-shape,request-gate,request-observation,service-memory}.test.mjs
+      - name: Verify shared source occurrence key ordering on JVM and Kotlin JS
+        working-directory: compose
+        run: |
+          ./gradlew :business-domain:jvmTest --tests '*SourceOccurrenceTest' \
+            :business-domain:jsNodeTest --no-configuration-cache
+          ./gradlew --stop
+      - name: Measure synthetic 19-file import and cold readback
+        id: absolute
+        env:
+          FT_PERF_REPLICA: '1'
+        run: |
+          unset FT_PERF_BASE_SHA
+          node compose/client-operations/perf/run-gate.mjs maximum "$RUNNER_TEMP/client-operations-performance"
+      - name: Attribute the original transaction page windows after both arms
+        if: always() && steps.absolute.outcome != 'skipped'
+        continue-on-error: true
+        run: node compose/client-operations/perf/diagnosis/measure-maximum-transaction-fetch-windows.mjs "$RUNNER_TEMP/client-operations-performance"
+      - name: Run the sustained PostgreSQL closure contract in a separate test database
+        if: always() && steps.absolute.outcome != 'skipped'
+        shell: bash
+        run: |
+          psql -Xq "$FT_PERF_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_maximum_closure_contract_test'
+          export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/postgres}/ft_maximum_closure_contract_test"
+          cd compose
+          ./gradlew :backend:test --tests '*CashImportWriteSetSubmissionTest.postgresConfirmedImportPreservesGroupsAcrossTheRelationBatchBoundary*' --no-configuration-cache
+      - name: Preserve the sustained PostgreSQL closure contract reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sustained-postgresql-closure-contract
+          path: compose/backend/build/test-results/test
+          if-no-files-found: warn
+      - name: Run the separate wide-fragment protocol contract after the measurement
+        if: always() && steps.absolute.outcome != 'skipped'
+        shell: bash
+        run: |
+          git cat-file -e '457a43c5^{commit}'
+          git cat-file -e 'd601e3d7^{commit}'
+          product=$(git rev-parse HEAD^)
+          proof="$RUNNER_TEMP/fragment-contract"
+          git worktree add --detach "$proof" "$product"
+          git -C "$proof" cherry-pick --no-commit 457a43c5 d601e3d7
+          cd "$proof/compose"
+          ./gradlew :backend:test --tests '*CompatibleReadPageProtocolTest' --no-configuration-cache
+      - name: Preserve the separate wide-fragment test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: separate-wide-fragment-contract
+          path: ${{ runner.temp }}/fragment-contract/compose/backend/build/test-results/test
+          if-no-files-found: warn
+      - name: Upload maximum measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integrated-maximum-performance
+          path: ${{ runner.temp }}/client-operations-performance
+          if-no-files-found: error
+          retention-days: 30
