@@ -74,6 +74,7 @@ private data class PendingNewCashSource(
     val row: CashTransactionWriteDto,
     val values: Map<String, Any?>,
     val parentFields: Map<Field<*>, Any?>,
+    val componentRows: List<Pair<Long, Map<Field<*>, Any?>>>,
 )
 
 private const val newSourceBatchParents = 64
@@ -116,8 +117,12 @@ internal fun saveCashImportWriteSetSources(context: CashSqlContext, changes: Cas
             if (pending.size == 1) longArrayOf(writer.insertParent(pending.single().parentFields))
             else batch.insert(CASH_TRANSACTIONS, pending.map { it.parentFields })
         }
-        val partRows = pending.flatMapIndexed { index, item -> writer.newComponentRows(ids[index], item.values)
-            .map { (ordinal, fields) -> (ids[index] to ordinal) to fields } }
+        val partRows = pending.flatMapIndexed { index, item ->
+            val parent = ids[index]
+            item.componentRows.map { (ordinal, fields) ->
+                (parent to ordinal) to (fields + (CASH_TRANSACTION_COMPONENTS.CASH_TRANSACTION_ID to parent))
+            }
+        }
         val partIds = timing.time(CashImportSourceTiming.Phase.COMPONENT_WRITER) {
             batch.insert(CASH_TRANSACTION_COMPONENTS, partRows.map { it.second })
         }
@@ -190,7 +195,11 @@ internal fun saveCashImportWriteSetSources(context: CashSqlContext, changes: Cas
             if (weight <= newSourceBatchBytes && row.components.size <= newSourceBatchComponents) {
                 if (pending.size == newSourceBatchParents || pendingBytes + weight > newSourceBatchBytes ||
                     pendingComponents + row.components.size > newSourceBatchComponents) flush()
-                pending += PendingNewCashSource(row, values, fields)
+                val componentRows = try { writer.prepareNewComponentRows(values) } catch (failure: Exception) {
+                    flush()
+                    throw failure
+                }
+                pending += PendingNewCashSource(row, values, fields, componentRows)
                 pendingBytes += weight
                 pendingComponents += row.components.size
                 continue

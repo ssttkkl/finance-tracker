@@ -35,15 +35,7 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '26.13.1'
-          package-manager-cache: false
-      - uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/binding-build
-          key: binding-write-50120151-ubuntu26-x64-jdk21-node26.13.1-v1
-      - name: Reproduce the first partial write on the row-by-row PostgreSQL writer
+      - name: Reproduce the changed creation time order in the first batch writer
         shell: bash
         run: |
           set -euo pipefail
@@ -53,22 +45,25 @@ jobs:
           writer=compose/backend/src/main/kotlin/com/finance/tracker/backend
           restore() { git restore --source=HEAD -- "$writer/CashImportWriteSetSources.kt" "$writer/CashRecordValueWriter.kt"; }
           trap restore EXIT
-          git restore --source=90017237 -- "$writer/CashImportWriteSetSources.kt" "$writer/CashRecordValueWriter.kt"
+          git restore --source=bcbb1ce005bbea357c2335968cd93a4949f40908 -- "$writer/CashImportWriteSetSources.kt" "$writer/CashRecordValueWriter.kt"
           result=0
           (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
-            --tests '*postgresSecondParentGroupRollsBackAndRetainsOriginalKey[postgres]' \
-            --tests '*postgresSecondComponentGroupRollsBackAndRetainsOriginalKey[postgres]') || result=$?
+            --tests '*postgresFreshSourcesCaptureParentAndComponentCreationTimesInOriginalOrder[postgres]') || result=$?
           test "$result" != 0
-          python3 - "$report/row-by-row.json" <<'PY'
+          python3 - "$report/clock-before.json" <<'PY'
           import glob, json, sys, xml.etree.ElementTree as ET
           failures = [x for path in glob.glob("compose/backend/build/test-results/test/TEST-*.xml")
                       for x in ET.parse(path).iter("failure")]
-          assert len(failures) == 2
-          assert all("expected:<65> but was:<2>" in x.get("message", "") for x in failures)
-          with open(sys.argv[1], "w") as out:
-              json.dump({"expectedInTransactionRows": 65, "rowByRow": 2, "cases": len(failures)}, out)
+          assert len(failures) == 1
+          seconds = lambda positions: ", ".join(f"2026-08-12T00:00:0{i}Z" for i in positions)
+          expected = [0, 1, 2, 3, 4]
+          actual = [0, 2, 3, 1, 4]
+          message = failures[0].get("message", "")
+          assert f"expected:<[{seconds(expected)}]> but was:<[{seconds(actual)}]>" in message
+          with open(sys.argv[1], "w") as report:
+              json.dump({"expectedOffsetsSeconds": expected, "actualOffsetsSeconds": actual}, report)
           PY
-      - name: Verify parent and component storage and confirmation on PostgreSQL 17
+      - name: Verify corrected timestamp capture and all affected PostgreSQL contracts
         shell: bash
         run: |
           set -euo pipefail
@@ -77,6 +72,7 @@ jobs:
           result=0
           ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
             --tests '*CashImportWriteSetSourcesTest.*[postgres]' \
+            --tests '*CashImportWriteSetSourceIdentitiesTest.*[postgres]' \
             --tests '*CashImportWriteSetHttpTest.*[postgres]' \
             --tests '*CashImportTransportHttpTest.*[postgres]' || result=$?
           python3 - "$report/contracts.json" <<'PY'
@@ -87,38 +83,13 @@ jobs:
           } for path in glob.glob("backend/build/test-results/test/TEST-*.xml") for x in ET.parse(path).iter("testcase")]
           with open(sys.argv[1], "w") as evidence:
               json.dump(cases, evidence, indent=2)
-          for required in ("postgresFreshSourceGroupsUseRequestOrderAndFallBackForWideRowsAndEarlierVersions",
+          for required in ("postgresFreshSourcesCaptureParentAndComponentCreationTimesInOriginalOrder",
+                           "postgresSourcesFlushBeforeCheckingCancellationAndRejectDuplicateReferencesBeforeWriting",
                            "postgresSecondParentGroupRollsBackAndRetainsOriginalKey",
                            "postgresSecondComponentGroupRollsBackAndRetainsOriginalKey"):
               assert any(required in x["name"] and x["outcome"] == "success" for x in cases)
           PY
           test "$result" = 0
-      - name: Install the candidate and verify the cached npm package and baseline Ktor
-        shell: bash
-        run: |
-          set -euo pipefail
-          report="$RUNNER_TEMP/cash-source-binding"
-          out="$RUNNER_TEMP/binding-build"
-          git diff --exit-code 501201510d499a81e8075d2283638be277a066fe -- compose/cli
-          test -x "$out/cli/node_modules/.bin/ft"
-          test -x "$out/candidate/bin/backend"
-          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist && ./gradlew --stop)
-          shasum -a 256 "$out"/*.tgz | cut -d ' ' -f 1 > "$report/npm-sha256.txt"
-      - name: Compare cloned 3000-row confirmations in both orders
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends postgresql-client time
-          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-perf-XXXXXX)
-          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
-          sudo chown "$(id -u):$(id -g)" "$parent"
-          export FT_PERF_CGROUP_PARENT="$parent" FT_PERF_CGROUP_SUDO=1 FT_PERF_CONFIRM_PG_VERSION=170012
-          export FT_PERF_CONFIRM_COMPARE='New transactions and components versus row-by-row writers; source bindings batched in both arms'
-          out="$RUNNER_TEMP/binding-build"
-          node compose/client-operations/perf/diagnosis/compare-cash-source-binding-write.mjs \
-            "$out/candidate/bin/backend" compose/backend/build/install/backend/bin/backend "$out/cli/node_modules/.bin/ft" \
-            "$RUNNER_TEMP/cash-source-binding/installed-source-writers.json"
       - name: Save scalars only
         if: always()
         uses: actions/upload-artifact@v4

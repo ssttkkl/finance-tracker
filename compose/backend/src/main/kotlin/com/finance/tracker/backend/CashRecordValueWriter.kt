@@ -79,15 +79,16 @@ internal class CashRecordValueWriter(private val context: CashSqlContext) {
             part.AMOUNT to amount(value["amount"]), part.CURRENCY to value["currency"])
     }
 
-    private fun newComponentFields(parent: Long, fields: Map<Field<*>, Any?>): Map<Field<*>, Any?> {
+    private fun newComponentFields(parent: Long?, fields: Map<Field<*>, Any?>): Map<Field<*>, Any?> {
         val part = CASH_TRANSACTION_COMPONENTS
         return fields + mapOf(part.WORKSPACE_ID to workspace, part.CASH_TRANSACTION_ID to parent,
             part.LABEL to "", part.SOURCE_KEY to "", part.METADATA_JSON to JsonObject(emptyMap()), part.CREATED_AT to context.now())
     }
 
-    fun newComponentRows(parent: Long, values: Map<String, Any?>): List<Pair<Long, Map<Field<*>, Any?>>> =
+    /** Prepare the values and clock reads in source order. The transaction ID is supplied after the parent insert. */
+    fun prepareNewComponentRows(values: Map<String, Any?>): List<Pair<Long, Map<Field<*>, Any?>>> =
         maps(values["components"]).map { value ->
-            checkNotNull(id(value["ordinal"])) to newComponentFields(parent, componentFields(value))
+            checkNotNull(id(value["ordinal"])) to newComponentFields(null, componentFields(value))
         }
 
     fun saveComponents(parent: Long, operation: Map<String, Any?>, values: Map<String, Any?>,
