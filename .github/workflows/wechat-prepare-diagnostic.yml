@@ -92,7 +92,7 @@ jobs:
           for arm in baseline candidate; do
             mkdir -p "$out/$arm"
             psql "$admin/postgres" -v ON_ERROR_STOP=1 -c "CREATE DATABASE ft_${arm}_prepare_test"
-            FT_TEST_POSTGRES_URL="$admin/ft_${arm}_prepare_test" \
+            FT_TEST_POSTGRES_URL="$admin/ft_${arm}_prepare_test" FT_PREPARATION_ARM="$arm" \
               FT_PERF_CLI_PACKAGE="$out/$arm.tgz" \
               FT_PERF_EVENTS="$out/$arm/measurements.jsonl" FT_PERF_ARTIFACTS="$out/$arm" \
               node compose/client-operations/perf/large-bench.mjs | tee "$out/$arm/runtime.log"
@@ -108,6 +108,8 @@ jobs:
             assert.deepEqual(candidate.captureContent, base.captureContent);
             assert.deepEqual(candidate.failureCapture, base.failureCapture);
             assert.deepEqual(candidate.wechatFaults, base.wechatFaults);
+            assert.deepEqual(base.wechatPreparationRoute, { segmented: 0, authenticatedReads: 1 });
+            assert.deepEqual(candidate.wechatPreparationRoute, { segmented: 1, authenticatedReads: 1 });
             assert.equal(candidate.wrongWorkspaceRejected, true);
             assert.equal(base.wrongWorkspaceRejected, true);
             const [before, after] = [base, candidate].map(result => result.measurements.find(m=>m.id==="large.prepare"));

@@ -15,6 +15,10 @@ replace("import { appendFile, cp, mkdir, mkdtemp, open, readFile, rm, writeFile 
         "import { appendFile, cp, mkdir, mkdtemp, open, readFile, rm, stat, utimes, writeFile }")
 replace("await cp(diagnosticFixture, fixture, { recursive: true })",
         "await cp(diagnosticFixture, fixture, { recursive: true, preserveTimestamps: true })")
+replace("const run = async (args, { input, state = primaryState, flow =",
+        "const run = async (args, { input, state = primaryState, trace, flow =")
+replace("env: { ...cliEnv, FT_CLI_STATE_DIR: state, ...(flow ? {",
+        "env: { ...cliEnv, FT_CLI_STATE_DIR: state, FT_DIAGNOSTIC_CASH_PHASES: trace ?? '', ...(flow ? {")
 replace("        if (!legacyComparison) {\n            const [, controlCsv]",
         "        if (false) {\n            const [, controlCsv]")
 replace("        const preparationReport = [];", """        const preparationReport = [];

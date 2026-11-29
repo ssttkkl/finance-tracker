@@ -67,7 +67,26 @@
         for (const file of late) {
             await utimes(join(workbookFaults, file), 1700000000, 1700000000);
         }
-        const prefixResult = (await run(['import', 'prepare', originalWorkbook, ...scope], { flow: 'wechat-prefix' })).value;
+        let diagnosticHost = await readFile(installedHost, 'utf8');
+        const addMarker = (anchor, code) => {
+            assert.equal(diagnosticHost.split(anchor).length, 2);
+            diagnosticHost = diagnosticHost.replace(anchor, anchor + code);
+        };
+        const captureSlot = String.raw`/\.import\.[^.]+\.file\.[^.]+$/`;
+        addMarker('            writeGeneratedState(slot, createCursor) {',
+            '\n                if (' + captureSlot + '.test(slot)) traceCashPhase("workbook_segmented_save");');
+        addMarker('                const loaded = columns ? performance.now() : 0;',
+            '\n                if (' + captureSlot + '.test(slot)) traceCashPhase("prepared_capture_read");');
+        await writeFile(installedHost, diagnosticHost);
+        const phasePath = join(evidenceDir, 'wechat-prefix.phases.jsonl');
+        const prefixResult = (await run(['import', 'prepare', originalWorkbook, ...scope], { flow: 'wechat-prefix', trace: phasePath })).value;
+        const phaseRows = readEvents(phasePath);
+        const segmented = phaseRows.filter(row => row.phase === 'workbook_segmented_save');
+        const regenerated = phaseRows.filter(row => row.phase === 'prepared_capture_read');
+        assert.equal(segmented.length, process.env.FT_PREPARATION_ARM === 'candidate' ? 1 : 0);
+        assert.equal(regenerated.length, 1);
+        if (segmented.length) assert.ok(segmented[0].timeMs <= regenerated[0].timeMs);
+        evidence.wechatPreparationRoute = { segmented: segmented.length, authenticatedReads: regenerated.length };
         const prefix = (await readCapture(prefixResult, workbookFaults))[0];
         const continued = (await run(['import', 'file', 'add', prefixResult.batch_id,
             ...late.map(file => join(workbookFaults, file)), ...scope, '--revision', prefixResult.revision], { flow: 'wechat-faults' })).value;
