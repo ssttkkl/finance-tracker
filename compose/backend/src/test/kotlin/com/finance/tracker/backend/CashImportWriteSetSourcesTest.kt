@@ -462,6 +462,158 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
         }
     }
 
+    @Test fun postgresFreshSourceGroupsUseRequestOrderAndFallBackForWideRowsAndEarlierVersions() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        val statements = mutableListOf<String>()
+        var previousVersion = false
+        fun invoke(target: Any, method: java.lang.reflect.Method, arguments: Array<out Any?>?): Any? =
+            try { method.invoke(target, *(arguments ?: emptyArray())) }
+            catch (failure: java.lang.reflect.InvocationTargetException) { throw failure.targetException }
+        fun observe(connection: java.sql.Connection): java.sql.Connection = java.lang.reflect.Proxy.newProxyInstance(
+            java.sql.Connection::class.java.classLoader, arrayOf(java.sql.Connection::class.java),
+        ) { _, method, arguments ->
+            if (method.name == "prepareStatement") {
+                val sql = (arguments?.firstOrNull() as? String).orEmpty().replace("\"", "").lowercase()
+                Regex("^(insert|merge) into (?:public\\.)?(cash_transactions|cash_transaction_components)\\b")
+                    .find(sql)?.let { match -> statements += match.groupValues[1] + " " + match.groupValues[2] }
+            }
+            val result = invoke(connection, method, arguments)
+            if (method.name == "getMetaData" && previousVersion && result is java.sql.DatabaseMetaData) {
+                java.lang.reflect.Proxy.newProxyInstance(java.sql.DatabaseMetaData::class.java.classLoader,
+                    arrayOf(java.sql.DatabaseMetaData::class.java)) { _, operation, values ->
+                    if (operation.name == "getDatabaseMajorVersion") 16 else invoke(result, operation, values)
+                }
+            } else result
+        } as java.sql.Connection
+        withCashWriteSetTestWorkspace(backend, ::observe) { db, workspace, account ->
+            fun source(ordinal: Int, wide: Boolean): CashTransactionWriteDto {
+                val draft = boundRow(account)
+                return draft.copy(
+                    target = CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("source:$ordinal"), null),
+                    values = draft.values.copy(recordId = "", sourcePayload = buildJsonObject {
+                        put("ordinal", ordinal)
+                        if (wide) put("padding", "界".repeat(180_000))
+                    }),
+                    components = draft.components.map { it.copy(reference = NewCashWriteReferenceDto("part:$ordinal")) },
+                )
+            }
+            fun write(rows: List<CashTransactionWriteDto>) = db.write { connection ->
+                check(connection.lockWorkspace(db.sqlite, workspace))
+                val context = CashSqlContext(connection, workspace, db.sqlite) { deletionTime }
+                saveCashImportWriteSetSources(context, CashWriteSetDto(transactions = rows))
+            }
+            fun assertRows(rows: List<CashTransactionWriteDto>, outcome: CashImportWriteSetSourceResult) {
+                val stored = facts(db, workspace)
+                val parents = stored.cashTransactions.associateBy { it.id.toLong() }
+                val children = stored.cashTransactionComponents.associateBy { it.id.toLong() }
+                assertEquals(rows.map { it.target.reference }, outcome.transactions.keys.toList())
+                for (row in rows) {
+                    val parent = parents.getValue(outcome.transactions.getValue(row.target.reference))
+                    val part = children.getValue(outcome.components.getValue(row.components.single().reference))
+                    assertTrue(row.values.sourcePayload == parent.sourcePayload)
+                    assertEquals(parent.id, part.cashTransactionId)
+                    assertEquals(parent.amount, part.amount)
+                    assertEquals("CNY", part.currency)
+                }
+            }
+            statements.clear()
+            val before = sequence(db, workspace)
+            val rows = List(5) { source(it, wide = it == 2) }
+            assertRows(rows, write(rows))
+            assertEquals(before + 1, sequence(db, workspace))
+            assertEquals(listOf("merge cash_transactions", "merge cash_transaction_components",
+                "insert cash_transactions", "insert cash_transaction_components",
+                "merge cash_transactions", "merge cash_transaction_components"), statements)
+            previousVersion = true
+            statements.clear()
+            val legacyRows = listOf(source(5, false), source(6, false))
+            assertRows(legacyRows, write(legacyRows))
+            assertEquals(List(2) { listOf("insert cash_transactions", "insert cash_transaction_components") }.flatten(), statements)
+        }
+    }
+
+    @Test fun postgresFreshSourcesCaptureParentAndComponentCreationTimesInOriginalOrder() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        inWorkspace { db, workspace, account ->
+            val rows = listOf(
+                fresh(account, count = 2).let { row -> row.copy(entryEdit = null, values = row.values.copy(recordId = "clock-first")) },
+                fresh(account).let { row -> row.copy(
+                    target = CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("clock-second"), null),
+                    entryEdit = null,
+                    values = row.values.copy(recordId = "clock-second"),
+                    components = row.components.map { it.copy(reference = NewCashWriteReferenceDto("clock-second-part")) },
+                ) },
+            )
+            var tick = 0L
+            val saved = db.write { c ->
+                check(c.lockWorkspace(db.sqlite, workspace))
+                val context = CashSqlContext(c, workspace, db.sqlite) { deletionTime.plusSeconds(tick++) }
+                saveCashImportWriteSetSources(context, CashWriteSetDto(transactions = rows))
+            }
+            assertEquals(5L, tick)
+            val stored = facts(db, workspace)
+            val parents = stored.cashTransactions.associateBy { it.id.toLong() }
+            val parts = stored.cashTransactionComponents.associateBy { it.id.toLong() }
+            val actual = rows.flatMap { row ->
+                val parent = parents.getValue(saved.transactions.getValue(row.target.reference))
+                listOf(parent.createdAt) + row.components.map { component ->
+                    val part = parts.getValue(saved.components.getValue(component.reference))
+                    assertEquals(parent.id, part.cashTransactionId)
+                    part.createdAt
+                }
+            }.map(java.time.Instant::parse)
+            assertEquals((0L..4L).map(deletionTime::plusSeconds), actual)
+        }
+    }
+
+    @Test fun postgresSourcesFlushBeforeCheckingCancellationAndRejectDuplicateReferencesBeforeWriting() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        inWorkspace { db, workspace, account ->
+            val input = List(257) { ordinal ->
+                val row = boundRow(account)
+                row.copy(
+                    target = CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("row:$ordinal"), null),
+                    values = row.values.copy(recordId = "cancel:$ordinal"),
+                    components = row.components.map { it.copy(reference = NewCashWriteReferenceDto("part:$ordinal")) },
+                )
+            }
+            val before = detailDatabaseState(db)
+            var checks = 0
+            var clockReads = 0
+            val ledgerSeq = sequence(db, workspace)
+            assertFailsWith<CashImportClaimLost> {
+                db.write { c ->
+                    check(c.lockWorkspace(db.sqlite, workspace))
+                    val context = CashSqlContext(c, workspace, db.sqlite) { clockReads++; deletionTime }
+                    saveCashImportWriteSetSources(context, CashWriteSetDto(transactions = input), verifyRunning = {
+                        if (++checks == 3) {
+                            assertEquals(256, context.sql.fetchCount(CASH_TRANSACTIONS,
+                                CASH_TRANSACTIONS.WORKSPACE_ID.eq(workspace)))
+                            assertEquals(256, context.sql.fetchCount(CASH_TRANSACTION_COMPONENTS,
+                                CASH_TRANSACTION_COMPONENTS.WORKSPACE_ID.eq(workspace)))
+                            throw CashImportClaimLost()
+                        }
+                    })
+                }
+            }
+            assertEquals(512, clockReads)
+            assertEquals(before, detailDatabaseState(db))
+            assertEquals(ledgerSeq, sequence(db, workspace))
+            clockReads = 0
+            val duplicate = assertFailsWith<CashPolicyError> {
+                db.write { c ->
+                    check(c.lockWorkspace(db.sqlite, workspace))
+                    val context = CashSqlContext(c, workspace, db.sqlite) { clockReads++; deletionTime }
+                    val invalidSecond = input.first().let { it.copy(values = it.values.copy(amount = "not a number")) }
+                    saveCashImportWriteSetSources(context, CashWriteSetDto(transactions = listOf(input.first(), invalidSecond)))
+                }
+            }
+            assertEquals("duplicate_reference", duplicate.code)
+            assertEquals(0, clockReads)
+            assertEquals(before, detailDatabaseState(db))
+        }
+    }
+
     @Test fun existingNativeOccurrenceWritesAreExactNoopsThroughTheFinalBindingStage() = inWorkspace { db, workspace, account ->
         val id = save(db, workspace, boundRow(account)).transactions.values.single()
         db.write { c ->

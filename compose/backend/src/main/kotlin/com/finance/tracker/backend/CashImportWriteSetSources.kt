@@ -5,6 +5,7 @@ import com.finance.tracker.business.contracts.*
 import com.finance.tracker.business.domain.CashWriteSetSourceAliases
 import com.finance.tracker.business.domain.prepareCashImportWriteSetSourceValues
 import kotlinx.serialization.json.*
+import org.jooq.Field
 
 internal class CashImportWriteSetSourceResult(
     private val owner: CashSqlContext,
@@ -42,6 +43,20 @@ internal class CashImportWriteSetSourceResult(
     }
 }
 
+private data class PendingNewCashSource(
+    val row: CashTransactionWriteDto,
+    val values: Map<String, Any?>,
+    val parentFields: Map<Field<*>, Any?>,
+    val componentRows: List<Pair<Long, Map<Field<*>, Any?>>>,
+)
+
+private const val newSourceBatchParents = 64
+private const val newSourceBatchComponents = 128
+private const val newSourceBatchBytes = 512 * 1024L
+
+private fun activeCashSourceKey(type: String?, recordId: String): Pair<String, String>? =
+    type?.takeIf { it.isNotEmpty() && recordId.isNotEmpty() }?.let { it to recordId }
+
 /** Source values and source identity only: caller owns authorization, baseline and complete effects/receipt. */
 internal fun saveCashImportWriteSetSources(context: CashSqlContext, changes: CashWriteSetDto,
     verifyRunning: (() -> Unit)? = null): CashImportWriteSetSourceResult {
@@ -58,24 +73,71 @@ internal fun saveCashImportWriteSetSources(context: CashSqlContext, changes: Cas
     val balances = mutableListOf<Pair<Map<String, Any?>?, Map<String, Any?>>>()
     val affected = linkedSetOf<Long>()
     val writer = CashRecordValueWriter(context)
+    var canBatch = !context.sqlite && context.connection.metaData.databaseMajorVersion >= 17
+    val batch = CashSourceInsertBatch(context)
+    val activeKeys = if (canBatch) before.cashTransactions.filter { it.deletedAt == null }
+        .mapNotNullTo(mutableSetOf()) { activeCashSourceKey(it.sourceType, it.recordId) } else mutableSetOf()
+    val pending = mutableListOf<PendingNewCashSource>()
+    var pendingBytes = 0L
+    var pendingComponents = 0
+    fun flush() {
+        if (pending.isEmpty()) return
+        val ids = if (pending.size == 1) longArrayOf(writer.insertParent(pending.single().parentFields))
+        else batch.insert(CASH_TRANSACTIONS, pending.map { it.parentFields })
+        val partRows = pending.flatMapIndexed { index, item ->
+            val parent = ids[index]
+            item.componentRows.map { (ordinal, fields) ->
+                (parent to ordinal) to (fields + (CASH_TRANSACTION_COMPONENTS.CASH_TRANSACTION_ID to parent))
+            }
+        }
+        val partIds = batch.insert(CASH_TRANSACTION_COMPONENTS, partRows.map { it.second })
+        val byParentAndOrdinal = partRows.indices.associate { partRows[it].first to partIds[it] }
+        for ((index, item) in pending.withIndex()) {
+            val id = ids[index]
+            transactions[item.row.target.reference] = id
+            for (component in item.row.components) components[component.reference] =
+                byParentAndOrdinal.getValue(id to component.ordinal.toLong())
+            affected += id
+            balances += null to item.values
+        }
+        pending.clear()
+        pendingBytes = 0
+        pendingComponents = 0
+    }
     for ((position, row) in prepared.transactions.withIndex()) {
-        if (position % 256 == 0) verifyRunning?.invoke()
+        if (position % 256 == 0) {
+            flush()
+            verifyRunning?.invoke()
+        }
         val reference = row.target.reference
         identities.transactions[reference]?.let { id ->
+            flush()
             transactions[reference] = id
             for (part in row.components) components[part.reference] = identities.components.getValue(part.reference)
         }
         if (reference in transactions) continue
         val old = (reference as? ExistingCashWriteReferenceDto)?.let { oldParents.getValue(it.id) }
         val oldId = old?.id?.toLong()
-        val stored = oldId?.let { id -> context.sql.selectFrom(CASH_TRANSACTIONS)
-            .where(CASH_TRANSACTIONS.WORKSPACE_ID.eq(context.workspace).and(CASH_TRANSACTIONS.ID.eq(id)))
-            .fetchOne() ?: throw CashPolicyError("record_changed", emptyList()) }
+        if (oldId != null) {
+            flush()
+            // An existing write can affect the active source key set.
+            canBatch = false
+        }
+        val stored = oldId?.let { id ->
+            context.sql.selectFrom(CASH_TRANSACTIONS)
+                .where(CASH_TRANSACTIONS.WORKSPACE_ID.eq(context.workspace).and(CASH_TRANSACTIONS.ID.eq(id)))
+                .fetchOne() ?: throw CashPolicyError("record_changed", emptyList())
+        }
         if (stored != null && stored[CASH_TRANSACTIONS.ROW_REVISION]?.toString() != row.target.expectedRevision) {
             throw CashPolicyError("record_changed", emptyList())
         }
         val previous = old?.let { cashImportWriteSetStoredSourceFields(it, oldParts[it.id].orEmpty()) }
-        val values = cashImportWriteSetSourceFields(row.values, row.components)
+        val values = try {
+            cashImportWriteSetSourceFields(row.values, row.components)
+        } catch (failure: Exception) {
+            flush()
+            throw failure
+        }
         val explanationChanged = old != null && cashImportWriteSetSourceExplanationChanged(old.relationMetadata, row.values.relationMetadata)
         val changed = old == null || !CashRecordPolicy.valuesEqual(previous, values) || explanationChanged
         val operation = mapOf(
@@ -83,7 +145,31 @@ internal fun saveCashImportWriteSetSources(context: CashSqlContext, changes: Cas
             "pending_fields" to emptyMap<String, Any?>(), "source_explanation" to cashSourceValue(row.values.relationMetadata),
             "preview_components" to row.components.map { part -> mapOf("ordinal" to part.ordinal.toInt(), "component_id" to part.ordinal) },
         )
-        val id = writer.saveParent(operation, values, oldId, stored, changed)
+        val key = activeCashSourceKey(row.values.sourceType, row.values.recordId)
+        var fieldsForSingle: Map<Field<*>, Any?>? = null
+        if (canBatch && oldId == null && (key == null || activeKeys.add(key))) {
+            val fields = try { writer.newParentFields(operation, values) } catch (failure: Exception) {
+                flush()
+                throw failure
+            }
+            val weight = cashSourceInsertWeight(fields) + row.components.size * 512L
+            if (weight <= newSourceBatchBytes && row.components.size <= newSourceBatchComponents) {
+                if (pending.size == newSourceBatchParents || pendingBytes + weight > newSourceBatchBytes ||
+                    pendingComponents + row.components.size > newSourceBatchComponents) flush()
+                val componentRows = try { writer.prepareNewComponentRows(values) } catch (failure: Exception) {
+                    flush()
+                    throw failure
+                }
+                pending += PendingNewCashSource(row, values, fields, componentRows)
+                pendingBytes += weight
+                pendingComponents += row.components.size
+                continue
+            }
+            fieldsForSingle = fields
+        }
+        flush()
+        val id = if (fieldsForSingle != null) writer.insertParent(fieldsForSingle)
+        else writer.saveParent(operation, values, oldId, stored, changed)
         val mapping = writer.saveComponents(id, operation, values, previous, old != null, old?.state == "posted") { removed ->
             detachCashDraftComponentReferences(context, removed)
         }
@@ -95,6 +181,7 @@ internal fun saveCashImportWriteSetSources(context: CashSqlContext, changes: Cas
             if (oldId != null) context.markCashRelationCandidatesStale(setOf(id))
         }
     }
+    flush()
     return CashImportWriteSetSourceResult(context, prepared, before, transactions, components, balances, affected, identities, aliases)
 }
 
