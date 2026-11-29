@@ -2,12 +2,40 @@ package com.finance.tracker.cli
 
 import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.client.ClientOperationFailure
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.startCoroutine
+import kotlin.js.Promise
+
+internal enum class SessionBenchmark(suffix: String) {
+    Register("register"),
+    Login("login"),
+    Status("status"),
+    Logout("logout"),
+    Current("current"),
+    WorkspaceCreate("workspace-create"),
+    WorkspaceSwitch("workspace-switch"),
+    WorkspaceRename("workspace-rename"),
+    WorkspaceDelete("workspace-delete"),
+    WorkspaceDeleteServer("workspace-delete-server"),
+    Members("members"),
+    MemberRole("member-role"),
+    MemberRemove("member-remove"),
+    InvitationPreview("invitation-preview"),
+    InvitationCreate("invitation-create"),
+    InvitationAccept("invitation-accept"),
+    ;
+
+    val id = "session.$suffix"
+}
 
 internal suspend fun Suite.sessionBenchmarks() {
-    val initialName = withClient(origin) { it.currentWorkspace().name }
-    val member = fixture.members[0] as String
+    val initialName = (hostCall("initialSessionWorkspaceName") as String?) ?: withClient(origin) {
+        it.currentWorkspace().name.also { name -> hostCall("initialSessionWorkspaceName", name) }
+    }
+    val member = fixture.member as String
     val invitationPath = "/api/v1/auth/invitations"
-    scenario("session.register") {
+    scenario(SessionBenchmark.Register.id) {
         stateSlot("registration-$index")
         val email = "perf-register-$index@example.test"
         val mark = markRequests()
@@ -15,19 +43,19 @@ internal suspend fun Suite.sessionBenchmarks() {
         check(value.user.email == email && requestCount(mark, "POST", "/api/v1/auth/register") == 1)
         check(withClient(origin) { it.status().user.email } == email)
     }
-    scenario("session.login") {
+    scenario(SessionBenchmark.Login.id) {
         stateSlot("login-$index")
         val mark = markRequests()
         val value = withClient(origin, createKey = true) { measure { it.login(ownerEmail, password) } }
         check(value.user.email == ownerEmail && value.workspaces.size == 20)
         check(requestCount(mark, "POST", "/api/v1/auth/login") == 1)
     }
-    scenario("session.status") {
+    scenario(SessionBenchmark.Status.id) {
         select(workspace)
         val value = withClient(origin) { measure { it.status() } }
         check(value.user.email == ownerEmail && value.activeWorkspaceId == workspace && value.workspaces.size == 20)
     }
-    scenario("session.logout") {
+    scenario(SessionBenchmark.Logout.id) {
         stateSlot("logout-$index")
         withClient(origin, createKey = true) { it.login(ownerEmail, password) }
         val mark = markRequests()
@@ -36,12 +64,12 @@ internal suspend fun Suite.sessionBenchmarks() {
         val failure = runCatching { withClient(origin) { it.status() } }.exceptionOrNull()
         check(failure is ClientOperationFailure && failure.code == "authentication_required")
     }
-    scenario("session.current") {
+    scenario(SessionBenchmark.Current.id) {
         select(workspace)
         val value = withClient(origin) { measure { it.currentWorkspace() } }
         check(value.id == workspace && value.role == Role.ADMIN && value.name == initialName)
     }
-    scenario("session.workspace-create") {
+    scenario(SessionBenchmark.WorkspaceCreate.id) {
         select(workspace)
         val name = "Perf created workspace $index"
         val value = withClient(origin) { measure { it.createWorkspace(name) } }
@@ -49,29 +77,29 @@ internal suspend fun Suite.sessionBenchmarks() {
         check(value.activeWorkspaceId == added.id && value.workspaces.size == 21 && count("workspaces", added.id) == 1)
         withClient(origin) { it.deleteWorkspace(added.id, name) }
     }
-    scenario("session.workspace-switch") {
+    scenario(SessionBenchmark.WorkspaceSwitch.id) {
         select(workspace)
         val value = withClient(origin) { measure { it.selectWorkspace(emptyWorkspace) } }
         check(value.activeWorkspaceId == emptyWorkspace && value.workspaces.size == 20)
     }
-    scenario("session.workspace-rename") {
+    scenario(SessionBenchmark.WorkspaceRename.id) {
         select(workspace)
         val name = "Perf renamed workspace $index"
         val value = withClient(origin) { measure { it.renameWorkspace(workspace, name) } }
         check(value.workspaces.single { it.id == workspace }.name == name && value.workspaces.size == 20)
         withClient(origin) { it.renameWorkspace(workspace, initialName) }
     }
-    for (id in listOf("session.workspace-delete", "session.workspace-delete-server")) {
-        scenario(id) {
+    for (case in listOf(SessionBenchmark.WorkspaceDelete, SessionBenchmark.WorkspaceDeleteServer)) {
+        scenario(case.id) {
             val target = "00000000-0000-4005-8000-${index.toString().padStart(12, '0')}"
-            host.seedDeletion(target, ownerId)
+            hostCall("seedDeletion", target, fixture.owner as String)
             select(target)
             check(count("activities", target) == 1000 && count("rows", target) == 1000 && count("accounts", target) == 50)
             val mark = markRequests()
             val name = "Perf deletion workspace"
-            val value = if (id == "session.workspace-delete-server") {
+            val value = if (case == SessionBenchmark.WorkspaceDeleteServer) {
                 val result = withClient(origin) { measure { it.deleteWorkspace(target, name) } }
-                val elapsed = host.backendDuration(mark, "DELETE", "/api/v1/auth/workspace").unsafeCast<kotlin.js.Promise<Double>>().value()
+                val elapsed = hostCall("backendDuration", mark, "DELETE", "/api/v1/auth/workspace") as Double
                 recordBackendDuration(elapsed)
                 result
             } else {
@@ -79,35 +107,35 @@ internal suspend fun Suite.sessionBenchmarks() {
             }
             check(value.workspaces.none { it.id == target } && value.workspaces.size == 20)
             check(count("workspaces", target) == 0 && count("activities", target) == 0 && count("rows", target) == 0)
-            host.deleteDeletionRemainder(target)
+            hostCall("deleteDeletionRemainder", target)
         }
     }
-    scenario("session.members") {
+    scenario(SessionBenchmark.Members.id) {
         select(workspace)
         val value = withClient(origin) { measure { it.members(workspace) } }
         check(value.workspace.id == workspace && value.members.size == 50)
         check(value.members.single { it.isSelf }.role == Role.ADMIN)
         check(value.members.single { it.userId == member }.role == Role.VIEWER)
     }
-    scenario("session.member-role") {
+    scenario(SessionBenchmark.MemberRole.id) {
         select(workspace)
         val value = withClient(origin) { measure { it.setRole(workspace, member, Role.EDITOR) } }
         check(value.members.single { it.userId == member }.role == Role.EDITOR && value.members.size == 50)
-        withClient(origin) { it.setRole(workspace, member, Role.VIEWER) }
+        hostCall("sessionFixture", "restore-member-role", workspace, member)
     }
-    scenario("session.member-remove") {
+    scenario(SessionBenchmark.MemberRemove.id) {
         select(workspace)
         val value = withClient(origin) { measure { it.removeMember(workspace, member) } }
         check(value && count("memberships") == 49)
-        host.restoreMember(workspace, member)
+        hostCall("restoreMember", workspace, member)
     }
-    scenario("session.invitation-preview") {
+    scenario(SessionBenchmark.InvitationPreview.id) {
         select(workspace)
         val token = withClient(origin) { it.createInvitation(workspace, Role.VIEWER).token }
         val value = measure { access.previewInvitation(token) }
         check(value.valid && value.workspace.name == initialName && value.role == Role.VIEWER)
     }
-    scenario("session.invitation-create") {
+    scenario(SessionBenchmark.InvitationCreate.id) {
         select(workspace)
         val mark = markRequests()
         val value = withClient(origin) { measure { it.createInvitation(workspace, Role.EDITOR) } }
@@ -115,17 +143,66 @@ internal suspend fun Suite.sessionBenchmarks() {
         check(requestCount(mark, "POST", invitationPath) == 1)
         check(access.previewInvitation(value.token).valid)
     }
-    scenario("session.invitation-accept") {
-        select(workspace)
-        val token = withClient(origin) { it.createInvitation(workspace, Role.VIEWER).token }
-        stateSlot("invitation-$index")
+    scenario(SessionBenchmark.InvitationAccept.id) {
+        val slot = "invitation-$index"
         val email = "perf-invited-$index@example.test"
-        withClient(origin, createKey = true) { it.register(email, password) }
+        val token = hostCall("sessionFixture", "prepare-invitation", workspace, slot, email) as String
+        stateSlot(slot)
         val value = withClient(origin) { measure { it.acceptInvitation(token) } }
         check(value.user.email == email && value.workspaces.single { it.id == workspace }.role == Role.VIEWER)
         check(value.activeWorkspaceId == workspace && count("memberships") == 51)
-        stateSlot()
-        val invited = withClient(origin) { it.members(workspace).members.single { it.email == email } }
-        check(withClient(origin) { it.removeMember(workspace, invited.userId) })
+        hostCall("sessionFixture", "remove-invitee", workspace, email)
+    }
+}
+
+internal fun runSessionFixture(
+    host: dynamic,
+    action: String,
+    workspace: String,
+    input: String,
+    email: String?,
+): Promise<String?> = Promise { resolve, reject ->
+    val run: suspend () -> String? = { sessionFixture(host, action, workspace, input, email) }
+    run.startCoroutine(object : Continuation<String?> {
+        override val context = EmptyCoroutineContext
+        override fun resumeWith(result: Result<String?>) {
+            result.fold(resolve, reject)
+        }
+    })
+}
+
+private suspend fun sessionFixture(
+    host: dynamic,
+    action: String,
+    workspace: String,
+    input: String,
+    email: String?,
+): String? {
+    val origin = host.origin as String
+    host.stateSlot("")
+    return when (action) {
+        "restore-member-role" -> {
+            withClient(origin) { it.setRole(workspace, input, Role.VIEWER) }
+            null
+        }
+        "prepare-invitation" -> {
+            withClient(origin) { it.selectWorkspace(workspace) }
+            val token = withClient(origin) { it.createInvitation(workspace, Role.VIEWER).token }
+            host.stateSlot(input)
+            try {
+                withClient(origin, createKey = true) {
+                    it.register(checkNotNull(email), benchmarkPassword)
+                }
+            } finally {
+                host.stateSlot("")
+            }
+            token
+        }
+        "remove-invitee" -> {
+            val invited = withClient(origin) { it.members(workspace).members.single { it.email == input } }
+            check(withClient(origin) { it.removeMember(workspace, invited.userId) })
+            null
+        }
+        else -> error("Unknown session fixture action")
     }
 }

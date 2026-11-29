@@ -1,0 +1,118 @@
+name: Isolated shared client integration diagnostic
+
+on:
+  push:
+    branches: [perf/diagnose-isolated-shared-integration]
+
+permissions:
+  contents: read
+
+jobs:
+  shared:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Verify gate and process isolation tests
+        run: node --test compose/client-operations/perf/{gate,regular-host}.test.mjs
+      - name: Build real Ktor and shared Kotlin/JS artifacts once
+        working-directory: compose
+        run: |
+          ./gradlew :backend:installDist :client-operations-perf:stageBenchmark --no-configuration-cache
+          ./gradlew --stop
+      - name: Seal the identical executables for targeted reuse
+        shell: bash
+        run: |
+          bundle="$RUNNER_TEMP/ordinary-shared-artifacts"
+          mkdir -p "$bundle"
+          tar -czf "$bundle/executables.tar.gz" \
+            compose/backend/build/install/backend compose/client-operations/perf/build/benchmark
+          (
+            cd "$bundle"
+            sha256sum executables.tar.gz > SHA256SUMS
+          )
+          {
+            git rev-parse HEAD
+            uname -a
+            node --version
+            java -version
+          } > "$bundle/build-environment.txt" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sealed-ordinary-shared-executables
+          path: ${{ runner.temp }}/ordinary-shared-artifacts
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      - name: Smoke test the 72 shared operations in formal order
+        shell: bash
+        run: |
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/ordinary-integration/smoke"
+          export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+          mkdir -p "$FT_PERF_ARTIFACTS"
+          FT_PERF_DIAGNOSTIC=1 node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs \
+            2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { evaluate, readEvents } from './compose/client-operations/perf/gate.mjs';
+          const { scenarios } = JSON.parse(readFileSync('compose/client-operations/perf/budgets.json', 'utf8'));
+          const cases = scenarios.filter(s => s.job === 'ordinary' && !s.id.startsWith('cli.'));
+          const events = readEvents(process.env.FT_PERF_EVENTS);
+          assert.equal(cases.length, 72);
+          assert.equal(events.length, cases.length);
+          const smoke = evaluate(cases.map(s => ({ ...s, warmups: 0, samples: 1 })), events);
+          writeFileSync(process.env.FT_PERF_ARTIFACTS + '/smoke-report.json', JSON.stringify(smoke, null, 2));
+          assert.ok(smoke.valid, JSON.stringify(smoke.errors));
+          const sessionOrder = ['register', 'login', 'status', 'logout', 'current',
+            'workspace-create', 'workspace-switch', 'workspace-rename', 'workspace-delete', 'workspace-delete-server',
+            'members', 'member-role', 'member-remove', 'invitation-preview', 'invitation-create', 'invitation-accept']
+            .map(name => 'session.' + name);
+          assert.deepEqual(events.slice(0, sessionOrder.length).map(e => e.id), sessionOrder);
+          console.log('72 asserted smoke samples in original session and shared group order');
+          JS
+      - name: Remeasure each session operation with five warmups and 30 samples
+        shell: bash
+        run: |
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/ordinary-integration/session"
+          export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+          export FT_PERF_SELECT="$(node -p "require('./compose/client-operations/perf/budgets.json').scenarios.filter(({id}) => id.startsWith('session.')).map(({id}) => id).join(',')")"
+          mkdir -p "$FT_PERF_ARTIFACTS"
+          node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs \
+            2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { evaluate, readEvents } from './compose/client-operations/perf/gate.mjs';
+          const { scenarios } = JSON.parse(readFileSync('compose/client-operations/perf/budgets.json', 'utf8'));
+          const cases = scenarios.filter(s => s.id.startsWith('session.'));
+          const events = readEvents(process.env.FT_PERF_EVENTS);
+          assert.equal(cases.length, 16);
+          assert.equal(events.length, cases.length * 35);
+          for (const event of events.filter(event => !event.warmup)) {
+            assert.ok(Number.isSafeInteger(event.baselineRssBytes));
+            assert.ok(event.baselineRssBytes > 0 && event.baselineRssBytes <= event.rssBytes);
+          }
+          const summary = evaluate(cases, events);
+          writeFileSync(process.env.FT_PERF_ARTIFACTS + '/session-report.json', JSON.stringify(summary, null, 2));
+          console.log(JSON.stringify(summary));
+          assert.ok(summary.valid, JSON.stringify(summary.errors));
+          if (!summary.ok) process.exitCode = 1;
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ordinary-shared-integration-evidence
+          path: ${{ runner.temp }}/ordinary-integration
+          if-no-files-found: warn

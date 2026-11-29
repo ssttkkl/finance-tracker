@@ -158,6 +158,8 @@ function measure(prepared, phase, selected, enforceBudget) {
   for (const variable of ['NODE_OPTIONS', 'FT_PERF_DIAGNOSTIC', 'FT_PERF_WARMUPS', 'FT_PERF_SAMPLES', 'FT_PERF_ONLY', 'FT_PERF_SELECT']) {
     delete env[variable];
   }
+  delete env.FT_PERF_SHARED_WORKER;
+  delete env.FT_PERF_SHARED_GROUP;
   delete env.FT_PERF_LIVE_MEMORY_FLOWS;
   delete env.FT_PERF_LIVE_MEMORY_FORCE_GC;
   delete env.FT_PERF_PAYLOAD_PROFILE;
@@ -198,7 +200,17 @@ function measure(prepared, phase, selected, enforceBudget) {
     if (shared.length) {
       const overrides = shared.length === scenarios.filter((scenario) => !scenario.id.startsWith('cli.')).length
         ? {} : { FT_PERF_SELECT: shared.map(({ id }) => id).join(',') };
+      const workerReportName = 'regular-client-processes.jsonl';
+      const workerReport = join(out, workerReportName);
+      rmSync(workerReport, { force: true });
       ok = run('build/benchmark/operations-benchmarks.mjs', overrides) && ok;
+      writeReport(`${phase}-shared-process-scope.json`, existsSync(workerReport) ? {
+        scope: 'isolated client workers',
+        workerReport: join(phase, workerReportName),
+      } : {
+        scope: 'shared process scope of the measured checkout',
+        workerReport: null,
+      });
     }
     if (cli.length) {
       const overrides = cli.length === scenarios.filter((scenario) => scenario.id.startsWith('cli.')).length
