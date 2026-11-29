@@ -1,0 +1,82 @@
+name: Installed frozen ciphertext ownership
+on:
+  push:
+    branches: [perf/frozen-ciphertext-ownership]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_frozen_ciphertext_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_frozen_ciphertext_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build the two installed packages and test local state
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/frozen-ciphertext"
+          base="$RUNNER_TEMP/frozen-base"
+          mkdir -p "$out" "$RUNNER_TEMP/base-package" "$RUNNER_TEMP/candidate-package"
+          git worktree add --detach "$base" 2e1f29be
+          (
+            cd compose
+            ./gradlew --max-workers=2 --no-configuration-cache :backend:installDist :cli:stageNpm
+          ) | tee "$out/build.log"
+          (
+            cd "$base/compose"
+            ./gradlew --max-workers=2 --no-configuration-cache :cli:stageNpm
+            ./gradlew --stop
+          ) | tee "$out/build-base.log"
+          node --test compose/cli/test/storage.test.cjs | tee "$out/storage-tests.log"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/base-package" "$base/compose/cli/build/npm" --silent
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/candidate-package" compose/cli/build/npm --silent
+          sha256sum "$RUNNER_TEMP"/{base-package,candidate-package}/*.tgz > "$out/packages.sha256"
+      - name: Compare actual 3,000-row no-wait acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf time postgresql-client
+          out="$RUNNER_TEMP/frozen-ciphertext"
+          perf=compose/client-operations/perf
+          export FT_TEST_POSTGRES_URL=postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_frozen_ciphertext_test
+          export FT_PERF_ARTIFACTS="$out" FT_PERF_EVENTS="$out/measurements.jsonl"
+          export FT_PERF_CLI_PACKAGE=$(find "$RUNNER_TEMP/base-package" -name '*.tgz')
+          for arm in base candidate; do
+            npm install --prefix "$RUNNER_TEMP/$arm" --engine-strict --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP/$arm-package"/*.tgz
+          done
+          export FT_FREEZE_BASE_FT="$RUNNER_TEMP/base/node_modules/.bin/ft"
+          export FT_FREEZE_CANDIDATE_FT="$RUNNER_TEMP/candidate/node_modules/.bin/ft"
+          python3 .github/frozen-ciphertext-probe/driver.py "$perf"
+          node --check "$perf/large-bench.mjs"
+          node --check "$perf/large-support.mjs"
+          node "$perf/large-bench.mjs" | tee "$out/run.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-frozen-ciphertext
+          path: ${{ runner.temp }}/frozen-ciphertext
+          if-no-files-found: error

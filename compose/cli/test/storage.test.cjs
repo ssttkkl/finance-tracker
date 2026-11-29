@@ -335,12 +335,13 @@ test('only the owned large frozen ciphertext is released after an authenticated 
         process.env.FT_CLI_STORAGE_KEY = key;
         store = openStore(origin, false);
         assert.ok(store && !store.error);
-        ArrayBuffer.prototype.transfer = function (...args) {
+        const observeTransfer = function (...args) {
             const size = this.byteLength;
             const result = transfer.apply(this, args);
             released.push(size);
             return result;
         };
+        ArrayBuffer.prototype.transfer = observeTransfer;
         assert.equal(store.read('short', null, threshold), 'short');
         assert.equal(store.read('import.file.reviewed'), text);
         assert.deepEqual(released, []);
@@ -348,6 +349,9 @@ test('only the owned large frozen ciphertext is released after an authenticated 
         assert.equal(read, text);
         assert.deepEqual(splitLargeImportRequest(read, 'command', threshold), { metadata, request });
         assert.deepEqual(released, [payloadBytes]);
+        ArrayBuffer.prototype.transfer = undefined;
+        assert.equal(store.read('import.file.reviewed', null, threshold), text);
+        ArrayBuffer.prototype.transfer = observeTransfer;
         assert.equal(store.read('import.file.reviewed'), text);
         assert.throws(() => store.read('broken', null, threshold), /authenticate/);
         assert.deepEqual(released, [payloadBytes]);
