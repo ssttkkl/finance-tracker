@@ -1,0 +1,83 @@
+name: Fact access during one real import rebase
+
+on:
+  push:
+    branches: [perf/diagnose-rebase-fact-reads]
+
+permissions:
+  contents: read
+
+jobs:
+  one-rebase:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    env:
+      REBASE_PRODUCTION: 677360808e76b4315070be8585ac208abf704c59
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build the pinned production server and diagnostic shared client
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/rebase-fact-reads"
+          checkout="$RUNNER_TEMP/rebase-original"
+          mkdir -p "$out"
+          git worktree add --detach "$checkout" "$REBASE_PRODUCTION"
+          git rev-parse HEAD > "$out/diagnostic-source.txt"
+          git -C "$checkout" rev-parse HEAD > "$out/production-source.txt"
+          node --version > "$out/node.txt"
+          java -version 2> "$out/java.txt"
+          (cd "$checkout/compose" && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist)
+          (cd "$checkout" && python3 "$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/instrument-rebase-fact-reads.py") > "$out/instrumentation.json"
+          (cd "$checkout/compose" && ./gradlew --no-configuration-cache --max-workers=2             :client-operations-perf:stageBenchmark && ./gradlew --stop)
+          stage="$checkout/compose/client-operations/perf/build/benchmark"
+          (cd "$stage" && find . -maxdepth 1 -type f -name '*.mjs' -print0 | sort -z | xargs -0 sha256sum) > "$out/benchmark-package.txt"
+      - name: Prepare once and trace one real rebase under the existing workload
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/rebase-fact-reads"
+          checkout="$RUNNER_TEMP/rebase-original"
+          export FT_PERF_ARTIFACTS="$out" FT_PERF_EVENTS="$out/measurements.jsonl"
+          export FT_REBASE_FACT_PROBE="$out/trace.json"
+          export FT_PERF_SELECT=import.rebase FT_PERF_DIAGNOSTIC=1
+          unset NODE_OPTIONS FT_DIAGNOSTIC_CASH_PHASES
+          (cd "$checkout" && node --import "$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/probe-rebase-fact-reads.mjs"             compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs)
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const [sample] = readFileSync(process.env.FT_PERF_EVENTS, 'utf8').trim().split('\n').map(JSON.parse);
+          assert.equal(readFileSync(process.env.FT_PERF_EVENTS, 'utf8').trim().split('\n').length, 1);
+          assert.equal(sample.id, 'import.rebase');
+          assert.equal(sample.asserted, true);
+          assert.equal(sample.fixture.sha256, '9fc4a566e73be378d46ced159d27211b8108895767d98f4b07d7729fa886b3de');
+          const trace = JSON.parse(readFileSync(process.env.FT_REBASE_FACT_PROBE, 'utf8'));
+          assert.equal(trace.exitCode, 0);
+          for (const site of ['window_start', 'actual_recalculate_enter', 'actual_recalculate_return', 'window_end']) {
+            assert.equal(trace.boundaries.filter(row => row.site === site).length, 1);
+          }
+          assert.ok(trace.collectionCounts.length > 0);
+          assert.ok(trace.retained.length > 0);
+          NODE
+      - name: Upload scalar boundaries and synthetic measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rebase-fact-reads
+          path: |
+            ${{ runner.temp }}/rebase-fact-reads/*.txt
+            ${{ runner.temp }}/rebase-fact-reads/*.json
+            ${{ runner.temp }}/rebase-fact-reads/measurements.jsonl
+          if-no-files-found: error
