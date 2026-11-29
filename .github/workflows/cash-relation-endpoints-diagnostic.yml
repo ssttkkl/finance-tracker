@@ -1,0 +1,102 @@
+name: Checked cash relation endpoints diagnostic
+
+on:
+  push:
+    branches: [perf/diagnose-checked-cash-relation-endpoints]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  cash-sync:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_ledger_changes_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_ledger_changes_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: integrated-ordinary-shared-executables
+          path: ${{ runner.temp }}/sealed
+          run-id: 46294305732
+          github-token: ${{ github.token }}
+      - name: Reproduce custom raw equality failure without its recheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          graph=compose/business-domain/src/commonMain/kotlin/com/finance/tracker/business/domain/CashRelationGraph.kt
+          temporary=$(mktemp)
+          cp "$graph" "$temporary"
+          trap 'cp "$temporary" "$graph"; rm -f "$temporary"' EXIT
+          python3 - "$graph" <<'PY'
+          from pathlib import Path
+          import sys
+          file = Path(sys.argv[1])
+          text = file.read_text()
+          old = 'if (rawByComponent == null && endpoint.state !is String)'
+          assert text.count(old) == 1
+          file.write_text(text.replace(old, 'if (false && rawByComponent == null && endpoint.state !is String)'))
+          PY
+          if (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :business-domain:jvmTest \
+              --tests '**.dynamicRawStateKeepsConfirmedEndpointCheckBeforeOtherEdgeFailures'); then
+            exit 1
+          fi
+          report=compose/business-domain/build/test-results/jvmTest/TEST-com.finance.tracker.business.domain.CommonCashRelationGraphMigrationTest.xml
+          grep -q 'relation_endpoint_incomplete.*relation_role_incompatible' "$report"
+      - name: Run graph goldens and install the production CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cash-full-sync"
+          installed="$RUNNER_TEMP/cash-full-sync-installed"
+          mkdir -p "$out" "$installed"
+          git rev-parse HEAD > "$out/source.txt"
+          node --version > "$out/node.txt"
+          bundle="$RUNNER_TEMP/sealed"
+          (cd "$bundle"; sha256sum -c SHA256SUMS)
+          tar -xzf "$bundle/executables.tar.gz" compose/backend/build/install/backend
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :cli:stageNpm \
+             :business-domain:jvmTest --tests '**.CashRelationPolicyTest' --tests '**.CommonCashRelationGraphGoldenTest' \
+             --tests '**.CommonCashRelationGraphMigrationTest' --tests '**.LocalCashRelationArithmeticParityTest')
+          (cd compose && ./gradlew --stop)
+          package=$(npm pack --pack-destination "$installed" compose/cli/build/npm --silent)
+          sha256sum "$installed/$package" | cut -d' ' -f1 > "$out/npm-sha256.txt"
+          npm --prefix "$installed" install --no-audit --no-fund --ignore-scripts "$installed/$package"
+      - name: Replay complete snapshots against the same ledger and package
+        env:
+          FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_ledger_changes_test
+        shell: bash
+        run: |
+          set -euo pipefail
+          node compose/client-operations/perf/diagnosis/measure-validated-relation-endpoints.mjs \
+            "$RUNNER_TEMP/cash-full-sync-installed" "$RUNNER_TEMP/cash-full-sync/results.json"
+      - name: Keep aggregate synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checked-cash-relation-endpoints
+          path: ${{ runner.temp }}/cash-full-sync
+          if-no-files-found: error
+          retention-days: 30

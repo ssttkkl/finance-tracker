@@ -73,8 +73,11 @@ internal fun buildLocalCashProjections(data: CashLedgerReadFacts,
             }
         val partIds = parts.map { it.componentId }.toSet()
         try {
-            graph.build(formal, parts, edges, funding.map { it.cashTransactionComponentId }.filter { it in partIds })
-                .projections.flatMap { it.relations }.sortedBy { it.id }
+            val startChecks = diagnosticCashGraphEndpointChecks
+            sample("ledger_relation_graph_start", parts.size)
+            val checked = graph.build(formal, parts, edges, funding.map { it.cashTransactionComponentId }.filter { it in partIds })
+            sample("ledger_relation_graph_endpoint_checks", diagnosticCashGraphEndpointChecks - startChecks)
+            checked.projections.flatMap { it.relations }.sortedBy { it.id }
         } catch (_: CashRelationFailure) {
             throw CashProjectionDomainFailure("projection.invalid_relation")
         }

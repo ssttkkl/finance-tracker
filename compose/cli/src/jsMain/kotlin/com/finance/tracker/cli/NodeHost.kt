@@ -186,6 +186,8 @@ internal data class CashListRead(
 internal suspend fun defaultCashPage(
     server: String?, expectedWorkspace: String?, limit: Int,
 ): CashListRead = withHost(server, false, releaseDuringRequests = true) { operations, store ->
+    com.finance.tracker.business.domain.diagnosticRevalidateCashRelationEndpoints =
+        process.env.FT_DIAGNOSTIC_REVALIDATE_CASH_ENDPOINTS == "1"
     val bounds = nodeCalendar.bounds(null, null, null)
     val input = normalizeLocalCashLedgerQueryInput(CashFiltersDto(), bounds.timeZoneId) { _, _, _ -> bounds }
     operations.withCashLedgerRefresh(expectedWorkspace) { refresh ->
