@@ -5,7 +5,7 @@ path = Path(sys.argv[1])
 code = path.read_text()
 code = code.replace("import { fileURLToPath }", "import { fileURLToPath, pathToFileURL }")
 code = code.replace("const expected = { rows: 14424, posted: 12724, duplicates: 1700, relations: 2995, missingIds: 6 };",
-                    "const expected = { rows: 293, posted: 260, duplicates: 32, relations: 128, missingIds: 1 };")
+                    "const expected = { rows: 295, posted: 262, duplicates: 32, relations: 129, missingIds: 1 };")
 code = code.replace("{ csv: 6, pdf: 5, xls: 2, xlsx: 6 }", "{ csv: 3, xls: 1 }")
 code = code.replace("manifest.files.length, 19", "manifest.files.length, 4")
 code = code.replace("password_required).length, 3", "password_required).length, 0")

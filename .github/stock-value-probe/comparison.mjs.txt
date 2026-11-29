@@ -11,16 +11,21 @@
         do {
             const page = (await run(['import', 'items', batch, '--limit', '30', ...(cursor ? ['--cursor', cursor] : []), ...scope],
                 { client: baseline })).value;
-            refund = page.items.find(item => item.member_refs.length > 1);
+            refund = page.items.find(item => item.member_refs.length > 1 && item.display.counterparty === "合成退款商户");
             cursor = page.next_cursor;
         } while (!refund && cursor);
         assert.ok(refund);
         const detail = (await run(['import', 'item', batch, '--id', refund.preview_item_id, ...scope], { client: baseline })).value;
-        assert.ok(detail.entry?.edit_ref);
+        const relation = detail.relation_choices.find(item => item.kind === 'refund_offset');
+        assert.ok(relation?.suggestion_id);
         const updatedChoices = JSON.parse(await readFile(choice, 'utf8'));
         updatedChoices.expected_session_revision = Number(seed.review_revision);
         updatedChoices.previous_plan_id = seed.plan_id;
-        updatedChoices.entry_choices = [{ edit_ref: detail.entry.edit_ref, patch: { note: 'Synthetic fixed layout entry edit' } }];
+        updatedChoices.relation_choices = [{
+            suggestion_id: relation.suggestion_id, action: 'accept',
+            candidate_id: relation.candidate_id ?? relation.candidates[0]?.candidate_id ?? null,
+            common_fields: { note: 'Synthetic fixed layout refund edit' },
+        }];
         await writeFile(choice, JSON.stringify(updatedChoices));
 
         const oldHost = await import(pathToFileURL(resolve(dirname(baseline), '../finance-tracker-cli/lib/host.mjs')));
@@ -52,7 +57,7 @@
                     const block = store.read(slot + '.file.display-v1.block.' + at);
                     blocks.update(Buffer.byteLength(block) + ':').update(block);
                 }
-                assert.ok(request.includes('Synthetic fixed layout entry edit'));
+                assert.ok(request.includes('Synthetic fixed layout refund edit'));
                 return {
                     requestBytes: Buffer.byteLength(request), request: digest(request), result: digest(command.resultInput),
                     conclusion: history.conclusion, history: digest(editable.review),
@@ -89,7 +94,7 @@
                 }));
                 const frozen = inspectFrozen(state, plan_id);
                 const comparedDetail = (await run(['import', 'item', batch, '--id', refund.preview_item_id, ...scope], { state, client })).value;
-                assert.equal(comparedDetail.entry.fields.note, 'Synthetic fixed layout entry edit');
+                assert.equal(comparedDetail.entry.fields.note, 'Synthetic fixed layout refund edit');
                 assert.deepEqual(comparedDetail.members, detail.members);
                 const output = { view, frozen, detail: comparedDetail };
                 comparison.results.push({
