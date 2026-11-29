@@ -154,6 +154,9 @@ if (insideTest()) {
                     standaloneValues:Array.from({length:expected},(_,row)=>property(getMember(row),'standaloneValues')),
                 };
                 assert.ok(process.env.FT_CATEGORY_DIAGNOSTIC_PRIVATE_HEAP);
+                assert.equal(typeof globalThis.gc,'function');
+                globalThis.gc();
+                phase('graph_forced_gc');
                 writeHeapSnapshot(process.env.FT_CATEGORY_DIAGNOSTIC_PRIVATE_HEAP);
             }
             probeDone=true;

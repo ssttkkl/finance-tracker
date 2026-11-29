@@ -32,7 +32,8 @@ const matches=[];
 for (const source of sources.filter(file=>file.name.includes('operations-benchmarks'))) {
     for (const match of source.content.matchAll(/\b10000\b/g)) {
         const nearby=source.content.slice(Math.max(0,match.index-4500),match.index+4500);
-        if (nearby.includes('category.directory') && /['"]categories['"]/.test(nearby) && /['"]rows['"]/.test(nearby) &&
+        const comparison=source.content.slice(Math.max(0,match.index-200),match.index);
+        if (/\b1000\b/.test(comparison) && nearby.includes('category.directory') && /['"]categories['"]/.test(nearby) && /['"]rows['"]/.test(nearby) &&
             nearby.includes('categoryDirectoryBenchmark')) matches.push({source,match});
     }
 }
@@ -68,7 +69,8 @@ export async function request(origin, method, path, ...args) {
     const snapshot = method === 'GET' && path.startsWith('/api/v1/ledger/snapshot/pages?');
     if (snapshot) globalThis.ftCategoryRetention?.phase('request_snapshot');
     const result = await productionRequest(origin, method, path, ...args);
-    if (snapshot) globalThis.ftCategoryRetention?.phase('snapshot_body_complete', Buffer.byteLength(result.body));
+    if (snapshot) globalThis.ftCategoryRetention?.phase('snapshot_body_complete',
+        typeof result.body === 'string' ? Buffer.byteLength(result.body) : 0);
     return result;
 }
 `;

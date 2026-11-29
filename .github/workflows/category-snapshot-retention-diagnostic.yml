@@ -60,8 +60,10 @@ jobs:
               mkdir -p "$FT_PERF_ARTIFACTS"
               if [[ "$mode" == normal ]]; then
                 node "$bench/operations-benchmarks.mjs" > "$private/$rows-$mode.log" 2>&1
-              else
+              elif [[ "$mode" == timeline ]]; then
                 node --import "./$bench/category-snapshot-retention.mjs" "$bench/operations-benchmarks.mjs" > "$private/$rows-$mode.log" 2>&1
+              else
+                node --expose-gc --import "./$bench/category-snapshot-retention.mjs" "$bench/operations-benchmarks.mjs" > "$private/$rows-$mode.log" 2>&1
               fi
               if [[ "$mode" == graph ]]; then
                 node "$diagnosis/category-retention-graph.mjs" "$FT_CATEGORY_DIAGNOSTIC_PRIVATE_HEAP" "$rows" "$FT_PERF_ARTIFACTS/graph-summary.json"
