@@ -156,13 +156,30 @@ private fun writeCanonicalConclusion(value: JsonElement, append: (Int) -> Unit) 
 }
 
 internal inline fun writeConclusionText(value: String, append: (Int) -> Unit) {
-    val digits = "0123456789abcdef"
     for (char in value) {
-        if (char.code < 128) append(char.code)
-        else {
-            append('\\'.code)
-            append('u'.code)
-            for (shift in 12 downTo 0 step 4) append(digits[(char.code ushr shift) and 15].code)
+        if (char.code < 128) append(char.code) else writeConclusionEscape(char, append)
+    }
+}
+
+private inline fun writeConclusionEscape(char: Char, append: (Int) -> Unit) {
+    val digits = "0123456789abcdef"
+    append('\\'.code)
+    append('u'.code)
+    for (shift in 12 downTo 0 step 4) append(digits[(char.code ushr shift) and 15].code)
+}
+
+internal fun asciiConclusionSortKey(text: String): String {
+    val firstEscape = text.indexOfFirst { it.code >= 128 }
+    if (firstEscape < 0) return text
+    return buildString(text.length) {
+        var start = 0
+        for (index in firstEscape until text.length) {
+            val char = text[index]
+            if (char.code < 128) continue
+            append(text, start, index)
+            writeConclusionEscape(char) { append(it.toChar()) }
+            start = index + 1
         }
+        append(text, start, text.length)
     }
 }

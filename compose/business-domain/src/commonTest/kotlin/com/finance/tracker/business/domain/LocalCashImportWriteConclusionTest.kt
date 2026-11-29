@@ -5,6 +5,20 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class LocalCashImportWriteConclusionTest {
+    @Test fun sortKeysMatchTheDigestEncodingForEveryUtf16CodeUnit() {
+        val text = buildString {
+            for (code in 0..0xffff) {
+                append(code.toChar())
+                if (code % 5 == 0) append("12E-3")
+            }
+        }
+        val expected = buildString { writeConclusionText(text) { append(it.toChar()) } }
+        assertEquals(expected, asciiConclusionSortKey(text))
+        assertEquals("", asciiConclusionSortKey(""))
+        val ascii = """{"value":1e1,"escaped":"\uabcd"}"""
+        assertEquals(ascii, asciiConclusionSortKey(ascii))
+    }
+
     private fun complete(alternatives: Boolean = false): Pair<LedgerSnapshotDto, CashWriteSetDto> {
         val (source, plan, changes) = LocalCashImportRelationWritesTest().calculate(
             action = if (alternatives) null else "accept", alternatives = alternatives, multipleRows = !alternatives)
