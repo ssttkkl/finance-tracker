@@ -5,7 +5,7 @@ import kotlinx.serialization.json.*
 /** Scan locally normalized statement files without a server or a platform-supplied rule adapter. */
 fun scanLocalCashFunding(files: List<ParsedImportFile>): CashFundingScan = localCashFundingScan.scan(files)
 
-private val localCashFundingScan by lazy { newLocalCashFundingScan(::copyLocalCashFields) }
+internal val localCashFundingScan by lazy { newLocalCashFundingScan(::copyLocalCashFields) }
 private val localFundingScanForOperations by lazy {
     val fields = financialCashFields + setOf("record_type", "record_subtype")
     newLocalCashFundingScan { row -> row.filterKeys { it in fields } }

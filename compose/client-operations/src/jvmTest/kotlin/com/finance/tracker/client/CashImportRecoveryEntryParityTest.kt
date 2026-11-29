@@ -12,6 +12,7 @@ import com.finance.tracker.business.contracts.CashWriteSetTransactionResultDto
 import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.business.contracts.SessionDto
+import com.finance.tracker.business.contracts.StoredCashImportFile
 import com.finance.tracker.business.contracts.StoredCashImportSubmission
 import com.finance.tracker.business.contracts.UserDto
 import com.finance.tracker.business.contracts.WorkspaceDto
@@ -21,6 +22,8 @@ import com.finance.tracker.business.domain.page
 import java.nio.charset.Charset
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -81,6 +84,44 @@ class CashImportRecoveryEntryParityTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun aLaterUnreadableCaptureTakesPrecedenceOverInvalidFundingInAnEarlierFile() = runBlocking {
+        val snapshot = Json.decodeFromString<LedgerSnapshotDto>(resource("cash-operation-snapshot.json").decodeToString())
+        val workspace = WorkspaceDto(snapshot.workspaceId, "Synthetic", Role.EDITOR)
+        val session = ClientStoredSession("test-token", SessionDto(UserDto("synthetic@example.test"), workspace.id, listOf(workspace)))
+        val store = MemoryStore(session)
+        val transport = ClientHttp { request ->
+            when (request.path.substringBefore('?')) {
+                "/api/v1/auth/session" -> ClientHttpResponse(200, Json.encodeToString(session.session))
+                "/api/v1/ledger/version" -> ClientHttpResponse(200, """{"ledger_seq":"${snapshot.ledgerSeq}"}""")
+                "/api/v1/ledger/snapshot" -> ClientHttpResponse(200, Json.encodeToString(snapshot))
+                else -> error("Unexpected API call")
+            }
+        }
+        val client = ClientSessionOperations(transport, store, { it }, { "2026-11-26T01:00:00Z" })
+        val calendar = CashLedgerCalendar({ it == "UTC" }, { _, _ -> 0 }, { _, _ -> error("No dates requested") })
+        var ids = 0
+        val imports = ClientCashImportOperations(client, store, calendar, { "fixture-${++ids}" })
+        val bytes = resource("alipay-01.csv")
+        val prepared = imports.prepare(workspace.id, listOf("first", "second").map { ref ->
+            CashImportFileSource(ref, "$ref.csv") { CashImportFileInput(ref, "$ref.csv", null, bytes) }
+        })
+        val refs = checkNotNull(store.batch).files
+        val firstKey = refs.first().storageId
+        val captured = Json.decodeFromString<StoredCashImportFile>(store.files.getValue(firstKey))
+        val document = checkNotNull(captured.document)
+        val invalid = document.copy(rows = document.rows.map { row ->
+            row.copy(fields = row.fields?.let { JsonObject(it + ("currency" to JsonPrimitive("invalid"))) })
+        })
+        store.files[firstKey] = clientJson.encodeToString(captured.copy(document = invalid))
+        val funding = assertFailsWith<IllegalArgumentException> { imports.resume(workspace.id, prepared.batchId) }
+        assertEquals("funding_currency_invalid", funding.message)
+        store.files.remove(refs.last().storageId)
+        val state = assertFailsWith<ClientOperationFailure> { imports.resume(workspace.id, prepared.batchId) }
+        assertEquals("local_state_unreadable", state.code)
+        assertEquals(prepared.revision, checkNotNull(store.batch).revision)
     }
 
     @Test
