@@ -1,0 +1,104 @@
+name: Canonical sort keys in true import rebase
+
+on:
+  push:
+    branches: [perf/conclusion-sort-keys]
+
+permissions:
+  contents: read
+
+jobs:
+  import-rebase:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 38
+    env:
+      REBASE_BASE: 8b7f96eaaff523e05c250dc313a70e183257c14e
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Verify small fixtures and build the exact two shared clients
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/rebase-sort-key"
+          base="$RUNNER_TEMP/rebase-baseline"
+          mkdir -p "$out"
+          git worktree add --detach "$base" "$REBASE_BASE"
+          git rev-parse HEAD > "$out/candidate-source.txt"
+          git -C "$base" rev-parse HEAD > "$out/baseline-source.txt"
+          node --version > "$out/node.txt"
+          java -version 2> "$out/java.txt"
+          python3 - "$base" "$GITHUB_WORKSPACE" <<'PY'
+          from pathlib import Path
+          import sys
+          for path in sys.argv[1:]:
+              base=Path(path)/'compose/client-operations/perf/src/jsMain/kotlin/com/finance/tracker/cli'
+              p=base/'RegularBenchmarks.kt'
+              text=p.read_text()
+              old='''        val warmups = if (diagnostic) 0 else 5
+                  val count = if (diagnostic) 1 else 30'''
+              new='''        val pilot = process.env.FT_REBASE_PILOT == "1"
+                  val warmups = if (pilot) 2 else if (diagnostic) 0 else 5
+                  val count = if (pilot) 4 else if (diagnostic) 1 else 30'''
+              assert text.count(old)==1
+              p.write_text(text.replace(old,new))
+              p=base/'ImportBenchmarks.kt'
+              text=p.read_text()
+              old='    scenario("import.rebase") {'
+              assert text.count(old)==1
+              p.write_text(text.replace(old,old+'\n        recordFixture(files.fixture)'))
+          PY
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :business-domain:jvmTest             --tests '**.LocalCashImportWriteConclusionTest' --tests '**.LocalCashImportConclusionTest'             :client-operations:jvmTest :client-operations:dumpPerformanceAbi :cashImportWorker:compileKotlinWasmJs             :backend:installDist :client-operations-perf:stageBenchmark)
+          cp compose/client-operations/build/performance/client-operations.abi "$out/candidate.abi"
+          (cd "$base/compose" && ./gradlew --no-configuration-cache --max-workers=2 :client-operations-perf:stageBenchmark)
+          for variant in baseline candidate; do
+            checkout="$GITHUB_WORKSPACE"
+            if [[ "$variant" == baseline ]]; then checkout="$base"; fi
+            stage="$checkout/compose/client-operations/perf/build/benchmark"
+            (cd "$stage" && find . -maxdepth 1 -type f -name '*.mjs' -print0 | sort -z | xargs -0 sha256sum) > "$out/$variant-package.txt"
+          done
+          (cd compose && ./gradlew --stop)
+      - name: Run the unchanged rebase workload in paired order without probes
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/rebase-sort-key"
+          base="$RUNNER_TEMP/rebase-baseline"
+          export FT_PERF_SELECT=import.rebase
+          export FT_PERF_KTOR="$GITHUB_WORKSPACE/compose/backend/build/install/backend/bin/backend"
+          unset NODE_OPTIONS FT_PERF_DIAGNOSTIC FT_DIAGNOSTIC_CASH_PHASES
+          run() {
+            local checkout="$1" label="$2" pilot="$3"
+            local samples="$out/$label"
+            mkdir -p "$samples"
+            (cd "$checkout" && FT_REBASE_PILOT="$pilot" FT_PERF_ARTIFACTS="$samples" FT_PERF_EVENTS="$samples/measurements.jsonl"               node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs)
+          }
+          run "$base" pilot-a1 1
+          run "$GITHUB_WORKSPACE" pilot-b1 1
+          run "$GITHUB_WORKSPACE" pilot-b2 1
+          run "$base" pilot-a2 1
+          node compose/client-operations/perf/diagnosis/rebase-sort-key-pilot.mjs "$out" pilot
+      - name: Upload only synthetic observations and code identities
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rebase-sort-key-comparison
+          path: |
+            ${{ runner.temp }}/rebase-sort-key/*.txt
+            ${{ runner.temp }}/rebase-sort-key/*.json
+            ${{ runner.temp }}/rebase-sort-key/*.abi
+            ${{ runner.temp }}/rebase-sort-key/*/measurements.jsonl
+            ${{ runner.temp }}/rebase-sort-key/*/ordinary-shared-fixture.json
+            ${{ runner.temp }}/rebase-sort-key/*/regular-backend-exit.json
+          if-no-files-found: error
