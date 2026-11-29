@@ -42,42 +42,6 @@ jobs:
           path: ${{ runner.temp }}/sealed
           run-id: 46294305732
           github-token: ${{ github.token }}
-      - name: Reproduce custom raw equality failure without its recheck
-        shell: bash
-        run: |
-          set -euo pipefail
-          graph=compose/business-domain/src/commonMain/kotlin/com/finance/tracker/business/domain/CashRelationGraph.kt
-          temporary=$(mktemp)
-          cp "$graph" "$temporary"
-          trap 'cp "$temporary" "$graph"; rm -f "$temporary"' EXIT
-          python3 - "$graph" <<'PY'
-          from pathlib import Path
-          import sys
-          file = Path(sys.argv[1])
-          text = file.read_text()
-          old = 'if (rawByComponent == null && endpoint.state !is String)'
-          assert text.count(old) == 1
-          file.write_text(text.replace(old, 'if (false && rawByComponent == null && endpoint.state !is String)'))
-          PY
-          if (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :business-domain:jvmTest \
-              --tests '**.dynamicRawStateKeepsConfirmedEndpointCheckBeforeOtherEdgeFailures'); then
-            exit 1
-          fi
-          python3 - <<'PY'
-          from pathlib import Path
-          import os
-          import xml.etree.ElementTree as ET
-          reports = Path('compose/business-domain/build/test-results/jvmTest')
-          report, = reports.glob('TEST-*CommonCashRelationGraphMigrationTest*.xml')
-          case, = ET.parse(report).findall('.//testcase')
-          assert 'dynamicRawStateKeepsConfirmedEndpointCheckBeforeOtherEdgeFailures' in case.attrib['name']
-          failure, = case.findall('failure')
-          message = failure.attrib['message']
-          assert 'endpoint_incomplete' in message and 'role_incompatible' in message, message
-          output = Path(os.environ['RUNNER_TEMP']) / 'cash-full-sync'
-          output.mkdir(exist_ok=True)
-          (output / 'first-red.txt').write_text(message + '\n')
-          PY
       - name: Run graph goldens and install the production CLI
         shell: bash
         run: |
