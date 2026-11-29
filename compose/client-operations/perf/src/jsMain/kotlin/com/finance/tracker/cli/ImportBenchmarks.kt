@@ -6,7 +6,6 @@ import com.finance.tracker.business.domain.CashImportResultContent
 import com.finance.tracker.business.domain.ParsedImportFile
 import com.finance.tracker.business.domain.captureCashStatement
 import com.finance.tracker.business.domain.parseLocalCashCsvStatement
-import com.finance.tracker.business.domain.sha256Hex
 import com.finance.tracker.business.domain.toParsedImportFile
 import com.finance.tracker.client.CashAccountCurrenciesResult
 import com.finance.tracker.client.CashAccountType
@@ -15,49 +14,21 @@ import com.finance.tracker.client.ClientCashImportResume
 import com.finance.tracker.client.ClientOperationFailure
 import com.finance.tracker.client.PreparedCashImport
 import com.finance.tracker.client.rebaseCashImportReview
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 
-@JsModule("./cli-fixture.mjs")
-private external object ImportFixture {
-    fun ordinaryImportSources(): Array<Array<String>>
-    fun ordinaryLedgerCsv(): Array<String>
-}
+private fun stringifyFixture(value: dynamic): String = js("JSON.stringify(value)")
 
 private const val writeSetPath = "/api/v1/cash-import/write-set"
 private val importReceiptPaths =
     listOf("/api/v1/cash-import/write-set/receipt", "/api/v1/cash-mutations/receipts/by-key")
 
-private class Statements(private val suite: Suite) {
-    private val rows = ImportFixture.ordinaryImportSources()
-    val names = rows.map { it[0] }
-    val replacement = "preview-replacement.csv"
-    lateinit var ledgerName: String
-        private set
-    lateinit var fixture: JsonObject
-        private set
-
-    suspend fun prepareFixtures() {
-        rows.forEach { (name, content) -> hostCall("writeFixture", name, content) }
-        hostCall("writeFixture", replacement, rows[0][1].replaceFirst("合成日用品", "合成替换日用品"))
-        val (name, content) = ImportFixture.ordinaryLedgerCsv()
-        hostCall("writeFixture", name, content)
-        ledgerName = name
-        fixture = buildJsonObject {
-            put("ledgerRows", 3000)
-            put("sourceFiles", 3)
-            put("sourceRows", 1000)
-            put("posted", 985)
-            put("duplicates", 10)
-            put("unpaidClosed", 5)
-            put("sha256", sha256Hex((listOf(arrayOf(name, content)) + rows.toList())
-                .joinToString("") { (filename, body) -> filename + "\u0000" + body }.encodeToByteArray()))
-        }
-    }
+private class Statements(private val suite: Suite, files: dynamic) {
+    val names = files.names.unsafeCast<Array<String>>().toList()
+    val replacement = files.replacement as String
+    val ledgerName = files.ledgerName as String
+    val fixture = benchmarkJson.parseToJsonElement(stringifyFixture(files.summary)).jsonObject
 
     fun source(name: String, ref: String = newReference()) = statementSource(suite.fixturePath(name), null, ref)
 
@@ -366,7 +337,7 @@ private suspend fun Suite.writeImportBenchmarks(files: Statements) {
 internal suspend fun Suite.importBenchmarks() {
     val selection = process.env.FT_PERF_SELECT as? String
     if (selection != null && selection.split(",").none { it.startsWith("import.") }) return
-    val files = Statements(this).also { it.prepareFixtures() }
+    val files = Statements(this, hostCall("createImportFixtures"))
     val readScenarios = setOf("batches", "prepare", "add-file", "replace-file", "remove-file", "map-accounts",
         "cancel", "review", "items", "item", "processing", "result-input", "rebase")
     if (selection == null || selection.split(",").any { it.removePrefix("import.") in readScenarios }) {

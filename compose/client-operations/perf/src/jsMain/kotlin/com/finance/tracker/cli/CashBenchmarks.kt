@@ -21,20 +21,11 @@ internal suspend fun Suite.cashBenchmarks() {
     select(workspace)
     val snapshot = withClient(origin) { it.ledger(workspace).ledger.snapshot }
     val retainedOperations = lazy { CashLedgerOperations(snapshot, nodeCalendar) }
-    val expectedRows = (0 until 3000).map { index ->
-        val row = fixture.rows[index]
-        val date = (row.date as String).substringBefore('.').replace(' ', 'T') + "+00:00"
-        ExpectedCash(row.id as String, row.entryId as String, date, row.amount as String, row.account as String, row.note as String,
-            row.source as String?, row.sourceRef as String)
-    }.sortedWith(compareByDescending<ExpectedCash> { it.date }.thenByDescending { it.projection })
-    val monthly = expectedRows.groupBy { it.date.take(7) }.entries.sortedByDescending { it.key }.associate { (month, rows) ->
-        val values = rows.map { integerCents(it.amount) }
-        month to (values.filter { it > 0 }.sum() to values.filter { it < 0 }.sum())
-    }
-    val primary = fixture.rows[0]
+    val expected = fixture.cash
+    val primary = fixture.cashInputs[0]
     val transactionId = primary.id as String
     val projectionId = primary.entryId as String
-    val end = fixture.rows[2999].id as String
+    val end = fixture.cashEnd as String
     val fixtureSummary = buildJsonObject {
         put("sha256", fixture.cashDigest as String)
         put("rows", 3000)
@@ -44,8 +35,8 @@ internal suspend fun Suite.cashBenchmarks() {
     }
     scenario("cash.first-page") {
         val value = measure { benchmarkCashFirstPage(snapshot) }
-        checkPage(value, expectedRows, 0, snapshot.ledgerSeq.toLong())
-        checkMonthly(value.monthlySummaries, monthly)
+        checkPage(value, expected.first, expected.total as Int, 0, snapshot.ledgerSeq.toLong())
+        checkMonthly(value.monthlySummaries, expected.monthly)
         recordFixture(fixtureSummary)
     }
     scenario("cash.next-page") {
@@ -53,20 +44,19 @@ internal suspend fun Suite.cashBenchmarks() {
         val bounds = nodeCalendar.bounds(null, null, "UTC")
         val value = measure { operations.page(CashFiltersDto(), bounds, cursor = null, startIndex = 20,
             expectedLedgerSeq = snapshot.ledgerSeq.toLong(), limit = 20) }
-        checkPage(value, expectedRows, 20, snapshot.ledgerSeq.toLong())
+        checkPage(value, expected.next, expected.total as Int, 20, snapshot.ledgerSeq.toLong())
     }
     scenario("cash.filter") {
         val operations = retainedOperations.value
         val value = measure { operations.page(CashFiltersDto(accountId = account), timeZoneId = "UTC", startIndex = 0) }
-        val filtered = expectedRows.filter { it.account == account }
-        check(filtered.size == 60)
-        checkPage(value, filtered, 0, snapshot.ledgerSeq.toLong())
+        check(expected.filteredTotal == 60)
+        checkPage(value, expected.filtered, expected.filteredTotal as Int, 0, snapshot.ledgerSeq.toLong())
     }
     scenario("cash.summary") {
         val value = measure { CashLedgerOperations(snapshot, nodeCalendar).summary(timeZoneId = "UTC") }
         check(value.months.size == 12 && value.workspaceId == workspace && value.ledgerSeq == snapshot.ledgerSeq)
         check(value.pendingItemCount == 0L)
-        checkMonthly(value.months, monthly)
+        checkMonthly(value.months, expected.monthly)
         recordFixture(fixtureSummary)
     }
     scenario("cash.detail") {
@@ -89,7 +79,7 @@ internal suspend fun Suite.cashBenchmarks() {
         check(value.getValue("projection").jsonObject.getValue("projection_id").jsonPrimitive.content == projectionId)
         check(value.getValue("members").jsonArray.size == 1 && value.getValue("accepted_relations").jsonArray.isEmpty())
     }
-    val indexed = (0 until 100).map { (fixture.rows[it].id as String) to (fixture.rows[it].entryId as String) }
+    val indexed = (0 until 100).map { (fixture.cashInputs[it].id as String) to (fixture.cashInputs[it].entryId as String) }
     scenario("cash.locate") {
         val operations = retainedOperations.value
         val value = measure { operations.projectionRefs(indexed.map { it.first }) }
@@ -192,36 +182,33 @@ internal suspend fun Suite.cashBenchmarks() {
         restoreNote(transactionId, originalNote)
     }
     scenario("cash.association-candidates") {
-        val anchor = fixture.rows[1].id as String
-        val expected = fixture.rows[3].id as String
-        val lookup = CashAssociationQuery(query = fixture.rows[3].sourceRef as String, amount = fixture.rows[3].amount as String)
+        val anchor = fixture.cashInputs[1].id as String
+        val expected = fixture.cashInputs[3].id as String
+        val lookup = CashAssociationQuery(query = fixture.cashInputs[3].sourceRef as String, amount = fixture.cashInputs[3].amount as String)
         val value = withMaintenance(origin) { measure { it.associationTargets(workspace, anchor, lookup) } }
         check(value.items.single().transactionId == expected && value.items.single().recordOrigin == "import")
     }
 }
 
-private data class ExpectedCash(
-    val transaction: String, val projection: String, val date: String, val amount: String,
-    val account: String, val note: String, val source: String?, val sourceRef: String,
-)
-
-private fun checkPage(value: CashPageDto, expected: List<ExpectedCash>, index: Int, version: Long) {
-    check(value.totalCount == expected.size && value.startIndex == index && value.projectionVersion == version)
-    check(value.items.size == 20)
-    for ((actual, row) in value.items.zip(expected.drop(index).take(20))) {
-        check(actual.transactionId == row.transaction && actual.projectionId == row.projection && actual.occurredAt == row.date)
-        check(integerCents(checkNotNull(actual.amount)) == integerCents(row.amount) && actual.currency == "CNY")
+private fun checkPage(value: CashPageDto, expected: dynamic, totalCount: Int, index: Int, version: Long) {
+    check(value.totalCount == totalCount && value.startIndex == index && value.projectionVersion == version)
+    check(value.items.size == 20 && expected.length == 20)
+    for ((position, actual) in value.items.withIndex()) {
+        val row = expected[position]
+        check(actual.transactionId == row.id && actual.projectionId == row.entryId && actual.occurredAt == row.date)
+        check(integerCents(checkNotNull(actual.amount)) == integerCents(row.amount as String) && actual.currency == "CNY")
         check(actual.account?.id.toString() == row.account && actual.note == row.note && actual.sourceType == row.source)
         check(actual.recordId == row.sourceRef && actual.memberCount == 1 && actual.state == "posted")
     }
 }
 
-private fun checkMonthly(actual: List<CashMonthlySummaryDto>, expected: Map<String, Pair<Int, Int>>) {
-    check(actual.map { it.month } == expected.keys.toList()) { "Monthly ordering or range changed" }
-    for (month in actual) {
+private fun checkMonthly(actual: List<CashMonthlySummaryDto>, expected: dynamic) {
+    check(actual.size == expected.length) { "Monthly range changed" }
+    for ((position, month) in actual.withIndex()) {
+        val row = expected[position]
         val totals = month.currencies.single()
-        val (income, expense) = expected.getValue(month.month)
-        check(totals.currency == "CNY" && integerCents(totals.income) == income && integerCents(totals.expense) == expense) {
+        check(month.month == row.month && totals.currency == "CNY" &&
+            integerCents(totals.income) == row.income && integerCents(totals.expense) == row.expense) {
             "Wrong monthly totals for ${month.month}: ${totals.income}, ${totals.expense}"
         }
     }

@@ -160,6 +160,7 @@ function measure(prepared, phase, selected, enforceBudget) {
   }
   delete env.FT_PERF_SHARED_DIAGNOSTIC_COLOCATED;
   delete env.FT_PERF_SHARED_WORKER;
+  delete env.FT_PERF_SHARED_GROUP;
   delete env.FT_PERF_LIVE_MEMORY_FLOWS;
   delete env.FT_PERF_LIVE_MEMORY_FORCE_GC;
   delete env.FT_PERF_PAYLOAD_PROFILE;

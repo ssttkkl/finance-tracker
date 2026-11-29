@@ -9,6 +9,7 @@ let sameProcessHost;
 function connectClient(configuration) {
     return {
         origin: configuration.origin,
+        fixtureSeeded: configuration.fixtureSeeded,
         fixturePath(name) { return join(configuration.root, name); },
         stateSlot(name) {
             process.env.FT_CLI_STATE_DIR = name
@@ -31,27 +32,36 @@ export async function startClientWorker() {
         return connectClient(host.configuration());
     }
     try {
-        const child = fork(process.argv[1], [], {
-            env: { ...process.env, FT_PERF_SHARED_WORKER: '1' },
-            stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-        });
-        child.on('message', async ({ method, args }) => {
-            try {
-                if (typeof host[method] !== 'function' || !Object.hasOwn(host, method) || method === 'close') {
-                    throw new Error('Unknown fixture operation');
-                }
-                const value = await host[method](...args);
-                if (child.connected) child.send({ value });
-            } catch (failure) {
-                if (child.connected) child.send({ error: failure.message });
+        const selected = process.env.FT_PERF_SELECT?.split(',');
+        for (const group of ['session', 'account', 'cash', 'category', 'import']) {
+            if (!selected || selected.some((id) => id.startsWith(group + '.'))) {
+                await runGroup(host, group);
             }
-        });
-        const [code, signal] = await once(child, 'exit');
-        if (code !== 0) throw new Error(`Ordinary client worker exited (${code ?? signal})`);
+        }
     } finally {
         await host.close();
     }
     return null;
+}
+
+async function runGroup(host, group) {
+    const child = fork(process.argv[1], [], {
+        env: { ...process.env, FT_PERF_SHARED_WORKER: '1', FT_PERF_SHARED_GROUP: group },
+        stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+    });
+    child.on('message', async ({ method, args }) => {
+        try {
+            if (typeof host[method] !== 'function' || !Object.hasOwn(host, method) || method === 'close') {
+                throw new Error('Unknown fixture operation');
+            }
+            const value = await host[method](...args);
+            if (child.connected) child.send({ value });
+        } catch (failure) {
+            if (child.connected) child.send({ error: failure.message });
+        }
+    });
+    const [code, signal] = await once(child, 'exit');
+    if (code !== 0) throw new Error(`Ordinary ${group} client worker exited (${code ?? signal})`);
 }
 
 export async function controllerCall(method, ...args) {

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
@@ -7,7 +7,8 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { seed, seedDeletion, deleteDeletionRemainder, restoreBalances, restoreMember, rowCount } from './regular-fixture.mjs';
+import { ordinaryImportSources, ordinaryLedgerCsv } from './cli-fixture.mjs';
+import { cashOracle, seed, seedDeletion, deleteDeletionRemainder, restoreBalances, restoreMember, rowCount } from './regular-fixture.mjs';
 import { forwardedLoopbackHeaders } from './loopback-headers.mjs';
 
 async function listen(server) {
@@ -95,11 +96,13 @@ export async function startRegularHost() {
         const sqlite = new DatabaseSync(databasePath);
         sqlite.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=8000');
         const master = randomBytes(32).toString('base64');
+        let fixture;
         return {
             origin: `http://127.0.0.1:${port}`,
-            configuration() { return { root, master, origin: this.origin }; },
-            seed(owner, initialWorkspace, group) {
-                const fixture = seed(sqlite, owner, initialWorkspace);
+            configuration() { return { root, master, origin: this.origin, fixtureSeeded: fixture !== undefined }; },
+            seed(owner, initialWorkspace) {
+                if (fixture) throw new Error('Ordinary fixture was already seeded');
+                fixture = seed(sqlite, owner, initialWorkspace);
                 if (process.env.FT_PERF_ARTIFACTS) {
                     writeFileSync(join(process.env.FT_PERF_ARTIFACTS, 'ordinary-shared-fixture.json'), JSON.stringify({
                         backend: 'Ktor with a fresh SQLite database',
@@ -112,9 +115,17 @@ export async function startRegularHost() {
                         rowsInCategoryWorkspace: fixture.categoryRows.length,
                     }, null, 2) + '\n');
                 }
-                if (group == null) return fixture;
+            },
+            fixture(group) {
+                if (!fixture) throw new Error('Ordinary fixture is missing');
                 const { rows, categoryRows, ...metadata } = fixture;
-                if (group === 'cash') return { ...metadata, rows };
+                if (group === 'cash' || group == null) {
+                    const cash = cashOracle(rows, fixture.accounts[0]);
+                    const cashInputs = rows.slice(0, 100);
+                    const cashEnd = rows.at(-1).id;
+                    if (group == null) return { ...metadata, categoryRows, cash, cashInputs, cashEnd };
+                    return { ...metadata, cash, cashInputs, cashEnd };
+                }
                 if (group === 'category') return { ...metadata, categoryRows: categoryRows.slice(0, 100) };
                 return metadata;
             },
@@ -253,6 +264,25 @@ export async function startRegularHost() {
                     await sleep(20);
                 }
                 throw new Error('Backend timing missing');
+            },
+            createImportFixtures() {
+                const sources = ordinaryImportSources();
+                const replacement = 'preview-replacement.csv';
+                const ledger = ordinaryLedgerCsv();
+                const digest = createHash('sha256');
+                for (const [name, content] of [ledger, ...sources]) {
+                    writeFileSync(join(root, name), content);
+                    digest.update(name + '\0');
+                    digest.update(content);
+                }
+                writeFileSync(join(root, replacement), sources[0][1].replace('合成日用品', '合成替换日用品'));
+                return {
+                    names: sources.map(([name]) => name),
+                    replacement,
+                    ledgerName: ledger[0],
+                    summary: { ledgerRows: 3000, sourceFiles: 3, sourceRows: 1000, posted: 985,
+                        duplicates: 10, unpaidClosed: 5, sha256: digest.digest('hex') },
+                };
             },
             writeFixture(name, content) { writeFileSync(join(root, name), content); },
             async close() {

@@ -131,7 +131,8 @@ internal class Suite(
 
     suspend fun select(workspace: String): SessionDto = withClient(origin) { it.selectWorkspace(workspace) }
 
-    fun includesGroup(group: String): Boolean = selection?.any { it.startsWith("$group.") } ?: true
+    fun includesGroup(group: String): Boolean = (process.env.FT_PERF_SHARED_GROUP as? String)
+        ?.let { it == group } ?: (selection?.any { it.startsWith("$group.") } ?: true)
 
     suspend fun scenario(id: String, run: suspend Sample.() -> Unit) {
         if (selection != null && id !in selection) return
@@ -174,15 +175,16 @@ suspend fun main() {
     try {
         host.stateSlot("")
         val origin = host.origin as String
-        val session = withClient(origin, createKey = true) {
-            it.register("perf-owner@example.test", "perf-only synthetic password 832")
+        if (host.fixtureSeeded != true) {
+            val session = withClient(origin, createKey = true) {
+                it.register("perf-owner@example.test", "perf-only synthetic password 832")
+            }
+            val initialWorkspace = session.activeWorkspaceId ?: withClient(origin) {
+                checkNotNull(it.createWorkspace("Perf main workspace").activeWorkspaceId)
+            }
+            hostCall("seed", session.user.email, initialWorkspace)
         }
-        val initialWorkspace = session.activeWorkspaceId ?: withClient(origin) {
-            checkNotNull(it.createWorkspace("Perf main workspace").activeWorkspaceId)
-        }
-        val group = (process.env.FT_PERF_SELECT as? String)?.split(",")
-            ?.map { it.substringBefore('.') }?.distinct()?.singleOrNull()
-        val fixture = hostCall("seed", session.user.email, initialWorkspace, group)
+        val fixture = hostCall("fixture", process.env.FT_PERF_SHARED_GROUP as? String)
         val suite = Suite(host, origin, fixture.owner as String, fixture)
         if (suite.includesGroup("session")) suite.sessionBenchmarks()
         if (suite.includesGroup("account")) suite.accountBenchmarks()
