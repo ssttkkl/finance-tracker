@@ -655,7 +655,7 @@ class CashImportWriteSetHttpTest(private val backend: String) {
                     val result = invoke(value, operation, values)
                     val sql = (prepared ?: values?.firstOrNull() as? String).orEmpty().replace("\"", "").replace("`", "").lowercase()
                     if (active && operation.name in setOf("execute", "executeQuery", "executeUpdate", "executeBatch") &&
-                        Regex("\\binsert\\s+into\\s+(?:\\w+\\.)?$table\\b").containsMatchIn(sql) && writes.incrementAndGet() == failAt) {
+                        Regex("\\b(?:insert|merge)\\s+into\\s+(?:\\w+\\.)?$table\\b").containsMatchIn(sql) && writes.incrementAndGet() == failAt) {
                         fun count(name: String) = connection.createStatement().use { statement ->
                             statement.executeQuery("SELECT COUNT(*) FROM $name").use { rows -> check(rows.next()); rows.getInt(1) }
                         }
@@ -683,14 +683,24 @@ class CashImportWriteSetHttpTest(private val backend: String) {
             entries = listOf(expense.entries.single().copy(members = expense.entries.single().members + refund.entries.single().members)))
     }
     private fun writeFailure(kind: String) {
-        val table = when (kind) { "relation" -> "transaction_relations"; "empty" -> "cash_source_empty_pages"; else -> "cash_source_bindings" }
+        val table = when (kind) {
+            "relation" -> "transaction_relations"
+            "empty" -> "cash_source_empty_pages"
+            "parents-second-group" -> "cash_transactions"
+            "components-second-group" -> "cash_transaction_components"
+            else -> "cash_source_bindings"
+        }
         val secondBindingGroup = kind == "source-second-group"
-        val faults = WriteSqlFault(table, failAt = if (secondBindingGroup) 2 else 1)
+        val secondSourceGroup = kind in setOf("parents-second-group", "components-second-group")
+        val faults = WriteSqlFault(table, failAt = if (secondBindingGroup || secondSourceGroup) 2 else 1)
         authenticated(faults::decorate) { db, ws, account, token, _ -> testApplication {
             application { financeModule(db, clock = clock) }
             if (kind == "mixed") importResult(ws, token, payload(db, ws, changes(account)).toString(), "saved-original")
             val input = when (kind) {
                 "relation" -> refundChanges(account)
+                "parents-second-group", "components-second-group" -> (0 until 65).fold(CashWriteSetDto()) { soFar, ordinal ->
+                    combined(soFar, changes(account, "-$ordinal"))
+                }
                 "source-second-group" -> changes(account).let { command ->
                     val first = command.sourceBindings.single()
                     command.copy(sourceBindings = List(65) { index ->
@@ -713,18 +723,28 @@ class CashImportWriteSetHttpTest(private val backend: String) {
                 }
             } finally { faults.active = false }
             assertEquals("not_committed", failed.commitState)
-            val stage = when (kind) { "relation" -> "relations"; "empty" -> "source_metadata"; else -> "source_bindings" }
+            val stage = when {
+                secondSourceGroup -> "sources"
+                kind == "relation" -> "relations"
+                kind == "empty" -> "source_metadata"
+                else -> "source_bindings"
+            }
             assertEquals(stage, failed.diagnostic.stage)
             assertFalse("private" in Json.encodeToString(failed.diagnostic))
             assertEquals("storage.connect", (failed.failure as StorageFailure).code)
             val rowsWrittenBeforeRollback = when {
-                secondBindingGroup -> 65
+                secondBindingGroup || secondSourceGroup -> 65
                 kind == "source" && !db.sqlite -> 2
                 else -> 1
             }
             assertEquals(1, faults.failures.get())
             assertEquals(before.getValue(table).size + rowsWrittenBeforeRollback, faults.visibleRows.get())
-            val created = when (kind) { "empty" -> 0; "mixed", "source-second-group" -> 1; else -> 2 }
+            val created = when {
+                secondSourceGroup -> 65
+                kind == "empty" -> 0
+                kind == "mixed" || secondBindingGroup -> 1
+                else -> 2
+            }
             assertEquals(before.getValue("cash_transactions").size + created, faults.visibleParents.get())
             assertEquals(before, databaseState(db)); assertEquals(base, sequence(db, ws))
             response(client.get("/api/v1/cash-mutations/receipts/by-key?key=original&workspace_id=$ws") { bearerAuth(token) }, 404, "receipt_not_found")
@@ -745,8 +765,34 @@ class CashImportWriteSetHttpTest(private val backend: String) {
                     CashWriteSetIdentityDto(row.id, row.revision)
                 }, result.sourceBindings)
             }
+            if (secondSourceGroup) {
+                val result = Json.decodeFromJsonElement<CashWriteSetResultDto>(saved.getValue("write_set_result"))
+                val stored = facts(db, ws)
+                val parents = stored.cashTransactions.associateBy { it.id }
+                val parts = stored.cashTransactionComponents.associateBy { it.id }
+                assertEquals(65, result.transactions.size)
+                assertEquals(65, parents.size)
+                assertEquals(65, parts.size)
+                assertEquals(1, complete.getValue("cash_mutation_receipts").size)
+                for ((ordinal, transaction) in result.transactions.withIndex()) {
+                    val parent = parents.getValue(transaction.id)
+                    val component = parts.getValue(transaction.componentIds.single())
+                    assertEquals("source-$ordinal", parent.recordId)
+                    assertEquals(transaction.id, component.cashTransactionId)
+                    assertEquals(parent.amount, component.amount)
+                    assertEquals("CNY", component.currency)
+                }
+            }
             assertEquals(saved, importResult(ws, token, body)); assertEquals(complete, databaseState(db))
         } }
+    }
+    @Test fun postgresSecondParentGroupRollsBackAndRetainsOriginalKey() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        writeFailure("parents-second-group")
+    }
+    @Test fun postgresSecondComponentGroupRollsBackAndRetainsOriginalKey() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        writeFailure("components-second-group")
     }
     @Test fun actualSourceBindingInsertFailureRollsBackAllRowsAndOriginalRequestCanRetry() = writeFailure("source")
     @Test fun postgresSecondSourceBindingGroupFailureRollsBackAndOriginalKeyCanRetry() {
