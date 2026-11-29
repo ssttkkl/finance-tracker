@@ -1,6 +1,7 @@
 package com.finance.tracker.cli
 
 import com.finance.tracker.business.contracts.Role
+import com.finance.tracker.client.CashCategoryPatch
 import com.finance.tracker.client.ClientOperationFailure
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
@@ -160,9 +161,9 @@ internal fun runClientFixture(
     action: String,
     workspace: String,
     input: String,
-    email: String?,
+    detail: String?,
 ): Promise<String?> = Promise { resolve, reject ->
-    val run: suspend () -> String? = { clientFixture(host, action, workspace, input, email) }
+    val run: suspend () -> String? = { clientFixture(host, action, workspace, input, detail) }
     run.startCoroutine(object : Continuation<String?> {
         override val context = EmptyCoroutineContext
         override fun resumeWith(result: Result<String?>) {
@@ -176,7 +177,7 @@ private suspend fun clientFixture(
     action: String,
     workspace: String,
     input: String,
-    email: String?,
+    detail: String?,
 ): String? {
     val origin = host.origin as String
     host.stateSlot("")
@@ -191,7 +192,7 @@ private suspend fun clientFixture(
             host.stateSlot(input)
             try {
                 withClient(origin, createKey = true) {
-                    it.register(checkNotNull(email), benchmarkPassword)
+                    it.register(checkNotNull(detail), benchmarkPassword)
                 }
             } finally {
                 host.stateSlot("")
@@ -205,6 +206,20 @@ private suspend fun clientFixture(
         }
         "restore-created-category" -> {
             restoreFixtureCategory(origin, workspace, input)
+            null
+        }
+        "restore-edited-category" -> {
+            val revision = checkNotNull(detail).toLong()
+            withMaintenance(origin) {
+                check(it.updateCategory(workspace, input, CashCategoryPatch(revision, name = "Perf Category 0000")).id == input)
+            }
+            null
+        }
+        "restore-category-order" -> {
+            val revision = checkNotNull(detail).toLong()
+            withMaintenance(origin) {
+                check(it.reorderCategory(workspace, input, "after", revision, null).sortOrder == 1)
+            }
             null
         }
         else -> error("Unknown benchmark fixture action")

@@ -31,8 +31,12 @@ internal suspend fun Suite.categoryBenchmarks() {
             measure { it.updateCategory(workspace, first, CashCategoryPatch(revision, name = name)) }
         }
         check(value.id == first && value.name == name && value.path == listOf(name))
-        withMaintenance(origin) {
-            check(it.updateCategory(workspace, first, CashCategoryPatch(categoryRevision(workspace), name = "Perf Category 0000")).id == first)
+        if (process.env.FT_PERF_CATEGORY_RESTORE_ACTOR == "1") {
+            hostCall("clientFixture", "restore-edited-category", workspace, first, categoryRevision(workspace).toString())
+        } else {
+            withMaintenance(origin) {
+                check(it.updateCategory(workspace, first, CashCategoryPatch(categoryRevision(workspace), name = "Perf Category 0000")).id == first)
+            }
         }
     }
     scenario("category.reorder") {
@@ -41,8 +45,12 @@ internal suspend fun Suite.categoryBenchmarks() {
             measure { it.reorderCategory(workspace, second, "before", revision, null) }
         }
         check(value.id == second && value.sortOrder == 0)
-        withMaintenance(origin) {
-            check(it.reorderCategory(workspace, second, "after", categoryRevision(workspace), null).sortOrder == 1)
+        if (process.env.FT_PERF_CATEGORY_RESTORE_ACTOR == "1") {
+            hostCall("clientFixture", "restore-category-order", workspace, second, categoryRevision(workspace).toString())
+        } else {
+            withMaintenance(origin) {
+                check(it.reorderCategory(workspace, second, "after", categoryRevision(workspace), null).sortOrder == 1)
+            }
         }
     }
     scenario("category.delete-impact") {

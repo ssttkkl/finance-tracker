@@ -41,7 +41,17 @@ export async function startClientWorker(sessionOrder, clientFixture) {
                 if (group === 'import') {
                     await runWorker(host, group, undefined, undefined, 'fixture');
                 }
+                const recordCompensation = group === 'category' && process.env.FT_PERF_CATEGORY_RESTORE_EVIDENCE === '1';
+                const mark = recordCompensation ? host.requestMark() : null;
+                const controllerMemory = recordCompensation ? startPeakRss() : null;
                 await runWorker(host, group, undefined, group === 'category' ? runFixture : undefined);
+                if (controllerMemory) {
+                    const peak = controllerMemory.readPeakBytes();
+                    const evidence = host.categoryCompensationEvidence(mark);
+                    appendFileSync(join(process.env.FT_PERF_ARTIFACTS, 'category-compensation.json'),
+                        JSON.stringify({ controller: { pid: process.pid, baselineRssBytes: controllerMemory.baselineRssBytes,
+                            rssBytes: peak }, ...evidence }) + '\n');
+                }
             }
         }
     } finally {

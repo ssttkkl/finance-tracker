@@ -58,6 +58,7 @@ export async function startRegularHost() {
         });
     }
     const requests = [];
+    const categoryAuthorityReads = [];
     let dropResponse;
     const proxy = createServer((incoming, outgoing) => {
         const entry = { method: incoming.method, path: incoming.url };
@@ -222,10 +223,27 @@ export async function startRegularHost() {
                     JOIN cash_entries e ON e.workspace_id=m.workspace_id AND e.id=m.entry_id WHERE m.transaction_id=?`).get(id)?.note;
             },
             categoryRevision(workspace) {
-                return Number(sqlite.prepare('SELECT revision FROM cash_category_states WHERE workspace_id=?').get(workspace)?.revision ?? 0);
+                const revision = Number(sqlite.prepare('SELECT revision FROM cash_category_states WHERE workspace_id=?').get(workspace)?.revision ?? 0);
+                if (process.env.FT_PERF_CATEGORY_RESTORE_EVIDENCE === '1') categoryAuthorityReads.push({ kind: 'directory', revision });
+                return revision;
             },
             ledgerRevision(workspace) {
-                return Number(sqlite.prepare('SELECT ledger_seq FROM workspaces WHERE id=?').get(workspace).ledger_seq);
+                const revision = Number(sqlite.prepare('SELECT ledger_seq FROM workspaces WHERE id=?').get(workspace).ledger_seq);
+                if (process.env.FT_PERF_CATEGORY_RESTORE_EVIDENCE === '1') categoryAuthorityReads.push({ kind: 'ledger', revision });
+                return revision;
+            },
+            categoryCompensationEvidence(mark) {
+                const workspace = fixture.workspaces[2];
+                const row = sqlite.prepare('SELECT name,sort_order,revision FROM cash_categories WHERE workspace_id=? AND id=?');
+                return {
+                    requests: requests.slice(mark).map(({ method, path, status }) => ({ method, path: new URL(path, this.origin).pathname, status })),
+                    versions: categoryAuthorityReads.slice(),
+                    directoryRevision: this.categoryRevision(workspace),
+                    ledgerRevision: this.ledgerRevision(workspace),
+                    categories: rowCount(sqlite, 'categories', workspace),
+                    cashRows: rowCount(sqlite, 'rows', workspace),
+                    restored: fixture.categories.slice(0, 2).map(id => row.get(workspace, id)),
+                };
             },
             categoryAssignmentCount(workspace, ids, category) {
                 const match = sqlite.prepare('SELECT category_id FROM cash_entries WHERE workspace_id=? AND id=?');

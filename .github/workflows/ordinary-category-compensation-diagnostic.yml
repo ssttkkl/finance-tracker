@@ -1,0 +1,91 @@
+name: Ordinary category fixture compensation comparison
+on:
+  push:
+    branches: [perf/diagnose-ordinary-category-compensation]
+permissions:
+  contents: read
+jobs:
+  category:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build identical product code for both fixture arms
+        run: |
+          git diff --exit-code 46ed8aec -- compose/backend compose/cli compose/business-domain compose/client-operations/src
+          node --test compose/client-operations/perf/{gate,regular-host}.test.mjs
+          cd compose
+          ./gradlew :backend:installDist :client-operations-perf:stageBenchmark --no-configuration-cache
+          ./gradlew --stop
+      - name: Compare each original category scenario with five warmups and 30 samples
+        shell: bash
+        run: |
+          unset NODE_OPTIONS FT_PERF_DIAGNOSTIC FT_PERF_WARMUPS FT_PERF_SAMPLES
+          export FT_PERF_CATEGORY_RESTORE_EVIDENCE=1
+          export FT_PERF_SELECT=category.directory,category.create,category.edit,category.reorder,category.delete-impact,category.delete,category.batch-classify,category.cash-delete-impact,category.batch-delete
+          root="$RUNNER_TEMP/category-compensation"
+          for arm in 1-base 2-actor 3-actor 4-base; do
+            export FT_PERF_CATEGORY_RESTORE_ACTOR=0
+            if [[ "$arm" = *-actor ]]; then export FT_PERF_CATEGORY_RESTORE_ACTOR=1; fi
+            export FT_PERF_ARTIFACTS="$root/$arm" FT_PERF_EVENTS="$root/$arm/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs \
+              2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          done
+      - name: Verify identical authorized requests, revisions and per-scenario business assertions
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { evaluate, readEvents, scenariosForJob } from './compose/client-operations/perf/gate.mjs';
+          const manifest = JSON.parse(readFileSync('compose/client-operations/perf/budgets.json'));
+          const scenarios = scenariosForJob(manifest, 'ordinary', 'shared', true).filter(row => row.id.startsWith('category.'));
+          assert.equal(scenarios.length, 9);
+          const root = join(process.env.RUNNER_TEMP, 'category-compensation');
+          let original;
+          for (const arm of ['1-base','2-actor','3-actor','4-base']) {
+              const path = join(root, arm);
+              const events = readEvents(join(path, 'measurements.jsonl'));
+              assert.equal(events.length, 315);
+              assert(events.every(row => row.asserted === true));
+              const evaluation = evaluate(scenarios, events);
+              assert.equal(evaluation.valid, true);
+              const { controller, ...contract } = JSON.parse(readFileSync(join(path, 'category-compensation.json')));
+              const processes = readEvents(join(path, 'regular-client-processes.jsonl'));
+              assert.equal(processes.length, 2);
+              assert(!processes.some(process => process.pid === controller.pid));
+              assert.notEqual(processes[0].pid, processes[1].pid);
+              assert(contract.directoryRevision > 1 && contract.ledgerRevision > 1 && contract.versions.length > 200);
+              assert.equal(contract.categories, 1000);
+              assert.equal(contract.cashRows, 10000);
+              assert.equal(contract.restored[0].name, 'Perf Category 0000');
+              assert.equal(contract.restored[1].sort_order, 1);
+              if (original === undefined) original = contract;
+              else assert.deepEqual(contract, original);
+              const results = evaluation.results.map(row => ({
+                  ...row,
+                  firstBaseline: events.find(event => event.id === row.id && !event.warmup).baselineRssBytes,
+              }));
+              console.log(JSON.stringify({ arm, controller, requestCount: contract.requests.length, results }));
+          }
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ordinary-category-compensation-evidence
+          path: ${{ runner.temp }}/category-compensation
+          retention-days: 14
