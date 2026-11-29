@@ -17,6 +17,7 @@ import {
 } from './large-support.mjs';
 import { holdCashWriteLock, waitForCashWriter } from './postgres-lock.mjs';
 import { createServiceMemory } from './service-memory.mjs';
+import { observeServiceResidency } from './service-residency.mjs';
 import { ordinaryLedgerCsv } from './cli-fixture.mjs';
 import { readEvents } from './gate.mjs';
 import { joinClientRequestClocks, openSerialRssWindows } from './request-observation.mjs';
@@ -144,6 +145,7 @@ async function main() {
     const observed = [];
     let requestFlow;
     const requestReports = [];
+    const serviceResidency = isolated && process.env.FT_PERF_SERVICE_RESIDENCY === '1' ? [] : null;
     const payloadShapes = process.env.FT_PERF_PAYLOAD_PROFILE === '1' ? [] : undefined;
     const raw = [];
     const processes = [];
@@ -296,7 +298,10 @@ async function main() {
             if (flow) {
                 assert.equal(requestFlow, undefined);
                 requestFlow = { id: flow, concurrent, beginRss: beginRequestRss, started: 0, pending: [], errors: [],
-                    checkpointPage: checkpoints !== null && ['cold-snapshot','refreshed-snapshot'].includes(flow) };
+                    checkpointPage: checkpoints !== null && ['cold-snapshot','refreshed-snapshot'].includes(flow),
+                    observeResidency: serviceResidency && beginRequestRss
+                        ? observeServiceResidency(label, flow, () => serviceMemory.sampleResidency(), serviceResidency) : undefined,
+                };
                 await writeFile(clocksPath, '');
             }
             const observeDisk = (!legacyComparison && flow === 'review') ||
@@ -711,6 +716,13 @@ async function main() {
                 }
             }
             await writeFile(evidencePath, JSON.stringify(evidence, null, 2) + '\n');
+            if (serviceResidency) {
+                try {
+                    await writeFile(join(evidenceDir, 'service-residency.json'), JSON.stringify(serviceResidency, null, 2) + '\n');
+                } catch (error) {
+                    console.error('Service residency evidence unavailable:', error.code ?? error.name);
+                }
+            }
         } finally {
             const cleanup = await Promise.allSettled([checkpoints?.close(),closeServer(proxy)]);
             for (const service of [worker, server]) {
