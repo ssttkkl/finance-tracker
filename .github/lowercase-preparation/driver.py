@@ -11,6 +11,10 @@ def replace(old, new):
     source = source.replace(old, new)
 
 
+replace("import { appendFile, cp, mkdir, mkdtemp, open, readFile, rm, writeFile }",
+        "import { appendFile, cp, mkdir, mkdtemp, open, readFile, rm, stat, writeFile }")
+replace("await cp(diagnosticFixture, fixture, { recursive: true })",
+        "await cp(diagnosticFixture, fixture, { recursive: true, preserveTimestamps: true })")
 replace("        if (!legacyComparison) {\n            const [, controlCsv]",
         "        if (false) {\n            const [, controlCsv]")
 replace("        const preparationReport = [];", """        const preparationReport = [];

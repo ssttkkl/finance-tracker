@@ -79,6 +79,10 @@ jobs:
           old="$RUNNER_TEMP/original-host"
           npm install --prefix "$old" --engine-strict --ignore-scripts --no-audit --no-fund "$out/baseline.tgz"
           export FT_PREPARATION_ORIGINAL_HOST="$old/node_modules/finance-tracker-cli/lib/host.mjs"
+          export FT_PERF_WORKSPACE_DIAGNOSTIC_FIXTURE="$RUNNER_TEMP/lowercase-fixture"
+          python3 compose/client-operations/perf/fixtures/large-cash.py \
+            --output "$FT_PERF_WORKSPACE_DIAGNOSTIC_FIXTURE" --backend-install compose/backend/build/install/backend
+          python3 -c 'import json,os,sys; from pathlib import Path; p=Path(sys.argv[1]); [os.utime(p/r["file"], (1700000000,1700000000)) for r in json.loads((p/"manifest.json").read_text())["files"]]' "$FT_PERF_WORKSPACE_DIAGNOSTIC_FIXTURE"
           python3 .github/lowercase-preparation/driver.py compose/client-operations/perf/large-bench.mjs
           node --check compose/client-operations/perf/large-bench.mjs
           for arm in baseline candidate; do

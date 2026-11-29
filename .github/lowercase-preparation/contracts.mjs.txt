@@ -1,7 +1,7 @@
         evidence.preparationContent = preparationContent;
         const oldHost = await import(pathToFileURL(process.env.FT_PREPARATION_ORIGINAL_HOST));
         const shaText = bytes => createHash('sha256').update(bytes).digest('hex');
-        function readCapture(view) {
+        async function readCapture(view) {
             process.env.FT_CLI_STATE_DIR = primaryState;
             process.env.FT_CLI_STORAGE_KEY = cliEnv.FT_CLI_STORAGE_KEY;
             const db = oldHost.openStore(cliEnv.FT_CLI_SERVER, false);
@@ -11,7 +11,7 @@
                 const slot = db.workspaceSlot(auth.token, auth.session.user.email, workspace) + '.import.' + view.batch_id;
                 const parent = JSON.parse(db.read(slot));
                 assert.equal(parent.files.length, view.files.length);
-                return parent.files.map(({ ref, storageId }, index) => {
+                return await Promise.all(parent.files.map(async ({ ref, storageId }, index) => {
                     assert.equal(view.files[index].ref, ref);
                     const text = db.read(slot + '.file.' + storageId);
                     const file = JSON.parse(text);
@@ -19,6 +19,8 @@
                     assert.equal(file.filename, view.files[index].name);
                     const manifestFile = manifest.files.find(item => item.file === file.filename);
                     assert.equal(file.digest, manifestFile.sha256);
+                    const localSource = await stat(join(fixture, manifestFile.file));
+                    assert.equal(file.lastModifiedAtMs, Math.trunc(localSource.mtimeMs));
                     if (file.version === 1) {
                         assert.equal(file.status, 'parsed');
                         assert.equal(file.errorCode, null);
@@ -35,7 +37,7 @@
                     assert.equal(text.split(refToken).length, 2);
                     return { version: file.version, status: file.status, code: file.errorCode, name: file.filename,
                         hash: shaText(text.replace(refToken, '"clientFileRef":"@file"')) };
-                });
+                }));
             } finally {
                 if (!db.error) db.close(false);
                 delete process.env.FT_CLI_STATE_DIR;
@@ -43,12 +45,12 @@
             }
         }
 
-        evidence.captureContent = readCapture(prepared);
+        evidence.captureContent = await readCapture(prepared);
         assert.equal(evidence.captureContent.length, 19);
         assert.ok(evidence.captureContent.every(file => file.version === 1));
         const missingPassword = (await run(['import', 'prepare', join(fixture, encryptedFiles[0]), ...scope], { flow: 'prepare-password' })).value;
         assert.equal(missingPassword.files[0].code, 'password_required');
-        evidence.failureCapture = readCapture(missingPassword);
+        evidence.failureCapture = await readCapture(missingPassword);
         const beforeUnauthorized = observed.length;
         await assert.rejects(run(['import', 'prepare', join(fixture, encryptedFiles[0]), '--workspace', randomUUID()],
             { flow: 'prepare-wrong-workspace' }), /: workspace_conflict$/);
