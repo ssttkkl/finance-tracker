@@ -7,7 +7,7 @@ import java.security.MessageDigest
 import kotlinx.serialization.json.JsonPrimitive
 
 /** Hash the canonical JSON bytes without allocating an encoder and byte array for each token. */
-internal class CashWriteSetCanonicalDigest(limit: Int) {
+internal class CashWriteSetCanonicalDigest(limit: Int, private val observe: ((ByteBuffer) -> Unit)? = null) {
     private val encoder = StandardCharsets.UTF_8.newEncoder()
     private val bytes = ByteBuffer.allocate(16 * 1024)
     private val digest = MessageDigest.getInstance("SHA-256")
@@ -86,6 +86,7 @@ internal class CashWriteSetCanonicalDigest(limit: Int) {
         bytes.flip()
         if (bytes.remaining() > remaining) invalid()
         remaining -= bytes.remaining()
+        observe?.invoke(bytes.asReadOnlyBuffer())
         digest.update(bytes)
         bytes.clear()
     }

@@ -177,4 +177,69 @@ class CashWriteSetJsonInputTest {
         }
         assertFalse(validated)
     }
+
+    @Test fun indexedDigestKeepsExactCanonicalBytesForAnySupportedRootAndChangeValues() {
+        val wide = "wide".repeat(32_768)
+        val cases = listOf(
+            """{"rules_version":"v","changes":{"source_bindings":[{"z":9007199254740993,"a":[true,null,{"\u0062":"\\/","A":-0}]},{"z":1e9999}],"transactions":[],"unknown":{ "wide":"$wide" }},"base_ledger_seq":"3","unknown":[{"\uE000":1,"\uD83D\uDE00":2}]}""",
+            """{"changes":[[],true,{"b":-0.0,"a":"\\u0061"}],"base_ledger_seq":3,"rules_version":null,"replay_groups":[[],{"z":1.2300}]}""",
+            """{"changes":{},"unrecognized":[],"rules_version":"","base_ledger_seq":"9"}""",
+            """{"changes":null,"base_ledger_seq":{"x":0},"rules_version":["v"],"unknown":{"\u0000":"\b\t\n"}}""",
+        )
+        fun recorded(buffer: java.io.ByteArrayOutputStream) =
+            CashWriteSetCanonicalDigest(CashImportProtocol.MAX_PLAN_INPUT_BYTES) { bytes ->
+                val chunk = ByteArray(bytes.remaining())
+                bytes.get(chunk)
+                buffer.write(chunk)
+            }
+        for (text in cases) {
+            val lookup = CashImportProtocol.writeSetInputComplete(text.encodeToByteArray())
+            val fullBytes = java.io.ByteArrayOutputStream()
+            val root = exactCashWriteSetJson(text)
+            val complete = recorded(fullBytes)
+            appendCanonicalCashWriteSetValue(root, complete, 0)
+            val indexedBytes = java.io.ByteArrayOutputStream()
+            val indexed = checkNotNull(exactCashWriteSetIndexedDigest(text, recorded(indexedBytes)))
+            assertContentEquals(fullBytes.toByteArray(), indexedBytes.toByteArray())
+            assertEquals(complete.finish(), indexed.digest)
+            assertEquals(lookup.requestDigest, indexed.digest)
+            assertEquals(lookup.baseLedgerSeq, indexed.baseLedgerSeq)
+            assertEquals(lookup.rulesVersion, indexed.rulesVersion)
+        }
+    }
+
+    @Test fun indexedDigestValidatesTheEntireOriginalGrammarBeforeDigestErrors() {
+        fun failType(text: String, limit: Int, indexed: Boolean): String = try {
+            val digest = CashWriteSetCanonicalDigest(limit)
+            if (indexed) exactCashWriteSetIndexedDigest(text, digest) else {
+                val root = exactCashWriteSetJson(text)
+                appendCanonicalCashWriteSetValue(root, digest, 0)
+                digest.finish()
+            }
+            error("invalid input accepted")
+        } catch (failure: CategoryFailure) {
+            failure.message.orEmpty()
+        } catch (failure: CashWriteSetSubmissionFailure) {
+            failure.code
+        }
+        fun nested(depth: Int) = """{"a":1,"changes":{"x":""" +
+            "[".repeat(depth) + "0" + "]".repeat(depth) + "}}"
+        val pairs = listOf(
+            ("""{"a":"\uD800","z":[1 2]}""" to "Expecting ',' delimiter"),
+            ("""{"a":"\uD800","z":[{"x":1,"\u0078":2}]}""" to "Duplicate object key"),
+            ("""{"a":"\uD800","z":[true]}""" to "write_set_payload_invalid"),
+            ("""{"a":"long","z":[{"x":1,"\u0078":2}]}""" to "Duplicate object key"),
+            (nested(127) to "Maximum JSON depth exceeded"),
+        )
+        for ((text, errorPrefix) in pairs) {
+            val limit = if ("long" in text) 2 else CashImportProtocol.MAX_PLAN_INPUT_BYTES
+            val full = failType(text, limit, indexed = false)
+            assertTrue(full.startsWith(errorPrefix), full)
+            assertEquals(full, failType(text, limit, indexed = true))
+        }
+        assertNotNull(exactCashWriteSetIndexedDigest(nested(126)))
+        assertNull(exactCashWriteSetIndexedDigest("[]"))
+        assertNull(exactCashWriteSetIndexedDigest("null"))
+    }
+
 }

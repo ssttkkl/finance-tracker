@@ -42,8 +42,16 @@ internal fun categoryDeleteRequest(source:PythonJsonText):DecodedPythonJson=Pyth
 internal fun strictCashJsonRequest(source:PythonJsonText):DecodedPythonJson=PythonJsonInput(source.text,source.rawSurrogates,
     rejectDuplicateKeys=true,rejectNonFiniteNumbers=true,maxDepth=128).decode()
 
-internal fun exactCashWriteSetJson(text: CharSequence): JsonElement = PythonJsonInput(text,
-    rejectDuplicateKeys = true, rejectNonFiniteNumbers = true, maxDepth = 128, preserveNumberLexemes = true).decode().value
+private fun exactCashWriteSetInput(text: CharSequence) = PythonJsonInput(text,
+    rejectDuplicateKeys = true, rejectNonFiniteNumbers = true, maxDepth = 128, preserveNumberLexemes = true)
+
+internal fun exactCashWriteSetJson(text: CharSequence): JsonElement = exactCashWriteSetInput(text).decode().value
+
+internal data class CashWriteSetJsonMetadata(val digest: String, val baseLedgerSeq: String?, val rulesVersion: String?)
+
+internal fun exactCashWriteSetIndexedDigest(text: CharSequence, digest: CashWriteSetCanonicalDigest =
+    CashWriteSetCanonicalDigest(CashImportProtocol.MAX_PLAN_INPUT_BYTES)): CashWriteSetJsonMetadata? =
+    exactCashWriteSetInput(text).indexedDigest(digest)
 
 private val inputJsonLiterals = listOf(
     "null" to JsonNull, "true" to JsonPrimitive(true), "false" to JsonPrimitive(false),
@@ -79,16 +87,33 @@ private class PythonJsonInput(private val text:CharSequence,private val rawSurro
         if(cursor!=text.length) failure("Extra data")
         return DecodedPythonJson(result,representations,rawSurrogatePositions)
     }
-    private fun value(depth:Int):JsonElement {
+    private fun requireDepth(depth: Int) {
         if(maxDepth!=null && depth>maxDepth) failure("Maximum JSON depth exceeded")
+    }
+    private fun value(depth:Int, keep: Boolean = true):JsonElement {
+        requireDepth(depth)
         if(cursor==text.length) failure("Expecting value")
         return when(text[cursor]) {
-            '"' -> {val text=string();JsonPrimitive(text).also {
-                if (!preserveNumberLexemes) representations[it]=pythonStringRepr(text,lastStringSurrogates)
-                if(lastStringSurrogates.isNotEmpty()) rawSurrogatePositions[it]=lastStringSurrogates.toSet()
-            }}
-            '{' ->obj(depth)
-            '[' ->array(depth)
+            '"' -> {
+                val value = string(keep)
+                if (!keep) JsonNull else JsonPrimitive(value).also {
+                    if (!preserveNumberLexemes) representations[it]=pythonStringRepr(value,lastStringSurrogates)
+                    if(lastStringSurrogates.isNotEmpty()) rawSurrogatePositions[it]=lastStringSurrogates.toSet()
+                }
+            }
+            '{' -> {
+                if (keep) obj(depth) else {
+                    val keys = HashSet<String>()
+                    objectFields({ !keys.add(it) }) { value(depth + 1, keep = false) }
+                    JsonNull
+                }
+            }
+            '[' -> {
+                if (keep) array(depth) else {
+                    arrayItems { value(depth + 1, keep = false) }
+                    JsonNull
+                }
+            }
             else -> {
                 for ((index, entry) in inputJsonLiterals.withIndex()) {
                     val (literal, result) = entry
@@ -98,9 +123,10 @@ private class PythonJsonInput(private val text:CharSequence,private val rawSurro
                         return result
                     }
                 }
-                val number = inputJsonNumber.matchAt(text, cursor)?.value
-                    ?: failure("Expecting value")
-                cursor+=number.length
+                val match = inputJsonNumber.matchAt(text, cursor) ?: failure("Expecting value")
+                cursor = match.range.last + 1
+                if (!keep) return JsonNull
+                val number = match.value
                 if(preserveNumberLexemes) exactNumber(number) else if(number.any {it in ".eE"}) {
                     val parsed=number.toDouble()
                     if(rejectNonFiniteNumbers && !parsed.isFinite()) failure("Non-finite number")
@@ -115,9 +141,9 @@ private class PythonJsonInput(private val text:CharSequence,private val rawSurro
     }
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     private fun exactNumber(number: String): JsonPrimitive = JsonUnquotedLiteral(number)
-    private fun obj(depth:Int):JsonObject {
-        cursor++;whitespace();val result=linkedMapOf<String,JsonElement>()
-        if(cursor<text.length && text[cursor]=='}') {cursor++;return JsonObject(result)}
+    private inline fun objectFields(duplicate: (String) -> Boolean, read: (String) -> Unit) {
+        cursor++;whitespace()
+        if(cursor<text.length && text[cursor]=='}') {cursor++;return}
         while(true) {
             if(cursor==text.length || text[cursor]!='"') failure("Expecting property name enclosed in double quotes")
             val name = string()
@@ -125,31 +151,112 @@ private class PythonJsonInput(private val text:CharSequence,private val rawSurro
                 if (name.length <= 96 && fieldNames != null && fieldNames.size < 128) fieldNames[name] = name
             }
             whitespace()
-            if(rejectDuplicateKeys && key in result) failure("Duplicate object key")
+            if(rejectDuplicateKeys && duplicate(key)) failure("Duplicate object key")
             if(cursor==text.length || text[cursor]!=':') failure("Expecting ':' delimiter")
-            cursor++;whitespace();result[key]=value(depth+1);whitespace()
-            if(cursor<text.length && text[cursor]=='}') {cursor++;return JsonObject(result)}
+            cursor++;whitespace();read(key);whitespace()
+            if(cursor<text.length && text[cursor]=='}') {cursor++;return}
             if(cursor==text.length || text[cursor]!=',') failure("Expecting ',' delimiter")
             cursor++;whitespace()
         }
+    }
+    private inline fun arrayItems(read: () -> Unit) {
+        cursor++;whitespace()
+        if(cursor<text.length && text[cursor]==']') {cursor++;return}
+        while(true) {
+            read();whitespace()
+            if(cursor<text.length && text[cursor]==']') {cursor++;return}
+            if(cursor==text.length || text[cursor]!=',') failure("Expecting ',' delimiter")
+            cursor++;whitespace()
+        }
+    }
+    private fun obj(depth:Int):JsonObject {
+        val result = linkedMapOf<String, JsonElement>()
+        objectFields(result::containsKey) { key -> result[key] = value(depth + 1) }
+        return JsonObject(result)
     }
     private fun array(depth:Int):JsonArray {
-        cursor++;whitespace();val result=mutableListOf<JsonElement>()
-        if(cursor<text.length && text[cursor]==']') {cursor++;return JsonArray(result)}
-        while(true) {
-            result+=value(depth+1);whitespace()
-            if(cursor<text.length && text[cursor]==']') {cursor++;return JsonArray(result)}
-            if(cursor==text.length || text[cursor]!=',') failure("Expecting ',' delimiter")
-            cursor++;whitespace()
-        }
+        val result = mutableListOf<JsonElement>()
+        arrayItems { result += value(depth + 1) }
+        return JsonArray(result)
     }
-    private fun string():String {
+
+    private data class MemberRange(val start: Int, val end: Int, val depth: Int,
+        val fields: Map<String, MemberRange>? = null)
+
+    private fun indexObject(depth: Int, root: Boolean): Map<String, MemberRange> {
+        requireDepth(depth)
+        val fields = linkedMapOf<String, MemberRange>()
+        objectFields(fields::containsKey) { key ->
+            val start = cursor
+            val nested = if (root && key == "changes" && cursor < text.length && text[cursor] == '{') {
+                indexObject(depth + 1, root = false)
+            } else {
+                value(depth + 1, keep = false)
+                null
+            }
+            fields[key] = MemberRange(start, cursor, depth + 1, nested)
+        }
+        return fields
+    }
+
+    fun indexedDigest(digest: CashWriteSetCanonicalDigest): CashWriteSetJsonMetadata? {
+        whitespace()
+        val fields = if (cursor < text.length && text[cursor] == '{') indexObject(0, root = true) else {
+            value(0, keep = false)
+            null
+        }
+        whitespace()
+        if (cursor != text.length) failure("Extra data")
+        if (fields == null) return null
+
+        // The complete grammar has passed. Preserve the canonical byte order without keeping the large arrays.
+        var baseLedgerSeq: String? = null
+        var rulesVersion: String? = null
+        fun appendFields(members: Map<String, MemberRange>, root: Boolean) {
+            digest.append("{")
+            for ((index, key) in members.keys.sorted().withIndex()) {
+                if (index > 0) digest.append(",")
+                digest.quoted(key)
+                digest.append(":")
+                val range = members.getValue(key)
+                val nested = range.fields
+                if (nested != null) {
+                    appendFields(nested, root = false)
+                    continue
+                }
+                cursor = range.start
+                if (text[cursor] == '[') {
+                    var first = true
+                    digest.append("[")
+                    arrayItems {
+                        if (!first) digest.append(",")
+                        first = false
+                        appendCanonicalCashWriteSetValue(value(range.depth + 1), digest, range.depth + 1)
+                    }
+                    digest.append("]")
+                } else {
+                    val member = value(range.depth)
+                    appendCanonicalCashWriteSetValue(member, digest, range.depth)
+                    if (root && member is JsonPrimitive && member.isString) when (key) {
+                        "base_ledger_seq" -> baseLedgerSeq = member.content
+                        "rules_version" -> rulesVersion = member.content
+                    }
+                }
+                check(cursor == range.end)
+            }
+            digest.append("}")
+        }
+        appendFields(fields, root = true)
+        return CashWriteSetJsonMetadata(digest.finish(), baseLedgerSeq, rulesVersion)
+    }
+
+    private fun string(keep: Boolean = true):String {
         if (preserveNumberLexemes) {
             var end = cursor + 1
             while (end < text.length) {
                 val char = text[end]
                 if (char == '"') {
-                    val value = text.substring(cursor + 1, end)
+                    val value = if (keep) text.substring(cursor + 1, end) else ""
                     cursor = end + 1
                     lastStringSurrogates = emptySet()
                     return value
@@ -160,34 +267,33 @@ private class PythonJsonInput(private val text:CharSequence,private val rawSurro
         }
         val start=cursor++
         val separate=mutableSetOf<Int>()
-        return buildString {
-            while(cursor<text.length) {
-                val character=text[cursor++]
-                when {
-                    character=='"' -> {lastStringSurrogates=separate;return@buildString}
-                    character.code<32 ->failure("Invalid control character at",cursor-1)
-                    character=='\\' -> {
-                        if(cursor==text.length) failure("Unterminated string starting at",start)
-                        when(val escape=text[cursor++]) {
-                            '"','\\','/' ->append(escape)
-                            'b' ->append('\b')
-                            'f' ->append('\u000c')
-                            'n' ->append('\n')
-                            'r' ->append('\r')
-                            't' ->append('\t')
-                            'u' -> {
-                                val at=cursor-1
-                                val hex=text.substring(cursor,minOf(cursor+4,text.length))
-                                if(hex.length!=4 || hex.any {it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F'}) failure("Invalid \\uXXXX escape",at)
-                                append(hex.toInt(16).toChar());cursor+=4
-                            }
-                            else ->failure("Invalid \\escape",cursor-2)
+        val output = if (keep) StringBuilder() else null
+        while(cursor<text.length) {
+            val character=text[cursor++]
+            when {
+                character=='"' -> {lastStringSurrogates=separate;return output?.toString().orEmpty()}
+                character.code<32 ->failure("Invalid control character at",cursor-1)
+                character=='\\' -> {
+                    if(cursor==text.length) failure("Unterminated string starting at",start)
+                    when(val escape=text[cursor++]) {
+                        '"','\\','/' ->output?.append(escape)
+                        'b' ->output?.append('\b')
+                        'f' ->output?.append('\u000c')
+                        'n' ->output?.append('\n')
+                        'r' ->output?.append('\r')
+                        't' ->output?.append('\t')
+                        'u' -> {
+                            val at=cursor-1
+                            val hex=text.substring(cursor,minOf(cursor+4,text.length))
+                            if(hex.length!=4 || hex.any {it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F'}) failure("Invalid \\uXXXX escape",at)
+                            output?.append(hex.toInt(16).toChar());cursor+=4
                         }
+                        else ->failure("Invalid \\escape",cursor-2)
                     }
-                    else -> {if(cursor-1 in rawSurrogates) separate+=length;append(character)}
                 }
+                else -> {if(output!=null && cursor-1 in rawSurrogates) separate+=output.length;output?.append(character)}
             }
-            failure("Unterminated string starting at",start)
         }
+        failure("Unterminated string starting at",start)
     }
 }

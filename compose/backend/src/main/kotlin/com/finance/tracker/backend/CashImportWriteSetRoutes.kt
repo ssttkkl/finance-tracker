@@ -31,6 +31,11 @@ internal fun Route.cashImportWriteSetRoutes(service: CashImportConfirmationServi
             put("response_encodings", buildJsonArray { add("identity"); add("gzip") })
         })
     }
+    val validateWriteSet = if (System.getenv("FT_PERF_INDEXED_CASH_DIGEST") == "0") {
+        CashImportProtocol::writeSetInputComplete
+    } else {
+        CashImportProtocol::writeSetInput
+    }
     post(cashImportConfirmationPath) {
         call.response.headers.append(HttpHeaders.CacheControl, "no-store")
         val token = bearerToken(call.request.headers[HttpHeaders.Authorization])
@@ -41,7 +46,7 @@ internal fun Route.cashImportWriteSetRoutes(service: CashImportConfirmationServi
         val key = CashImportProtocol.idempotencyKey(call.request.headers["Idempotency-Key"])
         try {
             val requestStart = System.nanoTime()
-            val payload = CashImportProtocol.jsonInput(call, allowGzip = true, validate = CashImportProtocol::writeSetInput)
+            val payload = CashImportProtocol.jsonInput(call, allowGzip = true, validate = validateWriteSet)
             val parsed = System.nanoTime()
             val operation = withContext(Dispatchers.IO) { service.accept(token, workspace, key, payload) }
             val elapsed = System.nanoTime()

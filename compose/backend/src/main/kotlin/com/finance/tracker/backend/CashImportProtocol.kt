@@ -49,6 +49,11 @@ internal object CashImportProtocol {
     } catch (_: CategoryFailure) { fail() }
 
     fun writeSetInput(bytes: ByteArray): CashImportWriteSetUpload = try {
+        val metadata = exactCashWriteSetIndexedDigest(strictCharacters(bytes)) ?: fail()
+        CashImportWriteSetUpload(bytes, metadata.digest, metadata.baseLedgerSeq, metadata.rulesVersion)
+    } catch (_: CategoryFailure) { fail() }
+
+    internal fun writeSetInputComplete(bytes: ByteArray): CashImportWriteSetUpload = try {
         val decoded = strictCharacters(bytes)
         val body = exactCashWriteSetJson(decoded) as? JsonObject ?: fail()
         fun text(field: String) = (body[field] as? JsonPrimitive)?.takeIf { it.isString }?.content

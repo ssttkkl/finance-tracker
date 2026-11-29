@@ -7,8 +7,17 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.http.content.ByteArrayContent
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
 import io.ktor.server.testing.*
 import java.io.ByteArrayOutputStream
+import java.lang.management.ManagementFactory
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse as JavaHttpResponse
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -18,6 +27,7 @@ import java.util.concurrent.Executors
 import java.util.zip.GZIPOutputStream
 import kotlin.test.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
 import org.junit.runner.RunWith
@@ -255,6 +265,110 @@ class CashImportTransportHttpTest(private val backend: String) {
             assertEquals(committed.receiptId, Json.parseToJsonElement(replay.bodyAsText()).jsonObject["receipt_id"]?.jsonPrimitive?.content)
             assertEquals(base + 1, sequence(db, ws))
             assertEquals(note, db.read { LedgerSnapshotRepository(it, ws, db.sqlite).facts().cashTransactions.single().note })
+        }
+    }
+
+    @Test fun postgresIndexedArrayDigestKeepsOriginalSpellingAndRecoveryInNetty() = authenticated { db, ws, account, token ->
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        val base = sequence(db, ws)
+        val report = System.getenv("FT_PERF_INDEXED_HTTP_REPORT")
+        val rows = if (report == null) 17 else 1_200
+        val generated = manyChanges(account, rows)
+        val evidence = buildJsonObject {
+            put("description", "Synthetic source text 😀".repeat(20))
+            put("nested", JsonArray((1..12).map { index ->
+                buildJsonObject { put("z", index); put("a", "Synthetic / $index") }
+            }))
+        }
+        val input = generated.copy(transactions = generated.transactions.map {
+            it.copy(values = it.values.copy(sourcePayload = evidence))
+        })
+        val text = json.encodeToString(CashWriteSetRequestDto(base.toString(), CASH_RULES_VERSION, input))
+        val raw = (" " + "\r\n" + text + "\t ").encodeToByteArray()
+        val small = json.encodeToString(CashWriteSetRequestDto(base.toString(), CASH_RULES_VERSION, changes(account)))
+        val server = embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+            financeModule(db, clock = clock, runCashImportWorker = false)
+        }.start(wait = false)
+        try {
+            val port = runBlocking { server.engine.resolvedConnectors().single().port }
+            HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build().use { client ->
+                fun submit(key: String, data: ByteArray, compressed: Boolean = false): JavaHttpResponse<String> {
+                    val request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/v1/cash-import/write-set?workspace_id=$ws"))
+                        .header("Authorization", "Bearer $token").header("Idempotency-Key", key).header("Content-Type", "application/json")
+                    if (compressed) request.header("Content-Encoding", "gzip")
+                    return client.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(data)).build(), JavaHttpResponse.BodyHandlers.ofString())
+                }
+                val service = CashImportConfirmationService(db, CashImportWriteSetSubmissionService(db, now = clock), clock)
+                val warm = "digest-warm"
+                assertEquals(202, submit(warm, small.encodeToByteArray()).statusCode())
+                assertEquals(CashImportConfirmationStatus.CANCELLED, service.cancel(token, ws, warm).status)
+                val key = "indexed-array"
+                val action = { submit(key, raw).statusCode() }
+                if (report != null) {
+                    val measured = measureIndexedDigestRequest(action)
+                    Files.writeString(Path.of(report), JsonObject(measured + ("requestBytes" to JsonPrimitive(raw.size)) +
+                        ("arrayTransactions" to JsonPrimitive(rows))).toString())
+                    assertEquals(202, measured.getValue("status").jsonPrimitive.int)
+                } else {
+                    assertEquals(202, action())
+                }
+                assertEquals(202, submit(key, gzip(text.encodeToByteArray()), compressed = true).statusCode())
+                val queued = db.read { c ->
+                    val jobs = CASH_IMPORT_CONFIRMATIONS
+                    c.jooq(db.sqlite).select(jobs.PAYLOAD, jobs.REQUEST_DIGEST).from(jobs)
+                        .where(jobs.WORKSPACE_ID.eq(ws).and(jobs.OPERATION_KEY.eq(key))).fetchSingle()
+                }
+                assertContentEquals(raw, queued.value1()!!.encodeToByteArray())
+                assertEquals(CashImportProtocol.writeSetInputComplete(raw).requestDigest, queued.value2())
+                assertEquals(CashImportConfirmationStatus.CANCELLED, service.cancel(token, ws, key).status)
+                assertEquals(base, sequence(db, ws))
+
+                val original = "indexed-original"
+                assertEquals(202, submit(original, small.encodeToByteArray()).statusCode())
+                service.workOnce()
+                val committed = service.status(token, ws, original)
+                assertEquals(CashImportConfirmationStatus.COMMITTED, committed.status)
+                val replay = submit(original, gzip(small.encodeToByteArray()), compressed = true)
+                assertEquals(200, replay.statusCode())
+                assertEquals(committed.receiptId, Json.parseToJsonElement(replay.body()).jsonObject.getValue("receipt_id").jsonPrimitive.content)
+                db.read { c ->
+                    val ledger = LedgerSnapshotRepository(c, ws, db.sqlite).facts()
+                    assertEquals("CNY", ledger.cashTransactions.single().currency)
+                    val receipts = CASH_MUTATION_RECEIPTS
+                    assertEquals(listOf(committed.receiptId), c.jooq(db.sqlite).select(receipts.ID).from(receipts)
+                        .where(receipts.WORKSPACE_ID.eq(ws)).fetch(receipts.ID))
+                }
+                assertEquals(base + 1, sequence(db, ws))
+            }
+        } finally {
+            server.stop(100, 1000)
+        }
+    }
+
+    private fun measureIndexedDigestRequest(action: () -> Int): JsonObject {
+        fun rss() = Files.readAllLines(Path.of("/proc/self/status")).first {
+            it.startsWith("VmRSS:")
+        }.trim().split(Regex("\\s+"))[1].toLong() * 1024
+        val threads = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        val before = rss()
+        val peak = AtomicLong(before)
+        val sampler = Executors.newSingleThreadScheduledExecutor()
+        val watcher = sampler.scheduleWithFixedDelay({ peak.accumulateAndGet(rss(), ::maxOf) }, 0, 5, TimeUnit.MILLISECONDS)
+        val allocated = threads.totalThreadAllocatedBytes
+        val start = System.nanoTime()
+        try {
+            val status = action()
+            val elapsed = System.nanoTime() - start
+            val delta = threads.totalThreadAllocatedBytes - allocated
+            val after = rss()
+            return buildJsonObject {
+                put("status", status); put("elapsedNs", elapsed); put("threadAllocatedBytes", delta)
+                put("rssStartBytes", before); put("rssEndBytes", after); put("rssSamplePeakBytes", maxOf(peak.get(), after))
+                put("sampleIntervalMs", 5)
+            }
+        } finally {
+            watcher.cancel(true)
+            sampler.shutdownNow()
         }
     }
 

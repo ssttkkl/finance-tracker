@@ -166,39 +166,41 @@ internal class CashImportWriteSetSubmissionService(private val database: Databas
 internal data class CashWriteSetRequestBody(val payload: JsonObject, val digest: String)
 internal fun cashWriteSetRequestBody(payload: JsonObject, canonicalTree: Boolean = true): CashWriteSetRequestBody {
     val digest = CashWriteSetCanonicalDigest(CashImportProtocol.MAX_PLAN_INPUT_BYTES)
-    fun visit(value: JsonElement, depth: Int): JsonElement {
-        if (depth > 128) throw CashWriteSetSubmissionFailure("write_set_payload_invalid")
-        return when (value) {
-            is JsonObject -> {
-                digest.append("{")
-                val fields = if (canonicalTree) linkedMapOf<String, JsonElement>() else null
-                value.keys.sorted().forEachIndexed { index, key ->
-                    if (index > 0) digest.append(",")
-                    digest.quoted(key)
-                    digest.append(":")
-                    val member = visit(value.getValue(key), depth + 1)
-                    fields?.put(key, member)
-                }
-                digest.append("}")
-                if (fields == null) value else JsonObject(fields)
+    val frozen = appendCanonicalCashWriteSetValue(payload, digest, 0, canonicalTree).jsonObject
+    return CashWriteSetRequestBody(frozen, digest.finish())
+}
+
+internal fun appendCanonicalCashWriteSetValue(value: JsonElement, digest: CashWriteSetCanonicalDigest,
+    depth: Int, canonicalTree: Boolean = false): JsonElement {
+    if (depth > 128) throw CashWriteSetSubmissionFailure("write_set_payload_invalid")
+    return when (value) {
+        is JsonObject -> {
+            digest.append("{")
+            val fields = if (canonicalTree) linkedMapOf<String, JsonElement>() else null
+            value.keys.sorted().forEachIndexed { index, key ->
+                if (index > 0) digest.append(",")
+                digest.quoted(key)
+                digest.append(":")
+                val member = appendCanonicalCashWriteSetValue(value.getValue(key), digest, depth + 1, canonicalTree)
+                fields?.put(key, member)
             }
-            is JsonArray -> {
-                digest.append("[")
-                val items = if (canonicalTree) ArrayList<JsonElement>(value.size) else null
-                value.forEachIndexed { index, item ->
-                    if (index > 0) digest.append(",")
-                    val member = visit(item, depth + 1)
-                    items?.add(member)
-                }
-                digest.append("]")
-                if (items == null) value else JsonArray(items)
+            digest.append("}")
+            if (fields == null) value else JsonObject(fields)
+        }
+        is JsonArray -> {
+            digest.append("[")
+            val items = if (canonicalTree) ArrayList<JsonElement>(value.size) else null
+            value.forEachIndexed { index, item ->
+                if (index > 0) digest.append(",")
+                val member = appendCanonicalCashWriteSetValue(item, digest, depth + 1, canonicalTree)
+                items?.add(member)
             }
-            is JsonPrimitive -> {
-                if (value.isString) digest.quoted(value.content) else digest.append(value.toString())
-                value
-            }
+            digest.append("]")
+            if (items == null) value else JsonArray(items)
+        }
+        is JsonPrimitive -> {
+            if (value.isString) digest.quoted(value.content) else digest.append(value.toString())
+            value
         }
     }
-    val frozen = visit(payload, 0).jsonObject
-    return CashWriteSetRequestBody(frozen, digest.finish())
 }
