@@ -1,0 +1,61 @@
+name: Cash import postwrite PostgreSQL plan diagnostic
+
+on:
+  push:
+    branches: [perf/maximum-confirm-postwrite-pg-plan]
+
+permissions:
+  contents: read
+
+jobs:
+  uncommitted-entry-plans:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 22
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_entry_plan_114_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_entry_plan_114_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_entry_plan_114_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Measure original queries with typed binds in their uncommitted test database
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/ft-postwrite-plan"
+          mkdir -p "$report"
+          git rev-parse HEAD > "$report/source.txt"
+          lscpu | sed -n '/^Model name:/p' > "$report/cpu.txt"
+          if ! command -v psql; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+          for size in 1274 12724; do
+            psql -Xq "$FT_TEST_POSTGRES_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE ft_entry_plan_${size}_test"
+          done
+          export FT_PERF_ENTRY_PLAN_REPORT="$report/plans.json"
+          cd compose
+          ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
+            --tests '*PostgresCashEntryQueryPlanDiagnosticTest.capturesOriginalPostwritePlansBeforeCommit'
+          test -s "$FT_PERF_ENTRY_PLAN_REPORT"
+      - name: Save scalar data and allowlisted plan node metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ft-cash-postwrite-plans
+          path: ${{ runner.temp }}/ft-postwrite-plan
