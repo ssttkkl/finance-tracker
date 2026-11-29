@@ -20,8 +20,10 @@ internal class CashProjectionSourceRepository(private val context:CashSqlContext
     fun readSourcesForFacts(ids: Set<Long>?, inputIsComponents: Boolean = false): CashProjectionSources =
         readSourcesForFacts(ids, inputIsComponents, afterImportWrite = false)
 
-    fun readConfirmedImportSources(ids: Set<Long>): CashProjectionSources =
-        readSourcesForFacts(ids, inputIsComponents = false, afterImportWrite = true)
+    fun readConfirmedImportSources(seeds: Set<Long>, previousParentCount: Int): CashProjectionSources {
+        val closure = relationReads.confirmedImportClosure(seeds, previousParentCount)
+        return readSourcesForFacts(closure, inputIsComponents = false, afterImportWrite = true)
+    }
 
     private fun readSourcesForFacts(ids: Set<Long>?, inputIsComponents: Boolean, afterImportWrite: Boolean): CashProjectionSources {
         context.requireActive();if(ids!=null && ids.isEmpty()) return CashProjectionSources(emptyList(),emptyList())

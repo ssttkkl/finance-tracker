@@ -382,10 +382,13 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
     @Test fun postgresConfirmedImportPreservesGroupsAcrossTheRelationBatchBoundary() {
         org.junit.Assume.assumeTrue(backend == "postgres")
         var recursiveQueries = 0
+        var headChecks = 0
         val observe = { connection: Connection ->
             Proxy.newProxyInstance(Connection::class.java.classLoader, arrayOf(Connection::class.java)) { _, method, args ->
-                if (method.name == "prepareStatement" && (args?.firstOrNull() as? String)?.contains("current_relation_closure") == true) {
-                    recursiveQueries++
+                if (method.name == "prepareStatement") {
+                    val statement = args?.firstOrNull() as? String
+                    if (statement?.contains("current_relation_closure") == true) recursiveQueries++
+                    if (statement?.contains("pg_current_xact_id_if_assigned") == true) headChecks++
                 }
                 try { method.invoke(connection, *(args ?: emptyArray())) }
                 catch (failure: InvocationTargetException) { throw failure.targetException }
@@ -485,6 +488,41 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
                 .flatMap { listOf(it.primaryTransactionId.toLong(), checkNotNull(it.secondaryTransactionId).toLong()) }
             val independentParent = after.cashTransactions.first { it.recordId.contains("-independent-") }.id.toLong()
             verifyPostwriteClosure(db, ws, mirrorParents + independentParent) { recursiveQueries }
+            val allParents = after.cashTransactions.mapTo(linkedSetOf()) { it.id.toLong() }
+            verifyOuterPostwriteClosure(db, ws, allParents, softDeletedParent = mirrorParents[1]) {
+                recursiveQueries to headChecks
+            }
+        }
+    }
+
+    private fun verifyOuterPostwriteClosure(db: Database, workspace: String, parents: Set<Long>, softDeletedParent: Long,
+        queryCounts: () -> Pair<Int, Int>) {
+        db.write { c ->
+            check(c.lockWorkspace(false, workspace))
+            val repository = CashRelationReadRepository(CashSqlContext(c, workspace, false))
+            fun expect(input: Set<Long>, previousCount: Int, recursive: Int, head: Int): Set<Long> {
+                val (beforeRecursive, beforeHead) = queryCounts()
+                val result = repository.confirmedImportClosure(input, previousCount)
+                val (afterRecursive, afterHead) = queryCounts()
+                assertEquals(recursive to head, (afterRecursive - beforeRecursive) to (afterHead - beforeHead))
+                return result
+            }
+
+            val requested = parents + Long.MAX_VALUE
+            val original = repository.confirmedClosure(requested)
+            assertEquals(parents.sorted(), original.toList())
+            assertEquals(original.toList(), expect(requested, 0, recursive = 2, head = 1).toList())
+            val savepoint = c.setSavepoint()
+            c.markLedgerChanged(workspace)
+            val selected = expect(requested, 0, recursive = 0, head = 1)
+            assertEquals(original.toList(), selected.toList())
+            assertFailsWith<UnsupportedOperationException> { (selected as MutableSet<Long>).remove(softDeletedParent) }
+            assertTrue(softDeletedParent in selected)
+            assertEquals(original.toList(), expect(requested - softDeletedParent, 0, recursive = 2, head = 1).toList())
+            assertEquals(original.toList(), expect(requested, parents.size, recursive = 2, head = 0).toList())
+            c.rollback(savepoint)
+            c.releaseSavepoint(savepoint)
+            assertEquals(original.toList(), expect(requested, 0, recursive = 2, head = 1).toList())
         }
     }
 
