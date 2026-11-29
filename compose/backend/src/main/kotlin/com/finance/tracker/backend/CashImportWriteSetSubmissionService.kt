@@ -36,14 +36,17 @@ internal class CashImportWriteSetSubmissionService(private val database: Databas
 
     internal fun execute(grant: CashImportExecutionGrant, key: String, body: CashWriteSetRequestBody,
         verifyClaim: (Connection) -> Unit, verifyRunning: (Connection) -> Unit,
-        completeClaim: (Connection) -> Unit): JsonObject =
-        transact(grant.workspace, key, { body }, verifyClaim, verifyRunning, completeClaim, sharedAuthorizationLock = true) { connection, lock ->
+        completeClaim: (Connection) -> Unit,
+        recordStage: (String, Long) -> Unit): JsonObject =
+        transact(grant.workspace, key, { body }, verifyClaim, verifyRunning, completeClaim,
+            sharedAuthorizationLock = true, recordStage = recordStage) { connection, lock ->
             reads.importGrantContext(connection, grant, lock)
         }
 
     private fun transact(expectedWorkspace: String, key: String, prepared: () -> CashWriteSetRequestBody,
         verifyClaim: (Connection) -> Unit = {}, verifyRunning: ((Connection) -> Unit)? = null,
         completeClaim: (Connection) -> Unit = {}, sharedAuthorizationLock: Boolean = false,
+        recordStage: ((String, Long) -> Unit)? = null,
         context: (Connection, Boolean) -> Principal): JsonObject {
         val boundary = CashImportCommitBoundary(afterStep)
         try {
@@ -88,7 +91,11 @@ internal class CashImportWriteSetSubmissionService(private val database: Databas
                     fun <T> stage(name: String, action: () -> T): T {
                         verifyRunning?.invoke(c)
                         boundary.enter(name)
-                        return action().also { boundary.done(name) }
+                        val start = System.nanoTime()
+                        val value = action()
+                        recordStage?.invoke(name, (System.nanoTime() - start) / 1_000_000)
+                        boundary.done(name)
+                        return value
                     }
                     val originalSources = stage("sources") {
                         saveCashImportWriteSetSources(context, request.changes, verifyRunning?.let { verify -> { verify(c) } })
@@ -103,12 +110,14 @@ internal class CashImportWriteSetSubmissionService(private val database: Databas
                     stage("entry_pre_edits") { applyCashImportWriteSetEntryEdits(context, sources.changes, sources.before, sources.aliases, ::resolve) }
                     val relations = appliedRelations + stage("relations") { saveCashImportWriteSetFirstRelations(context, sources, current.userId) }
                     boundary.enter("entries")
+                    val entriesStart = System.nanoTime()
                     val seeds = sources.changes.entries.flatMap { it.members.map { member -> resolve(member.transaction.reference) } }.toSet()
                     val sourceRepository = CashProjectionSourceRepository(context)
                     val graph = sourceRepository.readSourcesForFacts(sourceRepository.confirmedTransactionClosure(seeds))
                     val projections = buildCashProjections(graph.facts, graph.relations).projections
                     val finalEntries = finishCashImportWriteSetEntries(context, sources.changes, projections, ::resolve)
                     val finalFacts = finalEntries.facts ?: LedgerSnapshotRepository(c, expectedWorkspace, database.sqlite).facts()
+                    recordStage?.invoke("entries", (System.nanoTime() - entriesStart) / 1_000_000)
                     boundary.done("entries")
                     stage("balances") { CashPlanFinalizer(context).balances(sources.balanceChanges) }
                     val identities = stage("identity_result") { cashImportWriteSetResult(context, originalSources, bindings, issues, mappings, relations, finalFacts) }

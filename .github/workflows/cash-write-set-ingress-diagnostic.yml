@@ -1,4 +1,4 @@
-name: Cash write-set ingress diagnostic
+name: Cash write-set source binding diagnostic
 
 on:
   push:
@@ -8,97 +8,73 @@ permissions:
   contents: read
 
 jobs:
-  ingress:
+  binding:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 35
     services:
       postgres:
         image: postgres:18.6
         env:
           POSTGRES_USER: ft_performance
           POSTGRES_PASSWORD: disposable_ci_password
-          POSTGRES_DB: ft_write_set_ingress_test
+          POSTGRES_DB: ft_write_set_binding_test
         ports: ['5432:5432']
         options: >-
-          --health-cmd "pg_isready -U ft_performance -d ft_write_set_ingress_test"
+          --health-cmd "pg_isready -U ft_performance -d ft_write_set_binding_test"
           --health-interval 5s --health-timeout 3s --health-retries 10
     env:
-      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_write_set_ingress_test
-      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_write_set_binding_test
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '26.13.1'
-          package-manager-cache: false
-      - name: Verify UTF-8, replay, authorization, and the scoped allocation comparison
+      - name: Prove the same round-trip regression fails on the row-by-row writer
         shell: bash
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/cash-write-set-ingress"
+          out="$RUNNER_TEMP/cash-source-binding"
           mkdir -p "$out"
           git rev-parse HEAD > "$out/source.txt"
           java -version > "$out/java.txt" 2>&1
-          export FT_WRITE_SET_INGRESS_REPORT="$out/allocation.json"
+          writer=compose/backend/src/main/kotlin/com/finance/tracker/backend
+          restore() {
+            git restore --source=HEAD -- "$writer/CashImportWriteSetBindings.kt" "$writer/CashSourceBindingValueWriter.kt"
+          }
+          trap restore EXIT
+          git restore --source=c2d9398a1dc8a35d7a6db021c19d20b51fc09cf8 -- "$writer/CashImportWriteSetBindings.kt" "$writer/CashSourceBindingValueWriter.kt"
+          export FT_BINDING_BATCH_REPORT="$out/baseline.json"
+          status=0
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
+            --tests '*postgresBindsNewSourceRowsInBoundedStatementsAndRollsBackAFailedGroup*') || status=$?
+          if [[ "$status" == 0 ]]; then exit 1; fi
+          python3 - "$FT_BINDING_BATCH_REPORT" <<'PY'
+          import glob, json, sys, xml.etree.ElementTree as ET
+          with open(sys.argv[1]) as report:
+              assert json.load(report)["statements"] == 130
+          failures = [node for path in glob.glob("compose/backend/build/test-results/test/TEST-*.xml")
+                      for node in ET.parse(path).iter("failure")]
+          assert len(failures) == 1, [node.attrib for node in failures]
+          assert "expected:<3> but was:<130>" in failures[0].get("message", "")
+          PY
+      - name: Verify the bounded writer and receipt, cancellation and rollback contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          export FT_BINDING_BATCH_REPORT="$RUNNER_TEMP/cash-source-binding/candidate.json"
           cd compose
           ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
-            --tests '**.CashWriteSetJsonInputTest' --tests '**.CashImportTransportHttpTest' \
-            --tests '**.CategoryJsonInputTest' --tests '**.SharedPythonJsonTextParityTest'
-          test -s "$FT_WRITE_SET_INGRESS_REPORT"
-      - name: Prepare the unchanged maximum workload and Linux accounting
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qpdf postgresql-client time
-          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-perf-XXXXXX)
-          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
-          sudo chown "$(id -u):$(id -g)" "$parent"
-          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
-          node --test compose/client-operations/perf/{large-measure,maximum-http-gate,payload-shape,request-gate,request-observation,service-memory}.test.mjs
-      - name: Run the installed maximum operation and isolated HTTP gates
-        env:
-          FT_PERF_REPLICA: '1'
-          PG_SERVICE_ID: ${{ job.services.postgres.id }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/cash-write-set-ingress"
-          pid=$(docker inspect --format '{{.State.Pid}}' "$PG_SERVICE_ID" 2>/dev/null || true)
-          memory=''
-          if [[ -n "$pid" && -r "/proc/$pid/cgroup" ]]; then
-            relative=$(awk -F: '$1 == "0" { print $3 }' "/proc/$pid/cgroup")
-            if [[ "$relative" == /* && "$relative" != / ]]; then memory="/sys/fs/cgroup$relative"; fi
-          fi
-          capture() {
-            if [[ -n "$memory" && -r "$memory/memory.peak" ]]; then
-              printf '%s\t%s\t%s\n' "$1" "$(cat "$memory/memory.current")" "$(cat "$memory/memory.peak")"
-            else
-              printf '%s\tunavailable\n' "$1"
-            fi
-          }
-          capture before > "$out/pg-container-memory.tsv"
-          result=0
-          node compose/client-operations/perf/run-gate.mjs maximum "$RUNNER_TEMP/client-operations-performance" || result=$?
-          capture after >> "$out/pg-container-memory.tsv"
-          exit "$result"
-      - name: Save scalar results only
+            --tests '**.CashImportWriteSetSourcesTest' --tests '**.CashImportWriteSetHttpTest' \
+            --tests '**.CashImportTransportHttpTest'
+          test -s "$FT_BINDING_BATCH_REPORT"
+      - name: Save scalars only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cash-write-set-ingress
-          path: ${{ runner.temp }}/cash-write-set-ingress
-      - name: Save maximum gate outcomes and original request measurements
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: maximum-cash-write-set-ingress
-          path: ${{ runner.temp }}/client-operations-performance
-          if-no-files-found: ignore
+          name: cash-source-binding
+          path: ${{ runner.temp }}/cash-source-binding

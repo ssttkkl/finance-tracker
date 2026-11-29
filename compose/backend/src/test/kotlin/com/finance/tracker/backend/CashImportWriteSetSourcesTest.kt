@@ -390,6 +390,78 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
         assertEquals(state, detailDatabaseState(db))
     }
 
+    @Test fun postgresBindsNewSourceRowsInBoundedStatementsAndRollsBackAFailedGroup() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        var statements = 0
+        var failAt: Int? = null
+        fun observe(connection: java.sql.Connection): java.sql.Connection = java.lang.reflect.Proxy.newProxyInstance(
+            java.sql.Connection::class.java.classLoader, arrayOf(java.sql.Connection::class.java),
+        ) { _, method, arguments ->
+            val sql = (arguments?.firstOrNull() as? String)?.replace("\"", "")?.lowercase()
+            if (method.name == "prepareStatement" && sql?.startsWith("insert into ") == true && "cash_source_bindings" in sql) {
+                statements++
+                if (statements == failAt) throw java.sql.SQLException("synthetic private constraint", "23505")
+            }
+            try { method.invoke(connection, *(arguments ?: emptyArray())) }
+            catch (failure: java.lang.reflect.InvocationTargetException) { throw failure.targetException }
+        } as java.sql.Connection
+        withCashWriteSetTestWorkspace(backend, ::observe) { db, workspace, account ->
+            val row = boundRow(account)
+            val bindings = List(130) { index -> binding(row, "binding:$index").copy(identityKey = "occurrence:$index") }
+            val changes = CashWriteSetDto(transactions = listOf(row), sourceBindings = bindings)
+            val before = detailDatabaseState(db)
+            failAt = 2
+            val failure = assertFailsWith<StorageFailure> { saveBindings(db, workspace, changes) }
+            assertEquals("storage.connect", failure.code)
+            assertEquals("storage.connect", failure.message)
+            assertEquals(2, statements)
+            assertEquals(before, detailDatabaseState(db))
+            failAt = null
+            statements = 0
+            val started = System.nanoTime()
+            val result = saveBindings(db, workspace, changes)
+            val elapsed = System.nanoTime() - started
+            System.getenv("FT_BINDING_BATCH_REPORT")?.let { path ->
+                java.nio.file.Files.writeString(java.nio.file.Path.of(path),
+                    """{"rows":130,"statements":$statements,"elapsedNs":$elapsed}""")
+            }
+            val stored = facts(db, workspace)
+            val byIdentity = stored.cashSourceBindings.associateBy { it.identityKey }
+            assertEquals(stored.cashTransactions.single().id, stored.cashSourceBindings.map { it.transactionId }.distinct().single())
+            assertEquals(130, byIdentity.size)
+            assertEquals(bindings.map { it.target.reference }, result.keys.toList())
+            val normalized = com.finance.tracker.business.domain.normalizeCashImportSourceCoverage(bindings.first().coverage) {
+                error("Invalid synthetic binding coverage")
+            }
+            for (binding in bindings) {
+                val fact = byIdentity.getValue(binding.identityKey)
+                assertEquals(fact.id.toLong(), result.getValue(binding.target.reference))
+                assertEquals("1", fact.revision)
+                assertEquals(binding.strategyVersion, fact.strategyVersion)
+                assertEquals(normalized, fact.coverage)
+            }
+            assertEquals(3, statements)
+
+            val existingParent = existing(stored)
+            val originalBinding = binding(byIdentity.getValue("occurrence:0"))
+            val wide = buildJsonObject { put("evidence", "界".repeat(180_000)) }
+            val later = listOf(
+                binding(existingParent, "prefix").copy(identityKey = "prefix"),
+                binding(existingParent, "wide").copy(identityKey = "wide", coverage = wide),
+                binding(existingParent, "next").copy(identityKey = "next"),
+                originalBinding,
+                binding(existingParent, "tail").copy(identityKey = "tail"),
+            )
+            statements = 0
+            val second = saveBindings(db, workspace, CashWriteSetDto(transactions = listOf(existingParent), sourceBindings = later))
+            assertEquals(4, statements)
+            assertEquals(later.map { it.target.reference }, second.keys.toList())
+            val after = facts(db, workspace).cashSourceBindings.associateBy { it.identityKey }
+            assertEquals(byIdentity.getValue("occurrence:0"), after.getValue("occurrence:0"))
+            assertTrue(wide.getValue("evidence") == after.getValue("wide").coverage.jsonObject.getValue("evidence"))
+        }
+    }
+
     @Test fun existingNativeOccurrenceWritesAreExactNoopsThroughTheFinalBindingStage() = inWorkspace { db, workspace, account ->
         val id = save(db, workspace, boundRow(account)).transactions.values.single()
         db.write { c ->
