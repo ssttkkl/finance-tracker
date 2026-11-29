@@ -1,0 +1,124 @@
+name: Installed WeChat capture comparison
+
+on:
+  push:
+    branches: [perf/wechat-xlsx-normalized-capture]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  preparation:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install synthetic fixture tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf time postgresql-client
+      - uses: actions/download-artifact@v4
+        with:
+          name: wechat-preparation
+          run-id: 46311743472
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sealed-prepare
+      - name: Build the actual CLI and exercise preparation contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/preparation"
+          mkdir -p "$out"
+          (
+            cd compose
+            ./gradlew --max-workers=2 --no-configuration-cache :backend:installDist :cli:stageNpm :client-operations:dumpPerformanceAbi \
+              :business-domain:compileKotlinWasmJs \
+              :business-domain:jvmTest --tests '*Xlsx*' --tests '*CashFunding*' \
+              :client-operations:jvmTest --tests '*CashImport*'
+            ./gradlew --stop
+          ) | tee "$out/build.log"
+          package=$(npm pack --ignore-scripts --pack-destination "$out" compose/cli/build/npm --silent)
+          mv "$out/$package" "$out/candidate.tgz"
+          cp "$RUNNER_TEMP/sealed-prepare/baseline.tgz" "$out/baseline.tgz"
+          echo '773b9ec18c63f82f7dd81e01aa3812ed7f90f31e1e9977ae4deb39b34b7df884  baseline.tgz' > "$out/baseline.sha256"
+          (cd "$out" && sha256sum -c baseline.sha256 && sha256sum ./*.tgz > package-sha256.txt)
+          cp compose/client-operations/build/performance/client-operations.abi "$out/"
+          node --input-type=module -e '
+            import { inventory, readSignatures } from "./compose/client-operations/perf/gate.mjs";
+            import { readFileSync } from "node:fs";
+            const manifest = JSON.parse(readFileSync("compose/client-operations/perf/budgets.json"));
+            inventory(manifest, readSignatures(process.argv[1]));
+          ' "$out/client-operations.abi"
+          node --test compose/cli/test/storage.test.cjs
+          git rev-parse HEAD > "$out/source.txt"
+      - name: Compare the original installed 19-file preparation
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/preparation"
+          admin=postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432
+          old="$RUNNER_TEMP/original-host"
+          npm install --prefix "$old" --engine-strict --ignore-scripts --no-audit --no-fund "$out/baseline.tgz"
+          export FT_PREPARATION_ORIGINAL_HOST="$old/node_modules/finance-tracker-cli/lib/host.mjs"
+          export FT_PERF_WORKSPACE_DIAGNOSTIC_FIXTURE="$RUNNER_TEMP/wechat-fixture"
+          python3 compose/client-operations/perf/fixtures/large-cash.py \
+            --output "$FT_PERF_WORKSPACE_DIAGNOSTIC_FIXTURE" --backend-install compose/backend/build/install/backend
+          python3 -c 'import json,os,sys; from pathlib import Path; p=Path(sys.argv[1]); [os.utime(p/r["file"], (1700000000,1700000000)) for r in json.loads((p/"manifest.json").read_text())["files"]]' "$FT_PERF_WORKSPACE_DIAGNOSTIC_FIXTURE"
+          python3 .github/wechat-preparation/driver.py compose/client-operations/perf/large-bench.mjs
+          node --check compose/client-operations/perf/large-bench.mjs
+          for arm in baseline candidate; do
+            mkdir -p "$out/$arm"
+            psql "$admin/postgres" -v ON_ERROR_STOP=1 -c "CREATE DATABASE ft_${arm}_prepare_test"
+            FT_TEST_POSTGRES_URL="$admin/ft_${arm}_prepare_test" \
+              FT_PERF_CLI_PACKAGE="$out/$arm.tgz" \
+              FT_PERF_EVENTS="$out/$arm/measurements.jsonl" FT_PERF_ARTIFACTS="$out/$arm" \
+              node compose/client-operations/perf/large-bench.mjs | tee "$out/$arm/runtime.log"
+          done
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFileSync, writeFileSync } from "node:fs";
+            import { join } from "node:path";
+            const [root] = process.argv.slice(1);
+            const [base, candidate] = ["baseline", "candidate"].map(arm=>JSON.parse(readFileSync(join(root, arm, "large-details.json"))));
+            assert.deepEqual(candidate.fixture, base.fixture);
+            assert.deepEqual(candidate.preparationContent, base.preparationContent);
+            assert.deepEqual(candidate.captureContent, base.captureContent);
+            assert.deepEqual(candidate.failureCapture, base.failureCapture);
+            assert.deepEqual(candidate.wechatFaults, base.wechatFaults);
+            assert.equal(candidate.wrongWorkspaceRejected, true);
+            assert.equal(base.wrongWorkspaceRejected, true);
+            const [before, after] = [base, candidate].map(result => result.measurements.find(m=>m.id==="large.prepare"));
+            const budget = JSON.parse(readFileSync("compose/client-operations/perf/budgets.json")).scenarios.find(s=>s.id==="large.prepare");
+            const ok = after.ms <= budget.budgetMs && after.rssBytes <= budget.maxRssBytes;
+            writeFileSync(join(root, "result.json"), JSON.stringify({ before, after, ok }, null, 2));
+          ' "$out"
+      - name: Upload preparation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wechat-preparation
+          path: ${{ runner.temp }}/preparation
+          if-no-files-found: error

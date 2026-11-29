@@ -1,0 +1,78 @@
+        evidence.preparationContent = preparationContent;
+        const oldHost = await import(pathToFileURL(process.env.FT_PREPARATION_ORIGINAL_HOST));
+        const shaText = bytes => createHash('sha256').update(bytes).digest('hex');
+        async function readCapture(view, directory = fixture) {
+            process.env.FT_CLI_STATE_DIR = primaryState;
+            process.env.FT_CLI_STORAGE_KEY = cliEnv.FT_CLI_STORAGE_KEY;
+            const db = oldHost.openStore(cliEnv.FT_CLI_SERVER, false);
+            try {
+                assert(!db.error);
+                const auth = JSON.parse(db.read('session'));
+                const slot = db.workspaceSlot(auth.token, auth.session.user.email, workspace) + '.import.' + view.batch_id;
+                const parent = JSON.parse(db.read(slot));
+                assert.equal(parent.files.length, view.files.length);
+                return await Promise.all(parent.files.map(async ({ ref, storageId }, index) => {
+                    assert.equal(view.files[index].ref, ref);
+                    const text = db.read(slot + '.file.' + storageId);
+                    const file = JSON.parse(text);
+                    assert.equal(file.clientFileRef, ref);
+                    assert.equal(file.filename, view.files[index].name);
+                    const localFile = join(directory, file.filename);
+                    const sourceDigest = shaText(await readFile(localFile));
+                    assert.equal(file.digest, sourceDigest);
+                    const localSource = await stat(localFile);
+                    assert.equal(file.lastModifiedAtMs, Math.trunc(localSource.mtimeMs));
+                    if (file.version === 1) {
+                        assert.equal(file.status, 'parsed');
+                        assert.equal(file.errorCode, null);
+                        const source = Buffer.from(file.bytes, 'base64');
+                        assert.equal(file.size, source.length);
+                        assert.equal(shaText(source), sourceDigest);
+                        assert.ok(Number.isInteger(file.document.observed_count) && file.document.observed_count > 0);
+                    } else {
+                        assert.equal(file.version, 2);
+                        assert.equal(file.bytes, null);
+                        assert.equal(file.document, null);
+                    }
+                    const refToken = '"clientFileRef":' + JSON.stringify(ref);
+                    assert.equal(text.split(refToken).length, 2);
+                    return { version: file.version, status: file.status, code: file.errorCode, name: file.filename,
+                        hash: shaText(text.replace(refToken, '"clientFileRef":"@file"')) };
+                }));
+            } finally {
+                if (!db.error) db.close(false);
+                delete process.env.FT_CLI_STATE_DIR;
+                delete process.env.FT_CLI_STORAGE_KEY;
+            }
+        }
+
+        evidence.captureContent = await readCapture(prepared);
+        assert.equal(evidence.captureContent.length, 19);
+        assert.ok(evidence.captureContent.every(file => file.version === 1));
+        const missingPassword = (await run(['import', 'prepare', join(fixture, encryptedFiles[0]), ...scope], { flow: 'prepare-password' })).value;
+        assert.equal(missingPassword.files[0].code, 'password_required');
+        evidence.failureCapture = await readCapture(missingPassword);
+        const beforeUnauthorized = observed.length;
+        await assert.rejects(run(['import', 'prepare', join(fixture, encryptedFiles[0]), '--workspace', randomUUID()],
+            { flow: 'prepare-wrong-workspace' }), /: workspace_conflict$/);
+        assert.equal(observed.slice(beforeUnauthorized).filter(item => item.method === 'POST').length, 0);
+        evidence.wrongWorkspaceRejected = true;
+        const workbookFaults = join(work, 'workbook-faults');
+        tool('python3', [resolve('.github/wechat-preparation/faults.py'), join(fixture, 'wechat-4.xlsx'), workbookFaults]);
+        const originalWorkbook = join(workbookFaults, 'prefix.xlsx');
+        await cp(join(fixture, 'wechat-4.xlsx'), originalWorkbook, { preserveTimestamps: true });
+        const late = ['late-unreadable-provider.xlsx', 'bad-tail-and-metadata.xlsx', 'inactive-malformed-sheet.xlsx', 'row-limit.xlsx'];
+        for (const file of late) {
+            await utimes(join(workbookFaults, file), 1700000000, 1700000000);
+        }
+        const prefixResult = (await run(['import', 'prepare', originalWorkbook, ...scope], { flow: 'wechat-prefix' })).value;
+        const prefix = (await readCapture(prefixResult, workbookFaults))[0];
+        const continued = (await run(['import', 'file', 'add', prefixResult.batch_id,
+            ...late.map(file => join(workbookFaults, file)), ...scope, '--revision', prefixResult.revision], { flow: 'wechat-faults' })).value;
+        assert.deepEqual(continued.files.map(file => file.code), [
+            null, 'statement_unreadable', 'statement_rows_too_large', 'statement_unreadable', 'statement_rows_too_large',
+        ]);
+        const verified = await readCapture(continued, workbookFaults);
+        assert.deepEqual(verified[0], prefix);
+        assert.ok(verified.slice(1).every(file => file.version === 2));
+        evidence.wechatFaults = verified;
