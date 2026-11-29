@@ -226,7 +226,8 @@ class CompatibleReadPageAssemblyTest {
                     else -> error("Unexpected route $path")
                 }
             }
-            val operations = ClientSessionOperations(http, cache, { it }, { "2026-11-27T01:00:00Z" })
+            val operations = ClientSessionOperations(http, cache, { it }, { "2026-11-27T01:00:00Z" },
+                diagnosticDetachedOrdinaryRows = !direct)
             suspend fun loadLedger(): ClientLedgerRead =
                 if (direct) operations.refreshLedgerForRebase(ClientImportWorkspace(session, workspace.id, offline = false))
                 else operations.ledger(workspace.id)
@@ -265,6 +266,43 @@ class CompatibleReadPageAssemblyTest {
             }
             if (mode != "old-server") assertTrue("/api/v1/ledger/snapshot" !in paths)
         }
+    }
+
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @Test
+    fun detachedRowsDeferEncodingFailureAndExpireTheInitialSaveCapability() {
+        val fixture = checkNotNull(javaClass.getResourceAsStream("/cash-operation-snapshot.json")).use { it.readBytes().decodeToString() }
+        val snapshot = Json.decodeFromString<LedgerSnapshotDto>(fixture)
+        val good = snapshot.facts.cashEntryMembers.first()
+        val bad = good.copy(standaloneValues = JsonObject(mapOf("open" to JsonUnquotedLiteral("invalid"))))
+        val builder = DetachedLedgerRowBuilder(LedgerCashEntryMemberFactDto.serializer())
+        builder.add(good)
+        builder.add(bad)
+        val rows = builder.finish()
+        assertSame(bad, rows[1])
+        val ledger = ClientStoredLedger(snapshot, "2026-11-26T01:00:00Z")
+        assertNull(takeDiagnosticInitialLedgerRows(ledger))
+        ledger.diagnosticInitialPackedSave = true
+        val encode = assertNotNull(takeDiagnosticInitialLedgerRows(ledger))
+        assertNull(takeDiagnosticInitialLedgerRows(ledger))
+        val text = assertNotNull(encode(rows))
+        assertFailsWith<IllegalArgumentException> { text.toList() }
+        ledger.diagnosticInitialPackedSave = false
+        assertFailsWith<IllegalStateException> { encode(rows) }
+    }
+
+    @Test
+    fun detachedRowsKeepUnpairedUnicodeThroughOriginalTypedFallback() {
+        val fixture = checkNotNull(javaClass.getResourceAsStream("/cash-operation-snapshot.json")).use { it.readBytes().decodeToString() }
+        val original = Json.decodeFromString<LedgerSnapshotDto>(fixture).facts.cashEntryMembers.first()
+        val unpaired = JsonPrimitive("\uD800")
+        val row = original.copy(standaloneValues = JsonObject(mapOf("unpaired" to unpaired)))
+        val builder = DetachedLedgerRowBuilder(LedgerCashEntryMemberFactDto.serializer())
+        builder.add(row)
+        val rows = builder.finish()
+        assertEquals(1, rows.statistics()[3])
+        assertSame(row, rows.single())
+        assertSame(unpaired, rows.single().standaloneValues.jsonObject["unpaired"])
     }
 
     @Test
@@ -328,8 +366,17 @@ class CompatibleReadPageAssemblyTest {
             val direct = LedgerSnapshotAssembly(snapshot.workspaceId, 0)
             val stages = mutableListOf<String>()
             direct.decodeDirect(ClientHttpResponse(200, wire)) { stage, _ -> stages += stage }.invoke()
-            val expected = clientJson.encodeToString(legacy.complete())
+            val original = legacy.complete()
+            val expected = clientJson.encodeToString(original)
             assertEquals(expected, clientJson.encodeToString(direct.complete()))
+            val packed = LedgerSnapshotAssembly(snapshot.workspaceId, 0, detachedRows = true)
+            packed.decodeDirect(ClientHttpResponse(200, wire)) { _, _ -> }.invoke()
+            val expanded = packed.complete()
+            assertEquals(original, expanded)
+            assertEquals(expected, clientJson.encodeToString(expanded))
+            val source = original.facts.cashTransactions.single().sourcePayload
+            val expandedSource = expanded.facts.cashTransactions.single().sourcePayload
+            assertEquals(source.jsonObject.keys.toList(), expandedSource.jsonObject.keys.toList())
             assertContains(expected, "-0.0100e+2")
             assertContains(expected, "9007199254740993")
             assertEquals(listOf(if (fallback) "snapshot_direct_fallback" else "snapshot_direct_rows"), stages)

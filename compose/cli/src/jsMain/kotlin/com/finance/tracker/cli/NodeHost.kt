@@ -70,6 +70,7 @@ import com.finance.tracker.client.ClientOperationFailure
 import com.finance.tracker.client.ClientSessionOperations
 import com.finance.tracker.client.ClientSessionStore
 import com.finance.tracker.client.ClientStoredLedger
+import com.finance.tracker.client.takeDiagnosticInitialLedgerRows
 import com.finance.tracker.client.ClientStoredSession
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -163,7 +164,8 @@ private suspend fun <T> withHost(
     val http = if (releaseDuringRequests) ClientHttp { request ->
         store.withoutLedgerWriteLock(request.path == "/api/v1/auth/session") { transport.request(request) }
     } else transport
-    val operations = ClientSessionOperations(http, store, ::encodeUrlComponent, { Date().toISOString() })
+    val operations = ClientSessionOperations(http, store, ::encodeUrlComponent, { Date().toISOString() },
+        diagnosticDetachedOrdinaryRows = process.env.FT_DIAGNOSTIC_DETACHED_ROWS == "1")
     var committed = false
     try {
         return action(operations, store).also { committed = true }
@@ -767,7 +769,9 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     }
 
     private fun writeLedgerSnapshot(slot: String, generation: String, ledger: ClientStoredLedger) {
-        val parts = ledgerCacheText(generation, ledger)
+        val initialRows = takeDiagnosticInitialLedgerRows(ledger)
+        traceCashPhase("ordinary_snapshot_save_start", if (initialRows == null) 0 else 1)
+        val parts = ledgerCacheText(generation, ledger, initialRows)
         val meta = js("Object.create(null)")
         meta.generation = generation
         meta.workspace = ledger.snapshot.workspaceId
@@ -779,6 +783,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             val next: () -> String? = { if (cursor.hasNext()) cursor.next() else null }
             next
         }
+        traceCashPhase("ordinary_snapshot_save_finish")
     }
 
     override suspend fun forgetWorkspace(session: ClientStoredSession, workspaceId: String) {

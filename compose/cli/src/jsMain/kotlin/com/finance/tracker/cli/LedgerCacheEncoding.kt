@@ -7,7 +7,9 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.serializer
 
-internal fun ledgerCacheText(generation: String, ledger: ClientStoredLedger): Sequence<String> = sequence {
+internal fun ledgerCacheText(generation: String, ledger: ClientStoredLedger,
+    initialRows: ((List<*>) -> Sequence<String>?)? = null,
+): Sequence<String> = sequence {
     val snapshot = ledger.snapshot
     val facts = snapshot.facts
     yield("{\"generation\":")
@@ -21,7 +23,7 @@ internal fun ledgerCacheText(generation: String, ledger: ClientStoredLedger): Se
     yield(",\"facts\":{")
     for (section in LedgerSnapshotSection.entries) {
         yield("\"${section.wireName}\":")
-        yieldAll(ledgerCacheSectionText(section, facts))
+        yieldAll(ledgerCacheSectionText(section, facts, initialRows))
         yield(",")
     }
     yield("\"category_directory_revision\":")
@@ -31,21 +33,23 @@ internal fun ledgerCacheText(generation: String, ledger: ClientStoredLedger): Se
     yield("}}")
 }
 
-internal fun ledgerCacheSectionText(section: LedgerSnapshotSection, facts: LedgerFactsDto): Sequence<String> = when (section) {
+internal fun ledgerCacheSectionText(section: LedgerSnapshotSection, facts: LedgerFactsDto,
+    initialRows: ((List<*>) -> Sequence<String>?)? = null,
+): Sequence<String> = when (section) {
     LedgerSnapshotSection.ACCOUNTS -> ledgerCacheRows(facts.accounts)
     LedgerSnapshotSection.ACCOUNT_ALIASES -> ledgerCacheRows(facts.accountAliases)
     LedgerSnapshotSection.STATEMENT_ACCOUNT_MAPPINGS -> ledgerCacheRows(facts.statementAccountMappings)
     LedgerSnapshotSection.CASH_CATEGORIES -> ledgerCacheRows(facts.cashCategories)
-    LedgerSnapshotSection.CASH_TRANSACTIONS -> ledgerCacheRows(facts.cashTransactions)
-    LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS -> ledgerCacheRows(facts.cashTransactionComponents)
+    LedgerSnapshotSection.CASH_TRANSACTIONS -> initialRows?.invoke(facts.cashTransactions) ?: ledgerCacheRows(facts.cashTransactions)
+    LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS -> initialRows?.invoke(facts.cashTransactionComponents) ?: ledgerCacheRows(facts.cashTransactionComponents)
     LedgerSnapshotSection.CASH_SOURCE_BINDINGS -> ledgerCacheRows(facts.cashSourceBindings)
     LedgerSnapshotSection.CASH_SOURCE_EMPTY_PAGES -> ledgerCacheRows(facts.cashSourceEmptyPages)
     LedgerSnapshotSection.TRANSACTION_RELATIONS -> ledgerCacheRows(facts.transactionRelations)
     LedgerSnapshotSection.CASH_RELATION_CANDIDATES -> ledgerCacheRows(facts.cashRelationCandidates)
     LedgerSnapshotSection.CASH_TRANSACTION_ISSUES -> ledgerCacheRows(facts.cashTransactionIssues)
     LedgerSnapshotSection.CASH_ISSUE_CANDIDATES -> ledgerCacheRows(facts.cashIssueCandidates)
-    LedgerSnapshotSection.CASH_ENTRIES -> ledgerCacheRows(facts.cashEntries)
-    LedgerSnapshotSection.CASH_ENTRY_MEMBERS -> ledgerCacheRows(facts.cashEntryMembers)
+    LedgerSnapshotSection.CASH_ENTRIES -> initialRows?.invoke(facts.cashEntries) ?: ledgerCacheRows(facts.cashEntries)
+    LedgerSnapshotSection.CASH_ENTRY_MEMBERS -> initialRows?.invoke(facts.cashEntryMembers) ?: ledgerCacheRows(facts.cashEntryMembers)
     LedgerSnapshotSection.CASH_INVESTMENT_FUNDING_RELATIONS -> ledgerCacheRows(facts.cashInvestmentFundingRelations)
 }
 

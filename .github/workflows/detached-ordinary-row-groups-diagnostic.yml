@@ -1,0 +1,115 @@
+name: Detached ordinary row groups diagnostic
+on:
+  push:
+    branches: [perf/diagnose-detached-ordinary-row-groups]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  directory:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: integrated-ordinary-shared-executables
+          path: ${{ runner.temp }}/sealed
+          run-id: 46294305732
+          github-token: ${{ github.token }}
+      - name: Compile temporary shared and Node proof and check packet contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/sealed"
+          (cd "$bundle"; sha256sum -c SHA256SUMS)
+          tar -xzf "$bundle/executables.tar.gz" compose/backend/build/install/backend
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :client-operations-perf:stageBenchmark             :client-operations:jvmTest --tests '**.CompatibleReadPageAssemblyTest' --tests '**.ClientSessionConcurrentReadTest')
+          (cd compose && ./gradlew --stop)
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync,writeFileSync} from 'node:fs';
+          const path='compose/client-operations/perf/build/benchmark/regular-fixture.mjs';
+          const input=readFileSync(path,'utf8');
+          const scope='addRows(db, workspaces[2], categoryAccounts, 10000, categories)';
+          const main='const source = count === 3000 ?';
+          assert.equal(input.split(scope).length,2);
+          assert.equal(input.split(main).length,2);
+          writeFileSync(path,input.replace(scope,'addRows(db, workspaces[2], categoryAccounts, 3000, categories)')
+            .replace(main,'const source = count === 3000 && categories.length === 0 ?'));
+          JS
+      - name: Compare true original directory and record detached full use
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset NODE_OPTIONS FT_PERF_DIAGNOSTIC FT_PERF_WARMUPS FT_PERF_SAMPLES FT_DIAGNOSTIC_CASH_PHASES
+          bench=compose/client-operations/perf/build/benchmark
+          output="$RUNNER_TEMP/detached-row-groups"
+          private=$(mktemp -d "$RUNNER_TEMP/detached-row-groups-private-XXXXXXXX")
+          export FT_PERF_SELECT=category.directory FT_DIAGNOSTIC_DETACHED_ROW_SAMPLE=1
+          for arm in old-1 packed-1 packed-2 old-2 old-trace packed-trace; do
+            export FT_DIAGNOSTIC_DETACHED_ROWS=0
+            if [[ "$arm" == packed-* ]]; then export FT_DIAGNOSTIC_DETACHED_ROWS=1; fi
+            export FT_PERF_ARTIFACTS="$output/$arm"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            unset FT_DIAGNOSTIC_CASH_PHASES
+            if [[ "$arm" == *-trace ]]; then export FT_DIAGNOSTIC_CASH_PHASES="$FT_PERF_ARTIFACTS/phases.jsonl"; fi
+            if ! node "$bench/operations-benchmarks.mjs" > "$private/$arm.log" 2>&1; then
+              grep -E ' at (categoryDirectoryBenchmark|DetachedLedger|IllegalStateException|Suite)|^Error:' "$private/$arm.log" | head -15 || true
+              exit 1
+            fi
+            if [[ "$arm" == *-trace ]]; then
+              grep '^ORDINARY_DETACHED_PROOF ' "$private/$arm.log" | cut -d ' ' -f 2- > "$FT_PERF_ARTIFACTS/proof.json"
+            fi
+          done
+      - name: Verify unchanged full authority and actual expansion
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync,writeFileSync} from 'node:fs';
+          const base=process.env.RUNNER_TEMP+'/detached-row-groups';
+          const load=(arm,file)=>readFileSync(base+'/'+arm+'/'+file,'utf8');
+          const lines=(arm,file)=>load(arm,file).trim().split('\n').map(JSON.parse);
+          const arms=['old-1','packed-1','packed-2','old-2','old-trace','packed-trace'].map(name=>{
+            const rows=lines(name,'measurements.jsonl');
+            assert.equal(rows.length,35);
+            assert.ok(rows.every(row=>row.id==='category.directory' && row.asserted));
+            const samples=rows.filter(row=>!row.warmup);
+            assert.equal(samples.length,30);
+            assert.equal(rows.filter(row=>row.warmup).length,5);
+            const ms=samples.map(row=>row.ms).sort((a,b)=>a-b);
+            return {name,p95:ms[28],first:samples[0].baselineRssBytes,peak:Math.max(...samples.map(row=>row.rssBytes))};
+          });
+          const a=JSON.parse(load('old-trace','proof.json'));
+          const b=JSON.parse(load('packed-trace','proof.json'));
+          assert.equal(a.snapshot,b.snapshot);
+          assert.equal(a.cashPage,b.cashPage);
+          assert.ok(b.closed.every(section=>section[1]===0 && section[3]===0 && section[4]>0 && section[4]<=64));
+          assert.ok(b.random.every(section=>section[1]>=4 && section[1]<section[0] && section[5]>=section[1] && section[5]<=5*64));
+          assert.ok(b.complete.every(section=>section[1]===section[0] && section[5]===3000));
+          writeFileSync(base+'/summary.json',JSON.stringify({arms,baseline:a,candidate:b},null,2)+'\n');
+          JS
+      - name: Keep only synthetic phase totals and digests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: detached-ordinary-row-groups
+          path: |
+            ${{ runner.temp }}/detached-row-groups/*/measurements.jsonl
+            ${{ runner.temp }}/detached-row-groups/*/phases.jsonl
+            ${{ runner.temp }}/detached-row-groups/*/proof.json
+            ${{ runner.temp }}/detached-row-groups/summary.json
+          if-no-files-found: warn
+          retention-days: 14

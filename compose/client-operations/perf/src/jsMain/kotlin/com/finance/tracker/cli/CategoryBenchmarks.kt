@@ -3,6 +3,18 @@ package com.finance.tracker.cli
 import com.finance.tracker.client.CashCategoryPatch
 import com.finance.tracker.client.EditCashCategory
 import com.finance.tracker.client.cashCategoryDirectory
+import com.finance.tracker.client.diagnosticLedgerRowStatistics
+import com.finance.tracker.business.contracts.LedgerSnapshotDto
+import com.finance.tracker.client.takeDiagnosticInitialLedgerRows
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.JsonPrimitive
+
+@JsModule("node:crypto")
+private external object DetachedRowsCrypto {
+    fun createHash(algorithm: String): dynamic
+}
 
 internal suspend fun Suite.categoryBenchmarks() {
     val workspace = categoryWorkspace
@@ -93,14 +105,73 @@ internal suspend fun Suite.categoryBenchmarks() {
 
 private suspend fun Suite.categoryDirectoryBenchmark(workspace: String) {
     select(workspace)
-    val snapshot = withClient(origin) { it.ledger(workspace).ledger.snapshot }
-    check(count("categories", workspace) == 1000 && count("rows", workspace) == 10000)
+    val sample = process.env.FT_DIAGNOSTIC_DETACHED_ROW_SAMPLE == "1"
+    val tracing = process.env.FT_DIAGNOSTIC_CASH_PHASES != null
+    traceCashPhase("ordinary_snapshot_load_start")
+    val ledger = withClient(origin) { it.ledger(workspace).ledger }
+    val snapshot = ledger.snapshot
+    traceCashPhase("ordinary_snapshot_host_closed")
+    check(count("categories", workspace) == 1000 && count("rows", workspace) == (if (sample) 3000 else 10000))
     val first = fixture.firstCategory as String
+    val before = if (tracing) packCounts(snapshot) else emptyList()
     scenario("category.directory") {
         val value = measure { cashCategoryDirectory(snapshot) }
         check(value.items.size == 1000 && value.revision == 1L && value.items.first().id == first)
+        if (index == 4) traceCashPhase("ordinary_directory_warmed")
+        if (index == 34) traceCashPhase("ordinary_directory_finished")
     }
+    if (!tracing) return
+    check(takeDiagnosticInitialLedgerRows(ledger) == null)
+    if (process.env.FT_DIAGNOSTIC_DETACHED_ROWS == "1") {
+        check(before.size == 4 && before.all { it.size == 5 && it[1] == 0 &&
+            it[2] > 0 && it[3] == 0 && it[4] in 1..64 })
+    }
+    val facts = snapshot.facts
+    check(listOf(facts.cashTransactions.size, facts.cashTransactionComponents.size, facts.cashEntries.size,
+        facts.cashEntryMembers.size).all { it == 3000 })
+    traceCashPhase("ordinary_detached_random_start")
+    for (index in listOf(4, 83, 427, 1501, 2995)) {
+        val child = facts.cashEntryMembers[index].standaloneValues
+        check(facts.cashEntryMembers[index].standaloneValues === child)
+        check(facts.cashTransactions[index] === facts.cashTransactions[index])
+        check(facts.cashEntries[index] === facts.cashEntries[index])
+        check(facts.cashTransactionComponents[index] === facts.cashTransactionComponents[index])
+    }
+    traceCashPhase("ordinary_detached_random_finish")
+    val random = packCounts(snapshot)
+    traceCashPhase("ordinary_full_cash_start")
+    val page = benchmarkCashFirstPage(snapshot)
+    traceCashPhase("ordinary_full_cash_finish", page.items.size)
+    val cash = packCounts(snapshot)
+    traceCashPhase("ordinary_full_detached_encode_start")
+    val digest = detachedDigest(benchmarkJson.encodeToString(snapshot))
+    traceCashPhase("ordinary_full_detached_encode_finish")
+    val final = packCounts(snapshot)
+    if (process.env.FT_DIAGNOSTIC_DETACHED_ROWS == "1") check(final.all { it[0] == it[1] })
+    traceCashPhase("ordinary_cache_reopen_start")
+    val cached = withClient(origin) { it.ledger(workspace).ledger.snapshot }
+    check(detachedDigest(benchmarkJson.encodeToString(cached)) == digest)
+    traceCashPhase("ordinary_cache_reopen_finish")
+    val result = buildJsonObject {
+        put("snapshot", digest)
+        put("cashPage", detachedDigest(benchmarkJson.encodeToString(page)))
+        fun addCounts(name: String, values: List<List<Int>>) = putJsonArray(name) {
+            for (row in values) add(kotlinx.serialization.json.JsonArray(row.map(::JsonPrimitive)))
+        }
+        addCounts("closed", before)
+        addCounts("random", random)
+        addCounts("cash", cash)
+        addCounts("complete", final)
+    }
+    println("ORDINARY_DETACHED_PROOF " + result.toString())
 }
+
+private fun packCounts(snapshot: LedgerSnapshotDto): List<List<Int>> = snapshot.facts.run {
+    listOf(cashTransactions, cashTransactionComponents, cashEntries, cashEntryMembers).map(::diagnosticLedgerRowStatistics)
+}
+
+private fun detachedDigest(text: String): String =
+    DetachedRowsCrypto.createHash("sha256").update(text).digest("hex") as String
 
 private suspend fun Suite.categoryRevision(workspace: String): Long = (hostCall("categoryRevision", workspace) as Int).toLong()
 

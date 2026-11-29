@@ -95,7 +95,10 @@ class ClientStoredSession(
 class ClientStoredLedger(
     val snapshot: LedgerSnapshotDto,
     @SerialName("synced_at") val syncedAt: String,
-)
+) {
+    @Transient internal var diagnosticInitialPackedSave = false
+    @Transient internal var diagnosticPackedSaveTaken = false
+}
 
 @Serializable
 data class ClientLedgerState(val generation: String? = null, val ledger: ClientStoredLedger? = null)
@@ -157,6 +160,7 @@ class ClientSessionOperations(
     private val store: ClientSessionStore,
     private val encodeComponent: (String) -> String,
     private val now: () -> String,
+    private val diagnosticDetachedOrdinaryRows: Boolean = false,
 ) : ClientCashWorkspaceTransport {
     private val access = ClientAccessOperations(http, encodeComponent)
 
@@ -766,7 +770,8 @@ class ClientSessionOperations(
                 checkNotNull(state?.ledger ?: matching.ledger)
             } else {
                 val minimumSeq = maxOf(seq, cachedSeq?.let(::revision) ?: 0L)
-                fetchAndSaveLedger(binding, workspace, generation, minimumSeq, directRows = true)
+                fetchAndSaveLedger(binding, workspace, generation, minimumSeq, directRows = true,
+                    detachedRows = diagnosticDetachedOrdinaryRows)
             }
             requireCurrent(binding)
             ClientLedgerRead(ledger, offline = false, binding)
@@ -791,8 +796,9 @@ class ClientSessionOperations(
         expectedGeneration: String?, minimumSeq: Long, requiredRules: String? = null, directRows: Boolean = false,
         beforeSave: suspend (ClientStoredLedger) -> Unit = {},
         publish: (suspend (ClientStoredSession, String?, ClientStoredLedger) -> Boolean)? = null,
-        packCoverage: Boolean = false): ClientStoredLedger {
-        val snapshot = if (binding.supportsCompatibleReadPages) readPagedSnapshot(binding, workspace, minimumSeq, directRows, packCoverage)
+        packCoverage: Boolean = false, detachedRows: Boolean = false): ClientStoredLedger {
+        val packed = detachedRows && binding.supportsCompatibleReadPages
+        val snapshot = if (binding.supportsCompatibleReadPages) readPagedSnapshot(binding, workspace, minimumSeq, directRows, packCoverage, packed)
         else ledgerRequest<LedgerSnapshotDto>("/api/v1/ledger/snapshot?workspace_id=${encodeComponent(workspace)}", binding, workspace)
         if (snapshot.workspaceId != workspace || revision(snapshot.ledgerSeq) < minimumSeq || snapshot.rulesVersion.isBlank())
             throw ClientOperationFailure("protocol_error")
@@ -800,7 +806,13 @@ class ClientSessionOperations(
             throw ClientOperationFailure("rules_version_changed", 409, commitState = "not_committed")
         return ClientStoredLedger(snapshot, now()).also {
             beforeSave(it)
-            if (!(publish?.invoke(binding, expectedGeneration, it) ?: store.saveLedger(binding, expectedGeneration, it))) {
+            val saved = try {
+                it.diagnosticInitialPackedSave = packed
+                publish?.invoke(binding, expectedGeneration, it) ?: store.saveLedger(binding, expectedGeneration, it)
+            } finally {
+                it.diagnosticInitialPackedSave = false
+            }
+            if (!saved) {
                 requireCurrent(binding)
                 throw ClientOperationFailure("read_snapshot_changed")
             }
@@ -808,8 +820,8 @@ class ClientSessionOperations(
     }
 
     private suspend fun readPagedSnapshot(binding: ClientStoredSession, workspace: String, minimumSeq: Long,
-        directRows: Boolean, packCoverage: Boolean): LedgerSnapshotDto {
-        val assembly = LedgerSnapshotAssembly(workspace, minimumSeq, packCoverage)
+        directRows: Boolean, packCoverage: Boolean, detachedRows: Boolean): LedgerSnapshotDto {
+        val assembly = LedgerSnapshotAssembly(workspace, minimumSeq, packCoverage, detachedRows)
         val path = "$LEDGER_SNAPSHOT_PAGE_PATH?workspace_id=${encodeComponent(workspace)}"
         while (true) {
             val position = assembly.position ?: break

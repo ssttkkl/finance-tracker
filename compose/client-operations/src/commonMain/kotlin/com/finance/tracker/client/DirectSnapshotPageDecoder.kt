@@ -107,8 +107,11 @@ private class ChunkDecoder(
 }
 
 internal fun <T> snapshotRowList(row: KSerializer<T>, take: (T) -> T = { it }): KSerializer<List<T>> =
-    ListSerializer(object : DecodeOnly<T>(JsonElement.serializer().descriptor) {
-        override fun deserialize(decoder: Decoder): T {
+    projectSnapshotRowList(row, take)
+
+internal fun <T, R> projectSnapshotRowList(row: KSerializer<T>, take: (T) -> R): KSerializer<List<R>> =
+    ListSerializer(object : DecodeOnly<R>(JsonElement.serializer().descriptor) {
+        override fun deserialize(decoder: Decoder): R {
             val json = decoder as JsonDecoder
             return take(json.json.decodeFromJsonElement(row, json.decodeJsonElement()))
         }
