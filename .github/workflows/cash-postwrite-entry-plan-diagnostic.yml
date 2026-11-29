@@ -45,13 +45,16 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends postgresql-client
           fi
-          psql -Xq "$FT_TEST_POSTGRES_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE ft_entry_outer_test"
+          for db_name in ft_entry_outer_test ft_entry_outer_two_fences_test; do
+            psql -Xq "$FT_TEST_POSTGRES_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db_name"
+          done
           cd compose
-          FT_PERF_OUTER_PLAN_REPORT="$report/outer.json" \
+          FT_PERF_OUTER_PLAN_REPORT="$report/outer.json" FT_PERF_TWO_FENCES_REPORT="$report/fences.json" \
             ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
+            --tests '*PostgresCashEntryQueryPlanDiagnosticTest.comparesWholeWorkspaceClosureAgainstOriginalAtMaximumParentScale' \
             --tests '*PostgresCashEntryQueryPlanDiagnosticTest.verifiesTheOuterAndInnerWriteFencesIndependently' \
             --tests '*CashImportWriteSetSubmissionTest.postgresConfirmedImportPreservesGroupsAcrossTheRelationBatchBoundary*'
-          test -s "$report/outer.json"
+          test -s "$report/outer.json" && test -s "$report/fences.json"
       - name: Save scalar data and allowlisted plan node metrics
         if: always()
         uses: actions/upload-artifact@v4

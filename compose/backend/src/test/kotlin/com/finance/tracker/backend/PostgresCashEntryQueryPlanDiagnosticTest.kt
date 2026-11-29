@@ -70,7 +70,7 @@ internal class CashEntryPlanCapture {
             val related = if (has("readContext")) "related" else "outer"
             val table = Regex("""\b(?:from|into|update)\s+"?([a-z_][a-z_0-9]*)"?""").find(normalized)?.groupValues?.get(1)
             val name = when {
-                normalized.startsWith("with recursive") && has("confirmedClosure") -> "$related.closure"
+                normalized.startsWith("with recursive") && normalized.contains("current_relation_closure") -> "$related.closure"
                 has("graphRowsForTransactions") -> "$related.graph_rows"
                 has("readWorkspaceParentsForClosure") -> "$related.scope_parents"
                 has("ownsPostgresLedgerChangeHead") -> "$related.head"
@@ -590,11 +590,11 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
     }
 
     @Test fun verifiesTheOuterAndInnerWriteFencesIndependently() {
-        val output = System.getenv("FT_PERF_OUTER_PLAN_REPORT")
+        val output = System.getenv("FT_PERF_TWO_FENCES_REPORT")
         assumeTrue("Dedicated relation diagnostic invocation required", output != null)
         val base = URI(checkNotNull(System.getenv("FT_TEST_POSTGRES_URL")))
         check(base.host == "127.0.0.1" && base.path == "/ft_entry_plan_114_test")
-        val uri = URI(base.scheme, base.userInfo, base.host, base.port, "/ft_entry_outer_test", null, null)
+        val uri = URI(base.scheme, base.userInfo, base.host, base.port, "/ft_entry_outer_two_fences_test", null, null)
         val config = databaseConnectionConfig(mapOf("FT_DATABASE_URL" to uri.toString()))
         val capture = CashEntryPlanCapture()
         val database = Database(config.jdbcUrl, config.user, config.password, capture::wrap)
