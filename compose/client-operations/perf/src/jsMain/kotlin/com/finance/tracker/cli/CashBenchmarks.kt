@@ -95,7 +95,8 @@ internal suspend fun Suite.cashBenchmarks() {
         val before = count("receipts")
         val mark = markRequests()
         val value = withCashWrites(origin) { measure { it.add(workspace, manual) } }
-        val inserted = hostCall("newCash", workspace, end)[0]
+        val rows = hostCall("newCash", workspace, end) as Array<dynamic>
+        val inserted = rows[0]
         check(value.receipt.committed && count("rows") == 3001 && count("receipts") == before + 1)
         check(requestCount(mark, "POST", manualPath) == 1 && inserted.note == manual.note && inserted.account_id == account)
         check(cashEquals(inserted.amount as String, manual.amount) && inserted.currency == "CNY")

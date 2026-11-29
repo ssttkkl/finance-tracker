@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   shared:
@@ -26,10 +27,22 @@ jobs:
           cache: gradle
       - name: Verify gate and process isolation tests
         run: node --test compose/client-operations/perf/{gate,regular-host}.test.mjs
-      - name: Build real Ktor and shared Kotlin/JS artifacts once
+      - uses: actions/download-artifact@v4
+        with:
+          name: sealed-ordinary-shared-executables
+          github-token: ${{ github.token }}
+          run-id: 46276175953
+          path: ${{ runner.temp }}/previous-ordinary-shared-artifacts
+      - name: Reuse the exact Ktor distribution from the verified archive
+        shell: bash
+        run: |
+          bundle="$RUNNER_TEMP/previous-ordinary-shared-artifacts"
+          (cd "$bundle" && sha256sum -c SHA256SUMS)
+          tar -xzf "$bundle/executables.tar.gz" compose/backend/build/install/backend
+      - name: Build the corrected shared Kotlin/JS artifact once
         working-directory: compose
         run: |
-          ./gradlew :backend:installDist :client-operations-perf:stageBenchmark --no-configuration-cache
+          ./gradlew :client-operations-perf:stageBenchmark --no-configuration-cache
           ./gradlew --stop
       - name: Seal the identical executables for targeted reuse
         shell: bash

@@ -138,6 +138,7 @@ internal suspend fun Suite.accountBenchmarks() {
             measure { it.ensureCurrencies(workspace, batchId, revision, account, existing.accountRevision, listOf(" cny ", "CNY")) }
         }
         check(value is CashAccountCurrenciesResult.Unchanged && value.account == existing && writeCount(mark) == 0)
-        check(hostCall("ledgerRevision", workspace) == version && ports.read(account).accountRevision == existing.accountRevision)
+        val resultingVersion = hostCall("ledgerRevision", workspace) as Int
+        check(resultingVersion == version && ports.read(account).accountRevision == existing.accountRevision)
     }
 }

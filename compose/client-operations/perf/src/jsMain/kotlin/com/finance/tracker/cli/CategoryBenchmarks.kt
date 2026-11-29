@@ -70,12 +70,14 @@ internal suspend fun Suite.categoryBenchmarks() {
         val value = withMaintenance(origin) { measure { it.categorize(workspace, entries, base, second) } }
         check(value.projectionCount == 100 && value.updatedTransactionCount == 100 &&
             value.categoryId == second && value.projectionVersion > base)
-        check(hostCall("categoryAssignmentCount", workspace, entries.toTypedArray(), second) == 100)
+        val classifiedCount = hostCall("categoryAssignmentCount", workspace, entries.toTypedArray(), second) as Int
+        check(classifiedCount == 100)
         withMaintenance(origin) {
             val restored = it.categorize(workspace, entries, value.projectionVersion, null)
             check(restored.projectionCount == 100 && restored.updatedTransactionCount == 100 && restored.categoryId == null)
         }
-        check(hostCall("categoryAssignmentCount", workspace, entries.toTypedArray(), null) == 100)
+        val unclassifiedCount = hostCall("categoryAssignmentCount", workspace, entries.toTypedArray(), null) as Int
+        check(unclassifiedCount == 100)
     }
     scenario("category.cash-delete-impact") {
         val base = ledgerRevision(workspace)
