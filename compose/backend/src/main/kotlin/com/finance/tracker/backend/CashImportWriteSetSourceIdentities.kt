@@ -28,9 +28,12 @@ internal class CashImportWriteSetSourceIdentities(private val owner: CashSqlCont
 }
 
 /** Call under the original workspace/base lock. No heuristic recall, DTO rewriting, revision synthesis or DML. */
-internal fun resolveCashImportWriteSetSourceIdentities(context: CashSqlContext, changes: CashWriteSetDto): CashImportWriteSetSourceIdentities {
+internal fun resolveCashImportWriteSetSourceIdentities(context: CashSqlContext, changes: CashWriteSetDto,
+    timing: CashImportSourceTiming? = null): CashImportWriteSetSourceIdentities {
     context.requireTransactionStamp()
-    val before = LedgerSnapshotRepository(context.connection, context.workspace, context.sqlite).facts()
+    val before = timing.time(CashImportSourceTiming.Phase.BASE_FACTS) {
+        LedgerSnapshotRepository(context.connection, context.workspace, context.sqlite).facts()
+    }
     fun fail(code: String = "source_identity_conflict", path: String = "source_bindings"): Nothing = throw CashPolicyError(code, listOf(path))
     fun depth(root: JsonElement) {
         val pending = ArrayDeque<Pair<JsonElement, Int>>(); pending.add(root to 0)

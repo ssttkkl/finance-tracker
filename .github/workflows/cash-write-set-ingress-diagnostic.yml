@@ -39,46 +39,38 @@ jobs:
         with:
           node-version: '26.13.1'
           package-manager-cache: false
-      - name: Record the verified product
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/binding-build
+          key: binding-write-50120151-ubuntu26-x64-jdk21-node26.13.1-v1
+      - name: Build the source phase probe and reuse the verified npm package
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/cash-source-binding"
+          out="$RUNNER_TEMP/binding-build"
+          mkdir -p "$report" "$out/cli"
+          git rev-parse HEAD > "$report/source.txt"
+          git diff --exit-code 501201510d499a81e8075d2283638be277a066fe -- compose/cli
+          tasks=(:backend:installDist)
+          if [[ ! -x "$out/cli/node_modules/.bin/ft" ]]; then tasks+=(:cli:stageNpm); fi
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 "${tasks[@]}" && ./gradlew --stop)
+          if [[ ! -x "$out/cli/node_modules/.bin/ft" ]]; then
+            npm pack --pack-destination "$out" ./compose/cli/build/npm
+            npm install --prefix "$out/cli" --ignore-scripts --engine-strict --no-audit --no-fund "$out"/*.tgz
+          fi
+          shasum -a 256 "$out"/*.tgz | cut -d ' ' -f 1 > "$report/npm-sha256.txt"
+      - name: Compare fixed-size and full JDK UTF-8 decoding on synthetic input
         shell: bash
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/cash-source-binding"
-          mkdir -p "$out"
-          git rev-parse HEAD > "$out/source.txt"
-          printf '%s\n' 46288543472 > "$out/postgres-contract-run.txt"
-          git diff --exit-code 501201510d499a81e8075d2283638be277a066fe -- compose/backend compose/cli
-          java -version > "$out/java.txt" 2>&1
-      - uses: actions/cache/restore@v4
-        id: binding-build
-        with:
-          path: ${{ runner.temp }}/binding-build
-          key: binding-write-50120151-ubuntu26-x64-jdk21-node26.13.1-v1
-      - name: Build one npm package and two Ktor installations before measurement
-        if: steps.binding-build.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/binding-build"
-          mkdir -p "$out/cli"
-          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :cli:stageNpm)
-          cp -R compose/backend/build/install/backend "$out/candidate"
-          npm pack --pack-destination "$out" ./compose/cli/build/npm
-          npm install --prefix "$out/cli" --ignore-scripts --engine-strict --no-audit --no-fund "$out"/*.tgz
-          writer=compose/backend/src/main/kotlin/com/finance/tracker/backend
-          restore() {
-            git restore --source=HEAD -- "$writer/CashImportWriteSetBindings.kt" "$writer/CashSourceBindingValueWriter.kt"
-          }
-          trap restore EXIT
-          git restore --source=c2d9398a1dc8a35d7a6db021c19d20b51fc09cf8 -- "$writer/CashImportWriteSetBindings.kt" "$writer/CashSourceBindingValueWriter.kt"
-          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist && ./gradlew --stop)
-          cp -R compose/backend/build/install/backend "$out/baseline"
-      - uses: actions/cache/save@v4
-        if: steps.binding-build.outputs.cache-hit != 'true'
-        with:
-          path: ${{ runner.temp }}/binding-build
-          key: binding-write-50120151-ubuntu26-x64-jdk21-node26.13.1-v1
-      - name: Compare cloned 3000-row confirmations in both orders
+          classes="$RUNNER_TEMP/binding-utf8-classes"
+          mkdir -p "$classes"
+          javac -d "$classes" compose/client-operations/perf/diagnosis/CashWriteSetUtf8Window.java
+          printf 'input_bytes\tdecoder\tmedian_thread_allocated_bytes\tmedian_elapsed_ns\n' > "$out/utf8-window.tsv"
+          java -Xmx64m -cp "$classes" CashWriteSetUtf8Window >> "$out/utf8-window.tsv"
+      - name: Observe one installed 3000-row confirmation
         shell: bash
         run: |
           set -euo pipefail
@@ -87,12 +79,12 @@ jobs:
           parent=$(sudo mktemp -d /sys/fs/cgroup/ft-perf-XXXXXX)
           printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
           sudo chown "$(id -u):$(id -g)" "$parent"
-          export FT_PERF_CGROUP_PARENT="$parent" FT_PERF_CGROUP_SUDO=1
+          export FT_PERF_CGROUP_PARENT="$parent" FT_PERF_CGROUP_SUDO=1 FT_PERF_TRACE_CASH_SOURCES=1
           out="$RUNNER_TEMP/binding-build"
-          shasum -a 256 "$out"/*.tgz | cut -d ' ' -f 1 > "$RUNNER_TEMP/cash-source-binding/npm-sha256.txt"
+          backend=compose/backend/build/install/backend/bin/backend
           node compose/client-operations/perf/diagnosis/compare-cash-source-binding-write.mjs \
-            "$out/baseline/bin/backend" "$out/candidate/bin/backend" "$out/cli/node_modules/.bin/ft" \
-            "$RUNNER_TEMP/cash-source-binding/installed-confirm.json"
+            "$backend" "$backend" "$out/cli/node_modules/.bin/ft" \
+            "$RUNNER_TEMP/cash-source-binding/source-phases.json"
       - name: Save scalars only
         if: always()
         uses: actions/upload-artifact@v4

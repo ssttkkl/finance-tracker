@@ -17,13 +17,15 @@ import { joinClientRequestClocks } from '../request-observation.mjs';
 import { createServiceMemory } from '../service-memory.mjs';
 
 const [baseline, candidate, ft, destination] = process.argv.slice(2).map(value => resolve(value));
+const sourcesOnly = process.env.FT_PERF_TRACE_CASH_SOURCES === '1';
 const admin = new URL(process.env.FT_PERF_PG_ADMIN_URL);
 assert.equal(admin.hostname, '127.0.0.1');
 assert.equal(admin.pathname, '/postgres');
 assert.equal(process.platform, 'linux');
 const work = await mkdtemp(join(tmpdir(), 'ft-binding-write-'));
 const results = { runner: collectRunnerFacts(), source: process.env.GITHUB_SHA, node: process.version,
-    rows: 3000, warmups: 3, samples: [], comparison: 'Only the two source-binding writer files differ between server builds' };
+    rows: 3000, warmups: 3, samples: [], comparison: sourcesOnly ? 'One instrumented confirmation for source-stage attribution' :
+        'Only the two source-binding writer files differ between server builds' };
 const postgres = name => new URL('/' + name, admin).href;
 const sql = (database, query) => execFileSync('psql', ['-XqAt', '-v', 'ON_ERROR_STOP=1', postgres(database), '-c', query],
     { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -147,9 +149,10 @@ try {
     assert.equal(sql(seed, 'SELECT count(*) FROM cash_transactions'), '0');
     await stopBackend();
 
-    for (const [index, [arm, executable]] of [
+    const variants = sourcesOnly ? [['candidate', candidate]] : [
         ['baseline', baseline], ['candidate', candidate], ['candidate', candidate], ['baseline', baseline],
-    ].entries()) {
+    ];
+    for (const [index, [arm, executable]] of variants.entries()) {
         const label = `${arm}-${index}`;
         const database = dbName(String(index));
         sql('postgres', `CREATE DATABASE ${database} TEMPLATE ${seed}`);
@@ -209,6 +212,12 @@ try {
             return [name, Number(elapsed)];
         }));
         assert.ok(stages.source_bindings >= 0);
+        if (sourcesOnly) {
+            assert.ok(stages.sources_base_facts >= 0);
+            assert.ok(stages.sources_identities >= stages.sources_base_facts);
+            assert.ok(stages.sources_parent_writer >= 0);
+            assert.ok(stages.sources_component_writer >= 0);
+        }
         Object.assign(sample, { backgroundMs: Number(timings[0][1]), stages, counts,
             requestSha256: digests[0], submit: submit[0] });
         assert.ok(results.samples.every(row => row.requestSha256 === sample.requestSha256));

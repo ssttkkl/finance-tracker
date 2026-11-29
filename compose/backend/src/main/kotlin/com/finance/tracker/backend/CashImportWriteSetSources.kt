@@ -42,15 +42,46 @@ internal class CashImportWriteSetSourceResult(
     }
 }
 
+internal class CashImportSourceTiming(private val report: (String, Long) -> Unit) {
+    enum class Phase(val label: String) {
+        BASE_FACTS("base_facts"), IDENTITIES("identities"), PREPARATION("preparation"),
+        RUNNING_CHECKS("running_checks"), OLD_PARENT("old_parent"), ROW_VALUES("row_values"),
+        PARENT_WRITER("parent_writer"), COMPONENT_WRITER("component_writer"), RESULT_MAPPING("result_mapping")
+    }
+
+    private val nanos = LongArray(Phase.entries.size)
+    fun finish() {
+        for (phase in Phase.entries) report("sources_" + phase.label, nanos[phase.ordinal] / 1_000_000)
+    }
+
+    fun add(phase: Phase, began: Long) {
+        nanos[phase.ordinal] += System.nanoTime() - began
+    }
+}
+
+internal inline fun <T> CashImportSourceTiming?.time(phase: CashImportSourceTiming.Phase, action: () -> T): T {
+    if (this == null) return action()
+    val began = System.nanoTime()
+    try {
+        return action()
+    } finally {
+        add(phase, began)
+    }
+}
+
 /** Source values and source identity only: caller owns authorization, baseline and complete effects/receipt. */
 internal fun saveCashImportWriteSetSources(context: CashSqlContext, changes: CashWriteSetDto,
-    verifyRunning: (() -> Unit)? = null): CashImportWriteSetSourceResult {
+    verifyRunning: (() -> Unit)? = null, timing: CashImportSourceTiming? = null): CashImportWriteSetSourceResult {
     context.requireTransactionStamp()
-    val identities = resolveCashImportWriteSetSourceIdentities(context, changes)
-    verifyRunning?.invoke()
+    val identities = timing.time(CashImportSourceTiming.Phase.IDENTITIES) {
+        resolveCashImportWriteSetSourceIdentities(context, changes, timing)
+    }
+    timing.time(CashImportSourceTiming.Phase.RUNNING_CHECKS) { verifyRunning?.invoke() }
     val before = identities.before
     val aliases = identities.aliases(context)
-    val prepared = prepareCashImportWriteSetSourceValues(changes, before, aliases)
+    val prepared = timing.time(CashImportSourceTiming.Phase.PREPARATION) {
+        prepareCashImportWriteSetSourceValues(changes, before, aliases)
+    }
     val oldParents = before.cashTransactions.associateBy { it.id }
     val oldParts = before.cashTransactionComponents.groupBy { it.cashTransactionId }
     val transactions = linkedMapOf<CashWriteReferenceDto, Long>()
@@ -59,7 +90,7 @@ internal fun saveCashImportWriteSetSources(context: CashSqlContext, changes: Cas
     val affected = linkedSetOf<Long>()
     val writer = CashRecordValueWriter(context)
     for ((position, row) in prepared.transactions.withIndex()) {
-        if (position % 256 == 0) verifyRunning?.invoke()
+        if (position % 256 == 0) timing.time(CashImportSourceTiming.Phase.RUNNING_CHECKS) { verifyRunning?.invoke() }
         val reference = row.target.reference
         identities.transactions[reference]?.let { id ->
             transactions[reference] = id
@@ -68,12 +99,15 @@ internal fun saveCashImportWriteSetSources(context: CashSqlContext, changes: Cas
         if (reference in transactions) continue
         val old = (reference as? ExistingCashWriteReferenceDto)?.let { oldParents.getValue(it.id) }
         val oldId = old?.id?.toLong()
-        val stored = oldId?.let { id -> context.sql.selectFrom(CASH_TRANSACTIONS)
-            .where(CASH_TRANSACTIONS.WORKSPACE_ID.eq(context.workspace).and(CASH_TRANSACTIONS.ID.eq(id)))
-            .fetchOne() ?: throw CashPolicyError("record_changed", emptyList()) }
+        val stored = oldId?.let { id -> timing.time(CashImportSourceTiming.Phase.OLD_PARENT) {
+            context.sql.selectFrom(CASH_TRANSACTIONS)
+                .where(CASH_TRANSACTIONS.WORKSPACE_ID.eq(context.workspace).and(CASH_TRANSACTIONS.ID.eq(id)))
+                .fetchOne() ?: throw CashPolicyError("record_changed", emptyList())
+        } }
         if (stored != null && stored[CASH_TRANSACTIONS.ROW_REVISION]?.toString() != row.target.expectedRevision) {
             throw CashPolicyError("record_changed", emptyList())
         }
+        val beforeValues = timing?.let { System.nanoTime() }
         val previous = old?.let { cashImportWriteSetStoredSourceFields(it, oldParts[it.id].orEmpty()) }
         val values = cashImportWriteSetSourceFields(row.values, row.components)
         val explanationChanged = old != null && cashImportWriteSetSourceExplanationChanged(old.relationMetadata, row.values.relationMetadata)
@@ -83,18 +117,26 @@ internal fun saveCashImportWriteSetSources(context: CashSqlContext, changes: Cas
             "pending_fields" to emptyMap<String, Any?>(), "source_explanation" to cashSourceValue(row.values.relationMetadata),
             "preview_components" to row.components.map { part -> mapOf("ordinal" to part.ordinal.toInt(), "component_id" to part.ordinal) },
         )
-        val id = writer.saveParent(operation, values, oldId, stored, changed)
-        val mapping = writer.saveComponents(id, operation, values, previous, old != null, old?.state == "posted") { removed ->
-            detachCashDraftComponentReferences(context, removed)
+        if (beforeValues != null) timing?.add(CashImportSourceTiming.Phase.ROW_VALUES, beforeValues)
+        val id = timing.time(CashImportSourceTiming.Phase.PARENT_WRITER) {
+            writer.saveParent(operation, values, oldId, stored, changed)
         }
-        transactions[reference] = id
-        for (part in row.components) components[part.reference] = mapping.getValue(part.ordinal).toLong()
-        if (changed) {
-            affected += id
-            balances += previous to values
-            if (oldId != null) context.markCashRelationCandidatesStale(setOf(id))
+        val mapping = timing.time(CashImportSourceTiming.Phase.COMPONENT_WRITER) {
+            writer.saveComponents(id, operation, values, previous, old != null, old?.state == "posted") { removed ->
+                detachCashDraftComponentReferences(context, removed)
+            }
+        }
+        timing.time(CashImportSourceTiming.Phase.RESULT_MAPPING) {
+            transactions[reference] = id
+            for (part in row.components) components[part.reference] = mapping.getValue(part.ordinal).toLong()
+            if (changed) {
+                affected += id
+                balances += previous to values
+                if (oldId != null) context.markCashRelationCandidatesStale(setOf(id))
+            }
         }
     }
+    timing?.finish()
     return CashImportWriteSetSourceResult(context, prepared, before, transactions, components, balances, affected, identities, aliases)
 }
 

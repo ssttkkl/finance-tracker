@@ -98,7 +98,9 @@ internal class CashImportWriteSetSubmissionService(private val database: Databas
                         return value
                     }
                     val originalSources = stage("sources") {
-                        saveCashImportWriteSetSources(context, request.changes, verifyRunning?.let { verify -> { verify(c) } })
+                        val timing = recordStage?.takeIf { System.getenv("FT_PERF_TRACE_CASH_SOURCES") == "1" }
+                            ?.let(::CashImportSourceTiming)
+                        saveCashImportWriteSetSources(context, request.changes, verifyRunning?.let { verify -> { verify(c) } }, timing)
                     }
                     val appliedRelations = stage("relation_identities") { resolveCashImportWriteSetRelationIdentities(context, originalSources) }
                     val sources = originalSources.withoutAppliedRelations(context, appliedRelations.keys)
