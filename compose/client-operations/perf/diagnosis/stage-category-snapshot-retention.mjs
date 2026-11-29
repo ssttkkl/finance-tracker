@@ -23,7 +23,10 @@ function once(pattern, insert, label) {
 patch('regular-fixture.mjs', text => {
     const original='addRows(db, workspaces[2], categoryAccounts, 10000, categories)';
     assert.equal(text.split(original).length,2,'Expected exactly the original category seed call');
-    return text.replace(original,"addRows(db, workspaces[2], categoryAccounts, Number(process.env.FT_CATEGORY_DIAGNOSTIC_ROWS), categories)");
+    const primarySource = "const source = count === 3000 ?";
+    assert.equal(text.split(primarySource).length,2,'Expected the original main-workspace-only seeded sources');
+    return text.replace(original,"addRows(db, workspaces[2], categoryAccounts, Number(process.env.FT_CATEGORY_DIAGNOSTIC_ROWS), categories)")
+        .replace(primarySource,"const source = count === 3000 && categories.length === 0 ?");
 });
 const matches=[];
 for (const source of sources.filter(file=>file.name.includes('operations-benchmarks'))) {

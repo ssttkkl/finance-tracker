@@ -127,6 +127,7 @@ if (insideTest()) {
                 const row=(i*167)%expected;
                 for (const get of getBySection) assert.strictEqual(get(row),get(row));
                 assert.ok(['12.34','-10.25'].includes(property(getBySection[0](row),'amount')));
+                assert.equal(property(getBySection[0](row),'recordOrigin'),'manual');
                 assert.ok(property(getBySection[3](row),'standaloneValues'));
 
             }
