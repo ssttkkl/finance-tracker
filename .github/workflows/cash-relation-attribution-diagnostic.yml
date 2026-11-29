@@ -1,0 +1,55 @@
+name: Cash import confirmed relation SQL attribution
+
+on:
+  push:
+    branches: [perf/maximum-confirm-relation-attribution]
+
+permissions:
+  contents: read
+
+jobs:
+  first-relations:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_relation_attribution_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_relation_attribution_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_relation_attribution_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Count the actual authenticated payment mirror graph, endpoint, and readback SQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/cash-relation-attribution"
+          mkdir -p "$report"
+          git rev-parse HEAD > "$report/source.txt"
+          git diff --exit-code 2e1f29be -- compose/backend/src/main
+          lscpu | sed -n '/^Model name:/p' > "$report/cpu.txt"
+          export FT_PERF_RELATION_SQL_REPORT="$report/relation-sql.json"
+          cd compose
+          ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
+            --tests '*postgresAuthenticatedPaymentMirrorWritesReportSeparateGetterAndValidationSql[postgres]'
+          test -s "$FT_PERF_RELATION_SQL_REPORT"
+      - name: Save scalar evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cash-relation-attribution
+          path: ${{ runner.temp }}/cash-relation-attribution

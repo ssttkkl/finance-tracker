@@ -3,6 +3,13 @@ package com.finance.tracker.backend
 import com.finance.tracker.backend.persistence.generated.tables.references.*
 import com.finance.tracker.business.contracts.*
 import com.finance.tracker.business.domain.CASH_RULES_VERSION
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.PreparedStatement
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -27,7 +34,8 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
         c.jooq(db.sqlite).select(WORKSPACES.LEDGER_SEQ).from(WORKSPACES).where(WORKSPACES.ID.eq(workspace)).fetchOne(WORKSPACES.LEDGER_SEQ)!!
     }
     private fun facts(db: Database, workspace: String) = db.read { LedgerSnapshotRepository(it, workspace, db.sqlite).facts() }
-    private fun authenticated(action: (Database, String, Long, String, String) -> Unit) = withCashWriteSetTestWorkspace(backend) { db, workspace, account ->
+    private fun authenticated(decorate: (Connection) -> Connection = { it },
+        action: (Database, String, Long, String, String) -> Unit) = withCashWriteSetTestWorkspace(backend, decorate) { db, workspace, account ->
         val user = UUID.randomUUID().toString(); val token = "write-set-$user"
         db.write { c ->
             val sql = c.jooq(db.sqlite)
@@ -374,6 +382,141 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
         val results = db.read { ReceiptRepository(it, ws, db.sqlite).results(user, receipt.getValue("receipt_id").jsonPrimitive.content)!! }.getValue("items").jsonArray
         assertEquals(after.transactionRelations.single().id, results.single { it.jsonObject["result_kind"] == JsonPrimitive("relation") }.jsonObject.getValue("relation_id").jsonPrimitive.content)
     }
+    private class FirstRelationSqlProbe {
+        data class Count(var statements: Int = 0, var nanos: Long = 0)
+        val metrics = linkedMapOf<String, Count>()
+        var active = false
+
+        private fun call(target: Any, method: Method, args: Array<out Any?>?): Any? =
+            try { method.invoke(target, *(args ?: emptyArray())) }
+            catch (failure: InvocationTargetException) { throw failure.targetException }
+
+        fun decorate(connection: Connection): Connection =
+            Proxy.newProxyInstance(Connection::class.java.classLoader, arrayOf(Connection::class.java)) { _, method, args ->
+                val result = call(connection, method, args)
+                if (!active || method.name != "prepareStatement" || result !is PreparedStatement) return@newProxyInstance result
+                val sql = (args?.firstOrNull() as? String).orEmpty().replace("\"", "").trim().lowercase()
+                Proxy.newProxyInstance(PreparedStatement::class.java.classLoader, arrayOf(PreparedStatement::class.java)) { _, operation, values ->
+                    if (operation.name !in setOf("execute", "executeQuery", "executeUpdate", "executeBatch")) {
+                        return@newProxyInstance call(result, operation, values)
+                    }
+                    val stack = Thread.currentThread().stackTrace
+                    val write = stack.filter { it.className.endsWith(".CurrentCashRelationWriteRepository") }
+                    val key = when {
+                        write.any { it.methodName == "values" } && "cash_transactions" in sql -> "endpoint_parents"
+                        write.any { it.methodName == "values" } && "cash_transaction_components" in sql -> "endpoint_components"
+                        sql.startsWith("insert") && "transaction_relations" in sql -> "insert_relation"
+                        write.any { it.methodName == "model" } && write.any { it.methodName == "get" } -> "return_relation_readback"
+                        write.any { it.methodName == "dictionaries" } && "cash_relation_candidates" in sql -> "return_candidate_readback"
+                        stack.any { it.className.endsWith(".CashRelationReadRepository") } -> "graph_reads"
+                        else -> "other_sql"
+                    }
+                    val start = System.nanoTime()
+                    try { call(result, operation, values) }
+                    finally {
+                        val entry = metrics.getOrPut(key) { Count() }
+                        entry.statements++
+                        entry.nanos += System.nanoTime() - start
+                    }
+                }
+            } as Connection
+    }
+
+    @Test fun postgresAuthenticatedPaymentMirrorWritesReportSeparateGetterAndValidationSql() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        val probe = FirstRelationSqlProbe()
+        authenticated(probe::decorate) { db, ws, account, token, user ->
+            val groups = (0 until 48).map { index ->
+                val a = changes(account, "-left-$index")
+                val b = changes(account, "-right-$index")
+                val first = a.transactions.single().copy(entryEdit = CashEntryBeforeRelationEditDto(null, buildJsonObject { put("note", "C") }))
+                val second = b.transactions.single().let { it.copy(values = it.values.copy(sourceType = "wechat")) }
+                val edge = CashRelationWriteDto(CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("relation:$index"), null), "payment_mirror",
+                    first.target, second.target, first.components.single().reference, second.components.single().reference,
+                    first.target, first.components.single().reference, "expense", "expense", "confirmed", true, null, "manual", empty,
+                    "12.30", "fixture-v1", "choice", emptyList())
+                val provider = b.sourceBindings.single().copy(sourceType = "wechat", sourceScopeKind = "account",
+                    sourceScopeKey = requireNotNull(com.finance.tracker.business.domain.CashSourceScope.sourceTransactionScopeKey("wechat")),
+                    identityKind = "provider_id", identityStrength = "provider", identityKey = "mirror-provider:$index")
+                val previousMember = a.entries.single().members.single()
+                val entry = b.entries.single().copy(note = "D", manualFields = listOf("note"), editedFields = listOf("note"),
+                    members = listOf(previousMember.copy(standaloneValues =
+                        JsonObject(previousMember.standaloneValues.jsonObject + ("note" to JsonPrimitive("C"))),
+                        standaloneManualFields = listOf("note")), b.entries.single().members.single()))
+                CashWriteSetDto(transactions = listOf(first, second), sourceBindings = listOf(a.sourceBindings.single(), provider),
+                    entries = listOf(entry), relations = listOf(edge),
+                    relationGroups = listOf(CashRelationWriteGroupDto(listOf(edge.target.reference), buildJsonObject { put("note", "B") })))
+            }
+            val input = CashWriteSetDto(transactions = groups.flatMap { it.transactions }, sourceBindings = groups.flatMap { it.sourceBindings },
+                entries = groups.flatMap { it.entries }, relations = groups.flatMap { it.relations }, relationGroups = groups.flatMap { it.relationGroups })
+            val request = payload(db, ws, input)
+            val before = sequence(db, ws)
+            var relationStart = 0L
+            var relationNanos = 0L
+            val service = CashImportWriteSetSubmissionService(db, now = clock, afterStep = {
+                when (it) {
+                    "entry_pre_edits" -> { probe.active = true; relationStart = System.nanoTime() }
+                    "relations" -> { relationNanos = System.nanoTime() - relationStart; probe.active = false }
+                }
+            })
+            val start = System.nanoTime()
+            val receipt = try { service.submit(token, ws, request, "original-payment-mirrors") } finally { probe.active = false }
+            val total = System.nanoTime() - start
+            assertActualSummary(receipt, mapOf("created_posted" to groups.size * 2, "relations_confirmed" to groups.size,
+                "updated_entries" to groups.size))
+            assertTrue(relationNanos > 0 && relationNanos < total)
+            for (key in listOf("endpoint_parents", "endpoint_components", "insert_relation", "return_relation_readback", "return_candidate_readback")) {
+                assertEquals(groups.size, probe.metrics.getValue(key).statements, key)
+            }
+            assertTrue(probe.metrics.getValue("graph_reads").statements > 0)
+            val result = identityResult(receipt)
+            val after = facts(db, ws)
+            val relations = after.transactionRelations.associateBy { it.id }
+            val members = after.cashEntryMembers.associateBy { it.transactionId }
+            val entries = after.cashEntries.associateBy { it.id }
+            assertEquals(groups.size, result.relations.size)
+            assertEquals(groups.size, relations.size)
+            assertEquals(groups.size, entries.size)
+            assertEquals(groups.size * 2, members.size)
+            assertTrue(after.cashRelationCandidates.isEmpty())
+            for ((index, found) in result.relations.withIndex()) {
+                val stored = relations.getValue(found.id)
+                val left = result.transactions[index * 2]
+                val right = result.transactions[index * 2 + 1]
+                assertEquals("payment_mirror", stored.kind)
+                assertEquals("confirmed", stored.state)
+                assertEquals("1", found.revision)
+                assertEquals(user, stored.decidedBy)
+                assertEquals(left.id, stored.primaryTransactionId)
+                assertEquals(right.id, stored.secondaryTransactionId)
+                assertEquals(left.componentIds.single(), stored.primaryComponentId)
+                assertEquals(right.componentIds.single(), stored.secondaryComponentId)
+                assertEquals(left.id, stored.anchorTransactionId)
+                assertEquals(0, "12.30".toBigDecimal().compareTo(stored.appliedAmount.toBigDecimal()))
+                assertEquals(members.getValue(left.id).entryId, members.getValue(right.id).entryId)
+                assertEquals("D", entries.getValue(members.getValue(left.id).entryId).note)
+            }
+            assertEquals(before + 1, sequence(db, ws))
+            assertEquals(receipt, service.submit(token, ws, request, "original-payment-mirrors"))
+            assertEquals(after, facts(db, ws))
+            db.read { c ->
+                val table = CASH_MUTATION_RECEIPTS
+                assertEquals(listOf(receipt.getValue("receipt_id").jsonPrimitive.content), c.jooq(db.sqlite).select(table.ID)
+                    .from(table).where(table.WORKSPACE_ID.eq(ws)).fetch(table.ID))
+            }
+            System.getenv("FT_PERF_RELATION_SQL_REPORT")?.let { destination ->
+                Files.writeString(Path.of(destination), buildJsonObject {
+                    put("pairs", groups.size); put("relationWallNs", relationNanos); put("confirmationWallNs", total)
+                    put("jdbc", buildJsonObject {
+                        for ((key, entry) in probe.metrics) put(key, buildJsonObject {
+                            put("statements", entry.statements); put("executionNs", entry.nanos)
+                        })
+                    })
+                }.toString())
+            }
+        }
+    }
+
     @Test fun rawInputBudgetIsEnforcedBeforeContractDecodeAndNewWrites() = authenticated { db, ws, _, token, _ ->
         val state = detailDatabaseState(db)
         val input = JsonObject(mapOf("large" to JsonPrimitive("x".repeat(CashImportProtocol.MAX_PLAN_INPUT_BYTES))))
