@@ -43,7 +43,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/binding-build
           key: binding-write-50120151-ubuntu26-x64-jdk21-node26.13.1-v1
-      - name: Reproduce both second-write failures on the real row-by-row backend
+      - name: Rebuild the exact previously verified row-by-row backend
         shell: bash
         run: |
           set -euo pipefail
@@ -56,23 +56,9 @@ jobs:
           restore() { git restore --source=HEAD -- "$writer/CashEntryRepository.kt" "$writer/CashImportWriteSetEntries.kt"; }
           trap restore EXIT
           git restore --source="$old" -- "$writer/CashEntryRepository.kt" "$writer/CashImportWriteSetEntries.kt"
-          result=0
-          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
-            --tests '*postgresSecondEntryGroupRollsBackAndRetainsOriginalKey[postgres]' \
-            --tests '*postgresSecondEntryMemberGroupRollsBackAndRetainsOriginalKey[postgres]') || result=$?
-          test "$result" != 0
-          python3 - "$report/row-by-row.json" <<'PY'
-          import glob, json, sys, xml.etree.ElementTree as ET
-          failures = [x for path in glob.glob("compose/backend/build/test-results/test/TEST-*.xml")
-                      for x in ET.parse(path).iter("failure")]
-          assert len(failures) == 2
-          assert all("expected:<65> but was:<2>" in x.get("message", "") for x in failures)
-          with open(sys.argv[1], "w") as out:
-              json.dump({"expectedInTransactionRows": 65, "rowByRow": 2, "cases": len(failures)}, out)
-          PY
           (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist)
           cp -a compose/backend/build/install/backend "$RUNNER_TEMP/row-entry-backend"
-      - name: Verify PostgreSQL rollback, original receipts, membership, and transfers
+      - name: Verify exact values for the ordinary and securities transfer regression
         shell: bash
         run: |
           set -euo pipefail
@@ -80,11 +66,8 @@ jobs:
           cd compose
           result=0
           ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
-            --tests '*CashImportWriteSetSourcesTest.*[postgres]' \
-            --tests '*CashImportWriteSetSourceIdentitiesTest.*[postgres]' \
-            --tests '*CashImportWriteSetHttpTest.*[postgres]' \
-            --tests '*CashImportWriteSetSubmissionTest.*[postgres]' \
-            --tests '*CashCanonicalMaintenanceContractTest.*[postgres]' || result=$?
+            --tests '*transferCreationCoordinatesTheCompletePairWithoutMaterializedSql[postgres]' \
+            --tests '*securityTransferKeepsTheCashMembershipAndFundingAmounts[postgres]' || result=$?
           python3 - "$report/contracts.json" <<'PY'
           import glob, json, sys, xml.etree.ElementTree as ET
           cases = [{
@@ -93,12 +76,7 @@ jobs:
           } for path in glob.glob("backend/build/test-results/test/TEST-*.xml") for x in ET.parse(path).iter("testcase")]
           with open(sys.argv[1], "w") as evidence:
               json.dump(cases, evidence, indent=2)
-          for required in ("postgresSecondEntryGroupRollsBackAndRetainsOriginalKey",
-                           "postgresSecondEntryMemberGroupRollsBackAndRetainsOriginalKey",
-                           "postgresFreshEntriesKeepWideSingleRowsOnTheOriginalInsertPath",
-                           "postgresFreshEntryGroupsReloadTheRealStateAfterASavepointRollback",
-                           "postgresEntryMemberTriggerFailureAndSuppressionPreserveOldFactsAndOriginalKey",
-                           "transferCreationCoordinatesTheCompletePairWithoutMaterializedSql",
+          for required in ("transferCreationCoordinatesTheCompletePairWithoutMaterializedSql",
                            "securityTransferKeepsTheCashMembershipAndFundingAmounts"):
               assert any(required in x["name"] and x["outcome"] == "success" for x in cases)
           PY

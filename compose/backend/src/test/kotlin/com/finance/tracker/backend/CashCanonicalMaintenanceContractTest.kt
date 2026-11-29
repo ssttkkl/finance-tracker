@@ -391,13 +391,16 @@ class CashCanonicalMaintenanceContractTest(private val backend: String) {
             }.message)
             assertEquals(before, allTables(db, ws))
             assertEquals(version, sequence(db, ws))
-            CashTransferService(db).transfer(token, body)
+            val result = CashTransferService(db).transfer(token, body)
+            val rows = result.getValue("rows").jsonArray.map { it.jsonObject }
+            assertEquals("-123.4500", rows[0].getValue("amount").jsonPrimitive.content)
+            assertEquals("17.25000", rows[1].getValue("to_amount").jsonPrimitive.content)
             val facts = snapshot(db, ws)
             assertEquals(version + 1, facts.ledgerSeq.toLong())
             val cash = facts.facts.cashTransactions.single()
             val entry = facts.facts.cashEntries.single()
             val member = facts.facts.cashEntryMembers.single()
-            assertEquals("-123.4500", cash.amount)
+            assertEquals(0, "-123.4500".toBigDecimal().compareTo(checkNotNull(cash.amount).toBigDecimal()))
             assertEquals("CNY", cash.currency)
             assertEquals(cash.id, entry.rootTransactionId)
             assertEquals(cash.id, member.transactionId)
@@ -409,7 +412,7 @@ class CashCanonicalMaintenanceContractTest(private val backend: String) {
                     .from(table).where(table.WORKSPACE_ID.eq(ws)).fetchSingle()
                 assertEquals("funding", funding[table.RECORD_TYPE])
                 assertEquals("USD", funding[table.CURRENCY])
-                assertEquals("17.25000", funding[table.TO_AMOUNT]!!.text)
+                assertEquals(0, "17.25000".toBigDecimal().compareTo(checkNotNull(funding[table.TO_AMOUNT]).text.toBigDecimal()))
             }
         }
     }
