@@ -1,0 +1,103 @@
+name: Ordinary account receipt fixture comparison
+on:
+  push:
+    branches: [perf/diagnose-account-receipt-compare]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: integrated-ordinary-shared-executables
+          run-id: 46294305732
+          path: ${{ runner.temp }}/account-bundle
+          github-token: ${{ github.token }}
+      - name: Verify the sealed original and build only the isolated counterpart
+        shell: bash
+        run: |
+          git diff --exit-code 18dc290d -- compose ':!compose/client-operations/perf/diagnosis'
+          node --test compose/client-operations/perf/{gate,regular-host}.test.mjs
+          cd "$RUNNER_TEMP/account-bundle"
+          sha256sum -c SHA256SUMS
+          grep -Fx "$(git -C "$GITHUB_WORKSPACE" rev-parse e8ac909a)" environment.txt
+          mkdir "$RUNNER_TEMP/account-stock"
+          tar -xf executables.tar.gz -C "$RUNNER_TEMP/account-stock"
+          cd "$GITHUB_WORKSPACE/compose"
+          ./gradlew :client-operations-perf:stageBenchmark --no-configuration-cache
+          ./gradlew --stop
+      - name: Run the unchanged full account group in ABBA order
+        shell: bash
+        run: |
+          unset NODE_OPTIONS FT_PERF_DIAGNOSTIC FT_PERF_SHARED_WORKER
+          stock="$RUNNER_TEMP/account-stock/compose"
+          candidate="$PWD/compose"
+          export FT_PERF_KTOR="$stock/backend/build/install/backend/bin/backend"
+          export FT_PERF_SELECT=$(node -e 'console.log(require("./compose/client-operations/perf/budgets.json").scenarios.map(s=>s.id).filter(id=>id.startsWith("account.")).join(","))')
+          for mode in "$stock" "$candidate"; do
+            node compose/client-operations/perf/diagnosis/account-receipt-fixture-observations.mjs "$mode/client-operations/perf/build/benchmark"
+          done
+          for arm in 1-base 2-isolated 3-isolated 4-base; do
+            stage="$stock"
+            if [[ "$arm" = *-isolated ]]; then stage="$candidate"; fi
+            export FT_PERF_ARTIFACTS="$RUNNER_TEMP/account-receipt/$arm"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            node "$stage/client-operations/perf/build/benchmark/operations-benchmarks.mjs" 2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          done
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { evaluate, readEvents } from './compose/client-operations/perf/gate.mjs';
+          const scenarios = JSON.parse(readFileSync('compose/client-operations/perf/budgets.json')).scenarios.filter(({id}) => id.startsWith('account.'));
+          const root = process.env.RUNNER_TEMP + '/account-receipt';
+          const results = [];
+          const expected = { accountCreates: 36, createsSuccessful: true, originalKeyPosts: 1, permanentReceiptFound: true,
+            originalWorkspaceMatches: true, directReceipts: 35, keyedReceiptsIncludingCreate: 36, readsSuccessful: true, originalOrder: true };
+          let referenceRoutes;
+          for (const arm of ['1-base', '2-isolated', '3-isolated', '4-base']) {
+            const path = root + '/' + arm;
+            const { controllerPeakRssBytes, ...witness } = JSON.parse(readFileSync(path + '/account-receipt-witness.json'));
+            assert.deepEqual(witness, expected);
+            assert.ok(controllerPeakRssBytes > 0);
+            const workers = readEvents(path + '/regular-client-processes.jsonl');
+            assert.deepEqual(workers.map(({group, section}) => [group, section]), [['account', 'snapshot'], ['account', 'operations']]);
+            assert.equal(new Set(workers.map(({pid}) => pid)).size, 2);
+            const routes = readFileSync(path + '/regular-backend.log', 'utf8').split('
+').flatMap((line) => {
+              const event = line.match(/method=(S+) route=(S+) status=(d{3})/);
+              return event ? [event.slice(1)] : [];
+            });
+            assert.ok(routes.length > 105);
+            referenceRoutes ??= routes;
+            assert.deepEqual(routes, referenceRoutes);
+            const events = readEvents(path + '/measurements.jsonl');
+            const full = evaluate(scenarios, events);
+            assert.equal(full.valid, true, JSON.stringify(full.errors));
+            results.push({ arm, controllerPeakRssBytes, budget: full });
+          }
+          writeFileSync(root + '/report.json', JSON.stringify(results, null, 2) + '
+');
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: account-receipt-fixture-evidence
+          path: ${{ runner.temp }}/account-receipt
+          if-no-files-found: warn
