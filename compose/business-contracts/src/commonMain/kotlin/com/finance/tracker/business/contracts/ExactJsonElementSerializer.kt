@@ -25,12 +25,36 @@ object ExactJsonElementSerializer : KSerializer<JsonElement> {
     @OptIn(ExperimentalSerializationApi::class)
     private fun rawNumbers(value: JsonElement): JsonElement = when (value) {
         JsonNull -> JsonNull
-        is JsonObject -> JsonObject(value.mapValues { rawNumbers(it.value) })
-        is JsonArray -> JsonArray(value.map(::rawNumbers))
+        is JsonObject -> reuseObject(value)
+        is JsonArray -> reuseArray(value)
         is JsonPrimitive -> if (value.isString || value.booleanOrNull != null) value else {
             require(number.matches(value.content)) { "invalid_json_number" }
             JsonUnquotedLiteral(value.content)
         }
+    }
+
+    private fun reuseObject(value: JsonObject): JsonObject {
+        var changed: MutableMap<String, JsonElement>? = null
+        for ((key, item) in value) {
+            val normalized = rawNumbers(item)
+            if (normalized !== item) {
+                val copy = changed ?: value.toMutableMap().also { changed = it }
+                copy[key] = normalized
+            }
+        }
+        return changed?.let(::JsonObject) ?: value
+    }
+
+    private fun reuseArray(value: JsonArray): JsonArray {
+        var changed: MutableList<JsonElement>? = null
+        for ((index, item) in value.withIndex()) {
+            val normalized = rawNumbers(item)
+            if (normalized !== item) {
+                val copy = changed ?: value.toMutableList().also { changed = it }
+                copy[index] = normalized
+            }
+        }
+        return changed?.let(::JsonArray) ?: value
     }
 }
 

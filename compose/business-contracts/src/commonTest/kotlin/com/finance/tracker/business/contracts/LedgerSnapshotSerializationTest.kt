@@ -25,4 +25,14 @@ class LedgerSnapshotSerializationTest {
             assertEquals(value, Json.decodeFromString<LedgerAccountFactDto>(Json.encodeToString(value)))
         }
     }
+
+    @Test fun snapshotOpenFactsKeepObjectOrderAndExactNumberTokensTogether() {
+        val source = """{"z":["null",false,{},[],null,{"x":"𐐷"}],"y":{"b":-0.0100e+2,"a":[9007199254740993,-0]},"a":{"unset":null}}"""
+        val open = Json.parseToJsonElement(source)
+        val row = LedgerCashEntryMemberFactDto("1", "synthetic", open, JsonArray(emptyList()))
+        val encoded = Json.encodeToString(row)
+        assertContains(encoded, """"standalone_values":$source""")
+        assertEquals(row, Json.decodeFromString<LedgerCashEntryMemberFactDto>(encoded))
+        assertEquals(source, open.toString())
+    }
 }
