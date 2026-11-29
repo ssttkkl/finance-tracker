@@ -41,6 +41,25 @@ class CashImportReviewWorkspaceTest {
         assertEquals(reference.toString(), stored.toString())
     }
 
+
+    @Test fun compactOwnedValuesPreservePresentNullAndAppendOrder() {
+        val layouts = CashImportOperationValueLayout()
+        val source = linkedMapOf<String, Any?>("note" to null, "state" to "draft")
+        val compact = layouts.newValues(source)
+        assertTrue(compact !is LinkedHashMap)
+        assertTrue(compact.containsKey("note"))
+        assertTrue(!compact.containsKey("record_id"))
+        compact["state"] = "posted"
+        compact["record_id"] = "original"
+        compact["source_type"] = "alipay"
+        val expected = linkedMapOf("note" to null, "state" to "posted", "record_id" to "original", "source_type" to "alipay")
+        assertEquals(expected.keys.toList(), compact.keys.toList())
+        assertEquals(expected, compact)
+        assertEquals(expected.hashCode(), compact.hashCode())
+        val otherOrder = linkedMapOf("state" to "draft", "note" to null)
+        assertEquals(otherOrder.keys.toList(), layouts.newValues(otherOrder).keys.toList())
+    }
+
     @Test fun choicesWithoutSelectedRelationsOrEntriesDoNotReadTrustedPreviewKeys() {
         val source = fixture.source()
         val unusedPlan = JsonObject(emptyMap())
