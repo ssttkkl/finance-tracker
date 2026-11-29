@@ -1799,6 +1799,13 @@
       ]
     },
     {
+      "signature": "ClientSessionOperations.withAuthenticatedCachedLedger|withAuthenticatedCachedLedger(kotlin.String?;kotlin.coroutines.SuspendFunction2<com.finance.tracker.client.ClientStoredSession,kotlin.String,kotlin.Pair<com.finance.tracker.client.ClientLedgerCacheVersion,kotlin.Function1<kotlin.Boolean,0:0>>?>;kotlin.coroutines.SuspendFunction1<com.finance.tracker.client.ClientLedgerRead,0:0>){0§<kotlin.Any>}",
+      "scenarios": [
+        "cli.cash-list",
+        "cli.cash-summary"
+      ]
+    },
+    {
       "signature": "ClientSessionOperations.withCachedLedger|withCachedLedger(kotlin.String?;kotlin.coroutines.SuspendFunction3<kotlin.String,kotlin.String?,kotlin.Boolean,0:0?>;kotlin.coroutines.SuspendFunction1<com.finance.tracker.client.ClientLedgerRead,0:0>){0§<kotlin.Any>}",
       "scenarios": [
         "cash.first-page",

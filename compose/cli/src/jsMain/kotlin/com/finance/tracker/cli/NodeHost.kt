@@ -193,6 +193,24 @@ internal suspend fun defaultCashPage(
     }
 }
 
+internal suspend fun defaultCashPositionPage(
+    server: String?, expectedWorkspace: String?, limit: Int,
+): CashListRead = withHost(server, false) { operations, store ->
+    val bounds = nodeCalendar.bounds(null, null, null)
+    val input = normalizeLocalCashLedgerQueryInput(CashFiltersDto(), bounds.timeZoneId) { _, _, _ -> bounds }
+    operations.withAuthenticatedCachedLedger(expectedWorkspace, { binding, workspace ->
+        store.authenticatedCashPositionPage(binding, workspace, input, limit)
+    }) { current ->
+        val snapshot = current.ledger.snapshot
+        traceCashPhase("ledger_graph_start")
+        val first = LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, ::traceCashPhase).cacheFirstPage(input, limit)
+        if (snapshot.rulesVersion == CASH_RULES_VERSION) {
+            store.cacheAuthenticatedCashPositionPage(current.ledger, first)
+        }
+        CashListRead(snapshot.workspaceId, snapshot.ledgerSeq, current.ledger.syncedAt, current.offline, first.page)
+    }
+}
+
 internal suspend fun diagnosticCashPage(
     server: String?, expectedWorkspace: String?, mode: String, filters: CashFiltersDto, zone: String?,
     cursor: String?, startIndex: Int?, expectedSeq: Long?, limit: Int,
@@ -245,6 +263,7 @@ private data class DiagnosticStoredCashFirstPage(
 @Serializable
 private data class StoredCashFirstPage(
     val generation: String, val stamp: String, val ledgerRules: String, val projectionRules: String, val first: CachedCashFirstPage,
+    val decodedAuthority: Boolean = false,
 )
 
 internal suspend fun previewInvitation(server: String?, token: String) =
@@ -626,8 +645,34 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val slot = slot(current, workspace)
         val manifest = ledgerManifest(slot, workspace) ?: return null
         val seq = manifest.ledgerSeq as String
+        if (remoteSeq != null && seq != remoteSeq) return null
+        val cached = readCachedFirstPage(slot, manifest) ?: return null
+        val page = try { cached.first.firstPage(workspace, input, limit) } catch (_: Throwable) { return null }
+        readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
+        traceCashPhase("ledger_snapshot_first_hit")
+        return CashListRead(workspace, seq, manifest.syncedAt as String, false, page)
+    }
+
+    fun authenticatedCashPositionPage(binding: ClientStoredSession, workspace: String, input: LocalCashLedgerQueryInput,
+        limit: Int): Pair<ClientLedgerCacheVersion, (Boolean) -> CashListRead>? {
+        val slot = slot(binding, workspace)
+        val manifest = ledgerManifest(slot, workspace) ?: return null
+        val cached = readCachedFirstPage(slot, manifest) ?: return null
+        if (!cached.decodedAuthority) return null
+        val page = try { cached.first.firstPositionPage(input, limit) } catch (_: IllegalStateException) { return null }
+        readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
+        val version = ClientLedgerCacheVersion(cached.generation, manifest.ledgerSeq as String)
+        val syncedAt = manifest.syncedAt as String
+        return version to { offline ->
+            if (cached.stamp != readLocalState { ledgerStamp(slot) }) throw ClientOperationFailure("read_snapshot_changed")
+            traceCashPhase("ledger_snapshot_first_hit")
+            CashListRead(workspace, version.ledgerSeq, syncedAt, offline, page)
+        }
+    }
+
+    private fun readCachedFirstPage(slot: String, manifest: dynamic): StoredCashFirstPage? {
         val rules = manifest.rules as String
-        if (rules != CASH_RULES_VERSION || remoteSeq != null && seq != remoteSeq) return null
+        if (rules != CASH_RULES_VERSION) return null
         val cached = try {
             val text = database.read("$slot.snapshot.first", "ledger_snapshot_first_payload") as String?
             text?.let { Json.decodeFromString<StoredCashFirstPage>(it) }
@@ -636,11 +681,20 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         } ?: return null
         if (cached.generation != manifest.generation || cached.stamp != readLocalState { ledgerStamp(slot) } ||
             cached.projectionRules != CASH_PROJECTION_RULES_VERSION ||
-            cached.ledgerRules != rules || cached.first.page.projectionVersion.toString() != seq) return null
-        val page = try { cached.first.firstPage(workspace, input, limit) } catch (_: Throwable) { return null }
-        readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
-        traceCashPhase("ledger_snapshot_first_hit")
-        return CashListRead(workspace, seq, manifest.syncedAt as String, false, page)
+            cached.ledgerRules != rules || cached.first.page.projectionVersion.toString() != manifest.ledgerSeq) return null
+        return cached
+    }
+
+    suspend fun cacheAuthenticatedCashPositionPage(ledger: ClientStoredLedger, first: CachedCashFirstPage) {
+        val binding = session() ?: return
+        val workspace = ledger.snapshot.workspaceId
+        val slot = slot(binding, workspace)
+        val observed = observedLedger ?: return
+        if (observed.slot != slot || observed.ledger?.deref() !== ledger ||
+            observed.stamp != readLocalState { ledgerStamp(slot) }) return
+        val manifest = ledgerManifest(slot, workspace) ?: return
+        if (manifest.generation != observed.generation) return
+        writeCachedFirstPage(slot, manifest.generation as String, ledger.snapshot.rulesVersion, first, decodedAuthority = true)
     }
 
     suspend fun cacheFirstPage(ledger: ClientStoredLedger, first: CachedCashFirstPage) {
@@ -666,9 +720,11 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         writeCachedFirstPage(slot, generation, ledger.snapshot.rulesVersion, first)
     }
 
-    private fun writeCachedFirstPage(slot: String, generation: String, rules: String, first: CachedCashFirstPage) {
+    private fun writeCachedFirstPage(slot: String, generation: String, rules: String, first: CachedCashFirstPage,
+        decodedAuthority: Boolean = false) {
         val stamp = checkNotNull(readLocalState { ledgerStamp(slot) })
-        val cached = StoredCashFirstPage(generation, stamp, rules, CASH_PROJECTION_RULES_VERSION, first)
+        val cached = StoredCashFirstPage(generation, stamp, rules, CASH_PROJECTION_RULES_VERSION,
+            if (decodedAuthority) first else first.copy(page = first.page.copy(monthPositions = emptyList())), decodedAuthority)
         database.writeDiagnosticCashBlock("$slot.snapshot.first", Json.encodeToString(cached), null, true)
     }
 

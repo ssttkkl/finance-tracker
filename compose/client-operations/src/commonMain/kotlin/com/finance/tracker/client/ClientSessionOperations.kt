@@ -542,6 +542,16 @@ class ClientSessionOperations(
     suspend fun ledger(expectedWorkspaceId: String?): ClientLedgerRead =
         ledger(requireSession(), expectedWorkspaceId)
 
+    /**
+     * A host can reuse a derived read after authenticating its decoded source generation.
+     * The returned reader checks that the same generation still owns the result before using it.
+     */
+    suspend fun <T : Any> withAuthenticatedCachedLedger(
+        expectedWorkspace: String?,
+        authenticate: suspend (ClientStoredSession, String) -> Pair<ClientLedgerCacheVersion, (Boolean) -> T>?,
+        read: suspend (ClientLedgerRead) -> T,
+    ): T = readLedger(requireSession(), expectedWorkspace, false, authenticate, read)
+
     internal suspend fun refreshLedger(previous: ClientLedgerRead): ClientLedgerRead =
         ledger(previous.binding, previous.ledger.snapshot.workspaceId)
 
@@ -717,14 +727,26 @@ class ClientSessionOperations(
 
     private suspend fun ledger(
         original: ClientStoredSession, expectedWorkspaceId: String?, authenticateCachedVersion: Boolean = false,
-    ): ClientLedgerRead {
+    ): ClientLedgerRead = readLedger(original, expectedWorkspaceId, authenticateCachedVersion, { _, _ -> null }) { it }
+
+    private suspend fun <T : Any> readLedger(
+        original: ClientStoredSession,
+        expectedWorkspaceId: String?,
+        authenticateCachedVersion: Boolean,
+        authenticate: suspend (ClientStoredSession, String) -> Pair<ClientLedgerCacheVersion, (Boolean) -> T>?,
+        read: suspend (ClientLedgerRead) -> T,
+    ): T {
         requireCurrent(original)
         val initialWorkspace = initialLedgerWorkspace(original, expectedWorkspaceId)
         var binding = original
-        return try {
+        var verified: Pair<ClientLedgerCacheVersion, (Boolean) -> T>? = null
+        val resolved = try {
             binding = onlineSession(original)
             val workspace = verifiedLedgerWorkspace(binding, initialWorkspace)
-            val indexed = if (authenticateCachedVersion) store.authenticatedLedgerVersion(binding, workspace) else null
+            val derived = authenticate(binding, workspace)
+            verified = derived
+            val indexed = derived?.first ?: if (authenticateCachedVersion)
+                store.authenticatedLedgerVersion(binding, workspace) else null
             val state = if (indexed == null) store.ledgerState(binding, workspace) else null
             val generation = indexed?.generation ?: state?.generation
             val cachedSeq = indexed?.ledgerSeq ?: state?.ledger?.snapshot?.ledgerSeq
@@ -732,6 +754,9 @@ class ClientSessionOperations(
             val remote = ledgerRequest<LedgerVersionDto>("/api/v1/ledger/version$suffix", binding, workspace)
             requireCurrent(binding)
             val seq = revision(remote.ledgerSeq)
+            if (derived != null && cachedSeq == remote.ledgerSeq) {
+                return derived.second(false)
+            }
             val ledger = if (cachedSeq == remote.ledgerSeq) {
                 val matching = store.ledgerState(binding, workspace)
                 if (matching.generation != generation ||
@@ -748,11 +773,17 @@ class ClientSessionOperations(
             requireCurrent(binding)
             val workspace = binding.session.activeWorkspaceId
             if (expectedWorkspaceId != null && expectedWorkspaceId != workspace) throw ClientOperationFailure("workspace_conflict")
+            if (workspace != null) {
+                val derived = verified ?: authenticate(binding, workspace)
+                requireCurrent(binding)
+                if (derived != null) return derived.second(true)
+            }
             val cached = workspace?.let { store.ledgerState(binding, it).ledger }
                 ?: throw ClientOperationFailure("offline_sync_required", cause = failure)
             requireCurrent(binding)
             ClientLedgerRead(cached, offline = true, binding)
         }
+        return read(resolved)
     }
 
     private suspend fun fetchAndSaveLedger(binding: ClientStoredSession, workspace: String,

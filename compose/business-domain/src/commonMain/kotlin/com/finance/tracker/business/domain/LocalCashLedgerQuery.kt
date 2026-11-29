@@ -23,13 +23,20 @@ data class CachedCashFirstPage(
 ) {
     fun firstPage(workspace: String, input: LocalCashLedgerQueryInput, limit: Int): CashPageDto {
         val count = checkNotNull(page.totalCount)
-        check(count >= 0 && positions.size == minOf(count, 50) && page.items.size == positions.size)
-        check(page.filters == input.normalizedFilters && limit in 1..50)
+        check(count >= 0 && positions.size == minOf(count, page.pageSize) && page.items.size == positions.size)
+        check(page.filters == input.normalizedFilters && limit in 1..50 && minOf(count, limit) <= positions.size)
         val items = page.items.take(limit)
         val next = if (limit < count) CashLedgerCursorScope(workspace, page.projectionVersion, input.normalizedFilters)
             .encode(Instant.parse(positions[limit - 1]), items.last().projectionId) else null
         return page.copy(items = items, nextCursor = next, pageSize = limit, startIndex = null,
             totalCount = null, itemsBefore = null, itemsAfter = null, monthPositions = emptyList())
+    }
+    fun firstPositionPage(input: LocalCashLedgerQueryInput, limit: Int): CashPageDto {
+        val count = checkNotNull(page.totalCount)
+        check(page.startIndex == 0 && page.filters == input.normalizedFilters && limit in 1..50)
+        check(count >= 0 && page.items.size == minOf(count, page.pageSize) && minOf(count, limit) <= page.items.size)
+        val items = page.items.take(limit)
+        return page.copy(items = items, pageSize = limit, itemsAfter = count - items.size)
     }
 }
 
@@ -174,12 +181,14 @@ class LocalCashLedgerQuery private constructor(
         expectedLedgerSeq: Long? = null, limit: Int = 20): CashPageDto =
         selectPage(input, cursor, startIndex, expectedLedgerSeq, limit)
 
-    fun cacheFirstPage(input: LocalCashLedgerQueryInput): CachedCashFirstPage {
+    fun cacheFirstPage(input: LocalCashLedgerQueryInput): CachedCashFirstPage = cacheFirstPage(input, 50)
+
+    fun cacheFirstPage(input: LocalCashLedgerQueryInput, limit: Int): CachedCashFirstPage {
         var positions = emptyList<String>()
-        val page = selectPage(input, null, 0, null, 50) { items ->
+        val page = selectPage(input, null, 0, null, limit) { items ->
             positions = items.map { it.projection.sortAt.toString() }
         }
-        return CachedCashFirstPage(page.copy(monthPositions = emptyList()), positions)
+        return CachedCashFirstPage(page, positions)
     }
 
     companion object {
