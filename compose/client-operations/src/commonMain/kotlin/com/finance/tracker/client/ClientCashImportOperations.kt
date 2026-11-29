@@ -87,6 +87,7 @@ interface ClientCashImportStore {
 }
 
 interface ClientCashImportCancelLedgerProof {
+    fun cancelLedgerProofEnabled(): Boolean
     fun authenticatedCancelLedger(session: ClientStoredSession, workspaceId: String): Pair<ClientLedgerCacheVersion, (Boolean) -> Unit>?
     fun rememberCancelLedger(ledger: ClientLedgerRead)
 }
@@ -291,7 +292,8 @@ class ClientCashImportOperations(
 
     suspend fun cancel(workspaceId: String?, batchId: String, revision: Long) {
         val proof = store as? ClientCashImportCancelLedgerProof
-        if (proof == null) return cancel(editable(workspaceId, batchId, revision))
+        if (proof == null || !proof.cancelLedgerProofEnabled()) return cancel(editable(workspaceId, batchId, revision))
+        var fullRead: ClientLedgerRead? = null
         val scope = session.withAuthenticatedCachedLedger(workspaceId, { binding, workspace ->
             proof.authenticatedCancelLedger(binding, workspace)?.let { (version, check) ->
                 version to { offline: Boolean ->
@@ -300,12 +302,13 @@ class ClientCashImportOperations(
                 }
             }
         }) { ledger ->
-            proof.rememberCancelLedger(ledger)
+            fullRead = ledger
             ledger.importWorkspace
         }
         val batch = batch(scope.binding, scope.id, batchId)
         requireEditable(batch, revision)
         cancel(scope.binding, scope.id, batch)
+        fullRead?.let(proof::rememberCancelLedger)
     }
 
     internal suspend fun cancel(editable: EditableImportBatch) =

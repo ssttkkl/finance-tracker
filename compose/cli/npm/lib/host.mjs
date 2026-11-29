@@ -556,6 +556,24 @@ export function openStore(origin, createKey) {
             const item = database.prepare('SELECT wrapped_key FROM client_state WHERE server = ? AND slot = ?').get(server, slot);
             return item ? Buffer.from(item.wrapped_key).toString('base64') : null;
         }
+        let pendingCancelLedgerProof;
+        function publishCancelLedgerProof() {
+            const { slot, manifestStamp, sessionStamp, payload } = pendingCancelLedgerProof;
+            try {
+                database.exec('PRAGMA busy_timeout = 0; BEGIN IMMEDIATE');
+                if (stateStamp(slot + '.snapshot.manifest', true) === manifestStamp && stateStamp('session') === sessionStamp) {
+                    writeState(slot + '.snapshot.import-cancel', (key, aad) => sealStateText(key, aad, payload));
+                    database.exec('COMMIT');
+                    traceCashPhase('import_cancel_ledger_proof_written', Buffer.byteLength(payload));
+                }
+            } catch {
+                // The authoritative cancellation has already committed.
+            } finally {
+                if (database.isTransaction) {
+                    try { database.exec('ROLLBACK'); } catch { /* Closing drops this separate optional transaction. */ }
+                }
+            }
+        }
         let snapshots;
         const snapshotStore = () => snapshots ??= ledgerSnapshots({
             database, server, key, aad, seal, open, generatedStateText, stateStamp, trace: traceCashPhase,
@@ -713,6 +731,10 @@ export function openStore(origin, createKey) {
                 writeState(slot, (key, aad) => sealStateText(key, aad, payload), false, columnDigest);
                 traceCashPhase('diagnostic_block_written', bytes + 28);
             },
+            stageCancelLedgerProof(slot, manifestStamp, sessionStamp, payload) {
+                if (Buffer.byteLength(payload) <= diagnosticBlockMax - 28)
+                    pendingCancelLedgerProof = { slot, manifestStamp, sessionStamp, payload };
+            },
             writeCashPositionPage(slot, payload) {
                 if (Buffer.byteLength(payload) > diagnosticBlockMax - 28) return;
                 try {
@@ -754,7 +776,10 @@ export function openStore(origin, createKey) {
                 try {
                     if (!commit && database.isTransaction) database.exec('ROLLBACK');
                     worksets.close();
-                    if (database.isTransaction) database.exec('COMMIT');
+                    if (database.isTransaction) {
+                        database.exec('COMMIT');
+                        if (commit && pendingCancelLedgerProof) publishCancelLedgerProof();
+                    }
                 } finally {
                     key.fill(0);
                     database.close();

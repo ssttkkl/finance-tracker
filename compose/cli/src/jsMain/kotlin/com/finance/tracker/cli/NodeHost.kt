@@ -739,9 +739,10 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val syncedAt: String,
     )
 
+    override fun cancelLedgerProofEnabled(): Boolean = process.env.FT_DIAGNOSTIC_IMPORT_CANCEL_LEDGER_PROOF == "1"
+
     override fun authenticatedCancelLedger(session: ClientStoredSession, workspaceId: String):
         Pair<ClientLedgerCacheVersion, (Boolean) -> Unit>? {
-        if (process.env.FT_DIAGNOSTIC_IMPORT_CANCEL_LEDGER_PROOF != "1") return null
         val slot = slot(session, workspaceId)
         val manifest = ledgerManifest(slot, workspaceId) ?: return null
         if (manifest.format != 1) return null
@@ -758,21 +759,22 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     }
 
     override fun rememberCancelLedger(ledger: ClientLedgerRead) {
-        if (process.env.FT_DIAGNOSTIC_IMPORT_CANCEL_LEDGER_PROOF != "1" || ledger.offline) return
-        val snapshot = ledger.ledger.snapshot
-        val slot = slot(ledger.binding, snapshot.workspaceId)
-        val observed = observedLedger ?: return
-        if (observed.slot != slot || observed.ledger?.deref() !== ledger.ledger ||
-            observed.stamp != readLocalState { ledgerStamp(slot) }) return
-        val manifest = ledgerManifest(slot, snapshot.workspaceId) ?: return
-        if (manifest.format != 1 || manifest.generation != observed.generation ||
-            manifest.ledgerSeq != snapshot.ledgerSeq || manifest.rules != snapshot.rulesVersion ||
-            manifest.syncedAt != ledger.ledger.syncedAt) return
-        val proofSlot = "$slot.snapshot.import-cancel"
-        val before = readLocalState { stateStamp(proofSlot) }
-        val proof = Json.encodeToString(cancelLedgerProof(manifest, observed.stamp))
-        database.writeCashPositionPage(proofSlot, proof)
-        if (before != readLocalState { stateStamp(proofSlot) }) traceCashPhase("import_cancel_ledger_proof_written")
+        if (ledger.offline) return
+        try {
+            val snapshot = ledger.ledger.snapshot
+            val slot = slot(ledger.binding, snapshot.workspaceId)
+            val observed = observedLedger ?: return
+            if (observed.slot != slot || observed.ledger?.deref() !== ledger.ledger ||
+                observed.stamp != readLocalState { ledgerStamp(slot) }) return
+            val manifest = ledgerManifest(slot, snapshot.workspaceId) ?: return
+            if (manifest.format != 1 || manifest.generation != observed.generation ||
+                manifest.ledgerSeq != snapshot.ledgerSeq || manifest.rules != snapshot.rulesVersion ||
+                manifest.syncedAt != ledger.ledger.syncedAt) return
+            val sessionStamp = readLocalState { stateStamp("session") } ?: return
+            database.stageCancelLedgerProof(slot, observed.stamp, sessionStamp, Json.encodeToString(cancelLedgerProof(manifest, observed.stamp)))
+        } catch (_: ClientOperationFailure) {
+            // The cancellation does not depend on retaining a proof for a later command.
+        }
     }
 
     private fun cancelLedgerProof(manifest: dynamic, stamp: String) = StoredCancelLedgerProof(

@@ -191,3 +191,57 @@ test('section publication reuses verified ciphertext and preserves the last comm
         assert.equal(store.readLedgerManifest(slot).generation, 'b');
     } finally { store.close(false); }
 });
+
+test('optional cancel proof failure cannot roll back a committed cancellation', async t => {
+    const { openStore } = await import('../npm/lib/host.mjs');
+    const previous = Object.fromEntries(['FT_CLI_STATE_DIR', 'FT_CLI_STORAGE_KEY'].map(name => [name, process.env[name]]));
+    const root = mkdtempSync(join(tmpdir(), 'ft-cancel-ledger-'));
+    t.after(() => {
+        for (const [name, value] of Object.entries(previous)) {
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+        }
+        rmSync(root, { recursive: true, force: true });
+    });
+    process.env.FT_CLI_STATE_DIR = root;
+    const open = () => {
+        process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 9).toString('base64');
+        const store = openStore('https://cancel-ledger.test', true);
+        assert.equal(store.error, undefined);
+        return store;
+    };
+    const manifest = 'book.snapshot.manifest';
+    const proof = 'book.snapshot.import-cancel';
+    let store = open();
+    store.write('session', 'current session');
+    store.write(manifest, 'manifest');
+    store.write('book.import.batch', 'pending');
+    store.close(true);
+
+    const peer = new DatabaseSync(join(root, 'client.sqlite'));
+    peer.exec(`CREATE TRIGGER reject_proof BEFORE INSERT ON client_state
+        WHEN NEW.slot = 'book.snapshot.import-cancel' BEGIN SELECT RAISE(ROLLBACK, 'proof fault'); END`);
+    store = open();
+    store.remove('book.import.batch');
+    store.stageCancelLedgerProof('book', store.stateStamp(manifest), store.stateStamp('session'), 'optional');
+    store.close(true);
+    store = open();
+    assert.equal(store.read('book.import.batch'), null);
+    assert.equal(store.read(proof), null);
+    assert.equal(store.read(manifest), 'manifest');
+    store.close(true);
+
+    peer.exec('DROP TRIGGER reject_proof');
+    peer.close();
+    store = open();
+    store.stageCancelLedgerProof('book', store.stateStamp(manifest), store.stateStamp('session'), 'no longer current');
+    store.write('session', 'new session');
+    store.close(true);
+    store = open();
+    assert.equal(store.read(proof), null);
+    store.stageCancelLedgerProof('book', store.stateStamp(manifest), store.stateStamp('session'), 'current proof');
+    store.close(true);
+    store = open();
+    assert.equal(store.read(proof), 'current proof');
+    store.close(true);
+});

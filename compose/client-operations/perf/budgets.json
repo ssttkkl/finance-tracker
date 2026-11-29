@@ -1447,6 +1447,11 @@
       ]
     },
     {
+      "signature": "ClientCashImportCancelLedgerProof.cancelLedgerProofEnabled|cancelLedgerProofEnabled(){}",
+      "disposition": "spi",
+      "reason": "Keeps the diagnostic cancellation scope opt-in"
+    },
+    {
       "signature": "ClientCashImportCancelLedgerProof.authenticatedCancelLedger|authenticatedCancelLedger(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
       "disposition": "spi",
       "reason": "Diagnostic host proof for the ordinary import cancellation"
