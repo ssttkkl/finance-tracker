@@ -52,11 +52,19 @@ jobs:
           mkdir -p "$out"
           (
             cd compose
-            ./gradlew --max-workers=2 --no-configuration-cache :backend:installDist :cli:stageNpm \
+            ./gradlew --max-workers=2 --no-configuration-cache :backend:installDist :cli:stageNpm :client-operations:dumpPerformanceAbi \
               :business-domain:jvmTest --tests '*Xlsx*' --tests '*CashFunding*' \
               :client-operations:jvmTest --tests '*CashImport*'
             ./gradlew --stop
           ) | tee "$out/build.log"
+          cp compose/client-operations/build/performance/client-operations.abi "$out/"
+          node --input-type=module -e '
+            import { inventory, readSignatures } from "./compose/client-operations/perf/gate.mjs";
+            import { readFileSync } from "node:fs";
+            const manifest = JSON.parse(readFileSync("compose/client-operations/perf/budgets.json"));
+            inventory(manifest, readSignatures(process.argv[1]));
+          ' "$out/client-operations.abi"
+          node --test compose/cli/test/storage.test.cjs
           package=$(npm pack --ignore-scripts --pack-destination "$out" compose/cli/build/npm --silent)
           mv "$out/$package" "$out/candidate.tgz"
           (
