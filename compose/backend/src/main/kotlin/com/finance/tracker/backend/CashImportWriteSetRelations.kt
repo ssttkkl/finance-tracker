@@ -2,6 +2,7 @@ package com.finance.tracker.backend
 
 import com.finance.tracker.backend.persistence.generated.tables.references.CASH_TRANSACTIONS
 import com.finance.tracker.business.contracts.*
+import com.finance.tracker.business.domain.CashWriteSetSourceAliases
 import com.finance.tracker.business.domain.prepareCashImportWriteSetCommonChoices
 import java.math.BigInteger
 import java.util.UUID
@@ -65,7 +66,7 @@ internal fun saveCashImportWriteSetFirstRelations(context: CashSqlContext, sourc
     val revisions = candidateIds.chunked(400).flatMap { ids -> context.sql.select(table.ID, table.ROW_REVISION).from(table)
         .where(table.WORKSPACE_ID.eq(context.workspace).and(table.ID.`in`(ids)).and(table.DELETED_AT.isNull)).fetch() }
         .associate { it.value1()!! to it.value2()!! }
-    applyCashImportWriteSetFirstCommonChoices(context, changes, sources.before, sources.aliases, ::parent)
+    applyCashImportWriteSetFirstCommonChoices(context, batches, rows, sources.aliases, ::parent)
     val repository = CurrentCashRelationWriteRepository(context)
     val result = linkedMapOf<CashWriteReferenceDto, Long>()
     for (batch in batches) {
@@ -95,6 +96,34 @@ internal fun saveCashImportWriteSetFirstRelations(context: CashSqlContext, sourc
         }
     }
     return result
+}
+
+private fun applyCashImportWriteSetFirstCommonChoices(
+    context: CashSqlContext,
+    batches: List<List<CashRelationWriteGroupDto>>,
+    rows: Map<CashWriteReferenceDto, CashRelationWriteDto>,
+    aliases: CashWriteSetSourceAliases,
+    resolve: (CashWriteReferenceDto) -> Long,
+) {
+    context.requireTransactionStamp()
+    val groups = batches.flatten().filter { rows.getValue(it.relations.first()).state == "confirmed" }
+    val parents = groups.map { group ->
+        group.relations.flatMap { reference ->
+            val row = rows.getValue(reference)
+            listOfNotNull(row.primaryTransaction.reference, row.secondaryTransaction?.reference).map(aliases::transaction)
+        }.distinct()
+    }
+    val identifiers = linkedMapOf<CashWriteReferenceDto, Long>()
+    val claimed = mutableSetOf<Long>()
+    for (reference in parents.flatten().distinct()) {
+        val id = resolve(reference)
+        if (id <= 0 || !claimed.add(id)) throw CashPolicyError("entry_result_invalid", listOf("relation_groups"))
+        identifiers[reference] = id
+    }
+    for ((index, group) in groups.withIndex()) context.entries.chooseCommon(
+        parents[index].map(identifiers::getValue).sortedBy(Long::toString),
+        group.commonFields.mapValues { cashSourceValue(it.value) },
+    )
 }
 
 internal fun checkedRelationWriteEvidence(value: JsonElement): Map<String, Any?> {
