@@ -11,6 +11,7 @@ import { promisify, isDeepStrictEqual } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { ordinaryImportSources, ordinaryLedgerCsv } from '../../cli-fixture.mjs';
+import { forwardedLoopbackHeaders } from '../../loopback-headers.mjs';
 import { openStore } from '../../../../cli/npm/lib/host.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -67,19 +68,21 @@ async function run(args, { stateDir = state, probe, hostPhases, stdin, binary = 
     } catch (failure) {
         let code;
         let commitState;
+        let httpStatus;
         try {
             const { error } = JSON.parse(failure.stdout);
             code = error?.code;
             commitState = error?.commit_state;
+            httpStatus = error?.http_status;
         } catch {}
-        return { code: code ?? 'unreadable_cli_failure', commitState, status: failure.code ?? null, ms: performance.now() - started };
+        return { code: code ?? 'unreadable_cli_failure', commitState, status: failure.code ?? null, httpStatus, ms: performance.now() - started };
     }
     return { value: JSON.parse(outcome.stdout), status: 0, ms: performance.now() - started };
 }
 
 async function requireCommand(args, options) {
     const outcome = await run(args, options);
-    assert.equal(outcome.status, 0, outcome.code);
+    assert.equal(outcome.status, 0, [args[0], args[1], outcome.code, outcome.httpStatus].filter(Boolean).join(' '));
     return outcome.value;
 }
 
@@ -112,13 +115,13 @@ async function observeCommand(incoming) {
 }
 
 function forward(incoming, outgoing, port, payload) {
-    const headers = { ...incoming.headers };
+    const headers = { ...forwardedLoopbackHeaders(incoming.headers), connection: 'close' };
     if (payload) {
         delete headers['transfer-encoding'];
         headers['content-length'] = String(payload.byteLength);
     }
     const call = request({ hostname: bind, port, method: incoming.method, path: incoming.url, headers }, response => {
-        outgoing.writeHead(response.statusCode, response.headers);
+        outgoing.writeHead(response.statusCode, { ...forwardedLoopbackHeaders(response.headers), connection: 'close' });
         response.pipe(outgoing);
     });
     call.on('error', error => outgoing.destroy(error));
@@ -130,9 +133,13 @@ async function onRequest(incoming, outgoing, port) {
     const path = new URL(incoming.url, serverOrigin).pathname;
     const method = incoming.method;
     const writeSet = method === 'POST' && path === '/api/v1/cash-import/write-set';
-    if (phase !== 'seed') scopeQueries.push({ phase, method, path: path.replace(/\/receipt\/[^/]+\//, '/receipt/:id/'),
-        monotonicNs: process.hrtime.bigint().toString(), keyKind: (phase === 'original' && writeSet && !challengeExecuted) || (originalCommand && incoming.headers['idempotency-key'] === originalCommand.key) ? 'original' :
-            incoming.headers['idempotency-key'] ? 'other' : undefined });
+    const event = { phase, method, path: path.replace(/\/receipt\/[^/]+\//, '/receipt/:id/'),
+        monotonicNs: process.hrtime.bigint().toString(), keyKind: (phase === 'original' && writeSet && !challengeExecuted) ||
+            (originalCommand && incoming.headers['idempotency-key'] === originalCommand.key) ? 'original' :
+            incoming.headers['idempotency-key'] ? 'other' : undefined };
+    scopeQueries.push(event);
+    outgoing.once('finish', () => { event.status = outgoing.statusCode; });
+    outgoing.once('close', () => { if (event.status === undefined) event.disconnected = true; });
     if (interruptRefresh && path === '/api/v1/ledger/version') {
         report.verified.interruptedAfterOriginalRejection = true;
         outgoing.destroy();
@@ -156,7 +163,7 @@ async function onRequest(incoming, outgoing, port) {
         return;
     }
     if (phase.startsWith('resume-')) {
-        assert.equal(writeSet, false, 'the comparison must not send a replacement');
+        assert.equal(method, 'GET', 'the comparison after seed is read only');
         if (path === '/api/v1/cash-import/write-set/status' && incoming.headers['idempotency-key'] !== originalCommand.key) {
             outgoing.writeHead(503, { 'content-type': 'application/json' }).end('{"error":{"code":"diagnostic_read_only_stop"}}');
             return;
@@ -182,7 +189,6 @@ async function boot() {
     proxy = createServer((incoming, outgoing) => {
         onRequest(incoming, outgoing, port).catch(error => { proxyFailure = error.message; outgoing.destroy(); });
     });
-    proxy.maxRequestsPerSocket = 1;
     env.FT_CLI_SERVER = `http://${bind}:${await listen(proxy)}`;
 }
 
@@ -362,7 +368,8 @@ try {
     await newReceipt.body.cancel();
     const preserved = await production('/api/v1/cash-import/write-set/status', originalCommand.key);
     assert.equal((await preserved.json()).status, 'rejected');
-    assert.equal(scopeQueries.filter(item => item.phase === 'original' && item.method === 'POST').length, 1);
+    const originalPosts = scopeQueries.filter(item => item.phase === 'original' && item.method === 'POST');
+    assert.deepEqual(originalPosts.map(item => item.path).sort(), ['/api/v1/accounts', '/api/v1/cash-import/write-set']);
     report.verified.originalPostCount = 1;
     report.verified.replacementPostCount = 0;
     report.verified.productionLedgerUnchangedAfterRejection = true;
