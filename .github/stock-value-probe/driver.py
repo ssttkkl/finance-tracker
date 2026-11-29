@@ -6,11 +6,18 @@ code = path.read_text()
 code = code.replace("import { fileURLToPath }", "import { fileURLToPath, pathToFileURL }")
 code = code.replace("const expected = { rows: 14424, posted: 12724, duplicates: 1700, relations: 2995, missingIds: 6 };",
                     "const expected = { rows: 293, posted: 260, duplicates: 32, relations: 128, missingIds: 1 };")
-code = code.replace("{ csv: 6, pdf: 5, xls: 2, xlsx: 6 }", "{ csv: 2, xls: 1 }")
-code = code.replace("manifest.files.length, 19", "manifest.files.length, 3")
+code = code.replace("{ csv: 6, pdf: 5, xls: 2, xlsx: 6 }", "{ csv: 3, xls: 1 }")
+code = code.replace("manifest.files.length, 19", "manifest.files.length, 4")
 code = code.replace("password_required).length, 3", "password_required).length, 0")
-code = code.replace("prepared.files.length, 19", "prepared.files.length, 3")
+code = code.replace("prepared.files.length, 19", "prepared.files.length, 4")
 code = code.replace("assert.equal(prepared.source_accounts.length, 8);", "")
+code = code.replace("verifyPreparedFiles(prepared, expectedFiles, 'prepare', preparationReport);", """
+        const badName = 'alipay-bad.csv';
+        const badFile = prepared.files.find(file => file.name === badName);
+        assert.deepEqual([badFile?.status, badFile?.code], ['failed', 'statement_unreadable']);
+        checks.badSource = { name: badName, code: badFile.code };
+        verifyPreparedFiles({ ...prepared, files: prepared.files.filter(file => file.name !== badName) },
+            expectedFiles.filter(name => name !== badName), 'prepare', preparationReport);""")
 code = code.replace("        if (!legacyComparison) {\n            const [, controlCsv]", "        if (false) {\n            const [, controlCsv]", 1)
 code = code.replace("const run = async (args, { input, state = primaryState, flow =",
                     "const run = async (args, { input, state = primaryState, client = ft, flow =")

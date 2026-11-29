@@ -4,7 +4,7 @@
         assert.equal(seed.summary.create_posted, expected.posted);
         assert.equal(seed.summary.duplicate, expected.duplicates);
         assert.equal(seed.summary.relations_accepted, expected.relations);
-        assert.equal(seed.summary.skip, 1);
+        assert.equal(seed.summary.skip, 0);
 
         let refund;
         let cursor = null;

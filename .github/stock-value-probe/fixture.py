@@ -14,7 +14,8 @@ for size in (128,):
         yield fixture.statement('bank', 'ccb_debit', 'xls', '900000000000001234', [fixture.bank_row(i) for i in indices])
         bad_source = fixture.alipay_row(size + 100)
         bad_source["交易订单号"] = ""
-        yield fixture.statement('alipay', 'alipay', 'csv', 'synthetic@example.test', [fixture.alipay_row(i) for i in indices] + [bad_source])
+        yield fixture.statement('alipay', 'alipay', 'csv', 'synthetic@example.test', [fixture.alipay_row(i) for i in indices])
+        yield fixture.statement('alipay-bad', 'alipay', 'csv', 'synthetic@example.test', [bad_source])
         tail = range(size + 5 - size // 4, size + 7)
         yield fixture.statement('alipay-overlap', 'alipay', 'csv', 'synthetic@example.test', [fixture.alipay_row(i) for i in tail])
     fixture.documents = documents
