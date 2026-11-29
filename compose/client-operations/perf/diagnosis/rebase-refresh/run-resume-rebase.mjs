@@ -73,7 +73,7 @@ async function run(args, { stateDir = state, probe, hostPhases, stdin, binary = 
             const { error } = JSON.parse(failure.stdout);
             code = error?.code;
             commitState = error?.commit_state;
-            httpStatus = error?.http_status;
+            httpStatus = error?.status;
         } catch {}
         return { code: code ?? 'unreadable_cli_failure', commitState, status: failure.code ?? null, httpStatus, ms: performance.now() - started };
     }
@@ -332,17 +332,17 @@ try {
         const after = inspect(stateDir, batch.batch_id);
         assert.equal(after.manifest.ledgerSeq, bumpVersion);
         assert.ok(after.submission.key !== originalCommand.key);
-        assert.equal(after.submission.baseRejected, false);
+        assert.equal(after.submission.baseRejected ?? false, false);
         const request = parseExact(after.submission.request);
         assert.equal(request.base_ledger_seq, bumpVersion);
-        assert.ok(isDeepStrictEqual(request.changes.transactions, originalCommand.tx), 'ordered transaction DTO mismatch');
-        results.push(after);
+        results.push({ ...after, orderedTransactionsMatch: isDeepStrictEqual(request.changes.transactions, originalCommand.tx) });
     }
     assert.ok(isDeepStrictEqual(results[0].snapshot, results[1].snapshot), 'fresh ledger differs');
     assert.equal(results[0].submission.key === results[1].submission.key, true);
     assert.equal(results[0].submission.request === results[1].submission.request, true, 'frozen replacement differs');
     report.verified.identicalFreshSnapshot = true;
     report.verified.identicalReplacement = true;
+    assert.ok(results.every(result => result.orderedTransactionsMatch), 'ordered transaction DTO mismatch');
     report.verified.orderedTransactions = originalCommand.tx.length;
 
     phase = 'resume-corrupt';

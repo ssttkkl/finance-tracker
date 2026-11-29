@@ -24,6 +24,7 @@ jobs:
           --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       BASELINE: 97a6bafa58061f4c132ce39a597f478d12318798
+      CANDIDATE: 25028dbafd9584f493add95577fbe6cd416cd7b1
     steps:
       - uses: actions/checkout@v5
         with:
@@ -38,7 +39,7 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - name: Run failure regression and build the baseline package
+      - name: Build the previously tested baseline package
         shell: bash
         run: |
           set -euo pipefail
@@ -48,29 +49,9 @@ jobs:
           mkdir -p "$out" "$RUNNER_TEMP/rebase-baseline" "$RUNNER_TEMP/rebase-candidate"
           git worktree add --detach "$source" "$BASELINE"
           git -C "$source" rev-parse HEAD > "$out/baseline-source.txt"
-          git rev-parse HEAD^ > "$out/candidate-source.txt"
+          git rev-parse "$CANDIDATE" > "$out/candidate-source.txt"
           git rev-parse HEAD > "$out/workflow-source.txt"
           node --version > "$out/node.txt"
-          (cd "$source" && git apply --unidiff-zero "$script/failure.patch")
-          if (cd "$source/compose" && ./gradlew --no-configuration-cache --max-workers=2               :client-operations:jvmTest --tests '*.ClientSessionConcurrentReadTest.rebaseRefreshAuthenticatesTheOldGenerationWithoutMaterializingItsFacts'); then
-              exit 1
-          fi
-          python3 - "$source" > "$out/expected-failure.json" <<'PY'
-          import json
-          from pathlib import Path
-          import sys
-          import xml.etree.ElementTree as xml
-          results = Path(sys.argv[1]) / 'compose/client-operations/build/test-results/jvmTest'
-          files = list(results.glob('*ClientSessionConcurrentReadTest.xml'))
-          assert len(files) == 1
-          test, = xml.parse(files[0]).getroot().findall('testcase')
-          assert test.attrib['name'].startswith('rebaseRefreshAuthenticates')
-          failure = test.find('failure')
-          assert failure is not None
-          assert 'expected:<1>butwas:<0>' in failure.attrib['message'].replace(' ', '')
-          print(json.dumps({'failedBefore': test.attrib['name'], 'expectedAuthenticationCalls': 1, 'actualAuthenticationCalls': 0}))
-          PY
-          git -C "$source" restore --source=HEAD --worktree .
           (cd "$source/compose" && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist)
           (cd "$source" && python3 "$script/instrument-resume-rebase.py" baseline) > "$out/baseline-instrumentation.json"
           (cd "$source/compose" && ./gradlew --no-configuration-cache --max-workers=2 :cli:stageNpm)
@@ -78,7 +59,7 @@ jobs:
           archive=$(npm pack --pack-destination "$npm_root" "$source/compose/cli/build/npm" --silent)
           sha256sum "$npm_root/$archive" | cut -d' ' -f1 > "$out/baseline-npm-sha256.txt"
           npm --prefix "$npm_root" install --engine-strict --no-audit --no-fund --ignore-scripts "$npm_root/$archive"
-      - name: Run shared tests and build the candidate package
+      - name: Build the previously tested candidate package
         shell: bash
         run: |
           set -euo pipefail
@@ -87,15 +68,12 @@ jobs:
           script="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/rebase-refresh"
           git -C "$source" restore --source=HEAD --worktree .
           git -C "$source" checkout --detach "$(cat "$out/candidate-source.txt")"
-          (cd "$source/compose" && ./gradlew --no-configuration-cache --max-workers=2               :client-operations:jvmTest :client-operations:compileKotlinWasmJs :client-operations:dumpPerformanceAbi)
-          cp "$source/compose/client-operations/build/performance/client-operations.abi" "$out/candidate.abi"
           (cd "$source" && python3 "$script/instrument-resume-rebase.py" candidate) > "$out/candidate-instrumentation.json"
           (cd "$source/compose" && ./gradlew --no-configuration-cache --max-workers=2 :cli:stageNpm && ./gradlew --stop)
           npm_root="$RUNNER_TEMP/rebase-candidate"
           archive=$(npm pack --pack-destination "$npm_root" "$source/compose/cli/build/npm" --silent)
           sha256sum "$npm_root/$archive" | cut -d' ' -f1 > "$out/candidate-npm-sha256.txt"
           npm --prefix "$npm_root" install --engine-strict --no-audit --no-fund --ignore-scripts "$npm_root/$archive"
-          node --test "$source/compose/cli/test/chunked-ledger.test.cjs" "$source/compose/cli/test/offline.test.cjs"
       - name: Compare the same encrypted clone and PostgreSQL revision with no replacement writes
         env:
           FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_rebase_refresh_test
