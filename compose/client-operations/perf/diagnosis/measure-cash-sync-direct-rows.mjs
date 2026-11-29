@@ -113,7 +113,7 @@ async function run(ctx,args,label,input,allowed=null,trace=null) {
     delete env.FT_DIAGNOSTIC_CASH_PHASES;
     if (trace !== null) env.FT_DIAGNOSTIC_CASH_PHASES = trace;
     env.FT_DIAGNOSTIC_FORCE_LEGACY_CASH_ROWS = '0';
-    env.FT_DIAGNOSTIC_STAGE_CASH_BINDINGS = ctx.mode === 'staged' ? '1' : '0';
+    env.FT_DIAGNOSTIC_STAGE_CASH_BINDINGS = ['staged','eligibility'].includes(ctx.mode) ? '1' : '0';
     const result = await new Promise((resolve,reject)=>{
         const child=execFile('/usr/bin/time',['-f','%M','-o',measurementFile,ctx.cli ?? cli,...args,'--json'],
             {env,timeout:20000,maxBuffer:2*1024*1024},(error,stdout)=>{
@@ -211,6 +211,8 @@ async function observe(initial, stage, mode, traced) {
     assert.equal(cached.confirmedRelations, 48);
     assert.equal(cached.seq, result.ledger_seq);
     const phases = traced ? readFileSync(traceFile, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+    data.cases.push({ ...sample, mode, traced, phases, page: reportPage(result), cached });
+    save();
     if (traced) {
         const phase = 'snapshot_direct_rows';
         assert.equal(phases.filter(entry => entry.phase === phase).length, kinds.filter(x => x === 'snapshotPage').length);
@@ -221,21 +223,20 @@ async function observe(initial, stage, mode, traced) {
             assert.equal(writes.length, 2);
             assert.equal(writes[0].count, writes[1].count);
             assert.equal(phases.filter(entry => entry.phase === 'snapshot_binding_rows_staged').at(-1).count, 6912);
-        } else assert.equal(writes.length, 0);
+        } else if (mode === 'direct') assert.equal(writes.length, 0);
     }
-    data.cases.push({ ...sample, mode, traced, phases, page: reportPage(result), cached });
-    save();
     assert.equal(result.offline, false);
     assert.equal(result.page.items.length, 20);
     return { ctx, result, cached };
 }
 
 async function repeat(initial, stage, oldEpoch = null) {
-    let first;
+    let first, staged;
     for (const [mode, traced] of [['direct', false], ['staged', false], ['staged', false], ['direct', false],
         ['direct', true], ['staged', true]]) {
         const value = await observe(initial, stage, mode, traced);
         first ??= value;
+        if (mode === 'staged') staged ??= value;
         assert.deepEqual(value.result.page, first.result.page);
         assert.equal(value.cached.canonicalSnapshot, first.cached.canonicalSnapshot);
         assert.equal(value.result.ledger_seq, first.result.ledger_seq);
@@ -243,7 +244,7 @@ async function repeat(initial, stage, oldEpoch = null) {
     const epoch = state(first.ctx, (store, slot) => store.readLedgerManifest(slot).epoch);
     assert.ok(typeof epoch === 'string' && epoch.length > 0);
     if (oldEpoch !== null) assert.notEqual(epoch, oldEpoch);
-    return { ...first, epoch };
+    return { ...staged, epoch };
 }
 
 function noMainWriteLock(ctx) {
@@ -302,7 +303,18 @@ async function failureCases(clean, published) {
 try {
     const ctx = await start('journal', 'ft_ledger_changes_test');
     await prepare(ctx);
-    const first = await repeat(ctx, 'first');
+    await observe(ctx, 'account-setup-state-eligibility', 'eligibility', true);
+    const firstInput = {...ctx, state:mkdtempSync(join(ctx.work, 'fresh-login-'))};
+    const signedIn = await run(firstInput,['auth','login','--email','synthetic-'+ctx.label+'@example.invalid',
+        '--password-stdin'],'cold-login',syntheticPassword);
+    if (signedIn.result.active_workspace_id !== ctx.workspace) {
+        const selected = await run(firstInput,['workspace','use',ctx.workspace],'cold-scope');
+        assert.equal(selected.result.active_workspace_id, ctx.workspace);
+    }
+    assert.equal(state(firstInput,(store,slot) => store.readLedgerManifest(slot)), null);
+    const ready = await observe(firstInput, 'independent-login-eligibility', 'staged', true);
+    assert.equal(ready.cached.seq, '2');
+    const first = await repeat(firstInput, 'first');
     const marker = await run(ctx, ['account', 'create', '--name', 'Synthetic refresh marker', '--type', 'cash',
         '--currency', 'CNY', '--workspace', ctx.workspace], 'create-refresh-marker');
     assert.ok(marker.result.receipt.committed);
@@ -317,7 +329,7 @@ try {
     assert.deepEqual(offline.result.page, next.result.page);
     data.offline = offline.sample;
     next.ctx.network.offline = false;
-    await failureCases(ctx, first.ctx);
+    await failureCases(firstInput, first.ctx);
     data.complete = true;
     save();
 } finally {

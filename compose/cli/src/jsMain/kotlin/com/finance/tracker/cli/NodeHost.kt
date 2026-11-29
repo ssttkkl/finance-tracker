@@ -494,8 +494,17 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             }
         }
         val stagedRead = refresh.readStaged
-        if (process.env.FT_DIAGNOSTIC_STAGE_CASH_BINDINGS == "1" && stagedRead != null && remote != null &&
-            remoteEpoch != null && (manifest?.format == 2 || manifest == null && stamp == null)) {
+        val stagingRequested = process.env.FT_DIAGNOSTIC_STAGE_CASH_BINDINGS == "1"
+        val manifestFormat = (manifest?.format as? Number)?.toInt()
+        val missingManifest = manifestFormat == null
+        if (stagingRequested) {
+            val eligibility = listOf(stagedRead != null, remote != null, remoteEpoch != null,
+                missingManifest, stamp == null, manifestFormat == 2)
+                .foldIndexed(0) { offset, bits, eligible -> if (eligible) bits or (1 shl offset) else bits }
+            traceCashPhase("snapshot_binding_stage_eligibility", eligibility)
+        }
+        if (stagingRequested && stagedRead != null && remote != null && remoteEpoch != null &&
+            (manifestFormat == 2 || missingManifest && stamp == null)) {
             val meta = sectionMetadata(workspace, remote.ledgerSeq, CASH_RULES_VERSION, "0", "unpublished", remoteEpoch)
             val stage = readLocalState { database.stageLedgerBindings(slot, meta) }
             val index = mutableListOf<List<String>>()
