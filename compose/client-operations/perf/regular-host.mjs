@@ -25,6 +25,9 @@ async function reservePort() {
 }
 
 export async function startRegularHost() {
+    const postgresFixture = process.env.FT_ORDINARY_TEST_PG;
+    const postgresSupport = postgresFixture && await import('./diagnosis/regular-postgres-fixture.mjs');
+    const postgresUrl = postgresSupport ? postgresSupport.postgresFixtureUrl(postgresFixture) : null;
     const root = mkdtempSync(join(tmpdir(), 'ft-operations-perf-'));
     const databasePath = join(root, 'ledger_test.db');
     const artifacts = process.env.FT_PERF_ARTIFACTS;
@@ -37,7 +40,7 @@ export async function startRegularHost() {
             PORT: String(backendPort),
             FT_HOST: '127.0.0.1',
             FT_WEB_ORIGIN: 'http://127.0.0.1:5173',
-            FT_DATABASE_URL: `sqlite+pysqlite:///${databasePath}`,
+            FT_DATABASE_URL: postgresUrl ?? `sqlite+pysqlite:///${databasePath}`,
             FT_IMPORT_STAGING_BACKEND: 'memory',
             FT_IMPORT_STAGING_ALLOW_MEMORY: '1',
         },
@@ -96,8 +99,8 @@ export async function startRegularHost() {
             await sleep(100);
         }
         const port = await listen(proxy);
-        const sqlite = new DatabaseSync(databasePath);
-        sqlite.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=8000');
+        const sqlite = postgresUrl ? null : new DatabaseSync(databasePath);
+        sqlite?.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=8000');
         const master = randomBytes(32).toString('base64');
         let fixture;
         let sessionWorkspaceName;
@@ -124,10 +127,12 @@ export async function startRegularHost() {
             },
             seed(owner, initialWorkspace) {
                 if (fixture) throw new Error('Ordinary fixture was already seeded');
-                fixture = seed(sqlite, owner, initialWorkspace);
+                fixture = postgresUrl
+                    ? postgresSupport.seedPostgresFixture(postgresUrl, owner, initialWorkspace)
+                    : seed(sqlite, owner, initialWorkspace);
                 if (process.env.FT_PERF_ARTIFACTS) {
                     writeFileSync(join(process.env.FT_PERF_ARTIFACTS, 'ordinary-shared-fixture.json'), JSON.stringify({
-                        backend: 'Ktor with a fresh SQLite database',
+                        backend: postgresUrl ? 'Ktor with dedicated PostgreSQL' : 'Ktor with a fresh SQLite database',
                         workspaces: fixture.workspaces.length,
                         membersInPrimaryWorkspace: fixture.members.length + 1,
                         accountsInPrimaryWorkspace: fixture.accounts.length,
@@ -174,15 +179,36 @@ export async function startRegularHost() {
                         throw new Error('Unknown ordinary fixture group');
                 }
             },
-            seedDeletion(id, owner) { return seedDeletion(sqlite, id, owner); },
-            deleteDeletionRemainder(id) { return deleteDeletionRemainder(sqlite, id); },
-            restoreMember(workspace, user) { return restoreMember(sqlite, workspace, user); },
+            seedDeletion(id, owner) {
+                if (postgresUrl) return postgresSupport.postgresSeedDeletion(postgresUrl, id, owner);
+                return seedDeletion(sqlite, id, owner);
+            },
+            deleteDeletionRemainder(id) {
+                if (postgresUrl) return postgresSupport.postgresDeleteDeletionRemainder(postgresUrl, id);
+                return deleteDeletionRemainder(sqlite, id);
+            },
+            restoreMember(workspace, user) {
+                if (postgresUrl) return postgresSupport.postgresRestoreMember(postgresUrl, workspace, user);
+                return restoreMember(sqlite, workspace, user);
+            },
             removeAccount(workspace, account) {
+                if (postgresUrl) {
+                    if (workspace !== fixture.workspaces[0] || fixture.accounts.includes(account)) {
+                        throw new Error('Only the newly created primary fixture account may be removed');
+                    }
+                    return postgresSupport.postgresRemoveAccount(postgresUrl, workspace, account);
+                }
                 sqlite.prepare('DELETE FROM accounts WHERE workspace_id=? AND id=?').run(workspace, account);
                 restoreBalances(sqlite, workspace);
                 sqlite.prepare('UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id=?').run(workspace);
             },
             discardNewCash(workspace, lastFixtureId) {
+                if (postgresUrl) {
+                    if (workspace !== fixture.workspaces[0] || lastFixtureId !== fixture.rows.at(-1).id) {
+                        throw new Error('Only rows after the final primary fixture transaction may be removed');
+                    }
+                    return postgresSupport.postgresDiscardNewCash(postgresUrl, workspace, lastFixtureId);
+                }
                 sqlite.exec('BEGIN IMMEDIATE');
                 try {
                     sqlite.prepare(`DELETE FROM transaction_relations WHERE workspace_id=?
@@ -200,17 +226,20 @@ export async function startRegularHost() {
                 }
             },
             newCash(workspace, lastFixtureId) {
+                if (postgresUrl) return postgresSupport.postgresNewCash(postgresUrl, workspace, lastFixtureId);
                 return sqlite.prepare(`SELECT id,account_id,amount,currency,note FROM cash_transactions
                     WHERE workspace_id=? AND id>? AND deleted_at IS NULL ORDER BY id`).all(workspace, lastFixtureId)
                     .map((row) => ({ ...row, id: String(row.id), account_id: String(row.account_id) }));
             },
             newCashLinks(workspace, lastFixtureId) {
+                if (postgresUrl) return postgresSupport.postgresNewCashLinks(postgresUrl, workspace, lastFixtureId);
                 return sqlite.prepare(`SELECT kind,state,primary_transaction_id AS a,secondary_transaction_id AS b
                     FROM transaction_relations WHERE workspace_id=? AND primary_transaction_id>? AND secondary_transaction_id>?`)
                     .all(workspace, lastFixtureId, lastFixtureId)
                     .map((row) => ({ ...row, a: String(row.a), b: String(row.b) }));
             },
             cashRevision(id) {
+                if (postgresUrl) return postgresSupport.postgresCashRevision(postgresUrl, id);
                 const result = sqlite.prepare(`SELECT c.row_revision,e.id,e.revision FROM cash_transactions c
                     JOIN cash_entry_members m ON m.workspace_id=c.workspace_id AND m.transaction_id=c.id
                     JOIN cash_entries e ON e.workspace_id=m.workspace_id AND e.id=m.entry_id WHERE c.id=?`).get(id);
@@ -218,24 +247,30 @@ export async function startRegularHost() {
                 return result;
             },
             cashNote(id) {
+                if (postgresUrl) return postgresSupport.postgresCashNote(postgresUrl, id);
                 return sqlite.prepare(`SELECT e.note FROM cash_entry_members m
                     JOIN cash_entries e ON e.workspace_id=m.workspace_id AND e.id=m.entry_id WHERE m.transaction_id=?`).get(id)?.note;
             },
             categoryRevision(workspace) {
+                if (postgresUrl) return postgresSupport.postgresCategoryRevision(postgresUrl, workspace);
                 return Number(sqlite.prepare('SELECT revision FROM cash_category_states WHERE workspace_id=?').get(workspace)?.revision ?? 0);
             },
             ledgerRevision(workspace) {
+                if (postgresUrl) return postgresSupport.postgresLedgerRevision(postgresUrl, workspace);
                 return Number(sqlite.prepare('SELECT ledger_seq FROM workspaces WHERE id=?').get(workspace).ledger_seq);
             },
             categoryAssignmentCount(workspace, ids, category) {
+                if (postgresUrl) return postgresSupport.postgresCategoryAssignments(postgresUrl, workspace, ids, category);
                 const match = sqlite.prepare('SELECT category_id FROM cash_entries WHERE workspace_id=? AND id=?');
                 return ids.filter((id) => match.get(workspace, id.slice('cash-entry:'.length))?.category_id === category).length;
             },
             captureCategory(id) {
+                if (postgresUrl) return postgresSupport.postgresCaptureCategory(postgresUrl, id);
                 return sqlite.prepare(`SELECT id,workspace_id,parent_id,parent_scope_key,name,normalized_name,description,
                     category_path,depth,sort_order,revision,created_at,updated_at FROM cash_categories WHERE id=?`).get(id);
             },
             restoreCategory(row) {
+                if (postgresUrl) return postgresSupport.postgresRestoreCategory(postgresUrl, row);
                 sqlite.prepare(`INSERT INTO cash_categories (id,workspace_id,parent_id,parent_scope_key,name,normalized_name,
                     description,category_path,depth,sort_order,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
                     .run(...Object.values(row));
@@ -243,6 +278,7 @@ export async function startRegularHost() {
                 sqlite.prepare('UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id=?').run(row.workspace_id);
             },
             restoreDeletedRows(workspace, rows) {
+                if (postgresUrl) return postgresSupport.postgresRestoreCategoryRows(postgresUrl, workspace, rows);
                 sqlite.exec('BEGIN IMMEDIATE');
                 try {
                     const restore = sqlite.prepare(`UPDATE cash_transactions SET deleted_at=NULL, deleted_by='', delete_reason=''
@@ -271,8 +307,12 @@ export async function startRegularHost() {
                     throw error;
                 }
             },
-            count(kind, workspace) { return rowCount(sqlite, kind, workspace); },
+            count(kind, workspace) {
+                return postgresUrl ? postgresSupport.postgresRowCount(postgresUrl, kind, workspace) :
+                    rowCount(sqlite, kind, workspace);
+            },
             receiptId(workspace, key) {
+                if (postgresUrl) return postgresSupport.postgresReceiptId(postgresUrl, workspace, key);
                 return sqlite.prepare('SELECT id FROM cash_mutation_receipts WHERE workspace_id=? AND idempotency_key=?')
                     .get(workspace, key)?.id ?? null;
             },
@@ -355,7 +395,7 @@ export async function startRegularHost() {
             },
             writeFixture(name, content) { writeFileSync(join(root, name), content); },
             async close() {
-                sqlite.close();
+                sqlite?.close();
                 proxy.closeAllConnections();
                 await new Promise((done) => proxy.close(done));
                 if (backend.exitCode === null && backend.signalCode === null && backend.pid) {
