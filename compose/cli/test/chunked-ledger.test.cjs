@@ -92,6 +92,23 @@ test('section publication reuses verified ciphertext and preserves the last comm
         assert.equal(store.publishLedgerSections(slot, null, meta, initial), false);
         assert.equal(store.read(slot), payload);
     }
+    const migratedSlot = 'legacy-book';
+    store.write(migratedSlot, '{"generation":"old","ledger":{}}');
+    const observed = store.stateStamp(migratedSlot);
+    store.write(migratedSlot, '{"generation":"revoked"}');
+    assert.equal(store.publishLedgerSections(migratedSlot, null, meta, initial, observed), false);
+    assert.equal(store.read(migratedSlot), '{"generation":"revoked"}');
+    assert.equal(store.publishLedgerSections('absent', null, meta, initial, observed), false);
+    store.write(migratedSlot, '{"generation":"restored","ledger":{}}');
+    const verified = store.stateStamp(migratedSlot);
+    const failing = initial.map(s => s.name === 'cash_entry_members' ? { name:s.name, cursor:cursor('[]',42) } : s);
+    assert.throws(() => store.publishLedgerSections(migratedSlot, null, meta, failing, verified));
+    assert.equal(store.stateStamp(migratedSlot), verified);
+    assert.equal(store.readLedgerManifest(migratedSlot), null);
+    assert.equal(store.publishLedgerSections(migratedSlot, null, meta, initial, verified), true);
+    assert.equal(store.read(migratedSlot), null);
+    assert.equal(store.readLedgerSection(migratedSlot, store.readLedgerManifest(migratedSlot), 'cash_source_bindings'), raw);
+    assert.equal(store.publishLedgerSections(migratedSlot, 'a', next, update, verified), false);
     store.writeLedgerSnapshot(slot, {...meta, generation:'legacy'}, cursor('{"generation":"legacy"}'));
     initial.push({name:'binding_index', cursor:cursor('[]')});
     assert.equal(store.publishLedgerSections(slot, 'legacy', meta, initial), true);

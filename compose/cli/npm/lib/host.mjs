@@ -538,13 +538,24 @@ export function openStore(origin, createKey) {
                 dataKey.fill(0);
             }
         };
+        function stateStamp(slot, diagnosticBound = false) {
+            if (diagnosticBound) {
+                const size = database.prepare(
+                    'SELECT length(wrapped_key) AS size FROM client_state WHERE server = ? AND slot = ?',
+                ).get(server, slot)?.size;
+                if (size === undefined) return null;
+                if (size !== 60) throw new Error('Invalid diagnostic ledger key size');
+            }
+            const item = database.prepare('SELECT wrapped_key FROM client_state WHERE server = ? AND slot = ?').get(server, slot);
+            return item ? Buffer.from(item.wrapped_key).toString('base64') : null;
+        }
         let snapshots;
         const snapshotStore = () => snapshots ??= ledgerSnapshots({
-            database, server, key, aad, seal, open, generatedStateText, trace: traceCashPhase,
+            database, server, key, aad, seal, open, generatedStateText, stateStamp, trace: traceCashPhase,
         });
         return {
-            publishLedgerSections(slot, expected, meta, sections) {
-                return snapshotStore().publishLedgerSections(slot, expected, meta, sections);
+            publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp) {
+                return snapshotStore().publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp);
             },
             readLedgerSection(slot, manifest, name) { return snapshotStore().readLedgerSection(slot, manifest, name); },
             readLedgerManifest(slot) { return snapshotStore().readLedgerManifest(slot); },
@@ -559,17 +570,7 @@ export function openStore(origin, createKey) {
             workspaceSlot(token, email, workspace) {
                 return createHmac('sha256', key).update(JSON.stringify([server, token, email, workspace])).digest('hex');
             },
-            stateStamp(slot, diagnosticBound = false) {
-                if (diagnosticBound) {
-                    const size = database.prepare(
-                        'SELECT length(wrapped_key) AS size FROM client_state WHERE server = ? AND slot = ?',
-                    ).get(server, slot)?.size;
-                    if (size === undefined) return null;
-                    if (size !== 60) throw new Error('Invalid diagnostic ledger key size');
-                }
-                const item = database.prepare('SELECT wrapped_key FROM client_state WHERE server = ? AND slot = ?').get(server, slot);
-                return item ? Buffer.from(item.wrapped_key).toString('base64') : null;
-            },
+            stateStamp,
             stateFingerprint(slot) {
                 const item = database.prepare('SELECT payload FROM client_state WHERE server = ? AND slot = ?').get(server, slot);
                 return item ? createHash('sha256').update(item.payload).digest('hex') : null;

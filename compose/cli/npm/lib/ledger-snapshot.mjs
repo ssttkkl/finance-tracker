@@ -41,7 +41,7 @@ function validateIdentity(meta) {
         typeof meta.syncedAt !== 'string' || !meta.syncedAt) throw integrity();
 }
 
-export function ledgerSnapshots({ database, server, key, aad, seal, open, generatedStateText, trace }) {
+export function ledgerSnapshots({ database, server, key, aad, seal, open, generatedStateText, stateStamp, trace }) {
     const put = database.prepare('INSERT OR REPLACE INTO client_state VALUES (?, ?, ?, ?)');
     const remove = database.prepare('DELETE FROM client_state WHERE server = ? AND slot = ?');
     const removeRange = database.prepare('DELETE FROM client_state WHERE server = ? AND slot >= ? AND slot < ?');
@@ -246,14 +246,17 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         return text + decoder.decode();
     }
 
-    function publishLedgerSections(slot, expectedGeneration, meta, sections) {
+    function publishLedgerSections(slot, expectedGeneration, meta, sections, expectedLegacyStamp = null) {
         validateIdentity(meta);
         validateNames(sections);
         return savepoint(() => {
             const previous = readLedgerManifest(slot);
-            // A legacy root can hold either an offline ledger or a revocation generation.
-            // Its Kotlin decoder owns migration to format 1 and validation of that generation.
-            if (!previous && exists.get(server, slot)) return false;
+            // The caller authenticates and decodes the legacy state before requesting its replacement.
+            // A concurrent session invalidation replaces its wrapped key just like an ordinary write.
+            if (expectedLegacyStamp !== null) {
+                if (previous || typeof expectedLegacyStamp !== 'string' || stateStamp(slot, true) !== expectedLegacyStamp)
+                    return false;
+            } else if (!previous && exists.get(server, slot)) return false;
             if ((previous?.generation ?? null) !== expectedGeneration) return false;
             if (previous?.epoch === meta.epoch && BigInt(meta.ledgerSeq) < BigInt(previous.ledgerSeq)) return false;
             if (previous?.generation === meta.generation || previous && previous.workspace !== meta.workspace) throw integrity();
