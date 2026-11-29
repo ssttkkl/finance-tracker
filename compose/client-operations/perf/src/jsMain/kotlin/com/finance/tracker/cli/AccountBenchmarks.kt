@@ -1,6 +1,8 @@
 package com.finance.tracker.cli
 
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementDto
+import com.finance.tracker.business.contracts.LedgerAccountFactDto
+import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import com.finance.tracker.client.CashAccountCurrenciesResult
 import com.finance.tracker.client.CashAccountType
 import com.finance.tracker.client.ClientAccountOperations
@@ -131,12 +133,24 @@ internal suspend fun Suite.accountBenchmarks() {
     }
 }
 
+private data class AccountDirectoryOwner(
+    val accounts: List<LedgerAccountFactDto>,
+    val snapshot: LedgerSnapshotDto?,
+)
+
+private suspend fun Suite.loadDirectoryOwner(accountsOnly: Boolean): AccountDirectoryOwner {
+    val snapshot = withClient(origin) { it.ledger(workspace).ledger.snapshot }
+    check(snapshot.facts.accounts.size == 50 && count("rows") == 3000)
+    return AccountDirectoryOwner(snapshot.facts.accounts, snapshot.takeUnless { accountsOnly })
+}
+
 private suspend fun Suite.accountSnapshotBenchmarks() {
     val token = access.login(ownerEmail, password).accessToken
     access.selectWorkspace(token, workspace)
     select(workspace)
-    val snapshot = withClient(origin) { it.ledger(workspace).ledger.snapshot }
-    check(snapshot.facts.accounts.size == 50 && count("rows") == 3000)
+    val retainAccountsOnly = process.env.FT_PERF_DIAGNOSTIC_ACCOUNT_DIRECTORY_OWNER == "accounts"
+    check(!retainAccountsOnly || process.env.FT_PERF_SELECT == "account.directory")
+    val fixtureOwner = loadDirectoryOwner(retainAccountsOnly)
     hostCall("saveAccountAccess", token)
     scenario("account.directory") {
         val value = withClient(origin) { measure { it.accounts(workspace) } }
@@ -144,9 +158,11 @@ private suspend fun Suite.accountSnapshotBenchmarks() {
     }
     scenario("account.selection") {
         val value = measure {
-            val fact = checkNotNull(cashAccountFact(snapshot.facts.accounts, account))
+            val fact = checkNotNull(cashAccountFact(checkNotNull(fixtureOwner.snapshot).facts.accounts, account))
             cashAccountSelection(fact, canWrite = true).also { check(isSelectableCashAccount(it)) }
         }
         check(value.accountId == account && value.currencies == listOf("CNY") && value.capabilities["can_update"] == true)
     }
+    check(fixtureOwner.accounts.size == 50)
+    fixtureOwner.snapshot?.let { check(it.facts.cashTransactions.size == 3000) }
 }

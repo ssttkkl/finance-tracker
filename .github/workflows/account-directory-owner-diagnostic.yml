@@ -1,0 +1,92 @@
+name: Ordinary account directory owner diagnostic
+on:
+  push:
+    branches: [perf/diagnose-account-directory-owner]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: sealed-account-balance-executables
+          github-token: ${{ github.token }}
+          run-id: 46291912966
+          path: ${{ runner.temp }}/previous-account-artifacts
+      - name: Reuse the exact Ktor executable archive and compile one client for both arms
+        shell: bash
+        run: |
+          bundle="$RUNNER_TEMP/previous-account-artifacts"
+          (cd "$bundle" && sha256sum -c SHA256SUMS)
+          tar -xzf "$bundle/executables.tar.gz" compose/backend/build/install/backend
+          (cd compose && ./gradlew :client-operations-perf:stageBenchmark --no-configuration-cache && ./gradlew --stop)
+      - name: Compare directory windows and retain the actual prewarm in both arms
+        shell: bash
+        env:
+          FT_PERF_SELECT: account.directory
+        run: |
+          for trial in full-1 accounts-1 accounts-2 full-2; do
+            export FT_PERF_ARTIFACTS="$RUNNER_TEMP/account-directory-owner/$trial"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            export FT_PERF_DIAGNOSTIC_ACCOUNT_DIRECTORY_OWNER="${trial%-*}"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs \
+              2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          done
+      - name: Verify all reads and report absolute budgets
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { evaluate, readEvents } from './compose/client-operations/perf/gate.mjs';
+          const { scenarios } = JSON.parse(readFileSync('compose/client-operations/perf/budgets.json', 'utf8'));
+          const root = process.env.RUNNER_TEMP + '/account-directory-owner';
+          const trials = [];
+          let snapshots;
+          for (const trial of ['full-1', 'accounts-1', 'accounts-2', 'full-2']) {
+            const path = root + '/' + trial;
+            const events = readEvents(path + '/measurements.jsonl');
+            const result = evaluate(scenarios.filter(s => s.id === 'account.directory'), events);
+            assert.equal(result.valid, true, JSON.stringify(result.errors));
+            const log = readFileSync(path + '/regular-backend.log', 'utf8').split('\n');
+            const count = match => log.filter(line => line.includes(match) && line.includes('status=200')).length;
+            const versions = count('method=GET route=/api/v1/ledger/version/');
+            const pages = count('method=GET route=/api/v1/ledger/snapshot/pages/');
+            assert.equal(versions, 36);
+            snapshots ??= pages;
+            assert.ok(pages > 0);
+            assert.equal(pages, snapshots);
+            const fixture = readFileSync(path + '/ordinary-shared-fixture.json', 'utf8');
+            assert.equal(fixture, readFileSync(root + '/full-1/ordinary-shared-fixture.json', 'utf8'));
+            const workers = readEvents(path + '/regular-client-processes.jsonl');
+            assert.deepEqual(workers.map(({ section }) => section), ['snapshot', 'operations']);
+            const sampled = events.filter(e => !e.warmup);
+            assert.ok(sampled.every(e => e.baselineRssBytes > 0 && e.baselineRssBytes <= e.rssBytes));
+            trials.push({ trial, result, versions, pages, firstRssBytes: sampled[0].baselineRssBytes,
+              maxBaselineRssBytes: Math.max(...sampled.map(e => e.baselineRssBytes)) });
+          }
+          writeFileSync(root + '/report.json', JSON.stringify(trials, null, 2));
+          console.log(JSON.stringify(trials));
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: account-directory-owner-evidence
+          path: ${{ runner.temp }}/account-directory-owner
+          if-no-files-found: warn
