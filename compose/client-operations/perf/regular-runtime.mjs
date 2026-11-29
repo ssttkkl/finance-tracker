@@ -25,11 +25,13 @@ export async function startClientWorker(sessionOrder, clientFixture) {
 
     const selected = process.env.FT_PERF_SELECT?.split(',');
     if (process.env.FT_ORDINARY_TEST_PG) {
-        const diagnosticCases = ['session.workspace-switch', 'account.directory', 'account.selection',
-            'account.detail', 'account.balances', 'account.edit'];
-        if (selected?.join(',') !== diagnosticCases.join(',') ||
+        const diagnosticCases = [
+            'session.workspace-switch,account.directory,account.selection,account.detail,account.balances,account.edit',
+            'category.directory,category.batch-classify,category.cash-delete-impact,category.batch-delete',
+        ];
+        if (!diagnosticCases.includes(selected?.join(',')) ||
             process.env.FT_PERF_DIAGNOSTIC !== '1' || process.env.FT_PERF_WARMUPS !== '0' || process.env.FT_PERF_SAMPLES !== '1') {
-            throw new Error('The ordinary PostgreSQL fixture adapter supports only its account contract smoke');
+            throw new Error('The ordinary PostgreSQL fixture adapter supports only its registered diagnostic cases');
         }
     }
     const { startRegularHost } = await import('./regular-host.mjs');

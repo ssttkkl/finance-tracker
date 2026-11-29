@@ -1,0 +1,74 @@
+name: Ordinary PostgreSQL category contract smoke
+on:
+  push:
+    branches: [perf/verify-ordinary-postgres-category-contract]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  category-contract:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v4
+        with:
+          name: integrated-ordinary-shared-executables
+          path: ${{ runner.temp }}/sealed
+          run-id: 46294305732
+          github-token: ${{ github.token }}
+      - name: Verify sealed e8ac909a executables and stage only the fixture adapter
+        shell: bash
+        run: |
+          bundle="$RUNNER_TEMP/sealed"
+          grep '^e8ac909a' "$bundle/environment.txt"
+          (cd "$bundle"; sha256sum -c SHA256SUMS)
+          tar -xzf "$bundle/executables.tar.gz"
+          perf=compose/client-operations/perf
+          cp "$perf"/{regular-host,regular-runtime}.mjs "$perf/build/benchmark/"
+          mkdir -p "$perf/build/benchmark/diagnosis"
+          cp "$perf/diagnosis/regular-postgres-fixture.mjs" "$perf/build/benchmark/diagnosis/"
+      - name: Start an explicit dedicated PostgreSQL test database
+        shell: bash
+        run: |
+          sudo systemctl start postgresql
+          synthetic_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$synthetic_password"
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 -c "CREATE ROLE ordinary_category_fixture LOGIN PASSWORD '$synthetic_password'"
+          sudo -u postgres createdb --owner ordinary_category_fixture ordinary_category_contract_test
+          echo "FT_ORDINARY_TEST_PG=postgresql://ordinary_category_fixture:$synthetic_password@127.0.0.1:5432/ordinary_category_contract_test" >> "$GITHUB_ENV"
+      - name: Run fixed-seed category restoration contract smoke
+        shell: bash
+        run: |
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/ordinary-pg"
+          export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+          export FT_PERF_DIAGNOSTIC=1 FT_PERF_WARMUPS=0 FT_PERF_SAMPLES=1
+          export FT_PERF_SELECT=category.directory,category.batch-classify,category.cash-delete-impact,category.batch-delete
+          mkdir -p "$FT_PERF_ARTIFACTS"
+          node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs 2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { existsSync, readFileSync } from 'node:fs';
+          import { readEvents } from './compose/client-operations/perf/gate.mjs';
+          const root = process.env.FT_PERF_ARTIFACTS;
+          const events = readEvents(process.env.FT_PERF_EVENTS);
+          assert.equal(events.length, 4);
+          assert(existsSync(root + '/postgres-category-contract.json'));
+          console.log(readFileSync(root + '/postgres-category-contract.json', 'utf8'));
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ordinary-postgres-category-contract
+          path: ${{ runner.temp }}/ordinary-pg
+          retention-days: 14

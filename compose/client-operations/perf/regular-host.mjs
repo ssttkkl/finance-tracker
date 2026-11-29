@@ -107,6 +107,7 @@ export async function startRegularHost() {
         let accountAccessToken;
         let importFiles;
         let importWorkspace;
+        let categoryRestoreReport;
         return {
             origin: `http://127.0.0.1:${port}`,
             configuration() { return { root, master, origin: this.origin, fixtureSeeded: fixture !== undefined }; },
@@ -234,6 +235,7 @@ export async function startRegularHost() {
                 return Number(sqlite.prepare('SELECT ledger_seq FROM workspaces WHERE id=?').get(workspace).ledger_seq);
             },
             categoryAssignmentCount(workspace, ids, category) {
+                if (postgresUrl) return postgresSupport.postgresCategoryAssignments(postgresUrl, workspace, ids, category);
                 const match = sqlite.prepare('SELECT category_id FROM cash_entries WHERE workspace_id=? AND id=?');
                 return ids.filter((id) => match.get(workspace, id.slice('cash-entry:'.length))?.category_id === category).length;
             },
@@ -249,6 +251,10 @@ export async function startRegularHost() {
                 sqlite.prepare('UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id=?').run(row.workspace_id);
             },
             restoreDeletedRows(workspace, rows) {
+                if (postgresUrl) {
+                    categoryRestoreReport = postgresSupport.postgresRestoreCategoryRows(postgresUrl, workspace, rows);
+                    return;
+                }
                 sqlite.exec('BEGIN IMMEDIATE');
                 try {
                     const restore = sqlite.prepare(`UPDATE cash_transactions SET deleted_at=NULL, deleted_by='', delete_reason=''
@@ -365,7 +371,9 @@ export async function startRegularHost() {
             async close() {
                 try {
                     sqlite?.close();
-                    if (postgresUrl && fixture && artifacts) {
+                    if (postgresUrl && categoryRestoreReport && artifacts) {
+                        writeFileSync(join(artifacts, 'postgres-category-contract.json'), JSON.stringify(categoryRestoreReport, null, 2) + '\n');
+                    } else if (postgresUrl && fixture && artifacts && process.env.FT_PERF_SELECT.startsWith('session.')) {
                         const report = postgresSupport.postgresSeedEvidence(postgresUrl, fixture.workspaces.slice(0, 3), fixture.accounts[0]);
                         const cache = await postgresSupport.encryptedClientEvidence(
                             join(root, 'state-owner'), this.origin, master, fixture.workspaces[0]);

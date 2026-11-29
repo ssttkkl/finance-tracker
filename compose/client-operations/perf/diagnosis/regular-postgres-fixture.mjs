@@ -75,9 +75,12 @@ export function postgresLedgerRevision(url, workspace) {
 }
 
 export function postgresRowCount(url, kind, workspace) {
-    if (kind !== 'rows') throw new Error('Unsupported count in the ordinary PostgreSQL account diagnostic');
-    return Number(query(url, "SELECT count(*) FROM public.cash_transactions WHERE workspace_id=:'workspace' AND deleted_at IS NULL;",
-        ['-v', `workspace=${workspace}`]));
+    const counts = {
+        rows: "SELECT count(*) FROM public.cash_transactions WHERE workspace_id=:'workspace' AND deleted_at IS NULL;",
+        categories: "SELECT count(*) FROM public.cash_categories WHERE workspace_id=:'workspace';",
+    };
+    if (!Object.hasOwn(counts, kind)) throw new Error('Unsupported count in the ordinary PostgreSQL diagnostic');
+    return Number(query(url, counts[kind], ['-v', `workspace=${workspace}`]));
 }
 
 export function postgresSeedEvidence(url, workspaces, account) {
@@ -144,4 +147,108 @@ export async function encryptedClientEvidence(root, origin, master, workspace) {
     } finally {
         database.close();
     }
+}
+
+export function postgresCategoryAssignments(url, workspace, ids, category) {
+    const entries = ids.map((id) => id.slice('cash-entry:'.length));
+    return Number(query(url, `
+        SELECT count(*) FROM public.cash_entries
+        WHERE workspace_id=:'workspace' AND id IN (SELECT json_array_elements_text(:'entries'))
+            AND category_id IS NOT DISTINCT FROM (:'category'::json #>> '{}');
+    `, ['-v', `workspace=${workspace}`, '-v', `entries=${JSON.stringify(entries)}`,
+        '-v', `category=${JSON.stringify(category)}`]));
+}
+
+function categoryRestoreState(url, workspace, rows) {
+    return JSON.parse(query(url, `
+        WITH picked AS (
+            SELECT id, entry FROM json_to_recordset(:'rows') AS r(id bigint, entry text)
+        ), row_state AS (
+            SELECT t.id, t.deleted_at IS NULL AS active, t.amount::text AS amount, t.row_revision,
+                e.id AS entry, e.revision AS entry_revision, e.category_id, m.standalone_values,
+                (SELECT count(*) FROM public.cash_transaction_components c
+                    WHERE c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id) AS components
+            FROM picked p
+            JOIN public.cash_transactions t ON t.id=p.id AND t.workspace_id=:'workspace'
+            LEFT JOIN public.cash_entries e ON e.id=p.entry AND e.workspace_id=t.workspace_id
+            LEFT JOIN public.cash_entry_members m ON m.entry_id=e.id AND m.transaction_id=t.id AND m.workspace_id=t.workspace_id
+        )
+        SELECT json_build_object(
+            'sequence', w.ledger_seq, 'epoch', h.epoch, 'balanceVersion', s.version,
+            'rows', (SELECT json_agg(r ORDER BY r.id) FROM row_state r),
+            'balance', s.payload::jsonb - 'updated_at'
+        )
+        FROM public.workspaces w JOIN public.ledger_change_heads h ON h.workspace_id=w.id
+        JOIN public.ledger_snapshots s ON s.workspace_id=w.id WHERE w.id=:'workspace';
+    `,
+    ['-v', `workspace=${workspace}`, '-v', `rows=${JSON.stringify(rows)}`]));
+}
+
+function restoreCategoryCashRows(url, workspace, rows) {
+    query(url, `
+        BEGIN;
+        SET LOCAL TIME ZONE 'UTC';
+        CREATE TEMP TABLE target (id bigint PRIMARY KEY, entry text NOT NULL) ON COMMIT DROP;
+        INSERT INTO target SELECT id, entry FROM json_to_recordset(:'rows') AS r(id bigint, entry text);
+        CREATE TEMP TABLE restored (count int CHECK (count = :'expected'::int)) ON COMMIT DROP;
+        WITH changed AS (
+            UPDATE public.cash_transactions t SET deleted_at=NULL, deleted_by='', delete_reason=''
+            FROM target r WHERE t.workspace_id=:'workspace' AND t.id=r.id AND t.deleted_at IS NOT NULL
+            RETURNING t.id
+        )
+        INSERT INTO restored SELECT count(*) FROM changed;
+        INSERT INTO public.cash_entries
+            (id,workspace_id,root_transaction_id,revision,note,counterparty,counterparty_account,
+                counterparty_account_attrs,manual_fields,identity_transaction_id)
+        SELECT r.entry,t.workspace_id,t.id,1,t.note,t.counterparty,t.counterparty_account,t.counterparty_account_attrs,'[]',t.id
+        FROM public.cash_transactions t JOIN target r ON t.id=r.id WHERE t.workspace_id=:'workspace';
+        INSERT INTO public.cash_entry_members
+            (workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
+        SELECT t.workspace_id,t.id,r.entry,json_build_object('category_id',t.category_id,'note',t.note,
+            'counterparty',t.counterparty,'counterparty_account',t.counterparty_account,
+            'counterparty_account_attrs',t.counterparty_account_attrs),'[]'
+        FROM public.cash_transactions t JOIN target r ON t.id=r.id WHERE t.workspace_id=:'workspace';
+        CREATE TEMP TABLE balances_are_cny (valid boolean CHECK (valid)) ON COMMIT DROP;
+        INSERT INTO balances_are_cny SELECT NOT EXISTS (
+            SELECT 1 FROM public.cash_transactions WHERE workspace_id=:'workspace' AND state='posted' AND deleted_at IS NULL
+                AND (currency <> 'CNY' OR amount <> round(amount,2))
+        ) AND NOT EXISTS (SELECT 1 FROM public.accounts WHERE workspace_id=:'workspace' AND type <> 'cash');
+        WITH amounts AS (
+            SELECT a.id, coalesce(sum(t.amount),0) AS amount
+            FROM public.accounts a LEFT JOIN public.cash_transactions t ON a.workspace_id=t.workspace_id AND a.id=t.account_id
+                AND t.state='posted' AND t.deleted_at IS NULL
+            WHERE a.workspace_id=:'workspace' GROUP BY a.id
+        ), snapshot AS (
+            SELECT json_build_object('updated_at','2025-01-01T00:00:00Z','accounts',json_build_object(
+                'cash',json_object_agg(id,json_build_object('CNY',to_char(amount,'FM999999999999999990.00'))),
+                'loan','{}'::json,'lend','{}'::json,'security','{}'::json)) AS payload FROM amounts
+        )
+        UPDATE public.ledger_snapshots s SET payload=snapshot.payload,version=s.version+1,
+            updated_at='2025-01-01T00:00:00Z' FROM snapshot WHERE s.workspace_id=:'workspace';
+        UPDATE public.workspaces SET ledger_seq=ledger_seq+1 WHERE id=:'workspace';
+        COMMIT;
+    `, ['-v', `workspace=${workspace}`, '-v', `rows=${JSON.stringify(rows)}`, '-v', `expected=${rows.length}`]);
+}
+
+export function postgresRestoreCategoryRows(url, workspace, rows) {
+    const entries = rows.map(({ id, entryId }) => ({ id, entry: entryId.slice('cash-entry:'.length) }));
+    assert.equal(entries.length, 100);
+    const before = categoryRestoreState(url, workspace, entries);
+    assert.equal(before.rows.length, entries.length);
+    assert(before.rows.every((row) => !row.active && row.entry === null && row.components === 1));
+    const invalid = entries.with(entries.length - 1, { ...entries.at(-1), id: '-1' });
+    assert.throws(() => restoreCategoryCashRows(url, workspace, invalid),
+        (error) => typeof error.cause === 'string' && error.cause.includes('restored_count_check'));
+    assert.deepEqual(categoryRestoreState(url, workspace, entries), before, 'Rejected fixture restore must roll back every write');
+    restoreCategoryCashRows(url, workspace, entries);
+    const after = categoryRestoreState(url, workspace, entries);
+    assert.equal(after.sequence, before.sequence + 1);
+    assert.equal(after.balanceVersion, before.balanceVersion + 1);
+    assert.notEqual(after.epoch, before.epoch, 'Real triggers invalidate this full-row fixture restoration');
+    assert.deepEqual(after.rows.map(({ id, entry }) => [String(id), entry]), entries.map(({ id, entry }) => [id, entry]));
+    assert(after.rows.every((row, index) => row.active && row.components === 1 && row.entry_revision === 1 &&
+        row.row_revision === before.rows[index].row_revision && row.amount === before.rows[index].amount &&
+        row.category_id === null && row.standalone_values.category_id === null));
+    return { rowsRestored: after.rows.length, ledgerSeqBefore: before.sequence, ledgerSeqAfter: after.sequence,
+        forcedRollbackVerified: true, epochChanged: true };
 }
