@@ -21,7 +21,7 @@ import { ordinaryLedgerCsv } from './cli-fixture.mjs';
 import { readEvents } from './gate.mjs';
 import { joinClientRequestClocks, openSerialRssWindows } from './request-observation.mjs';
 import { collectRunnerFacts } from './large-telemetry.mjs';
-import { ledgerReplayCheckpoints } from './ledger-replay-checkpoints.mjs';
+import { ledgerReplayCheckpoints, markerReceiptStatement } from './ledger-replay-checkpoints.mjs';
 
 const perfDirectory = dirname(fileURLToPath(import.meta.url));
 const checkout = resolve(perfDirectory, '../../..');
@@ -288,16 +288,7 @@ async function main() {
             await checkpoints.switchDatabase(version,worker,server,proxy,proxyPort);
             assert.equal(await listen(proxy,proxyPort),proxyPort);
         };
-        const proveMarker = marker => {
-            assert.match(marker.receiptId,/^[a-f0-9-]{36}$/);
-            assert.match(marker.accountId,/^[0-9]+$/);
-            assert.match(marker.workspace,/^[a-zA-Z0-9-]+$/);
-            const {receiptId,workspace,accountId} = marker;
-            assert.equal(psql(['-c',`SELECT count(*) FROM cash_mutation_receipts WHERE id='${receiptId}'
-                AND workspace_id='${workspace}' AND operation_kind='account_create'
-                AND EXISTS (SELECT 1 FROM accounts WHERE id=${accountId} AND workspace_id='${workspace}'
-                    AND name='Synthetic refresh marker')`]),'1');
-        };
+        const proveMarker = marker => assert.equal(psql(['-c',markerReceiptStatement(marker)]),'1');
         let sequence = 0;
         const run = async (args, { input, state = primaryState, flow = args[0] === 'import' ? args[1] : undefined, concurrent = false } = {}) => {
             const label = `${++sequence}-${args[0]}-${args[1]}`;
@@ -721,8 +712,7 @@ async function main() {
             }
             await writeFile(evidencePath, JSON.stringify(evidence, null, 2) + '\n');
         } finally {
-            await checkpoints?.close();
-            await closeServer(proxy);
+            const cleanup = await Promise.allSettled([checkpoints?.close(),closeServer(proxy)]);
             for (const service of [worker, server]) {
                 if (!service?.pid || service.exitCode !== null || service.signalCode !== null) continue;
                 const finished = once(service, 'exit');
@@ -736,6 +726,7 @@ async function main() {
             serviceMemory?.remove();
             await logs.close();
             await rm(work, { recursive: true, force: true });
+            if (cleanup.some(result=>result.status==='rejected')) throw new Error('Private replay could not close cleanly');
         }
     }
 }

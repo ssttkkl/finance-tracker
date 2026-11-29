@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { strict as assert } from 'node:assert';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
@@ -32,7 +33,7 @@ test('records gzip wire bytes in both directions and decoded bytes after each bo
     });
     let sample;
     const proxy = await listen(t, (incoming, outgoing) => {
-        const observer = observeProxyRequest(incoming, { flow: 'prepare', route: 'parser' });
+        const observer = observeProxyRequest(incoming, { flow: 'prepare', route: 'parser', checkpointPage: true });
         const headers = { ...incoming.headers };
         delete headers['x-ft-performance-request-sequence'];
         const upstream = request(origin, { method: incoming.method, headers }, (response) => {
@@ -56,6 +57,7 @@ test('records gzip wire bytes in both directions and decoded bytes after each bo
     assert.equal(metrics.requestDecodedBytes, requestPayload.length);
     assert.equal(metrics.responseWireBytes, compressedReply.length);
     assert.equal(metrics.responseDecodedBytes, responsePayload.length);
+    assert.equal(metrics.responseSha256, createHash('sha256').update(responsePayload).digest('hex'));
     assert.ok(metrics.serverMs > 0 && metrics.clientMs > 0);
     assert.throws(() => joinClientRequestClocks([metrics], []), /counts differ/);
 });

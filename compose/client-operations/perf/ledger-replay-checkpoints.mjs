@@ -69,7 +69,8 @@ async function exportSnapshot(source) {
 }
 
 async function copyClosedState(source, destination) {
-    assert.ok(!existsSync(join(source, 'client.sqlite-wal')), 'Expected a closed and checkpointed CLI cache');
+    assert.ok(['-wal','-journal'].every(suffix=>!existsSync(join(source,'client.sqlite'+suffix))),
+        'Expected a closed and checkpointed CLI cache');
     await mkdir(destination, {mode:0o700});
     await copyFile(join(source, 'client.sqlite'), join(destination, 'client.sqlite'));
 }
@@ -268,6 +269,18 @@ function bothVersions(evidence) {
         v3:{seq:evidence.v3.seq,epochHash:evidence.v3.epochHash}};
 }
 
+export function markerReceiptStatement({receiptId,workspace,accountId}) {
+    assert.match(receiptId,/^[a-f0-9-]{36}$/);
+    assert.match(accountId,/^[0-9]+$/);
+    assert.match(workspace,/^[a-zA-Z0-9-]+$/);
+    return `SELECT count(*) FROM cash_mutation_receipts r
+        JOIN cash_mutation_results m ON m.workspace_id=r.workspace_id AND m.receipt_id=r.id
+        JOIN accounts a ON a.workspace_id=r.workspace_id AND a.id::text=m.account_id
+        WHERE r.id='${receiptId}' AND r.workspace_id='${workspace}' AND r.operation_kind='account_create'
+            AND m.result_kind='account' AND m.account_id='${accountId}' AND m.item_ref=m.account_id
+            AND r.result_summary->>'account_id'=m.account_id AND a.name='Synthetic refresh marker'`;
+}
+
 export function cleanupReplayDatabases(directory, adminUrl, replayUrl) {
     const registry = join(directory,'owned-databases.jsonl');
     if (!existsSync(registry)) return;
@@ -276,19 +289,27 @@ export function cleanupReplayDatabases(directory, adminUrl, replayUrl) {
     const alias = replay.pathname.slice(1);
     const manifest = join(directory,'checkpoint.json');
     const recorded = readFileSync(registry,'utf8').trim().split('\n').map(line=>JSON.parse(line));
-    for (const {name,oid} of recorded) {
-        identifier(name);
+    const currentName = oid => {
         assert.match(oid,/^[0-9]+$/);
-        const current = postgres(admin,`SELECT datname ${tableLookup} AND oid = ${oid}`);
+        return postgres(admin,`SELECT datname ${tableLookup} AND oid = ${oid}`);
+    };
+    if (existsSync(manifest)) {
+        const {originalOid} = JSON.parse(readFileSync(manifest,'utf8'));
+        const parked = alias.replace(/_test$/, '_parked_test');
+        const current = currentName(originalOid);
+        if (current===parked) {
+            const occupying = recorded.filter(({oid})=>currentName(oid)===alias);
+            assert.equal(occupying.length,1,'No unique checkpoint alias occupant');
+            postgres(admin,`BEGIN; SET LOCAL lock_timeout='250ms'; SET LOCAL statement_timeout='1s';
+                ALTER DATABASE ${identifier(alias)} RENAME TO ${identifier(occupying[0].name)};
+                ALTER DATABASE ${identifier(parked)} RENAME TO ${identifier(alias)}; COMMIT;`);
+        }
+        assert.equal(currentName(originalOid),alias,'Original replay database was displaced');
+    }
+    for (const {name,oid} of recorded) {
+        const current = currentName(oid);
         if (!current) continue;
-        assert.ok([name,alias].includes(current),'Unexpected checkpoint database identity');
+        assert.equal(current,name,'Unexpected checkpoint database identity');
         postgres(admin,`DROP DATABASE ${identifier(current)}`);
     }
-    if (!existsSync(manifest)) return;
-    const {originalOid} = JSON.parse(readFileSync(manifest,'utf8'));
-    assert.match(originalOid,/^[0-9]+$/);
-    const parked = alias.replace(/_test$/, '_parked_test');
-    const current = postgres(admin,`SELECT datname ${tableLookup} AND oid = ${originalOid}`);
-    if (current===parked) postgres(admin,`ALTER DATABASE ${identifier(parked)} RENAME TO ${identifier(alias)}`);
-    else assert.equal(current,alias,'Original replay database was displaced');
 }
