@@ -42,14 +42,18 @@ export function seedPostgresFixture(url, ownerEmail, initialWorkspace) {
         const statements = ['BEGIN;', "SET LOCAL TIME ZONE 'UTC';",
             "UPDATE public.workspaces SET ledger_seq=1 WHERE id=:'initial_workspace' AND ledger_seq=0;"];
         for (const table of fixtureTables) {
-            // SQLite persists JSON columns as JSON text. A nested JSON array is supplied as text to the
-            // PostgreSQL target column, whose declared type performs the conversion.
             const columnInfo = staging.prepare(`PRAGMA table_info(${table})`).all();
             const columns = columnInfo.map(({ name }) => name);
+            const jsonColumns = columnInfo.filter(({ type }) => type.toUpperCase() === 'JSON').map(({ name }) => name);
             const select = columns.map((name) => name === 'active' ? 'iif(active, \'true\', \'false\') AS active' : name);
             const rows = staging.prepare(`SELECT ${select.join(', ')} FROM ${table}`).all().filter((row) =>
                 !(table === 'users' && row.id === owner) && !(table === 'workspaces' && row.id === initialWorkspace));
             if (!rows.length) continue;
+            for (const row of rows) {
+                for (const column of jsonColumns) {
+                    if (row[column] !== null) row[column] = JSON.parse(row[column]);
+                }
+            }
             const payload = JSON.stringify(rows);
             assert(!payload.includes('$ft_fixture$'), 'Unexpected fixture delimiter');
             statements.push(`INSERT INTO public.${table} (${columns.join(', ')})
@@ -98,12 +102,12 @@ export function postgresSeedEvidence(url, workspaces, account) {
     assert(shapes.every(({ journalHead }) => journalHead));
     const restored = JSON.parse(query(url, `
         SELECT row_to_json(v) FROM (
-            SELECT a.name, a.revision, s.payload #>> ARRAY['accounts','cash',a.id::text,'CNY'] AS balance
+            SELECT a.name, a.revision, a.currencies, s.payload #>> ARRAY['accounts','cash',a.id::text,'CNY'] AS balance
             FROM public.accounts a JOIN public.ledger_snapshots s ON s.workspace_id=a.workspace_id
             WHERE a.id=:'account' AND a.workspace_id=:'workspace'
         ) v;
     `, ['-v', `account=${account}`, '-v', `workspace=${workspaces[0]}`]));
-    assert.deepEqual(restored, { name: 'Perf account 0', revision: 3, balance: '-163.20' });
+    assert.deepEqual(restored, { name: 'Perf account 0', revision: 3, currencies: ['CNY'], balance: '-163.20' });
     return { postgresVersion: query(url, 'SHOW server_version;'), shapes, restored };
 }
 
