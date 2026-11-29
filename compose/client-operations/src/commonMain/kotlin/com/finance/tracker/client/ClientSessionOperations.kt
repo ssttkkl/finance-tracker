@@ -622,7 +622,7 @@ class ClientSessionOperations(
                 delta
             },
             fullRead = { force, reset, publish ->
-                ledger(readScope, null, 0L, force, reset,
+                ledger(readScope, null, 0L, force, reset, directRows = true,
                     publish = { session, generation, snapshot -> publish(session, generation, snapshot, remote?.epoch) },
                     beforeSave = { received ->
                         if (remote?.epoch != null && (received.snapshot.ledgerSeq != remote.ledgerSeq || version() != remote))
@@ -648,7 +648,7 @@ class ClientSessionOperations(
     }
 
     private suspend fun ledger(scope: LedgerReadScope, requiredRules: String?, knownMinimum: Long,
-        forceRemote: Boolean = false, resetVersionFloor: Boolean = false,
+        forceRemote: Boolean = false, resetVersionFloor: Boolean = false, directRows: Boolean = false,
         publish: (suspend (ClientStoredSession, String?, ClientStoredLedger) -> Boolean)? = null,
         beforeSave: suspend (ClientStoredLedger) -> Unit = {}): ClientLedgerRead {
         val binding = scope.scope.binding
@@ -678,7 +678,7 @@ class ClientSessionOperations(
             } else null
             val minimum = if (resetVersionFloor) revision(remoteSeq)
                 else maxOf(revision(remoteSeq), cachedSeq?.let(::revision) ?: 0L, knownMinimum)
-            val ledger = current ?: fetchAndSaveLedger(binding, workspace, generation, minimum, requiredRules,
+            val ledger = current ?: fetchAndSaveLedger(binding, workspace, generation, minimum, requiredRules, directRows = directRows,
                 beforeSave = beforeSave, publish = publish)
             requireCurrent(binding)
             ClientLedgerRead(ledger, offline = false, binding)

@@ -14,7 +14,8 @@ class CompatibleReadPageAssemblyTest {
         val workspace = WorkspaceDto(saved.workspaceId, "Fixture", Role.EDITOR)
         val binding = ClientStoredSession("synthetic-token", SessionDto(UserDto("fixture@example.invalid"),
             workspace.id, listOf(workspace)))
-        for (mode in listOf("same-sequence-epoch-changed", "offline-before-publication", "restored", "failed-publication")) {
+        for (mode in listOf("same-sequence-epoch-changed", "offline-before-publication", "restored", "failed-publication",
+            "bad-last-page", "cas-rejected")) {
             val cache = SnapshotStore(binding, saved)
             val target = if (mode == "restored") (saved.ledgerSeq.toLong() - 1).toString() else saved.ledgerSeq
             val snapshot = saved.copy(ledgerSeq = target)
@@ -35,6 +36,8 @@ class CompatibleReadPageAssemblyTest {
                     }
                     LEDGER_SNAPSHOT_PAGE_PATH -> {
                         val part = sections[pageIndex++]
+                        if (mode == "bad-last-page" && pageIndex == sections.size)
+                            return@ClientHttp ClientHttpResponse(200, "{")
                         val rows = facts.getValue(part).jsonArray
                         val next = sections.getOrNull(pageIndex)?.let { ReadPagePosition(it, 0) }
                         val page = LedgerSnapshotReadPage(workspace.id, target, snapshot.rulesVersion,
@@ -51,11 +54,12 @@ class CompatibleReadPageAssemblyTest {
                     publications++
                     assertEquals("initial", epoch)
                     if (mode == "failed-publication") throw ClientOperationFailure("local_state_unreadable")
+                    if (mode == "cas-rejected") return@fullRead false
                     cache.saveLedger(session, generation, ledger)
                 }
             }
             when (mode) {
-                "same-sequence-epoch-changed" -> {
+                "same-sequence-epoch-changed", "cas-rejected" -> {
                     assertEquals("read_snapshot_changed", assertFailsWith<ClientOperationFailure> { read() }.code)
                     assertEquals(0, cache.writes)
                     assertEquals(saved, cache.current.ledger?.snapshot)
@@ -65,6 +69,11 @@ class CompatibleReadPageAssemblyTest {
                     assertTrue(offline.offline)
                     assertEquals(saved, offline.ledger.snapshot)
                     assertEquals(0, cache.writes)
+                }
+                "bad-last-page" -> {
+                    assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> { read() }.code)
+                    assertEquals(0, cache.writes)
+                    assertEquals(saved, cache.current.ledger?.snapshot)
                 }
                 "failed-publication" -> {
                     assertEquals("local_state_unreadable", assertFailsWith<ClientOperationFailure> { read() }.code)
@@ -76,8 +85,8 @@ class CompatibleReadPageAssemblyTest {
                     assertEquals(1, cache.writes)
                 }
             }
-            assertEquals(if (mode == "restored" || mode == "failed-publication") 1 else 0, publications)
-            assertEquals(2, versionReads)
+            assertEquals(if (mode in setOf("restored", "failed-publication", "cas-rejected")) 1 else 0, publications)
+            assertEquals(if (mode == "bad-last-page") 1 else 2, versionReads)
             assertEquals(sections.size, pageIndex)
         }
     }
