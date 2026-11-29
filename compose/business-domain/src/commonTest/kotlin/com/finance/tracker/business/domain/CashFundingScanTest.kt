@@ -1,6 +1,8 @@
 package com.finance.tracker.business.domain
 
 import com.finance.tracker.business.contracts.CashSourceCoverage
+import com.finance.tracker.business.contracts.LedgerFactsDto
+import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -24,6 +26,29 @@ class CashFundingScanTest {
         assertEquals("-1", scan.rows[0].fields["amount"])
         assertEquals("e\u0301", files[0].document?.sourceNickname)
     }
+    @Test fun sequentialPreparationKeepsFirstAppearanceAndCompleteCounts() {
+        val one = file("a", "家庭", "零钱")
+        val two = file("b", "独立", "零钱")
+        val third = file("c", "家庭", "零钱")
+        val document = checkNotNull(third.document)
+        val firstRow = document.rows.single()
+        val usd = firstRow.copy(position = 2, fields = mapOf("amount" to "-1", "currency" to "USD"))
+        val files = listOf(one, two, third.copy(document = document.copy(rows = listOf(firstRow, usd))))
+        val expected = scanLocalCashFunding(files).groups
+        val ledger = LedgerSnapshotDto("a", "1", CASH_RULES_VERSION,
+            LedgerFactsDto(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(),
+                emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), "0"))
+        val preparation = LocalCashImportPreparation()
+        files.forEach(preparation::add)
+        val output = preparation.build("batch", ledger, null)
+        assertEquals(buildLocalCashImportContextFiles(files), output.files)
+        assertEquals(expected.map { it.sourceAccountRef }, output.sourceAccounts.map { it.sourceAccountRef })
+        assertEquals(listOf(listOf("CNY", "USD"), listOf("CNY")), output.sourceAccounts.map { it.currencies })
+        assertEquals(listOf(3, 1), output.sourceAccounts.map { it.rowCount })
+        assertEquals(true, output.canPreview)
+        assertFailsWith<CashFundingInputError> { preparation.add(one) }
+    }
+
     @Test fun fullAccountDigitsAreMaskedAndUnicodeSpaceMatchesNativeFundingRules() {
         val scan = scanLocalCashFunding(listOf(file("a", null, "银行卡(6222\u00a01234\t5678 9012)")))
         val label = scan.groups.single().displayName
