@@ -261,6 +261,7 @@ test('the frozen request is stored byte for byte without one large JSON encoding
     const metadata = '{"revision":9223372036854775807,"submission":{"key":"synthetic","request":"","baseRejected":false}}';
     const expected = metadata.replace('""', JSON.stringify(request));
     const stringify = JSON.stringify;
+    const transferDescriptor = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'transfer');
     const transfer = ArrayBuffer.prototype.transfer;
     let transferredBytes = 0;
     let fullEncodings = 0;
@@ -314,7 +315,8 @@ test('the frozen request is stored byte for byte without one large JSON encoding
         assert.throws(() => store.writeFrozenImportBatch('review', reviewMetadata, request, 'submission'));
         assert.equal(store.read('review') === expectedReview, true);
     } finally {
-        ArrayBuffer.prototype.transfer = transfer;
+        if (transferDescriptor) Object.defineProperty(ArrayBuffer.prototype, 'transfer', transferDescriptor);
+        else delete ArrayBuffer.prototype.transfer;
         JSON.stringify = stringify;
         try { store.close(true); } finally {
             if (previousRoot === undefined) delete process.env.FT_CLI_STATE_DIR;
