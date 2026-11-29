@@ -225,7 +225,7 @@ class CashImportTransportHttpTest(private val backend: String) {
             is JsonArray -> JsonArray(value.map(::reorder))
             is JsonPrimitive -> value
         }
-        val original = " \n" + reorder(input).toString().replace(note, "\\u5408成 \\/ \\ud83d\\ude00") + "\t "
+        val original = " \n".repeat(48 * 1024) + reorder(input).toString().replace(note, "\\u5408成 \\/ \\ud83d\\ude00") + "\t "
         val key = "async-raw-validated-body"
         testApplication {
             application { financeModule(db, clock = clock, runCashImportWorker = false) }

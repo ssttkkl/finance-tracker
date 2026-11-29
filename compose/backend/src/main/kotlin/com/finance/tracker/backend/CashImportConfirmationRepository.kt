@@ -16,7 +16,7 @@ internal class CashImportConfirmationMissing : RuntimeException("import_confirma
 internal class CashImportClaim(val identity: CashImportOperationKey, val generation: Long)
 internal class CashImportReceiptIdentity(val id: String, val digest: String, val kind: String)
 
-internal class CashImportConfirmationRepository(connection: Connection, private val sqlite: Boolean) {
+internal class CashImportConfirmationRepository(private val connection: Connection, private val sqlite: Boolean) {
     private val sql = connection.jooq(sqlite)
     private val jobs = CASH_IMPORT_CONFIRMATIONS
 
@@ -47,11 +47,34 @@ internal class CashImportConfirmationRepository(connection: Connection, private 
     }
 
     fun insert(id: CashImportOperationKey, grant: CashImportExecutionGrant, digest: String,
-        base: String, rules: String, payload: String, now: Long) {
+        base: String, rules: String, payload: CashImportWriteSetUpload, now: Long) {
+        if (!sqlite) {
+            connection.prepareStatement(
+                """
+                INSERT INTO cash_import_confirmations (
+                    workspace_id, user_id, operation_key, authorization_session_id, request_digest,
+                    base_ledger_seq, rules_version, state, payload, accepted_at_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'accepted', convert_from(?, 'UTF8'), ?)
+                ON CONFLICT (workspace_id, user_id, operation_key) DO NOTHING
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setString(1, id.workspace)
+                statement.setString(2, id.user)
+                statement.setString(3, id.key)
+                statement.setString(4, grant.sessionId)
+                statement.setString(5, digest)
+                statement.setString(6, base)
+                statement.setString(7, rules)
+                statement.setBinaryStream(8, payload.openUtf8(), payload.utf8Size)
+                statement.setLong(9, now)
+                statement.executeUpdate()
+            }
+            return
+        }
         sql.insertInto(jobs).set(jobs.WORKSPACE_ID, id.workspace).set(jobs.USER_ID, id.user).set(jobs.OPERATION_KEY, id.key)
             .set(jobs.AUTHORIZATION_SESSION_ID, grant.sessionId).set(jobs.REQUEST_DIGEST, digest)
             .set(jobs.BASE_LEDGER_SEQ, base).set(jobs.RULES_VERSION, rules).set(jobs.STATE, "accepted")
-            .set(jobs.PAYLOAD, payload).set(jobs.ACCEPTED_AT_MS, now)
+            .set(jobs.PAYLOAD, payload.validatedText).set(jobs.ACCEPTED_AT_MS, now)
             .onConflict(jobs.WORKSPACE_ID, jobs.USER_ID, jobs.OPERATION_KEY).doNothing().execute()
     }
 

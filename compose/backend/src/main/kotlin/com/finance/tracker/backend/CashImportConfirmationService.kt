@@ -5,7 +5,6 @@ import com.finance.tracker.business.contracts.CashImportConfirmationRejection
 import com.finance.tracker.business.contracts.CashImportConfirmationStatus
 import java.sql.Connection
 import java.time.Instant
-import kotlinx.serialization.json.JsonPrimitive
 
 internal class CashImportConfirmationService(
     private val database: Database,
@@ -30,7 +29,7 @@ internal class CashImportConfirmationService(
     }
 
     fun accept(token: String?, workspace: String, key: String, input: CashImportWriteSetUpload): CashImportConfirmation {
-        val digest = cashWriteSetRequestBody(input.payload, canonicalTree = false).digest
+        val digest = input.requestDigest
         fun replay(c: Connection, id: CashImportOperationKey): CashImportConfirmation? {
             val repo = repository(c)
             repo.receipt(id)?.let { existing ->
@@ -54,18 +53,16 @@ internal class CashImportConfirmationService(
             replayed
         }?.let { return it }
 
-        fun text(field: String, limit: Int) = (input.payload[field] as? JsonPrimitive)
-            ?.takeIf { it.isString && it.content.length in 1..limit }?.content
+        fun text(value: String?, field: String, limit: Int) = value?.takeIf { it.length in 1..limit }
             ?: throw CashWriteSetSubmissionFailure("write_set_payload_invalid", listOf(field))
-        val base = text("base_ledger_seq", 24)
-        val rules = text("rules_version", 128)
-        val stored = input.validatedText
+        val base = text(input.baseLedgerSeq, "base_ledger_seq", 24)
+        val rules = text(input.rulesVersion, "rules_version", 128)
         return database.writeNonblocking(lockTimeoutMillis = 250) { c ->
             val grant = reads.importGrant(c, token, workspace)
             val id = CashImportOperationKey(workspace, grant.user, key)
             reads.requireCashImportMembership(c, grant.user, workspace, shared = true)
             replay(c, id)?.let { return@writeNonblocking it }
-            repository(c).insert(id, grant, digest, base, rules, stored, nowMillis())
+            repository(c).insert(id, grant, digest, base, rules, input, nowMillis())
             checkNotNull(replay(c, id))
         }
     }
