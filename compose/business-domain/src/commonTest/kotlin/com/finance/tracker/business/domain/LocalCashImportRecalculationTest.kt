@@ -2,6 +2,7 @@ package com.finance.tracker.business.domain
 
 import com.finance.tracker.business.contracts.CashSourceBindingWriteDto
 import com.finance.tracker.business.contracts.ExistingCashWriteReferenceDto
+import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import kotlinx.serialization.json.*
 import kotlin.test.*
 import kotlin.time.Instant
