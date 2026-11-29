@@ -136,7 +136,7 @@ test('section publication reuses verified ciphertext and preserves the last comm
         facts.join(',') + '}},"synced_at":"time"}}');
     const positionPage = slot + '.snapshot.position-first';
     store.writeCashPositionPage(positionPage, 'derived from a');
-    store.writeCashPositionPage(positionPage, 'x'.repeat(1024 * 1024));
+    store.writeCashPositionPage(positionPage, 'x'.repeat(1024 * 1024 + 1));
     store.checkpoint();
     assert.equal(store.publishLedgerSections(slot, 'wrong', next, update), false);
     assert.throws(() => store.publishLedgerSections(slot, 'a', next, update.map(s =>
