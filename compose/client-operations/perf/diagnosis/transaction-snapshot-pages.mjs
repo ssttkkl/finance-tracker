@@ -170,9 +170,9 @@ try {
     }
 
     sql(readFileSync(new URL('transaction-snapshot-seed.sql', import.meta.url), 'utf8'), '-v', 'token_digest=' + digest(token));
-    const seedFacts = sql('select count(*), min(id), max(id), count(pg_column_compression(source_payload)) from cash_transactions')
+    const seedFacts = sql('select count(*), min(id), max(id), count(pg_column_compression(source_payload)), count(*) filter(where record_id <> id::text) from cash_transactions')
         .split('|').map(Number);
-    assert.deepEqual(seedFacts, [transactionCount, 1, transactionCount, 0]);
+    assert.deepEqual(seedFacts, [transactionCount, 1, transactionCount, 0, 0]);
     report.seed.database = sql('show server_version');
     const serviceWindows = openSerialRssWindows(() => memory.start());
     let flow;
