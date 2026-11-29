@@ -1,0 +1,56 @@
+        evidence.preparationContent = preparationContent;
+        const oldHost = await import(pathToFileURL(process.env.FT_PREPARATION_ORIGINAL_HOST));
+        const shaText = bytes => createHash('sha256').update(bytes).digest('hex');
+        function readCapture(view) {
+            process.env.FT_CLI_STATE_DIR = primaryState;
+            process.env.FT_CLI_STORAGE_KEY = cliEnv.FT_CLI_STORAGE_KEY;
+            const db = oldHost.openStore(cliEnv.FT_CLI_SERVER, false);
+            try {
+                assert(!db.error);
+                const auth = JSON.parse(db.read('session'));
+                const slot = db.workspaceSlot(auth.token, auth.session.user.email, workspace) + '.import.' + view.batch_id;
+                const parent = JSON.parse(db.read(slot));
+                assert.equal(parent.files.length, view.files.length);
+                return parent.files.map(({ ref, storageId }, index) => {
+                    assert.equal(view.files[index].ref, ref);
+                    const text = db.read(slot + '.file.' + storageId);
+                    const file = JSON.parse(text);
+                    assert.equal(file.clientFileRef, ref);
+                    assert.equal(file.filename, view.files[index].name);
+                    const manifestFile = manifest.files.find(item => item.file === file.filename);
+                    assert.equal(file.digest, manifestFile.sha256);
+                    if (file.version === 1) {
+                        assert.equal(file.status, 'parsed');
+                        assert.equal(file.errorCode, null);
+                        const source = Buffer.from(file.bytes, 'base64');
+                        assert.equal(file.size, source.length);
+                        assert.equal(shaText(source), manifestFile.sha256);
+                        assert.ok(Number.isInteger(file.document.observed_count) && file.document.observed_count > 0);
+                    } else {
+                        assert.equal(file.version, 2);
+                        assert.equal(file.bytes, null);
+                        assert.equal(file.document, null);
+                    }
+                    const refToken = '"clientFileRef":' + JSON.stringify(ref);
+                    assert.equal(text.split(refToken).length, 2);
+                    return { version: file.version, status: file.status, code: file.errorCode, name: file.filename,
+                        hash: shaText(text.replace(refToken, '"clientFileRef":"@file"')) };
+                });
+            } finally {
+                if (!db.error) db.close(false);
+                delete process.env.FT_CLI_STATE_DIR;
+                delete process.env.FT_CLI_STORAGE_KEY;
+            }
+        }
+
+        evidence.captureContent = readCapture(prepared);
+        assert.equal(evidence.captureContent.length, 19);
+        assert.ok(evidence.captureContent.every(file => file.version === 1));
+        const missingPassword = (await run(['import', 'prepare', join(fixture, encryptedFiles[0]), ...scope], { flow: 'prepare-password' })).value;
+        assert.equal(missingPassword.files[0].code, 'password_required');
+        evidence.failureCapture = readCapture(missingPassword);
+        const beforeUnauthorized = observed.length;
+        await assert.rejects(run(['import', 'prepare', join(fixture, encryptedFiles[0]), '--workspace', randomUUID()],
+            { flow: 'prepare-wrong-workspace' }), /: workspace_conflict$/);
+        assert.equal(observed.slice(beforeUnauthorized).filter(item => item.method === 'POST').length, 0);
+        evidence.wrongWorkspaceRejected = true;
