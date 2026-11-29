@@ -26,9 +26,12 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         if (observePayload && route === 'submit') observePayloadShape(incoming, route, observePayload);
         let tracker;
         let window;
+        let finishResidency;
         const finishRssWindow = () => {
             try {
-                return window?.close();
+                const peak = window?.close();
+                finishResidency?.();
+                return peak;
             } catch (error) {
                 flow.errors.push(error.message);
             }
@@ -37,6 +40,7 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
             flow.started += 1;
             try {
                 window = flow.beginRss?.();
+                finishResidency = flow.observeResidency?.(flow.started, route, page);
                 tracker = observeProxyRequest(incoming, { flow: flow.id, route, page,
                     checkpointPage: flow.checkpointPage && route === 'snapshotPage' && !!page });
             } catch (error) {
@@ -71,8 +75,9 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
             }
             if (tracker) {
                 let rss;
+                const report = tracker.response(response);
                 if (window) response.once('end', () => { rss = finishRssWindow(); });
-                flow.pending.push(tracker.response(response).then(row => ({
+                flow.pending.push(report.then(row => ({
                     ...row, concurrent: flow.concurrent, ...(rss ? { ...rss, isolated: true, prewarmed: true } : {}),
                 })).catch(error => {
                     finishRssWindow();

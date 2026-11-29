@@ -1,5 +1,6 @@
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, rmdirSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { sampleServiceResidency } from './service-residency.mjs';
 
 export const serviceMemoryMethod = 'linux-cgroup-v2-memory-peak';
 
@@ -44,6 +45,9 @@ export function createServiceMemory(parent, label) {
                 closeSync(fd);
                 throw error;
             }
+        },
+        sampleResidency() {
+            return sampleServiceResidency(group);
         },
         remove() {
             if (readFileSync(membership, 'utf8').trim()) throw new Error('Benchmark cgroup still has live processes');
