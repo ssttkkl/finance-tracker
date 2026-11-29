@@ -7,8 +7,17 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.http.content.ByteArrayContent
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
 import io.ktor.server.testing.*
 import java.io.ByteArrayOutputStream
+import java.lang.management.ManagementFactory
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse as JavaHttpResponse
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -18,6 +27,7 @@ import java.util.concurrent.Executors
 import java.util.zip.GZIPOutputStream
 import kotlin.test.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
 import org.junit.runner.RunWith
@@ -255,6 +265,174 @@ class CashImportTransportHttpTest(private val backend: String) {
             assertEquals(committed.receiptId, Json.parseToJsonElement(replay.bodyAsText()).jsonObject["receipt_id"]?.jsonPrimitive?.content)
             assertEquals(base + 1, sequence(db, ws))
             assertEquals(note, db.read { LedgerSnapshotRepository(it, ws, db.sqlite).facts().cashTransactions.single().note })
+        }
+    }
+
+    @Test fun postgresFrozenByteRangeDigestKeepsOriginalSpellingAndRecoveryInNetty() = authenticated { db, ws, account, token ->
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        val base = sequence(db, ws)
+        val report = System.getenv("FT_PERF_WRITE_SET_BYTE_RANGE_REPORT")
+        val rows = if (report == null) 17 else 1_200
+        val generated = manyChanges(account, rows)
+        val evidence = buildJsonObject {
+            put("description", "Synthetic source text 😀".repeat(20))
+            put("nested", JsonArray((1..12).map { index ->
+                buildJsonObject { put("z", index); put("a", "Synthetic / $index") }
+            }))
+        }
+        fun target(ref: String) = CashWriteVersionedReferenceDto(NewCashWriteReferenceDto(ref), null)
+        val relations = (0 until rows / 8).map { index ->
+            val primary = generated.transactions[index * 8]
+            val secondary = generated.transactions[index * 8 + 1]
+            CashRelationWriteDto(target("byte-range-relation-$index"), "payment_mirror",
+                primary.target, secondary.target, primary.components.single().reference, secondary.components.single().reference,
+                primary.target, primary.components.single().reference, "expense", "mirror", "confirmed", true,
+                "byte-range-group-$index", "user", evidence, "0", "", "", emptyList())
+        }
+        val input = generated.copy(
+            transactions = generated.transactions.map { it.copy(values = it.values.copy(sourcePayload = evidence)) },
+            relations = relations,
+            relationGroups = relations.map { CashRelationWriteGroupDto(listOf(it.target.reference)) },
+            sourceBindings = generated.transactions.flatMapIndexed { index, transaction ->
+                (0..2).map { alias ->
+                    CashSourceBindingWriteDto(target("byte-range-binding-$index-$alias"), transaction.target.reference,
+                        "ccb_debit", "file_local", "byte-range-file", "file_occurrence", "byte-range-$index-$alias",
+                        "file_local", null, "source-coverage-v1", evidence)
+                }
+            })
+        val text = json.encodeToString(CashWriteSetRequestDto(base.toString(), CASH_RULES_VERSION, input))
+        val raw = text.encodeToByteArray()
+        val small = json.encodeToString(CashWriteSetRequestDto(base.toString(), CASH_RULES_VERSION, changes(account)))
+        val server = embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+            financeModule(db, clock = clock, runCashImportWorker = false)
+        }.start(wait = false)
+        try {
+            val port = runBlocking { server.engine.resolvedConnectors().single().port }
+            HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build().use { client ->
+                fun submit(key: String, data: ByteArray, compressed: Boolean = false): JavaHttpResponse<String> {
+                    val request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/v1/cash-import/write-set?workspace_id=$ws"))
+                        .header("Authorization", "Bearer $token").header("Idempotency-Key", key).header("Content-Type", "application/json")
+                    if (compressed) request.header("Content-Encoding", "gzip")
+                    return client.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(data)).build(), JavaHttpResponse.BodyHandlers.ofString())
+                }
+                val service = CashImportConfirmationService(db, CashImportWriteSetSubmissionService(db, now = clock), clock)
+                val warm = "digest-warm"
+                assertEquals(202, submit(warm, small.encodeToByteArray()).statusCode())
+                assertEquals(CashImportConfirmationStatus.CANCELLED, service.cancel(token, ws, warm).status)
+                val key = "byte-range-array"
+                if (report != null) for (index in 1..2) {
+                    assertEquals(202, submit("byte-range-warm-" + index, small.encodeToByteArray()).statusCode())
+                    assertEquals(CashImportConfirmationStatus.CANCELLED,
+                        service.cancel(token, ws, "byte-range-warm-" + index).status)
+                }
+                val action = { submit(key, raw).statusCode() }
+                if (report != null) {
+                    val body = Files.createTempFile("ft-byte-range-synthetic-", ".json")
+                    val measured = try {
+                        Files.write(body, raw)
+                        measureFrozenByteRangeRequest {
+                            val curl = ProcessBuilder("curl", "--silent", "--show-error", "--max-time", "20",
+                                "--output", "/dev/null", "--write-out", "%{http_code}", "--header", "Authorization: Bearer $token",
+                                "--header", "Idempotency-Key: $key", "--header", "Content-Type: application/json",
+                                "--data-binary", "@$body", "http://127.0.0.1:$port/api/v1/cash-import/write-set?workspace_id=$ws")
+                                .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+                            val status = curl.inputStream.bufferedReader().use { it.readText().trim().toIntOrNull() }
+                            check(curl.waitFor() == 0)
+                            checkNotNull(status)
+                        }
+                    } finally {
+                        Files.deleteIfExists(body)
+                    }
+                    assertEquals(202, measured.getValue("status").jsonPrimitive.int)
+                    var phases: JsonObject? = null
+                    CashImportProtocol.digestTimingObserver = { t, matched ->
+                        phases = buildJsonObject {
+                            put("candidateMatched", matched)
+                            put("prescanNs", t.prescanNanos); put("boundaryRescanNs", t.rescanNanos)
+                            put("utf8Ns", t.utf8Nanos); put("domNs", t.rowDomNanos); put("digestNs", t.digestNanos)
+                            put("boundedRows", t.rows); put("maximumRowBytes", t.maximumRowBytes)
+                        }
+                    }
+                    try {
+                        assertEquals(202, submit(key, raw).statusCode())
+                    } finally {
+                        CashImportProtocol.digestTimingObserver = null
+                    }
+                    val stage = checkNotNull(phases)
+                    val isCandidate = System.getenv("FT_PERF_WRITE_SET_BYTE_RANGES") == "1"
+                    assertEquals(isCandidate, stage.getValue("candidateMatched").jsonPrimitive.boolean)
+                    Files.writeString(Path.of(report), JsonObject(measured + ("requestBytes" to JsonPrimitive(raw.size)) +
+                        ("arrayTransactions" to JsonPrimitive(rows)) + ("arrayBindings" to JsonPrimitive(input.sourceBindings.size)) +
+                        ("arrayRelations" to JsonPrimitive(input.relations.size)) + ("phasesOnReplay" to stage)).toString())
+                } else {
+                    assertEquals(202, action())
+                }
+                val alternate = (" \r\n" + text + "\t ").encodeToByteArray()
+                assertEquals(202, submit(key, gzip(alternate), compressed = true).statusCode())
+                assertEquals(409, submit(key, small.encodeToByteArray()).statusCode())
+                val unpaired = small.replace("\"issue_resolutions\":[]", """"issue_resolutions":[{"note":"\uD800"}]""")
+                val broken = unpaired.replace("\"entry_split_choices\":[]", """"entry_split_choices":[{"late":[1 2]}]""")
+                assertEquals(400, submit("byte-range-late-invalid", broken.encodeToByteArray()).statusCode())
+                assertEquals(422, submit("byte-range-canonical-invalid", unpaired.encodeToByteArray()).statusCode())
+                assertEquals(400, submit("byte-range-utf8-invalid", byteArrayOf(0x80.toByte())).statusCode())
+                for (invalid in listOf("byte-range-late-invalid", "byte-range-canonical-invalid", "byte-range-utf8-invalid"))
+                    assertFailsWith<CashImportConfirmationMissing> { service.status(token, ws, invalid) }
+                val queued = db.read { c ->
+                    val jobs = CASH_IMPORT_CONFIRMATIONS
+                    c.jooq(db.sqlite).select(jobs.PAYLOAD, jobs.REQUEST_DIGEST).from(jobs)
+                        .where(jobs.WORKSPACE_ID.eq(ws).and(jobs.OPERATION_KEY.eq(key))).fetchSingle()
+                }
+                assertContentEquals(raw, queued.value1()!!.encodeToByteArray())
+                assertEquals(CashImportProtocol.writeSetInputComplete(raw).requestDigest, queued.value2())
+                assertEquals(CashImportConfirmationStatus.CANCELLED, service.cancel(token, ws, key).status)
+                assertEquals(base, sequence(db, ws))
+
+                val original = "byte-range-original"
+                assertEquals(202, submit(original, small.encodeToByteArray()).statusCode())
+                service.workOnce()
+                val committed = service.status(token, ws, original)
+                assertEquals(CashImportConfirmationStatus.COMMITTED, committed.status)
+                val replay = submit(original, gzip(small.encodeToByteArray()), compressed = true)
+                assertEquals(200, replay.statusCode())
+                assertEquals(committed.receiptId, Json.parseToJsonElement(replay.body()).jsonObject.getValue("receipt_id").jsonPrimitive.content)
+                db.read { c ->
+                    val ledger = LedgerSnapshotRepository(c, ws, db.sqlite).facts()
+                    assertEquals("CNY", ledger.cashTransactions.single().currency)
+                    val receipts = CASH_MUTATION_RECEIPTS
+                    assertEquals(listOf(committed.receiptId), c.jooq(db.sqlite).select(receipts.ID).from(receipts)
+                        .where(receipts.WORKSPACE_ID.eq(ws)).fetch(receipts.ID))
+                }
+                assertEquals(base + 1, sequence(db, ws))
+            }
+        } finally {
+            server.stop(100, 1000)
+        }
+    }
+
+    private fun measureFrozenByteRangeRequest(action: () -> Int): JsonObject {
+        fun rss() = Files.readAllLines(Path.of("/proc/self/status")).first {
+            it.startsWith("VmRSS:")
+        }.trim().split(Regex("\\s+"))[1].toLong() * 1024
+        val threads = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        val before = rss()
+        val peak = AtomicLong(before)
+        val sampler = Executors.newSingleThreadScheduledExecutor()
+        val watcher = sampler.scheduleWithFixedDelay({ peak.accumulateAndGet(rss(), ::maxOf) }, 0, 5, TimeUnit.MILLISECONDS)
+        val allocated = threads.totalThreadAllocatedBytes
+        val start = System.nanoTime()
+        try {
+            val status = action()
+            val elapsed = System.nanoTime() - start
+            val delta = threads.totalThreadAllocatedBytes - allocated
+            val after = rss()
+            return buildJsonObject {
+                put("status", status); put("elapsedNs", elapsed); put("threadAllocatedBytes", delta)
+                put("rssStartBytes", before); put("rssEndBytes", after); put("rssSamplePeakBytes", maxOf(peak.get(), after))
+                put("sampleIntervalMs", 5)
+            }
+        } finally {
+            watcher.cancel(true)
+            sampler.shutdownNow()
         }
     }
 

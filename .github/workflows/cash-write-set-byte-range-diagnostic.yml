@@ -1,0 +1,88 @@
+name: Cash write-set byte-range digest diagnostic
+
+on:
+  push:
+    branches: [perf/diagnose-write-set-byte-ranges]
+
+permissions:
+  contents: read
+
+jobs:
+  byte-range-digest:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_byte_range_digest_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_byte_range_digest_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_byte_range_digest_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Verify grammar, canonical bytes, original body, and original receipt
+        env:
+          FT_PERF_WRITE_SET_BYTE_RANGES: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/cash-write-set-byte-range"
+          mkdir -p "$report"
+          git rev-parse HEAD > "$report/source.txt"
+          lscpu | sed -n '/^Model name:/p' > "$report/cpu.txt"
+          cd compose
+          result=0
+          ./gradlew --no-configuration-cache --max-workers=2 :backend:jar :backend:test \
+            --tests '*CashWriteSetJsonInputTest.*' \
+            --tests '*CashImportTransportHttpTest.*[postgres]' \
+            --tests '*SharedPythonJsonTextParityTest.*' || result=$?
+          python3 - "$report/contracts.json" <<'PY'
+          import glob, json, sys, xml.etree.ElementTree as ET
+          cases = [{
+              "name": x.get("name"),
+              "outcome": "failure" if x.find("failure") is not None else "skipped" if x.find("skipped") is not None else "success",
+          } for path in glob.glob("backend/build/test-results/test/TEST-*.xml") for x in ET.parse(path).iter("testcase")]
+          with open(sys.argv[1], "w") as evidence:
+              json.dump(cases, evidence, indent=2)
+          for required in ("frozenByteRangesMatchCanonicalTokensAndOriginalInput",
+                           "frozenByteRangesDeclineSpeculationAndKeepAbsoluteDepth",
+                           "postgresFrozenByteRangeDigestKeepsOriginalSpellingAndRecoveryInNetty"):
+              assert any(required in x["name"] and x["outcome"] == "success" for x in cases)
+          PY
+          test "$result" = 0
+          sha256sum backend/build/libs/*.jar | cut -d' ' -f1 > "$report/backend-sha256.txt"
+      - name: Compare Netty acceptance against PostgreSQL in fresh test JVMs
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/cash-write-set-byte-range"
+          cd compose
+          for arm in full-first sliced-first sliced-second full-second; do
+            case "$arm" in
+              full-*) export FT_PERF_WRITE_SET_BYTE_RANGES=0 ;;
+              sliced-*) export FT_PERF_WRITE_SET_BYTE_RANGES=1 ;;
+            esac
+            export FT_PERF_WRITE_SET_BYTE_RANGE_REPORT="$report/$arm.json"
+            ./gradlew --no-configuration-cache --max-workers=2 :backend:cleanTest :backend:test \
+              --tests '*postgresFrozenByteRangeDigestKeepsOriginalSpellingAndRecoveryInNetty[postgres]'
+            test -s "$FT_PERF_WRITE_SET_BYTE_RANGE_REPORT"
+          done
+      - name: Save scalar evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cash-write-set-byte-range
+          path: ${{ runner.temp }}/cash-write-set-byte-range

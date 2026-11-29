@@ -177,4 +177,54 @@ class CashWriteSetJsonInputTest {
         }
         assertFalse(validated)
     }
+
+    @Test fun frozenByteRangesMatchCanonicalTokensAndOriginalInput() {
+        val plain = frozenEmpty()
+        val raw = plain.replace("\"transactions\":[]", """"transactions":[{"\uE000":-0,"\uD83D\uDE00":1e9999,"open":{"n":9007199254740993,"escaped":"\"\\","emoji":"界😀"}},{}]""")
+            .replace("\"entries\":[]", """"entries":[{"values":[true,null,false,1e+02,-0.0100]}]""")
+            .encodeToByteArray()
+        val reference = java.io.ByteArrayOutputStream()
+        val candidate = java.io.ByteArrayOutputStream()
+        fun capture(out: java.io.ByteArrayOutputStream) = CashWriteSetCanonicalDigest(CashImportProtocol.MAX_PLAN_INPUT_BYTES) { part ->
+            while (part.hasRemaining()) out.write(part.get().toInt())
+        }
+        val whole = capture(reference)
+        appendCanonicalCashWriteSetValue(exactCashWriteSetJson(raw.decodeToString()), whole, 0)
+        val expectedDigest = whole.finish()
+        val timings = CashWriteSetByteRangeTimings()
+        val parsed = assertNotNull(cashWriteSetByteRanges(raw, timings, capture(candidate)))
+        assertContentEquals(reference.toByteArray(), candidate.toByteArray())
+        assertContentEquals(raw, parsed.openUtf8().readBytes())
+        assertEquals(expectedDigest, parsed.requestDigest)
+        assertEquals("2", parsed.baseLedgerSeq)
+        assertEquals("cash-rules-v1", parsed.rulesVersion)
+        assertEquals(3, timings.rows)
+    }
+
+    @Test fun frozenByteRangesDeclineSpeculationAndKeepAbsoluteDepth() {
+        val plain = frozenEmpty()
+        fun input(row: String) = plain.replace("\"transactions\":[]", "\"transactions\":[" + row + "]")
+        fun nested(depth: Int) = """{"x":""" + "[".repeat(depth) + "0" + "]".repeat(depth) + "}"
+        assertNotNull(cashWriteSetByteRanges(input(nested(124)).encodeToByteArray()))
+        assertNull(cashWriteSetByteRanges(input(nested(125)).encodeToByteArray()))
+        assertFailsWith<CashImportProtocolError> { CashImportProtocol.writeSetInputComplete(input(nested(125)).encodeToByteArray()) }
+
+        val cases = listOf(
+            input("""{"x":[1 2]}"""), input("""{"a":1,"\u0061":2}"""), input("""{"a":NaN}"""),
+            input("""{"a":"\uD800"}"""), input("{\"a\":\"" + "w".repeat(256 * 1024) + "\"}"),
+            plain.replace("\"issues\":[]", "\"future\":[]"), " " + plain, plain + " ", plain.dropLast(1),
+            plain.replace("[],\"deleted_transactions\"", "[]\"deleted_transactions\""),
+        )
+        for (text in cases) assertNull(cashWriteSetByteRanges(text.encodeToByteArray()))
+        val laterBrokenUtf8 = input("""{"a":"\uD800"}""")
+            .replace("\"entry_split_choices\":[]", """"entry_split_choices":[{"late":"Z"}]""").encodeToByteArray()
+        laterBrokenUtf8[laterBrokenUtf8.lastIndexOf('Z'.code.toByte())] = 0x80.toByte()
+        assertNull(cashWriteSetByteRanges(laterBrokenUtf8))
+        assertFailsWith<CashImportProtocolError> { CashImportProtocol.writeSetInputComplete(laterBrokenUtf8) }
+        assertFailsWith<CashWriteSetSubmissionFailure> { CashImportProtocol.writeSetInputComplete(input("""{"x":"\uD800"}""").encodeToByteArray()) }
+    }
+
+    private fun frozenEmpty(): String = com.finance.tracker.business.domain.cashWriteSetJson.encodeToString(
+        com.finance.tracker.business.contracts.CashWriteSetRequestDto("2", "cash-rules-v1",
+            com.finance.tracker.business.contracts.CashWriteSetDto()))
 }

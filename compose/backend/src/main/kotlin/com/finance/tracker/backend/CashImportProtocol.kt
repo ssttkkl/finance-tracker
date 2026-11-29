@@ -48,12 +48,33 @@ internal object CashImportProtocol {
         strictCashJsonRequest(pythonJsonText(bytes)).value as? JsonObject ?: fail()
     } catch (_: CategoryFailure) { fail() }
 
-    fun writeSetInput(bytes: ByteArray): CashImportWriteSetUpload = try {
+    @Volatile internal var digestTimingObserver: ((CashWriteSetByteRangeTimings, Boolean) -> Unit)? = null
+
+    fun writeSetInput(bytes: ByteArray): CashImportWriteSetUpload {
+        val observe = digestTimingObserver
+        val timings = observe?.let { CashWriteSetByteRangeTimings() }
+        if (System.getenv("FT_PERF_WRITE_SET_BYTE_RANGES") == "1") {
+            val candidate = cashWriteSetByteRanges(bytes, timings)
+            if (candidate != null) {
+                if (timings != null) observe?.invoke(timings, true)
+                return candidate
+            }
+        }
+        return writeSetInputComplete(bytes, timings).also { if (timings != null) observe?.invoke(timings, false) }
+    }
+
+    internal fun writeSetInputComplete(bytes: ByteArray, timings: CashWriteSetByteRangeTimings? = null): CashImportWriteSetUpload = try {
+        val start = if (timings == null) 0L else System.nanoTime()
         val decoded = strictCharacters(bytes)
+        if (timings != null) timings.utf8Nanos = System.nanoTime() - start
+        val parsed = if (timings == null) 0L else System.nanoTime()
         val body = exactCashWriteSetJson(decoded) as? JsonObject ?: fail()
+        if (timings != null) timings.rowDomNanos = System.nanoTime() - parsed
+        val canonical = if (timings == null) 0L else System.nanoTime()
+        val digest = cashWriteSetRequestBody(body, canonicalTree = false).digest
+        if (timings != null) timings.digestNanos = System.nanoTime() - canonical
         fun text(field: String) = (body[field] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        CashImportWriteSetUpload(bytes, cashWriteSetRequestBody(body, canonicalTree = false).digest,
-            text("base_ledger_seq"), text("rules_version"))
+        CashImportWriteSetUpload(bytes, digest, text("base_ledger_seq"), text("rules_version"))
     } catch (_: CategoryFailure) { fail() }
 
     fun commitInput(text: String): Long = commitInput(text.encodeToByteArray())
