@@ -12,6 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 const installed = resolve(process.argv[2]);
 const output = resolve(process.argv[3]);
+const previousInstall = process.argv[4] ? resolve(process.argv[4]) : null;
 const root = mkdtempSync(join(tmpdir(), 'ft-verified-ledger-change-'));
 const cli = join(installed, 'node_modules/.bin/ft');
 const { openStore } = await import(pathToFileURL(join(installed, 'node_modules/finance-tracker-cli/lib/host.mjs')));
@@ -71,7 +72,7 @@ async function start(label, database) {
         if (context.network.offline) { incoming.socket.destroy(); return; }
         const route = routes.get(new URL(incoming.url,origin).pathname) ?? 'other';
         const started = performance.now();
-        const forwarded = request(new URL(incoming.url,origin),{method:incoming.method,headers:incoming.headers}, response=>{
+        const forward = () => request(new URL(incoming.url,origin),{method:incoming.method,headers:incoming.headers}, response=>{
             outgoing.writeHead(response.statusCode,response.headers);
             let bytes=0;
             response.on('data',chunk=>{ bytes+=chunk.length; });
@@ -80,8 +81,17 @@ async function start(label, database) {
             });
             response.pipe(outgoing);
         });
-        forwarded.on('error',()=>outgoing.destroy());
-        incoming.pipe(forwarded);
+        const pipe = () => {
+            const forwarded = forward();
+            forwarded.on('error',()=>outgoing.destroy());
+            incoming.pipe(forwarded);
+        };
+        const paused = context.network.paused;
+        if (paused?.route === route) {
+            context.network.paused = null;
+            paused.arrive();
+            void paused.resume.then(pipe);
+        } else pipe();
     });
     proxy.listen(0,'127.0.0.1');
     await once(proxy,'listening');
@@ -96,7 +106,7 @@ async function run(ctx,args,label,input,allowed=null) {
     const started = performance.now();
     const env = {...process.env,FT_CLI_SERVER:ctx.server,FT_CLI_STATE_DIR:ctx.state,FT_CLI_STORAGE_KEY:key};
     const result = await new Promise((resolve,reject)=>{
-        const child=execFile('/usr/bin/time',['-f','%M','-o',measurementFile,cli,...args,'--json'],
+        const child=execFile('/usr/bin/time',['-f','%M','-o',measurementFile,ctx.cli ?? cli,...args,'--json'],
             {env,timeout:20000,maxBuffer:2*1024*1024},(error,stdout)=>{
                 let value;
                 try { value=JSON.parse(stdout); } catch { reject(new Error(label+':nonjson_output')); return; }
@@ -284,7 +294,59 @@ async function restoredVersionAndRevocation(ctx) {
     save();
 }
 
-try {
+async function concurrentRefresh(ctx, expectBlocked) {
+    const label = expectBlocked ? 'previous-network-lock' : 'released-network-lock';
+    const old = cacheMetrics(ctx);
+    let arrive, release, peer;
+    const arrived = new Promise(resolve => { arrive = resolve; });
+    const resume = new Promise(resolve => { release = resolve; });
+    const timeout = (ms, value) => sleep(ms, value, {ref:false});
+    ctx.network.paused = { route:'changes', arrive, resume };
+    const first = run(ctx, defaultArgs, label+'-delayed', undefined, 'read_snapshot_changed');
+    const started = performance.now();
+    try {
+        const atPatch = await Promise.race([arrived.then(()=>true), first.then(()=>false), timeout(5000,false)]);
+        fail(atPatch,label+':did_not_reach_changes');
+        const pausedUntil = performance.now();
+        peer = run(ctx, defaultArgs, label+'-peer');
+        const completed = await Promise.race([peer, timeout(6000,null)]);
+        const peerWaitMs = performance.now()-pausedUntil;
+        fail((completed===null)===expectBlocked,label+':unexpected_peer_lock_result');
+        if (completed) fail(BigInt(completed.result.ledger_seq)>BigInt(old.seq),label+':peer_did_not_advance');
+        release();
+        const delayed = await first;
+        const winner = await peer;
+        if (!expectBlocked) fail(delayed.result.error?.code==='read_snapshot_changed',label+':stale_writer_not_rejected');
+        else fail(delayed.result.ledger_seq===winner.result.ledger_seq,label+':prior_version_not_published');
+        const authority = cacheMetrics(ctx);
+        fail(authority.seq===winner.result.ledger_seq,label+':authority_mismatch');
+        await verifyOffline(ctx,label+'-offline',winner.result);
+        data.cases.push({label,peerWaitMs,ms:performance.now()-started,peerCompletedDuringWait:completed!==null,
+            delayedError:delayed.result.error?.code??null,authority:authority.canonicalSnapshot});
+        save();
+        return {page:winner.result.page,authority:authority.canonicalSnapshot};
+    } finally {
+        ctx.network.paused = null;
+        release();
+        await first.catch(()=>{});
+        await peer?.catch(()=>{});
+    }
+}
+
+async function verifyConcurrentRefresh() {
+    const journal=await start('journal','ft_ledger_gateway_test');
+    await prepare(journal);
+    await refresh(journal,'initial',false);
+    const previous = {...journal, state:mkdtempSync(join(journal.work,'previous-')),
+        cli:join(previousInstall,'node_modules/.bin/ft')};
+    copyFileSync(join(journal.state,'client.sqlite'),join(previous.state,'client.sqlite'));
+    await ordinaryWrite(journal,'add');
+    const old = await concurrentRefresh(previous,true);
+    const current = await concurrentRefresh(journal,false);
+    fail(old.authority===current.authority && JSON.stringify(old.page)===JSON.stringify(current.page),'concurrent_oracle_mismatch');
+}
+
+async function verifyWriteRefreshes() {
     const base=await start('base','ft_ledger_gateway_base_test');
     const journal=await start('journal','ft_ledger_gateway_test');
     for (const ctx of [base,journal]) { await prepare(ctx); await refresh(ctx,'initial',false); }
@@ -301,6 +363,16 @@ try {
     await refresh(journal,'full-after-unsupported-write',false);
     data.journalAllocated = {afterOrdinaryWrites:beforeUnknown,afterUnknown:usage(journal)};
     await restoredVersionAndRevocation(journal);
+}
+
+try {
+    if (previousInstall) {
+        data.backend = 'One sealed Ktor installDist and one PostgreSQL 56 workspace';
+        data.sample = 'One identical synthetic posted ledger; previous and current installed packages, one delayed real GET each';
+        await verifyConcurrentRefresh();
+    } else {
+        await verifyWriteRefreshes();
+    }
     data.complete=true;
     save();
 } catch (error) {
