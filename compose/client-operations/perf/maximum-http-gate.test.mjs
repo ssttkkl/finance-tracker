@@ -92,3 +92,50 @@ test('smaller isolated decoded bodies cannot substantiate the same real chunk po
     assert.equal(result.ok, false);
     assert.ok(result.errors.includes('Real and isolated runs used different page positions or decoded sizes'));
 });
+
+test('committed checkpoint replays require ordered exact decoded health and keep raw red windows', () => {
+    const makeReport = isolated => {
+        const identity = {workspaceHash:'a'.repeat(64),port:20000,
+            v2:{seq:'2',epochHash:'b'.repeat(64)},v3:{seq:'3',epochHash:'c'.repeat(64)}};
+        const fences = isolated ? ['v2','original','v3','original'].map(next=>
+            ({next,workerPid:12,ktorPid:10,port:20000,ms:80})) : [];
+        const polls = isolated ? [{version:'v2',count:3},{version:'v3',count:2}] : [];
+        return {
+            fixture:{}, checks:{completed:true,controls:{recovered:true,cancelled:true}},
+            ledgerReplay:{identity,fences,polls},
+            requestReports:['cold-snapshot','refreshed-snapshot'].map((flow,index)=>{
+                const measured = {
+                    sequence:1, flow, route:'snapshotPage', status:200, serverMs:20, clientMs:22, concurrent:false,
+                    requestWireBytes:0, requestDecodedBytes:0, responseWireBytes:1024,responseDecodedBytes:2048,
+                    responseSha256:(index===0?'a':'b').repeat(64),
+                    ...(isolated ? {
+                        isolated:true,prewarmed:true,method:'linux-cgroup-v2-memory-peak',
+                        baselineServiceBytes:542_000_000,peakServiceBytes:678_723_584,
+                    } : {}),
+                };
+                return {flow,label:flow,started:1,errors:[],requests:[
+                    {...measured,...bundle(null,compatibleReadSections.snapshotPage.map(section=>chunk(section,0,0,0)))},
+                ]};
+            }),
+        };
+    };
+    const {http} = JSON.parse(readFileSync(new URL('./budgets.json', import.meta.url)));
+    const real = makeReport(false);
+    const replay = makeReport(true);
+    const exact = () => evaluateMaximumHttpGate(real,replay,http,true);
+    const initial = exact();
+    assert.equal(initial.ok,false);
+    assert.ok(initial.errors.some(error=>error.includes('peakServiceBytes 678723584 exceeds 536870912')));
+    assert.ok(!initial.errors.some(error=>error.includes('mismatched ordered decoded page identity')));
+    replay.requestReports[1].requests[0].responseSha256 = 'd'.repeat(64);
+    const corrupted = exact();
+    assert.ok(corrupted.errors.includes('refreshed-snapshot: mismatched ordered decoded page identity'));
+    assert.ok(corrupted.errors.some(error=>error.includes('peakServiceBytes 678723584 exceeds 536870912')));
+    replay.requestReports[1].requests[0].responseSha256 = 'b'.repeat(64);
+    replay.ledgerReplay.fences[3].ktorPid = 14;
+    assert.ok(exact().errors.includes('Missing same-process replay fence or worker poll evidence'));
+    replay.ledgerReplay.identity.v3.epochHash = replay.ledgerReplay.identity.v2.epochHash;
+    assert.ok(exact().errors.includes('Checkpoint scope, versions or epochs do not match'));
+    delete replay.ledgerReplay;
+    assert.ok(exact().errors.includes('Checkpoint scope, versions or epochs do not match'));
+});

@@ -9,7 +9,7 @@ import { availableParallelism, release, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as pause } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { measureCommand } from './large-measure.mjs';
 import { trackDisk } from './workspace-diagnostic/disk.mjs';
 import {
@@ -21,6 +21,7 @@ import { ordinaryLedgerCsv } from './cli-fixture.mjs';
 import { readEvents } from './gate.mjs';
 import { joinClientRequestClocks, openSerialRssWindows } from './request-observation.mjs';
 import { collectRunnerFacts } from './large-telemetry.mjs';
+import { ledgerReplayCheckpoints } from './ledger-replay-checkpoints.mjs';
 
 const perfDirectory = dirname(fileURLToPath(import.meta.url));
 const checkout = resolve(perfDirectory, '../../..');
@@ -57,7 +58,7 @@ async function sha256(path) {
 }
 
 async function listen(server, port = 0) {
-    server.listen(port, '127.0.0.1');
+    server.listen({port, host:'127.0.0.1', exclusive:true});
     await once(server, 'listening');
     return server.address().port;
 }
@@ -135,6 +136,7 @@ async function main() {
     let worker;
     let beginRequestRss;
     let proxy;
+    let checkpoints;
     const isolated = process.env.FT_PERF_ISOLATED_BACKEND === '1';
     const legacyComparison = process.env.FT_PERF_LEGACY_COMPARISON === '1';
     assert.ok(!isolated || !legacyComparison);
@@ -169,6 +171,9 @@ async function main() {
     try {
         assert.equal(psql(['-c', "select count(*) from pg_tables where schemaname = 'public'"]), '0',
             'The performance database must have an empty public schema');
+        checkpoints = ledgerReplayCheckpoints({directory:process.env.FT_PERF_REPLAY_HANDOFF,
+            adminUrl:process.env.FT_PERF_PG_ADMIN_URL,sourceUrl:process.env.FT_PERF_REPLAY_SOURCE_DATABASE,
+            replayUrl:process.env.FT_PERF_REPLAY_ALIAS_DATABASE,isolated});
         evidence.environment.postgres = psql(['-c', 'show server_version']);
         const java = process.env.JAVA_HOME ? join(process.env.JAVA_HOME, 'bin/java') : 'java';
         evidence.environment.java = tool(java, ['--version']).trim();
@@ -259,7 +264,7 @@ async function main() {
         }
         proxy = openProxy(await readFile(certPath), await readFile(keyPath), backendPort, observed, () => requestFlow,
             payloadShapes && (shape => payloadShapes.push(shape)));
-        const proxyPort = await listen(proxy);
+        const proxyPort = await listen(proxy, isolated && checkpoints ? checkpoints.checkpoint.port : 0);
         const primaryState = join(work, 'state-primary');
         const coldState = join(work, 'state-cold');
         const liveMemoryFlows = new Set((process.env.FT_PERF_LIVE_MEMORY_FLOWS ?? '').split(',').filter(Boolean));
@@ -274,13 +279,33 @@ async function main() {
             evidence.workspaceMedium = legacyComparison ? 'memory' : 'file';
             evidence.workspaceDisk = [];
         }
+        const openStore = checkpoints ? (await import(pathToFileURL(installedHost))).openStore : null;
+        const cacheValues = (state, workspace) => ({state,workspace,openStore,
+            origin:cliEnv.FT_CLI_SERVER,storageKey:cliEnv.FT_CLI_STORAGE_KEY,port:proxyPort});
+        const switchReplayDatabase = async version => {
+            assert.equal(requestFlow,undefined);
+            await closeServer(proxy);
+            await checkpoints.switchDatabase(version,worker,server,proxy,proxyPort);
+            assert.equal(await listen(proxy,proxyPort),proxyPort);
+        };
+        const proveMarker = marker => {
+            assert.match(marker.receiptId,/^[a-f0-9-]{36}$/);
+            assert.match(marker.accountId,/^[0-9]+$/);
+            assert.match(marker.workspace,/^[a-zA-Z0-9-]+$/);
+            const {receiptId,workspace,accountId} = marker;
+            assert.equal(psql(['-c',`SELECT count(*) FROM cash_mutation_receipts WHERE id='${receiptId}'
+                AND workspace_id='${workspace}' AND operation_kind='account_create'
+                AND EXISTS (SELECT 1 FROM accounts WHERE id=${accountId} AND workspace_id='${workspace}'
+                    AND name='Synthetic refresh marker')`]),'1');
+        };
         let sequence = 0;
         const run = async (args, { input, state = primaryState, flow = args[0] === 'import' ? args[1] : undefined, concurrent = false } = {}) => {
             const label = `${++sequence}-${args[0]}-${args[1]}`;
             const clocksPath = join(work, `${label}-http.jsonl`);
             if (flow) {
                 assert.equal(requestFlow, undefined);
-                requestFlow = { id: flow, concurrent, beginRss: beginRequestRss, started: 0, pending: [], errors: [] };
+                requestFlow = { id: flow, concurrent, beginRss: beginRequestRss, started: 0, pending: [], errors: [],
+                    checkpointPage: checkpoints !== null && ['cold-snapshot','refreshed-snapshot'].includes(flow) };
                 await writeFile(clocksPath, '');
             }
             const observeDisk = (!legacyComparison && flow === 'review') ||
@@ -605,15 +630,29 @@ async function main() {
         const signedIn = await run(['auth', 'login', '--email', email, '--password-stdin'], { input: testPassword, state: coldState });
         assert.equal(signedIn.value.active_workspace_id, workspace);
         assert.equal(snapshots(firstStart), 0, 'Fresh login must not seed the cash cache');
-        const listArgs = ['cash', 'list', '--limit', '20', ...scope];
-        const first = await run(listArgs, { state: coldState, flow: 'cold-snapshot' });
-        const expectedPage = readCashList(first.value, workspace, '2', false);
+        const useCheckpoint = isolated && checkpoints;
+        const readWorkspace = useCheckpoint ? checkpoints.checkpoint.workspace : workspace;
+        const readScope = ['--workspace',readWorkspace];
+        const readState = useCheckpoint ? join(work,'state-checkpoint') : coldState;
+        if (useCheckpoint) {
+            await checkpoints.stageState(readState);
+            checkpoints.cacheVersion(cacheValues(readState,readWorkspace));
+            await switchReplayDatabase('v2');
+        } else if (checkpoints) await checkpoints.capture('v2',cacheValues(readState,readWorkspace));
+
+        const listArgs = ['cash', 'list', '--limit', '20', ...readScope];
+        const beforeFirstPolls = useCheckpoint ? checkpoints.startPollCount() : null;
+        const first = await run(listArgs, { state: readState, flow: 'cold-snapshot' });
+        if (useCheckpoint) checkpoints.recordPolls('v2',beforeFirstPolls);
+        const expectedPage = readCashList(first.value, readWorkspace, '2', false);
+        const firstCache = checkpoints?.cacheVersion(cacheValues(readState,readWorkspace),useCheckpoint
+            ? checkpoints.checkpoint.v2 : {seq:'2'});
         assert.equal(snapshots(firstStart), 1);
         await record('large.cash-first', first, { ledgerSeq: '2', snapshotDownloads: 1, rows: expectedPage.length });
 
         const onlineStart = observed.length;
-        const online = await run(listArgs, { state: coldState, flow: 'revalidated' });
-        assert.deepEqual(readCashList(online.value, workspace, '2', false), expectedPage);
+        const online = await run(listArgs, { state: readState, flow: 'revalidated' });
+        assert.deepEqual(readCashList(online.value, readWorkspace, '2', false), expectedPage);
         assert.equal(online.value.synced_at, first.value.synced_at);
         assert.equal(snapshots(onlineStart), 0);
         assert.ok(observed.slice(onlineStart).some(item => item.path === '/api/v1/ledger/version' && item.status === 200));
@@ -621,23 +660,37 @@ async function main() {
 
         await closeServer(proxy);
         const offlineStart = observed.length;
-        const offline = await run(listArgs, { state: coldState });
-        assert.deepEqual(readCashList(offline.value, workspace, '2', true), expectedPage);
+        const offline = await run(listArgs, { state: readState });
+        assert.deepEqual(readCashList(offline.value, readWorkspace, '2', true), expectedPage);
         assert.equal(offline.value.synced_at, first.value.synced_at);
         assert.equal(observed.length, offlineStart);
         await record('large.cash-offline', offline, { ledgerSeq: '2', snapshotDownloads: 0, rows: expectedPage.length });
 
         await listen(proxy, proxyPort);
+        if (useCheckpoint) await switchReplayDatabase(undefined);
         const marker = 'Synthetic refresh marker';
         const change = await run(['account', 'create', '--name', marker, '--type', 'cash', '--currency', 'CNY', ...scope]);
         assert.equal(change.value.receipt.committed, true);
         assert.equal(change.value.account.name, marker);
+        const originalMarker = {workspace, receiptId:change.value.receipt.receipt_id,accountId:change.value.account.account_id};
+        if (checkpoints) proveMarker(originalMarker);
+        const appMarker = useCheckpoint ? checkpoints.checkpoint.marker : originalMarker;
+        if (useCheckpoint) {
+            await switchReplayDatabase('v3');
+            proveMarker(appMarker);
+        } else if (checkpoints) await checkpoints.capture('v3');
+        if (checkpoints) checkpoints.cacheVersion(cacheValues(readState,readWorkspace),firstCache);
+
         const refreshStart = observed.length;
-        const refresh = await run(listArgs, { state: coldState, flow: 'refreshed-snapshot' });
-        assert.deepEqual(readCashList(refresh.value, workspace, '3', false), expectedPage);
+        const beforeRefreshPolls = useCheckpoint ? checkpoints.startPollCount() : null;
+        const refresh = await run(listArgs, { state: readState, flow: 'refreshed-snapshot' });
+        if (useCheckpoint) checkpoints.recordPolls('v3',beforeRefreshPolls);
+        assert.deepEqual(readCashList(refresh.value, readWorkspace, '3', false), expectedPage);
         assert.notEqual(refresh.value.synced_at, first.value.synced_at);
-        const accountList = await run(['account', 'list', ...scope], { state: coldState });
-        const refreshed = accountList.value.accounts.find(account => account.id === change.value.account.account_id);
+        const refreshCache = checkpoints?.cacheVersion(cacheValues(readState,readWorkspace),useCheckpoint
+            ? checkpoints.checkpoint.v3 : {seq:'3'});
+        const accountList = await run(['account', 'list', ...readScope], { state: readState });
+        const refreshed = accountList.value.accounts.find(account => account.id === appMarker.accountId);
         assert.equal(refreshed?.name, marker);
         assert.deepEqual(refreshed.currencies, ['CNY']);
         assert.equal(snapshots(refreshStart), 1);
@@ -645,6 +698,8 @@ async function main() {
         await record('large.cash-refresh', refresh, {
             ledgerSeq: '3', snapshotDownloads: 1, rows: expectedPage.length, newAccount: refreshed.id,
         });
+        if (useCheckpoint) await switchReplayDatabase(undefined);
+        else if (checkpoints) checkpoints.materialize(firstCache,refreshCache,originalMarker);
         checks.completed = true;
     } catch (error) {
         checks.completed = false;
@@ -656,6 +711,7 @@ async function main() {
     } finally {
         try {
             evidence.runnerFactsAfter = collectRunnerFacts();
+            if (checkpoints) evidence.ledgerReplay = checkpoints.report();
             for (const process of processes) if (process.liveMemoryFile) {
                 try {
                     await cp(join(outputDir, process.liveMemoryFile), join(evidenceDir, process.liveMemoryFile));
@@ -665,6 +721,7 @@ async function main() {
             }
             await writeFile(evidencePath, JSON.stringify(evidence, null, 2) + '\n');
         } finally {
+            await checkpoints?.close();
             await closeServer(proxy);
             for (const service of [worker, server]) {
                 if (!service?.pid || service.exitCode !== null || service.signalCode !== null) continue;

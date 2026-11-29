@@ -1,16 +1,18 @@
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { createGunzip } from 'node:zlib';
 import { requestSequenceHeader } from './client-request-clock.mjs';
 import { readPageBundleHeader, readPageChunksHeader, readPageChunks } from './import-request-routes.mjs';
 import { startPeakRss } from './peak-rss.mjs';
 
-function countBody(message) {
+function countBody(message, hashBody = false) {
+    const digest = hashBody ? createHash('sha256') : null;
     const encoding = message.headers['content-encoding']?.trim().toLowerCase() || 'identity';
     let wireBytes = 0;
     let decodedBytes = 0;
     const decoder = encoding === 'gzip' ? createGunzip() : undefined;
     const decoded = decoder ? once(decoder, 'end') : Promise.resolve();
-    decoder?.on('data', (chunk) => { decodedBytes += chunk.length; });
+    decoder?.on('data', (chunk) => { decodedBytes += chunk.length; digest?.update(chunk); });
     decoder?.on('error', () => message.resume());
     const completed = once(message, 'end').then(() => {
         if (!message.complete || !['identity', 'gzip'].includes(encoding)) {
@@ -20,6 +22,7 @@ function countBody(message) {
         return decoded;
     }).then(() => ({
         wireBytes, decodedBytes: decoder ? decodedBytes : wireBytes,
+        ...(digest ? {sha256:digest.digest('hex')} : {}),
     }));
     // The transport still needs to report an aborted request even when counting fails.
     const aborted = new Promise((_, reject) => message.once('aborted', () => reject(new Error('HTTP body aborted'))));
@@ -28,6 +31,7 @@ function countBody(message) {
     decoded.catch(() => {});
     message.on('data', (chunk) => {
         wireBytes += chunk.length;
+        if (!decoder) digest?.update(chunk);
         if (decoder && !decoder.destroyed && !decoder.write(chunk)) {
             message.pause();
             decoder.once('drain', () => message.resume());
@@ -36,7 +40,7 @@ function countBody(message) {
     return result;
 }
 
-export function observeProxyRequest(incoming, { flow, route, page, now = () => performance.now() }) {
+export function observeProxyRequest(incoming, { flow, route, page, checkpointPage = false, now = () => performance.now() }) {
     const sequence = Number(incoming.headers[requestSequenceHeader]);
     if (!Number.isSafeInteger(sequence) || sequence <= 0) throw new Error('missing client request sequence');
     const requestBody = countBody(incoming);
@@ -45,12 +49,13 @@ export function observeProxyRequest(incoming, { flow, route, page, now = () => p
     return {
         startServerWindow() { start = now(); },
         response(response) {
-            const responseBody = countBody(response);
+            const responseBody = countBody(response, checkpointPage);
             const end = once(response, 'end').then(() => now());
             return Promise.all([requestBody, responseBody, end]).then(([sent, received, endMs]) => ({
                 sequence, flow, route, ...(page ? { page } : {}), status: response.statusCode, serverMs: endMs - start,
                 requestWireBytes: sent.wireBytes, requestDecodedBytes: sent.decodedBytes,
                 responseWireBytes: received.wireBytes, responseDecodedBytes: received.decodedBytes,
+                ...(received.sha256 ? {responseSha256:received.sha256} : {}),
                 ...(bundled ? { bundled, ...(response.statusCode === 200
                     ? { pageChunks: readPageChunks(route, response.headers[readPageChunksHeader]) } : {}) } : {}),
             }));
