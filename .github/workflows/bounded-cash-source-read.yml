@@ -1,0 +1,51 @@
+name: Bounded cash source matching diagnostic
+
+on:
+  push:
+    branches: [perf/diagnose-bounded-source-read]
+
+permissions:
+  contents: read
+
+jobs:
+  source-matching:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build and install the shared client and CLI
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/source-read-report"
+          install="$RUNNER_TEMP/source-read-installed"
+          mkdir -p "$out" "$install"
+          git rev-parse HEAD > "$out/source.txt"
+          node --version > "$out/node.txt"
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :cli:stageNpm && ./gradlew --stop)
+          archive=$(npm pack --pack-destination "$install" compose/cli/build/npm --silent)
+          sha256sum "$install/$archive" | cut -d' ' -f1 > "$out/npm-sha256.txt"
+          npm --prefix "$install" install --engine-strict --no-audit --no-fund --ignore-scripts "$install/$archive"
+      - name: Compare independent readers on identical pinned pages
+        run: |
+          set -euo pipefail
+          export FT_SOURCE_READ_ARTIFACTS="$RUNNER_TEMP/source-read-report"
+          export FT_SOURCE_READ_FT="$RUNNER_TEMP/source-read-installed/node_modules/.bin/ft"
+          node compose/client-operations/perf/diagnosis/bounded-source-read/run.mjs
+      - name: Preserve only scalar data
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bounded-source-read
+          path: ${{ runner.temp }}/source-read-report
+          if-no-files-found: error

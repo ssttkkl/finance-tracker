@@ -365,7 +365,9 @@ function fileReviewBlocks(filename) {
     const descriptor = openSync(filename, 'wx+', 0o600);
     const index = new Map();
     let offset = 0;
+    let readBytes = 0;
     return {
+        stats() { return { written: offset, read: readBytes }; },
         write(block, parts, encode) {
             if (index.has(block)) throw new Error('Cash review block must be UNIQUE');
             const positions = [];
@@ -392,6 +394,7 @@ function fileReviewBlocks(filename) {
                     const count = readSync(descriptor, payload, read, size - read, offset + read);
                     if (count === 0) throw new Error('Cash review block is incomplete');
                     read += count;
+                    readBytes += count;
                 }
                 return { part, total: positions.length, payload };
             });
@@ -440,6 +443,7 @@ function importWorksets(server, root) {
                 if (!Number.isSafeInteger(block) || block < 0) throw new Error('Invalid cash review block');
             }
             const workset = {
+                diagnosticStats() { return blocks.stats(); },
                 write(block, text) {
                     requireBlock(block);
                     if (typeof text !== 'string') throw new Error('Invalid cash review block text');

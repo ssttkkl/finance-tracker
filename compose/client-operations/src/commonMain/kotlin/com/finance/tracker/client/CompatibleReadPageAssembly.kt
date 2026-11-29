@@ -107,9 +107,10 @@ internal class ReadPageAssembly(
 
 private class ReadPageRows<T>(private val serializer: KSerializer<T>) {
     val values = mutableListOf<T>()
-    fun add(value: JsonElement) {
-        values += try { clientJson.decodeFromJsonElement(serializer, value) }
+    fun add(value: JsonElement, consume: ((Any?, JsonElement) -> Unit)? = null) {
+        val typed = try { clientJson.decodeFromJsonElement(serializer, value) }
         catch (_: SerializationException) { invalidReadPage() }
+        if (consume == null) values += typed else consume(typed, value)
     }
 
     fun stagedDecoder(): DeserializationStrategy<StagedSnapshotRows> {
@@ -124,7 +125,8 @@ private class ReadPageRows<T>(private val serializer: KSerializer<T>) {
     }
 }
 
-internal class LedgerSnapshotAssembly(private val workspace: String, private val minimumSeq: Long) {
+internal class LedgerSnapshotAssembly(private val workspace: String, private val minimumSeq: Long,
+    private val consume: ((Any?, JsonElement) -> Unit)? = null) {
     private val accounts = ReadPageRows(LedgerAccountFactDto.serializer())
     private val accountAliases = ReadPageRows(LedgerAccountAliasFactDto.serializer())
     private val mappings = ReadPageRows(LedgerStatementMappingFactDto.serializer())
@@ -147,7 +149,7 @@ internal class LedgerSnapshotAssembly(private val workspace: String, private val
         relations, relationCandidates, issues, issueCandidates, entries, members, fundingRelations,
     )).toMap()
     private val pages = ReadPageAssembly(sections) { section, value ->
-        rows.getValue(section).add(value)
+        rows.getValue(section).add(value, consume)
     }
     private var metadata: SnapshotPageMetadata? = null
     val position: ReadPagePosition? get() = pages.expected
@@ -190,8 +192,13 @@ internal class LedgerSnapshotAssembly(private val workspace: String, private val
         metadata = presented
     }
 
+    fun requireComplete() {
+        if (position != null || metadata == null) invalidReadPage()
+    }
+
     fun complete(): LedgerSnapshotDto {
-        if (position != null) invalidReadPage()
+        requireComplete()
+        check(consume == null)
         val value = metadata ?: invalidReadPage()
         val facts = LedgerFactsDto(accounts.values, accountAliases.values, mappings.values, categories.values,
             transactions.values, components.values, sourceBindings.values, emptyPages.values, relations.values,

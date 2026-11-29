@@ -952,3 +952,5 @@ internal fun statementSource(path: String, source: String?, ref: String = newRef
             file.bytes.unsafeCast<ByteArray>(), source, password)
     }
 }
+
+internal fun openDiagnosticSourceStore(): dynamic = NodeHost.openStore("http://127.0.0.1:41793", true)

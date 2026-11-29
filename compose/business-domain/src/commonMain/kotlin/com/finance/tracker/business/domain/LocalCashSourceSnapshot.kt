@@ -17,16 +17,6 @@ internal class LocalCashSourceRead(private val facts: LedgerFactsDto) {
     private val byTransaction = bindings.groupBy { it.transactionId }
     private val components = facts.cashTransactionComponents.sortedWith(compareBy({ it.cashTransactionId.toLong() },
         { it.ordinal.toLong() }, { it.id.toLong() })).groupBy { it.cashTransactionId }
-    private fun LedgerSourceBindingFactDto.key() = SourceBindingKey(sourceType, sourceScopeKind, sourceScopeKey, identityKind, identityKey)
-    private fun LedgerSourceBindingFactDto.coverage() = decodeStoredCashSourceCoverage(coverage)
-
-    private fun occurredAt(fields: Map<String, Any?>): Instant? = when (val value = fields["occurred_at"]) {
-        is Instant -> value
-        is String -> if (Regex("(?:[zZ]|[+-][0-9]{2}:?[0-9]{2})$").containsMatchIn(value))
-            runCatching { parsePythonCashTimestamp(value) }.getOrNull() else null
-        else -> null
-    }
-
     fun recordsForFile(rows: Collection<SourceOccurrence>): List<SourceRecord> {
         if (rows.isEmpty()) return emptyList()
         val keys = rows.flatMap { it.bindingSpecs }.toSet()
@@ -54,34 +44,7 @@ internal class LocalCashSourceRead(private val facts: LedgerFactsDto) {
             offset += 250
         }
         return selected.values.map { tx ->
-            val aliases = byTransaction[tx.id].orEmpty()
-            aliases.forEach { it.coverage() } // The repository decodes every selected binding, even unverified aliases.
-            val scopes = aliases.filter { it.sourceScopeKind == "account" }.map { it.sourceScopeKey }.toSet()
-            check(scopes.size <= 1) { "source_binding_ambiguous" }
-            val verified = if (scopes.isEmpty()) aliases else aliases.filter {
-                it.sourceScopeKind == "account" && it.sourceScopeKey in scopes
-            }
-            val positions = aliases.filter { it.sourceScopeKind == "file_local" && it.identityKind == "file_occurrence" }
-                .groupBy({ it.sourceScopeKey }, { it.identityKey }).mapValues { it.value.toSet() }
-            val children = components[tx.id].orEmpty().map { child -> linkedMapOf<String, Any?>(
-                "component_id" to child.id, "account_id" to child.accountId, "amount" to child.amount,
-                "currency" to child.currency, "ordinal" to child.ordinal.toLong()) }
-            val fields = linkedMapOf<String, Any?>(
-                "state" to tx.state, "amount" to tx.amount, "occurred_at" to tx.occurredAt?.let(::parsePythonCashTimestamp),
-                "currency" to tx.currency, "account_id" to tx.accountId, "cash_granularity" to tx.cashGranularity,
-                "counterparty" to tx.counterparty, "counterparty_account" to tx.counterpartyAccount,
-                "counterparty_account_attrs" to decodeLocalCashValue(tx.counterpartyAccountAttrs), "note" to tx.note,
-                "category_id" to tx.categoryId, "record_type" to tx.recordType, "record_subtype" to tx.recordSubtype,
-                "source_payload" to decodeLocalCashValue(tx.sourcePayload), "components" to children)
-            SourceRecord(tx.id, tx.sourceType!!, scopes.firstOrNull(), fields,
-                coverages = verified.map { it.coverage() }, bindingKeys = aliases.map { it.key().key }.toSet(),
-                fileOccurrences = positions, providerId = null,
-                providerBindingKey = aliases.firstOrNull { it.identityKind == "provider_id" }?.key()?.key,
-                stableEvidenceBindingKey = aliases.mapNotNull { it.stableEvidenceKey?.takeIf(String::isNotEmpty) }.firstOrNull(),
-                rowRevision = tx.rowRevision.toLong(),
-                documentEvidence = verified.mapNotNull { binding -> binding.coverage().takeIf { it.documentKey != null }?.let {
-                    SourceDocumentEvidence(binding.sourceType, binding.strategyVersion, it)
-                } })
+            buildSourceSnapshotRecord(tx, byTransaction[tx.id].orEmpty(), components[tx.id].orEmpty())
         }
     }
 
@@ -103,4 +66,45 @@ internal class LocalCashSourceRead(private val facts: LedgerFactsDto) {
         }
         return result
     }
+}
+
+internal fun LedgerSourceBindingFactDto.key() = SourceBindingKey(sourceType, sourceScopeKind, sourceScopeKey, identityKind, identityKey)
+internal fun LedgerSourceBindingFactDto.coverage() = decodeStoredCashSourceCoverage(coverage)
+
+internal fun occurredAt(fields: Map<String, Any?>): Instant? = when (val value = fields["occurred_at"]) {
+        is Instant -> value
+        is String -> if (Regex("(?:[zZ]|[+-][0-9]{2}:?[0-9]{2})$").containsMatchIn(value))
+            runCatching { parsePythonCashTimestamp(value) }.getOrNull() else null
+        else -> null
+    }
+
+internal fun buildSourceSnapshotRecord(tx: LedgerCashTransactionFactDto, aliases: List<LedgerSourceBindingFactDto>,
+    components: List<LedgerCashComponentFactDto>): SourceRecord {
+    aliases.forEach { it.coverage() } // The repository decodes every selected binding, even unverified aliases.
+    val scopes = aliases.filter { it.sourceScopeKind == "account" }.map { it.sourceScopeKey }.toSet()
+    check(scopes.size <= 1) { "source_binding_ambiguous" }
+    val verified = if (scopes.isEmpty()) aliases else aliases.filter {
+        it.sourceScopeKind == "account" && it.sourceScopeKey in scopes
+    }
+    val positions = aliases.filter { it.sourceScopeKind == "file_local" && it.identityKind == "file_occurrence" }
+        .groupBy({ it.sourceScopeKey }, { it.identityKey }).mapValues { it.value.toSet() }
+    val children = components.map { child -> linkedMapOf<String, Any?>(
+        "component_id" to child.id, "account_id" to child.accountId, "amount" to child.amount,
+        "currency" to child.currency, "ordinal" to child.ordinal.toLong()) }
+    val fields = linkedMapOf<String, Any?>(
+        "state" to tx.state, "amount" to tx.amount, "occurred_at" to tx.occurredAt?.let(::parsePythonCashTimestamp),
+        "currency" to tx.currency, "account_id" to tx.accountId, "cash_granularity" to tx.cashGranularity,
+        "counterparty" to tx.counterparty, "counterparty_account" to tx.counterpartyAccount,
+        "counterparty_account_attrs" to decodeLocalCashValue(tx.counterpartyAccountAttrs), "note" to tx.note,
+        "category_id" to tx.categoryId, "record_type" to tx.recordType, "record_subtype" to tx.recordSubtype,
+        "source_payload" to decodeLocalCashValue(tx.sourcePayload), "components" to children)
+    return SourceRecord(tx.id, tx.sourceType!!, scopes.firstOrNull(), fields,
+        coverages = verified.map { it.coverage() }, bindingKeys = aliases.map { it.key().key }.toSet(),
+        fileOccurrences = positions, providerId = null,
+        providerBindingKey = aliases.firstOrNull { it.identityKind == "provider_id" }?.key()?.key,
+        stableEvidenceBindingKey = aliases.mapNotNull { it.stableEvidenceKey?.takeIf(String::isNotEmpty) }.firstOrNull(),
+        rowRevision = tx.rowRevision.toLong(),
+        documentEvidence = verified.mapNotNull { binding -> binding.coverage().takeIf { it.documentKey != null }?.let {
+            SourceDocumentEvidence(binding.sourceType, binding.strategyVersion, it)
+        } })
 }

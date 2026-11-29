@@ -24,6 +24,10 @@ private val rootHelp = """
 """.trimIndent()
 
 suspend fun main() {
+    if (process.env.FT_SOURCE_READ_MODE != null) {
+        runSourceReadDiagnostic()
+        return
+    }
     val args = process.argv.unsafeCast<Array<String>>().drop(2)
     val machine = "--json" in args
     try {
