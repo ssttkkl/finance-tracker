@@ -707,6 +707,14 @@ export function openStore(origin, createKey) {
                 writeState(slot, (key, aad) => sealStateText(key, aad, payload), false, columnDigest);
                 traceCashPhase('diagnostic_block_written', bytes + 28);
             },
+            writeCashPositionPage(slot, payload) {
+                if (Buffer.byteLength(payload) > diagnosticBlockMax - 28) return;
+                try {
+                    writeState(slot, (key, aad) => sealStateText(key, aad, payload));
+                } catch (error) {
+                    if ((error.errcode & 255) !== 13 || !database.isTransaction) throw error;
+                }
+            },
             write(slot, payload, fingerprint = false) {
                 return writeState(slot, (key, aad) => sealStateText(key, aad, payload), fingerprint);
             },
