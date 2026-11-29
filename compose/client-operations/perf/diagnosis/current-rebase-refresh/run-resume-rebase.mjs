@@ -289,7 +289,8 @@ try {
     const hostPhases = join(archive, 'host.jsonl');
     const outcome = await run(['import', 'resume', batch.batch_id, ...selected], { probe: tracePath, hostPhases });
     assert.ok(!proxyFailure, 'resume proxy failed');
-    assert.equal(outcome.status, 74, outcome.code);
+    assert.equal(outcome.code, 'diagnostic_refresh_complete');
+    assert.equal(outcome.commitState, 'not_committed');
     const { boundaries } = JSON.parse(await readFile(tracePath, 'utf8'));
     const phaseReads = (await readFile(hostPhases, 'utf8')).trim().split('\n').map(JSON.parse);
     const at = site => {
@@ -298,7 +299,7 @@ try {
         return found[0];
     };
     const start = at('rejected_base_refresh_start');
-    const end = at('fresh_ledger_retained');
+    const end = at('local_commit_finished');
     const decoded = at('fresh_snapshot_decoded');
     const requests = scopeQueries.filter(item => item.phase === 'resume');
     const pages = requests.filter(item => item.path === '/api/v1/ledger/snapshot/pages');
@@ -336,7 +337,7 @@ try {
     Object.assign(report.verified, { originalAttemptPreserved: true, oldChunksAuthenticated: true,
         newLedgerPublished: true, zeroResumePosts: true, noRecalculation: true, originalReceiptAbsent: true });
     Object.assign(report.measurements, { refreshMs: end.ms - start.ms, refreshStartRss: start.rss,
-        decodedRss: decoded.rss, publishedRss: end.rss, peakRss: Math.max(...boundaries.map(item => Math.max(item.rss, item.hwm))),
+        decodedRss: decoded.rss, beforeCommitRss: at('local_commit_start').rss, publishedRss: end.rss, peakRss: Math.max(...boundaries.map(item => Math.max(item.rss, item.hwm))),
         oldDtoDecodes: oldDecodes.length, firstOverLimit: preceding < 0 ? null : boundaries[preceding].site,
         preceding: preceding > 0 ? boundaries[preceding - 1].site : null, facts: factCounts, pages: pages.length,
         decodedBytes: payloads.reduce((acc, item) => acc + item.bytes, 0), oldCipherBytes: verified[0].count,

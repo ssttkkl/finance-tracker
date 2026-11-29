@@ -21,7 +21,6 @@ globalThis.recordCashImportResumeBoundary = site => {
         writeFileSync('/proc/self/clear_refs', '5');
     }
     sample(site);
-    if (site === 'fresh_ledger_retained') process.exit(74);
 };
 globalThis.recordCashImportSnapshotBody = body => sample('page_body', { bytes: Buffer.byteLength(body, 'utf8') });
 process.once('exit', code => {

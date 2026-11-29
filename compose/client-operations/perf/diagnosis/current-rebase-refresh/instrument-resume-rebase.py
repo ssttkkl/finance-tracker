@@ -34,7 +34,10 @@ patch(p, '''            override suspend fun rebase(attempt: StoredCashImportSub
                 scope'''.replace("REFRESH_METHOD", refresh), '''            override suspend fun rebase(attempt: StoredCashImportSubmission, reason: ClientOperationFailure): CashMutationReceiptDto? {
                 cashImportResumeProbe?.invoke("rejected_base_refresh_start")
                 val ledger = session.REFRESH_METHOD(scope)
-                cashImportResumeProbe?.invoke("fresh_ledger_retained")
+                cashImportResumeProbe?.let { observe ->
+                    observe("fresh_ledger_retained")
+                    throw ClientOperationFailure("diagnostic_refresh_complete", commitState = "not_committed")
+                }
                 scope'''.replace("REFRESH_METHOD", refresh))
 
 p = client / 'ClientSessionOperations.kt'
@@ -98,6 +101,11 @@ patch(p, '        ClientHttpResponse(status, result.body as String, (result.read
             if (recordPage != null) recordPage(responseBody)
         }
         ClientHttpResponse(status, responseBody, (result.readPages as String?) == COMPATIBLE_READ_PAGES_VERSION)'''.lstrip("\n"))
+
+patch(p, '        database.close(committed || store.accessInvalidated)', '''
+        com.finance.tracker.client.cashImportResumeProbe?.invoke("local_commit_start")
+        database.close(committed || store.accessInvalidated)
+        com.finance.tracker.client.cashImportResumeProbe?.invoke("local_commit_finished")'''.lstrip("\n"))
 
 print(json.dumps({str(path.relative_to(root)): {
     'original': original, 'instrumented': hashlib.sha256(path.read_bytes()).hexdigest(),
