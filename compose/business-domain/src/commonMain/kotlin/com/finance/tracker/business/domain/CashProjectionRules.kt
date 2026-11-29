@@ -123,13 +123,15 @@ class CashProjectionRules<I:Comparable<I>,T:Comparable<T>>(private val values:Ca
             RelationList(listOf("payment_mirror","transfer_pair","refund_offset").filter {kind ->contained.any {it.kind==kind}}),root.fundingRelationId,
             attentionCount=members.count {it.first.needsAttention}, economicRootIds=group.filter {canonical[it]==rootId}.sorted())
     }
-    private fun singleProjection(fact: CashProjectionFact<I,T>): CashProjection<I,T> {
+    private fun singleProjection(fact: CashProjectionFact<I,T>, inRelationGraph: Boolean = false): CashProjection<I,T> {
+        fun <E> singleton(value: E): List<E> =
+            if (inRelationGraph) RelationList(listOf(value)) else listOf(value)
         val amount=fact.amount ?: invalidProjectionFact();val sign=amount.number().signum
         val type=when {fact.fundingRelationId!=null || sign==0 ->CashEconomicType.INTERNAL_TRANSFER;sign<0 ->CashEconomicType.EXPENSE;else ->CashEconomicType.INCOME}
         val zero=sign==0 && fact.fundingRelationId==null
         return CashProjection("cash:${fact.id}",fact,if(fact.fundingRelationId!=null || zero) CashAmount.parse("0") else amount,type,!zero,
             if(zero) "balance_adjustment" else null,if(fact.fundingRelationId!=null) "bank_security_transfer" else if(zero) "balance_adjustment" else null,
-            listOf(fact.id),listOf(fact to listOf("root")),emptyList(),emptyList(),fact.fundingRelationId,attentionCount=if(fact.needsAttention) 1 else 0,
+            singleton(fact.id),singleton(fact to singleton("root")),emptyList(),emptyList(),fact.fundingRelationId,attentionCount=if(fact.needsAttention) 1 else 0,
             economicRootIds=listOf(fact.id))
     }
     fun build(facts: List<CashProjectionFact<I,T>>,relations: List<CashProjectionRelation<I>>,
@@ -145,19 +147,43 @@ class CashProjectionRules<I:Comparable<I>,T:Comparable<T>>(private val values:Ca
         }
         for(relation in accepted) if(relation.primaryFactId==relation.secondaryFactId || factById[relation.primaryFactId]?.state!="posted" || factById[relation.secondaryFactId]?.state!="posted") invalidProjectionRelation()
         val posted=facts.filter {it.state=="posted"};val projections=mutableListOf<CashProjection<I,T>>()
-        if(accepted.isEmpty()) projections.addAll(posted.map(::singleProjection))
+        if(accepted.isEmpty()) projections.addAll(posted.map { singleProjection(it) })
         else {
-            val components=CashProjectionComponents(posted.map {it.id});accepted.forEach {components.union(it.primaryFactId,it.secondaryFactId)}
+            val connectedIds = if (observeGroup == null) buildSet<I> {
+                for (relation in accepted) {
+                    add(relation.primaryFactId)
+                    add(relation.secondaryFactId)
+                }
+            } else null
+            val componentIds = posted.mapNotNull { fact ->
+                fact.id.takeIf { connectedIds == null || it in connectedIds }
+            }
+            val components=CashProjectionComponents(componentIds);accepted.forEach {components.union(it.primaryFactId,it.secondaryFactId)}
             val groups=components.groups();val groupByFact=groups.flatMapIndexed {index,group ->group.map {it to index}}.toMap()
             val byGroup=accepted.groupBy {groupByFact.getValue(it.primaryFactId)}
             for((index,group) in groups.withIndex()) {
                 val selected=byGroup[index].orEmpty();observeGroup?.invoke(RelationList(group),RelationList(selected))
                 projections.add(validateGroup(group,factById,selected))
             }
+            if (connectedIds != null) {
+                for (fact in posted) {
+                    if (fact.id !in connectedIds) projections.add(singleProjection(fact, inRelationGraph = true))
+                }
+            }
         }
         for(fact in facts.filter {it.state=="draft"}) projections.add(CashProjection("cash:${fact.id}",fact,fact.amount,null,true,null,null,
             listOf(fact.id),listOf(fact to listOf("root")),emptyList(),emptyList(),state="draft",statisticsEligible=false,attentionCount=1))
         val ordered=projections.sortedBy {it.projectionId}
+        if (observeGroup == null && accepted.isNotEmpty()) {
+            for (index in 1 until ordered.size) {
+                val previous = ordered[index - 1]
+                val current = ordered[index]
+                if (previous.state == "posted" && current.state == "posted" && previous.projectionId == current.projectionId) {
+                    // Custom identifiers can render to the same text. Preserve the original component order on ties.
+                    return build(facts, relations) { _, _ -> }
+                }
+            }
+        }
         if(ordered.flatMap {it.memberIds}.toSet().size!=factById.size) throw CashProjectionDomainFailure("projection.incomplete")
         return CashProjectionBuild(RelationList(ordered))
     }

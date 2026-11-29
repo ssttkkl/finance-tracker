@@ -74,6 +74,51 @@ class CommonCashProjectionGoldenTest {
         assertEquals(CashAmount.parse("-10.00"),row.netAmount)
         assertEquals(listOf(id,id+1),row.economicRootIds)
     }
+    @Test fun unrelatedRowsBypassRelationGraphAndMatchObservedBuild() {
+        var isolatedComparisons = 0
+        data class Id(val value: Int) : Comparable<Id> {
+            override fun compareTo(other: Id): Int {
+                if (value == 3 || other.value == 3) isolatedComparisons++
+                return value.compareTo(other.value)
+            }
+            override fun toString() = value.toString()
+        }
+        val interpretation = CashProjectionValues<Id, Instant>({ it.value > 0 }, { true }, String::uppercase)
+        val builder = CashProjectionRules(interpretation, Instant::toString)
+        fun fact(value: Int, funding: Long? = null, attention: Boolean = false) =
+            CashProjectionFact.create(interpretation, Id(value), 1L, Instant.parse("2026-10-01T00:00:00Z"),
+                "-10.000000000000000001", "CNY", "", null, "", "alipay", "r$value",
+                fundingRelationId = funding, needsAttention = attention)
+        val facts = listOf(fact(4, funding = 9), fact(2), fact(3, attention = true), fact(1))
+        val relations = listOf(CashProjectionRelation.create(interpretation, Id(8), "payment_mirror", Id(1), Id(2)))
+        val actual = builder.build(facts, relations)
+        assertEquals(0, isolatedComparisons)
+        val observedGroups = mutableListOf<List<Id>>()
+        val expected = builder.build(facts, relations) { members, _ -> observedGroups += members }
+        assertEquals(listOf(listOf(Id(1), Id(2)), listOf(Id(3)), listOf(Id(4))), observedGroups)
+        assertEquals(expected, actual)
+        val unrelated = actual.projections.single { it.primaryRecord.id == Id(3) }
+        assertFalse(unrelated.memberIds is MutableList<*>)
+        assertFalse(unrelated.members is MutableList<*>)
+        assertFalse(unrelated.members.single().second is MutableList<*>)
+    }
+
+    @Test fun mixedProjectionRetainsOrderingWhenIdsRenderIdentically() {
+        data class Id(val value: Int) : Comparable<Id> {
+            override fun compareTo(other: Id) = value.compareTo(other.value)
+            override fun toString() = "same"
+        }
+        val values = CashProjectionValues<Id, Instant>({ it.value > 0 }, { true }, String::uppercase)
+        val builder = CashProjectionRules(values, Instant::toString)
+        fun fact(value: Int, state: String = "posted") =
+            CashProjectionFact.create(values, Id(value), 1L, Instant.parse("2026-10-01T00:00:00Z"),
+                "-10.00", "CNY", "", null, "", "alipay", "r$value", state = state)
+        val facts = listOf(fact(4, "draft"), fact(3), fact(1), fact(2))
+        val relations = listOf(CashProjectionRelation.create(values, Id(8), "payment_mirror", Id(2), Id(3)))
+        val primaryIds = builder.build(facts, relations).projections.map { it.primaryRecord.id }
+        assertEquals(listOf(Id(1), Id(2), Id(4)), primaryIds)
+    }
+
     @Test fun wholeProjectionResultsAndErrorsMatchPythonAcrossGraphsAndDraftStates() {
         val rows=Json.parseToJsonElement(CashProjectionOriginalVectors.json).jsonArray
         assertEquals(2592,rows.size)
