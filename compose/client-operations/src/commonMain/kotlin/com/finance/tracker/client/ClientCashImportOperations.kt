@@ -87,8 +87,10 @@ interface ClientCashImportStore {
 }
 
 interface ClientCashImportDisplayStore {
+    fun observeReviewLedgerVersion(session: ClientStoredSession, workspaceId: String, remoteLedgerSeq: String?): Long?
+
     suspend fun readReviewedDisplay(
-        session: ClientStoredSession, workspaceId: String, batchId: String, remoteLedgerSeq: String?,
+        session: ClientStoredSession, workspaceId: String, batchId: String, remoteLedgerSeq: String?, minimumLedgerSeq: Long?,
     ): CashImportReviewView?
 
     fun beginReviewDisplay(
@@ -98,6 +100,7 @@ interface ClientCashImportDisplayStore {
 
 interface ClientCashImportDisplayPublication {
     val previousEvaluation: Instant?
+    val outdatedRules: Boolean
 
     fun stage(view: CashImportReviewView, workspace: CashImportReviewWorkspace?)
 
@@ -297,12 +300,33 @@ class ClientCashImportOperations(
     suspend fun mapAccounts(
         workspaceId: String?, batchId: String, revision: Long, choices: List<CashImportAccountInput>, timezone: String,
     ): CashImportReviewOperations.Review {
-        val ledger = session.ledger(workspaceId)
+        val ledger = ledgerForReview(workspaceId)
         val batch = batch(ledger, batchId)
         requireEditable(batch, revision)
         val retained = choices(batch)
         val mappings = (retained.accountSelections + choices).associateBy { it.sourceAccountRef }.values.toList()
         return review(ledger, batch, timezone, retained.copy(accountSelections = mappings), captureDisplay = true)
+    }
+
+    private suspend fun ledgerForReview(workspaceId: String?): ClientLedgerRead =
+        if (store is ClientCashImportDisplayStore) withReviewLedger(store, workspaceId, { _, _, _ -> null }, { it })
+        else session.ledger(workspaceId)
+
+    private suspend fun <T : Any> withReviewLedger(
+        display: ClientCashImportDisplayStore, workspaceId: String?,
+        cached: suspend (ClientImportWorkspace, String?, Long?) -> T?, read: suspend (ClientLedgerRead) -> T,
+    ): T {
+        var minimum: Long? = null
+        return session.withVerifiedLedgerScope(workspaceId, { scope, seq ->
+            val observed = display.observeReviewLedgerVersion(scope.binding, scope.id, seq)
+            minimum = observed
+            cached(scope, seq, observed)
+        }, { ledger ->
+            val observed = minimum
+            if (observed != null && ledger.ledger.snapshot.ledgerSeq.toLong() < observed)
+                throw ClientOperationFailure("offline_sync_required")
+            read(ledger)
+        }, requiredRules = CASH_RULES_VERSION)
     }
 
     private fun requireEditable(batch: ClientCashImportBatch, revision: Long) {
@@ -345,7 +369,7 @@ class ClientCashImportOperations(
         timezone: String,
         updatedChoices: CashImportPreviewInput? = null,
     ): CashImportReviewOperations.Review {
-        val ledger = session.ledger(workspaceId)
+        val ledger = ledgerForReview(workspaceId)
         return review(ledger, batch(ledger, batchId), timezone, updatedChoices, captureDisplay = true)
     }
 
@@ -354,7 +378,7 @@ class ClientCashImportOperations(
         workspaceId: String?, batchId: String, timezone: String, updatedChoices: CashImportPreviewInput?,
         render: (String, CashImportPlanDto, String) -> T,
     ): T {
-        val ledger = session.ledger(workspaceId)
+        val ledger = ledgerForReview(workspaceId)
         return reviewWithinWorkspace(ledger, batch(ledger, batchId), timezone, updatedChoices, true, captureDisplay = true) {
             render(it.workspaceId, it.plan, it.calculation.request.baseLedgerSeq)
         }
@@ -404,8 +428,8 @@ class ClientCashImportOperations(
     ): T {
         val displayStore = store as? ClientCashImportDisplayStore
             ?: return select(reviewView(workspaceId, batchId, timezone))
-        return session.withVerifiedLedgerScope(workspaceId, { scope, seq ->
-            displayStore.readReviewedDisplay(scope.binding, scope.id, batchId, seq)?.let { view ->
+        return withReviewLedger(displayStore, workspaceId, { scope, seq, minimum ->
+            displayStore.readReviewedDisplay(scope.binding, scope.id, batchId, seq, minimum)?.let { view ->
                 calendar.validateImportZone(timezone)
                 select(view)
             }
@@ -446,7 +470,7 @@ class ClientCashImportOperations(
             ledger.binding, snapshot.workspaceId, batch, snapshot.ledgerSeq,
         )
         var reusable = updatedChoices == null && batch.planId != null && batch.ledgerSeq == snapshot.ledgerSeq &&
-            (display == null || batch.reviewed == null || batch.reviewed.rulesVersion == snapshot.rulesVersion)
+            (display == null || !display.outdatedRules && (batch.reviewed == null || batch.reviewed.rulesVersion == snapshot.rulesVersion))
         val evaluatedAt = display?.previousEvaluation?.takeIf { reusable } ?: Clock.System.now()
         var revision = if (reusable) batch.revision else nextRevision(batch)
         var planId = if (reusable) checkNotNull(batch.planId) else nextId()

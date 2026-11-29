@@ -575,13 +575,25 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     private fun displaySlots(root: String, count: Int): List<String> = List(count) { "$root.block.$it" }
 
+    override fun observeReviewLedgerVersion(session: ClientStoredSession, workspaceId: String, remoteLedgerSeq: String?): Long? {
+        val key = "${slot(session, workspaceId)}.snapshot.review-floor"
+        val saved = readLocalState { read<String>(key)?.toLong() }
+        val remote = remoteLedgerSeq?.toLong()
+        if (remote != null && (saved == null || remote > saved)) {
+            database.write(key, Json.encodeToString(remote.toString()))
+            return remote
+        }
+        return saved
+    }
+
     override suspend fun readReviewedDisplay(
-        session: ClientStoredSession, workspaceId: String, batchId: String, remoteLedgerSeq: String?,
+        session: ClientStoredSession, workspaceId: String, batchId: String, remoteLedgerSeq: String?, minimumLedgerSeq: Long?,
     ): CashImportReviewView? {
         val ledgerSlot = slot(session, workspaceId)
         val batch = "$ledgerSlot.import.$batchId"
         val saved = readReviewDisplayIndex(batch) ?: return null
-        if (saved.rules != CASH_RULES_VERSION || remoteLedgerSeq != null && saved.ledgerSeq != remoteLedgerSeq) return null
+        if (saved.rules != CASH_RULES_VERSION || remoteLedgerSeq != null && saved.ledgerSeq != remoteLedgerSeq ||
+            minimumLedgerSeq != null && saved.ledgerSeq.toLong() < minimumLedgerSeq) return null
 
         val manifest = ledgerManifest(ledgerSlot, workspaceId)
         if (manifest != null) {
@@ -612,12 +624,10 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val original = batch
         val batchSlot = "${slot(session, workspaceId)}.import.${batch.id}"
         val root = reviewDisplaySlot(batchSlot)
-        val saved = readReviewDisplayIndex(batchSlot)
-        val previousTime = saved?.takeIf {
-            it.planId == batch.planId && it.ledgerSeq == ledgerSeq && it.rules == CASH_RULES_VERSION
-        }?.evaluatedAt
+        val saved = readReviewDisplayIndex(batchSlot)?.takeIf { it.planId == batch.planId && it.ledgerSeq == ledgerSeq }
         return object : ClientCashImportDisplayPublication {
-            override val previousEvaluation = previousTime?.let(Instant::parse)
+            override val outdatedRules = saved != null && saved.rules != CASH_RULES_VERSION
+            override val previousEvaluation = saved?.takeUnless { outdatedRules }?.evaluatedAt?.let(Instant::parse)
 
             private var staged: () -> Unit = {}
             private var temporary: dynamic = null

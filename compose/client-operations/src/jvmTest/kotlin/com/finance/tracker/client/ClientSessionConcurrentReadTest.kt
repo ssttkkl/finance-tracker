@@ -13,6 +13,7 @@ import kotlin.coroutines.startCoroutine
 import kotlin.coroutines.suspendCoroutine
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
@@ -42,6 +43,64 @@ class ClientSessionConcurrentReadTest {
         first.resume(snapshot("9007199254740995"))
         assertEquals("read_snapshot_changed", (slow?.exceptionOrNull() as? ClientOperationFailure)?.code)
         assertEquals(remoteRevision, store.cached.ledger?.snapshot?.ledgerSeq)
+    }
+
+    @Test
+    fun importReviewRefreshesRulesEvenWhenTheLedgerRevisionDoesNotAdvance() {
+        val version = "9007199254740995"
+        val store = Store()
+        val previous = Json.decodeFromString<LedgerSnapshotDto>(snapshot(version).body).copy(rulesVersion = "old-rules")
+        store.cached = ClientLedgerState("original", ClientStoredLedger(previous, "2026-11-26T00:00:00Z"))
+        val updated = previous.copy(rulesVersion = "current-rules")
+        var reads = 0
+        var offline = false
+        var remoteVersion = version
+        var failSnapshot = false
+        var available = previous
+        val client = ClientSessionOperations(ClientHttp { request ->
+            if (offline) throw ClientNetworkUnavailable()
+            when (request.path.substringBefore('?')) {
+                "/api/v1/auth/session" -> ClientHttpResponse(200, Json.encodeToString(session.session))
+                "/api/v1/ledger/version" -> ClientHttpResponse(200, """{"ledger_seq":"$remoteVersion"}""")
+                "/api/v1/ledger/snapshot" -> {
+                    reads++
+                    if (failSnapshot) throw ClientNetworkUnavailable()
+                    ClientHttpResponse(200, Json.encodeToString(available))
+                }
+                else -> error("Unexpected path")
+            }
+        }, store, { it }, { "2026-11-26T00:00:00Z" })
+
+        var read: Result<ClientLedgerRead>? = null
+        fun readWithRules(rules: String) {
+            suspend { client.withVerifiedLedgerScope(null, { _, _ -> null }, { it }, requiredRules = rules) }
+                .startCoroutine(capture { read = it })
+        }
+
+        readWithRules("current-rules")
+        val incompatible = assertFailsWith<ClientOperationFailure> { checkNotNull(read).getOrThrow() }
+        assertEquals("rules_version_changed", incompatible.code)
+        assertEquals(ClientLedgerState("original", ClientStoredLedger(previous, "2026-11-26T00:00:00Z")), store.cached)
+        available = updated
+        readWithRules("current-rules")
+        assertEquals(updated, checkNotNull(read).getOrThrow().ledger.snapshot)
+        assertEquals(2, reads)
+
+        offline = true
+        readWithRules("unavailable-rules")
+        val failure = assertFailsWith<ClientOperationFailure> { checkNotNull(read).getOrThrow() }
+        assertEquals("rules_version_changed", failure.code)
+        assertEquals(updated, store.cached.ledger?.snapshot)
+        assertEquals(2, reads)
+
+        offline = false
+        remoteVersion = "9007199254740996"
+        failSnapshot = true
+        readWithRules("current-rules")
+        val interrupted = assertFailsWith<ClientOperationFailure> { checkNotNull(read).getOrThrow() }
+        assertEquals("offline_sync_required", interrupted.code)
+        assertEquals(updated, store.cached.ledger?.snapshot)
+        assertEquals(3, reads)
     }
 
     private fun snapshot(revision: String): ClientHttpResponse {

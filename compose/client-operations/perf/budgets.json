@@ -2162,7 +2162,12 @@
       "reason": "Reopens an authenticated display in the shared client"
     },
     {
-      "signature": "ClientCashImportDisplayStore.readReviewedDisplay|readReviewedDisplay(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String;kotlin.String?){}",
+      "signature": "ClientCashImportDisplayStore.observeReviewLedgerVersion|observeReviewLedgerVersion(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String?){}",
+      "disposition": "spi",
+      "reason": "Remembers confirmed newer versions between cold review reads"
+    },
+    {
+      "signature": "ClientCashImportDisplayStore.readReviewedDisplay|readReviewedDisplay(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String;kotlin.String?;kotlin.Long?){}",
       "disposition": "spi",
       "reason": "Supplies the display from the authorized local cache"
     },
@@ -2175,6 +2180,11 @@
       "signature": "ClientCashImportDisplayPublication.previousEvaluation.<get-previousEvaluation>|<get-previousEvaluation>(){}",
       "disposition": "spi",
       "reason": "Retains the evaluation time of the same published revision"
+    },
+    {
+      "signature": "ClientCashImportDisplayPublication.outdatedRules.<get-outdatedRules>|<get-outdatedRules>(){}",
+      "disposition": "spi",
+      "reason": "Invalidates a published display when the import rules change"
     },
     {
       "signature": "ClientCashImportDisplayPublication.stage|stage(com.finance.tracker.client.CashImportReviewView;com.finance.tracker.business.domain.CashImportReviewWorkspace?){}",

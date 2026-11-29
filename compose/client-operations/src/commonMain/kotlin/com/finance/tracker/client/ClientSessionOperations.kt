@@ -577,37 +577,48 @@ class ClientSessionOperations(
         expectedWorkspace: String?,
         cached: suspend (ClientImportWorkspace, String?) -> T?,
         read: suspend (ClientLedgerRead) -> T,
+        requiredRules: String? = null,
     ): T {
         val scope = ledgerReadScope(expectedWorkspace)
         val result = cached(scope.scope.copy(offline = scope.offline), scope.ledgerSeq)
         requireCurrent(scope.scope.binding)
-        return result ?: read(ledger(scope))
+        return result ?: read(ledger(scope, requiredRules))
     }
 
-    private suspend fun ledger(scope: LedgerReadScope): ClientLedgerRead {
+    private suspend fun ledger(scope: LedgerReadScope, requiredRules: String?): ClientLedgerRead {
         val binding = scope.scope.binding
         val workspace = scope.workspace
         requireCurrent(binding)
         val remoteSeq = scope.ledgerSeq
-        if (scope.offline || remoteSeq == null) return offlineLedger(binding, workspace)
-        return try {
+        fun requireRules(result: ClientLedgerRead): ClientLedgerRead {
+            if (requiredRules != null && result.ledger.snapshot.rulesVersion != requiredRules)
+                throw ClientOperationFailure("rules_version_changed", 409, commitState = "not_committed")
+            return result
+        }
+        if (scope.offline || remoteSeq == null) return requireRules(offlineLedger(binding, workspace))
+        val result = try {
             val index = store.indexedLedgerVersion(binding, workspace, remoteSeq)
             val state = if (index == null) store.ledgerState(binding, workspace) else null
             val generation = index?.generation ?: state?.generation
             val cachedSeq = index?.ledgerSeq ?: state?.ledger?.snapshot?.ledgerSeq
-            val ledger = if (cachedSeq == remoteSeq) {
-                val current = store.ledgerState(binding, workspace)
-                if (current.generation != generation || current.ledger?.snapshot?.ledgerSeq != cachedSeq)
+            val current = if (cachedSeq == remoteSeq) {
+                val matching = store.ledgerState(binding, workspace)
+                if (matching.generation != generation || matching.ledger?.snapshot?.ledgerSeq != cachedSeq)
                     throw ClientOperationFailure("read_snapshot_changed")
-                checkNotNull(current.ledger)
-            } else {
-                fetchAndSaveLedger(binding, workspace, generation, maxOf(revision(remoteSeq), cachedSeq?.let(::revision) ?: 0L))
-            }
+                val ledger = checkNotNull(matching.ledger)
+                if (requiredRules == null || ledger.snapshot.rulesVersion == requiredRules) ledger else null
+            } else null
+            val ledger = current ?: fetchAndSaveLedger(binding, workspace, generation,
+                maxOf(revision(remoteSeq), cachedSeq?.let(::revision) ?: 0L), requiredRules)
             requireCurrent(binding)
             ClientLedgerRead(ledger, offline = false, binding)
         } catch (failure: ClientNetworkUnavailable) {
-            offlineLedger(binding, workspace, failure)
+            val cached = offlineLedger(binding, workspace, failure)
+            if (requiredRules != null && revision(cached.ledger.snapshot.ledgerSeq) < revision(remoteSeq))
+                throw ClientOperationFailure("offline_sync_required", cause = failure)
+            cached
         }
+        return requireRules(result)
     }
 
     private suspend fun offlineLedger(binding: ClientStoredSession, workspace: String, failure: Throwable? = null): ClientLedgerRead {
@@ -669,11 +680,13 @@ class ClientSessionOperations(
     }
 
     private suspend fun fetchAndSaveLedger(binding: ClientStoredSession, workspace: String,
-        expectedGeneration: String?, minimumSeq: Long): ClientStoredLedger {
+        expectedGeneration: String?, minimumSeq: Long, requiredRules: String? = null): ClientStoredLedger {
         val snapshot = if (binding.supportsCompatibleReadPages) readPagedSnapshot(binding, workspace, minimumSeq)
         else ledgerRequest<LedgerSnapshotDto>("/api/v1/ledger/snapshot?workspace_id=${encodeComponent(workspace)}", binding, workspace)
         if (snapshot.workspaceId != workspace || revision(snapshot.ledgerSeq) < minimumSeq || snapshot.rulesVersion.isBlank())
             throw ClientOperationFailure("protocol_error")
+        if (requiredRules != null && snapshot.rulesVersion != requiredRules)
+            throw ClientOperationFailure("rules_version_changed", 409, commitState = "not_committed")
         return ClientStoredLedger(snapshot, now()).also {
             if (!store.saveLedger(binding, expectedGeneration, it)) {
                 requireCurrent(binding)

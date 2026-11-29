@@ -6,6 +6,7 @@ import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -66,6 +67,8 @@ const env = {
 };
 const log = [];
 let offline = false;
+let revoked = false;
+let interruptedReviewVersion = false;
 
 function listen(server) {
     server.listen(0, bindAddress);
@@ -76,7 +79,7 @@ function close(server) {
     return new Promise((done, fail) => server.close(error => error ? fail(error) : done()));
 }
 
-async function run(args, { measured = false, stdin, trace } = {}) {
+async function run(args, { measured = false, stdin, trace, expectedError } = {}) {
     const command = measured ? '/usr/bin/time' : installedFt;
     const timeArgs = process.platform === 'linux' ? ['-f', 'ft_rss_kib %M'] : ['-l'];
     const argv = [...(measured ? [...timeArgs, installedFt] : []), ...args, '--json'];
@@ -88,8 +91,13 @@ async function run(args, { measured = false, stdin, trace } = {}) {
     try {
         output = await child;
     } catch (error) {
+        if (expectedError) {
+            assert.equal(JSON.parse(error.stdout).error.code, expectedError);
+            return;
+        }
         throw new Error(`ft ${args.slice(0, 2).join(' ')} stopped (${error.signal ?? error.code}): ${error.stderr?.slice(-1800) ?? error.message}\n${error.stdout?.slice(-700) ?? ''}`);
     }
+    assert.equal(expectedError, undefined, 'expected the CLI to reject the operation');
     const ms = performance.now() - started;
     const value = JSON.parse(output.stdout);
     assert.ok(value && typeof value === 'object' && !value.error, `unexpected ft ${args[0]} result`);
@@ -132,7 +140,22 @@ async function startBackend() {
             return;
         }
         const { method, url, headers } = incoming;
-        log.push({ method, path: new URL(url, 'http://127.0.0.1').pathname });
+        const path = new URL(url, 'http://127.0.0.1').pathname;
+        log.push({ method, path });
+        if (revoked && path === '/api/v1/auth/session') {
+            outgoing.writeHead(200, { 'Content-Type': 'application/json' });
+            outgoing.end(JSON.stringify({ user: { email: EMAIL }, active_workspace_id: null, workspaces: [] }));
+            return;
+        }
+        if (interruptedReviewVersion && path === '/api/v1/ledger/version') {
+            outgoing.writeHead(200, { 'Content-Type': 'application/json' });
+            outgoing.end(JSON.stringify({ ledger_seq: '999999999' }));
+            return;
+        }
+        if (interruptedReviewVersion && path.startsWith('/api/v1/ledger/snapshot')) {
+            incoming.destroy();
+            return;
+        }
         const forward = request({ hostname: bindAddress, port, method, path: url, headers }, response => {
             outgoing.writeHead(response.statusCode, response.headers);
             response.pipe(outgoing);
@@ -230,6 +253,7 @@ async function runFixture() {
         assert.equal(value.offline, false);
     };
 
+    let verifyReviewedDisplay;
     const scenarios = {
         'cli.cash-list': {
             fixture: ledgerFixture,
@@ -272,6 +296,78 @@ async function runFixture() {
         assert.equal(plan.item_counts.confirmed, 985);
         const first = plan.items[0];
         assert.ok(first?.detail_available && first.member_refs[0]?.row_ref);
+        if (reviewEvidence) verifyReviewedDisplay = async () => {
+            const evidenceFile = join(reviewEvidence, 'cache-contract.json');
+            const list = ['import', 'items', batch.batch_id, '--limit', '20', ...scope];
+            const readStart = log.length;
+            const firstPage = await run(list);
+            const nextPage = await run([...list, '--cursor', firstPage.next_cursor]);
+            assert.deepEqual(nextPage.items, plan.items.slice(20, 40));
+
+            const db = new DatabaseSync(join(env.FT_CLI_STATE_DIR, 'client.sqlite'));
+            try {
+                const parent = db.prepare('SELECT slot FROM client_state WHERE slot LIKE ?').get(`%.import.${batch.batch_id}`).slot;
+                const authority = db.prepare('SELECT payload FROM client_state WHERE slot = ?');
+                const replace = db.prepare('UPDATE client_state SET payload = ? WHERE slot = ?');
+                const manifest = `${parent}.file.display-v1`;
+                const blocks = db.prepare('SELECT slot FROM client_state WHERE slot LIKE ? ORDER BY slot').all(`${manifest}.block.%`);
+                const files = db.prepare('SELECT slot FROM client_state WHERE slot LIKE ?').all(`${parent}.file.%`)
+                    .filter(({ slot }) => /^[0-9a-f-]{36}$/.test(slot.slice(parent.length + '.file.'.length)));
+                assert.equal(files.length, 3);
+                const [file] = files;
+                assert.ok(blocks.length > 2);
+                for (const slot of [blocks.at(-1).slot, file.slot]) {
+                    const original = authority.get(slot).payload;
+                    const corrupt = Buffer.from(original);
+                    corrupt[corrupt.length - 1] ^= 1;
+                    replace.run(corrupt, slot);
+                    try {
+                        await run(list, { expectedError: 'local_state_unreadable' });
+                    } finally {
+                        replace.run(original, slot);
+                    }
+                }
+
+                const frozen = `${parent}.file.reviewed`;
+                const before = authority.get(frozen).payload;
+                db.prepare('DELETE FROM client_state WHERE slot = ?').run(manifest);
+                assert.deepEqual(await run(list), firstPage);
+                assert.deepEqual(authority.get(frozen).payload, before);
+                assert.deepEqual(await run(list), firstPage);
+                assert.ok(log.slice(readStart).every(entry => entry.method === 'GET'));
+
+                await run(['account', 'create', '--name', 'Synthetic new version', '--type', 'cash', '--currency', 'CNY', ...scope]);
+                const after = await run(list);
+                assert.deepEqual(after.items, firstPage.items);
+                assert.notEqual(after.next_cursor, firstPage.next_cursor);
+                await run([...list, '--cursor', firstPage.next_cursor], { expectedError: 'plan_cursor_invalid' });
+                interruptedReviewVersion = true;
+                try {
+                    await run(list, { expectedError: 'offline_sync_required' });
+                } finally {
+                    interruptedReviewVersion = false;
+                }
+                offline = true;
+                try {
+                    await run(list, { expectedError: 'offline_sync_required' });
+                } finally {
+                    offline = false;
+                }
+                revoked = true;
+                try {
+                    await run(list, { expectedError: 'workspace_forbidden' });
+                    assert.equal(authority.get(parent), undefined);
+                    assert.equal(authority.get(manifest), undefined);
+                } finally {
+                    revoked = false;
+                }
+                await writeFile(evidenceFile, JSON.stringify({ nextPage: true, tamperedFileRejected: true,
+                    tamperedPageOutsideRangeRejected: true, legacyReopened: true, originalFrozenCiphertextUnchanged: true,
+                    newVersionStaleCursorRejected: true, knownVersionFenceSurvivedReopen: true, syntheticRevocationRemovesWorkspace: true }));
+            } finally {
+                db.close();
+            }
+        };
         scenarios['cli.import-items'] = {
             fixture,
             args: ['import', 'items', batch.batch_id, '--limit', '20', ...scope],
@@ -306,13 +402,13 @@ async function runFixture() {
             },
         };
     }
-    return scenarios;
+    return { scenarios, verifyReviewedDisplay };
 }
 
 let stop;
 try {
     if (needsLedger) stop = await startBackend();
-    const scenarios = needsLedger ? await runFixture() : {};
+    const { scenarios, verifyReviewedDisplay } = needsLedger ? await runFixture() : { scenarios: {} };
     scenarios['cli.help'] = {
         args: ['--help'],
         verify: value => assert.match(value.help, /^Usage: ft /),
@@ -350,6 +446,7 @@ try {
             }
         }
     }
+    await verifyReviewedDisplay?.();
 } finally {
     try {
         await stop?.();
