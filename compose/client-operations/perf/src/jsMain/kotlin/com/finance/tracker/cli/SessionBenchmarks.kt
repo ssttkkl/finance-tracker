@@ -121,7 +121,7 @@ internal suspend fun Suite.sessionBenchmarks() {
         select(workspace)
         val value = withClient(origin) { measure { it.setRole(workspace, member, Role.EDITOR) } }
         check(value.members.single { it.userId == member }.role == Role.EDITOR && value.members.size == 50)
-        hostCall("sessionFixture", "restore-member-role", workspace, member)
+        hostCall("clientFixture", "restore-member-role", workspace, member)
     }
     scenario(SessionBenchmark.MemberRemove.id) {
         select(workspace)
@@ -146,23 +146,23 @@ internal suspend fun Suite.sessionBenchmarks() {
     scenario(SessionBenchmark.InvitationAccept.id) {
         val slot = "invitation-$index"
         val email = "perf-invited-$index@example.test"
-        val token = hostCall("sessionFixture", "prepare-invitation", workspace, slot, email) as String
+        val token = hostCall("clientFixture", "prepare-invitation", workspace, slot, email) as String
         stateSlot(slot)
         val value = withClient(origin) { measure { it.acceptInvitation(token) } }
         check(value.user.email == email && value.workspaces.single { it.id == workspace }.role == Role.VIEWER)
         check(value.activeWorkspaceId == workspace && count("memberships") == 51)
-        hostCall("sessionFixture", "remove-invitee", workspace, email)
+        hostCall("clientFixture", "remove-invitee", workspace, email)
     }
 }
 
-internal fun runSessionFixture(
+internal fun runClientFixture(
     host: dynamic,
     action: String,
     workspace: String,
     input: String,
     email: String?,
 ): Promise<String?> = Promise { resolve, reject ->
-    val run: suspend () -> String? = { sessionFixture(host, action, workspace, input, email) }
+    val run: suspend () -> String? = { clientFixture(host, action, workspace, input, email) }
     run.startCoroutine(object : Continuation<String?> {
         override val context = EmptyCoroutineContext
         override fun resumeWith(result: Result<String?>) {
@@ -171,7 +171,7 @@ internal fun runSessionFixture(
     })
 }
 
-private suspend fun sessionFixture(
+private suspend fun clientFixture(
     host: dynamic,
     action: String,
     workspace: String,
@@ -203,6 +203,10 @@ private suspend fun sessionFixture(
             check(withClient(origin) { it.removeMember(workspace, invited.userId) })
             null
         }
-        else -> error("Unknown session fixture action")
+        "restore-created-category" -> {
+            restoreFixtureCategory(origin, workspace, input)
+            null
+        }
+        else -> error("Unknown benchmark fixture action")
     }
 }

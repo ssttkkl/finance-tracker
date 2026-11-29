@@ -18,7 +18,7 @@ function connectClient(configuration) {
     };
 }
 
-export async function startClientWorker(sessionOrder, sessionFixture) {
+export async function startClientWorker(sessionOrder, clientFixture) {
     if (process.env.FT_PERF_SHARED_WORKER === '1') {
         return connectClient(await controllerCall('configuration'));
     }
@@ -29,15 +29,16 @@ export async function startClientWorker(sessionOrder, sessionFixture) {
         const selected = process.env.FT_PERF_SELECT?.split(',');
         const sessionCases = sessionOrder.filter((id) => !selected || selected.includes(id));
         const fixtureClient = connectClient(host.configuration());
+        const runFixture = (...args) => clientFixture(fixtureClient, ...args);
         for (const scenario of sessionCases) {
-            await runWorker(host, 'session', scenario, (...args) => sessionFixture(fixtureClient, ...args));
+            await runWorker(host, 'session', scenario, runFixture);
         }
         for (const group of ['account', 'cash', 'category', 'import']) {
             if (!selected || selected.some((id) => id.startsWith(group + '.'))) {
                 if (group === 'account' || group === 'category') {
                     await runWorker(host, group, undefined, undefined, 'snapshot');
                 }
-                await runWorker(host, group);
+                await runWorker(host, group, undefined, group === 'category' ? runFixture : undefined);
             }
         }
     } finally {
@@ -46,7 +47,7 @@ export async function startClientWorker(sessionOrder, sessionFixture) {
     return null;
 }
 
-async function runWorker(host, group, scenario, sessionFixture, section = 'operations') {
+async function runWorker(host, group, scenario, clientFixture, section = 'operations') {
     const child = fork(process.argv[1], [], {
         env: {
             ...process.env,
@@ -60,9 +61,9 @@ async function runWorker(host, group, scenario, sessionFixture, section = 'opera
     recordClientProcess({ mode: 'isolated', group, scenario, section, pid: child.pid });
     child.on('message', async ({ method, args }) => {
         try {
-            const operation = method === 'sessionFixture' ? sessionFixture : host[method];
+            const operation = method === 'clientFixture' ? clientFixture : host[method];
             if (typeof operation !== 'function' || method === 'close' ||
-                (method !== 'sessionFixture' && !Object.hasOwn(host, method))) {
+                (method !== 'clientFixture' && !Object.hasOwn(host, method))) {
                 throw new Error('Unknown fixture operation');
             }
             const value = await operation.apply(host, args);

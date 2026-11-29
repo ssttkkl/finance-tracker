@@ -83,7 +83,7 @@ test('ordinary client cohorts run in independent processes sharing the controlle
         if (host) {
             host.stateSlot('test-slot');
             if (process.env.FT_PERF_SHARED_GROUP === 'session') {
-                const fixture = await controllerCall('sessionFixture', 'test-slot');
+                const fixture = await controllerCall('clientFixture', 'test-slot');
                 assert.equal(fixture.pid, process.ppid);
                 assert.equal(fixture.state, process.env.FT_CLI_STATE_DIR);
             }

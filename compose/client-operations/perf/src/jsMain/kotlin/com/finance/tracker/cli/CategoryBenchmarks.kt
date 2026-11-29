@@ -22,10 +22,7 @@ internal suspend fun Suite.categoryBenchmarks() {
         val value = withMaintenance(origin) { measure { it.createCategory(workspace, input) } }
         check(value.name == name && value.parentId == null && value.description == input.description)
         check(count("categories", workspace) == 1001)
-        withMaintenance(origin) { categories ->
-            val impact = categories.categoryDeletionImpact(workspace, value.id)
-            categories.deleteCategory(workspace, value.id, impact.revision, impact.categoryRevision, impact.directUsageCount)
-        }
+        hostCall("clientFixture", "restore-created-category", workspace, value.id)
     }
     scenario("category.edit") {
         val name = "Perf renamed category $index"
@@ -108,3 +105,10 @@ private suspend fun Suite.categoryDirectoryBenchmark(workspace: String) {
 private suspend fun Suite.categoryRevision(workspace: String): Long = (hostCall("categoryRevision", workspace) as Int).toLong()
 
 private suspend fun Suite.ledgerRevision(workspace: String): Long = (hostCall("ledgerRevision", workspace) as Int).toLong()
+
+internal suspend fun restoreFixtureCategory(origin: String, workspace: String, id: String) {
+    withMaintenance(origin) { categories ->
+        val impact = categories.categoryDeletionImpact(workspace, id)
+        categories.deleteCategory(workspace, id, impact.revision, impact.categoryRevision, impact.directUsageCount)
+    }
+}
