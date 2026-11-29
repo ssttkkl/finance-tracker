@@ -3,7 +3,7 @@ import { copyFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path';
 
 const build = resolve(process.argv[2]);
-const sources = readdirSync(build).filter(name=>name.endsWith('.mjs')).map(name=>({
+const sources = readdirSync(build,{recursive:true}).filter(name=>name.endsWith('.mjs')).map(name=>({
     name, content:readFileSync(join(build,name),'utf8'),
 }));
 
@@ -42,6 +42,8 @@ assert.equal(matches.length,1,'Expected a single category directory fixture card
 
 once(/function cashCategoryDirectory\(([\w$]+)\) \{/g,
     match=>match[0]+' globalThis.ftCategoryRetention?.directory('+match[1]+');','compiled production category directory');
+once(/function LedgerSnapshotAssembly\([^\n]*\) \{/g,
+    match=>match[0]+' globalThis.ftCategoryRetention?.assembly(this);','compiled snapshot assembly constructor');
 once(/function ledgerCacheText\(([\w$]+), ([\w$]+)\) \{/g,
     match=>match[0]+' globalThis.ftCategoryRetention?.encoder(() => ledgerCacheText('+match[1]+','+match[2]+'));',
     'compiled production format-1 encoder');

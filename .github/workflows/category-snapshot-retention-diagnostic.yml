@@ -74,6 +74,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ordinary-category-snapshot-retention
-          path: ${{ runner.temp }}/category-retention
+          path: |
+            ${{ runner.temp }}/category-retention/*/measurements.jsonl
+            ${{ runner.temp }}/category-retention/*/phases.jsonl
+            ${{ runner.temp }}/category-retention/*/graph-summary.json
           if-no-files-found: warn
           retention-days: 14

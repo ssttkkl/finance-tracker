@@ -56,7 +56,26 @@ if (insideTest()) {
 
     globalThis.ftCategoryRetention={
         phase,
-        encoder(factory) { buildEncoding ??= factory; },
+        encoder(factory) {
+            if (!buildEncoding) phase('verified_snapshot_before_save');
+            buildEncoding ??= factory;
+        },
+        assembly(value) {
+            const prototype=Object.getPrototypeOf(value);
+            const append=Object.getOwnPropertyNames(prototype).find(name=>name.startsWith('append_') &&
+                typeof prototype[name]==='function' && prototype[name].length===1);
+            if (!append) {
+                phase('append_probe_unavailable');
+                return;
+            }
+            const original=prototype[append];
+            value[append]=function(page) {
+                phase('typed_append_start');
+                const result=original.call(this,page);
+                phase('typed_append_finish');
+                return result;
+            };
+        },
         store(store) {
             if (store.error) return store;
             const write=store.writeLedgerSnapshot;
@@ -107,6 +126,9 @@ if (insideTest()) {
             for (let i=0;i<127;i++) {
                 const row=(i*167)%expected;
                 for (const get of getBySection) assert.strictEqual(get(row),get(row));
+                assert.ok(['12.34','-10.25'].includes(property(getBySection[0](row),'amount')));
+                assert.ok(property(getBySection[3](row),'standaloneValues'));
+
             }
             phase('random_reads_finish',127*getBySection.length);
             assert.ok(saveDigest && buildEncoding,'No production format-1 save after full decode');
@@ -138,6 +160,8 @@ if (insideTest()) {
     };
     process.once('beforeExit',()=>{
         if (!probeDone) process.exitCode=1;
+        for (const entry of observer.takeRecords()) emit('gc',{start:entry.startTime,duration:entry.duration,
+            flags:entry.detail.flags,kindCode:entry.detail.kind});
         observer.disconnect();
     });
 }
