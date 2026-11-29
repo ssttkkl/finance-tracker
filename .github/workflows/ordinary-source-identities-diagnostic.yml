@@ -1,0 +1,116 @@
+name: Ordinary source identity reuse comparison
+on:
+  push:
+    branches: [perf/diagnose-ordinary-source-identities]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  ordinary-source-identity:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: integrated-ordinary-shared-executables
+          path: ${{ runner.temp }}/sealed
+          run-id: 46294305732
+          github-token: ${{ github.token }}
+      - name: Stage sealed baseline and production Ktor
+        shell: bash
+        run: |
+          bundle="$RUNNER_TEMP/sealed"
+          grep '^e8ac909a' "$bundle/environment.txt"
+          (cd "$bundle"; sha256sum -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/source-baseline"
+          tar -xzf "$bundle/executables.tar.gz" -C "$RUNNER_TEMP/source-baseline"
+          git diff --exit-code e8ac909a -- compose/backend compose/cli compose/client-operations/src
+      - name: Reproduce the repeated-identity work, then run unchanged-domain contracts
+        working-directory: compose
+        shell: bash
+        run: |
+          occurrence=business-domain/src/commonMain/kotlin/com/finance/tracker/business/domain/SourceOccurrence.kt
+          cp "$occurrence" "$RUNNER_TEMP/SourceOccurrence.kt"
+          trap 'cp "$RUNNER_TEMP/SourceOccurrence.kt" "$occurrence"' EXIT
+          git show "e8ac909a:compose/$occurrence" > "$occurrence"
+          if ./gradlew :business-domain:jvmTest --tests '*SourceOccurrenceIdentityReuseTest' --no-configuration-cache > "$RUNNER_TEMP/source-test-red.log" 2>&1; then
+            echo "Unchanged implementation unexpectedly reused value identities"
+            exit 1
+          fi
+          grep 'theSameOccurrenceReusesEachIdentityValue.*FAILED' "$RUNNER_TEMP/source-test-red.log"
+          cp "$RUNNER_TEMP/SourceOccurrence.kt" "$occurrence"
+          ./gradlew :business-domain:jvmTest --tests '*SourceOccurrence*' --tests '*LocalCashSource*' --tests '*LocalCashImportRecalculationTest' \
+            :business-domain:compileKotlinWasmJs :client-operations:dumpPerformanceAbi :client-operations-perf:stageBenchmark --no-configuration-cache
+          ./gradlew --stop
+          git diff --exit-code
+          cmp business-domain/../client-operations/build/performance/client-operations.abi \
+            "$RUNNER_TEMP/source-baseline/compose/client-operations/build/performance/client-operations.abi"
+      - name: Compare unmodified ordinary inputs and measurement boundaries in ABBA order
+        shell: bash
+        run: |
+          result="$RUNNER_TEMP/source-identity-evidence"
+          mkdir -p "$result"
+          cp "$RUNNER_TEMP/source-test-red.log" "$result/"
+          candidate="$PWD/compose/client-operations/perf/build/benchmark"
+          baseline="$RUNNER_TEMP/source-baseline/compose/client-operations/perf/build/benchmark"
+          export FT_PERF_KTOR="$RUNNER_TEMP/source-baseline/compose/backend/build/install/backend/bin/backend"
+          export FT_PERF_DIAGNOSTIC=1 FT_PERF_SELECT=import.map-accounts,import.review,import.rebase
+          for arm in 1-base 2-candidate 3-candidate 4-base; do
+            path="$baseline"
+            if [[ "$arm" = *-candidate ]]; then path="$candidate"; fi
+            export FT_PERF_ARTIFACTS="$result/$arm"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            node "$path/operations-benchmarks.mjs" 2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          done
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readdirSync } from 'node:fs';
+          import { readEvents } from './compose/client-operations/perf/gate.mjs';
+          const path = process.env.RUNNER_TEMP + '/source-identity-evidence';
+          for (const arm of readdirSync(path).filter(name => /^\d-/.test(name))) {
+            const events = readEvents(path + '/' + arm + '/measurements.jsonl');
+            assert.deepEqual(events.map(({ id, asserted }) => [id, asserted]), [
+              ['import.map-accounts', true], ['import.review', true], ['import.rebase', true],
+            ]);
+            console.log(JSON.stringify({ arm, events }));
+          }
+          JS
+      - name: Count actual getter calls in separate instrumented stock and candidate windows
+        shell: bash
+        run: |
+          result="$RUNNER_TEMP/source-identity-evidence"
+          export FT_PERF_KTOR="$RUNNER_TEMP/source-baseline/compose/backend/build/install/backend/bin/backend"
+          export FT_PERF_DIAGNOSTIC=1 FT_PERF_SELECT=import.map-accounts
+          for arm in base candidate; do
+            path="$RUNNER_TEMP/source-baseline/compose/client-operations/perf/build/benchmark"
+            if [[ "$arm" = candidate ]]; then path="$PWD/compose/client-operations/perf/build/benchmark"; fi
+            probe="$RUNNER_TEMP/source-probe-$arm"
+            cp -R "$path" "$probe"
+            node compose/client-operations/perf/diagnosis/measure-ordinary-source-identities.mjs "$probe"
+            export FT_PERF_ARTIFACTS="$result/probe-$arm"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            node "$probe/operations-benchmarks.mjs" 2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+            test -s "$FT_PERF_ARTIFACTS/source-identity-counts.jsonl"
+            cat "$FT_PERF_ARTIFACTS/source-identity-counts.jsonl"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ordinary-source-identity-evidence
+          path: ${{ runner.temp }}/source-identity-evidence
+          retention-days: 14
