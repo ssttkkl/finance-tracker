@@ -63,6 +63,19 @@ class CashXlsxArchiveValidationTest {
         }
     }
 
+    @Test fun lateSheetCellErrorsTakePrecedenceOverTheEarlyMissingHeader() {
+        val path = "xl/worksheets/sheet1.xml"
+        val beginning = row(1, listOf("metadata"))
+        val missingHeader = workbook(mapOf(path to worksheet(beginning + "<row r=\"53\"/>")))
+        val invalidCell = workbook(mapOf(path to worksheet(beginning + "<row r=\"53\"><c r=\"A53\" t=\"z\"/></row>")))
+        assertEquals("statement_header_not_found", assertFailsWith<StatementDocumentFailure> {
+            readLocalCashXlsxDocument(missingHeader, "wechat")
+        }.code)
+        assertEquals("statement_unreadable", assertFailsWith<StatementDocumentFailure> {
+            readLocalCashXlsxDocument(invalidCell, "wechat")
+        }.code)
+    }
+
     @Test fun validUnusedPartsDoNotBecomeStatementDataOrApplyWorksheetRulesToOtherRoots() {
         val expected = readLocalCashXlsxDocument(workbook(), "wechat")
         val extra = mapOf(
