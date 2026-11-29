@@ -1,0 +1,127 @@
+name: Ordinary shared PostgreSQL performance
+on:
+  push:
+    branches: [perf/verify-ordinary-postgres-full]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ordinary-shared:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: ordinary-pg-executables
+          path: ${{ runner.temp }}/sealed
+          run-id: 46319155964
+          github-token: ${{ github.token }}
+      - name: Verify identity and restore the same executable bundle
+        shell: bash
+        run: |
+          git diff --exit-code 2df50770 -- compose
+          bundle="$RUNNER_TEMP/sealed"
+          grep -Fx "$(git rev-parse 50399700)" "$bundle/environment.txt"
+          grep -Fx "$(git rev-parse 2df50770)" "$bundle/environment.txt"
+          (cd "$bundle"; sha256sum -c SHA256SUMS)
+          tar -xzf "$bundle/executables.tar.gz"
+          node --test compose/client-operations/perf/{gate,regular-host}.test.mjs
+      - name: Provision an independent dedicated PostgreSQL measurement database
+        shell: bash
+        run: |
+          [[ "$(psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -c 'SHOW server_version_num')" == 180006 ]]
+          psql -Xq --dbname "$FT_PERF_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ordinary_full_test'
+          echo "FT_ORDINARY_TEST_PG=${FT_PERF_PG_ADMIN_URL%/postgres}/ordinary_full_test" >> "$GITHUB_ENV"
+      - name: Run all 72 shared cases with five warmups and 30 samples in the reviewed worker layout
+        shell: bash
+        run: |
+          unset NODE_OPTIONS FT_PERF_DIAGNOSTIC FT_PERF_SELECT FT_PERF_ONLY FT_PERF_WARMUPS FT_PERF_SAMPLES
+          unset FT_PERF_SHARED_WORKER FT_PERF_SHARED_GROUP FT_PERF_SHARED_SECTION
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/integrated-shared"
+          export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+          mkdir -p "$FT_PERF_ARTIFACTS"
+          psql -XqAt --dbname "$FT_ORDINARY_TEST_PG" -c "SELECT version(), current_setting('server_version_num')" > "$FT_PERF_ARTIFACTS/postgres-version.txt"
+          cp "$RUNNER_TEMP/sealed/"{SHA256SUMS,environment.txt} "$FT_PERF_ARTIFACTS"
+          { uname -a; node --version; java -version; } > "$FT_PERF_ARTIFACTS/runner.txt" 2>&1
+          set +e
+          node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs \
+            2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          benchmark_status="${PIPESTATUS[0]}"
+          set -e
+          echo "$benchmark_status" > "$FT_PERF_ARTIFACTS/benchmark-exit.txt"
+      - name: Check all original budgets and report assertion, timing and memory outcomes
+        shell: bash
+        run: |
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/integrated-shared"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { evaluate, inventory, readEvents, readSignatures, scenariosForJob } from './compose/client-operations/perf/gate.mjs';
+          const root = process.env.FT_PERF_ARTIFACTS;
+          const manifest = JSON.parse(readFileSync('compose/client-operations/perf/budgets.json', 'utf8'));
+          const cases = scenariosForJob(manifest, 'ordinary', 'shared', true);
+          assert.equal(cases.length, 72);
+          const events = readEvents(root + '/measurements.jsonl');
+          const commandOk = readFileSync(root + '/benchmark-exit.txt', 'utf8').trim() === '0';
+          const report = evaluate(cases, events, commandOk);
+          let abiError = null;
+          try {
+            inventory(manifest, readSignatures('compose/client-operations/build/performance/client-operations.abi'));
+          } catch (error) {
+            abiError = error.message;
+          }
+          const eventCoverage = Object.fromEntries(cases.map(({ id }) => [id, { warmups: 0, samples: 0, unasserted: 0 }]));
+          for (const event of events) {
+            const counts = eventCoverage[event.id];
+            if (!counts) throw new Error('Unregistered benchmark event ' + event.id);
+            counts[event.warmup ? 'warmups' : 'samples']++;
+            if (event.asserted !== true) counts.unasserted++;
+          }
+          const outcomes = report.results.map(result => {
+            const scenario = cases.find(s => s.id === result.id);
+            return { ...result,
+              validSamples: result.warmups === 5 && result.sampleCount === 30 &&
+                eventCoverage[result.id].unasserted === 0 &&
+                !report.errors.some(error => error === result.id + ': correctness was not verified'),
+              timeOk: result.ms != null && result.ms <= scenario.budgetMs,
+              rssOk: result.rssBytes != null && result.rssBytes <= scenario.maxRssBytes };
+          });
+          writeFileSync(root + '/report.json', JSON.stringify({ product: '50399700', controller: '2df50770', workflow: process.env.GITHUB_SHA, backend: 'postgresql', commandOk, abiError, ...report, outcomes, eventCoverage }, null, 2));
+          console.log(JSON.stringify({ commandOk, abiError, total: outcomes.length,
+            validSamples: outcomes.filter(row => row.validSamples).length, errors: report.errors }));
+          if (!report.ok || abiError !== null || outcomes.some(row => !row.validSamples)) process.exitCode = 1;
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ordinary-postgres-full-evidence
+          path: ${{ runner.temp }}/integrated-shared
+          if-no-files-found: warn
