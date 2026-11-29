@@ -67,10 +67,14 @@ internal suspend fun Suite.accountBenchmarks() {
         check(value.committed && value.operationKind == "account_create" && value.receiptId == receiptId && writeCount(mark) == 0)
     }
     scenario("account.create") {
+        traceCashPhase("account_create_warm_start", index)
         withClient(origin) { it.ledger(workspace) }
+        traceCashPhase("account_create_warm_ready", index)
         val name = "Perf created account $index"
         val value = withCashWrites(origin) {
+            traceCashPhase("account_create_window_start", index)
             measure { it.createAccount(workspace, name, CashAccountType.CASH, listOf("CNY")) }
+                .also { traceCashPhase("account_create_window_ready", index) }
         }
         val created = checkNotNull(value.receipt.account)
         check(value.receipt.committed && created.name == name && created.currencies == listOf("CNY"))

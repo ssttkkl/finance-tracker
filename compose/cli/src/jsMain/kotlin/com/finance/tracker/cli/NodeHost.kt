@@ -733,7 +733,10 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val previous = observedLedger
         if (previous?.slot == key && previous.stamp == stamp) {
             val cached = previous.state.deref() as ClientLedgerState?
-            if (cached != null) return cached
+            if (cached != null) {
+                traceCashPhase("ledger_cache_reused")
+                return cached
+            }
         }
         val state = readLocalState {
             val manifest = database.readLedgerManifest(key)

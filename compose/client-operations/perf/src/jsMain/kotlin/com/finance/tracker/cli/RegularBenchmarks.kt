@@ -19,7 +19,7 @@ import kotlin.js.Promise
 private external object BenchmarkRuntime {
     fun startClientWorker(
         sessionOrder: Array<String>,
-        sessionFixture: (dynamic, String, String, String, String?) -> Promise<String?>,
+        clientFixture: (dynamic, String, String, String, String?) -> Promise<String?>,
     ): Promise<dynamic>
     fun controllerCall(method: String, vararg args: dynamic): Promise<dynamic>
     fun nowMs(): Double
@@ -165,7 +165,7 @@ internal suspend fun hostCall(method: String, vararg args: dynamic): dynamic =
 
 suspend fun main() {
     val sessionOrder = SessionBenchmark.entries.map { it.id }.toTypedArray()
-    val host = BenchmarkRuntime.startClientWorker(sessionOrder, ::runSessionFixture).value() ?: return
+    val host = BenchmarkRuntime.startClientWorker(sessionOrder, ::runClientFixture).value() ?: return
     host.stateSlot("")
     val origin = host.origin as String
     if (host.fixtureSeeded != true) {

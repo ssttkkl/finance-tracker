@@ -1,0 +1,121 @@
+name: Ordinary category and account attribution
+
+on:
+  push:
+    branches: [perf/diagnose-category-compensation]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  attribution:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: sealed-ordinary-shared-executables
+          github-token: ${{ github.token }}
+          run-id: 46288094487
+          path: ${{ runner.temp }}/previous-ordinary-shared-artifacts
+      - name: Reuse Ktor and build one real Kotlin/JS client
+        shell: bash
+        run: |
+          bundle="$RUNNER_TEMP/previous-ordinary-shared-artifacts"
+          (cd "$bundle" && sha256sum -c SHA256SUMS)
+          tar -xzf "$bundle/executables.tar.gz" compose/backend/build/install/backend
+          node --test compose/client-operations/perf/{gate,regular-host}.test.mjs
+          (cd compose && ./gradlew :client-operations-perf:stageBenchmark --no-configuration-cache && ./gradlew --stop)
+      - name: Compare the real category restore in both process layouts
+        shell: bash
+        env:
+          FT_PERF_SELECT: category.create
+        run: |
+          for trial in inline-1 controller-1 controller-2 inline-2; do
+            export FT_PERF_ARTIFACTS="$RUNNER_TEMP/ordinary-attribution/$trial"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            if [[ "$trial" == inline-* ]]; then
+              export FT_PERF_DIAGNOSTIC_INLINE_CATEGORY_RESTORE=1
+            else
+              unset FT_PERF_DIAGNOSTIC_INLINE_CATEGORY_RESTORE
+            fi
+            node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs \
+              2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          done
+      - name: Attribute account create warmup and same-generation reads
+        shell: bash
+        env:
+          FT_PERF_SELECT: account.create
+        run: |
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/ordinary-attribution/account-trace"
+          export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+          export FT_DIAGNOSTIC_CASH_PHASES="$FT_PERF_ARTIFACTS/client-phases.jsonl"
+          mkdir -p "$FT_PERF_ARTIFACTS"
+          node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs \
+            2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+      - name: Verify repeated operations and summarize attributed windows
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { evaluate, readEvents } from './compose/client-operations/perf/gate.mjs';
+          const { scenarios } = JSON.parse(readFileSync('compose/client-operations/perf/budgets.json', 'utf8'));
+          const root = process.env.RUNNER_TEMP + '/ordinary-attribution';
+          const category = scenarios.filter(({ id }) => id === 'category.create');
+          for (const trial of ['inline-1', 'controller-1', 'controller-2', 'inline-2']) {
+            const path = root + '/' + trial;
+            const result = evaluate(category, readEvents(path + '/measurements.jsonl'));
+            assert.equal(result.valid, true, JSON.stringify(result.errors));
+            const logs = readFileSync(path + '/regular-backend.log', 'utf8').split('\n');
+            const count = predicate => logs.filter(predicate).length;
+            assert.equal(count(s => s.includes('method=POST route=/api/v1/cash-categories/(')), 35);
+            assert.equal(count(s => s.includes('method=GET route=/api/v1/cash-categories/') && s.includes('/deletion-impact/')), 35);
+            assert.equal(count(s => s.includes('method=DELETE route=/api/v1/cash-categories/')), 35);
+            const workers = readEvents(path + '/regular-client-processes.jsonl');
+            assert.deepEqual(workers.map(({ section }) => section), ['snapshot', 'operations']);
+            writeFileSync(path + '/report.json', JSON.stringify(result, null, 2));
+          }
+          const account = root + '/account-trace';
+          const phases = readEvents(account + '/client-phases.jsonl');
+          const events = readEvents(account + '/measurements.jsonl');
+          assert.equal(evaluate(scenarios.filter(({ id }) => id === 'account.create'), events).valid, true);
+          const prefix = 'account_create_';
+          const find = (stage, index) => phases.findIndex(p => p.phase === prefix + stage && p.count === index);
+          const stats = (start, end) => {
+            assert.ok(start >= 0 && end > start);
+            const traces = phases.slice(start + 1, end);
+            const total = name => traces.filter(p => p.phase === name).length;
+            return {
+              beginRss: phases[start].rss, endRss: phases[end].rss,
+              decoded: total('ledger_cache_decoded'), reused: total('ledger_cache_reused'),
+              snapshotPhases: [...new Set(traces.filter(p => p.phase.includes('snapshot')).map(p => p.phase))],
+            };
+          };
+          const report = Array.from({ length: 35 }, (_, index) => ({
+            index,
+            warmLedger: stats(find('warm_start', index), find('warm_ready', index)),
+            create: stats(find('window_start', index), find('window_ready', index)),
+          }));
+          writeFileSync(account + '/decode-report.json', JSON.stringify(report, null, 2));
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ordinary-creation-attribution-evidence
+          path: ${{ runner.temp }}/ordinary-attribution
+          if-no-files-found: warn
