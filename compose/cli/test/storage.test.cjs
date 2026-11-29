@@ -261,6 +261,8 @@ test('the frozen request is stored byte for byte without one large JSON encoding
     const metadata = '{"revision":9223372036854775807,"submission":{"key":"synthetic","request":"","baseRejected":false}}';
     const expected = metadata.replace('""', JSON.stringify(request));
     const stringify = JSON.stringify;
+    const transfer = ArrayBuffer.prototype.transfer;
+    let transferredBytes = 0;
     let fullEncodings = 0;
     let chunkEncodings = 0;
     const store = openStore('https://storage.test', true);
@@ -271,11 +273,31 @@ test('the frozen request is stored byte for byte without one large JSON encoding
             if (typeof args[0] === 'string' && args[0].length >= 64 * 1024 - 1) chunkEncodings++;
             return encoded;
         };
+        if (typeof transfer === 'function') {
+            ArrayBuffer.prototype.transfer = function (size) {
+                transferredBytes += this.byteLength;
+                return transfer.call(this, size);
+            };
+        }
         store.writeFrozenImportBatch('frozen', metadata, request);
+        if (typeof transfer === 'function') assert.equal(transferredBytes, Buffer.byteLength(expected));
         assert.equal(store.read('frozen') === expected, true);
         assert.equal(fullEncodings, 0);
         assert.ok(chunkEncodings <= Math.ceil(request.length / (64 * 1024 - 1)));
+        if (typeof transfer === 'function') {
+            ArrayBuffer.prototype.transfer = function () { throw new TypeError('Backing store is not transferable'); };
+            store.writeFrozenImportBatch('frozen', metadata, request);
+            assert.equal(store.read('frozen') === expected, true);
+            ArrayBuffer.prototype.transfer = undefined;
+            store.writeFrozenImportBatch('frozen', metadata, request);
+            assert.equal(store.read('frozen') === expected, true);
+            ArrayBuffer.prototype.transfer = transfer;
+        }
         assert.throws(() => store.writeFrozenImportBatch('frozen', metadata.replace('""', '"unexpected"'), request));
+        assert.equal(store.read('frozen') === expected, true);
+        store.beginReviewPublication();
+        store.writeFrozenImportBatch('frozen', metadata, request + 'replaced');
+        store.rollbackReviewPublication();
         assert.equal(store.read('frozen') === expected, true);
         const collision = metadata.replace('"submission":', '"decoy":"\\u0000ft.import.request","submission":');
         store.writeFrozenImportBatch('collision', collision, request);
@@ -292,6 +314,7 @@ test('the frozen request is stored byte for byte without one large JSON encoding
         assert.throws(() => store.writeFrozenImportBatch('review', reviewMetadata, request, 'submission'));
         assert.equal(store.read('review') === expectedReview, true);
     } finally {
+        ArrayBuffer.prototype.transfer = transfer;
         JSON.stringify = stringify;
         try { store.close(true); } finally {
             if (previousRoot === undefined) delete process.env.FT_CLI_STATE_DIR;
