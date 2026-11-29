@@ -1,0 +1,103 @@
+name: Ordinary account balance sequence diagnostic
+on:
+  push:
+    branches: [perf/diagnose-account-balances-sequence]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build a single current shared client and Ktor
+        working-directory: compose
+        run: |
+          ./gradlew :backend:installDist :client-operations-perf:stageBenchmark --no-configuration-cache
+          ./gradlew --stop
+      - name: Seal exact runnable artifacts
+        shell: bash
+        run: |
+          ft_bundle="$RUNNER_TEMP/account-balance-executables"
+          mkdir -p "$ft_bundle"
+          tar -czf "$ft_bundle/executables.tar.gz" \
+            compose/backend/build/install/backend compose/client-operations/perf/build/benchmark
+          (cd "$ft_bundle" && sha256sum executables.tar.gz > SHA256SUMS)
+          {
+            git rev-parse HEAD
+            uname -a
+            node --version
+            java -version
+          } > "$ft_bundle/build-environment.txt" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sealed-account-balance-executables
+          path: ${{ runner.temp }}/account-balance-executables
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+      - name: Compare balance reads with and without the preceding detail scenario
+        shell: bash
+        run: |
+          for trial in sequential-1 alone-1 alone-2 sequential-2; do
+            export FT_PERF_ARTIFACTS="$RUNNER_TEMP/account-balance-sequence/$trial"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            export FT_PERF_SELECT=account.balances
+            if [[ "$trial" == sequential-* ]]; then
+              export FT_PERF_SELECT=account.detail,account.balances
+            fi
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs \
+              2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          done
+      - name: Check real repeated reads and report the fixed-budget disposition
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { evaluate, readEvents } from './compose/client-operations/perf/gate.mjs';
+          const { scenarios } = JSON.parse(readFileSync('compose/client-operations/perf/budgets.json', 'utf8'));
+          const root = process.env.RUNNER_TEMP + '/account-balance-sequence';
+          const trials = [];
+          for (const trial of ['sequential-1', 'alone-1', 'alone-2', 'sequential-2']) {
+            const path = root + '/' + trial;
+            const ids = trial.startsWith('sequential') ? ['account.detail', 'account.balances'] : ['account.balances'];
+            const events = readEvents(path + '/measurements.jsonl');
+            const result = evaluate(scenarios.filter(s => ids.includes(s.id)), events);
+            assert.equal(result.valid, true, JSON.stringify(result.errors));
+            const log = readFileSync(path + '/regular-backend.log', 'utf8').split('\n');
+            const count = match => log.filter(line => line.includes(match) && line.includes('status=200')).length;
+            const balances = count('method=GET route=/api/v1/queries/accounts/');
+            const details = count('method=GET route=/api/v1/accounts/by-id/');
+            assert.equal(balances, 35);
+            assert.equal(details, ids.length === 2 ? 105 : 70);
+            const workers = readEvents(path + '/regular-client-processes.jsonl');
+            assert.deepEqual(workers.map(({ section }) => section), ['snapshot', 'operations']);
+            const baseline = events.filter(e => e.id === 'account.balances' && !e.warmup);
+            assert.ok(baseline.every(e => e.baselineRssBytes > 0 && e.baselineRssBytes <= e.rssBytes));
+            const fixture = readFileSync(path + '/ordinary-shared-fixture.json', 'utf8');
+            assert.equal(fixture, readFileSync(root + '/sequential-1/ordinary-shared-fixture.json', 'utf8'));
+            trials.push({ trial, result, balances, details, firstRssBytes: baseline[0].baselineRssBytes,
+              maxBaselineRssBytes: Math.max(...baseline.map(e => e.baselineRssBytes)) });
+          }
+          writeFileSync(root + '/report.json', JSON.stringify(trials, null, 2));
+          console.log(JSON.stringify(trials));
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: account-balance-sequence-evidence
+          path: ${{ runner.temp }}/account-balance-sequence
+          if-no-files-found: warn
