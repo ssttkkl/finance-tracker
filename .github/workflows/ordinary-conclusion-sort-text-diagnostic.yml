@@ -1,0 +1,97 @@
+name: Ordinary conclusion sort key materialization comparison
+on:
+  push:
+    branches: [perf/diagnose-ordinary-conclusion-sort-text]
+permissions:
+  contents: read
+jobs:
+  sort-key:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build unchanged server and baseline and candidate shared packages
+        shell: bash
+        working-directory: compose
+        run: |
+          product=40d47649
+          git diff --quiet "$product" -- backend cli client-operations/src client-operations/perf/src
+          domain=business-domain/src/commonMain/kotlin/com/finance/tracker/business/domain
+          workspace="$RUNNER_TEMP/sort-key-parts"
+          mkdir -p "$workspace"
+          for file in CashImportConclusionEncoding.kt LocalCashImportWriteConclusion.kt; do
+            cp "$domain/$file" "$workspace/$file"
+            git show "$product:compose/$domain/$file" > "$domain/$file"
+          done
+          ./gradlew :backend:installDist :client-operations-perf:stageBenchmark --no-configuration-cache
+          mkdir -p "$RUNNER_TEMP/sort-key-base"
+          cp -R client-operations/perf/build/benchmark/. "$RUNNER_TEMP/sort-key-base/"
+          for file in CashImportConclusionEncoding.kt LocalCashImportWriteConclusion.kt; do
+            cp "$workspace/$file" "$domain/$file"
+          done
+          ./gradlew :business-domain:jvmTest --tests '*LocalCashImportWriteConclusionTest' --tests '*LocalCashImportRecalculationTest' \
+            :client-operations-perf:stageBenchmark :business-domain:compileKotlinWasmJs --no-configuration-cache
+          ./gradlew :business-domain:jsNodeTest --tests '*LocalCashImportWriteConclusionTest' --tests '*LocalCashImportRecalculationTest' --no-configuration-cache
+          ./gradlew --stop
+          git diff --exit-code
+      - name: Compare original ordinary mapping, review and rebase in ABBA order
+        shell: bash
+        run: |
+          unset NODE_OPTIONS
+          export FT_PERF_DIAGNOSTIC=1 FT_PERF_SELECT=import.map-accounts,import.review,import.rebase
+          candidate="$PWD/compose/client-operations/perf/build/benchmark"
+          stock="$RUNNER_TEMP/sort-key-base"
+          root="$RUNNER_TEMP/conclusion-sort"
+          for arm in 1-base 2-candidate 3-candidate 4-base; do
+            entry="$stock"
+            if [[ "$arm" = *-candidate ]]; then entry="$candidate"; fi
+            export FT_PERF_ARTIFACTS="$root/$arm" FT_PERF_EVENTS="$root/$arm/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            node "$entry/operations-benchmarks.mjs" 2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          done
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readEvents } from './compose/client-operations/perf/gate.mjs';
+          for (const arm of ['1-base','2-candidate','3-candidate','4-base']) {
+            const events = readEvents(process.env.RUNNER_TEMP + '/conclusion-sort/' + arm + '/measurements.jsonl');
+            assert.deepEqual(events.map(({ id, asserted }) => [id, asserted]), [
+              ['import.map-accounts', true], ['import.review', true], ['import.rebase', true],
+            ]);
+            console.log(JSON.stringify({ arm, events }));
+          }
+          JS
+      - name: Collect independent allocation weights from real ordinary mapping
+        shell: bash
+        run: |
+          unset NODE_OPTIONS
+          export FT_PERF_DIAGNOSTIC=1 FT_PERF_SELECT=import.map-accounts
+          for mode in base candidate; do
+            entry="$RUNNER_TEMP/sort-key-base"
+            if [[ "$mode" == candidate ]]; then entry="$PWD/compose/client-operations/perf/build/benchmark"; fi
+            probe="$RUNNER_TEMP/sort-key-probe-$mode"
+            cp -R "$entry" "$probe"
+            node compose/client-operations/perf/diagnosis/sample-ordinary-sort-allocation.mjs "$probe"
+            export FT_PERF_ARTIFACTS="$RUNNER_TEMP/conclusion-sort/probe-$mode"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            node "$probe/operations-benchmarks.mjs" 2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+            test -s "$FT_PERF_ARTIFACTS/allocation-profile.json"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ordinary-conclusion-sort-text
+          path: ${{ runner.temp }}/conclusion-sort
+          retention-days: 14
