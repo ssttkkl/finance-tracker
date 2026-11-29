@@ -303,6 +303,63 @@ test('the frozen request is stored byte for byte without one large JSON encoding
     }
 });
 
+test('only the owned large frozen ciphertext is released after an authenticated read', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ft-frozen-sqlite-ownership-'));
+    const originalRoot = process.env.FT_CLI_STATE_DIR;
+    const originalKey = process.env.FT_CLI_STORAGE_KEY;
+    process.env.FT_CLI_STATE_DIR = root;
+    process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 71).toString('base64');
+    const { openStore, splitLargeImportRequest } = await import('../npm/lib/host.mjs');
+    const origin = 'https://storage.test';
+    const threshold = 1024 * 1024;
+    const metadata = '{"revision":9223372036854775807,"command":{"request":"","resultInput":"synthetic"}}';
+    const request = '{"source":"' + '原😀\uFEFF\\\"'.repeat(130000) + '"}';
+    const text = metadata.replace('"request":""', '"request":' + JSON.stringify(request));
+    const payloadBytes = Buffer.byteLength(text) + 28;
+    let store = openStore(origin, true);
+    const transfer = ArrayBuffer.prototype.transfer;
+    const released = [];
+    try {
+        store.write('import.file.reviewed', text);
+        store.write('short', 'short');
+        store.write('broken', text);
+        store.close(true);
+        store = null;
+        const db = new DatabaseSync(join(root, 'client.sqlite'));
+        try {
+            const cell = db.prepare('SELECT payload FROM client_state WHERE slot = ?').get('broken').payload;
+            cell[12] ^= 1;
+            db.prepare('UPDATE client_state SET payload = ? WHERE slot = ?').run(cell, 'broken');
+        } finally { db.close(); }
+        store = openStore(origin, false);
+        ArrayBuffer.prototype.transfer = function (...args) {
+            const size = this.byteLength;
+            const result = transfer.apply(this, args);
+            released.push(size);
+            return result;
+        };
+        assert.equal(store.read('short', null, threshold), 'short');
+        assert.equal(store.read('import.file.reviewed'), text);
+        assert.deepEqual(released, []);
+        const read = store.read('import.file.reviewed', null, threshold);
+        assert.equal(read, text);
+        assert.deepEqual(splitLargeImportRequest(read, 'command', threshold), { metadata, request });
+        assert.deepEqual(released, [payloadBytes]);
+        assert.equal(store.read('import.file.reviewed'), text);
+        assert.throws(() => store.read('broken', null, threshold), /authenticate/);
+        assert.deepEqual(released, [payloadBytes]);
+    } finally {
+        ArrayBuffer.prototype.transfer = transfer;
+        try { store?.close(false); } finally {
+            if (originalRoot === undefined) delete process.env.FT_CLI_STATE_DIR;
+            else process.env.FT_CLI_STATE_DIR = originalRoot;
+            if (originalKey === undefined) delete process.env.FT_CLI_STORAGE_KEY;
+            else process.env.FT_CLI_STORAGE_KEY = originalKey;
+            rmSync(root, { recursive: true, force: true });
+        }
+    }
+});
+
 test('large import text round-trips through the old encrypted state JSON shape', async () => {
     const { splitLargeImportRequest } = await import('../npm/lib/host.mjs');
     const request = JSON.stringify({ amount: '0.10', currency: 'USD', opaque: '说明😀"\\'.repeat(180_000) });
