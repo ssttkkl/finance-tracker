@@ -343,6 +343,10 @@ JFR 首次诊断缺容器 `jcmd`，保留失败和已写的安全 JFR；修正�
 
 起点已超过 256 MiB，共享索引假设收口。原始 `hosted/46227329449/trace.json` 的 SHA-256 为 `923413cd82eadef0abdfb7c180b0214c563557b699a1506e2316b274b5042e80`。 [单次诊断](https://github.com/ssttkkl/finance-tracker/actions/runs/46227329449)
 
+单次冷恢复使用生产源码 `67736080`、诊断提交 `0d6e570c` 和 Ubuntu x64 的实装 npm 包（SHA-256 `d37613215fc57f910360ea404eb2366a99097042c6a49e2aaf20ca9565a33a4b`），默认 Node 26.13.1、真实 Ktor 与 PostgreSQL 18.6。外部控制端种入 3,000 笔并保存三文件共 1,000 行的断言数据。原命令只 POST 一次，真实服务器因账本版本推进拒绝且确认未提交；原键查得 `rejected/ledger_base_changed`，收据为 404。阻断后续刷新留下正常认证加密状态，再启动一个新进程运行 `ft import resume`。
+
+进程启动 52,322,304 B，保留原冻结请求后 124,645,376 B。首次观测到超过 256 MiB 发生在旧账本认证后解码阶段：旧快照明文已认证时为 166,187,008 B，完整旧 DTO 解码后为 284,971,008 B，新版版本 GET 尚未开始。阶段采样只确定此区间。实际纯重算一次，耗时 5,876.40 ms，起点 467,050,496 B、绝对峰值 826,654,720 B，窗口内零 POST。替换请求经过本地 CAS 持久化并到达检查点后，冷恢复以 `result_unknown` 退出，墙钟 9,124.97 ms、进程绝对峰值 871,952,384 B。代理未看到新键状态查询或替换 POST；传输原因、替换写集的外部逐交易／金额核对和最终收据均未验证。一次带阶段探针的冷恢复，仅用于归因；正式暖态 3 秒／256 MiB 及 5＋30 样本要求继续独立判定。原始目录 `hosted/46228383714`，`resume-trace.json` SHA-256 `8baac0ad29f93d94b3f01dde33c48d138a2bac8a3615b50b39a8edf0dd9e2a98`，`resume-result.json` SHA-256 `139cb97318553a18210036be83fe617347e1858260c6b5ecfd47576b61b696e3`。 [冷恢复诊断](https://github.com/ssttkkl/finance-tracker/actions/runs/46228383714)
+
 ### 快照服务内存诊断
 
 - 在真实 Ktor、独立 PostgreSQL 与实装 CLI 的冷快照中，Ktor 完整返回 13,597,547 B 解压正文。JFR 仅记录对象分配采样，114 个相关样本的权重合计 98,289,800 B，约 61,801,440 B 位于 jOOQ 记录字段读取栈、9,341,384 B 位于 PostgreSQL 收取数据行。权重用于归因，和服务驻留峰值分别记录。该轮控制夹具的外层验证误用了混合币种 19 文件断言，保留首个失败；报告及采样在 `local/ft-perf-linux-full.o984ed/real`。
