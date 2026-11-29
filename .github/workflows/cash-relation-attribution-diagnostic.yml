@@ -1,4 +1,4 @@
-name: Cash import confirmed relation SQL attribution
+name: Cash import first relation common choice reuse
 
 on:
   push:
@@ -34,20 +34,25 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - name: Count the actual authenticated payment mirror graph, endpoint, and readback SQL
+      - name: Compare repeat and reuse on PostgreSQL and check import contracts
         shell: bash
         run: |
           set -euo pipefail
           report="$RUNNER_TEMP/cash-relation-attribution"
           mkdir -p "$report"
           git rev-parse HEAD > "$report/source.txt"
-          git diff --exit-code 2e1f29be -- compose/backend/src/main
           lscpu | sed -n '/^Model name:/p' > "$report/cpu.txt"
-          export FT_PERF_RELATION_SQL_REPORT="$report/relation-sql.json"
+          export FT_PERF_RELATION_CHOICES_REPORT="$report/relation-choices.json"
           cd compose
           ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
-            --tests '*postgresAuthenticatedPaymentMirrorWritesReportSeparateGetterAndValidationSql[postgres]'
-          test -s "$FT_PERF_RELATION_SQL_REPORT"
+            --tests '*postgresConfirmedRelationBatchPreparationComparison[postgres]' \
+            --tests '*CashImportWriteSetSubmissionTest.*Relation*[postgres]' \
+            --tests '*sourcesPreEditBRelationReconciliationAndDUseActualSingleTransaction[postgres]' \
+            --tests '*lateAuthorizationLossRollsBackNewFactsAndReceiptForRevocationLogoutAndExpiry[postgres]' \
+            --tests '*CashImportWriteSetSourcesTest.*Relation*[postgres]' \
+            --tests '*acceptedWriteSurvivesWorkerRestartAndAnUnstartedWriteCanBeCancelled[postgres]' \
+            --tests '*confirmationAcceptsAndRemainsQueryableWhileTheWriteTransactionIsOpen[postgres]'
+          test -s "$FT_PERF_RELATION_CHOICES_REPORT"
       - name: Save scalar evidence
         if: always()
         uses: actions/upload-artifact@v4

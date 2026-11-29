@@ -8,12 +8,24 @@ import java.math.BigInteger
 import java.util.UUID
 import kotlinx.serialization.json.*
 
+// Used only on this diagnostic branch.
+internal data class RelationChoiceComparison(val repeat: Boolean, val preparations: MutableList<Long> = mutableListOf())
+internal val relationChoiceComparison = ThreadLocal<RelationChoiceComparison>()
+
 /** First writes only, after bindings and C. The command must consume exact duplicate batches and B before calling. */
 internal fun saveCashImportWriteSetFirstRelations(context: CashSqlContext, sources: CashImportWriteSetSourceResult,
     userId: String): Map<CashWriteReferenceDto, Long> {
     sources.requireOwner(context)
     val changes = sources.changes
-    val batches = prepareCashImportWriteSetCommonChoices(changes, sources.before, sources.aliases)
+    val diagnostic = relationChoiceComparison.get()
+    fun prepare(): List<List<CashRelationWriteGroupDto>> {
+        if (diagnostic == null) return prepareCashImportWriteSetCommonChoices(changes, sources.before, sources.aliases)
+        val start = System.nanoTime()
+        return prepareCashImportWriteSetCommonChoices(changes, sources.before, sources.aliases).also {
+            diagnostic.preparations.add(System.nanoTime() - start)
+        }
+    }
+    val batches = prepare()
     if (changes.relations.isEmpty()) return emptyMap()
     fun invalid(path: String): Nothing = throw CashPolicyError("invalid_field", listOf(path))
     for ((index, row) in changes.relations.withIndex()) {
@@ -66,7 +78,11 @@ internal fun saveCashImportWriteSetFirstRelations(context: CashSqlContext, sourc
     val revisions = candidateIds.chunked(400).flatMap { ids -> context.sql.select(table.ID, table.ROW_REVISION).from(table)
         .where(table.WORKSPACE_ID.eq(context.workspace).and(table.ID.`in`(ids)).and(table.DELETED_AT.isNull)).fetch() }
         .associate { it.value1()!! to it.value2()!! }
-    applyCashImportWriteSetFirstCommonChoices(context, batches, rows, sources.aliases, ::parent)
+    if (diagnostic?.repeat == true) {
+        context.requireTransactionStamp()
+        val repeatedRows = changes.relations.associateBy { it.target.reference }
+        applyCashImportWriteSetFirstCommonChoices(context, prepare(), repeatedRows, sources.aliases, ::parent)
+    } else applyCashImportWriteSetFirstCommonChoices(context, batches, rows, sources.aliases, ::parent)
     val repository = CurrentCashRelationWriteRepository(context)
     val result = linkedMapOf<CashWriteReferenceDto, Long>()
     for (batch in batches) {

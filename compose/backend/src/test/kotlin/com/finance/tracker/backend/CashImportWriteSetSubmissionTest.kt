@@ -366,7 +366,8 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
             members = listOf(oldMember.copy(standaloneValues = JsonObject(oldMember.standaloneValues.jsonObject + ("note" to JsonPrimitive("C"))),
                 standaloneManualFields = listOf("note")), b.entries.single().members.single()))
         val input = CashWriteSetDto(transactions = listOf(first, second), sourceBindings = listOf(a.sourceBindings.single(), provider), entries = listOf(entry),
-            relations = listOf(edge), relationGroups = listOf(CashRelationWriteGroupDto(listOf(edge.target.reference), buildJsonObject { put("note", "B") })))
+            relations = listOf(edge), relationGroups = listOf(CashRelationWriteGroupDto(listOf(edge.target.reference),
+                        if (withChoices) buildJsonObject { put("note", "B") } else empty)))
         val base = sequence(db, ws)
         val receipt = CashImportWriteSetSubmissionService(db, now = clock).submit(token, ws, payload(db, ws, input), "combined")
         assertActualSummary(receipt, mapOf("created_posted" to 2, "relations_confirmed" to 1, "updated_entries" to 1))
@@ -425,11 +426,39 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
     @Test fun postgresAuthenticatedPaymentMirrorWritesReportSeparateGetterAndValidationSql() {
         org.junit.Assume.assumeTrue(backend == "postgres")
         val probe = FirstRelationSqlProbe()
-        authenticated(probe::decorate) { db, ws, account, token, user ->
+        measurePaymentMirrors(probe, withChoices = true)
+    }
+
+    @Test fun postgresConfirmedRelationBatchPreparationComparison() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        val destination = checkNotNull(System.getenv("FT_PERF_RELATION_CHOICES_REPORT"))
+        val results = mutableListOf<JsonObject>()
+        for (withChoices in listOf(true, false)) {
+            // Warm each arm and preserve both measured orderings in the same JVM.
+            for ((index, repeat) in listOf(true, false, true, false, false, true).withIndex()) {
+                val comparison = RelationChoiceComparison(repeat)
+                relationChoiceComparison.set(comparison)
+                val result = try { measurePaymentMirrors(null, withChoices) } finally { relationChoiceComparison.remove() }
+                assertEquals(if (repeat) 2 else 1, comparison.preparations.size)
+                if (index >= 2) results += JsonObject(result + mapOf(
+                    "commonChoices" to JsonPrimitive(withChoices),
+                    "arm" to JsonPrimitive(if (repeat) "repeat" else "reuse"),
+                    "prepareNs" to JsonArray(comparison.preparations.map(::JsonPrimitive)),
+                ))
+            }
+        }
+        Files.writeString(Path.of(destination), JsonArray(results).toString())
+    }
+
+    private fun measurePaymentMirrors(probe: FirstRelationSqlProbe?, withChoices: Boolean): JsonObject {
+        var measurement: JsonObject? = null
+        authenticated({ connection -> probe?.decorate(connection) ?: connection }) { db, ws, account, token, user ->
             val groups = (0 until 48).map { index ->
                 val a = changes(account, "-left-$index")
                 val b = changes(account, "-right-$index")
-                val first = a.transactions.single().copy(entryEdit = CashEntryBeforeRelationEditDto(null, buildJsonObject { put("note", "C") }))
+                val first = if (withChoices) a.transactions.single().copy(
+                    entryEdit = CashEntryBeforeRelationEditDto(null, buildJsonObject { put("note", "C") }),
+                ) else a.transactions.single()
                 val second = b.transactions.single().let { it.copy(values = it.values.copy(sourceType = "wechat")) }
                 val edge = CashRelationWriteDto(CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("relation:$index"), null), "payment_mirror",
                     first.target, second.target, first.components.single().reference, second.components.single().reference,
@@ -440,9 +469,9 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
                     identityKind = "provider_id", identityStrength = "provider", identityKey = "mirror-provider:$index")
                 val previousMember = a.entries.single().members.single()
                 val entry = b.entries.single().copy(note = "D", manualFields = listOf("note"), editedFields = listOf("note"),
-                    members = listOf(previousMember.copy(standaloneValues =
+                    members = listOf(if (withChoices) previousMember.copy(standaloneValues =
                         JsonObject(previousMember.standaloneValues.jsonObject + ("note" to JsonPrimitive("C"))),
-                        standaloneManualFields = listOf("note")), b.entries.single().members.single()))
+                        standaloneManualFields = listOf("note")) else previousMember, b.entries.single().members.single()))
                 CashWriteSetDto(transactions = listOf(first, second), sourceBindings = listOf(a.sourceBindings.single(), provider),
                     entries = listOf(entry), relations = listOf(edge),
                     relationGroups = listOf(CashRelationWriteGroupDto(listOf(edge.target.reference), buildJsonObject { put("note", "B") })))
@@ -455,20 +484,22 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
             var relationNanos = 0L
             val service = CashImportWriteSetSubmissionService(db, now = clock, afterStep = {
                 when (it) {
-                    "entry_pre_edits" -> { probe.active = true; relationStart = System.nanoTime() }
-                    "relations" -> { relationNanos = System.nanoTime() - relationStart; probe.active = false }
+                    "entry_pre_edits" -> { probe?.active = true; relationStart = System.nanoTime() }
+                    "relations" -> { relationNanos = System.nanoTime() - relationStart; probe?.active = false }
                 }
             })
             val start = System.nanoTime()
-            val receipt = try { service.submit(token, ws, request, "original-payment-mirrors") } finally { probe.active = false }
+            val receipt = try { service.submit(token, ws, request, "original-payment-mirrors") } finally { probe?.active = false }
             val total = System.nanoTime() - start
             assertActualSummary(receipt, mapOf("created_posted" to groups.size * 2, "relations_confirmed" to groups.size,
                 "updated_entries" to groups.size))
             assertTrue(relationNanos > 0 && relationNanos < total)
-            for (key in listOf("endpoint_parents", "endpoint_components", "insert_relation", "return_relation_readback", "return_candidate_readback")) {
-                assertEquals(groups.size, probe.metrics.getValue(key).statements, key)
+            if (probe != null) {
+                for (key in listOf("endpoint_parents", "endpoint_components", "insert_relation", "return_relation_readback", "return_candidate_readback")) {
+                    assertEquals(groups.size, probe.metrics.getValue(key).statements, key)
+                }
+                assertTrue(probe.metrics.getValue("graph_reads").statements > 0)
             }
-            assertTrue(probe.metrics.getValue("graph_reads").statements > 0)
             val result = identityResult(receipt)
             val after = facts(db, ws)
             val relations = after.transactionRelations.associateBy { it.id }
@@ -504,17 +535,20 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
                 assertEquals(listOf(receipt.getValue("receipt_id").jsonPrimitive.content), c.jooq(db.sqlite).select(table.ID)
                     .from(table).where(table.WORKSPACE_ID.eq(ws)).fetch(table.ID))
             }
-            System.getenv("FT_PERF_RELATION_SQL_REPORT")?.let { destination ->
-                Files.writeString(Path.of(destination), buildJsonObject {
-                    put("pairs", groups.size); put("relationWallNs", relationNanos); put("confirmationWallNs", total)
-                    put("jdbc", buildJsonObject {
-                        for ((key, entry) in probe.metrics) put(key, buildJsonObject {
-                            put("statements", entry.statements); put("executionNs", entry.nanos)
-                        })
+            val report = buildJsonObject {
+                put("pairs", groups.size); put("relationWallNs", relationNanos); put("confirmationWallNs", total)
+                if (probe != null) put("jdbc", buildJsonObject {
+                    for ((key, entry) in probe.metrics) put(key, buildJsonObject {
+                        put("statements", entry.statements); put("executionNs", entry.nanos)
                     })
-                }.toString())
+                })
             }
+            if (probe != null) System.getenv("FT_PERF_RELATION_SQL_REPORT")?.let { destination ->
+                Files.writeString(Path.of(destination), report.toString())
+            }
+            measurement = report
         }
+        return checkNotNull(measurement)
     }
 
     @Test fun rawInputBudgetIsEnforcedBeforeContractDecodeAndNewWrites() = authenticated { db, ws, _, token, _ ->
