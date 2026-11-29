@@ -4,7 +4,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createServer, request } from 'node:http';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -27,6 +27,7 @@ const syntheticPassword = randomBytes(24).toString('base64');
 const backendChildren = [];
 const exporters = [];
 const databaseReplicas = [];
+let ownedParking = false;
 const groups = [];
 const proxies = [];
 const sha = text => createHash('sha256').update(text).digest('hex');
@@ -36,7 +37,7 @@ const routes = new Map([
     ['/api/v1/ledger/snapshot','snapshot'],
 ]);
 const data = { node: process.version, backend: 'Same installed Ktor and PostgreSQL 18.6',
-    sample: '320 synthetic posted rows, one confirmed payment mirror, wide entry notes to split entries', cases: [] };
+    sample: '320 synthetic posted rows, one confirmed payment mirror, wide entry notes to split entries', cases: [], switches: [], workerPolls: [] };
 function save() { writeFileSync(output, JSON.stringify(data,(key,value)=>key==='epoch' && typeof value==='string' ? sha(value) : value,2)); }
 function fail(check, label) { if (!check) throw new Error(label); }
 async function port() {
@@ -49,7 +50,7 @@ async function port() {
 function sql(ctx, args) {
     try {
         return execFileSync('psql',['-XqAt','-v','ON_ERROR_STOP=1',ctx.url,...args],
-            {encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).trim();
+            {encoding:'utf8',timeout:ctx.timeout??15000,stdio:['ignore','pipe','pipe']}).trim();
     } catch (failure) {
         throw new Error(ctx.label+':postgres_control:'+(failure.code ?? failure.status ?? 'failed'));
     }
@@ -79,15 +80,18 @@ async function start(label, database, servingReplay = false) {
     }
     fail(healthy,label+':backend_health');
     const context = { label, url: url.href, state:join(work,'client'), work, network:{observations:[],offline:false,origin,group} };
-    return withProxy(context);
+    return withProxy({...context,backend});
 }
 
 async function withProxy(context) {
     const proxy = createServer((incoming, outgoing) => {
+        if (context.network.switching) { context.network.fencedAttempts++; incoming.socket.destroy(); return; }
         if (context.network.offline) { context.network.offlineAttempts++; incoming.socket.destroy(); return; }
         const target = new URL(incoming.url, context.network.origin);
         const route = routes.get(target.pathname) ?? 'other';
         const started = performance.now();
+        context.network.inFlight = (context.network.inFlight ?? 0) + 1;
+        outgoing.once('close',()=>context.network.inFlight--);
         const window = context.network.measure ? context.network.group.start() : null;
         const forward = request(target,{method:incoming.method,headers:incoming.headers}, response=>{
             outgoing.writeHead(response.statusCode,response.headers);
@@ -209,7 +213,7 @@ function command(bin,args) {
     catch (error) { throw new Error(bin+':'+ (error.code ?? error.status ?? 'failed')); }
 }
 
-function restore(source,checkpoint,label) {
+function restore(source,checkpoint,label,readOnly=true,closeExporter=true) {
     const database = 'ft_cash_checkpoint_'+label+'_test';
     const dump = join(root,label+'.dump');
     const admin = new URL(source.url);
@@ -219,10 +223,12 @@ function restore(source,checkpoint,label) {
     command('createdb',['--maintenance-db='+admin.href,database]);
     databaseReplicas.push(database);
     command('pg_dump',['--no-owner','--no-acl','--format=custom','--snapshot='+checkpoint.id,'--file='+dump,source.url]);
-    checkpoint.child.stdin.end('ROLLBACK;\n\\q\n');
+    if (closeExporter) checkpoint.child.stdin.end('ROLLBACK;\n\\q\n');
     command('pg_restore',['--no-owner','--no-acl','--exit-on-error','--single-transaction','--dbname='+target.href,dump]);
-    sql({url:admin.href,label:database},['-c','ALTER DATABASE '+database+' SET default_transaction_read_only=on']);
-    assert.equal(sql({url:target.href,label:database},['-c','SHOW transaction_read_only']),'on');
+    if (readOnly) sql({url:admin.href,label:database},['-c','ALTER DATABASE '+database+' SET default_transaction_read_only=on']);
+    assert.equal(sql({url:target.href,label:database},['-c','SHOW transaction_read_only']),readOnly?'on':'off');
+    assert.equal(sql({url:target.href,label:database},['-c',
+        "SELECT count(*) FROM cash_import_confirmations WHERE state IN ('accepted','running','cancel_requested')"]),'0');
     return database;
 }
 
@@ -287,6 +293,135 @@ async function warm(ctx,token) {
     }
 }
 
+function adminContext() {
+    const url = new URL(baseUrl);
+    url.pathname = '/postgres';
+    return {url:url.href,label:'checkpoint-maintenance',timeout:2000};
+}
+
+function dbContext(name) {
+    assert.ok(/^ft_cash_checkpoint_[a-z0-9]+_test$/.test(name));
+    assert.ok(databaseReplicas.includes(name));
+    const url = new URL(baseUrl);
+    url.pathname = '/' + name;
+    return {url:url.href,label:name};
+}
+
+function databaseId(name) {
+    dbContext(name);
+    const result = sql(adminContext(),['-c','SELECT oid FROM pg_database WHERE datname='+quote(name)+' AND datdba=(SELECT oid FROM pg_roles WHERE rolname=current_user)']);
+    assert.match(result,/^[0-9]+$/);
+    return result;
+}
+
+const quote = name => "'" + name + "'";
+function originalParkingName() {
+    const name = 'ft_cash_checkpoint_parked_test';
+    const absent = sql(adminContext(),['-c','SELECT count(*) FROM pg_database WHERE datname='+quote(name)]);
+    assert.equal(absent,'0');
+    ownedParking = true;
+    return name;
+}
+
+function processState(child) {
+    assert.equal(child.exitCode,null);
+    assert.equal(child.signalCode,null);
+    return readFileSync('/proc/'+child.pid+'/status','utf8').match(/^State:\s+(\w)/m)?.[1];
+}
+
+function processIsStopped(child) {
+    if (!['T','t'].includes(processState(child))) return false;
+    const threadPath = '/proc/'+child.pid+'/task';
+    return readdirSync(threadPath).every(id=>
+        /^State:\s+[TtZ]/m.test(readFileSync(join(threadPath,id,'status'),'utf8')));
+}
+
+function assertQueueEmpty(ctx) {
+    assert.equal(sql(ctx,['-c',"SELECT count(*) FROM cash_import_confirmations WHERE state IN ('accepted','running','cancel_requested')"]),'0');
+}
+
+function queuePollCount(ctx) {
+    return Number(sql(ctx,['-c',"SELECT coalesce(seq_scan,0)+coalesce(idx_scan,0) FROM pg_stat_user_tables WHERE relname='cash_import_confirmations'"]));
+}
+
+async function observeWorker(replay,worker,label,operation) {
+    const ctx = dbContext('ft_cash_checkpoint_original_test');
+    const before = queuePollCount(ctx);
+    const stateBefore = processState(worker.backend);
+    assert.ok(stateBefore && !['T','t','Z'].includes(stateBefore));
+    const sample = await operation();
+    const stateAfter = processState(worker.backend);
+    assert.ok(stateAfter && !['T','t','Z'].includes(stateAfter));
+    const difference = queuePollCount(ctx) - before;
+    assert.ok(difference>0,label+':worker_poll_evidence');
+    data.workerPolls.push({label,difference,workerPid:worker.backend.pid,ktorPid:replay.measured.pid});
+    save();
+    return sample;
+}
+
+async function switchDatabases(replay,worker,oldName,newName,incoming,oids,inject=false) {
+    const alias = 'ft_cash_checkpoint_original_test';
+    assert.ok(databaseReplicas.includes(incoming) || (ownedParking && incoming==='ft_cash_checkpoint_parked_test'));
+    assert.ok([oldName,newName].every(name=>/^ft_cash_checkpoint_[a-z0-9]+_test$/.test(name)));
+    const expected = databaseId(alias);
+    const target = sql(adminContext(),['-c','SELECT oid FROM pg_database WHERE datname='+quote(incoming)+' AND datdba=(SELECT oid FROM pg_roles WHERE rolname=current_user)']);
+    assert.match(target,/^[0-9]+$/);
+    assert.ok([expected,target].every(id=>oids.has(id)));
+    assert.notEqual(expected,target);
+    const emptyName = sql(adminContext(),['-c','SELECT count(*) FROM pg_database WHERE datname='+quote(newName)]);
+    assert.equal(emptyName,'0');
+    assert.ok(!replay.network.measure && !replay.network.inFlight);
+    replay.network.switching = true;
+    replay.network.fencedAttempts = 0;
+    const child = worker.backend;
+    const began = performance.now();
+    let attempts = 0;
+    try {
+        while (true) {
+            attempts++;
+            assert.ok(child.kill('SIGSTOP'));
+            const limit = performance.now()+75;
+            while (!processIsStopped(child) && performance.now()<limit) await sleep(2);
+            assert.ok(processIsStopped(child));
+            const active = sql(adminContext(),['-c',"SELECT count(*) FROM pg_stat_activity WHERE datid IN ("+expected+","+target+")"]);
+            if (active==='0') break;
+            assert.ok(child.kill('SIGCONT'));
+            fail(attempts<8,'checkpoint_quiescence_timeout');
+            await sleep(35);
+        }
+        const transaction = "BEGIN; SET LOCAL lock_timeout='250ms'; SET LOCAL statement_timeout='1s'; "
+            +'ALTER DATABASE '+oldName+' RENAME TO '+newName+'; '
+            +(inject?'SELECT 1/0; ':'')+'ALTER DATABASE '+incoming+' RENAME TO '+alias+'; COMMIT;';
+        if (inject) assert.throws(()=>sql(adminContext(),['-c',transaction]),/postgres_control/);
+        else sql(adminContext(),['-c',transaction]);
+        assert.equal(databaseId(alias),inject?expected:target);
+        assert.equal(replay.network.fencedAttempts,0);
+    } finally {
+        child.kill('SIGCONT');
+        const limit = performance.now()+100;
+        while (['T','t'].includes(processState(child)) && performance.now()<limit) await sleep(2);
+        assert.ok(!['T','t','Z'].includes(processState(child)));
+        replay.network.switching = false;
+        data.switches.push({inject,attempts,ms:performance.now()-began,workerPid:child.pid,ktorPid:replay.measured.pid});
+        save();
+    }
+}
+
+async function swapBack(replay,worker,clone,parking,oids) {
+    return switchDatabases(replay,worker,'ft_cash_checkpoint_original_test',clone,parking,oids);
+}
+
+async function proveMarker(ctx,label) {
+    const scope = ['--workspace',ctx.workspace];
+    const changed = await run(ctx,['account','create','--name','Synthetic refresh marker','--type','cash',
+        '--currency','CNY',...scope],label);
+    assert.equal(changed.result.receipt.committed,true);
+    const receipt = changed.result.receipt.receipt_id;
+    assert.match(receipt,/^[a-zA-Z0-9-]+$/);
+    const proof = sql(ctx,['-c',"SELECT count(*) FROM cash_mutation_receipts WHERE operation_kind='account_create' AND id="+quote(receipt)]);
+    assert.equal(proof,'1');
+}
+
 const parentDb = {url:baseUrl.href,label:'source'};
 try {
     assert.equal(sql(parentDb,['-c',"select count(*) from pg_tables where schemaname='public'"]),'0');
@@ -309,30 +444,51 @@ try {
     assert.ok(replayToken!==realToken);
     const before = await checkpoint(real);
     const originalBefore = await readCash(real,'real-v2');
-    const change = await run(real,['account','create','--name','Synthetic refresh marker','--type','cash',
-        '--currency','CNY',...scope],'refresh-marker');
-    assert.equal(change.result.receipt.committed,true);
+    await proveMarker(real,'real-refresh-marker');
     const after = await checkpoint(real);
     assert.equal(cacheMetrics(real).epoch,originalBefore.cache.epoch);
     const originalAfter = await readCash(real,'real-v3');
     assert.equal(Number(originalAfter.cache.seq),Number(originalBefore.cache.seq)+1);
     assert.ok(originalBefore.cache.epoch!==originalAfter.cache.epoch);
-    // No dump or business table scan of the exported snapshots has occurred inside the real measurement windows.
+    // Prepare all three databases while the original replay JVM has yet to start.
+    const originDb = restore(real,before,'original',false,false);
     const dbBefore = restore(real,before,'v2');
     const dbAfter = restore(real,after,'v3');
-    const first = await start('isolated-v2',dbBefore,true);
+    const oids = new Set([originDb,dbBefore,dbAfter].map(databaseId));
+    assert.equal(oids.size,3);
+    const parking = originalParkingName();
+    const first = await start('isolated-replay',originDb,true);
+    const worker = await start('isolated-worker',originDb);
+    replay.measured = first.backend;
     replay.network.origin = first.network.origin;
     replay.network.group = first.network.group;
     await warm(replay,replayToken);
     assert.equal(state(replay,(store,slot)=>store.readLedgerManifest(slot)),null);
-    const replayBefore = await readCash(replay,'replay-v2');
+    assertQueueEmpty(dbContext(originDb));
+    await switchDatabases(replay,worker,originDb,parking,dbBefore,oids,true);
+    await switchDatabases(replay,worker,originDb,parking,dbBefore,oids);
+    const replayBefore = await observeWorker(replay,worker,'replay-v2',()=>readCash(replay,'replay-v2'));
     assertPair(originalBefore,replayBefore);
-    const second = await start('isolated-v3',dbAfter,true);
-    replay.network.origin = second.network.origin;
-    replay.network.group = second.network.group;
-    await warm(replay,replayToken);
+    const hit = await run(replay,['cash','list','--limit','20',...scope],'replay-hit');
+    assert.equal(hit.result.offline,false);
+    assert.equal(sha(JSON.stringify(hit.result.page)),replayBefore.pageDigest);
+    assert.deepEqual(hit.sample.requests.map(row=>row.route),['session','version']);
+    replay.network.offline = true;
+    replay.network.offlineAttempts = 0;
+    const offlineBefore = await run(replay,['cash','list','--limit','20',...scope],'replay-v2-offline');
+    assert.equal(offlineBefore.result.offline,true);
+    assert.equal(offlineBefore.sample.requests.length,0);
+    assert.equal(sha(JSON.stringify(offlineBefore.result.page)),replayBefore.pageDigest);
+    data.offlineBefore = {...offlineBefore.sample,attempts:replay.network.offlineAttempts};
+    replay.network.offline = false;
+    await swapBack(replay,worker,dbBefore,parking,oids);
+    const originWrite = {...replay,...dbContext(originDb),state:join(replay.work,'isolated-original-writer')};
+    await logIn(originWrite);
+    await proveMarker(originWrite,'isolated-refresh-marker');
+    assertQueueEmpty(dbContext(originDb));
+    await switchDatabases(replay,worker,originDb,parking,dbAfter,oids);
     assert.equal(cacheMetrics(replay).epoch,originalBefore.cache.epoch);
-    const replayAfter = await readCash(replay,'replay-v3');
+    const replayAfter = await observeWorker(replay,worker,'replay-v3',()=>readCash(replay,'replay-v3'));
     assertPair(originalAfter,replayAfter);
     const denied = await fetch(replay.server+'/api/v1/ledger/version',{headers:{authorization:'Bearer invalid-synthetic-token'}});
     assert.equal(denied.status,401);
@@ -346,9 +502,10 @@ try {
     assert.equal(offline.result.ledger_seq,replayAfter.cache.seq);
     assert.equal(sha(JSON.stringify(offline.result.page)),replayAfter.pageDigest);
     assert.equal(offline.sample.requests.length,0);
-    assert.equal(replay.network.offlineAttempts,0);
+    data.offline = {...offline.sample,attempts:replay.network.offlineAttempts};
+    replay.network.offline = false;
+    await swapBack(replay,worker,dbAfter,parking,oids);
     data.complete = true;
-    data.offline = offline.sample;
 } catch (error) {
     data.failure = error.code ?? (error.message.match(/^[a-z0-9_:-]+$/i)?.[0] ?? 'diagnostic_contract_failed');
     data.location = error.stack?.split('\n').find(line=>line.includes('measure-cash-replay-postgres-checkpoints.mjs'))?.trim();
@@ -366,6 +523,11 @@ try {
     for (const group of groups) group.remove();
     const admin = new URL(baseUrl);
     admin.pathname = '/postgres';
-    for (const name of databaseReplicas) command('dropdb',['--maintenance-db='+admin.href,name]);
+    const adminDb = {url:admin.href,label:'cleanup'};
+    if (ownedParking) {
+        const parked = sql(adminDb,['-c',"SELECT count(*) FROM pg_database WHERE datname='ft_cash_checkpoint_parked_test'"]);
+        if (parked==='1') databaseReplicas.push('ft_cash_checkpoint_parked_test');
+    }
+    for (const name of databaseReplicas) command('dropdb',['--if-exists','--maintenance-db='+admin.href,name]);
     rmSync(root,{recursive:true,force:true});
 }
