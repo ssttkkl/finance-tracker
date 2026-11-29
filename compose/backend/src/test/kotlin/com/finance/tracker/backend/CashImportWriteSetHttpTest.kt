@@ -636,8 +636,9 @@ class CashImportWriteSetHttpTest(private val backend: String) {
     @Test fun committedReplayQueryFailureCannotClaimNotCommitted() = committedReplayFailure(false)
     @Test fun committedReplayExitFailureCannotClaimNotCommitted() = committedReplayFailure(true)
 
-    private class WriteSqlFault(private val table: String) {
+    private class WriteSqlFault(private val table: String, private val failAt: Int = 1) {
         @Volatile var active = false
+        private val writes = AtomicInteger()
         val failures = AtomicInteger()
         val visibleRows = AtomicInteger(-1)
         val visibleParents = AtomicInteger(-1)
@@ -654,7 +655,7 @@ class CashImportWriteSetHttpTest(private val backend: String) {
                     val result = invoke(value, operation, values)
                     val sql = (prepared ?: values?.firstOrNull() as? String).orEmpty().replace("\"", "").replace("`", "").lowercase()
                     if (active && operation.name in setOf("execute", "executeQuery", "executeUpdate", "executeBatch") &&
-                        Regex("\\binsert\\s+into\\s+(?:\\w+\\.)?$table\\b").containsMatchIn(sql)) {
+                        Regex("\\binsert\\s+into\\s+(?:\\w+\\.)?$table\\b").containsMatchIn(sql) && writes.incrementAndGet() == failAt) {
                         fun count(name: String) = connection.createStatement().use { statement ->
                             statement.executeQuery("SELECT COUNT(*) FROM $name").use { rows -> check(rows.next()); rows.getInt(1) }
                         }
@@ -683,12 +684,20 @@ class CashImportWriteSetHttpTest(private val backend: String) {
     }
     private fun writeFailure(kind: String) {
         val table = when (kind) { "relation" -> "transaction_relations"; "empty" -> "cash_source_empty_pages"; else -> "cash_source_bindings" }
-        val faults = WriteSqlFault(table)
+        val secondBindingGroup = kind == "source-second-group"
+        val faults = WriteSqlFault(table, failAt = if (secondBindingGroup) 2 else 1)
         authenticated(faults::decorate) { db, ws, account, token, _ -> testApplication {
             application { financeModule(db, clock = clock) }
             if (kind == "mixed") importResult(ws, token, payload(db, ws, changes(account)).toString(), "saved-original")
             val input = when (kind) {
                 "relation" -> refundChanges(account)
+                "source-second-group" -> changes(account).let { command ->
+                    val first = command.sourceBindings.single()
+                    command.copy(sourceBindings = List(65) { index ->
+                        first.copy(target = CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("binding:$index"), null),
+                            identityKey = "occurrence:$index")
+                    })
+                }
                 "empty" -> CashWriteSetDto(sourceEmptyPages = listOf(LedgerSourceEmptyPageFactDto("ccb_debit", "fixture-v1", "a".repeat(64), 1,
                     buildJsonObject { put("document_key", "a".repeat(64)); put("page_total", 2); put("complete", true); put("evidence", "original")
                         put("page_fingerprints", buildJsonObject { put("1", "b".repeat(64)) }) })))
@@ -707,8 +716,15 @@ class CashImportWriteSetHttpTest(private val backend: String) {
             val stage = when (kind) { "relation" -> "relations"; "empty" -> "source_metadata"; else -> "source_bindings" }
             assertEquals(stage, failed.diagnostic.stage)
             assertFalse("private" in Json.encodeToString(failed.diagnostic))
-            assertEquals(1, faults.failures.get()); assertEquals(before.getValue(table).size + 1, faults.visibleRows.get())
-            val created = when (kind) { "empty" -> 0; "mixed" -> 1; else -> 2 }
+            assertEquals("storage.connect", (failed.failure as StorageFailure).code)
+            val rowsWrittenBeforeRollback = when {
+                secondBindingGroup -> 65
+                kind == "source" && !db.sqlite -> 2
+                else -> 1
+            }
+            assertEquals(1, faults.failures.get())
+            assertEquals(before.getValue(table).size + rowsWrittenBeforeRollback, faults.visibleRows.get())
+            val created = when (kind) { "empty" -> 0; "mixed", "source-second-group" -> 1; else -> 2 }
             assertEquals(before.getValue("cash_transactions").size + created, faults.visibleParents.get())
             assertEquals(before, databaseState(db)); assertEquals(base, sequence(db, ws))
             response(client.get("/api/v1/cash-mutations/receipts/by-key?key=original&workspace_id=$ws") { bearerAuth(token) }, 404, "receipt_not_found")
@@ -718,10 +734,25 @@ class CashImportWriteSetHttpTest(private val backend: String) {
             if (kind == "mixed") assertEquals(JsonPrimitive(1), saved.getValue("summary").jsonObject["duplicate"])
             if (kind == "relation") assertEquals(JsonPrimitive(1), saved.getValue("summary").jsonObject["relations_confirmed"])
             val complete = databaseState(db)
+            if (secondBindingGroup) {
+                assertEquals(before.getValue(table).size + 65, complete.getValue(table).size)
+                assertEquals(before.getValue("cash_mutation_receipts").size + 1, complete.getValue("cash_mutation_receipts").size)
+                val result = Json.decodeFromJsonElement<CashWriteSetResultDto>(saved.getValue("write_set_result"))
+                val stored = facts(db, ws).cashSourceBindings.associateBy { it.identityKey }
+                assertEquals(input.sourceBindings.map { expected ->
+                    val row = stored.getValue(expected.identityKey)
+                    assertEquals(result.transactions.single().id, row.transactionId)
+                    CashWriteSetIdentityDto(row.id, row.revision)
+                }, result.sourceBindings)
+            }
             assertEquals(saved, importResult(ws, token, body)); assertEquals(complete, databaseState(db))
         } }
     }
     @Test fun actualSourceBindingInsertFailureRollsBackAllRowsAndOriginalRequestCanRetry() = writeFailure("source")
+    @Test fun postgresSecondSourceBindingGroupFailureRollsBackAndOriginalKeyCanRetry() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        writeFailure("source-second-group")
+    }
     @Test fun actualRelationInsertFailureRollsBackAllRowsAndOriginalRequestCanRetry() = writeFailure("relation")
     @Test fun actualEmptyEvidenceInsertFailureReturnsKnownRollbackAndOriginalRequestCanRetry() = writeFailure("empty")
     @Test fun actualMixedDuplicateAndNewInsertFailurePreservesTheOldReceiptAndOriginalRequestCanRetry() = writeFailure("mixed")
