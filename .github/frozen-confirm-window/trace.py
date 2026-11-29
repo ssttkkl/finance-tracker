@@ -52,4 +52,14 @@ add("                    const text = plaintext.toString('utf8');", """         
 add("                database.exec('COMMIT; BEGIN IMMEDIATE');", """                frozenTrace('checkpoint_start');
                 database.exec('COMMIT; BEGIN IMMEDIATE');
                 frozenTrace('checkpoint_complete');""")
+add("    let written = 28;\n    for (const text of chunks)", "    let frozenReleased = 0;\n    let written = 28;\n    for (const text of chunks)")
+add("            try { ciphertext.buffer.transfer(0); }", """            const transferBytes = ciphertext.length;
+            try {
+                ciphertext.buffer.transfer(0);
+                if (ciphertext.buffer.detached) frozenReleased += transferBytes;
+            }""")
+add("    const tail = cipher.final();\n    tail.copy(encrypted, written);",
+    """    if (releaseChunks) frozenTrace('frozen_chunk_released_bytes', frozenReleased);
+    const tail = cipher.final();
+    tail.copy(encrypted, written);""")
 path.write_text(source)

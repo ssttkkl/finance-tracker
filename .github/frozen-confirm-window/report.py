@@ -7,7 +7,7 @@ trace, = path.glob("*.frozen-window.jsonl")
 events = [json.loads(row) for row in trace.read_text().splitlines()]
 required = ["host_module_entry", "reviewed_sqlite_read", "reviewed_authenticated", "reviewed_utf8_ready",
             "split_start", "split_before_request_decode", "split_request_decoded", "submission_seal_start",
-            "submission_seal_complete", "submission_sqlite_bound", "checkpoint_complete", "http_send", "http_status",
+            "frozen_chunk_released_bytes", "submission_seal_complete", "submission_sqlite_bound", "checkpoint_complete", "http_send", "http_status",
             "output_complete"]
 position = 0
 for event in events:
@@ -17,3 +17,4 @@ for event in events:
           event["arrayBuffers"], event["bytes"])
 assert position == len(required), (position, required[position:])
 assert [e["bytes"] for e in events if e["phase"] == "http_status"] == [202]
+assert [e["bytes"] for e in events if e["phase"] == "frozen_chunk_released_bytes"] == [16757329]

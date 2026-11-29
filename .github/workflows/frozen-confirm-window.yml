@@ -64,6 +64,13 @@ jobs:
           candidate_host="$RUNNER_TEMP/candidate/node_modules/finance-tracker-cli/lib/host.mjs"
           git show 2e1f29be:compose/cli/npm/lib/host.mjs > "$control_host"
           sha256sum "$control_host" "$candidate_host" > "$out/hosts.sha256"
+          for arm in control candidate; do
+            (
+              cd "$RUNNER_TEMP/$arm/node_modules/finance-tracker-cli"
+              find . -type f ! -path './lib/host.mjs' -print0 | sort -z | xargs -0 sha256sum
+            ) > "$out/$arm-identical-files.sha256"
+          done
+          cmp "$out/control-identical-files.sha256" "$out/candidate-identical-files.sha256"
           export FT_FREEZE_BASE_FT="$RUNNER_TEMP/control/node_modules/.bin/ft"
           export FT_FREEZE_CANDIDATE_FT="$RUNNER_TEMP/candidate/node_modules/.bin/ft"
           export FT_FREEZE_TRACED_FT="$RUNNER_TEMP/traced/node_modules/.bin/ft"
