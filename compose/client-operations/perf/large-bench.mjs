@@ -146,6 +146,7 @@ async function main() {
     let requestFlow;
     const requestReports = [];
     const serviceResidency = isolated && process.env.FT_PERF_SERVICE_RESIDENCY === '1' ? [] : null;
+    const nodePhaseMemory = isolated && process.env.FT_PERF_NODE_PHASE_MEMORY === '1' ? [] : null;
     const payloadShapes = process.env.FT_PERF_PAYLOAD_PROFILE === '1' ? [] : undefined;
     const raw = [];
     const processes = [];
@@ -311,6 +312,8 @@ async function main() {
                 const measured = await measureCommand(ft, [...args, '--json'], {
                     outputDir, label, timeoutMs: 300_000, input,
                     collectLiveMemory: liveMemoryFlows.has(flow),
+                    observeNodePhase: nodePhaseMemory && ['confirm', 'resume'].includes(flow)
+                        ? phase => nodePhaseMemory.push({ label, flow, ...phase }) : undefined,
                     collectGc: !diagnosticInstall && args[0] === 'import' && args[1] === 'review',
                     env: { ...cliEnv, FT_CLI_STATE_DIR: state, ...(flow ? {
                         NODE_OPTIONS: `--import=${new URL('./client-request-clock.mjs', import.meta.url).href}`,
@@ -716,11 +719,12 @@ async function main() {
                 }
             }
             await writeFile(evidencePath, JSON.stringify(evidence, null, 2) + '\n');
-            if (serviceResidency) {
+            for (const [file, observations] of [['service-residency.json', serviceResidency], ['node-phase-memory.json', nodePhaseMemory]]) {
+                if (!observations) continue;
                 try {
-                    await writeFile(join(evidenceDir, 'service-residency.json'), JSON.stringify(serviceResidency, null, 2) + '\n');
+                    await writeFile(join(evidenceDir, file), JSON.stringify(observations, null, 2) + '\n');
                 } catch (error) {
-                    console.error('Service residency evidence unavailable:', error.code ?? error.name);
+                    console.error(`${file} unavailable:`, error.code ?? error.name);
                 }
             }
         } finally {

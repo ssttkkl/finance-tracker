@@ -47,8 +47,26 @@ function seconds(value) {
     return value === undefined ? null : Number(value) * 1000;
 }
 
+export function sampleTimedNodeMemory(timerPid, procRoot = '/proc') {
+    if (!Number.isSafeInteger(timerPid) || timerPid < 1) return null;
+    try {
+        const children = readFileSync(join(procRoot, String(timerPid), 'task', String(timerPid), 'children'), 'utf8').trim();
+        if (!/^[1-9]\d*$/.test(children)) return null;
+        const status = readFileSync(join(procRoot, children, 'status'), 'utf8');
+        if (!/^Name:[ \t]+node[ \t]*$/m.test(status) ||
+            Number(/^PPid:[ \t]+(\d+)[ \t]*$/m.exec(status)?.[1]) !== timerPid) return null;
+        const bytes = name => {
+            const value = Number(new RegExp(`^${name}:[ \\t]+(\\d+)[ \\t]+kB[ \\t]*$`, 'm').exec(status)?.[1]) * 1024;
+            return Number.isSafeInteger(value) ? value : null;
+        };
+        return { pid: Number(children), rssBytes: bytes('VmRSS'), peakRssBytes: bytes('VmHWM') };
+    } catch {
+        return null;
+    }
+}
+
 /** Measure the installed client only. Diagnostic timestamps use the same clock as the TLS proxy. */
-export async function measureCommand(bin, args, { env, input, timeoutMs, outputDir, label, collectGc = false, collectLiveMemory = false }) {
+export async function measureCommand(bin, args, { env, input, timeoutMs, outputDir, label, collectGc = false, collectLiveMemory = false, observeNodePhase }) {
     const platform = process.platform;
     if (platform !== 'linux' && platform !== 'darwin') throw new Error('Unsupported process measurement platform');
     const stdoutPath = join(outputDir, label + '.json');
@@ -88,7 +106,14 @@ export async function measureCommand(bin, args, { env, input, timeoutMs, outputD
             pending = lines.pop();
             for (const line of lines) {
                 const phase = /^ft import: ([a-z_]+)$/.exec(line)?.[1];
-                if (phase) phases.push({ phase, elapsedMs: performance.now() - start, pressure: samplePressure() });
+                if (phase) {
+                    const elapsedMs = performance.now() - start;
+                    phases.push({ phase, elapsedMs, pressure: samplePressure() });
+                    if (observeNodePhase && platform === 'linux' && ['submit_write_set', 'check_receipt', 'read_result'].includes(phase)) {
+                        const sampledAtMs = performance.now() - start;
+                        observeNodePhase({ phase, elapsedMs, sampledAtMs, node: sampleTimedNodeMemory(child.pid) });
+                    }
+                }
             }
         });
         timer = setTimeout(() => {
