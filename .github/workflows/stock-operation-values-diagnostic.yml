@@ -2,7 +2,10 @@ name: Installed cash operation value layout
 on:
   push:
     branches: [perf/stock-operation-values]
-    paths: ['.github/workflows/stock-operation-values-diagnostic.yml', 'compose/business-domain/**']
+    paths:
+      - '.github/workflows/stock-operation-values-diagnostic.yml'
+      - '.github/stock-value-probe/**'
+      - 'compose/business-domain/**'
 permissions:
   contents: read
   actions: read
