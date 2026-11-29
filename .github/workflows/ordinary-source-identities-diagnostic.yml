@@ -56,7 +56,7 @@ jobs:
             :business-domain:compileKotlinWasmJs :client-operations:dumpPerformanceAbi :client-operations-perf:stageBenchmark --no-configuration-cache
           ./gradlew --stop
           git diff --exit-code
-          cmp business-domain/../client-operations/build/performance/client-operations.abi \
+          cmp client-operations/build/performance/client-operations.abi \
             "$RUNNER_TEMP/source-baseline/compose/client-operations/build/performance/client-operations.abi"
       - name: Compare unmodified ordinary inputs and measurement boundaries in ABBA order
         shell: bash
@@ -67,7 +67,7 @@ jobs:
           candidate="$PWD/compose/client-operations/perf/build/benchmark"
           baseline="$RUNNER_TEMP/source-baseline/compose/client-operations/perf/build/benchmark"
           export FT_PERF_KTOR="$RUNNER_TEMP/source-baseline/compose/backend/build/install/backend/bin/backend"
-          export FT_PERF_DIAGNOSTIC=1 FT_PERF_SELECT=import.map-accounts,import.review,import.rebase
+          export FT_PERF_DIAGNOSTIC=1 FT_PERF_SELECT=import.prepare,import.map-accounts,import.review,import.rebase
           for arm in 1-base 2-candidate 3-candidate 4-base; do
             path="$baseline"
             if [[ "$arm" = *-candidate ]]; then path="$candidate"; fi
@@ -84,7 +84,7 @@ jobs:
           for (const arm of readdirSync(path).filter(name => /^\d-/.test(name))) {
             const events = readEvents(path + '/' + arm + '/measurements.jsonl');
             assert.deepEqual(events.map(({ id, asserted }) => [id, asserted]), [
-              ['import.map-accounts', true], ['import.review', true], ['import.rebase', true],
+              ['import.prepare', true], ['import.map-accounts', true], ['import.review', true], ['import.rebase', true],
             ]);
             console.log(JSON.stringify({ arm, events }));
           }
