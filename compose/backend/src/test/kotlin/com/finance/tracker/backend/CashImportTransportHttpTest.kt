@@ -23,6 +23,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.Executors
 import java.util.zip.GZIPOutputStream
 import kotlin.test.*
@@ -344,21 +345,21 @@ class CashImportTransportHttpTest(private val backend: String) {
                         Files.deleteIfExists(body)
                     }
                     assertEquals(202, measured.getValue("status").jsonPrimitive.int)
-                    var phases: JsonObject? = null
+                    val phases = AtomicReference<JsonObject>()
                     CashImportProtocol.digestTimingObserver = { t, matched ->
-                        phases = buildJsonObject {
+                        phases.set(buildJsonObject {
                             put("candidateMatched", matched)
                             put("prescanNs", t.prescanNanos); put("boundaryRescanNs", t.rescanNanos)
                             put("utf8Ns", t.utf8Nanos); put("domNs", t.rowDomNanos); put("digestNs", t.digestNanos)
                             put("boundedRows", t.rows); put("maximumRowBytes", t.maximumRowBytes)
-                        }
+                        })
                     }
                     try {
                         assertEquals(202, submit(key, raw).statusCode())
                     } finally {
                         CashImportProtocol.digestTimingObserver = null
                     }
-                    val stage = checkNotNull(phases)
+                    val stage = checkNotNull(phases.get())
                     val isCandidate = System.getenv("FT_PERF_WRITE_SET_BYTE_RANGES") == "1"
                     assertEquals(isCandidate, stage.getValue("candidateMatched").jsonPrimitive.boolean)
                     Files.writeString(Path.of(report), JsonObject(measured + ("requestBytes" to JsonPrimitive(raw.size)) +
@@ -372,11 +373,16 @@ class CashImportTransportHttpTest(private val backend: String) {
                 assertEquals(409, submit(key, small.encodeToByteArray()).statusCode())
                 val unpaired = small.replace("\"issue_resolutions\":[]", """"issue_resolutions":[{"note":"\uD800"}]""")
                 val broken = unpaired.replace("\"entry_split_choices\":[]", """"entry_split_choices":[{"late":[1 2]}]""")
-                assertEquals(400, submit("byte-range-late-invalid", broken.encodeToByteArray()).statusCode())
-                assertEquals(422, submit("byte-range-canonical-invalid", unpaired.encodeToByteArray()).statusCode())
-                assertEquals(400, submit("byte-range-utf8-invalid", byteArrayOf(0x80.toByte())).statusCode())
-                for (invalid in listOf("byte-range-late-invalid", "byte-range-canonical-invalid", "byte-range-utf8-invalid"))
+                fun invalidBody(invalid: String, bytes: ByteArray, expectedCode: String) {
+                    val rejected = submit(invalid, bytes)
+                    assertEquals(422, rejected.statusCode())
+                    val failure = Json.parseToJsonElement(rejected.body()).jsonObject.getValue("error").jsonObject
+                    assertEquals(expectedCode, failure.getValue("code").jsonPrimitive.content)
                     assertFailsWith<CashImportConfirmationMissing> { service.status(token, ws, invalid) }
+                }
+                invalidBody("byte-range-late-invalid", broken.encodeToByteArray(), "import_payload_invalid")
+                invalidBody("byte-range-canonical-invalid", unpaired.encodeToByteArray(), "write_set_payload_invalid")
+                invalidBody("byte-range-utf8-invalid", byteArrayOf(0x80.toByte()), "import_payload_invalid")
                 val queued = db.read { c ->
                     val jobs = CASH_IMPORT_CONFIRMATIONS
                     c.jooq(db.sqlite).select(jobs.PAYLOAD, jobs.REQUEST_DIGEST).from(jobs)
