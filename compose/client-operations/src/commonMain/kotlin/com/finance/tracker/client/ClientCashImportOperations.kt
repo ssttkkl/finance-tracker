@@ -670,7 +670,7 @@ class ClientCashImportOperations(
             }
 
             override suspend fun rebase(attempt: StoredCashImportSubmission, reason: ClientOperationFailure): CashMutationReceiptDto? {
-                val ledger = session.refreshLedger(scope)
+                val ledger = session.refreshLedgerForRebase(scope)
                 scope = ledger.importWorkspace
                 batch = batch(ledger, batch.id)
                 val rejected = attempt.copy(baseRejected = true)
