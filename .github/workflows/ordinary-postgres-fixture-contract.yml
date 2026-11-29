@@ -1,0 +1,83 @@
+name: Ordinary PostgreSQL changed fixture contract
+on:
+  push:
+    branches: [perf/verify-ordinary-postgres-account-cash]
+permissions:
+  contents: read
+jobs:
+  postgres-fixture:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Verify harness and build the exact client and Ktor once
+        shell: bash
+        run: |
+          git diff --exit-code 2df50770 -- compose
+          git diff --exit-code 50399700 -- compose/backend compose/cli compose/client-operations/src
+          node --test compose/client-operations/perf/{gate,regular-host}.test.mjs
+          cd compose
+          ./gradlew :backend:installDist :client-operations:dumpPerformanceAbi :client-operations-perf:stageBenchmark --no-configuration-cache
+          ./gradlew --stop
+      - name: Seal reusable executables and ABI
+        shell: bash
+        run: |
+          bundle="$RUNNER_TEMP/ordinary-pg-executables"
+          mkdir -p "$bundle"
+          tar -czf "$bundle/executables.tar.gz" compose/backend/build/install/backend \
+            compose/client-operations/build/performance/client-operations.abi compose/client-operations/perf/build/benchmark
+          (cd "$bundle"; sha256sum executables.tar.gz > SHA256SUMS)
+          { git rev-parse HEAD 2df50770 50399700; uname -a; node --version; java -version; } > "$bundle/environment.txt" 2>&1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ordinary-pg-executables
+          path: ${{ runner.temp }}/ordinary-pg-executables
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+      - name: Provision a dedicated fresh PostgreSQL database
+        shell: bash
+        run: |
+          sudo systemctl start postgresql
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 -c "CREATE ROLE ordinary_fixture LOGIN PASSWORD '$password'"
+          sudo -u postgres createdb --owner=ordinary_fixture ordinary_fixture_test
+          echo "FT_ORDINARY_TEST_PG=postgresql://ordinary_fixture:$password@127.0.0.1:5432/ordinary_fixture_test" >> "$GITHUB_ENV"
+      - name: Exercise changed fixture controls with real clients and no performance verdict
+        shell: bash
+        run: |
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/ordinary-pg"
+          export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+          export FT_PERF_DIAGNOSTIC=1 FT_PERF_WARMUPS=0 FT_PERF_SAMPLES=1
+          export FT_PERF_SELECT=session.workspace-delete,session.workspace-delete-server,session.member-remove,account.receipt,account.receipt-key,account.create,cash.add,cash.transfer,cash.pending,cash.resume,cash.maintenance-resume,category.delete,category.batch-delete,import.resume
+          mkdir -p "$FT_PERF_ARTIFACTS"
+          psql -XqAt --dbname "$FT_ORDINARY_TEST_PG" -c 'SELECT version()' > "$FT_PERF_ARTIFACTS/postgres-version.txt"
+          node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs 2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readEvents } from './compose/client-operations/perf/gate.mjs';
+          const requested = process.env.FT_PERF_SELECT.split(',').sort();
+          const events = readEvents(process.env.FT_PERF_EVENTS);
+          assert.deepEqual(events.map(({ id }) => id).sort(), requested);
+          assert(events.every(({ asserted, warmup }) => asserted && !warmup));
+          console.log(`${events.length} original business assertions validated on PostgreSQL, one cold sample each`);
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ordinary-pg-fixture-evidence
+          path: ${{ runner.temp }}/ordinary-pg
+          retention-days: 14
