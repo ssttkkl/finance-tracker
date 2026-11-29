@@ -29,14 +29,18 @@ test('snapshot blocks authenticate order, replace only the ledger, and roll back
         store.write(slot, original);
         store.write(slot + '.import.batch', 'durable import');
         store.write(slot + '.result.receipt', 'original receipt');
+        const positionPage = slot + '.snapshot.position-first';
+        store.writeCashPositionPage(positionPage, 'previous position page');
         store.checkpoint();
         assert.throws(() => store.writeLedgerSnapshot(slot, meta, parts([text, 42])), /state text/);
         assert.equal(store.read(slot), original);
         assert.equal(store.readLedgerManifest(slot), null);
+        assert.equal(store.read(positionPage), 'previous position page');
         store.writeLedgerSnapshot(slot, meta, parts([text]));
         const manifest = store.readLedgerManifest(slot);
         assert.deepEqual(store.readLedgerSnapshot(slot, manifest), text);
         assert.equal(store.read(slot), null);
+        assert.equal(store.read(positionPage), null);
         assert.equal(store.read(slot + '.import.batch'), 'durable import');
         assert.equal(store.read(slot + '.result.receipt'), 'original receipt');
         assert.throws(() => store.writeLedgerSnapshot(slot, { ...meta, generation: 'generation-b' }, parts([text, 42])), /state text/);
@@ -130,12 +134,17 @@ test('section publication reuses verified ciphertext and preserves the last comm
     facts.push('"category_directory_revision":"0"');
     assert.equal(old, '{"generation":"a","ledger":{"snapshot":{"workspace_id":"w","ledger_seq":"1","rules_version":"r","facts":{' +
         facts.join(',') + '}},"synced_at":"time"}}');
+    const positionPage = slot + '.snapshot.position-first';
+    store.writeCashPositionPage(positionPage, 'derived from a');
+    store.writeCashPositionPage(positionPage, 'x'.repeat(1024 * 1024));
     store.checkpoint();
     assert.equal(store.publishLedgerSections(slot, 'wrong', next, update), false);
     assert.throws(() => store.publishLedgerSections(slot, 'a', next, update.map(s =>
         s.name === 'cash_entry_members' ? { name: s.name, cursor: cursor('[]', 42) } : s)));
     assert.equal(store.readLedgerSnapshot(slot, store.readLedgerManifest(slot)), old);
+    assert.equal(store.read(positionPage), 'derived from a');
     assert.equal(store.publishLedgerSections(slot, 'a', next, update), true);
+    assert.equal(store.read(positionPage), null);
     store.close(true);
     store = open();
     const b = store.readLedgerManifest(slot);
