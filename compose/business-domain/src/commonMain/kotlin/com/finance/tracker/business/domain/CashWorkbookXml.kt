@@ -91,8 +91,11 @@ internal fun visitCashWorkbookXml(content: ByteArray, visit: (XmlReader, EventTy
             }
             // DOCDECL is rejected before any body reference is read. Expansion here resolves
             // predefined/numeric references and rejects unknown names, including in attributes.
-            if (event in setOf(EventType.TEXT, EventType.CDSECT, EventType.ENTITY_REF, EventType.IGNORABLE_WHITESPACE))
-                validateWorkbookXmlCharacters(reader.text, xml11, literal = false)
+            when (event) {
+                EventType.TEXT, EventType.CDSECT, EventType.ENTITY_REF, EventType.IGNORABLE_WHITESPACE ->
+                    validateWorkbookXmlCharacters(reader.text, xml11, literal = false)
+                else -> Unit
+            }
             if (event == EventType.START_ELEMENT) for (attribute in 0 until reader.attributeCount)
                 validateWorkbookXmlCharacters(reader.getAttributeValue(attribute), xml11, literal = false)
             visit(reader, event)
@@ -105,14 +108,16 @@ internal fun visitCashWorkbookXml(content: ByteArray, visit: (XmlReader, EventTy
 }
 
 /** Check references before the parser can narrow an oversized value; protected XML text is literal. */
-private fun normalizeWorkbookXmlReferences(text: String, xml11: Boolean): String = buildString(text.length) {
+private fun normalizeWorkbookXmlReferences(text: String, xml11: Boolean): String {
+    var output: StringBuilder? = null
+    var copyFrom = 0
     var index = 0
     var inMarkup = false
     var quote: Char? = null
     while (index < text.length) {
         val char = text[index]
         if (quote != null && char == '<') workbookUnreadable()
-        val terminator = if (inMarkup) null else when {
+        val terminator = if (inMarkup || char != '<') null else when {
             text.startsWith("<![CDATA[", index) -> "]]>"
             text.startsWith("<!--", index) -> "-->"
             text.startsWith("<?", index) -> "?>"
@@ -120,9 +125,9 @@ private fun normalizeWorkbookXmlReferences(text: String, xml11: Boolean): String
         }
         if (terminator != null) {
             val end = text.indexOf(terminator, index + 2)
-            val next = if (end < 0) text.length else end + terminator.length
-            append(text.substring(index, next)); index = next
-        } else if (text.startsWith("&#", index)) {
+            index = if (end < 0) text.length else end + terminator.length
+        } else if (char == '&' && text.startsWith("&#", index)) {
+            val referenceStart = index
             index += 2
             val radix = if (text.getOrNull(index) == 'x') { index++; 16 } else 10
             val start = index
@@ -142,7 +147,9 @@ private fun normalizeWorkbookXmlReferences(text: String, xml11: Boolean): String
             val value = buildString { appendPythonCodePoint(point) }
             validateWorkbookXmlCharacters(value, xml11, literal = false)
             // Canonical decimal avoids the generic parser's Int overflow on long leading zeroes.
-            append("&#").append(point).append(';'); index++
+            val normalized = output ?: StringBuilder(text.length).also { output = it }
+            normalized.append(text, copyFrom, referenceStart).append("&#").append(point).append(';')
+            copyFrom = ++index
         } else {
             when {
                 quote != null -> if (char == quote) quote = null
@@ -150,9 +157,10 @@ private fun normalizeWorkbookXmlReferences(text: String, xml11: Boolean): String
                 char == '>' -> inMarkup = false
                 inMarkup && (char == '\'' || char == '"') -> quote = char
             }
-            append(char); index++
+            index++
         }
     }
+    return output?.append(text, copyFrom, text.length)?.toString() ?: text
 }
 
 /** Validate XML scalars before SpreadsheetML's separate UTF-16 _xHHHH_ string decoding. */
@@ -178,7 +186,7 @@ private fun validateWorkbookXmlCharacters(text: String, xml11: Boolean, literal:
 internal fun XmlReader.cashAttribute(name: String, namespace: String = ""): String? = (0 until attributeCount)
     .firstOrNull { getAttributeLocalName(it) == name && getAttributeNamespace(it) == namespace }?.let(::getAttributeValue)
 
-internal fun validateCashWorkbookXml(content: ByteArray) {
+internal fun validateCashWorkbookXml(content: ByteArray): Boolean {
     val guard = CashWorksheetXmlGuard()
     var root = true
     var worksheet = false
@@ -190,6 +198,7 @@ internal fun validateCashWorkbookXml(content: ByteArray) {
         EventType.END_ELEMENT -> if (worksheet) guard.end()
         else -> Unit
     } }
+    return worksheet
 }
 
 internal fun validateCashWorksheetXml(content: ByteArray) {

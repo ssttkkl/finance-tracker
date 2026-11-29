@@ -30,7 +30,7 @@ import com.finance.tracker.business.domain.ParsedCashDocument
 import com.finance.tracker.business.domain.StatementDocumentFailure
 import com.finance.tracker.business.domain.decodeStoredCashImportFile
 import com.finance.tracker.business.domain.toParsedImportFile
-import com.finance.tracker.business.domain.prepareLocalCashImportView
+import com.finance.tracker.business.domain.LocalCashImportPreparation
 import com.finance.tracker.business.domain.ParsedImportFile
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -336,11 +336,15 @@ class ClientCashImportOperations(
 
     private suspend fun prepared(ledger: ClientLedgerRead, batch: ClientCashImportBatch): PreparedCashImport {
         val items = mutableListOf<CashImportPreparedFile>()
-        val parsed = batch.files.map { ref -> loadFile(ledger, batch, ref).let { file ->
+        val preparation = LocalCashImportPreparation()
+        for (ref in batch.files) {
+            val file = loadFile(ledger, batch, ref)
             items += CashImportPreparedFile(file.clientFileRef, file.filename, file.status, file.errorCode)
-            file.toParsedImportFile()
-        } }
-        return PreparedCashImport(batch.id, batch.revision, items, preparation(ledger, batch, parsed))
+            preparation.add(file.toParsedImportFile())
+        }
+        val context = preparation.build(batch.id, ledger.ledger.snapshot, batch.review?.let(LocalCashImportReview::decode))
+            .copy(sessionRevision = batch.revision, lastPlanId = batch.planId)
+        return PreparedCashImport(batch.id, batch.revision, items, context)
     }
 
     private suspend fun loadFile(ledger: ClientLedgerRead, batch: ClientCashImportBatch, ref: ClientCashImportFileRef): StoredCashImportFile {
@@ -353,10 +357,6 @@ class ClientCashImportOperations(
 
     private suspend fun parsedFiles(ledger: ClientLedgerRead, batch: ClientCashImportBatch): List<ParsedImportFile> =
         batch.files.map { loadFile(ledger, batch, it).toParsedImportFile() }
-
-    private fun preparation(ledger: ClientLedgerRead, batch: ClientCashImportBatch, files: List<ParsedImportFile>): CashImportSessionDto =
-        prepareLocalCashImportView(batch.id, files, ledger.ledger.snapshot, batch.review?.let(LocalCashImportReview::decode))
-            .copy(sessionRevision = batch.revision, lastPlanId = batch.planId)
 
     suspend fun review(
         workspaceId: String?,
