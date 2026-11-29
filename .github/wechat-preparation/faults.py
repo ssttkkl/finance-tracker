@@ -1,7 +1,7 @@
 from pathlib import Path
 import re
 import sys
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 fixture = Path(sys.argv[1])
 out = Path(sys.argv[2])
@@ -15,14 +15,19 @@ with ZipFile(fixture) as z:
     contents = {name: z.read(name).decode() for name in z.namelist()}
 
 def modified(name, entries={}, *, remove=(), extra={}, late=()):
-    with ZipFile(out / (name + '.xlsx'), 'w', ZIP_DEFLATED) as z:
+    with ZipFile(out / (name + '.xlsx'), 'w') as z:
+        def write(path, content):
+            entry = ZipInfo(path, (2000, 1, 1, 0, 0, 0))
+            entry.compress_type = ZIP_DEFLATED
+            z.writestr(entry, content)
+
         for path, content in contents.items():
             if path not in remove and path not in late:
-                z.writestr(path, entries.get(path, content))
+                write(path, entries.get(path, content))
         for path in late:
-            z.writestr(path, entries.get(path, contents[path]))
+            write(path, entries.get(path, contents[path]))
         for path, content in extra.items():
-            z.writestr(path, content)
+            write(path, content)
 
 body = contents[sheet]
 old, = re.findall(r'<c r="I821".*?</c>', body)
