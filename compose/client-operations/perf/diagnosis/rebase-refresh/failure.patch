@@ -1,0 +1,132 @@
+diff --git a/compose/client-operations/src/commonMain/kotlin/com/finance/tracker/client/ClientSessionOperations.kt b/compose/client-operations/src/commonMain/kotlin/com/finance/tracker/client/ClientSessionOperations.kt
+index c1e21d21..b56b802c 100644
+--- a/compose/client-operations/src/commonMain/kotlin/com/finance/tracker/client/ClientSessionOperations.kt
++++ b/compose/client-operations/src/commonMain/kotlin/com/finance/tracker/client/ClientSessionOperations.kt
+@@ -109,0 +110,2 @@ interface ClientSessionStore {
++    /** Authenticates the complete authoritative source before obtaining its generation and version. */
++    suspend fun authenticatedLedgerVersion(session: ClientStoredSession, workspaceId: String): ClientLedgerCacheVersion? = null
+@@ -536,0 +539,2 @@ class ClientSessionOperations(
++    internal suspend fun refreshLedgerForRebase(scope: ClientImportWorkspace): ClientLedgerRead = refreshLedger(scope)
++
+diff --git a/compose/client-operations/src/jvmTest/kotlin/com/finance/tracker/client/ClientSessionConcurrentReadTest.kt b/compose/client-operations/src/jvmTest/kotlin/com/finance/tracker/client/ClientSessionConcurrentReadTest.kt
+index ac4ffb5c..39b56027 100644
+--- a/compose/client-operations/src/jvmTest/kotlin/com/finance/tracker/client/ClientSessionConcurrentReadTest.kt
++++ b/compose/client-operations/src/jvmTest/kotlin/com/finance/tracker/client/ClientSessionConcurrentReadTest.kt
+@@ -116,0 +117,75 @@ class ClientSessionConcurrentReadTest {
++    @Test
++    fun rebaseRefreshAuthenticatesTheOldGenerationWithoutMaterializingItsFacts() {
++        val store = Store()
++        val previous = Json.decodeFromString<LedgerSnapshotDto>(snapshot("5").body)
++        val fresh = previous.copy(ledgerSeq = "6")
++        fun read(indexed: Boolean, remote: String, mode: String): Result<ClientLedgerRead> {
++            val old = ClientLedgerState("original", ClientStoredLedger(previous, "2026-11-26T00:00:00Z"))
++            store.reset(old)
++            store.indexed = indexed
++            store.corrupt = mode == "corrupt"
++            store.materialized = 0
++            store.authenticated = 0
++            store.forgotten = false
++            var sessionChecks = 0
++            val client = ClientSessionOperations(ClientHttp { request ->
++                when (request.path.substringBefore('?')) {
++                    "/api/v1/auth/session" -> {
++                        val current = if (++sessionChecks == 2 && mode == "switch")
++                            session.session.copy(activeWorkspaceId = "other-workspace") else session.session
++                        ClientHttpResponse(200, Json.encodeToString(current))
++                    }
++                    "/api/v1/ledger/version" -> when (mode) {
++                        "offline" -> throw ClientNetworkUnavailable()
++                        "denied", "switch" -> ClientHttpResponse(403, """{"error":{"code":"workspace_forbidden"}}""")
++                        else -> ClientHttpResponse(200, """{"ledger_seq":"$remote"}""")
++                    }
++                    "/api/v1/ledger/snapshot" -> {
++                        if (mode == "interrupted") throw ClientNetworkUnavailable()
++                        if (mode == "race") store.cached = old.copy(generation = "competing-generation")
++                        if (mode == "regressed") snapshot("4") else ClientHttpResponse(200, Json.encodeToString(fresh))
++                    }
++                    else -> error("Unexpected path")
++                }
++            }, store, { it }, { "2026-11-26T00:00:00Z" })
++            var result: Result<ClientLedgerRead>? = null
++            suspend { client.refreshLedgerForRebase(ClientImportWorkspace(session, "workspace-a", offline = false)) }
++                .startCoroutine(capture { result = it })
++            return checkNotNull(result)
++        }
++
++        assertEquals(fresh, read(true, "6", "advanced").getOrThrow().ledger.snapshot)
++        assertEquals(1, store.authenticated)
++        assertEquals(0, store.materialized)
++        assertEquals(fresh, store.cached.ledger?.snapshot)
++
++        assertEquals(fresh, read(false, "6", "legacy").getOrThrow().ledger.snapshot)
++        assertEquals(1, store.materialized)
++        assertEquals(previous, read(true, "5", "same").getOrThrow().ledger.snapshot)
++        assertEquals(1, store.materialized)
++        for (mode in listOf("offline", "interrupted")) {
++            val offline = read(true, "6", mode).getOrThrow()
++            assertEquals(previous, offline.ledger.snapshot)
++            assertEquals(true, offline.offline)
++            assertEquals("original", store.cached.generation)
++            assertEquals(1, store.materialized)
++        }
++
++        fun assertFailure(mode: String, code: String, remote: String = "6") {
++            val failure = assertFailsWith<ClientOperationFailure> { read(true, remote, mode).getOrThrow() }
++            assertEquals(code, failure.code)
++            assertEquals(0, store.materialized)
++        }
++
++        assertFailure("corrupt", "local_state_unreadable")
++        assertEquals("original", store.cached.generation)
++        assertFailure("race", "read_snapshot_changed")
++        assertEquals("competing-generation", store.cached.generation)
++        assertFailure("regressed", "protocol_error", "4")
++        assertEquals("original", store.cached.generation)
++        assertFailure("denied", "workspace_forbidden")
++        assertEquals(true, store.forgotten)
++        assertFailure("switch", "workspace_conflict")
++        assertEquals(false, store.forgotten)
++    }
++
+@@ -129 +204,13 @@ class ClientSessionConcurrentReadTest {
+-        override suspend fun session(): ClientStoredSession = session
++        var materialized = 0
++        var authenticated = 0
++        var indexed = false
++        var corrupt = false
++        var forgotten = false
++        private var binding = session
++
++        fun reset(state: ClientLedgerState) {
++            binding = session
++            cached = state
++        }
++
++        override suspend fun session(): ClientStoredSession = binding
+@@ -131,2 +218,15 @@ class ClientSessionConcurrentReadTest {
+-        override suspend fun verify(previous: ClientStoredSession, session: ClientStoredSession): Boolean = previous.session == session.session
+-        override suspend fun ledgerState(session: ClientStoredSession, workspaceId: String): ClientLedgerState = cached
++        override suspend fun verify(previous: ClientStoredSession, session: ClientStoredSession): Boolean {
++            if (previous.session != binding.session) return false
++            binding = session
++            return true
++        }
++        override suspend fun ledgerState(session: ClientStoredSession, workspaceId: String): ClientLedgerState {
++            materialized++
++            return cached
++        }
++        override suspend fun authenticatedLedgerVersion(session: ClientStoredSession, workspaceId: String): ClientLedgerCacheVersion? {
++            if (corrupt) throw ClientOperationFailure("local_state_unreadable")
++            if (!indexed) return null
++            authenticated++
++            return ClientLedgerCacheVersion(checkNotNull(cached.generation), checkNotNull(cached.ledger).snapshot.ledgerSeq)
++        }
+@@ -138 +238,4 @@ class ClientSessionConcurrentReadTest {
+-        override suspend fun forgetWorkspace(session: ClientStoredSession, workspaceId: String) = error("Unused")
++        override suspend fun forgetWorkspace(session: ClientStoredSession, workspaceId: String) {
++            forgotten = true
++            cached = ClientLedgerState("invalidated")
++        }
+@@ -144 +247 @@ class ClientSessionConcurrentReadTest {
+-            listOf(WorkspaceDto("workspace-a", "Example", Role.EDITOR))))
++            listOf(WorkspaceDto("workspace-a", "Example", Role.EDITOR), WorkspaceDto("other-workspace", "Other", Role.EDITOR))))
