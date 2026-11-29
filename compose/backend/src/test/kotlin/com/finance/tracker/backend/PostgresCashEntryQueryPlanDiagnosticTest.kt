@@ -1,5 +1,7 @@
 package com.finance.tracker.backend
 
+import com.finance.tracker.backend.persistence.generated.tables.references.CASH_TRANSACTIONS
+import com.finance.tracker.backend.persistence.generated.tables.references.TRANSACTION_RELATIONS
 import com.finance.tracker.business.domain.CashSourceScope
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -8,10 +10,12 @@ import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
+import java.sql.DriverManager
 import java.sql.PreparedStatement
 import java.sql.SQLException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.*
 import org.junit.Assume.assumeTrue
@@ -96,7 +100,7 @@ internal class CashEntryPlanCapture {
                 } finally {
                     timings.positions += System.nanoTime() - start
                 }
-                if (name in plannedQueries) {
+                if (name in plannedQueries || stage.startsWith("fixed_point/") && name.endsWith(".closure")) {
                     val candidate = Query(sql, bindings.values.toList(), timings.positions.size)
                     if (timings.first == null) timings.first = candidate
                     timings.last = candidate
@@ -303,6 +307,118 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
                 persist()
                 throw failure
             }
+        }
+    }
+
+    @Test fun onlyOwnedPostgresPostwriteContextCanReuseItsFullIncidentRows() {
+        val reportPath = System.getenv("FT_PERF_ENTRY_PLAN_REPORT")
+        assumeTrue("Dedicated relation diagnostic invocation required", reportPath != null)
+        val base = URI(checkNotNull(System.getenv("FT_TEST_POSTGRES_URL")))
+        check(base.host == "127.0.0.1" && base.path == "/ft_entry_plan_114_test")
+        val uri = URI(base.scheme, base.userInfo, base.host, base.port, "/ft_entry_fixed_scope_test", null, null)
+        val config = databaseConnectionConfig(mapOf("FT_DATABASE_URL" to uri.toString()))
+        val capture = CashEntryPlanCapture()
+        val database = Database(config.jdbcUrl, config.user, config.password, capture::wrap)
+        database.bootstrapSchema()
+        database.validateSchema()
+        createWorkspace(database, "control")
+        createWorkspace(database, "target")
+        val outside = database.write { c ->
+            check(c.lockWorkspace(false, "control"))
+            seed(c, "control", 4, 2, 0).first()
+        }
+        val seeds = database.write { c ->
+            check(c.lockWorkspace(false, "target"))
+            seed(c, "target", 512, 252, 0).sorted()
+        }
+        val closed = seeds.take(502).toSet()
+        val across = seeds.take(501).toSet()
+        val results = linkedMapOf<String, JsonElement>()
+        fun read(c: Connection, name: String, input: Set<Long>, fixedPoint: Boolean): CashRelationSqlContext {
+            val reader = CashRelationReadRepository(CashSqlContext(c, "target", false))
+            val stage = "fixed_point/$name"
+            val (result, wall) = capture.measure(stage) {
+                if (fixedPoint) reader.readConfirmedImportContext(input) else reader.readContext(input)
+            }
+            fun count(suffix: String) = capture.observations.entries
+                .filter { (key, _) -> key.startsWith("$stage/") && key.endsWith(suffix) }
+                .sumOf { it.value.positions.size }
+            results[name] = buildJsonObject {
+                put("wallNanos", wall)
+                put("recursiveQueries", count(".closure"))
+                put("edgeQueries", count(".graph_rows"))
+                put("members", result.transactionIds.size)
+            }
+            Files.writeString(Path.of(requireNotNull(reportPath)), JsonObject(results).toString())
+            return result
+        }
+        fun recursive(name: String) = results.getValue(name).jsonObject.getValue("recursiveQueries").jsonPrimitive.int
+        database.write { c ->
+            check(c.lockWorkspace(false, "target"))
+            c.markLedgerChanged("control")
+            val expected = read(c, "old", closed, fixedPoint = false)
+            assertEquals(closed.sorted(), expected.transactionIds.toList())
+            assertEquals(2, recursive("old"))
+            assertFailsWith<AssertionError> { assertEquals(0, recursive("old")) }
+            assertTrue(expected == read(c, "other_scope", closed, fixedPoint = true), "context outside the written scope")
+            assertEquals(2, recursive("other_scope"))
+            val rolledBack = c.setSavepoint()
+            c.markLedgerChanged("target")
+            assertTrue(expected == read(c, "same_scope", closed, fixedPoint = true), "closed postwrite context")
+            assertEquals(0, recursive("same_scope"))
+            assertEquals(2, results.getValue("same_scope").jsonObject.getValue("edgeQueries").jsonPrimitive.int)
+            val acrossResult = read(c, "crossing", across, fixedPoint = true)
+            assertTrue(read(c, "old_crossing", across, fixedPoint = false) == acrossResult, "cross-boundary fallback context")
+            assertEquals(closed, acrossResult.transactionIds)
+            assertTrue(recursive("crossing") > 0)
+            c.rollback(rolledBack)
+            c.releaseSavepoint(rolledBack)
+            assertTrue(expected == read(c, "rolled_back", closed, fixedPoint = true), "context after savepoint rollback")
+            assertEquals(2, recursive("rolled_back"))
+            val foreign = assertFailsWith<CashRelationFailure> {
+                read(c, "foreign", closed + outside, fixedPoint = true)
+            }
+            assertEquals("relation_endpoint_incomplete", foreign.code)
+        }
+        database.write { c ->
+            check(c.lockWorkspace(false, "target"))
+            c.markLedgerChanged("target")
+            val state = checkNotNull(c.jooq(false).select(TRANSACTION_RELATIONS.ID)
+                .from(TRANSACTION_RELATIONS).where(TRANSACTION_RELATIONS.WORKSPACE_ID.eq("target"))
+                .orderBy(TRANSACTION_RELATIONS.ID).limit(1).fetchOne(TRANSACTION_RELATIONS.ID))
+            DriverManager.getConnection(config.jdbcUrl, config.user, config.password).use { concurrent ->
+                concurrent.createStatement().use { it.execute("SET lock_timeout = '250ms'") }
+                val rejected = assertFailsWith<org.postgresql.util.PSQLException> {
+                    concurrent.prepareStatement("UPDATE transaction_relations SET active=false WHERE id=?").use {
+                        it.setLong(1, state)
+                        it.executeUpdate()
+                    }
+                }
+                assertEquals("55P03", rejected.sqlState)
+                assertTrue(rejected.serverErrorMessage?.where?.contains("ledger_changes_barrier") == true)
+            }
+            assertEquals(1, c.jooq(false).update(CASH_TRANSACTIONS)
+                .set(CASH_TRANSACTIONS.DELETED_AT, deletionTime).where(CASH_TRANSACTIONS.ID.eq(seeds[1])).execute())
+            val softDeleteSeeds = across - seeds[0] + seeds[506]
+            val oldSoftDelete = read(c, "old_soft_delete", softDeleteSeeds, fixedPoint = false)
+            val softDelete = read(c, "soft_delete", softDeleteSeeds, fixedPoint = true)
+            assertTrue(oldSoftDelete == softDelete, "context reachable through a soft-deleted seed")
+            assertTrue(recursive("soft_delete") > 0)
+            assertTrue(seeds[0] in softDelete.transactionIds)
+            assertTrue(seeds[1] !in softDelete.activeTransactionIds)
+            val closedSoftDelete = read(c, "closed_soft_delete", closed, fixedPoint = true)
+            assertTrue(read(c, "old_closed_soft_delete", closed, fixedPoint = false) == closedSoftDelete, "closed context with a soft-deleted seed")
+            assertEquals(0, recursive("closed_soft_delete"))
+            assertEquals(1, c.jooq(false).update(TRANSACTION_RELATIONS)
+                .set(TRANSACTION_RELATIONS.ACTIVE, false)
+                .where(TRANSACTION_RELATIONS.WORKSPACE_ID.eq("target"))
+                .and(TRANSACTION_RELATIONS.PRIMARY_TRANSACTION_ID.eq(seeds[500])).execute())
+            val inactive = read(c, "inactive_boundary", across, fixedPoint = true)
+            assertTrue(read(c, "old_inactive_boundary", across, fixedPoint = false) == inactive, "context with an inactive boundary edge")
+            assertEquals(across, inactive.transactionIds)
+            assertEquals(0, recursive("inactive_boundary"))
+            results["blockedRawWriteInTrigger"] = JsonPrimitive(true)
+            Files.writeString(Path.of(requireNotNull(reportPath)), JsonObject(results).toString())
         }
     }
 

@@ -12,6 +12,8 @@ internal data class CashRelationSqlRow(val id:Long,val kind:String,val primary:L
 }
 internal typealias CashRelationSqlContext = com.finance.tracker.business.domain.CashRelationReadContext<java.math.BigInteger, java.time.Instant>
 
+private const val cashRelationClosureBatchSize = 500
+
 internal class CashRelationReadRepository(private val context:CashSqlContext) {
     private val sql get()=context.sql
     private val workspace get()=context.workspace
@@ -51,7 +53,7 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
     }
     fun confirmedClosure(ids:Set<Long>):Set<Long> {
         val result=sortedSetOf<Long>()
-        for(batch in checked(ids).chunked(500)) {
+        for(batch in checked(ids).chunked(cashRelationClosureBatchSize)) {
             val seeds=batch.filter {it !in result};if(seeds.isEmpty()) continue
             val reached = DSL.table(DSL.name("current_relation_closure")).`as`("reached")
             val node = DSL.field(DSL.name("reached", "node"), Long::class.java)
@@ -99,7 +101,23 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
     fun attention(ids:Set<Long>,relations:List<CashRelationSqlRow>):Set<Long> = issues(ids).map {it.transactionId}.toMutableSet().also {pending ->
         for(row in relations) if(row.active && row.state=="draft") {if(row.primary in ids) pending+=row.primary;row.secondary?.takeIf {it in ids}?.let(pending::add)}
     }
-    fun readContext(ids:Set<Long>,decisionGroups:List<String> = emptyList()):CashRelationSqlContext {
+    fun readContext(ids: Set<Long>, decisionGroups: List<String> = emptyList()): CashRelationSqlContext =
+        readContext(ids, decisionGroups, afterImportWrite = false)
+
+    fun readConfirmedImportContext(ids: Set<Long>): CashRelationSqlContext {
+        context.requireTransactionStamp()
+        return readContext(ids, emptyList(), afterImportWrite = true)
+    }
+
+    private fun ownsPostgresLedgerChangeHead(): Boolean {
+        val head = LEDGER_CHANGE_HEADS
+        // The fact and version triggers keep the updated head locked until transaction end.
+        val xid = DSL.field("pg_catalog.pg_current_xact_id_if_assigned()", head.INVALIDATED_XID.dataType)
+        return sql.fetchExists(sql.selectOne().from(head).where(head.WORKSPACE_ID.eq(workspace))
+            .and(head.INVALIDATED_XID.eq(xid)))
+    }
+
+    private fun readContext(ids: Set<Long>, decisionGroups: List<String>, afterImportWrite: Boolean): CashRelationSqlContext {
         context.requireActive();checked(ids)
         val groups=decisionGroups.distinct().sortedWith(cashRelationStringOrder)
         if(groups.any {it.codePointCount(0,it.length) !in 1..128}) relationFailure("relation_data_invalid")
@@ -111,9 +129,18 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
         fun parentsFor(ids:Set<Long>)=ids.sorted().chunked(500).flatMap {readCashFactRows(context,it.toSet(),liveOnly=false,forContext=true)}.associateBy {it.id}
         val parents=parentsFor(wanted).toMutableMap()
         if(wanted!=parents.keys) relationFailure("relation_endpoint_incomplete")
-        val closure=confirmedClosure(wanted)
+        val fixedPointRows = if (afterImportWrite && !context.sqlite && wanted.size > cashRelationClosureBatchSize &&
+            ownsPostgresLedgerChangeHead()) {
+            graphRowsForTransactions(wanted).takeIf { incident ->
+                incident.none { row ->
+                    row.active && row.state == "confirmed" &&
+                        row.secondary?.let { (row.primary in wanted) != (it in wanted) } == true
+                }
+            }
+        } else null
+        val closure = if (fixedPointRows == null) confirmedClosure(wanted) else wanted.toSortedSet()
         parents.putAll(parentsFor(closure-parents.keys))
-        val rows=(graphRowsForTransactions(closure)+groupMembers).associateBy {it.id}.values.sortedBy {it.id}
+        val rows=((fixedPointRows ?: graphRowsForTransactions(closure))+groupMembers).associateBy {it.id}.values.sortedBy {it.id}
         val issues=issues(parents.keys);val pending=issues.map {it.transactionId}.toMutableSet()
         rows.filter {it.active && it.state=="draft"}.forEach {r ->listOfNotNull(r.primary,r.secondary).filter {it in parents}.forEach(pending::add)}
         val formal=parents.filterValues {it.state=="posted" && it.deletedAt==null}
