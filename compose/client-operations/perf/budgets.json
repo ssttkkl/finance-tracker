@@ -1814,6 +1814,11 @@
       "reason": "Host I/O, persistence or recovery adapter exercised through its owning operation"
     },
     {
+      "signature": "ClientSessionStore.authenticatedLedgerVersion|authenticatedLedgerVersion(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Complete source authentication exercised through the owning cash import rebase refresh"
+    },
+    {
       "signature": "ClientSessionStore.clear|clear(com.finance.tracker.client.ClientStoredSession){}",
       "disposition": "spi",
       "reason": "Host I/O, persistence or recovery adapter exercised through its owning operation"

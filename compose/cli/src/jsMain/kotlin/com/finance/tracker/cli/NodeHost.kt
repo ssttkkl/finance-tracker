@@ -410,10 +410,16 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     }
 
     override suspend fun indexedLedgerVersion(session: ClientStoredSession, workspaceId: String,
-        remoteSeq: String): ClientLedgerCacheVersion? {
+        remoteSeq: String): ClientLedgerCacheVersion? = readAuthenticatedLedgerVersion(session, workspaceId, remoteSeq)
+
+    override suspend fun authenticatedLedgerVersion(session: ClientStoredSession, workspaceId: String): ClientLedgerCacheVersion? =
+        readAuthenticatedLedgerVersion(session, workspaceId, skipSeq = null)
+
+    private fun readAuthenticatedLedgerVersion(session: ClientStoredSession, workspaceId: String,
+        skipSeq: String?): ClientLedgerCacheVersion? {
         val slot = slot(session, workspaceId)
         val manifest = ledgerManifest(slot, workspaceId) ?: return null
-        if (manifest.ledgerSeq == remoteSeq) return null
+        if (skipSeq != null && manifest.ledgerSeq == skipSeq) return null
         readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
         return ClientLedgerCacheVersion(manifest.generation as String, manifest.ledgerSeq as String)
     }

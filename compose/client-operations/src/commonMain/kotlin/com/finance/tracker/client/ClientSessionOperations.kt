@@ -107,6 +107,8 @@ interface ClientSessionStore {
     suspend fun ledgerState(session: ClientStoredSession, workspaceId: String): ClientLedgerState
     /** Returns an authenticated version only after verifying the complete authoritative source. */
     suspend fun indexedLedgerVersion(session: ClientStoredSession, workspaceId: String, remoteSeq: String): ClientLedgerCacheVersion? = null
+    /** Authenticates the complete authoritative source before obtaining its generation and version. */
+    suspend fun authenticatedLedgerVersion(session: ClientStoredSession, workspaceId: String): ClientLedgerCacheVersion? = null
     /** Compare both the original active session and the read generation, including prior invalidations. */
     suspend fun saveLedger(session: ClientStoredSession, expectedGeneration: String?, ledger: ClientStoredLedger): Boolean
     suspend fun forgetWorkspace(session: ClientStoredSession, workspaceId: String)
@@ -534,6 +536,9 @@ class ClientSessionOperations(
     internal suspend fun refreshLedger(scope: ClientImportWorkspace): ClientLedgerRead =
         ledger(scope.binding, scope.id)
 
+    internal suspend fun refreshLedgerForRebase(scope: ClientImportWorkspace): ClientLedgerRead =
+        ledger(scope.binding, scope.id, authenticateCachedVersion = true)
+
     internal suspend fun localImportWorkspace(expectedWorkspaceId: String?): ClientImportWorkspace {
         val original = requireSession()
         requireCurrent(original)
@@ -649,26 +654,32 @@ class ClientSessionOperations(
         return workspace
     }
 
-    private suspend fun ledger(original: ClientStoredSession, expectedWorkspaceId: String?): ClientLedgerRead {
+    private suspend fun ledger(
+        original: ClientStoredSession, expectedWorkspaceId: String?, authenticateCachedVersion: Boolean = false,
+    ): ClientLedgerRead {
         requireCurrent(original)
         val initialWorkspace = initialLedgerWorkspace(original, expectedWorkspaceId)
         var binding = original
         return try {
             binding = onlineSession(original)
             val workspace = verifiedLedgerWorkspace(binding, initialWorkspace)
-            val state = store.ledgerState(binding, workspace)
-            val cached = state.ledger
+            val indexed = if (authenticateCachedVersion) store.authenticatedLedgerVersion(binding, workspace) else null
+            val state = if (indexed == null) store.ledgerState(binding, workspace) else null
+            val generation = indexed?.generation ?: state?.generation
+            val cachedSeq = indexed?.ledgerSeq ?: state?.ledger?.snapshot?.ledgerSeq
             val suffix = "?workspace_id=${encodeComponent(workspace)}"
             val remote = ledgerRequest<LedgerVersionDto>("/api/v1/ledger/version$suffix", binding, workspace)
             requireCurrent(binding)
             val seq = revision(remote.ledgerSeq)
-            val ledger = if (cached != null && cached.snapshot.ledgerSeq == remote.ledgerSeq) {
-                if (store.ledgerState(binding, workspace).generation != state.generation)
+            val ledger = if (cachedSeq == remote.ledgerSeq) {
+                val matching = store.ledgerState(binding, workspace)
+                if (matching.generation != generation ||
+                    (indexed != null && matching.ledger?.snapshot?.ledgerSeq != cachedSeq))
                     throw ClientOperationFailure("read_snapshot_changed")
-                cached
+                checkNotNull(state?.ledger ?: matching.ledger)
             } else {
-                val minimumSeq = maxOf(seq, cached?.snapshot?.ledgerSeq?.let(::revision) ?: 0L)
-                fetchAndSaveLedger(binding, workspace, state.generation, minimumSeq)
+                val minimumSeq = maxOf(seq, cachedSeq?.let(::revision) ?: 0L)
+                fetchAndSaveLedger(binding, workspace, generation, minimumSeq)
             }
             requireCurrent(binding)
             ClientLedgerRead(ledger, offline = false, binding)
