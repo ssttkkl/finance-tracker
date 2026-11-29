@@ -204,7 +204,7 @@ internal suspend fun defaultCashPositionPage(
         val snapshot = current.ledger.snapshot
         traceCashPhase("ledger_graph_start")
         val first = LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, ::traceCashPhase).cacheFirstPage(input, limit)
-        if (snapshot.rulesVersion == CASH_RULES_VERSION) {
+        if (!current.offline && snapshot.rulesVersion == CASH_RULES_VERSION) {
             store.cacheAuthenticatedCashPositionPage(current.ledger, first)
         }
         CashListRead(snapshot.workspaceId, snapshot.ledgerSeq, current.ledger.syncedAt, current.offline, first.page)
@@ -263,7 +263,6 @@ private data class DiagnosticStoredCashFirstPage(
 @Serializable
 private data class StoredCashFirstPage(
     val generation: String, val stamp: String, val ledgerRules: String, val projectionRules: String, val first: CachedCashFirstPage,
-    val decodedAuthority: Boolean = false,
 )
 
 internal suspend fun previewInvitation(server: String?, token: String) =
@@ -657,8 +656,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         limit: Int): Pair<ClientLedgerCacheVersion, (Boolean) -> CashListRead>? {
         val slot = slot(binding, workspace)
         val manifest = ledgerManifest(slot, workspace) ?: return null
-        val cached = readCachedFirstPage(slot, manifest) ?: return null
-        if (!cached.decodedAuthority) return null
+        val cached = readCachedFirstPage(slot, manifest, "$slot.snapshot.position-first") ?: return null
         val page = try { cached.first.firstPositionPage(input, limit) } catch (_: IllegalStateException) { return null }
         readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
         val version = ClientLedgerCacheVersion(cached.generation, manifest.ledgerSeq as String)
@@ -670,11 +668,11 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         }
     }
 
-    private fun readCachedFirstPage(slot: String, manifest: dynamic): StoredCashFirstPage? {
+    private fun readCachedFirstPage(slot: String, manifest: dynamic, derivedSlot: String = "$slot.snapshot.first"): StoredCashFirstPage? {
         val rules = manifest.rules as String
         if (rules != CASH_RULES_VERSION) return null
         val cached = try {
-            val text = database.read("$slot.snapshot.first", "ledger_snapshot_first_payload") as String?
+            val text = database.read(derivedSlot, "ledger_snapshot_first_payload") as String?
             text?.let { Json.decodeFromString<StoredCashFirstPage>(it) }
         } catch (_: Throwable) {
             null
@@ -694,7 +692,9 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             observed.stamp != readLocalState { ledgerStamp(slot) }) return
         val manifest = ledgerManifest(slot, workspace) ?: return
         if (manifest.generation != observed.generation) return
-        writeCachedFirstPage(slot, manifest.generation as String, ledger.snapshot.rulesVersion, first, decodedAuthority = true)
+        val cached = StoredCashFirstPage(manifest.generation as String, observed.stamp, ledger.snapshot.rulesVersion,
+            CASH_PROJECTION_RULES_VERSION, first)
+        database.writeCashPositionPage("$slot.snapshot.position-first", Json.encodeToString(cached))
     }
 
     suspend fun cacheFirstPage(ledger: ClientStoredLedger, first: CachedCashFirstPage) {
@@ -720,11 +720,10 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         writeCachedFirstPage(slot, generation, ledger.snapshot.rulesVersion, first)
     }
 
-    private fun writeCachedFirstPage(slot: String, generation: String, rules: String, first: CachedCashFirstPage,
-        decodedAuthority: Boolean = false) {
+    private fun writeCachedFirstPage(slot: String, generation: String, rules: String, first: CachedCashFirstPage) {
         val stamp = checkNotNull(readLocalState { ledgerStamp(slot) })
         val cached = StoredCashFirstPage(generation, stamp, rules, CASH_PROJECTION_RULES_VERSION,
-            if (decodedAuthority) first else first.copy(page = first.page.copy(monthPositions = emptyList())), decodedAuthority)
+            first.copy(page = first.page.copy(monthPositions = emptyList())))
         database.writeDiagnosticCashBlock("$slot.snapshot.first", Json.encodeToString(cached), null, true)
     }
 
