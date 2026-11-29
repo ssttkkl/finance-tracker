@@ -122,13 +122,22 @@ function cacheMetrics(ctx) {
     return state(ctx,(store,slot)=>{
         const manifest=store.readLedgerManifest(slot);
         fail(manifest,'missing_authoritative_cache');
-        const doc=JSON.parse(store.readLedgerSnapshot(slot,manifest));
+        const text = store.readLedgerSnapshot(slot,manifest);
+        const doc = JSON.parse(text);
+        // Kotlin's canonical envelope places the snapshot between these two properties.
+        // Hash its original bytes so that large numeric IDs, -0 and exponents survive comparison.
+        const prefix = '"ledger":{"snapshot":';
+        const start = text.indexOf(prefix);
+        const end = text.lastIndexOf(',"synced_at":');
+        assert.ok(start >= 0 && end > start);
+        const snapshotText = text.slice(start + prefix.length, end);
+        assert.deepEqual(JSON.parse(snapshotText), doc.ledger.snapshot);
         const dbPath=join(ctx.state,'client.sqlite');
         const db=new DatabaseSync(dbPath,{readOnly:true});
         let sizes;
         try { sizes=db.prepare('SELECT count(*) rows,coalesce(sum(length(wrapped_key)+length(payload)),0) bytes FROM client_state').get(); }
         finally { db.close(); }
-        return { format:manifest.format,seq:manifest.ledgerSeq,canonicalFacts:sha(JSON.stringify(doc.ledger.snapshot.facts)),
+        return { format:manifest.format,seq:manifest.ledgerSeq,canonicalSnapshot:sha(snapshotText),
             cashTransactions:doc.ledger.snapshot.facts.cash_transactions.length,
             bindings:doc.ledger.snapshot.facts.cash_source_bindings.length,
             digestCount:manifest.sections?.filter(row=>row.name!=='binding_index').length??null,
@@ -178,6 +187,33 @@ async function verifyOffline(ctx,label,expected) {
         save();
     } finally { ctx.offline=false; }
 }
+async function verifyAgainstCompleteSnapshot(ctx, step, expected) {
+    const candidate = cacheMetrics(ctx);
+    const session = state(ctx, store => store.read('session'));
+    const control = {...ctx, state:mkdtempSync(join(ctx.work, 'full-control-'))};
+    process.env.FT_CLI_STATE_DIR = control.state;
+    process.env.FT_CLI_STORAGE_KEY = key;
+    const target = openStore(control.server, true);
+    fail(!target.error, 'control_store');
+    let copied = false;
+    try {
+        target.write('session', session);
+        copied = true;
+    } finally {
+        target.close(copied);
+    }
+    const {result, sample} = await run(control, defaultArgs, 'full-control-after-' + step);
+    const names = sample.requests.map(item => item.route);
+    assert.ok(names.includes('snapshotPage') || names.includes('snapshot'));
+    assert.ok(!names.includes('changes'));
+    const complete = cacheMetrics(control);
+    assert.equal(complete.seq, candidate.seq);
+    assert.equal(complete.canonicalSnapshot, candidate.canonicalSnapshot);
+    assert.deepEqual(result.page, expected.page);
+    data.cases.push({...sample, control:true, canonicalSnapshot:complete.canonicalSnapshot,
+        matchesIncrementalSnapshot:true, matchesIncrementalPage:true});
+    save();
+}
 async function ordinaryWrite(ctx,step) {
     if (step==='add') {
         const {sample}=await run(ctx,['cash','add','--account',ctx.account,'--amount','35.10','--currency','CNY',
@@ -218,6 +254,7 @@ try {
             await ordinaryWrite(ctx,step);
             const result=await refresh(ctx,'refresh-after-'+step,ctx===journal);
             await verifyOffline(ctx,'offline-after-'+step,result);
+            if (ctx === journal) await verifyAgainstCompleteSnapshot(ctx,step,result);
         }
     }
     const beforeUnknown=usage(journal);

@@ -56,29 +56,57 @@ jobs:
             -f compose/backend/src/main/resources/schema/postgresql-baseline.sql \
             -f compose/backend/src/main/resources/schema/cash-import-confirmation.sql
           mkdir -p "$RUNNER_TEMP/ledger-change-report"
+      - name: Identify product and contract sources
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          fingerprint=$({ git ls-files --stage -- compose | awk '$4 !~ /\/perf\/diagnosis\//'; java -version 2>&1; node --version; } | sha256sum | cut -d' ' -f1)
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: verified-product
+        with:
+          path: ${{ runner.temp }}/ledger-change-product
+          key: ledger-change-verified-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.source.outputs.fingerprint }}
       - name: Build the actual packages and run only affected contracts
+        if: steps.verified-product.outputs.cache-hit != 'true'
         shell: bash
         working-directory: compose
         run: |
           set -euo pipefail
           ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :cli:stageNpm :client-operations:dumpPerformanceAbi
+          cp client-operations/build/performance/client-operations.abi "$RUNNER_TEMP/ledger-change-report/"
           ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
             --tests '**.LedgerChangeHttpContractTest' --tests '**.OpenApiContractTest' --tests '**.SchemaBootstrapPostgresTest'
           ./gradlew --no-configuration-cache --max-workers=2 :client-operations:jvmTest \
             --tests '**.CompatibleReadPageAssemblyTest' --tests '**.ClientSessionConcurrentReadTest'
           ./gradlew --no-configuration-cache --max-workers=2 :business-domain:jvmTest --tests '**.LocalCashLedgerQueryTest'
           ./gradlew --stop
-          cp client-operations/build/performance/client-operations.abi "$RUNNER_TEMP/ledger-change-report/"
           node --test cli/test/chunked-ledger.test.cjs
+          product="$RUNNER_TEMP/ledger-change-product"
+          mkdir -p "$product"
+          tar -C backend/build/install -czf "$product/backend.tar.gz" backend
+          (cd "$product" && npm pack --silent "$GITHUB_WORKSPACE/compose/cli/build/npm" >/dev/null)
+          cp "$RUNNER_TEMP/ledger-change-report/client-operations.abi" "$product/"
+      - uses: actions/cache/save@v4
+        if: steps.verified-product.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/ledger-change-product
+          key: ledger-change-verified-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.source.outputs.fingerprint }}
       - name: Observe actual installed ft against the same isolated PostgreSQL service
         shell: bash
         run: |
           set -euo pipefail
           package_dir="$RUNNER_TEMP/ledger-change-installed"
+          product="$RUNNER_TEMP/ledger-change-product"
           mkdir -p "$package_dir"
-          tarball=$(npm pack --silent --pack-destination "$package_dir" ./compose/cli/build/npm)
-          npm install --prefix "$package_dir" --no-audit --no-fund --ignore-scripts "$package_dir/$tarball"
-          sha256sum "$package_dir/$tarball" | cut -d' ' -f1 > "$RUNNER_TEMP/ledger-change-report/npm-sha256.txt"
+          mkdir -p compose/backend/build/install
+          tar -C compose/backend/build/install -xzf "$product/backend.tar.gz"
+          cp "$product/client-operations.abi" "$RUNNER_TEMP/ledger-change-report/"
+          tarball=$(find "$product" -maxdepth 1 -name '*.tgz' -print)
+          npm install --prefix "$package_dir" --no-audit --no-fund --ignore-scripts "$tarball"
+          sha256sum "$tarball" | cut -d' ' -f1 > "$RUNNER_TEMP/ledger-change-report/npm-sha256.txt"
+          printf '%s\n' '${{ steps.source.outputs.fingerprint }}' > "$RUNNER_TEMP/ledger-change-report/product-source-fingerprint.txt"
           git rev-parse HEAD > "$RUNNER_TEMP/ledger-change-report/source.txt"
           node compose/client-operations/perf/diagnosis/measure-postgres-ledger-changes.mjs "$package_dir" "$RUNNER_TEMP/ledger-change-report/results.json"
       - name: Keep only aggregate synthetic evidence

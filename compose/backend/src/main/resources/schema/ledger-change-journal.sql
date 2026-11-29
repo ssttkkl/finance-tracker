@@ -157,11 +157,18 @@ DECLARE
 BEGIN
     workspace := CASE WHEN TG_OP='DELETE' THEN OLD.workspace_id ELSE NEW.workspace_id END;
     IF TG_OP='UPDATE' AND OLD.workspace_id IS DISTINCT FROM NEW.workspace_id THEN
+        IF nullif(capture_workspace, '') IS NOT NULL THEN
+            PERFORM public.ledger_changes_barrier(capture_workspace);
+        END IF;
         PERFORM public.ledger_changes_barrier(OLD.workspace_id);
         PERFORM public.ledger_changes_barrier(NEW.workspace_id);
         RETURN NULL;
     END IF;
-    IF capture_workspace IS DISTINCT FROM workspace OR TG_NARGS=0 OR pg_trigger_depth()>1 THEN
+    IF capture_workspace IS DISTINCT FROM workspace OR TG_NARGS=0 OR pg_trigger_depth()>1
+        OR (TG_TABLE_NAME='cash_transactions' AND TG_OP='DELETE') THEN
+        IF nullif(capture_workspace, '') IS NOT NULL AND capture_workspace <> workspace THEN
+            PERFORM public.ledger_changes_barrier(capture_workspace);
+        END IF;
         PERFORM public.ledger_changes_barrier(workspace);
         RETURN NULL;
     END IF;
@@ -198,6 +205,20 @@ BEGIN
     RETURN NULL;
 END
 $$;
+
+CREATE FUNCTION public.ledger_changes_guard_entry_cascade() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+BEGIN
+    IF current_setting('ft.delta_workspace', true) = OLD.workspace_id AND
+        EXISTS (SELECT FROM public.cash_entry_members WHERE workspace_id=OLD.workspace_id AND entry_id=OLD.id) THEN
+        PERFORM public.ledger_changes_barrier(OLD.workspace_id);
+    END IF;
+    RETURN OLD;
+END
+$$;
+
+CREATE TRIGGER ledger_entry_cascade BEFORE DELETE ON public.cash_entries
+FOR EACH ROW EXECUTE FUNCTION public.ledger_changes_guard_entry_cascade();
 
 CREATE FUNCTION public.ledger_changes_truncated() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$

@@ -145,3 +145,44 @@ BEGIN
     END IF;
 END
 $$;
+
+INSERT INTO workspaces (id, name, created_at) VALUES ('other-change-test', 'Synthetic', clock_timestamp());
+CREATE TEMP TABLE journal_epochs AS SELECT workspace_id, epoch FROM ledger_change_heads;
+
+BEGIN;
+SELECT ledger_changes_begin('ledger-change-test');
+UPDATE cash_transactions SET note='mixed workspace' WHERE workspace_id='ledger-change-test' AND id=1;
+INSERT INTO cash_transactions (workspace_id, created_at, state, record_origin)
+VALUES ('other-change-test', clock_timestamp(), 'draft', 'manual');
+UPDATE workspaces SET ledger_seq=7 WHERE id='ledger-change-test';
+SELECT ledger_changes_finish('ledger-change-test');
+COMMIT;
+
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM ledger_change_heads h JOIN journal_epochs e
+            ON e.workspace_id=h.workspace_id WHERE e.epoch<>h.epoch) <> 2
+       OR EXISTS (SELECT FROM ledger_change_versions WHERE workspace_id='ledger-change-test' AND ledger_seq=7 AND complete) THEN
+        RAISE EXCEPTION 'cross-workspace writes require complete refresh in each affected scope';
+    END IF;
+END
+$$;
+
+INSERT INTO cash_transaction_components(workspace_id,cash_transaction_id,ordinal)
+VALUES ('ledger-change-test',1,0);
+BEGIN;
+SELECT ledger_changes_begin('ledger-change-test');
+DELETE FROM cash_transactions WHERE workspace_id='ledger-change-test' AND id=1;
+UPDATE workspaces SET ledger_seq=8 WHERE id='ledger-change-test';
+SELECT ledger_changes_finish('ledger-change-test');
+COMMIT;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM ledger_change_versions WHERE workspace_id='ledger-change-test' AND ledger_seq=8 AND complete) THEN
+        RAISE EXCEPTION 'unproven cascade must invalidate capture';
+    END IF;
+    IF EXISTS (SELECT FROM cash_transaction_components WHERE workspace_id='ledger-change-test' AND cash_transaction_id=1) THEN
+        RAISE EXCEPTION 'test did not exercise the actual cascade';
+    END IF;
+END
+$$;

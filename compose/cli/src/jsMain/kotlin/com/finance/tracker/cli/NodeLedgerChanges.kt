@@ -54,11 +54,11 @@ internal fun ledgerSectionChanges(section: LedgerSnapshotSection, oldText: Strin
     }
 
 private inline fun <reified T : Any> mergeLedgerSection(
-    oldText: String, patch: LedgerSectionChangesDto, numeric: Boolean, key: (T) -> String,
+    oldText: String, patch: LedgerSectionChangesDto, numeric: Boolean, crossinline key: (T) -> String,
 ): List<T> {
     val old = try { Json.decodeFromString<List<T>>(oldText) }
     catch (failure: SerializationException) { throw ClientOperationFailure("local_state_unreadable", cause = failure) }
-    val current = old.associateBy(key)
+    val current = old.associateBy { key(it) }
     if (current.size != old.size || current.keys.any { !validLedgerKey(it, numeric) })
         throw ClientOperationFailure("local_state_unreadable")
     val touched = mutableSetOf<String>()

@@ -98,7 +98,7 @@ class LedgerChangeHttpContractTest {
                 assertEquals(exact.ledgerSeq, fallback.ledgerSeq)
             }
             db.write { connection -> db.captureLedgerChanges(connection, workspace) {
-                connection.prepareStatement("UPDATE cash_transactions SET delete_reason=repeat('x', 1000000) WHERE workspace_id=?").use {
+                connection.prepareStatement("UPDATE cash_transactions SET delete_reason=repeat('x', 5000000) WHERE workspace_id=?").use {
                     it.setString(1, workspace)
                     assertEquals(1, it.executeUpdate())
                 }
