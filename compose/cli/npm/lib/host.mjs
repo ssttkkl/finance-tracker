@@ -527,7 +527,16 @@ export function openStore(origin, createKey) {
             return { error: existing || createKey ? 'storage_key_unavailable' : 'authentication_required' };
         }
         const aad = (slot) => Buffer.from(`ft-client-v1\0${server}\0${slot}`);
+        let blockReuse;
+        function closeBlockReuse() {
+            if (blockReuse === undefined) return;
+            const view = blockReuse;
+            blockReuse = undefined;
+            view.read.close();
+            if (view.restoreWrites) database.exec('PRAGMA query_only = OFF');
+        }
         const writeState = (slot, encode, fingerprint = false, columnDigest = null) => {
+            closeBlockReuse();
             const dataKey = randomBytes(32);
             const associated = aad(slot);
             try {
@@ -547,8 +556,43 @@ export function openStore(origin, createKey) {
         });
         return {
             readLedgerManifest(slot) { return snapshotStore().readLedgerManifest(slot); },
-            writeLedgerSnapshot(slot, meta, cursor) { snapshotStore().writeLedgerSnapshot(slot, meta, cursor); },
-            stageLedgerSnapshot(slot, meta) { return snapshotStore().stageLedgerSnapshot(slot, meta); },
+            writeLedgerSnapshot(slot, meta, cursor) {
+                closeBlockReuse();
+                snapshotStore().writeLedgerSnapshot(slot, meta, cursor);
+            },
+            stageLedgerSnapshot(slot, meta) {
+                closeBlockReuse();
+                const staged = snapshotStore().stageLedgerSnapshot(slot, meta);
+                return {
+                    ...staged,
+                    push(...args) { closeBlockReuse(); return staged.push(...args); },
+                    pushBindingGroup(...args) { closeBlockReuse(); return staged.pushBindingGroup(...args); },
+                    publish(...args) { closeBlockReuse(); return staged.publish(...args); },
+                };
+            },
+            withLedgerSnapshotBlockReuse(slot, manifest, reuseBlock, consume) {
+                if (blockReuse !== undefined || !database.isTransaction) throw new Error('Ledger snapshot range lease ended');
+                const restoreWrites = database.prepare('PRAGMA query_only').get().query_only === 0;
+                if (restoreWrites) database.exec('PRAGMA query_only = ON');
+                let read;
+                try { read = snapshotStore().openLedgerSnapshotRanges(slot, manifest, { reuseBlock }); }
+                catch (error) {
+                    if (restoreWrites) database.exec('PRAGMA query_only = OFF');
+                    throw error;
+                }
+                const view = { read, restoreWrites };
+                blockReuse = view;
+                try {
+                    const result = consume((start, end) => {
+                        if (blockReuse !== view) throw new Error('Ledger snapshot range lease ended');
+                        return read(start, end);
+                    }, read.stats);
+                    if (result != null && typeof result.then === 'function') throw new Error('Ledger snapshot range view must be synchronous');
+                    return result;
+                } finally {
+                    if (blockReuse === view) closeBlockReuse();
+                }
+            },
             openLedgerSnapshotRanges(slot, manifest) {
                 const read = snapshotStore().openLedgerSnapshotRanges(slot, manifest);
                 const lease = importTransaction;
@@ -562,7 +606,11 @@ export function openStore(origin, createKey) {
             openImportWorkset(batch) {
                 return worksets.open(batch);
             },
-            releaseImportRead() { database.exec('COMMIT'); importTransaction++; },
+            releaseImportRead() {
+                closeBlockReuse();
+                database.exec('COMMIT');
+                importTransaction++;
+            },
             resumeImportWrite() { database.exec('BEGIN IMMEDIATE'); },
             workspaceSlot(token, email, workspace) {
                 return createHmac('sha256', key).update(JSON.stringify([server, token, email, workspace])).digest('hex');
@@ -601,6 +649,7 @@ export function openStore(origin, createKey) {
             beginReviewPublication() { database.exec('SAVEPOINT review_display_publication'); },
             finishReviewPublication() { database.exec('RELEASE review_display_publication'); },
             rollbackReviewPublication() {
+                closeBlockReuse();
                 database.exec('ROLLBACK TO review_display_publication; RELEASE review_display_publication');
             },
             authenticateDiagnosticLedger(slot) {
@@ -710,6 +759,7 @@ export function openStore(origin, createKey) {
                 writeState(slot, (key, aad) => sealFrozenImportBatch(key, aad, metadata, request, field));
             },
             remove(slot) {
+                closeBlockReuse();
                 database.prepare('DELETE FROM client_state WHERE server = ? AND slot = ?').run(server, slot);
             },
             slots(prefix) {
@@ -717,21 +767,25 @@ export function openStore(origin, createKey) {
                     .all(server, prefix, prefix).map((row) => row.slot);
             },
             removeByPrefix(prefix) {
+                closeBlockReuse();
                 database.prepare('DELETE FROM client_state WHERE server = ? AND substr(slot, 1, length(?)) = ?').run(server, prefix, prefix);
             },
             clear() {
+                closeBlockReuse();
                 database.prepare('DELETE FROM client_state WHERE server = ?').run(server);
             },
             dataVersion() {
                 return database.prepare('PRAGMA data_version').get().data_version;
             },
             checkpoint() {
+                closeBlockReuse();
                 worksets.requireClosed();
                 database.exec('COMMIT; BEGIN IMMEDIATE');
                 importTransaction++;
             },
             close(commit) {
                 try {
+                    closeBlockReuse();
                     if (!commit && database.isTransaction) database.exec('ROLLBACK');
                     worksets.close();
                     if (database.isTransaction) database.exec('COMMIT');

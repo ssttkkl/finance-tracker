@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { canonicalBindingRanges } from './canonical-binding-ranges.mjs';
 
 const blockBytes = 128 * 1024;
@@ -237,12 +237,30 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         };
     }
 
-    function openLedgerSnapshotRanges(slot, manifest) {
+    function openLedgerSnapshotRanges(slot, manifest, diagnostic = null) {
         if (!database.isTransaction) throw integrity();
         walk(slot, manifest, null);
         const observed = process.env.FT_DIAGNOSTIC_CASH_PHASES;
-        return (start, end) => {
-            if (!database.isTransaction || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+        let cached = null;
+        let active = true;
+        let checks = 0;
+        let checkedBytes = 0;
+        let decrypted = 0;
+        let decryptedBytes = 0;
+        function evict() {
+            if (cached === null) return;
+            cached.plaintext.fill(0);
+            releaseSqliteBlob(cached.row.payload);
+            releaseSqliteBlob(cached.row.wrapped_key);
+            cached = null;
+        }
+        function close() {
+            evict();
+            active = false;
+        }
+
+        function readRange(start, end) {
+            if (!active || !database.isTransaction || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
                 start < 0 || start >= end || end > manifest.bytes) throw integrity();
             const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
             let text = '';
@@ -256,20 +274,39 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
                 const row = read.get(server, name, wrappedBytes, length + envelopeBytes, length + envelopeBytes);
                 if (!row) throw integrity();
                 try {
-                    const bytes = decrypt(name, row);
-                    if (observed) {
-                        blocks++;
-                        plaintextBytes += bytes.length;
+                    if (diagnostic !== null) {
+                        checks++;
+                        checkedBytes += row.payload.byteLength + row.wrapped_key.byteLength;
+                    }
+                    let bytes;
+                    if (cached?.index === index) {
+                        if (!timingSafeEqual(row.payload, cached.row.payload) ||
+                            !timingSafeEqual(row.wrapped_key, cached.row.wrapped_key)) throw integrity();
+                        bytes = cached.plaintext;
+                    } else {
+                        evict();
+                        bytes = decrypt(name, row);
+                        if (diagnostic?.reuseBlock) cached = { index, row, plaintext: bytes };
+                        if (diagnostic !== null) {
+                            decrypted++;
+                            decryptedBytes += bytes.byteLength;
+                        }
+                        if (observed) {
+                            blocks++;
+                            plaintextBytes += bytes.length;
+                        }
                     }
                     const next = Math.min(end, blockStart + length);
                     try { text += decoder.decode(bytes.subarray(pos - blockStart, next - blockStart), { stream: true }); }
-                    finally { bytes.fill(0); }
+                    finally { if (cached === null) bytes.fill(0); }
                     pos = next;
                 } catch (error) {
                     throw integrity(error);
                 } finally {
-                    releaseSqliteBlob(row.payload);
-                    releaseSqliteBlob(row.wrapped_key);
+                    if (cached?.row !== row) {
+                        releaseSqliteBlob(row.payload);
+                        releaseSqliteBlob(row.wrapped_key);
+                    }
                 }
             }
             let decoded;
@@ -283,7 +320,18 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
                 trace('ledger_snapshot_range_ciphertext', plaintextBytes + blocks * (wrappedBytes + envelopeBytes));
             }
             return decoded;
+        }
+        const readWithLease = (start, end) => {
+            try { return readRange(start, end); }
+            catch (error) {
+                if (diagnostic !== null) close();
+                throw error;
+            }
         };
+        return Object.assign(readWithLease, {
+            close,
+            stats: () => ({ checks, checkedBytes, decrypted, decryptedBytes, retained: cached?.plaintext.byteLength ?? 0 }),
+        });
     }
 
     return {

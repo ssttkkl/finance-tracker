@@ -118,6 +118,28 @@ test('staged authority publishes canonical ranges only after completion', async 
         assert.deepEqual(store.readLedgerManifest(slot), saved);
         store.checkpoint();
         assert.throws(() => readRange(start, end), /lease ended/);
+        let expired;
+        let counters;
+        store.withLedgerSnapshotBlockReuse(slot, saved, true, (read, stats) => {
+            expired = read;
+            counters = stats;
+            assert.equal(read(start + 4, start + 10), part.slice(2, 4));
+            assert.equal(read(start + 4, start + 10), part.slice(2, 4));
+            assert.equal(stats().decrypted, 1);
+            assert.equal(stats().checks, 2);
+            assert.equal(stats().retained, 128 * 1024);
+            store.checkpoint();
+            assert.equal(stats().retained, 0);
+            assert.throws(() => read(start + 4, start + 10), /lease ended/);
+        });
+        assert.equal(counters().retained, 0);
+        assert.throws(() => expired(start + 4, start + 10), /lease ended/);
+        assert.throws(() => store.withLedgerSnapshotBlockReuse(slot, saved, true, (read, stats) => {
+            read(start + 4, start + 10);
+            counters = stats;
+            throw new Error('synthetic cancellation');
+        }), /synthetic cancellation/);
+        assert.equal(counters().retained, 0);
         const interrupted = store.stageLedgerSnapshot(slot, { ...meta, generation: 'interrupted', ledgerSeq: '3' });
         interrupted.pushBindingGroup(rows.join(','), rows.length);
         interrupted.discard();
