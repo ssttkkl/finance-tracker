@@ -4,9 +4,61 @@ import com.finance.tracker.business.contracts.*
 import kotlin.io.encoding.Base64
 import kotlin.test.*
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 
 class CompatibleReadPageAssemblyTest {
+    @Test
+    fun detachedCoveragePreservesAllValueOperationsAndDeepLegacyValues() {
+        val samples = listOf(
+            """{"q":"界😀","open":[9007199254740993,-0,1e9999,{"b":1,"a":2,"b":3}],"odd":"\ud800"}""",
+            """[["界",""],null,{},[],-0.0100e+2]""", "null", "false", "1e9999",
+            "[".repeat(100) + Json.encodeToString("leaf") + "]".repeat(100),
+        )
+        val old = samples.map(Json::parseToJsonElement)
+        val packer = DetachedCoverage()
+        val compact = old.map(packer::pack)
+        packer.finish()
+        packer.finish()
+        assertSame(old.last(), compact.last())
+        assertFailsWith<IllegalStateException> { packer.pack(old.first()) }
+        for ((expected, actual) in old.zip(compact)) {
+            assertEquals(expected, actual)
+            assertEquals(actual, expected)
+            assertEquals(expected.hashCode(), actual.hashCode())
+            assertEquals(expected.toString(), actual.toString())
+            assertEquals(Json.encodeToString(ExactJsonElementSerializer, expected),
+                Json.encodeToString(ExactJsonElementSerializer, actual))
+        }
+        val objectValue = compact.first().jsonObject
+        assertEquals(old.first().jsonObject.keys.toList(), objectValue.keys.toList())
+        assertEquals(old.first().jsonObject.entries.toList(), objectValue.entries.toList())
+        assertEquals(objectValue.getValue("open"), objectValue.getValue("open"))
+        assertNull(objectValue["missing"])
+        assertFailsWith<IndexOutOfBoundsException> { compact[1].jsonArray[-1] }
+        val consumed = compact[1].jsonArray.iterator()
+        while (consumed.hasNext()) consumed.next()
+        assertFailsWith<NoSuchElementException> { consumed.next() }
+        assertFailsWith<SerializationException> { Json.parseToJsonElement("{") }
+    }
+
+    @Test
+    fun wideCoverageUsesTheOriginalValueWithoutHoldingOtherGroupsOpen() {
+        val manyKeys = JsonObject((1..17).associate { "key$it" to JsonPrimitive(it) })
+        val wideLeaf = JsonObject(mapOf("wide" to JsonPrimitive("界😀".repeat(100_000))))
+        val manyElements = JsonArray(List(80_000) { JsonNull })
+        val normal = JsonObject(mapOf("text" to JsonPrimitive("界".repeat(15_000))))
+        val packer = DetachedCoverage()
+        val repeated = List(20) { packer.pack(normal) }
+        val fallback = listOf(manyKeys, wideLeaf, manyElements)
+        val unpacked = fallback.map(packer::pack)
+        val ordinaryAfterFallback = packer.pack(normal)
+        packer.finish()
+        for ((expected, actual) in fallback.zip(unpacked)) assertSame(expected, actual)
+        for (item in repeated) assertEquals(normal, item)
+        assertEquals(normal, ordinaryAfterFallback)
+    }
+
     @Test
     fun cashRefreshChecksEpochBeforePublishingAndAllowsAProvenRestoredVersion() = runBlocking {
         val fixture = checkNotNull(javaClass.getResourceAsStream("/cash-operation-snapshot.json")).use { it.readBytes().decodeToString() }
