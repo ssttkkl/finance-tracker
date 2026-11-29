@@ -72,6 +72,9 @@ import com.finance.tracker.client.ClientSessionStore
 import com.finance.tracker.client.ClientStoredLedger
 import com.finance.tracker.client.ClientStoredSession
 import kotlinx.serialization.Serializable
+import com.finance.tracker.business.contracts.ExactJsonElementSerializer
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.Json
 import kotlin.time.Instant
 import kotlin.coroutines.resume
@@ -165,7 +168,8 @@ private suspend fun <T> withHost(
     } else transport
     val operations = ClientSessionOperations(http, store, ::encodeUrlComponent, { Date().toISOString() },
         diagnosticLegacyCashRows = process.env.FT_DIAGNOSTIC_FORCE_LEGACY_CASH_ROWS == "1",
-        diagnosticSnapshotSample = ::traceCashPhase)
+        diagnosticSnapshotSample = ::traceCashPhase,
+        diagnosticPackDefaultCoverage = process.env.FT_DIAGNOSTIC_PACK_CASH_COVERAGE == "1")
     var committed = false
     try {
         return action(operations, store).also { committed = true }
@@ -187,12 +191,35 @@ internal data class CashListRead(
 
 internal suspend fun defaultCashPage(
     server: String?, expectedWorkspace: String?, limit: Int,
-): CashListRead = withHost(server, false, releaseDuringRequests = true) { operations, store ->
-    val bounds = nodeCalendar.bounds(null, null, null)
-    val input = normalizeLocalCashLedgerQueryInput(CashFiltersDto(), bounds.timeZoneId) { _, _, _ -> bounds }
-    operations.withCashLedgerRefresh(expectedWorkspace) { refresh ->
-        store.defaultLedgerPage(refresh, input, limit)
+): CashListRead {
+    val witness = process.env.FT_DIAGNOSTIC_CLOSED_SNAPSHOT as String?
+    var complete: ClientStoredLedger? = null
+    val result = withHost(server, false, releaseDuringRequests = true) { operations, store ->
+        if (witness != null) store.closedSnapshotWitness = { complete = it }
+        val bounds = nodeCalendar.bounds(null, null, null)
+        val input = normalizeLocalCashLedgerQueryInput(CashFiltersDto(), bounds.timeZoneId) { _, _, _ -> bounds }
+        operations.withCashLedgerRefresh(expectedWorkspace) { refresh ->
+            store.defaultLedgerPage(refresh, input, limit)
+        }
     }
+    if (witness != null) {
+        val snapshot = checkNotNull(complete).snapshot
+        val bindings = snapshot.facts.cashSourceBindings
+        val positions = listOf(bindings.lastIndex, 0, bindings.size / 2, bindings.lastIndex)
+        val accessed = positions.map { index ->
+            val coverage = bindings[index].coverage
+            val exact = Json.decodeFromString<JsonElement>(Json.encodeToString(ExactJsonElementSerializer, coverage))
+            check(exact == coverage && coverage == exact && exact.hashCode() == coverage.hashCode())
+            if (coverage is kotlinx.serialization.json.JsonObject) check(coverage.keys.toList() == exact.jsonObject.keys.toList())
+            Json.encodeToString(ExactJsonElementSerializer, coverage)
+        }
+        check(accessed.first() == accessed.last())
+        val encoded = Json.encodeToString(snapshot)
+        val digest = process.getBuiltinModule("node:crypto").createHash("sha256").update(encoded).digest("hex") as String
+        process.getBuiltinModule("node:fs").writeFileSync(witness, digest)
+        traceCashPhase("snapshot_detached_complete", bindings.size)
+    }
+    return result
 }
 
 internal suspend fun diagnosticCashPage(
@@ -282,6 +309,7 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
 private const val largeImportRequestLength = 1024 * 1024
 
 private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
+    var closedSnapshotWitness: ((ClientStoredLedger) -> Unit)? = null
     private var observedLedger: ObservedLedger? = null
     private var observedBatch: ObservedBatch? = null
     private var savedArchive: Pair<String, String>? = null
@@ -618,6 +646,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     private suspend fun firstFromFull(current: ClientLedgerRead, input: LocalCashLedgerQueryInput, limit: Int): CashListRead {
         val snapshot = current.ledger.snapshot
+        closedSnapshotWitness?.invoke(current.ledger)
         val first = LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, ::traceCashPhase).cacheFirstPage(input)
         cacheFirstPage(current.ledger, first)
         return CashListRead(snapshot.workspaceId, snapshot.ledgerSeq, current.ledger.syncedAt, current.offline,

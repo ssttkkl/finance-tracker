@@ -107,7 +107,10 @@ async function run(ctx,args,label,input,allowed=null,trace=null) {
     const env = {...process.env,FT_CLI_SERVER:ctx.server,FT_CLI_STATE_DIR:ctx.state,FT_CLI_STORAGE_KEY:key};
     delete env.FT_DIAGNOSTIC_CASH_PHASES;
     if (trace !== null) env.FT_DIAGNOSTIC_CASH_PHASES = trace;
-    env.FT_DIAGNOSTIC_FORCE_LEGACY_CASH_ROWS = ctx.mode === 'legacy' ? '1' : '0';
+    env.FT_DIAGNOSTIC_FORCE_LEGACY_CASH_ROWS = '0';
+    env.FT_DIAGNOSTIC_PACK_CASH_COVERAGE = ctx.mode === 'compact' ? '1' : '0';
+    if (trace !== null && (label === 'first' || label === 'refresh'))
+        env.FT_DIAGNOSTIC_CLOSED_SNAPSHOT = trace + '.digest';
     const result = await new Promise((resolve,reject)=>{
         const child=execFile('/usr/bin/time',['-f','%M','-o',measurementFile,ctx.cli ?? cli,...args,'--json'],
             {env,timeout:20000,maxBuffer:2*1024*1024},(error,stdout)=>{
@@ -206,7 +209,12 @@ async function observe(initial, stage, mode, traced) {
     assert.equal(cached.seq, result.ledger_seq);
     const phases = traced ? readFileSync(traceFile, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
     if (traced) {
-        const phase = mode === 'direct' ? 'snapshot_direct_rows' : 'snapshot_legacy_rows';
+        const phase = 'snapshot_direct_rows';
+        assert.equal(readFileSync(traceFile + '.digest','utf8'), cached.canonicalSnapshot);
+        assert.equal(phases.filter(entry => entry.phase === 'snapshot_detached_complete').at(-1).count, 6912);
+        const compactRows = phases.filter(entry => entry.phase === 'snapshot_compact_binding_rows')
+            .reduce((total, entry) => total + entry.count, 0);
+        assert.equal(compactRows, mode === 'compact' ? 6912 : 0);
         assert.equal(phases.filter(entry => entry.phase === phase).length, kinds.filter(x => x === 'snapshotPage').length);
         assert.ok(phases.every(entry => entry.phase !== 'snapshot_direct_fallback'));
         assert.equal(phases.filter(entry => entry.phase === 'snapshot_format2_publish_end').length, 1);
@@ -219,11 +227,12 @@ async function observe(initial, stage, mode, traced) {
 }
 
 async function repeat(initial, stage, oldEpoch = null) {
-    let first;
-    for (const [mode, traced] of [['legacy', false], ['direct', false], ['direct', false], ['legacy', false],
-        ['legacy', true], ['direct', true]]) {
+    let first, compact;
+    for (const [mode, traced] of [['direct', false], ['compact', false], ['compact', false], ['direct', false],
+        ['direct', true], ['compact', true]]) {
         const value = await observe(initial, stage, mode, traced);
         first ??= value;
+        if (mode === 'compact') compact ??= value;
         assert.deepEqual(value.result.page, first.result.page);
         assert.equal(value.cached.canonicalSnapshot, first.cached.canonicalSnapshot);
         assert.equal(value.result.ledger_seq, first.result.ledger_seq);
@@ -231,13 +240,21 @@ async function repeat(initial, stage, oldEpoch = null) {
     const epoch = state(first.ctx, (store, slot) => store.readLedgerManifest(slot).epoch);
     assert.ok(typeof epoch === 'string' && epoch.length > 0);
     if (oldEpoch !== null) assert.notEqual(epoch, oldEpoch);
-    return { ...first, epoch };
+    return { ...compact, epoch };
 }
 
 try {
     const ctx = await start('journal', 'ft_ledger_changes_test');
     await prepare(ctx);
-    const first = await repeat(ctx, 'first');
+    const firstInput = {...ctx, state:mkdtempSync(join(ctx.work, 'fresh-login-'))};
+    const signedIn = await run(firstInput,['auth','login','--email','synthetic-'+ctx.label+'@example.invalid',
+        '--password-stdin'],'cold-login',syntheticPassword);
+    if (signedIn.result.active_workspace_id !== ctx.workspace) {
+        const selected = await run(firstInput,['workspace','use',ctx.workspace],'cold-scope');
+        assert.equal(selected.result.active_workspace_id, ctx.workspace);
+    }
+    assert.equal(state(firstInput,(store,slot) => store.readLedgerManifest(slot)), null);
+    const first = await repeat(firstInput, 'first');
     const marker = await run(ctx, ['account', 'create', '--name', 'Synthetic refresh marker', '--type', 'cash',
         '--currency', 'CNY', '--workspace', ctx.workspace], 'create-refresh-marker');
     assert.ok(marker.result.receipt.committed);

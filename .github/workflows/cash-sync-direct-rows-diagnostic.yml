@@ -1,8 +1,8 @@
-name: Cash full sync direct rows diagnostic
+name: Detached cash coverage diagnostic
 
 on:
   push:
-    branches: [perf/diagnose-cash-sync-direct-rows]
+    branches: [perf/diagnose-detached-cash-coverage]
 
 permissions:
   contents: read
@@ -62,7 +62,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cash-full-sync-direct-rows
+          name: detached-cash-coverage
           path: ${{ runner.temp }}/cash-full-sync
           if-no-files-found: error
           retention-days: 30
