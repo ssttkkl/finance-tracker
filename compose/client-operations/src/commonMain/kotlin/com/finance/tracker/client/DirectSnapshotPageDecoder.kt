@@ -106,13 +106,34 @@ private class ChunkDecoder(
     }
 }
 
-internal fun <T> snapshotRowList(row: KSerializer<T>): KSerializer<List<T>> =
-    ListSerializer(object : DecodeOnly<T>(JsonElement.serializer().descriptor) {
+internal fun <T> snapshotRowList(row: KSerializer<T>, typed: Boolean): KSerializer<List<T>> =
+    ListSerializer(if (typed) typedSnapshotRow(row) else object : DecodeOnly<T>(JsonElement.serializer().descriptor) {
         override fun deserialize(decoder: Decoder): T {
             val json = decoder as JsonDecoder
-            return json.json.decodeFromJsonElement(row, json.decodeJsonElement())
+            return clientJson.decodeFromJsonElement(row, json.decodeJsonElement())
         }
     })
+
+private fun <T> typedSnapshotRow(row: KSerializer<T>): KSerializer<T> =
+    object : DecodeOnly<T>(row.descriptor) {
+        override fun deserialize(decoder: Decoder): T = row.deserialize(UniqueSnapshotRowDecoder(decoder))
+    }
+
+/** Duplicate keys must be resolved by the original tree decoder, including an invalid first value. */
+private class UniqueSnapshotRowDecoder(private val input: Decoder) : Decoder by input {
+    override fun beginStructure(descriptor: SerialDescriptor): CompositeDecoder {
+        val structure = input.beginStructure(descriptor)
+        return object : CompositeDecoder by structure {
+            private var fields = 0
+
+            override fun decodeElementIndex(descriptor: SerialDescriptor): Int {
+                val index = structure.decodeElementIndex(descriptor)
+                if (index != CompositeDecoder.DECODE_DONE) fields = rememberField(fields, index)
+                return index
+            }
+        }
+    }
+}
 
 private abstract class DecodeOnly<T>(override val descriptor: SerialDescriptor) : KSerializer<T> {
     override fun serialize(encoder: Encoder, value: T): Nothing = error("Snapshot rows are decode-only")

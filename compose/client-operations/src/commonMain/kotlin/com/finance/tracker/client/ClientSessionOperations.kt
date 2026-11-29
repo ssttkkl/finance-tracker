@@ -723,7 +723,7 @@ class ClientSessionOperations(
                     withWorkspaceRead(binding, workspace) {
                         val call = ClientHttpRequest("GET", path + query, binding.token, body = null,
                             headers = readPageBundlePreference)
-                        assembly.decodeDirect(http.request(call), null)
+                        assembly.decodeDirect(http.request(call))
                     }
                 }
                 requireCurrent(binding)

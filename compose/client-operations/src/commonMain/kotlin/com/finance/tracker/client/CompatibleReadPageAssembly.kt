@@ -112,8 +112,8 @@ private class ReadPageRows<T>(private val serializer: KSerializer<T>) {
         catch (_: SerializationException) { invalidReadPage() }
     }
 
-    fun stagedDecoder(): DeserializationStrategy<StagedSnapshotRows> {
-        val list = snapshotRowList(serializer)
+    fun stagedDecoder(typed: Boolean): DeserializationStrategy<StagedSnapshotRows> {
+        val list = snapshotRowList(serializer, typed)
         return object : DeserializationStrategy<StagedSnapshotRows> {
             override val descriptor: SerialDescriptor = list.descriptor
             override fun deserialize(decoder: Decoder): StagedSnapshotRows {
@@ -123,6 +123,10 @@ private class ReadPageRows<T>(private val serializer: KSerializer<T>) {
         }
     }
 }
+
+private val knownSnapshotRowJson = Json(clientJson) { ignoreUnknownKeys = false }
+private val typedSnapshotSections = setOf(LedgerSnapshotSection.CASH_SOURCE_BINDINGS.wireName,
+    LedgerSnapshotSection.CASH_ENTRY_MEMBERS.wireName)
 
 internal class LedgerSnapshotAssembly(private val workspace: String, private val minimumSeq: Long) {
     private val accounts = ReadPageRows(LedgerAccountFactDto.serializer())
@@ -159,17 +163,25 @@ internal class LedgerSnapshotAssembly(private val workspace: String, private val
         }
     }
 
-    fun decodeDirect(response: ClientHttpResponse, sample: ((String, Int?) -> Unit)?): () -> Unit {
+    fun decodeDirect(response: ClientHttpResponse, typedRows: Boolean = true, sample: ((String, Int?) -> Unit)? = null): () -> Unit {
         if (response.status in 200..299) {
             val start = position ?: invalidReadPage()
             val decoded = try {
-                clientJson.decodeFromString(DirectSnapshotPageDecoder(sections, start.section) { rows.getValue(it).stagedDecoder() },
-                    response.body)
+                val json = if (typedRows) knownSnapshotRowJson else clientJson
+                json.decodeFromString(DirectSnapshotPageDecoder(sections, start.section) { section ->
+                    rows.getValue(section).stagedDecoder(typedRows && section in typedSnapshotSections)
+                }, response.body)
             } catch (_: SerializationException) {
                 null
             }
             if (decoded != null) {
-                sample?.invoke("snapshot_direct_rows", decoded.chunk.rows.count + decoded.more.sumOf { it.rows.count })
+                if (sample != null) {
+                    val chunks = listOf(decoded.chunk) + decoded.more
+                    sample("snapshot_direct_rows", chunks.sumOf { it.rows.count })
+                    if (typedRows) sample("snapshot_typed_rows", chunks.sumOf { chunk ->
+                        if (chunk.header.position.section in typedSnapshotSections) chunk.rows.count else 0
+                    })
+                }
                 return {
                     appendPage(decoded.workspace, SnapshotPageMetadata(decoded.ledgerSeq, decoded.rules, decoded.categoryRevision)) {
                         pages.appendStagedBundle(decoded.chunk, decoded.more)

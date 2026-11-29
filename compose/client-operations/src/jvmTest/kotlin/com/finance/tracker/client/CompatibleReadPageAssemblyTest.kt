@@ -156,7 +156,103 @@ class CompatibleReadPageAssemblyTest {
             assertEquals(expected, clientJson.encodeToString(direct.complete()))
             assertContains(expected, "-0.0100e+2")
             assertContains(expected, "9007199254740993")
-            assertEquals(listOf(if (fallback) "snapshot_direct_fallback" else "snapshot_direct_rows"), stages)
+            assertEquals(listOf(if (fallback) "snapshot_direct_fallback" else "snapshot_direct_rows"),
+                stages.filter { it != "snapshot_typed_rows" })
+        }
+    }
+
+    @Test
+    fun typedBindingAndMemberRowsKeepTreeValuesAndRejectTheSameMalformedRows() {
+        val fixture = checkNotNull(javaClass.getResourceAsStream("/cash-operation-snapshot.json")).use { it.readBytes().decodeToString() }
+        val original = Json.decodeFromString<LedgerSnapshotDto>(fixture)
+        val open = Json.parseToJsonElement("""{"exact":[9007199254740993,-0.0100e+2,{"quoted":"null","missing":null}]}""")
+        val binding = LedgerSourceBindingFactDto("typed-binding", "1", "alipay", "account", "scope",
+            "provider_id", "provider-id", "provider", null, "rules-v1", open, "1", "a", "b")
+        val member = original.facts.cashEntryMembers.single().copy(
+            entryId = "typed-member", standaloneValues = open, standaloneManualFields = JsonArray(emptyList()))
+        val facts = Json.encodeToJsonElement(original.facts.copy(cashSourceBindings = listOf(binding),
+            cashEntryMembers = listOf(member))).jsonObject
+        val sections = LedgerSnapshotSection.entries.map { it.wireName }
+        val chunks = sections.mapIndexed { index, section ->
+            val rows = facts.getValue(section).jsonArray
+            ReadPageChunk(ReadPagePosition(section, 0), rows.size, rows, null,
+                sections.getOrNull(index + 1)?.let { ReadPagePosition(it, 0) })
+        }
+        val bundled = LedgerSnapshotReadPage(original.workspaceId, original.ledgerSeq, original.rulesVersion,
+            original.facts.categoryDirectoryRevision, chunks.first(), chunks.drop(1))
+        val body = clientJson.encodeToString(bundled)
+        val bindingText = clientJson.encodeToString(binding)
+        val memberText = clientJson.encodeToString(member)
+        assertContains(body, bindingText)
+        assertContains(body, memberText)
+
+        fun decode(wire: String, typed: Boolean, stages: MutableList<Pair<String, Int?>>): String {
+            val reader = LedgerSnapshotAssembly(original.workspaceId, 0)
+            reader.decodeDirect(ClientHttpResponse(200, wire), typed) { site, count -> stages += site to count }.invoke()
+            return clientJson.encodeToString(reader.complete())
+        }
+        val expected = decode(body, false, mutableListOf())
+        data class Sample(val source: String, val valid: Boolean, val fallback: Boolean)
+        fun reverseRow(value: String): String {
+            val row = Json.parseToJsonElement(value).jsonObject
+            val reversed = JsonObject(row.entries.reversed().associate { it.key to it.value })
+            return body.replace(value, clientJson.encodeToString(ExactJsonElementSerializer, reversed))
+        }
+        val samples = listOf(
+            Sample(body, true, false),
+            Sample(reverseRow(bindingText), true, false),
+            Sample(reverseRow(memberText), true, false),
+            Sample(body.replace(bindingText, bindingText.replaceFirst("{", """{"future":{"nested":[0,true]},""")), true, true),
+            Sample(body.replace(memberText, memberText.replaceFirst("{", """{"future":null,""")), true, true),
+            Sample(body.replace(bindingText, bindingText.replaceFirst("{", """{"id":{},""")), true, true),
+            Sample(body.replace(bindingText, bindingText.replaceFirst("{", """{"id":"discarded",""")), true, true),
+            Sample(body.replace(bindingText, bindingText.replaceFirst("{", """{"i\u0064":null,""")), true, true),
+            Sample(body.replace(memberText, memberText.replaceFirst("{", """{"entry_id":42,""")), true, true),
+            Sample(body.replace(bindingText, bindingText.dropLast(1) + ""","id":{}}"""), false, true),
+            Sample(body.replace(memberText, memberText.dropLast(1) + ""","entry_id":null}"""), false, true),
+            Sample(body.replace(bindingText, bindingText.replace(""""revision":"1"""", """"revision":1""")), false, true),
+            Sample(body.replace(memberText, memberText.replace(""""entry_id":"typed-member"""", """"entry_id":false""")), false, true),
+            Sample(body.replace(memberText, memberText.replaceFirst("{", """{"future":{"bad":},""")), false, true),
+        )
+        for ((index, sample) in samples.withIndex()) {
+            assertTrue(index == 0 || sample.source != body, "sample $index")
+            val stages = mutableListOf<Pair<String, Int?>>()
+            if (sample.valid) {
+                assertEquals(expected, decode(sample.source, false, mutableListOf()), "legacy sample $index")
+                val actual = decode(sample.source, true, stages)
+                assertEquals(expected, actual, "typed sample $index")
+                assertContains(actual, "9007199254740993")
+                assertContains(actual, "-0.0100e+2")
+                if (!sample.fallback) assertContains(stages, "snapshot_typed_rows" to 2)
+            } else {
+                val legacy = assertFailsWith<ClientOperationFailure>("legacy sample $index") {
+                    decode(sample.source, false, mutableListOf())
+                }
+                val direct = assertFailsWith<ClientOperationFailure>("typed sample $index") {
+                    decode(sample.source, true, stages)
+                }
+                assertEquals(legacy.code, direct.code)
+            }
+            assertEquals(sample.fallback, stages.any { it.first == "snapshot_direct_fallback" }, "sample $index")
+        }
+
+        val memberIndex = sections.indexOf(LedgerSnapshotSection.CASH_ENTRY_MEMBERS.wireName)
+        val memberPosition = ReadPagePosition(sections[memberIndex], 0)
+        val memberBytes = memberText.encodeToByteArray()
+        val middle = memberBytes.size / 2
+        val continuation = memberPosition.copy(fragmentOffset = middle)
+        val fragmentStart = ReadPageChunk(memberPosition, 1, emptyList(),
+            ReadPageFragment(memberBytes.size, Base64.encode(memberBytes.copyOfRange(0, middle))), continuation)
+        val fragmentEnd = ReadPageChunk(continuation, 1, emptyList(),
+            ReadPageFragment(memberBytes.size, Base64.encode(memberBytes.copyOfRange(middle, memberBytes.size))),
+            ReadPagePosition(sections[memberIndex + 1], 0))
+        val fragmented = listOf(bundled.copy(moreChunks = chunks.subList(1, memberIndex)),
+            bundled.copy(chunk = fragmentStart, moreChunks = emptyList()),
+            bundled.copy(chunk = fragmentEnd, moreChunks = chunks.drop(memberIndex + 1)))
+        for (typed in listOf(false, true)) {
+            val reader = LedgerSnapshotAssembly(original.workspaceId, 0)
+            for (page in fragmented) reader.decodeDirect(ClientHttpResponse(200, clientJson.encodeToString(page)), typed).invoke()
+            assertEquals(expected, clientJson.encodeToString(reader.complete()))
         }
     }
 
@@ -184,7 +280,7 @@ class CompatibleReadPageAssemblyTest {
         )
         val assembly = LedgerSnapshotAssembly(snapshot.workspaceId, 0)
         for (page in pages) {
-            assembly.decodeDirect(ClientHttpResponse(200, clientJson.encodeToString(page)), null).invoke()
+            assembly.decodeDirect(ClientHttpResponse(200, clientJson.encodeToString(page))).invoke()
         }
         assertEquals(snapshot, assembly.complete())
     }
