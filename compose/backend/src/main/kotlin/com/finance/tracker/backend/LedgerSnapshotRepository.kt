@@ -118,8 +118,10 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
             val fetchRows = if (page.fragmentOffset == 0) window.rows else 1
             val selected = limit(page.offset, fetchRows)
             val fetchSize = when (page.section) {
-                "cash_source_bindings", "cash_transaction_components", "cash_entry_members" ->
+                "cash_source_bindings", "cash_transaction_components" ->
                     if (page.fragmentOffset == 0 && selected.fitsSnapshotFetchBatch()) snapshotFetchBatchRows else 1
+                "cash_entry_members" ->
+                    if (page.fragmentOffset != 0) 1 else SnapshotReadTrace.chooseMemberPrefetch(snapshotFetchBatchRows) { selected.fitsSnapshotFetchBatch() }
                 "cash_transactions", "cash_source_empty_pages", "transaction_relations",
                 "cash_transaction_issues" -> 1
                 else -> 8
