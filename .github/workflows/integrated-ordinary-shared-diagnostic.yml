@@ -11,6 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
@@ -21,8 +22,11 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - name: Verify ordinary gate and worker tests
-        run: node --test compose/client-operations/perf/{gate,regular-host}.test.mjs
+      - name: Verify product identity and ordinary gate tests
+        shell: bash
+        run: |
+          git diff --exit-code e8ac909a -- compose
+          node --test compose/client-operations/perf/{gate,regular-host}.test.mjs
       - name: Build the integrated production Ktor and exact shared client once
         working-directory: compose
         run: |
@@ -40,7 +44,7 @@ jobs:
             compose/client-operations/perf/build/benchmark
           (cd "$bundle"; sha256sum executables.tar.gz > SHA256SUMS)
           {
-            git rev-parse HEAD HEAD^
+            git rev-parse HEAD e8ac909a
             uname -a
             cat /etc/os-release
             node --version
