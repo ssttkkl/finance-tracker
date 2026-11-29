@@ -17,6 +17,8 @@ import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 private fun Suite.accountPorts(token: String): ClientAccountOperations =
@@ -49,10 +51,10 @@ internal suspend fun Suite.accountBenchmarks() {
     var savedReceipt: Pair<String, String>? = null
     suspend fun originalReceipt(): Pair<String, String> {
         savedReceipt?.let { return it }
-        val created = withCashWrites(origin) { it.createAccount(workspace, "Perf receipt account", CashAccountType.CASH, listOf("CNY")) }
-        val createdId = checkNotNull(created.receipt.account).accountId
-        hostCall("removeAccount", workspace, createdId)
-        return (created.receipt.receiptId to created.operationId).also { savedReceipt = it }
+        val created = benchmarkJson.parseToJsonElement(hostCall("clientFixture", "prepare-account-receipt", workspace, "") as String).jsonObject
+        hostCall("removeAccount", workspace, created.getValue("accountId").jsonPrimitive.content)
+        return (created.getValue("receiptId").jsonPrimitive.content to created.getValue("operationId").jsonPrimitive.content)
+            .also { savedReceipt = it }
     }
     scenario("account.receipt") {
         val (receiptId, _) = originalReceipt()
@@ -149,4 +151,13 @@ private suspend fun Suite.accountSnapshotBenchmarks() {
         }
         check(value.accountId == account && value.currencies == listOf("CNY") && value.capabilities["can_update"] == true)
     }
+}
+
+internal suspend fun prepareAccountReceiptFixture(origin: String, workspace: String): String {
+    val created = withCashWrites(origin) { it.createAccount(workspace, "Perf receipt account", CashAccountType.CASH, listOf("CNY")) }
+    return buildJsonObject {
+        put("accountId", checkNotNull(created.receipt.account).accountId)
+        put("receiptId", created.receipt.receiptId)
+        put("operationId", created.operationId)
+    }.toString()
 }
