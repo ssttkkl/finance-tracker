@@ -1,0 +1,87 @@
+name: Installed cash operation value layout
+on:
+  push:
+    branches: [perf/stock-operation-values]
+    paths: ['.github/workflows/stock-operation-values-diagnostic.yml', 'compose/business-domain/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_owned_values_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_owned_values_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: authenticated-cli-cash-page
+          run-id: 46274379472
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/stock-package
+      - name: Build and test the scoped layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/operation-layout"
+          mkdir -p "$out"
+          (
+            cd compose
+            ./gradlew --max-workers=2 --no-configuration-cache :backend:installDist :cli:stageNpm \
+              :business-domain:jvmTest --tests '*CashImportReviewWorkspaceTest' --tests '*LocalCashImportBusinessPlanTest' \
+              --tests '*CashImportRelationDiscoveryTest' --tests '*LocalCashImportRecalculationTest' \
+              :client-operations:jvmTest --tests '*CashImportRecoveryEntryParityTest'
+            ./gradlew --stop
+          ) | tee "$out/build.log"
+          candidate=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" compose/cli/build/npm --silent)
+          base="$RUNNER_TEMP/stock-package/base.tgz"
+          printf '%s  %s\n' e1545bb8ae04013ad3d5d5404d6a81b4a1a054666b4a397cb29f9eb1dff5a300 "$base" | sha256sum -c
+          sha256sum "$base" "$RUNNER_TEMP/$candidate" > "$out/packages.sha256"
+          printf 'FT_PERF_CLI_PACKAGE=%s\nFT_DIAGNOSTIC_CANDIDATE_PACKAGE=%s\n' "$base" "$RUNNER_TEMP/$candidate" >> "$GITHUB_ENV"
+      - name: Compare cloned reviewed states through both installed CLIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf time postgresql-client
+          out="$RUNNER_TEMP/operation-layout"
+          perf=compose/client-operations/perf
+          python3 .github/stock-value-probe/fixture.py "$perf/fixtures/large-cash.py" "$RUNNER_TEMP/fixture" compose/backend/build/install/backend
+          export FT_DIAGNOSTIC_REVIEW_CLOCK="$GITHUB_WORKSPACE/.github/stock-value-probe/fixed-now.mjs"
+          export FT_PERF_WORKSPACE_DIAGNOSTIC_FIXTURE="$RUNNER_TEMP/fixture/128"
+          export FT_TEST_POSTGRES_URL=postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_owned_values_test
+          export FT_PERF_EVENTS="$out/measurements.jsonl" FT_PERF_ARTIFACTS="$out"
+          npm install --prefix "$RUNNER_TEMP/base" --engine-strict --ignore-scripts --no-audit --no-fund "$FT_PERF_CLI_PACKAGE"
+          npm install --prefix "$RUNNER_TEMP/candidate" --engine-strict --ignore-scripts --no-audit --no-fund "$FT_DIAGNOSTIC_CANDIDATE_PACKAGE"
+          export FT_DIAGNOSTIC_BASELINE_FT="$RUNNER_TEMP/base/node_modules/.bin/ft"
+          export FT_DIAGNOSTIC_CANDIDATE_FT="$RUNNER_TEMP/candidate/node_modules/.bin/ft"
+          python3 .github/stock-value-probe/driver.py "$perf/large-bench.mjs"
+          node --check "$perf/large-bench.mjs"
+          node "$perf/large-bench.mjs" | tee "$out/run.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-operation-layout
+          path: ${{ runner.temp }}/operation-layout
+          if-no-files-found: error

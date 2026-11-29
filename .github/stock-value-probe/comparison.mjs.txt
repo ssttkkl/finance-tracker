@@ -1,0 +1,109 @@
+        const baseline = process.env.FT_DIAGNOSTIC_BASELINE_FT;
+        const candidate = process.env.FT_DIAGNOSTIC_CANDIDATE_FT;
+        const seed = (await run(['import', 'review', batch, '--choices', choice, ...scope], { client: baseline })).value;
+        assert.equal(seed.summary.create_posted, expected.posted);
+        assert.equal(seed.summary.duplicate, expected.duplicates);
+        assert.equal(seed.summary.relations_accepted, expected.relations);
+        assert.equal(seed.summary.skip, 1);
+
+        let refund;
+        let cursor = null;
+        do {
+            const page = (await run(['import', 'items', batch, '--limit', '30', ...(cursor ? ['--cursor', cursor] : []), ...scope],
+                { client: baseline })).value;
+            refund = page.items.find(item => item.member_refs.length > 1);
+            cursor = page.next_cursor;
+        } while (!refund && cursor);
+        assert.ok(refund);
+        const detail = (await run(['import', 'item', batch, '--id', refund.preview_item_id, ...scope], { client: baseline })).value;
+        assert.ok(detail.entry?.edit_ref);
+        const updatedChoices = JSON.parse(await readFile(choice, 'utf8'));
+        updatedChoices.expected_session_revision = Number(seed.review_revision);
+        updatedChoices.previous_plan_id = seed.plan_id;
+        updatedChoices.entry_choices = [{ edit_ref: detail.entry.edit_ref, patch: { note: 'Synthetic fixed layout entry edit' } }];
+        await writeFile(choice, JSON.stringify(updatedChoices));
+
+        const oldHost = await import(pathToFileURL(resolve(dirname(baseline), '../finance-tracker-cli/lib/host.mjs')));
+        const digest = value => createHash('sha256').update(value).digest('hex');
+        function inspectFrozen(state, planId) {
+            const keys = ['FT_CLI_STATE_DIR', 'FT_CLI_STORAGE_KEY'];
+            const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+            Object.assign(process.env, { FT_CLI_STATE_DIR: state, FT_CLI_STORAGE_KEY: cliEnv.FT_CLI_STORAGE_KEY });
+            let store;
+            try {
+                store = oldHost.openStore(cliEnv.FT_CLI_SERVER, false);
+                assert(store && !store.error);
+                const auth = JSON.parse(store.read('session'));
+                const slot = store.workspaceSlot(auth.token, auth.session.user.email, workspace) + '.import.' + batch;
+                const editable = JSON.parse(store.read(slot));
+                assert.equal(editable.planId, planId);
+                assert.equal(editable.submission ?? null, null);
+                const stored = store.read(slot + '.file.reviewed');
+                const split = oldHost.splitLargeImportRequest(stored, 'command', 1024 * 1024);
+                const frozen = JSON.parse(split?.metadata ?? stored);
+                assert.equal(frozen.planId, planId);
+                assert.equal(frozen.ledgerSeq, editable.ledgerSeq);
+                const command = frozen.command;
+                const request = split?.request ?? command.request;
+                const history = JSON.parse(editable.review);
+                const display = JSON.parse(store.read(slot + '.file.display-v1'));
+                const blocks = createHash('sha256');
+                for (let at = 0; at < display.blocks; at++) {
+                    const block = store.read(slot + '.file.display-v1.block.' + at);
+                    blocks.update(Buffer.byteLength(block) + ':').update(block);
+                }
+                assert.ok(request.includes('Synthetic fixed layout entry edit'));
+                return {
+                    requestBytes: Buffer.byteLength(request), request: digest(request), result: digest(command.resultInput),
+                    conclusion: history.conclusion, history: digest(editable.review),
+                    index: digest(display.index), display: blocks.digest('hex'), blocks: display.blocks,
+                };
+            } finally {
+                if (store && !store.error) store.close(false);
+                for (const key of keys) {
+                    if (saved[key] === undefined) delete process.env[key];
+                    else process.env[key] = saved[key];
+                }
+            }
+        }
+
+        const before = await sampleConfirmDatabase(psqlArgs, workspace, email, batch);
+        assert.equal(before.originalReceipt, null);
+        const comparison = checks.valueLayoutComparison = { results: [] };
+        let reference;
+        for (const [index, name] of ['baseline', 'candidate', 'candidate', 'baseline'].entries()) {
+            const client = name === 'baseline' ? baseline : candidate;
+            const state = join(work, 'comparison-' + index);
+            await cp(primaryState, state, { recursive: true });
+            try {
+                const start = observed.length;
+                const measured = await run(['import', 'review', batch, '--choices', choice, ...scope], { state, client });
+                assert.deepEqual(measured.value.summary, seed.summary);
+                assert.equal(mutatingRequests(start).length, 0);
+                const { plan_id, pages, ...view } = measured.value;
+                view.pages = Object.fromEntries(Object.entries(pages).map(([kind, cursor]) => {
+                    if (cursor === null) return [kind, null];
+                    const tuple = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+                    assert.equal(tuple[0], plan_id);
+                    return [kind, tuple.slice(1)];
+                }));
+                const frozen = inspectFrozen(state, plan_id);
+                const comparedDetail = (await run(['import', 'item', batch, '--id', refund.preview_item_id, ...scope], { state, client })).value;
+                assert.equal(comparedDetail.entry.fields.note, 'Synthetic fixed layout entry edit');
+                assert.deepEqual(comparedDetail.members, detail.members);
+                const output = { view, frozen, detail: comparedDetail };
+                comparison.results.push({
+                    name, ms: measured.ms, rssBytes: measured.rssBytes, frozen,
+                    different: Object.keys(output).filter(key => !reference ? false : digest(JSON.stringify(output[key])) !== digest(JSON.stringify(reference[key]))),
+                });
+                reference ??= output;
+            } finally {
+                await rm(state, { recursive: true, force: true });
+            }
+        }
+        assert.equal(comparison.results.length, 4);
+        assert(comparison.results.every(sample => sample.different.length === 0));
+        const after = await sampleConfirmDatabase(psqlArgs, workspace, email, batch);
+        assert.equal(after.originalReceipt, null);
+        assert.equal(after.ledgerSeq, before.ledgerSeq);
+        assert.equal(writeRequests(batch).length, 0);

@@ -14,9 +14,9 @@ fun prepareLocalCashImportOperations(files: List<ParsedImportFile>, snapshot: Le
 }
 
 internal fun prepareOwnedLocalCashImportOperations(files: List<ParsedImportFile>, snapshot: LedgerSnapshotDto,
-    accountSelections: JsonElement, rowChoices: JsonElement, recordIds: Map<String, String>,
+    accountSelections: JsonElement, rowChoices: JsonElement, recordIds: Map<String, String>, compactValues: Boolean = false,
 ): OwnedCashImportOperations = localCashImportOperationRules(snapshot, ::scanLocalCashFundingForOperations)
-    .prepareOwned(files, cashImportChoices(accountSelections), cashImportChoices(rowChoices), recordIds).first
+    .prepareOwned(files, cashImportChoices(accountSelections), cashImportChoices(rowChoices), recordIds, compactValues = compactValues).first
 
 private fun cashImportChoices(value: JsonElement): List<Any?> = decodeLocalCashValue(value) as? List<*>
     ?: throw CashImportPlanError("plan_input_invalid")

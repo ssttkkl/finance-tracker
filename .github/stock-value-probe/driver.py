@@ -1,0 +1,27 @@
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+code = path.read_text()
+code = code.replace("import { fileURLToPath }", "import { fileURLToPath, pathToFileURL }")
+code = code.replace("const expected = { rows: 14424, posted: 12724, duplicates: 1700, relations: 2995, missingIds: 6 };",
+                    "const expected = { rows: 293, posted: 260, duplicates: 32, relations: 128, missingIds: 1 };")
+code = code.replace("{ csv: 6, pdf: 5, xls: 2, xlsx: 6 }", "{ csv: 2, xls: 1 }")
+code = code.replace("manifest.files.length, 19", "manifest.files.length, 3")
+code = code.replace("password_required).length, 3", "password_required).length, 0")
+code = code.replace("prepared.files.length, 19", "prepared.files.length, 3")
+code = code.replace("assert.equal(prepared.source_accounts.length, 8);", "")
+code = code.replace("        if (!legacyComparison) {\n            const [, controlCsv]", "        if (false) {\n            const [, controlCsv]", 1)
+code = code.replace("const run = async (args, { input, state = primaryState, flow =",
+                    "const run = async (args, { input, state = primaryState, client = ft, flow =")
+code = code.replace("await measureCommand(ft, [...args", "await measureCommand(client, [...args")
+code = code.replace("collectGc: !diagnosticInstall && args[0] === 'import' && args[1] === 'review',", "collectGc: false,")
+code = code.replace("NODE_OPTIONS: `--import=${new URL('./client-request-clock.mjs', import.meta.url).href}`,",
+                    """NODE_OPTIONS: [`--import=${new URL('./client-request-clock.mjs', import.meta.url).href}`,
+                            ...(flow === 'review' ? [`--import=${pathToFileURL(process.env.FT_DIAGNOSTIC_REVIEW_CLOCK).href}`] : [])].join(' '),
+                        FT_DIAGNOSTIC_REVIEW_EPOCH: String(reviewEpoch),""")
+code = code.replace("        let sequence = 0;", "        let sequence = 0;\n        const reviewEpoch = Date.now();")
+start = code.index("        const reviewStart = observed.length;")
+stop = code.index("        checks.completed = true;\n    } catch", start)
+code = code[:start] + Path(__file__).with_name("comparison.mjs.txt").read_text() + code[stop:]
+path.write_text(code)

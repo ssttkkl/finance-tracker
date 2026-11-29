@@ -81,8 +81,10 @@ class CashImportOperationRules(
 
     internal fun prepareOwned(files: List<ParsedImportFile>, accountSelections: List<Any?>,
         rowChoices: List<Any?>, recordIds: Map<String, String>, sourcePlan: PreparedCashSourcePlan? = null,
+        compactValues: Boolean = false,
     ): Pair<OwnedCashImportOperations, CashFundingScan> {
         val validate = postingValidator()
+        val valueLayout = if (compactValues) CashImportOperationValueLayout() else null
         val filesList = files
         val preview = previewInput(accountSelections, rowChoices)
         val scan = scanFunding(filesList)
@@ -187,7 +189,7 @@ class CashImportOperationRules(
                     operation = operation(ref, record, resolution.transactionId?.let { targets[it] },
                         resolution.transactionId?.let { savedIssues[it] }.orEmpty(), source.rows.rows.getValue(ref), resolution,
                         funding.getValue(ref), selections, choiceValue, candidates, categories,
-                        allRows.getValue(ref).sourceExplanation, accounts, validate)
+                        allRows.getValue(ref).sourceExplanation, accounts, validate, valueLayout)
                 }
                 candidateSets.bind(operation, candidates, candidateGroup)
                 val occurrenceKey = source.rows.rows.getValue(ref).occurrenceKey
@@ -296,7 +298,7 @@ class CashImportOperationRules(
         occurrence: SourceOccurrence, resolution: SourceBatchResolution, funding: CashFundingResolution,
         selections: Map<String, Map<String, Any?>>, choice: Map<String, Any?>, candidates: List<String>,
         categories: Set<String>, explanation: Map<String, Any?>?, accounts: Map<String, Map<String, Any?>>,
-        validate: (Map<*, *>) -> Unit): MutableMap<String, Any?> {
+        validate: (Map<*, *>) -> Unit, valueLayout: CashImportOperationValueLayout?): MutableMap<String, Any?> {
         val isPosted = record != null && record.fields["state"] == "posted"
         val current = (if (record != null) currentValues(record) else linkedMapOf(
             "state" to "draft", "amount" to null, "currency" to null, "occurred_at" to null, "account_id" to null,
@@ -347,7 +349,7 @@ class CashImportOperationRules(
         var explanationValue = explanation
         val effects = prepareCashSourceEffects(values, sourceManual, occurrence.sourceType, explanation,
             record?.protectedFields?.toSet() ?: emptySet())
-        values = effects.values.toMutableMap()
+        values = if (record == null && valueLayout != null) valueLayout.newValues(effects.values) else effects.values.toMutableMap()
         effects.explanation?.let { explanationValue = it }
         if ((values["components"] as List<*>).any { (it as Map<*, *>)["ordinal"] == null })
             throw CashPolicyError("invalid_field", listOf("components"))
