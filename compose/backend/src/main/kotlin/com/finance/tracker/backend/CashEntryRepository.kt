@@ -342,20 +342,25 @@ internal class CashEntryRepository(private val connection:Connection,private val
             .andNotExists(DSL.selectOne().from(member).where(member.WORKSPACE_ID.eq(workspace)).and(member.ENTRY_ID.eq(id))).execute()
         if (count == 1) { entries.remove(id); savedEntries.remove(id) }
     }
-    fun reconcile(projections:List<CashProjection>):Map<String,CashEntry> {
+    fun reconcile(projections:List<CashProjection>, timing: CashImportEntryTiming? = null):Map<String,CashEntry> {
         val ids=projections.flatMap {it.storedMemberIds()}.toSet();val (ms,es)=forTransactions(ids);val source=sources(ids)
         val reconciled = com.finance.tracker.business.domain.CashEntryReconciliationRules<java.math.BigInteger, Long>(
             { it.storedCashId() }, { it.longValueExact() }, nextEntryId,
             { member -> members[member.transactionId] = member; knownMembers[member.transactionId] = member }
         ).reconcile(projections, ms, es, source)
         val fresh = reconciled.newEntries; val freshMembers = reconciled.newMembers
-        fresh.forEach(::insert)
-        for(m in freshMembers) {
-            connection.markLedgerChanged(workspace)
-            val table = CASH_ENTRY_MEMBERS
-            check(sql.insertInto(table).set(table.WORKSPACE_ID, workspace).set(table.TRANSACTION_ID, m.transactionId).set(table.ENTRY_ID, m.entryId)
-                .set(table.STANDALONE_VALUES, m.standaloneValues).set(table.STANDALONE_MANUAL_FIELDS, JsonArray(m.standaloneManualFields.map(::JsonPrimitive))).execute() == 1)
-            savedMembers[m.transactionId] = m.copy()
+        timing?.insertCounts(fresh.size, freshMembers.size)
+        traceCashImportEntry(timing, "entry_fresh_parents") {
+            fresh.forEach(::insert)
+        }
+        traceCashImportEntry(timing, "entry_fresh_members") {
+            for(m in freshMembers) {
+                connection.markLedgerChanged(workspace)
+                val table = CASH_ENTRY_MEMBERS
+                check(sql.insertInto(table).set(table.WORKSPACE_ID, workspace).set(table.TRANSACTION_ID, m.transactionId).set(table.ENTRY_ID, m.entryId)
+                    .set(table.STANDALONE_VALUES, m.standaloneValues).set(table.STANDALONE_MANUAL_FIELDS, JsonArray(m.standaloneManualFields.map(::JsonPrimitive))).execute() == 1)
+                savedMembers[m.transactionId] = m.copy()
+            }
         }
         flush();es.values.forEach {it.splitInherit=null};flush()
         for (id in es.keys-reconciled.entriesByProjection.values.map {it.id}.toSet()) deleteEmptyEntry(id)

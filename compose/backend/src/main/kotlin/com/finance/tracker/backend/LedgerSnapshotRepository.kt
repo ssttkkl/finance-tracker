@@ -11,14 +11,14 @@ import org.jooq.SelectLimitStep
 
 internal class LedgerSnapshotRepository(private val connection: Connection, private val workspace: String, sqlite: Boolean) {
     private val sql = connection.jooq(sqlite)
-    fun facts(): LedgerFactsDto = LedgerFactsDto(
+    fun facts(timing: CashImportEntryTiming? = null): LedgerFactsDto = LedgerFactsDto(
         accounts = accounts().rows,
         accountAliases = accountAliases().rows,
         statementAccountMappings = statementAccountMappings().rows,
         cashCategories = cashCategories().rows,
         cashTransactions = cashTransactions().rows,
         cashTransactionComponents = cashTransactionComponents().rows,
-        cashSourceBindings = cashSourceBindings().rows,
+        cashSourceBindings = traceCashImportEntry(timing, "entry_final_binding_facts") { cashSourceBindings().rows },
         cashSourceEmptyPages = cashSourceEmptyPages().rows,
         transactionRelations = transactionRelations().rows,
         cashRelationCandidates = cashRelationCandidates().rows,

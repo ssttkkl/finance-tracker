@@ -7,6 +7,27 @@ import com.finance.tracker.business.domain.prepareCashImportWriteSetEntryEdits
 import com.finance.tracker.business.domain.prepareCashImportWriteSetCommonChoices
 import com.finance.tracker.business.domain.validateCashWriteSetEntryResults
 
+internal class CashImportEntryTiming(private val stage: (String, Long) -> Unit) {
+    fun elapsed(name: String, nanos: Long) = stage(name, nanos / 1_000_000)
+
+    fun insertCounts(parents: Int, members: Int) {
+        serverDiagnosticLog.info("cash_import_entry_inserts parents={} members={}", parents, members)
+    }
+}
+
+internal inline fun <T> traceCashImportEntry(timing: CashImportEntryTiming?, name: String, action: () -> T): T {
+    if (timing == null) return action()
+    val start = System.nanoTime()
+    val value = action()
+    timing.elapsed(name, System.nanoTime() - start)
+    return value
+}
+
+internal fun readCashImportFinalFacts(context: CashSqlContext, timing: CashImportEntryTiming?) =
+    traceCashImportEntry(timing, "entry_final_facts") {
+        LedgerSnapshotRepository(context.connection, context.workspace, context.sqlite).facts(timing)
+    }
+
 /** Only first-write joint batches: the caller must consume exact duplicates without executing B again. */
 internal fun applyCashImportWriteSetFirstCommonChoices(context:CashSqlContext,changes:CashWriteSetDto,
     before:LedgerFactsDto,aliases:CashWriteSetSourceAliases = CashWriteSetSourceAliases(),resolve:(CashWriteReferenceDto)->Long) {
@@ -51,7 +72,8 @@ internal data class CashImportWriteSetEntryResult(val facts: LedgerFactsDto?, va
 
 /** C and B, authorization and old dependencies must already be checked in this transaction. */
 internal fun finishCashImportWriteSetEntries(context:CashSqlContext,changes:CashWriteSetDto,
-    actualProjections:List<CashProjection>,resolve:(CashWriteReferenceDto)->Long):CashImportWriteSetEntryResult {
+    actualProjections:List<CashProjection>,resolve:(CashWriteReferenceDto)->Long,
+    timing: CashImportEntryTiming? = null):CashImportWriteSetEntryResult {
     context.requireTransactionStamp()
     val expected=normalizeCashWriteSetEntryValues(CashWriteSetDto(entries=changes.entries))
     val identifiers=linkedMapOf<CashWriteReferenceDto,Long>()
@@ -76,7 +98,9 @@ internal fun finishCashImportWriteSetEntries(context:CashSqlContext,changes:Cash
     }
     if(declared!=actual) invalid()
     if(expected.entries.isEmpty()) return CashImportWriteSetEntryResult(null, 0)
-    context.entries.reconcile(actualProjections)
+    traceCashImportEntry(timing, "entry_reconcile") {
+        context.entries.reconcile(actualProjections, timing)
+    }
     var updatedEntries = 0
     for(row in expected.entries) {
         if(row.editedFields.isEmpty()) continue
@@ -89,7 +113,9 @@ internal fun finishCashImportWriteSetEntries(context:CashSqlContext,changes:Cash
         if (context.entries.patch(root,values.filterKeys {it in row.editedFields},revision).revision != revision) updatedEntries++
     }
     context.entries.flush()
-    val facts=LedgerSnapshotRepository(context.connection,context.workspace,context.sqlite).facts()
-    validateCashWriteSetEntryResults(expected,facts) {identifiers.getValue(it).toString()}
+    val facts=readCashImportFinalFacts(context, timing)
+    traceCashImportEntry(timing, "entry_result_validation") {
+        validateCashWriteSetEntryResults(expected,facts) {identifiers.getValue(it).toString()}
+    }
     return CashImportWriteSetEntryResult(facts, updatedEntries)
 }

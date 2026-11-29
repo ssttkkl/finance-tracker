@@ -18,13 +18,15 @@ import { createServiceMemory } from '../service-memory.mjs';
 
 const [baseline, candidate, ft, destination] = process.argv.slice(2).map(value => resolve(value));
 const sourcesOnly = process.env.FT_PERF_TRACE_CASH_SOURCES === '1';
+const entriesOnly = process.env.FT_PERF_TRACE_CASH_ENTRIES === '1';
 const admin = new URL(process.env.FT_PERF_PG_ADMIN_URL);
 assert.equal(admin.hostname, '127.0.0.1');
 assert.equal(admin.pathname, '/postgres');
 assert.equal(process.platform, 'linux');
 const work = await mkdtemp(join(tmpdir(), 'ft-binding-write-'));
 const results = { runner: collectRunnerFacts(), source: process.env.GITHUB_SHA, node: process.version,
-    rows: 3000, warmups: 3, samples: [], comparison: sourcesOnly ? 'One instrumented confirmation for source-stage attribution' :
+    rows: 3000, warmups: 3, samples: [], comparison: entriesOnly ? 'One instrumented confirmation for entry-stage attribution' :
+        sourcesOnly ? 'One instrumented confirmation for source-stage attribution' :
         process.env.FT_PERF_CONFIRM_COMPARE ?? 'Source binding insert comparison' };
 const postgres = name => new URL('/' + name, admin).href;
 const sql = (database, query) => execFileSync('psql', ['-XqAt', '-v', 'ON_ERROR_STOP=1', postgres(database), '-c', query],
@@ -149,7 +151,7 @@ try {
     assert.equal(sql(seed, 'SELECT count(*) FROM cash_transactions'), '0');
     await stopBackend();
 
-    const variants = sourcesOnly ? [['candidate', candidate]] : [
+    const variants = (sourcesOnly || entriesOnly) ? [['candidate', candidate]] : [
         ['baseline', baseline], ['candidate', candidate], ['candidate', candidate], ['baseline', baseline],
     ];
     for (const [index, [arm, executable]] of variants.entries()) {
@@ -191,6 +193,11 @@ try {
           'componentsTotal', (SELECT count(*) FROM cash_transaction_components),
           'components', (SELECT count(*) FROM cash_transaction_components WHERE amount=-12.40 AND currency='CNY'),
           'bindings', (SELECT count(*) FROM cash_source_bindings),
+          'entries', (SELECT count(*) FROM cash_entries),
+          'members', (SELECT count(*) FROM cash_entry_members),
+          'correctMembers', (SELECT count(*) FROM cash_entry_members AS member
+              JOIN cash_entries AS entry ON entry.workspace_id=member.workspace_id AND entry.id=member.entry_id
+              WHERE entry.root_transaction_id=member.transaction_id AND entry.identity_transaction_id=member.transaction_id),
           'receipt', (SELECT count(*) FROM cash_mutation_receipts WHERE operation_kind='cash_write_set' AND idempotency_key='${batch.batch_id}'),
           'identityHash', (SELECT md5(json_agg(ARRAY[source_type,source_scope_kind,source_scope_key,identity_kind,identity_key,
             transaction_id::text,revision::text,coverage::text] ORDER BY id)::text) FROM cash_source_bindings))`));
@@ -199,6 +206,9 @@ try {
         assert.equal(counts.componentsTotal, 3000);
         assert.equal(counts.components, 3000);
         assert.equal(counts.receipt, 1);
+        assert.equal(counts.entries, 3000);
+        assert.equal(counts.members, 3000);
+        assert.equal(counts.correctMembers, 3000);
         assert.equal(counts.bindings, receipt.write_set_result.source_bindings.length);
         assert.equal(receipt.write_set_result.transactions.length, 3000);
         assert.ok(isDeepStrictEqual((await cli(['import', 'result', batch.batch_id, ...scope], { state })).receipt, receipt),
@@ -217,6 +227,21 @@ try {
             assert.ok(stages.sources_identities >= stages.sources_base_facts);
             assert.ok(stages.sources_parent_writer >= 0);
             assert.ok(stages.sources_component_writer >= 0);
+        }
+        if (entriesOnly) {
+            const inserted = [...log.matchAll(/cash_import_entry_inserts parents=(\d+) members=(\d+)/g)];
+            assert.equal(inserted.length, 1);
+            assert.equal(Number(inserted[0][1]), counts.entries);
+            assert.equal(Number(inserted[0][2]), counts.members);
+            sample.freshInsertStatements = { parents: counts.entries, members: counts.members };
+            for (const stage of ['entry_projection_closure', 'entry_fresh_parents', 'entry_fresh_members',
+                'entry_reconcile', 'entry_final_facts', 'entry_final_binding_facts', 'entry_result_validation']) {
+                assert.ok(Number.isSafeInteger(stages[stage]) && stages[stage] >= 0, `Missing entry stage ${stage}`);
+            }
+            assert.ok(stages.entry_reconcile >= stages.entry_fresh_parents + stages.entry_fresh_members);
+            assert.ok(stages.entry_final_facts >= stages.entry_final_binding_facts);
+            assert.ok(stages.entries >= stages.entry_reconcile + stages.entry_final_facts +
+                stages.entry_projection_closure + stages.entry_result_validation);
         }
         Object.assign(sample, { backgroundMs: Number(timings[0][1]), stages, counts,
             requestSha256: digests[0], submit: submit[0] });

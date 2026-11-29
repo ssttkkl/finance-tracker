@@ -1,4 +1,4 @@
-name: Cash write-set transaction and component diagnostic
+name: Cash write-set entry attribution
 
 on:
   push:
@@ -35,61 +35,42 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - name: Reproduce the changed creation time order in the first batch writer
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/binding-build
+          key: binding-write-50120151-ubuntu26-x64-jdk21-node26.13.1-v1
+      - name: Install the diagnostic backend and verify the cached npm package
         shell: bash
         run: |
           set -euo pipefail
           report="$RUNNER_TEMP/cash-source-binding"
+          out="$RUNNER_TEMP/binding-build"
           mkdir -p "$report"
           git rev-parse HEAD > "$report/source.txt"
-          writer=compose/backend/src/main/kotlin/com/finance/tracker/backend
-          restore() { git restore --source=HEAD -- "$writer/CashImportWriteSetSources.kt" "$writer/CashRecordValueWriter.kt"; }
-          trap restore EXIT
-          git restore --source=bcbb1ce005bbea357c2335968cd93a4949f40908 -- "$writer/CashImportWriteSetSources.kt" "$writer/CashRecordValueWriter.kt"
-          result=0
-          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
-            --tests '*postgresFreshSourcesCaptureParentAndComponentCreationTimesInOriginalOrder[postgres]') || result=$?
-          test "$result" != 0
-          python3 - "$report/clock-before.json" <<'PY'
-          import glob, json, sys, xml.etree.ElementTree as ET
-          failures = [x for path in glob.glob("compose/backend/build/test-results/test/TEST-*.xml")
-                      for x in ET.parse(path).iter("failure")]
-          assert len(failures) == 1
-          seconds = lambda positions: ", ".join(f"2026-08-12T00:00:0{i}Z" for i in positions)
-          expected = [0, 1, 2, 3, 4]
-          actual = [0, 2, 3, 1, 4]
-          message = failures[0].get("message", "")
-          assert f"expected:<[{seconds(expected)}]> but was:<[{seconds(actual)}]>" in message
-          with open(sys.argv[1], "w") as report:
-              json.dump({"expectedOffsetsSeconds": expected, "actualOffsetsSeconds": actual}, report)
-          PY
-      - name: Verify corrected timestamp capture and all affected PostgreSQL contracts
+          git diff --exit-code 501201510d499a81e8075d2283638be277a066fe -- compose/cli
+          test -x "$out/cli/node_modules/.bin/ft"
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist && ./gradlew --stop)
+          shasum -a 256 "$out"/*.tgz | cut -d ' ' -f 1 > "$report/npm-sha256.txt"
+      - name: Attribute entry writes and final facts on one 3000-row confirmation
         shell: bash
         run: |
           set -euo pipefail
-          report="$RUNNER_TEMP/cash-source-binding"
-          cd compose
-          result=0
-          ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
-            --tests '*CashImportWriteSetSourcesTest.*[postgres]' \
-            --tests '*CashImportWriteSetSourceIdentitiesTest.*[postgres]' \
-            --tests '*CashImportWriteSetHttpTest.*[postgres]' \
-            --tests '*CashImportTransportHttpTest.*[postgres]' || result=$?
-          python3 - "$report/contracts.json" <<'PY'
-          import glob, json, sys, xml.etree.ElementTree as ET
-          cases = [{
-              "name": x.get("name"),
-              "outcome": "failure" if x.find("failure") is not None else "skipped" if x.find("skipped") is not None else "success",
-          } for path in glob.glob("backend/build/test-results/test/TEST-*.xml") for x in ET.parse(path).iter("testcase")]
-          with open(sys.argv[1], "w") as evidence:
-              json.dump(cases, evidence, indent=2)
-          for required in ("postgresFreshSourcesCaptureParentAndComponentCreationTimesInOriginalOrder",
-                           "postgresSourcesFlushBeforeCheckingCancellationAndRejectDuplicateReferencesBeforeWriting",
-                           "postgresSecondParentGroupRollsBackAndRetainsOriginalKey",
-                           "postgresSecondComponentGroupRollsBackAndRetainsOriginalKey"):
-              assert any(required in x["name"] and x["outcome"] == "success" for x in cases)
-          PY
-          test "$result" = 0
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client time
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-perf-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          export FT_PERF_CGROUP_PARENT="$parent" FT_PERF_CGROUP_SUDO=1 FT_PERF_CONFIRM_PG_VERSION=170012
+          export FT_PERF_TRACE_CASH_ENTRIES=1
+          out="$RUNNER_TEMP/binding-build"
+          backend=compose/backend/build/install/backend/bin/backend
+          node compose/client-operations/perf/diagnosis/compare-cash-source-binding-write.mjs \
+            "$backend" "$backend" "$out/cli/node_modules/.bin/ft" \
+            "$RUNNER_TEMP/cash-source-binding/installed-entry-attribution.json"
       - name: Save scalars only
         if: always()
         uses: actions/upload-artifact@v4

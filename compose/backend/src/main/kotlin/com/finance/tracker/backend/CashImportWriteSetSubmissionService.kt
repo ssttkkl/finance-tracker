@@ -113,12 +113,16 @@ internal class CashImportWriteSetSubmissionService(private val database: Databas
                     val relations = appliedRelations + stage("relations") { saveCashImportWriteSetFirstRelations(context, sources, current.userId) }
                     boundary.enter("entries")
                     val entriesStart = System.nanoTime()
-                    val seeds = sources.changes.entries.flatMap { it.members.map { member -> resolve(member.transaction.reference) } }.toSet()
-                    val sourceRepository = CashProjectionSourceRepository(context)
-                    val graph = sourceRepository.readSourcesForFacts(sourceRepository.confirmedTransactionClosure(seeds))
-                    val projections = buildCashProjections(graph.facts, graph.relations).projections
-                    val finalEntries = finishCashImportWriteSetEntries(context, sources.changes, projections, ::resolve)
-                    val finalFacts = finalEntries.facts ?: LedgerSnapshotRepository(c, expectedWorkspace, database.sqlite).facts()
+                    val entryTiming = recordStage?.takeIf { System.getenv("FT_PERF_TRACE_CASH_ENTRIES") == "1" }
+                        ?.let(::CashImportEntryTiming)
+                    val projections = traceCashImportEntry(entryTiming, "entry_projection_closure") {
+                        val seeds = sources.changes.entries.flatMap { it.members.map { member -> resolve(member.transaction.reference) } }.toSet()
+                        val sourceRepository = CashProjectionSourceRepository(context)
+                        val graph = sourceRepository.readSourcesForFacts(sourceRepository.confirmedTransactionClosure(seeds))
+                        buildCashProjections(graph.facts, graph.relations).projections
+                    }
+                    val finalEntries = finishCashImportWriteSetEntries(context, sources.changes, projections, ::resolve, entryTiming)
+                    val finalFacts = finalEntries.facts ?: readCashImportFinalFacts(context, entryTiming)
                     recordStage?.invoke("entries", (System.nanoTime() - entriesStart) / 1_000_000)
                     boundary.done("entries")
                     stage("balances") { CashPlanFinalizer(context).balances(sources.balanceChanges) }
