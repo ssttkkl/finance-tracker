@@ -175,12 +175,8 @@ class CompatibleReadPageAssemblyTest {
                         if (mode == "bundle-closed" && pageIndex == 1) throw ClientNetworkUnavailable()
                         if (mode == "bundle-forbidden" && pageIndex == 1)
                             return@ClientHttp ClientHttpResponse(403, """{"error":{"code":"workspace_forbidden"}}""")
-                        if (mode in setOf("complete-bundle", "missing-chunk", "duplicate-chunk", "bundle-closed", "bundle-forbidden", "bad-final-row", "bad-final-row-after-switch", "malformed-final-page-after-switch", "rejected-cas")) {
+                        if (mode in setOf("complete-bundle", "missing-chunk", "duplicate-chunk", "bundle-closed", "bundle-forbidden", "bad-final-row", "rejected-cas")) {
                             assertEquals(0, pageIndex++)
-                            if (mode.endsWith("after-switch")) cache.binding =
-                                session.copy(session = session.session.copy(activeWorkspaceId = "other-workspace"))
-                            if (mode == "malformed-final-page-after-switch")
-                                return@ClientHttp ClientHttpResponse(200, "{")
                             val chunks = sections.mapIndexed { index, section ->
                                 val rows = sourceFacts.getValue(section).jsonArray
                                 ReadPageChunk(ReadPagePosition(section, 0), rows.size, rows, null,
@@ -189,7 +185,7 @@ class CompatibleReadPageAssemblyTest {
                             val more = when (mode) {
                                 "missing-chunk" -> chunks.drop(2)
                                 "duplicate-chunk" -> listOf(chunks.first()) + chunks.drop(2)
-                                "bad-final-row", "bad-final-row-after-switch" -> chunks.drop(1).let { remaining ->
+                                "bad-final-row" -> chunks.drop(1).let { remaining ->
                                     val bad = remaining.indexOfLast { it.items.isNotEmpty() }
                                     remaining.mapIndexed { i, chunk ->
                                         if (i == bad) chunk.copy(items = chunk.items.dropLast(1) + JsonPrimitive(false)) else chunk
@@ -207,7 +203,13 @@ class CompatibleReadPageAssemblyTest {
                             return@ClientHttp ClientHttpResponse(404, """{"error":{"code":"read_page_missing"}}""")
                         val index = if (mode == "duplicate" && pageIndex == 1) 0 else pageIndex
                         val section = sections[index]
-                        val data = sourceFacts.getValue(section).jsonArray
+                        val switchedOnLastPage = index == sections.lastIndex && mode.endsWith("after-switch")
+                        if (switchedOnLastPage) {
+                            cache.binding = session.copy(session = session.session.copy(activeWorkspaceId = "other-workspace"))
+                            if (mode == "malformed-final-page-after-switch") return@ClientHttp ClientHttpResponse(200, "{")
+                        }
+                        val data = if (switchedOnLastPage) listOf(JsonPrimitive(false))
+                            else sourceFacts.getValue(section).jsonArray
                         val next = sections.getOrNull(index + 1)?.let { ReadPagePosition(it, 0) }
                         if (pageIndex != 0) assertTrue(request.path.contains("&ledger_seq=${snapshot.ledgerSeq}&section=$section") || mode == "duplicate")
                         val page = LedgerSnapshotReadPage(
