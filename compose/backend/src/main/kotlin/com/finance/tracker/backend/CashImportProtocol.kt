@@ -48,7 +48,10 @@ internal object CashImportProtocol {
         strictCashJsonRequest(pythonJsonText(bytes)).value as? JsonObject ?: fail()
     } catch (_: CategoryFailure) { fail() }
 
-    fun writeSetInput(bytes: ByteArray): CashImportWriteSetUpload = try {
+    fun writeSetInput(bytes: ByteArray): CashImportWriteSetUpload =
+        cashWriteSetByteRanges(bytes) ?: writeSetInputComplete(bytes)
+
+    internal fun writeSetInputComplete(bytes: ByteArray): CashImportWriteSetUpload = try {
         val decoded = strictCharacters(bytes)
         val body = exactCashWriteSetJson(decoded) as? JsonObject ?: fail()
         fun text(field: String) = (body[field] as? JsonPrimitive)?.takeIf { it.isString }?.content
