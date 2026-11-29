@@ -17,7 +17,7 @@ assert hashlib.sha256(good.read_bytes()).hexdigest() == "1ed6dc3022b1a24117dc0b3
 ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 for name, end in {
     "missing-header.xlsx": '<row r="53"/>',
-    "invalid-late-cell.xlsx": '<row r="53"><c r="A53" t="z"/></row>',
+    "invalid-late-cell.xlsx": '<row r="53"><c r="A53" t="z"><v>1</v></c></row>',
 }.items():
     xml = f'<worksheet xmlns="{ns}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>metadata</t></is></c></row>{end}</sheetData></worksheet>'
     with ZipFile(good) as original, ZipFile(output / name, "w") as result:
