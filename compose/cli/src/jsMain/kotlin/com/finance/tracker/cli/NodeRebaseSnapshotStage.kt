@@ -83,7 +83,7 @@ internal class NodeRebaseSnapshotStage(
     }
 
     override fun abort() {
-        if (stage != null) stage.abort()
+        if (stage != null) stage.discard()
         pending.clear()
     }
 }

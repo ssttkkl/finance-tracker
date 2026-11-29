@@ -139,10 +139,13 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         function requireActive() {
             if (!active || !database.isTransaction) throw integrity();
         }
-        function abort() {
+        function discard() {
             if (!active) return;
             active = false;
             buffer.fill(0);
+        }
+        function clearStage() {
+            discard();
             clear.run();
         }
         return {
@@ -195,7 +198,7 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
                     remove.run(server, slot);
                     remove.run(server, slot + '.snapshot.first');
                     validate(manifest);
-                    abort();
+                    clearStage();
                     database.exec('RELEASE publish_ledger_stage');
                     trace('ledger_snapshot_written', bytes + count * (wrappedBytes + envelopeBytes));
                     return manifest;
@@ -209,12 +212,14 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
                     }
                     // The rollback can restore temporary rows deleted before RELEASE.
                     active = true;
-                    try { abort(); }
+                    try { clearStage(); }
                     catch (cleanup) { throw new AggregateError([error, cleanup], 'Ledger stage cleanup failed'); }
                     throw error;
                 }
             },
-            abort,
+            // The unpublished rows are private to this connection. A failure must not run SQL
+            // that could roll back a separately verified loss of access before close.
+            discard,
         };
     }
 
