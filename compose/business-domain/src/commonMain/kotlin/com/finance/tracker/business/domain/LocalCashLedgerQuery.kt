@@ -231,6 +231,7 @@ class LocalCashLedgerQuery private constructor(
                 if (items.size < limit) items.add(row) else hasNext = true
             }
         }
+        sample("ledger_scan_accumulated", filteredCount)
         val monthly = summaries?.result()
         sample("ledger_scan_ready", filteredCount)
         capture?.invoke(items)

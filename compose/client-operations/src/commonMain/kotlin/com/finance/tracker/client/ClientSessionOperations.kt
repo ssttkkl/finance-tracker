@@ -157,6 +157,7 @@ class ClientSessionOperations(
     private val store: ClientSessionStore,
     private val encodeComponent: (String) -> String,
     private val now: () -> String,
+    private val cashSnapshotPhase: ((String, Int?) -> Unit)? = null,
 ) : ClientCashWorkspaceTransport {
     private val access = ClientAccessOperations(http, encodeComponent)
 
@@ -615,8 +616,10 @@ class ClientSessionOperations(
             if (result.epoch?.let { it.length !in 1..128 } == true) throw ClientOperationFailure("protocol_error")
             return result
         }
+        cashSnapshotPhase?.invoke("cash_initial_version_start", null)
         val remote = if (scope.offline) null else try { version() }
         catch (_: ClientNetworkUnavailable) { requireCurrent(binding); null }
+        cashSnapshotPhase?.invoke("cash_initial_version_checked", null)
         val readScope = LedgerReadScope(scope, remote?.ledgerSeq, remote == null)
         val result = read(ClientCashLedgerRefresh(workspace, remote,
             readChanges = { base, epoch ->
@@ -635,8 +638,10 @@ class ClientSessionOperations(
                 ledger(readScope, null, 0L, force, reset, directRows = true, packCoverage = true,
                     publish = { session, generation, snapshot -> publish(session, generation, snapshot, remote?.epoch) },
                     beforeSave = { received ->
+                        cashSnapshotPhase?.invoke("cash_final_version_start", null)
                         if (remote?.epoch != null && (received.snapshot.ledgerSeq != remote.ledgerSeq || version() != remote))
                             throw ClientOperationFailure("read_snapshot_changed")
+                        cashSnapshotPhase?.invoke("cash_final_version_checked", null)
                     })
             },
             offlineRead = { offlineLedger(binding, workspace) }))
@@ -811,16 +816,20 @@ class ClientSessionOperations(
         directRows: Boolean, packCoverage: Boolean): LedgerSnapshotDto {
         val assembly = LedgerSnapshotAssembly(workspace, minimumSeq, packCoverage)
         val path = "$LEDGER_SNAPSHOT_PAGE_PATH?workspace_id=${encodeComponent(workspace)}"
+        var pageNumber = 0
         while (true) {
             val position = assembly.position ?: break
             requireCurrent(binding)
             val query = pagePositionQuery(position, "ledger_seq", assembly.ledgerSeq)
+            cashSnapshotPhase?.invoke("cash_page_request", ++pageNumber)
             if (directRows) {
                 val append = authenticated(binding) {
                     withWorkspaceRead(binding, workspace) {
                         val call = ClientHttpRequest("GET", path + query, binding.token, body = null,
                             headers = readPageBundlePreference)
-                        assembly.decodeDirect(http.request(call), null)
+                        val response = http.request(call)
+                        cashSnapshotPhase?.invoke("cash_page_body", response.body.length)
+                        assembly.decodeDirect(response, cashSnapshotPhase)
                     }
                 }
                 requireCurrent(binding)
@@ -830,8 +839,9 @@ class ClientSessionOperations(
                 requireCurrent(binding)
                 assembly.append(page)
             }
+            cashSnapshotPhase?.invoke("cash_page_appended", pageNumber)
         }
-        return assembly.complete()
+        return assembly.complete().also { cashSnapshotPhase?.invoke("cash_snapshot_complete", null) }
     }
 
     private suspend fun readPagedCashImportReceipt(binding: ClientStoredSession, workspace: String, key: String): CashMutationReceiptDto {

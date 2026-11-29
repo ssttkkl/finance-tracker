@@ -1,0 +1,74 @@
+name: Default cold cash full snapshot phase diagnostic
+on:
+  push:
+    branches: [perf/diagnose-cold-cash-full-phases]
+permissions:
+  contents: read
+jobs:
+  cold-cash:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 36
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_cold_cash_phase_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_cold_cash_phase_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install synthetic fixture dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf postgresql-client time
+      - name: Build one real application package and check affected contracts
+        run: |
+          set -euo pipefail
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :cli:stageNpm \
+             :client-operations:jvmTest --tests '**.CompatibleReadPageAssemblyTest' --tests '**.ClientSessionConcurrentReadTest')
+          (cd compose && ./gradlew --stop)
+          node --test compose/cli/test/chunked-ledger.test.cjs
+      - name: Create one committed synthetic ledger and compare two cold processes
+        env:
+          FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_cold_cash_phase_test
+          FT_PERF_COLD_CASH_PHASE_ONLY: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset NODE_OPTIONS FT_DIAGNOSTIC_CASH_PHASES FT_PERF_LIVE_MEMORY_FLOWS FT_PERF_LIVE_MEMORY_FORCE_GC
+          private=$(mktemp -d "$RUNNER_TEMP/ft-cold-cash-evidence-XXXXXXXX")
+          export FT_PERF_EVENTS="$private/events.jsonl" FT_PERF_ARTIFACTS="$private"
+          status=0
+          node compose/client-operations/perf/large-bench.mjs > "$private/runner.log" 2>&1 || status=$?
+          mkdir "$RUNNER_TEMP/cold-cash-synthetic"
+          for report in cold-cash-phases-report.json cold-cash-phase-points.jsonl cold-cash-two-processes.json; do
+            if test -f "$private/$report"; then cp "$private/$report" "$RUNNER_TEMP/cold-cash-synthetic/"; fi
+          done
+          if (( status != 0 )); then
+            grep -E '^(Error:|AssertionError|[[:space:]]+at )' "$private/runner.log" | head -30 || true
+          fi
+          rm -rf "$private"
+          exit "$status"
+      - name: Upload only bounded synthetic measurements and digests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: default-cold-cash-phase-diagnostic
+          path: ${{ runner.temp }}/cold-cash-synthetic
+          if-no-files-found: warn
+          retention-days: 14

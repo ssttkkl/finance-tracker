@@ -239,7 +239,12 @@ export function traceCashPhase(phase, count = null) {
     const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
     const io = process.platform === 'linux' ? readFileSync('/proc/self/io', 'utf8') : '';
     const physicalReadBytes = Number(/^read_bytes: ([0-9]+)$/m.exec(io)?.[1] ?? NaN);
-    appendFileSync(destination, JSON.stringify({ phase, timeMs, rss, heapUsed, external, arrayBuffers, count, physicalReadBytes }) + '\n');
+    const status = process.platform === 'linux' ? readFileSync('/proc/self/status', 'utf8') : '';
+    const vmRssBytes = Number(/^VmRSS:\s+(\d+) kB$/m.exec(status)?.[1] ?? NaN) * 1024;
+    const vmHwmBytes = Number(/^VmHWM:\s+(\d+) kB$/m.exec(status)?.[1] ?? NaN) * 1024;
+    const { userCPUTime, systemCPUTime } = process.resourceUsage();
+    appendFileSync(destination, JSON.stringify({ phase, timeMs, rss, heapUsed, external, arrayBuffers, count,
+        physicalReadBytes, vmRssBytes, vmHwmBytes, userCPUTime, systemCPUTime }) + '\n');
     const snapshot = process.env.FT_DIAGNOSTIC_COLUMN_HEAP_DIR;
     if (snapshot && process.env.GITHUB_ACTIONS === 'true' && process.availableMemory() >= 2 * 1024 ** 3 &&
         (phase === 'diagnostic_column_block_before' || phase === 'diagnostic_column_block_loaded')) {
@@ -748,10 +753,15 @@ export function openStore(origin, createKey) {
                 try {
                     if (!commit && database.isTransaction) database.exec('ROLLBACK');
                     worksets.close();
-                    if (database.isTransaction) database.exec('COMMIT');
+                    if (database.isTransaction) {
+                        traceCashPhase('cash_commit_start');
+                        database.exec('COMMIT');
+                        traceCashPhase('cash_commit_ready');
+                    }
                 } finally {
                     key.fill(0);
                     database.close();
+                    traceCashPhase('cash_store_closed');
                 }
             },
         };

@@ -28,7 +28,9 @@ suspend fun main() {
     val machine = "--json" in args
     try {
         val result = dispatch(args.filterNot { it == "--json" })
+        traceCashPhase("cash_stdout_start")
         result.print(machine)
+        traceCashPhase("cash_stdout_written")
     } catch (failure: CliFailure) {
         report(machine, failure.code, failure.exitCode, failure.parameter)
     } catch (failure: ClientOperationFailure) {

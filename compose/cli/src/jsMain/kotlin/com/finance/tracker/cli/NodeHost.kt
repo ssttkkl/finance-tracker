@@ -163,7 +163,9 @@ private suspend fun <T> withHost(
     val http = if (releaseDuringRequests) ClientHttp { request ->
         store.withoutLedgerWriteLock(request.path == "/api/v1/auth/session") { transport.request(request) }
     } else transport
-    val operations = ClientSessionOperations(http, store, ::encodeUrlComponent, { Date().toISOString() })
+    val snapshotPhase = if (releaseDuringRequests && process.env.FT_DIAGNOSTIC_CASH_PHASES != null)
+        ::traceCashPhase else null
+    val operations = ClientSessionOperations(http, store, ::encodeUrlComponent, { Date().toISOString() }, snapshotPhase)
     var committed = false
     try {
         return action(operations, store).also { committed = true }
@@ -186,6 +188,7 @@ internal data class CashListRead(
 internal suspend fun defaultCashPage(
     server: String?, expectedWorkspace: String?, limit: Int,
 ): CashListRead = withHost(server, false, releaseDuringRequests = true) { operations, store ->
+    traceCashPhase("cash_host_open")
     val bounds = nodeCalendar.bounds(null, null, null)
     val input = normalizeLocalCashLedgerQueryInput(CashFiltersDto(), bounds.timeZoneId) { _, _, _ -> bounds }
     operations.withCashLedgerRefresh(expectedWorkspace) { refresh ->
@@ -281,7 +284,8 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
             is ClientHttpBody.Statement -> NodeHost.statementBody(input.metadata, input.ref, input.name, input.mediaType, input.bytes)
             null -> null
         }
-        val maxResponseBytes = when (request.path.substringBefore('?')) {
+        val endpoint = request.path.substringBefore('?')
+        val maxResponseBytes = when (endpoint) {
             LEDGER_CHANGES_PATH -> LEDGER_CHANGES_MAX_BYTES
             LEDGER_SNAPSHOT_PAGE_PATH -> LEDGER_SNAPSHOT_PAGE_MAX_BYTES
             CASH_IMPORT_RECEIPT_PAGE_PATH -> CASH_IMPORT_RECEIPT_PAGE_MAX_BYTES
@@ -293,7 +297,12 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
         if (status == 0) throw ClientNetworkUnavailable(IllegalStateException(result.diagnostic as String))
         if (status == -1) throw ClientOperationFailure("transport_error", cause = IllegalStateException(result.diagnostic as String))
         if (status == -2) throw ClientOperationFailure("protocol_error")
-        ClientHttpResponse(status, result.body as String, (result.readPages as String?) == COMPATIBLE_READ_PAGES_VERSION)
+        val text = result.body as String
+        when (endpoint) {
+            LEDGER_SNAPSHOT_PAGE_PATH -> traceCashPhase("cash_page_transport_body", text.length)
+            "/api/v1/ledger/version" -> traceCashPhase("cash_version_transport_body", text.length)
+        }
+        ClientHttpResponse(status, text, (result.readPages as String?) == COMPATIBLE_READ_PAGES_VERSION)
     }
 private const val largeImportRequestLength = 1024 * 1024
 
@@ -547,10 +556,16 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         }
         val meta = sectionMetadata(snapshot.workspaceId, snapshot.ledgerSeq, snapshot.rulesVersion,
             snapshot.facts.categoryDirectoryRevision, ledger.syncedAt, epoch)
-        val parts = LedgerSnapshotSection.entries.map { section ->
+        val sections = LedgerSnapshotSection.entries.map { section ->
             newLedgerSection(section.wireName, ledgerCacheSectionText(section, snapshot.facts))
-        } + listOf<dynamic>(newLedgerSection(BINDING_ORDER_INDEX, ledgerCacheRows(sourceOrderBindings(snapshot.facts.cashSourceBindings))))
+        }
+        traceCashPhase("cash_binding_order_start", snapshot.facts.cashSourceBindings.size)
+        val bindingOrder = sourceOrderBindings(snapshot.facts.cashSourceBindings)
+        traceCashPhase("cash_binding_order_ready", bindingOrder.size)
+        val parts = sections + listOf<dynamic>(newLedgerSection(BINDING_ORDER_INDEX, ledgerCacheRows(bindingOrder)))
+        traceCashPhase("cash_format2_publish_start")
         return publishSections(slot, previous?.generation as String?, meta, parts, legacyStamp)
+            .also { traceCashPhase("cash_format2_publish_ready") }
     }
 
     private fun validateLedgerChanges(workspace: String, base: String, remote: LedgerChangeVersionDto, patch: LedgerChangesDto) {
@@ -632,8 +647,11 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     private suspend fun firstFromFull(current: ClientLedgerRead, input: LocalCashLedgerQueryInput, limit: Int): CashListRead {
         val snapshot = current.ledger.snapshot
+        traceCashPhase("cash_query_start", snapshot.facts.cashTransactions.size)
         val first = LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, ::traceCashPhase).cacheFirstPage(input)
+        traceCashPhase("cash_derived_write_start", first.page.items.size)
         cacheFirstPage(current.ledger, first)
+        traceCashPhase("cash_derived_write_ready")
         return CashListRead(snapshot.workspaceId, snapshot.ledgerSeq, current.ledger.syncedAt, current.offline,
             first.firstPage(snapshot.workspaceId, input, limit))
     }

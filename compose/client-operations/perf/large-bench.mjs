@@ -22,6 +22,7 @@ import { readEvents } from './gate.mjs';
 import { joinClientRequestClocks, openSerialRssWindows } from './request-observation.mjs';
 import { collectRunnerFacts } from './large-telemetry.mjs';
 import { ledgerReplayCheckpoints, markerReceiptStatement } from './ledger-replay-checkpoints.mjs';
+import { duplicateColdCashState, summarizeColdCash } from './diagnosis/cold-cash-phases.mjs';
 
 const perfDirectory = dirname(fileURLToPath(import.meta.url));
 const checkout = resolve(perfDirectory, '../../..');
@@ -137,9 +138,11 @@ async function main() {
     let beginRequestRss;
     let proxy;
     let checkpoints;
+    const initialCashDiagnostic = process.env.FT_PERF_COLD_CASH_PHASE_ONLY === '1';
     const isolated = process.env.FT_PERF_ISOLATED_BACKEND === '1';
     const legacyComparison = process.env.FT_PERF_LEGACY_COMPARISON === '1';
     assert.ok(!isolated || !legacyComparison);
+    if (initialCashDiagnostic) assert.ok(!isolated && !legacyComparison && !process.env.FT_PERF_REPLAY_HANDOFF);
     if (isolated) assert.ok(process.env.FT_PERF_CGROUP_PARENT, 'isolated replay requires a delegated memory cgroup');
     const observed = [];
     let requestFlow;
@@ -279,7 +282,7 @@ async function main() {
             evidence.workspaceMedium = legacyComparison ? 'memory' : 'file';
             evidence.workspaceDisk = [];
         }
-        const openStore = checkpoints ? (await import(pathToFileURL(installedHost))).openStore : null;
+        const openStore = checkpoints || initialCashDiagnostic ? (await import(pathToFileURL(installedHost))).openStore : null;
         const cacheValues = (state, workspace) => ({state,workspace,openStore,
             origin:cliEnv.FT_CLI_SERVER,storageKey:cliEnv.FT_CLI_STORAGE_KEY,port:proxyPort});
         const switchReplayDatabase = async version => {
@@ -290,13 +293,13 @@ async function main() {
         };
         const proveMarker = marker => assert.equal(psql(['-c',markerReceiptStatement(marker)]),'1');
         let sequence = 0;
-        const run = async (args, { input, state = primaryState, flow = args[0] === 'import' ? args[1] : undefined, concurrent = false } = {}) => {
+        const run = async (args, { input, state = primaryState, flow = args[0] === 'import' ? args[1] : undefined, concurrent = false, phaseFile = null } = {}) => {
             const label = `${++sequence}-${args[0]}-${args[1]}`;
             const clocksPath = join(work, `${label}-http.jsonl`);
             if (flow) {
                 assert.equal(requestFlow, undefined);
                 requestFlow = { id: flow, concurrent, beginRss: beginRequestRss, started: 0, pending: [], errors: [],
-                    checkpointPage: checkpoints !== null && ['cold-snapshot','refreshed-snapshot'].includes(flow) };
+                    checkpointPage: (checkpoints !== null || initialCashDiagnostic) && ['cold-snapshot','refreshed-snapshot'].includes(flow) };
                 await writeFile(clocksPath, '');
             }
             const observeDisk = (!legacyComparison && flow === 'review') ||
@@ -306,8 +309,8 @@ async function main() {
                 const measured = await measureCommand(ft, [...args, '--json'], {
                     outputDir, label, timeoutMs: 300_000, input,
                     collectLiveMemory: liveMemoryFlows.has(flow),
-                    collectGc: !diagnosticInstall && args[0] === 'import' && args[1] === 'review',
-                    env: { ...cliEnv, FT_CLI_STATE_DIR: state, ...(flow ? {
+                    collectGc: !initialCashDiagnostic && !diagnosticInstall && args[0] === 'import' && args[1] === 'review',
+                    env: { ...cliEnv, FT_CLI_STATE_DIR: state, ...(phaseFile ? {FT_DIAGNOSTIC_CASH_PHASES: phaseFile} : {}), ...(flow ? {
                         NODE_OPTIONS: `--import=${new URL('./client-request-clock.mjs', import.meta.url).href}`,
                         FT_PERF_CLIENT_REQUEST_CLOCK: clocksPath,
                     } : {}) },
@@ -367,7 +370,7 @@ async function main() {
         const mutatingRequests = after => observed.slice(after)
             .filter(item => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(item.method));
 
-        if (!legacyComparison) {
+        if (!legacyComparison && !initialCashDiagnostic) {
             const [, controlCsv] = ordinaryLedgerCsv();
             const controlFile = join(work, 'confirmation-control.csv');
             await writeFile(controlFile, controlCsv);
@@ -621,6 +624,48 @@ async function main() {
         const signedIn = await run(['auth', 'login', '--email', email, '--password-stdin'], { input: testPassword, state: coldState });
         assert.equal(signedIn.value.active_workspace_id, workspace);
         assert.equal(snapshots(firstStart), 0, 'Fresh login must not seed the cash cache');
+        if (initialCashDiagnostic) {
+            const tracedState = join(work, 'state-cold-phases');
+            const seed = cacheValues(coldState, workspace);
+            const copied = cacheValues(tracedState, workspace);
+            await duplicateColdCashState(seed, copied);
+
+            const args = ['cash', 'list', '--limit', '20', '--workspace', workspace];
+            const secureSummary = (result, report) => ({
+                ms: result.ms, rssBytes: result.rssBytes, started: report.started,
+                requests: report.requests.map(({route, status, pageChunks, responseSha256, responseDecodedBytes, serverMs, clientMs}) =>
+                    ({route, status, pageChunks, responseSha256, responseDecodedBytes, serverMs, clientMs})),
+            });
+            const processReport = join(evidenceDir, 'cold-cash-two-processes.json');
+            const control = await run(args, {state: coldState, flow: 'cold-snapshot'});
+            const controlReport = requestReports.at(-1);
+            const processesSummary = {control: secureSummary(control, controlReport)};
+            await writeFile(processReport, JSON.stringify(processesSummary, null, 2) + '\n');
+            const phaseFile = join(evidenceDir, 'cold-cash-phase-points.jsonl');
+            const traced = await run(args, {state: tracedState, flow: 'cold-snapshot', phaseFile});
+            const tracedReport = requestReports.at(-1);
+            processesSummary.traced = secureSummary(traced, tracedReport);
+            await writeFile(processReport, JSON.stringify(processesSummary, null, 2) + '\n');
+            const expectedRows = readCashList(control.value, workspace, '2', false);
+            assert.deepEqual(readCashList(traced.value, workspace, '2', false), expectedRows);
+
+            await closeServer(proxy);
+            const beforeOffline = observed.length;
+            const offline = await run(args, {state: tracedState});
+            assert.deepEqual(readCashList(offline.value, workspace, '2', true), expectedRows);
+            assert.equal(observed.length, beforeOffline);
+
+            const report = summarizeColdCash({control, traced, controlReport, tracedReport, offline, phaseFile, seed, copied});
+            await writeFile(join(evidenceDir, 'cold-cash-phases-report.json'), JSON.stringify({
+                ...report, packageSha256: evidence.packageSha256, environment: evidence.environment,
+                fixture: { files: manifest.files.length, groups: prepared.source_accounts.length, formats: manifest.formats,
+                    encrypted: encryptedFiles.length, posted: serverFacts.posted, duplicates: receipt.summary.duplicate,
+                    exactPairs: serverFacts.exactPairs, cny: serverFacts.cny, usd: serverFacts.usd,
+                    allRelationsSha256: createHash('sha256').update(pairIds.join('\n')).digest('hex') },
+                historicalReference: { run: 46297860228, product: '2e1f29be', arm: 'real v2 cold' },
+            }, null, 2) + '\n');
+            return;
+        }
         const useCheckpoint = isolated && checkpoints;
         const readWorkspace = useCheckpoint ? checkpoints.checkpoint.workspace : workspace;
         const readScope = ['--workspace',readWorkspace];

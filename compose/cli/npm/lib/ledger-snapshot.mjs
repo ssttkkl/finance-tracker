@@ -51,14 +51,17 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
     const exists = database.prepare('SELECT 1 FROM client_state WHERE server = ? AND slot = ?');
     const upper = prefix => prefix.slice(0, -1) + '/';
 
-    function write(slot, bytes, digest) {
+    function write(slot, bytes, digest, observeBlock = false) {
         const associated = aad(slot);
         // Each block and the manifest have independent keys and associated data.
         const dataKey = randomBytes(32);
         try {
+            if (observeBlock) trace('cash_sample_seal_start', bytes.length);
             const wrapped = seal(key, associated, dataKey);
             const payload = seal(dataKey, associated, bytes);
+            if (observeBlock) trace('cash_sample_sqlite_put_start', wrapped.length + payload.length);
             put.run(server, slot, wrapped, payload);
+            if (observeBlock) trace('cash_sample_sqlite_put_ready', wrapped.length + payload.length);
             if (digest) digest.update(wrapped).update(payload);
         } finally {
             dataKey.fill(0);
@@ -132,7 +135,7 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         trace('ledger_snapshot_verified', manifest.bytes + manifest.blocks * (wrappedBytes + envelopeBytes));
     }
 
-    function writeBlocks(slot, meta, createCursor) {
+    function writeBlocks(slot, meta, createCursor, observeFirstBlock = false) {
         const buffer = Buffer.allocUnsafe(blockBytes);
         try {
             const digest = snapshotHash(slot, meta);
@@ -149,7 +152,8 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
                         used += length;
                         bytes += length;
                         if (used === blockBytes) {
-                            write(blockSlot(slot, meta.generation, count++), buffer, digest);
+                            const observeBlock = observeFirstBlock && count === 0;
+                            write(blockSlot(slot, meta.generation, count++), buffer, digest, observeBlock);
                             used = 0;
                         }
                     }
@@ -286,7 +290,10 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
                     if (typeof section.cursor !== 'function' || section.sourceGeneration != null) throw integrity();
                     const part = sectionSlot(slot, section.name);
                     clearPrefix(blocksPrefix(part));
-                    const blocks = writeBlocks(part, meta, section.cursor);
+                    const observed = process.env.FT_DIAGNOSTIC_CASH_PHASES != null;
+                    if (observed) trace('cash_section_start:' + section.name);
+                    const blocks = writeBlocks(part, meta, section.cursor, observed && section.name === 'cash_source_bindings');
+                    if (observed) trace('cash_section_ready:' + section.name, blocks.bytes + blocks.blocks * (wrappedBytes + envelopeBytes));
                     descriptors.push({ name: section.name, generation: meta.generation, ledgerSeq: meta.ledgerSeq, ...blocks });
                 }
             }
@@ -294,8 +301,10 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
             const manifest = { ...meta, format: 2, sections: descriptors };
             validateSectionManifest(manifest);
             requireSectionBlockCount(slot, manifest);
+            trace('cash_manifest_start');
             writeManifest(slot, manifest);
             clearPrefix(blocksPrefix(slot));
+            trace('cash_manifest_ready');
             return true;
         });
     }
