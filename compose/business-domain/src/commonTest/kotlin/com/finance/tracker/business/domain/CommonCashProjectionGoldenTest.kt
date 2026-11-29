@@ -74,6 +74,53 @@ class CommonCashProjectionGoldenTest {
         assertEquals(CashAmount.parse("-10.00"),row.netAmount)
         assertEquals(listOf(id,id+1),row.economicRootIds)
     }
+    @Test fun isolatedMixedMembersMatchObservedAndPublicGroupProjection() {
+        val time = Instant.parse("2026-10-01T00:00:00Z")
+        fun fact(id: Long, amount: String?, funding: Long? = null, draft: Boolean = false, attention: Boolean = false) =
+            CashProjectionFact.create(projectionFixtureValues, id, 1L, if (draft) null else time,
+                amount, if (draft) null else "CNY", "", null, "", "alipay", "r$id",
+                fundingRelationId = funding, state = if (draft) "draft" else "posted", createdAt = time,
+                needsAttention = attention)
+        val facts = listOf(fact(1, "-10.000"), fact(2, "-10.000"), fact(3, "-0.000"),
+            fact(4, "-0.000", 88L, attention = true), fact(5, "9999999999999999.0000000001"),
+            fact(6, null, draft = true), fact(7, "12.3400", 89L))
+        val relation = CashProjectionRelation.create(projectionFixtureValues, 88L, "payment_mirror", 1L, 2L)
+        val visited = mutableListOf<List<Long>>()
+        val observed = rules.build(facts, listOf(relation)) { group, links ->
+            assertFalse(group is MutableList<*>)
+            assertFalse(links is MutableList<*>)
+            visited.add(group)
+        }
+        val result = rules.build(facts, listOf(relation))
+        assertEquals(observed, result)
+        assertEquals(listOf(listOf(1L, 2L), listOf(3L), listOf(4L), listOf(5L), listOf(7L)), visited)
+        val byId = facts.associateBy { it.id }
+        fun projection(id: Long) = result.projections.single { it.projectionId == "cash:$id" }
+        for (id in listOf(3L, 4L, 5L, 7L)) {
+            val actual = projection(id)
+            assertEquals(rules.validateGroup(listOf(id), byId, emptyList()), actual)
+            assertFalse(actual.memberIds is MutableList<*>)
+            assertFalse(actual.members is MutableList<*>)
+            assertFalse(actual.members.single().second is MutableList<*>)
+            assertFalse(actual.relations is MutableList<*>)
+            assertFalse(actual.compositions is MutableList<*>)
+        }
+        assertFalse(projection(3).visible)
+        assertEquals("balance_adjustment", projection(3).hiddenReason)
+        assertTrue(projection(4).visible)
+        assertEquals("bank_security_transfer", projection(4).businessLabel)
+        assertEquals("pending", projection(4).confirmationStatus)
+        assertEquals(CashAmount.parse("9999999999999999.0000000001"), projection(5).netAmount)
+        assertFalse(projection(6).statisticsEligible)
+        val bad = CashProjectionRelation.create(projectionFixtureValues, 89L, "payment_mirror", 5L, 6L)
+        assertEquals("projection.invalid_relation", assertFailsWith<CashProjectionDomainFailure> {
+            rules.build(facts, listOf(relation, bad)) { _, _ -> error("validated endpoint must win") }
+        }.code)
+        assertEquals("projection.invalid_fact", assertFailsWith<CashProjectionDomainFailure> {
+            rules.build(facts + facts.first(), listOf(relation, bad))
+        }.code)
+    }
+
     @Test fun wholeProjectionResultsAndErrorsMatchPythonAcrossGraphsAndDraftStates() {
         val rows=Json.parseToJsonElement(CashProjectionOriginalVectors.json).jsonArray
         assertEquals(2592,rows.size)
