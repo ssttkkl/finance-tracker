@@ -484,11 +484,13 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
                 .filter { it.kind == "payment_mirror" }.take(251)
                 .flatMap { listOf(it.primaryTransactionId.toLong(), checkNotNull(it.secondaryTransactionId).toLong()) }
             val independentParent = after.cashTransactions.first { it.recordId.contains("-independent-") }.id.toLong()
-            verifyPostwriteClosure(db, ws, mirrorParents + independentParent) { recursiveQueries }
+            val allParents = after.cashTransactions.mapTo(sortedSetOf()) { it.id.toLong() }
+            verifyPostwriteClosure(db, ws, mirrorParents + independentParent, allParents, oldFacts.cashTransactions.size) { recursiveQueries }
         }
     }
 
-    private fun verifyPostwriteClosure(db: Database, workspace: String, parents: List<Long>, recursiveQueries: () -> Int) {
+    private fun verifyPostwriteClosure(db: Database, workspace: String, parents: List<Long>,
+        allParents: Set<Long>, previousParentCount: Int, recursiveQueries: () -> Int) {
         withCashWriteSetTestWorkspace(backend) { _, foreignWorkspace, foreignAccount ->
             val outside = db.write { c ->
                 check(c.lockWorkspace(false, foreignWorkspace))
@@ -503,22 +505,34 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
                 assertEquals(expectedQueries, recursiveQueries() - before)
                 return result
             }
+            fun outer(c: Connection, seeds: Set<Long>, expectedQueries: Int): Set<Long> {
+                val repository = CashRelationReadRepository(CashSqlContext(c, workspace, false))
+                val before = recursiveQueries()
+                val result = repository.confirmedImportClosure(seeds, previousParentCount)
+                assertEquals(expectedQueries, recursiveQueries() - before)
+                return result
+            }
             db.write { c ->
                 check(c.lockWorkspace(false, workspace))
                 val expected = read(c, closed, 2, afterWrite = false)
                 assertEquals(closed.sorted(), expected.transactionIds.toList())
                 assertEquals(expected, read(c, closed, 2))
+                assertEquals(allParents, outer(c, allParents, 2))
                 c.markLedgerChanged(foreignWorkspace)
                 assertEquals(expected, read(c, closed, 2))
+                assertEquals(allParents, outer(c, allParents, 2))
                 val savepoint = c.setSavepoint()
                 c.markLedgerChanged(workspace)
                 assertEquals(expected, read(c, closed, 0))
+                assertEquals(allParents, outer(c, allParents + outside, 0))
+                assertEquals(closed, outer(c, closed, 2))
                 val expanded = read(c, crossing, 2)
                 assertEquals(closed, expanded.transactionIds)
                 assertEquals(read(c, crossing, 2, afterWrite = false), expanded)
                 c.rollback(savepoint)
                 c.releaseSavepoint(savepoint)
                 assertEquals(expected, read(c, closed, 2))
+                assertEquals(allParents, outer(c, allParents, 2))
                 val repository = CashRelationReadRepository(CashSqlContext(c, workspace, false))
                 assertEquals("relation_endpoint_incomplete", assertFailsWith<CashRelationFailure> {
                     repository.readConfirmedImportContext(closed + outside)
@@ -546,6 +560,8 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
                 val cash = CASH_TRANSACTIONS
                 assertEquals(1, c.jooq(false).update(cash).set(cash.DELETED_AT, deletionTime)
                     .where(cash.WORKSPACE_ID.eq(workspace)).and(cash.ID.eq(parents[1])).execute())
+                assertEquals(allParents, outer(c, allParents, 0))
+                assertEquals(allParents, outer(c, allParents - parents[1], 2))
                 val crossesSoftDeletedParent = crossing - parents.first() + parents.last()
                 val withSoftDeletion = read(c, crossesSoftDeletedParent, 2)
                 assertEquals(read(c, crossesSoftDeletedParent, 2, afterWrite = false), withSoftDeletion)
