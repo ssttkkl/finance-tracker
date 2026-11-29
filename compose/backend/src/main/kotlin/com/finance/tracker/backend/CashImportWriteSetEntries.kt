@@ -76,7 +76,7 @@ internal fun finishCashImportWriteSetEntries(context:CashSqlContext,changes:Cash
     }
     if(declared!=actual) invalid()
     if(expected.entries.isEmpty()) return CashImportWriteSetEntryResult(null, 0)
-    context.entries.reconcile(actualProjections)
+    context.entries.reconcile(actualProjections, batchFreshInPostgres = true)
     var updatedEntries = 0
     for(row in expected.entries) {
         if(row.editedFields.isEmpty()) continue
