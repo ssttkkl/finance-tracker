@@ -29,9 +29,7 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         let finishResidency;
         const finishRssWindow = () => {
             try {
-                const peak = window?.close();
-                finishResidency?.();
-                return peak;
+                return window?.close();
             } catch (error) {
                 flow.errors.push(error.message);
             }
@@ -45,6 +43,7 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
                     checkpointPage: flow.checkpointPage && route === 'snapshotPage' && !!page });
             } catch (error) {
                 finishRssWindow();
+                finishResidency?.();
                 flow.errors.push(error.message);
             }
         }
@@ -75,20 +74,22 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
             }
             if (tracker) {
                 let rss;
-                const report = tracker.response(response);
                 if (window) response.once('end', () => { rss = finishRssWindow(); });
-                flow.pending.push(report.then(row => ({
+                flow.pending.push(tracker.response(response).then(row => ({
                     ...row, concurrent: flow.concurrent, ...(rss ? { ...rss, isolated: true, prewarmed: true } : {}),
                 })).catch(error => {
                     finishRssWindow();
+                    finishResidency?.();
                     flow.errors.push(error.message);
                     return null;
                 }));
+                if (finishResidency) response.once('end', finishResidency);
             }
             note('backend_headers', { status: response.statusCode, requestId: response.headers['x-request-id'] ?? null });
             response.on('end', () => note('backend_body_complete'));
             response.on('aborted', () => {
                 finishRssWindow();
+                finishResidency?.();
                 note('backend_response_aborted');
             });
             response.on('error', error => note('backend_response_error', { code: error.code ?? error.name }));
@@ -98,6 +99,7 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         forwarded.on('finish', () => note('proxy_forwarded_body', { bytes: observation.bytes }));
         forwarded.on('error', error => {
             finishRssWindow();
+            finishResidency?.();
             observation.transportError = error.code ?? error.name;
             note('backend_socket_error', { code: observation.transportError });
             proxyClosedDownstream = true;
