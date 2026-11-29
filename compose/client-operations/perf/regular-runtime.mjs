@@ -34,6 +34,9 @@ export async function startClientWorker(sessionOrder, sessionFixture) {
         }
         for (const group of ['account', 'cash', 'category', 'import']) {
             if (!selected || selected.some((id) => id.startsWith(group + '.'))) {
+                if (group === 'account' || group === 'category') {
+                    await runWorker(host, group, undefined, undefined, 'snapshot');
+                }
                 await runWorker(host, group);
             }
         }
@@ -43,17 +46,18 @@ export async function startClientWorker(sessionOrder, sessionFixture) {
     return null;
 }
 
-async function runWorker(host, group, scenario, sessionFixture) {
+async function runWorker(host, group, scenario, sessionFixture, section = 'operations') {
     const child = fork(process.argv[1], [], {
         env: {
             ...process.env,
             FT_PERF_SHARED_WORKER: '1',
             FT_PERF_SHARED_GROUP: group,
+            FT_PERF_SHARED_SECTION: section,
             ...(scenario === undefined ? {} : { FT_PERF_SELECT: scenario }),
         },
         stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     });
-    recordClientProcess({ mode: 'isolated', group, scenario, pid: child.pid });
+    recordClientProcess({ mode: 'isolated', group, scenario, section, pid: child.pid });
     child.on('message', async ({ method, args }) => {
         try {
             const operation = method === 'sessionFixture' ? sessionFixture : host[method];

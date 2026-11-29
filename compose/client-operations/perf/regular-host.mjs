@@ -61,6 +61,9 @@ export async function startRegularHost() {
     let dropResponse;
     const proxy = createServer((incoming, outgoing) => {
         const entry = { method: incoming.method, path: incoming.url };
+        if (incoming.method === 'GET' && incoming.url.startsWith('/api/v1/cash-import/write-set/receipt')) {
+            entry.receiptKey = incoming.headers['idempotency-key'];
+        }
         requests.push(entry);
         const upstream = request({
             hostname: '127.0.0.1', port: backendPort, path: incoming.url, method: incoming.method,
@@ -98,6 +101,7 @@ export async function startRegularHost() {
         const master = randomBytes(32).toString('base64');
         let fixture;
         let sessionWorkspaceName;
+        let accountAccessToken;
         return {
             origin: `http://127.0.0.1:${port}`,
             configuration() { return { root, master, origin: this.origin, fixtureSeeded: fixture !== undefined }; },
@@ -107,6 +111,14 @@ export async function startRegularHost() {
                     sessionWorkspaceName = name;
                 }
                 return sessionWorkspaceName;
+            },
+            saveAccountAccess(token) {
+                if (accountAccessToken !== undefined) throw new Error('Ordinary account access is already prepared');
+                accountAccessToken = token;
+            },
+            accountAccess() {
+                if (accountAccessToken === undefined) throw new Error('Ordinary account access was not prepared');
+                return accountAccessToken;
             },
             seed(owner, initialWorkspace) {
                 if (fixture) throw new Error('Ordinary fixture was already seeded');
@@ -275,6 +287,20 @@ export async function startRegularHost() {
             requestCount(mark, method, path) {
                 return requests.slice(mark).filter((item) =>
                     item.method === method && item.path.split('?')[0] === path).length;
+            },
+            cashImportReceiptStarts(mark, workspace, key, pagePath) {
+                return requests.slice(mark).filter((entry) => {
+                    if (entry.method !== 'GET') return false;
+                    const url = new URL(entry.path, this.origin);
+                    const params = url.searchParams;
+                    if (params.get('workspace_id') !== workspace) return false;
+                    if (url.pathname === pagePath) {
+                        return entry.receiptKey === key &&
+                            !['receipt_id', 'section', 'offset', 'fragment_offset'].some((name) => params.has(name));
+                    }
+                    if (url.pathname === '/api/v1/cash-import/write-set/receipt') return entry.receiptKey === key;
+                    return url.pathname === '/api/v1/cash-mutations/receipts/by-key' && params.get('key') === key;
+                }).length;
             },
             writeCount(mark) {
                 return requests.slice(mark).filter(({ method, path }) =>

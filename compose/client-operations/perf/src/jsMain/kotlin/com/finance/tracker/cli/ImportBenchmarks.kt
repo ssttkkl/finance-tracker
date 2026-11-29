@@ -22,9 +22,6 @@ import kotlinx.serialization.json.jsonPrimitive
 private fun stringifyFixture(value: dynamic): String = js("JSON.stringify(value)")
 
 private const val writeSetPath = "/api/v1/cash-import/write-set"
-private val importReceiptPaths =
-    listOf(CASH_IMPORT_RECEIPT_PAGE_PATH, "/api/v1/cash-import/write-set/receipt", "/api/v1/cash-mutations/receipts/by-key")
-
 private class Statements(private val suite: Suite, files: dynamic) {
     val names = files.names.unsafeCast<Array<String>>().toList()
     val replacement = files.replacement as String
@@ -330,9 +327,8 @@ private suspend fun Suite.writeImportBenchmarks(files: Statements) {
             checkCommitted(result.result, batch)
             check(result.result.displayReceipt().receiptId == original)
             check(requestCount(mark, "POST", writeSetPath) == 0) { "Resume submitted another write set" }
-            check(importReceiptPaths.sumOf { requestCount(mark, "GET", it) } == 1) {
-                "Resume must fetch the original receipt exactly once"
-            }
+            val receiptStarts = hostCall("cashImportReceiptStarts", mark, ws.id, batch, CASH_IMPORT_RECEIPT_PAGE_PATH) as Int
+            check(receiptStarts == 1) { "Resume must fetch the original receipt exactly once" }
             check(count("receipts", ws.id) == before + 1 && count("rows", ws.id) == 985)
         }
     }

@@ -6,19 +6,16 @@ import com.finance.tracker.client.cashCategoryDirectory
 
 internal suspend fun Suite.categoryBenchmarks() {
     val workspace = categoryWorkspace
-    select(workspace)
-    val snapshot = withClient(origin) { it.ledger(workspace).ledger.snapshot }
-    check(count("categories", workspace) == 1000 && count("rows", workspace) == 10000)
+    if (snapshotSection) {
+        categoryDirectoryBenchmark(workspace)
+        return
+    }
     val first = fixture.firstCategory as String
     val second = fixture.secondCategory as String
     val unused = fixture.unusedCategory as String
     val rows = fixture.categoryRows
     val entries = Array(100) { rows[it].entryId as String }.toList()
 
-    scenario("category.directory") {
-        val value = measure { cashCategoryDirectory(snapshot) }
-        check(value.items.size == 1000 && value.revision == 1L && value.items.first().id == first)
-    }
     scenario("category.create") {
         val name = "Perf added category $index"
         val input = EditCashCategory(name, null, "Synthetic category description", categoryRevision(workspace))
@@ -95,6 +92,17 @@ internal suspend fun Suite.categoryBenchmarks() {
         check(count("rows", workspace) == 10000)
     }
     select(this.workspace)
+}
+
+private suspend fun Suite.categoryDirectoryBenchmark(workspace: String) {
+    select(workspace)
+    val snapshot = withClient(origin) { it.ledger(workspace).ledger.snapshot }
+    check(count("categories", workspace) == 1000 && count("rows", workspace) == 10000)
+    val first = fixture.firstCategory as String
+    scenario("category.directory") {
+        val value = measure { cashCategoryDirectory(snapshot) }
+        check(value.items.size == 1000 && value.revision == 1L && value.items.first().id == first)
+    }
 }
 
 private suspend fun Suite.categoryRevision(workspace: String): Long = (hostCall("categoryRevision", workspace) as Int).toLong()

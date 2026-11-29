@@ -32,23 +32,11 @@ private fun Suite.accountPorts(token: String): ClientAccountOperations =
     }, ::encodeComponent)
 
 internal suspend fun Suite.accountBenchmarks() {
-    val token = access.login(ownerEmail, password).accessToken
-    access.selectWorkspace(token, workspace)
-    val ports = accountPorts(token)
-    select(workspace)
-    val snapshot = withClient(origin) { it.ledger(workspace).ledger.snapshot }
-    check(snapshot.facts.accounts.size == 50 && count("rows") == 3000)
-    scenario("account.directory") {
-        val value = withClient(origin) { measure { it.accounts(workspace) } }
-        check(value.size == 50 && value.any { it.id.toString() == account })
+    if (snapshotSection) {
+        accountSnapshotBenchmarks()
+        return
     }
-    scenario("account.selection") {
-        val value = measure {
-            val fact = checkNotNull(cashAccountFact(snapshot.facts.accounts, account))
-            cashAccountSelection(fact, canWrite = true).also { check(isSelectableCashAccount(it)) }
-        }
-        check(value.accountId == account && value.currencies == listOf("CNY") && value.capabilities["can_update"] == true)
-    }
+    val ports = accountPorts(hostCall("accountAccess") as String)
     scenario("account.detail") {
         val value = withClient(origin) { measure { it.account(workspace, account) } }
         check(value.accountId == account && value.accountRevision > 0 && value.name == "Perf account 0")
@@ -140,5 +128,25 @@ internal suspend fun Suite.accountBenchmarks() {
         check(value is CashAccountCurrenciesResult.Unchanged && value.account == existing && writeCount(mark) == 0)
         val resultingVersion = hostCall("ledgerRevision", workspace) as Int
         check(resultingVersion == version && ports.read(account).accountRevision == existing.accountRevision)
+    }
+}
+
+private suspend fun Suite.accountSnapshotBenchmarks() {
+    val token = access.login(ownerEmail, password).accessToken
+    access.selectWorkspace(token, workspace)
+    select(workspace)
+    val snapshot = withClient(origin) { it.ledger(workspace).ledger.snapshot }
+    check(snapshot.facts.accounts.size == 50 && count("rows") == 3000)
+    hostCall("saveAccountAccess", token)
+    scenario("account.directory") {
+        val value = withClient(origin) { measure { it.accounts(workspace) } }
+        check(value.size == 50 && value.any { it.id.toString() == account })
+    }
+    scenario("account.selection") {
+        val value = measure {
+            val fact = checkNotNull(cashAccountFact(snapshot.facts.accounts, account))
+            cashAccountSelection(fact, canWrite = true).also { check(isSelectableCashAccount(it)) }
+        }
+        check(value.accountId == account && value.currencies == listOf("CNY") && value.capabilities["can_update"] == true)
     }
 }

@@ -22,8 +22,8 @@ test('the ordinary benchmark proxy does not retain a client connection across op
     let host;
     try {
         host = await startRegularHost();
-        const request = (pathname) => new Promise((resolve, reject) => {
-            const client = get(host.origin + pathname, { agent }, (response) => {
+        const request = (pathname, headers) => new Promise((resolve, reject) => {
+            const client = get(host.origin + pathname, { agent, headers }, (response) => {
                 response.resume();
                 response.on('error', reject);
                 response.on('end', () => resolve({ connection: response.headers.connection, reused: client.reusedSocket }));
@@ -34,6 +34,22 @@ test('the ordinary benchmark proxy does not retain a client connection across op
         assert.deepEqual(await request('/next'), { connection: 'close', reused: false });
         assert.equal(host.requestCount(0, 'GET', '/first'), 1);
         assert.equal(host.requestCount(0, 'GET', '/next'), 1);
+        const mark = host.requestMark();
+        const pages = '/api/v1/cash-import/write-set/receipt/pages';
+        const whole = '/api/v1/cash-import/write-set/receipt';
+        const byKey = '/api/v1/cash-mutations/receipts/by-key';
+        await request(pages + '?workspace_id=workspace', { 'Idempotency-Key': 'original' });
+        await request(pages + '?workspace_id=workspace&receipt_id=pin&section=rows&offset=1', { 'Idempotency-Key': 'original' });
+        await request(pages + '?workspace_id=workspace', { 'Idempotency-Key': 'other' });
+        await request(pages + '?workspace_id=other', { 'Idempotency-Key': 'original' });
+        assert.equal(host.cashImportReceiptStarts(mark, 'workspace', 'original', pages), 1);
+        const legacyMark = host.requestMark();
+        await request(whole + '?workspace_id=workspace', { 'Idempotency-Key': 'original' });
+        assert.equal(host.cashImportReceiptStarts(legacyMark, 'workspace', 'original', pages), 1);
+        const byKeyMark = host.requestMark();
+        await request(byKey + '?workspace_id=workspace&key=original');
+        assert.equal(host.cashImportReceiptStarts(byKeyMark, 'workspace', 'original', pages), 1);
+
     } finally {
         agent.destroy();
         try { await host?.close(); } finally {
@@ -80,7 +96,7 @@ test('ordinary client cohorts run in independent processes sharing the controlle
             assert.equal(await controllerCall('requestCount', mark, 'GET', '/test'), 1);
             appendFileSync(process.env.ISOLATION_TEST_TRACE, JSON.stringify({
                 pid: process.pid, controller: process.ppid, group: process.env.FT_PERF_SHARED_GROUP,
-                selection: process.env.FT_PERF_SELECT, slot: process.env.FT_CLI_STATE_DIR, origin: host.origin, mark
+                selection: process.env.FT_PERF_SELECT, section: process.env.FT_PERF_SHARED_SECTION, slot: process.env.FT_CLI_STATE_DIR, origin: host.origin, mark
             }) + '\\n');
         }
     `);
@@ -97,14 +113,15 @@ test('ordinary client cohorts run in independent processes sharing the controlle
             timeout: 10_000,
         });
         const workers = readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse);
-        assert.deepEqual(workers.map(({ group }) => group), ['session', 'session', 'account']);
+        assert.deepEqual(workers.map(({ group }) => group), ['session', 'session', 'account', 'account']);
+        assert.deepEqual(workers.slice(2).map(({ section }) => section), ['snapshot', 'operations']);
         assert.deepEqual(workers.slice(0, 2).map(({ selection }) => selection), ['session.register', 'session.status']);
         assert.ok(workers.every(({ pid, controller }) => pid !== controller));
         assert.equal(new Set(workers.map(({ pid }) => pid)).size, workers.length);
         for (const field of ['controller', 'origin', 'slot']) {
             assert.equal(new Set(workers.map((worker) => worker[field])).size, 1);
         }
-        assert.deepEqual(workers.map(({ mark }) => mark), [0, 1, 2]);
+        assert.deepEqual(workers.map(({ mark }) => mark), [0, 1, 2, 3]);
     } finally {
         rmSync(directory, { recursive: true, force: true });
     }
