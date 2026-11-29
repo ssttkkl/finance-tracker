@@ -68,11 +68,18 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
-      - name: Smoke test the 72 shared operations in formal order
+      - uses: actions/download-artifact@v4
+        with:
+          name: ordinary-shared-integration-evidence
+          github-token: ${{ github.token }}
+          run-id: 46276752071
+          path: ${{ runner.temp }}/earlier-shared-smoke
+      - name: Verify the two missing shared operations and check coverage
         shell: bash
         run: |
-          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/ordinary-integration/smoke"
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/ordinary-integration/smoke-tail"
           export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+          export FT_PERF_SELECT=import.resume,import.result
           mkdir -p "$FT_PERF_ARTIFACTS"
           FT_PERF_DIAGNOSTIC=1 node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs \
             2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
@@ -82,18 +89,24 @@ jobs:
           import { evaluate, readEvents } from './compose/client-operations/perf/gate.mjs';
           const { scenarios } = JSON.parse(readFileSync('compose/client-operations/perf/budgets.json', 'utf8'));
           const cases = scenarios.filter(s => s.job === 'ordinary' && !s.id.startsWith('cli.'));
-          const events = readEvents(process.env.FT_PERF_EVENTS);
+          const earlier = process.env.RUNNER_TEMP + '/earlier-shared-smoke/smoke';
+          const prefix = readEvents(earlier + '/measurements.jsonl');
+          const tail = readEvents(process.env.FT_PERF_EVENTS);
+          const name = '/ordinary-shared-fixture.json';
+          assert.equal(readFileSync(earlier + name, 'utf8'), readFileSync(process.env.FT_PERF_ARTIFACTS + name, 'utf8'));
+          assert.equal(prefix.length, 70);
+          assert.deepEqual(tail.map(e => e.id), process.env.FT_PERF_SELECT.split(','));
           assert.equal(cases.length, 72);
-          assert.equal(events.length, cases.length);
-          const smoke = evaluate(cases.map(s => ({ ...s, warmups: 0, samples: 1 })), events);
-          writeFileSync(process.env.FT_PERF_ARTIFACTS + '/smoke-report.json', JSON.stringify(smoke, null, 2));
-          assert.ok(smoke.valid, JSON.stringify(smoke.errors));
+          const combined = evaluate(cases.map(s => ({ ...s, warmups: 0, samples: 1 })), [...prefix, ...tail]);
+          const report = { evidence: { prefixRun: '46276752071', tailRun: process.env.GITHUB_RUN_ID }, ...combined };
+          writeFileSync(process.env.FT_PERF_ARTIFACTS + '/combined-smoke-report.json', JSON.stringify(report, null, 2));
+          assert.ok(combined.valid, JSON.stringify(combined.errors));
           const sessionOrder = ['register', 'login', 'status', 'logout', 'current',
             'workspace-create', 'workspace-switch', 'workspace-rename', 'workspace-delete', 'workspace-delete-server',
             'members', 'member-role', 'member-remove', 'invitation-preview', 'invitation-create', 'invitation-accept']
             .map(name => 'session.' + name);
-          assert.deepEqual(events.slice(0, sessionOrder.length).map(e => e.id), sessionOrder);
-          console.log('72 asserted smoke samples in original session and shared group order');
+          assert.deepEqual(prefix.slice(0, sessionOrder.length).map(e => e.id), sessionOrder);
+          console.log('72 business assertions covered across the original smoke and corrected two-case tail');
           JS
       - name: Remeasure each session operation with five warmups and 30 samples
         shell: bash

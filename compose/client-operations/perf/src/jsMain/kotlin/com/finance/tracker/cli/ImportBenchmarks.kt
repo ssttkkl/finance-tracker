@@ -1,5 +1,6 @@
 package com.finance.tracker.cli
 
+import com.finance.tracker.business.contracts.CASH_IMPORT_RECEIPT_PAGE_PATH
 import com.finance.tracker.business.contracts.CashImportAccountInput
 import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import com.finance.tracker.business.domain.CashImportResultContent
@@ -22,7 +23,7 @@ private fun stringifyFixture(value: dynamic): String = js("JSON.stringify(value)
 
 private const val writeSetPath = "/api/v1/cash-import/write-set"
 private val importReceiptPaths =
-    listOf("/api/v1/cash-import/write-set/receipt", "/api/v1/cash-mutations/receipts/by-key")
+    listOf(CASH_IMPORT_RECEIPT_PAGE_PATH, "/api/v1/cash-import/write-set/receipt", "/api/v1/cash-mutations/receipts/by-key")
 
 private class Statements(private val suite: Suite, files: dynamic) {
     val names = files.names.unsafeCast<Array<String>>().toList()
@@ -328,7 +329,10 @@ private suspend fun Suite.writeImportBenchmarks(files: Statements) {
             val result = measure { withCashImport(origin) { it.resume(ws.id, batch) } } as ClientCashImportResume.Committed
             checkCommitted(result.result, batch)
             check(result.result.displayReceipt().receiptId == original)
-            check(requestCount(mark, "POST", writeSetPath) == 0 && importReceiptPaths.sumOf { requestCount(mark, "GET", it) } == 1)
+            check(requestCount(mark, "POST", writeSetPath) == 0) { "Resume submitted another write set" }
+            check(importReceiptPaths.sumOf { requestCount(mark, "GET", it) } == 1) {
+                "Resume must fetch the original receipt exactly once"
+            }
             check(count("receipts", ws.id) == before + 1 && count("rows", ws.id) == 985)
         }
     }
