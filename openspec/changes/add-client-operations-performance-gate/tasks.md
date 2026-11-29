@@ -51,11 +51,27 @@
 - 增量契约复核覆盖两条既有分页、同一读事务内的版本与原收据、返回前权限、重组与发布，以及真实／隔离的等价正文。旧页面形状保留，新增可选字段与 8,192 行上限已同步 OpenAPI。门禁必须看到当次合并证据，且不接受同位置但解压正文更小的隔离样本。共享层会在消费前拒绝超过行上限的段。SQLite 与真实 PostgreSQL 读取合同、OpenAPI 与 Kotlin/JVM/Wasm 验证通过。没有 UI 变更。
 
 ## 6. 验证
-### 当前提交的普通门禁
+### 当前任务分支的门禁验证
 
-`76d27e9f` 的 [原门禁实测](https://github.com/ssttkkl/finance-tracker/actions/runs/46273423468) 中，6 项实装 CLI 均完成 5 次预热与 30 个样本。帮助及三条核对查看命令通过。显式现金首屏为 1,167.85 ms／311,439,360 B，汇总为 1,166.21 ms／311,283,712 B，预算均为 1 秒／192 MiB。
+产品基线为 `76d27e9f`，托管验证 HEAD 为 `b59ee631`，两者仅差工作流触发分支。6 项实装 CLI 均完成 5 次预热与 30 个样本。帮助及三条核对查看命令通过。显式现金首屏为 1,167.85 ms／311,439,360 B，汇总为 1,166.21 ms／311,283,712 B，预算均为 1 秒／192 MiB。 [原门禁实测](https://github.com/ssttkkl/finance-tracker/actions/runs/46273423468)
 
-同次共享操作在 Kotlin/JS 编译时缺少 `NodeHost.kt` 引用的分节账本读写函数，未产生样本。基准的源码复制清单现包含生产 `NodeLedgerChanges.kt`。独立复核确认模块、宿主调用和 ABI 与安包一致。[共享操作补测](https://github.com/ssttkkl/finance-tracker/actions/runs/46273784047) 已通过原失败编译步骤。
+同一基线的 19 文件门禁通过 12 项中的 5 项。冷读收据、同版在线及离线现金首屏、确认状态和取消确认均达标。其余 7 项的完整命令实测如下。每项包含一个原规模样本。
+
+| 场景 | 墙钟 | 进程绝对峰值 RSS |
+|---|---:|---:|
+| 准备 | 28.995 秒 | 430,678,016 B |
+| 核对 | 124.488 秒 | 3,013,947,392 B |
+| 确认并等候入账收据 | 102.267 秒 | 876,642,304 B |
+| 首次查账 | 21.774 秒 | 918,388,736 B |
+| 变更后刷新 | 21.648 秒 | 816,394,240 B |
+| 提交后直接返回 | 2.015 秒 | 270,954,496 B |
+| 恢复 | 18.004 秒 | 339,431,424 B |
+
+逐请求检查的真实轨迹有 382 个请求，隔离重放有 383 个。两臂都完成业务断言。首次查账和换版各有两页在配对位置或解压大小上无法匹配，逐请求报告同时保留了绝对峰值、窗口增量等预算失败。五台校准待同一提交的各项绝对预算通过后执行。 [19 文件与逐请求原始报告](https://github.com/ssttkkl/finance-tracker/actions/runs/46273423468)
+
+产品基线的共享操作补测 HEAD `a1a8c9a5` 携带生产宿主源码复制清单修复。70 项各完成 5 次预热和 30 个样本。在 `import.resume` 首个样本，真实恢复通过原确认状态和分页原收据读取，原请求断言漏计分页路由，随后的 `import.result` 未运行。 [原共享操作补测](https://github.com/ssttkkl/finance-tracker/actions/runs/46273784047)
+
+产品基线 `8b7f96ea` 的隔离共享样本用 `eace927b` 核对前 70 项，再用 `a02ebe88` 和同一 Ktor 封包、新建同配方 SQLite 夹具补齐 `import.resume`／`import.result`。两次合计覆盖 72 项业务断言。尾段恢复保留一次原收据读和零重复 POST；完整业务结果核对 985 笔已入账流水、10 笔重复和 5 笔未支付关闭。后一次运行还取得 16 项会话操作各 5 次预热、30 个有效样本，固定时延与 128 MiB 峰值预算均通过。修改成员角色为 20.30 ms／131,657,728 B，接受邀请为 9.07 ms／119,451,648 B。合并后的普通全量固定检查和五台同提交校准仍待验证。 [隔离烟验前 70 项](https://github.com/ssttkkl/finance-tracker/actions/runs/46276752071) [尾段补测与会话预算](https://github.com/ssttkkl/finance-tracker/actions/runs/46288094487)
 
 - [x] 2026-11-29 在托管 Ubuntu 26.04、Node 26.13.1 和真实 PostgreSQL 18.6，用标准 `cli-bench.mjs` 验证原 3,000 笔夹具。两个实装命令各 5 次预热及 30 次有效样本。候选产品为 `7d505a55`，诊断 HEAD 为 `bdd48f31`，基线为 `76d27e9f`。显式首页 p95 为 432.39 ms，峰值 RSS 为 128,020,480 B，基线为 1,167.85 ms 和 311,439,360 B。汇总 p95 为 393.86 ms，峰值 RSS 为 114,585,600 B，基线为 1,166.21 ms 和 311,283,712 B。两项均满足 1 秒／192 MiB。基线性能来自固定诊断的另一运行器，完整输出对照在同一运行器、同一工作区和逐字节相同的初始加密状态上执行。 [普通 CLI 基线](https://github.com/ssttkkl/finance-tracker/actions/runs/46273423468) [两项实装复验](https://github.com/ssttkkl/finance-tracker/actions/runs/46274379472)
 - [x] 托管复验通过 `:cli:stageNpm`、`:client-operations:dumpPerformanceAbi`、`LocalCashLedgerQueryTest` 和 `ClientSessionConcurrentReadTest`，编译 ABI 与预算清单一致。新旧完整 JSON 在 12 项对照中逐字段相同，覆盖按位置的 1、20、50 项、默认及 UTC 汇总、筛选、游标首屏交错与断网。已认证的派生命中不解码整账本。损坏的权威快照在收到会话响应后、发送版本请求前报 `local_state_unreadable`，真实撤权响应报 `workspace_forbidden`。安装包及 70 条原始采样位于 `authenticated-cli-cash-page` 产物。候选包 SHA-256 为 `c7f61844f19755391e709e83dab1fd624d9dd20310456d593c707471070cee95`，结果对照为 `4ed8c384a0313a60970a01cf55dfbbb870c3922009c99ba403df313548916d07`。本项复验只覆盖两个普通 CLI 场景。
