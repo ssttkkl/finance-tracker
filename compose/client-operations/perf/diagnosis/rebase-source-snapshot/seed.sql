@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 DO $$
 BEGIN
-    IF current_database() <> 'ft_rebase_source_test' OR EXISTS (SELECT FROM cash_transactions) THEN
+    IF current_database() <> 'ft_refresh_page_target_test' OR EXISTS (SELECT FROM cash_transactions) THEN
         RAISE EXCEPTION 'This fixture requires the dedicated empty test database';
     END IF;
 END
@@ -9,7 +9,7 @@ $$;
 BEGIN;
 CREATE TEMP TABLE seed_input ON COMMIT DROP AS SELECT g, id AS account_id, workspace_id,
     '2026-01-01T02:00:00Z'::timestamptz + (g % 27) * interval '1 day' + (g / 250) * interval '1 month' AS stamp
-FROM accounts CROSS JOIN generate_series(0, 255) g WHERE id = :'account_id' AND workspace_id = :'workspace_id';
+FROM accounts CROSS JOIN generate_series(0, 2999) g WHERE id = :'account_id' AND workspace_id = :'workspace_id';
 INSERT INTO cash_transactions (
     workspace_id, account_id, occurred_at, amount, currency, counterparty, note, created_at,
     record_type, record_origin, source_type, record_id, source_payload, manual_overrides)
@@ -34,17 +34,16 @@ FROM cash_entries WHERE workspace_id = :'workspace_id' ORDER BY root_transaction
 WITH coverage AS (
     SELECT json_build_object('start','2025-12-31T16:00:00Z','end','2026-12-31T16:00:00Z',
       'complete',true,'evidence','synthetic source date range',
-      'filters',json_build_object('fixture_scope', repeat('synthetic-范围',550)),'start_inclusive',true,'end_inclusive',false,'time_precision','second',
+      'filters','{}'::json,'start_inclusive',true,'end_inclusive',false,'time_precision','second',
       'strategy_version','source-coverage-v1','document_key',NULL::text,'page_total',NULL::int,'page_fingerprints','{}'::json) AS body
 )
 INSERT INTO cash_source_bindings (workspace_id, transaction_id, source_type, source_scope_kind, source_scope_key,
     identity_kind, identity_key, identity_strength, strategy_version, coverage, created_at, updated_at)
 SELECT cash.workspace_id, cash.id, 'alipay',
     CASE WHEN kind = 0 THEN 'account' ELSE 'file_local' END,
-    CASE WHEN kind = 0 THEN 'alipay:transaction:v1' ELSE repeat('b',63) || kind::text END,
+    CASE WHEN kind = 0 THEN repeat('a',64) ELSE repeat('b',63) || kind::text END,
     CASE WHEN kind = 0 THEN 'provider_id' ELSE 'file_occurrence' END,
-    encode(sha256(convert_to(
-        CASE WHEN kind = 0 THEN '["' || cash.record_id || '"]' ELSE cash.record_id || ':' || kind END, 'UTF8')), 'hex'),
+    encode(sha256(convert_to(cash.record_id || ':' || kind,'UTF8')), 'hex'),
     CASE WHEN kind = 0 THEN 'provider' ELSE 'file_local' END,
     'source-coverage-v1', coverage.body, cash.created_at, cash.created_at
 FROM cash_transactions cash CROSS JOIN generate_series(0, 2) kind CROSS JOIN coverage

@@ -4,7 +4,6 @@ import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { cp, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
-import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,13 +20,14 @@ const archive = resolve(process.env.FT_PERF_ARTIFACTS);
 const database = new URL(process.env.FT_TEST_POSTGRES_URL);
 assert.equal(database.hostname, '127.0.0.1');
 assert.equal(database.protocol, 'postgresql:');
-assert.equal(database.pathname, '/ft_rebase_source_test');
+assert.equal(database.pathname, '/ft_refresh_page_target_test');
 assert.equal(basename(dirname(installed)), '.bin');
 
 const work = await mkdtemp(join(tmpdir(), 'ft-resume-rebase-'));
 const state = join(work, 'state');
 const controlState = join(work, 'separate-account-change');
 const bind = '127.0.0.1';
+const boundaryScript = fileURLToPath(new URL('./mark-rebase-phases.mjs', import.meta.url));
 const childEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('FT_') && key !== 'NODE_OPTIONS'));
 const env = { ...childEnv, FT_CLI_STORAGE_KEY: randomBytes(32).toString('base64'), FT_CLI_STATE_DIR: state };
 const exec = promisify(execFile);
@@ -45,21 +45,20 @@ let interruptRefresh = false;
 let challengeExecuted = false;
 let proxyFailure;
 let replacement;
-let activeArm;
-let faultAtPage;
 let pageNumber = 0;
-let clientWriteProbe = false;
-let writableProbes = 0;
 
 function parseExact(text) {
     return JSON.parse(text, (_, value, context) => typeof value === 'number' ? { numericToken: context.source } : value);
 }
 
-async function run(args, { stateDir = state, capture, hostedTrace, staged, stdin, binary = installed } = {}) {
+async function run(args, { stateDir = state, capture, phases, staged, stdin, binary = installed } = {}) {
     const started = performance.now();
     const specific = { ...env, FT_CLI_STATE_DIR: stateDir };
     if (staged) specific.FT_DIAGNOSTIC_REBASE_BINDINGS = staged;
-    if (hostedTrace) specific.FT_DIAGNOSTIC_CASH_PHASES = hostedTrace;
+    if (phases) {
+        specific.NODE_OPTIONS = '--import ' + boundaryScript;
+        specific.FT_REBASE_PHASE_FILE = phases;
+    }
     const command = capture ? '/usr/bin/time' : binary;
     const options = capture ? ['-f', '%M', '-o', capture, binary, ...args, '--json'] : [...args, '--json'];
     const child = exec(command, options, { env: specific, timeout: 90_000, maxBuffer: 24 * 1024 * 1024 });
@@ -149,18 +148,6 @@ async function onRequest(incoming, outgoing, port) {
     });
     if (phase.startsWith('resume-') && path === '/api/v1/ledger/snapshot/pages') {
         pageNumber++;
-        if (clientWriteProbe && pageNumber === 2) {
-            const peer = new DatabaseSync(join(activeArm, 'client.sqlite'));
-            try { peer.exec('BEGIN IMMEDIATE; ROLLBACK'); writableProbes++; }
-            finally { peer.close(); }
-        }
-        if (pageNumber === 2 && faultAtPage) {
-            const forbidden = faultAtPage === 'forbidden';
-            outgoing.writeHead(forbidden ? 403 : 200, { 'content-type': 'application/json' });
-            outgoing.end(forbidden ? JSON.stringify({ error: { code: 'workspace_forbidden' } }) :
-                '{"workspace_id":"invalid-second-page"}');
-            return;
-        }
         const query = new URL(incoming.url, serverOrigin).searchParams;
         event.cursor = { section: query.get('section') ?? 'accounts',
             offset: Number(query.get('offset')), fragmentOffset: Number(query.get('fragment_offset')) };
@@ -293,13 +280,13 @@ try {
     await exec('psql', ['-X', '--dbname', database.toString(), '-v', 'ON_ERROR_STOP=1',
         '-v', 'workspace_id=' + workspace, '-v', 'account_id=' + account.account_id,
         '-f', fileURLToPath(new URL('./seed.sql', import.meta.url))]);
-    const [entryName, entryBody] = reduced(ordinaryImportSources()[0], [0, 1]);
-    const input = [[entryName, entryBody.replace('2026-06-01 10:00:00', '2026-01-01 10:00:00')
-        .replaceAll('2000000000000', '1000000000000')]];
+    const [entryName, entryBody] = reduced(ordinaryImportSources()[0], [0]);
+    const input = [[entryName, entryBody.replace('2026-06-01 10:00:00', '2026-06-01 10:17:00')]];
     const fixtureHash = createHash('sha256');
     fixtureHash.update(await readFile(new URL('./seed.sql', import.meta.url)));
     for (const [file, body] of input) fixtureHash.update(file).update('\0').update(body);
     report.fixtureSha256 = fixtureHash.digest('hex');
+    assert.equal(report.fixtureSha256, 'ffedca939dbbb17b24ea2178866180077cd68b9c07b4df6fbf884a34003cf74c');
     const { batch, review } = await prepareAndReview(input, account);
     assert.equal(review.summary.create_posted, 1);
     await cp(state, controlState, { recursive: true, preserveTimestamps: true });
@@ -310,7 +297,7 @@ try {
     assert.equal(submitted.code, 'ledger_base_changed');
     assert.equal(submitted.commitState, 'not_committed');
     assert.equal(report.observed.interruptedDuringRefresh, true);
-    assert.ok(originalCommand.tx.length >= 1);
+    assert.equal(originalCommand.tx.length, 1);
     interruptRefresh = false;
     phase = 'verify_rejection';
     const status = await production('/api/v1/cash-import/write-set/status', originalCommand.key);
@@ -336,67 +323,68 @@ try {
     assert.match(original.conclusion, /^[a-f0-9]{64}$/);
     let baselineSnapshot;
     let baselineRequest;
-    let observedCoverage;
-    for (const [variant, staged, faults, observed] of [
-        ['baseline-a', null, null, false], ['group-a', '1', null, false], ['rows-a', 'row', null, false],
-        ['rows-b', 'row', null, false], ['group-b', '1', null, false], ['baseline-b', null, null, false],
-        ['group-observed', '1', null, true], ['rows-observed', 'row', null, true],
-        ['rows-malformed', 'row', 'malformed', false], ['rows-forbidden', 'row', 'forbidden', false],
-    ]) {
+    for (const [variant, staged] of [['baseline', null], ['rows', 'row']]) {
         phase = 'resume-' + variant;
         replacement = undefined;
         pageNumber = 0;
-        clientWriteProbe = staged && (observed || faults != null);
-        faultAtPage = faults;
-        activeArm = join(work, variant);
-        await cp(state, activeArm, { recursive: true, preserveTimestamps: true });
-        const trace = observed ? join(archive, variant + '-host-trace.jsonl') : null;
+        const stateDir = join(work, variant);
+        await cp(state, stateDir, { recursive: true, preserveTimestamps: true });
+        const phases = join(archive, variant + '-boundaries.json');
         const outcome = await run(['import', 'resume', batch.batch_id, ...selected], {
-            stateDir: activeArm, capture: join(work, variant + '.rss'), hostedTrace: trace, staged,
+            stateDir, capture: join(work, variant + '.rss'), phases, staged,
         });
         report.statuses[variant] = { code: outcome.code, commitState: outcome.commitState, status: outcome.status };
-        assert.ok(!proxyFailure, 'resume proxy failed');
-        assert.ok(Number.isSafeInteger(outcome.rss) && outcome.rss > 0);
         const requests = scopeQueries.filter(item => item.phase === phase);
-        const rebuilt = inspect(activeArm, batch.batch_id, !faults);
-        report.measurements[variant] = {
-            wallMs: outcome.ms, peakRss: outcome.rss, pageCount: pageNumber,
+        const { samples, coverageCalls } = JSON.parse(await readFile(phases, 'utf8'));
+        const entry = {
+            wallMs: outcome.ms, commandPeakRss: Math.max(outcome.rss, ...Object.values(samples).map(sample => sample.hwm)),
+            pageCount: pageNumber, coverageCalls,
             pageWallMs: requests.filter(item => item.path === '/api/v1/ledger/snapshot/pages').map(item => item.wallMs),
             proxyReplacementPosts: requests.filter(item => item.method === 'POST').length,
             forwardedReplacementPosts: 0,
-            persistedVersionAdvanced: rebuilt.manifest?.ledgerSeq === bumpVersion,
         };
-        assert.ok(pageNumber >= 2, 'fixture must have pagination after staging has started');
-        if (faults) {
-            assert.equal(replacement, undefined);
-            assert.equal(report.measurements[variant].proxyReplacementPosts, 0);
-            if (faults === 'forbidden') {
-                assert.equal(outcome.code, 'workspace_forbidden');
-                assert.equal(rebuilt.manifest, null);
-                assert.equal(rebuilt.submission, null);
-                report.verified.forbiddenClearedWorkspace = true;
-            } else {
-                assert.equal(outcome.code, 'protocol_error');
-                assert.deepEqual(rebuilt.manifest, original.manifest);
-                assert.deepEqual(rebuilt.submission, original.submission);
-                report.verified.malformedKeptOld = true;
-            }
-            continue;
-        }
+        report.measurements[variant] = entry;
+        assert.ok(!proxyFailure, 'resume proxy failed');
+        assert.ok(Number.isSafeInteger(outcome.rss) && outcome.rss > 0);
+        assert.equal(pageNumber, 4);
         assert.equal(outcome.code, 'result_unknown');
         assert.ok(replacement, 'resume must reach the real revised write-set');
         assert.ok(requests.some(item => item.keyKind === 'original' && item.path.includes('/receipt')));
-        assert.equal(report.measurements[variant].proxyReplacementPosts, 1);
+        assert.equal(entry.proxyReplacementPosts, 1);
+        const { refresh_start: start, refresh_ready: ready, rebase_start: rebaseStart,
+            rebase_done: rebaseDone, replacement_encoded: encoded, durable_checkpoint: durable } = samples;
+        assert.ok(start && ready && rebaseStart && rebaseDone && encoded && durable);
+        assert.ok(start.ms <= ready.ms && ready.ms <= rebaseStart.ms && rebaseStart.ms <= rebaseDone.ms &&
+            rebaseDone.ms <= encoded.ms && encoded.ms <= durable.ms);
+        entry.refreshMs = ready.ms - start.ms;
+        entry.refreshPeakRss = Math.max(start.rss, ready.hwm);
+        entry.refreshEndpointRss = ready.rss;
+        entry.pureRebaseMs = rebaseDone.ms - rebaseStart.ms;
+        entry.pureRebaseStartRss = rebaseStart.rss;
+        entry.pureRebasePeakRss = Math.max(rebaseStart.rss, rebaseDone.hwm);
+        entry.pureRebaseEndRss = rebaseDone.rss;
+        entry.replacementEncodingMs = encoded.ms - rebaseDone.ms;
+        entry.refreshToDurableCheckpointMs = durable.ms - start.ms;
+        entry.refreshFits256MiB = entry.refreshPeakRss <= 256 * 1024 * 1024;
+        entry.pureRebaseFits256MiB = entry.pureRebasePeakRss <= 256 * 1024 * 1024;
+        if (staged) assert.equal(coverageCalls, 0, 'known fixture does not select any old coverage');
+        const rebuilt = inspect(stateDir, batch.batch_id);
         assert.equal(rebuilt.manifest.ledgerSeq, bumpVersion);
-        assert.equal(rebuilt.snapshot.facts.cash_source_bindings.length, 768);
+        const all = rebuilt.snapshot.facts;
+        for (const section of ['cash_transactions', 'cash_transaction_components', 'cash_entries', 'cash_entry_members'])
+            assert.equal(all[section].length, 3000);
+        assert.equal(all.cash_source_bindings.length, 9000);
         assert.equal(rebuilt.conclusion, original.conclusion);
         assert.equal(rebuilt.submission.key, replacement.key);
         assertNotBaseRejected(rebuilt.submission);
-        assert.ok(replacement.tx.length >= 1 && replacement.bindings >= 1);
-        report.measurements[variant].authorityBytes = rebuilt.manifest.bytes;
-        report.measurements[variant].replacementBytes = replacement.requestBytes;
-        report.measurements[variant].replacementRows = replacement.tx.length;
-        report.measurements[variant].replacementBindings = replacement.bindings;
+        assert.equal(replacement.tx.length, 1);
+        assert.ok(replacement.bindings >= 1);
+        entry.authorityBytes = rebuilt.manifest.bytes;
+        entry.blocks = rebuilt.manifest.blocks;
+        entry.authorityCipherBlockBytes = rebuilt.manifest.bytes + 88 * rebuilt.manifest.blocks;
+        entry.replacementBytes = replacement.requestBytes;
+        entry.replacementRows = replacement.tx.length;
+        entry.replacementBindings = replacement.bindings;
         if (baselineSnapshot == null) {
             assert.equal(staged, null);
             baselineSnapshot = rebuilt.snapshotDigest;
@@ -405,61 +393,7 @@ try {
             assert.equal(rebuilt.snapshotDigest, baselineSnapshot);
             assert.equal(replacement.commandHash, baselineRequest);
         }
-        if (observed) {
-            const stages = (await readFile(trace, 'utf8')).trim().split('\n').map(JSON.parse);
-            const counts = phase => stages.filter(value => value.phase === phase).map(value => value.count);
-            const sum = values => values.reduce((total, n) => total + n, 0);
-            const logical = counts('ledger_snapshot_range_decrypted');
-            const requested = counts('ledger_binding_coverage_requested');
-            const coverages = counts('ledger_binding_coverage_bytes');
-            const groups = requested.map(position => Math.floor(position / 64));
-            const switches = groups.filter((group, index) => index === 0 || group !== groups[index - 1]);
-            const single = new Map();
-            assert.equal(requested.length, coverages.length);
-            assert.ok(requested.length > 0 && logical.length > 0);
-            for (const [i, position] of requested.entries()) {
-                if (single.has(position)) assert.equal(single.get(position), coverages[i]);
-                single.set(position, coverages[i]);
-            }
-            const physical = counts('ledger_snapshot_range_blocks');
-            const firstBlock = counts('ledger_snapshot_range_first_block');
-            const distinctBlocks = new Set();
-            for (const [index, count] of physical.entries()) {
-                for (let offset = 0; offset < count; offset++) distinctBlocks.add(firstBlock[index] + offset);
-            }
-            const clearBytes = counts('ledger_snapshot_range_plaintext');
-            const cipherBytes = counts('ledger_snapshot_range_ciphertext');
-            assert.equal(physical.length, logical.length);
-            assert.equal(firstBlock.length, logical.length);
-            assert.equal(clearBytes.length, logical.length);
-            assert.equal(cipherBytes.length, logical.length);
-            assert.equal(sum(cipherBytes), sum(clearBytes) + 88 * sum(physical));
-            assert.ok(sum(clearBytes) >= sum(logical));
-            assert.equal(counts('ledger_snapshot_verified').length, 2);
-            const decoded = sum(counts('ledger_binding_dto_decoded'));
-            if (staged === '1') {
-                assert.equal(logical.length, switches.length);
-                assert.equal(decoded, 64 * switches.length);
-            } else {
-                assert.equal(logical.length, decoded);
-                assert.equal(decoded, requested.filter((row, i) => i === 0 || row !== requested[i - 1]).length);
-            }
-            if (observedCoverage == null) observedCoverage = { requested, coverages };
-            else assert.deepEqual({ requested, coverages }, observedCoverage);
-            Object.assign(report.measurements[variant], {
-                coverageCalls: requested.length, uniqueOrdinals: single.size,
-                uniqueGroups: new Set(groups).size, groupSwitches: switches.length - 1,
-                repeatedGroups: switches.length - new Set(switches).size,
-                ordinalSequence: requested, groupSequence: switches, cumulativeCoverageBytes: sum(coverages),
-                uniqueCoverageBytes: sum([...single.values()]), rangeReads: logical.length,
-                rangeBytes: sum(logical), wholeBlocksDecrypted: sum(physical), distinctBlocksDecrypted: distinctBlocks.size,
-                wholeBlockPlaintextBytes: sum(clearBytes), rangeCiphertextBytes: sum(cipherBytes),
-                completeCiphertextAuthenticationBytes: counts('ledger_snapshot_verified'),
-                decodedBindingRows: decoded,
-            });
-        }
     }
-    assert.equal(writableProbes, 4);
     phase = 'verify_end';
     const endVersion = await production('/api/v1/ledger/version');
     assert.equal((await endVersion.json()).ledger_seq, bumpVersion);
