@@ -340,13 +340,15 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
             val (result, wall) = capture.measure(stage) {
                 if (fixedPoint) reader.readConfirmedImportContext(input) else reader.readContext(input)
             }
-            fun count(suffix: String) = capture.observations.entries
+            fun statements(suffix: String) = capture.observations.entries
                 .filter { (key, _) -> key.startsWith("$stage/") && key.endsWith(suffix) }
-                .sumOf { it.value.positions.size }
+                .flatMap { it.value.positions }
+            val edges = statements(".graph_rows")
             results[name] = buildJsonObject {
                 put("wallNanos", wall)
-                put("recursiveQueries", count(".closure"))
-                put("edgeQueries", count(".graph_rows"))
+                put("recursiveQueries", statements(".closure").size)
+                put("edgeQueries", edges.size)
+                put("edgeJdbcNanos", edges.sum())
                 put("members", result.transactionIds.size)
             }
             Files.writeString(Path.of(requireNotNull(reportPath)), JsonObject(results).toString())
@@ -371,6 +373,30 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
             assertTrue(read(c, "old_crossing", across, fixedPoint = false) == acrossResult, "cross-boundary fallback context")
             assertEquals(closed, acrossResult.transactionIds)
             assertTrue(recursive("crossing") > 0)
+            val repository = CashProjectionSourceRepository(CashSqlContext(c, "target", false))
+            fun projection(name: String, afterWrite: Boolean, expectedRelatedQueries: Int): CashProjectionSources {
+                val stage = "fixed_point/$name"
+                val (sources, wall) = capture.measure(stage) {
+                    val initial = repository.confirmedTransactionClosure(closed)
+                    if (afterWrite) repository.readConfirmedImportSources(initial) else repository.readSourcesForFacts(initial)
+                }
+                val counts = listOf("outer", "related").map { scope ->
+                    capture.observations["$stage/$scope.closure"]?.positions?.size ?: 0
+                }
+                assertEquals(listOf(2, expectedRelatedQueries), counts)
+                results[name] = buildJsonObject {
+                    put("wallNanos", wall)
+                    put("outerRecursiveQueries", counts[0])
+                    put("innerRecursiveQueries", counts[1])
+                    put("relations", sources.relations.size)
+                }
+                Files.writeString(Path.of(requireNotNull(reportPath)), JsonObject(results).toString())
+                return sources
+            }
+            val originalProjection = projection("original_projection", afterWrite = false, expectedRelatedQueries = 2)
+            val candidateProjection = projection("candidate_projection", afterWrite = true, expectedRelatedQueries = 0)
+            assertEquals(251, candidateProjection.relations.size)
+            assertTrue(originalProjection.facts == candidateProjection.facts && originalProjection.relations == candidateProjection.relations)
             c.rollback(rolledBack)
             c.releaseSavepoint(rolledBack)
             assertTrue(expected == read(c, "rolled_back", closed, fixedPoint = true), "context after savepoint rollback")
