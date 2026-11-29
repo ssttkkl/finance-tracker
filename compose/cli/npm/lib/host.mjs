@@ -707,6 +707,25 @@ export function openStore(origin, createKey) {
                 writeState(slot, (key, aad) => sealStateText(key, aad, payload), false, columnDigest);
                 traceCashPhase('diagnostic_block_written', bytes + 28);
             },
+            writePreparedCapture(slot, text) {
+                const bytes = Buffer.byteLength(text) + 28;
+                if (bytes > 6 * 1024 * 1024 + 28) {
+                    writeState(slot, (key, aad) => sealStateText(key, aad, text));
+                    return null;
+                }
+                const digest = writeState(slot, (key, aad) => sealStateText(key, aad, text), true);
+                return { bytes, digest, stamp: stateStamp(slot) };
+            },
+            matchesPreparedCapture(slot, written) {
+                if (!database.isTransaction) return false;
+                const row = database.prepare(
+                    'SELECT wrapped_key, payload FROM client_state WHERE server = ? AND slot = ? ' +
+                    'AND length(wrapped_key) = 60 AND length(payload) = ?',
+                ).get(server, slot, written.bytes);
+                if (!row || Buffer.from(row.wrapped_key).toString('base64') !== written.stamp) return false;
+                traceCashPhase('preparation_capture_ciphertext', row.payload.byteLength);
+                return createHash('sha256').update(row.payload).digest('hex') === written.digest;
+            },
             write(slot, payload, fingerprint = false) {
                 return writeState(slot, (key, aad) => sealStateText(key, aad, payload), fingerprint);
             },

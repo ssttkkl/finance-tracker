@@ -19,34 +19,33 @@ class LocalCashImportPreparation {
     private val groups = linkedMapOf<String, CashFundingGroup>()
     private val counts = mutableMapOf<String, Int>()
     private var canPreview = false
-    private var fundingFailure: Exception? = null
-    private var viewFailure: Exception? = null
+    private var fundingFailure: Throwable? = null
+    private var viewFailure: Throwable? = null
 
     fun add(file: ParsedImportFile) {
-        if (!fileRefs.add(file.fileRef)) repeatedRef = true
+        add(LocalCashImportFilePreparation.from(file))
+    }
+
+    fun add(file: LocalCashImportFilePreparation) {
+        if (!fileRefs.add(file.ref)) repeatedRef = true
         if (fundingFailure == null) {
-            try {
-                for (group in localCashFundingScan.groupsForPreparation(file)) {
-                    val ref = group.sourceAccountRef
-                    val current = groups[ref]
-                    groups[ref] = if (current == null) group.copy(rowRefs = emptyList()) else current.copy(
-                        currencies = (current.currencies + group.currencies).distinct().sortedWith(::pythonStringOrder),
-                    )
-                    counts[ref] = (counts[ref] ?: 0) + group.rowRefs.size
-                }
-            } catch (failure: Exception) {
-                if (failure is CancellationException) throw failure
-                fundingFailure = failure
+            val failure = file.funding.exceptionOrNull()
+            if (failure != null) fundingFailure = failure
+            else for ((group, count) in file.funding.getOrThrow()) {
+                val ref = group.sourceAccountRef
+                val current = groups[ref]
+                groups[ref] = if (current == null) group else current.copy(
+                    currencies = (current.currencies + group.currencies).distinct().sortedWith(::pythonStringOrder),
+                )
+                counts[ref] = (counts[ref] ?: 0) + count
             }
         }
         if (viewFailure == null) {
-            try { files.add(buildLocalCashImportContextFile(file)) }
-            catch (failure: Exception) {
-                if (failure is CancellationException) throw failure
-                viewFailure = failure
-            }
+            val failure = file.view.exceptionOrNull()
+            if (failure != null) viewFailure = failure
+            else files.add(file.view.getOrThrow())
         }
-        canPreview = canPreview || file.document != null
+        canPreview = canPreview || file.parsed
     }
 
     fun build(batchId: String, source: LedgerSnapshotDto, review: LocalCashImportReview?): CashImportSessionDto {
@@ -56,6 +55,29 @@ class LocalCashImportPreparation {
             viewFailure?.let { throw it }
             files.toList()
         }, groups.values.toList(), source, review, canPreview) { counts.getValue(it.sourceAccountRef) }
+    }
+}
+
+/** One file's preparation display, without captured bytes, rows or ledger-derived suggestions. */
+class LocalCashImportFilePreparation private constructor(
+    internal val ref: String,
+    internal val parsed: Boolean,
+    internal val funding: Result<List<Pair<CashFundingGroup, Int>>>,
+    internal val view: Result<CashImportContextFileDto>,
+) {
+    companion object {
+        fun from(file: ParsedImportFile) = LocalCashImportFilePreparation(
+            file.fileRef,
+            file.document != null,
+            preparationResult { localCashFundingScan.groupsForPreparation(file).map { it.copy(rowRefs = emptyList()) to it.rowRefs.size } },
+            preparationResult { buildLocalCashImportContextFile(file) },
+        )
+
+        private inline fun <T> preparationResult(read: () -> T): Result<T> =
+            try { Result.success(read()) } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                Result.failure(failure)
+            }
     }
 }
 

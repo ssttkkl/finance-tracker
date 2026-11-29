@@ -30,8 +30,10 @@ import com.finance.tracker.business.domain.ParsedCashDocument
 import com.finance.tracker.business.domain.StatementDocumentFailure
 import com.finance.tracker.business.domain.decodeStoredCashImportFile
 import com.finance.tracker.business.domain.toParsedImportFile
+import com.finance.tracker.business.domain.LocalCashImportFilePreparation
 import com.finance.tracker.business.domain.LocalCashImportPreparation
 import com.finance.tracker.business.domain.ParsedImportFile
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonNull
@@ -53,7 +55,14 @@ class CashImportFileSource(val ref: String, val name: String, val read: suspend 
 @Serializable
 data class ClientCashImportFileRef(val ref: String, val storageId: String)
 
-class ClientCapturedCashImportFile(val storageId: String, val payload: String)
+class ClientCapturedCashImportFile(val storageId: String, val payload: String, val verifyPreparation: Boolean) {
+    constructor(storageId: String, payload: String) : this(storageId, payload, false)
+}
+
+interface ClientCashImportCaptureVerification {
+    /** Recheck the entire saved capture against this command's write in the current transaction. */
+    fun matchesPreparedCapture(session: ClientStoredSession, workspaceId: String, batchId: String, storageId: String): Boolean
+}
 
 fun interface ClientStatementParser {
     suspend fun parse(ledger: ClientLedgerRead, format: CashStatementFormat, file: CashImportFileInput): ParsedCashDocument
@@ -212,33 +221,40 @@ class ClientCashImportOperations(
     ): PreparedCashImport {
         var batch = original
         val failures = mutableListOf<CashImportPreparedFile>()
+        val verification = store as? ClientCashImportCaptureVerification
+        val observed = mutableMapOf<String, Result<PreparedCaptureFile>>()
         for ((index, source) in sources.withIndex()) {
-            val file = try {
-                captureAppendPayload(ledger, source)
-            } catch (failure: AppendCaptureReadFailure) {
-                val cause = failure.sourceFailure
-                val interrupted = when {
-                    cause is ClientNetworkUnavailable -> "network_unavailable"
-                    cause is ClientOperationFailure && cause.code == "online_required" -> cause.code
-                    else -> null
-                }
-                if (interrupted != null) return prepared(ledger, batch).let {
-                    it.copy(files = it.files + failures, interruption = interrupted,
+            val captured = try {
+                capture(ledger, source.read().also { check(it.ref == source.ref) })
+            } catch (failure: ClientNetworkUnavailable) {
+                return prepared(ledger, batch, verification, observed).let {
+                    it.copy(files = it.files + failures, interruption = "network_unavailable",
                         remainingFiles = sources.drop(index).map { pending -> pending.name })
                 }
-                if (cause !is ClientOperationFailure ||
-                    cause.code !in setOf("import_file_read_failed", "import_file_too_large")) throw cause
-                failures += CashImportPreparedFile(source.ref, source.name, "failed", cause.code)
+            } catch (failure: ClientOperationFailure) {
+                if (failure.code == "online_required") return prepared(ledger, batch, verification, observed).let {
+                    it.copy(files = it.files + failures, interruption = failure.code,
+                        remainingFiles = sources.drop(index).map { pending -> pending.name })
+                }
+                if (failure.code !in setOf("import_file_read_failed", "import_file_too_large")) throw failure
+                failures += CashImportPreparedFile(source.ref, source.name, "failed", failure.code)
                 continue
             }
+            val file = capturePayload(captured, verification != null)
+            val contribution = if (file.verifyPreparation) try { Result.success(preparedCapture(captured)) }
+            catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                Result.failure(failure)
+            } else null
             val selection = changeCashImportFiles(batch.files, source.ref, CashImportFileEdit.ADD,
                 ClientCashImportFileRef(source.ref, file.storageId), ClientCashImportFileRef::ref)
             val next = invalidateFileReview(batch, selection.selected, null)
             save(ledger, batch, next, file)
             store.checkpoint()
+            if (contribution != null) observed[file.storageId] = contribution
             batch = next
         }
-        val prepared = prepared(ledger, batch)
+        val prepared = prepared(ledger, batch, verification, observed)
         return prepared.copy(files = prepared.files + failures)
     }
 
@@ -275,21 +291,11 @@ class ClientCashImportOperations(
             review = retained?.encode(), reviewed = null)
     }
 
-    private class AppendCaptureReadFailure(val sourceFailure: Exception) : Exception(sourceFailure)
-
-    private suspend fun captureAppendPayload(ledger: ClientLedgerRead, source: CashImportFileSource): ClientCapturedCashImportFile {
-        val captured = try {
-            capture(ledger, source.read().also { check(it.ref == source.ref) })
-        } catch (failure: ClientNetworkUnavailable) {
-            throw AppendCaptureReadFailure(failure)
-        } catch (failure: ClientOperationFailure) {
-            throw AppendCaptureReadFailure(failure)
-        }
-        return capturePayload(captured)
+    private fun capturePayload(file: StoredCashImportFile, verifyPreparation: Boolean = false): ClientCapturedCashImportFile {
+        val id = nextId()
+        val encoded = clientJson.encodeToString(StoredCashImportFile.serializer(), file)
+        return ClientCapturedCashImportFile(id, encoded, verifyPreparation && encoded.length <= 2 * 1024 * 1024)
     }
-
-    private fun capturePayload(file: StoredCashImportFile): ClientCapturedCashImportFile =
-        ClientCapturedCashImportFile(nextId(), clientJson.encodeToString(StoredCashImportFile.serializer(), file))
 
     internal suspend fun editable(workspace: String?, id: String, revision: Long): EditableImportBatch {
         val ledger = session.ledger(workspace)
@@ -348,13 +354,28 @@ class ClientCashImportOperations(
         return batch.revision + 1
     }
 
-    private suspend fun prepared(ledger: ClientLedgerRead, batch: ClientCashImportBatch): PreparedCashImport {
+    private data class PreparedCaptureFile(val view: CashImportPreparedFile, val preparation: LocalCashImportFilePreparation)
+
+    private fun preparedCapture(file: StoredCashImportFile) = PreparedCaptureFile(
+        CashImportPreparedFile(file.clientFileRef, file.filename, file.status, file.errorCode),
+        LocalCashImportFilePreparation.from(file.toParsedImportFile()),
+    )
+
+    private suspend fun prepared(
+        ledger: ClientLedgerRead, batch: ClientCashImportBatch, verification: ClientCashImportCaptureVerification? = null,
+        observed: Map<String, Result<PreparedCaptureFile>> = emptyMap(),
+    ): PreparedCashImport {
         val items = mutableListOf<CashImportPreparedFile>()
         val preparation = LocalCashImportPreparation()
+        val workspace = ledger.ledger.snapshot.workspaceId
         for (ref in batch.files) {
-            val file = loadFile(ledger, batch, ref)
-            items += CashImportPreparedFile(file.clientFileRef, file.filename, file.status, file.errorCode)
-            preparation.add(file.toParsedImportFile())
+            val retained = observed[ref.storageId]
+            val file = if (retained != null &&
+                checkNotNull(verification).matchesPreparedCapture(ledger.binding, workspace, batch.id, ref.storageId))
+                retained.getOrThrow() else preparedCapture(loadFile(ledger, batch, ref))
+            if (file.view.ref != ref.ref) throw ClientOperationFailure("local_state_unreadable")
+            items += file.view
+            preparation.add(file.preparation)
         }
         val context = preparation.build(batch.id, ledger.ledger.snapshot, batch.review?.let(LocalCashImportReview::decode))
             .copy(sessionRevision = batch.revision, lastPlanId = batch.planId)

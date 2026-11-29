@@ -5,6 +5,55 @@ const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
 
+test('preparation rechecks the exact committed capture in the current transaction', async t => {
+    const { openStore } = await import('../npm/lib/host.mjs');
+    const root = mkdtempSync(join(tmpdir(), 'ft-preparation-proof-'));
+    const previousRoot = process.env.FT_CLI_STATE_DIR;
+    const previousKey = process.env.FT_CLI_STORAGE_KEY;
+    t.after(() => {
+        if (previousRoot === undefined) delete process.env.FT_CLI_STATE_DIR;
+        else process.env.FT_CLI_STATE_DIR = previousRoot;
+        if (previousKey === undefined) delete process.env.FT_CLI_STORAGE_KEY;
+        else process.env.FT_CLI_STORAGE_KEY = previousKey;
+        rmSync(root, { recursive: true, force: true });
+    });
+    process.env.FT_CLI_STATE_DIR = root;
+    process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 3).toString('base64');
+    const store = openStore('https://prepare-proof.test', true);
+    const slot = 'workspace.import.batch.file.capture';
+    const text = '{"value":"账单😀"}';
+    try {
+        const original = store.writePreparedCapture(slot, text);
+        assert.equal(store.matchesPreparedCapture(slot, original), true);
+        assert.equal(store.matchesPreparedCapture(slot + '.unrelated', original), false);
+        store.releaseImportRead();
+        assert.equal(store.matchesPreparedCapture(slot, original), false);
+        const peer = new DatabaseSync(join(root, 'client.sqlite'));
+        try {
+            for (const column of ['payload', 'wrapped_key']) {
+                const part = peer.prepare(`SELECT ${column} AS value FROM client_state WHERE slot = ?`).get(slot).value;
+                const wrong = Buffer.from(part);
+                wrong[wrong.length - 1] ^= 1;
+                peer.prepare(`UPDATE client_state SET ${column} = ? WHERE slot = ?`).run(wrong, slot);
+                store.resumeImportWrite();
+                assert.equal(store.matchesPreparedCapture(slot, original), false);
+                assert.throws(() => store.read(slot));
+                store.releaseImportRead();
+                peer.prepare(`UPDATE client_state SET ${column} = ? WHERE slot = ?`).run(part, slot);
+            }
+            peer.prepare("UPDATE client_state SET payload = zeroblob(8192000) WHERE slot = ?").run(slot);
+            store.resumeImportWrite();
+            assert.equal(store.matchesPreparedCapture(slot, original), false);
+            store.releaseImportRead();
+        } finally { peer.close(); }
+        store.resumeImportWrite();
+        store.write(slot, text);
+        assert.equal(store.matchesPreparedCapture(slot, original), false);
+        assert.equal(store.read(slot), text);
+        assert.equal(store.writePreparedCapture(slot, '中'.repeat(2 * 1024 * 1024 + 1)), null);
+    } finally { store.close(false); }
+});
+
 test('cash review workspaces isolate blocks and cannot survive a checkpoint or interrupted connection', async () => {
     const { spawnSync } = require('node:child_process');
     const { pathToFileURL } = require('node:url');

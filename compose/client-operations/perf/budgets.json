@@ -2262,6 +2262,16 @@
   ],
   "nonOperations": [
     {
+      "signature": "ClientCapturedCashImportFile.<init>|<init>(kotlin.String;kotlin.String;kotlin.Boolean){}",
+      "disposition": "spi",
+      "reason": "Enables same-command host capture verification through the owning preparation operation"
+    },
+    {
+      "signature": "ClientCashImportCaptureVerification.matchesPreparedCapture|matchesPreparedCapture(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Host persistence verification through the owning preparation operation"
+    },
+    {
       "disposition": "binding",
       "reason": "Constructors bind data or host dependencies before calling an operation.",
       "signatures": [

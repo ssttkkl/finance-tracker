@@ -8,6 +8,7 @@ import com.finance.tracker.client.ClientCashImportBatch
 import com.finance.tracker.client.ClientCashImportListing
 import com.finance.tracker.client.ClientCashImportOperations
 import com.finance.tracker.client.ClientCashImportReviewedCommand
+import com.finance.tracker.client.ClientCashImportCaptureVerification
 import com.finance.tracker.client.ClientCashImportStore
 import com.finance.tracker.client.ClientCashImportDisplayPublication
 import com.finance.tracker.client.ClientCashImportDisplayStore
@@ -279,7 +280,8 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
     }
 private const val largeImportRequestLength = 1024 * 1024
 
-private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
+private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore,
+    ClientCashImportCaptureVerification {
     private var observedLedger: ObservedLedger? = null
     private var observedBatch: ObservedBatch? = null
     private var savedArchive: Pair<String, String>? = null
@@ -951,6 +953,15 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             if (it.id != batchId) throw ClientOperationFailure("local_state_unreadable")
         }
 
+    private val capturedWrites = mutableMapOf<String, dynamic>()
+
+    override fun matchesPreparedCapture(session: ClientStoredSession, workspaceId: String, batchId: String,
+        storageId: String): Boolean {
+        val key = "${slot(session, workspaceId)}.import.$batchId.file.$storageId"
+        val written = capturedWrites[key] ?: return false
+        return readLocalState { database.matchesPreparedCapture(key, written) as Boolean }
+    }
+
     override suspend fun compareAndSave(
         session: ClientStoredSession,
         workspaceId: String,
@@ -972,7 +983,13 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         if (current != previous) return false
         if (current?.submission == null && batch.submission != null && hasPendingImportAccountCommand(session, workspaceId, batch.id))
             throw ClientOperationFailure("account_result_unknown", commitState = "unknown")
-        file?.let { database.write("$prefix.file.${it.storageId}", it.payload) }
+        file?.let {
+            val key = "$prefix.file.${it.storageId}"
+            if (it.verifyPreparation) {
+                val written = database.writePreparedCapture(key, it.payload)
+                if (written != null) capturedWrites[key] = written
+            } else database.write(key, it.payload)
+        }
         writeImportBatch(prefix, batch)
         val oldDisplay = reviewDisplaySlot(prefix)
         database.remove(oldDisplay)
