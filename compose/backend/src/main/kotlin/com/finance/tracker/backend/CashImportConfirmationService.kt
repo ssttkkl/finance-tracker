@@ -115,13 +115,15 @@ internal class CashImportConfirmationService(
             null
         } ?: return
         val started = System.nanoTime()
+        val stages = linkedMapOf<String, Long>()
         try {
             val prepared = database.read { repository(it).load(claim) } ?: throw CashImportClaimLost()
+            stages["queue_read"] = (System.nanoTime() - started) / 1_000_000
             submissions.execute(prepared.first, claim.identity.key, prepared.second,
                 verifyClaim = { repository(it).verify(claim, nowMillis()) },
                 verifyRunning = { repository(it).verifyRunning(claim) }, completeClaim = {
                     if (!repository(it).finish(claim, "committed")) throw CashImportClaimLost()
-                })
+                }, recordStage = { stage, millis -> stages[stage] = millis })
         } catch (_: CashImportClaimLost) {
             database.writeNonblocking { repository(it).finish(claim, "cancelled", expected = "cancel_requested") }
         } catch (failure: RuntimeException) {
@@ -152,7 +154,8 @@ internal class CashImportConfirmationService(
                 if (rejection == null) repo.backOff(claim, nowMillis() + 2_000) else repo.finish(claim, "rejected", rejection = rejection)
             }
         } finally {
-            serverDiagnosticLog.info("cash_import_execution duration_ms={}", (System.nanoTime() - started) / 1_000_000)
+            serverDiagnosticLog.info("cash_import_execution duration_ms={} stages_ms={}",
+                (System.nanoTime() - started) / 1_000_000, stages)
         }
     }
 }

@@ -3,20 +3,49 @@ package com.finance.tracker.backend
 import com.finance.tracker.business.contracts.*
 import com.finance.tracker.business.domain.prepareCashImportWriteSetBindings
 
+private const val SOURCE_BINDING_BATCH_ROWS = 64
+private const val SOURCE_BINDING_BATCH_BYTES = 512 * 1024L
+
 /** Same source transaction only; the outer command still owns identity replay, authorization, baseline and receipt. */
 internal fun saveCashImportWriteSetBindings(context: CashSqlContext, sources: CashImportWriteSetSourceResult): Map<CashWriteReferenceDto, Long> {
     sources.requireOwner(context)
     val changes = prepareCashImportWriteSetBindings(sources.changes, sources.before, sources.aliases)
     val writer = CashSourceBindingValueWriter(context)
-    return changes.sourceBindings.associate { row ->
+    val saved = linkedMapOf<CashWriteReferenceDto, Long>()
+    val pending = mutableListOf<Pair<CashWriteReferenceDto, NewCashSourceBinding>>()
+    val keys = mutableSetOf<SourceBindingKey>()
+    var pendingBytes = 0L
+    fun flush() {
+        if (pending.isEmpty()) return
+        val generated = writer.insertPostgres(pending.map { it.second })
+        for ((ref, value) in pending) saved[ref] = generated.getValue(value.key)
+        pending.clear()
+        keys.clear()
+        pendingBytes = 0
+    }
+    for (row in changes.sourceBindings) {
         val parent = sources.transactions[row.transaction] ?: when (val ref = row.transaction) {
             is ExistingCashWriteReferenceDto -> ref.id.toLong()
             is NewCashWriteReferenceDto -> error("write_set.missing_source_identity")
         }
         val key = SourceBindingKey(row.sourceType, row.sourceScopeKind, row.sourceScopeKey, row.identityKind, row.identityKey)
-        val saved = writer.save(parent, key, row.strategyVersion, row.coverage, row.stableEvidenceKey,
-            sources.identities.bindings[row.target.reference] ?: sources.identities.deletedBindings[row.target.reference] ?:
-                (row.target.reference as? ExistingCashWriteReferenceDto)?.id?.toLong())
-        row.target.reference to saved.first
+        val reference = row.target.reference
+        val oldId = sources.identities.bindings[reference] ?: sources.identities.deletedBindings[reference] ?:
+            (reference as? ExistingCashWriteReferenceDto)?.id?.toLong()
+        if (context.sqlite || oldId != null) {
+            flush()
+            saved[reference] = writer.save(parent, key, row.strategyVersion, row.coverage, row.stableEvidenceKey, oldId).first
+        } else {
+            val coverage = row.coverage.toString()
+            // UTF-8 uses at most three bytes per UTF-16 unit. Include the bounded scalar columns as well.
+            val weight = 3L * coverage.length + 4_096
+            if (pending.size == SOURCE_BINDING_BATCH_ROWS || pendingBytes + weight > SOURCE_BINDING_BATCH_BYTES || key in keys) flush()
+            pending += reference to NewCashSourceBinding(parent, key, row.strategyVersion, coverage, row.stableEvidenceKey)
+            keys += key
+            pendingBytes += weight
+            if (weight > SOURCE_BINDING_BATCH_BYTES) flush()
+        }
     }
+    flush()
+    return saved
 }
