@@ -29,19 +29,29 @@ patch('regular-fixture.mjs', text => {
         .replace(primarySource,"const source = count === 3000 && categories.length === 0 ?");
 });
 const matches=[];
-for (const source of sources.filter(file=>file.name.includes('operations-benchmarks'))) {
-    for (const match of source.content.matchAll(/\b10000\b/g)) {
-        const nearby=source.content.slice(Math.max(0,match.index-4500),match.index+4500);
-        const comparison=source.content.slice(Math.max(0,match.index-200),match.index);
-        if (/\b1000\b/.test(comparison) && nearby.includes('category.directory') && /['"]categories['"]/.test(nearby) && /['"]rows['"]/.test(nearby) &&
-            nearby.includes('categoryDirectoryBenchmark')) matches.push({source,match});
+for (const source of sources) {
+    for (const anchor of source.content.matchAll(/['"]category\.directory['"]/g)) {
+        const from=Math.max(0,anchor.index-7500);
+        const before=source.content.slice(from,anchor.index);
+        const occurrences=[...before.matchAll(/\b10000\b/g)];
+        const candidate=occurrences.at(-1);
+        if (!candidate) continue;
+        const local=before.slice(Math.max(0,candidate.index-2500),candidate.index);
+        if (/['"]rows['"]/.test(local) && /\b1000\b/.test(local))
+            matches.push({source,start:from+candidate.index,found:candidate[0]});
+    }
+}
+if (matches.length!==1) {
+    for (const source of sources) {
+        const start=source.content.indexOf('category.directory');
+        if (start>=0) console.error(source.name,source.content.slice(Math.max(0,start-2600),start+160));
     }
 }
 assert.equal(matches.length,1,'Expected a single category directory fixture cardinality assertion');
 {
-    const [{source,match}]=matches;
-    source.content=source.content.slice(0,match.index)+'Number(process.env.FT_CATEGORY_DIAGNOSTIC_ROWS)'+
-        source.content.slice(match.index+match[0].length);
+    const [{source,start,found}]=matches;
+    source.content=source.content.slice(0,start)+'Number(process.env.FT_CATEGORY_DIAGNOSTIC_ROWS)'+
+        source.content.slice(start+found.length);
 }
 
 once(/function cashCategoryDirectory\(([\w$]+)\) \{/g,
