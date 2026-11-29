@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { Agent, get } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { measureCommand, parsePeakRss, parseProcessResources } from './large-measure.mjs';
+import { measureCommand, parsePeakRss, parseProcessResources, sampleTimedNodeMemory } from './large-measure.mjs';
 import { openProxy, verifyPreparedFiles } from './large-support.mjs';
 
 test('the command timer normalizes GNU KiB and BSD byte measurements', () => {
@@ -16,6 +16,31 @@ test('the command timer normalizes GNU KiB and BSD byte measurements', () => {
     assert.throws(() => parsePeakRss('', 'linux'), /missing peak RSS/);
     assert.throws(() => parsePeakRss('0\n', 'linux'), /missing peak RSS/);
     assert.throws(() => parsePeakRss('100\n200\n', 'linux'), /missing peak RSS/);
+});
+
+test('phase reads only a single direct Node descendant of GNU time', t => {
+    const proc = mkdtempSync(join(tmpdir(), 'ft-timed-node-'));
+    t.after(() => rmSync(proc, { recursive: true, force: true }));
+    const timer = join(proc, '18', 'task', '18');
+    const child = join(proc, '19');
+    mkdirSync(timer, { recursive: true });
+    mkdirSync(child);
+    const children = join(timer, 'children');
+    const status = join(child, 'status');
+
+    assert.equal(sampleTimedNodeMemory(18, proc), null);
+    writeFileSync(children, '19 ');
+    assert.equal(sampleTimedNodeMemory(18, proc), null);
+    writeFileSync(status, 'Name:\tnode\nPPid:\t18\nVmRSS:\t 1200 kB\nVmHWM:\t 1800 kB\n');
+    assert.deepEqual(sampleTimedNodeMemory(18, proc), { pid: 19, rssBytes: 1_228_800, peakRssBytes: 1_843_200 });
+    writeFileSync(status, 'Name:\tnode\nPPid:\t18\nVmHWM:\t 1800 kB\n');
+    assert.deepEqual(sampleTimedNodeMemory(18, proc), { pid: 19, rssBytes: null, peakRssBytes: 1_843_200 });
+    writeFileSync(status, 'Name:\tjava\nPPid:\t18\n');
+    assert.equal(sampleTimedNodeMemory(18, proc), null);
+    writeFileSync(status, 'Name:\tnode\nPPid:\t17\n');
+    assert.equal(sampleTimedNodeMemory(18, proc), null);
+    writeFileSync(children, '19 20');
+    assert.equal(sampleTimedNodeMemory(18, proc), null);
 });
 
 test('raw GNU and BSD timers preserve CPU, elapsed and memory resources', () => {
