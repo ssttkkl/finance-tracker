@@ -1150,7 +1150,8 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     }
 
     private inline fun <reified T> readImportRequest(slot: String, field: String, withRequest: (T, String) -> T): T? =
-        readState(slot) { text ->
+        readLocalState {
+            val text = database.read(slot, null, largeImportRequestLength) as String? ?: return@readLocalState null
             val parts = NodeHost.splitLargeImportRequest(text, field, largeImportRequestLength)
             if (parts == null) Json.decodeFromString<T>(text)
             else withRequest(Json.decodeFromString<T>(parts.metadata as String), parts.request as String)

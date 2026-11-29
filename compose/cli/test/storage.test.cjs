@@ -308,12 +308,13 @@ test('only the owned large frozen ciphertext is released after an authenticated 
     const originalRoot = process.env.FT_CLI_STATE_DIR;
     const originalKey = process.env.FT_CLI_STORAGE_KEY;
     process.env.FT_CLI_STATE_DIR = root;
-    process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 71).toString('base64');
+    const key = Buffer.alloc(32, 71).toString('base64');
+    process.env.FT_CLI_STORAGE_KEY = key;
     const { openStore, splitLargeImportRequest } = await import('../npm/lib/host.mjs');
     const origin = 'https://storage.test';
     const threshold = 1024 * 1024;
     const metadata = '{"revision":9223372036854775807,"command":{"request":"","resultInput":"synthetic"}}';
-    const request = '{"source":"' + '原😀\uFEFF\\\"'.repeat(130000) + '"}';
+    const request = JSON.stringify({ source: '原😀\uFEFF"\\'.repeat(200000) });
     const text = metadata.replace('"request":""', '"request":' + JSON.stringify(request));
     const payloadBytes = Buffer.byteLength(text) + 28;
     let store = openStore(origin, true);
@@ -331,7 +332,9 @@ test('only the owned large frozen ciphertext is released after an authenticated 
             cell[12] ^= 1;
             db.prepare('UPDATE client_state SET payload = ? WHERE slot = ?').run(cell, 'broken');
         } finally { db.close(); }
+        process.env.FT_CLI_STORAGE_KEY = key;
         store = openStore(origin, false);
+        assert.ok(store && !store.error);
         ArrayBuffer.prototype.transfer = function (...args) {
             const size = this.byteLength;
             const result = transfer.apply(this, args);
@@ -350,7 +353,7 @@ test('only the owned large frozen ciphertext is released after an authenticated 
         assert.deepEqual(released, [payloadBytes]);
     } finally {
         ArrayBuffer.prototype.transfer = transfer;
-        try { store?.close(false); } finally {
+        try { store?.close?.(false); } finally {
             if (originalRoot === undefined) delete process.env.FT_CLI_STATE_DIR;
             else process.env.FT_CLI_STATE_DIR = originalRoot;
             if (originalKey === undefined) delete process.env.FT_CLI_STORAGE_KEY;

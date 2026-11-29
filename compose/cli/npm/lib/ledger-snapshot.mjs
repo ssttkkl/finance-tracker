@@ -28,9 +28,13 @@ function snapshotHash(slot, meta) {
     ]));
 }
 
-function releaseSqliteBlob(bytes) {
-    // Each BLOB returned by node:sqlite owns its ArrayBuffer.
-    if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) bytes.buffer.transfer(0);
+export function releaseSqliteBlob(bytes) {
+    // Only call with a BLOB freshly returned by node:sqlite.
+    const buffer = bytes.buffer;
+    if (Buffer.isBuffer(bytes) || !(buffer instanceof ArrayBuffer) || bytes.byteOffset !== 0 ||
+        bytes.byteLength !== buffer.byteLength || typeof buffer.transfer !== 'function') return;
+    try { buffer.transfer(0); }
+    catch (error) { if (!(error instanceof TypeError)) throw error; }
 }
 
 function validateIdentity(meta) {

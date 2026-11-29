@@ -1,4 +1,4 @@
-import { ledgerSnapshots } from './ledger-snapshot.mjs';
+import { ledgerSnapshots, releaseSqliteBlob } from './ledger-snapshot.mjs';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, mkdtempSync, lstatSync, fstatSync, closeSync, openSync, readSync, readFileSync, writeSync, fsyncSync, readdirSync, rmSync, constants } from 'node:fs';
 import { homedir } from 'node:os';
@@ -662,7 +662,7 @@ export function openStore(origin, createKey) {
                 traceCashPhase('diagnostic_column_verify_ready');
                 return digest.digest('hex') === expected;
             },
-            read(slot, diagnosticLabel = null) {
+            read(slot, diagnosticLabel = null, releaseCiphertextFrom = null) {
                 const columns = diagnosticLabel === 'diagnostic_read_columns' && process.env.FT_DIAGNOSTIC_COLUMN_EVIDENCE;
                 const started = columns ? performance.now() : 0;
                 if (diagnosticLabel !== null) {
@@ -686,6 +686,9 @@ export function openStore(origin, createKey) {
                     if (ledger) traceCashPhase('cache_authenticated', item.payload.length);
                     const authenticated = columns ? performance.now() : 0;
                     const text = plaintext.toString('utf8');
+                    if (releaseCiphertextFrom !== null && item.payload.byteLength >= releaseCiphertextFrom) {
+                        releaseSqliteBlob(item.payload);
+                    }
                     if (columns) {
                         const decoded = performance.now();
                         traceCashColumn('sqlite_columns', loaded - started, 1);
