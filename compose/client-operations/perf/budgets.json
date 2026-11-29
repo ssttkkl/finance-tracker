@@ -1472,6 +1472,16 @@
       "reason": "Host I/O, persistence or recovery adapter exercised through its owning operation"
     },
     {
+      "signature": "ClientCapturedCashImportFile.<init>|<init>(kotlin.String;kotlin.String;kotlin.Boolean){}",
+      "disposition": "spi",
+      "reason": "Enables same-command host capture verification through the owning preparation operation"
+    },
+    {
+      "signature": "ClientCashImportCaptureVerification.matchesPreparedCapture|matchesPreparedCapture(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Host persistence verification through the owning preparation operation"
+    },
+    {
       "signature": "ClientCashImportStore.compareAndSave|compareAndSave(com.finance.tracker.client.ClientStoredSession;kotlin.String;com.finance.tracker.client.ClientCashImportBatch?;com.finance.tracker.client.ClientCashImportBatch;com.finance.tracker.client.ClientCapturedCashImportFile?;kotlin.collections.List<kotlin.String>){}",
       "disposition": "spi",
       "reason": "Host I/O, persistence or recovery adapter exercised through its owning operation"
@@ -2262,16 +2272,6 @@
   ],
   "nonOperations": [
     {
-      "signature": "ClientCapturedCashImportFile.<init>|<init>(kotlin.String;kotlin.String;kotlin.Boolean){}",
-      "disposition": "spi",
-      "reason": "Enables same-command host capture verification through the owning preparation operation"
-    },
-    {
-      "signature": "ClientCashImportCaptureVerification.matchesPreparedCapture|matchesPreparedCapture(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String;kotlin.String){}",
-      "disposition": "spi",
-      "reason": "Host persistence verification through the owning preparation operation"
-    },
-    {
       "disposition": "binding",
       "reason": "Constructors bind data or host dependencies before calling an operation.",
       "signatures": [
@@ -2541,6 +2541,7 @@
         "ClientAccountRequest.path.<get-path>|<get-path>(){}",
         "ClientCapturedCashImportFile.payload.<get-payload>|<get-payload>(){}",
         "ClientCapturedCashImportFile.storageId.<get-storageId>|<get-storageId>(){}",
+        "ClientCapturedCashImportFile.verifyPreparation.<get-verifyPreparation>|<get-verifyPreparation>(){}",
         "ClientCashImportBatch.attempt.<get-attempt>|<get-attempt>(){}",
         "ClientCashImportBatch.component10|component10(){}",
         "ClientCashImportBatch.component1|component1(){}",
