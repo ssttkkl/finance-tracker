@@ -1,5 +1,7 @@
 package com.finance.tracker.backend
 
+import com.finance.tracker.backend.persistence.generated.tables.references.CASH_TRANSACTIONS
+import com.finance.tracker.backend.persistence.generated.tables.references.TRANSACTION_RELATIONS
 import com.finance.tracker.business.domain.CashSourceScope
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -14,6 +16,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.*
+import org.jooq.impl.DSL
 import org.junit.Assume.assumeTrue
 import org.postgresql.PGConnection
 
@@ -66,7 +69,7 @@ internal class CashEntryPlanCapture {
             val related = if (has("readContext")) "related" else "outer"
             val table = Regex("""\b(?:from|into|update)\s+"?([a-z_][a-z_0-9]*)"?""").find(normalized)?.groupValues?.get(1)
             val name = when {
-                normalized.startsWith("with recursive") && has("confirmedClosure") -> "$related.closure"
+                normalized.startsWith("with recursive") && (has("confirmedClosure") || has("legacyConfirmedClosure")) -> "$related.closure"
                 has("graphRowsForTransactions") -> "$related.graph_rows"
                 has("readCashFactRows") -> "$related.parents"
                 has("cashSourceOrderKeys") -> "$related.ordering_keys"
@@ -96,7 +99,7 @@ internal class CashEntryPlanCapture {
                 } finally {
                     timings.positions += System.nanoTime() - start
                 }
-                if (name in plannedQueries) {
+                if (name in plannedQueries || (stage.startsWith("frontier/") && name.endsWith(".closure"))) {
                     val candidate = Query(sql, bindings.values.toList(), timings.positions.size)
                     if (timings.first == null) timings.first = candidate
                     timings.last = candidate
@@ -306,6 +309,182 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
         }
     }
 
+    @Test fun comparesSetBasedClosureWithOriginalUnderDefaultPostgresPlans() {
+        val output = System.getenv("FT_PERF_ENTRY_PLAN_REPORT")
+        assumeTrue("Dedicated closure diagnostic invocation required", output != null)
+        val base = URI(checkNotNull(System.getenv("FT_TEST_POSTGRES_URL")))
+        check(base.host == "127.0.0.1" && base.path == "/ft_entry_plan_114_test")
+        val report = linkedMapOf<String, JsonElement>()
+        for (mode in listOf("fresh", "history")) {
+            val uri = URI(base.scheme, base.userInfo, base.host, base.port, "/ft_entry_plan_${mode}_test", null, null)
+            val config = databaseConnectionConfig(mapOf("FT_DATABASE_URL" to uri.toString()))
+            val capture = CashEntryPlanCapture()
+            val database = Database(config.jdbcUrl, config.user, config.password, capture::wrap)
+            database.bootstrapSchema()
+            database.validateSchema()
+            createWorkspace(database, "control")
+            createWorkspace(database, "target")
+            val outside = database.write { connection ->
+                check(connection.lockWorkspace(false, "control"))
+                connection.markLedgerChanged("control")
+                val ids = seed(connection, "control", 3000, 0, 0)
+                val context = CashSqlContext(connection, "control", false)
+                val sources = CashProjectionSourceRepository(context).readSourcesForFacts(ids)
+                context.entries.reconcile(buildCashProjections(sources.facts, sources.relations).projections, batchFreshInPostgres = true)
+                ids
+            }
+            val history = if (mode == "history") database.write { connection ->
+                check(connection.lockWorkspace(false, "target"))
+                connection.markLedgerChanged("target")
+                seed(connection, "target", 12000, 5900, 0)
+            } else emptySet()
+            val data = linkedMapOf<String, JsonElement>()
+            val cases = mutableListOf<JsonObject>()
+            fun persist() {
+                data["timings"] = JsonArray(cases.toList())
+                data["jdbc"] = timings(capture)
+                report[mode] = JsonObject(data.toMap())
+                Files.writeString(Path.of(requireNotNull(output)), JsonObject(report).toString())
+            }
+            try {
+                database.write { connection ->
+                    check(connection.lockWorkspace(false, "target"))
+                    connection.markLedgerChanged("target")
+                    data["beforeSeedStatistics"] = statistics(connection)
+                    val ids = if (mode == "fresh") seed(connection, "target", 12724, 2995, 386).toList()
+                        else seed(connection, "target", 1274, 0, 0, recordOffset = 12000).toList()
+                    data["afterSeedStatistics"] = statistics(connection)
+                    data["database"] = JsonPrimitive(scalar(connection, "SHOW server_version_num"))
+                    data["planCacheMode"] = JsonPrimitive(scalar(connection, "SHOW plan_cache_mode"))
+                    data["workMem"] = JsonPrimitive(scalar(connection, "SHOW work_mem"))
+                    data["driver"] = JsonPrimitive(connection.metaData.driverVersion)
+                    data["committedOutsideWorkspace"] = JsonPrimitive(outside.size)
+                    data["driverPrepareThreshold"] = JsonPrimitive(checkNotNull(capture.prepareThreshold))
+                    data["driverQueryMode"] = JsonPrimitive(checkNotNull(capture.queryMode))
+                    data["oldTransactionsInSameWorkspace"] = JsonPrimitive(history.size)
+                    val context = CashSqlContext(connection, "target", false)
+                    val repository = CashRelationReadRepository(context)
+                    guardedStatements(connection)
+                    fun compare(name: String, seeds: Set<Long>, expected: Set<Long>, repetitions: Int = 1, reverse: Boolean = false) {
+                        for (index in 0 until repetitions) {
+                            val candidateFirst = (index % 2 == 0) == reverse
+                            val arms = if (candidateFirst) listOf("candidate", "original") else listOf("original", "candidate")
+                            for (arm in arms) {
+                                val stage = "frontier/$name/$arm"
+                                val (result, nanos) = capture.measure(stage) {
+                                    if (arm == "candidate") repository.confirmedClosure(seeds) else legacyConfirmedClosure(context, seeds)
+                                }
+                                assertEquals(expected.sorted(), result.toList(), "$name/$arm absolute ordered closure")
+                                assertTrue(result.none { it in outside })
+                                cases.add(buildJsonObject {
+                                    put("case", name)
+                                    put("arm", arm)
+                                    put("pair", index + 1)
+                                    put("seeds", seeds.size)
+                                    put("returned", result.size)
+                                    put("nanos", nanos)
+                                })
+                                persist()
+                            }
+                        }
+                    }
+                    if (mode == "fresh") {
+                        compare("all", ids.toSet(), ids.toSet())
+                        compare("related", ids.take(5990).toSet(), ids.take(5990).toSet(), reverse = true)
+                    } else {
+                        val chain = ids.subList(10, 138)
+                        val hub = ids[300]
+                        val spokes = ids.subList(301, 365)
+                        val acrossBatch = ids[550]
+                        val unrelated = ids[1100]
+                        val chainLinks = chain.zipWithNext() + (chain[2] to chain.first()) + (chain.last() to acrossBatch)
+                        addClosureEdges(connection, chainLinks + spokes.map { hub to it }, "confirmed", true)
+                        addClosureEdges(connection, listOf(chain.first() to unrelated), "confirmed", false)
+                        addClosureEdges(connection, listOf(chain.last() to unrelated), "draft", true)
+                        addClosureEdges(connection, listOf(hub to unrelated), "ignored", true)
+                        addClosureEdges(connection, listOf(hub to null), "draft", true)
+                        val detached = setOf(ids.last(), history.last(), unrelated)
+                        compare("small_detached", detached, detached, repetitions = 12)
+                        compare("wrong_scope_and_absent", setOf(outside.first(), Long.MAX_VALUE), emptySet(), reverse = true)
+                        compare("long_chain", setOf(acrossBatch), chain.toSet() + acrossBatch, reverse = true)
+                        compare("fanout_from_leaf", setOf(spokes.last()), spokes.toSet() + hub)
+                        val atBoundary = (ids.take(500) + acrossBatch).toSet()
+                        compare("cross_batch", atBoundary, atBoundary, reverse = true)
+                    }
+                    data["prepared"] = query(connection, """
+                        SELECT CASE WHEN position('from_node' IN statement) > 0 THEN 'candidate' ELSE 'original' END AS arm,
+                               count(*), coalesce(sum(generic_plans),0), coalesce(sum(custom_plans),0)
+                        FROM pg_prepared_statements
+                        WHERE position('current_relation_closure' IN statement) > 0
+                        GROUP BY 1 ORDER BY 1
+                    """.trimIndent()) { row ->
+                        buildJsonObject {
+                            put("arm", row.getString(1))
+                            put("named", row.getLong(2))
+                            put("generic", row.getLong(3))
+                            put("custom", row.getLong(4))
+                        }
+                    }
+                    persist()
+                    data["plans"] = capture.plans(connection)
+                    persist()
+                }
+            } catch (failure: Throwable) {
+                data["failedType"] = JsonPrimitive(failure.javaClass.simpleName)
+                capture.failure?.let { data["failedQuery"] = JsonPrimitive(it) }
+                persist()
+                throw failure
+            }
+        }
+    }
+
+    private fun legacyConfirmedClosure(context: CashSqlContext, ids: Set<Long>): Set<Long> {
+        val result = sortedSetOf<Long>()
+        val relation = TRANSACTION_RELATIONS
+        for (batch in ids.sorted().chunked(500)) {
+            val seeds = batch.filter { it !in result }
+            if (seeds.isEmpty()) continue
+            val reached = DSL.table(DSL.name("current_relation_closure")).`as`("reached")
+            val node = DSL.field(DSL.name("reached", "node"), Long::class.java)
+            val initial = DSL.select(CASH_TRANSACTIONS.ID).from(CASH_TRANSACTIONS)
+                .where(CASH_TRANSACTIONS.WORKSPACE_ID.eq(context.workspace)).and(CASH_TRANSACTIONS.ID.`in`(seeds))
+            val name = DSL.name("current_relation_closure").fields("node")
+            val neighbours = DSL.lateral(DSL.select(relation.SECONDARY_TRANSACTION_ID.`as`("node")).from(relation)
+                .where(relation.WORKSPACE_ID.eq(context.workspace)).and(relation.ACTIVE.isTrue).and(relation.STATE.eq(DSL.inline("confirmed")))
+                .and(relation.PRIMARY_TRANSACTION_ID.eq(node)).and(relation.SECONDARY_TRANSACTION_ID.isNotNull)
+                .unionAll(DSL.select(relation.PRIMARY_TRANSACTION_ID).from(relation)
+                    .where(relation.WORKSPACE_ID.eq(context.workspace)).and(relation.ACTIVE.isTrue).and(relation.STATE.eq(DSL.inline("confirmed")))
+                    .and(relation.SECONDARY_TRANSACTION_ID.eq(node)).and(relation.PRIMARY_TRANSACTION_ID.isNotNull)).offset(0)).`as`("neighbours")
+            val recursive = DSL.select(neighbours.field("node", Long::class.java)).from(reached).join(neighbours).on(DSL.trueCondition())
+            val closure = name.`as`(initial.union(recursive))
+            context.sql.withRecursive(closure).select(closure.field("node", Long::class.java)).from(closure).fetch().forEach { result += it.value1()!! }
+        }
+        return result
+    }
+
+    private fun addClosureEdges(connection: Connection, links: List<Pair<Long, Long?>>, state: String, active: Boolean) {
+        connection.prepareStatement("""
+            INSERT INTO transaction_relations (
+                workspace_id, kind, primary_transaction_id, secondary_transaction_id, primary_component_id,
+                secondary_component_id, anchor_transaction_id, anchor_component_id, primary_role, secondary_role, state,
+                active, applied_amount)
+            SELECT p.workspace_id, 'refund_offset', p.cash_transaction_id, s.cash_transaction_id, p.id, s.id,
+                   p.cash_transaction_id, p.id, 'expense', CASE WHEN s.id IS NOT NULL THEN 'refund' END,
+                   ?, ?, 1.00
+            FROM cash_transaction_components p
+            LEFT JOIN cash_transaction_components s ON s.workspace_id=p.workspace_id AND s.cash_transaction_id=?
+            WHERE p.workspace_id='target' AND p.cash_transaction_id=?
+        """.trimIndent()).use { insert ->
+            for ((primary, secondary) in links) {
+                insert.setString(1, state)
+                insert.setBoolean(2, active)
+                if (secondary == null) insert.setNull(3, java.sql.Types.BIGINT) else insert.setLong(3, secondary)
+                insert.setLong(4, primary)
+                assertEquals(1, insert.executeUpdate())
+            }
+        }
+    }
+
     private fun guardedStatements(connection: Connection) {
         connection.createStatement().use { it.execute("SET LOCAL statement_timeout = '6s'") }
     }
@@ -351,11 +530,11 @@ class PostgresCashEntryQueryPlanDiagnosticTest {
         deletionAccount(db, workspace)
     }
 
-    private fun seed(c: Connection, workspace: String, rows: Int, pairs: Int, additionalBindings: Int): Set<Long> {
+    private fun seed(c: Connection, workspace: String, rows: Int, pairs: Int, additionalBindings: Int, recordOffset: Int = 0): Set<Long> {
         require(workspace == "control" || workspace == "target")
         val account = scalar(c, "SELECT id FROM accounts WHERE workspace_id = '$workspace'").toLong()
         val args = listOf(
-            listOf(workspace, account, pairs * 2, rows),
+            listOf(workspace, account, pairs * 2, recordOffset, rows),
             emptyList(), emptyList(),
             listOf(requireNotNull(CashSourceScope.sourceTransactionScopeKey("alipay")), additionalBindings),
             listOf(pairs * 2),

@@ -1,8 +1,8 @@
-name: Cash import postwrite PostgreSQL plan diagnostic
+name: Cash import PostgreSQL closure comparison
 
 on:
   push:
-    branches: [perf/maximum-confirm-postwrite-pg-plan]
+    branches: [perf/maximum-confirm-frontier-join]
 
 permissions:
   contents: read
@@ -45,13 +45,16 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends postgresql-client
           fi
-          for size in 1274 12724; do
+          for size in fresh history; do
             psql -Xq "$FT_TEST_POSTGRES_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE ft_entry_plan_${size}_test"
           done
           export FT_PERF_ENTRY_PLAN_REPORT="$report/plans.json"
           cd compose
           ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
-            --tests '*PostgresCashEntryQueryPlanDiagnosticTest.capturesOriginalPostwritePlansBeforeCommit'
+            --tests '*PostgresCashEntryQueryPlanDiagnosticTest.comparesSetBasedClosureWithOriginalUnderDefaultPostgresPlans' \
+            --tests '*CashImportWriteSetSourcesTest.refundsIncludeTheOldConfirmedClosureAndRejectCombinedOverconsumption*' \
+            --tests '*CashImportWriteSetSubmissionTest.actualRelationReceiptStatisticsCountWholeDecisionGroupsAndExactReplays*' \
+            --tests '*CashImportWriteSetSubmissionTest.sourcesPreEditBRelationReconciliationAndDUseActualSingleTransaction*'
           test -s "$FT_PERF_ENTRY_PLAN_REPORT"
       - name: Save scalar data and allowlisted plan node metrics
         if: always()

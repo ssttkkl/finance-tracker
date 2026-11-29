@@ -73,13 +73,17 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
                 val closure = cteName.`as`(initial.union(recursive))
                 sql.withRecursive(directions, closure).select(closure.field("node", Long::class.java)).from(closure).fetch().forEach { result += it.value1()!! }
             } else {
-                val neighbours = DSL.lateral(DSL.select(relation.SECONDARY_TRANSACTION_ID.`as`("node")).from(relation)
-                    .where(relation.WORKSPACE_ID.eq(workspace)).and(relation.ACTIVE.isTrue).and(relation.STATE.eq(DSL.inline("confirmed")))
-                    .and(relation.PRIMARY_TRANSACTION_ID.eq(node)).and(relation.SECONDARY_TRANSACTION_ID.isNotNull)
-                    .unionAll(DSL.select(relation.PRIMARY_TRANSACTION_ID.`as`("node")).from(relation)
-                        .where(relation.WORKSPACE_ID.eq(workspace)).and(relation.ACTIVE.isTrue).and(relation.STATE.eq(DSL.inline("confirmed")))
-                        .and(relation.SECONDARY_TRANSACTION_ID.eq(node)).and(relation.PRIMARY_TRANSACTION_ID.isNotNull)).offset(0)).`as`("neighbours")
-                val recursive = DSL.select(neighbours.field("node", Long::class.java)).from(reached).join(neighbours).on(DSL.trueCondition())
+                val confirmed = relation.WORKSPACE_ID.eq(workspace)
+                    .and(relation.ACTIVE.isTrue).and(relation.STATE.eq(DSL.inline("confirmed")))
+                // Join the current frontier as a set so a cold plan need not scan the same
+                // workspace relations separately for every reached endpoint.
+                val neighbours = DSL.select(relation.PRIMARY_TRANSACTION_ID.`as`("from_node"), relation.SECONDARY_TRANSACTION_ID.`as`("node"))
+                    .from(relation).where(confirmed).and(relation.SECONDARY_TRANSACTION_ID.isNotNull)
+                    .unionAll(DSL.select(relation.SECONDARY_TRANSACTION_ID, relation.PRIMARY_TRANSACTION_ID)
+                        .from(relation).where(confirmed).and(relation.PRIMARY_TRANSACTION_ID.isNotNull))
+                    .asTable("neighbours")
+                val recursive = DSL.select(neighbours.field("node", Long::class.java))
+                    .from(reached).join(neighbours).on(neighbours.field("from_node", Long::class.java)!!.eq(node))
                 val closure = cteName.`as`(initial.union(recursive))
                 sql.withRecursive(closure).select(closure.field("node", Long::class.java)).from(closure).fetch().forEach { result += it.value1()!! }
             }
