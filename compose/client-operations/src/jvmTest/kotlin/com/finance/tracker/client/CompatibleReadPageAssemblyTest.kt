@@ -154,7 +154,8 @@ class CompatibleReadPageAssemblyTest {
         val session = ClientStoredSession("synthetic-token", SessionDto(UserDto("fixture@example.invalid"),
             workspace.id, listOf(workspace)))
         val modes = listOf("complete", "old-server", "closed", "missing", "duplicate", "premature-end", "wrong-scope",
-            "changed-version", "complete-bundle", "missing-chunk", "duplicate-chunk", "bundle-closed", "bundle-forbidden", "bad-final-row", "rejected-cas")
+            "changed-version", "complete-bundle", "missing-chunk", "duplicate-chunk", "bundle-closed", "bundle-forbidden",
+            "bad-final-row", "bad-final-row-after-switch", "malformed-final-page-after-switch", "rejected-cas")
         for ((direct, mode) in listOf(false, true).flatMap { direct -> modes.map { direct to it } }) {
             val cache = SnapshotStore(session, legacy).also { it.rejectSave = mode == "rejected-cas" }
             val paths = mutableListOf<String>()
@@ -202,7 +203,14 @@ class CompatibleReadPageAssemblyTest {
                             return@ClientHttp ClientHttpResponse(404, """{"error":{"code":"read_page_missing"}}""")
                         val index = if (mode == "duplicate" && pageIndex == 1) 0 else pageIndex
                         val section = sections[index]
-                        val data = sourceFacts.getValue(section).jsonArray
+                        val switchedOnLastPage = index == sections.lastIndex && mode.endsWith("after-switch")
+                        if (switchedOnLastPage) {
+                            cache.binding = ClientStoredSession(session.token,
+                                session.session.copy(activeWorkspaceId = "other-workspace"))
+                            if (mode == "malformed-final-page-after-switch") return@ClientHttp ClientHttpResponse(200, "{")
+                        }
+                        val data = if (switchedOnLastPage) listOf(JsonPrimitive(false))
+                            else sourceFacts.getValue(section).jsonArray
                         val next = sections.getOrNull(index + 1)?.let { ReadPagePosition(it, 0) }
                         if (pageIndex != 0) assertTrue(request.path.contains("&ledger_seq=${snapshot.ledgerSeq}&section=$section") || mode == "duplicate")
                         val page = LedgerSnapshotReadPage(
@@ -243,7 +251,11 @@ class CompatibleReadPageAssemblyTest {
                 else -> {
                     val failure = assertFailsWith<ClientOperationFailure>(mode) { loadLedger() }
                     assertEquals(0, cache.writes, mode)
-                    if (mode == "rejected-cas") assertEquals("read_snapshot_changed", failure.code)
+                    when (mode) {
+                        "rejected-cas" -> assertEquals("read_snapshot_changed", failure.code)
+                        "bad-final-row-after-switch" -> assertEquals("session_changed", failure.code)
+                        "malformed-final-page-after-switch" -> assertEquals("protocol_error", failure.code)
+                    }
                     if (mode == "bundle-forbidden") {
                         assertEquals("workspace_forbidden", failure.code)
                         assertEquals(1, cache.forgets)
@@ -253,6 +265,34 @@ class CompatibleReadPageAssemblyTest {
             }
             if (mode != "old-server") assertTrue("/api/v1/ledger/snapshot" !in paths)
         }
+    }
+
+    @Test
+    fun ordinaryOfflineReadCannotReturnThePreviousWorkspaceSnapshot() = runBlocking {
+        val fixture = checkNotNull(javaClass.getResourceAsStream("/cash-operation-snapshot.json")).use { it.readBytes().decodeToString() }
+        val snapshot = Json.decodeFromString<LedgerSnapshotDto>(fixture)
+        val workspace = WorkspaceDto(snapshot.workspaceId, "Fixture", Role.EDITOR)
+        val other = WorkspaceDto("other-workspace", "Other", Role.EDITOR)
+        val session = ClientStoredSession("synthetic-token", SessionDto(UserDto("fixture@example.invalid"),
+            other.id, listOf(workspace, other)))
+        val cache = SnapshotStore(session, snapshot)
+        var requests = 0
+        val operations = ClientSessionOperations(ClientHttp {
+            requests++
+            throw ClientNetworkUnavailable()
+        }, cache, { it }, { "2026-11-27T01:00:00Z" })
+        assertEquals("workspace_conflict", assertFailsWith<ClientOperationFailure> {
+            operations.ledger(workspace.id)
+        }.code)
+        assertEquals(0, requests)
+        assertEquals(0, cache.writes)
+        assertEquals(snapshot, cache.current.ledger?.snapshot)
+        cache.current = ClientLedgerState("original")
+        assertEquals("offline_sync_required", assertFailsWith<ClientOperationFailure> {
+            operations.ledger(other.id)
+        }.code)
+        assertEquals(1, requests)
+        assertEquals(0, cache.writes)
     }
 
     @Test
@@ -439,12 +479,12 @@ class CompatibleReadPageAssemblyTest {
         }
     }
 
-    private class SnapshotStore(private val original: ClientStoredSession, ledger: LedgerSnapshotDto) : ClientSessionStore {
+    private class SnapshotStore(var binding: ClientStoredSession, ledger: LedgerSnapshotDto) : ClientSessionStore {
         var writes = 0
         var rejectSave = false
         var forgets = 0
         var current = ClientLedgerState("original", ClientStoredLedger(ledger, "2026-11-26T01:00:00Z"))
-        override suspend fun session() = original
+        override suspend fun session() = binding
         override suspend fun authenticate(previous: ClientStoredSession?, session: ClientStoredSession): Boolean = error("Unused")
         override suspend fun verify(previous: ClientStoredSession, session: ClientStoredSession) = true
         override suspend fun ledgerState(session: ClientStoredSession, workspaceId: String) = current

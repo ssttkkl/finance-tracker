@@ -766,7 +766,7 @@ class ClientSessionOperations(
                 checkNotNull(state?.ledger ?: matching.ledger)
             } else {
                 val minimumSeq = maxOf(seq, cachedSeq?.let(::revision) ?: 0L)
-                fetchAndSaveLedger(binding, workspace, generation, minimumSeq, directRows = authenticateCachedVersion)
+                fetchAndSaveLedger(binding, workspace, generation, minimumSeq, directRows = true)
             }
             requireCurrent(binding)
             ClientLedgerRead(ledger, offline = false, binding)
