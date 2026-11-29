@@ -49,13 +49,19 @@ internal fun ledgerCacheSectionText(section: LedgerSnapshotSection, facts: Ledge
     LedgerSnapshotSection.CASH_INVESTMENT_FUNDING_RELATIONS -> ledgerCacheRows(facts.cashInvestmentFundingRelations)
 }
 
-internal inline fun <reified T> ledgerCacheRows(rows: List<T>): Sequence<String> = sequence {
+internal inline fun <reified T> ledgerCacheRows(rows: List<T>): Sequence<String> =
+    ledgerCacheRows(rows) { it }
+
+internal inline fun <S, reified T> ledgerCacheRows(
+    rows: List<S>,
+    crossinline project: (List<S>) -> List<T>,
+): Sequence<String> = sequence {
     yield("[")
     val encoder = ListSerializer(serializer<T>())
     val rowsPerBlock = 64
     for (offset in rows.indices step rowsPerBlock) {
         if (offset > 0) yield(",")
-        val part = Json.encodeToString(encoder, rows.subList(offset, minOf(offset + rowsPerBlock, rows.size)))
+        val part = Json.encodeToString(encoder, project(rows.subList(offset, minOf(offset + rowsPerBlock, rows.size))))
         yield(part.substring(1, part.length - 1))
     }
     yield("]")

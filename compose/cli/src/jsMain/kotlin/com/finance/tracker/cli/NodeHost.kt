@@ -549,7 +549,8 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             snapshot.facts.categoryDirectoryRevision, ledger.syncedAt, epoch)
         val parts = LedgerSnapshotSection.entries.map { section ->
             newLedgerSection(section.wireName, ledgerCacheSectionText(section, snapshot.facts))
-        } + listOf<dynamic>(newLedgerSection(BINDING_ORDER_INDEX, ledgerCacheRows(sourceOrderBindings(snapshot.facts.cashSourceBindings))))
+        } + listOf<dynamic>(newLedgerSection(BINDING_ORDER_INDEX,
+            ledgerCacheRows(snapshot.facts.cashSourceBindings, ::sourceOrderBindings)))
         return publishSections(slot, previous?.generation as String?, meta, parts, legacyStamp)
     }
 
