@@ -75,8 +75,8 @@
         const captureSlot = String.raw`/\.import\.[^.]+\.file\.[^.]+$/`;
         addMarker('            writeGeneratedState(slot, createCursor) {',
             '\n                if (' + captureSlot + '.test(slot)) traceCashPhase("workbook_segmented_save");');
-        addMarker('                const loaded = columns ? performance.now() : 0;',
-            '\n                if (' + captureSlot + '.test(slot)) traceCashPhase("prepared_capture_read");');
+        addMarker('                    const plaintext = open(dataKey, aad(slot), item.payload);',
+            '\n                    if (' + captureSlot + '.test(slot)) traceCashPhase("prepared_capture_read");');
         await writeFile(installedHost, diagnosticHost);
         const phasePath = join(evidenceDir, 'wechat-prefix.phases.jsonl');
         const prefixResult = (await run(['import', 'prepare', originalWorkbook, ...scope], { flow: 'wechat-prefix', trace: phasePath })).value;
