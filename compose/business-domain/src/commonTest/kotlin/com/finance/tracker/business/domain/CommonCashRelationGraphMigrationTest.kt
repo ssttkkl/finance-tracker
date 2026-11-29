@@ -75,6 +75,18 @@ class CommonCashRelationGraphMigrationTest {
             rejected {graph.build(changedFacts,changedParts,listOf(edge))}
         }
     }
+    @Test fun dynamicRawStateKeepsConfirmedEndpointCheckBeforeOtherEdgeFailures() {
+        val (facts, parts) = rows("-100", "40")
+        var checks = 0
+        val rawState = object {
+            override fun equals(other: Any?): Boolean = other == "posted" && ++checks == 1
+            override fun hashCode(): Int = "posted".hashCode()
+        }
+        val changed = listOf(parts[0].copy(state = rawState), parts[1])
+        val relation = edge(1, "refund_offset", 1, 2).copy(secondaryRole = "wrong")
+        rejected("relation_endpoint_incomplete") { graph.build(facts, changed, listOf(relation)) }
+        assertEquals(2, checks)
+    }
     @Test fun refundExceedingExpenseByMinimumPrecisionIsRejected() {rejected {build(rows("-100","40","60.000000000000000001"),edge(1,"refund_offset",1,2),edge(2,"refund_offset",1,3))}}
     @Test fun refundCannotExceedComponentEvenWithParentCapacity() {
         rejected {graph.build(listOf(fact(1,"-100",aggregate=true),fact(2,"60")),listOf(component(11,1,"-50","consumption"),component(12,1,"-50","consumption",2),component(2,2,"60","refund")),listOf(edge(1,"refund_offset",11,2,1L to 2L)))}
