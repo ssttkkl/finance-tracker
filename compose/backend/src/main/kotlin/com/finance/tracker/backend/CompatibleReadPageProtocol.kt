@@ -196,8 +196,10 @@ internal fun boundedReadPageChunk(
             if (position.fragmentOffset >= bytes.size) throw ReadPageFailure()
             val end = position.fragmentOffset + minOf(bytes.size - position.fragmentOffset, remaining / 4 * 3)
             val base64 = Base64.getEncoder().encode(ByteBuffer.wrap(bytes, position.fragmentOffset, end - position.fragmentOffset))
-            val fragment = ReadPageFragment(bytes.size,
-                String(base64.array(), base64.arrayOffset() + base64.position(), base64.remaining(), Charsets.ISO_8859_1))
+            val encodedFragment = if (base64.hasArray())
+                String(base64.array(), base64.arrayOffset() + base64.position(), base64.remaining(), Charsets.ISO_8859_1)
+            else Charsets.ISO_8859_1.decode(base64).toString()
+            val fragment = ReadPageFragment(bytes.size, encodedFragment)
             return EncodedReadPageChunk(position, total, emptyList(), fragment,
                 if (end < bytes.size) position.copy(fragmentOffset = end) else next(position.offset + 1))
         }
