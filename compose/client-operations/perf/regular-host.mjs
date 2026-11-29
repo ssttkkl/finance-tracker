@@ -27,6 +27,9 @@ async function reservePort() {
 export async function startRegularHost() {
     const root = mkdtempSync(join(tmpdir(), 'ft-operations-perf-'));
     const databasePath = join(root, 'ledger_test.db');
+    const postgresFixture = process.env.FT_ORDINARY_TEST_PG;
+    const postgresSupport = postgresFixture && await import('./diagnosis/regular-postgres-fixture.mjs');
+    const postgresUrl = postgresSupport ? postgresSupport.postgresFixtureUrl(postgresFixture) : null;
     const artifacts = process.env.FT_PERF_ARTIFACTS;
     const logPath = join(artifacts ?? root, 'regular-backend.log');
     const backendPort = await reservePort();
@@ -37,7 +40,7 @@ export async function startRegularHost() {
             PORT: String(backendPort),
             FT_HOST: '127.0.0.1',
             FT_WEB_ORIGIN: 'http://127.0.0.1:5173',
-            FT_DATABASE_URL: `sqlite+pysqlite:///${databasePath}`,
+            FT_DATABASE_URL: postgresUrl ?? `sqlite+pysqlite:///${databasePath}`,
             FT_IMPORT_STAGING_BACKEND: 'memory',
             FT_IMPORT_STAGING_ALLOW_MEMORY: '1',
         },
@@ -96,8 +99,8 @@ export async function startRegularHost() {
             await sleep(100);
         }
         const port = await listen(proxy);
-        const sqlite = new DatabaseSync(databasePath);
-        sqlite.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=8000');
+        const sqlite = postgresUrl ? null : new DatabaseSync(databasePath);
+        sqlite?.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=8000');
         const master = randomBytes(32).toString('base64');
         let fixture;
         let sessionWorkspaceName;
@@ -124,10 +127,12 @@ export async function startRegularHost() {
             },
             seed(owner, initialWorkspace) {
                 if (fixture) throw new Error('Ordinary fixture was already seeded');
-                fixture = seed(sqlite, owner, initialWorkspace);
+                fixture = postgresUrl
+                    ? postgresSupport.seedPostgresFixture(postgresUrl, owner, initialWorkspace)
+                    : seed(sqlite, owner, initialWorkspace);
                 if (process.env.FT_PERF_ARTIFACTS) {
                     writeFileSync(join(process.env.FT_PERF_ARTIFACTS, 'ordinary-shared-fixture.json'), JSON.stringify({
-                        backend: 'Ktor with a fresh SQLite database',
+                        backend: postgresUrl ? 'Ktor with a dedicated PostgreSQL database' : 'Ktor with a fresh SQLite database',
                         workspaces: fixture.workspaces.length,
                         membersInPrimaryWorkspace: fixture.members.length + 1,
                         accountsInPrimaryWorkspace: fixture.accounts.length,
@@ -225,6 +230,7 @@ export async function startRegularHost() {
                 return Number(sqlite.prepare('SELECT revision FROM cash_category_states WHERE workspace_id=?').get(workspace)?.revision ?? 0);
             },
             ledgerRevision(workspace) {
+                if (postgresUrl) return postgresSupport.postgresLedgerRevision(postgresUrl, workspace);
                 return Number(sqlite.prepare('SELECT ledger_seq FROM workspaces WHERE id=?').get(workspace).ledger_seq);
             },
             categoryAssignmentCount(workspace, ids, category) {
@@ -271,7 +277,9 @@ export async function startRegularHost() {
                     throw error;
                 }
             },
-            count(kind, workspace) { return rowCount(sqlite, kind, workspace); },
+            count(kind, workspace) { return postgresUrl
+                    ? postgresSupport.postgresRowCount(postgresUrl, kind, workspace)
+                    : rowCount(sqlite, kind, workspace); },
             receiptId(workspace, key) {
                 return sqlite.prepare('SELECT id FROM cash_mutation_receipts WHERE workspace_id=? AND idempotency_key=?')
                     .get(workspace, key)?.id ?? null;
@@ -355,15 +363,23 @@ export async function startRegularHost() {
             },
             writeFixture(name, content) { writeFileSync(join(root, name), content); },
             async close() {
-                sqlite.close();
-                proxy.closeAllConnections();
-                await new Promise((done) => proxy.close(done));
-                if (backend.exitCode === null && backend.signalCode === null && backend.pid) {
-                    stoppingBackend = true;
-                    backend.kill();
-                    await once(backend, 'exit');
+                try {
+                    sqlite?.close();
+                    if (postgresUrl && fixture && artifacts) {
+                        const report = postgresSupport.postgresSeedEvidence(postgresUrl, fixture.workspaces.slice(0, 3), fixture.accounts[0]);
+                        const cache = postgresSupport.encryptedClientEvidence(join(root, 'state-owner', 'client.sqlite'));
+                        writeFileSync(join(artifacts, 'postgres-account-contract.json'), JSON.stringify({ ...report, cache }, null, 2) + '\n');
+                    }
+                } finally {
+                    proxy.closeAllConnections();
+                    await new Promise((done) => proxy.close(done));
+                    if (backend.exitCode === null && backend.signalCode === null && backend.pid) {
+                        stoppingBackend = true;
+                        backend.kill();
+                        await once(backend, 'exit');
+                    }
+                    if (process.env.FT_PERF_KEEP_TEST_DATA !== '1') rmSync(root, { recursive: true, force: true });
                 }
-                if (process.env.FT_PERF_KEEP_TEST_DATA !== '1') rmSync(root, { recursive: true, force: true });
             },
         };
     } catch (error) {

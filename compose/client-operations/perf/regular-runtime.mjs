@@ -23,10 +23,18 @@ export async function startClientWorker(sessionOrder, clientFixture) {
         return connectClient(await controllerCall('configuration'));
     }
 
+    const selected = process.env.FT_PERF_SELECT?.split(',');
+    if (process.env.FT_ORDINARY_TEST_PG) {
+        const diagnosticCases = ['session.workspace-switch', 'account.directory', 'account.selection',
+            'account.detail', 'account.balances', 'account.edit'];
+        if (selected?.join(',') !== diagnosticCases.join(',') ||
+            process.env.FT_PERF_DIAGNOSTIC !== '1' || process.env.FT_PERF_WARMUPS !== '0' || process.env.FT_PERF_SAMPLES !== '1') {
+            throw new Error('The ordinary PostgreSQL fixture adapter supports only its account contract smoke');
+        }
+    }
     const { startRegularHost } = await import('./regular-host.mjs');
     const host = await startRegularHost();
     try {
-        const selected = process.env.FT_PERF_SELECT?.split(',');
         const sessionCases = sessionOrder.filter((id) => !selected || selected.includes(id));
         const fixtureClient = connectClient(host.configuration());
         const runFixture = (...args) => clientFixture(fixtureClient, ...args);
