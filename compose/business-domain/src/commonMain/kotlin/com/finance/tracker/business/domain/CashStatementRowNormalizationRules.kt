@@ -1,6 +1,7 @@
 package com.finance.tracker.business.domain
 
 import com.finance.tracker.business.contracts.CashStatementDocument
+import com.finance.tracker.business.contracts.RawCashRow
 
 class StatementDocumentFailure(val code: String) : RuntimeException(code)
 
@@ -45,29 +46,50 @@ class CashStatementRowNormalizationRules<A>(
         observeNativeRow: ((Int, Map<String, Any?>) -> Unit)? = null): ParsedCashDocument {
         if (document.sourceType !in setOf("alipay", "wechat"))
             throw StatementDocumentFailure("statement_source_unsupported")
-        val rows = document.rows.map { row ->
-            val payload = row.payload
-            val transactionField = checkNotNull(cashPlatformSourceFields(document.sourceType)).transactionId
-            val transactionId = payload?.get(transactionField)?.let { text(it).trimPython() }
-            if (row.errorCode?.isNotEmpty() == true || payload == null) {
-                if (document.sourceType == "alipay") throw StatementDocumentFailure("statement_unreadable")
-                ParsedCashRow(row.position, null, errorCode = row.errorCode?.takeIf { it.isNotEmpty() } ?: "row_unreadable", disposition = "skipped")
-            } else {
-                try {
-                    if (!CashSourceScope.isValidPlatformTransactionId(transactionId))
-                        throw StatementDocumentFailure("statement_unreadable")
-                    normalizePlatformRow(document.sourceType, payload, row.position, observeNativeRow)
-                } catch (_: CashRecordRuleFailure) {
-                    ParsedCashRow(row.position, null, providerId = transactionId, errorCode = "row_unreadable", disposition = "skipped")
-                } catch (_: IllegalArgumentException) {
-                    ParsedCashRow(row.position, null, providerId = transactionId, errorCode = "row_unreadable", disposition = "skipped")
-                } catch (_: ArithmeticException) {
-                    ParsedCashRow(row.position, null, providerId = transactionId, errorCode = "row_unreadable", disposition = "skipped")
-                }
+        val rows = document.rows.map { normalizePlatformStatementRow(document.sourceType, it, observeNativeRow) }
+        return normalizedPlatformDocument(document, rows, rows.all(::canProvePlatformRow))
+    }
+
+    internal fun normalizeWechatInto(document: CashStatementDocument, consume: (ParsedCashRow) -> Unit): ParsedCashDocument {
+        require(document.sourceType == "wechat")
+        var usable = true
+        for (raw in document.rows) {
+            val row = normalizePlatformStatementRow(document.sourceType, raw, null)
+            usable = usable && canProvePlatformRow(row)
+            consume(row)
+        }
+        return normalizedPlatformDocument(document, emptyList(), usable)
+    }
+
+    private fun canProvePlatformRow(row: ParsedCashRow): Boolean =
+        row.issueCodes.isEmpty() && row.errorCode in setOf(null, "unpaid_closed", "failed_repay")
+
+    private fun normalizePlatformStatementRow(source: String, row: RawCashRow,
+        observeNativeRow: ((Int, Map<String, Any?>) -> Unit)?): ParsedCashRow {
+        val payload = row.payload
+        val transactionField = checkNotNull(cashPlatformSourceFields(source)).transactionId
+        val transactionId = payload?.get(transactionField)?.let { text(it).trimPython() }
+        return if (row.errorCode?.isNotEmpty() == true || payload == null) {
+            if (source == "alipay") throw StatementDocumentFailure("statement_unreadable")
+            ParsedCashRow(row.position, null, errorCode = row.errorCode?.takeIf { it.isNotEmpty() } ?: "row_unreadable", disposition = "skipped")
+        } else {
+            try {
+                if (!CashSourceScope.isValidPlatformTransactionId(transactionId))
+                    throw StatementDocumentFailure("statement_unreadable")
+                normalizePlatformRow(source, payload, row.position, observeNativeRow)
+            } catch (_: CashRecordRuleFailure) {
+                ParsedCashRow(row.position, null, providerId = transactionId, errorCode = "row_unreadable", disposition = "skipped")
+            } catch (_: IllegalArgumentException) {
+                ParsedCashRow(row.position, null, providerId = transactionId, errorCode = "row_unreadable", disposition = "skipped")
+            } catch (_: ArithmeticException) {
+                ParsedCashRow(row.position, null, providerId = transactionId, errorCode = "row_unreadable", disposition = "skipped")
             }
         }
-        val usable = rows.all { it.issueCodes.isEmpty() &&
-            it.errorCode in setOf(null, "unpaid_closed", "failed_repay") }
+    }
+
+    private fun normalizedPlatformDocument(
+        document: CashStatementDocument, rows: List<ParsedCashRow>, usable: Boolean,
+    ): ParsedCashDocument {
         val coverage = if (usable) document.coverage else document.coverage.copy(complete = false, evidence = "")
         return ParsedCashDocument(document.sourceType, document.tableKey, document.parserVersion + "+native-v1",
             rows, document.sourceAccountIdentifier, document.sourceAccountLabel, coverage,

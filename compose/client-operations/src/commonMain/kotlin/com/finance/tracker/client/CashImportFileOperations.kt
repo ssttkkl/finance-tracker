@@ -17,22 +17,29 @@ sealed interface CashImportFileCapture {
 }
 
 /** Interpret an already bounded file; the host owns file reads and any required remote transport. */
-fun captureCashImportFile(file: CashImportFileInput, retainKnownFailure: Boolean): CashImportFileCapture {
+fun captureCashImportFile(file: CashImportFileInput, retainKnownFailure: Boolean): CashImportFileCapture =
+    routeCashImportFile(file, retainKnownFailure, { CashImportFileCapture.Prepared(it) }, { CashImportFileCapture.RequiresRemoteParser(it) }) { format ->
+        CashImportFileCapture.Prepared(completeCashImportFile(file, parseCashStatementLocally(format, file.bytes, file.source?.replace('-', '_'))))
+    }
+
+internal inline fun <T> routeCashImportFile(
+    file: CashImportFileInput, retainKnownFailure: Boolean, captured: (StoredCashImportFile) -> T,
+    remote: (CashStatementFormat) -> T, local: (CashStatementFormat) -> T,
+): T {
     if (!validCashImportFileRef(file.ref) || file.name.any { it in "\r\n\u0000" } ||
         file.source?.matches(Regex("[a-z][a-z0-9_-]{0,63}")) == false)
         throw ClientOperationFailure("import_payload_invalid")
     if (file.bytes.size > CASH_STATEMENT_MAX_BYTES) throw ClientOperationFailure("import_file_too_large")
-    return try {
+    val remoteFormat = try {
         when (val format = cashStatementFormat(file.bytes, file.source)) {
-            CashStatementFormat.PDF, CashStatementFormat.XLS -> CashImportFileCapture.RequiresRemoteParser(format)
-            else -> CashImportFileCapture.Prepared(completeCashImportFile(file,
-                parseCashStatementLocally(format, file.bytes, file.source?.replace('-', '_'))))
+            CashStatementFormat.PDF, CashStatementFormat.XLS -> format
+            else -> return local(format)
         }
     } catch (failure: StatementDocumentFailure) {
-        val captured = retainCashImportFileFailure(file, retainKnownFailure, failure.code)
-        if (captured == null) throw failure
-        CashImportFileCapture.Prepared(captured)
+        val fileCapture = retainCashImportFileFailure(file, retainKnownFailure, failure.code) ?: throw failure
+        return captured(fileCapture)
     }
+    return remote(remoteFormat)
 }
 
 fun completeCashImportFile(file: CashImportFileInput, document: ParsedCashDocument): StoredCashImportFile =

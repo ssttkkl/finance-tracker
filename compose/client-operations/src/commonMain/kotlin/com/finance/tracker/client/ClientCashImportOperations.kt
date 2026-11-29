@@ -28,7 +28,11 @@ import com.finance.tracker.business.domain.CashStatementFormat
 import com.finance.tracker.business.domain.LocalCashImportReview
 import com.finance.tracker.business.domain.ParsedCashDocument
 import com.finance.tracker.business.domain.StatementDocumentFailure
+import com.finance.tracker.business.domain.captureWechatWorkbookParts
 import com.finance.tracker.business.domain.decodeStoredCashImportFile
+import com.finance.tracker.business.domain.normalizeLocalCashStatement
+import com.finance.tracker.business.domain.parseCashStatementLocally
+import com.finance.tracker.business.domain.readLocalCashXlsxDocument
 import com.finance.tracker.business.domain.toParsedImportFile
 import com.finance.tracker.business.domain.LocalCashImportPreparation
 import com.finance.tracker.business.domain.ParsedImportFile
@@ -53,7 +57,18 @@ class CashImportFileSource(val ref: String, val name: String, val read: suspend 
 @Serializable
 data class ClientCashImportFileRef(val ref: String, val storageId: String)
 
-class ClientCapturedCashImportFile(val storageId: String, val payload: String)
+class ClientCapturedCashImportFile private constructor(
+    val storageId: String, private val text: String?, val segments: List<String>?,
+) {
+    constructor(storageId: String, payload: String) : this(storageId, payload, null)
+
+    internal constructor(storageId: String, segments: List<String>) : this(storageId, null, segments)
+
+    val payload: String get() = text ?: checkNotNull(segments).joinToString("")
+}
+
+/** The store can persist a replayable sequence of V1 text segments within compareAndSave. */
+interface ClientSegmentedCashImportStore : ClientCashImportStore
 
 fun interface ClientStatementParser {
     suspend fun parse(ledger: ClientLedgerRead, format: CashStatementFormat, file: CashImportFileInput): ParsedCashDocument
@@ -229,7 +244,7 @@ class ClientCashImportOperations(
                 failures += CashImportPreparedFile(source.ref, source.name, "failed", failure.code)
                 continue
             }
-            val file = capturePayload(captured)
+            val file = captured(nextId())
             val selection = changeCashImportFiles(batch.files, source.ref, CashImportFileEdit.ADD,
                 ClientCashImportFileRef(source.ref, file.storageId), ClientCashImportFileRef::ref)
             val next = invalidateFileReview(batch, selection.selected, null)
@@ -246,7 +261,7 @@ class ClientCashImportOperations(
         val batch = batch(ledger, batchId)
         requireEditable(batch, revision)
         val old = batch.files.singleOrNull { it.ref == source.ref } ?: throw ClientOperationFailure("file_not_found", 404)
-        val file = capturePayload(capture(ledger, source.read().also { check(it.ref == old.ref) }))
+        val file = capture(ledger, source.read().also { check(it.ref == old.ref) })(nextId())
         val selection = changeCashImportFiles(batch.files, old.ref, CashImportFileEdit.REPLACE,
             ClientCashImportFileRef(old.ref, file.storageId), ClientCashImportFileRef::ref)
         val next = invalidateFileReview(batch, selection.selected, old.ref)
@@ -274,8 +289,8 @@ class ClientCashImportOperations(
             review = retained?.encode(), reviewed = null)
     }
 
-    private fun capturePayload(file: StoredCashImportFile): ClientCapturedCashImportFile =
-        ClientCapturedCashImportFile(nextId(), clientJson.encodeToString(StoredCashImportFile.serializer(), file))
+    private fun capturePayload(file: StoredCashImportFile): (String) -> ClientCapturedCashImportFile =
+        { id -> ClientCapturedCashImportFile(id, clientJson.encodeToString(StoredCashImportFile.serializer(), file)) }
 
     internal suspend fun editable(workspace: String?, id: String, revision: Long): EditableImportBatch {
         val ledger = session.ledger(workspace)
@@ -768,21 +783,27 @@ class ClientCashImportOperations(
     private fun result(batch: ClientCashImportBatch): CashImportResultContent? =
         batch.result?.let(CashImportResultContent::decode)
 
-    private suspend fun capture(ledger: ClientLedgerRead, source: CashImportFileInput): StoredCashImportFile {
+    private suspend fun capture(ledger: ClientLedgerRead, source: CashImportFileInput): (String) -> ClientCapturedCashImportFile {
         val file = CashImportFileInput(source.ref, source.name, source.modifiedAtMillis, source.bytes.copyOf(),
             source.source?.replace('-', '_'), source.password, source.mediaType)
-        return when (val result = captureCashImportFile(file, retainKnownFailure = true)) {
-            is CashImportFileCapture.Prepared -> result.file
-            is CashImportFileCapture.RequiresRemoteParser -> {
-                if (ledger.offline) throw ClientOperationFailure("online_required")
-                try {
-                    completeCashImportFile(file, remoteParser.parse(ledger, result.format, file))
-                } catch (failure: StatementDocumentFailure) {
-                    retainCashImportFileFailure(file, true, failure.code) ?: throw failure
-                } catch (failure: ClientOperationFailure) {
-                    retainCashImportFileFailure(file, true, failure.code, failure.status ?: 0) ?: throw failure
-                }
+        return routeCashImportFile(file, true, ::capturePayload, remote = { format ->
+            if (ledger.offline) throw ClientOperationFailure("online_required")
+            val captured = try {
+                completeCashImportFile(file, remoteParser.parse(ledger, format, file))
+            } catch (failure: StatementDocumentFailure) {
+                retainCashImportFileFailure(file, true, failure.code) ?: throw failure
+            } catch (failure: ClientOperationFailure) {
+                retainCashImportFileFailure(file, true, failure.code, failure.status ?: 0) ?: throw failure
             }
+            capturePayload(captured)
+        }) { format ->
+            if (format == CashStatementFormat.XLSX && store is ClientSegmentedCashImportStore) {
+                val document = readLocalCashXlsxDocument(file.bytes, file.source)
+                val parts = captureWechatWorkbookParts(file.ref, file.name, file.mediaType, file.modifiedAtMillis,
+                    file.source, file.bytes, document)
+                if (parts != null) { id -> ClientCapturedCashImportFile(id, parts) }
+                else capturePayload(completeCashImportFile(file, normalizeLocalCashStatement(document)))
+            } else capturePayload(completeCashImportFile(file, parseCashStatementLocally(format, file.bytes, file.source)))
         }
     }
 

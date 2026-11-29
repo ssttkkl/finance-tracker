@@ -2537,6 +2537,7 @@
         "ClientAccountRequest.method.<get-method>|<get-method>(){}",
         "ClientAccountRequest.path.<get-path>|<get-path>(){}",
         "ClientCapturedCashImportFile.payload.<get-payload>|<get-payload>(){}",
+        "ClientCapturedCashImportFile.segments.<get-segments>|<get-segments>(){}",
         "ClientCapturedCashImportFile.storageId.<get-storageId>|<get-storageId>(){}",
         "ClientCashImportBatch.attempt.<get-attempt>|<get-attempt>(){}",
         "ClientCashImportBatch.component10|component10(){}",

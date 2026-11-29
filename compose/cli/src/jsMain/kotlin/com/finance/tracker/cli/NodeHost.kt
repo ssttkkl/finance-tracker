@@ -4,11 +4,11 @@ import com.finance.tracker.client.CashLedgerCalendar
 import com.finance.tracker.client.CashImportFileInput
 import com.finance.tracker.client.CashImportFileSource
 import com.finance.tracker.client.ClientCapturedCashImportFile
+import com.finance.tracker.client.ClientSegmentedCashImportStore
 import com.finance.tracker.client.ClientCashImportBatch
 import com.finance.tracker.client.ClientCashImportListing
 import com.finance.tracker.client.ClientCashImportOperations
 import com.finance.tracker.client.ClientCashImportReviewedCommand
-import com.finance.tracker.client.ClientCashImportStore
 import com.finance.tracker.client.ClientCashImportDisplayPublication
 import com.finance.tracker.client.ClientCashImportDisplayStore
 import com.finance.tracker.client.CashImportReviewView
@@ -297,7 +297,7 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
     }
 private const val largeImportRequestLength = 1024 * 1024
 
-private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
+private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientSegmentedCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
     private var observedLedger: ObservedLedger? = null
     private var observedBatch: ObservedBatch? = null
     private var savedArchive: Pair<String, String>? = null
@@ -1027,7 +1027,16 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         if (current != previous) return false
         if (current?.submission == null && batch.submission != null && hasPendingImportAccountCommand(session, workspaceId, batch.id))
             throw ClientOperationFailure("account_result_unknown", commitState = "unknown")
-        file?.let { database.write("$prefix.file.${it.storageId}", it.payload) }
+        file?.let {
+            val slot = "$prefix.file.${it.storageId}"
+            val segments = it.segments
+            if (segments == null) database.write(slot, it.payload)
+            else database.writeGeneratedState(slot) {
+                var index = 0
+                val next: () -> String? = { segments.getOrNull(index++) }
+                next
+            }
+        }
         writeImportBatch(prefix, batch)
         val oldDisplay = reviewDisplaySlot(prefix)
         database.remove(oldDisplay)

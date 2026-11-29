@@ -1,5 +1,7 @@
 package com.finance.tracker.business.domain
 
+import com.finance.tracker.business.contracts.CashStatementDocument
+import com.finance.tracker.business.contracts.NormalizedCashRowDto
 import com.finance.tracker.business.contracts.StoredCashImportFile
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -29,6 +31,62 @@ fun captureCashStatement(fileRef: String, filename: String, mediaType: String?, 
     return StoredCashImportFile(2, fileRef, filename, mediaType, lastModified, source, bytes.size.toLong(), digest,
         null, null, if (failure in localCashImportPasswordCodes) "needs_password" else "failed", failure)
 }
+
+/** Return the original compact V1 text in closed JSON token spans for a validated WeChat workbook. */
+fun captureWechatWorkbookParts(
+    fileRef: String, filename: String, mediaType: String?, lastModified: Long?, source: String?,
+    bytes: ByteArray, document: CashStatementDocument,
+): List<String>? {
+    if (document.sourceType != "wechat" || bytes.size > 4 * 1024 * 1024) return null
+    val groups = mutableListOf<String>()
+    var group = StringBuilder()
+    var chars = 0
+    var hasRows = false
+    var fallback = false
+    val header = localCashStatementRules.normalizeWechatInto(document) { row ->
+        if (!fallback) {
+            val text = try {
+                storedCaptureJson.encodeToString(NormalizedCashRowDto.serializer(), normalizedCashRowWire(row) { storedCashValue(it).jsonObject })
+            } catch (_: InvalidCashValue) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            if (text == null || text.length >= 64 * 1024 || chars + text.length + 1 > 4 * 1024 * 1024) {
+                // The legacy path orders conversion and serialization errors after all rows were normalized.
+                fallback = true
+                groups.clear()
+                group.clear()
+            } else {
+                if (group.length + text.length + 1 > 64 * 1024) {
+                    groups += group.toString()
+                    group = StringBuilder()
+                }
+                if (hasRows) group.append(',')
+                group.append(text)
+                chars += text.length + 1
+                hasRows = true
+            }
+        }
+    }
+    if (fallback) return null
+    if (group.isNotEmpty()) groups += group.toString()
+    val envelope = storedCaptureJson.encodeToString(StoredCashImportFile.serializer(),
+        captureCashStatement(fileRef, filename, mediaType, lastModified, source, bytes, header))
+    val rows = "\"rows\":["
+    val documentStart = envelope.indexOf("\"document\":{\"source_type\":\"wechat\",")
+    val start = envelope.indexOf(rows)
+    if (documentStart < 0 || start <= documentStart || start != envelope.lastIndexOf(rows)) return null
+    val after = start + rows.length
+    if (envelope.getOrNull(after) != ']') return null
+    return buildList(groups.size + 2) {
+        add(envelope.substring(0, after))
+        addAll(groups)
+        add(envelope.substring(after))
+    }
+}
+
+private val storedCaptureJson = Json { encodeDefaults = true }
 
 /** Existing JSON tokens already passed their transport boundary; do not interpret them as Double. */
 private fun storedCashValue(value: Any?): JsonElement = when (value) {

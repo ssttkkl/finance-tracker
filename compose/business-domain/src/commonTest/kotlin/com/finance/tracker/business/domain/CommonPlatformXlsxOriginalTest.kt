@@ -1,9 +1,66 @@
 package com.finance.tracker.business.domain
 
+import com.finance.tracker.business.contracts.RawCashRow
+import com.finance.tracker.business.contracts.StoredCashImportFile
+import kotlin.io.encoding.Base64
 import kotlin.test.*
 import kotlinx.serialization.json.*
 
 class CommonPlatformXlsxOriginalTest {
+    private val compact = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+
+    private fun originalWechatFixture(): ByteArray {
+        val case = Json.parseToJsonElement(PlatformXlsxOriginalVectors.json).jsonArray.map { it.jsonObject }.first {
+            it.getValue("ok").jsonPrimitive.boolean && it.getValue("source").jsonPrimitive.content == "wechat" &&
+                it.getValue("document").jsonObject.getValue("rows").jsonArray.any { row ->
+                    row.jsonObject["payload"] != null && row.jsonObject["payload"] != JsonNull
+                }
+        }
+        return Base64.decode(case.getValue("content").jsonPrimitive.content)
+    }
+
+    @Test fun wechatRowSegmentsKeepOriginalCaptureAndCoverage() {
+        val bytes = originalWechatFixture()
+        val raw = readLocalCashXlsxDocument(bytes)
+        val last = raw.rows.last()
+        val repeated = List(160) { index -> last.copy(position = last.position + index) }
+        val documents = listOf(raw, raw.copy(rows = emptyList(), observedCount = 0),
+            raw.copy(rows = raw.rows + RawCashRow(last.position + 1, null, "row_shape_invalid")),
+            raw.copy(rows = repeated, observedCount = repeated.size))
+        for (document in documents) {
+            val filename = "rows[]-\"rows\":[]-𐐀.xlsx"
+            val expected = compact.encodeToString(StoredCashImportFile.serializer(),
+                captureCashStatement("fixed", filename, null, 9L, null, bytes, normalizeLocalCashStatement(document)))
+            val parts = assertNotNull(captureWechatWorkbookParts("fixed", filename, null, 9L, null, bytes, document))
+            if (document.rows.size == repeated.size) {
+                assertTrue(parts.size > 3)
+                assertTrue(parts.drop(1).dropLast(1).all { it.length <= 64 * 1024 })
+            }
+            assertEquals(expected, parts.joinToString(""))
+            assertContentEquals(expected.encodeToByteArray(), parts.flatMap { it.encodeToByteArray().asIterable() }.toByteArray())
+            assertEquals(compact.decodeFromString<StoredCashImportFile>(expected), decodeStoredCashImportFile(parts.joinToString("")))
+        }
+    }
+
+    @Test fun oversizedFirstRowKeepsLaterProviderFailure() {
+        val bytes = originalWechatFixture()
+        val raw = readLocalCashXlsxDocument(bytes)
+        val row = raw.rows.first { it.payload != null }
+        val payload = checkNotNull(row.payload)
+        val wide = row.copy(payload = payload + ("商品" to "x".repeat(65_536)))
+        assertNull(captureWechatWorkbookParts("fixed", "statement.xlsx", null, null, null, ByteArray(4 * 1024 * 1024 + 1), raw))
+        val wideDocument = raw.copy(rows = listOf(wide))
+        assertNull(captureWechatWorkbookParts("fixed", "statement.xlsx", null, null, null, bytes, wideDocument))
+        val invalid = wideDocument.copy(rows = wideDocument.rows + row.copy(position = wide.position + 1,
+            payload = payload + ("交易单号" to "/")))
+        val expected = assertFailsWith<StatementDocumentFailure> { normalizeLocalCashStatement(invalid) }
+        val actual = assertFailsWith<StatementDocumentFailure> {
+            captureWechatWorkbookParts("fixed", "statement.xlsx", null, null, null, bytes, invalid)
+        }
+        assertEquals("statement_unreadable", expected.code)
+        assertEquals(expected.code, actual.code)
+    }
+
     @Test fun supportedWorkbooksDetectTheirSourceWithoutAHint() {
         val cases = Json.parseToJsonElement(PlatformXlsxOriginalVectors.json).jsonArray
             .map { it.jsonObject }.filter { it.getValue("ok").jsonPrimitive.boolean }
