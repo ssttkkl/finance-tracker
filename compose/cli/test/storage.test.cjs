@@ -445,3 +445,48 @@ test('a cash write set is uploaded in bounded chunks with unchanged UTF-8 and ke
         await new Promise(resolve => server.close(resolve));
     }
 });
+
+test('review publication rolls back prior batch and every replaced display block together', async () => {
+    const { openStore } = await import('../npm/lib/host.mjs');
+    const root = mkdtempSync(join(tmpdir(), 'ft-review-publication-'));
+    const previousRoot = process.env.FT_CLI_STATE_DIR;
+    const previousKey = process.env.FT_CLI_STORAGE_KEY;
+    try {
+        process.env.FT_CLI_STATE_DIR = root;
+        process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 3).toString('base64');
+        const server = 'https://review-publication.test';
+        let store = openStore(server, true);
+        store.write('batch', 'original');
+        store.write('file', 'captured source');
+        store.write('block-0', 'old display');
+        store.checkpoint();
+
+        const slots = ['batch', 'file', 'block-0'];
+        const original = store.reviewCiphertextDigest(slots);
+        assert.notEqual(store.reviewCiphertextDigest([...slots].reverse()), original);
+
+        store.beginReviewPublication();
+        store.write('batch', 'new batch');
+        store.remove('block-0');
+        store.write('block-1', 'partial replacement');
+        assert.throws(() => store.reviewCiphertextDigest(slots), /ciphertext/);
+        store.rollbackReviewPublication();
+        store.close(true);
+
+        process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 3).toString('base64');
+        store = openStore(server, false);
+        assert.equal(store.reviewCiphertextDigest(slots), original);
+        assert.equal(store.read('batch'), 'original');
+        assert.equal(store.read('block-0'), 'old display');
+        assert.equal(store.read('block-1'), null);
+        store.write('file', 'replacement');
+        assert.notEqual(store.reviewCiphertextDigest(slots), original);
+        store.close(false);
+    } finally {
+        if (previousRoot === undefined) delete process.env.FT_CLI_STATE_DIR;
+        else process.env.FT_CLI_STATE_DIR = previousRoot;
+        if (previousKey === undefined) delete process.env.FT_CLI_STORAGE_KEY;
+        else process.env.FT_CLI_STORAGE_KEY = previousKey;
+        rmSync(root, { recursive: true, force: true });
+    }
+});

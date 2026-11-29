@@ -9,6 +9,9 @@ import com.finance.tracker.client.ClientCashImportListing
 import com.finance.tracker.client.ClientCashImportOperations
 import com.finance.tracker.client.ClientCashImportReviewedCommand
 import com.finance.tracker.client.ClientCashImportStore
+import com.finance.tracker.client.ClientCashImportDisplayPublication
+import com.finance.tracker.client.ClientCashImportDisplayStore
+import com.finance.tracker.client.CashImportReviewView
 import com.finance.tracker.client.ClientImportAccountOperations
 import com.finance.tracker.client.ClientCashCommandStore
 import com.finance.tracker.client.ClientCashWriteOperations
@@ -51,12 +54,12 @@ import com.finance.tracker.client.ClientStoredLedger
 import com.finance.tracker.client.ClientStoredSession
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlin.time.Instant
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
 import kotlin.js.Date
 import kotlin.js.Promise
-import kotlin.time.Instant
 
 @JsModule("./host.mjs")
 private external object NodeHost {
@@ -258,7 +261,7 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
     }
 private const val largeImportRequestLength = 1024 * 1024
 
-private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore {
+private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
     private var observedLedger: ObservedLedger? = null
     private var observedBatch: ObservedBatch? = null
     private var savedArchive: Pair<String, String>? = null
@@ -266,10 +269,18 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     private var checkpointedConfirmation: SavedConfirmation? = null
     private var reviewRead: ReviewRead? = null
     private var reviewWorkspace: dynamic = null
+    private var stagedReviewDisplay = false
 
     private data class SavedConfirmation(val key: String, val stamp: String, val batch: ClientCashImportBatch)
 
     private data class ReviewRead(val ledgerSlot: String, val ledgerStamp: String?, val batchSlot: String, val batchStamp: String?)
+
+    @Serializable
+    private data class StoredReviewDisplayIndex(
+        val planId: String, val ledgerSeq: String, val rules: String, val evaluatedAt: String,
+        val batchStamp: String, val fileIds: List<String>, val batchDigest: String, val fileDigest: String,
+        val blocks: Int, val blockDigest: String, val index: String,
+    )
 
     private data class ObservedLedger(
         val slot: String, val stamp: String, val state: dynamic, val ledger: dynamic, val generation: String?,
@@ -549,6 +560,122 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         return observeBatch(key, batch.copy(reviewed = review.command), stateStamp(reviewedSlot))
     }
 
+    private fun reviewDisplaySlot(batch: String): String = "$batch.file.display-v1"
+
+    private fun readReviewDisplayIndex(batch: String): StoredReviewDisplayIndex? {
+        val saved = read<StoredReviewDisplayIndex>(reviewDisplaySlot(batch)) ?: return null
+        return saved.takeIf { stateStamp(batch) == it.batchStamp }
+    }
+
+    private fun reviewDependencies(batch: String, files: List<String>): List<String> =
+        files.map { "$batch.file.$it" }
+
+    private fun reviewDigest(slots: List<String>, label: String): String =
+        readLocalState { database.reviewCiphertextDigest(slots.toTypedArray(), label) as String }
+
+    private fun displaySlots(root: String, count: Int): List<String> = List(count) { "$root.block.$it" }
+
+    override suspend fun readReviewedDisplay(
+        session: ClientStoredSession, workspaceId: String, batchId: String, remoteLedgerSeq: String?,
+    ): CashImportReviewView? {
+        val ledgerSlot = slot(session, workspaceId)
+        val batch = "$ledgerSlot.import.$batchId"
+        val saved = readReviewDisplayIndex(batch) ?: return null
+        if (saved.rules != CASH_RULES_VERSION || remoteLedgerSeq != null && saved.ledgerSeq != remoteLedgerSeq) return null
+
+        val manifest = ledgerManifest(ledgerSlot, workspaceId)
+        if (manifest != null) {
+            if (manifest.ledgerSeq != saved.ledgerSeq || manifest.rules != saved.rules) return null
+            readLocalState { database.verifyLedgerSnapshot(ledgerSlot, manifest) }
+        } else {
+            val legacy = ledgerState(session, workspaceId).ledger?.snapshot ?: return null
+            if (legacy.ledgerSeq != saved.ledgerSeq || legacy.rulesVersion != saved.rules) return null
+        }
+        val root = reviewDisplaySlot(batch)
+        return readLocalState {
+            val captured = reviewDependencies(batch, saved.fileIds)
+            check(reviewDigest(listOf(batch), "review_display_batch_verified") == saved.batchDigest)
+            check(reviewDigest(captured, "review_display_files_verified") == saved.fileDigest)
+            check(saved.blocks in 0..100_000)
+            check(reviewDigest(displaySlots(root, saved.blocks), "review_display_blocks_verified") == saved.blockDigest)
+            traceCashPhase("review_display_hit")
+            CashImportReviewView.open(saved.planId, saved.index) { block ->
+                check(block in 0 until saved.blocks)
+                checkNotNull(database.read("$root.block.$block") as String?)
+            }
+        }
+    }
+
+    override fun beginReviewDisplay(
+        session: ClientStoredSession, workspaceId: String, batch: ClientCashImportBatch, ledgerSeq: String,
+    ): ClientCashImportDisplayPublication {
+        val original = batch
+        val batchSlot = "${slot(session, workspaceId)}.import.${batch.id}"
+        val root = reviewDisplaySlot(batchSlot)
+        val saved = readReviewDisplayIndex(batchSlot)
+        val previousTime = saved?.takeIf {
+            it.planId == batch.planId && it.ledgerSeq == ledgerSeq && it.rules == CASH_RULES_VERSION
+        }?.evaluatedAt
+        return object : ClientCashImportDisplayPublication {
+            override val previousEvaluation = previousTime?.let(Instant::parse)
+
+            private var staged: () -> Unit = {}
+            private var temporary: dynamic = null
+            private var count = 0
+            private var index = ""
+            private val files = batch.files.map { it.storageId }
+            private val dependencies = reviewDependencies(batchSlot, files)
+            private val captureDigest = reviewDigest(dependencies, "review_display_sources_captured")
+
+            override fun stage(view: CashImportReviewView, workspace: CashImportReviewWorkspace?) {
+                if (workspace == null) {
+                    val workset = database.openImportWorkset(batchSlot)
+                    temporary = workset
+                    index = view.writeBlocks { text -> workset.write(count++, text) }
+                    staged = { for (block in 0 until count) database.write("$root.block.$block", workset.read(block)) }
+                } else {
+                    val blocks = mutableListOf<Int>()
+                    index = view.writeBlocks { text -> blocks += workspace.write(text) }
+                    count = blocks.size
+                    stagedReviewDisplay = true
+                    staged = { for ((block, temp) in blocks.withIndex()) database.write("$root.block.$block", workspace.read(temp)) }
+                }
+            }
+
+            override suspend fun publish(update: ClientCashImportBatch?, evaluatedAt: Instant): Boolean {
+                val batch = update ?: original
+                database.beginReviewPublication()
+                var complete = false
+                try {
+                    if (reviewDigest(dependencies, "review_display_sources_rechecked") != captureDigest) return false
+                    if (update == null) {
+                        if (!sameState(session, session()) || readPreviewBatch(batchSlot, original.id) != original.copy(reviewed = null))
+                            return false
+                        database.removeByPrefix("$root.block.")
+                    } else if (!compareAndSave(session, workspaceId, original, update, null, emptyList())) return false
+                    staged()
+                    val stamp = checkNotNull(stateStamp(batchSlot))
+                    val batchDigest = reviewDigest(listOf(batchSlot), "review_display_batch_written")
+                    val blockDigest = reviewDigest(displaySlots(root, count), "review_display_blocks_written")
+                    database.write(root, Json.encodeToString(StoredReviewDisplayIndex(
+                        checkNotNull(batch.planId), checkNotNull(batch.ledgerSeq), CASH_RULES_VERSION, evaluatedAt.toString(),
+                        stamp, files, batchDigest, captureDigest, count, blockDigest, index,
+                    )))
+                    complete = true
+                    return true
+                } finally {
+                    if (complete) database.finishReviewPublication() else database.rollbackReviewPublication()
+                    temporary?.close()
+                    if (stagedReviewDisplay) {
+                        reviewWorkspace.close()
+                        reviewWorkspace = null
+                        stagedReviewDisplay = false
+                    }
+                }
+            }
+        }
+    }
+
     private fun observeBatch(key: String, batch: ClientCashImportBatch, reviewedStamp: String? = null): ClientCashImportBatch {
         observedBatch = ObservedBatch(key, stateStamp(key), reviewedStamp, weakReference(batch))
         return batch
@@ -624,6 +751,9 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             throw ClientOperationFailure("account_result_unknown", commitState = "unknown")
         file?.let { database.write("$prefix.file.${it.storageId}", it.payload) }
         writeImportBatch(prefix, batch)
+        val oldDisplay = reviewDisplaySlot(prefix)
+        database.remove(oldDisplay)
+        database.removeByPrefix("$oldDisplay.block.")
         val reviewed = batch.reviewed
         if (reviewed == null) database.remove("$prefix.file.reviewed")
         else if (reviewed != current?.reviewed || batch.planId != current.planId || batch.revision != current.revision ||
@@ -673,8 +803,10 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     override fun finishReviewWorkspace() {
         val previous = checkNotNull(reviewRead)
         reviewRead = null
-        reviewWorkspace.close()
-        reviewWorkspace = null
+        if (!stagedReviewDisplay) {
+            reviewWorkspace.close()
+            reviewWorkspace = null
+        }
         database.resumeImportWrite()
         if (ledgerStamp(previous.ledgerSlot) != previous.ledgerStamp || stateStamp(previous.batchSlot) != previous.batchStamp)
             throw ClientOperationFailure("plan_changed", 409, commitState = "not_committed")

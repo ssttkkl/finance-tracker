@@ -47,6 +47,28 @@ class LocalCashImportPlanReader(plan: JsonObject, stored: Boolean, private val m
         return wire(rules.publicDetail(rules.resolveDetail(plan, detail)) + ("preview_item_id" to itemId)).jsonObject
     }
 
+    fun visitReviewItems(visit: (item: JsonObject, detail: JsonObject?) -> Unit) {
+        val items = plan["items"] as? List<*> ?: throw CashImportPlanError("plan_build_failed")
+        val details = plan["item_details"] as? Map<*, *> ?: throw CashImportPlanError("plan_build_failed")
+        val operations = rules.operationIndex(plan)
+        for (item in items) {
+            val rendered = wire(rules.publicItem(item)).jsonObject
+            val id = rendered.getValue("preview_item_id").jsonPrimitive.content
+            val detail = details[id]?.let {
+                wire(rules.publicDetail(rules.resolveDetail(plan, it, operations)) + ("preview_item_id" to id)).jsonObject
+            }
+            visit(rendered, detail)
+        }
+    }
+
+    fun visitReviewProcessing(visit: (JsonObject) -> Unit) {
+        val processing = plan["processing_details"] as? List<*> ?: return
+        for (index in processing.indices step 32) {
+            for (item in rules.processing(processing.subList(index, minOf(index + 32, processing.size))))
+                visit(wire(item).jsonObject)
+        }
+    }
+
     private fun decode(value: JsonElement): Any? = when (value) {
         JsonNull -> null
         is JsonObject -> value.mapValues { (_, item) -> decode(item) }

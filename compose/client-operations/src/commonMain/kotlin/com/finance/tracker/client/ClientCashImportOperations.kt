@@ -6,12 +6,16 @@ import com.finance.tracker.business.contracts.CashImportConfirmationStatus
 import com.finance.tracker.business.contracts.CashImportPreviewInput
 import com.finance.tracker.business.contracts.CashImportPlanDto
 import com.finance.tracker.business.contracts.CashImportSessionDto
+import com.finance.tracker.business.contracts.CashPlanItemDetailDto
+import com.finance.tracker.business.contracts.CashPlanItemPageDto
+import com.finance.tracker.business.contracts.CashPlanProcessingPageDto
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.contracts.StoredCashImportSubmission
 import com.finance.tracker.business.domain.buildLocalCashImportBusinessPlan
 import com.finance.tracker.business.domain.freezeLocalCashImportPreviewPlan
 import com.finance.tracker.business.domain.identifyCashImportPreview
 import kotlin.time.Clock
+import kotlin.time.Instant
 import com.finance.tracker.business.domain.CashImportResultContent
 import com.finance.tracker.business.domain.CashImportPlanError
 import com.finance.tracker.business.domain.CashImportReviewWorkspace
@@ -80,6 +84,24 @@ interface ClientCashImportStore {
     suspend fun compareAndDelete(session: ClientStoredSession, workspaceId: String, previous: ClientCashImportBatch): Boolean
     /** Commit the stored operation before the first business HTTP request. */
     suspend fun checkpoint()
+}
+
+interface ClientCashImportDisplayStore {
+    suspend fun readReviewedDisplay(
+        session: ClientStoredSession, workspaceId: String, batchId: String, remoteLedgerSeq: String?,
+    ): CashImportReviewView?
+
+    fun beginReviewDisplay(
+        session: ClientStoredSession, workspaceId: String, batch: ClientCashImportBatch, ledgerSeq: String,
+    ): ClientCashImportDisplayPublication
+}
+
+interface ClientCashImportDisplayPublication {
+    val previousEvaluation: Instant?
+
+    fun stage(view: CashImportReviewView, workspace: CashImportReviewWorkspace?)
+
+    suspend fun publish(update: ClientCashImportBatch?, evaluatedAt: Instant): Boolean
 }
 
 data class ClientCashImportCancellation(
@@ -280,7 +302,7 @@ class ClientCashImportOperations(
         requireEditable(batch, revision)
         val retained = choices(batch)
         val mappings = (retained.accountSelections + choices).associateBy { it.sourceAccountRef }.values.toList()
-        return review(ledger, batch, timezone, retained.copy(accountSelections = mappings))
+        return review(ledger, batch, timezone, retained.copy(accountSelections = mappings), captureDisplay = true)
     }
 
     private fun requireEditable(batch: ClientCashImportBatch, revision: Long) {
@@ -324,7 +346,7 @@ class ClientCashImportOperations(
         updatedChoices: CashImportPreviewInput? = null,
     ): CashImportReviewOperations.Review {
         val ledger = session.ledger(workspaceId)
-        return review(ledger, batch(ledger, batchId), timezone, updatedChoices)
+        return review(ledger, batch(ledger, batchId), timezone, updatedChoices, captureDisplay = true)
     }
 
     /** Convert a workspace-backed review into its terminal output while all blocks are available. */
@@ -333,7 +355,7 @@ class ClientCashImportOperations(
         render: (String, CashImportPlanDto, String) -> T,
     ): T {
         val ledger = session.ledger(workspaceId)
-        return reviewWithinWorkspace(ledger, batch(ledger, batchId), timezone, updatedChoices, true) {
+        return reviewWithinWorkspace(ledger, batch(ledger, batchId), timezone, updatedChoices, true, captureDisplay = true) {
             render(it.workspaceId, it.plan, it.calculation.request.baseLedgerSeq)
         }
     }
@@ -366,15 +388,41 @@ class ClientCashImportOperations(
         return CashImportReviewView(reader)
     }
 
+    suspend fun reviewItems(workspaceId: String?, batchId: String, timezone: String, cursor: String?,
+        limit: Int, status: String): CashPlanItemPageDto =
+        readReview(workspaceId, batchId, timezone) { it.items(cursor, limit, status) }
+
+    suspend fun reviewItem(workspaceId: String?, batchId: String, timezone: String, id: String): CashPlanItemDetailDto =
+        readReview(workspaceId, batchId, timezone) { it.item(id) }
+
+    suspend fun reviewProcessing(workspaceId: String?, batchId: String, timezone: String, cursor: String?,
+        limit: Int): CashPlanProcessingPageDto =
+        readReview(workspaceId, batchId, timezone) { it.processing(cursor, limit) }
+
+    private suspend fun <T : Any> readReview(
+        workspaceId: String?, batchId: String, timezone: String, select: (CashImportReviewView) -> T,
+    ): T {
+        val displayStore = store as? ClientCashImportDisplayStore
+            ?: return select(reviewView(workspaceId, batchId, timezone))
+        return session.withVerifiedLedgerScope(workspaceId, { scope, seq ->
+            displayStore.readReviewedDisplay(scope.binding, scope.id, batchId, seq)?.let { view ->
+                calendar.validateImportZone(timezone)
+                select(view)
+            }
+        }, { ledger ->
+            reviewWithinWorkspace(ledger, batch(ledger, batchId), timezone, null, true, captureDisplay = true) { select(it.reads) }
+        })
+    }
+
     private suspend fun review(
         ledger: ClientLedgerRead, batch: ClientCashImportBatch,
-        timezone: String, updatedChoices: CashImportPreviewInput?,
+        timezone: String, updatedChoices: CashImportPreviewInput?, captureDisplay: Boolean = false,
     ): CashImportReviewOperations.Review =
-        reviewWithinWorkspace(ledger, batch, timezone, updatedChoices, false) { it }
+        reviewWithinWorkspace(ledger, batch, timezone, updatedChoices, false, captureDisplay) { it }
 
     private suspend fun <T> reviewWithinWorkspace(
         ledger: ClientLedgerRead, batch: ClientCashImportBatch,
-        timezone: String, updatedChoices: CashImportPreviewInput?, useWorkspace: Boolean,
+        timezone: String, updatedChoices: CashImportPreviewInput?, useWorkspace: Boolean, captureDisplay: Boolean,
         render: (CashImportReviewOperations.Review) -> T,
     ): T {
         val snapshot = ledger.ledger.snapshot
@@ -394,31 +442,52 @@ class ClientCashImportOperations(
             }
         }
 
-        val reusable = updatedChoices == null && batch.planId != null && batch.ledgerSeq == snapshot.ledgerSeq
-        val revision = if (reusable) batch.revision else nextRevision(batch)
-        val planId = if (reusable) checkNotNull(batch.planId) else nextId()
+        val display = (store as? ClientCashImportDisplayStore)?.takeIf { captureDisplay }?.beginReviewDisplay(
+            ledger.binding, snapshot.workspaceId, batch, snapshot.ledgerSeq,
+        )
+        var reusable = updatedChoices == null && batch.planId != null && batch.ledgerSeq == snapshot.ledgerSeq &&
+            (display == null || batch.reviewed == null || batch.reviewed.rulesVersion == snapshot.rulesVersion)
+        val evaluatedAt = display?.previousEvaluation?.takeIf { reusable } ?: Clock.System.now()
+        var revision = if (reusable) batch.revision else nextRevision(batch)
+        var planId = if (reusable) checkNotNull(batch.planId) else nextId()
         val previous = batch.review?.let(LocalCashImportReview::decode)
-        val choices = (updatedChoices ?: retained).copy(expectedSessionRevision = revision, timezoneName = timezone)
         progress("read_files")
         val files = parsedFiles(ledger, batch)
         val workspace = if (useWorkspace) store.openReviewWorkspace(ledger.binding, snapshot.workspaceId, batch.id) else null
-        val review = CashImportReviewOperations(snapshot.workspaceId, calendar).review(
-            snapshot, batch.id, planId, revision, files,
-            choices, previous, progress = { progress(it.name.lowercase()) }, requireActive = {}, workspace = workspace,
-        )
+        val operations = CashImportReviewOperations(snapshot.workspaceId, calendar)
+        fun calculate(): CashImportReviewOperations.Review {
+            val choices = (updatedChoices ?: retained).copy(expectedSessionRevision = revision, timezoneName = timezone)
+            return operations.review(snapshot, batch.id, planId, revision, files, choices, previous,
+                progress = { progress(it.name.lowercase()) }, requireActive = {}, workspace = workspace,
+                evaluatedAt = display?.let { evaluatedAt })
+        }
+        var review = calculate()
+        val priorConclusion = previous?.conclusion()
+        if (display != null && reusable && display.previousEvaluation == null && priorConclusion != null &&
+            priorConclusion != review.calculation.review.conclusion()) {
+            reusable = false
+            revision = nextRevision(batch)
+            planId = nextId()
+            review = calculate()
+        }
         val publish = !reusable || (batch.reviewed == null && review.calculation.requestBody != null &&
-            previous?.conclusion() == review.calculation.review.conclusion())
+            priorConclusion == review.calculation.review.conclusion())
         val reviewed = review.calculation.requestBody?.takeIf { publish }?.let { body ->
             ClientCashImportReviewedCommand(CASH_RULES_VERSION, body, review.resultInput().encode())
         }
         val rendered = render(review)
+        val publishDisplay = display != null && (publish || display.previousEvaluation == null)
+        if (publishDisplay) checkNotNull(display).stage(review.reads, workspace)
         if (workspace != null) store.finishReviewWorkspace()
         session.requireCurrent(ledger.binding)
-        if (publish) {
+        val next = if (publish) {
             progress("save_review")
-            save(ledger, batch, batch.copy(revision = revision, planId = planId, ledgerSeq = snapshot.ledgerSeq,
-                review = review.calculation.review.encode(), reviewed = reviewed))
-        }
+            batch.copy(revision = revision, planId = planId, ledgerSeq = snapshot.ledgerSeq,
+                review = review.calculation.review.encode(), reviewed = reviewed)
+        } else null
+        if (publishDisplay) {
+            if (!checkNotNull(display).publish(next, evaluatedAt)) throw ClientOperationFailure("plan_changed", 409)
+        } else if (next != null) save(ledger, batch, next)
         return rendered
     }
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -17,6 +17,14 @@ const EMAIL = 'performance@example.test';
 const bindAddress = '127.0.0.1';
 const root = resolve(import.meta.dirname, '../../..');
 const events = process.env.FT_PERF_EVENTS;
+const reviewEvidence = process.env.FT_PERF_REVIEW_EVIDENCE;
+const postgres = process.env.FT_TEST_POSTGRES_URL;
+if (postgres) {
+    const target = new URL(postgres);
+    assert.equal(target.protocol, 'postgresql:');
+    assert.equal(target.hostname, bindAddress);
+    assert.match(target.pathname, /^\/[a-zA-Z0-9_]+_test$/);
+}
 const installedFt = resolve(process.env.FT_PERF_FT ?? '.');
 const backend = resolve(process.env.FT_PERF_BACKEND ?? join(root, 'compose/backend/build/install/backend/bin/backend'));
 const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
@@ -57,6 +65,7 @@ const env = {
     FT_CLI_STORAGE_KEY: randomBytes(32).toString('base64'),
 };
 const log = [];
+let offline = false;
 
 function listen(server) {
     server.listen(0, bindAddress);
@@ -67,12 +76,13 @@ function close(server) {
     return new Promise((done, fail) => server.close(error => error ? fail(error) : done()));
 }
 
-async function run(args, { measured = false, stdin } = {}) {
+async function run(args, { measured = false, stdin, trace } = {}) {
     const command = measured ? '/usr/bin/time' : installedFt;
     const timeArgs = process.platform === 'linux' ? ['-f', 'ft_rss_kib %M'] : ['-l'];
     const argv = [...(measured ? [...timeArgs, installedFt] : []), ...args, '--json'];
     const started = performance.now();
-    const child = exec(command, argv, { env, timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+    const child = exec(command, argv, {
+        env: trace ? { ...env, FT_DIAGNOSTIC_CASH_PHASES: trace } : env, timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
     child.child.stdin.end(stdin);
     let output;
     try {
@@ -104,7 +114,7 @@ async function startBackend() {
             PORT: String(port),
             FT_HOST: bindAddress,
             FT_WEB_ORIGIN: 'http://127.0.0.1:5173',
-            FT_DATABASE_URL: `sqlite+pysqlite:///${join(work, 'ledger_test.db')}`,
+            FT_DATABASE_URL: postgres ?? `sqlite+pysqlite:///${join(work, 'ledger_test.db')}`,
             FT_IMPORT_STAGING_BACKEND: 'memory',
             FT_IMPORT_STAGING_ALLOW_MEMORY: '1',
         },
@@ -117,6 +127,10 @@ async function startBackend() {
     // Observe spawn errors even if health polling is in progress.
     stopped.catch(() => {});
     const proxy = createServer((incoming, outgoing) => {
+        if (offline) {
+            incoming.destroy();
+            return;
+        }
         const { method, url, headers } = incoming;
         log.push({ method, path: new URL(url, 'http://127.0.0.1').pathname });
         const forward = request({ hostname: bindAddress, port, method, path: url, headers }, response => {
@@ -179,7 +193,7 @@ async function runFixture() {
         assert.equal(result.source_accounts.length, 1);
         return result;
     }
-    async function review(batch) {
+    async function review(batch, measured = false) {
         const choices = join(work, `choices-${batch.batch_id}.json`);
         await writeFile(choices, JSON.stringify({
             expected_session_revision: Number(batch.revision),
@@ -191,7 +205,9 @@ async function runFixture() {
             })),
             row_choices: [], relation_choices: [], entry_choices: [],
         }));
-        const value = await run(['import', 'review', batch.batch_id, '--choices', choices, ...scope]);
+        const result = await run(['import', 'review', batch.batch_id, '--choices', choices, ...scope], { measured });
+        const value = measured ? result.value : result;
+        if (measured) await writeFile(join(reviewEvidence, 'setup.json'), JSON.stringify({ ms: result.ms, rssBytes: result.rssBytes }));
         assert.equal(value.workspace_id, workspace);
         assert.equal(value.session_id, batch.batch_id);
         assert.equal(value.can_commit, true);
@@ -248,7 +264,7 @@ async function runFixture() {
     if (needsImport) {
         const batch = await prepare(ordinaryImportSources());
         const fixture = fixtureHash.digest('hex');
-        const plan = await review(batch);
+        const plan = await review(batch, Boolean(reviewEvidence));
         assert.deepEqual(plan.file_results.map(file => file.recognized_row_count), [300, 350, 350]);
         assert.equal(plan.summary.create_posted, 985);
         assert.equal(plan.summary.duplicate, 10);
@@ -261,6 +277,7 @@ async function runFixture() {
             args: ['import', 'items', batch.batch_id, '--limit', '20', ...scope],
             verify(value) {
                 assert.equal(value.items.length, 20);
+                assert.deepEqual(value.items, plan.items.slice(0, 20));
                 assert.deepEqual(value.items[0], first);
                 assert.equal(new Set(value.items.map(item => item.preview_item_id)).size, 20);
                 assert.ok(value.next_cursor);
@@ -314,6 +331,23 @@ try {
             const event = sample < warmups ? { id, warmup: true, asserted: true }
                 : { id, ms, rssBytes, asserted: true, fixture };
             await appendFile(events, JSON.stringify(event) + '\n');
+        }
+        if (reviewEvidence && id.startsWith('cli.import-')) {
+            const trace = join(reviewEvidence, `${id}.jsonl`);
+            const start = log.length;
+            const online = await run(args, { trace });
+            verify(online);
+            const phrases = (await readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line).phase);
+            assert.equal(phrases.filter(phase => phase === 'review_display_hit').length, 1);
+            assert.ok(!phrases.includes('ledger_cache_decoded'));
+            assert.ok(log.slice(start).every(entry => entry.method === 'GET' &&
+                !entry.path.startsWith('/api/v1/ledger/snapshot')));
+            offline = true;
+            try {
+                assert.deepEqual(await run(args), online);
+            } finally {
+                offline = false;
+            }
         }
     }
 } finally {

@@ -483,7 +483,7 @@ function importWorksets(server, root) {
 
 const diagnosticBlockMax = 1024 * 1024 + 28;
 
-function updateDiagnosticColumnDigest(digest, wrapped, payload) {
+function updateStateCiphertextDigest(digest, wrapped, payload) {
     const count = Buffer.allocUnsafe(4);
     count.writeUInt32BE(payload.byteLength);
     digest.update(count).update(wrapped).update(payload);
@@ -532,7 +532,7 @@ export function openStore(origin, createKey) {
                 const payload = encode(dataKey, associated);
                 const wrapped = seal(key, associated, dataKey);
                 database.prepare('INSERT OR REPLACE INTO client_state VALUES (?, ?, ?, ?)').run(server, slot, wrapped, payload);
-                if (columnDigest) updateDiagnosticColumnDigest(columnDigest, wrapped, payload);
+                if (columnDigest) updateStateCiphertextDigest(columnDigest, wrapped, payload);
                 if (fingerprint) return createHash('sha256').update(payload).digest('hex');
             } finally {
                 dataKey.fill(0);
@@ -569,6 +569,27 @@ export function openStore(origin, createKey) {
             stateFingerprint(slot) {
                 const item = database.prepare('SELECT payload FROM client_state WHERE server = ? AND slot = ?').get(server, slot);
                 return item ? createHash('sha256').update(item.payload).digest('hex') : null;
+            },
+            reviewCiphertextDigest(slots, label) {
+                const read = database.prepare('SELECT wrapped_key, payload FROM client_state WHERE server = ? AND slot = ?');
+                const digest = createHash('sha256').update('ft.review-display.v1\0');
+                let bytes = 0;
+                for (const slot of slots) {
+                    const row = read.get(server, slot);
+                    if (!row || row.wrapped_key.byteLength !== 60 || row.payload.byteLength < 28) {
+                        throw new Error('Invalid cash import review ciphertext');
+                    }
+                    digest.update(aad(slot));
+                    updateStateCiphertextDigest(digest, row.wrapped_key, row.payload);
+                    bytes += row.wrapped_key.byteLength + row.payload.byteLength;
+                }
+                traceCashPhase(label, bytes);
+                return digest.digest('hex');
+            },
+            beginReviewPublication() { database.exec('SAVEPOINT review_display_publication'); },
+            finishReviewPublication() { database.exec('RELEASE review_display_publication'); },
+            rollbackReviewPublication() {
+                database.exec('ROLLBACK TO review_display_publication; RELEASE review_display_publication');
             },
             authenticateDiagnosticLedger(slot) {
                 traceCashPhase('diagnostic_source_auth_start');
@@ -613,7 +634,7 @@ export function openStore(origin, createKey) {
                     const size = sizes.get(server, slot);
                     if (!size || size.size < 28 || size.size > diagnosticBlockMax || size.key !== 60) return false;
                     const item = read.get(server, slot);
-                    updateDiagnosticColumnDigest(digest, item.wrapped_key, item.payload);
+                    updateStateCiphertextDigest(digest, item.wrapped_key, item.payload);
                     payloadBytes += item.payload.byteLength;
                     wrappedBytes += item.wrapped_key.byteLength;
                 }

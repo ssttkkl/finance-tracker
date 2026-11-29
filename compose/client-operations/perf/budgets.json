@@ -922,8 +922,8 @@
       "id": "cli.import-items",
       "job": "ordinary",
       "mode": "cold",
-      "workload": "new installed-ft process, production re-review of 3 files / 1000 rows",
-      "checks": "actual updated review and page, expected IDs and totals",
+      "workload": "new installed-ft process, published review of 3 files / 1000 rows, same input and ledger versions",
+      "checks": "same published revision, original page order, IDs, totals, and cursor",
       "warmups": 5,
       "samples": 30,
       "budgetMs": 1000,
@@ -934,8 +934,8 @@
       "id": "cli.import-item",
       "job": "ordinary",
       "mode": "cold",
-      "workload": "new installed-ft process, production re-review of 3 files / 1000 rows",
-      "checks": "actual updated review and stable source content",
+      "workload": "new installed-ft process, published review of 3 files / 1000 rows, same input and ledger versions",
+      "checks": "same published revision, original item ID, member and source content",
       "warmups": 5,
       "samples": 30,
       "budgetMs": 1000,
@@ -946,8 +946,8 @@
       "id": "cli.import-processing",
       "job": "ordinary",
       "mode": "cold",
-      "workload": "new installed-ft process, production re-review of 3 files / 1000 rows",
-      "checks": "actual updated review and status details",
+      "workload": "new installed-ft process, published review of 3 files / 1000 rows, same input and ledger versions",
+      "checks": "same published revision, original duplicate and skipped processing details",
       "warmups": 5,
       "samples": 30,
       "budgetMs": 1000,
@@ -2138,6 +2138,53 @@
       "signature": "requireCashImportConfirmation|requireCashImportConfirmation(kotlin.String;com.finance.tracker.business.contracts.CashImportConfirmation){}",
       "disposition": "implementation",
       "reason": "Included in confirmation and readback"
+    },
+    {
+      "signature": "ClientCashImportOperations.reviewItems|reviewItems(kotlin.String?;kotlin.String;kotlin.String;kotlin.String?;kotlin.Int;kotlin.String){}",
+      "scenarios": ["cli.import-items"]
+    },
+    {
+      "signature": "ClientCashImportOperations.reviewItem|reviewItem(kotlin.String?;kotlin.String;kotlin.String;kotlin.String){}",
+      "scenarios": ["cli.import-item"]
+    },
+    {
+      "signature": "ClientCashImportOperations.reviewProcessing|reviewProcessing(kotlin.String?;kotlin.String;kotlin.String;kotlin.String?;kotlin.Int){}",
+      "scenarios": ["cli.import-processing"]
+    },
+    {
+      "signature": "CashImportReviewView.writeBlocks|writeBlocks(kotlin.Function1<kotlin.String,kotlin.Unit>){}",
+      "disposition": "implementation",
+      "reason": "Stores the display produced by a real review"
+    },
+    {
+      "signature": "CashImportReviewView.Companion.open|open(kotlin.String;kotlin.String;kotlin.Function1<kotlin.Int,kotlin.String>){}",
+      "disposition": "spi",
+      "reason": "Reopens an authenticated display in the shared client"
+    },
+    {
+      "signature": "ClientCashImportDisplayStore.readReviewedDisplay|readReviewedDisplay(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String;kotlin.String?){}",
+      "disposition": "spi",
+      "reason": "Supplies the display from the authorized local cache"
+    },
+    {
+      "signature": "ClientCashImportDisplayStore.beginReviewDisplay|beginReviewDisplay(com.finance.tracker.client.ClientStoredSession;kotlin.String;com.finance.tracker.client.ClientCashImportBatch;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Captures the local authority for a real review"
+    },
+    {
+      "signature": "ClientCashImportDisplayPublication.previousEvaluation.<get-previousEvaluation>|<get-previousEvaluation>(){}",
+      "disposition": "spi",
+      "reason": "Retains the evaluation time of the same published revision"
+    },
+    {
+      "signature": "ClientCashImportDisplayPublication.stage|stage(com.finance.tracker.client.CashImportReviewView;com.finance.tracker.business.domain.CashImportReviewWorkspace?){}",
+      "disposition": "spi",
+      "reason": "Stages encrypted display blocks for publication"
+    },
+    {
+      "signature": "ClientCashImportDisplayPublication.publish|publish(com.finance.tracker.client.ClientCashImportBatch?;kotlin.time.Instant){}",
+      "disposition": "spi",
+      "reason": "Publishes the display and review in the same transaction"
     },
     {
       "signature": "CashImportReviewView.items|items(kotlin.String?;kotlin.Int;kotlin.String){}",

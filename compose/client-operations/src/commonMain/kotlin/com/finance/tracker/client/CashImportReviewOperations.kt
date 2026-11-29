@@ -32,6 +32,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlin.time.Clock
+import kotlin.time.Instant
 
 /** Original calculation and recovery inputs from one committed snapshot. */
 class CashImportCalculation(
@@ -56,12 +57,12 @@ fun calculateCashImportReview(
 private fun calculateCashImportReview(
     files: List<ParsedImportFile>, snapshot: LedgerSnapshotDto, input: JsonObject, previous: LocalCashImportReview?,
     includePreviewContext: Boolean, progress: (CashImportPlanningStage) -> Unit, requireActive: () -> Unit,
-    workspace: CashImportReviewWorkspace?,
+    workspace: CashImportReviewWorkspace?, evaluatedAt: Instant? = null,
 ): CashImportCalculation {
     val choices = freezeCashImportChoices(input)
     val prepared = prepareLocalCashImportReview(
         files, snapshot, choices, previous?.previousPlan().orEmpty(), previous?.recordIds().orEmpty(),
-        includePreviewContext, requireActive, progress, Clock.System::now, workspace,
+        includePreviewContext, requireActive, progress, { evaluatedAt ?: Clock.System.now() }, workspace,
     )
     val request = CashWriteSetRequestDto(snapshot.ledgerSeq, CASH_RULES_VERSION, prepared.changes)
     val body = if (prepared.canCommit) encodeCashImportRequest(request) else null
@@ -121,15 +122,30 @@ private fun cashImportPlanReader(plan: JsonObject, calendar: CashLedgerCalendar,
         summarizeLocalCashImportMonths(rows) { text -> calendar.monthAt(parsePythonCashTimestamp(text, allowNaive = true), zone) }
     }
 
-class CashImportReviewView internal constructor(private val reader: LocalCashImportPlanReader) {
+class CashImportReviewView private constructor(
+    private val reader: LocalCashImportPlanReader?, private val stored: StoredReviewDisplay?,
+) {
+    internal constructor(reader: LocalCashImportPlanReader) : this(reader, null)
+
     fun items(cursor: String?, limit: Int, status: String = "all"): CashPlanItemPageDto =
-        clientJson.decodeFromJsonElement(CashPlanItemPageDto.serializer(), reader.page("items", cursor, limit = limit, confirmationStatus = status))
+        stored?.items(cursor, limit, status) ?: clientJson.decodeFromJsonElement(CashPlanItemPageDto.serializer(),
+            checkNotNull(reader).page("items", cursor, limit = limit, confirmationStatus = status))
 
     fun item(id: String): CashPlanItemDetailDto =
-        clientJson.decodeFromJsonElement(CashPlanItemDetailDto.serializer(), reader.detail(id))
+        stored?.item(id) ?: clientJson.decodeFromJsonElement(CashPlanItemDetailDto.serializer(), checkNotNull(reader).detail(id))
 
     fun processing(cursor: String?, limit: Int): CashPlanProcessingPageDto =
-        clientJson.decodeFromJsonElement(CashPlanProcessingPageDto.serializer(), reader.page("processing_details", cursor, limit = limit))
+        stored?.processing(cursor, limit) ?: clientJson.decodeFromJsonElement(CashPlanProcessingPageDto.serializer(),
+            checkNotNull(reader).page("processing_details", cursor, limit = limit))
+
+    fun writeBlocks(write: (String) -> Unit): String =
+        clientJson.encodeToString(writeReviewedDisplay(checkNotNull(reader), write))
+
+    companion object {
+        fun open(planId: String, index: String, read: (Int) -> String): CashImportReviewView = readDisplayState {
+            CashImportReviewView(null, StoredReviewDisplay(planId, clientJson.decodeFromString<ReviewDisplayIndex>(index), read))
+        }
+    }
 }
 
 class CashImportReviewOperations(private val workspaceId: String, private val calendar: CashLedgerCalendar) {
@@ -164,12 +180,12 @@ class CashImportReviewOperations(private val workspaceId: String, private val ca
     internal fun review(
         snapshot: LedgerSnapshotDto, batchId: String, planId: String, revision: Long, files: List<ParsedImportFile>,
         choices: CashImportPreviewInput, previous: LocalCashImportReview?,
-        progress: (CashImportPlanningStage) -> Unit, requireActive: () -> Unit, workspace: CashImportReviewWorkspace?,
+        progress: (CashImportPlanningStage) -> Unit, requireActive: () -> Unit, workspace: CashImportReviewWorkspace?, evaluatedAt: Instant? = null,
     ): Review {
         if (workspaceId != snapshot.workspaceId) throw ClientOperationFailure("workspace_conflict")
         if (choices.expectedSessionRevision != revision || revision < 1) throw CashImportPlanError("plan_changed")
         val input = clientJson.encodeToJsonElement(CashImportPreviewInput.serializer(), choices).jsonObject
-        val computation = calculateCashImportReview(files, snapshot, input, previous, false, progress, requireActive, workspace)
+        val computation = calculateCashImportReview(files, snapshot, input, previous, false, progress, requireActive, workspace, evaluatedAt)
         val reader = cashImportPlanReader(identifyCashImportPreview(computation.plan, planId, batchId, revision), calendar, workspace != null)
         reader.validateReadable()
         val plan = clientJson.decodeFromJsonElement(CashImportPlanDto.serializer(), reader.view(choices.timezoneName))

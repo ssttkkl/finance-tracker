@@ -570,8 +570,16 @@ class ClientSessionOperations(
         cached: suspend (workspace: String, ledgerSeq: String?, offline: Boolean) -> T?,
         read: suspend (ClientLedgerRead) -> T,
     ): T {
+        return withVerifiedLedgerScope(expectedWorkspace, { scope, seq -> cached(scope.id, seq, scope.offline) }, read)
+    }
+
+    internal suspend fun <T : Any> withVerifiedLedgerScope(
+        expectedWorkspace: String?,
+        cached: suspend (ClientImportWorkspace, String?) -> T?,
+        read: suspend (ClientLedgerRead) -> T,
+    ): T {
         val scope = ledgerReadScope(expectedWorkspace)
-        val result = cached(scope.workspace, scope.ledgerSeq, scope.offline)
+        val result = cached(scope.scope.copy(offline = scope.offline), scope.ledgerSeq)
         requireCurrent(scope.scope.binding)
         return result ?: read(ledger(scope))
     }
