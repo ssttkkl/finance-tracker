@@ -1,0 +1,94 @@
+            const baseline = process.env.FT_FREEZE_BASE_FT;
+            const traced = process.env.FT_FREEZE_TRACED_FT;
+            const oldHost = await import(pathToFileURL(resolve(dirname(baseline), '../finance-tracker-cli/lib/host.mjs')));
+            const digest = value => createHash('sha256').update(value).digest('hex');
+            const comparisons = [];
+            checks.confirmNoWaitComparison = comparisons;
+            function persisted(workspace, key, field) {
+                const names = ['FT_CLI_STATE_DIR', 'FT_CLI_STORAGE_KEY'];
+                const original = names.map(name => process.env[name]);
+                Object.assign(process.env, { FT_CLI_STATE_DIR: primaryState, FT_CLI_STORAGE_KEY: cliEnv.FT_CLI_STORAGE_KEY });
+                let store;
+                try {
+                    store = oldHost.openStore(cliEnv.FT_CLI_SERVER, false);
+                    assert(store && !store.error);
+                    const auth = JSON.parse(store.read('session'));
+                    const slot = store.workspaceSlot(auth.token, auth.session.user.email, workspace) + '.import.' + key;
+                    const text = store.read(slot + (field === 'command' ? '.file.reviewed' : ''));
+                    const split = oldHost.splitLargeImportRequest(text, field, 1024 * 1024);
+                    assert.ok(split);
+                    const parsed = JSON.parse(split.metadata)[field];
+                    if (field === 'submission') assert.equal(parsed.key, key);
+                    return { slot, sha256: digest(split.request), bytes: Buffer.byteLength(split.request), result: digest(parsed.resultInput) };
+                } finally {
+                    if (store && !store.error) store.close(false);
+                    names.forEach((name, index) => {
+                        if (original[index] === undefined) delete process.env[name];
+                        else process.env[name] = original[index];
+                    });
+                }
+            }
+
+            function readSizes(slot) {
+                const connection = new DatabaseSync(join(primaryState, 'client.sqlite'), { readOnly: true });
+                try {
+                    const server = digest(cliEnv.FT_CLI_SERVER);
+                    const read = connection.prepare('SELECT length(payload) AS bytes, length(wrapped_key) AS wrapped FROM client_state WHERE server=? AND slot=?');
+                    return { parent: read.get(server, slot) ?? null, reviewed: read.get(server, slot + '.file.reviewed') ?? null };
+                } finally {
+                    connection.close();
+                }
+            }
+
+            for (const [index, name] of ['control', 'traced'].entries()) {
+                const control = await prepareControl(`ciphertext-${index}`);
+                const seed = persisted(control.controlWorkspace, control.key, 'command');
+                assert.equal(seed.bytes, 14494069);
+                const reviewedBefore = readSizes(seed.slot);
+                assert.ok(reviewedBefore.reviewed.bytes > seed.bytes);
+                const exclusive = await holdCashWriteLock(psqlArgs);
+                let published;
+                let accepted;
+                let forwarded;
+                try {
+                    accepted = await run(control.args, { flow: 'confirm-no-wait', client: name === 'traced' ? traced : baseline, trace: name === 'traced',
+                        beforeSubmit() { published = readSizes(seed.slot); } });
+                    assert.ok(['accepted', 'running'].includes(accepted.value.status));
+                    assert.equal(accepted.value.operation_id, control.key);
+                    assert.equal(accepted.value.receipt_id, null);
+                    assert.ok(published && published.reviewed === null && published.parent.bytes >= seed.bytes);
+                    const posts = writeRequests(control.key);
+                    assert.equal(posts.length, 1);
+                    [forwarded] = posts;
+                    assert.equal(forwarded.status, 202);
+                    assert.equal(forwarded.bytes, seed.bytes);
+                    assert.equal(forwarded.sha256, seed.sha256);
+                    const frozen = persisted(control.controlWorkspace, control.key, 'submission');
+                    assert.equal(frozen.sha256, seed.sha256);
+                    assert.equal(frozen.result, seed.result);
+                    comparisons.push({ name, ms: accepted.ms, rssBytes: accepted.rssBytes, reviewedCiphertextBytes: reviewedBefore.reviewed.bytes,
+                        submissionBytesVisibleAtPost: published.parent.bytes, wrappedBytes: reviewedBefore.reviewed.wrapped,
+                        requestBytes: seed.bytes, requestSha256: seed.sha256, uniquePost: true, status: forwarded.status });
+                    await waitForCashWriter(psql, exclusive.pid);
+                    const cancel = (await run(['import', 'cancel-confirmation', control.key, ...control.controlScope], { flow: 'cancel' })).value;
+                    assert.equal(cancel.operation_id, control.key);
+                    assert.equal(cancel.status, 'cancel_requested');
+                } finally {
+                    await exclusive.release();
+                }
+                const deadline = performance.now() + 30_000;
+                let terminal;
+                do {
+                    terminal = (await run(['import', 'status', control.key, ...control.controlScope], { flow: 'status' })).value;
+                    if (terminal.status === 'cancelled') break;
+                    assert.equal(terminal.status, 'cancel_requested');
+                    await pause(300);
+                } while (performance.now() < deadline);
+                assert.equal(terminal.status, 'cancelled');
+                const confirmed = await sampleConfirmDatabase(psqlArgs, control.controlWorkspace, email, control.key);
+                assert.equal(confirmed.ledgerSeq, '1');
+                assert.equal(confirmed.originalReceipt, null);
+                comparisons.at(-1).cancelledWithoutWrites = true;
+            }
+            assert.equal(comparisons.length, 2);
+        }

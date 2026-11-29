@@ -1,0 +1,80 @@
+name: Installed no-wait phase attribution
+on:
+  push:
+    branches: [perf/frozen-confirm-window-attribution]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_frozen_window_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_frozen_window_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build the original production package once
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/frozen-window"
+          mkdir -p "$out"
+          (
+            cd compose
+            ./gradlew --max-workers=2 --no-configuration-cache :backend:installDist :cli:stageNpm
+          ) | tee "$out/build.log"
+          npm pack --ignore-scripts --pack-destination "$out" compose/cli/build/npm --silent
+          sha256sum "$out"/*.tgz > "$out/package.sha256"
+      - name: Use the same installed package with and without phase measurements
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf time postgresql-client
+          out="$RUNNER_TEMP/frozen-window"
+          perf=compose/client-operations/perf
+          export FT_TEST_POSTGRES_URL=postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_frozen_window_test
+          export FT_PERF_ARTIFACTS="$out" FT_PERF_EVENTS="$out/measurements.jsonl"
+          export FT_PERF_CLI_PACKAGE=$(find "$out" -name '*.tgz')
+          for arm in control traced; do
+            npm install --prefix "$RUNNER_TEMP/$arm" --engine-strict --ignore-scripts --no-audit --no-fund "$FT_PERF_CLI_PACKAGE"
+          done
+          export FT_FREEZE_BASE_FT="$RUNNER_TEMP/control/node_modules/.bin/ft"
+          export FT_FREEZE_TRACED_FT="$RUNNER_TEMP/traced/node_modules/.bin/ft"
+          trace_host="$RUNNER_TEMP/traced/node_modules/finance-tracker-cli/lib/host.mjs"
+          python3 .github/frozen-confirm-window/trace.py "$trace_host"
+          python3 .github/frozen-confirm-window/driver.py "$perf"
+          node --check "$trace_host"
+          node --check "$perf/large-bench.mjs"
+          node --check "$perf/large-support.mjs"
+          node "$perf/large-bench.mjs" | tee "$out/run.log"
+          python3 .github/frozen-confirm-window/report.py "$out" | tee "$out/phase-summary.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-frozen-window
+          path: |
+            ${{ runner.temp }}/frozen-window/*.log
+            ${{ runner.temp }}/frozen-window/*.sha256
+            ${{ runner.temp }}/frozen-window/*.json*
+            ${{ runner.temp }}/frozen-window/phase-summary.txt
+          if-no-files-found: error
