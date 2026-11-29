@@ -202,3 +202,124 @@ test('installed ft restores the original snapshot in a new process when disconne
         rmSync(directory, { recursive: true, force: true });
     }
 });
+
+test('installed ft preserves the session envelope for an identical online confirmation', async () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const directory = mkdtempSync(join(tmpdir(), 'ft-session-write-'));
+    const statePath = join(directory, 'state');
+    const databasePath = join(statePath, 'client.sqlite');
+    const another = { id: 'workspace-b', name: 'Second', role: 'viewer' };
+    const original = { ...session, workspaces: [workspace, another] };
+    let published = original;
+    let pendingStatus;
+    let finishOldStatus;
+    let sessionReads = 0;
+    const server = createServer(async (request, response) => {
+        response.setHeader('Content-Type', 'application/json');
+        if (request.url === '/api/v1/auth/login') {
+            request.resume();
+            response.end(JSON.stringify({ ...published, access_token: 'synthetic-token' }));
+        } else if (request.url === '/api/v1/auth/session') {
+            sessionReads++;
+            const selected = published;
+            const hold = pendingStatus;
+            pendingStatus = undefined;
+            await hold?.();
+            response.end(JSON.stringify(selected));
+        } else if (request.url === '/api/v1/auth/workspaces/workspace-b/select') {
+            published = { ...published, active_workspace_id: another.id };
+            response.end(JSON.stringify(published));
+        } else {
+            response.writeHead(404).end('{}');
+        }
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const env = {
+        ...process.env,
+        FT_CLI_SERVER: `http://127.0.0.1:${server.address().port}`,
+        FT_CLI_STATE_DIR: statePath,
+        FT_CLI_STORAGE_KEY: Buffer.alloc(32, 85).toString('base64'),
+    };
+    const readStamp = () => {
+        const database = new DatabaseSync(databasePath, { readOnly: true });
+        try {
+            const row = database.prepare("SELECT hex(wrapped_key) stamp FROM client_state WHERE slot='session'").get();
+            return row.stamp;
+        } finally {
+            database.close();
+        }
+    };
+    try {
+        const [archive] = JSON.parse(execFileSync('npm', [
+            'pack', '--json', '--pack-destination', directory, resolve(__dirname, '../build/npm'),
+        ], { encoding: 'utf8' }));
+        execFileSync('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts', join(directory, archive.filename)], {
+            cwd: directory, stdio: 'pipe',
+        });
+        const bin = join(directory, 'node_modules', '.bin', 'ft');
+        const run = (args, input = '') => new Promise((resolve, reject) => {
+            const child = execFile(bin, [...args, '--json'], { cwd: directory, env, timeout: 12000 }, (error, stdout) => {
+                if (error && typeof error.code !== 'number') return reject(error);
+                try { resolve({ status: error?.code || 0, value: JSON.parse(stdout) }); }
+                catch (failure) { reject(failure); }
+            });
+            child.stdin.end(input);
+        });
+        const status = async (expected) => assert.deepEqual(await run(['auth', 'status']), { status: 0, value: expected });
+        assert.deepEqual(await run(['auth', 'login', '--email', session.user.email, '--password-stdin'], 'synthetic-password\n'),
+            { status: 0, value: original });
+        let stamp = readStamp();
+        await status(original);
+        assert.equal(readStamp(), stamp, 'identical session confirmation must preserve the encrypted envelope');
+
+        const downgraded = { ...workspace, role: 'viewer' };
+        for (const next of [
+            { ...original, workspaces: [downgraded, another] },
+            { ...original, active_workspace_id: another.id, workspaces: [downgraded, another] },
+            { ...original, active_workspace_id: another.id, workspaces: [another] },
+            original,
+        ]) {
+            published = next;
+            await status(next);
+            const changedStamp = readStamp();
+            assert.notEqual(changedStamp, stamp);
+            stamp = changedStamp;
+        }
+
+        let reached;
+        const received = new Promise(resolve => { reached = resolve; });
+        const release = new Promise(resolve => { finishOldStatus = resolve; });
+        pendingStatus = () => {
+            reached();
+            return release;
+        };
+        const stale = run(['cash', 'list']);
+        await Promise.race([received, stale.then(() => { throw new Error('pending cash read did not reach session verification'); })]);
+        assert.deepEqual(await run(['workspace', 'use', another.id]), { status: 0, value: published });
+        const newerStamp = readStamp();
+        assert.notEqual(newerStamp, stamp);
+        finishOldStatus();
+        const staleResult = await stale;
+        assert.equal(staleResult.status, 1);
+        assert.equal(staleResult.value.error.code, 'session_changed');
+        assert.equal(readStamp(), newerStamp);
+
+        const database = new DatabaseSync(databasePath);
+        try {
+            assert.equal(database.prepare("UPDATE client_state SET payload=zeroblob(length(payload)) WHERE slot='session'").run().changes, 1);
+        } finally {
+            database.close();
+        }
+        const previousReads = sessionReads;
+        const corrupt = await run(['auth', 'status']);
+        assert.equal(corrupt.status, 1);
+        assert.equal(corrupt.value.error.code, 'local_state_unreadable');
+        assert.equal(sessionReads, previousReads);
+    } finally {
+        finishOldStatus?.();
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+        rmSync(directory, { force: true, recursive: true });
+    }
+});
