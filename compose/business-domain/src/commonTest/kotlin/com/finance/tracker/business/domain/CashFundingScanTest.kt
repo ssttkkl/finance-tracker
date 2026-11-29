@@ -46,7 +46,13 @@ class CashFundingScanTest {
         assertEquals(listOf(listOf("CNY", "USD"), listOf("CNY")), output.sourceAccounts.map { it.currencies })
         assertEquals(listOf(3, 1), output.sourceAccounts.map { it.rowCount })
         assertEquals(true, output.canPreview)
-        assertFailsWith<CashFundingInputError> { preparation.add(one) }
+        val broken = one.copy(document = one.document!!.copy(rows = listOf(one.document.rows.single().copy(
+            fields = mapOf("amount" to "-1", "currency" to "invalid")))))
+        val corruptAndRepeated = LocalCashImportPreparation()
+        corruptAndRepeated.add(broken)
+        corruptAndRepeated.add(one)
+        assertFailsWith<CashFundingInputError> { corruptAndRepeated.build("batch", ledger, null) }
+        assertFailsWith<CashFundingInputError> { prepareLocalCashImportView("batch", listOf(broken, one), ledger, null) }
     }
 
     @Test fun fullAccountDigitsAreMaskedAndUnicodeSpaceMatchesNativeFundingRules() {
