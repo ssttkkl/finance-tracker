@@ -95,17 +95,34 @@ test('staged authority publishes canonical ranges only after completion', async 
             peer.close();
         }
         assert.deepEqual(store.readLedgerManifest(slot), old);
-        staged.push(']]');
+        staged.push(']],[');
+        const targets = [{ id: '1', coverage: { note: '"}😀\\'.repeat(45000) } }, { id: '2', coverage: null }];
+        const rows = targets.map(value => JSON.stringify(value));
+        const offsets = staged.pushBindingGroup(rows.join(','), rows.length);
+        staged.push(']');
         const saved = staged.publish(meta.syncedAt);
         const readRange = store.openLedgerSnapshotRanges(slot, saved);
         assert.equal(readRange(start, end), part);
-        assert.equal(store.readLedgerSnapshot(slot, saved), '[[' + 'a'.repeat(128 * 1024 - 3) + part + ']]');
+        assert.throws(() => readRange(start + 1, end), /integrity/);
+        assert.throws(() => readRange(start, start + 1), /integrity/);
+        for (const [index, row] of rows.entries()) {
+            assert.equal(readRange(offsets[index * 2], offsets[index * 2 + 1]), row);
+        }
+        assert.throws(() => readRange(-1, offsets[1]), /integrity/);
+        assert.throws(() => readRange(offsets[1], offsets[1]), /integrity/);
+        assert.throws(() => readRange(offsets[2], saved.bytes + 1), /integrity/);
+        assert.equal(store.readLedgerSnapshot(slot, saved), '[[' + 'a'.repeat(128 * 1024 - 3) + part + ']],[' + rows.join(',') + ']');
         const failed = store.stageLedgerSnapshot(slot, { ...meta, generation: 'failed', ledgerSeq: '3' });
         failed.push('partial '.repeat(64000));
         assert.throws(() => failed.publish(meta.syncedAt, () => { throw new Error('failed validation'); }), /failed validation/);
         assert.deepEqual(store.readLedgerManifest(slot), saved);
         store.checkpoint();
         assert.throws(() => readRange(start, end), /lease ended/);
+        const interrupted = store.stageLedgerSnapshot(slot, { ...meta, generation: 'interrupted', ledgerSeq: '3' });
+        interrupted.pushBindingGroup(rows.join(','), rows.length);
+        interrupted.discard();
+        assert.throws(() => interrupted.publish(meta.syncedAt), /integrity/);
+        assert.deepEqual(store.readLedgerManifest(slot), saved);
         assert.equal(store.read(slot + '.import.batch'), 'retained');
         store.close(true);
         store = null;

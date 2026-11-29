@@ -1,8 +1,8 @@
-name: Rebase source binding snapshot prototype
+name: Rebase source binding range comparison
 
 on:
   push:
-    branches: [perf/prototype-rebase-source-snapshot]
+    branches: [perf/diagnose-rebase-binding-ranges]
 
 permissions:
   contents: read
@@ -38,7 +38,7 @@ jobs:
       - name: Verify storage and build both paths in one actual installation
         run: |
           set -euo pipefail
-          node --test compose/cli/test/chunked-ledger.test.cjs
+          node --test compose/cli/test/binding-ranges.test.cjs compose/cli/test/chunked-ledger.test.cjs
           out="$RUNNER_TEMP/rebase-source-result"
           install="$RUNNER_TEMP/rebase-source-installed"
           mkdir -p "$out" "$install"

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { canonicalBindingRanges } from './canonical-binding-ranges.mjs';
 
 const blockBytes = 128 * 1024;
 const envelopeBytes = 28;
@@ -148,31 +149,44 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
             discard();
             clear.run();
         }
+        function push(text, locate) {
+            requireActive();
+            for (const part of generatedStateText(() => {
+                let next = text;
+                return () => { const value = next; next = null; return value; };
+            })) {
+                const encoded = Buffer.from(part, 'utf8');
+                try {
+                    if (encoded.length > 0x7fffffff - bytes) throw integrity();
+                    locate?.accept(encoded, bytes);
+                    for (let offset = 0; offset < encoded.length;) {
+                        const length = Math.min(blockBytes - used, encoded.length - offset);
+                        encoded.copy(buffer, used, offset, offset + length);
+                        offset += length;
+                        used += length;
+                        bytes += length;
+                        if (used === blockBytes) {
+                            write(blockSlot(slot, meta.generation, count++), buffer, digest, insert);
+                            used = 0;
+                        }
+                    }
+                } finally {
+                    encoded.fill(0);
+                }
+            }
+        }
         return {
             position() { return bytes; },
-            push(text) {
-                requireActive();
-                for (const part of generatedStateText(() => {
-                    let next = text;
-                    return () => { const value = next; next = null; return value; };
-                })) {
-                    const encoded = Buffer.from(part, 'utf8');
-                    try {
-                        if (encoded.length > 0x7fffffff - bytes) throw integrity();
-                        for (let offset = 0; offset < encoded.length;) {
-                            const length = Math.min(blockBytes - used, encoded.length - offset);
-                            encoded.copy(buffer, used, offset, offset + length);
-                            offset += length;
-                            used += length;
-                            bytes += length;
-                            if (used === blockBytes) {
-                                write(blockSlot(slot, meta.generation, count++), buffer, digest, insert);
-                                used = 0;
-                            }
-                        }
-                    } finally {
-                        encoded.fill(0);
-                    }
+            push(text) { push(text); },
+            pushBindingGroup(text, count) {
+                const locate = canonicalBindingRanges();
+                try {
+                    push(text, locate);
+                    return locate.complete(count);
+                } catch (error) {
+                    locate.discard();
+                    discard();
+                    throw error;
                 }
             },
             publish(syncedAt, validate = () => {}) {
@@ -226,11 +240,14 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
     function openLedgerSnapshotRanges(slot, manifest) {
         if (!database.isTransaction) throw integrity();
         walk(slot, manifest, null);
+        const observed = process.env.FT_DIAGNOSTIC_CASH_PHASES;
         return (start, end) => {
             if (!database.isTransaction || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
                 start < 0 || start >= end || end > manifest.bytes) throw integrity();
             const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
             let text = '';
+            let blocks = 0;
+            let plaintextBytes = 0;
             for (let pos = start; pos < end;) {
                 const index = Math.floor(pos / blockBytes);
                 const blockStart = index * blockBytes;
@@ -240,6 +257,10 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
                 if (!row) throw integrity();
                 try {
                     const bytes = decrypt(name, row);
+                    if (observed) {
+                        blocks++;
+                        plaintextBytes += bytes.length;
+                    }
                     const next = Math.min(end, blockStart + length);
                     try { text += decoder.decode(bytes.subarray(pos - blockStart, next - blockStart), { stream: true }); }
                     finally { bytes.fill(0); }
@@ -251,8 +272,17 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
                     releaseSqliteBlob(row.wrapped_key);
                 }
             }
-            trace('ledger_snapshot_range_decrypted', end - start);
-            return text + decoder.decode();
+            let decoded;
+            try { decoded = text + decoder.decode(); }
+            catch (error) { throw integrity(error); }
+            if (observed) {
+                trace('ledger_snapshot_range_decrypted', end - start);
+                trace('ledger_snapshot_range_first_block', Math.floor(start / blockBytes));
+                trace('ledger_snapshot_range_blocks', blocks);
+                trace('ledger_snapshot_range_plaintext', plaintextBytes);
+                trace('ledger_snapshot_range_ciphertext', plaintextBytes + blocks * (wrappedBytes + envelopeBytes));
+            }
+            return decoded;
         };
     }
 

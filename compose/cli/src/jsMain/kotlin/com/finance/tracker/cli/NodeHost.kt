@@ -517,9 +517,10 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     override fun stageRebaseSnapshot(session: ClientStoredSession, workspace: String,
         expectedGeneration: String?): ClientRebaseSnapshotStage? {
-        if (process.env.FT_DIAGNOSTIC_REBASE_BINDINGS != "1") return null
+        val mode = process.env.FT_DIAGNOSTIC_REBASE_BINDINGS as? String
+        if (mode != "1" && mode != "row") return null
         val key = slot(session, workspace)
-        return NodeRebaseSnapshotStage(database, key) {
+        return NodeRebaseSnapshotStage(database, key, readRows = mode == "row") {
             if (!sameState(session, session())) false
             else {
                 val current = ledgerManifest(key, workspace)

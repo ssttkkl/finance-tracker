@@ -58,7 +58,7 @@ function parseExact(text) {
 async function run(args, { stateDir = state, capture, hostedTrace, staged, stdin, binary = installed } = {}) {
     const started = performance.now();
     const specific = { ...env, FT_CLI_STATE_DIR: stateDir };
-    if (staged) specific.FT_DIAGNOSTIC_REBASE_BINDINGS = '1';
+    if (staged) specific.FT_DIAGNOSTIC_REBASE_BINDINGS = staged;
     if (hostedTrace) specific.FT_DIAGNOSTIC_CASH_PHASES = hostedTrace;
     const command = capture ? '/usr/bin/time' : binary;
     const options = capture ? ['-f', '%M', '-o', capture, binary, ...args, '--json'] : [...args, '--json'];
@@ -336,10 +336,12 @@ try {
     assert.match(original.conclusion, /^[a-f0-9]{64}$/);
     let baselineSnapshot;
     let baselineRequest;
+    let observedCoverage;
     for (const [variant, staged, faults, observed] of [
-        ['baseline', false, null, false], ['staged', true, null, false],
-        ['staged-observed', true, null, true], ['staged-malformed', true, 'malformed', false],
-        ['staged-forbidden', true, 'forbidden', false],
+        ['baseline-a', null, null, false], ['group-a', '1', null, false], ['rows-a', 'row', null, false],
+        ['rows-b', 'row', null, false], ['group-b', '1', null, false], ['baseline-b', null, null, false],
+        ['group-observed', '1', null, true], ['rows-observed', 'row', null, true],
+        ['rows-malformed', 'row', 'malformed', false], ['rows-forbidden', 'row', 'forbidden', false],
     ]) {
         phase = 'resume-' + variant;
         replacement = undefined;
@@ -348,7 +350,7 @@ try {
         faultAtPage = faults;
         activeArm = join(work, variant);
         await cp(state, activeArm, { recursive: true, preserveTimestamps: true });
-        const trace = observed ? join(archive, 'stage-host-trace.jsonl') : null;
+        const trace = observed ? join(archive, variant + '-host-trace.jsonl') : null;
         const outcome = await run(['import', 'resume', batch.batch_id, ...selected], {
             stateDir: activeArm, capture: join(work, variant + '.rss'), hostedTrace: trace, staged,
         });
@@ -395,7 +397,8 @@ try {
         report.measurements[variant].replacementBytes = replacement.requestBytes;
         report.measurements[variant].replacementRows = replacement.tx.length;
         report.measurements[variant].replacementBindings = replacement.bindings;
-        if (!staged) {
+        if (baselineSnapshot == null) {
+            assert.equal(staged, null);
             baselineSnapshot = rebuilt.snapshotDigest;
             baselineRequest = replacement.commandHash;
         } else {
@@ -404,13 +407,59 @@ try {
         }
         if (observed) {
             const stages = (await readFile(trace, 'utf8')).trim().split('\n').map(JSON.parse);
-            const accessed = stages.filter(value => value.phase === 'ledger_snapshot_range_decrypted');
-            assert.ok(accessed.length > 0, 'the candidate must hydrate committed source-binding ranges');
-            report.measurements[variant].rangeReads = accessed.length;
-            report.measurements[variant].rangeBytes = accessed.reduce((total, value) => total + value.count, 0);
+            const counts = phase => stages.filter(value => value.phase === phase).map(value => value.count);
+            const sum = values => values.reduce((total, n) => total + n, 0);
+            const logical = counts('ledger_snapshot_range_decrypted');
+            const requested = counts('ledger_binding_coverage_requested');
+            const coverages = counts('ledger_binding_coverage_bytes');
+            const groups = requested.map(position => Math.floor(position / 64));
+            const switches = groups.filter((group, index) => index === 0 || group !== groups[index - 1]);
+            const single = new Map();
+            assert.equal(requested.length, coverages.length);
+            assert.ok(requested.length > 0 && logical.length > 0);
+            for (const [i, position] of requested.entries()) {
+                if (single.has(position)) assert.equal(single.get(position), coverages[i]);
+                single.set(position, coverages[i]);
+            }
+            const physical = counts('ledger_snapshot_range_blocks');
+            const firstBlock = counts('ledger_snapshot_range_first_block');
+            const distinctBlocks = new Set();
+            for (const [index, count] of physical.entries()) {
+                for (let offset = 0; offset < count; offset++) distinctBlocks.add(firstBlock[index] + offset);
+            }
+            const clearBytes = counts('ledger_snapshot_range_plaintext');
+            const cipherBytes = counts('ledger_snapshot_range_ciphertext');
+            assert.equal(physical.length, logical.length);
+            assert.equal(firstBlock.length, logical.length);
+            assert.equal(clearBytes.length, logical.length);
+            assert.equal(cipherBytes.length, logical.length);
+            assert.equal(sum(cipherBytes), sum(clearBytes) + 88 * sum(physical));
+            assert.ok(sum(clearBytes) >= sum(logical));
+            assert.equal(counts('ledger_snapshot_verified').length, 2);
+            const decoded = sum(counts('ledger_binding_dto_decoded'));
+            if (staged === '1') {
+                assert.equal(logical.length, switches.length);
+                assert.equal(decoded, 64 * switches.length);
+            } else {
+                assert.equal(logical.length, decoded);
+                assert.equal(decoded, requested.filter((row, i) => i === 0 || row !== requested[i - 1]).length);
+            }
+            if (observedCoverage == null) observedCoverage = { requested, coverages };
+            else assert.deepEqual({ requested, coverages }, observedCoverage);
+            Object.assign(report.measurements[variant], {
+                coverageCalls: requested.length, uniqueOrdinals: single.size,
+                uniqueGroups: new Set(groups).size, groupSwitches: switches.length - 1,
+                repeatedGroups: switches.length - new Set(switches).size,
+                ordinalSequence: requested, groupSequence: switches, cumulativeCoverageBytes: sum(coverages),
+                uniqueCoverageBytes: sum([...single.values()]), rangeReads: logical.length,
+                rangeBytes: sum(logical), wholeBlocksDecrypted: sum(physical), distinctBlocksDecrypted: distinctBlocks.size,
+                wholeBlockPlaintextBytes: sum(clearBytes), rangeCiphertextBytes: sum(cipherBytes),
+                completeCiphertextAuthenticationBytes: counts('ledger_snapshot_verified'),
+                decodedBindingRows: decoded,
+            });
         }
     }
-    assert.equal(writableProbes, 3);
+    assert.equal(writableProbes, 4);
     phase = 'verify_end';
     const endVersion = await production('/api/v1/ledger/version');
     assert.equal((await endVersion.json()).ledger_seq, bumpVersion);

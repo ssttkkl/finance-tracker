@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonNull
 internal class NodeRebaseSnapshotStage(
     private val database: dynamic,
     private val slot: String,
+    private val readRows: Boolean,
     private val matchesOldGeneration: suspend () -> Boolean,
 ) : ClientRebaseSnapshotStage {
     private data class Range(val start: Int, val end: Int)
@@ -19,6 +20,10 @@ internal class NodeRebaseSnapshotStage(
     private val pending = mutableListOf<LedgerSourceBindingFactDto>()
     private val ordinals: dynamic = js("new WeakMap()")
     private val groups = mutableListOf<Range>()
+    private val rowRanges = mutableListOf<Range>()
+    private var activeOrdinal = -1
+    private var activeCoverage: JsonElement = JsonNull
+    private val observe = process.env.FT_DIAGNOSTIC_CASH_PHASES != null
     private var stage: dynamic = null
     private var read: dynamic = null
     private var ordinal = 0
@@ -52,7 +57,13 @@ internal class NodeRebaseSnapshotStage(
         if (pending.isEmpty()) return
         if (groups.isNotEmpty()) stage.push(",")
         val start = (stage.position() as Number).toInt()
-        stage.push(ledgerBindingGroupText(pending))
+        val text = ledgerBindingGroupText(pending)
+        if (readRows) {
+            val positions = stage.pushBindingGroup(text, pending.size).unsafeCast<Array<Number>>()
+            for (index in positions.indices step 2) rowRanges += Range(positions[index].toInt(), positions[index + 1].toInt())
+        } else {
+            stage.push(text)
+        }
         groups += Range(start, (stage.position() as Number).toInt())
         pending.clear()
     }
@@ -71,13 +82,36 @@ internal class NodeRebaseSnapshotStage(
 
     override fun coverage(binding: LedgerSourceBindingFactDto): JsonElement {
         val position = (ordinals.get(binding) as? Number)?.toInt() ?: error("unscoped_source_binding")
+        if (observe) traceCashPhase("ledger_binding_coverage_requested", position)
         val group = position / ledgerCacheRowsPerGroup
+        val coverage = if (readRows) {
+            if (position != activeOrdinal) {
+                val range = rowRanges[position]
+                val stored = Json.decodeFromString<LedgerSourceBindingFactDto>(read(range.start, range.end) as String)
+                check(stored.id == binding.id && stored.transactionId == binding.transactionId && stored.revision == binding.revision)
+                activeCoverage = stored.coverage
+                activeOrdinal = position
+                if (observe) traceCashPhase("ledger_binding_dto_decoded", 1)
+            }
+            activeCoverage
+        } else {
+            groupCoverage(group, position)
+        }
+        if (observe) {
+            val bytes = process.getBuiltinModule("node:buffer").Buffer.byteLength(coverage.toString(), "utf8") as Number
+            traceCashPhase("ledger_binding_coverage_bytes", bytes.toInt())
+        }
+        return coverage
+    }
+
+    private fun groupCoverage(group: Int, position: Int): JsonElement {
         if (group != activeGroup) {
             val range = groups[group]
             activeRows = emptyList()
             val text = read(range.start, range.end) as String
             activeRows = Json.decodeFromString("[$text]")
             activeGroup = group
+            if (observe) traceCashPhase("ledger_binding_dto_decoded", activeRows.size)
         }
         return activeRows[position % ledgerCacheRowsPerGroup].coverage
     }

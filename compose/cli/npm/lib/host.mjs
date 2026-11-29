@@ -500,7 +500,7 @@ export function openStore(origin, createKey) {
             database.loadExtension(extension);
             database.enableLoadExtension(false);
         }
-        const stagedSnapshot = process.env.FT_DIAGNOSTIC_REBASE_BINDINGS === '1';
+        const stagedSnapshot = ['1', 'row'].includes(process.env.FT_DIAGNOSTIC_REBASE_BINDINGS);
         database.exec('PRAGMA busy_timeout = 10000; PRAGMA secure_delete = ON;' +
             (stagedSnapshot ? ' PRAGMA temp_store = FILE;' : '') + ' BEGIN IMMEDIATE');
         const worksets = importWorksets(origin, root);
