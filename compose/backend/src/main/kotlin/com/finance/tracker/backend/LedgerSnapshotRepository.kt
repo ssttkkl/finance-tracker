@@ -118,9 +118,11 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
             val fetchRows = if (page.fragmentOffset == 0) window.rows else 1
             val selected = limit(page.offset, fetchRows)
             val fetchSize = when (page.section) {
-                "cash_source_bindings" ->
-                    if (page.fragmentOffset == 0 && selected.fitsSourceBindingFetchBatch()) sourceBindingFetchBatchRows else 1
-                "cash_transactions", "cash_transaction_components", "cash_source_empty_pages", "transaction_relations",
+                "cash_source_bindings", "cash_transaction_components" ->
+                    if (page.fragmentOffset == 0) SnapshotReadTrace.choosePrefetch(snapshotFetchBatchRows) {
+                        selected.fitsSnapshotFetchBatch()
+                    } else 1
+                "cash_transactions", "cash_source_empty_pages", "transaction_relations",
                 "cash_transaction_issues", "cash_entry_members" -> 1
                 else -> 8
             }
@@ -138,11 +140,11 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
         return SnapshotFacts(emptyList(), chunk)
     }
 
-    private fun Select<*>.fitsSourceBindingFetchBatch(): Boolean {
+    private fun Select<*>.fitsSnapshotFetchBatch(): Boolean {
         if (sqlite || connection.metaData.databaseMajorVersion < 14) return false
         val candidateRows = asTable("snapshot_fetch_window")
-        // A DataRow has seven fixed bytes plus a length per field. Source bindings' fixed-width
-        // fields are bigint and ISO timestamps.
+        // A DataRow has seven fixed bytes plus a length per field. These two sections have
+        // bigint, integer, NUMERIC(38,18) and ISO timestamps among their fixed-size wire values.
         var wireBytes: Field<Long> = DSL.inline(7L)
         var compressed: Condition = DSL.falseCondition()
         for (column in candidateRows.fields()) {
@@ -153,7 +155,8 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
                 val storedBytes = DSL.field("pg_catalog.pg_column_size({0})", Long::class.javaObjectType, column)
                 wireBytes = wireBytes.plus(DSL.coalesce(storedBytes, 0L)).plus(4L)
                 compressed = compressed.or(DSL.condition("pg_catalog.pg_column_compression({0}) is not null", column))
-            } else if (type.typeName == "bigint" || type.isTemporal) {
+            } else if (type.typeName == "bigint" || type.typeName == "integer" || type.isTemporal ||
+                type.typeName == "numeric" && type.precision() in 1..38 && type.scale() in 0..18) {
                 wireBytes = wireBytes.plus(132L)
             } else return false
         }
@@ -162,15 +165,15 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
                 " and current_setting('DateStyle') like 'ISO,%'",
         )
         val context = this@LedgerSnapshotRepository.sql
-        val wideRows = context.selectOne().from(candidateRows).where(compressed.or(wireBytes.gt(sourceBindingFetchRowMaxBytes)))
+        val wideRows = context.selectOne().from(candidateRows).where(compressed.or(wireBytes.gt(snapshotFetchRowMaxBytes)))
         return SnapshotReadTrace.stage("jdbc_prefetch_preflight") {
             context.select(textualWireFormat.andNotExists(wideRows)).fetchSingle().value1()
         }
     }
 
     private companion object {
-        const val sourceBindingFetchBatchRows = 16
-        const val sourceBindingFetchRowMaxBytes = 64L * 1024
+        const val snapshotFetchBatchRows = 16
+        const val snapshotFetchRowMaxBytes = 64L * 1024
     }
 
     private data class SnapshotFacts<T>(val rows: List<T>, val chunk: EncodedReadPageChunk?)
