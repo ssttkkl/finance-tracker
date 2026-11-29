@@ -497,8 +497,6 @@ try {
             ['position-limit-50', list.map(arg => arg === '20' ? '50' : arg), false],
             ['summary', summary, true],
             ['summary-explicit-utc', [...summary, '--timezone', 'UTC'], true],
-            ['default-cursor-first', list.filter((_, index) => index !== 2 && index !== 3), null],
-            ['summary-after-default', summary, true],
             ['filtered-position', [...list, '--currency', 'CNY'], false],
             ['filtered-summary', [...summary, '--currency', 'CNY'], false],
         ]) {
@@ -507,9 +505,27 @@ try {
             const before = await run(args, { state: previous, binary: baseline });
             assert.deepEqual(after, before, name);
             const phases = (await readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line).phase);
-            if (expectHit !== null) assert.equal(phases.includes('ledger_snapshot_first_hit'), expectHit, name);
+            assert.equal(phases.includes('ledger_snapshot_first_hit'), expectHit, name);
             if (expectHit) assert.ok(!phases.includes('ledger_cache_decoded'), name);
             controls.push({ name, digest: createHash('sha256').update(JSON.stringify(after)).digest('hex'), hit: expectHit });
+        }
+        const defaultPage = list.filter((_, index) => index !== 2 && index !== 3);
+        const interleaved = await clone('interleaved');
+        await run(defaultPage, { state: interleaved });
+        const interleavedBefore = join(work, 'interleaved-baseline');
+        await cp(interleaved, interleavedBefore, { recursive: true });
+        for (const [name, args, hit] of [
+            ['initial-summary-after-default', summary, false],
+            ['default-after-summary', defaultPage, true],
+            ['summary-after-default', summary, true],
+        ]) {
+            const trace = join(work, name + '.jsonl');
+            const after = await run(args, { state: interleaved, trace });
+            const before = await run(args, { state: interleavedBefore, binary: baseline });
+            assert.deepEqual(after, before, name);
+            const phases = (await readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line).phase);
+            assert.equal(phases.includes('ledger_snapshot_first_hit'), hit, name);
+            controls.push({ name, digest: createHash('sha256').update(JSON.stringify(after)).digest('hex'), hit });
         }
         offline = true;
         try {
