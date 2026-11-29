@@ -634,7 +634,7 @@ async function main() {
         const listArgs = ['cash', 'list', '--limit', '20', ...readScope];
         const beforeFirstPolls = useCheckpoint ? checkpoints.startPollCount() : null;
         const first = await run(listArgs, { state: readState, flow: 'cold-snapshot' });
-        if (useCheckpoint) checkpoints.recordPolls('v2',beforeFirstPolls);
+        if (useCheckpoint) await checkpoints.recordPolls('v2',beforeFirstPolls,worker);
         const expectedPage = readCashList(first.value, readWorkspace, '2', false);
         const firstCache = checkpoints?.cacheVersion(cacheValues(readState,readWorkspace),useCheckpoint
             ? checkpoints.checkpoint.v2 : {seq:'2'});
@@ -675,7 +675,7 @@ async function main() {
         const refreshStart = observed.length;
         const beforeRefreshPolls = useCheckpoint ? checkpoints.startPollCount() : null;
         const refresh = await run(listArgs, { state: readState, flow: 'refreshed-snapshot' });
-        if (useCheckpoint) checkpoints.recordPolls('v3',beforeRefreshPolls);
+        if (useCheckpoint) await checkpoints.recordPolls('v3',beforeRefreshPolls,worker);
         assert.deepEqual(readCashList(refresh.value, readWorkspace, '3', false), expectedPage);
         assert.notEqual(refresh.value.synced_at, first.value.synced_at);
         const refreshCache = checkpoints?.cacheVersion(cacheValues(readState,readWorkspace),useCheckpoint

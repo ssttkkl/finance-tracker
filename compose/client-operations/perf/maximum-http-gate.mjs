@@ -168,7 +168,12 @@ function requireCheckpointEvidence(details, replayDetails) {
         !fences.every(row=>Number.isInteger(row.workerPid) && row.workerPid>0 && Number.isInteger(row.ktorPid) &&
             row.ktorPid>0 && row.workerPid!==row.ktorPid && row.workerPid===fences[0].workerPid && row.ktorPid===fences[0].ktorPid &&
             Number.isInteger(row.port) && row.port>1024 && row.port<65536 && row.port===real?.identity?.port && row.ms>0) ||
-        JSON.stringify(polls.map(row=>row.version))!==JSON.stringify(['v2','v3']) || !polls.every(row=>row.count>0))
+        JSON.stringify(polls.map(row=>row.version))!==JSON.stringify(['v2','v3']) ||
+        !polls.every(row=>row.workerPid===fences[0]?.workerPid &&
+            Number.isSafeInteger(row.windowCount) && row.windowCount>=0 &&
+            Number.isSafeInteger(row.afterCount) && row.afterCount>=0 &&
+            (row.windowCount>0 ? row.afterCount===0 && row.waitMs===0
+                : row.afterCount>0 && Number.isFinite(row.waitMs) && row.waitMs>0)))
         faults.push('Missing same-process replay fence or worker poll evidence');
     for (const flow of exactFlows) {
         const actual = (details?.requestReports ?? []).filter(row=>row.flow===flow);

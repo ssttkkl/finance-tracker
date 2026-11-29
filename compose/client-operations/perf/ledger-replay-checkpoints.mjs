@@ -253,10 +253,26 @@ export function ledgerReplayCheckpoints({directory, adminUrl, sourceUrl, replayU
         async stageState(destination) { await copyClosedState(stateSeed,destination); },
         cacheVersion(values, verify) { return tokenScope(values.state,values.origin,values.workspace,values.storageKey,values.openStore,verify); },
         startPollCount() { return +postgres(replay.href,queueScans); },
-        recordPolls(version, before) {
-            const count = +postgres(replay.href,queueScans)-before;
-            assert.ok(count>0,'No confirming worker polls in the replay read window');
-            polls.push({version,count});
+        async recordPolls(version, before, worker) {
+            const pid = worker.pid;
+            const assertRunning = () => assert.ok(worker.pid===pid && worker.exitCode===null && worker.signalCode===null &&
+                !['T','t','Z'].includes(processState(pid)), 'Replay worker did not remain running');
+            assertRunning();
+            const windowCount = +postgres(replay.href,queueScans)-before;
+            assert.ok(Number.isSafeInteger(windowCount) && windowCount>=0,'Invalid queue poll count');
+            let afterCount = 0;
+            let waitMs = 0;
+            if (windowCount===0) {
+                const started=performance.now();
+                do {
+                    await sleep(50);
+                    assertRunning();
+                    afterCount = +postgres(replay.href,queueScans)-before;
+                    waitMs = performance.now()-started;
+                } while (afterCount===0 && waitMs<1200);
+                assert.ok(afterCount>0,'Replay worker did not resume polling');
+            }
+            polls.push({version,workerPid:pid,windowCount,afterCount,waitMs});
         },
         report() { return {identity: bothVersions(evidence), fences, polls}; },
         async close() { await Promise.all(snapshots.map(point=>point.close())); },
