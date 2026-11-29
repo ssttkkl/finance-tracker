@@ -32,8 +32,9 @@ internal suspend fun Suite.categoryBenchmarks() {
     }
     scenario("category.edit") {
         val name = "Perf renamed category $index"
+        val revision = categoryRevision(workspace)
         val value = withMaintenance(origin) {
-            measure { it.updateCategory(workspace, first, CashCategoryPatch(categoryRevision(workspace), name = name)) }
+            measure { it.updateCategory(workspace, first, CashCategoryPatch(revision, name = name)) }
         }
         check(value.id == first && value.name == name && value.path == listOf(name))
         withMaintenance(origin) {
@@ -41,8 +42,9 @@ internal suspend fun Suite.categoryBenchmarks() {
         }
     }
     scenario("category.reorder") {
+        val revision = categoryRevision(workspace)
         val value = withMaintenance(origin) {
-            measure { it.reorderCategory(workspace, second, "before", categoryRevision(workspace), null) }
+            measure { it.reorderCategory(workspace, second, "before", revision, null) }
         }
         check(value.id == second && value.sortOrder == 0)
         withMaintenance(origin) {
@@ -54,26 +56,26 @@ internal suspend fun Suite.categoryBenchmarks() {
         check(value.categoryId == first && value.directUsageCount > 0 && value.childCount == 0)
     }
     scenario("category.delete") {
-        val original = host.captureCategory(unused)
+        val original = hostCall("captureCategory", unused)
         val impact = withMaintenance(origin) { it.categoryDeletionImpact(workspace, unused) }
         check(impact.directUsageCount == 0 && impact.childCount == 0)
         val value = withMaintenance(origin) {
             measure { it.deleteCategory(workspace, unused, impact.revision, impact.categoryRevision, impact.directUsageCount) }
         }
         check(value.categoryId == unused && value.clearedTransactionCount == 0 && count("categories", workspace) == 999)
-        host.restoreCategory(original)
+        hostCall("restoreCategory", original)
     }
     scenario("category.batch-classify") {
         val base = ledgerRevision(workspace)
         val value = withMaintenance(origin) { measure { it.categorize(workspace, entries, base, second) } }
         check(value.projectionCount == 100 && value.updatedTransactionCount == 100 &&
             value.categoryId == second && value.projectionVersion > base)
-        check(host.categoryAssignmentCount(workspace, entries.toTypedArray(), second) == 100)
+        check(hostCall("categoryAssignmentCount", workspace, entries.toTypedArray(), second) == 100)
         withMaintenance(origin) {
             val restored = it.categorize(workspace, entries, value.projectionVersion, null)
             check(restored.projectionCount == 100 && restored.updatedTransactionCount == 100 && restored.categoryId == null)
         }
-        check(host.categoryAssignmentCount(workspace, entries.toTypedArray(), null) == 100)
+        check(hostCall("categoryAssignmentCount", workspace, entries.toTypedArray(), null) == 100)
     }
     scenario("category.cash-delete-impact") {
         val base = ledgerRevision(workspace)
@@ -87,12 +89,12 @@ internal suspend fun Suite.categoryBenchmarks() {
         check(value.deleted && value.projectionCount == 100 && value.transactionCount == 100 &&
             value.relationGroupCount == 0 && value.projectionVersion > base)
         check(count("rows", workspace) == 9900)
-        host.restoreDeletedRows(workspace, rows)
+        hostCall("restoreDeletedRows", workspace, rows)
         check(count("rows", workspace) == 10000)
     }
     select(this.workspace)
 }
 
-private fun Suite.categoryRevision(workspace: String): Long = (host.categoryRevision(workspace) as Int).toLong()
+private suspend fun Suite.categoryRevision(workspace: String): Long = (hostCall("categoryRevision", workspace) as Int).toLong()
 
-private fun Suite.ledgerRevision(workspace: String): Long = (host.ledgerRevision(workspace) as Int).toLong()
+private suspend fun Suite.ledgerRevision(workspace: String): Long = (hostCall("ledgerRevision", workspace) as Int).toLong()

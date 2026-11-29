@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
 import { join, resolve } from 'node:path';
@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { seed, seedDeletion, deleteDeletionRemainder, restoreBalances, restoreMember, rowCount } from './regular-fixture.mjs';
-import { startPeakRss } from './peak-rss.mjs';
 import { forwardedLoopbackHeaders } from './loopback-headers.mjs';
 
 async function listen(server) {
@@ -26,7 +25,6 @@ async function reservePort() {
 
 export async function startRegularHost() {
     const root = mkdtempSync(join(tmpdir(), 'ft-operations-perf-'));
-    const state = join(root, 'state');
     const databasePath = join(root, 'ledger_test.db');
     const artifacts = process.env.FT_PERF_ARTIFACTS;
     const logPath = join(artifacts ?? root, 'regular-backend.log');
@@ -83,8 +81,7 @@ export async function startRegularHost() {
         incoming.on('error', (error) => upstream.destroy(error));
         incoming.pipe(upstream);
     });
-    // The proxy shares an event loop with the timed calculation. Close each completed response so a long
-    // sequence of local operations cannot leave an expired socket in the benchmark client's pool.
+    // Keep the ordinary benchmark connection policy consistent across client processes.
     proxy.maxRequestsPerSocket = 1;
     try {
         for (let attempt = 0; attempt < 150; attempt++) {
@@ -100,12 +97,8 @@ export async function startRegularHost() {
         const master = randomBytes(32).toString('base64');
         return {
             origin: `http://127.0.0.1:${port}`,
-            fixturePath(name) { return join(root, name); },
-            stateSlot(name = '') {
-                process.env.FT_CLI_STATE_DIR = name ? join(state, name) : state + '-owner';
-                process.env.FT_CLI_STORAGE_KEY = master;
-            },
-            seed(owner, initialWorkspace) {
+            configuration() { return { root, master, origin: this.origin }; },
+            seed(owner, initialWorkspace, group) {
                 const fixture = seed(sqlite, owner, initialWorkspace);
                 if (process.env.FT_PERF_ARTIFACTS) {
                     writeFileSync(join(process.env.FT_PERF_ARTIFACTS, 'ordinary-shared-fixture.json'), JSON.stringify({
@@ -119,7 +112,11 @@ export async function startRegularHost() {
                         rowsInCategoryWorkspace: fixture.categoryRows.length,
                     }, null, 2) + '\n');
                 }
-                return fixture;
+                if (group == null) return fixture;
+                const { rows, categoryRows, ...metadata } = fixture;
+                if (group === 'cash') return { ...metadata, rows };
+                if (group === 'category') return { ...metadata, categoryRows: categoryRows.slice(0, 100) };
+                return metadata;
             },
             seedDeletion(id, owner) { return seedDeletion(sqlite, id, owner); },
             deleteDeletionRemainder(id) { return deleteDeletionRemainder(sqlite, id); },
@@ -278,26 +275,4 @@ export async function startRegularHost() {
         }
         throw error;
     }
-}
-
-let operationMemory;
-
-export function beginOperationMemory() {
-    if (operationMemory) throw new Error('overlapping client RSS windows');
-    operationMemory = startPeakRss();
-}
-
-export function endOperationMemory() {
-    if (!operationMemory) throw new Error('missing client RSS window');
-    const recording = operationMemory;
-    operationMemory = undefined;
-    return recording.readPeakBytes();
-}
-
-export function nowMs() { return performance.now(); }
-
-export function recordSample(encoded) {
-    const output = process.env.FT_PERF_EVENTS;
-    if (!output) throw new Error('FT_PERF_EVENTS is required');
-    appendFileSync(output, encoded + '\n');
 }

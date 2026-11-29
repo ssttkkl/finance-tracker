@@ -63,7 +63,7 @@ internal suspend fun Suite.accountBenchmarks() {
         savedReceipt?.let { return it }
         val created = withCashWrites(origin) { it.createAccount(workspace, "Perf receipt account", CashAccountType.CASH, listOf("CNY")) }
         val createdId = checkNotNull(created.receipt.account).accountId
-        host.removeAccount(workspace, createdId)
+        hostCall("removeAccount", workspace, createdId)
         return (created.receipt.receiptId to created.operationId).also { savedReceipt = it }
     }
     scenario("account.receipt") {
@@ -87,7 +87,7 @@ internal suspend fun Suite.accountBenchmarks() {
         val created = checkNotNull(value.receipt.account)
         check(value.receipt.committed && created.name == name && created.currencies == listOf("CNY"))
         check(count("accounts") == 51)
-        host.removeAccount(workspace, created.accountId)
+        hostCall("removeAccount", workspace, created.accountId)
     }
     scenario("account.edit") {
         val before = ports.read(account)
@@ -122,7 +122,7 @@ internal suspend fun Suite.accountBenchmarks() {
     scenario("account.currencies-noop") {
         val (batchId, revision) = noOpBatch ?: run {
             val name = "account-noop.csv"
-            host.writeFixture(name, listOf(
+            hostCall("writeFixture", name, listOf(
                 "支付宝交易记录明细查询", "支付宝账户：[owner@example.test]", "共1笔记录",
                 "交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号",
                 "2025-08-01 00:00:00,日用百货,Perf Merchant,account,Perf synthetic,支出,20.00,支付宝余额,交易成功,1,merchant",
@@ -132,12 +132,12 @@ internal suspend fun Suite.accountBenchmarks() {
             (batch.batchId to batch.revision.toLong()).also { noOpBatch = it }
         }
         val existing = ports.read(account)
-        val version = host.ledgerRevision(workspace) as Int
+        val version = hostCall("ledgerRevision", workspace) as Int
         val mark = markRequests()
         val value = withImportAccounts(origin) {
             measure { it.ensureCurrencies(workspace, batchId, revision, account, existing.accountRevision, listOf(" cny ", "CNY")) }
         }
         check(value is CashAccountCurrenciesResult.Unchanged && value.account == existing && writeCount(mark) == 0)
-        check(host.ledgerRevision(workspace) == version && ports.read(account).accountRevision == existing.accountRevision)
+        check(hostCall("ledgerRevision", workspace) == version && ports.read(account).accountRevision == existing.accountRevision)
     }
 }

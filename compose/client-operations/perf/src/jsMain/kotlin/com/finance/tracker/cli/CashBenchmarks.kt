@@ -105,11 +105,11 @@ internal suspend fun Suite.cashBenchmarks() {
         val before = count("receipts")
         val mark = markRequests()
         val value = withCashWrites(origin) { measure { it.add(workspace, manual) } }
-        val inserted = host.newCash(workspace, end)[0]
+        val inserted = hostCall("newCash", workspace, end)[0]
         check(value.receipt.committed && count("rows") == 3001 && count("receipts") == before + 1)
         check(requestCount(mark, "POST", manualPath) == 1 && inserted.note == manual.note && inserted.account_id == account)
         check(cashEquals(inserted.amount as String, manual.amount) && inserted.currency == "CNY")
-        host.discardNewCash(workspace, end)
+        hostCall("discardNewCash", workspace, end)
     }
     scenario("cash.transfer") {
         warmLedger()
@@ -118,46 +118,46 @@ internal suspend fun Suite.cashBenchmarks() {
         val value = withCashWrites(origin) { measure { it.transfer(workspace, transfer) } }
         check(value.receipt.committed && count("rows") == 3002 && count("receipts") == before + 1)
         check(requestCount(mark, "POST", transferPath) == 1)
-        val inserted = host.newCash(workspace, end)
+        val inserted = hostCall("newCash", workspace, end)
         val amounts = (0 until 2).associate { i -> (inserted[i].account_id as String) to (inserted[i].amount as String) }
         check(cashEquals(amounts.getValue(transfer.fromAccountId), "-123.45") &&
             cashEquals(amounts.getValue(transfer.toAccountId), "123.45"))
-        val links = host.newCashLinks(workspace, end)
+        val links = hostCall("newCashLinks", workspace, end)
         check(links.length == 1 && links[0].kind == "transfer_pair" && links[0].state == "confirmed")
         check(setOf(links[0].a as String, links[0].b as String) == setOf(inserted[0].id as String, inserted[1].id as String))
-        host.discardNewCash(workspace, end)
+        hostCall("discardNewCash", workspace, end)
     }
     scenario("cash.pending") {
         warmLedger()
-        host.dropReply("POST", manualPath)
+        hostCall("dropReply", "POST", manualPath)
         val failure = catchUnknown { withCashWrites(origin) { it.add(workspace, manual) } }
         val command = checkNotNull(failure.operationId)
-        val receipt = checkNotNull(host.receiptId(workspace, command) as String?)
+        val receipt = checkNotNull(hostCall("receiptId", workspace, command) as String?)
         val value = withCashWrites(origin) { measure { it.pending(workspace) } }
         check(value.single().id == command && value.single().kind == "cash_create_manual")
         val mark = markRequests()
         val verified = withCashWrites(origin) { it.resume(workspace, command) }
         check(verified.receipt.receiptId == receipt && requestCount(mark, "POST", manualPath) == 0)
-        host.discardNewCash(workspace, end)
+        hostCall("discardNewCash", workspace, end)
     }
     scenario("cash.resume") {
         warmLedger()
-        host.dropReply("POST", manualPath)
+        hostCall("dropReply", "POST", manualPath)
         val failure = catchUnknown { withCashWrites(origin) { it.add(workspace, manual) } }
         val operation = checkNotNull(failure.operationId)
-        val receipt = checkNotNull(host.receiptId(workspace, operation) as String?)
+        val receipt = checkNotNull(hostCall("receiptId", workspace, operation) as String?)
         val before = count("receipts")
         val mark = markRequests()
         val verified = withCashWrites(origin) { measure { it.resume(workspace, operation) } }
         check(verified.receipt.committed && verified.receipt.receiptId == receipt && verified.operationId == operation)
         check(count("receipts") == before && count("rows") == 3001 && requestCount(mark, "POST", manualPath) == 0)
-        host.discardNewCash(workspace, end)
+        hostCall("discardNewCash", workspace, end)
     }
     val originalNote = primary.note as String
     scenario("cash.maintenance-preview") {
         val command = editNote(transactionId, "Perf preview $index")
         val value = withMaintenance(origin) { measure { it.preview(workspace, command) } }
-        check(value.canCommit && value.planId.isNotBlank() && (host.cashNote(transactionId) as String) == originalNote)
+        check(value.canCommit && value.planId.isNotBlank() && (hostCall("cashNote", transactionId) as String) == originalNote)
     }
     scenario("cash.maintenance-plan") {
         val expected = withMaintenance(origin) { it.preview(workspace, editNote(transactionId, "Perf plan $index")) }
@@ -171,7 +171,7 @@ internal suspend fun Suite.cashBenchmarks() {
         val before = count("receipts")
         val value = withCashWrites(origin) { measure { it.commitMaintenance(workspace, plan.planId, plan.planRevision) } }
         check(value.receipt.committed && value.receipt.planId == plan.planId && count("receipts") == before + 1)
-        check((host.cashNote(transactionId) as String) == note)
+        check((hostCall("cashNote", transactionId) as String) == note)
         restoreNote(transactionId, originalNote)
     }
     scenario("cash.maintenance-resume") {
@@ -179,16 +179,16 @@ internal suspend fun Suite.cashBenchmarks() {
         val note = "Perf resumed maintenance $index"
         val plan = withMaintenance(origin) { it.preview(workspace, editNote(transactionId, note)) }
         val path = "/api/v1/cash-mutations/plans/${encodeComponent(plan.planId)}/commit"
-        host.dropReply("POST", path)
+        hostCall("dropReply", "POST", path)
         val failure = catchUnknown { withCashWrites(origin) { it.commitMaintenance(workspace, plan.planId, plan.planRevision) } }
         val operation = checkNotNull(failure.operationId)
-        val originalReceipt = checkNotNull(host.receiptId(workspace, operation) as String?)
+        val originalReceipt = checkNotNull(hostCall("receiptId", workspace, operation) as String?)
         val before = count("receipts")
         val mark = markRequests()
         val value = withCashWrites(origin) { measure { it.resume(workspace, operation) } }
         check(value.receipt.committed && value.receipt.receiptId == originalReceipt && value.receipt.planId == plan.planId)
         check(count("receipts") == before && requestCount(mark, "POST", path) == 0)
-        check((host.cashNote(transactionId) as String) == note)
+        check((hostCall("cashNote", transactionId) as String) == note)
         restoreNote(transactionId, originalNote)
     }
     scenario("cash.association-candidates") {
@@ -237,8 +237,8 @@ private fun integerCents(text: String): Int {
 
 private suspend fun Suite.warmLedger() = withClient(origin) { it.ledger(workspace) }
 
-private fun Suite.editNote(transaction: String, note: String): CashMaintenanceInput {
-    val current = host.cashRevision(transaction)
+private suspend fun Suite.editNote(transaction: String, note: String): CashMaintenanceInput {
+    val current = hostCall("cashRevision", transaction)
     return CashMaintenanceInput("edit_entry", transaction, (current.row_revision as Int).toLong(),
         patch = buildJsonObject { put("note", note) }, entryId = current.id as String,
         expectedEntryRevision = (current.revision as Int).toLong())
@@ -247,7 +247,7 @@ private fun Suite.editNote(transaction: String, note: String): CashMaintenanceIn
 private suspend fun Suite.restoreNote(transaction: String, note: String) {
     val plan = withMaintenance(origin) { it.preview(workspace, editNote(transaction, note)) }
     val value = withCashWrites(origin) { it.commitMaintenance(workspace, plan.planId, plan.planRevision) }
-    check(value.receipt.committed && (host.cashNote(transaction) as String) == note)
+    check(value.receipt.committed && (hostCall("cashNote", transaction) as String) == note)
 }
 
 private suspend fun catchUnknown(block: suspend () -> Unit): ClientOperationFailure {

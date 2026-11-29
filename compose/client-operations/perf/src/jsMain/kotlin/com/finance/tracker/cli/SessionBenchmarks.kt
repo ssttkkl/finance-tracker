@@ -64,14 +64,14 @@ internal suspend fun Suite.sessionBenchmarks() {
     for (id in listOf("session.workspace-delete", "session.workspace-delete-server")) {
         scenario(id) {
             val target = "00000000-0000-4005-8000-${index.toString().padStart(12, '0')}"
-            host.seedDeletion(target, ownerId)
+            hostCall("seedDeletion", target, ownerId)
             select(target)
             check(count("activities", target) == 1000 && count("rows", target) == 1000 && count("accounts", target) == 50)
             val mark = markRequests()
             val name = "Perf deletion workspace"
             val value = if (id == "session.workspace-delete-server") {
                 val result = withClient(origin) { measure { it.deleteWorkspace(target, name) } }
-                val elapsed = host.backendDuration(mark, "DELETE", "/api/v1/auth/workspace").unsafeCast<kotlin.js.Promise<Double>>().value()
+                val elapsed = hostCall("backendDuration", mark, "DELETE", "/api/v1/auth/workspace") as Double
                 recordBackendDuration(elapsed)
                 result
             } else {
@@ -79,7 +79,7 @@ internal suspend fun Suite.sessionBenchmarks() {
             }
             check(value.workspaces.none { it.id == target } && value.workspaces.size == 20)
             check(count("workspaces", target) == 0 && count("activities", target) == 0 && count("rows", target) == 0)
-            host.deleteDeletionRemainder(target)
+            hostCall("deleteDeletionRemainder", target)
         }
     }
     scenario("session.members") {
@@ -99,7 +99,7 @@ internal suspend fun Suite.sessionBenchmarks() {
         select(workspace)
         val value = withClient(origin) { measure { it.removeMember(workspace, member) } }
         check(value && count("memberships") == 49)
-        host.restoreMember(workspace, member)
+        hostCall("restoreMember", workspace, member)
     }
     scenario("session.invitation-preview") {
         select(workspace)

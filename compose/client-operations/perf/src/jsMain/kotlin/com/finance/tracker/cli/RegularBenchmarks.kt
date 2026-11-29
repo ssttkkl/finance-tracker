@@ -15,11 +15,13 @@ import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
 import kotlin.js.Promise
 
-@JsModule("./regular-host.mjs")
+@JsModule("./regular-runtime.mjs")
 private external object BenchmarkRuntime {
-    fun startRegularHost(): Promise<dynamic>
+    fun startClientWorker(): Promise<dynamic>
+    fun closeClientWorker(): Promise<Unit>
+    fun controllerCall(method: String, vararg args: dynamic): Promise<dynamic>
     fun nowMs(): Double
-    fun beginOperationMemory()
+    fun beginOperationMemory(): Double
     fun endOperationMemory(): Double
     fun recordSample(encoded: String)
 }
@@ -59,6 +61,8 @@ internal fun realHttp(origin: String): ClientHttp = ClientHttp { call ->
 internal class Sample(val index: Int) {
     internal var elapsed: Double? = null
         private set
+    internal var baselineRss: Double? = null
+        private set
     internal var peakRss: Double? = null
         private set
     internal var serverElapsed: Double? = null
@@ -73,7 +77,7 @@ internal class Sample(val index: Int) {
 
     suspend fun <T> measure(block: suspend () -> T): T {
         check(elapsed == null) { "A single sample must measure exactly one operation" }
-        BenchmarkRuntime.beginOperationMemory()
+        baselineRss = BenchmarkRuntime.beginOperationMemory()
         val start = BenchmarkRuntime.nowMs()
         try {
             return block()
@@ -90,7 +94,7 @@ internal class Sample(val index: Int) {
 }
 
 internal class Suite(
-    internal val host: dynamic,
+    private val host: dynamic,
     val origin: String,
     val ownerId: String,
     internal val fixture: dynamic,
@@ -117,13 +121,13 @@ internal class Suite(
 
     fun stateSlot(name: String = "") { host.stateSlot(name) }
 
-    fun count(kind: String, workspaceId: String = workspace): Int = host.count(kind, workspaceId) as Int
+    suspend fun count(kind: String, workspaceId: String = workspace): Int = hostCall("count", kind, workspaceId) as Int
 
-    fun markRequests(): Int = host.requestMark() as Int
+    suspend fun markRequests(): Int = hostCall("requestMark") as Int
 
-    fun requestCount(mark: Int, method: String, path: String): Int = host.requestCount(mark, method, path) as Int
+    suspend fun requestCount(mark: Int, method: String, path: String): Int = hostCall("requestCount", mark, method, path) as Int
 
-    fun writeCount(mark: Int): Int = host.writeCount(mark) as Int
+    suspend fun writeCount(mark: Int): Int = hostCall("writeCount", mark) as Int
 
     suspend fun select(workspace: String): SessionDto = withClient(origin) { it.selectWorkspace(workspace) }
 
@@ -147,6 +151,7 @@ internal class Suite(
                         put("warmup", true)
                     } else {
                         put("ms", sample.serverElapsed ?: elapsed)
+                        put("baselineRssBytes", checkNotNull(sample.baselineRss))
                         put("rssBytes", checkNotNull(sample.peakRss))
                         sample.serverElapsed?.let { put("clientMs", elapsed) }
                     }
@@ -161,8 +166,11 @@ internal class Suite(
     }
 }
 
+internal suspend fun hostCall(method: String, vararg args: dynamic): dynamic =
+    BenchmarkRuntime.controllerCall(method, *args).value()
+
 suspend fun main() {
-    val host = BenchmarkRuntime.startRegularHost().value()
+    val host = BenchmarkRuntime.startClientWorker().value() ?: return
     try {
         host.stateSlot("")
         val origin = host.origin as String
@@ -172,7 +180,9 @@ suspend fun main() {
         val initialWorkspace = session.activeWorkspaceId ?: withClient(origin) {
             checkNotNull(it.createWorkspace("Perf main workspace").activeWorkspaceId)
         }
-        val fixture = host.seed(session.user.email, initialWorkspace)
+        val group = (process.env.FT_PERF_SELECT as? String)?.split(",")
+            ?.map { it.substringBefore('.') }?.distinct()?.singleOrNull()
+        val fixture = hostCall("seed", session.user.email, initialWorkspace, group)
         val suite = Suite(host, origin, fixture.owner as String, fixture)
         if (suite.includesGroup("session")) suite.sessionBenchmarks()
         if (suite.includesGroup("account")) suite.accountBenchmarks()
@@ -180,6 +190,6 @@ suspend fun main() {
         if (suite.includesGroup("category")) suite.categoryBenchmarks()
         if (suite.includesGroup("import")) suite.importBenchmarks()
     } finally {
-        host.close().unsafeCast<Promise<Unit>>().value()
+        BenchmarkRuntime.closeClientWorker().value()
     }
 }

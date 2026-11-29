@@ -1,0 +1,71 @@
+name: Ordinary shared client isolation diagnostic
+
+on:
+  push:
+    branches: [perf/isolate-ordinary-shared-worker]
+
+permissions:
+  contents: read
+
+jobs:
+  session:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build Kotlin/JS and Ktor production artifacts
+        working-directory: compose
+        run: |
+          ./gradlew :backend:installDist :client-operations-perf:stageBenchmark --no-configuration-cache
+          ./gradlew --stop
+      - name: Compare the colocated and isolated session runner
+        env:
+          FT_PERF_SELECT: session.register,session.status
+        run: |
+          for arm in colocated isolated; do
+            export FT_PERF_ARTIFACTS="$RUNNER_TEMP/ordinary-session/$arm"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            if [ "$arm" = colocated ]; then
+              export FT_PERF_SHARED_DIAGNOSTIC_COLOCATED=1
+            else
+              unset FT_PERF_SHARED_DIAGNOSTIC_COLOCATED
+            fi
+            node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs 2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          done
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { evaluate, readEvents } from './compose/client-operations/perf/gate.mjs';
+          const support = process.env.RUNNER_TEMP + '/ordinary-session';
+          const manifest = JSON.parse(readFileSync('compose/client-operations/perf/budgets.json', 'utf8'));
+          const ids = process.env.FT_PERF_SELECT.split(',');
+          const cases = manifest.scenarios.filter(({ id }) => ids.includes(id));
+          const fixture = arm => readFileSync(support + '/' + arm + '/ordinary-shared-fixture.json', 'utf8');
+          assert.equal(fixture('colocated'), fixture('isolated'));
+          for (const arm of ['colocated', 'isolated']) {
+            const events = readEvents(support + '/' + arm + '/measurements.jsonl');
+            assert.equal(events.length, cases.length * 35);
+            for (const event of events.filter(event => !event.warmup)) {
+              assert.ok(Number.isSafeInteger(event.baselineRssBytes));
+              assert.ok(event.baselineRssBytes > 0 && event.baselineRssBytes <= event.rssBytes);
+            }
+            console.log(arm, JSON.stringify(evaluate(cases, events)));
+          }
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ordinary-session-isolation
+          path: ${{ runner.temp }}/ordinary-session

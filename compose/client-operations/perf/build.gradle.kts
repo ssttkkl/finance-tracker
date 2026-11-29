@@ -5,7 +5,7 @@ plugins {
 
 val copyCliHost = tasks.register<Sync>("copyCliHost") {
     from(rootProject.file("cli/src/jsMain/kotlin/com/finance/tracker/cli")) {
-        include("NodeHost.kt", "LedgerCacheEncoding.kt", "NodeArchivedImportResult.kt", "CliOutput.kt")
+        include("NodeHost.kt", "NodeLedgerChanges.kt", "LedgerCacheEncoding.kt", "NodeArchivedImportResult.kt", "CliOutput.kt")
     }
     into(layout.buildDirectory.dir("cli-host"))
 }
@@ -36,6 +36,7 @@ tasks.register<Sync>("stageBenchmark") {
     }
     from("regular-cli-host.mjs") { rename("regular-cli-host.mjs", "host.mjs") }
     from("regular-host.mjs")
+    from("regular-runtime.mjs")
     from("peak-rss.mjs")
     from("loopback-headers.mjs")
     from("regular-fixture.mjs")

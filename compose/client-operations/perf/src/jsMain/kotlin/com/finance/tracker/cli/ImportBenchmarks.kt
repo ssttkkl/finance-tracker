@@ -36,14 +36,16 @@ private class Statements(private val suite: Suite) {
     private val rows = ImportFixture.ordinaryImportSources()
     val names = rows.map { it[0] }
     val replacement = "preview-replacement.csv"
-    val ledgerName: String
-    val fixture: JsonObject
+    lateinit var ledgerName: String
+        private set
+    lateinit var fixture: JsonObject
+        private set
 
-    init {
-        rows.forEach { (name, content) -> suite.host.writeFixture(name, content) }
-        suite.host.writeFixture(replacement, rows[0][1].replaceFirst("合成日用品", "合成替换日用品"))
+    suspend fun prepareFixtures() {
+        rows.forEach { (name, content) -> hostCall("writeFixture", name, content) }
+        hostCall("writeFixture", replacement, rows[0][1].replaceFirst("合成日用品", "合成替换日用品"))
         val (name, content) = ImportFixture.ordinaryLedgerCsv()
-        suite.host.writeFixture(name, content)
+        hostCall("writeFixture", name, content)
         ledgerName = name
         fixture = buildJsonObject {
             put("ledgerRows", 3000)
@@ -343,14 +345,14 @@ private suspend fun Suite.writeImportBenchmarks(files: Statements) {
             val review = openReview(ws.id, files, ws.account)
             val batch = review.plan.sessionId
             val before = count("receipts", ws.id)
-            host.dropReply("POST", writeSetPath)
+            hostCall("dropReply", "POST", writeSetPath)
             try {
                 withCashImport(origin) { it.confirm(ws.id, batch, review.plan.sessionRevision) }
                 error("Missing simulated lost response")
             } catch (failure: ClientOperationFailure) {
                 check(failure.code == "result_unknown")
             }
-            val original = host.waitForReceipt(ws.id, batch).unsafeCast<kotlin.js.Promise<String>>().value()
+            val original = hostCall("waitForReceipt", ws.id, batch) as String
             val mark = markRequests()
             val result = measure { withCashImport(origin) { it.resume(ws.id, batch) } } as ClientCashImportResume.Committed
             checkCommitted(result.result, batch)
@@ -364,7 +366,7 @@ private suspend fun Suite.writeImportBenchmarks(files: Statements) {
 internal suspend fun Suite.importBenchmarks() {
     val selection = process.env.FT_PERF_SELECT as? String
     if (selection != null && selection.split(",").none { it.startsWith("import.") }) return
-    val files = Statements(this)
+    val files = Statements(this).also { it.prepareFixtures() }
     val readScenarios = setOf("batches", "prepare", "add-file", "replace-file", "remove-file", "map-accounts",
         "cancel", "review", "items", "item", "processing", "result-input", "rebase")
     if (selection == null || selection.split(",").any { it.removePrefix("import.") in readScenarios }) {
