@@ -105,11 +105,13 @@ internal class ReadPageAssembly(
     }
 }
 
-private class ReadPageRows<T>(private val serializer: KSerializer<T>) {
+private class ReadPageRows<T>(private val serializer: KSerializer<T>,
+    private val accept: ((List<T>) -> List<T>)? = null) {
     val values = mutableListOf<T>()
     fun add(value: JsonElement) {
-        values += try { clientJson.decodeFromJsonElement(serializer, value) }
+        val typed = try { clientJson.decodeFromJsonElement(serializer, value) }
         catch (_: SerializationException) { invalidReadPage() }
+        if (accept == null) values += typed else values.addAll(accept(listOf(typed)))
     }
 
     fun stagedDecoder(): DeserializationStrategy<StagedSnapshotRows> {
@@ -118,20 +120,23 @@ private class ReadPageRows<T>(private val serializer: KSerializer<T>) {
             override val descriptor: SerialDescriptor = list.descriptor
             override fun deserialize(decoder: Decoder): StagedSnapshotRows {
                 val decoded = decoder.decodeSerializableValue(list)
-                return StagedSnapshotRows(decoded.size) { values.addAll(decoded) }
+                return StagedSnapshotRows(decoded.size) { values.addAll(accept?.invoke(decoded) ?: decoded) }
             }
         }
     }
 }
 
-internal class LedgerSnapshotAssembly(private val workspace: String, private val minimumSeq: Long) {
+internal class LedgerSnapshotAssembly(private val workspace: String, private val minimumSeq: Long,
+    private val rebaseStage: ClientRebaseSnapshotStage? = null) {
     private val accounts = ReadPageRows(LedgerAccountFactDto.serializer())
     private val accountAliases = ReadPageRows(LedgerAccountAliasFactDto.serializer())
     private val mappings = ReadPageRows(LedgerStatementMappingFactDto.serializer())
     private val categories = ReadPageRows(LedgerCategoryFactDto.serializer())
     private val transactions = ReadPageRows(LedgerCashTransactionFactDto.serializer())
     private val components = ReadPageRows(LedgerCashComponentFactDto.serializer())
-    private val sourceBindings = ReadPageRows(LedgerSourceBindingFactDto.serializer())
+    private var bindingsStarted = false
+    private val sourceBindings = ReadPageRows(LedgerSourceBindingFactDto.serializer(),
+        if (rebaseStage == null) null else ::stageBindings)
     private val emptyPages = ReadPageRows(LedgerSourceEmptyPageFactDto.serializer())
     private val relations = ReadPageRows(LedgerCashRelationFactDto.serializer())
     private val relationCandidates = ReadPageRows(LedgerRelationCandidateFactDto.serializer())
@@ -186,12 +191,27 @@ internal class LedgerSnapshotAssembly(private val workspace: String, private val
         if (scope != workspace || readPageSequence(presented.ledgerSeq) < minimumSeq ||
             presented.rulesVersion.isBlank() || metadata?.let { it != presented } == true) invalidReadPage()
         readPageSequence(presented.categoryDirectoryRevision)
-        append()
         metadata = presented
+        append()
     }
 
     fun complete(): LedgerSnapshotDto {
         if (position != null) invalidReadPage()
+        val snapshot = assembled()
+        if (rebaseStage != null && !bindingsStarted) rebaseStage.beginBindings(snapshot)
+        return snapshot
+    }
+
+    private fun stageBindings(rows: List<LedgerSourceBindingFactDto>): List<LedgerSourceBindingFactDto> {
+        val stage = checkNotNull(rebaseStage)
+        if (!bindingsStarted) {
+            stage.beginBindings(assembled())
+            bindingsStarted = true
+        }
+        return stage.acceptBindings(rows)
+    }
+
+    private fun assembled(): LedgerSnapshotDto {
         val value = metadata ?: invalidReadPage()
         val facts = LedgerFactsDto(accounts.values, accountAliases.values, mappings.values, categories.values,
             transactions.values, components.values, sourceBindings.values, emptyPages.values, relations.values,

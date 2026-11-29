@@ -44,6 +44,10 @@ import com.finance.tracker.client.ClientHttpBody
 import com.finance.tracker.client.ClientHttpResponse
 import com.finance.tracker.client.ClientAccessOperations
 import com.finance.tracker.client.ClientLedgerState
+import com.finance.tracker.client.ClientRebaseSnapshotStore
+import com.finance.tracker.client.ClientRebaseSnapshotStage
+import com.finance.tracker.business.contracts.LedgerSnapshotDto
+import com.finance.tracker.business.contracts.LedgerSourceBindingFactDto
 import com.finance.tracker.client.ClientLedgerCacheVersion
 import com.finance.tracker.client.ClientLedgerRead
 import com.finance.tracker.client.ClientNetworkUnavailable
@@ -261,7 +265,7 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
     }
 private const val largeImportRequestLength = 1024 * 1024
 
-private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
+private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientRebaseSnapshotStore {
     private var observedLedger: ObservedLedger? = null
     private var observedBatch: ObservedBatch? = null
     private var savedArchive: Pair<String, String>? = null
@@ -509,6 +513,20 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         writeLedgerSnapshot(slot, newReference(), ledger)
         observedLedger = null
         return true
+    }
+
+    override fun stageRebaseSnapshot(session: ClientStoredSession, workspace: String,
+        expectedGeneration: String?): ClientRebaseSnapshotStage? {
+        if (process.env.FT_DIAGNOSTIC_REBASE_BINDINGS != "1") return null
+        val key = slot(session, workspace)
+        return NodeRebaseSnapshotStage(database, key) {
+            if (!sameState(session, session())) false
+            else {
+                val current = ledgerManifest(key, workspace)
+                val generation = if (current == null) ledgerState(session, workspace).generation else current.generation as String
+                (generation == expectedGeneration).also { if (it) observedLedger = null }
+            }
+        }
     }
 
     private fun writeLedgerSnapshot(slot: String, generation: String, ledger: ClientStoredLedger) {

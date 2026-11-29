@@ -76,9 +76,18 @@ fun rebaseCashImportReview(
     review: LocalCashImportReview,
     requireActive: () -> Unit,
 ): CashWriteSetRequestDto {
+    return rebaseCashImportReview(files, snapshot, review, requireActive, null)
+}
+
+internal fun rebaseCashImportReview(
+    files: List<ParsedImportFile>, snapshot: LedgerSnapshotDto, review: LocalCashImportReview, requireActive: () -> Unit,
+    coverage: ((com.finance.tracker.business.contracts.LedgerSourceBindingFactDto) -> JsonElement)?,
+): CashWriteSetRequestDto {
     val evaluatedAt = Clock.System.now()
     val result = review.recalculate(snapshot) { facts, choices, previous, ids ->
-        calculateLocalCashImportBusinessPlan(files, facts, choices, previous, ids, requireActive, now = { evaluatedAt })
+        if (coverage == null) calculateLocalCashImportBusinessPlan(files, facts, choices, previous, ids, requireActive, now = { evaluatedAt })
+        else com.finance.tracker.business.domain.calculateLocalCashImportRebasePlan(files, facts, choices, previous, ids,
+            requireActive, { evaluatedAt }, coverage)
     }
     requireActive()
     if (!result.conclusionUnchanged) throw CashImportPlanError("plan_changed")

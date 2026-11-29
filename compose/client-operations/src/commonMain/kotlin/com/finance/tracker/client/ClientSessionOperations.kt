@@ -16,6 +16,7 @@ import com.finance.tracker.business.contracts.CashMutationResultPageDto
 import com.finance.tracker.business.contracts.CashXlsParseResultDto
 import com.finance.tracker.business.contracts.CashPdfParseResultDto
 import com.finance.tracker.business.contracts.LedgerSnapshotDto
+import com.finance.tracker.business.contracts.LedgerSourceBindingFactDto
 import com.finance.tracker.business.contracts.LedgerVersionDto
 import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.business.contracts.WorkspaceMembersDto
@@ -37,6 +38,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -119,6 +121,7 @@ class ClientLedgerRead internal constructor(
     val ledger: ClientStoredLedger,
     val offline: Boolean,
     internal val binding: ClientStoredSession,
+    internal val rebaseCoverage: ((LedgerSourceBindingFactDto) -> JsonElement)? = null,
 ) {
     val canWrite: Boolean get() = !offline && binding.session.workspaces.any { it.id == ledger.snapshot.workspaceId && it.role.canWrite }
 }
@@ -671,6 +674,15 @@ class ClientSessionOperations(
             val remote = ledgerRequest<LedgerVersionDto>("/api/v1/ledger/version$suffix", binding, workspace)
             requireCurrent(binding)
             val seq = revision(remote.ledgerSeq)
+            if (authenticateCachedVersion && binding.supportsCompatibleReadPages && cachedSeq != remote.ledgerSeq) {
+                val staged = (store as? ClientRebaseSnapshotStore)?.stageRebaseSnapshot(binding, workspace, generation)
+                if (staged != null) {
+                    val result = fetchAndSaveLedger(binding, workspace, generation, maxOf(seq, cachedSeq?.let(::revision) ?: 0L),
+                        directRows = true, rebaseStage = staged)
+                    requireCurrent(binding)
+                    return ClientLedgerRead(result, offline = false, binding, staged::coverage)
+                }
+            }
             val ledger = if (cachedSeq == remote.ledgerSeq) {
                 val matching = store.ledgerState(binding, workspace)
                 if (matching.generation != generation ||
@@ -695,24 +707,31 @@ class ClientSessionOperations(
     }
 
     private suspend fun fetchAndSaveLedger(binding: ClientStoredSession, workspace: String,
-        expectedGeneration: String?, minimumSeq: Long, requiredRules: String? = null, directRows: Boolean = false): ClientStoredLedger {
-        val snapshot = if (binding.supportsCompatibleReadPages) readPagedSnapshot(binding, workspace, minimumSeq, directRows)
-        else ledgerRequest<LedgerSnapshotDto>("/api/v1/ledger/snapshot?workspace_id=${encodeComponent(workspace)}", binding, workspace)
-        if (snapshot.workspaceId != workspace || revision(snapshot.ledgerSeq) < minimumSeq || snapshot.rulesVersion.isBlank())
-            throw ClientOperationFailure("protocol_error")
-        if (requiredRules != null && snapshot.rulesVersion != requiredRules)
-            throw ClientOperationFailure("rules_version_changed", 409, commitState = "not_committed")
-        return ClientStoredLedger(snapshot, now()).also {
-            if (!store.saveLedger(binding, expectedGeneration, it)) {
+        expectedGeneration: String?, minimumSeq: Long, requiredRules: String? = null, directRows: Boolean = false,
+        rebaseStage: ClientRebaseSnapshotStage? = null): ClientStoredLedger {
+        var published = false
+        try {
+            val snapshot = if (binding.supportsCompatibleReadPages) readPagedSnapshot(binding, workspace, minimumSeq, directRows, rebaseStage)
+            else ledgerRequest<LedgerSnapshotDto>("/api/v1/ledger/snapshot?workspace_id=${encodeComponent(workspace)}", binding, workspace)
+            if (snapshot.workspaceId != workspace || revision(snapshot.ledgerSeq) < minimumSeq || snapshot.rulesVersion.isBlank())
+                throw ClientOperationFailure("protocol_error")
+            if (requiredRules != null && snapshot.rulesVersion != requiredRules)
+                throw ClientOperationFailure("rules_version_changed", 409, commitState = "not_committed")
+            val ledger = ClientStoredLedger(snapshot, now())
+            published = rebaseStage?.publish(ledger) ?: store.saveLedger(binding, expectedGeneration, ledger)
+            if (!published) {
                 requireCurrent(binding)
                 throw ClientOperationFailure("read_snapshot_changed")
             }
+            return ledger
+        } finally {
+            if (!published) rebaseStage?.abort()
         }
     }
 
     private suspend fun readPagedSnapshot(binding: ClientStoredSession, workspace: String, minimumSeq: Long,
-        directRows: Boolean): LedgerSnapshotDto {
-        val assembly = LedgerSnapshotAssembly(workspace, minimumSeq)
+        directRows: Boolean, rebaseStage: ClientRebaseSnapshotStage? = null): LedgerSnapshotDto {
+        val assembly = LedgerSnapshotAssembly(workspace, minimumSeq, rebaseStage)
         val path = "$LEDGER_SNAPSHOT_PAGE_PATH?workspace_id=${encodeComponent(workspace)}"
         while (true) {
             val position = assembly.position ?: break
@@ -723,7 +742,16 @@ class ClientSessionOperations(
                     withWorkspaceRead(binding, workspace) {
                         val call = ClientHttpRequest("GET", path + query, binding.token, body = null,
                             headers = readPageBundlePreference)
-                        assembly.decodeDirect(http.request(call), null)
+                        val response = if (rebaseStage == null) http.request(call) else {
+                            rebaseStage.beforePageRequest()
+                            try {
+                                http.request(call)
+                            } finally {
+                                rebaseStage.afterPageRequest()
+                                requireCurrent(binding)
+                            }
+                        }
+                        assembly.decodeDirect(response, null)
                     }
                 }
                 requireCurrent(binding)

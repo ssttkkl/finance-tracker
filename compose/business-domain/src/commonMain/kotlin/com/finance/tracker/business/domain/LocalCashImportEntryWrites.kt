@@ -9,9 +9,10 @@ fun buildLocalCashImportWriteSet(source: LedgerSnapshotDto, files: List<ParsedIm
     buildLocalCashImportWriteSet(source, files, prepared, plan, rowChoices, relationChoices, trustedFrozenPlan = false)
 
 internal fun buildLocalCashImportWriteSet(source: LedgerSnapshotDto, files: List<ParsedImportFile>, prepared: PreparedCashSourcePlan,
-    plan: JsonObject, rowChoices: JsonArray, relationChoices: JsonArray, trustedFrozenPlan: Boolean): CashWriteSetDto =
+    plan: JsonObject, rowChoices: JsonArray, relationChoices: JsonArray, trustedFrozenPlan: Boolean,
+    bindingCoverage: (LedgerSourceBindingFactDto) -> kotlinx.serialization.json.JsonElement = LedgerSourceBindingFactDto::coverage): CashWriteSetDto =
     buildLocalCashImportEntryWrites(source, plan, buildLocalCashImportRelationWrites(source, plan,
-        buildLocalCashImportSourceWrites(source, files, prepared, plan, rowChoices, trustedFrozenPlan), relationChoices))
+        buildLocalCashImportSourceWrites(source, files, prepared, plan, rowChoices, trustedFrozenPlan, bindingCoverage), relationChoices))
 
 /** Complete the same write set with affected entry results, using private copies of the original ledger state. */
 fun buildLocalCashImportEntryWrites(source: LedgerSnapshotDto, plan: JsonObject, changes: CashWriteSetDto): CashWriteSetDto =

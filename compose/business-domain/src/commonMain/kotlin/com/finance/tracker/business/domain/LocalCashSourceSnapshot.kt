@@ -5,20 +5,26 @@ import kotlin.time.Instant
 
 /** Read and deduplicate against one complete snapshot; the cache owns workspace selection and atomic publication. */
 fun prepareLocalCashImportSources(files: List<ParsedImportFile>, snapshot: LedgerSnapshotDto,
-    resolvedFields: Map<String, Map<Int, Map<String, Any?>>> = emptyMap()): PreparedCashSourcePlan {
-    val read = LocalCashSourceRead(snapshot.facts)
+    resolvedFields: Map<String, Map<Int, Map<String, Any?>>> = emptyMap()): PreparedCashSourcePlan =
+    prepareLocalCashImportSources(files, snapshot, resolvedFields, LedgerSourceBindingFactDto::coverage)
+
+internal fun prepareLocalCashImportSources(files: List<ParsedImportFile>, snapshot: LedgerSnapshotDto,
+    resolvedFields: Map<String, Map<Int, Map<String, Any?>>>,
+    coverage: (LedgerSourceBindingFactDto) -> kotlinx.serialization.json.JsonElement): PreparedCashSourcePlan {
+    val read = LocalCashSourceRead(snapshot.facts, coverage)
     return CashImportSourcePlanningRules(read::recordsForFile, read::documents, ::resolveLocalCashSourceBatch)
         .prepare(files, resolvedFields)
 }
 
 /** Same candidate eligibility and proof joins as the current source repository, over already scoped facts. */
-internal class LocalCashSourceRead(private val facts: LedgerFactsDto) {
+internal class LocalCashSourceRead(private val facts: LedgerFactsDto,
+    private val readCoverage: (LedgerSourceBindingFactDto) -> kotlinx.serialization.json.JsonElement = LedgerSourceBindingFactDto::coverage) {
     private val bindings = facts.cashSourceBindings.sortedBy { it.id.toLong() }
     private val byTransaction = bindings.groupBy { it.transactionId }
     private val components = facts.cashTransactionComponents.sortedWith(compareBy({ it.cashTransactionId.toLong() },
         { it.ordinal.toLong() }, { it.id.toLong() })).groupBy { it.cashTransactionId }
     private fun LedgerSourceBindingFactDto.key() = SourceBindingKey(sourceType, sourceScopeKind, sourceScopeKey, identityKind, identityKey)
-    private fun LedgerSourceBindingFactDto.coverage() = decodeStoredCashSourceCoverage(coverage)
+    private fun LedgerSourceBindingFactDto.coverage() = decodeStoredCashSourceCoverage(readCoverage(this))
 
     private fun occurredAt(fields: Map<String, Any?>): Instant? = when (val value = fields["occurred_at"]) {
         is Instant -> value

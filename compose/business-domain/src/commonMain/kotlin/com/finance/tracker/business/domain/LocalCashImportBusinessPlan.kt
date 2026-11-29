@@ -1,6 +1,7 @@
 package com.finance.tracker.business.domain
 
 import com.finance.tracker.business.contracts.LedgerSnapshotDto
+import com.finance.tracker.business.contracts.LedgerSourceBindingFactDto
 import com.finance.tracker.business.contracts.CashWriteSetDto
 import kotlinx.serialization.json.*
 import kotlin.time.Instant
@@ -19,6 +20,16 @@ fun calculateLocalCashImportBusinessPlan(files: List<ParsedImportFile>, source: 
     progress: (CashImportPlanningStage) -> Unit = {},
     now: () -> Instant): Pair<Map<String, Any?>, CashWriteSetDto> {
     val calculated = calculateImportPlan(files, source, input, previous, recordIds, requireActive, progress, now)
+    return calculated.plan to calculated.changes
+}
+
+/** Internal recovery input with coverage supplied by the same authenticated snapshot generation. */
+fun calculateLocalCashImportRebasePlan(files: List<ParsedImportFile>, source: LedgerSnapshotDto, input: JsonObject,
+    previous: Map<String, Any?>, recordIds: Map<String, String>, requireActive: () -> Unit, now: () -> Instant,
+    bindingCoverage: (LedgerSourceBindingFactDto) -> JsonElement,
+): Pair<Map<String, Any?>, CashWriteSetDto> {
+    val calculated = calculateImportPlan(files, source, input, previous, recordIds, requireActive, {}, now,
+        bindingCoverage = bindingCoverage)
     return calculated.plan to calculated.changes
 }
 
@@ -55,13 +66,14 @@ private fun calculateImportPlan(
     previous: Map<String, Any?>?, recordIds: Map<String, String>, requireActive: () -> Unit,
     progress: (CashImportPlanningStage) -> Unit, now: () -> Instant,
     workspace: CashImportReviewWorkspace? = null,
+    bindingCoverage: (LedgerSourceBindingFactDto) -> JsonElement = LedgerSourceBindingFactDto::coverage,
 ): CalculatedImportPlan {
-    val (plan, sources) = localCashImportBusinessPlan(files, source, input, previous, recordIds, requireActive, progress, now)
+    val (plan, sources) = localCashImportBusinessPlan(files, source, input, previous, recordIds, requireActive, progress, now, bindingCoverage)
     progress(CashImportPlanningStage.BUILD_WRITE_SET)
     val empty = JsonArray(emptyList())
     val frozen = freezeLocalCashImportPreviewPlan(plan, workspace)
     val changes = buildLocalCashImportWriteSet(source, files, sources, frozen,
-        (input["row_choices"] ?: empty).jsonArray, (input["relation_choices"] ?: empty).jsonArray, trustedFrozenPlan = true)
+        (input["row_choices"] ?: empty).jsonArray, (input["relation_choices"] ?: empty).jsonArray, trustedFrozenPlan = true, bindingCoverage = bindingCoverage)
     return CalculatedImportPlan(plan, frozen, changes)
 }
 
@@ -69,7 +81,9 @@ private data class LocalPreparedImportPlan(val plan: MutableMap<String, Any?>, v
 
 private fun localCashImportBusinessPlan(files: List<ParsedImportFile>, source: LedgerSnapshotDto, input: JsonObject,
     previous: Map<String, Any?>?, recordIds: Map<String, String>, requireActive: () -> Unit,
-    progress: (CashImportPlanningStage) -> Unit, now: () -> Instant): LocalPreparedImportPlan {
+    progress: (CashImportPlanningStage) -> Unit, now: () -> Instant,
+    bindingCoverage: (LedgerSourceBindingFactDto) -> JsonElement = LedgerSourceBindingFactDto::coverage,
+): LocalPreparedImportPlan {
     requireActive()
     progress(CashImportPlanningStage.PREPARE_SOURCES)
     val empty = JsonArray(emptyList())
@@ -86,7 +100,7 @@ private fun localCashImportBusinessPlan(files: List<ParsedImportFile>, source: L
     }
     retainedIds.putAll(recordIds)
     val operations = prepareOwnedLocalCashImportOperations(files, source, input["account_selections"] ?: empty,
-        input["row_choices"] ?: empty, retainedIds)
+        input["row_choices"] ?: empty, retainedIds, bindingCoverage)
     @Suppress("UNCHECKED_CAST") val entries = choices["entry_choices"] as List<Map<String, Any?>>
     val prepared = LocalCashImportPreviewPreparation(source, requireActive).prepareOwned(
         operations.operations, operations.source.rows.rows, entries, previous)

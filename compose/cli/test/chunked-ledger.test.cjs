@@ -57,3 +57,61 @@ test('snapshot blocks authenticate order, replace only the ledger, and roll back
         rmSync(root, { recursive: true, force: true });
     }
 });
+
+test('staged authority publishes canonical ranges only after completion', async () => {
+    const { openStore } = await import('../npm/lib/host.mjs');
+    const root = mkdtempSync(join(tmpdir(), 'ft-staged-ledger-'));
+    const key = Buffer.alloc(32, 19).toString('base64');
+    const slot = 'synthetic-workspace';
+    const meta = { generation: 'first', workspace: 'book', ledgerSeq: '1', rules: 'v1', syncedAt: '2026-11-29' };
+    const oldRoot = process.env.FT_CLI_STATE_DIR;
+    const open = () => {
+        process.env.FT_CLI_STATE_DIR = root;
+        process.env.FT_CLI_STORAGE_KEY = key;
+        return openStore('https://stage-ledger.test', true);
+    };
+    let store;
+    try {
+        store = open();
+        const parts = text => () => { let part = text; return () => { const value = part; part = null; return value; }; };
+        store.writeLedgerSnapshot(slot, meta, parts('legacy snapshot'));
+        store.write(slot + '.import.batch', 'retained');
+        store.checkpoint();
+        const old = store.readLedgerManifest(slot);
+        const next = { ...meta, generation: 'second', ledgerSeq: '2' };
+        const staged = store.stageLedgerSnapshot(slot, next);
+        staged.push('[[' + 'a'.repeat(128 * 1024 - 3));
+        const start = staged.position();
+        const part = '😀来源'.repeat(25000);
+        staged.push(part);
+        const end = staged.position();
+        const peer = new DatabaseSync(join(root, 'client.sqlite'));
+        try {
+            store.releaseImportRead();
+            peer.exec('BEGIN IMMEDIATE; ROLLBACK');
+            store.resumeImportWrite();
+        } finally {
+            peer.close();
+        }
+        assert.deepEqual(store.readLedgerManifest(slot), old);
+        staged.push(']]');
+        const saved = staged.publish(meta.syncedAt);
+        const readRange = store.openLedgerSnapshotRanges(slot, saved);
+        assert.equal(readRange(start, end), part);
+        assert.equal(store.readLedgerSnapshot(slot, saved), '[[' + 'a'.repeat(128 * 1024 - 3) + part + ']]');
+        const failed = store.stageLedgerSnapshot(slot, { ...meta, generation: 'failed', ledgerSeq: '3' });
+        failed.push('partial '.repeat(64000));
+        assert.throws(() => failed.publish(meta.syncedAt, () => { throw new Error('failed validation'); }), /failed validation/);
+        assert.deepEqual(store.readLedgerManifest(slot), saved);
+        store.checkpoint();
+        assert.throws(() => readRange(start, end), /lease ended/);
+        assert.equal(store.read(slot + '.import.batch'), 'retained');
+        store.close(true);
+        store = null;
+    } finally {
+        if (store) store.close(false);
+        if (oldRoot === undefined) delete process.env.FT_CLI_STATE_DIR;
+        else process.env.FT_CLI_STATE_DIR = oldRoot;
+        rmSync(root, { recursive: true, force: true });
+    }
+});

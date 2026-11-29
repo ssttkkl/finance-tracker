@@ -9,12 +9,14 @@ fun buildLocalCashImportSourceWrites(source: LedgerSnapshotDto, files: List<Pars
     buildLocalCashImportSourceWrites(source, files, sources, plan, rowChoices, trustedFrozenPlan = false)
 
 internal fun buildLocalCashImportSourceWrites(source: LedgerSnapshotDto, files: List<ParsedImportFile>, sources: PreparedCashSourcePlan,
-    plan: JsonObject, rowChoices: JsonArray, trustedFrozenPlan: Boolean): CashWriteSetDto =
-    LocalSourceWrites(source, files, sources, plan, rowChoices, trustedFrozenPlan).build()
+    plan: JsonObject, rowChoices: JsonArray, trustedFrozenPlan: Boolean,
+    bindingCoverage: (LedgerSourceBindingFactDto) -> JsonElement = LedgerSourceBindingFactDto::coverage): CashWriteSetDto =
+    LocalSourceWrites(source, files, sources, plan, rowChoices, trustedFrozenPlan, bindingCoverage).build()
 
 private class LocalSourceWrites(source: LedgerSnapshotDto, private val files: List<ParsedImportFile>,
     private val sources: PreparedCashSourcePlan, private val plan: JsonObject, rowChoices: JsonArray,
-    private val trustedFrozenPlan: Boolean) {
+    private val trustedFrozenPlan: Boolean,
+    private val bindingCoverage: (LedgerSourceBindingFactDto) -> JsonElement) {
     private val facts = source.facts
     private val transactions = buildLocalCashImportTransactionWrites(source, plan, rowChoices)
     private val operations = plan.getValue("operations").jsonArray.map { it.jsonObject }
@@ -141,7 +143,7 @@ private class LocalSourceWrites(source: LedgerSnapshotDto, private val files: Li
         val known = facts.cashSourceBindings.filter { binding -> parents.getValue(binding.transactionId).deletedAt == null &&
             binding.sourceScopeKind == "file_local" && binding.identityKind == "file_occurrence" &&
             listOf(binding.sourceType, binding.strategyVersion, binding.sourceScopeKey) in scopes }.flatMap { binding ->
-            val proof = decodeStoredCashSourceCoverage(binding.coverage)
+            val proof = decodeStoredCashSourceCoverage(bindingCoverage(binding))
             proof.pageFingerprints.keys.map { DocumentNamespace(binding.sourceType, binding.strategyVersion, proof.documentKey) to it }
         }.toMutableSet()
         for (page in facts.cashSourceEmptyPages) if (DocumentNamespace(page.sourceType, page.parserVersion, page.documentKey) in namespaces) {

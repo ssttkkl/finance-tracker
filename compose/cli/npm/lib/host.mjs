@@ -500,7 +500,9 @@ export function openStore(origin, createKey) {
             database.loadExtension(extension);
             database.enableLoadExtension(false);
         }
-        database.exec('PRAGMA busy_timeout = 10000; PRAGMA secure_delete = ON; BEGIN IMMEDIATE');
+        const stagedSnapshot = process.env.FT_DIAGNOSTIC_REBASE_BINDINGS === '1';
+        database.exec('PRAGMA busy_timeout = 10000; PRAGMA secure_delete = ON;' +
+            (stagedSnapshot ? ' PRAGMA temp_store = FILE;' : '') + ' BEGIN IMMEDIATE');
         const worksets = importWorksets(origin, root);
         const version = database.prepare('PRAGMA user_version').get().user_version;
         if (version > 1) {
@@ -538,6 +540,7 @@ export function openStore(origin, createKey) {
                 dataKey.fill(0);
             }
         };
+        let importTransaction = 0;
         let snapshots;
         const snapshotStore = () => snapshots ??= ledgerSnapshots({
             database, server, key, aad, seal, open, generatedStateText, trace: traceCashPhase,
@@ -545,12 +548,21 @@ export function openStore(origin, createKey) {
         return {
             readLedgerManifest(slot) { return snapshotStore().readLedgerManifest(slot); },
             writeLedgerSnapshot(slot, meta, cursor) { snapshotStore().writeLedgerSnapshot(slot, meta, cursor); },
+            stageLedgerSnapshot(slot, meta) { return snapshotStore().stageLedgerSnapshot(slot, meta); },
+            openLedgerSnapshotRanges(slot, manifest) {
+                const read = snapshotStore().openLedgerSnapshotRanges(slot, manifest);
+                const lease = importTransaction;
+                return (start, end) => {
+                    if (lease !== importTransaction) throw new Error('Ledger snapshot range lease ended');
+                    return read(start, end);
+                };
+            },
             verifyLedgerSnapshot(slot, manifest) { snapshotStore().verifyLedgerSnapshot(slot, manifest); },
             readLedgerSnapshot(slot, manifest) { return snapshotStore().readLedgerSnapshot(slot, manifest); },
             openImportWorkset(batch) {
                 return worksets.open(batch);
             },
-            releaseImportRead() { database.exec('COMMIT'); },
+            releaseImportRead() { database.exec('COMMIT'); importTransaction++; },
             resumeImportWrite() { database.exec('BEGIN IMMEDIATE'); },
             workspaceSlot(token, email, workspace) {
                 return createHmac('sha256', key).update(JSON.stringify([server, token, email, workspace])).digest('hex');
@@ -716,6 +728,7 @@ export function openStore(origin, createKey) {
             checkpoint() {
                 worksets.requireClosed();
                 database.exec('COMMIT; BEGIN IMMEDIATE');
+                importTransaction++;
             },
             close(commit) {
                 try {

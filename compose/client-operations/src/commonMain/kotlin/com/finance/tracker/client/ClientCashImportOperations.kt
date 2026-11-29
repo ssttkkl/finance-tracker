@@ -682,7 +682,7 @@ class ClientCashImportOperations(
                 return try {
                     rebaseRejectedCashImport(before, snapshot.ledgerSeq, reason, { receipt(attempt.key) }, calculate = {
                         val original = checkNotNull(batch.review).let(LocalCashImportReview::decode)
-                        encodeCashImportRequest(rebaseCashImportReview(parsedFiles(ledger, batch), snapshot, original) {})
+                        encodeCashImportRequest(rebaseCashImportReview(parsedFiles(ledger, batch), snapshot, original, {}, ledger.rebaseCoverage))
                     }, retire = { replacement ->
                         val next = if (replacement == null) {
                             batch.copy(revision = nextRevision(batch), planId = null, ledgerSeq = null, submission = null, attempt = nextAttempt)

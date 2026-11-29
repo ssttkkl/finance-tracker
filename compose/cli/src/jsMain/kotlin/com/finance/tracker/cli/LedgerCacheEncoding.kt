@@ -1,13 +1,24 @@
 package com.finance.tracker.cli
 
 import com.finance.tracker.business.contracts.LedgerSnapshotSection
+import com.finance.tracker.business.contracts.LedgerSnapshotDto
+import com.finance.tracker.business.contracts.LedgerSourceBindingFactDto
 import com.finance.tracker.client.ClientStoredLedger
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.serializer
 
-internal fun ledgerCacheText(generation: String, ledger: ClientStoredLedger): Sequence<String> = sequence {
-    val snapshot = ledger.snapshot
+internal fun ledgerCacheText(generation: String, ledger: ClientStoredLedger): Sequence<String> =
+    ledgerCachePrefix(generation, ledger.snapshot) +
+        sectionText(LedgerSnapshotSection.CASH_SOURCE_BINDINGS, ledger.snapshot.facts.cashSourceBindings) +
+        ledgerCacheSuffix(ledger)
+
+internal const val ledgerCacheRowsPerGroup = 64
+
+internal fun ledgerBindingGroupText(rows: List<LedgerSourceBindingFactDto>): String =
+    cacheGroupText(ListSerializer(LedgerSourceBindingFactDto.serializer()), rows)
+
+internal fun ledgerCachePrefix(generation: String, snapshot: LedgerSnapshotDto): Sequence<String> = sequence {
     val facts = snapshot.facts
     yield("{\"generation\":")
     yield(Json.encodeToString(generation))
@@ -24,7 +35,10 @@ internal fun ledgerCacheText(generation: String, ledger: ClientStoredLedger): Se
     yieldAll(sectionText(LedgerSnapshotSection.CASH_CATEGORIES, facts.cashCategories))
     yieldAll(sectionText(LedgerSnapshotSection.CASH_TRANSACTIONS, facts.cashTransactions))
     yieldAll(sectionText(LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS, facts.cashTransactionComponents))
-    yieldAll(sectionText(LedgerSnapshotSection.CASH_SOURCE_BINDINGS, facts.cashSourceBindings))
+}
+
+internal fun ledgerCacheSuffix(ledger: ClientStoredLedger): Sequence<String> = sequence {
+    val facts = ledger.snapshot.facts
     yieldAll(sectionText(LedgerSnapshotSection.CASH_SOURCE_EMPTY_PAGES, facts.cashSourceEmptyPages))
     yieldAll(sectionText(LedgerSnapshotSection.TRANSACTION_RELATIONS, facts.transactionRelations))
     yieldAll(sectionText(LedgerSnapshotSection.CASH_RELATION_CANDIDATES, facts.cashRelationCandidates))
@@ -43,11 +57,14 @@ internal fun ledgerCacheText(generation: String, ledger: ClientStoredLedger): Se
 private inline fun <reified T> sectionText(section: LedgerSnapshotSection, rows: List<T>): Sequence<String> = sequence {
     yield("\"${section.wireName}\":[")
     val encoder = ListSerializer(serializer<T>())
-    val rowsPerBlock = 64
-    for (offset in rows.indices step rowsPerBlock) {
+    for (offset in rows.indices step ledgerCacheRowsPerGroup) {
         if (offset > 0) yield(",")
-        val part = Json.encodeToString(encoder, rows.subList(offset, minOf(offset + rowsPerBlock, rows.size)))
-        yield(part.substring(1, part.length - 1))
+        yield(cacheGroupText(encoder, rows.subList(offset, minOf(offset + ledgerCacheRowsPerGroup, rows.size))))
     }
     yield("],")
+}
+
+private fun <T> cacheGroupText(encoder: kotlinx.serialization.KSerializer<List<T>>, rows: List<T>): String {
+    val part = Json.encodeToString(encoder, rows)
+    return part.substring(1, part.length - 1)
 }
