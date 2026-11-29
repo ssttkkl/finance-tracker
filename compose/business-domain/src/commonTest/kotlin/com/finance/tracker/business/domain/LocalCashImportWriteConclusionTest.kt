@@ -19,6 +19,36 @@ class LocalCashImportWriteConclusionTest {
         assertEquals(ascii, asciiConclusionSortKey(ascii))
     }
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @Test fun sortKeyMatchesLegacyCanonicalBytesForNestedElementsAndRawLeaves() {
+        fun canonical(value: JsonElement): JsonElement = when (value) {
+            is JsonObject -> JsonObject(value.entries.sortedWith { a, b -> pythonStringOrder(a.key, b.key) }
+                .associate { it.key to canonical(it.value) })
+            is JsonArray -> JsonArray(value.map(::canonical))
+            else -> value
+        }
+        val isolated = charArrayOf(0xd800.toChar()).concatToString()
+        val duplicate = Json.parseToJsonElement("""{"中文":1,"\u4e2d\u6587":-0,"x":1e1}""")
+        val value = JsonObject(linkedMapOf(
+            "𐐷" to JsonArray(listOf(JsonUnquotedLiteral("1e1"), JsonUnquotedLiteral("11"), JsonUnquotedLiteral("-0"),
+                JsonUnquotedLiteral("1e9999"), JsonNull, JsonPrimitive(false), duplicate)),
+            "\uE000" to JsonObject(linkedMapOf("z" to JsonPrimitive("\u0000\t\"\\$isolated"), "a" to JsonArray(emptyList()))),
+            "large" to JsonPrimitive(("ASCII".repeat(128) + "😀\n").repeat(32)),
+        ))
+        val variants = listOf(value, JsonArray(listOf(value, duplicate)), duplicate, JsonNull, JsonUnquotedLiteral("1e1"),
+            JsonObject(emptyMap()), JsonArray(emptyList()))
+        for (item in variants) {
+            assertEquals(asciiConclusionSortKey(canonical(item).toString()), conclusionText(item))
+        }
+        val same = JsonObject(value.entries.reversed().associate { it.toPair() })
+        assertEquals(conclusionText(value), conclusionText(same))
+        val firstDifferent = JsonArray(listOf(JsonUnquotedLiteral("1e1"), JsonUnquotedLiteral("-0")))
+        val secondDifferent = JsonArray(listOf(JsonUnquotedLiteral("11"), JsonUnquotedLiteral("0")))
+        val items = listOf(value, firstDifferent, same, secondDifferent)
+        val legacy = items.withIndex().sortedBy { asciiConclusionSortKey(canonical(it.value).toString()) }.map { it.index }
+        assertEquals(legacy, items.withIndex().sortedBy { conclusionText(it.value) }.map { it.index })
+    }
+
     private fun complete(alternatives: Boolean = false): Pair<LedgerSnapshotDto, CashWriteSetDto> {
         val (source, plan, changes) = LocalCashImportRelationWritesTest().calculate(
             action = if (alternatives) null else "accept", alternatives = alternatives, multipleRows = !alternatives)

@@ -171,15 +171,22 @@ private inline fun writeConclusionEscape(char: Char, append: (Int) -> Unit) {
 internal fun asciiConclusionSortKey(text: String): String {
     val firstEscape = text.indexOfFirst { it.code >= 128 }
     if (firstEscape < 0) return text
-    return buildString(text.length) {
-        var start = 0
-        for (index in firstEscape until text.length) {
-            val char = text[index]
-            if (char.code < 128) continue
-            append(text, start, index)
-            writeConclusionEscape(char) { append(it.toChar()) }
-            start = index + 1
-        }
-        append(text, start, text.length)
+    return buildString(text.length) { appendAsciiConclusionSortText(text, firstEscape) }
+}
+
+internal fun StringBuilder.appendAsciiConclusionSortText(text: String) {
+    val firstEscape = text.indexOfFirst { it.code >= 128 }
+    if (firstEscape < 0) append(text) else appendAsciiConclusionSortText(text, firstEscape)
+}
+
+private fun StringBuilder.appendAsciiConclusionSortText(text: String, firstEscape: Int) {
+    var start = 0
+    for (index in firstEscape until text.length) {
+        val char = text[index]
+        if (char.code < 128) continue
+        append(text, start, index)
+        writeConclusionEscape(char) { append(it.toChar()) }
+        start = index + 1
     }
+    append(text, start, text.length)
 }

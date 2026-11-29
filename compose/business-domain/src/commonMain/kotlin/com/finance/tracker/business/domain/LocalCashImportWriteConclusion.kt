@@ -229,5 +229,32 @@ private fun conclusionHash(value: JsonElement): String {
     return sha256Hex(bytes)
 }
 
-private fun conclusionText(value: JsonElement): String =
-    asciiConclusionSortKey(canonicalConclusion(value).toString())
+internal fun conclusionText(value: JsonElement): String = when (value) {
+    is JsonObject, is JsonArray -> buildString { appendConclusionSortKey(value) }
+    else -> asciiConclusionSortKey(value.toString())
+}
+
+private fun StringBuilder.appendConclusionSortKey(value: JsonElement) {
+    when (value) {
+        is JsonObject -> {
+            append('{')
+            val entries = value.entries.sortedWith { a, b -> pythonStringOrder(a.key, b.key) }
+            entries.forEachIndexed { index, entry ->
+                if (index != 0) append(',')
+                appendAsciiConclusionSortText(JsonPrimitive(entry.key).toString())
+                append(':')
+                appendConclusionSortKey(entry.value)
+            }
+            append('}')
+        }
+        is JsonArray -> {
+            append('[')
+            value.forEachIndexed { index, child ->
+                if (index != 0) append(',')
+                appendConclusionSortKey(child)
+            }
+            append(']')
+        }
+        else -> appendAsciiConclusionSortText(value.toString())
+    }
+}
