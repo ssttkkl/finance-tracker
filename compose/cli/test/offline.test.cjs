@@ -271,7 +271,7 @@ test('installed ft preserves the session envelope for an identical online confir
             { status: 0, value: original });
         let stamp = readStamp();
         await status(original);
-        assert.equal(readStamp(), stamp, 'identical session confirmation must preserve the encrypted envelope');
+        assert.ok(readStamp() === stamp, 'identical session confirmation must preserve the encrypted envelope');
 
         const downgraded = { ...workspace, role: 'viewer' };
         for (const next of [

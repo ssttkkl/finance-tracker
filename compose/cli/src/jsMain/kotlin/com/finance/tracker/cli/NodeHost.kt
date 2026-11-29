@@ -426,7 +426,9 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     }
 
     override suspend fun verify(previous: ClientStoredSession, session: ClientStoredSession): Boolean {
-        if (!sameState(previous, session())) return false
+        val current = session()
+        if (!sameState(previous, current)) return false
+        if (sameState(current, session)) return true
         val retain = session.session.workspaces.map { it.id }.toSet()
         previous.session.workspaces.filter { it.id !in retain }.forEach { forgetWorkspace(previous, it.id) }
         database.write("session", Json.encodeToString(session))

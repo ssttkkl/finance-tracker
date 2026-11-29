@@ -1,0 +1,149 @@
+name: Identical session persistence diagnostic
+on:
+  push:
+    branches: [perf/diagnose-session-noop-write]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: sealed-account-balance-executables
+          github-token: ${{ github.token }}
+          run-id: 46291912966
+          path: ${{ runner.temp }}/previous-account-artifacts
+      - name: Recover exact prior Kotlin/JS and Ktor
+        shell: bash
+        run: |
+          bundle="$RUNNER_TEMP/previous-account-artifacts"
+          (cd "$bundle" && sha256sum -c SHA256SUMS)
+          tar -xzf "$bundle/executables.tar.gz" compose/backend/build/install/backend
+          mkdir -p "$RUNNER_TEMP/stock"
+          tar -xzf "$bundle/executables.tar.gz" -C "$RUNNER_TEMP/stock" compose/client-operations/perf/build/benchmark
+      - name: Reproduce the needless session write in the installed baseline package
+        shell: bash
+        run: |
+          source_file=compose/cli/src/jsMain/kotlin/com/finance/tracker/cli/NodeHost.kt
+          trap 'git show "HEAD:$source_file" > "$source_file"' EXIT
+          git show "c182e9b9:$source_file" > "$source_file"
+          (cd compose && ./gradlew :cli:stageNpm --no-configuration-cache)
+          evidence="$RUNNER_TEMP/session-noop-write"
+          mkdir -p "$evidence"
+          if node --test --test-name-pattern='preserves the session envelope' compose/cli/test/offline.test.cjs > "$evidence/red.log" 2>&1; then
+            echo "The baseline unexpectedly preserved the session envelope"
+            exit 1
+          fi
+          grep -F 'identical session confirmation must preserve the encrypted envelope' "$evidence/red.log"
+      - name: Build the candidate with the session write guard
+        shell: bash
+        run: |
+          (cd compose && ./gradlew :cli:stageNpm :client-operations-perf:stageBenchmark --no-configuration-cache && ./gradlew --stop)
+          node --test compose/cli/test/offline.test.cjs 2>&1 | tee "$RUNNER_TEMP/session-noop-write/green.log"
+      - name: Compare the exact detail then balances workload with no probes
+        shell: bash
+        env:
+          FT_PERF_SELECT: account.detail,account.balances
+        run: |
+          entry=compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs
+          for trial in stock-1 candidate-1 candidate-2 stock-2; do
+            export FT_PERF_ARTIFACTS="$RUNNER_TEMP/session-noop-write/$trial"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            exec_entry="$entry"
+            if [[ "$trial" == stock-* ]]; then exec_entry="$RUNNER_TEMP/stock/$entry"; fi
+            node "$exec_entry" 2>&1 | tee "$FT_PERF_ARTIFACTS/runtime.log"
+          done
+      - name: Count only actual session state writes and encrypted payload bytes
+        shell: bash
+        env:
+          FT_PERF_SELECT: account.detail,account.balances
+        run: |
+          evidence="$RUNNER_TEMP/session-noop-write"
+          cat > "$evidence/count-writes.mjs" <<'JS'
+          import { writeFileSync } from 'node:fs';
+          import { DatabaseSync } from 'node:sqlite';
+          if (process.env.FT_PERF_SHARED_GROUP === 'account' && process.env.FT_PERF_SHARED_SECTION === 'operations') {
+            const prepare = DatabaseSync.prototype.prepare;
+            let writes = 0, payload = 0, wrapped = 0;
+            DatabaseSync.prototype.prepare = function (sql) {
+              const statement = prepare.call(this, sql);
+              if (sql.startsWith('INSERT OR REPLACE INTO client_state VALUES')) {
+                const original = statement.run;
+                statement.run = function (...args) {
+                  const result = original.apply(this, args);
+                  if (args[1] === 'session') {
+                    writes++;
+                    wrapped += args[2].byteLength;
+                    payload += args[3].byteLength;
+                  }
+                  return result;
+                };
+              }
+              return statement;
+            };
+            process.on('exit', () => writeFileSync(process.env.FT_PERF_ARTIFACTS + '/session-writes.json',
+              JSON.stringify({ writes, wrapped, payload }) + '\n'));
+          }
+          JS
+          entry=compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs
+          for phase in stock candidate; do
+            export FT_PERF_ARTIFACTS="$evidence/$phase-writes"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            exec_entry="$entry"
+            if [ "$phase" = stock ]; then exec_entry="$RUNNER_TEMP/stock/$entry"; fi
+            FT_PERF_DIAGNOSTIC=1 NODE_OPTIONS="--import=$evidence/count-writes.mjs" node "$exec_entry"
+          done
+      - name: Check same work and write recovery proofs
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { evaluate, readEvents } from './compose/client-operations/perf/gate.mjs';
+          const root = process.env.RUNNER_TEMP + '/session-noop-write';
+          const { scenarios } = JSON.parse(readFileSync('compose/client-operations/perf/budgets.json', 'utf8'));
+          const cases = scenarios.filter(s => ['account.detail', 'account.balances'].includes(s.id));
+          const read = (dir, file) => readFileSync(root + '/' + dir + '/' + file, 'utf8');
+          const report = [];
+          for (const trial of ['stock-1', 'candidate-1', 'candidate-2', 'stock-2']) {
+            const path = root + '/' + trial;
+            const result = evaluate(cases, readEvents(path + '/measurements.jsonl'));
+            assert.equal(result.valid, true, JSON.stringify(result.errors));
+            assert.equal(read(trial, 'ordinary-shared-fixture.json'), read('stock-1', 'ordinary-shared-fixture.json'));
+            const log = read(trial, 'regular-backend.log').split('\n');
+            const count = match => log.filter(line => line.includes(match) && line.includes('status=200')).length;
+            assert.equal(count('method=GET route=/api/v1/queries/accounts/'), 35);
+            assert.equal(count('method=GET route=/api/v1/accounts/by-id/'), 105);
+            assert.equal(count('method=GET route=/api/v1/auth/session/'), 71);
+            report.push({ trial, result });
+          }
+          const stock = JSON.parse(read('stock-writes', 'session-writes.json'));
+          const candidate = JSON.parse(read('candidate-writes', 'session-writes.json'));
+          assert.equal(stock.writes, 2);
+          assert.ok(stock.payload > 0 && stock.wrapped > 0);
+          assert.deepEqual(candidate, { writes: 0, wrapped: 0, payload: 0 });
+          writeFileSync(root + '/report.json', JSON.stringify({ report, stock, candidate }, null, 2));
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: session-noop-write-evidence
+          path: ${{ runner.temp }}/session-noop-write
+          if-no-files-found: warn
