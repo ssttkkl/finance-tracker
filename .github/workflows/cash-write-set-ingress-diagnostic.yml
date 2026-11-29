@@ -39,37 +39,23 @@ jobs:
         with:
           node-version: '26.13.1'
           package-manager-cache: false
-      - name: Verify PostgreSQL rollback, receipt replay, and cancellation
+      - name: Record the verified product
         shell: bash
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/cash-source-binding"
           mkdir -p "$out"
           git rev-parse HEAD > "$out/source.txt"
+          printf '%s\n' 46288543472 > "$out/postgres-contract-run.txt"
+          git diff --exit-code 501201510d499a81e8075d2283638be277a066fe -- compose/backend compose/cli
           java -version > "$out/java.txt" 2>&1
-          export FT_BINDING_BATCH_REPORT="$out/binding-shape.json"
-          cd compose
-          result=0
-          ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
-            --tests '*CashImportWriteSetSourcesTest.*[postgres]' \
-            --tests '*CashImportWriteSetHttpTest.*[postgres]' \
-            --tests '*CashImportTransportHttpTest.*[postgres]' || result=$?
-          python3 - "$out/contracts.json" <<'PY'
-          import glob, json, sys, xml.etree.ElementTree as ET
-          cases = [{
-              "name": x.get("name"),
-              "outcome": "failure" if x.find("failure") is not None else "skipped" if x.find("skipped") is not None else "success",
-          } for path in glob.glob("backend/build/test-results/test/TEST-*.xml") for x in ET.parse(path).iter("testcase")]
-          with open(sys.argv[1], "w") as evidence:
-              json.dump(cases, evidence, indent=2)
-          for required in ("postgresBindsNewSourceRowsInBoundedStatementsAndRollsBackAFailedGroup",
-                           "actualSourceBindingInsertFailureRollsBackAllRowsAndOriginalRequestCanRetry",
-                           "postgresSecondSourceBindingGroupFailureRollsBackAndOriginalKeyCanRetry"):
-              assert any(required in x["name"] and x["outcome"] == "success" for x in cases)
-          PY
-          test "$result" = 0
-          test -s "$FT_BINDING_BATCH_REPORT"
+      - uses: actions/cache/restore@v4
+        id: binding-build
+        with:
+          path: ${{ runner.temp }}/binding-build
+          key: binding-write-50120151-ubuntu26-x64-jdk21-node26.13.1-v1
       - name: Build one npm package and two Ktor installations before measurement
+        if: steps.binding-build.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -78,7 +64,6 @@ jobs:
           (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :cli:stageNpm)
           cp -R compose/backend/build/install/backend "$out/candidate"
           npm pack --pack-destination "$out" ./compose/cli/build/npm
-          shasum -a 256 "$out"/*.tgz | cut -d ' ' -f 1 > "$RUNNER_TEMP/cash-source-binding/npm-sha256.txt"
           npm install --prefix "$out/cli" --ignore-scripts --engine-strict --no-audit --no-fund "$out"/*.tgz
           writer=compose/backend/src/main/kotlin/com/finance/tracker/backend
           restore() {
@@ -88,6 +73,11 @@ jobs:
           git restore --source=c2d9398a1dc8a35d7a6db021c19d20b51fc09cf8 -- "$writer/CashImportWriteSetBindings.kt" "$writer/CashSourceBindingValueWriter.kt"
           (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist && ./gradlew --stop)
           cp -R compose/backend/build/install/backend "$out/baseline"
+      - uses: actions/cache/save@v4
+        if: steps.binding-build.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/binding-build
+          key: binding-write-50120151-ubuntu26-x64-jdk21-node26.13.1-v1
       - name: Compare cloned 3000-row confirmations in both orders
         shell: bash
         run: |
@@ -99,6 +89,7 @@ jobs:
           sudo chown "$(id -u):$(id -g)" "$parent"
           export FT_PERF_CGROUP_PARENT="$parent" FT_PERF_CGROUP_SUDO=1
           out="$RUNNER_TEMP/binding-build"
+          shasum -a 256 "$out"/*.tgz | cut -d ' ' -f 1 > "$RUNNER_TEMP/cash-source-binding/npm-sha256.txt"
           node compose/client-operations/perf/diagnosis/compare-cash-source-binding-write.mjs \
             "$out/baseline/bin/backend" "$out/candidate/bin/backend" "$out/cli/node_modules/.bin/ft" \
             "$RUNNER_TEMP/cash-source-binding/installed-confirm.json"

@@ -105,7 +105,8 @@ delete cliEnv.NODE_OPTIONS;
 delete cliEnv.NODE_TLS_REJECT_UNAUTHORIZED;
 
 try {
-    assert.equal(sql('postgres', 'show server_version'), '18.6');
+    assert.equal(sql('postgres', 'show server_version_num'), '180006');
+    results.postgres = sql('postgres', 'show server_version');
     const reservation = createServer();
     const backendPort = await listen(reservation);
     await new Promise(resolve => reservation.close(resolve));
