@@ -42,10 +42,11 @@ private class LocalEntryWrites(
         it.getValue("target").jsonObject.getValue("parent_ids").jsonArray.map { parent -> reference(parent.jsonPrimitive.content) }
     }.toSet())
     init { phase?.invoke("topology", topology.affected.size) }
-    // Noncanonical transaction identifiers may alias after parsing. Keep the legacy overwrite order there.
+    private val occupiedOldIds = if (selectedOnly) facts.cashEntries.mapTo(mutableSetOf()) { it.id } else emptySet()
+    // Noncanonical identifiers may alias after parsing. An unknown owner also requires the original behavior.
     private val affected = if (selectedOnly && facts.cashEntryMembers.all {
             val raw = it.transactionId
-            raw.isNotEmpty() && raw[0] in '1'..'9' && raw.all { digit -> digit in '0'..'9' }
+            raw.isNotEmpty() && raw[0] in '1'..'9' && raw.all { digit -> digit in '0'..'9' } && it.entryId in occupiedOldIds
         }) topology.affected.mapTo(mutableSetOf()) { it.id } else null
     private fun validateFlags(value: JsonElement) {
         for (flag in value.jsonArray) check(flag is JsonPrimitive && flag.isString)
@@ -87,7 +88,6 @@ private class LocalEntryWrites(
             } else validateFlags(entry.manualFields)
         }
     }
-    private val occupiedOldIds = affected?.let { facts.cashEntries.mapTo(mutableSetOf()) { entry -> entry.id } }.orEmpty()
     init { phase?.invoke("oldEntries", entries.size) }
     private val sources = linkedMapOf<CashImportPreviewInteger, CashEntrySource>()
     private val edits = CashEntryEditRules(LocalCashRecordValues)

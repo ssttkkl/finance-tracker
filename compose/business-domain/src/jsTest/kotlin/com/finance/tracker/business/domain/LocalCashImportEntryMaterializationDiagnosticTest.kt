@@ -73,8 +73,9 @@ class LocalCashImportEntryMaterializationDiagnosticTest {
                     assertEquals(1, phases["topology"])
                     assertEquals(if (selected) 1 else count + 1, phases["oldMembers"])
                     assertEquals(if (selected) 1 else count + 1, phases["oldEntries"])
-                    assertEquals(1, phases["ownerClosureEntries"])
-                    assertEquals(1, phases["ownerClosureMembers"])
+                    // Common-field application creates two temporary entries before final reconciliation.
+                    assertEquals(3, phases["ownerClosureEntries"])
+                    assertEquals(3, phases["ownerClosureMembers"])
                 }
             }
             probe.checks += "ordinaryAcceptedRefundFullWriteSetAndRevisions=true"
@@ -120,10 +121,11 @@ class LocalCashImportEntryMaterializationDiagnosticTest {
     private fun checkTwoMemberOwner(probe: Probe) {
         val (source, preview, input) = LocalCashImportRelationWritesTest().calculate(alternatives = true)
         val changes = input.copy(relations = emptyList(), relationGroups = emptyList())
-        val plan = JsonObject(preview + ("entry_edits" to JsonArray(listOf(JsonObject(mapOf(
-            "target" to JsonObject(mapOf("parent_ids" to JsonArray(listOf(JsonPrimitive("1"), JsonPrimitive("2"))))),
-            "patch" to JsonObject(mapOf("note" to JsonPrimitive("old owner"))),
-        )))))))
+        val parents = JsonArray(listOf(JsonPrimitive("1"), JsonPrimitive("2")))
+        val target = JsonObject(mapOf("parent_ids" to parents))
+        val patch = JsonObject(mapOf("note" to JsonPrimitive("old owner")))
+        val edit = JsonObject(mapOf("target" to target, "patch" to patch))
+        val plan = JsonObject(preview + ("entry_edits" to JsonArray(listOf(edit))))
         val facts = source.facts
         val existing = LocalCashRelationContextTest().snapshot().facts.transactionRelations.first()
         val extended = source.copy(facts = facts.copy(
@@ -138,6 +140,13 @@ class LocalCashImportEntryMaterializationDiagnosticTest {
         assertEquals(2, counts["ownerClosureMembers"])
         assertTrue(candidate.entries.flatMap { it.members }.any { it.transaction.reference == ExistingCashWriteReferenceDto("2") })
         probe.checks += "secondOldOwnerMemberAndRevisionPreserved=true"
+
+        val orphan = extended.copy(facts = extended.facts.copy(cashEntries = emptyList()))
+        val a = assertFails { buildLocalCashImportEntryWrites(orphan, plan, changes) }
+        val b = assertFails { diagnoseLocalCashImportEntryMaterialization(orphan, plan, changes, true) { _, _ -> } }
+        assertEquals(a::class, b::class)
+        assertEquals(a.message, b.message)
+        probe.checks += "missingPersistedOwnerRejected=true"
     }
 
     private fun checkFailures(source: LedgerSnapshotDto, plan: JsonObject, changes: CashWriteSetDto) {
