@@ -173,6 +173,12 @@ try {
     const seedFacts = sql('select count(*), min(id), max(id), count(pg_column_compression(source_payload)), count(*) filter(where record_id <> id::text) from cash_transactions')
         .split('|').map(Number);
     assert.deepEqual(seedFacts, [transactionCount, 1, transactionCount, 0, 0]);
+    const boundaryIds = [1, ...report.historical.transactionOffsets.slice(1).map(offset => offset + 1), transactionCount];
+    const boundaries = sql(`select id, record_id, source_payload->'fixture_open'->'unrecognized'->>1
+        from cash_transactions where id in (${boundaryIds.join(',')}) order by id`).split('\n').map(row => row.split('|'));
+    assert.deepEqual(boundaries, boundaryIds.map(id => [String(id), String(id), id === transactionCount ? '' : String(id)]));
+    report.seed.verifiedBoundaryIds = boundaryIds;
+
     report.seed.database = sql('show server_version');
     const serviceWindows = openSerialRssWindows(() => memory.start());
     let flow;
