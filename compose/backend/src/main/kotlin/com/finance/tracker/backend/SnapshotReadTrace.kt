@@ -5,6 +5,32 @@ internal object SnapshotReadTrace {
 
     private val active = ThreadLocal<MutableMap<String, Timing>>()
 
+    class Prefetch(private val guarded: Boolean) {
+        var selected = 1
+            private set
+        var preflightNs = 0L
+            private set
+
+        fun choose(batchRows: Int, check: () -> Boolean): Int {
+            if (!guarded) return 1
+            val start = System.nanoTime()
+            selected = if (check()) batchRows else 1
+            preflightNs += System.nanoTime() - start
+            return selected
+        }
+    }
+    private val prefetch = ThreadLocal<Prefetch>()
+
+    fun choosePrefetch(batchRows: Int, check: () -> Boolean): Int =
+        prefetch.get()?.choose(batchRows, check) ?: if (check()) batchRows else 1
+
+    fun <T> withPrefetch(trace: Prefetch, action: () -> T): T {
+        check(prefetch.get() == null)
+        prefetch.set(trace)
+        try { return action() }
+        finally { prefetch.remove() }
+    }
+
     fun <T> capture(samples: MutableMap<String, Timing>, action: () -> T): T {
         check(active.get() == null)
         active.set(samples)

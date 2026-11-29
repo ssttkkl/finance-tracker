@@ -40,7 +40,18 @@ internal fun Route.ledgerReadRoutes(service: LedgerReadService, principalKey: At
         if (page.workspace != request.workspaceId) throw AccessFailure(true)
         val token = bearerToken(call.request.headers[HttpHeaders.Authorization])
         val encoding = call.readPageEncoding()
-        val body = runInterruptible(Dispatchers.IO) { service.snapshotPage(token, request, page, encoding) }
+        val id = if (System.getenv("FT_DIAGNOSTIC_ADJACENT_SNAPSHOT") == "1")
+            call.request.headers["x-ft-diagnostic-snapshot"]?.toIntOrNull()?.takeIf { it > 0 } else null
+        val guarded = call.request.headers["x-ft-diagnostic-source-prefetch"] == "guarded"
+        val body = runInterruptible(Dispatchers.IO) {
+            if (id == null) service.snapshotPage(token, request, page, encoding)
+            else {
+                val trace = SnapshotReadTrace.Prefetch(guarded)
+                val result = SnapshotReadTrace.withPrefetch(trace) { service.snapshotPage(token, request, page, encoding) }
+                println("FT_SNAPSHOT_PREFETCH $id ${trace.selected} ${trace.preflightNs}")
+                result
+            }
+        }
         call.respondReadPage(body)
     }
 
