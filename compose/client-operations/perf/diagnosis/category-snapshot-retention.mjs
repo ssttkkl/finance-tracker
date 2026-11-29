@@ -108,7 +108,10 @@ if (insideTest()) {
                         if (part!==null) {
                             hash.update(part);
                             bytes+=Buffer.byteLength(part);
-                            if (snapshotState==='body' && part===',"synced_at":') snapshotState='complete';
+                            if (snapshotState==='body' && part==='}},"synced_at":') {
+                                snapshotHash.update('}}');
+                                snapshotState='complete';
+                            }
                             if (snapshotState==='body') snapshotHash.update(part);
                             if (snapshotState==='header' && part.includes('"snapshot":')) {
                                 snapshotHash.update(part.split('"snapshot":')[1]);
