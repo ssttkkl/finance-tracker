@@ -1,6 +1,7 @@
 package com.finance.tracker.business.domain
 
 import com.finance.tracker.business.contracts.CashSourceCoverage
+import kotlin.concurrent.Volatile
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -80,22 +81,33 @@ data class SourceOccurrence(
     val documentPageScopeKey: String?
         get() = documentPage?.let { sourceIdentityDigest("source-document-page-v1", documentScopeKey, it.second) }
 
+    @Volatile private var cachedOccurrenceKey: String? = null
+    @Volatile private var cachedFileScopeKey: String? = null
+    @Volatile private var cachedProviderIdentity: String? = null
+
     val occurrenceKey: String
-        get() = if (sourceType == "wechat" && sourceAccountKey != null)
-            sourceIdentityDigest(sourceType, sourceAccountKey, fileDigest, parserVersion, tableKey, position)
-        else sourceIdentityDigest(sourceType, fileDigest, parserVersion, tableKey, position)
+        get() = cachedOccurrenceKey ?: (
+            if (sourceType == "wechat" && sourceAccountKey != null)
+                sourceIdentityDigest(sourceType, sourceAccountKey, fileDigest, parserVersion, tableKey, position)
+            else sourceIdentityDigest(sourceType, fileDigest, parserVersion, tableKey, position)
+        ).also { cachedOccurrenceKey = it }
 
     val fileScopeKey: String
-        get() = if (sourceType == "wechat" && sourceAccountKey != null)
-            sourceIdentityDigest(sourceType, sourceAccountKey, fileDigest, parserVersion)
-        else sourceIdentityDigest(sourceType, fileDigest, parserVersion)
+        get() = cachedFileScopeKey ?: (
+            if (sourceType == "wechat" && sourceAccountKey != null)
+                sourceIdentityDigest(sourceType, sourceAccountKey, fileDigest, parserVersion)
+            else sourceIdentityDigest(sourceType, fileDigest, parserVersion)
+        ).also { cachedFileScopeKey = it }
 
     val accountScopeKey: String? get() = sourceAccountKey
 
     val fileBindingKey: String
         get() = SourceBindingKey(sourceType, "file_local", fileScopeKey, "file_occurrence", occurrenceKey).key
 
-    val providerIdentity: String? get() = providerId?.let(::providerIdentityKey)
+    val providerIdentity: String?
+        get() = cachedProviderIdentity ?: providerId?.let { provider ->
+            providerIdentityKey(provider).also { cachedProviderIdentity = it }
+        }
 
     val identityBindingSpecs: List<SourceBindingKey>
         get() {
