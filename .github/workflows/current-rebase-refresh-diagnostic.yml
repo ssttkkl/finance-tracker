@@ -1,0 +1,72 @@
+name: Installed rebase refresh at 3000 ledger rows
+
+on:
+  push:
+    branches: [perf/diagnose-current-rebase-refresh]
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 24
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_current_rebase_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_current_rebase_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build the installed CLI and Ktor from the measured source
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/current-rebase-refresh"
+          npm_root="$RUNNER_TEMP/installed-current-rt"
+          script=compose/client-operations/perf/diagnosis/current-rebase-refresh
+          mkdir -p "$out" "$npm_root"
+          git rev-parse HEAD > "$out/workflow-source.txt"
+          git rev-parse --verify 44f4e2c7 > "$out/production-source.txt"
+          node --version > "$out/node.txt"
+          java -version > "$out/java.txt" 2>&1
+          python3 "$script/instrument-resume-rebase.py" candidate > "$out/instrumentation.json"
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :cli:stageNpm && ./gradlew --stop)
+          archive=$(npm pack --pack-destination "$npm_root" compose/cli/build/npm --silent)
+          sha256sum "$npm_root/$archive" | cut -d' ' -f1 > "$out/npm-sha256.txt"
+          npm --prefix "$npm_root" install --engine-strict --no-audit --no-fund --ignore-scripts "$npm_root/$archive"
+      - name: Read the advanced snapshot after the original rejected key
+        env:
+          FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_current_rebase_test
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v psql
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/current-rebase-refresh"
+          export FT_PERF_BASELINE="$RUNNER_TEMP/installed-current-rt/node_modules/.bin/ft"
+          export FT_PERF_BACKEND="$GITHUB_WORKSPACE/compose/backend/build/install/backend/bin/backend"
+          node compose/client-operations/perf/diagnosis/current-rebase-refresh/run-resume-rebase.mjs
+      - name: Preserve only whitelisted scalar measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: current-rebase-refresh-diagnostic
+          path: ${{ runner.temp }}/current-rebase-refresh
+          if-no-files-found: error
