@@ -107,7 +107,7 @@ test('ordinary client cohorts run in independent processes sharing the controlle
         await promisify(execFile)(process.execPath, [simulator], {
             env: {
                 ...process.env,
-                FT_PERF_SELECT: 'session.status,account.detail,session.register',
+                FT_PERF_SELECT: 'session.status,account.detail,session.register,import.result',
                 FT_PERF_KTOR: backend,
                 FT_PERF_ARTIFACTS: directory,
                 FT_PERF_SHARED_WORKER: '',
@@ -116,15 +116,15 @@ test('ordinary client cohorts run in independent processes sharing the controlle
             timeout: 10_000,
         });
         const workers = readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse);
-        assert.deepEqual(workers.map(({ group }) => group), ['session', 'session', 'account', 'account']);
-        assert.deepEqual(workers.slice(2).map(({ section }) => section), ['snapshot', 'operations']);
+        assert.deepEqual(workers.map(({ group }) => group), ['session', 'session', 'account', 'account', 'import', 'import']);
+        assert.deepEqual(workers.slice(2).map(({ section }) => section), ['snapshot', 'operations', 'fixture', 'operations']);
         assert.deepEqual(workers.slice(0, 2).map(({ selection }) => selection), ['session.register', 'session.status']);
         assert.ok(workers.every(({ pid, controller }) => pid !== controller));
         assert.equal(new Set(workers.map(({ pid }) => pid)).size, workers.length);
         for (const field of ['controller', 'origin', 'slot']) {
             assert.equal(new Set(workers.map((worker) => worker[field])).size, 1);
         }
-        assert.deepEqual(workers.map(({ mark }) => mark), [0, 1, 2, 3]);
+        assert.deepEqual(workers.map(({ mark }) => mark), [0, 1, 2, 3, 4, 5]);
     } finally {
         rmSync(directory, { recursive: true, force: true });
     }

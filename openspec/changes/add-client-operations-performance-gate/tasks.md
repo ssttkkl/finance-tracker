@@ -90,6 +90,10 @@
 
 同一运行的 `account.create` 归因只用于识别解码路径。35 个真实操作窗每个均完整解码一次并命中一次本进程复用。首轮 `warmLedger` 同代命中，之后 34 轮因实际代次变化读取旧代并保存新快照。首轮预热的操作前 RSS 为 149,057,536 B，第二轮真实预热结束为 295,059,456 B。保留原真实预热、同代复用和版本校验。 [分类回退对照及账户解码归因](https://github.com/ssttkkl/finance-tracker/actions/runs/46290735266)
 
+`538a27ad` 用同一 Kotlin/JS 客户端和封存 Ktor 对照历史 3,000 笔账本准备的进程归属。两臂各通过 20 项导入业务烟验，真实请求各有 4 次写集受理及 26 次快照分页。历史夹具工作进程先按原接口完成准备、核对、确认，核对原收据及入账后退出。第一条批次列表窗前 RSS 为 809,312,256→397,008,896 B，绝对峰值为 809,394,176→397,008,896 B。此降幅来自夹具进程隔离。
+
+批次列表和准备各 5 次预热、30 个有效样本。批次列表 p95 为 96.20→66.29 ms，峰值为 687,108,096→591,785,984 B。准备 p95 为 1,165.74→1,178.27 ms，峰值为 599,453,696→805,089,280 B。两项 RSS 仍超限，原导入流程的后段样本有升有降。独立复核确认同一会话、原入账历史、新旧核对输入和失败清理仍沿原路径。 [历史夹具进程对照](https://github.com/ssttkkl/finance-tracker/actions/runs/46290213790)
+
 - [x] 2026-11-29 在托管 Ubuntu 26.04、Node 26.13.1 和真实 PostgreSQL 18.6，用标准 `cli-bench.mjs` 验证原 3,000 笔夹具。两个实装命令各 5 次预热及 30 次有效样本。候选产品为 `7d505a55`，诊断 HEAD 为 `bdd48f31`，基线为 `76d27e9f`。显式首页 p95 为 432.39 ms，峰值 RSS 为 128,020,480 B，基线为 1,167.85 ms 和 311,439,360 B。汇总 p95 为 393.86 ms，峰值 RSS 为 114,585,600 B，基线为 1,166.21 ms 和 311,283,712 B。两项均满足 1 秒／192 MiB。基线性能来自固定诊断的另一运行器，完整输出对照在同一运行器、同一工作区和逐字节相同的初始加密状态上执行。 [普通 CLI 基线](https://github.com/ssttkkl/finance-tracker/actions/runs/46273423468) [两项实装复验](https://github.com/ssttkkl/finance-tracker/actions/runs/46274379472)
 - [x] 托管复验通过 `:cli:stageNpm`、`:client-operations:dumpPerformanceAbi`、`LocalCashLedgerQueryTest` 和 `ClientSessionConcurrentReadTest`，编译 ABI 与预算清单一致。新旧完整 JSON 在 12 项对照中逐字段相同，覆盖按位置的 1、20、50 项、默认及 UTC 汇总、筛选、游标首屏交错与断网。已认证的派生命中不解码整账本。损坏的权威快照在收到会话响应后、发送版本请求前报 `local_state_unreadable`，真实撤权响应报 `workspace_forbidden`。安装包及 70 条原始采样位于 `authenticated-cli-cash-page` 产物。候选包 SHA-256 为 `c7f61844f19755391e709e83dab1fd624d9dd20310456d593c707471070cee95`，结果对照为 `4ed8c384a0313a60970a01cf55dfbbb870c3922009c99ba403df313548916d07`。本项复验只覆盖两个普通 CLI 场景。
 - [x] 本地 `node --test compose/cli/test/{chunked-ledger,storage}.test.cjs` 通过 11 项，覆盖派生保留、超长派生拒绝及两种快照格式发布时的原子作废。Node v26.8.1，验证提交 `a974de73`，比较基线 `76d27e9f`。

@@ -102,6 +102,8 @@ export async function startRegularHost() {
         let fixture;
         let sessionWorkspaceName;
         let accountAccessToken;
+        let importFiles;
+        let importWorkspace;
         return {
             origin: `http://127.0.0.1:${port}`,
             configuration() { return { root, master, origin: this.origin, fixtureSeeded: fixture !== undefined }; },
@@ -322,7 +324,8 @@ export async function startRegularHost() {
                 }
                 throw new Error('Backend timing missing');
             },
-            createImportFixtures() {
+            prepareImportFixtures() {
+                if (importFiles) throw new Error('Ordinary import files are already prepared');
                 const sources = ordinaryImportSources();
                 const replacement = 'preview-replacement.csv';
                 const ledger = ordinaryLedgerCsv();
@@ -333,13 +336,22 @@ export async function startRegularHost() {
                     digest.update(content);
                 }
                 writeFileSync(join(root, replacement), sources[0][1].replace('合成日用品', '合成替换日用品'));
-                return {
+                importFiles = {
                     names: sources.map(([name]) => name),
                     replacement,
                     ledgerName: ledger[0],
                     summary: { ledgerRows: 3000, sourceFiles: 3, sourceRows: 1000, posted: 985,
                         duplicates: 10, unpaidClosed: 5, sha256: digest.digest('hex') },
                 };
+                return importFiles;
+            },
+            saveImportWorkspace(id, name, account) {
+                if (importWorkspace) throw new Error('Ordinary import workspace is already prepared');
+                importWorkspace = { id, name, account };
+            },
+            preparedImport() {
+                if (!importFiles) throw new Error('Ordinary import files were not prepared');
+                return { files: importFiles, workspace: importWorkspace ?? null };
             },
             writeFixture(name, content) { writeFileSync(join(root, name), content); },
             async close() {

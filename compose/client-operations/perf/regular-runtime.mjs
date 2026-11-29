@@ -38,6 +38,9 @@ export async function startClientWorker(sessionOrder, clientFixture) {
                 if (group === 'account' || group === 'category') {
                     await runWorker(host, group, undefined, undefined, 'snapshot');
                 }
+                if (group === 'import') {
+                    await runWorker(host, group, undefined, undefined, 'fixture');
+                }
                 await runWorker(host, group, undefined, group === 'category' ? runFixture : undefined);
             }
         }
@@ -58,7 +61,7 @@ async function runWorker(host, group, scenario, clientFixture, section = 'operat
         },
         stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     });
-    recordClientProcess({ mode: 'isolated', group, scenario, section, pid: child.pid });
+    recordClientProcess({ mode: section === 'fixture' ? 'fixture' : 'isolated', group, scenario, section, pid: child.pid });
     child.on('message', async ({ method, args }) => {
         try {
             const operation = method === 'clientFixture' ? clientFixture : host[method];
