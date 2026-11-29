@@ -51,9 +51,11 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
         }
         return result.values.toList()
     }
-    fun confirmedClosure(ids:Set<Long>):Set<Long> {
+    fun confirmedClosure(ids: Set<Long>): Set<Long> = confirmedClosureOfSorted(checked(ids))
+
+    private fun confirmedClosureOfSorted(ids: List<Long>): Set<Long> {
         val result=sortedSetOf<Long>()
-        for(batch in checked(ids).chunked(cashRelationClosureBatchSize)) {
+        for(batch in ids.chunked(cashRelationClosureBatchSize)) {
             val seeds=batch.filter {it !in result};if(seeds.isEmpty()) continue
             val reached = DSL.table(DSL.name("current_relation_closure")).`as`("reached")
             val node = DSL.field(DSL.name("reached", "node"), Long::class.java)
@@ -107,6 +109,24 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
     fun readConfirmedImportContext(ids: Set<Long>): CashRelationSqlContext {
         context.requireTransactionStamp()
         return readContext(ids, emptyList(), afterImportWrite = true)
+    }
+
+    fun confirmedImportClosure(ids: Set<Long>, previousParentCount: Int): Set<Long> {
+        context.requireTransactionStamp()
+        val sorted = checked(ids)
+        val fullScope = if (!context.sqlite && sorted.size > cashRelationClosureBatchSize &&
+            previousParentCount <= cashRelationClosureBatchSize && ownsPostgresLedgerChangeHead()) {
+            readWorkspaceParentsForClosure(ids)
+        } else null
+        return java.util.Collections.unmodifiableSet(fullScope ?: confirmedClosureOfSorted(sorted))
+    }
+
+    private fun readWorkspaceParentsForClosure(seeds: Set<Long>): Set<Long>? {
+        val parent = CASH_TRANSACTIONS
+        // Include soft-deleted parents. The composite foreign keys keep both edge endpoints in this scope.
+        val stored = sql.select(parent.ID).from(parent).where(parent.WORKSPACE_ID.eq(workspace))
+            .limit(seeds.size + 1L).fetch { it.value1()!! }
+        return if (stored.size <= seeds.size && stored.all(seeds::contains)) stored.toSortedSet() else null
     }
 
     private fun ownsPostgresLedgerChangeHead(): Boolean {
