@@ -42,7 +42,7 @@ internal fun categoryDeleteRequest(source:PythonJsonText):DecodedPythonJson=Pyth
 internal fun strictCashJsonRequest(source:PythonJsonText):DecodedPythonJson=PythonJsonInput(source.text,source.rawSurrogates,
     rejectDuplicateKeys=true,rejectNonFiniteNumbers=true,maxDepth=128).decode()
 
-internal fun exactCashWriteSetJson(text: String): JsonElement = PythonJsonInput(text,
+internal fun exactCashWriteSetJson(text: CharSequence): JsonElement = PythonJsonInput(text,
     rejectDuplicateKeys = true, rejectNonFiniteNumbers = true, maxDepth = 128, preserveNumberLexemes = true).decode().value
 
 private val inputJsonLiterals = listOf(
@@ -52,20 +52,23 @@ private val inputJsonLiterals = listOf(
 )
 private val inputJsonNumber = Regex("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 
-private class PythonJsonInput(private val text:String,private val rawSurrogates:Set<Int> = emptySet(),
+private class PythonJsonInput(private val text:CharSequence,private val rawSurrogates:Set<Int> = emptySet(),
     private val rejectDuplicateKeys:Boolean=false,private val rejectNonFiniteNumbers:Boolean=false,private val maxDepth:Int?=null,private val preserveNumberLexemes:Boolean=false) {
     private val representations=java.util.IdentityHashMap<JsonElement,String>()
     private val rawSurrogatePositions=java.util.IdentityHashMap<JsonElement,Set<Int>>()
     private var lastStringSurrogates:Set<Int> = emptySet()
     private val fieldNames = if (preserveNumberLexemes) HashMap<String, String>() else null
-    private fun points(start:Int,end:Int):Int=text.codePointCount(start,end)+(start until end-1).count {
+    private fun points(start:Int,end:Int):Int=Character.codePointCount(text,start,end)+(start until end-1).count {
         text[it].isHighSurrogate() && text[it+1].isLowSurrogate() && (it in rawSurrogates || it+1 in rawSurrogates)
     }
     private var cursor=0
     private fun failure(message:String,at:Int=cursor):Nothing {
-        val prefix=text.substring(0,at)
-        val line=prefix.count {it=='\n'}+1
-        val start=prefix.lastIndexOf('\n')+1
+        var line=1
+        var start=0
+        for (index in 0 until at) if (text[index]=='\n') {
+            line++
+            start=index+1
+        }
         val position=points(0,at)
         val column=points(start,at)+1
         throw CategoryFailure("$message: line $line column $column (char $position)")
