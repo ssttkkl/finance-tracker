@@ -20,6 +20,7 @@ import com.finance.tracker.business.domain.cashWriteSetJson
 import com.finance.tracker.business.domain.CashImportReviewWorkspace
 import com.finance.tracker.business.domain.page
 import java.nio.charset.Charset
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -88,6 +89,72 @@ class CashImportRecoveryEntryParityTest {
 
     @Test
     fun aLaterUnreadableCaptureTakesPrecedenceOverInvalidFundingInAnEarlierFile() = runBlocking {
+        val (imports, store, workspace) = preparationOperations()
+        val bytes = resource("alipay-01.csv")
+        val prepared = imports.prepare(workspace, listOf("first", "second").map { ref ->
+            CashImportFileSource(ref, "$ref.csv") { CashImportFileInput(ref, "$ref.csv", null, bytes) }
+        })
+        val refs = checkNotNull(store.batch).files
+        val firstKey = refs.first().storageId
+        val captured = Json.decodeFromString<StoredCashImportFile>(store.files.getValue(firstKey))
+        val document = checkNotNull(captured.document)
+        val invalid = document.copy(rows = document.rows.map { row ->
+            row.copy(fields = row.fields?.let { JsonObject(it + ("currency" to JsonPrimitive("invalid"))) })
+        })
+        store.files[firstKey] = clientJson.encodeToString(captured.copy(document = invalid))
+        val funding = assertFailsWith<IllegalArgumentException> { imports.resume(workspace, prepared.batchId) }
+        assertEquals("funding_currency_invalid", funding.message)
+        store.files.remove(refs.last().storageId)
+        val state = assertFailsWith<ClientOperationFailure> { imports.resume(workspace, prepared.batchId) }
+        assertEquals("local_state_unreadable", state.code)
+        assertEquals(prepared.revision, checkNotNull(store.batch).revision)
+    }
+
+    @Test
+    fun captureCheckpointsPrecedeTheNextReadAndInterruptionLeavesTheOriginalPrefix() = runBlocking {
+        val bytes = resource("alipay-01.csv")
+        for (problem in listOf("unreadable", "offline", "cancelled", "save-failed")) {
+            val (imports, store, workspace) = preparationOperations()
+            val calls = mutableListOf<String>()
+            val sources = listOf("first", "second", "third").map { ref ->
+                CashImportFileSource(ref, "$ref.csv") {
+                    calls += ref
+                    if (ref == "second") {
+                        assertEquals(1, store.checkpoints)
+                        assertEquals(listOf("first"), checkNotNull(store.batch).files.map { it.ref })
+                        when (problem) {
+                            "unreadable" -> throw ClientOperationFailure("import_file_read_failed")
+                            "offline" -> throw ClientNetworkUnavailable()
+                            "cancelled" -> throw CancellationException("synthetic capture cancellation")
+                            "save-failed" -> store.rejectNextBatchSave = true
+                        }
+                    }
+                    CashImportFileInput(ref, "$ref.csv", null, bytes)
+                }
+            }
+            when (problem) {
+                "cancelled" -> assertFailsWith<CancellationException> { imports.prepare(workspace, sources) }
+                "save-failed" -> assertEquals("plan_changed",
+                    assertFailsWith<ClientOperationFailure> { imports.prepare(workspace, sources) }.code)
+                "offline" -> {
+                    val prepared = imports.prepare(workspace, sources)
+                    assertEquals("network_unavailable", prepared.interruption)
+                    assertEquals(listOf("second.csv", "third.csv"), prepared.remainingFiles)
+                }
+                else -> {
+                    val prepared = imports.prepare(workspace, sources)
+                    assertEquals(listOf("first", "third", "second"), prepared.files.map { it.ref })
+                    assertEquals("import_file_read_failed", prepared.files.last().code)
+                }
+            }
+            val expected = if (problem == "unreadable") listOf("first", "third") else listOf("first")
+            assertEquals(expected, checkNotNull(store.batch).files.map { it.ref })
+            assertEquals(expected.size, store.checkpoints)
+            assertEquals(if (problem == "unreadable") listOf("first", "second", "third") else listOf("first", "second"), calls)
+        }
+    }
+
+    private fun preparationOperations(): Triple<ClientCashImportOperations, MemoryStore, String> {
         val snapshot = Json.decodeFromString<LedgerSnapshotDto>(resource("cash-operation-snapshot.json").decodeToString())
         val workspace = WorkspaceDto(snapshot.workspaceId, "Synthetic", Role.EDITOR)
         val session = ClientStoredSession("test-token", SessionDto(UserDto("synthetic@example.test"), workspace.id, listOf(workspace)))
@@ -104,24 +171,7 @@ class CashImportRecoveryEntryParityTest {
         val calendar = CashLedgerCalendar({ it == "UTC" }, { _, _ -> 0 }, { _, _ -> error("No dates requested") })
         var ids = 0
         val imports = ClientCashImportOperations(client, store, calendar, { "fixture-${++ids}" })
-        val bytes = resource("alipay-01.csv")
-        val prepared = imports.prepare(workspace.id, listOf("first", "second").map { ref ->
-            CashImportFileSource(ref, "$ref.csv") { CashImportFileInput(ref, "$ref.csv", null, bytes) }
-        })
-        val refs = checkNotNull(store.batch).files
-        val firstKey = refs.first().storageId
-        val captured = Json.decodeFromString<StoredCashImportFile>(store.files.getValue(firstKey))
-        val document = checkNotNull(captured.document)
-        val invalid = document.copy(rows = document.rows.map { row ->
-            row.copy(fields = row.fields?.let { JsonObject(it + ("currency" to JsonPrimitive("invalid"))) })
-        })
-        store.files[firstKey] = clientJson.encodeToString(captured.copy(document = invalid))
-        val funding = assertFailsWith<IllegalArgumentException> { imports.resume(workspace.id, prepared.batchId) }
-        assertEquals("funding_currency_invalid", funding.message)
-        store.files.remove(refs.last().storageId)
-        val state = assertFailsWith<ClientOperationFailure> { imports.resume(workspace.id, prepared.batchId) }
-        assertEquals("local_state_unreadable", state.code)
-        assertEquals(prepared.revision, checkNotNull(store.batch).revision)
+        return Triple(imports, store, workspace.id)
     }
 
     @Test
@@ -334,6 +384,7 @@ class CashImportRecoveryEntryParityTest {
         var useConfirmationIndex = true
         var reviewWorkspaceEnabled = false
         var failWorkspaceCleanup = false
+        var rejectNextBatchSave = false
         private var workspaceBlocks: MutableList<String>? = null
         val removedWorkspaces = mutableSetOf<String>()
 
@@ -379,7 +430,7 @@ class CashImportRecoveryEntryParityTest {
             session: ClientStoredSession, workspaceId: String, previous: ClientCashImportBatch?, batch: ClientCashImportBatch,
             file: ClientCapturedCashImportFile?, removedFileIds: List<String>,
         ): Boolean {
-            if (this.batch != previous) return false
+            if (rejectNextBatchSave || this.batch != previous) return false
             file?.let { files[it.storageId] = it.payload }
             removedFileIds.forEach(files::remove)
             this.batch = batch
