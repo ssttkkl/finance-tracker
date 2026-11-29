@@ -270,7 +270,7 @@ function streamUtf8(text) {
     });
 }
 
-function sealStateChunks(key, aad, bytes, chunks) {
+function sealStateChunks(key, aad, bytes, chunks, releaseChunks = false) {
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', key, nonce);
     cipher.setAAD(aad);
@@ -281,6 +281,12 @@ function sealStateChunks(key, aad, bytes, chunks) {
         const ciphertext = cipher.update(text, 'utf8');
         ciphertext.copy(encrypted, written);
         written += ciphertext.length;
+        if (releaseChunks && ciphertext.length > 0 && ciphertext.byteOffset === 0 &&
+            ciphertext.buffer instanceof ArrayBuffer && ciphertext.byteLength === ciphertext.buffer.byteLength &&
+            typeof ciphertext.buffer.transfer === 'function') {
+            // The cipher output has been copied into the only buffer that will be bound to SQLite.
+            try { ciphertext.buffer.transfer(0); } catch { /* Keep normal garbage collection for this block. */ }
+        }
     }
     const tail = cipher.final();
     tail.copy(encrypted, written);
@@ -348,7 +354,7 @@ function sealFrozenImportBatch(key, aad, metadata, request, field) {
         yield canonical.slice(position + token.length - 1);
     }
     const bytes = Buffer.byteLength(canonical, 'utf8') - token.length + 2 + escapedJsonStringBytes(request);
-    return sealStateChunks(key, aad, bytes, chunks());
+    return sealStateChunks(key, aad, bytes, chunks(), !reviewed);
 }
 
 function open(key, aad, encrypted) {
