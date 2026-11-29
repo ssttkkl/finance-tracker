@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -79,13 +79,13 @@ function close(server) {
     return new Promise((done, fail) => server.close(error => error ? fail(error) : done()));
 }
 
-async function run(args, { measured = false, stdin, trace, expectedError, startedProcess } = {}) {
-    const command = measured ? '/usr/bin/time' : installedFt;
+async function run(args, { measured = false, stdin, trace, expectedError, startedProcess, binary = installedFt, state = env.FT_CLI_STATE_DIR } = {}) {
+    const command = measured ? '/usr/bin/time' : binary;
     const timeArgs = process.platform === 'linux' ? ['-f', 'ft_rss_kib %M'] : ['-l'];
-    const argv = [...(measured ? [...timeArgs, installedFt] : []), ...args, '--json'];
+    const argv = [...(measured ? [...timeArgs, binary] : []), ...args, '--json'];
     const started = performance.now();
     const child = exec(command, argv, {
-        env: trace ? { ...env, FT_DIAGNOSTIC_CASH_PHASES: trace } : env, timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+        env: { ...env, FT_CLI_STATE_DIR: state, ...(trace ? { FT_DIAGNOSTIC_CASH_PHASES: trace } : {}) }, timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
     child.child.stdin.end(stdin);
     startedProcess?.(child.child);
     let output;
@@ -477,6 +477,67 @@ try {
                 offline = false;
             }
         }
+    }
+    if (process.env.FT_PERF_BASELINE_FT) {
+        const controls = [];
+        const initial = env.FT_CLI_STATE_DIR;
+        const clone = async (name) => {
+            const dest = join(work, name);
+            await cp(initial, dest, { recursive: true });
+            return dest;
+        };
+        const candidate = await clone('candidate');
+        const previous = await clone('previous');
+        const baseline = process.env.FT_PERF_BASELINE_FT;
+        const list = scenarios['cli.cash-list'].args;
+        const summary = scenarios['cli.cash-summary'].args;
+        for (const [name, args, expectHit] of [
+            ['position-limit-20', list, true],
+            ['position-limit-1', list.map(arg => arg === '20' ? '1' : arg), true],
+            ['position-limit-50', list.map(arg => arg === '20' ? '50' : arg), false],
+            ['summary', summary, true],
+            ['summary-explicit-utc', [...summary, '--timezone', 'UTC'], true],
+            ['default-cursor-first', list.filter((_, index) => index !== 2 && index !== 3), null],
+            ['summary-after-default', summary, true],
+            ['filtered-position', [...list, '--currency', 'CNY'], false],
+            ['filtered-summary', [...summary, '--currency', 'CNY'], false],
+        ]) {
+            const trace = join(work, name + '.jsonl');
+            const after = await run(args, { state: candidate, trace });
+            const before = await run(args, { state: previous, binary: baseline });
+            assert.deepEqual(after, before, name);
+            const phases = (await readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line).phase);
+            if (expectHit !== null) assert.equal(phases.includes('ledger_snapshot_first_hit'), expectHit, name);
+            if (expectHit) assert.ok(!phases.includes('ledger_cache_decoded'), name);
+            controls.push({ name, digest: createHash('sha256').update(JSON.stringify(after)).digest('hex'), hit: expectHit });
+        }
+        offline = true;
+        try {
+            for (const [name, args] of [['offline-position', list], ['offline-summary', summary]]) {
+                const after = await run(args, { state: candidate });
+                const before = await run(args, { state: previous, binary: baseline });
+                assert.deepEqual(after, before, name);
+                assert.equal(after.offline, true);
+                controls.push({ name, digest: createHash('sha256').update(JSON.stringify(after)).digest('hex') });
+            }
+        } finally { offline = false; }
+        const broken = await clone('broken');
+        const corrupt = new DatabaseSync(join(broken, 'client.sqlite'));
+        try {
+            const deleted = corrupt.prepare("DELETE FROM client_state WHERE slot GLOB '*.snapshot.*blocks.*'").run();
+            assert.ok(deleted.changes > 0, 'expected authority blocks to corrupt');
+        } finally { corrupt.close(); }
+        const start = log.length;
+        await run(list, { state: broken, expectedError: 'local_state_unreadable' });
+        assert.deepEqual(log.slice(start).map(row => row.path), ['/api/v1/auth/session']);
+        controls.push({ name: 'damaged-authority-before-version', code: 'local_state_unreadable' });
+        revoked = true;
+        try {
+            await run(list, { state: candidate, expectedError: 'workspace_forbidden' });
+            await run(list, { state: previous, binary: baseline, expectedError: 'workspace_forbidden' });
+            controls.push({ name: 'revoked', code: 'workspace_forbidden' });
+        } finally { revoked = false; }
+        await writeFile(process.env.FT_PERF_COMPARE_OUT, JSON.stringify(controls, null, 2));
     }
     await verifyReviewedDisplay?.();
 } finally {

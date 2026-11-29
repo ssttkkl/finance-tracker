@@ -1,0 +1,107 @@
+name: Authenticated CLI cash page acceptance
+
+on:
+  push:
+    branches: [perf/reuse-cli-verified-cash-page]
+
+permissions:
+  contents: read
+
+jobs:
+  cli:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: authenticated_cli_cash_page_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d authenticated_cli_cash_page_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/authenticated_cli_cash_page_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build, test and install both revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cash-page-result"
+          base="$RUNNER_TEMP/cash-page-base"
+          mkdir -p "$out"
+          git worktree add --detach "$base" 76d27e9f0dffccdad47225f911cc8e718d34abea
+          git rev-parse HEAD > "$out/source-head.txt"
+          git -C "$base" rev-parse HEAD > "$out/source-base.txt"
+          (
+            cd compose
+            ./gradlew --max-workers=2 --no-configuration-cache :backend:installDist :cli:stageNpm \
+              :client-operations:dumpPerformanceAbi \
+              :business-domain:jvmTest --tests '*LocalCashLedgerQueryTest' \
+              :client-operations:jvmTest --tests '*ClientSessionConcurrentReadTest'
+            ./gradlew --stop
+          ) | tee "$out/build-head.log"
+          (
+            cd "$base/compose"
+            ./gradlew --max-workers=2 --no-configuration-cache :cli:stageNpm
+            ./gradlew --stop
+          ) | tee "$out/build-base.log"
+          for arm in base head; do
+            source="$GITHUB_WORKSPACE"
+            [[ "$arm" != base ]] || source="$base"
+            installed="$RUNNER_TEMP/cash-page-$arm-installed"
+            mkdir -p "$installed"
+            package=$(npm pack --ignore-scripts --pack-destination "$installed" "$source/compose/cli/build/npm" --silent)
+            cp "$installed/$package" "$out/$arm.tgz"
+            sha256sum "$out/$arm.tgz" > "$out/package-$arm.sha256"
+            npm --prefix "$installed" install --engine-strict --ignore-scripts --no-audit --no-fund "$out/$arm.tgz"
+          done
+          cp compose/client-operations/build/performance/client-operations.abi "$out/"
+          node --input-type=module -e '
+            import { inventory, readSignatures } from "./compose/client-operations/perf/gate.mjs";
+            import { readFileSync } from "node:fs";
+            inventory(JSON.parse(readFileSync("./compose/client-operations/perf/budgets.json")),
+                readSignatures(process.argv[1]));
+          ' "$out/client-operations.abi"
+      - name: Measure the two original scenarios and compare complete outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cash-page-result"
+          export FT_PERF_FT="$RUNNER_TEMP/cash-page-head-installed/node_modules/.bin/ft"
+          export FT_PERF_BASELINE_FT="$RUNNER_TEMP/cash-page-base-installed/node_modules/.bin/ft"
+          export FT_PERF_ONLY=cli.cash-list,cli.cash-summary
+          export FT_PERF_EVENTS="$out/measurements.jsonl"
+          export FT_PERF_COMPARE_OUT="$out/equivalence.json"
+          node compose/client-operations/perf/cli-bench.mjs
+          node --input-type=module -e '
+            import { evaluate } from "./compose/client-operations/perf/gate.mjs";
+            import { readFileSync, writeFileSync } from "node:fs";
+            const { scenarios } = JSON.parse(readFileSync("./compose/client-operations/perf/budgets.json"));
+            const result = evaluate(scenarios.filter(s => ["cli.cash-list", "cli.cash-summary"].includes(s.id)),
+                readFileSync(process.argv[1], "utf8").trim().split("\n").map(JSON.parse));
+            writeFileSync(process.argv[2], JSON.stringify(result, null, 2));
+            if (!result.ok) process.exitCode = 1;
+          ' "$FT_PERF_EVENTS" "$out/result.json"
+      - name: Upload packages and measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: authenticated-cli-cash-page
+          path: ${{ runner.temp }}/cash-page-result
+          if-no-files-found: error
