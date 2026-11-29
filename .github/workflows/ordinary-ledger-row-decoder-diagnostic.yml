@@ -1,0 +1,76 @@
+name: Ordinary 10000-row ledger decoder comparison
+on:
+  push:
+    branches: [perf/diagnose-ordinary-ledger-rows]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  directory:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: integrated-ordinary-shared-executables
+          path: ${{ runner.temp }}/sealed
+          run-id: 46294305732
+          github-token: ${{ github.token }}
+      - name: Build the ordinary shared candidate and verify parser contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/sealed"
+          (cd "$bundle"; sha256sum -c SHA256SUMS)
+          tar -xzf "$bundle/executables.tar.gz" compose/backend/build/install/backend
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :client-operations-perf:stageBenchmark             :client-operations:jvmTest --tests '**.CompatibleReadPageAssemblyTest' --tests '**.ClientSessionConcurrentReadTest')
+          (cd compose && ./gradlew --stop)
+          bench=compose/client-operations/perf/build/benchmark
+          node compose/client-operations/perf/diagnosis/stage-category-snapshot-retention.mjs "$bench"
+          for module in "$bench"/*.mjs; do
+            node --check "$module"
+          done
+      - name: Run the original category snapshot and directory in isolated workers
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset NODE_OPTIONS FT_PERF_DIAGNOSTIC FT_PERF_WARMUPS FT_PERF_SAMPLES
+          bench=compose/client-operations/perf/build/benchmark
+          artifacts="$RUNNER_TEMP/ordinary-ledger-rows"
+          private=$(mktemp -d "$RUNNER_TEMP/ordinary-ledger-private-XXXXXXXX")
+          export FT_PERF_SELECT=category.directory
+          export FT_CATEGORY_DIAGNOSTIC_ROWS=10000
+          for arm in tree-1 direct-1 direct-2 tree-2 tree-timeline direct-timeline; do
+            export FT_ORDINARY_ROW_DECODER="${arm%%-*}"
+            export FT_CATEGORY_DIAGNOSTIC_MODE="${arm#*-}"
+            export FT_PERF_ARTIFACTS="$artifacts/$arm"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            export FT_CATEGORY_DIAGNOSTIC_TRACE="$FT_PERF_ARTIFACTS/phases.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            if [[ "$arm" == *-timeline ]]; then
+              node --import "./$bench/category-snapshot-retention.mjs" "$bench/operations-benchmarks.mjs" > "$private/$arm.log" 2>&1
+            else
+              node "$bench/operations-benchmarks.mjs" > "$private/$arm.log" 2>&1
+            fi
+          done
+      - name: Keep only aggregate values and synthetic measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ordinary-ledger-row-decoder
+          path: |
+            ${{ runner.temp }}/ordinary-ledger-rows/*/measurements.jsonl
+            ${{ runner.temp }}/ordinary-ledger-rows/*/phases.jsonl
+          if-no-files-found: warn
+          retention-days: 14
