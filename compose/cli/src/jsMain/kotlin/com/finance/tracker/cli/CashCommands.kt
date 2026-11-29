@@ -5,6 +5,7 @@ import com.finance.tracker.business.contracts.CashFiltersDto
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.contracts.CashPageDto
 import com.finance.tracker.business.domain.page
+import com.finance.tracker.client.CashLedgerSummary
 import com.finance.tracker.client.CashLedgerOperations
 import com.finance.tracker.client.ClientCashWriteResult
 import com.finance.tracker.client.ClientLedgerRead
@@ -115,10 +116,18 @@ internal suspend fun cash(action: String?, args: List<String>): TerminalResult {
         return listResult(value.page, value.workspace, value.ledgerSeq, value.syncedAt, value.offline)
     }
     val zone = options["--timezone"]
-    if (action == "list" && startIndex == null && expectedSeq == null && options["--cursor"] == null &&
-        limit in 1..50 && (zone == null || zone == "UTC") && filters(options) == CashFiltersDto()) {
+    val defaultScope = (zone == null || zone == "UTC") && filters(options) == CashFiltersDto()
+    val firstList = action == "list" && expectedSeq == null && options["--cursor"] == null && limit in 1..50
+    if (defaultScope && firstList && startIndex == null) {
         val value = defaultCashPage(options["--server"], options["--workspace"], limit)
         return listResult(value.page, value.workspace, value.ledgerSeq, value.syncedAt, value.offline)
+    }
+    if (defaultScope && (firstList && startIndex == 0 || action == "summary")) {
+        val value = defaultCashPositionPage(options["--server"], options["--workspace"], if (firstList) limit else 1)
+        val page = value.page
+        return if (firstList) listResult(page, value.workspace, value.ledgerSeq, value.syncedAt, value.offline)
+        else summaryResult(CashLedgerSummary(value.workspace, value.ledgerSeq, page.filters, page.monthlySummaries,
+            page.pendingItemCount), value.syncedAt, value.offline)
     }
     return withClient(options["--server"]) { client ->
         val read = client.ledger(options["--workspace"])
@@ -148,14 +157,7 @@ internal suspend fun cash(action: String?, args: List<String>): TerminalResult {
                     .joinToString("  ")
                 read.result(buildJsonObject { put("evidence", exactReadIdentifiers(evidence)) }, "$detail\nSource  $source")
             }
-            else -> {
-                val summary = cash.summary(filter, zone)
-                val lines = summary.months.flatMap { month -> month.currencies.map {
-                    "${month.month}  ${it.currency}  Income ${it.income}  Expense ${it.expense}"
-                } }
-                read.result(outputJson.encodeToJsonElement(com.finance.tracker.client.CashLedgerSummary.serializer(), summary).jsonObject,
-                    lines.joinToString("\n").ifEmpty { "No monthly totals." })
-            }
+            else -> summaryResult(cash.summary(filter, zone), read.ledger.syncedAt, read.offline)
         }
     }
 }
@@ -177,15 +179,27 @@ private fun listResult(page: CashPageDto, workspace: String, version: String, sy
         .also { traceCashPhase("terminal_output_ready") }
 }
 
-private fun ClientLedgerRead.result(payload: JsonObject, detail: String) = TerminalResult(
+private fun summaryResult(summary: CashLedgerSummary, syncedAt: String, offline: Boolean): TerminalResult {
+    val lines = summary.months.flatMap { month -> month.currencies.map {
+        "${month.month}  ${it.currency}  Income ${it.income}  Expense ${it.expense}"
+    } }
+    return ledgerResult(outputJson.encodeToJsonElement(CashLedgerSummary.serializer(), summary).jsonObject,
+        lines.joinToString("\n").ifEmpty { "No monthly totals." }, summary.workspaceId, summary.ledgerSeq, syncedAt, offline)
+}
+
+private fun ClientLedgerRead.result(payload: JsonObject, detail: String) =
+    ledgerResult(payload, detail, ledger.snapshot.workspaceId, ledger.snapshot.ledgerSeq, ledger.syncedAt, offline)
+
+private fun ledgerResult(payload: JsonObject, detail: String, workspace: String, version: String, syncedAt: String,
+    offline: Boolean) = TerminalResult(
     buildJsonObject {
         payload.forEach { (key, value) -> put(key, value) }
-        put("workspace_id", ledger.snapshot.workspaceId)
-        put("ledger_seq", ledger.snapshot.ledgerSeq)
-        put("synced_at", ledger.syncedAt)
+        put("workspace_id", workspace)
+        put("ledger_seq", version)
+        put("synced_at", syncedAt)
         put("offline", offline)
     },
-    "$detail\n${if (offline) "Offline. " else ""}Last synced ${ledger.syncedAt}",
+    "$detail\n${if (offline) "Offline. " else ""}Last synced $syncedAt",
 )
 
 private fun filters(options: Map<String, String>) = CashFiltersDto(

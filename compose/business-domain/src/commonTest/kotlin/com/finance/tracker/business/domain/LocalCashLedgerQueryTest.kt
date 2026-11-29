@@ -95,6 +95,22 @@ class LocalCashLedgerQueryTest {
         assertNull(readDiagnosticCashFirstPage(directory, cached, read, input(mapOf("timezone" to "Asia/Tokyo")), 1))
     }
 
+    @Test fun cachedPositionPagePreservesTheWholeQueryAndOnlyReusesCoveredRows() {
+        val live = query()
+        val default = input()
+        val cached = live.cacheFirstPage(default, 2)
+        for (limit in listOf(1, 2)) {
+            assertEquals(live.page(default, startIndex = 0, limit = limit), cached.firstPositionPage(default, limit))
+            assertEquals(live.page(default, limit = limit), cached.firstPage("workspace", default, limit))
+        }
+        assertFailsWith<IllegalStateException> { cached.firstPositionPage(default, 3) }
+        assertFailsWith<IllegalStateException> { cached.firstPositionPage(input(mapOf("timezone" to "Asia/Tokyo")), 1) }
+        val complete = live.cacheFirstPage(default, 4)
+        assertEquals(live.page(default, startIndex = 0, limit = 50), complete.firstPositionPage(default, 50))
+        val empty = input(mapOf("account_id" to "999"))
+        assertEquals(live.page(empty, startIndex = 0, limit = 50), live.cacheFirstPage(empty, 1).firstPositionPage(empty, 50))
+    }
+
     @Test fun callerMutationCannotSeparateCanonicalFiltersFromExecutedAmounts() {
         val input = normalizeLocalCashLedgerQueryInput(CashFiltersDto(amountMin = "0"), null) { _, _, _ ->
             CashLedgerDateBounds(null, null, "UTC", null, null)

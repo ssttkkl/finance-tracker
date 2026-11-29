@@ -232,6 +232,73 @@ class ClientSessionConcurrentReadTest {
         assertEquals(false, store.forgotten)
     }
 
+    @Test
+    fun cachedProjectionAuthenticatesBeforeTheVersionRequestAndUsesTheOriginalFallback() {
+        val store = Store()
+        val previous = Json.decodeFromString<LedgerSnapshotDto>(snapshot("5").body)
+        val fresh = previous.copy(ledgerSeq = "6")
+        val paths = mutableListOf<String>()
+        var used = false
+        fun read(mode: String): Result<Pair<String, Boolean>> {
+            paths.clear()
+            used = false
+            store.reset(ClientLedgerState("original", ClientStoredLedger(previous, "2026-11-26T00:00:00Z")))
+            store.materialized = 0
+            store.forgotten = false
+            store.typedStateFailure = mode == "unproven"
+            val client = ClientSessionOperations(ClientHttp { request ->
+                val path = request.path.substringBefore('?')
+                paths += path
+                when (path) {
+                    "/api/v1/auth/session" -> ClientHttpResponse(200, Json.encodeToString(session.session))
+                    "/api/v1/ledger/version" -> when (mode) {
+                        "offline" -> throw ClientNetworkUnavailable()
+                        "denied", "unproven" -> ClientHttpResponse(403, """{"error":{"code":"workspace_forbidden"}}""")
+                        "advanced" -> ClientHttpResponse(200, """{"ledger_seq":"6"}""")
+                        else -> ClientHttpResponse(200, """{"ledger_seq":"5"}""")
+                    }
+                    "/api/v1/ledger/snapshot" -> ClientHttpResponse(200, Json.encodeToString(fresh))
+                    else -> error("Unexpected path")
+                }
+            }, store, { it }, { "2026-11-26T00:00:00Z" })
+            var result: Result<Pair<String, Boolean>>? = null
+            suspend {
+                client.withAuthenticatedCachedLedger(null, { _, workspace ->
+                    assertEquals("workspace-a", workspace)
+                    assertEquals(listOf("/api/v1/auth/session"), paths)
+                    when (mode) {
+                        "unproven" -> null
+                        "corrupt" -> throw ClientOperationFailure("local_state_unreadable")
+                        else -> ClientLedgerCacheVersion("original", "5") to { offline: Boolean ->
+                            used = true
+                            "5" to offline
+                        }
+                    }
+                }) { current -> current.ledger.snapshot.ledgerSeq to current.offline }
+            }.startCoroutine(capture { result = it })
+            return checkNotNull(result)
+        }
+
+        assertEquals("5" to false, read("same").getOrThrow())
+        assertEquals(true, used)
+        assertEquals(0, store.materialized)
+        assertEquals("5" to true, read("offline").getOrThrow())
+        assertEquals(true, used)
+        assertEquals(0, store.materialized)
+        assertEquals("6" to false, read("advanced").getOrThrow())
+        assertEquals(false, used)
+        assertEquals(0, store.materialized)
+        for (mode in listOf("unproven", "corrupt")) {
+            assertEquals("local_state_unreadable", assertFailsWith<ClientOperationFailure> { read(mode).getOrThrow() }.code)
+            assertEquals(listOf("/api/v1/auth/session"), paths)
+            assertEquals(false, used)
+            assertEquals(false, store.forgotten)
+        }
+        assertEquals("workspace_forbidden", assertFailsWith<ClientOperationFailure> { read("denied").getOrThrow() }.code)
+        assertEquals(false, used)
+        assertEquals(true, store.forgotten)
+    }
+
     private fun snapshot(revision: String): ClientHttpResponse {
         val text = checkNotNull(javaClass.getResourceAsStream("/cash-operation-snapshot.json")).bufferedReader().use { it.readText() }
         return ClientHttpResponse(200, Json.encodeToString(Json.decodeFromString<LedgerSnapshotDto>(text).copy(ledgerSeq = revision)))
@@ -248,6 +315,7 @@ class ClientSessionConcurrentReadTest {
         var authenticated = 0
         var indexed = false
         var corrupt = false
+        var typedStateFailure = false
         var forgotten = false
         private var binding = session
 
@@ -267,6 +335,7 @@ class ClientSessionConcurrentReadTest {
         }
         override suspend fun ledgerState(session: ClientStoredSession, workspaceId: String): ClientLedgerState {
             materialized++
+            if (typedStateFailure) throw ClientOperationFailure("local_state_unreadable")
             return cached
         }
         override suspend fun authenticatedLedgerVersion(session: ClientStoredSession, workspaceId: String): ClientLedgerCacheVersion? {
