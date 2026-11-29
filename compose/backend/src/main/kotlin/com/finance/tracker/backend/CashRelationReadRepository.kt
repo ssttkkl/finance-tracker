@@ -24,7 +24,8 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
         row[relation.PRIMARY_TRANSACTION_ID]!!, row[relation.SECONDARY_TRANSACTION_ID], row[relation.PRIMARY_COMPONENT_ID], row[relation.SECONDARY_COMPONENT_ID],
         row[relation.PRIMARY_ROLE], row[relation.SECONDARY_ROLE], row[relation.APPLIED_AMOUNT]!!, row[relation.STATE]!!, row[relation.ACTIVE]!!,
         row[relation.DECISION_GROUP_ID], row[relation.ROW_REVISION]!!, if (rule) row[relation.RULE_ID]!! else "")
-    fun graphRowsForTransactions(ids: Set<Long>): List<CashRelationSqlRow> {
+    fun graphRowsForTransactions(ids: Set<Long>): List<CashRelationSqlRow> = traceImportEntryRead("graph_rows") {
+        countImportEntryRead("graph_rows.parent_ids", ids.size)
         val result = sortedMapOf<Long, CashRelationSqlRow>()
         for (batch in checked(ids).chunked(500)) {
             val endpoints = listOf(relation.PRIMARY_TRANSACTION_ID, relation.SECONDARY_TRANSACTION_ID, relation.ANCHOR_TRANSACTION_ID)
@@ -37,9 +38,12 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
                 val branches = endpoints.map { sql.select(graphFields).from(relation).where(predicate).and(it.`in`(batch)) }
                 branches[0].unionAll(branches[1]).unionAll(branches[2]).fetch()
             }
+            countImportEntryRead("graph_rows.statements", 1)
+            countImportEntryRead("graph_rows.sql_rows", rows.size)
             for (record in rows) { val edge = row(record); if (edge.active) result[edge.id] = edge }
         }
-        return result.values.toList()
+        countImportEntryRead("graph_rows.distinct", result.size)
+        result.values.toList()
     }
     fun graphRowsForGroups(groups: List<String>): List<CashRelationSqlRow> {
         val result = sortedMapOf<Long, CashRelationSqlRow>()
@@ -49,10 +53,13 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
         }
         return result.values.toList()
     }
-    fun confirmedClosure(ids:Set<Long>):Set<Long> {
+    fun confirmedClosure(ids:Set<Long>):Set<Long> = traceImportEntryRead("closure") {
+        countImportEntryRead("closure.seed_ids", ids.size)
         val result=sortedSetOf<Long>()
         for(batch in checked(ids).chunked(500)) {
             val seeds=batch.filter {it !in result};if(seeds.isEmpty()) continue
+            countImportEntryRead("closure.statements", 1)
+            countImportEntryRead("closure.sent_ids", seeds.size)
             val reached = DSL.table(DSL.name("current_relation_closure")).`as`("reached")
             val node = DSL.field(DSL.name("reached", "node"), Long::class.java)
             val initial = DSL.select(CASH_TRANSACTIONS.ID).from(CASH_TRANSACTIONS)
@@ -71,7 +78,8 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
                     .leftJoin(incoming).on(direction.eq(DSL.inline(1))).and(incoming.WORKSPACE_ID.eq(workspace)).and(incoming.SECONDARY_TRANSACTION_ID.eq(node))
                     .and(incoming.ACTIVE.isTrue).and(incoming.STATE.eq(DSL.inline("confirmed"))).where(next.isNotNull)
                 val closure = cteName.`as`(initial.union(recursive))
-                sql.withRecursive(directions, closure).select(closure.field("node", Long::class.java)).from(closure).fetch().forEach { result += it.value1()!! }
+                sql.withRecursive(directions, closure).select(closure.field("node", Long::class.java)).from(closure).fetch()
+                    .also { countImportEntryRead("closure.sql_rows", it.size) }.forEach { result += it.value1()!! }
             } else {
                 val neighbours = DSL.lateral(DSL.select(relation.SECONDARY_TRANSACTION_ID.`as`("node")).from(relation)
                     .where(relation.WORKSPACE_ID.eq(workspace)).and(relation.ACTIVE.isTrue).and(relation.STATE.eq(DSL.inline("confirmed")))
@@ -81,9 +89,12 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
                         .and(relation.SECONDARY_TRANSACTION_ID.eq(node)).and(relation.PRIMARY_TRANSACTION_ID.isNotNull)).offset(0)).`as`("neighbours")
                 val recursive = DSL.select(neighbours.field("node", Long::class.java)).from(reached).join(neighbours).on(DSL.trueCondition())
                 val closure = cteName.`as`(initial.union(recursive))
-                sql.withRecursive(closure).select(closure.field("node", Long::class.java)).from(closure).fetch().forEach { result += it.value1()!! }
+                sql.withRecursive(closure).select(closure.field("node", Long::class.java)).from(closure).fetch()
+                    .also { countImportEntryRead("closure.sql_rows", it.size) }.forEach { result += it.value1()!! }
             }
-        };return result
+        }
+        countImportEntryRead("closure.distinct", result.size)
+        result
     }
     fun issues(ids:Set<Long>):List<CashIssueVersion> {
         val result=sortedMapOf<Long,CashIssueVersion>()
@@ -104,33 +115,48 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
         val groups=decisionGroups.distinct().sortedWith(cashRelationStringOrder)
         if(groups.any {it.codePointCount(0,it.length) !in 1..128}) relationFailure("relation_data_invalid")
         try {groups.forEach(::strictUtf8)} catch(_:java.nio.charset.CharacterCodingException) {relationFailure("relation_data_invalid")}
-        context.entries.flush()
+        traceImportEntryRead("flush_context") { context.entries.flush() }
         val groupMembers=graphRowsForGroups(groups)
         if(groups.toSet()!=groupMembers.mapNotNull {it.decisionGroup}.toSet()) relationFailure("relation_group_changed")
         val wanted=ids+groupMembers.flatMap {listOfNotNull(it.primary,it.secondary)}
-        fun parentsFor(ids:Set<Long>)=ids.sorted().chunked(500).flatMap {readCashFactRows(context,it.toSet(),liveOnly=false,forContext=true)}.associateBy {it.id}
+        fun parentsFor(ids:Set<Long>) = traceImportEntryRead("parents") {
+            val parents = ids.sorted().chunked(500).flatMap {
+                countImportEntryRead("parents.statements", 1)
+                readCashFactRows(context,it.toSet(),liveOnly=false,forContext=true)
+            }.associateBy { it.id }
+            countImportEntryRead("parents.rows", parents.size)
+            parents
+        }
         val parents=parentsFor(wanted).toMutableMap()
         if(wanted!=parents.keys) relationFailure("relation_endpoint_incomplete")
         val closure=confirmedClosure(wanted)
         parents.putAll(parentsFor(closure-parents.keys))
         val rows=(graphRowsForTransactions(closure)+groupMembers).associateBy {it.id}.values.sortedBy {it.id}
-        val issues=issues(parents.keys);val pending=issues.map {it.transactionId}.toMutableSet()
+        val issues = traceImportEntryRead("context_issues") { issues(parents.keys) }
+        val pending=issues.map {it.transactionId}.toMutableSet()
         rows.filter {it.active && it.state=="draft"}.forEach {r ->listOfNotNull(r.primary,r.secondary).filter {it in parents}.forEach(pending::add)}
         val formal=parents.filterValues {it.state=="posted" && it.deletedAt==null}
         val parts=sortedMapOf<Long,CashComponentSqlRow>();val funding=sortedMapOf<Long,CashFundingSqlRow>()
         val part = CASH_TRANSACTION_COMPONENTS.`as`("p")
         val fund = CASH_INVESTMENT_FUNDING_RELATIONS.`as`("f")
-        for (batch in parents.keys.sorted().chunked(500)) {
-            sql.select(part.ID, part.CASH_TRANSACTION_ID, part.ACCOUNT_ID, part.AMOUNT, part.CURRENCY, part.ORDINAL,
+        traceImportEntryRead("components") {
+            for (batch in parents.keys.sorted().chunked(500)) {
+                countImportEntryRead("components.statements", 1)
+                val fetched = sql.select(part.ID, part.CASH_TRANSACTION_ID, part.ACCOUNT_ID, part.AMOUNT, part.CURRENCY, part.ORDINAL,
                     fund.ID, fund.CASH_TRANSACTION_COMPONENT_ID, fund.INVESTMENT_EVENT_ID, fund.DIRECTION)
-                .from(part).leftJoin(fund).on(fund.WORKSPACE_ID.eq(workspace)).and(fund.CASH_TRANSACTION_COMPONENT_ID.eq(part.ID))
-                .and(fund.STATUS.eq(DSL.inline("accepted"))).and(fund.ACTIVE_SLOT.eq(DSL.inline("active")))
-                .where(part.WORKSPACE_ID.eq(workspace)).and(part.CASH_TRANSACTION_ID.`in`(batch)).fetch().forEach { row ->
+                    .from(part).leftJoin(fund).on(fund.WORKSPACE_ID.eq(workspace)).and(fund.CASH_TRANSACTION_COMPONENT_ID.eq(part.ID))
+                    .and(fund.STATUS.eq(DSL.inline("accepted"))).and(fund.ACTIVE_SLOT.eq(DSL.inline("active")))
+                    .where(part.WORKSPACE_ID.eq(workspace)).and(part.CASH_TRANSACTION_ID.`in`(batch)).fetch()
+                countImportEntryRead("components.sql_rows", fetched.size)
+                fetched.forEach { row ->
                     val component = CashComponentSqlRow(row[part.ID]!!, row[part.CASH_TRANSACTION_ID]!!, row[part.ACCOUNT_ID], row[part.AMOUNT], row[part.CURRENCY], row[part.ORDINAL]!!)
                     parts[component.id] = component
                     row[fund.ID]?.let { id -> funding[id] = CashFundingSqlRow(id, row[fund.CASH_TRANSACTION_COMPONENT_ID]!!, row[fund.INVESTMENT_EVENT_ID]!!, row[fund.DIRECTION]!!) }
                 }
+            }
         }
+        countImportEntryRead("components.distinct", parts.size)
+        countImportEntryRead("funding.distinct", funding.size)
         val fundingByParent=linkedMapOf<Long,Long>()
         funding.values.forEach {row ->fundingByParent.putIfAbsent(parts.getValue(row.componentId).transactionId,row.id)}
         val sourceKeys=cashSourceOrderKeys(context,parents.values)
@@ -141,7 +167,9 @@ internal class CashRelationReadRepository(private val context:CashSqlContext) {
         return CashRelationSqlContext(ids.toSet(),groups,closure,facts,components,rows.map {it.edge()},
             groupMembers.map {CashJointRelationMember(it.id.toString(),it.decisionGroup,it.revision,it.state,it.active)},parents.values.sortedBy {it.id}.map {it.id to it.rowRevision},
             parents.values.filter {it.deletedAt==null}.map {it.id}.toSet(),parts.values.map {CashComponentVersion(it.id,it.transactionId,it.accountId,it.amount?.let(::fixedCashDecimal),it.currency,it.ordinal)},
-            rows.map {it.id to it.revision},issues,context.entries.snapshot(closure),rows.mapNotNull {row ->row.decisionGroup?.let {row.id to it}},funding.values.toList(),
+            rows.map {it.id to it.revision},issues,traceImportEntryRead("entry_versions") {
+                context.entries.snapshot(closure).also { countImportEntryRead("entry_versions.rows", it.size) }
+            },rows.mapNotNull {row ->row.decisionGroup?.let {row.id to it}},funding.values.toList(),
             funding.values.filter {parts.getValue(it.componentId).transactionId in formal}.map {it.componentId.toString()}.toSet(),
             sourceKeys.entries.sortedBy {it.key}.map {it.key to it.value})
     }

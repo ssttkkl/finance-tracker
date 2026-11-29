@@ -374,6 +374,134 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
         val results = db.read { ReceiptRepository(it, ws, db.sqlite).results(user, receipt.getValue("receipt_id").jsonPrimitive.content)!! }.getValue("items").jsonArray
         assertEquals(after.transactionRelations.single().id, results.single { it.jsonObject["result_kind"] == JsonPrimitive("relation") }.jsonObject.getValue("relation_id").jsonPrimitive.content)
     }
+    @Test fun postgresMeasuresThePostwriteEntryProjectionOnceWithMixedConfirmedRelations() = authenticated { db, ws, account, token, _ ->
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        val service = CashImportWriteSetSubmissionService(db, now = clock)
+        val existing = refundRelationInput(db, ws, account, token)
+        val refund = existing.copy(
+            relationGroups = existing.relationGroups.map { it.copy(commonFields = empty) },
+            entries = existing.entries.map { it.copy(note = "S", manualFields = emptyList()) },
+        )
+        val outsideBase = changes(account, "-outside-draft")
+        val outside = outsideBase.copy(transactions = outsideBase.transactions.map { it.copy(values = it.values.copy(state = "draft")) })
+        service.submit(token, ws, payload(db, ws, outside), "outside-old-draft")
+        val oldFacts = facts(db, ws)
+        val oldOutside = oldFacts.cashTransactions.single { it.state == "draft" }
+        val mirrors = (0 until 48).map { index ->
+            val source = changes(account, "-left-$index")
+            val linked = changes(account, "-right-$index")
+            val first = source.transactions.single()
+            val second = linked.transactions.single().let { it.copy(values = it.values.copy(sourceType = "wechat")) }
+            val relation = CashRelationWriteDto(CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("postwrite-mirror:$index"), null),
+                "payment_mirror", first.target, second.target, first.components.single().reference, second.components.single().reference,
+                first.target, first.components.single().reference, "expense", "expense", "confirmed", true, null, "rule",
+                empty, "12.30", "fixture-v1", "", emptyList())
+            val provider = linked.sourceBindings.single().copy(sourceType = "wechat", sourceScopeKind = "account",
+                sourceScopeKey = requireNotNull(com.finance.tracker.business.domain.CashSourceScope.sourceTransactionScopeKey("wechat")),
+                identityKind = "provider_id", identityStrength = "provider", identityKey = "postwrite-provider:$index")
+            val entry = linked.entries.single().copy(members = source.entries.single().members + linked.entries.single().members)
+            CashWriteSetDto(
+                transactions = listOf(first, second),
+                sourceBindings = listOf(source.sourceBindings.single(), provider),
+                entries = listOf(entry),
+                relations = listOf(relation),
+                relationGroups = listOf(CashRelationWriteGroupDto(listOf(relation.target.reference))),
+            )
+        }
+        val independent = (0 until 16).map { changes(account, "-independent-$it") }
+        val parts = mirrors + refund + independent
+        val input = CashWriteSetDto(
+            transactions = parts.flatMap { it.transactions },
+            sourceBindings = parts.flatMap { it.sourceBindings },
+            entries = parts.flatMap { it.entries },
+            relations = parts.flatMap { it.relations },
+            relationGroups = parts.flatMap { it.relationGroups },
+            entryDependencies = refund.entryDependencies,
+        )
+        assertTrue(input.transactions.none { it.entryEdit != null })
+        assertTrue(input.relationGroups.all { it.commonFields.isEmpty() })
+        assertTrue(input.entries.all { it.editedFields.isEmpty() })
+        val request = payload(db, ws, input)
+        val base = sequence(db, ws)
+        val diagnostic = CashImportEntryReadDiagnostic()
+        var startRelations = 0L
+        var relationsNanos = 0L
+        var startEntries = 0L
+        var entriesNanos = 0L
+        val measured = CashImportWriteSetSubmissionService(db, now = clock, afterStep = { step ->
+            when (step) {
+                "entry_pre_edits" -> startRelations = System.nanoTime()
+                "relations" -> {
+                    relationsNanos = System.nanoTime() - startRelations
+                    CashImportEntryReadDiagnostic.active.set(diagnostic)
+                    startEntries = System.nanoTime()
+                }
+                "entries" -> {
+                    entriesNanos = System.nanoTime() - startEntries
+                    CashImportEntryReadDiagnostic.active.remove()
+                }
+            }
+        })
+        val start = System.nanoTime()
+        val receipt = try { measured.submit(token, ws, request, "postwrite-mixed") }
+        finally { CashImportEntryReadDiagnostic.active.remove() }
+        val totalNanos = System.nanoTime() - start
+        assertActualSummary(receipt, mapOf("created_posted" to 112, "duplicate" to 1, "relations_confirmed" to 49))
+        assertEquals(base + 1, sequence(db, ws))
+        val after = facts(db, ws)
+        assertEquals(oldOutside, after.cashTransactions.single { it.id == oldOutside.id })
+        assertEquals(115, after.cashTransactions.size)
+        assertEquals(setOf("CNY"), after.cashTransactions.map { it.currency }.toSet())
+        assertEquals(49, after.transactionRelations.size)
+        val result = identityResult(receipt)
+        val relations = after.transactionRelations.associateBy { it.id }
+        val members = after.cashEntryMembers.associateBy { it.transactionId }
+        val entries = after.cashEntries.associateBy { it.id }
+        val transactions = after.cashTransactions.associateBy { it.id }
+        val components = after.cashTransactionComponents.associateBy { it.id }
+        assertEquals(input.relations.map { it.kind }, result.relations.map { relations.getValue(it.id).kind })
+        for (saved in result.relations) {
+            val relation = relations.getValue(saved.id)
+            val first = relation.primaryTransactionId
+            val second = checkNotNull(relation.secondaryTransactionId)
+            val firstPart = components.getValue(checkNotNull(relation.primaryComponentId))
+            val secondPart = components.getValue(checkNotNull(relation.secondaryComponentId))
+            assertEquals(first, firstPart.cashTransactionId)
+            assertEquals(second, secondPart.cashTransactionId)
+            assertEquals(saved.revision, relation.rowRevision)
+            assertEquals(0, "12.30".toBigDecimal().compareTo(relation.appliedAmount.toBigDecimal()))
+            assertEquals(0, "-12.30".toBigDecimal().compareTo(transactions.getValue(first).amount!!.toBigDecimal()))
+            assertEquals(0, (if (relation.kind == "refund_offset") "12.30" else "-12.30").toBigDecimal()
+                .compareTo(transactions.getValue(second).amount!!.toBigDecimal()))
+            assertEquals(members.getValue(first).entryId, members.getValue(second).entryId)
+            val entry = entries.getValue(members.getValue(first).entryId)
+            assertTrue(entry.rootTransactionId in setOf(first, second))
+        }
+        assertEquals(66, after.cashEntries.size)
+        assertEquals(115, after.cashEntryMembers.size)
+        assertEquals(114L, diagnostic.counts["outer.closure.distinct"])
+        assertEquals(98L, diagnostic.counts["related.closure.distinct"])
+        assertEquals(0L, diagnostic.counts["outer.context.parents_outside_initial_seeds"])
+        assertEquals(65L, diagnostic.counts["outer.final_projections"])
+        assertTrue(entriesNanos > 0 && entriesNanos < totalNanos)
+        assertEquals(receipt, service.submit(token, ws, request, "postwrite-mixed"))
+        assertEquals(receipt, ReceiptReadService(db, clock).receiptByKey(token, "postwrite-mixed"))
+        assertEquals(after, facts(db, ws))
+        db.read { c ->
+            val table = CASH_MUTATION_RECEIPTS
+            assertEquals(1, c.jooq(db.sqlite).fetchCount(table, table.WORKSPACE_ID.eq(ws).and(table.IDEMPOTENCY_KEY.eq("postwrite-mixed"))))
+        }
+        System.getenv("FT_PERF_ENTRY_READ_REPORT")?.let { path ->
+            java.nio.file.Files.writeString(java.nio.file.Path.of(path), buildJsonObject {
+                put("totalNanos", totalNanos)
+                put("entriesNanos", entriesNanos)
+                put("relationsNanos", relationsNanos)
+                put("timingNanos", buildJsonObject { for ((name, value) in diagnostic.times) put(name, value) })
+                put("volumes", buildJsonObject { for ((name, value) in diagnostic.counts) put(name, value) })
+            }.toString())
+        }
+    }
+
     @Test fun rawInputBudgetIsEnforcedBeforeContractDecodeAndNewWrites() = authenticated { db, ws, _, token, _ ->
         val state = detailDatabaseState(db)
         val input = JsonObject(mapOf("large" to JsonPrimitive("x".repeat(CashImportProtocol.MAX_PLAN_INPUT_BYTES))))

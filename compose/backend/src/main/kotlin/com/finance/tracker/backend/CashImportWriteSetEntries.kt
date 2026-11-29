@@ -54,7 +54,9 @@ internal fun finishCashImportWriteSetEntries(context:CashSqlContext,changes:Cash
     }
     if(declared!=actual) invalid()
     if(expected.entries.isEmpty()) return CashImportWriteSetEntryResult(null, 0)
-    context.entries.reconcile(actualProjections, batchFreshInPostgres = true)
+    traceImportEntryRead("reconcile_entries") {
+        context.entries.reconcile(actualProjections, batchFreshInPostgres = true)
+    }
     var updatedEntries = 0
     for(row in expected.entries) {
         if(row.editedFields.isEmpty()) continue
@@ -67,7 +69,16 @@ internal fun finishCashImportWriteSetEntries(context:CashSqlContext,changes:Cash
         if (context.entries.patch(root,values.filterKeys {it in row.editedFields},revision).revision != revision) updatedEntries++
     }
     context.entries.flush()
-    val facts=LedgerSnapshotRepository(context.connection,context.workspace,context.sqlite).facts()
-    validateCashWriteSetEntryResults(expected,facts) {identifiers.getValue(it).toString()}
+    val facts = traceImportEntryRead("read_final_facts") {
+        LedgerSnapshotRepository(context.connection,context.workspace,context.sqlite).facts()
+    }
+    countImportEntryRead("final_facts.parents", facts.cashTransactions.size)
+    countImportEntryRead("final_facts.components", facts.cashTransactionComponents.size)
+    countImportEntryRead("final_facts.bindings", facts.cashSourceBindings.size)
+    countImportEntryRead("final_facts.entries", facts.cashEntries.size)
+    countImportEntryRead("final_facts.members", facts.cashEntryMembers.size)
+    traceImportEntryRead("validate_entry_receipt") {
+        validateCashWriteSetEntryResults(expected,facts) {identifiers.getValue(it).toString()}
+    }
     return CashImportWriteSetEntryResult(facts, updatedEntries)
 }

@@ -1,0 +1,73 @@
+name: Cash import postwrite entry projection diagnostic
+
+on:
+  push:
+    branches: [perf/maximum-confirm-postwrite-read]
+
+permissions:
+  contents: read
+
+jobs:
+  mixed-entry-projection:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 16
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_entry_projection_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_entry_projection_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_entry_projection_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Trace one genuine persisted mixed projection and run focused contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/ft-postwrite-entry"
+          mkdir -p "$report"
+          git rev-parse HEAD > "$report/source.txt"
+          lscpu | sed -n '/^Model name:/p' > "$report/cpu.txt"
+          export FT_PERF_ENTRY_READ_REPORT="$report/postwrite-entry.json"
+          cd compose
+          result=0
+          ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
+            --tests '*postgresMeasuresThePostwriteEntryProjectionOnceWithMixedConfirmedRelations[postgres]' \
+            --tests '*anInactiveMemberOfAnOldJointGroupPreventsConsumingItsActiveSubset[postgres]' \
+            --tests '*actualReceiptPendingCountsUseAffectedGroupsAndExcludeReadOnlyDependencies[postgres]' \
+            --tests '*appliedBatchLateFailuresRollBackNewEffectsAndLostResponseReplaysTheSameReceipt[postgres]' \
+            --tests '*invalidRelationAmountsRolesAndNonDraftCandidatesRollBackSourceAndPublicEdits[postgres]' \
+            --tests '*eitherCompleteCrossedRefundAlternativeCanBeConfirmedAsOneCommand[postgres]' \
+            --tests '*refundsIncludeTheOldConfirmedClosureAndRejectCombinedOverconsumption[postgres]' \
+            --tests '*lateAuthorizationLossRollsBackNewFactsAndReceiptForRevocationLogoutAndExpiry[postgres]' || result=$?
+          python3 - "$report/contracts.json" <<'PY'
+          import glob, json, sys, xml.etree.ElementTree as ET
+          cases = [{
+              "name": x.get("name"),
+              "outcome": "failure" if x.find("failure") is not None else "skipped" if x.find("skipped") is not None else "success",
+          } for path in glob.glob("backend/build/test-results/test/TEST-*.xml") for x in ET.parse(path).iter("testcase")]
+          with open(sys.argv[1], "w") as output:
+              json.dump(cases, output, indent=2)
+          assert len(cases) == 8 and all(x["outcome"] == "success" for x in cases)
+          PY
+          test "$result" = 0
+          test -s "$FT_PERF_ENTRY_READ_REPORT"
+      - name: Save scalar diagnostic
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ft-cash-postwrite-entry
+          path: ${{ runner.temp }}/ft-postwrite-entry

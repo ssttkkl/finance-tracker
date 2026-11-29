@@ -19,18 +19,31 @@ internal class CashProjectionSourceRepository(private val context:CashSqlContext
     fun relationContext(ids:Set<Long>,decisionGroups:List<String> = emptyList())=relationReads.readContext(ids,decisionGroups)
     fun readSourcesForFacts(ids:Set<Long>?,inputIsComponents:Boolean=false):CashProjectionSources {
         context.requireActive();if(ids!=null && ids.isEmpty()) return CashProjectionSources(emptyList(),emptyList())
-        context.entries.flush()
+        traceImportEntryRead("flush_before_read") { context.entries.flush() }
         val requested=if(ids!=null && inputIsComponents) parentIdsForComponents(ids) else ids
-        val rows=readCashFactRows(context,requested,includeFunding=true);val identifiers=rows.map {it.id}.toSet()
-        val graphRows=relationReads.graphRowsForTransactions(identifiers);val attention=relationReads.attention(identifiers,graphRows)
+        val rows = traceImportEntryRead("parents") { readCashFactRows(context,requested,includeFunding=true) }
+        val identifiers=rows.map {it.id}.toSet()
+        countImportEntryRead("parents.rows", rows.size)
+        val graphRows=relationReads.graphRowsForTransactions(identifiers)
+        val attention=traceImportEntryRead("attention") { relationReads.attention(identifiers,graphRows) }
+        countImportEntryRead("attention.parents", attention.size)
         val sourceKeys=cashSourceOrderKeys(context,rows)
-        val facts=rows.map {it.projection(it.id in attention,stableSourceKey=sourceKeys[it.id].orEmpty())}
+        val facts=traceImportEntryRead("make_projection_facts") { rows.map {it.projection(it.id in attention,stableSourceKey=sourceKeys[it.id].orEmpty())} }
         val related=graphRows.filter {it.active && it.state=="confirmed"}.flatMap {listOfNotNull(it.primary,it.secondary)}.toSet()
+        countImportEntryRead("context_seeds", related.size)
         val relations=if(related.isEmpty()) emptyList() else {
-            val graphContext=relationContext(related)
+            val graphContext = traceImportEntryRead("reload_related_context") {
+                val probe = CashImportEntryReadDiagnostic.active.get()
+                if (probe == null) relationContext(related) else probe.related { relationContext(related) }
+            }
             if(!identifiers.containsAll(graphContext.transactionIds)) throw CashProjectionDomainFailure("projection.incomplete")
-            try {buildCashRelationGraph(graphContext.facts,graphContext.components,graphContext.relations,graphContext.fundingComponentIds).projections.flatMap {it.relations}.sortedBy {it.id}}
-            catch(_:CashRelationFailure) {throw CashProjectionDomainFailure("projection.invalid_relation")}
+            countImportEntryRead("context.parents_outside_initial_seeds", graphContext.transactionIds.count { it !in related })
+            countImportEntryRead("context.parents_overlap_outer", graphContext.transactionIds.size)
+            countImportEntryRead("context.edges", graphContext.relations.size)
+            traceImportEntryRead("build_rechecked_graph") {
+                try {buildCashRelationGraph(graphContext.facts,graphContext.components,graphContext.relations,graphContext.fundingComponentIds).projections.flatMap {it.relations}.sortedBy {it.id}}
+                catch(_:CashRelationFailure) {throw CashProjectionDomainFailure("projection.invalid_relation")}
+            }
         }
         return CashProjectionSources(facts,relations)
     }

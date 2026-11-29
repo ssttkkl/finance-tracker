@@ -31,18 +31,23 @@ internal data class CashFactSqlRow(val id:Long,val accountId:Long?,val occurredA
         counterparty,categoryId,note,sourceType,recordId,fundingId,cashGranularity,if(contextOnly) "posted" else state,if(contextOnly) null else createdAt,attention,
         recordType,recordSubtype,stableSourceKey,recordOrigin)
 }
-internal fun cashSourceOrderKeys(context:CashSqlContext,parents:Collection<CashFactSqlRow>):Map<Long,List<String>> {
+internal fun cashSourceOrderKeys(context:CashSqlContext,parents:Collection<CashFactSqlRow>):Map<Long,List<String>> = traceImportEntryRead("ordering_keys") {
     val binding = CASH_SOURCE_BINDINGS
     val bindings = linkedMapOf<Long,MutableList<List<String>>>()
     for (batch in parents.map {it.id}.distinct().sorted().chunked(400)) {
         context.sql.select(binding.TRANSACTION_ID,binding.SOURCE_TYPE,binding.SOURCE_SCOPE_KIND,
             binding.SOURCE_SCOPE_KEY,binding.IDENTITY_KIND,binding.IDENTITY_KEY).from(binding)
-            .where(binding.WORKSPACE_ID.eq(context.workspace)).and(binding.TRANSACTION_ID.`in`(batch)).fetch().forEach { row ->
+            .where(binding.WORKSPACE_ID.eq(context.workspace)).and(binding.TRANSACTION_ID.`in`(batch)).fetch()
+            .also {
+                countImportEntryRead("ordering_keys.statements", 1)
+                countImportEntryRead("ordering_keys.binding_rows", it.size)
+            }.forEach { row ->
             bindings.getOrPut(row.value1()!!) { mutableListOf() }.add(listOf(row.value2()!!,row.value3()!!,
                 row.value4()!!,row.value5()!!,row.value6()!!))
         }
     }
-    return parents.associate { parent ->
+    countImportEntryRead("ordering_keys.parents", parents.size)
+    parents.associate { parent ->
         parent.id to cashSourceOrderKey(parent.sourceType,parent.recordId,bindings[parent.id].orEmpty(),
             recordOrigin=parent.recordOrigin,manualTransferId=parent.manualTransferId,
             amount=parent.amount?.text?.toBigDecimalOrNull())

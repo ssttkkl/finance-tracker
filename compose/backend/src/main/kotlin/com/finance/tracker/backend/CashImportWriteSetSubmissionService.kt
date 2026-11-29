@@ -113,9 +113,16 @@ internal class CashImportWriteSetSubmissionService(private val database: Databas
                     val entriesStart = System.nanoTime()
                     val seeds = sources.changes.entries.flatMap { it.members.map { member -> resolve(member.transaction.reference) } }.toSet()
                     val sourceRepository = CashProjectionSourceRepository(context)
-                    val graph = sourceRepository.readSourcesForFacts(sourceRepository.confirmedTransactionClosure(seeds))
-                    val projections = buildCashProjections(graph.facts, graph.relations).projections
-                    val finalEntries = finishCashImportWriteSetEntries(context, sources.changes, projections, ::resolve)
+                    val graph = traceImportEntryRead("read_projection_inputs") {
+                        sourceRepository.readSourcesForFacts(sourceRepository.confirmedTransactionClosure(seeds))
+                    }
+                    val projections = traceImportEntryRead("build_final_projection") {
+                        buildCashProjections(graph.facts, graph.relations).projections
+                    }
+                    countImportEntryRead("final_projections", projections.size)
+                    val finalEntries = traceImportEntryRead("finish_entries") {
+                        finishCashImportWriteSetEntries(context, sources.changes, projections, ::resolve)
+                    }
                     val finalFacts = finalEntries.facts ?: LedgerSnapshotRepository(c, expectedWorkspace, database.sqlite).facts()
                     recordStage?.invoke("entries", (System.nanoTime() - entriesStart) / 1_000_000)
                     boundary.done("entries")
