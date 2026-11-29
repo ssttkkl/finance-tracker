@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@v5
         with:
           node-version: '26.13.1'
@@ -31,7 +32,7 @@ jobs:
           export FT_ENTRY_DIAGNOSTIC="$RUNNER_TEMP/entry-materialization"
           mkdir -p "$FT_ENTRY_DIAGNOSTIC"
           git rev-parse HEAD > "$FT_ENTRY_DIAGNOSTIC/diagnostic-source.txt"
-          git rev-parse HEAD^ > "$FT_ENTRY_DIAGNOSTIC/baseline-source.txt"
+          git rev-parse ef34ccbfcca1ecc83bf3ca0da92718a1f86f5c96 > "$FT_ENTRY_DIAGNOSTIC/baseline-source.txt"
           cd compose
           ./gradlew --no-configuration-cache --max-workers=2 :business-domain:jsNodeTest --tests '*.LocalCashImportEntryMaterializationDiagnosticTest'
       - name: Preserve only numeric observations and check names
