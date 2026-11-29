@@ -79,9 +79,8 @@ jobs:
             const workers = readEvents(path + '/regular-client-processes.jsonl');
             assert.deepEqual(workers.map(({group, section}) => [group, section]), [['account', 'snapshot'], ['account', 'operations']]);
             assert.equal(new Set(workers.map(({pid}) => pid)).size, 2);
-            const routes = readFileSync(path + '/regular-backend.log', 'utf8').split('
-').flatMap((line) => {
-              const event = line.match(/method=(S+) route=(S+) status=(d{3})/);
+            const routes = readFileSync(path + '/regular-backend.log', 'utf8').split('\n').flatMap((line) => {
+              const event = line.match(/method=(\S+) route=(\S+) status=(\d{3})/);
               return event ? [event.slice(1)] : [];
             });
             assert.ok(routes.length > 105);
@@ -92,8 +91,7 @@ jobs:
             assert.equal(full.valid, true, JSON.stringify(full.errors));
             results.push({ arm, controllerPeakRssBytes, budget: full });
           }
-          writeFileSync(root + '/report.json', JSON.stringify(results, null, 2) + '
-');
+          writeFileSync(root + '/report.json', JSON.stringify(results, null, 2) + '\n');
           JS
       - uses: actions/upload-artifact@v4
         if: always()
