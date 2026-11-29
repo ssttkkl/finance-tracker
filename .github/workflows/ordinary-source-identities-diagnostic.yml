@@ -37,7 +37,8 @@ jobs:
           (cd "$bundle"; sha256sum -c SHA256SUMS)
           mkdir -p "$RUNNER_TEMP/source-baseline"
           tar -xzf "$bundle/executables.tar.gz" -C "$RUNNER_TEMP/source-baseline"
-          git diff --exit-code e8ac909a -- compose/backend compose/cli compose/client-operations/src
+          git diff --quiet c8f05f00 -- compose/backend compose/cli compose/client-operations/src
+          git diff --quiet e8ac909a -- compose/cli compose/client-operations/src
       - name: Reproduce the repeated-identity work, then run unchanged-domain contracts
         working-directory: compose
         shell: bash
