@@ -178,3 +178,49 @@ test('section publication reuses verified ciphertext and preserves the last comm
         assert.equal(store.readLedgerManifest(slot).generation, 'b');
     } finally { store.close(false); }
 });
+
+test('private binding blocks survive network release and join the original publication transaction', async t => {
+    const { openStore } = await import('../npm/lib/host.mjs');
+    const root = mkdtempSync(join(tmpdir(), 'ft-stage-bindings-'));
+    const oldRoot = process.env.FT_CLI_STATE_DIR;
+    const oldKey = process.env.FT_CLI_STORAGE_KEY;
+    process.env.FT_CLI_STATE_DIR = root;
+    process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 51).toString('base64');
+    const origin = 'https://staged-ledger.test';
+    const store = openStore(origin, true);
+    t.after(() => {
+        store.close(true);
+        if (oldRoot === undefined) delete process.env.FT_CLI_STATE_DIR; else process.env.FT_CLI_STATE_DIR = oldRoot;
+        if (oldKey === undefined) delete process.env.FT_CLI_STORAGE_KEY; else process.env.FT_CLI_STORAGE_KEY = oldKey;
+        rmSync(root, { recursive: true, force: true });
+    });
+    const names = ['accounts','account_aliases','statement_account_mappings','cash_categories','cash_transactions',
+        'cash_transaction_components','cash_source_bindings','cash_source_empty_pages','transaction_relations',
+        'cash_relation_candidates','cash_transaction_issues','cash_issue_candidates','cash_entries','cash_entry_members',
+        'cash_investment_funding_relations'];
+    const cursor = (...parts) => () => { const it = parts[Symbol.iterator](); return () => it.next().value ?? null; };
+    const meta = { generation:'staged', workspace:'workspace', ledgerSeq:'3', rules:'r', categoryDirectoryRevision:'0',
+        syncedAt:'time', epoch:'epoch' };
+    const slot = 'book';
+    const opening = '[{"source":"'+ '界😀'.repeat(25000) +'","exact":9007199254740993}';
+    const closing = ',{"last":true}]';
+    const value = opening + closing;
+    const stage = store.stageLedgerBindings(slot, meta);
+    stage.push(opening);
+    store.releaseImportRead();
+    const peer = openStore(origin, true);
+    try { assert.equal(peer.readLedgerManifest(slot), null); }
+    finally { peer.close(false); }
+    store.resumeImportWrite();
+    stage.push(closing);
+    const token = stage.finish();
+    const complete = names.map(name => name === 'cash_source_bindings' ? token : { name, cursor:cursor('[]') });
+    assert.throws(() => store.publishLedgerSections(slot, null, meta, complete.map(section =>
+        section.name === 'cash_entry_members' ? {...section, cursor:cursor('[]',42)} : section)), /state text/);
+    assert.equal(store.readLedgerManifest(slot), null);
+    assert.equal(store.publishLedgerSections(slot, null, meta, complete), true);
+    stage.discard();
+    const manifest = store.readLedgerManifest(slot);
+    store.verifyLedgerSnapshot(slot, manifest);
+    assert.equal(store.readLedgerSection(slot, manifest, 'cash_source_bindings'), value);
+});

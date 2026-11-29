@@ -2,6 +2,8 @@ package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.CASH_IMPORT_RECEIPT_PAGE_PATH
 import com.finance.tracker.business.contracts.LEDGER_SNAPSHOT_PAGE_PATH
+import com.finance.tracker.business.contracts.LedgerSnapshotSection
+import com.finance.tracker.business.contracts.LedgerSourceBindingFactDto
 import com.finance.tracker.business.contracts.LEDGER_CHANGES_PATH
 import com.finance.tracker.business.contracts.READ_PAGE_BUNDLE_VERSION
 import com.finance.tracker.business.contracts.READ_PAGE_BUNDLE_HEADER
@@ -102,6 +104,16 @@ data class ClientLedgerState(val generation: String? = null, val ledger: ClientS
 
 class ClientLedgerCacheVersion(val generation: String, val ledgerSeq: String)
 
+class ClientStagedCashLedger internal constructor(
+    val workspaceId: String,
+    val ledgerSeq: String,
+    val rulesVersion: String,
+    val categoryRevision: String,
+    val syncedAt: String,
+    val cashFacts: com.finance.tracker.business.domain.CashLedgerReadFacts,
+    val sectionText: (LedgerSnapshotSection) -> Sequence<String>,
+)
+
 class ClientCashLedgerRefresh internal constructor(
     val workspace: String,
     val version: LedgerChangeVersionDto?,
@@ -109,6 +121,11 @@ class ClientCashLedgerRefresh internal constructor(
     val fullRead: suspend (forceRemote: Boolean, resetVersionFloor: Boolean,
         publish: suspend (ClientStoredSession, String?, ClientStoredLedger, String?) -> Boolean) -> ClientLedgerRead,
     val offlineRead: suspend () -> ClientLedgerRead,
+    val readStaged: (suspend (
+        accept: (List<LedgerSourceBindingFactDto>) -> Unit,
+        bindingIndex: List<List<String>>,
+        publish: suspend (ClientStoredSession, String?, ClientStagedCashLedger) -> Boolean,
+    ) -> ClientStagedCashLedger)?,
 )
 
 /** Both stores are scoped to this server. Ledger entries are additionally bound to the exact session and workspace. */
@@ -631,7 +648,23 @@ class ClientSessionOperations(
                             throw ClientOperationFailure("read_snapshot_changed")
                     })
             },
-            offlineRead = { offlineLedger(binding, workspace) }))
+            offlineRead = { offlineLedger(binding, workspace) },
+            readStaged = if (remote?.epoch != null && binding.supportsCompatibleReadPages) {
+                { accept, index, publish ->
+                    val previous = store.authenticatedLedgerVersion(binding, workspace)
+                    val assembly = readSnapshotAssemblage(binding, workspace, true,
+                        LedgerSnapshotAssembly(workspace, revision(remote.ledgerSeq), accept))
+                    val staged = assembly.completeStaged(index, now())
+                    if (staged.ledgerSeq != remote.ledgerSeq || version() != remote)
+                        throw ClientOperationFailure("read_snapshot_changed")
+                    if (!publish(binding, previous?.generation, staged)) {
+                        requireCurrent(binding)
+                        throw ClientOperationFailure("read_snapshot_changed")
+                    }
+                    requireCurrent(binding)
+                    staged
+                }
+            } else null))
         requireCurrent(binding)
         return result
     }
@@ -777,8 +810,11 @@ class ClientSessionOperations(
     }
 
     private suspend fun readPagedSnapshot(binding: ClientStoredSession, workspace: String, minimumSeq: Long,
-        directRows: Boolean): LedgerSnapshotDto {
-        val assembly = LedgerSnapshotAssembly(workspace, minimumSeq)
+        directRows: Boolean): LedgerSnapshotDto =
+        readSnapshotAssemblage(binding, workspace, directRows, LedgerSnapshotAssembly(workspace, minimumSeq)).complete()
+
+    private suspend fun readSnapshotAssemblage(binding: ClientStoredSession, workspace: String, directRows: Boolean,
+        assembly: LedgerSnapshotAssembly): LedgerSnapshotAssembly {
         val path = "$LEDGER_SNAPSHOT_PAGE_PATH?workspace_id=${encodeComponent(workspace)}"
         while (true) {
             val position = assembly.position ?: break
@@ -801,7 +837,7 @@ class ClientSessionOperations(
                 diagnosticSnapshotSample?.invoke("snapshot_legacy_rows", page.chunk.items.size + page.moreChunks.sumOf { it.items.size })
             }
         }
-        return assembly.complete()
+        return assembly
     }
 
     private suspend fun readPagedCashImportReceipt(binding: ClientStoredSession, workspace: String, key: String): CashMutationReceiptDto {

@@ -493,6 +493,62 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
                 }
             }
         }
+        val stagedRead = refresh.readStaged
+        if (process.env.FT_DIAGNOSTIC_STAGE_CASH_BINDINGS == "1" && stagedRead != null && remote != null &&
+            remoteEpoch != null && (manifest?.format == 2 || manifest == null && stamp == null)) {
+            val meta = sectionMetadata(workspace, remote.ledgerSeq, CASH_RULES_VERSION, "0", "unpublished", remoteEpoch)
+            val stage = readLocalState { database.stageLedgerBindings(slot, meta) }
+            val index = mutableListOf<List<String>>()
+            var seen = 0
+            var unsupportedRules = false
+            try {
+                stage.push("[")
+                val staged = stagedRead({ rows ->
+                    if (rows.isNotEmpty()) {
+                        if (seen > 0) stage.push(",")
+                        val parts = ledgerCacheRows(rows).iterator()
+                        check(parts.next() == "[")
+                        while (parts.hasNext()) {
+                            val text = parts.next()
+                            if (!parts.hasNext()) check(text == "]") else stage.push(text)
+                        }
+                        seen += rows.size
+                        index.addAll(sourceOrderBindings(rows))
+                        traceCashPhase("snapshot_binding_rows_staged", seen)
+                    }
+                }, index) { owner, generation, ledger ->
+                    if (!sameState(owner, session()) || stamp != readLocalState { ledgerStamp(slot) }) false
+                    else if (ledger.rulesVersion != CASH_RULES_VERSION) {
+                        unsupportedRules = true
+                        // Abort the scoped read and allow the complete legacy encoder below.
+                        throw ClientOperationFailure("rules_version_changed")
+                    } else {
+                        meta.categoryDirectoryRevision = ledger.categoryRevision
+                        meta.syncedAt = ledger.syncedAt
+                        stage.push("]")
+                        val token = stage.finish()
+                        val parts = LedgerSnapshotSection.entries.map { section ->
+                            if (section == CASH_SOURCE_BINDINGS) token
+                            else newLedgerSection(section.wireName, ledger.sectionText(section))
+                        } + listOf<dynamic>(newLedgerSection(BINDING_ORDER_INDEX, ledgerCacheRows(index)))
+                        traceCashPhase("snapshot_format2_publish_start")
+                        publishSections(slot, generation, meta, parts).also { traceCashPhase("snapshot_format2_publish_end") }
+                    }
+                }
+                return withPublishedLedger {
+                    val first = LocalCashLedgerQuery.cacheFirstPage(staged.cashFacts, nodeCalendar::monthAt, input, ::traceCashPhase)
+                    writeCachedFirstPage(slot, meta.generation as String, staged.rulesVersion, first)
+                    CashListRead(workspace, staged.ledgerSeq, staged.syncedAt, false, first.firstPage(workspace, input, limit))
+                }
+            } catch (_: ClientNetworkUnavailable) {
+                cachedFirstPage(workspace, null, input, limit)?.let { return it.copy(offline = true) }
+                return firstFromFull(refresh.offlineRead(), input, limit)
+            } catch (failure: ClientOperationFailure) {
+                if (!unsupportedRules) throw failure
+            } finally {
+                stage.discard()
+            }
+        }
         val forceRemote = !validEpoch || remoteEpoch != null && manifest?.rules != CASH_RULES_VERSION
         val resetVersionFloor = remoteEpoch != null && !validEpoch
         val current = refresh.fullRead(forceRemote, resetVersionFloor) { session, generation, ledger, epoch ->

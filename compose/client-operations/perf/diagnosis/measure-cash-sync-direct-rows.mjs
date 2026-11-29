@@ -30,7 +30,7 @@ const routes = new Map([
     ['/api/v1/ledger/snapshot','snapshot'],
 ]);
 const data = { node: process.version, backend: 'Same installed Ktor and PostgreSQL 18.6',
-    sample: '2304 posted, 6912 bindings, 48 confirmed refunds; same installed package, ABBA cold commands', cases: [] };
+    sample: '2304 posted, 6912 bindings, 48 confirmed refunds; same installed package, ABBA normal and staged cold commands', cases: [] };
 function save() { writeFileSync(output, JSON.stringify(data,null,2)); }
 function fail(check, label) { if (!check) throw new Error(label); }
 async function port() {
@@ -70,6 +70,11 @@ async function start(label, database) {
     const proxy = createServer((incoming, outgoing) => {
         if (context.network.offline) { incoming.socket.destroy(); return; }
         const route = routes.get(new URL(incoming.url,origin).pathname) ?? 'other';
+        const injected = context.network.beforePage;
+        if (route === 'snapshotPage' && injected && ++injected.pages === 3) {
+            context.network.beforePage = null;
+            if (injected.handle(incoming, outgoing)) return;
+        }
         const started = performance.now();
         const forward = paused => request(new URL(incoming.url,origin),{method:incoming.method,headers:incoming.headers}, response=>{
             outgoing.writeHead(response.statusCode,response.headers);
@@ -107,7 +112,8 @@ async function run(ctx,args,label,input,allowed=null,trace=null) {
     const env = {...process.env,FT_CLI_SERVER:ctx.server,FT_CLI_STATE_DIR:ctx.state,FT_CLI_STORAGE_KEY:key};
     delete env.FT_DIAGNOSTIC_CASH_PHASES;
     if (trace !== null) env.FT_DIAGNOSTIC_CASH_PHASES = trace;
-    env.FT_DIAGNOSTIC_FORCE_LEGACY_CASH_ROWS = ctx.mode === 'legacy' ? '1' : '0';
+    env.FT_DIAGNOSTIC_FORCE_LEGACY_CASH_ROWS = '0';
+    env.FT_DIAGNOSTIC_STAGE_CASH_BINDINGS = ctx.mode === 'staged' ? '1' : '0';
     const result = await new Promise((resolve,reject)=>{
         const child=execFile('/usr/bin/time',['-f','%M','-o',measurementFile,ctx.cli ?? cli,...args,'--json'],
             {env,timeout:20000,maxBuffer:2*1024*1024},(error,stdout)=>{
@@ -206,10 +212,16 @@ async function observe(initial, stage, mode, traced) {
     assert.equal(cached.seq, result.ledger_seq);
     const phases = traced ? readFileSync(traceFile, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
     if (traced) {
-        const phase = mode === 'direct' ? 'snapshot_direct_rows' : 'snapshot_legacy_rows';
+        const phase = 'snapshot_direct_rows';
         assert.equal(phases.filter(entry => entry.phase === phase).length, kinds.filter(x => x === 'snapshotPage').length);
         assert.ok(phases.every(entry => entry.phase !== 'snapshot_direct_fallback'));
         assert.equal(phases.filter(entry => entry.phase === 'snapshot_format2_publish_end').length, 1);
+        const writes = phases.filter(entry => entry.phase === 'snapshot_binding_temp_bytes' || entry.phase === 'snapshot_binding_final_bytes');
+        if (mode === 'staged') {
+            assert.equal(writes.length, 2);
+            assert.equal(writes[0].count, writes[1].count);
+            assert.equal(phases.filter(entry => entry.phase === 'snapshot_binding_rows_staged').at(-1).count, 6912);
+        } else assert.equal(writes.length, 0);
     }
     data.cases.push({ ...sample, mode, traced, phases, page: reportPage(result), cached });
     save();
@@ -220,8 +232,8 @@ async function observe(initial, stage, mode, traced) {
 
 async function repeat(initial, stage, oldEpoch = null) {
     let first;
-    for (const [mode, traced] of [['legacy', false], ['direct', false], ['direct', false], ['legacy', false],
-        ['legacy', true], ['direct', true]]) {
+    for (const [mode, traced] of [['direct', false], ['staged', false], ['staged', false], ['direct', false],
+        ['direct', true], ['staged', true]]) {
         const value = await observe(initial, stage, mode, traced);
         first ??= value;
         assert.deepEqual(value.result.page, first.result.page);
@@ -232,6 +244,59 @@ async function repeat(initial, stage, oldEpoch = null) {
     assert.ok(typeof epoch === 'string' && epoch.length > 0);
     if (oldEpoch !== null) assert.notEqual(epoch, oldEpoch);
     return { ...first, epoch };
+}
+
+function noMainWriteLock(ctx) {
+    const check = new DatabaseSync(join(ctx.state, 'client.sqlite'));
+    try { check.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE; ROLLBACK'); }
+    finally { check.close(); }
+}
+
+async function failureCases(clean, published) {
+    const damaged = { ...copyCache(clean, 'bad-last-page'), mode: 'staged' };
+    damaged.network.beforePage = { pages: 0, handle(_incoming, outgoing) {
+        noMainWriteLock(damaged);
+        outgoing.writeHead(200, {'content-type':'application/json'});
+        outgoing.end('{');
+        return true;
+    } };
+    const bad = await run(damaged, defaultArgs, 'bad-last-page', undefined, 'protocol_error');
+    assert.equal(bad.result.error.code, 'protocol_error');
+    assert.equal(state(damaged, (store, slot) => store.readLedgerManifest(slot)), null);
+    data.badLastPage = { code: bad.result.error.code, noMainWriteLock: true, cacheManifest: false };
+    save();
+
+    const interrupted = { ...copyCache(clean, 'interrupt-last-page'), mode: 'staged' };
+    let child;
+    const finished = new Promise((resolve,reject) => {
+        const env = {...process.env,FT_CLI_SERVER:interrupted.server,FT_CLI_STATE_DIR:interrupted.state,
+            FT_CLI_STORAGE_KEY:key,FT_DIAGNOSTIC_STAGE_CASH_BINDINGS:'1',FT_DIAGNOSTIC_FORCE_LEGACY_CASH_ROWS:'0'};
+        child=spawn(interrupted.cli ?? cli,[...defaultArgs,'--json'],{env,stdio:'ignore'});
+        child.once('error',reject);
+        child.once('exit',(_code,signal)=>resolve(signal));
+    });
+    interrupted.network.beforePage = { pages: 0, handle(incoming) {
+        noMainWriteLock(interrupted);
+        child.kill('SIGTERM');
+        incoming.socket.destroy();
+        return true;
+    } };
+    assert.equal(await finished, 'SIGTERM');
+    assert.equal(state(interrupted, (store, slot) => store.readLedgerManifest(slot)), null);
+    data.interrupted = { signal:'SIGTERM', noMainWriteLock:true, cacheManifest:false };
+    save();
+
+    const revoked = { ...copyCache(published, 'revoke-last-page'), mode: 'staged' };
+    revoked.network.beforePage = { pages: 0, handle() {
+        noMainWriteLock(revoked);
+        sql(revoked, ['-c', "DELETE FROM workspace_memberships WHERE workspace_id='" + revoked.workspace + "'"]);
+        return false;
+    } };
+    const denial = await run(revoked, defaultArgs, 'revoked-last-page', undefined, 'workspace_forbidden');
+    assert.equal(denial.result.error.code, 'workspace_forbidden');
+    assert.equal(state(revoked, (store, slot) => store.readLedgerManifest(slot)), null);
+    data.revoked = { code:denial.result.error.code, noMainWriteLock:true, cacheManifest:false };
+    save();
 }
 
 try {
@@ -251,6 +316,8 @@ try {
     assert.equal(offline.result.offline, true);
     assert.deepEqual(offline.result.page, next.result.page);
     data.offline = offline.sample;
+    next.ctx.network.offline = false;
+    await failureCases(ctx, first.ctx);
     data.complete = true;
     save();
 } finally {

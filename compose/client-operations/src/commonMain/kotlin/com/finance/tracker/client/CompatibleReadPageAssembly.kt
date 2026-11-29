@@ -2,10 +2,12 @@ package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.*
 import com.finance.tracker.business.domain.requireCashWriteSetReceipt
+import com.finance.tracker.business.domain.CashLedgerReadFacts
 import kotlin.io.encoding.Base64
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
@@ -105,11 +107,26 @@ internal class ReadPageAssembly(
     }
 }
 
-private class ReadPageRows<T>(private val serializer: KSerializer<T>) {
+private class ReadPageRows<T>(
+    private val serializer: KSerializer<T>,
+    private val consumeRows: ((List<T>) -> Unit)? = null,
+) {
     val values = mutableListOf<T>()
     fun add(value: JsonElement) {
-        values += try { clientJson.decodeFromJsonElement(serializer, value) }
+        val decoded = try { clientJson.decodeFromJsonElement(serializer, value) }
         catch (_: SerializationException) { invalidReadPage() }
+        if (consumeRows == null) values.add(decoded) else consumeRows.invoke(listOf(decoded))
+    }
+
+    fun textParts(): Sequence<String> = sequence {
+        yield("[")
+        val encoder = ListSerializer(serializer)
+        for (offset in values.indices step 64) {
+            if (offset > 0) yield(",")
+            val part = Json.encodeToString(encoder, values.subList(offset, minOf(offset + 64, values.size)))
+            yield(part.substring(1, part.lastIndex))
+        }
+        yield("]")
     }
 
     fun stagedDecoder(): DeserializationStrategy<StagedSnapshotRows> {
@@ -118,20 +135,26 @@ private class ReadPageRows<T>(private val serializer: KSerializer<T>) {
             override val descriptor: SerialDescriptor = list.descriptor
             override fun deserialize(decoder: Decoder): StagedSnapshotRows {
                 val decoded = decoder.decodeSerializableValue(list)
-                return StagedSnapshotRows(decoded.size) { values.addAll(decoded) }
+                return StagedSnapshotRows(decoded.size) {
+                    if (consumeRows == null) values.addAll(decoded) else consumeRows.invoke(decoded)
+                }
             }
         }
     }
 }
 
-internal class LedgerSnapshotAssembly(private val workspace: String, private val minimumSeq: Long) {
+internal class LedgerSnapshotAssembly(
+    private val workspace: String,
+    private val minimumSeq: Long,
+    private val bindingSink: ((List<LedgerSourceBindingFactDto>) -> Unit)? = null,
+) {
     private val accounts = ReadPageRows(LedgerAccountFactDto.serializer())
     private val accountAliases = ReadPageRows(LedgerAccountAliasFactDto.serializer())
     private val mappings = ReadPageRows(LedgerStatementMappingFactDto.serializer())
     private val categories = ReadPageRows(LedgerCategoryFactDto.serializer())
     private val transactions = ReadPageRows(LedgerCashTransactionFactDto.serializer())
     private val components = ReadPageRows(LedgerCashComponentFactDto.serializer())
-    private val sourceBindings = ReadPageRows(LedgerSourceBindingFactDto.serializer())
+    private val sourceBindings = ReadPageRows(LedgerSourceBindingFactDto.serializer(), bindingSink)
     private val emptyPages = ReadPageRows(LedgerSourceEmptyPageFactDto.serializer())
     private val relations = ReadPageRows(LedgerCashRelationFactDto.serializer())
     private val relationCandidates = ReadPageRows(LedgerRelationCandidateFactDto.serializer())
@@ -191,6 +214,7 @@ internal class LedgerSnapshotAssembly(private val workspace: String, private val
     }
 
     fun complete(): LedgerSnapshotDto {
+        check(bindingSink == null)
         if (position != null) invalidReadPage()
         val value = metadata ?: invalidReadPage()
         val facts = LedgerFactsDto(accounts.values, accountAliases.values, mappings.values, categories.values,
@@ -198,6 +222,20 @@ internal class LedgerSnapshotAssembly(private val workspace: String, private val
             relationCandidates.values, issues.values, issueCandidates.values, entries.values, members.values,
             fundingRelations.values, value.categoryDirectoryRevision)
         return LedgerSnapshotDto(workspace, value.ledgerSeq, value.rulesVersion, facts)
+    }
+
+    fun completeStaged(bindingIndex: List<List<String>>, syncedAt: String): ClientStagedCashLedger {
+        check(bindingSink != null && sourceBindings.values.isEmpty())
+        if (position != null) invalidReadPage()
+        val header = metadata ?: invalidReadPage()
+        val facts = CashLedgerReadFacts(workspace, header.ledgerSeq, accounts.values, categories.values,
+            transactions.values, components.values, relations.values, issues.values, entries.values, members.values,
+            fundingRelations.values, bindingIndex)
+        return ClientStagedCashLedger(workspace, header.ledgerSeq, header.rulesVersion,
+            header.categoryDirectoryRevision, syncedAt, facts) { section ->
+            require(section != LedgerSnapshotSection.CASH_SOURCE_BINDINGS)
+            rows.getValue(section.wireName).textParts()
+        }
     }
 
     private data class SnapshotPageMetadata(val ledgerSeq: String, val rulesVersion: String, val categoryDirectoryRevision: String)

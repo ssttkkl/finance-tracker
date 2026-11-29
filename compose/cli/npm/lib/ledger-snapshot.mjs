@@ -51,14 +51,14 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
     const exists = database.prepare('SELECT 1 FROM client_state WHERE server = ? AND slot = ?');
     const upper = prefix => prefix.slice(0, -1) + '/';
 
-    function write(slot, bytes, digest) {
+    function write(slot, bytes, digest, target = put) {
         const associated = aad(slot);
         // Each block and the manifest have independent keys and associated data.
         const dataKey = randomBytes(32);
         try {
             const wrapped = seal(key, associated, dataKey);
             const payload = seal(dataKey, associated, bytes);
-            put.run(server, slot, wrapped, payload);
+            target.run(server, slot, wrapped, payload);
             if (digest) digest.update(wrapped).update(payload);
         } finally {
             dataKey.fill(0);
@@ -132,37 +132,107 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         trace('ledger_snapshot_verified', manifest.bytes + manifest.blocks * (wrappedBytes + envelopeBytes));
     }
 
-    function writeBlocks(slot, meta, createCursor) {
+    function blockWriter(slot, meta, target) {
         const buffer = Buffer.allocUnsafe(blockBytes);
-        try {
-            const digest = snapshotHash(slot, meta);
-            let count = 0;
-            let bytes = 0;
-            let used = 0;
-            for (const part of generatedStateText(createCursor)) {
+        const digest = snapshotHash(slot, meta);
+        let count = 0, bytes = 0, used = 0, closed = false;
+        const discard = () => { closed = true; buffer.fill(0); };
+        return {
+            push(part) {
+                if (closed) throw integrity();
                 const encoded = Buffer.from(part, 'utf8');
                 try {
+                    if (encoded.length > 0x7fffffff - bytes) throw integrity();
                     for (let offset = 0; offset < encoded.length;) {
                         const length = Math.min(buffer.length - used, encoded.length - offset);
                         encoded.copy(buffer, used, offset, offset + length);
-                        offset += length;
                         used += length;
+                        offset += length;
                         bytes += length;
                         if (used === blockBytes) {
-                            write(blockSlot(slot, meta.generation, count++), buffer, digest);
+                            write(blockSlot(slot, meta.generation, count++), buffer, digest, target);
                             used = 0;
                         }
                     }
-                } finally {
-                    encoded.fill(0);
+                } finally { encoded.fill(0); }
+            },
+            finish() {
+                if (closed || bytes <= 0) throw integrity();
+                try {
+                    if (used > 0) write(blockSlot(slot, meta.generation, count++), buffer.subarray(0, used), digest, target);
+                    return { bytes, blocks: count, digest: digest.digest('hex') };
+                } finally { discard(); }
+            },
+            discard,
+        };
+    }
+
+    function writeBlocks(slot, meta, createCursor) {
+        const writer = blockWriter(slot, meta, put);
+        try {
+            for (const part of generatedStateText(createCursor)) writer.push(part);
+            return writer.finish();
+        } finally { writer.discard(); }
+    }
+
+    const stagedBindings = new WeakMap();
+    let activeBindingStage = false;
+
+    function stageLedgerBindings(slot, meta) {
+        validateIdentity(meta);
+        if (activeBindingStage) throw integrity();
+        database.exec(`CREATE TEMP TABLE IF NOT EXISTS cash_binding_stage (
+            server TEXT NOT NULL, slot TEXT PRIMARY KEY, wrapped_key BLOB NOT NULL, payload BLOB NOT NULL
+        ) STRICT`);
+        if (database.prepare('SELECT 1 FROM temp.cash_binding_stage LIMIT 1').get()) throw integrity();
+        const name = 'cash_source_bindings';
+        const part = sectionSlot(slot, name);
+        const insert = database.prepare('INSERT INTO temp.cash_binding_stage VALUES (?, ?, ?, ?)');
+        const writer = blockWriter(part, meta, insert);
+        const token = { name };
+        activeBindingStage = true;
+        let descriptor;
+        return {
+            push(text) {
+                for (const part of generatedStateText(() => {
+                    let next = text;
+                    return () => { const value = next; next = null; return value; };
+                })) writer.push(part);
+            },
+            finish() {
+                const blocks = writer.finish();
+                descriptor = { name, generation: meta.generation, ledgerSeq: meta.ledgerSeq, ...blocks };
+                stagedBindings.set(token, { slot, meta, descriptor });
+                trace('snapshot_binding_temp_bytes', blocks.bytes + blocks.blocks * (envelopeBytes + wrappedBytes));
+                if (process.env.FT_DIAGNOSTIC_CASH_PHASES) {
+                    const pages = database.prepare('PRAGMA temp.page_count').get().page_count;
+                    const size = database.prepare('PRAGMA temp.page_size').get().page_size;
+                    trace('snapshot_binding_temp_db_bytes', pages * size);
                 }
-            }
-            if (bytes <= 0 || bytes > 0x7fffffff) throw integrity();
-            if (used > 0) write(blockSlot(slot, meta.generation, count++), buffer.subarray(0, used), digest);
-            return { bytes, blocks: count, digest: digest.digest('hex') };
-        } finally {
-            buffer.fill(0);
-        }
+                return token;
+            },
+            discard() {
+                if (!activeBindingStage) return;
+                writer.discard();
+                stagedBindings.delete(token);
+                database.exec('DELETE FROM temp.cash_binding_stage');
+                activeBindingStage = false;
+            },
+        };
+    }
+
+    function applyStagedBindings(section, slot, meta) {
+        const stage = stagedBindings.get(section);
+        if (!stage || stage.slot !== slot || stage.meta.workspace !== meta.workspace ||
+            stage.meta.generation !== meta.generation || stage.meta.rules !== meta.rules ||
+            stage.meta.epoch !== meta.epoch || stage.meta.ledgerSeq !== meta.ledgerSeq) throw integrity();
+        const d = stage.descriptor;
+        clearPrefix(blocksPrefix(sectionSlot(slot, section.name)));
+        const copied = database.prepare('INSERT INTO client_state SELECT * FROM temp.cash_binding_stage').run();
+        if (copied.changes !== d.blocks) throw integrity();
+        walkSection(slot, meta, d, false);
+        trace('snapshot_binding_final_bytes', d.bytes + d.blocks * (envelopeBytes + wrappedBytes));
+        return d;
     }
 
     function savepoint(action) {
@@ -263,12 +333,15 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
             if (previous?.format === 2) verifySections(slot, previous);
             else if (previous) walk(slot, previous, null);
             const old = new Map(previous?.sections?.map(d => [d.name, d]));
-            const reuseBindings = sections.find(s => s.name === 'cash_source_bindings').cursor == null;
+            const bindingSection = sections.find(s => s.name === 'cash_source_bindings');
+            const reuseBindings = bindingSection.cursor == null && !stagedBindings.has(bindingSection);
             const descriptors = [];
             for (const section of sections) {
                 const d = old.get(section.name);
                 old.delete(section.name);
-                if (section.cursor == null) {
+                if (stagedBindings.has(section)) {
+                    descriptors.push(applyStagedBindings(section, slot, meta));
+                } else if (section.cursor == null) {
                     if (!d || section.sourceGeneration !== previous.generation || previous.rules !== meta.rules ||
                         previous.epoch !== meta.epoch) throw integrity();
                     if (section.name === 'binding_index') {
@@ -313,6 +386,7 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
             });
         },
         publishLedgerSections,
+        stageLedgerBindings,
         readLedgerSection,
         verifyLedgerSnapshot(slot, manifest) {
             trace('ledger_snapshot_verify_start');

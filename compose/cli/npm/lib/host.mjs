@@ -558,6 +558,7 @@ export function openStore(origin, createKey) {
             publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp) {
                 return snapshotStore().publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp);
             },
+            stageLedgerBindings(slot, meta) { return snapshotStore().stageLedgerBindings(slot, meta); },
             readLedgerSection(slot, manifest, name) { return snapshotStore().readLedgerSection(slot, manifest, name); },
             readLedgerManifest(slot) { return snapshotStore().readLedgerManifest(slot); },
             writeLedgerSnapshot(slot, meta, cursor) { snapshotStore().writeLedgerSnapshot(slot, meta, cursor); },
