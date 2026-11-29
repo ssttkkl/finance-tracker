@@ -53,7 +53,8 @@ jobs:
           export FT_PERF_UTF8_GOLD_REPORT="$report/gold.csv"
           cd compose
           result=0
-          ./gradlew --no-configuration-cache --max-workers=2 :backend:test :backend:installDist :backend:stagePerformanceReplayClasspath             --tests '*CashWriteSetUtf8ViewTest.*'             --tests '*CashWriteSetJsonInputTest.*'             --tests '*CashImportTransportHttpTest.*[postgres]' || result=$?
+          ./gradlew --no-configuration-cache --max-workers=2 :backend:test             --tests '*CashWriteSetUtf8ViewTest.*'             --tests '*CashWriteSetJsonInputTest.*'             --tests '*CashImportTransportHttpTest.*[postgres]' \
+            :backend:installDist :backend:stagePerformanceReplayClasspath || result=$?
           python3 - "$report/contracts.json" <<'PY'
           import glob, json, sys, xml.etree.ElementTree as ET
           cases = [{
