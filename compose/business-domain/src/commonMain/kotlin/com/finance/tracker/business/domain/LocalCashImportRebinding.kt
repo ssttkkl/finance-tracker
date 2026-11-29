@@ -59,13 +59,18 @@ internal fun validateLocalCashImportChoiceBindings(value: JsonObject, input: Jso
 }
 
 /** Locate original active decisions in fresh, undecided groups. Invalidated choices and their generations stay retained. */
-fun LocalCashImportReview.rebindRelations(source: LedgerSnapshotDto, plan: Map<String, Any?>, changes: CashWriteSetDto): LocalCashImportReboundInput {
+fun LocalCashImportReview.rebindRelations(source: LedgerSnapshotDto, plan: Map<String, Any?>, changes: CashWriteSetDto): LocalCashImportReboundInput =
+    rebindRelations(source, changes) { freezeLocalCashImportPreviewPlan(plan) }
+
+internal fun LocalCashImportReview.rebindRelations(
+    source: LedgerSnapshotDto, changes: CashWriteSetDto, freeze: () -> JsonObject,
+): LocalCashImportReboundInput {
     val document = Json.parseToJsonElement(encode()).jsonObject
     val bindings = document["bindings"]?.jsonObject ?: changed()
     if (bindings.text("workspace") != source.workspaceId || bindings.text("rules") != CASH_RULES_VERSION || source.rulesVersion != CASH_RULES_VERSION) changed()
     val input = document.getValue("input").jsonObject
     val context = document.getValue("context").jsonObject
-    val wire = freezeLocalCashImportPreviewPlan(plan)
+    val wire = freeze()
     val keys = localCashImportChoiceKeys(source, wire, changes).getValue("relations").jsonObject
     val byGroup = keys.entries.groupBy { it.value.jsonObject.getValue("group") }
     val current = wire.objects("relation_groups").associateBy { it.text("suggestion_id")!! }
@@ -117,13 +122,19 @@ fun LocalCashImportReview.rebindRelations(source: LedgerSnapshotDto, plan: Map<S
 
 /** Bind final edits after the restored relation choices have run through the original graph and public-field rules. */
 fun LocalCashImportReview.rebindEntries(source: LedgerSnapshotDto, plan: Map<String, Any?>, changes: CashWriteSetDto,
-    relations: LocalCashImportReboundInput): LocalCashImportReboundInput {
+    relations: LocalCashImportReboundInput): LocalCashImportReboundInput =
+    rebindEntries(source, plan, changes, relations) { freezeLocalCashImportPreviewPlan(plan) }
+
+internal fun LocalCashImportReview.rebindEntries(
+    source: LedgerSnapshotDto, plan: Map<String, Any?>, changes: CashWriteSetDto,
+    relations: LocalCashImportReboundInput, freeze: () -> JsonObject,
+): LocalCashImportReboundInput {
     if (relations.owner !== this || relations.workspace != source.workspaceId || relations.sequence != source.ledgerSeq || source.rulesVersion != CASH_RULES_VERSION) changed()
     val document = Json.parseToJsonElement(encode()).jsonObject
     val bindings = document.getValue("bindings").jsonObject
     val originalChoices = document.getValue("input").jsonObject.objects("entry_choices")
     if (originalChoices.isEmpty()) return relations
-    val keys = localCashImportChoiceKeys(source, freezeLocalCashImportPreviewPlan(plan), changes).getValue("entries").jsonObject
+    val keys = localCashImportChoiceKeys(source, freeze(), changes).getValue("entries").jsonObject
     val byMembers = keys.entries.groupBy { it.value }
     val targets = plan.getValue("entry_targets") as Map<*, *>
     val selectedTargets = linkedMapOf<String, Any?>()

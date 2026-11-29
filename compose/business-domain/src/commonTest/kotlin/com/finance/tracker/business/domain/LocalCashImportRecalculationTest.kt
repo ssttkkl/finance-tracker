@@ -303,6 +303,131 @@ class LocalCashImportRecalculationTest {
         assertTrue((result.plan.getValue("relation_groups") as List<*>).isNotEmpty())
     }
 
+    @Test fun trustedRecalculationFreezesOncePerActualCalculationAndKeepsTheCanonicalResult() {
+        val noChoices = fixture()
+        val start = noChoices.calculate(discover = false)
+        val plain = LocalCashImportReview.decode(
+            LocalCashImportReview.freeze(noChoices.input, start.plan, noChoices.source, start.writes).encode(),
+        )
+        val newer = noChoices.source.copy(ledgerSeq = (noChoices.source.ledgerSeq.toLong() + 1).toString())
+        compareRebaseRepresentations(noChoices, plain, newer, discover = false, expectedPasses = 1, unchanged = true)
+        compareRebaseRepresentations(noChoices, plain, newer, discover = true, expectedPasses = 2, unchanged = false)
+
+        val withChoices = fixture()
+        val (confirmed, _) = withChoices.confirmed()
+        compareRebaseRepresentations(withChoices, confirmed, withChoices.observed(), discover = true,
+            expectedPasses = 3, unchanged = true)
+
+        val changed = fixture(strong = true)
+        val (original, _) = changed.confirmed()
+        val observed = changed.observed()
+        val different = observed.copy(facts = observed.facts.copy(
+            cashTransactions = observed.facts.cashTransactions.map { if (it.id == "1") it.copy(amount = "-6.00") else it },
+            cashTransactionComponents = observed.facts.cashTransactionComponents.map { if (it.id == "11") it.copy(amount = "-6.00") else it },
+        ))
+        compareRebaseRepresentations(changed, original, different, discover = true, expectedPasses = 3, unchanged = false)
+    }
+
+    @Test fun productionFileRecalculationPreservesTheOriginalRequestIdentityAndResultInput() {
+        val fixture = fixture()
+        val initial = fixture.source.copy(facts = fixture.source.facts.copy(
+            cashTransactions = emptyList(), cashTransactionComponents = emptyList(), cashEntries = emptyList(),
+            cashEntryMembers = emptyList(), cashSourceBindings = emptyList(), cashSourceEmptyPages = emptyList(),
+            transactionRelations = emptyList(), cashRelationCandidates = emptyList(), cashTransactionIssues = emptyList(),
+            cashIssueCandidates = emptyList(), cashInvestmentFundingRelations = emptyList(),
+        ))
+        val now = { Instant.parse("2026-10-03T09:00:00Z") }
+        val prepared = prepareLocalCashImportReview(fixture.files, initial, fixture.input, null, emptyMap(),
+            includePreviewContext = false, requireActive = {}, progress = {}, now = now)
+        val original = prepared.confirmedReview()
+        val snapshot = initial.copy(ledgerSeq = (initial.ledgerSeq.toLong() + 1).toString())
+        val baseline = original.recalculate(snapshot) { facts, input, previous, ids ->
+            calculateLocalCashImportBusinessPlan(fixture.files, facts, input, previous, ids, requireActive = {}, now = now)
+        }
+        val candidate = original.recalculateFromFiles(fixture.files, snapshot, requireActive = {}, now = now)
+        assertTrue(baseline.conclusionUnchanged)
+        assertTrue(candidate.conclusionUnchanged)
+        assertEquals(cashWriteSetJson.encodeToString(prepared.changes), cashWriteSetJson.encodeToString(candidate.changes))
+        val expectedPlan = freezeLocalCashImportPreviewPlan(baseline.plan)
+        val candidatePlan = freezeLocalCashImportPreviewPlan(candidate.plan)
+        assertEquals(expectedPlan.toString(), candidatePlan.toString())
+        assertEquals(LocalCashImportResultInput.freeze(expectedPlan).encode(), LocalCashImportResultInput.freeze(candidatePlan).encode())
+    }
+
+    private fun compareRebaseRepresentations(
+        fixture: LocalCashImportRebindingTest.Fixture,
+        review: LocalCashImportReview,
+        source: LedgerSnapshotDto,
+        discover: Boolean,
+        expectedPasses: Int,
+        unchanged: Boolean,
+    ) {
+        val original = review.encode()
+        val originalIds = review.recordIds()
+        var oldCalculations = 0
+        var oldFreezes = 0
+        var newCalculations = 0
+        var newFreezes = 0
+        val baseline = review.recalculate(source) { snapshot, input, previous, ids ->
+            oldCalculations++
+            assertSame(source, snapshot)
+            assertEquals(originalIds, ids)
+            val result = fixture.calculate(input, previous, ids, snapshot, discover) {
+                oldFreezes++
+                freezeLocalCashImportPreviewPlan(it)
+            }
+            FreezeObservedPlan(result.plan) { oldFreezes++ } to result.writes
+        }
+        val stagePlans = mutableListOf<JsonObject>()
+        val candidate = review.recalculateWithFrozenPlans(source) { snapshot, input, previous, ids ->
+            newCalculations++
+            assertSame(source, snapshot)
+            assertEquals(originalIds, ids)
+            val result = fixture.calculate(input, previous, ids, snapshot, discover) {
+                newFreezes++
+                freezeLocalCashImportPreviewPlan(it)
+            }
+            assertTrue(stagePlans.none { it === result.frozen })
+            stagePlans += result.frozen
+            CalculatedImportPlan(FreezeObservedPlan(result.plan) { newFreezes++ }, result.frozen, result.writes)
+        }
+        assertEquals(expectedPasses, oldCalculations)
+        assertEquals(oldCalculations, newCalculations)
+        assertEquals(expectedPasses + if (review.inputJson().getValue("entry_choices").jsonArray.isEmpty()) 2 else 3, oldFreezes)
+        assertEquals(expectedPasses, newFreezes)
+        assertEquals(baseline.input, candidate.input)
+        assertEquals(unchanged, baseline.conclusionUnchanged)
+        assertEquals(baseline.conclusionUnchanged, candidate.conclusionUnchanged)
+        assertEquals(cashWriteSetJson.encodeToString(baseline.changes), cashWriteSetJson.encodeToString(candidate.changes))
+        val baselinePlan = freezeLocalCashImportPreviewPlan(baseline.plan)
+        assertEquals(baselinePlan.toString(), stagePlans.last().toString())
+        assertEquals(localCashImportConclusion(source, baselinePlan, baseline.changes),
+            localCashImportConclusion(source, stagePlans.last(), candidate.changes))
+        assertEquals(original, review.encode())
+    }
+
+    private class FreezeObservedPlan(
+        private val delegate: Map<String, Any?>, private val observed: () -> Unit,
+    ) : Map<String, Any?> by delegate {
+        override val entries get() = delegate.entries.also { observed() }
+    }
+
+    @Test fun publicRecalculationStillChecksScopeBeforeFreezingCallerOwnedPlans() {
+        val f = fixture()
+        val (review, _) = f.confirmed()
+        val plan = FreezeObservedPlan(mapOf("amount" to Double.NaN)) { error("must reject scope before freezing") }
+        val changed = f.source.copy(workspaceId = "different-workspace")
+        var calls = 0
+        val failure = assertFailsWith<CashImportPlanError> {
+            review.recalculate(changed) { _, _, _, _ ->
+                calls++
+                plan to f.calculate().writes
+            }
+        }
+        assertEquals("plan_changed", failure.code)
+        assertEquals(1, calls)
+    }
+
     @Test fun noOriginalConfirmationCannotBeReplacedByTheLatestCalculation() {
         val f = fixture(); val (confirmed, final) = f.confirmed()
         val old = LocalCashImportReview.freeze(confirmed.inputJson(), final.plan)

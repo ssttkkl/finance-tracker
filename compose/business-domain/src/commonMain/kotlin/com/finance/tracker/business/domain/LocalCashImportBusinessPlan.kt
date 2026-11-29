@@ -48,7 +48,14 @@ fun prepareLocalCashImportReview(
         source, LocalCashImportReview.freeze(input, plan), trustedWorkspacePlan = workspace != null)
 }
 
-private data class CalculatedImportPlan(val plan: Map<String, Any?>, val frozen: JsonObject, val changes: CashWriteSetDto)
+/** Recalculate from captured files, keeping each exclusively computed freeze with its own writes. */
+fun LocalCashImportReview.recalculateFromFiles(
+    files: List<ParsedImportFile>, source: LedgerSnapshotDto, requireActive: () -> Unit, now: () -> Instant,
+): LocalCashImportRecalculation = recalculateWithFrozenPlans(source) { facts, input, previous, ids ->
+    calculateImportPlan(files, facts, input, previous, ids, requireActive, {}, now)
+}
+
+internal data class CalculatedImportPlan(val plan: Map<String, Any?>, val frozen: JsonObject, val changes: CashWriteSetDto)
 
 private fun calculateImportPlan(
     files: List<ParsedImportFile>, source: LedgerSnapshotDto, input: JsonObject,

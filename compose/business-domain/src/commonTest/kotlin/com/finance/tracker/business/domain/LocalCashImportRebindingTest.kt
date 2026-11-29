@@ -7,7 +7,7 @@ import kotlin.time.Instant
 
 class LocalCashImportRebindingTest {
     private val empty = JsonArray(emptyList())
-    internal class Calculated(val plan: Map<String, Any?>, val writes: CashWriteSetDto)
+    internal class Calculated(val plan: Map<String, Any?>, val writes: CashWriteSetDto, val frozen: JsonObject)
     internal inner class Fixture(private val strong: Boolean = false) {
         val source = LocalCashImportRelationWritesTest().calculate(alternatives = true).first
         val files = listOf(ParsedImportFile("refund", "a".repeat(64), "parsed", ParsedCashDocument("alipay", "csv", "p",
@@ -21,7 +21,8 @@ class LocalCashImportRebindingTest {
             } })); put("row_choices", empty); put("relation_choices", empty); put("entry_choices", empty)
         }
         fun calculate(input: JsonObject = this.input, previous: Map<String, Any?>? = null,
-            ids: Map<String, String> = emptyMap(), source: LedgerSnapshotDto = this.source, discover: Boolean = true): Calculated {
+            ids: Map<String, String> = emptyMap(), source: LedgerSnapshotDto = this.source, discover: Boolean = true,
+            freeze: (Map<String, Any?>) -> JsonObject = ::freezeLocalCashImportPreviewPlan): Calculated {
             val rowChoices = input.getValue("row_choices").jsonArray
             val relationChoices = input.getValue("relation_choices").jsonArray
             val operations = prepareLocalCashImportOperations(files, source, input.getValue("account_selections"), rowChoices, ids, false)
@@ -35,7 +36,8 @@ class LocalCashImportRebindingTest {
                     evidence = RelationEvidence(candidateFactIds = listOf("11", "22"), candidateCount = 2, extras = mapOf("refund_amount" to "2.50")))
             }
             val plan = completeLocalCashImportPreviewPlan(source, prepared, snapshot, if (discover) proposals else emptyList(), files, decodeInput(input), previous, operations.candidateSets)
-            return Calculated(plan, buildLocalCashImportWriteSet(source, files, operations.source, freezeLocalCashImportPreviewPlan(plan), rowChoices, relationChoices))
+            val frozen = freeze(plan)
+            return Calculated(plan, buildLocalCashImportWriteSet(source, files, operations.source, frozen, rowChoices, relationChoices), frozen)
         }
         fun confirmed(): Pair<LocalCashImportReview, Calculated> {
             val first = calculate()
