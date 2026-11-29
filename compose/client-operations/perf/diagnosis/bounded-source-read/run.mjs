@@ -17,6 +17,7 @@ const documentKey = 'd'.repeat(64);
 const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const documentScope = digest('source-document-v1', 'icbc_credit', 'p', documentKey);
 const pageProof = page => ({
+    start: '2026-08-01T00:00:00Z', end: '2026-09-01T00:00:00Z',
     document_key: documentKey, page_total: 2, page_fingerprints: { [page]: 'e'.repeat(64) },
 });
 const bankOccurrence = digest('ccb_debit', 'a'.repeat(64), 'p', 'csv', 1);
@@ -106,8 +107,8 @@ function fixture(root, size, control) {
                 const midpoint = Math.floor(row.length / 2);
                 const middle = { section, offset: 0, fragment_offset: midpoint };
                 const following = { section, offset: 1 };
-                for (const [from, to, position, next] of [[0, midpoint, position, middle], [midpoint, row.length, middle, following]]) {
-                    pages.push(page({ position, total: rows.length, items: [], next,
+                for (const [from, to, piecePosition, pieceNext] of [[0, midpoint, position, middle], [midpoint, row.length, middle, following]]) {
+                    pages.push(page({ position: piecePosition, total: rows.length, items: [], next: pieceNext,
                         fragment: { total_bytes: row.length, base64: row.subarray(from, to).toString('base64') } }));
                 }
                 pages.push(page({ position: following, total: rows.length, items: items.slice(1), next, fragment: null }));
@@ -150,6 +151,7 @@ try {
             assert.equal(value.aliases, 3);
             assert.deepEqual(value.ordinals, ['2', '10']);
             assert.ok(value.document_pages.includes('2'));
+            assert.equal(value.document_complete, true);
             assert.ok(value.reasons.includes('source_identity_ambiguous'), 'fixture must exercise ambiguity');
             if (mode === 'bounded') {
                 assert.equal(value.indexed, seed.sourceRows);

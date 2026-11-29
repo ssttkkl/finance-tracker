@@ -40,7 +40,7 @@ internal fun runSourceReadDiagnostic() {
     val bankFields = mapOf("amount" to "-20.00", "currency" to "CNY", "occurred_at" to "2026-08-15T02:00:00Z",
         "record_type" to "consumption", "record_subtype" to "not_applicable")
     val proof = decodeStoredCashSourceCoverage(Json.parseToJsonElement(
-        """{"document_key":"${"d".repeat(64)}","page_total":2,"page_fingerprints":{"1":"${"e".repeat(64)}"}}"""))
+        """{"start":"2026-08-01T00:00:00Z","end":"2026-09-01T00:00:00Z","document_key":"${"d".repeat(64)}","page_total":2,"page_fingerprints":{"1":"${"e".repeat(64)}"}}"""))
     val regular = decodeStoredCashSourceCoverage(JsonNull)
     val files = listOf(
         ParsedImportFile("first", "a".repeat(64), "parsed", ParsedCashDocument("ccb_debit", "csv", "p",
@@ -89,9 +89,9 @@ internal fun runSourceReadDiagnostic() {
                     val fd = fs.openSync(path, "r+")
                     try {
                         val byte = buffer.alloc(1)
-                        fs.readSync(fd, byte, 0, 1, 11)
+                        fs.readSync(fd, byte, 0, 1, diskBytes - 1)
                         byte[0] = (byte[0] as Int) xor 1
-                        fs.writeSync(fd, byte, 0, 1, 11)
+                        fs.writeSync(fd, byte, 0, 1, diskBytes - 1)
                     } finally {
                         fs.closeSync(fd)
                     }
@@ -146,6 +146,9 @@ internal fun runSourceReadDiagnostic() {
             result?.plan?.rows?.groupingBy { it.action }?.eachCount()?.forEach { (action, count) -> put(action, count) }
         })
         put("reasons", JsonArray(result?.plan?.rows.orEmpty().map { JsonPrimitive(it.reason) }))
+        put("document_complete", result?.let { value ->
+            CashSourceDocuments.documentCompleteness(value.evidence).values.singleOrNull() == true
+        } ?: false)
         put("document_pages", JsonArray(result?.evidence.orEmpty().flatMap { it.coverage.pageFingerprints.keys }.map(::JsonPrimitive)))
         put("ordinals", JsonArray(result?.records.orEmpty().flatMap { record ->
             (record.fields["components"] as List<*>).map { JsonPrimitive((it as Map<*, *>)["ordinal"].toString()) }
