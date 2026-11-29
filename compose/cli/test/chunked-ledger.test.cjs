@@ -48,6 +48,7 @@ test('snapshot blocks authenticate order, replace only the ledger, and roll back
         peer.close();
         store = open();
         assert.throws(() => store.verifyLedgerSnapshot(slot, store.readLedgerManifest(slot)), /integrity/);
+        assert.throws(() => store.openLedgerSnapshotRanges(slot, store.readLedgerManifest(slot)), /integrity/);
         assert.throws(() => store.readLedgerSnapshot(slot, store.readLedgerManifest(slot)), /integrity/);
         assert.equal(store.read(slot + '.import.batch'), 'durable import');
         store.close(true);

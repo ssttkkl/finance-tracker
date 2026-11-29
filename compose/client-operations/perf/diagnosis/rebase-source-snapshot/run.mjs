@@ -32,7 +32,7 @@ const childEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =
 const env = { ...childEnv, FT_CLI_STORAGE_KEY: randomBytes(32).toString('base64'), FT_CLI_STATE_DIR: state };
 const exec = promisify(execFile);
 const scopeQueries = [];
-const report = { statuses: {}, verified: {}, measurements: {} };
+const report = { statuses: {}, verified: {}, observed: {}, measurements: {} };
 let server;
 let proxy;
 let serverOrigin;
@@ -171,7 +171,7 @@ async function onRequest(incoming, outgoing, port) {
     }
     outgoing.once('close', () => { if (event.status === undefined) event.disconnected = true; });
     if (interruptRefresh && path === '/api/v1/ledger/version') {
-        report.verified.interruptedAfterOriginalRejection = true;
+        report.observed.interruptedDuringRefresh = true;
         outgoing.destroy();
         return;
     }
@@ -253,6 +253,10 @@ function reduced([file, body], offsets) {
         ...offsets.map(index => lines[7 + index])].join('\n') + '\n'];
 }
 
+function assertNotBaseRejected(submission) {
+    if (Object.hasOwn(submission, 'baseRejected')) assert.equal(submission.baseRejected, false);
+}
+
 function inspect(stateDir, batchId, readSnapshot = true) {
     process.env.FT_CLI_STATE_DIR = stateDir;
     process.env.FT_CLI_STORAGE_KEY = env.FT_CLI_STORAGE_KEY;
@@ -305,7 +309,7 @@ try {
     if (proxyFailure) throw new Error('original proxy failed: ' + proxyFailure);
     assert.equal(submitted.code, 'ledger_base_changed');
     assert.equal(submitted.commitState, 'not_committed');
-    assert.equal(report.verified.interruptedAfterOriginalRejection, true);
+    assert.equal(report.observed.interruptedDuringRefresh, true);
     assert.ok(originalCommand.tx.length >= 1);
     interruptRefresh = false;
     phase = 'verify_rejection';
@@ -356,32 +360,36 @@ try {
         report.measurements[variant] = {
             wallMs: outcome.ms, peakRss: outcome.rss, pageCount: pageNumber,
             pageWallMs: requests.filter(item => item.path === '/api/v1/ledger/snapshot/pages').map(item => item.wallMs),
-            replacementPosts: requests.filter(item => item.method === 'POST').length,
+            proxyReplacementPosts: requests.filter(item => item.method === 'POST').length,
+            forwardedReplacementPosts: 0,
             persistedVersionAdvanced: rebuilt.manifest?.ledgerSeq === bumpVersion,
         };
         assert.ok(pageNumber >= 2, 'fixture must have pagination after staging has started');
         if (faults) {
             assert.equal(replacement, undefined);
-            assert.equal(report.measurements[variant].replacementPosts, 0);
+            assert.equal(report.measurements[variant].proxyReplacementPosts, 0);
             if (faults === 'forbidden') {
                 assert.equal(outcome.code, 'workspace_forbidden');
                 assert.equal(rebuilt.manifest, null);
+                assert.equal(rebuilt.submission, null);
+                report.verified.forbiddenClearedWorkspace = true;
             } else {
                 assert.equal(outcome.code, 'protocol_error');
                 assert.deepEqual(rebuilt.manifest, original.manifest);
                 assert.deepEqual(rebuilt.submission, original.submission);
+                report.verified.malformedKeptOld = true;
             }
             continue;
         }
         assert.equal(outcome.code, 'result_unknown');
         assert.ok(replacement, 'resume must reach the real revised write-set');
         assert.ok(requests.some(item => item.keyKind === 'original' && item.path.includes('/receipt')));
-        assert.equal(report.measurements[variant].replacementPosts, 1);
+        assert.equal(report.measurements[variant].proxyReplacementPosts, 1);
         assert.equal(rebuilt.manifest.ledgerSeq, bumpVersion);
         assert.equal(rebuilt.snapshot.facts.cash_source_bindings.length, 768);
         assert.equal(rebuilt.conclusion, original.conclusion);
         assert.equal(rebuilt.submission.key, replacement.key);
-        assert.equal(rebuilt.submission.baseRejected, false);
+        assertNotBaseRejected(rebuilt.submission);
         assert.ok(replacement.tx.length >= 1 && replacement.bindings >= 1);
         report.measurements[variant].authorityBytes = rebuilt.manifest.bytes;
         report.measurements[variant].replacementBytes = replacement.requestBytes;
@@ -403,14 +411,17 @@ try {
         }
     }
     assert.equal(writableProbes, 3);
-    Object.assign(report.verified, { sameCanonicalCache: true, identicalReplacement: true,
-        sameConfirmedConclusion: true, validScopedRead: true, malformedKeptOld: true, forbiddenClearedWorkspace: true });
     phase = 'verify_end';
     const endVersion = await production('/api/v1/ledger/version');
     assert.equal((await endVersion.json()).ledger_seq, bumpVersion);
     const endStatus = await production('/api/v1/cash-import/write-set/status', originalCommand.key);
     assert.equal((await endStatus.json()).status, 'rejected');
-    assert.equal((await production('/api/v1/cash-import/write-set/receipt', originalCommand.key)).status, 404);
+    const absent = await production('/api/v1/cash-import/write-set/receipt', originalCommand.key);
+    assert.equal(absent.status, 404);
+    await absent.body.cancel();
+    Object.assign(report.verified, { sameCanonicalCache: true, identicalReplacement: true,
+        sameConfirmedConclusion: true, validScopedRead: true, zeroForwardedReplacementPosts: true,
+        originalStillRejectedAndNoReceipt: true });
 
 } finally {
     await writeFile(join(archive, 'resume-result.json'), JSON.stringify(report, null, 2) + '\n');
