@@ -106,7 +106,8 @@ class ClientCashLedgerRefresh internal constructor(
     val workspace: String,
     val version: LedgerChangeVersionDto?,
     val readChanges: suspend (base: String, epoch: String) -> LedgerChangesDto?,
-    val fullRead: suspend (forceRemote: Boolean, resetVersionFloor: Boolean) -> ClientLedgerRead,
+    val fullRead: suspend (forceRemote: Boolean, resetVersionFloor: Boolean,
+        publish: suspend (ClientStoredSession, String?, ClientStoredLedger, String?) -> Boolean) -> ClientLedgerRead,
     val offlineRead: suspend () -> ClientLedgerRead,
 )
 
@@ -591,7 +592,6 @@ class ClientSessionOperations(
 
     suspend fun <T> withCashLedgerRefresh(
         expectedWorkspace: String?,
-        publish: (suspend (ClientStoredSession, String?, ClientStoredLedger, String?) -> Boolean)? = null,
         read: suspend (ClientCashLedgerRefresh) -> T,
     ): T {
         val scope = localImportWorkspace(expectedWorkspace)
@@ -621,9 +621,9 @@ class ClientSessionOperations(
                 requireCurrent(binding)
                 delta
             },
-            fullRead = { force, reset ->
+            fullRead = { force, reset, publish ->
                 ledger(readScope, null, 0L, force, reset,
-                    publish = publish?.let { save -> { session, generation, snapshot -> save(session, generation, snapshot, remote?.epoch) } },
+                    publish = { session, generation, snapshot -> publish(session, generation, snapshot, remote?.epoch) },
                     beforeSave = { received ->
                         if (remote?.epoch != null && (received.snapshot.ledgerSeq != remote.ledgerSeq || version() != remote))
                             throw ClientOperationFailure("read_snapshot_changed")
@@ -869,10 +869,16 @@ class ClientSessionOperations(
             return read()
         } catch (failure: ClientOperationFailure) {
             if (failure.status != 403 || failure.code != "workspace_forbidden") throw failure
+            requireCurrent(session)
             val fresh = try {
                 onlineSession(session)
             } catch (recheck: Exception) {
-                withContext(NonCancellable) { store.forgetWorkspace(session, workspace) }
+                if (recheck is ClientOperationFailure && recheck.code in setOf("session_changed", "local_state_unreadable")) throw recheck
+                withContext(NonCancellable) {
+                    val current = store.session()
+                    if (current?.token == session.token && current.session == session.session)
+                        store.forgetWorkspace(session, workspace)
+                }
                 if (recheck is ClientNetworkUnavailable) throw failure
                 throw recheck
             }

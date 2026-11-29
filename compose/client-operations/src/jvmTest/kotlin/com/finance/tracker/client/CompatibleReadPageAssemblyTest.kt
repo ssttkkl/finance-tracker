@@ -46,12 +46,14 @@ class CompatibleReadPageAssemblyTest {
             }
             val client = ClientSessionOperations(transport, cache, { it }, { "2026-11-27T01:00:00Z" })
             var publications = 0
-            suspend fun read() = client.withCashLedgerRefresh(workspace.id, publish = { session, generation, ledger, epoch ->
-                publications++
-                assertEquals("initial", epoch)
-                if (mode == "failed-publication") throw ClientOperationFailure("local_state_unreadable")
-                cache.saveLedger(session, generation, ledger)
-            }) { refresh -> refresh.fullRead(true, mode == "restored") }
+            suspend fun read() = client.withCashLedgerRefresh(workspace.id) { refresh ->
+                refresh.fullRead(true, mode == "restored") { session, generation, ledger, epoch ->
+                    publications++
+                    assertEquals("initial", epoch)
+                    if (mode == "failed-publication") throw ClientOperationFailure("local_state_unreadable")
+                    cache.saveLedger(session, generation, ledger)
+                }
+            }
             when (mode) {
                 "same-sequence-epoch-changed" -> {
                     assertEquals("read_snapshot_changed", assertFailsWith<ClientOperationFailure> { read() }.code)

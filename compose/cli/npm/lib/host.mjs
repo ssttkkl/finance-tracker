@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { writeHeapSnapshot } from 'node:v8';
 
 export function serverOrigin(value) {
@@ -567,6 +568,19 @@ export function openStore(origin, createKey) {
             },
             releaseImportRead() { database.exec('COMMIT'); },
             resumeImportWrite() { database.exec('BEGIN IMMEDIATE'); },
+            async resumeLedgerReadWaitingForLock() {
+                for (;;) {
+                    try {
+                        database.exec('BEGIN IMMEDIATE');
+                        return;
+                    } catch (error) {
+                        const code = error.errcode & 0xff;
+                        if (error.code !== 'ERR_SQLITE_ERROR' || (code !== 5 && code !== 6)) throw error;
+                        traceCashPhase('ledger_denial_lock_busy', code);
+                    }
+                    await delay(25);
+                }
+            },
             workspaceSlot(token, email, workspace) {
                 return createHmac('sha256', key).update(JSON.stringify([server, token, email, workspace])).digest('hex');
             },

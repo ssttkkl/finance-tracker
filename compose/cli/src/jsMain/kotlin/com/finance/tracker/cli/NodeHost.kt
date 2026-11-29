@@ -147,6 +147,7 @@ internal suspend fun <T> withMaintenance(server: String?, action: suspend (Clien
 private suspend fun <T> withHost(
     server: String?,
     createKey: Boolean,
+    releaseDuringRequests: Boolean = false,
     action: suspend (ClientSessionOperations, NodeSessionStore) -> T,
 ): T {
     val origin = requireServerOrigin(server)
@@ -158,7 +159,11 @@ private suspend fun <T> withHost(
     (database.error as String?)?.let { throw ClientOperationFailure(it) }
 
     val store = NodeSessionStore(database)
-    val operations = ClientSessionOperations(nodeTransport(origin), store, ::encodeUrlComponent, { Date().toISOString() })
+    val transport = nodeTransport(origin)
+    val http = if (releaseDuringRequests) ClientHttp { request ->
+        store.withoutLedgerWriteLock(request.path == "/api/v1/auth/session") { transport.request(request) }
+    } else transport
+    val operations = ClientSessionOperations(http, store, ::encodeUrlComponent, { Date().toISOString() })
     var committed = false
     try {
         return action(operations, store).also { committed = true }
@@ -180,10 +185,10 @@ internal data class CashListRead(
 
 internal suspend fun defaultCashPage(
     server: String?, expectedWorkspace: String?, limit: Int,
-): CashListRead = withHost(server, false) { operations, store ->
+): CashListRead = withHost(server, false, releaseDuringRequests = true) { operations, store ->
     val bounds = nodeCalendar.bounds(null, null, null)
     val input = normalizeLocalCashLedgerQueryInput(CashFiltersDto(), bounds.timeZoneId) { _, _, _ -> bounds }
-    operations.withCashLedgerRefresh(expectedWorkspace, store::publishCashLedger) { refresh ->
+    operations.withCashLedgerRefresh(expectedWorkspace) { refresh ->
         store.defaultLedgerPage(refresh, input, limit)
     }
 }
@@ -413,6 +418,20 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     private fun sameState(first: ClientStoredSession?, second: ClientStoredSession?): Boolean =
         first?.token == second?.token && first?.session == second?.session
 
+    suspend fun withoutLedgerWriteLock(sessionCheck: Boolean, request: suspend () -> ClientHttpResponse): ClientHttpResponse {
+        observedLedger = null
+        readLocalState { database.releaseImportRead() }
+        var denied = false
+        try {
+            return request().also { denied = it.status == 401 || it.status == 403 }
+        } finally {
+            readLocalState {
+                if (sessionCheck || denied) database.resumeLedgerReadWaitingForLock().unsafeCast<Promise<Unit>>().await()
+                else database.resumeImportWrite()
+            }
+        }
+    }
+
     private fun ledgerStamp(slot: String): String? =
         (database.stateStamp("$slot.snapshot.manifest", true) as String?) ?: stateStamp(slot)
 
@@ -441,6 +460,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val binding = session() ?: throw ClientOperationFailure("session_changed")
         val workspace = refresh.workspace
         val slot = slot(binding, workspace)
+        val stamp = readLocalState { ledgerStamp(slot) }
         val manifest = ledgerManifest(slot, workspace)
         val remote = refresh.version
         val remoteEpoch = remote?.epoch
@@ -465,6 +485,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             if (patch != null) {
                 validateLedgerChanges(workspace, base, remote, patch)
                 if (patch.epoch == remoteEpoch && patch.rulesVersion == CASH_RULES_VERSION && patch.changes != null) {
+                    if (stamp != readLocalState { ledgerStamp(slot) }) throw ClientOperationFailure("read_snapshot_changed")
                     val next = applySectionChanges(binding, slot, manifest, patch)
                     return withPublishedLedger { firstFromSections(slot, next, input, limit, offline = false) }
                 }
@@ -472,7 +493,9 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         }
         val forceRemote = !validEpoch || remoteEpoch != null && manifest?.rules != CASH_RULES_VERSION
         val resetVersionFloor = remoteEpoch != null && !validEpoch
-        val current = refresh.fullRead(forceRemote, resetVersionFloor)
+        val current = refresh.fullRead(forceRemote, resetVersionFloor) { session, generation, ledger, epoch ->
+            publishCashLedger(session, generation, ledger, epoch, stamp)
+        }
         return withPublishedLedger { firstFromFull(current, input, limit) }
     }
 
@@ -482,21 +505,27 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             throw failure
         }
 
-    suspend fun publishCashLedger(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger, epoch: String?): Boolean {
+    private suspend fun publishCashLedger(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger,
+        epoch: String?, expectedStamp: String?): Boolean {
         val snapshot = ledger.snapshot
-        if (epoch == null || snapshot.rulesVersion != CASH_RULES_VERSION) return saveLedger(binding, generation, ledger)
         if (!sameState(binding, session())) return false
         val slot = slot(binding, snapshot.workspaceId)
+        if (readLocalState { ledgerStamp(slot) } != expectedStamp) return false
         val previous = ledgerManifest(slot, snapshot.workspaceId)
         val legacyStamp = if (previous == null) {
-            val before = readLocalState { stateStamp(slot) }
-            val old = ledgerState(binding, snapshot.workspaceId)
-            if (old.generation != generation || before != readLocalState { stateStamp(slot) }) return false
-            if (before != null && old.ledger == null) return saveLedger(binding, generation, ledger)
-            before
+            val old = read<ClientLedgerState>(slot) ?: ClientLedgerState()
+            if (old.generation != generation) return false
+            if (old.ledger?.snapshot?.workspaceId?.let { it != snapshot.workspaceId } == true)
+                throw ClientOperationFailure("local_state_unreadable")
+            if (expectedStamp != null && old.ledger == null) return saveLedger(binding, generation, ledger)
+            expectedStamp
         } else {
             if (previous.generation != generation) return false
             null
+        }
+        if (epoch == null || snapshot.rulesVersion != CASH_RULES_VERSION) {
+            if (previous != null) readLocalState { database.verifyLedgerSnapshot(slot, previous) }
+            return saveLedger(binding, generation, ledger)
         }
         val meta = sectionMetadata(snapshot.workspaceId, snapshot.ledgerSeq, snapshot.rulesVersion,
             snapshot.facts.categoryDirectoryRevision, ledger.syncedAt, epoch)

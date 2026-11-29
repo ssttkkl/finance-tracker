@@ -12,6 +12,8 @@ import { DatabaseSync } from 'node:sqlite';
 
 const installed = resolve(process.argv[2]);
 const output = resolve(process.argv[3]);
+const permissionRecheck = process.argv[4] === '--permission-recheck';
+const previousInstall = process.argv[4] && !permissionRecheck ? resolve(process.argv[4]) : null;
 const root = mkdtempSync(join(tmpdir(), 'ft-verified-ledger-change-'));
 const cli = join(installed, 'node_modules/.bin/ft');
 const { openStore } = await import(pathToFileURL(join(installed, 'node_modules/finance-tracker-cli/lib/host.mjs')));
@@ -71,17 +73,27 @@ async function start(label, database) {
         if (context.network.offline) { incoming.socket.destroy(); return; }
         const route = routes.get(new URL(incoming.url,origin).pathname) ?? 'other';
         const started = performance.now();
-        const forwarded = request(new URL(incoming.url,origin),{method:incoming.method,headers:incoming.headers}, response=>{
+        const forward = paused => request(new URL(incoming.url,origin),{method:incoming.method,headers:incoming.headers}, response=>{
             outgoing.writeHead(response.statusCode,response.headers);
             let bytes=0;
             response.on('data',chunk=>{ bytes+=chunk.length; });
             response.on('end',()=>{
                 context.network.observations.push({route,status:response.statusCode,wireBytes:bytes,readThroughMs:performance.now()-started});
+                paused?.finish(response.statusCode);
             });
             response.pipe(outgoing);
         });
-        forwarded.on('error',()=>outgoing.destroy());
-        incoming.pipe(forwarded);
+        const pipe = paused => {
+            const forwarded = forward(paused);
+            forwarded.on('error',()=>outgoing.destroy());
+            incoming.pipe(forwarded);
+        };
+        const paused = context.network.paused;
+        if (paused?.route === route) {
+            context.network.paused = null;
+            paused.arrive();
+            void paused.resume.then(() => pipe(paused));
+        } else pipe();
     });
     proxy.listen(0,'127.0.0.1');
     await once(proxy,'listening');
@@ -90,13 +102,14 @@ async function start(label, database) {
     return context;
 }
 let sampleNumber=0;
-async function run(ctx,args,label,input,allowed=null) {
+async function run(ctx,args,label,input,allowed=null,trace=null) {
     ctx.network.observations.length=0;
     const measurementFile = join(ctx.work,'time-'+sampleNumber++);
     const started = performance.now();
     const env = {...process.env,FT_CLI_SERVER:ctx.server,FT_CLI_STATE_DIR:ctx.state,FT_CLI_STORAGE_KEY:key};
+    if (trace !== null) env.FT_DIAGNOSTIC_CASH_PHASES = trace;
     const result = await new Promise((resolve,reject)=>{
-        const child=execFile('/usr/bin/time',['-f','%M','-o',measurementFile,cli,...args,'--json'],
+        const child=execFile('/usr/bin/time',['-f','%M','-o',measurementFile,ctx.cli ?? cli,...args,'--json'],
             {env,timeout:20000,maxBuffer:2*1024*1024},(error,stdout)=>{
                 let value;
                 try { value=JSON.parse(stdout); } catch { reject(new Error(label+':nonjson_output')); return; }
@@ -122,6 +135,25 @@ function state(ctx,reader) {
         return reader(store,slot);
     } finally { store.close(false); }
 }
+
+function copyCache(ctx, label) {
+    const home = mkdtempSync(join(ctx.work,label+'-'));
+    copyFileSync(join(ctx.state,'client.sqlite'),join(home,'client.sqlite'));
+    return {...ctx,state:home};
+}
+
+function pauseRequest(ctx, route) {
+    let arrive, finish, release;
+    const arrived = new Promise(resolve => { arrive = resolve; });
+    const finished = new Promise(resolve => { finish = resolve; });
+    const resume = new Promise(resolve => { release = resolve; });
+    ctx.network.paused = { route, arrive, finish, resume };
+    return {arrived,finished,release, close() { ctx.network.paused=null; release(); }};
+}
+
+function timeout(ms, value) { return sleep(ms, value, {ref:false}); }
+
+function heldStatus(pause) { return Promise.race([pause.finished, timeout(5000, null)]); }
 function cacheMetrics(ctx) {
     return state(ctx,(store,slot)=>{
         const manifest=store.readLedgerManifest(slot);
@@ -284,7 +316,181 @@ async function restoredVersionAndRevocation(ctx) {
     save();
 }
 
-try {
+async function concurrentRefresh(ctx, expectBlocked) {
+    const label = expectBlocked ? 'previous-network-lock' : 'released-network-lock';
+    const old = cacheMetrics(ctx);
+    const pause = pauseRequest(ctx,'changes');
+    let peer;
+    const first = run(ctx, defaultArgs, label+'-delayed', undefined, 'read_snapshot_changed');
+    const started = performance.now();
+    try {
+        const atPatch = await Promise.race([pause.arrived.then(()=>true), first.then(()=>false), timeout(5000,false)]);
+        fail(atPatch,label+':did_not_reach_changes');
+        const pausedUntil = performance.now();
+        peer = run(ctx, defaultArgs, label+'-peer');
+        const completed = await Promise.race([peer, timeout(6000,null)]);
+        const peerWaitMs = performance.now()-pausedUntil;
+        fail((completed===null)===expectBlocked,label+':unexpected_peer_lock_result');
+        if (completed) fail(BigInt(completed.result.ledger_seq)>BigInt(old.seq),label+':peer_did_not_advance');
+        pause.release();
+        const delayed = await first;
+        const winner = await peer;
+        if (!expectBlocked) fail(delayed.result.error?.code==='read_snapshot_changed',label+':stale_writer_not_rejected');
+        else fail(delayed.result.ledger_seq===winner.result.ledger_seq,label+':prior_version_not_published');
+        const authority = cacheMetrics(ctx);
+        fail(authority.seq===winner.result.ledger_seq,label+':authority_mismatch');
+        await verifyOffline(ctx,label+'-offline',winner.result);
+        data.cases.push({label,peerWaitMs,ms:performance.now()-started,peerCompletedDuringWait:completed!==null,
+            delayedError:delayed.result.error?.code??null,authority:authority.canonicalSnapshot});
+        save();
+        return {page:winner.result.page,authority:authority.canonicalSnapshot};
+    } finally {
+        pause.close();
+        await first.catch(()=>{});
+        await peer?.catch(()=>{});
+    }
+}
+
+async function delayAuthorization(ctx, route, label, allowed, beforeResponse) {
+    const pause = pauseRequest(ctx,route);
+    const trace = join(ctx.work,label+'.phases');
+    const pending = run(ctx, defaultArgs, label, undefined, allowed, trace);
+    try {
+        const arrived = await Promise.race([pause.arrived.then(()=>true), pending.then(()=>false), timeout(5000,false)]);
+        fail(arrived,label+':missing_held_request');
+        const details = await beforeResponse(pause, trace);
+        const {result,sample} = await pending;
+        fail(result.error?.code===allowed,label+':wrong_failure');
+        return {...sample,...details,retryCodes:observedLockRetries(trace),errorCode:result.error.code};
+    } finally {
+        pause.close();
+        await pending.catch(()=>{});
+    }
+}
+
+function observedLockRetries(trace) {
+    if (!existsSync(trace)) return [];
+    return readFileSync(trace,'utf8').split('\n').filter(line=>line.endsWith('}'))
+        .map(line=>JSON.parse(line)).filter(row=>row.phase==='ledger_denial_lock_busy').map(row=>row.count);
+}
+
+async function verifyAuthorizationRecheck() {
+    const ctx=await start('journal','ft_ledger_gateway_test');
+    await prepare(ctx);
+    await refresh(ctx,'initial',false);
+    await run(ctx,['workspace','create','--name','Synthetic replacement workspace'],'create-replacement-workspace');
+    await run(ctx,['workspace','use',ctx.workspace],'select-original-workspace');
+    await ordinaryWrite(ctx,'add');
+    const revoke=copyCache(ctx,'recheck-revoker');
+    const report=await delayAuthorization(ctx,'changes','permission-recheck-while-busy','workspace_forbidden',async (primary,trace)=>{
+        await run(revoke,['workspace','delete','--workspace',ctx.workspace,'--confirm-name','Synthetic ledger change'],'revoke-original-workspace');
+        const recheck=pauseRequest(ctx,'session');
+        try {
+            primary.release();
+            fail(await heldStatus(primary)===403,'permission-recheck:missing_403');
+            fail(await Promise.race([recheck.arrived.then(()=>true),timeout(5000,false)]),'permission-recheck:missing_session_recheck');
+            const holder=new DatabaseSync(join(ctx.state,'client.sqlite'));
+            try {
+                holder.exec('BEGIN IMMEDIATE');
+                recheck.release();
+                fail(await heldStatus(recheck)===200,'permission-recheck:missing_200');
+                const locked=performance.now();
+                while (observedLockRetries(trace).length===0 && performance.now()-locked<13500) await sleep(25);
+                fail(observedLockRetries(trace).some(code=>code===5||code===6),'permission-recheck:missing_sqlite_busy');
+                return {initialStatus:403,recheckStatus:200,heldAfterRecheckMs:performance.now()-locked};
+            } finally { holder.close(); }
+        } finally { recheck.close(); }
+    });
+    state(ctx,(store,slot)=>fail(store.readLedgerManifest(slot)===null,'permission-recheck:kept_revoked_ledger'));
+    ctx.network.offline=true;
+    try {
+        const offline=await run(ctx,[...defaultArgs,'--workspace',ctx.workspace],'offline-after-recheck',undefined,'workspace_conflict');
+        fail(offline.result.error?.code==='workspace_conflict','permission-recheck:exposed_revoked_ledger');
+    } finally { ctx.network.offline=false; }
+    data.cases.push({...report,revokedAuthorityCleared:true,offlineDenied:true});
+    save();
+}
+
+async function verifyAuthorizationDuringRefresh(ctx) {
+    const workspace = await run(ctx,['workspace','create','--name','Synthetic second workspace'],'create-second-workspace');
+    const second = workspace.result.active_workspace_id;
+    await run(ctx,['workspace','use',ctx.workspace],'select-first-workspace');
+    const original = cacheMetrics(ctx);
+    state(ctx,(store,slot)=>{
+        store.write(slot+'.import.pending-probe','synthetic pending import');
+        store.checkpoint();
+    });
+    await ordinaryWrite(ctx,'add');
+    const switched = await delayAuthorization(ctx,'changes','late-workspace-forbidden','session_changed',async pause=>{
+        const {result} = await run(ctx,['workspace','use',second],'concurrent-switch-workspace');
+        fail(result.active_workspace_id===second,'switch_did_not_commit');
+        pause.release();
+        fail(await heldStatus(pause)===403,'workspace_switch_was_not_real_403');
+        return {httpStatus:403};
+    });
+    fail(cacheMetrics(ctx).canonicalSnapshot===original.canonicalSnapshot,'workspace_switch_dropped_old_ledger');
+    state(ctx,(store,slot)=>fail(store.read(slot+'.import.pending-probe')==='synthetic pending import','workspace_switch_dropped_pending_import'));
+    data.cases.push({...switched,previousWorkspacePreserved:true,pendingImportPreserved:true});
+    save();
+    await run(ctx,['workspace','use',ctx.workspace],'return-to-first-workspace');
+
+    const fresh = copyCache(ctx,'relogin');
+    await run(fresh,['auth','login','--email','synthetic-journal@example.invalid','--password-stdin'],'second-session',syntheticPassword);
+    await run(fresh,['workspace','use',ctx.workspace],'select-for-late-401');
+    const signedOut = copyCache(fresh,'logout');
+    const newEmail = 'synthetic-isolated@example.invalid';
+    const unauthorized = await delayAuthorization(fresh,'version','late-authentication-required','authentication_required',async pause=>{
+        await run(fresh,['auth','register','--email',newEmail,'--password-stdin'],'concurrent-new-identity',syntheticPassword);
+        await run(signedOut,['auth','logout'],'invalidate-previous-session');
+        pause.release();
+        fail(await heldStatus(pause)===401,'logout_was_not_real_401');
+        return {httpStatus:401};
+    });
+    const signedIn = await run(fresh,['auth','status'],'verify-replacement-identity');
+    fail(signedIn.result.user.email===newEmail,'late_401_cleared_new_identity');
+    data.cases.push({...unauthorized,replacementIdentityPreserved:true});
+    save();
+
+    const revoke = copyCache(ctx,'revoker');
+    const revoked = await delayAuthorization(ctx,'changes','revocation-after-sqlite-timeout','workspace_forbidden',async pause=>{
+        await run(revoke,['workspace','delete','--workspace',ctx.workspace,'--confirm-name','Synthetic ledger change'],'revoke-original-workspace');
+        const holder = new DatabaseSync(join(ctx.state,'client.sqlite'));
+        try {
+            holder.exec('BEGIN IMMEDIATE');
+            pause.release();
+            fail(await heldStatus(pause)===403,'revocation_was_not_real_403');
+            const locked = performance.now();
+            await sleep(10500);
+            return {httpStatus:403,heldAfterResponseMs:performance.now()-locked};
+        } finally { holder.close(); }
+    });
+    fail(revoked.retryCodes.some(code=>code===5||code===6),'revocation_never_hit_sqlite_timeout');
+    state(ctx,(store,slot)=>{
+        fail(store.readLedgerManifest(slot)===null,'busy_retry_kept_revoked_ledger');
+        fail(store.read(slot+'.import.pending-probe')===null,'busy_retry_kept_revoked_pending_import');
+    });
+    ctx.network.offline=true;
+    try {
+        const offline=await run(ctx,[...defaultArgs,'--workspace',ctx.workspace],'offline-after-busy-revocation',undefined,'workspace_conflict');
+        fail(offline.result.error?.code==='workspace_conflict','revoked_ledger_exposed_offline');
+        data.cases.push({...revoked,revokedAuthorityCleared:true,offlineDenied:true});
+        save();
+    } finally { ctx.network.offline=false; }
+}
+
+async function verifyConcurrentRefresh() {
+    const journal=await start('journal','ft_ledger_gateway_test');
+    await prepare(journal);
+    await refresh(journal,'initial',false);
+    const previous = {...copyCache(journal,'previous'),cli:join(previousInstall,'node_modules/.bin/ft')};
+    await ordinaryWrite(journal,'add');
+    const old = await concurrentRefresh(previous,true);
+    const current = await concurrentRefresh(journal,false);
+    fail(old.authority===current.authority && JSON.stringify(old.page)===JSON.stringify(current.page),'concurrent_oracle_mismatch');
+    await verifyAuthorizationDuringRefresh(journal);
+}
+
+async function verifyWriteRefreshes() {
     const base=await start('base','ft_ledger_gateway_base_test');
     const journal=await start('journal','ft_ledger_gateway_test');
     for (const ctx of [base,journal]) { await prepare(ctx); await refresh(ctx,'initial',false); }
@@ -301,6 +507,20 @@ try {
     await refresh(journal,'full-after-unsupported-write',false);
     data.journalAllocated = {afterOrdinaryWrites:beforeUnknown,afterUnknown:usage(journal)};
     await restoredVersionAndRevocation(journal);
+}
+
+try {
+    if (permissionRecheck) {
+        data.backend = 'One sealed Ktor installDist and one PostgreSQL 56 workspace';
+        data.sample = 'One installed ft, real 403 and delayed authentication recheck with observed SQLite contention';
+        await verifyAuthorizationRecheck();
+    } else if (previousInstall) {
+        data.backend = 'One sealed Ktor installDist and one PostgreSQL 56 workspace';
+        data.sample = 'One identical synthetic posted ledger; previous and current installed packages, delayed real GET and access races';
+        await verifyConcurrentRefresh();
+    } else {
+        await verifyWriteRefreshes();
+    }
     data.complete=true;
     save();
 } catch (error) {

@@ -1809,7 +1809,7 @@
       ]
     },
     {
-      "signature": "ClientSessionOperations.withCashLedgerRefresh|withCashLedgerRefresh(kotlin.String?;kotlin.coroutines.SuspendFunction4<com.finance.tracker.client.ClientStoredSession,kotlin.String?,com.finance.tracker.client.ClientStoredLedger,kotlin.String?,kotlin.Boolean>?;kotlin.coroutines.SuspendFunction1<com.finance.tracker.client.ClientCashLedgerRefresh,0:0>){0§<kotlin.Any?>}",
+      "signature": "ClientSessionOperations.withCashLedgerRefresh|withCashLedgerRefresh(kotlin.String?;kotlin.coroutines.SuspendFunction1<com.finance.tracker.client.ClientCashLedgerRefresh,0:0>){0§<kotlin.Any?>}",
       "scenarios": [
         "large.cash-first",
         "large.cash-online",

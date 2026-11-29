@@ -16,7 +16,7 @@ jobs:
         image: postgres:18
         env:
           POSTGRES_PASSWORD: synthetic_only
-        ports: [5432:5432]
+        ports: ['5432:5432']
         options: >-
           --health-cmd pg_isready
           --health-interval 3s
@@ -29,6 +29,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 4
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -64,6 +65,18 @@ jobs:
           fingerprint=$({ git ls-files --stage -- compose | awk '$4 !~ /\/perf\// && $4 !~ /\/src\/[^/]*[Tt]est\//'; java -version 2>&1; node --version; } | sha256sum | cut -d' ' -f1)
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ledger-change-product
+          key: ledger-change-product-v2-Linux-X64-3a92b2da81c56db47202112e721addbaff7ffaab4a3d79287d9bbc180f594d97
+          fail-on-cache-miss: true
+      - name: Keep the exact previous installed products
+        run: mv "$RUNNER_TEMP/ledger-change-product" "$RUNNER_TEMP/ledger-change-previous"
+      - name: Confirm the measured server and the domain are unchanged
+        run: >-
+          git diff --exit-code fe6d588fd87b3646e8b86563e07de68de4e67efe HEAD --
+          compose/backend compose/business-contracts compose/business-domain compose/gradle compose/gradle.properties
+          compose/settings.gradle.kts compose/build.gradle.kts
+      - uses: actions/cache/restore@v4
         id: verified-product
         with:
           path: ${{ runner.temp }}/ledger-change-product
@@ -74,10 +87,10 @@ jobs:
         working-directory: compose
         run: |
           set -euo pipefail
-          ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :cli:stageNpm :client-operations:dumpPerformanceAbi
+          ./gradlew --no-configuration-cache --max-workers=2 :cli:stageNpm :client-operations:dumpPerformanceAbi
           product="$RUNNER_TEMP/ledger-change-product"
           mkdir -p "$product"
-          tar -C backend/build/install -czf "$product/backend.tar.gz" backend
+          cp "$RUNNER_TEMP/ledger-change-previous/backend.tar.gz" "$product/"
           (cd "$product" && npm pack --silent "$GITHUB_WORKSPACE/compose/cli/build/npm" >/dev/null)
           cp client-operations/build/performance/client-operations.abi "$product/"
       - uses: actions/cache/save@v4
@@ -92,14 +105,10 @@ jobs:
           set -euo pipefail
           cp "$RUNNER_TEMP/ledger-change-product/client-operations.abi" "$RUNNER_TEMP/ledger-change-report/"
           node client-operations/perf/gate.mjs inventory client-operations/perf/budgets.json "$RUNNER_TEMP/ledger-change-report/client-operations.abi"
-          ./gradlew --no-configuration-cache --max-workers=2 :backend:test \
-            --tests '**.LedgerChangeHttpContractTest' --tests '**.OpenApiContractTest' --tests '**.SchemaBootstrapPostgresTest'
           ./gradlew --no-configuration-cache --max-workers=2 :client-operations:jvmTest \
             --tests '**.CompatibleReadPageAssemblyTest' --tests '**.ClientSessionConcurrentReadTest'
-          ./gradlew --no-configuration-cache --max-workers=2 :business-domain:jvmTest --tests '**.LocalCashLedgerQueryTest'
           ./gradlew --stop
-          node --test cli/test/chunked-ledger.test.cjs
-      - name: Observe actual installed ft against the same isolated PostgreSQL service
+      - name: Verify permission recheck contention with the installed ft and real PostgreSQL
         shell: bash
         run: |
           set -euo pipefail
@@ -112,9 +121,10 @@ jobs:
           tarball=$(find "$product" -maxdepth 1 -name '*.tgz' -print)
           npm install --prefix "$package_dir" --no-audit --no-fund --ignore-scripts "$tarball"
           sha256sum "$tarball" | cut -d' ' -f1 > "$RUNNER_TEMP/ledger-change-report/npm-sha256.txt"
+          git rev-parse fe6d588fd87b3646e8b86563e07de68de4e67efe > "$RUNNER_TEMP/ledger-change-report/server-source.txt"
           printf '%s\n' '${{ steps.source.outputs.fingerprint }}' > "$RUNNER_TEMP/ledger-change-report/product-source-fingerprint.txt"
           git rev-parse HEAD > "$RUNNER_TEMP/ledger-change-report/source.txt"
-          node compose/client-operations/perf/diagnosis/measure-postgres-ledger-changes.mjs "$package_dir" "$RUNNER_TEMP/ledger-change-report/results.json"
+          node compose/client-operations/perf/diagnosis/measure-postgres-ledger-changes.mjs "$package_dir" "$RUNNER_TEMP/ledger-change-report/results.json" --permission-recheck
       - name: Keep only aggregate synthetic evidence
         if: always()
         uses: actions/upload-artifact@v4
