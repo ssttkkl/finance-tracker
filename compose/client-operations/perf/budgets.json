@@ -1447,6 +1447,16 @@
       ]
     },
     {
+      "signature": "ClientCashImportCancelLedgerProof.authenticatedCancelLedger|authenticatedCancelLedger(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Diagnostic host proof for the ordinary import cancellation"
+    },
+    {
+      "signature": "ClientCashImportCancelLedgerProof.rememberCancelLedger|rememberCancelLedger(com.finance.tracker.client.ClientLedgerRead){}",
+      "disposition": "spi",
+      "reason": "Diagnostic publication after the ordinary full ledger read"
+    },
+    {
       "signature": "ClientCashImportStore.finishReviewWorkspace|finishReviewWorkspace(){}",
       "disposition": "spi",
       "reason": "Host transaction fence exercised by the installed CLI review"

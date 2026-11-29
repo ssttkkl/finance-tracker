@@ -195,6 +195,7 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         remove.run(server, slot);
         remove.run(server, slot + '.snapshot.first');
         remove.run(server, slot + '.snapshot.position-first');
+        remove.run(server, slot + '.snapshot.import-cancel');
     }
 
     function validBlocks(d) {

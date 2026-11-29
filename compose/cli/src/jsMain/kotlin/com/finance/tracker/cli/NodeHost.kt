@@ -10,6 +10,7 @@ import com.finance.tracker.client.ClientCashImportOperations
 import com.finance.tracker.client.ClientCashImportReviewedCommand
 import com.finance.tracker.client.ClientCashImportStore
 import com.finance.tracker.client.ClientCashImportDisplayPublication
+import com.finance.tracker.client.ClientCashImportCancelLedgerProof
 import com.finance.tracker.client.ClientCashImportDisplayStore
 import com.finance.tracker.client.CashImportReviewView
 import com.finance.tracker.client.ClientImportAccountOperations
@@ -297,7 +298,7 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
     }
 private const val largeImportRequestLength = 1024 * 1024
 
-private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
+private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientCashImportCancelLedgerProof {
     private var observedLedger: ObservedLedger? = null
     private var observedBatch: ObservedBatch? = null
     private var savedArchive: Pair<String, String>? = null
@@ -726,6 +727,58 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             first.copy(page = first.page.copy(monthPositions = emptyList())))
         database.writeDiagnosticCashBlock("$slot.snapshot.first", Json.encodeToString(cached), null, true)
     }
+
+    @Serializable
+    private data class StoredCancelLedgerProof(
+        val decoder: Int,
+        val generation: String,
+        val stamp: String,
+        val digest: String,
+        val version: String,
+        val rules: String,
+        val syncedAt: String,
+    )
+
+    override fun authenticatedCancelLedger(session: ClientStoredSession, workspaceId: String):
+        Pair<ClientLedgerCacheVersion, (Boolean) -> Unit>? {
+        if (process.env.FT_DIAGNOSTIC_IMPORT_CANCEL_LEDGER_PROOF != "1") return null
+        val slot = slot(session, workspaceId)
+        val manifest = ledgerManifest(slot, workspaceId) ?: return null
+        if (manifest.format != 1) return null
+        val stamp = checkNotNull(readLocalState { ledgerStamp(slot) })
+        val expected = cancelLedgerProof(manifest, stamp)
+        val cached = try { read<StoredCancelLedgerProof>("$slot.snapshot.import-cancel") }
+        catch (_: ClientOperationFailure) { null }
+        if (cached != expected) return null
+        readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
+        return ClientLedgerCacheVersion(expected.generation, expected.version) to {
+            if (stamp != readLocalState { ledgerStamp(slot) }) throw ClientOperationFailure("read_snapshot_changed")
+            traceCashPhase("import_cancel_ledger_proof_hit")
+        }
+    }
+
+    override fun rememberCancelLedger(ledger: ClientLedgerRead) {
+        if (process.env.FT_DIAGNOSTIC_IMPORT_CANCEL_LEDGER_PROOF != "1" || ledger.offline) return
+        val snapshot = ledger.ledger.snapshot
+        val slot = slot(ledger.binding, snapshot.workspaceId)
+        val observed = observedLedger ?: return
+        if (observed.slot != slot || observed.ledger?.deref() !== ledger.ledger ||
+            observed.stamp != readLocalState { ledgerStamp(slot) }) return
+        val manifest = ledgerManifest(slot, snapshot.workspaceId) ?: return
+        if (manifest.format != 1 || manifest.generation != observed.generation ||
+            manifest.ledgerSeq != snapshot.ledgerSeq || manifest.rules != snapshot.rulesVersion ||
+            manifest.syncedAt != ledger.ledger.syncedAt) return
+        val proofSlot = "$slot.snapshot.import-cancel"
+        val before = readLocalState { stateStamp(proofSlot) }
+        val proof = Json.encodeToString(cancelLedgerProof(manifest, observed.stamp))
+        database.writeCashPositionPage(proofSlot, proof)
+        if (before != readLocalState { stateStamp(proofSlot) }) traceCashPhase("import_cancel_ledger_proof_written")
+    }
+
+    private fun cancelLedgerProof(manifest: dynamic, stamp: String) = StoredCancelLedgerProof(
+        1, manifest.generation as String, stamp, manifest.digest as String,
+        manifest.ledgerSeq as String, manifest.rules as String, manifest.syncedAt as String,
+    )
 
     override suspend fun ledgerState(session: ClientStoredSession, workspaceId: String): ClientLedgerState {
         val key = slot(session, workspaceId)

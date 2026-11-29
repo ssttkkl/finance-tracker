@@ -86,6 +86,11 @@ interface ClientCashImportStore {
     suspend fun checkpoint()
 }
 
+interface ClientCashImportCancelLedgerProof {
+    fun authenticatedCancelLedger(session: ClientStoredSession, workspaceId: String): Pair<ClientLedgerCacheVersion, (Boolean) -> Unit>?
+    fun rememberCancelLedger(ledger: ClientLedgerRead)
+}
+
 interface ClientCashImportDisplayStore {
     fun observeReviewLedgerVersion(session: ClientStoredSession, workspaceId: String, remoteLedgerSeq: String?): Long?
 
@@ -284,15 +289,32 @@ class ClientCashImportOperations(
         return EditableImportBatch(ledger, batch)
     }
 
-    suspend fun cancel(workspaceId: String?, batchId: String, revision: Long) =
-        cancel(editable(workspaceId, batchId, revision))
+    suspend fun cancel(workspaceId: String?, batchId: String, revision: Long) {
+        val proof = store as? ClientCashImportCancelLedgerProof
+        if (proof == null) return cancel(editable(workspaceId, batchId, revision))
+        val scope = session.withAuthenticatedCachedLedger(workspaceId, { binding, workspace ->
+            proof.authenticatedCancelLedger(binding, workspace)?.let { (version, check) ->
+                version to { offline: Boolean ->
+                    check(offline)
+                    ClientImportWorkspace(binding, workspace, offline)
+                }
+            }
+        }) { ledger ->
+            proof.rememberCancelLedger(ledger)
+            ledger.importWorkspace
+        }
+        val batch = batch(scope.binding, scope.id, batchId)
+        requireEditable(batch, revision)
+        cancel(scope.binding, scope.id, batch)
+    }
 
-    internal suspend fun cancel(editable: EditableImportBatch) {
-        val binding = editable.ledger.binding
-        val batch = editable.batch
+    internal suspend fun cancel(editable: EditableImportBatch) =
+        cancel(editable.ledger.binding, editable.workspaceId, editable.batch)
+
+    private suspend fun cancel(binding: ClientStoredSession, workspace: String, batch: ClientCashImportBatch) {
         session.requireCurrent(binding)
         cancelPreparedCashImport(batch.submission != null, batch.result != null) {
-            if (!store.compareAndDelete(binding, editable.workspaceId, batch))
+            if (!store.compareAndDelete(binding, workspace, batch))
                 throw ClientOperationFailure("plan_changed", 409)
         }
     }
