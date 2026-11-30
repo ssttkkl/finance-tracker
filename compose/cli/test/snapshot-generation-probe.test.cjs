@@ -45,7 +45,8 @@ test('bounded generation transfer authenticates parts and atomically switches th
             return {name, rows: text === '[]' ? 0 : 1, bytes: raw.length, blocks, sha256: digest(raw)};
         });
         if (!query.get('generation')) {
-            const manifest = {workspace, ledgerSeq: seq, epoch, rules, categoryDirectoryRevision: '0',
+            const manifest = {workspace, ledgerSeq: failure === 'version' ? '1' : seq,
+                epoch: failure === 'epoch' ? 'wrong-epoch' : epoch, rules, categoryDirectoryRevision: '0',
                 generation: serverGeneration, sections: sections.map((s, i) => ({...s, rows: failure === 'rows' && i === 4 ? s.rows + 1 : s.rows, blocks: s.blocks.length}))};
             res.setHeader('X-FT-Probe-Ready', seq !== '1' ? 'true' : 'false');
             res.end(JSON.stringify(manifest));
@@ -125,7 +126,7 @@ test('bounded generation transfer authenticates parts and atomically switches th
     store.verifyLedgerSnapshot(slot, old);
     store.releaseImportRead();
 
-    for (const type of ['ordinal', 'digest', 'rows', 'missing-terminal', 'body-404']) {
+    for (const type of ['epoch', 'version', 'ordinal', 'digest', 'rows', 'missing-terminal', 'body-404']) {
         failure = type;
         await assert.rejects(download('2'), {code: 'snapshot_probe_protocol'});
         store.resumeImportWrite();

@@ -12,6 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
 import { ordinaryLedgerCsv } from '../cli-fixture.mjs';
+import { nodeChildOf } from './snapshot-probe-node-pid.mjs';
 import { measureSnapshotAction, snapshotStorage, snapshotStorageCsv } from './postgres-snapshot-cost.mjs';
 
 const installed = resolve(process.argv[2]);
@@ -93,7 +94,7 @@ async function start(label, database) {
         const held = probeBody && context.network.hold;
         if (held) {
             held.authorization=headers.authorization;
-            headers['X-FT-Probe-Hold-After-Two-Groups']='1';
+            headers[held.groups===1?'X-FT-Probe-Hold-First-Group':'X-FT-Probe-Hold-After-Two-Groups']='1';
         }
         const forward = paused => request(new URL(incoming.url,origin),{method:incoming.method,headers}, response=>{
             if (context.network.fault==='typed' && route==='probe') {
@@ -153,9 +154,9 @@ async function start(label, database) {
                         held.prefix.push(chunk);
                         const prefix=Buffer.concat(held.prefix);
                         let offset=0;
-                        for (let count=0; count<16 && prefix.length-offset>=48; count++) {
+                        for (let count=0; count<held.groups*8 && prefix.length-offset>=48; count++) {
                             offset+=48+prefix.readInt32BE(offset+12);
-                            if (count===15 && offset<=prefix.length) held.completeHeldGroups=true;
+                            if (count===held.groups*8-1 && offset<=prefix.length) held.completeHeldGroups=true;
                         }
                     }
                 }
@@ -230,8 +231,8 @@ async function run(ctx,args,label,input,allowed=null,trace=null) {
     const killed = ctx.network.hold?.mode==='kill';
     const result = await new Promise((resolve,reject)=>{
         const child=execFile('/usr/bin/time',['-f','%M','-o',measurementFile,ctx.cli ?? cli,...args,'--json'],
-            {env,timeout:90000,maxBuffer:2*1024*1024,detached:killed},(error,stdout)=>{
-                if (killed && error?.signal==='SIGKILL') { resolve({interrupted:true}); return; }
+            {env,timeout:90000,maxBuffer:2*1024*1024},(error,stdout)=>{
+                if (killed && (error?.signal==='SIGKILL' || error?.code===137)) { resolve({interrupted:true}); return; }
                 let value;
                 try { value=JSON.parse(stdout); } catch { reject(new Error(label+':nonjson_output')); return; }
                 const code=value.error?.code;
@@ -421,22 +422,22 @@ async function waitFor(predicate,label) {
     throw new Error(label);
 }
 
-async function interruptedControls(ctx,reader,previous) {
+async function interruptedControls(ctx,reader,previous,groups=2) {
     const stageBefore=stagedSize(reader);
     for (const mode of ['kill','revoke']) {
         for (const file of ['arrived','release']) rmSync(join(ctx.barrier,file),{force:true});
-        const hold={mode,delivered:0,prefix:[]};
+        const hold={mode,groups,delivered:0,prefix:[]};
         ctx.network.hold=hold;
         const pending=run(reader,defaultArgs,'candidate-'+mode,undefined,
             value=>mode==='revoke' && ['authentication_required','workspace_forbidden'].includes(value.error?.code));
         // Install an immediate handler while the fixture waits at the server barrier.
         pending.catch(()=>{});
         try {
-            await waitFor(()=>existsSync(join(ctx.barrier,'arrived')) && hold.completeHeldGroups,'Expected two committed body groups before the test barrier');
+            await waitFor(()=>existsSync(join(ctx.barrier,'arrived')) && hold.completeHeldGroups,'Expected a complete committed body prefix before the test barrier');
             if (mode==='kill') {
                 await waitFor(()=>stagedSize(reader).bytes>stageBefore.bytes,'No detached ciphertext staged before kill');
                 const staging=stagedSize(reader);
-                process.kill(-hold.child,'SIGKILL');
+                process.kill(nodeChildOf(hold.child),'SIGKILL');
                 assert.equal((await pending).result.interrupted,true);
                 assert.equal(cacheMetrics(reader).canonicalSnapshot,previous.canonicalSnapshot);
                 const residual=stagedSize(reader);
@@ -453,7 +454,7 @@ async function interruptedControls(ctx,reader,previous) {
                 assert.equal(hold.delivered,before,'Server sent more snapshot bytes after explicit revocation');
                 assert.ok(hold.upstreamAborted || hold.upstreamEnded);
                 data.cases.push({label:'candidate-lost-permission-between-groups',deliveredBeforeRevoke:before,
-                    deliveredAfterRevoke:0,rejection:rejected.result.error.code});
+                    deliveredAfterRevoke:0,rejection:rejected.result.error.code,stagingAfterRevoke:stagedSize(reader)});
             }
             save();
         } finally {
@@ -466,13 +467,28 @@ async function interruptedControls(ctx,reader,previous) {
 }
 
 try {
-    const arms = process.env.SNAPSHOT_PROBE_FAULTS_ONLY==='1' ? ['candidate'] : ['baseline','candidate'];
+    const interruptionOnly=process.env.SNAPSHOT_PROBE_INTERRUPTION_ONLY==='1';
+    const arms = interruptionOnly || process.env.SNAPSHOT_PROBE_FAULTS_ONLY==='1' ? ['candidate'] : ['baseline','candidate'];
     for (const arm of arms) {
         const ctx = await start(arm,'ft_snapshot_'+arm+'_test');
         ctx.mode='baseline';
         if (arm==='candidate')
             sql(ctx,['-f','compose/client-operations/perf/diagnosis/snapshot-generation-probe.sql']);
         const {reader,confirm} = await prepareImport(ctx);
+        if (interruptionOnly) {
+            const imported=await run(ctx,confirm,'fault-fixture-confirm');
+            assert.equal(imported.result.receipt?.summary?.created_posted,data.rows);
+            // Construct the old authoritative cache through the original full protocol.
+            // Its descriptors lack probe SHA metadata, so the next version downloads all sections.
+            reader.mode='full-oracle';
+            await run(reader,defaultArgs,'fault-fixture-old-authority');
+            const previous=cacheMetrics(reader);
+            assert.equal(previous.cashTransactions,data.rows);
+            await ordinaryWrite(ctx,'add');
+            reader.mode='candidate';
+            await interruptedControls(ctx,reader,previous,1);
+            break;
+        }
         const readyReader=copyReader(reader,'ready');
         const control=copyReader(reader,'original');
         control.mode='full-oracle';
