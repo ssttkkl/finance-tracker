@@ -1,0 +1,120 @@
+name: Installed cash review capture frontier
+
+on:
+  push:
+    branches: [perf/diagnose-cash-review-capture-frontier]
+    paths:
+      - '.github/workflows/cash-review-capture-diagnostic.yml'
+      - '.github/cash-review-capture-probe/**'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 50
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_capture_frontier_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_capture_frontier_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Reproduce the original capture order and build both installed CLIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/capture-frontier"
+          old="$RUNNER_TEMP/capture-control"
+          mkdir -p "$out" "$RUNNER_TEMP/control-package" "$RUNNER_TEMP/candidate-package"
+          git worktree add --detach "$old" 16ca47b1
+          git -C "$old" rev-parse HEAD HEAD^ > "$out/control-commits.txt"
+          git rev-parse HEAD > "$out/candidate-commit.txt"
+          set +e
+          (cd "$old/compose" && ./gradlew --no-configuration-cache --max-workers=2 :client-operations:jvmTest \
+            --tests '*CashImportRecoveryEntryParityTest.terminalReviewStagesTheFirstCaptureBeforeReadingTheNextAndPreservesTheOldBatchOnFailure*')
+          status=$?
+          set -e
+          test "$status" -ne 0
+          python3 - "$old" "$out" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+          import xml.etree.ElementTree as ET
+          old, out = map(Path, sys.argv[1:])
+          location = old / "compose/client-operations/build/test-results/jvmTest"
+          files = list(location.glob("TEST-*CashImportRecoveryEntryParityTest.xml"))
+          assert len(files) == 1
+          red = ET.parse(files[0]).find(".//testcase/failure")
+          assert red is not None and "AssertionFailedError" in red.attrib["type"]
+          expected, separator, actual = red.attrib["message"].partition("but was:")
+          assert separator and "synthetic-first-capture-row" in expected and "synthetic-first-capture-row" not in actual
+          (out / "red-check.json").write_text(json.dumps({"expectedStageBeforeSecondReadMissing": True}))
+          PY
+          (cd "$old/compose" && ./gradlew --no-configuration-cache --max-workers=2 :cli:stageNpm)
+          (
+            cd compose
+            ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :cli:stageNpm \
+              :business-domain:jvmTest --tests '*CashImportReviewWorkspaceTest' --tests '*LocalCashImportBusinessPlanTest' \
+              --tests '*CashImportRelationDiscoveryTest' --tests '*LocalCashImportRecalculationTest' \
+              :client-operations:jvmTest --tests '*CashImportRecoveryEntryParityTest' \
+              :cashImportWorker:compileKotlinWasmJs :client-operations:dumpPerformanceAbi
+            ./gradlew --stop
+          )
+          control=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/control-package" "$old/compose/cli/build/npm" --silent)
+          candidate=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/candidate-package" compose/cli/build/npm --silent)
+          base="$RUNNER_TEMP/control-package/$control"
+          new="$RUNNER_TEMP/candidate-package/$candidate"
+          sha256sum "$base" "$new" > "$out/packages.sha256"
+          printf 'FT_PERF_CLI_PACKAGE=%s\nFT_DIAGNOSTIC_CANDIDATE_PACKAGE=%s\n' "$base" "$new" >> "$GITHUB_ENV"
+      - name: Compare actual reviews of one cloned encrypted state on PostgreSQL
+        shell: bash
+        env:
+          FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_capture_frontier_test
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf time postgresql-client
+          out="$RUNNER_TEMP/capture-frontier"
+          perf=compose/client-operations/perf
+          probe=.github/cash-review-capture-probe
+          python3 "$probe/fixture.py" "$perf/fixtures/large-cash.py" "$RUNNER_TEMP/fixture" compose/backend/build/install/backend
+          export FT_DIAGNOSTIC_REVIEW_CLOCK="$GITHUB_WORKSPACE/$probe/fixed-now.mjs"
+          export FT_PERF_WORKSPACE_DIAGNOSTIC_FIXTURE="$RUNNER_TEMP/fixture/128"
+          export FT_PERF_EVENTS="$out/measurements.jsonl" FT_PERF_ARTIFACTS="$out"
+          npm install --prefix "$RUNNER_TEMP/base" --engine-strict --ignore-scripts --no-audit --no-fund "$FT_PERF_CLI_PACKAGE"
+          npm install --prefix "$RUNNER_TEMP/candidate" --engine-strict --ignore-scripts --no-audit --no-fund "$FT_DIAGNOSTIC_CANDIDATE_PACKAGE"
+          export FT_DIAGNOSTIC_BASELINE_FT="$RUNNER_TEMP/base/node_modules/.bin/ft"
+          export FT_DIAGNOSTIC_CANDIDATE_FT="$RUNNER_TEMP/candidate/node_modules/.bin/ft"
+          python3 "$probe/driver.py" "$perf/large-bench.mjs"
+          node --check "$perf/large-bench.mjs"
+          node "$perf/large-bench.mjs"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-cash-review-capture-frontier
+          path: |
+            ${{ runner.temp }}/capture-frontier/*-commit*.txt
+            ${{ runner.temp }}/capture-frontier/packages.sha256
+            ${{ runner.temp }}/capture-frontier/red-check.json
+            ${{ runner.temp }}/capture-frontier/capture-comparison.json
+          if-no-files-found: error
