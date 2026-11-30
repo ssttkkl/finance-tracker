@@ -247,6 +247,10 @@ export function traceCashPhase(phase, count = null) {
     }
 }
 
+export function traceCashText(phase, text) {
+    if (process.env.FT_DIAGNOSTIC_CASH_PHASES) traceCashPhase(phase, Buffer.byteLength(text));
+}
+
 function* stateTextChunks(payload) {
     let start = 0;
     while (start < payload.length) {

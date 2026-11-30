@@ -11,14 +11,18 @@ class CashImportSourcePlanningRules(
     private val resolveBatch: (SourceBatchRows, List<SourceRecord>, List<SourceDocumentEvidence>) -> SourceBatchPlan,
 ) {
     fun prepare(files: List<ParsedImportFile>,
-        resolvedFields: Map<String, Map<Int, Map<String, Any?>>> = emptyMap()): PreparedCashSourcePlan {
-        var rows = CashSourceRows.sourceBatchRows(files, resolvedFields)
+        resolvedFields: Map<String, Map<Int, Map<String, Any?>>> = emptyMap()): PreparedCashSourcePlan =
+        prepare(files, resolvedFields, captureWorkspace = null)
+
+    internal fun prepare(files: List<ParsedImportFile>, resolvedFields: Map<String, Map<Int, Map<String, Any?>>>,
+        captureWorkspace: CashImportReviewWorkspace?): PreparedCashSourcePlan {
+        var rows = CashSourceRows.sourceBatchRows(files, resolvedFields, emptyList(), captureWorkspace)
         val records = readRecords(rows.rows.values)
         val candidates = records.flatMap { it.documentEvidence }
         val saved = readDocumentEvidence(files, candidates)
         val evidence = CashSourceRows.fileDocumentEvidence(files) + saved + candidates
         val completeness = CashSourceDocuments.documentCompleteness(evidence)
-        if (saved.isNotEmpty()) rows = CashSourceRows.sourceBatchRows(files, resolvedFields, saved)
+        if (saved.isNotEmpty()) rows = CashSourceRows.sourceBatchRows(files, resolvedFields, saved, captureWorkspace)
         val lifted = records.map { record ->
             val regular = record.coverages.filter { it.documentKey == null }
             val current = record.documentEvidence.map { CashSourceDocuments.currentDocumentCoverage(it, completeness) }

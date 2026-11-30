@@ -29,7 +29,11 @@ class SourceBatchRows(
 object CashSourceRows {
     fun sourceBatchRows(files: List<ParsedImportFile>,
         resolvedFields: Map<String, Map<Int, Map<String, Any?>>> = emptyMap(),
-        knownDocumentEvidence: List<SourceDocumentEvidence> = emptyList()): SourceBatchRows {
+        knownDocumentEvidence: List<SourceDocumentEvidence> = emptyList()): SourceBatchRows =
+        sourceBatchRows(files, resolvedFields, knownDocumentEvidence, captureWorkspace = null)
+
+    internal fun sourceBatchRows(files: List<ParsedImportFile>, resolvedFields: Map<String, Map<Int, Map<String, Any?>>>,
+        knownDocumentEvidence: List<SourceDocumentEvidence>, captureWorkspace: CashImportReviewWorkspace?): SourceBatchRows {
         val evidence = fileDocumentEvidence(files) + knownDocumentEvidence
         val rows = linkedMapOf<String, SourceOccurrence>()
         val seen = mutableSetOf<String>()
@@ -39,7 +43,7 @@ object CashSourceRows {
             var file = original
             val combined = coverages[file.fileRef]
             if (combined != null) file = file.copy(document = file.document!!.copy(coverage = combined))
-            rows.putAll(sourceRows(file, resolvedFields[file.fileRef]))
+            rows.putAll(sourceRows(file, resolvedFields[file.fileRef], captureWorkspace))
         }
         return SourceBatchRows(rows, evidence, evidence.map { it.coverage },
             files.mapIndexed { index, file -> file.fileRef to (index to file.lastModifiedAtMs) }.toMap())
@@ -52,7 +56,11 @@ object CashSourceRows {
     }
 
     fun sourceRows(file: ParsedImportFile,
-        resolvedFields: Map<Int, Map<String, Any?>>? = null): LinkedHashMap<String, SourceOccurrence> {
+        resolvedFields: Map<Int, Map<String, Any?>>? = null): LinkedHashMap<String, SourceOccurrence> =
+        sourceRows(file, resolvedFields, captureWorkspace = null)
+
+    private fun sourceRows(file: ParsedImportFile, resolvedFields: Map<Int, Map<String, Any?>>?,
+        captureWorkspace: CashImportReviewWorkspace?): LinkedHashMap<String, SourceOccurrence> {
         val result = linkedMapOf<String, SourceOccurrence>()
         val original = file.document
         if (file.status != "parsed" || original == null) return result
@@ -61,9 +69,14 @@ object CashSourceRows {
         for (row in document.rows) {
             val fields = row.fields
             if (row.disposition == "skipped" || fields == null) continue
-            val values = LinkedHashMap<String, Any?>()
-            fields.forEach { (key, value) -> values[key] = copyValue(value) }
-            resolvedFields?.get(row.position)?.forEach { (key, value) -> values[key] = copyValue(value) }
+            val overrides = resolvedFields?.get(row.position)
+            // Staged field readers retain the owning workset instead of caching the hydrated row.
+            val owned = captureWorkspace != null && isStagedCashCapture(fields, captureWorkspace)
+            val values = if (owned && overrides.isNullOrEmpty()) fields
+            else LinkedHashMap<String, Any?>().apply {
+                fields.forEach { (key, value) -> put(key, copyValue(value)) }
+                overrides?.forEach { (key, value) -> put(key, copyValue(value)) }
+            }
             val scope = CashSourceScope.sourceTransactionScopeKey(document.sourceType,
                 row.sourceAccountIdentifier?.takeIf { it.isNotEmpty() } ?: document.sourceAccountIdentifier)
             result["${file.fileRef}:r${row.position}"] = SourceOccurrence(

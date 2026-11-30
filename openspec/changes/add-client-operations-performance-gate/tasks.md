@@ -2158,9 +2158,9 @@ SQLite 同事务可发布源块、目录及可选的旧槽。当前宿主会提�
 
 #### 文件读取到核对发布的分段证伪
 
-以 `50399700` 为源码基线。在隔离分支扩展晚坏捕获的共享回归。真实 `reviewForOutput` 读取两个合成捕获；第一份认证内容带有会导致资金校验错误的值，第二份由测试宿主播报不可读。新断言只允许两个原槽各读取一次，要求第一份完整解码后的源标记先进入临时块，再读取第二份。第二份错误应返回 `local_state_unreadable`，且不产生终端结果、不替换原批次或留下临时工作区。当前 `parsedFiles` 在 `openReviewWorkspace` 前同步读完两份，源码顺序断言如预期失败。未在本机编译或执行该 JVM 行为回归；此前安包和编译制品没有新断言。正式门禁未重跑。`openspec validate add-client-operations-performance-gate --strict` 和 `git diff --check` 通过。
+以 `50399700` 为源码基线。红例 `16ca47b1` 要求实际 `reviewForOutput` 在第二份捕获读取前将第一份已认证宽行暂存，两个原槽各读一次。旧实现先完成 `parsedFiles`，源码顺序检查如预期失败。隔离候选显式选择宿主暂存能力，未选择的宿主先读再开。双故障保留晚权威捕获错误，捕获全部合法时保留暂存打开或写入的原异常。取消与明确撤权不再读取后续槽。原工作区和私有行字段用所有者身份关联，来源与资金使用原规则；未暂存或有覆盖选择的行仍用现有复制路径。
 
-接线草案保留同一读事务中的捕获认证和原发布比较，先于下一份捕获释放已暂存的宽记录。审计确认只替换文件列表仍不足。`CashSourceRows.sourceBatchRows` 在任何匹配前深复制所有行的容器并组成 `LinkedHashMap<String, SourceOccurrence>`。现有 `SourceOccurrence.fields`、全文件资金解析和 `prepareOwned` 会继续物化宽值；晚些才分量化会重复已淘汰的整批物化后落盘。停留在红例。后续小型验收须以共享规则接收一次索引、有限回读的行视图，同时对照两组镜像及跨文件重复、同额同时间的相互反选、旧分录和 C／B／D 的规范写集、排序、摘要及单次原子发布。已存 `CashMirrorMatchOriginalReplayTest` 和 `LocalCashImportEntryWritesTest` 可作各自业务真值，不能替代新路径验证。待可用的隔离制品运行 `:client-operations:jvmTest --tests '*CashImportRecoveryEntryParityTest.terminalReviewStagesTheFirstCaptureBeforeReadingTheNextAndPreservesTheOldBatchOnFailure*'`。本切片没有调整预算、外部接口、后端或原任务分支。
+本切片验证到真实 source plan、行操作、完整原规范写集、核对结论和发布。每次保留一份原格式捕获及当前水合块，后半段沿原路径构造整批宽输出。按现有小型四文件合成夹具，用两包交错正常核对及单独标量探针验证回读次数、UTF-8 逻辑字节及文件磁盘峰值。JVM 覆盖原有旧宿主、带选择调用、异常先后和早期授权失败，实装恢复用旧端读取完整冻结、展示材料及真实加密槽尾部篡改。独立工作流仅验证小样，不替代固定 19 文件。尚待本切片的 JVM 行为红绿及 GitHub 安装包结果，`openspec validate add-client-operations-performance-gate --strict` 与 `git diff --check` 已通过。预算、已有公开入口和外部协议没有变化。
 
 #### 私有操作有效值的固定布局
 

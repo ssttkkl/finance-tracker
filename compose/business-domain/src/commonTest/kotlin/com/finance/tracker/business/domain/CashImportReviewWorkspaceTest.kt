@@ -9,6 +9,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
@@ -64,5 +65,33 @@ class CashImportReviewWorkspaceTest {
         assertEquals(reference.plan.toString(), stored.plan.toString())
         assertEquals(reference.changes, stored.changes)
         assertEquals(reference.confirmedReview().encode(), stored.confirmedReview().encode())
+    }
+
+    @OptIn(CashImportCaptureStagingApi::class)
+    @Test fun sourcePlanRetainsFieldReferencesThroughTheOriginalOperationRules() {
+        val file = fixture.files().single()
+        val document = checkNotNull(file.document)
+        val captured = captureCashStatement(file.fileRef, file.filename, null, null, document.sourceType,
+            "synthetic-capture".encodeToByteArray(), document)
+        val files = listOf(captured.toParsedImportFile())
+        val workspace = Blocks()
+        val staged = listOf(StagedCashReviewCaptures(workspace).store(captured))
+        val referenced = checkNotNull(staged.single().document!!.rows.first().fields)
+        val rows = CashSourceRows.sourceBatchRows(staged, emptyMap(), emptyList(), workspace)
+        assertSame(referenced, rows.rows.values.first().fields)
+        assertEquals(0, workspace.reads)
+        val snapshot = fixture.source()
+        val input = fixture.input(files)
+        fun prepare(inputFiles: List<ParsedImportFile>, captureWorkspace: CashImportReviewWorkspace?) = prepareOwnedLocalCashImportOperations(inputFiles,
+            snapshot, input.getValue("account_selections"), input.getValue("row_choices"), emptyMap(), captureWorkspace)
+        val original = prepare(files, null)
+        val candidate = prepare(staged, workspace)
+        assertSame(referenced, candidate.source.rows.rows.values.first().fields)
+        assertEquals(original.source.plan, candidate.source.plan)
+        assertEquals(original.rows, candidate.rows)
+        assertEquals(original.operations, candidate.operations)
+        assertEquals(1, workspace.reads)
+        val outside = CashSourceRows.sourceBatchRows(staged, emptyMap(), emptyList(), Blocks())
+        assertTrue(outside.rows.values.first().fields !== referenced)
     }
 }

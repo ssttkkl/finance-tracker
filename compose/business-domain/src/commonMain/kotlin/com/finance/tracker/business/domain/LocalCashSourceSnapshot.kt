@@ -5,10 +5,14 @@ import kotlin.time.Instant
 
 /** Read and deduplicate against one complete snapshot; the cache owns workspace selection and atomic publication. */
 fun prepareLocalCashImportSources(files: List<ParsedImportFile>, snapshot: LedgerSnapshotDto,
-    resolvedFields: Map<String, Map<Int, Map<String, Any?>>> = emptyMap()): PreparedCashSourcePlan {
+    resolvedFields: Map<String, Map<Int, Map<String, Any?>>> = emptyMap()): PreparedCashSourcePlan =
+    prepareLocalCashImportSources(files, snapshot, resolvedFields, captureWorkspace = null)
+
+internal fun prepareLocalCashImportSources(files: List<ParsedImportFile>, snapshot: LedgerSnapshotDto,
+    resolvedFields: Map<String, Map<Int, Map<String, Any?>>>, captureWorkspace: CashImportReviewWorkspace?): PreparedCashSourcePlan {
     val read = LocalCashSourceRead(snapshot.facts)
     return CashImportSourcePlanningRules(read::recordsForFile, read::documents, ::resolveLocalCashSourceBatch)
-        .prepare(files, resolvedFields)
+        .prepare(files, resolvedFields, captureWorkspace)
 }
 
 /** Same candidate eligibility and proof joins as the current source repository, over already scoped facts. */

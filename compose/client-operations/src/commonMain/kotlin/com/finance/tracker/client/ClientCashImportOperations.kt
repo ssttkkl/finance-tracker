@@ -14,10 +14,14 @@ import com.finance.tracker.business.contracts.StoredCashImportSubmission
 import com.finance.tracker.business.domain.buildLocalCashImportBusinessPlan
 import com.finance.tracker.business.domain.freezeLocalCashImportPreviewPlan
 import com.finance.tracker.business.domain.identifyCashImportPreview
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlin.time.Clock
 import kotlin.time.Instant
 import com.finance.tracker.business.domain.CashImportResultContent
 import com.finance.tracker.business.domain.CashImportPlanError
+import com.finance.tracker.business.domain.CashImportCaptureStagingApi
 import com.finance.tracker.business.domain.CashImportReviewWorkspace
 import com.finance.tracker.business.domain.CASH_RULES_VERSION
 import com.finance.tracker.business.contracts.CashWriteSetRequestDto
@@ -28,6 +32,7 @@ import com.finance.tracker.business.domain.CashStatementFormat
 import com.finance.tracker.business.domain.LocalCashImportReview
 import com.finance.tracker.business.domain.ParsedCashDocument
 import com.finance.tracker.business.domain.StatementDocumentFailure
+import com.finance.tracker.business.domain.StagedCashReviewCaptures
 import com.finance.tracker.business.domain.decodeStoredCashImportFile
 import com.finance.tracker.business.domain.toParsedImportFile
 import com.finance.tracker.business.domain.LocalCashImportPreparation
@@ -84,6 +89,17 @@ interface ClientCashImportStore {
     suspend fun compareAndDelete(session: ClientStoredSession, workspaceId: String, previous: ClientCashImportBatch): Boolean
     /** Commit the stored operation before the first business HTTP request. */
     suspend fun checkpoint()
+}
+
+@CashImportCaptureStagingApi
+interface ClientCashImportCaptureStagingStore {
+    fun openCaptureStaging(session: ClientStoredSession, workspaceId: String, batchId: String): CashImportCaptureStaging?
+}
+
+@CashImportCaptureStagingApi
+interface CashImportCaptureStaging : CashImportReviewWorkspace {
+    fun completeCaptureRead()
+    fun discardCaptureRead()
 }
 
 interface ClientCashImportDisplayStore {
@@ -358,6 +374,56 @@ class ClientCashImportOperations(
     private suspend fun parsedFiles(ledger: ClientLedgerRead, batch: ClientCashImportBatch): List<ParsedImportFile> =
         batch.files.map { loadFile(ledger, batch, it).toParsedImportFile() }
 
+    private fun reviewStagingFailure(failure: Throwable): Throwable {
+        if (failure is CancellationException || failure is ClientOperationFailure &&
+            (failure.status == 401 || failure.status == 403 || failure.code == "session_changed")) throw failure
+        return failure
+    }
+
+    @OptIn(CashImportCaptureStagingApi::class)
+    private suspend fun reviewCaptures(ledger: ClientLedgerRead, batch: ClientCashImportBatch, useWorkspace: Boolean):
+            Pair<List<ParsedImportFile>, CashImportReviewWorkspace?> {
+        if (!useWorkspace) return parsedFiles(ledger, batch) to null
+        var stagingFailure: Throwable? = null
+        val workspace = try {
+            (store as? ClientCashImportCaptureStagingStore)?.openCaptureStaging(ledger.binding, ledger.ledger.snapshot.workspaceId, batch.id)
+        } catch (failure: Throwable) {
+            stagingFailure = reviewStagingFailure(failure)
+            null
+        }
+        if (workspace == null && stagingFailure == null) {
+            val files = parsedFiles(ledger, batch)
+            return files to store.openReviewWorkspace(ledger.binding, ledger.ledger.snapshot.workspaceId, batch.id)
+        }
+        val staged = workspace?.let(::StagedCashReviewCaptures)
+        val files = ArrayList<ParsedImportFile>(batch.files.size)
+        try {
+            for (ref in batch.files) {
+                currentCoroutineContext().ensureActive()
+                if (stagingFailure != null) session.requireCurrent(ledger.binding)
+                val capture = loadFile(ledger, batch, ref)
+                if (stagingFailure != null) {
+                    capture.toParsedImportFile()
+                    continue
+                }
+                try {
+                    files += checkNotNull(staged).store(capture)
+                } catch (failure: Throwable) {
+                    stagingFailure = reviewStagingFailure(failure)
+                    capture.toParsedImportFile()
+                    files.clear()
+                }
+            }
+            stagingFailure?.let { throw it }
+            checkNotNull(workspace).completeCaptureRead()
+            return files to workspace
+        } catch (failure: Throwable) {
+            try { workspace?.discardCaptureRead() }
+            catch (cleanup: Throwable) { if (cleanup !== failure) failure.addSuppressed(cleanup) }
+            throw failure
+        }
+    }
+
     suspend fun review(
         workspaceId: String?,
         batchId: String,
@@ -471,8 +537,7 @@ class ClientCashImportOperations(
         var planId = if (reusable) checkNotNull(batch.planId) else nextId()
         val previous = batch.review?.let(LocalCashImportReview::decode)
         progress("read_files")
-        val files = parsedFiles(ledger, batch)
-        val workspace = if (useWorkspace) store.openReviewWorkspace(ledger.binding, snapshot.workspaceId, batch.id) else null
+        val (files, workspace) = reviewCaptures(ledger, batch, useWorkspace)
         val operations = CashImportReviewOperations(snapshot.workspaceId, calendar)
         fun calculate(): CashImportReviewOperations.Review {
             val choices = (updatedChoices ?: retained).copy(expectedSessionRevision = revision, timezoneName = timezone)

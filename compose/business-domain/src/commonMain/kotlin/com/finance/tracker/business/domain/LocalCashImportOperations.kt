@@ -14,16 +14,17 @@ fun prepareLocalCashImportOperations(files: List<ParsedImportFile>, snapshot: Le
 }
 
 internal fun prepareOwnedLocalCashImportOperations(files: List<ParsedImportFile>, snapshot: LedgerSnapshotDto,
-    accountSelections: JsonElement, rowChoices: JsonElement, recordIds: Map<String, String>,
-): OwnedCashImportOperations = localCashImportOperationRules(snapshot, ::scanLocalCashFundingForOperations)
+    accountSelections: JsonElement, rowChoices: JsonElement, recordIds: Map<String, String>, captureWorkspace: CashImportReviewWorkspace? = null,
+): OwnedCashImportOperations = localCashImportOperationRules(snapshot, ::scanLocalCashFundingForOperations, captureWorkspace)
     .prepareOwned(files, cashImportChoices(accountSelections), cashImportChoices(rowChoices), recordIds).first
 
 private fun cashImportChoices(value: JsonElement): List<Any?> = decodeLocalCashValue(value) as? List<*>
     ?: throw CashImportPlanError("plan_input_invalid")
 
-private fun localCashImportOperationRules(snapshot: LedgerSnapshotDto, scanFunding: (List<ParsedImportFile>) -> CashFundingScan) =
+private fun localCashImportOperationRules(snapshot: LedgerSnapshotDto, scanFunding: (List<ParsedImportFile>) -> CashFundingScan,
+    captureWorkspace: CashImportReviewWorkspace? = null) =
     CashImportOperationRules(
-        reads = LocalCashImportOperationRead(snapshot), recordValues = LocalCashRecordValues,
+        reads = LocalCashImportOperationRead(snapshot, captureWorkspace), recordValues = LocalCashRecordValues,
         previewInput = { accounts, rows -> prepareLocalCashImportInput(encodeLocalCashValue(accounts), encodeLocalCashValue(rows), JsonArray(emptyList())) },
         scanFunding = scanFunding,
         resolveFunding = { scan, selections, accounts -> resolveLocalCashFunding(scan, encodeLocalCashValue(selections), encodeLocalCashValue(accounts)) },
@@ -39,9 +40,10 @@ private fun localCashReadIds(values: Collection<Any?>): Set<String> = values.map
     text?.toLongOrNull()?.takeIf { it > 0 }?.toString()
 }.toSet()
 
-private class LocalCashImportOperationRead(private val snapshot: LedgerSnapshotDto) : CashImportOperationRead {
+private class LocalCashImportOperationRead(private val snapshot: LedgerSnapshotDto,
+    private val captureWorkspace: CashImportReviewWorkspace?) : CashImportOperationRead {
     private val facts get() = snapshot.facts
-    override fun source(files: List<ParsedImportFile>) = prepareLocalCashImportSources(files, snapshot)
+    override fun source(files: List<ParsedImportFile>) = prepareLocalCashImportSources(files, snapshot, emptyMap(), captureWorkspace)
     override fun accounts(selections: Map<String, Map<String, Any?>>, records: List<SourceRecord>,
         choices: Map<String, Map<String, Any?>>): Map<String, Map<String, Any?>> {
         val references = mutableListOf<Any?>()

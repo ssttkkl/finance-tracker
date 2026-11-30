@@ -17,9 +17,11 @@ import com.finance.tracker.business.contracts.StoredCashImportSubmission
 import com.finance.tracker.business.contracts.UserDto
 import com.finance.tracker.business.contracts.WorkspaceDto
 import com.finance.tracker.business.domain.cashWriteSetJson
+import com.finance.tracker.business.domain.CashImportCaptureStagingApi
 import com.finance.tracker.business.domain.CashImportReviewWorkspace
 import com.finance.tracker.business.domain.page
 import java.nio.charset.Charset
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -30,6 +32,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
+@OptIn(CashImportCaptureStagingApi::class)
 class CashImportRecoveryEntryParityTest {
     @Test
     fun aConfirmedSizeRefusalCanRetireOnlyAfterASecondAuthoritativeReceiptRead() = runBlocking {
@@ -98,7 +101,7 @@ class CashImportRecoveryEntryParityTest {
         val snapshot = Json.decodeFromString<LedgerSnapshotDto>(resource("cash-operation-snapshot.json").decodeToString())
         val workspace = WorkspaceDto(snapshot.workspaceId, "Synthetic", Role.EDITOR)
         val session = ClientStoredSession("test-token", SessionDto(UserDto("synthetic@example.test"), workspace.id, listOf(workspace)))
-        val store = MemoryStore(session)
+        val store = if (requireEarlyStaging) StagingMemoryStore(session) else MemoryStore(session)
         val transport = ClientHttp { request ->
             when (request.path.substringBefore('?')) {
                 "/api/v1/auth/session" -> ClientHttpResponse(200, Json.encodeToString(session.session))
@@ -117,6 +120,49 @@ class CashImportRecoveryEntryParityTest {
         })
         val refs = checkNotNull(store.batch).files
         val firstKey = refs.first().storageId
+        val lateKey = refs.last().storageId
+        val previous = checkNotNull(store.batch)
+        val captureEvents = mutableListOf<String>()
+        if (requireEarlyStaging) {
+            store.reviewWorkspaceEnabled = true
+            store.onCaptureRead = { captureEvents += it }
+            for (stage in listOf("open", "write")) {
+                store.failReviewStaging = stage
+                val error = assertFailsWith<IllegalStateException> {
+                    imports.reviewForOutput(workspace.id, prepared.batchId, "UTC", null) { _, _, _ ->
+                        error("Failed staging must prevent rendering the review")
+                    }
+                }
+                assertEquals("synthetic review staging failure", error.message)
+                assertEquals(listOf(firstKey, lateKey), captureEvents)
+                assertEquals(previous, store.batch)
+                assertTrue(!store.hasReviewWorkspace)
+                captureEvents.clear()
+            }
+            store.failReviewStaging = "cancel"
+            assertFailsWith<CancellationException> {
+                imports.reviewForOutput(workspace.id, prepared.batchId, "UTC", null) { _, _, _ ->
+                    error("Cancelled staging must prevent rendering the review")
+                }
+            }
+            assertEquals(listOf(firstKey), captureEvents)
+            assertEquals(previous, store.batch)
+            assertTrue(!store.hasReviewWorkspace)
+            captureEvents.clear()
+            store.failReviewStaging = "deny"
+            val denied = assertFailsWith<ClientOperationFailure> {
+                imports.reviewForOutput(workspace.id, prepared.batchId, "UTC", null) { _, _, _ ->
+                    error("Authorization failure must prevent rendering the review")
+                }
+            }
+            assertEquals(403, denied.status)
+            assertEquals(listOf(firstKey), captureEvents)
+            assertEquals(previous, store.batch)
+            assertTrue(!store.hasReviewWorkspace)
+            store.failReviewStaging = null
+            captureEvents.clear()
+            store.onCaptureRead = null
+        }
         val captured = Json.decodeFromString<StoredCashImportFile>(store.files.getValue(firstKey))
         val document = checkNotNull(captured.document)
         val captureMarker = "synthetic-first-capture-row"
@@ -128,25 +174,39 @@ class CashImportRecoveryEntryParityTest {
         store.files[firstKey] = clientJson.encodeToString(captured.copy(document = invalid))
         val funding = assertFailsWith<IllegalArgumentException> { imports.resume(workspace.id, prepared.batchId) }
         assertEquals("funding_currency_invalid", funding.message)
-        val lateKey = refs.last().storageId
         store.files.remove(lateKey)
-        val previous = checkNotNull(store.batch)
-        val captureEvents = mutableListOf<String>()
+        store.reviewWorkspaceEnabled = true
+        store.onCaptureRead = { captureEvents += it }
+        store.onLegacyWorkspaceOpen = { captureEvents += "legacy_open" }
         if (requireEarlyStaging) {
-            store.reviewWorkspaceEnabled = true
-            store.onCaptureRead = { captureEvents += it }
             store.onReviewBlockWritten = { if (captureMarker in it) captureEvents += captureMarker }
         }
         val state = assertFailsWith<ClientOperationFailure> {
-            if (requireEarlyStaging) imports.reviewForOutput(workspace.id, prepared.batchId, "UTC", null) { _, _, _ ->
+            imports.reviewForOutput(workspace.id, prepared.batchId, "UTC", null) { _, _, _ ->
                 error("An unreadable capture must prevent rendering the review")
-            } else imports.resume(workspace.id, prepared.batchId)
+            }
         }
         assertEquals("local_state_unreadable", state.code)
         assertEquals(previous, store.batch)
-        if (requireEarlyStaging) {
+        if (!requireEarlyStaging) {
+            assertEquals(listOf(firstKey, lateKey), captureEvents)
+            assertTrue(!store.hasReviewWorkspace)
+        } else {
             assertEquals(listOf(firstKey, captureMarker, lateKey), captureEvents)
             assertTrue(!store.hasReviewWorkspace)
+            for (failure in listOf("open", "write")) {
+                store.failReviewStaging = failure
+                captureEvents.clear()
+                val unreadable = assertFailsWith<ClientOperationFailure> {
+                    imports.reviewForOutput(workspace.id, prepared.batchId, "UTC", null) { _, _, _ ->
+                        error("An unreadable capture must prevent rendering the review")
+                    }
+                }
+                assertEquals("local_state_unreadable", unreadable.code)
+                assertEquals(listOf(firstKey, lateKey), captureEvents)
+                assertEquals(previous, store.batch)
+                assertTrue(!store.hasReviewWorkspace)
+            }
         }
     }
 
@@ -157,7 +217,7 @@ class CashImportRecoveryEntryParityTest {
         val other = WorkspaceDto("other-workspace", "Other", Role.EDITOR)
         val session = ClientStoredSession("test-token",
             SessionDto(UserDto("synthetic@example.test"), workspace.id, listOf(workspace, other)))
-        val store = MemoryStore(session)
+        val store = StagingMemoryStore(session)
         val lines = resource("alipay-01.csv").toString(Charset.forName("GB18030")).split(Regex("\\r?\\n"))
         val bytes = (lines.take(7) + lines[9] + "").joinToString("\r\n").encodeToByteArray()
 
@@ -252,7 +312,15 @@ class CashImportRecoveryEntryParityTest {
         assertEquals("not_committed", cleanup.commitState)
         assertEquals(originalBatch, store.batch)
         store.failWorkspaceCleanup = false
+        val captureReads = mutableListOf<String>()
+        var sourcePageReads = 0
+        store.onCaptureRead = { captureReads += it }
+        store.onReviewBlockRead = { if ("\"source_explanation\":" in it) sourcePageReads++ }
         assertEquals(review.plan, start.reviewForOutput(workspace.id, prepared.batchId, "UTC", null) { _, output, _ -> output })
+        assertEquals(originalBatch.files.map { it.storageId }, captureReads)
+        assertEquals(1, sourcePageReads)
+        assertEquals(originalBatch.reviewed, store.batch?.reviewed)
+        assertTrue(!store.hasReviewWorkspace)
         store.reviewWorkspaceEnabled = false
         planning.clear()
         val view = operations().reviewView(workspace.id, prepared.batchId, "UTC")
@@ -350,7 +418,7 @@ class CashImportRecoveryEntryParityTest {
     private fun resource(name: String): ByteArray =
         checkNotNull(javaClass.getResourceAsStream("/$name")).use { it.readBytes() }
 
-    private class MemoryStore(var binding: ClientStoredSession) : ClientSessionStore, ClientCashImportStore {
+    private open class MemoryStore(var binding: ClientStoredSession) : ClientSessionStore, ClientCashImportStore {
         var checkpoints = 0
         var batch: ClientCashImportBatch? = null
         val files = mutableMapOf<String, String>()
@@ -360,9 +428,12 @@ class CashImportRecoveryEntryParityTest {
         var useConfirmationIndex = true
         var reviewWorkspaceEnabled = false
         var failWorkspaceCleanup = false
+        var failReviewStaging: String? = null
         private var workspaceBlocks: MutableList<String>? = null
         var onCaptureRead: ((String) -> Unit)? = null
         var onReviewBlockWritten: ((String) -> Unit)? = null
+        var onReviewBlockRead: ((String) -> Unit)? = null
+        var onLegacyWorkspaceOpen: (() -> Unit)? = null
         val hasReviewWorkspace: Boolean get() = workspaceBlocks != null
         val removedWorkspaces = mutableSetOf<String>()
 
@@ -421,17 +492,32 @@ class CashImportRecoveryEntryParityTest {
         }
 
         override fun openReviewWorkspace(session: ClientStoredSession, workspaceId: String, batchId: String): CashImportReviewWorkspace? {
+            onLegacyWorkspaceOpen?.invoke()
+            return captureWorkset()?.also { it.completeCaptureRead() }
+        }
+
+        protected fun captureWorkset(): CashImportCaptureStaging? {
             if (!reviewWorkspaceEnabled) return null
+            check(failReviewStaging != "open") { "synthetic review staging failure" }
             workspaceBlocks = mutableListOf()
-            return object : CashImportReviewWorkspace {
+            return object : CashImportCaptureStaging {
+                private var readingCaptures = true
                 override fun write(text: String): Int {
+                    if (failReviewStaging == "cancel") throw CancellationException("synthetic review cancellation")
+                    if (failReviewStaging == "deny") throw ClientOperationFailure("workspace_forbidden", 403)
+                    check(failReviewStaging != "write") { "synthetic review staging failure" }
                     val blocks = checkNotNull(workspaceBlocks)
                     val index = blocks.size
                     blocks += text
                     onReviewBlockWritten?.invoke(text)
                     return index
                 }
-                override fun read(block: Int): String = checkNotNull(workspaceBlocks)[block]
+                override fun read(block: Int): String {
+                    check(!readingCaptures)
+                    return checkNotNull(workspaceBlocks)[block].also { onReviewBlockRead?.invoke(it) }
+                }
+                override fun completeCaptureRead() { readingCaptures = false }
+                override fun discardCaptureRead() { workspaceBlocks = null }
             }
         }
 
@@ -444,5 +530,9 @@ class CashImportRecoveryEntryParityTest {
             error("Unused")
 
         override suspend fun checkpoint() { checkpoints++ }
+    }
+
+    private class StagingMemoryStore(binding: ClientStoredSession) : MemoryStore(binding), ClientCashImportCaptureStagingStore {
+        override fun openCaptureStaging(session: ClientStoredSession, workspaceId: String, batchId: String) = captureWorkset()
     }
 }

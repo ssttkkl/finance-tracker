@@ -11,6 +11,9 @@ import com.finance.tracker.client.ClientCashImportReviewedCommand
 import com.finance.tracker.client.ClientCashImportStore
 import com.finance.tracker.client.ClientCashImportDisplayPublication
 import com.finance.tracker.client.ClientCashImportDisplayStore
+import com.finance.tracker.client.ClientCashImportCaptureStagingStore
+import com.finance.tracker.client.CashImportCaptureStaging
+import com.finance.tracker.business.domain.CashImportCaptureStagingApi
 import com.finance.tracker.client.CashImportReviewView
 import com.finance.tracker.client.ClientImportAccountOperations
 import com.finance.tracker.client.ClientCashCommandStore
@@ -83,6 +86,7 @@ import kotlin.js.Promise
 @JsModule("./host.mjs")
 private external object NodeHost {
     fun traceCashPhase(phase: String, count: Int?)
+    fun traceCashText(phase: String, text: String)
     fun traceCashColumn(phase: String, ms: Double, count: Int)
     fun serverOrigin(value: String): String?
     fun request(origin: String, method: String, path: String, token: String?, body: dynamic, headers: dynamic,
@@ -297,13 +301,16 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
     }
 private const val largeImportRequestLength = 1024 * 1024
 
-private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
+@OptIn(CashImportCaptureStagingApi::class)
+private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore,
+    ClientCashImportDisplayStore, ClientCashImportCaptureStagingStore {
     private var observedLedger: ObservedLedger? = null
     private var observedBatch: ObservedBatch? = null
     private var savedArchive: Pair<String, String>? = null
     private var savedConfirmation: SavedConfirmation? = null
     private var checkpointedConfirmation: SavedConfirmation? = null
     private var reviewRead: ReviewRead? = null
+    private var reviewReadReleased = false
     private var reviewWorkspace: dynamic = null
     private var stagedReviewDisplay = false
 
@@ -1063,30 +1070,68 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             throw ClientOperationFailure("local_state_unreadable", cause = failure)
         }
 
-    override fun openReviewWorkspace(session: ClientStoredSession, workspaceId: String, batchId: String): CashImportReviewWorkspace? {
+    override fun openReviewWorkspace(session: ClientStoredSession, workspaceId: String, batchId: String): CashImportReviewWorkspace =
+        openCaptureStaging(session, workspaceId, batchId).also { it.completeCaptureRead() }
+
+    override fun openCaptureStaging(session: ClientStoredSession, workspaceId: String, batchId: String): CashImportCaptureStaging {
         val key = slot(session, workspaceId)
         val batch = "$key.import.$batchId"
         check(reviewRead == null)
-        reviewRead = ReviewRead(key, ledgerStamp(key), batch, stateStamp(batch), reviewFloor(key))
-        database.releaseImportRead()
+        val observed = ReviewRead(key, ledgerStamp(key), batch, stateStamp(batch), reviewFloor(key))
         val workset = database.openImportWorkset(batch)
+        reviewRead = observed
+        reviewReadReleased = false
         reviewWorkspace = workset
         traceCashPhase("review_workspace_open")
-        return object : CashImportReviewWorkspace {
+        return object : CashImportCaptureStaging {
             private var next = 0
-            override fun write(text: String): Int = next.also { workset.write(it, text); next++ }
-            override fun read(block: Int): String = workset.read(block) as String
+            private var captureBlocks = 0
+
+            override fun write(text: String): Int {
+                check(reviewWorkspace === workset)
+                val block = next
+                workset.write(block, text)
+                next++
+                if (!reviewReadReleased && reviewRead === observed) NodeHost.traceCashText("review_capture_stage_write", text)
+                return block
+            }
+
+            override fun read(block: Int): String {
+                check(reviewWorkspace === workset)
+                check(reviewReadReleased || reviewRead == null && stagedReviewDisplay)
+                val result = workset.read(block) as String
+                if (block < captureBlocks) NodeHost.traceCashText("review_capture_hydrate_read", result)
+                return result
+            }
+
+            override fun completeCaptureRead() {
+                check(reviewRead === observed && !reviewReadReleased)
+                database.releaseImportRead()
+                captureBlocks = next
+                reviewReadReleased = true
+            }
+
+            override fun discardCaptureRead() {
+                check(reviewRead === observed)
+                check(!reviewReadReleased)
+                try { workset.close() } finally {
+                    reviewWorkspace = null
+                    reviewRead = null
+                }
+            }
         }
     }
 
     override fun finishReviewWorkspace() {
         val previous = checkNotNull(reviewRead)
+        check(reviewReadReleased)
         reviewRead = null
         if (!stagedReviewDisplay) {
             reviewWorkspace.close()
             reviewWorkspace = null
         }
         database.resumeImportWrite()
+        reviewReadReleased = false
         if (ledgerStamp(previous.ledgerSlot) != previous.ledgerStamp || stateStamp(previous.batchSlot) != previous.batchStamp ||
             reviewFloor(previous.ledgerSlot) != previous.floor)
             throw ClientOperationFailure("plan_changed", 409, commitState = "not_committed")
