@@ -13,6 +13,7 @@ import com.finance.tracker.client.ClientCashImportDisplayPublication
 import com.finance.tracker.client.ClientCashImportDisplayStore
 import com.finance.tracker.client.ClientCashImportCaptureStagingStore
 import com.finance.tracker.client.CashImportCaptureStaging
+import com.finance.tracker.client.CashImportCaptureStorageFailure
 import com.finance.tracker.business.domain.CashImportCaptureStagingApi
 import com.finance.tracker.client.CashImportReviewView
 import com.finance.tracker.client.ClientImportAccountOperations
@@ -1073,12 +1074,22 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     override fun openReviewWorkspace(session: ClientStoredSession, workspaceId: String, batchId: String): CashImportReviewWorkspace =
         openCaptureStaging(session, workspaceId, batchId).also { it.completeCaptureRead() }
 
+    private inline fun <T> captureStorage(operation: () -> T): T = try {
+        operation()
+    } catch (failure: Throwable) {
+        when (failure.asDynamic().code as? String) {
+            "EACCES", "EBUSY", "EDQUOT", "EFBIG", "EIO", "EMFILE", "ENFILE", "ENOENT", "ENOSPC", "EPERM", "EROFS" ->
+                throw CashImportCaptureStorageFailure(failure)
+            else -> throw failure
+        }
+    }
+
     override fun openCaptureStaging(session: ClientStoredSession, workspaceId: String, batchId: String): CashImportCaptureStaging {
         val key = slot(session, workspaceId)
         val batch = "$key.import.$batchId"
         check(reviewRead == null)
         val observed = ReviewRead(key, ledgerStamp(key), batch, stateStamp(batch), reviewFloor(key))
-        val workset = database.openImportWorkset(batch)
+        val workset = captureStorage { database.openImportWorkset(batch) }
         reviewRead = observed
         reviewReadReleased = false
         reviewWorkspace = workset
@@ -1090,7 +1101,8 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             override fun write(text: String): Int {
                 check(reviewWorkspace === workset)
                 val block = next
-                workset.write(block, text)
+                if (!reviewReadReleased && reviewRead === observed) captureStorage { workset.write(block, text) }
+                else workset.write(block, text)
                 next++
                 if (!reviewReadReleased && reviewRead === observed) NodeHost.traceCashText("review_capture_stage_write", text)
                 return block

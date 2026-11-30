@@ -159,6 +159,16 @@ class CashImportRecoveryEntryParityTest {
             assertEquals(listOf(firstKey), captureEvents)
             assertEquals(previous, store.batch)
             assertTrue(!store.hasReviewWorkspace)
+            captureEvents.clear()
+            store.failReviewStaging = "invariant"
+            assertFailsWith<AssertionError> {
+                imports.reviewForOutput(workspace.id, prepared.batchId, "UTC", null) { _, _, _ ->
+                    error("Broken workspace invariants must prevent rendering the review")
+                }
+            }
+            assertEquals(listOf(firstKey), captureEvents)
+            assertEquals(previous, store.batch)
+            assertTrue(!store.hasReviewWorkspace)
             store.failReviewStaging = null
             captureEvents.clear()
             store.onCaptureRead = null
@@ -498,14 +508,15 @@ class CashImportRecoveryEntryParityTest {
 
         protected fun captureWorkset(): CashImportCaptureStaging? {
             if (!reviewWorkspaceEnabled) return null
-            check(failReviewStaging != "open") { "synthetic review staging failure" }
+            if (failReviewStaging == "open") throw CashImportCaptureStorageFailure(IllegalStateException("synthetic review staging failure"))
             workspaceBlocks = mutableListOf()
             return object : CashImportCaptureStaging {
                 private var readingCaptures = true
                 override fun write(text: String): Int {
                     if (failReviewStaging == "cancel") throw CancellationException("synthetic review cancellation")
                     if (failReviewStaging == "deny") throw ClientOperationFailure("workspace_forbidden", 403)
-                    check(failReviewStaging != "write") { "synthetic review staging failure" }
+                    if (failReviewStaging == "invariant") throw AssertionError("synthetic workspace invariant")
+                    if (failReviewStaging == "write") throw CashImportCaptureStorageFailure(IllegalStateException("synthetic review staging failure"))
                     val blocks = checkNotNull(workspaceBlocks)
                     val index = blocks.size
                     blocks += text

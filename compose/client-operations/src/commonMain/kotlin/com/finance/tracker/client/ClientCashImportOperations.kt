@@ -14,7 +14,6 @@ import com.finance.tracker.business.contracts.StoredCashImportSubmission
 import com.finance.tracker.business.domain.buildLocalCashImportBusinessPlan
 import com.finance.tracker.business.domain.freezeLocalCashImportPreviewPlan
 import com.finance.tracker.business.domain.identifyCashImportPreview
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlin.time.Clock
@@ -101,6 +100,9 @@ interface CashImportCaptureStaging : CashImportReviewWorkspace {
     fun completeCaptureRead()
     fun discardCaptureRead()
 }
+
+@CashImportCaptureStagingApi
+class CashImportCaptureStorageFailure(val failure: Throwable) : Exception(cause = failure)
 
 interface ClientCashImportDisplayStore {
     fun observeReviewLedgerVersion(session: ClientStoredSession, workspaceId: String, remoteLedgerSeq: String?): Long?
@@ -374,12 +376,6 @@ class ClientCashImportOperations(
     private suspend fun parsedFiles(ledger: ClientLedgerRead, batch: ClientCashImportBatch): List<ParsedImportFile> =
         batch.files.map { loadFile(ledger, batch, it).toParsedImportFile() }
 
-    private fun reviewStagingFailure(failure: Throwable): Throwable {
-        if (failure is CancellationException || failure is ClientOperationFailure &&
-            (failure.status == 401 || failure.status == 403 || failure.code == "session_changed")) throw failure
-        return failure
-    }
-
     @OptIn(CashImportCaptureStagingApi::class)
     private suspend fun reviewCaptures(ledger: ClientLedgerRead, batch: ClientCashImportBatch, useWorkspace: Boolean):
             Pair<List<ParsedImportFile>, CashImportReviewWorkspace?> {
@@ -387,8 +383,8 @@ class ClientCashImportOperations(
         var stagingFailure: Throwable? = null
         val workspace = try {
             (store as? ClientCashImportCaptureStagingStore)?.openCaptureStaging(ledger.binding, ledger.ledger.snapshot.workspaceId, batch.id)
-        } catch (failure: Throwable) {
-            stagingFailure = reviewStagingFailure(failure)
+        } catch (failure: CashImportCaptureStorageFailure) {
+            stagingFailure = failure.failure
             null
         }
         if (workspace == null && stagingFailure == null) {
@@ -408,8 +404,8 @@ class ClientCashImportOperations(
                 }
                 try {
                     files += checkNotNull(staged).store(capture)
-                } catch (failure: Throwable) {
-                    stagingFailure = reviewStagingFailure(failure)
+                } catch (failure: CashImportCaptureStorageFailure) {
+                    stagingFailure = failure.failure
                     capture.toParsedImportFile()
                     files.clear()
                 }
