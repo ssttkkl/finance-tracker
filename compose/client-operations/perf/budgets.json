@@ -1098,6 +1098,31 @@
   ],
   "entrypoints": [
     {
+      "signature": "ClientAuthenticatedCashImportRequest.discardBytes|discardBytes(){}",
+      "disposition": "spi",
+      "reason": "Authenticated host storage and request lifecycle used by the existing cash import operation"
+    },
+    {
+      "signature": "ClientAuthenticatedCashImportStore.archiveAuthenticatedImport|archiveAuthenticatedImport(com.finance.tracker.client.ClientStoredSession;kotlin.String;com.finance.tracker.client.ClientAuthenticatedCashImport;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Authenticated host storage and request lifecycle used by the existing cash import operation"
+    },
+    {
+      "signature": "ClientAuthenticatedCashImportStore.freezeAuthenticatedImport|freezeAuthenticatedImport(com.finance.tracker.client.ClientStoredSession;kotlin.String;com.finance.tracker.client.ClientAuthenticatedCashImport){}",
+      "disposition": "spi",
+      "reason": "Authenticated host storage and request lifecycle used by the existing cash import operation"
+    },
+    {
+      "signature": "ClientAuthenticatedCashImportStore.readAuthenticatedImport|readAuthenticatedImport(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Authenticated host storage and request lifecycle used by the existing cash import operation"
+    },
+    {
+      "signature": "ClientAuthenticatedCashImportStore.saveAuthenticatedImportReceipt|saveAuthenticatedImportReceipt(com.finance.tracker.client.ClientStoredSession;kotlin.String;com.finance.tracker.client.ClientAuthenticatedCashImport;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Authenticated host storage and request lifecycle used by the existing cash import operation"
+    },
+    {
       "signature": "CashImportReviewOperations.Review.items|items(kotlin.String?;kotlin.Int;kotlin.String){}",
       "scenarios": [
         "import.items",
@@ -2268,6 +2293,20 @@
     }
   ],
   "nonOperations": [
+    {
+      "disposition": "binding",
+      "reason": "Scope and durable confirmation metadata for hosts that attest and transmit an opaque request",
+      "signatures": [
+        "ClientAuthenticatedCashImport.<init>|<init>(com.finance.tracker.client.ClientCashImportBatch;kotlin.String;kotlin.String;kotlin.String?;kotlin.Boolean;kotlin.String?;com.finance.tracker.client.ClientAuthenticatedCashImportRequest){}",
+        "ClientAuthenticatedCashImport.metadata.<get-metadata>|<get-metadata>(){}",
+        "ClientAuthenticatedCashImport.operationKey.<get-operationKey>|<get-operationKey>(){}",
+        "ClientAuthenticatedCashImport.pending.<get-pending>|<get-pending>(){}",
+        "ClientAuthenticatedCashImport.receipt.<get-receipt>|<get-receipt>(){}",
+        "ClientAuthenticatedCashImport.request.<get-request>|<get-request>(){}",
+        "ClientAuthenticatedCashImport.resultInput.<get-resultInput>|<get-resultInput>(){}",
+        "ClientAuthenticatedCashImport.rulesVersion.<get-rulesVersion>|<get-rulesVersion>(){}"
+      ]
+    },
     {
       "disposition": "binding",
       "reason": "Constructors bind data or host dependencies before calling an operation.",

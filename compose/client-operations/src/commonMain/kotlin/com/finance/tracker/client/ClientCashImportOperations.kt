@@ -86,6 +86,38 @@ interface ClientCashImportStore {
     suspend fun checkpoint()
 }
 
+interface ClientAuthenticatedCashImportStore {
+    suspend fun readAuthenticatedImport(
+        session: ClientStoredSession, workspace: String, batchId: String,
+    ): ClientAuthenticatedCashImport?
+
+    suspend fun freezeAuthenticatedImport(
+        session: ClientStoredSession, workspace: String, current: ClientAuthenticatedCashImport,
+    ): Boolean
+
+    suspend fun saveAuthenticatedImportReceipt(
+        session: ClientStoredSession, workspace: String, current: ClientAuthenticatedCashImport, receipt: String,
+    ): Boolean
+
+    suspend fun archiveAuthenticatedImport(
+        session: ClientStoredSession, workspace: String, current: ClientAuthenticatedCashImport, result: String,
+    ): Boolean
+}
+
+interface ClientAuthenticatedCashImportRequest : ClientHttpBody.AuthenticatedJson {
+    fun discardBytes()
+}
+
+class ClientAuthenticatedCashImport(
+    val metadata: ClientCashImportBatch,
+    val rulesVersion: String,
+    val operationKey: String,
+    val resultInput: String?,
+    val pending: Boolean,
+    val receipt: String?,
+    val request: ClientAuthenticatedCashImportRequest,
+)
+
 interface ClientCashImportDisplayStore {
     fun observeReviewLedgerVersion(session: ClientStoredSession, workspaceId: String, remoteLedgerSeq: String?): Long?
 
@@ -529,6 +561,32 @@ class ClientCashImportOperations(
     private suspend fun confirmOperation(workspaceId: String?, batchId: String, revision: Long,
         waitForReceipt: Boolean): ClientImportConfirmationOutcome<CashImportResultContent> {
         val ledger = session.ledger(workspaceId)
+        val rawStore = store as? ClientAuthenticatedCashImportStore
+        if (rawStore != null) {
+            val scope = ledger.importWorkspace
+            val authenticated = authenticatedBatch(rawStore, scope, batchId)
+            if (authenticated != null) {
+                val stored = authenticated.metadata
+                if (stored.revision != revision || stored.planId == null) throw ClientOperationFailure("plan_changed", 409)
+                session.requireOnlineWriter(ledger)
+                if (authenticated.pending) {
+                    return continueAuthenticatedImport(rawStore, scope, authenticated, waitForReceipt)
+                }
+                val snapshot = ledger.ledger.snapshot
+                if (snapshot.rulesVersion != CASH_RULES_VERSION) throw ClientOperationFailure("rules_version_changed", 409,
+                    commitState = "not_committed")
+                if (authenticated.rulesVersion == snapshot.rulesVersion && stored.ledgerSeq == snapshot.ledgerSeq) {
+                    if (!rawStore.freezeAuthenticatedImport(scope.binding, scope.id, authenticated))
+                        throw ClientOperationFailure("plan_changed", 409)
+                    store.checkpoint()
+                    val pending = authenticatedBatch(rawStore, scope, batchId)
+                    if (pending != null) return continueAuthenticatedImport(rawStore, scope, pending, waitForReceipt)
+                    val durable = batch(ledger, batchId)
+                    result(durable)?.let { return ClientImportConfirmationOutcome.Complete(it) }
+                    return continueCashImportSubmission(finishHost(scope, durable), waitForReceipt)
+                }
+            }
+        }
         val batch = batch(ledger, batchId)
         if (batch.revision != revision || batch.planId == null) throw ClientOperationFailure("plan_changed", 409)
         result(batch)?.let { return ClientImportConfirmationOutcome.Complete(it) }
@@ -561,6 +619,16 @@ class ClientCashImportOperations(
 
     suspend fun resume(workspaceId: String?, batchId: String): ClientCashImportResume {
         var scope = session.localImportWorkspace(workspaceId)
+        val rawStore = store as? ClientAuthenticatedCashImportStore
+        if (rawStore != null) {
+            val authenticated = authenticatedBatch(rawStore, scope, batchId)
+            if (authenticated?.pending == true) {
+                if (scope.offline && authenticated.receipt == null)
+                    throw ClientOperationFailure("result_unknown", commitState = "unknown")
+                return ClientCashImportResume.Committed(completedImport(
+                    continueAuthenticatedImport(rawStore, scope, authenticated, waitForReceipt = true)))
+            }
+        }
         var batch = batch(scope.binding, scope.id, batchId)
         result(batch)?.let { return ClientCashImportResume.Committed(it) }
         if (batch.submission == null) {
@@ -637,6 +705,102 @@ class ClientCashImportOperations(
             receiptForConfirmation(operation) { session.cashImportReceipt(binding, workspace, key) }
         else null
         return ClientCashImportCancellation(operation, receipt)
+    }
+
+    private suspend fun authenticatedBatch(
+        raw: ClientAuthenticatedCashImportStore, scope: ClientImportWorkspace, batchId: String,
+    ): ClientAuthenticatedCashImport? {
+        session.requireCurrent(scope.binding)
+        val stored = raw.readAuthenticatedImport(scope.binding, scope.id, batchId)
+        session.requireCurrent(scope.binding)
+        return stored
+    }
+
+    private suspend fun continueAuthenticatedImport(
+        raw: ClientAuthenticatedCashImportStore, scope: ClientImportWorkspace, initial: ClientAuthenticatedCashImport,
+        waitForReceipt: Boolean,
+    ): ClientImportConfirmationOutcome<CashImportResultContent> = continueCashImportSubmission(
+        object : FrozenImportHost<StoredCashImportSubmission?, CashImportResultContent> {
+            private var fallback: ClientImportSubmissionHost<CashImportResultContent>? = null
+
+            private suspend fun legacy() = fallback ?: finishHost(scope, batch(scope.binding, scope.id, initial.metadata.id))
+                .also { fallback = it; initial.request.discardBytes() }
+
+            private suspend fun materialize(attempt: FrozenImportAttempt<StoredCashImportSubmission?>): StoredCashImportSubmission =
+                attempt.body ?: (legacy().current() as ClientImportSubmissionState.Pending).attempt
+
+            override suspend fun current(): FrozenImportState<StoredCashImportSubmission?, CashImportResultContent> =
+                when (val current = fallback?.current()) {
+                    null -> FrozenImportState.Pending(FrozenImportAttempt(initial.operationKey, initial.receipt, false, null))
+                    is ClientImportSubmissionState.Complete -> FrozenImportState.Complete(current.result)
+                    is ClientImportSubmissionState.Pending -> with(current.attempt) {
+                        FrozenImportState.Pending(FrozenImportAttempt(key, receipt, baseRejected, this))
+                    }
+                }
+
+            override suspend fun receipt(key: String): CashMutationReceiptDto? {
+                fallback?.let { return it.receipt(key) }
+                progress("check_receipt")
+                return session.cashImportReceipt(scope.binding, scope.id, key)
+            }
+
+            override suspend fun status(key: String): CashImportConfirmation? {
+                fallback?.let { return it.status(key) }
+                return session.cashImportConfirmation(scope, key)
+            }
+
+            override suspend fun submit(attempt: FrozenImportAttempt<StoredCashImportSubmission?>): CashImportConfirmation {
+                fallback?.let { return it.submit(materialize(attempt)) }
+                progress("submit_write_set")
+                return session.submitCashImport(scope, attempt.key, initial.request)
+            }
+
+            override suspend fun recordBaseRejection(attempt: FrozenImportAttempt<StoredCashImportSubmission?>, reason: ClientOperationFailure) {
+                legacy().recordBaseRejection(materialize(attempt), reason)
+            }
+
+            override suspend fun rebase(attempt: FrozenImportAttempt<StoredCashImportSubmission?>, reason: ClientOperationFailure): CashMutationReceiptDto? =
+                legacy().rebase(materialize(attempt), reason)
+
+            override suspend fun discardRejectedAttempt(attempt: FrozenImportAttempt<StoredCashImportSubmission?>, reason: ClientOperationFailure) {
+                legacy().discardRejectedAttempt(materialize(attempt), reason)
+            }
+
+            override suspend fun complete(attempt: FrozenImportAttempt<StoredCashImportSubmission?>, receipt: CashMutationReceiptDto): CashImportResultContent =
+                fallback?.let { it.complete(materialize(attempt), receipt) } ?: archiveAuthenticated(raw, scope, initial, receipt)
+
+            override suspend fun awaitNextAttempt(attempt: Int) { fallback?.awaitNextAttempt(attempt) }
+            override suspend fun awaitStatusPoll() { fallback?.let { it.awaitStatusPoll(); return }; kotlinx.coroutines.delay(500) }
+            override suspend fun observeStatus(operation: CashImportConfirmation) { fallback?.observeStatus(operation) }
+            override fun retriesExhausted(reason: ClientOperationFailure): Nothing = fallback?.retriesExhausted(reason) ?: throw reason
+        }, waitForReceipt)
+
+    private suspend fun archiveAuthenticated(
+        raw: ClientAuthenticatedCashImportStore, scope: ClientImportWorkspace, initial: ClientAuthenticatedCashImport,
+        receipt: CashMutationReceiptDto,
+    ): CashImportResultContent {
+        progress("read_result")
+        val id = initial.metadata.id
+        val receiptBody = cashWriteSetJson.encodeToString(receipt)
+        if (initial.receipt != receiptBody) {
+            session.requireCurrent(scope.binding)
+            if (!raw.saveAuthenticatedImportReceipt(scope.binding, scope.id, initial, receiptBody))
+                throw ClientOperationFailure("plan_changed", 409)
+            store.checkpoint()
+        }
+        initial.request.discardBytes()
+        val current = authenticatedBatch(raw, scope, id) ?: return checkNotNull(result(batch(scope.binding, scope.id, id)))
+        current.request.discardBytes()
+        val serverItems = archiveItems(scope, receipt.receiptId)
+        val content = CashImportResultContent.assemble(id, current.operationKey, checkNotNull(current.receipt),
+            LocalCashImportResultInput.decode(checkNotNull(current.resultInput)), serverItems)
+        if (serverItems != null) {
+            session.requireCurrent(scope.binding)
+            if (!raw.archiveAuthenticatedImport(scope.binding, scope.id, current, content.encode()))
+                throw ClientOperationFailure("plan_changed", 409)
+            store.rememberArchivedConfirmation(scope.binding, scope.id, content)
+        }
+        return content
     }
 
     private fun finishHost(initialScope: ClientImportWorkspace, initialBatch: ClientCashImportBatch) =
@@ -730,17 +894,7 @@ class ClientCashImportOperations(
         val current = batch(scope.binding, scope.id, batch.id)
         result(current)?.let { return it }
         val raw = checkNotNull(current.submission)
-        val serverItems = try {
-            session.cashImportResultItems(scope, receipt.receiptId)
-        } catch (_: ClientNetworkUnavailable) {
-            session.requireCurrent(scope.binding)
-            return provisionalResult(current)
-        } catch (failure: ClientOperationFailure) {
-            if (failure.status in setOf(401, 403) || failure.status == null && failure.code == "workspace_conflict")
-                throw failure
-            session.requireCurrent(scope.binding)
-            return provisionalResult(current)
-        }
+        val serverItems = archiveItems(scope, receipt.receiptId) ?: return provisionalResult(current)
         val content = CashImportResultContent.assemble(batch.id, raw.key, checkNotNull(raw.receipt),
             LocalCashImportResultInput.decode(checkNotNull(raw.resultInput)), serverItems)
         save(scope, current, current.copy(files = emptyList(), review = null, submission = null, result = content.encode()),
@@ -748,6 +902,19 @@ class ClientCashImportOperations(
         store.rememberArchivedConfirmation(scope.binding, scope.id, content)
         return content
     }
+
+    private suspend fun archiveItems(scope: ClientImportWorkspace, receiptId: String) =
+        try {
+            session.cashImportResultItems(scope, receiptId)
+        } catch (_: ClientNetworkUnavailable) {
+            session.requireCurrent(scope.binding)
+            null
+        } catch (failure: ClientOperationFailure) {
+            if (failure.status in setOf(401, 403) || failure.status == null && failure.code == "workspace_conflict")
+                throw failure
+            session.requireCurrent(scope.binding)
+            null
+        }
 
     private suspend fun batch(ledger: ClientLedgerRead, id: String): ClientCashImportBatch =
         batch(ledger.binding, ledger.ledger.snapshot.workspaceId, id)

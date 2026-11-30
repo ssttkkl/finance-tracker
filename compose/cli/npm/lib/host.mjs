@@ -1,4 +1,5 @@
 import { ledgerSnapshots } from './ledger-snapshot.mjs';
+import { isUtf8 } from 'node:buffer';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, mkdtempSync, lstatSync, fstatSync, closeSync, openSync, readSync, readFileSync, writeSync, fsyncSync, readdirSync, rmSync, constants } from 'node:fs';
 import { homedir } from 'node:os';
@@ -112,6 +113,19 @@ async function readPageBody(response, limit) {
     }
 }
 
+const reviewedWireBytes = new WeakMap();
+const reviewedWireOwner = Buffer.from('"command":{');
+const reviewedWireProperty = Buffer.from('"request":"');
+const reviewedWirePlaceholder = 'ft-embedded-import-request';
+
+export function bindReviewedWire(source, token, workspace, operationKey) {
+    const wire = reviewedWireBytes.get(source);
+    if (!wire || wire.scope !== undefined || !token || !workspace || !operationKey) {
+        throw new Error('Invalid reviewed import binding');
+    }
+    wire.scope = { token, workspace, operationKey };
+}
+
 export async function request(origin, method, path, token, body, suppliedHeaders, maxResponseBytes = 0) {
     const url = new URL(path, origin);
     if (url.origin !== origin) throw new Error('Invalid request origin');
@@ -122,7 +136,30 @@ export async function request(origin, method, path, token, body, suppliedHeaders
     let response;
     try {
         const options = { method, headers, body, redirect: 'manual', signal };
-        if (method === 'POST' && url.pathname === '/api/v1/cash-import/write-set' &&
+        const reviewed = reviewedWireBytes.get(body);
+        if (reviewed) {
+            const scope = reviewed.scope;
+            if (reviewed.origin !== origin || method !== 'POST' || url.pathname !== '/api/v1/cash-import/write-set' ||
+                !scope || scope.token !== token || scope.workspace !== url.searchParams.get('workspace_id') ||
+                scope.operationKey !== headers['Idempotency-Key'] || headers['Content-Encoding'] !== undefined) {
+                throw new Error('Invalid reviewed import request');
+            }
+            const wire = reviewed.bytes;
+            headers['Content-Length'] = String(wire.length);
+            let offset = 0;
+            options.body = new ReadableStream({
+                pull(controller) {
+                    if (offset === wire.length) {
+                        controller.close();
+                        return;
+                    }
+                    const end = Math.min(wire.length, offset + storageTextBlockUnits);
+                    controller.enqueue(wire.subarray(offset, end));
+                    offset = end;
+                },
+            });
+            options.duplex = 'half';
+        } else if (method === 'POST' && url.pathname === '/api/v1/cash-import/write-set' &&
             typeof body === 'string' && body.length > storageTextBlockUnits) {
             headers['Content-Length'] = String(Buffer.byteLength(body, 'utf8'));
             options.body = streamUtf8(body);
@@ -294,6 +331,48 @@ function sealStateChunks(key, aad, bytes, chunks, releaseChunks = false) {
     if (written !== encrypted.length) throw new Error('Invalid encrypted state length');
     cipher.getAuthTag().copy(encrypted, nonce.length);
     return encrypted;
+}
+
+function openReviewedWire(plaintext, origin, maxRequestBytes) {
+    const owner = plaintext.indexOf(reviewedWireOwner);
+    const field = owner < 0 ? -1 : plaintext.indexOf(reviewedWireProperty, owner + reviewedWireOwner.length);
+    if (field < 0) return null;
+    const start = field + reviewedWireProperty.length;
+    let end = start;
+    let escapes = 0;
+    for (; end < plaintext.length; end++) {
+        const byte = plaintext[end];
+        if (byte === 0x22) break;
+        if (byte < 32) return null;
+        if (byte === 0x5c) {
+            if (++end === plaintext.length) return null;
+            const escaped = plaintext[end];
+            if (escaped !== 0x22 && escaped !== 0x5c) return null;
+            escapes++;
+        }
+    }
+    const bytes = end - start - escapes;
+    if (end === plaintext.length || bytes < 1024 * 1024 || bytes > maxRequestBytes || !isUtf8(plaintext)) return null;
+    const head = plaintext.toString('utf8', 0, start);
+    const tail = plaintext.toString('utf8', end);
+    const token = JSON.stringify(reviewedWirePlaceholder);
+    const check = head + reviewedWirePlaceholder + tail;
+    try {
+        const envelope = parseImportEnvelope(check);
+        if (envelope?.command?.request !== reviewedWirePlaceholder ||
+            check.indexOf(token) !== check.lastIndexOf(token) || JSON.stringify(envelope) !== check) return null;
+    } catch (error) {
+        if (error instanceof SyntaxError) return null;
+        throw error;
+    }
+    let offset = start;
+    for (let input = start; input < end; input++) {
+        if (plaintext[input] === 0x5c) input++;
+        plaintext[offset++] = plaintext[input];
+    }
+    const source = Object.freeze({});
+    reviewedWireBytes.set(source, { bytes: plaintext.subarray(start, offset), origin });
+    return { metadata: head + tail, source };
 }
 
 function sealStateText(key, aad, payload) {
@@ -684,7 +763,10 @@ export function openStore(origin, createKey) {
                 traceCashPhase('diagnostic_column_verify_ready');
                 return digest.digest('hex') === expected;
             },
-            read(slot, diagnosticLabel = null, identifyImportEnvelope = false) {
+            readReviewedWire(slot, maxRequestBytes) {
+                return this.read(slot, null, true, maxRequestBytes);
+            },
+            read(slot, diagnosticLabel = null, identifyImportEnvelope = false, maxRequestBytes = 0) {
                 const columns = diagnosticLabel === 'diagnostic_read_columns' && process.env.FT_DIAGNOSTIC_COLUMN_EVIDENCE;
                 const started = columns ? performance.now() : 0;
                 if (diagnosticLabel !== null) {
@@ -707,7 +789,8 @@ export function openStore(origin, createKey) {
                     const plaintext = open(dataKey, aad(slot), item.payload);
                     if (ledger) traceCashPhase('cache_authenticated', item.payload.length);
                     const authenticated = columns ? performance.now() : 0;
-                    const text = plaintext.toString('utf8');
+                    const content = (maxRequestBytes > 0 ? openReviewedWire(plaintext, origin, maxRequestBytes) : null)
+                        ?? { text: plaintext.toString('utf8') };
                     if (columns) {
                         const decoded = performance.now();
                         traceCashColumn('sqlite_columns', loaded - started, 1);
@@ -715,11 +798,11 @@ export function openStore(origin, createKey) {
                         traceCashColumn('utf8_columns', decoded - authenticated, 1);
                     }
                     if (ledger) traceCashPhase('cache_utf8');
-                    if (!identifyImportEnvelope) return text;
+                    if (!identifyImportEnvelope) return content.text;
                     traceCashPhase('reviewed_envelope_digest_start');
                     const digest = createHash('sha256').update('ft.reviewed-import-envelope.v1\0').update(aad(slot));
                     updateStateCiphertextDigest(digest, item.wrapped_key, item.payload);
-                    const identity = { text, stamp: Buffer.from(item.wrapped_key).toString('base64'), digest: digest.digest('hex') };
+                    const identity = { ...content, stamp: Buffer.from(item.wrapped_key).toString('base64'), digest: digest.digest('hex') };
                     traceCashPhase('reviewed_envelope_digest_end', item.payload.length);
                     return identity;
                 } finally {

@@ -52,6 +52,7 @@ internal fun realHttp(origin: String): ClientHttp = ClientHttp { call ->
     for ((key, value) in call.headers) headers[key] = value
     val body = when (val input = call.body) {
         is ClientHttpBody.Json -> input.text.also { headers["Content-Type"] = "application/json" }
+        is ClientHttpBody.AuthenticatedJson -> error("Unsupported authenticated request body")
         is ClientHttpBody.Statement -> error("These benchmark transport operations use JSON")
         null -> null
     }
