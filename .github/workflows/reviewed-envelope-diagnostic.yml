@@ -31,6 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
@@ -53,6 +54,12 @@ jobs:
           run-id: '46360530056'
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/journal
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-reviewed-envelope-evidence
+          run-id: '46444248735'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/first
       - name: Verify and unpack
         run: |
           set -euo pipefail
@@ -65,13 +72,16 @@ jobs:
           tar -xzf backend.tar.gz
           cd "$RUNNER_TEMP/journal"
           echo '56b0dd990ce35f46004f2f62d150fc7d6f8cdb576e26de6ff04c70c0e907ec45  finance-tracker-cli-0.1.0.tgz' | sha256sum --check
-      - name: Compile and test the candidate
+      - name: Verify and test the unchanged candidate package
         run: |
           set -euo pipefail
-          (cd compose && ./gradlew :cli:stageNpm :client-operations:jvmTest --tests '**.CashImportRecoveryEntryParityTest' --no-configuration-cache && ./gradlew --stop)
+          git diff --exit-code 96d218e2 HEAD -- compose/cli/npm compose/cli/src compose/client-operations/src/commonMain
+          expected=$(node -p 'require(process.argv[1]).candidate' "$RUNNER_TEMP/first/evidence/summary.json")
+          mkdir -p "$RUNNER_TEMP/candidate" compose/cli/build/npm
+          cp "$RUNNER_TEMP/first/candidate/finance-tracker-cli-0.1.0.tgz" "$RUNNER_TEMP/candidate/"
+          (cd "$RUNNER_TEMP/candidate" && echo "$expected  finance-tracker-cli-0.1.0.tgz" | sha256sum --check)
+          tar -xzf "$RUNNER_TEMP/candidate/finance-tracker-cli-0.1.0.tgz" --strip-components=1 -C compose/cli/build/npm
           node --test compose/cli/test/{storage,offline}.test.cjs
-          mkdir -p "$RUNNER_TEMP/candidate"
-          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/candidate" ./compose/cli/build/npm
       - name: Compare cloned reviewed state and PostgreSQL initial databases in ABBA order
         run: |
           set -euo pipefail

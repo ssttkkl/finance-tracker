@@ -27,7 +27,11 @@ assert.match(originalUrl.pathname, /^\/[a-z0-9_]+_test$/);
 const originalDb = originalUrl.pathname.slice(1);
 const psql = (url, ...query) => execFileSync('psql', ['-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '--dbname', url, ...query],
     { encoding: 'utf8', timeout: 30_000 });
-const hash = (...parts) => createHash('sha256').update(Buffer.concat(parts)).digest('hex');
+const hash = (...parts) => {
+    const digest = createHash('sha256');
+    for (const part of parts) digest.update(part);
+    return digest.digest('hex');
+};
 assert.equal(psql(originalUrl.href, '-c', "select count(*) from pg_tables where schemaname = 'public'").trim(), '0');
 const root = await mkdtemp(join(tmpdir(), 'ft-reviewed-envelope-'));
 await mkdir(output, { recursive: true });
@@ -41,10 +45,11 @@ let proxy;
 let traceState;
 let currentPosts = [];
 let loseNextPost = false;
+let disconnected = false;
 let parentSlot;
 
-function readPhysicalState(state) {
-    const db = new DatabaseSync(join(state, 'client.sqlite'), { readOnly: true });
+function readPhysicalState(state, recoverInterruptedWrite = false) {
+    const db = new DatabaseSync(join(state, 'client.sqlite'), { readOnly: !recoverInterruptedWrite });
     try {
         const sql = db.prepare('select slot, wrapped_key as wrapped, payload from client_state where slot in (?, ?, ?, ?)');
         return Object.fromEntries(sql.all(parentSlot, parentSlot + '.file.reviewed',
@@ -97,6 +102,7 @@ try {
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-days', '1', '-subj',
         '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert], { stdio: 'ignore' });
     proxy = createServer({ cert: await readFile(cert), key: await readFile(key) }, (input, output) => {
+        if (disconnected) return output.destroy();
         const path = new URL(input.url, 'https://127.0.0.1').pathname;
         const post = path === '/api/v1/cash-import/write-set' && input.method === 'POST';
         const row = post ? { key: input.headers['idempotency-key'], bytes: 0, status: null } : null;
@@ -174,7 +180,8 @@ try {
     let reviewedState;
     let revision;
     const arms = [['a1', old], ['b1', next], ['b2', next], ['a2', old]];
-    for (const [name, ft] of arms) {
+    const probeOnly = process.env.FT_ENVELOPE_PROBE_ONLY === '1';
+    for (const [name, ft] of (probeOnly ? arms.slice(0, 1) : arms)) {
         const state = join(root, `review-${name}`);
         await cp(primary, state, { recursive: true });
         const result = await command(ft, state, `review-${name}`, ['import', 'review', batchId, '--choices', choice, ...scope]);
@@ -195,7 +202,7 @@ try {
     }
     await closeBackend();
 
-    const runs = [...arms, ['a-probe', old], ['b-probe', next]];
+    const runs = [...(probeOnly ? [] : arms), ['a-probe', old], ['b-probe', next]];
     for (const [name] of runs) {
         const cloned = `ft_envelope_${name.replace('-', '_')}_${process.pid}_test`;
         psql(originalUrl.href, '-c', `CREATE DATABASE ${cloned} TEMPLATE ${originalDb}`);
@@ -224,6 +231,9 @@ try {
             const cold = readPhysicalState(state);
             assert.deepEqual(cold['.file.reviewed'], before['.file.reviewed']);
             assert.ok(cold['.file.confirmation']);
+            const pending = await command(ft, state, 'pending-reference-list', ['import', 'batches', ...scope]);
+            assert.equal(pending.value.batches.find(row => row.batch_id === batchId)?.status, 'result_pending');
+            await assert.rejects(command(old, state, 'old-package-pending-reference', resumeArgs), /local_state_unreadable/);
             const damaged = join(root, 'damaged');
             await cp(state, damaged, { recursive: true });
             const bad = new DatabaseSync(join(damaged, 'client.sqlite'));
@@ -234,6 +244,18 @@ try {
                 bad.prepare('update client_state set payload = ? where slot = ?').run(payload, slot);
             } finally { bad.close(); }
             await assert.rejects(command(ft, damaged, 'same-key-damaged', resumeArgs), /local_state_unreadable/);
+            await assert.rejects(command(ft, damaged, 'same-key-damaged-list', ['import', 'batches', ...scope]), /local_state_unreadable/);
+            await assert.rejects(command(ft, damaged, 'same-key-damaged-preview', ['import', 'items', batchId, ...scope]), /local_state_unreadable/);
+            const replaced = join(root, 'authenticated-replacement');
+            await cp(state, replaced, { recursive: true });
+            execFileSync(process.execPath, ['--input-type=module', '-e', `
+                import { openStore } from ${JSON.stringify(pathToFileURL(join(root, 'candidate/node_modules/finance-tracker-cli/lib/host.mjs')).href)};
+                const store = openStore(process.env.FT_CLI_SERVER, false);
+                const slot = ${JSON.stringify(parentSlot + '.file.reviewed')};
+                store.write(slot, store.read(slot));
+                store.close(true);
+            `], { env: { ...env, FT_CLI_STATE_DIR: replaced } });
+            await assert.rejects(command(ft, replaced, 'authenticated-replacement', resumeArgs), /local_state_unreadable/);
             assert.equal(currentPosts.length, 1);
         }
         const accepted = await command(ft, state, `accept-${name}`, confirmArgs, undefined,
@@ -287,20 +309,54 @@ try {
             `);
             await assert.rejects(command(ft, state, 'interrupted-archive', resumeArgs, undefined,
                 { NODE_OPTIONS: `--import=${pathToFileURL(interrupted).href}` }));
-            const restored = readPhysicalState(state);
+            // SQLite needs a write-capable connection to roll back a hot journal after SIGKILL.
+            const restored = readPhysicalState(state, true);
             assert.deepEqual(restored.parent, after.parent);
             assert.deepEqual(restored['.file.reviewed'], after['.file.reviewed']);
             assert.ok(restored['.file.committed-receipt']);
+            const rollback = new DatabaseSync(join(state, 'client.sqlite'), { readOnly: true });
+            try {
+                assert.equal(rollback.prepare('select count(*) as count from client_state where slot like ?')
+                    .get(parentSlot + '.file.archive-output-v1%').count, 0);
+            } finally { rollback.close(); }
+            disconnected = true;
+            try {
+                const provisional = await command(ft, state, 'offline-receipt-resume', resumeArgs);
+                assert.equal(provisional.value.items_complete, false);
+                assert.equal(provisional.value.receipt.receipt_id, receipt.id);
+            } finally { disconnected = false; }
         }
         const archive = await command(ft, state, `resume-${name}`, resumeArgs);
         assert.equal(archive.value.items_complete, true);
         assert.equal(archive.value.receipt.receipt_id, receipt.id);
         assert.equal(archive.value.receipt.summary.created_posted, 3000);
+        assert.match(workspace, /^[a-f0-9-]{36}$/);
+        const scoped = `'${workspace}'`;
+        const databaseFacts = JSON.parse(psql(url.href, '-c', `
+            SELECT json_build_object(
+                'posted', (SELECT count(*) FROM cash_transactions WHERE workspace_id=${scoped} AND state='posted'),
+                'cny', (SELECT count(*) FROM cash_transactions WHERE workspace_id=${scoped} AND currency='CNY' AND amount=-12.40),
+                'amount', (SELECT sum(amount)::numeric(30,2)::text FROM cash_transactions WHERE workspace_id=${scoped}),
+                'bindings', (SELECT count(*) FROM cash_source_bindings WHERE workspace_id=${scoped}),
+                'entries', (SELECT count(*) FROM cash_entries WHERE workspace_id=${scoped}),
+                'members', (SELECT count(*) FROM cash_entry_members m
+                    JOIN cash_entries e ON e.workspace_id=m.workspace_id AND e.id=m.entry_id
+                    JOIN cash_transactions t ON t.workspace_id=m.workspace_id AND t.id=m.transaction_id
+                    WHERE m.workspace_id=${scoped}),
+                'bindingsSha256', (SELECT encode(sha256(convert_to(string_agg(id::text || ':' || revision::text, ',' ORDER BY id), 'UTF8')), 'hex')
+                    FROM cash_source_bindings WHERE workspace_id=${scoped}));
+        `));
+        assert.deepEqual([databaseFacts.posted, databaseFacts.cny, databaseFacts.amount, databaseFacts.bindings,
+            databaseFacts.entries, databaseFacts.members], [3000, 3000, '-37200.00', 9000, 3000, 3000]);
+        const bindings = archive.value.receipt.write_set_result.source_bindings.toSorted((left, right) =>
+            left.id.length - right.id.length || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+        assert.equal(bindings.length, databaseFacts.bindings);
+        assert.equal(databaseFacts.bindingsSha256, hash(bindings.map(row => `${row.id}:${row.revision}`).join(',')));
         assert.equal(readPhysicalState(state)['.file.reviewed'], undefined);
         assert.equal(readPhysicalState(state)['.file.confirmation'], undefined);
         assert.equal(readPhysicalState(state)['.file.committed-receipt'], undefined);
         measurements.confirm.push({ name, probing, noWait: concise(accepted), workerAfterCliExitMs: waitedMs, resume: concise(archive),
-            before, after, posts: currentPosts });
+            before, after, posts: currentPosts, databaseFacts });
         await save();
         await closeBackend();
     }
