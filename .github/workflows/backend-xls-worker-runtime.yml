@@ -19,7 +19,8 @@ jobs:
         env:
           POSTGRES_USER: ft_performance
           POSTGRES_PASSWORD: disposable_ci_password
-        ports: [5432:5432]
+        ports:
+          - "5432:5432"
         options: >-
           --health-cmd "pg_isready -U ft_performance"
           --health-interval 5s
@@ -68,7 +69,6 @@ jobs:
           (
             cd compose
             ./gradlew :backend:test --tests '*PdfProcessTest' --tests '*CashXlsParseContractTest' \
- \
              --tests '*CashPdfParseContractTest' :backend:installDist --max-workers=2 --no-daemon --no-configuration-cache
           ) > "$RUNNER_TEMP/xls-runtime-evidence/build-candidate.log" 2>&1
           cp -R compose/backend/build/test-results/test "$RUNNER_TEMP/xls-runtime-evidence/test-results"
