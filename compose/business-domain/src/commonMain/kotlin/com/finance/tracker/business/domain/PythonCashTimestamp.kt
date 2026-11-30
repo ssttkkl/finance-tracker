@@ -58,10 +58,14 @@ private fun timestampDateEnd(input: String): Int = when {
     else -> 8
 }
 
+private val calendarDatePattern = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
+private val isoWeekDatePattern = Regex("[0-9]{4}(?:-W[0-9]{2}(?:-[0-9])?|W[0-9]{2}[0-9]?)")
+private val basicDatePattern = Regex("[0-9]{8}")
+
 private fun timestampEpochDay(text: String): Long {
-    val calendar = text.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))
-    val week = text.matches(Regex("[0-9]{4}(?:-W[0-9]{2}(?:-[0-9])?|W[0-9]{2}[0-9]?)"))
-    val basic = text.matches(Regex("[0-9]{8}"))
+    val calendar = text.matches(calendarDatePattern)
+    val week = text.matches(isoWeekDatePattern)
+    val basic = text.matches(basicDatePattern)
     require(calendar || week || basic)
     val year = text.take(4).toInt()
     require(year in 1..9999)
