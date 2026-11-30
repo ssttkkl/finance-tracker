@@ -63,7 +63,11 @@ async function start(label, database) {
     const backend = spawn(executable,[],{env:{...process.env,FT_DATABASE_URL:url.href,PORT:String(number),
         FT_HOST:'127.0.0.1',FT_WEB_ORIGIN:'http://127.0.0.1:5173',
         FT_IMPORT_STAGING_BACKEND:'memory',FT_IMPORT_STAGING_ALLOW_MEMORY:'1',
-        FT_DIAGNOSTIC_SNAPSHOT_GENERATION:label==='candidate' ? '1' : '',FT_DIAGNOSTIC_SNAPSHOT_BARRIER_DIR:barrier},stdio:['ignore','ignore','ignore']});
+        FT_DIAGNOSTIC_SNAPSHOT_GENERATION:label==='candidate' ? '1' : '',FT_DIAGNOSTIC_SNAPSHOT_BARRIER_DIR:barrier},stdio:['ignore','pipe','pipe']});
+    let startupLog = '';
+    const log = chunk => { startupLog = (startupLog + chunk.toString('utf8')).slice(-6000); };
+    backend.stdout.on('data',log);
+    backend.stderr.on('data',log);
     backendChildren.push(backend);
     let healthy = false;
     for (let i=0; i<120; i++) {
@@ -71,7 +75,11 @@ async function start(label, database) {
         if (healthy||backend.exitCode!==null) break;
         await sleep(125);
     }
-    fail(healthy,label+':backend_health');
+    if (!healthy) {
+        const sanitized = startupLog.replace(/postgres(?:ql)?:\/\/[^@\s]+@/g,'postgresql://[redacted]@');
+        console.error(sanitized);
+        throw new Error(label+':backend_health:'+(backend.exitCode ?? 'running'));
+    }
     const context = { label, url: url.href, state:join(work,'client'), work, barrier, origin, backend, network:{observations:[],offline:false} };
     const proxy = createServer((incoming, outgoing) => {
         if (context.network.offline) { incoming.socket.destroy(); return; }

@@ -5,6 +5,7 @@ on:
     branches: [perf/diagnose-prebuilt-snapshot-upload]
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -26,6 +27,7 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     env:
+      SNAPSHOT_PROBE_SEALED_RUN: '46345463052'
       FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_snapshot_baseline_test
     steps:
       - uses: actions/checkout@v5
@@ -40,6 +42,14 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
+      - name: Fetch sealed probe installations
+        if: env.SNAPSHOT_PROBE_SEALED_RUN != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: snapshot-probe-executables
+          run-id: ${{ env.SNAPSHOT_PROBE_SEALED_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/snapshot-probe/executables
       - name: Check stage, protocol, and actual installation
         run: |
           set -euo pipefail
@@ -50,19 +60,26 @@ jobs:
           psql "$FT_TEST_POSTGRES_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_snapshot_candidate_test'
           node --test compose/cli/test/{chunked-ledger,snapshot-generation-probe}.test.cjs
           mkdir -p "$RUNNER_TEMP/snapshot-probe/install" "$RUNNER_TEMP/snapshot-probe/evidence"
-          (cd compose && ./gradlew :backend:installDist :backend:test --tests '*SnapshotGenerationProbeTest' \
-            :cli:stageNpm :client-operations:jvmTest --tests '*SnapshotProbeRowTest' --no-configuration-cache)
           out="$RUNNER_TEMP/snapshot-probe"
           mkdir -p "$out/executables"
-          npm pack --pack-destination "$out/executables" ./compose/cli/build/npm
-          tar -czf "$out/executables/backend.tar.gz" -C compose/backend/build/install backend
-          git rev-parse HEAD > "$out/executables/source.txt"
-          (cd "$out/executables" && sha256sum *.tgz backend.tar.gz > SHA256SUMS)
+          if [ -n "$SNAPSHOT_PROBE_SEALED_RUN" ]; then
+            git diff --exit-code "$(cat "$out/executables/source.txt")" -- compose ':!compose/client-operations/perf'
+            (cd "$out/executables" && sha256sum -c SHA256SUMS)
+            mkdir -p compose/backend/build/install
+            tar -xzf "$out/executables/backend.tar.gz" -C compose/backend/build/install
+          else
+            (cd compose && ./gradlew :backend:installDist :backend:test --tests '*SnapshotGenerationProbeTest' \
+              :cli:stageNpm :client-operations:jvmTest --tests '*SnapshotProbeRowTest' --no-configuration-cache)
+            npm pack --pack-destination "$out/executables" ./compose/cli/build/npm
+            tar -czf "$out/executables/backend.tar.gz" -C compose/backend/build/install backend
+            git rev-parse HEAD > "$out/executables/source.txt"
+            (cd "$out/executables" && sha256sum *.tgz backend.tar.gz > SHA256SUMS)
+          fi
           cp "$out/executables/SHA256SUMS" "$out/evidence/installation.sha256"
           npm install --prefix "$out/install" "$out/executables"/*.tgz
       - name: Seal the exact runtime binaries for fixture replay
         uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && env.SNAPSHOT_PROBE_SEALED_RUN == ''
         with:
           name: snapshot-probe-executables
           path: ${{ runner.temp }}/snapshot-probe/executables
