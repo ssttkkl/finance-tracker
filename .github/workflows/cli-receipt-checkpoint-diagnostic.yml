@@ -48,6 +48,12 @@ jobs:
           run-id: '46327935387'
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/sealed
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-committed-receipt-checkpoint-package
+          run-id: '46343046123'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/journal
       - name: Verify the sealed reference and controller
         run: |
           set -euo pipefail
@@ -73,23 +79,31 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           reference=("$RUNNER_TEMP/sealed"/*.tgz)
+          journal=("$RUNNER_TEMP/journal"/*.tgz)
           candidate=("$RUNNER_TEMP/candidate"/*.tgz)
           test "${#reference[@]}" -eq 1
+          test "${#journal[@]}" -eq 1
           test "${#candidate[@]}" -eq 1
+          sha256sum "${reference[0]}" "${journal[0]}" "${candidate[0]}"
+          test "$(sha256sum "${journal[0]}" | cut -d' ' -f1)" = c0a7b052cc888f29e734b3f5b730f07655999be1f83c96e541246b464ecd62a5
           export FT_PERF_BACKEND_INSTALL="$RUNNER_TEMP/sealed/backend"
           original_url="$FT_TEST_POSTGRES_URL"
-          for arm in a1 b1 b2 a2; do
+          for arm in a1 b1 c1 c2 b2 a2; do
             db="ft_checkpoint_${arm}_test"
             psql "$original_url" -X -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db"
             export FT_TEST_POSTGRES_URL="${original_url%/*}/$db"
             export FT_PERF_ARTIFACTS="$RUNNER_TEMP/checkpoint-evidence/$arm"
             export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
             export FT_PERF_CLI_PACKAGE="${reference[0]}" FT_PERF_RECEIPT_CHECKPOINT_CONTROL=baseline
-            export FT_PERF_RECEIPT_CHECKPOINT_FAILURES=0
+            export FT_PERF_RECEIPT_CHECKPOINT_FAILURES=0 FT_PERF_RECEIPT_CHECKPOINT_READS=2
             if [[ "$arm" == b* ]]; then
-              export FT_PERF_CLI_PACKAGE="${candidate[0]}" FT_PERF_RECEIPT_CHECKPOINT_CONTROL=candidate
+              export FT_PERF_CLI_PACKAGE="${journal[0]}" FT_PERF_RECEIPT_CHECKPOINT_CONTROL=candidate
             fi
-            if [[ "$arm" == b1 ]]; then export FT_PERF_RECEIPT_CHECKPOINT_FAILURES=1; fi
+            if [[ "$arm" == c* ]]; then
+              export FT_PERF_CLI_PACKAGE="${candidate[0]}" FT_PERF_RECEIPT_CHECKPOINT_CONTROL=candidate
+              export FT_PERF_RECEIPT_CHECKPOINT_READS=1
+            fi
+            if [[ "$arm" == c2 ]]; then export FT_PERF_RECEIPT_CHECKPOINT_FAILURES=1; fi
             node compose/client-operations/perf/large-bench.mjs
           done
       - uses: actions/upload-artifact@v4
