@@ -1,0 +1,89 @@
+name: Verify integrated import confirmation
+on:
+  push:
+    branches: [perf/verify-integrated-import-confirm]
+permissions:
+  contents: read
+jobs:
+  ordinary:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 8ce6fcba3b906a57dbca7ec97387681bc13f107a
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Verify gate failure handling
+        run: node --test compose/client-operations/perf/{gate,regular-host}.test.mjs
+      - name: Ensure PostgreSQL and client peak RSS tools are available
+        run: |
+          if ! command -v psql >/dev/null || [ ! -x /usr/bin/time ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client time
+          fi
+          test "$(psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -c 'SHOW server_version_num')" = 180006
+      - name: Measure the original shared import confirmation
+        shell: bash
+        run: |
+          set -euo pipefail
+          export FT_PERF_SELECT=import.confirm
+          out="$RUNNER_TEMP/client-operations-performance"
+          mkdir -p "$out"
+          node --version > "$out/node.txt"
+          psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -c 'SHOW server_version_num' > "$out/postgresql.txt"
+          for arm in base candidate; do
+            case "$arm" in
+              base) sha=c04c28bed1f7ee944a89920195144a29b973f6d3 ;;
+              candidate) sha=5a7bc458 ;;
+            esac
+            tree="$RUNNER_TEMP/source-$arm"
+            git worktree add --detach "$tree" "$sha"
+            result="$out/$arm"
+            mkdir "$result"
+            git -C "$tree" rev-parse HEAD > "$result/head.txt"
+            sha256sum "$tree/compose/client-operations/perf/budgets.json" > "$result/budgets.sha256"
+            (cd "$tree/compose" && ./gradlew :backend:installDist :client-operations-perf:stageBenchmark --no-daemon --max-workers=2) > "$result/build.log" 2>&1
+            database="ft_confirm_${arm}_test"
+            psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $database"
+            export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/$database"
+            export FT_PERF_KTOR="$tree/compose/backend/build/install/backend/bin/backend"
+            export FT_PERF_ARTIFACTS="$result"
+            export FT_PERF_EVENTS="$result/measurements.jsonl"
+            touch "$FT_PERF_EVENTS"
+            (cd "$tree" && node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs) > "$result/runtime.log" 2>&1
+            psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -c "DROP DATABASE $database"
+            test "$(wc -l < "$FT_PERF_EVENTS")" -eq 35
+          done
+      - name: Upload confirmation measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: import-confirm-comparison-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/client-operations-performance
+          if-no-files-found: error
+          retention-days: 30
