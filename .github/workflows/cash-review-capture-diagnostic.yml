@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   compare:
@@ -39,55 +40,45 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - name: Reproduce the original capture order and build both installed CLIs
+      - uses: actions/download-artifact@v4
+        with:
+          name: installed-cash-review-capture-frontier
+          run-id: 46328460394
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/capture-verified-red
+      - name: Verify the prior red and test the candidate before packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/capture-frontier"
+          red="$RUNNER_TEMP/capture-verified-red"
+          mkdir -p "$out"
+          printf '%s  %s\n' 1c3923e6c8a1e0c63c05cdf513c7e957277dfc3103891775a604a5491ed9f803 "$red/red-check.json" \
+              f7aadff1ca5bbc05f066df56788979fc2d9484d681b2cc2856388945a61228f4 "$red/control-commits.txt" | sha256sum -c
+          cp "$red/red-check.json" "$red/control-commits.txt" "$out"
+          git rev-parse HEAD > "$out/candidate-commit.txt"
+          (
+            cd compose
+            ./gradlew --no-configuration-cache --max-workers=2 \
+              :business-domain:jvmTest --tests '*CashImportReviewWorkspaceTest' --tests '*LocalCashImportBusinessPlanTest' \
+              --tests '*CashImportRelationDiscoveryTest' --tests '*LocalCashImportRecalculationTest' \
+              :client-operations:jvmTest --tests '*CashImportRecoveryEntryParityTest' \
+              :cashImportWorker:compileKotlinWasmJs :client-operations:dumpPerformanceAbi
+          )
+          awk '/CashImportCaptureStaging|CashImportCaptureStorageFailure/' \
+            compose/client-operations/build/performance/client-operations.abi > "$out/staging-abi.txt"
+      - name: Package the candidate and exactly matching original product
         shell: bash
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/capture-frontier"
           old="$RUNNER_TEMP/capture-control"
-          mkdir -p "$out" "$RUNNER_TEMP/control-package" "$RUNNER_TEMP/candidate-package"
-          git worktree add --detach "$old" 16ca47b1
-          git -C "$old" rev-parse HEAD HEAD^ > "$out/control-commits.txt"
-          git rev-parse HEAD > "$out/candidate-commit.txt"
-          set +e
-          (cd "$old/compose" && ./gradlew --no-configuration-cache --max-workers=2 :client-operations:jvmTest \
-            --tests '*CashImportRecoveryEntryParityTest.terminalReviewStagesTheFirstCaptureBeforeReadingTheNextAndPreservesTheOldBatchOnFailure*')
-          status=$?
-          set -e
-          test "$status" -ne 0
-          python3 - "$old" "$out" <<'PY'
-          import json
-          from pathlib import Path
-          import re
-          import sys
-          import xml.etree.ElementTree as ET
-          old, out = map(Path, sys.argv[1:])
-          location = old / "compose/client-operations/build/test-results/jvmTest"
-          files = list(location.glob("TEST-*CashImportRecoveryEntryParityTest.xml"))
-          assert len(files) == 1
-          cases = ET.parse(files[0]).findall(".//testcase")
-          assert len(cases) == 1 and cases[0].attrib["name"].startswith("terminalReviewStagesTheFirstCapture")
-          red = cases[0].find("failure")
-          assert red is not None and red.attrib["type"] in {"java.lang.AssertionError", "org.opentest4j.AssertionFailedError"}
-          pair = re.search(r"expected:\s*<\[([^\]]+)\]>\s+but was:\s*<\[([^\]]+)\]>", red.attrib["message"])
-          assert pair is not None, "Expected a comparison of the ordered capture events"
-          expected, actual = (text.split(", ") for text in pair.groups())
-          assert len(expected) == 3 and expected[1] == "synthetic-first-capture-row"
-          assert actual == [expected[0], expected[2]] and actual[0] != actual[1]
-          (out / "red-check.json").write_text(json.dumps({
-              "failedAsExpected": True, "expectedEvents": 3, "actualEvents": 2, "failureType": red.attrib["type"],
-          }))
-          PY
+          mkdir -p "$RUNNER_TEMP/control-package" "$RUNNER_TEMP/candidate-package"
+          control_sha=$(tail -1 "$out/control-commits.txt")
+          git worktree add --detach "$old" "$control_sha"
+          (cd compose && ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :cli:stageNpm)
           (cd "$old/compose" && ./gradlew --no-configuration-cache --max-workers=2 :cli:stageNpm)
-          (
-            cd compose
-            ./gradlew --no-configuration-cache --max-workers=2 :backend:installDist :cli:stageNpm \
-              :business-domain:jvmTest --tests '*CashImportReviewWorkspaceTest' --tests '*LocalCashImportBusinessPlanTest' \
-              --tests '*CashImportRelationDiscoveryTest' --tests '*LocalCashImportRecalculationTest' \
-              :client-operations:jvmTest --tests '*CashImportRecoveryEntryParityTest' \
-              :cashImportWorker:compileKotlinWasmJs :client-operations:dumpPerformanceAbi
-            ./gradlew --stop
-          )
+          (cd compose && ./gradlew --stop)
           control=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/control-package" "$old/compose/cli/build/npm" --silent)
           candidate=$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/candidate-package" compose/cli/build/npm --silent)
           base="$RUNNER_TEMP/control-package/$control"
@@ -124,5 +115,6 @@ jobs:
             ${{ runner.temp }}/capture-frontier/*-commit*.txt
             ${{ runner.temp }}/capture-frontier/packages.sha256
             ${{ runner.temp }}/capture-frontier/red-check.json
+            ${{ runner.temp }}/capture-frontier/staging-abi.txt
             ${{ runner.temp }}/capture-frontier/capture-comparison.json
           if-no-files-found: error

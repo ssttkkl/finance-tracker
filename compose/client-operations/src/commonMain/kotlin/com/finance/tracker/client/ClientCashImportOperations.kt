@@ -102,7 +102,7 @@ interface CashImportCaptureStaging : CashImportReviewWorkspace {
 }
 
 @CashImportCaptureStagingApi
-class CashImportCaptureStorageFailure(val failure: Throwable) : Exception(cause = failure)
+class CashImportCaptureStorageFailure(val failure: Throwable) : Exception("cash_import_capture_storage_failed", failure)
 
 interface ClientCashImportDisplayStore {
     fun observeReviewLedgerVersion(session: ClientStoredSession, workspaceId: String, remoteLedgerSeq: String?): Long?
