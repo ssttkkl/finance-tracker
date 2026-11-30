@@ -673,8 +673,8 @@ export function openStore(origin, createKey) {
                 return snapshotStore().publishLedgerOverlay(slot, expectedGeneration, expectedStamp, meta, text);
             },
             readLedgerOverlay(slot, manifest) { return snapshotStore().readLedgerOverlay(slot, manifest); },
-            publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp) {
-                return snapshotStore().publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp);
+            publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp, writePendingIndex) {
+                return snapshotStore().publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp, writePendingIndex);
             },
             readLedgerSection(slot, manifest, name) { return snapshotStore().readLedgerSection(slot, manifest, name); },
             readLedgerManifest(slot) { return snapshotStore().readLedgerManifest(slot); },

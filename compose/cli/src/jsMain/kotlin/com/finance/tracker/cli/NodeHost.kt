@@ -649,13 +649,14 @@ private class NodeSessionStore(
         val parts = LedgerSnapshotSection.entries.map { section ->
             newLedgerSection(section.wireName, ledgerCacheSectionText(section, snapshot.facts))
         } + listOf<dynamic>(newLedgerSection(BINDING_ORDER_INDEX, ledgerCacheRows(sourceOrderBindings(snapshot.facts.cashSourceBindings))))
-        val saved = publishSections(slot, previous?.generation as String?, meta, parts, legacyStamp)
-        if (saved && process.env.FT_DIAGNOSTIC_PENDING_OVERLAY == "1") {
-            traceCashPhase("pending_key_index_start")
-            savePendingOverlayIndex(slot, snapshot.facts)
-            traceCashPhase("pending_key_index_end")
-        }
-        return saved
+        val index: (() -> Unit)? = if (ledgerDeltaEnabled) {
+            {
+                traceCashPhase("pending_key_index_start")
+                savePendingOverlayIndex(slot, snapshot.facts)
+                traceCashPhase("pending_key_index_end")
+            }
+        } else null
+        return publishSections(slot, previous?.generation as String?, meta, parts, legacyStamp, index)
     }
 
     private fun savePendingOverlayIndex(slot: String, facts: LedgerFactsDto) {
@@ -708,8 +709,11 @@ private class NodeSessionStore(
         return meta
     }
 
-    private fun publishSections(slot: String, previous: String?, meta: dynamic, parts: List<dynamic>, legacyStamp: String? = null): Boolean {
-        val saved = readLocalState { database.publishLedgerSections(slot, previous, meta, parts.toTypedArray(), legacyStamp) as Boolean }
+    private fun publishSections(slot: String, previous: String?, meta: dynamic, parts: List<dynamic>,
+        legacyStamp: String? = null, writePendingIndex: (() -> Unit)? = null): Boolean {
+        val saved = readLocalState {
+            database.publishLedgerSections(slot, previous, meta, parts.toTypedArray(), legacyStamp, writePendingIndex) as Boolean
+        }
         if (saved) observedLedger = null
         return saved
     }

@@ -37,13 +37,31 @@ test('a pending overlay authenticates the old blocks and rolls back or compacts 
     const wide = '[{"value":"' + '来源😀'.repeat(33000) + '"}]';
     const sections = names.map(name => ({ name, cursor: cursor(name === 'cash_transactions' ? wide : '[]') }));
     const changes = '{"base_ledger_seq":"1","ledger_seq":"2","changes":[]}';
+    const indexSlot = slot + '.snapshot.pending-key-index';
     let store = open();
-    assert.equal(store.publishLedgerSections(slot, null, base, sections), true);
-    const stamp = store.stateStamp(manifestSlot, true);
-    assert.equal(store.publishLedgerOverlay(slot, 'base', 'different', next, changes), false);
     store.close(true);
+    store = open();
     const inspect = new DatabaseSync(join(root, 'client.sqlite'));
     t.after(() => inspect.close());
+    const rootExists = inspect.prepare("SELECT 1 FROM client_state WHERE slot = ?");
+    let indexStamp;
+    let publishedDuringIndexWrite;
+    assert.equal(store.publishLedgerSections(slot, null, base, sections, null, () => {
+        publishedDuringIndexWrite = rootExists.get(manifestSlot) !== undefined;
+        indexStamp = store.stateStamp(manifestSlot, true);
+        store.write(indexSlot, JSON.stringify({stamp: indexStamp}));
+    }), true);
+    const stamp = store.stateStamp(manifestSlot, true);
+    assert.ok(stamp);
+    assert.equal(indexStamp, stamp);
+    assert.equal(publishedDuringIndexWrite, false);
+    assert.equal(rootExists.get(indexSlot), undefined);
+    let staleIndexerCalled = false;
+    assert.equal(store.publishLedgerSections(slot, null, next, sections, null, () => { staleIndexerCalled = true; }), false);
+    assert.equal(staleIndexerCalled, false);
+    assert.equal(store.publishLedgerOverlay(slot, 'base', 'different', next, changes), false);
+    store.close(true);
+    assert.ok(rootExists.get(indexSlot));
     const baseBlocks = inspect.prepare("SELECT slot, wrapped_key, payload FROM client_state WHERE slot LIKE '%.sections.%' ORDER BY slot");
     const sealed = baseBlocks.all();
     inspect.exec(`CREATE TRIGGER abort_overlay BEFORE INSERT ON client_state
@@ -70,7 +88,13 @@ test('a pending overlay authenticates the old blocks and rolls back or compacts 
     assert.equal(store.readLedgerSection(slot,overlay.base,'cash_transactions'),wide);
     assert.doesNotThrow(() => store.verifyLedgerSnapshot(slot,overlay));
     assert.equal(store.publishLedgerOverlay(slot,'next',store.stateStamp(manifestSlot,true),next,changes),false);
-    assert.equal(store.publishLedgerSections(slot,'next',{...next,generation:'compacted',ledgerSeq:'3'},sections),true);
+    assert.equal(store.publishLedgerSections(slot,'next',{...next,generation:'compacted',ledgerSeq:'3'},sections,null,() => {
+        store.write(indexSlot, JSON.stringify({stamp:store.stateStamp(manifestSlot,true)}));
+        throw Error('optional index savepoint failed');
+    }),true);
+    assert.equal(store.readLedgerManifest(slot).generation,'compacted');
+    assert.equal(store.stateStamp(indexSlot,true),null);
     store.close(true);
+    assert.equal(rootExists.get(indexSlot),undefined);
     assert.equal(inspect.prepare("SELECT count(*) c FROM client_state WHERE slot LIKE '%.pending-overlay.snapshot.blocks.%'").get().c,0);
 });

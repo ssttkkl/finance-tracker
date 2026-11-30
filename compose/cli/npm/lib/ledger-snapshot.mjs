@@ -358,7 +358,7 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         });
     }
 
-    function publishLedgerSections(slot, expectedGeneration, meta, sections, expectedLegacyStamp = null) {
+    function publishLedgerSections(slot, expectedGeneration, meta, sections, expectedLegacyStamp = null, writePendingIndex = null) {
         validateIdentity(meta);
         validateNames(sections);
         return savepoint(() => {
@@ -408,6 +408,12 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
             clearPrefix(blocksPrefix(slot));
             clearPrefix(blocksPrefix(pendingOverlaySlot(slot)));
             remove.run(server, pendingIndexSlot(slot));
+            if (typeof writePendingIndex === 'function') {
+                try { savepoint(writePendingIndex); }
+                catch (error) {
+                    if (!database.isTransaction) throw error;
+                }
+            }
             return true;
         });
     }
