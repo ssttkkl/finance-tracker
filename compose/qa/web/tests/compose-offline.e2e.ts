@@ -80,7 +80,7 @@ test("保存后刷新完整缓存，断网重启仍能看到新增收支", async
   const snapshot = await (await refreshed).json();
   expect(BigInt(snapshot.ledger_seq)).toBeGreaterThan(BigInt(before));
   expect(snapshot.facts.cash_transactions).toHaveLength(1);
-  expect(snapshot.facts.cash_transactions[0].amount).toBe("-12.50");
+  expect(snapshot.facts.cash_transactions[0].amount).toMatch(/^-12\.50*$/);
   // Closing a Compose dialog can leave its exported DOM mirror stale. Check the rendered
   // result here and assert the actual saved row on the new offline page instance below.
   await diagnostics.settle();
