@@ -51,6 +51,8 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         const confirm = path === '/api/v1/cash-import/write-set' && incoming.method === 'POST';
         if (confirm) {
             observation.key = incoming.headers['idempotency-key'] ?? null;
+            if (process.env.FT_PERF_QUEUED_WORKER_INSTALL)
+                observation.contentEncoding = incoming.headers['content-encoding'] ?? 'identity';
             observation.events = [];
         }
         const note = (event, facts = {}) => observation.events?.push({ event, ...observedTime(), ...facts });

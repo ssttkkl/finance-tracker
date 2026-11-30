@@ -1,0 +1,120 @@
+name: Queued cash write-set ownership
+
+on:
+  push:
+    branches: [perf/queued-request-ownership]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  ownership:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_worker_contract_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_worker_contract_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_worker_contract_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: resume-control-executables-1bed3f54
+          run-id: '46327935387'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sealed
+      - name: Prepare the sealed CLI and isolated process groups
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/sealed"
+          sha256sum --check SHA256SUMS
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-queued-ownership-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/worker-evidence"
+      - name: Compile the comparison worker with the two ownership changes reverted
+        run: |
+          set -euo pipefail
+          files=(compose/backend/src/main/kotlin/com/finance/tracker/backend/{CashImportWriteSetSubmissionService,CashImportConfirmationRepository}.kt)
+          git diff --exit-code ab9f733b -- compose ':!compose/client-operations/perf/large-bench.mjs' ':!compose/client-operations/perf/large-support.mjs' "${files[@]/#/:!}"
+          git restore --source=ab9f733b -- "${files[@]}"
+          (cd compose && ./gradlew :backend:installDist --no-configuration-cache)
+          cp -a compose/backend/build/install/backend "$RUNNER_TEMP/baseline-worker"
+          git restore --source=HEAD -- "${files[@]}"
+      - name: Verify the candidate and build the common HTTP process
+        run: |
+          set -euo pipefail
+          node --check compose/client-operations/perf/large-bench.mjs
+          cd compose
+          ./gradlew :backend:test --tests '*CashImportTransportHttpTest' --tests '*CashImportWriteSetSubmissionTest' --tests '*CashWriteSetReceiptTest' :backend:installDist :backend:stagePerformanceReplayClasspath --no-configuration-cache
+          ./gradlew --stop
+      - name: Run fresh PostgreSQL controls with a separate production worker
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=("$RUNNER_TEMP/sealed"/*.tgz)
+          test "${#packages[@]}" -eq 1
+          export FT_PERF_CLI_PACKAGE="${packages[0]}" FT_PERF_ISOLATED_BACKEND=1
+          baseline="$RUNNER_TEMP/baseline-worker"
+          candidate="$PWD/compose/backend/build/install/backend"
+          contract_url="$FT_TEST_POSTGRES_URL"
+          for pair in a1 b1 b2 a2; do
+            name="ft_worker_${pair}_test"
+            psql "$contract_url" -X -v ON_ERROR_STOP=1 -c "CREATE DATABASE $name"
+            export FT_TEST_POSTGRES_URL="${contract_url%/*}/$name"
+            export FT_PERF_ARTIFACTS="$RUNNER_TEMP/worker-evidence/$pair"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            export FT_PERF_QUEUED_WORKER_INSTALL="$baseline"
+            if [[ "$pair" == b* ]]; then export FT_PERF_QUEUED_WORKER_INSTALL="$candidate"; fi
+            node compose/client-operations/perf/large-bench.mjs
+          done
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFileSync } from "node:fs";
+            const checks = ["a1","b1","b2","a2"].map(arm =>
+              JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/worker-evidence/" + arm + "/large-details.json")).checks.resumeControl);
+            for (const check of checks.slice(1)) {
+              assert.equal(check.inputSha256, checks[0].inputSha256);
+              assert.equal(check.requestBytes, checks[0].requestBytes);
+              assert.deepEqual(check.facts, checks[0].facts);
+            }
+          '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: queued-write-set-ownership-controls
+          path: |
+            ${{ runner.temp }}/worker-evidence/*/large-details.json
+            ${{ runner.temp }}/worker-evidence/*/measurements.jsonl
+            compose/backend/build/test-results/test/*.xml

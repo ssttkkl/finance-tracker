@@ -101,12 +101,12 @@ internal class CashImportConfirmationRepository(private val connection: Connecti
         return if (count == 1) CashImportClaim(id, generation) else null
     }
 
-    fun load(claim: CashImportClaim): Pair<CashImportExecutionGrant, CashWriteSetRequestBody>? =
+    fun load(claim: CashImportClaim): Pair<CashImportExecutionGrant, QueuedCashWriteSetRequest>? =
         sql.select(jobs.AUTHORIZATION_SESSION_ID, jobs.REQUEST_DIGEST, jobs.PAYLOAD).from(jobs)
             .where(scope(claim.identity)).and(jobs.GENERATION.eq(claim.generation)).and(jobs.STATE.eq("running")).fetchOne()?.let {
                 val grant = CashImportExecutionGrant(claim.identity.user, claim.identity.workspace, it[jobs.AUTHORIZATION_SESSION_ID]!!)
                 val body = kotlinx.serialization.json.Json.parseToJsonElement(it[jobs.PAYLOAD]!!) as kotlinx.serialization.json.JsonObject
-                grant to CashWriteSetRequestBody(body, it[jobs.REQUEST_DIGEST]!!)
+                grant to QueuedCashWriteSetRequest(body, it[jobs.REQUEST_DIGEST]!!)
             }
 
     private fun running(claim: CashImportClaim) =
