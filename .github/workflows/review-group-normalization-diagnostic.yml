@@ -1,0 +1,98 @@
+name: Cash review relation normalization
+on:
+  push:
+    branches: [perf/review-group-normalization]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ordinary-review:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_review_group_control_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_review_group_control_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: resume-control-executables-1bed3f54
+          run-id: '46327935387'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sealed-review
+      - name: Build the pinned baseline and isolated candidate
+        working-directory: compose
+        run: |
+          set -euo pipefail
+          backend_archive="$RUNNER_TEMP/sealed-review"
+          (cd "$backend_archive" && sha256sum --check SHA256SUMS && tar -xzf backend.tar.gz)
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+          source=business-domain/src/commonMain/kotlin/com/finance/tracker/business/domain/LocalCashImportConclusion.kt
+          output="$RUNNER_TEMP/review-group"
+          mkdir -p "$output"/{a,b}
+          cp "$source" "$RUNNER_TEMP/review-group-candidate.kt"
+          trap 'cp "$RUNNER_TEMP/review-group-candidate.kt" "$source"' EXIT
+          git show "81980fdf4c76a1474f899674c30c567dffb399c9:compose/$source" > "$source"
+          ./gradlew --max-workers=2 :cli:stageNpm --no-configuration-cache
+          npm pack --ignore-scripts --pack-destination "$output/a" ./cli/build/npm
+          cp "$RUNNER_TEMP/review-group-candidate.kt" "$source"
+          ./gradlew --max-workers=2 :business-domain:jvmTest --tests '**.LocalCashImport*Test' \
+            :business-domain:compileKotlinWasmJs :cli:stageNpm --no-configuration-cache
+          ./gradlew --stop
+          npm pack --ignore-scripts --pack-destination "$output/b" ./cli/build/npm
+          for mode in a b; do
+            (cd "$output/$mode" && sha256sum ./*.tgz > SHA256SUMS)
+            npm install --prefix "$RUNNER_TEMP/review-group-installed-$mode" --ignore-scripts \
+              --no-fund --no-audit "$output/$mode/"*.tgz
+          done
+          git diff --exit-code
+      - name: Measure the original three-file cold review in ABBA order
+        run: |
+          set -euo pipefail
+          unset NODE_OPTIONS
+          export FT_PERF_ONLY=cli.import-items FT_PERF_WARMUPS=0 FT_PERF_SAMPLES=1
+          export FT_PERF_BACKEND="$RUNNER_TEMP/sealed-review/backend/bin/backend"
+          admin=postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432
+          for arm in a1 b1 b2 a2; do
+            database="ft_review_group_${arm}_test"
+            psql "$admin/ft_review_group_control_test" -X -v ON_ERROR_STOP=1 -c "CREATE DATABASE $database"
+            export FT_TEST_POSTGRES_URL="$admin/$database"
+            export FT_PERF_FT="$RUNNER_TEMP/review-group-installed-${arm:0:1}/node_modules/.bin/ft"
+            export FT_PERF_REVIEW_EVIDENCE="$RUNNER_TEMP/review-group/$arm"
+            mkdir -p "$FT_PERF_REVIEW_EVIDENCE"
+            export FT_PERF_EVENTS="$FT_PERF_REVIEW_EVIDENCE/measurements.jsonl"
+            node compose/client-operations/perf/cli-bench.mjs
+            cat "$FT_PERF_REVIEW_EVIDENCE/setup.json"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reviewed-group-normalization
+          path: ${{ runner.temp }}/review-group
+          retention-days: 14

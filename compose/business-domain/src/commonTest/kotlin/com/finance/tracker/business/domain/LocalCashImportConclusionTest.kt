@@ -13,6 +13,39 @@ class LocalCashImportConclusionTest {
     private fun JsonObject.firstChanged(key: String, change: (JsonObject) -> JsonObject) = with(key,
         JsonArray(getValue(key).jsonArray.mapIndexed { index, value -> if (index == 0) change(value.jsonObject) else value }))
 
+    @Test fun generatedRelationOptionsMatchTheCanonicalDigestWithOrWithoutFailureReferences() {
+        val (source, plan, changes) = complete(multiple = true)
+        val group = plan.getValue("relation_groups").jsonArray.single().jsonObject
+        val candidates = group.getValue("candidates").jsonArray
+        val candidate = candidates.first().jsonObject
+        val edges = candidate.getValue("edges").jsonArray
+        val first = edges.first().jsonObject
+        val edgeId = first.getValue("id").jsonPrimitive.content
+        val duplicate = first.with("applied_amount", JsonPrimitive("4.30"))
+        val withEvidence = candidate
+            .with("edges", JsonArray(edges + duplicate))
+            .with("evidence", JsonObject(mapOf(edgeId to Json.parseToJsonElement("""{"精度":1e-9,"原文":9007199254740993}"""))))
+            .with("anchors", JsonObject(mapOf(edgeId to JsonNull)))
+        val selected = group.with("candidate_id", candidate.getValue("candidate_id"))
+            .with("candidates", JsonArray(listOf(withEvidence) + candidates.drop(1)))
+        val shared = JsonPrimitive("shared-failure-reference")
+        val groups = JsonArray(listOf(
+            selected.with("source_suggestion_id", shared),
+            group.with("suggestion_id", shared),
+        ))
+        val failure = buildJsonObject {
+            put("suggestion_id", shared)
+            put("code", "relation_amount_exceeded")
+            put("parent_ids", JsonArray(emptyList()))
+        }
+        val withGroups = plan.with("relation_groups", groups)
+        val variants = listOf(plan, withGroups, withGroups.with("relation_failures", JsonArray(listOf(failure))))
+        for (variant in variants) {
+            assertEquals(localCashImportConclusion(source, variant, changes),
+                localCashImportConclusion(source, variant, changes, trustedPlan = true))
+        }
+    }
+
     @Test fun skippedRowsAndFileFailuresRemainConclusionsEvenWhenTheWriteSetIsIdentical() {
         val (source, plan, changes) = complete()
         val expected = localCashImportConclusion(source, plan, changes)

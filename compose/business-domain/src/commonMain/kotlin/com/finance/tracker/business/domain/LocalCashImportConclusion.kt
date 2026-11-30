@@ -12,7 +12,7 @@ internal fun localCashImportConclusion(
 ): String {
     val values = CashImportConclusionValues(source.facts, changes)
     return hashCashImportConclusion(source.workspaceId, { values.forSerialization(trustedPlan) }) { append ->
-        PlanConclusion(source.facts, plan, values).writeNormalized(append)
+        PlanConclusion(source.facts, plan, values, trustedPlan).writeNormalized(append)
     }
 }
 
@@ -21,7 +21,12 @@ internal val fullConclusionJson = Json { encodeDefaults = true }
 internal fun localCashImportChoiceKeys(source: LedgerSnapshotDto, plan: JsonObject, changes: CashWriteSetDto): JsonObject =
     PlanConclusion(source.facts, plan, CashImportConclusionValues(source.facts, changes)).choiceKeys()
 
-private class PlanConclusion(private val facts: LedgerFactsDto, private val plan: JsonObject, private val values: CashImportConclusionValues) {
+private class PlanConclusion(
+    private val facts: LedgerFactsDto,
+    private val plan: JsonObject,
+    private val values: CashImportConclusionValues,
+    private val trustedPlan: Boolean = false,
+) {
     private val participants = linkedSetOf<String>()
     private val operations = plan.objects("operations")
     private val operationParents = operations.associate { it.text("operation_ref")!! to it.text("preview_transaction_id")!! }
@@ -36,7 +41,21 @@ private class PlanConclusion(private val facts: LedgerFactsDto, private val plan
         .groupBy { it.text("source_group_ref")!! }.mapValues { (_, rows) -> ordered(rows.map { it.getValue("row_ref") }) }
     private val groups = plan.objects("relation_groups")
     private val normalizedGroups = groups.map(::group)
-    private val groupKeys = groups.zip(normalizedGroups).flatMap { (raw, normalized) ->
+    private val groupKeys = if (trustedPlan) {
+        val needed = plan.objects("relation_failures").mapNotNull { it.text("suggestion_id") }.toSet()
+        buildMap {
+            if (needed.isNotEmpty()) for (index in groups.indices) {
+                val raw = groups[index]
+                val suggestion = raw.text("suggestion_id")?.takeIf { it in needed }
+                val source = raw.text("source_suggestion_id")?.takeIf { it in needed }
+                if (suggestion != null || source != null) {
+                    val key = JsonPrimitive(this@PlanConclusion.values.hash(normalizedGroups[index]))
+                    if (suggestion != null) put(suggestion, key)
+                    if (source != null) put(source, key)
+                }
+            }
+        }
+    } else groups.zip(normalizedGroups).flatMap { (raw, normalized) ->
         listOfNotNull(raw.text("suggestion_id"), raw.text("source_suggestion_id")).map { it to JsonPrimitive(values.hash(normalized)) }
     }.toMap()
 
@@ -124,31 +143,47 @@ private class PlanConclusion(private val facts: LedgerFactsDto, private val plan
         else -> value
     } })
 
-    private fun option(raw: JsonObject, candidate: Boolean): JsonObject {
+    private fun option(raw: JsonObject, candidate: Boolean, candidates: (() -> List<JsonObject>)? = null): JsonObject {
         val edges = raw.objects("edges")
-        val edgeKeys = edges.associate { it.text("id")!! to JsonPrimitive(values.hash(edge(it))) }
+        val legacyKeys = if (trustedPlan) null else edges.associate { it.text("id")!! to JsonPrimitive(values.hash(edge(it))) }
+        val normalizedEdges = if (trustedPlan) edges.map(::edge) else null
+        val edgesById by lazy {
+            edges.indices.associate { index -> edges[index].text("id")!! to checkNotNull(normalizedEdges)[index] }
+        }
+        val edgeKeys by lazy { mutableMapOf<String, JsonPrimitive>() }
+        fun edgeKey(id: String) = legacyKeys?.getValue(id) ?: edgeKeys.getOrPut(id) {
+            JsonPrimitive(values.hash(edgesById.getValue(id)))
+        }
         return JsonObject(raw.filterKeys { it !in setOf("candidate_id", "suggestion_id", "source_suggestion_id", "commit_group_id", "choice_generation", "dependency_parent_ids") }.mapValues { (key, value) ->
             when (key) {
-                "edges" -> ordered(edges.map(::edge))
+                "edges" -> ordered(normalizedEdges ?: edges.map(::edge))
                 "evidence", "anchors" -> ordered(value.jsonObject.map { (id, item) -> buildJsonObject {
-                    put("edge", edgeKeys.getValue(id))
+                    put("edge", edgeKey(id))
                     put("value", if (key == "anchors" && item != JsonNull) values.part(item.jsonPrimitive.content) else item)
                 } })
                 "parent_ids", "old_parent_ids" -> ordered(value.jsonArray.map { parent(it.jsonPrimitive.content) })
                 "member_refs" -> references(value)
                 "relation_ids" -> ordered(value.jsonArray.map { relationKey(it.jsonPrimitive.content) })
                 "display" -> financial(value.jsonObject)
-                "candidates" -> if (candidate) error("cash_import_conclusion_nested_candidates") else ordered(value.jsonArray.map { option(it.jsonObject, true) })
+                "candidates" -> {
+                    check(!candidate) { "cash_import_conclusion_nested_candidates" }
+                    ordered(candidates?.invoke() ?: value.jsonArray.map { option(it.jsonObject, true) })
+                }
                 else -> value
             }
         })
     }
 
     private fun group(raw: JsonObject): JsonObject {
-        val normalized = option(raw, false)
+        val rawCandidates by lazy { raw.objects("candidates") }
+        val normalizedCandidates by lazy { rawCandidates.map { option(it, true) } }
+        val normalized = option(raw, false, if (trustedPlan) { { normalizedCandidates } } else null)
         val selected = raw.text("candidate_id")?.let { id ->
-            val candidate = raw.objects("candidates").single { it.text("candidate_id") == id }
-            JsonPrimitive(values.hash(option(candidate, true)))
+            val candidate = if (trustedPlan) {
+                val index = rawCandidates.indices.single { rawCandidates[it].text("candidate_id") == id }
+                normalizedCandidates[index]
+            } else option(rawCandidates.single { it.text("candidate_id") == id }, true)
+            JsonPrimitive(values.hash(candidate))
         } ?: JsonNull
         return JsonObject(normalized + ("selected_candidate" to selected))
     }
