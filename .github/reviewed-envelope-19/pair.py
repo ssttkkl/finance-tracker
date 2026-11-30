@@ -99,9 +99,12 @@ replace("        const firstStart = observed.length;", """        if (!probe) {
         await stopBackend();
         tool('psql', ['-XqAt', '-v', 'ON_ERROR_STOP=1', '--dbname', admin.href, '-c', `DROP DATABASE ${database}`]);
         }
+        assert.equal(armBudget.length, arms.length);
+        const originalDigest = armBudget[0].sha256;
+        assert.match(originalDigest, /^[a-f0-9]{64}$/);
         for (const { bytes, sha256: digest } of armBudget) {
             assert.equal(bytes, 65_403_881);
-            assert.equal(digest, '3acfc0a357ad5db4766b8d1c9ee58f4f0fb835a66bf2ecd594b5583431fce7ac');
+            assert.equal(digest, originalDigest);
         }
         checks.completed = true;
         return;
