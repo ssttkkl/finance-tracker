@@ -17,6 +17,7 @@ import {
 } from './large-support.mjs';
 import { holdCashWriteLock, waitForCashWriter } from './postgres-lock.mjs';
 import { createServiceMemory } from './service-memory.mjs';
+import { compareReceiptNormalization } from './receipt-normalization-diagnostic.mjs';
 import { ordinaryLedgerCsv } from './cli-fixture.mjs';
 import { readEvents } from './gate.mjs';
 import { joinClientRequestClocks, openSerialRssWindows } from './request-observation.mjs';
@@ -138,8 +139,11 @@ async function main() {
     let proxy;
     let checkpoints;
     const isolated = process.env.FT_PERF_ISOLATED_BACKEND === '1';
+    const resumeControlOnly = process.env.FT_PERF_RESUME_CONTROL_ONLY === '1';
+    const nodePhaseMemory = resumeControlOnly ? [] : null;
     const legacyComparison = process.env.FT_PERF_LEGACY_COMPARISON === '1';
     assert.ok(!isolated || !legacyComparison);
+    assert.ok(!resumeControlOnly || !isolated && !legacyComparison);
     if (isolated) assert.ok(process.env.FT_PERF_CGROUP_PARENT, 'isolated replay requires a delegated memory cgroup');
     const observed = [];
     let requestFlow;
@@ -177,7 +181,7 @@ async function main() {
         evidence.environment.postgres = psql(['-c', 'show server_version']);
         const java = process.env.JAVA_HOME ? join(process.env.JAVA_HOME, 'bin/java') : 'java';
         evidence.environment.java = tool(java, ['--version']).trim();
-        evidence.environment.qpdf = tool('qpdf', ['--version']).split('\n')[0];
+        if (!resumeControlOnly) evidence.environment.qpdf = tool('qpdf', ['--version']).split('\n')[0];
 
         let packagePath = process.env.FT_PERF_CLI_PACKAGE;
         if (!packagePath) {
@@ -206,16 +210,19 @@ async function main() {
             regularTimeoutMs: timeout ? Number(timeout[2].replaceAll('_', '')) : null,
         };
 
-        const diagnosticFixture = process.env.FT_PERF_WORKSPACE_DIAGNOSTIC_FIXTURE;
-        if (diagnosticFixture) await cp(diagnosticFixture, fixture, { recursive: true });
-        else tool('python3', [join(perfDirectory, 'fixtures/large-cash.py'), '--output', fixture, '--backend-install', backend]);
-        const manifest = JSON.parse(await readFile(join(fixture, 'manifest.json'), 'utf8'));
-        assert.equal(manifest.rows, expected.rows);
-        assert.deepEqual(manifest.formats, { csv: 6, pdf: 5, xls: 2, xlsx: 6 });
-        assert.equal(manifest.files.length, 19);
-        assert.equal(manifest.files.filter(file => file.password_required).length, 3);
-        for (const file of manifest.files) assert.equal(await sha256(join(fixture, file.file)), file.sha256);
-        evidence.fixture = manifest;
+        let manifest;
+        if (!resumeControlOnly) {
+            const diagnosticFixture = process.env.FT_PERF_WORKSPACE_DIAGNOSTIC_FIXTURE;
+            if (diagnosticFixture) await cp(diagnosticFixture, fixture, { recursive: true });
+            else tool('python3', [join(perfDirectory, 'fixtures/large-cash.py'), '--output', fixture, '--backend-install', backend]);
+            manifest = JSON.parse(await readFile(join(fixture, 'manifest.json'), 'utf8'));
+            assert.equal(manifest.rows, expected.rows);
+            assert.deepEqual(manifest.formats, { csv: 6, pdf: 5, xls: 2, xlsx: 6 });
+            assert.equal(manifest.files.length, 19);
+            assert.equal(manifest.files.filter(file => file.password_required).length, 3);
+            for (const file of manifest.files) assert.equal(await sha256(join(fixture, file.file)), file.sha256);
+            evidence.fixture = manifest;
+        }
 
         const keyPath = join(work, 'loopback-key.pem');
         const certPath = join(work, 'loopback-cert.pem');
@@ -293,10 +300,16 @@ async function main() {
         const run = async (args, { input, state = primaryState, flow = args[0] === 'import' ? args[1] : undefined, concurrent = false } = {}) => {
             const label = `${++sequence}-${args[0]}-${args[1]}`;
             const clocksPath = join(work, `${label}-http.jsonl`);
+            const sampleNode = nodePhaseMemory !== null && ['confirm-no-wait', 'resume'].includes(flow);
+            let sampleFirstRequest;
             if (flow) {
                 assert.equal(requestFlow, undefined);
                 requestFlow = { id: flow, concurrent, beginRss: beginRequestRss, started: 0, pending: [], errors: [],
-                    checkpointPage: checkpoints !== null && ['cold-snapshot','refreshed-snapshot'].includes(flow) };
+                    checkpointPage: checkpoints !== null && ['cold-snapshot','refreshed-snapshot'].includes(flow),
+                    firstRequest: sampleNode ? route => nodePhaseMemory.push({
+                        label, flow, phase: 'first_request', route, ...sampleFirstRequest?.(),
+                    }) : undefined,
+                };
                 await writeFile(clocksPath, '');
             }
             const observeDisk = (!legacyComparison && flow === 'review') ||
@@ -306,6 +319,8 @@ async function main() {
                 const measured = await measureCommand(ft, [...args, '--json'], {
                     outputDir, label, timeoutMs: 300_000, input,
                     collectLiveMemory: liveMemoryFlows.has(flow),
+                    exposeNodeSample: sampleNode ? sample => { sampleFirstRequest = sample; } : undefined,
+                    observeNodePhase: sampleNode ? phase => nodePhaseMemory.push({ label, flow, ...phase }) : undefined,
                     collectGc: !diagnosticInstall && args[0] === 'import' && args[1] === 'review',
                     env: { ...cliEnv, FT_CLI_STATE_DIR: state, ...(flow ? {
                         NODE_OPTIONS: `--import=${new URL('./client-request-clock.mjs', import.meta.url).href}`,
@@ -397,64 +412,67 @@ async function main() {
                 return { controlWorkspace, controlScope, key, args };
             }
 
-            const cancellable = await prepareControl('cancel');
-            const exclusive = await holdCashWriteLock(psqlArgs);
-            const memory = !isolated ? serviceMemory?.start() : undefined;
-            let cancelledId;
-            let cancelStart;
-            let cancelPeak;
-            try {
-                const accepted = await run(cancellable.args, { flow: 'confirm-no-wait' });
-                assert.ok(['accepted', 'running'].includes(accepted.value.status));
-                assert.equal(accepted.value.operation_id, cancellable.key);
-                assert.equal(accepted.value.receipt_id, null);
-                await record('large.confirm-no-wait', accepted, { status: accepted.value.status, sameOperation: true });
-                await waitForCashWriter(psql, exclusive.pid);
-                const current = await run(['import', 'status', cancellable.key, ...cancellable.controlScope],
-                    { flow: 'status', concurrent: true });
-                assert.equal(current.value.status, 'running');
-                assert.equal(current.value.operation_id, cancellable.key);
-                await record('large.confirmation-status', current, { status: current.value.status, writerBlocked: true });
-                cancelStart = performance.now();
-                const cancel = await run(['import', 'cancel-confirmation', cancellable.key, ...cancellable.controlScope],
-                    { flow: 'cancel', concurrent: true });
-                assert.equal(cancel.value.status, 'cancel_requested');
-                assert.equal(cancel.value.operation_id, cancellable.key);
-                cancelledId = cancel.value.operation_id;
-                cancelPeak = cancel.rssBytes;
-                checks.controls = { accepted: true, active: true, cancellationRecorded: true };
-            } finally {
-                await exclusive.release();
-            }
-            // The short cancel response and eventual transaction rollback have separate clocks.
-            const deadlineForCancellation = performance.now() + 120_000;
-            let terminal;
-            do {
-                const read = await run(['import', 'status', cancellable.key, ...cancellable.controlScope], { flow: 'status' });
-                assert.equal(read.value.operation_id, cancelledId);
-                terminal = read.value.status;
-                cancelPeak = Math.max(cancelPeak, read.rssBytes);
-                if (terminal === 'cancelled') break;
-                assert.equal(terminal, 'cancel_requested');
-                await pause(300);
-            } while (performance.now() < deadlineForCancellation);
-            if (memory) {
-                evidence.concurrentServicePeakBytes = memory.finish();
-                evidence.concurrentSamplingMethod = memory.method;
-            }
-            assert.equal(terminal, 'cancelled');
-            const cancelled = await sampleConfirmDatabase(psqlArgs, cancellable.controlWorkspace, email, cancellable.key);
-            assert.equal(cancelled.ledgerSeq, '1');
-            assert.equal(cancelled.originalReceipt, null);
-            assert.equal(writeRequests(cancellable.key).length, 1);
-            checks.controls.cancelled = true;
-            await record('large.cancel-confirmation', { ms: performance.now() - cancelStart, rssBytes: cancelPeak },
-                { status: terminal, sameOperation: true, receiptAbsent: true, unchangedLedger: true });
+            if (!resumeControlOnly) {
+                const cancellable = await prepareControl('cancel');
+                const exclusive = await holdCashWriteLock(psqlArgs);
+                const memory = !isolated ? serviceMemory?.start() : undefined;
+                let cancelledId;
+                let cancelStart;
+                let cancelPeak;
+                try {
+                    const accepted = await run(cancellable.args, { flow: 'confirm-no-wait' });
+                    assert.ok(['accepted', 'running'].includes(accepted.value.status));
+                    assert.equal(accepted.value.operation_id, cancellable.key);
+                    assert.equal(accepted.value.receipt_id, null);
+                    await record('large.confirm-no-wait', accepted, { status: accepted.value.status, sameOperation: true });
+                    await waitForCashWriter(psql, exclusive.pid);
+                    const current = await run(['import', 'status', cancellable.key, ...cancellable.controlScope],
+                        { flow: 'status', concurrent: true });
+                    assert.equal(current.value.status, 'running');
+                    assert.equal(current.value.operation_id, cancellable.key);
+                    await record('large.confirmation-status', current, { status: current.value.status, writerBlocked: true });
+                    cancelStart = performance.now();
+                    const cancel = await run(['import', 'cancel-confirmation', cancellable.key, ...cancellable.controlScope],
+                        { flow: 'cancel', concurrent: true });
+                    assert.equal(cancel.value.status, 'cancel_requested');
+                    assert.equal(cancel.value.operation_id, cancellable.key);
+                    cancelledId = cancel.value.operation_id;
+                    cancelPeak = cancel.rssBytes;
+                    checks.controls = { accepted: true, active: true, cancellationRecorded: true };
+                } finally {
+                    await exclusive.release();
+                }
+                // The short cancel response and eventual transaction rollback have separate clocks.
+                const deadlineForCancellation = performance.now() + 120_000;
+                let terminal;
+                do {
+                    const read = await run(['import', 'status', cancellable.key, ...cancellable.controlScope], { flow: 'status' });
+                    assert.equal(read.value.operation_id, cancelledId);
+                    terminal = read.value.status;
+                    cancelPeak = Math.max(cancelPeak, read.rssBytes);
+                    if (terminal === 'cancelled') break;
+                    assert.equal(terminal, 'cancel_requested');
+                    await pause(300);
+                } while (performance.now() < deadlineForCancellation);
+                if (memory) {
+                    evidence.concurrentServicePeakBytes = memory.finish();
+                    evidence.concurrentSamplingMethod = memory.method;
+                }
+                assert.equal(terminal, 'cancelled');
+                const cancelled = await sampleConfirmDatabase(psqlArgs, cancellable.controlWorkspace, email, cancellable.key);
+                assert.equal(cancelled.ledgerSeq, '1');
+                assert.equal(cancelled.originalReceipt, null);
+                assert.equal(writeRequests(cancellable.key).length, 1);
+                checks.controls.cancelled = true;
+                await record('large.cancel-confirmation', { ms: performance.now() - cancelStart, rssBytes: cancelPeak },
+                    { status: terminal, sameOperation: true, receiptAbsent: true, unchangedLedger: true });
 
+            }
             const recoverable = await prepareControl('resume');
             const accepted = await run(recoverable.args, { flow: 'confirm-no-wait' });
             assert.ok(['accepted', 'running'].includes(accepted.value.status));
             assert.equal(accepted.value.operation_id, recoverable.key);
+            const resumeStart = observed.length;
             const recovery = await run(['import', 'resume', recoverable.key, ...recoverable.controlScope], { flow: 'resume' });
             const resumed = recovery.value;
             assert.equal(resumed.batch_id, recoverable.key);
@@ -467,6 +485,76 @@ async function main() {
             assert.equal(writeRequests(recoverable.key).length, 1);
             checks.controls.recovered = true;
             await record('large.resume', recovery, { receiptVerified: true, complete: true, created: resumed.receipt.summary.created_posted });
+            if (resumeControlOnly) {
+                const [post] = writeRequests(recoverable.key);
+                assert.equal(post.status, 202);
+                assert.equal(post.bytes, 14_494_069);
+                assert.deepEqual(mutatingRequests(resumeStart), []);
+                assert.match(recoverable.controlWorkspace, /^[a-f0-9-]{36}$/);
+                const workspaceLiteral = `'${recoverable.controlWorkspace}'`;
+                const facts = JSON.parse(psql(['-c', `
+                    SELECT json_build_object(
+                        'posted', (SELECT count(*) FROM cash_transactions WHERE workspace_id=${workspaceLiteral} AND state='posted'),
+                        'cny', (SELECT count(*) FROM cash_transactions WHERE workspace_id=${workspaceLiteral} AND currency='CNY' AND amount=-12.40),
+                        'amount', (SELECT sum(amount)::numeric(30,2)::text FROM cash_transactions WHERE workspace_id=${workspaceLiteral}),
+                        'bindings', (SELECT count(*) FROM cash_source_bindings WHERE workspace_id=${workspaceLiteral}),
+                        'boundTransactions', (SELECT count(DISTINCT transaction_id) FROM cash_source_bindings WHERE workspace_id=${workspaceLiteral}));
+                `]));
+                assert.deepEqual([facts.posted, facts.cny, facts.amount, facts.boundTransactions], [3000, 3000, '-37200.00', 3000]);
+                assert.equal(facts.bindings, resumed.receipt.write_set_result.source_bindings.length);
+                assert.equal(recovered.originalReceipt.key, recoverable.key);
+                checks.resumeControl = {
+                    inputSha256: createHash('sha256').update(controlCsv).digest('hex'),
+                    facts, onePost202: true, requestBytes: post.bytes, zeroResumePosts: true,
+                    receiptId: resumed.receipt.receipt_id, operationKey: recoverable.key,
+                    acceptedState: accepted.value.status,
+                };
+                await record('large.confirm-no-wait', accepted, { status: accepted.value.status, sameOperation: true });
+                checks.completed = true;
+                if (process.env.FT_PERF_RECEIPT_NORMALIZATION_CANDIDATE) {
+                    assert.ok(process.env.FT_PERF_CGROUP_PARENT);
+                    const stop = async service => {
+                        if (!service?.pid || service.exitCode !== null || service.signalCode !== null) return;
+                        const exited = once(service, 'exit');
+                        process.kill(-service.pid, 'SIGTERM');
+                        await Promise.race([exited, pause(5_000, undefined, { ref: false })]);
+                        if (service.exitCode === null && service.signalCode === null) {
+                            process.kill(-service.pid, 'SIGKILL');
+                            await exited;
+                        }
+                    };
+                    await stop(server);
+                    const queryStats = () => JSON.parse(psql(['-c', `
+                        select json_object_agg(phase, counts)
+                        from (select phase, (select json_build_object('calls', coalesce(sum(calls), 0),
+                          'ms', coalesce(sum(total_exec_time), 0))
+                        from receipt_probe.pg_stat_statements
+                        where dbid = (select oid from pg_database where datname = current_database())
+                        and lower(regexp_replace(query, '^[[:space:]]+', '')) like prefix) as counts
+                        from (values ('metadata', 'with receipt as materialized%'),
+                          ('items', 'select item.value::text%')) as phases(phase, prefix)) as stats
+                    `]));
+                    await compareReceiptNormalization({
+                        activeWorkspace: recoverable.controlWorkspace, key: recoverable.key,
+                        originalReceipt: resumed.receipt.receipt_id, credentials: { email, password: testPassword },
+                        runBackend: async (installation, index, run) => {
+                            const memory = createServiceMemory(process.env.FT_PERF_CGROUP_PARENT, `receipt-${process.pid}-${index}`);
+                            const port = await localPort();
+                            let isolatedService;
+                            try {
+                                const [bin, args] = memory.command(join(installation, 'bin/backend'), []);
+                                isolatedService = await startBackend(bin, args, port, logs);
+                                await run({ origin: `http://127.0.0.1:${port}`, memory, queryStats });
+                            } finally {
+                                try { await stop(isolatedService); }
+                                finally { memory.remove(); }
+                            }
+                        },
+                        writeSample: value => writeFile(join(evidenceDir, 'receipt-normalization.json'), JSON.stringify(value, null, 2) + '\n'),
+                    });
+                }
+                return;
+            }
             await run(['workspace', 'use', workspace]);
         }
 
@@ -711,6 +799,7 @@ async function main() {
                 }
             }
             await writeFile(evidencePath, JSON.stringify(evidence, null, 2) + '\n');
+            if (nodePhaseMemory) await writeFile(join(evidenceDir, 'node-phase-memory.json'), JSON.stringify(nodePhaseMemory, null, 2) + '\n');
         } finally {
             const cleanup = await Promise.allSettled([checkpoints?.close(),closeServer(proxy)]);
             for (const service of [worker, server]) {

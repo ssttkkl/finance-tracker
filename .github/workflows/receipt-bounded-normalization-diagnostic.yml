@@ -1,0 +1,115 @@
+name: Bounded PostgreSQL recovery receipt normalization
+
+on:
+  push:
+    branches: [perf/diagnose-receipt-bounded-normalization]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  recovery:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_receipt_normalize_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_receipt_normalize_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_receipt_normalize_test
+      FT_BASELINE_RESUME_ARTIFACT_RUN: '46327935387'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Fetch the exact installed recovery baseline
+        uses: actions/download-artifact@v4
+        with:
+          name: resume-control-executables-1bed3f54
+          run-id: ${{ env.FT_BASELINE_RESUME_ARTIFACT_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/baseline
+      - name: Prepare synthetic PostgreSQL query counters and isolated cgroups
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+          cd "$RUNNER_TEMP/baseline"
+          sha256sum --check SHA256SUMS
+          tar -xzf backend.tar.gz
+          psql "$FT_TEST_POSTGRES_URL" -X -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET shared_preload_libraries TO 'pg_stat_statements'"
+          docker restart "$PG_CONTAINER" >/dev/null
+          for try in {1..30}; do
+            if pg_isready -d "$FT_TEST_POSTGRES_URL" -q; then break; fi
+            sleep 1
+          done
+          psql "$FT_TEST_POSTGRES_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE SCHEMA receipt_probe;
+          CREATE EXTENSION pg_stat_statements WITH SCHEMA receipt_probe;
+          CREATE DATABASE ft_receipt_contract_test;
+          SQL
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-receipt-normalization-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
+      - name: Verify the exact product diff and permanent receipt contracts
+        env:
+          FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_receipt_contract_test
+        run: |
+          set -euo pipefail
+          git diff --exit-code 1bed3f54 -- compose ':!compose/client-operations/perf' \
+            ':!compose/backend/src/main/kotlin/com/finance/tracker/backend/ReceiptReadService.kt' \
+            ':!compose/backend/src/main/kotlin/com/finance/tracker/backend/ReceiptWriteSetResult.kt' \
+            ':!compose/backend/src/test/kotlin/com/finance/tracker/backend/ReceiptWriteSetPageRowsTest.kt'
+          node --test compose/client-operations/perf/{large-measure,request-observation,maximum-http-gate}.test.mjs
+          cd compose
+          ./gradlew :backend:test --tests '*ReceiptWriteSetPageRowsTest' --tests '*CashWriteSetReceiptTest' :backend:installDist --no-configuration-cache
+          ./gradlew --stop
+      - name: Recover the original control once, then compare the isolated receipt windows
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/receipt-evidence"
+          shopt -s nullglob
+          package=("$RUNNER_TEMP/baseline"/*.tgz)
+          test "${#package[@]}" -eq 1
+          export FT_PERF_RESUME_CONTROL_ONLY=1 FT_PERF_CLI_PACKAGE="${package[0]}"
+          export FT_PERF_BACKEND_INSTALL="$RUNNER_TEMP/baseline/backend"
+          export FT_PERF_RECEIPT_NORMALIZATION_BASELINE="$FT_PERF_BACKEND_INSTALL"
+          export FT_PERF_RECEIPT_NORMALIZATION_CANDIDATE="$PWD/compose/backend/build/install/backend"
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/receipt-evidence" FT_PERF_EVENTS="$RUNNER_TEMP/receipt-evidence/measurements.jsonl"
+          node compose/client-operations/perf/large-bench.mjs
+      - name: Preserve only comparison scalars, hashes, and permanent contract results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installed-recovery-receipt-normalization
+          path: |
+            ${{ runner.temp }}/receipt-evidence/receipt-normalization.json
+            compose/backend/build/test-results/test/TEST-*ReceiptWriteSetPageRowsTest*.xml
+            compose/backend/build/test-results/test/TEST-*CashWriteSetReceiptTest*.xml
+          if-no-files-found: warn

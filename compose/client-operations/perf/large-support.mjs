@@ -35,6 +35,7 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         };
         if (flow) {
             flow.started += 1;
+            if (flow.started === 1) flow.firstRequest?.(route);
             try {
                 window = flow.beginRss?.();
                 tracker = observeProxyRequest(incoming, { flow: flow.id, route, page,
