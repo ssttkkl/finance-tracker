@@ -164,7 +164,8 @@ internal class ReceiptRepository(private val connection: Connection,private val 
                         summary.forEach { (name, value) -> put(name, value) }
                     })
                 } else if (count == 0 || position.offset >= count) emptyList()
-                else postgresImportPageItems(user, key, section, array, window)
+                else return postgresImportPageItems(user, key, section, array, window,
+                    StoredImportReceiptPage(id, version, pendingCount, count, emptyList()))
                 StoredImportReceiptPage(id, version, pendingCount, count, items)
             }
         }
@@ -172,7 +173,8 @@ internal class ReceiptRepository(private val connection: Connection,private val 
 
     private fun postgresImportPageItems(
         user: String, key: String, section: CashImportReceiptSection, array: String, window: ReadPageWindow,
-    ): List<JsonElement> {
+        page: StoredImportReceiptPage,
+    ): StoredImportReceiptPage {
         val position = window.position
         val query = """
             select item.value::text
@@ -190,17 +192,29 @@ internal class ReceiptRepository(private val connection: Connection,private val 
             statement.setInt(index, if (position.fragmentOffset == 0) window.rows else 1)
             statement.fetchSize = 8
             statement.executeQuery().use { row ->
-                buildList {
-                    var bytes = 0
-                    while (row.next()) {
-                        val value = row.getString(1)
-                        val size = value.encodeToByteArray().size
-                        if (isNotEmpty() && size > window.targetBytes - bytes) break
-                        add(Json.parseToJsonElement(value))
-                        bytes += size
-                        if (bytes >= window.targetBytes) break
+                val items = ArrayList<JsonElement>()
+                var candidate = if (position.fragmentOffset == 0)
+                    CanonicalBindingRows.Candidate.forSection(section, window.targetBytes) else null
+                var bytes = 0
+                var hasItems = false
+                while (row.next()) {
+                    val value = row.getString(1)
+                    val remaining = window.targetBytes - bytes
+                    // UTF-8, including Java's replacement of an unpaired surrogate, cannot be shorter.
+                    if (candidate != null && hasItems && value.length > remaining) break
+                    val canonical = candidate?.append(value) == true
+                    val size = if (canonical) value.length else value.encodeToByteArray().size
+                    if (hasItems && size > remaining) break
+                    if (!canonical) {
+                        candidate?.complete()?.rows?.mapTo(items, Json::parseToJsonElement)
+                        candidate = null
+                        items.add(Json.parseToJsonElement(value))
                     }
+                    hasItems = true
+                    bytes += size
+                    if (bytes >= window.targetBytes) break
                 }
+                page.copy(items = items, canonicalRows = if (hasItems) candidate?.complete() else null)
             }
         }
     }
@@ -233,6 +247,7 @@ internal data class StoredImportReceiptPage(
     val pendingCount: Int?,
     val count: Int,
     val items: List<JsonElement>,
+    val canonicalRows: CanonicalBindingRows? = null,
 )
 
 private val receiptTimeFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss").withZone(ZoneOffset.UTC)

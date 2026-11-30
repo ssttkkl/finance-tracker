@@ -1,0 +1,100 @@
+name: Original receipt source binding template
+
+on:
+  push:
+    branches: [perf/backend-binding-receipt-shape-sol]
+    paths:
+      - '.github/workflows/backend-receipt-binding-template-sol.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  maximum:
+    name: Original replay prefix
+    runs-on: ubuntu-26.04
+    timeout-minutes: 28
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare paired checkouts
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --check 6f66a02fed1d5069ee71925351acb5fd6bffae60
+          git worktree add --detach "$RUNNER_TEMP/binding-base" 6f66a02fed1d5069ee71925351acb5fd6bffae60
+          file=compose/client-operations/perf/large-bench.mjs
+          cp "$file" "$RUNNER_TEMP/binding-base/$file"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install synthetic fixture and measurement tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf postgresql-client time
+      - name: Allocate isolated Linux memory accounting
+        run: |
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-perf-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
+      - name: Validate receipt contracts and allocation before measuring
+        run: |
+          mkdir -p "$RUNNER_TEMP/ktor-prefix"
+          java --version | grep -F 'Temurin-21.0.13.1+2'
+          java --version > "$RUNNER_TEMP/ktor-prefix/java.log"
+          psql "$FT_PERF_PG_ADMIN_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_receipt_template_contract_test'
+          export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/ft_receipt_template_contract_test"
+          (cd compose && ./gradlew :backend:test --tests '*CanonicalBindingRowsTest' --tests '*CashWriteSetReceiptTest*' :backend:installDist :backend:stagePerformanceReplayClasspath --max-workers=2 --no-daemon --no-configuration-cache) > "$RUNNER_TEMP/ktor-prefix/candidate-tests-build.log" 2>&1
+          cp -a compose/backend/build/test-results/test "$RUNNER_TEMP/ktor-prefix/test-results"
+          java -cp "compose/backend/build/install/backend/lib/*" compose/client-operations/perf/diagnosis/BindingTemplateAllocation.java > "$RUNNER_TEMP/ktor-prefix/allocations.txt"
+          (cd "$RUNNER_TEMP/binding-base/compose" && ./gradlew :backend:installDist :backend:stagePerformanceReplayClasspath :cli:stageNpm --max-workers=2 --no-daemon --no-configuration-cache) > "$RUNNER_TEMP/ktor-prefix/baseline-build.log" 2>&1
+          npm pack --pack-destination "$RUNNER_TEMP" "$RUNNER_TEMP/binding-base/compose/cli/build/npm" > "$RUNNER_TEMP/ktor-prefix/npm.log" 2>&1
+      - name: Execute original isolated prefix with unchanged resource accounting
+        run: |
+          psql "$FT_PERF_PG_ADMIN_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_receipt_base_test'
+          psql "$FT_PERF_PG_ADMIN_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_receipt_candidate_test'
+          export FT_PERF_CLI_PACKAGE="$RUNNER_TEMP/finance-tracker-cli-0.1.0.tgz" FT_PERF_ISOLATED_BACKEND=1 FT_PERF_PREFIX_ONLY=1
+          export FT_PERF_BACKEND_INSTALL="$RUNNER_TEMP/binding-base/compose/backend/build/install/backend"
+          for variant in base candidate; do
+            export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/ft_receipt_${variant}_test"
+            export FT_PERF_ARTIFACTS="$RUNNER_TEMP/ktor-prefix/$variant"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            if [ "$variant" = base ]; then
+              (cd "$RUNNER_TEMP/binding-base" && node compose/client-operations/perf/large-bench.mjs) > "$FT_PERF_ARTIFACTS/driver.log" 2>&1
+            else
+              node compose/client-operations/perf/large-bench.mjs > "$FT_PERF_ARTIFACTS/driver.log" 2>&1
+            fi
+            node --input-type=module -e 'import { readFileSync } from "node:fs"; import assert from "node:assert/strict"; const run = JSON.parse(readFileSync(process.argv[1])); assert.equal(run.prefixOnly, true); assert.equal(run.checks.controls.cancelled, true); assert.equal(run.checks.controls.recovered, true); const pages=run.requestReports.find(g=>g.flow==="resume").requests.filter(x=>x.route==="receiptPage"); assert.deepEqual(pages.map(x=>x.responseDecodedBytes),[409510,391776]); assert.ok(pages.every(x=>x.isolated&&x.status===200));' "$FT_PERF_ARTIFACTS/large-details.json"
+          done
+      - name: Upload the bounded diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: receipt-binding-template
+          path: ${{ runner.temp }}/ktor-prefix
+          if-no-files-found: error
+          retention-days: 30

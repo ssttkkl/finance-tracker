@@ -468,6 +468,10 @@ async function main() {
             checks.controls.recovered = true;
             await record('large.resume', recovery, { receiptVerified: true, complete: true, created: resumed.receipt.summary.created_posted });
             await run(['workspace', 'use', workspace]);
+            if (process.env.FT_PERF_PREFIX_ONLY === '1') {
+                evidence.prefixOnly = true;
+                return;
+            }
         }
 
         const plainFiles = manifest.files.filter(file => !file.password_required).map(file => file.file);

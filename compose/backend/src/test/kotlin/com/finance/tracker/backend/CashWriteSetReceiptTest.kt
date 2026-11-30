@@ -416,6 +416,44 @@ class CashWriteSetReceiptTest(private val backend: String) {
             db.read { c -> assertFailsWith<IllegalArgumentException> { ReceiptRepository(c, ws, db.sqlite).replay(user, "original", "a".repeat(64), "cash_write_set") } }
         }
     }
+    @Test fun originalBindingPagesKeepLateFallbackAndPermissionChecks() = authenticated { db, ws, token, user ->
+        val result = result()
+        val saved = save(db, ws, user, result)
+        val id = saved.getValue("receipt_id").jsonPrimitive.content
+        val section = CashImportReceiptSection.SOURCE_BINDINGS.wireName
+        val page = ReadPageRequest(ws, id, ReadPagePosition(section, 0))
+        val encoding = ReadPageEncoding(0.0, 1.0)
+        val service = ReceiptReadService(db)
+        val original = service.importReceiptPage(token, "original", page, encoding)
+        val rows = result.getValue(section).jsonArray
+        fun storeBindings(replacement: String) = db.write { connection ->
+            val stored = """{"status":"completed","ledger_seq":"9007199254740993","write_set_result":""" +
+                result.toString().replaceFirst("\"source_bindings\":$rows", "\"source_bindings\":$replacement") + "}"
+            val json = if (db.sqlite) "?" else "?::json"
+            connection.prepareStatement("update cash_mutation_receipts set result_summary=$json where id=?").use {
+                it.setString(1, stored)
+                it.setString(2, id)
+                assertEquals(1, it.executeUpdate())
+            }
+        }
+        storeBindings("""[{"revision":"4", "id":"3"}]""")
+        assertContentEquals(original.body, service.importReceiptPage(token, "original", page, encoding).body)
+        storeBindings("""[{"id":"0", "id":"3", "revision":"4"}]""")
+        assertContentEquals(original.body, service.importReceiptPage(token, "original", page, encoding).body)
+        storeBindings("""[{"id":"3", "revision": ${" ".repeat(800_000)} "4"}]""")
+        assertContentEquals(original.body, service.importReceiptPage(token, "original", page, encoding).body)
+        storeBindings("""[{"id":"3","revision":"4"},{"id":"4","revision":"9223372036854775808"}]""")
+        assertFailsWith<ReceiptUnavailable> { service.importReceiptPage(token, "original", page, encoding) }
+        storeBindings(rows.toString())
+        assertFailsWith<ReadPageFailure> {
+            service.importReceiptPage(token, "original", page.copy(pin = UUID.randomUUID().toString()), encoding)
+        }
+        db.write { connection ->
+            connection.jooq(db.sqlite).deleteFrom(USER_SESSIONS).where(USER_SESSIONS.TOKEN_DIGEST.eq(tokenDigest(token))).execute()
+        }
+        assertFailsWith<AccessFailure> { service.importReceiptPage(token, "original", page, encoding) }
+    }
+
     @Test fun receiptPageRejectsAnExplicitNullPendingListButAllowsAnAbsentPendingList() = authenticated { db, ws, token, user ->
         val saved = save(db, ws, user)
         val page = ReadPageRequest(ws, null, ReadPagePosition(CashImportReceiptSection.HEADER.wireName, 0))
