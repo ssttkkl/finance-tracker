@@ -198,8 +198,8 @@ sealed interface ClientCashImportResume {
     data class Committed(val result: CashImportResultContent) : ClientCashImportResume
 }
 
-internal class EditableImportBatch(val ledger: ClientLedgerRead, val batch: ClientCashImportBatch) {
-    val workspaceId: String get() = ledger.ledger.snapshot.workspaceId
+internal class EditableImportBatch(val scope: ClientImportWorkspace, val batch: ClientCashImportBatch) {
+    val workspaceId: String get() = scope.id
 }
 
 class ClientCashImportOperations(
@@ -309,18 +309,23 @@ class ClientCashImportOperations(
     private fun capturePayload(file: StoredCashImportFile): ClientCapturedCashImportFile =
         ClientCapturedCashImportFile(nextId(), clientJson.encodeToString(StoredCashImportFile.serializer(), file))
 
-    internal suspend fun editable(workspace: String?, id: String, revision: Long): EditableImportBatch {
-        val ledger = session.ledger(workspace)
-        val batch = batch(ledger, id)
+    internal suspend fun editable(workspace: String?, id: String, revision: Long): EditableImportBatch =
+        editable(session.ledger(workspace).importWorkspace, id, revision)
+
+    internal suspend fun editableAccountCurrencies(workspace: String?, id: String, revision: Long): EditableImportBatch =
+        editable(session.importAccountLedgerScope(workspace), id, revision)
+
+    private suspend fun editable(scope: ClientImportWorkspace, id: String, revision: Long): EditableImportBatch {
+        val batch = batch(scope.binding, scope.id, id)
         requireEditable(batch, revision)
-        return EditableImportBatch(ledger, batch)
+        return EditableImportBatch(scope, batch)
     }
 
     suspend fun cancel(workspaceId: String?, batchId: String, revision: Long) =
         cancel(editable(workspaceId, batchId, revision))
 
     internal suspend fun cancel(editable: EditableImportBatch) {
-        val binding = editable.ledger.binding
+        val binding = editable.scope.binding
         val batch = editable.batch
         session.requireCurrent(binding)
         cancelPreparedCashImport(batch.submission != null, batch.result != null) {

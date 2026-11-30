@@ -468,6 +468,94 @@ class ClientSessionConcurrentReadTest {
         assertEquals(2, used)
     }
 
+    @Test
+    fun importAccountScopeReusesOnlyItsAuthenticatedGeneration() {
+        val sessionPath = "/api/v1/auth/session"
+        val versionPath = "/api/v1/ledger/version"
+        val snapshotPath = "/api/v1/ledger/snapshot"
+        val backing = Store()
+        val facts = Json.decodeFromString<LedgerSnapshotDto>(snapshot("5").body)
+        val initial = ClientLedgerState("initial", ClientStoredLedger(facts, "time"))
+        val paths = mutableListOf<String>()
+        var mode = "same"
+        var proofUses = 0
+        val store = object : ClientSessionStore by backing, ClientAccountDirectorySnapshotStore {
+            override suspend fun saveValidatedLedger(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger) =
+                backing.saveLedger(binding, generation, ledger)
+
+            override fun authenticatedAccountDirectory(binding: ClientStoredSession, workspace: String):
+                Pair<ClientLedgerCacheVersion, (Boolean) -> List<AccountReferenceDto>>? = error("Unrelated directory query")
+
+            override fun authenticatedImportAccountLedger(binding: ClientStoredSession, workspace: String):
+                Pair<ClientLedgerCacheVersion, () -> Unit>? {
+                assertEquals(listOf(sessionPath), paths)
+                assertEquals("workspace-a", workspace)
+                if (mode == "no-proof") return null
+                if (mode == "corrupt") throw ClientOperationFailure("local_state_unreadable")
+                return ClientLedgerCacheVersion("initial", "5") to {
+                    if (backing.cached.generation != "initial") throw ClientOperationFailure("read_snapshot_changed")
+                    proofUses++
+                }
+            }
+        }
+        val client = ClientSessionOperations(ClientHttp { request ->
+            when (val path = request.path.substringBefore('?').also(paths::add)) {
+                sessionPath -> if (mode == "denied")
+                    ClientHttpResponse(401, """{"error":{"code":"authentication_required"}}""")
+                else ClientHttpResponse(200, Json.encodeToString(session.session))
+                versionPath -> when (mode) {
+                    "offline" -> throw ClientNetworkUnavailable()
+                    "changed-generation" -> {
+                        backing.cached = initial.copy(generation = "concurrent")
+                        ClientHttpResponse(200, """{"ledger_seq":"5"}""")
+                    }
+                    "advanced" -> ClientHttpResponse(200, """{"ledger_seq":"6"}""")
+                    else -> ClientHttpResponse(200, """{"ledger_seq":"5"}""")
+                }
+                snapshotPath -> snapshot("6")
+                else -> error("Unexpected path $path")
+            }
+        }, store, { it }, { "time" })
+
+        fun scope(scenario: String): Result<ClientImportWorkspace> {
+            mode = scenario
+            paths.clear()
+            backing.reset(initial)
+            backing.materialized = 0
+            var result: Result<ClientImportWorkspace>? = null
+            suspend { client.importAccountLedgerScope("workspace-a") }.startCoroutine(capture { result = it })
+            return checkNotNull(result)
+        }
+
+        fun assertScope(scenario: String, offline: Boolean = false) {
+            val actual = scope(scenario).getOrThrow()
+            assertEquals("workspace-a", actual.id)
+            assertEquals(session.token, actual.binding.token)
+            assertEquals(session.session, actual.binding.session)
+            assertEquals(offline, actual.offline)
+        }
+
+        assertScope("same")
+        assertEquals(listOf(sessionPath, versionPath), paths)
+        assertEquals(0, backing.materialized)
+        assertScope("offline", offline = true)
+        assertEquals(listOf(sessionPath, versionPath), paths)
+        assertEquals(0, backing.materialized)
+        assertEquals("read_snapshot_changed", (scope("changed-generation").exceptionOrNull() as ClientOperationFailure).code)
+        assertEquals(0, backing.materialized)
+        assertEquals("local_state_unreadable", (scope("corrupt").exceptionOrNull() as ClientOperationFailure).code)
+        assertEquals(listOf(sessionPath), paths)
+        assertEquals("authentication_required", (scope("denied").exceptionOrNull() as ClientOperationFailure).code)
+        assertEquals(listOf(sessionPath), paths)
+        assertScope("advanced")
+        assertEquals(listOf(sessionPath, versionPath, snapshotPath), paths)
+        assertEquals("6", backing.cached.ledger?.snapshot?.ledgerSeq)
+        assertScope("no-proof")
+        assertEquals(listOf(sessionPath, versionPath), paths)
+        assertEquals(2, backing.materialized)
+        assertEquals(2, proofUses)
+    }
+
     private fun snapshot(revision: String): ClientHttpResponse {
         val text = checkNotNull(javaClass.getResourceAsStream("/cash-operation-snapshot.json")).bufferedReader().use { it.readText() }
         return ClientHttpResponse(200, Json.encodeToString(Json.decodeFromString<LedgerSnapshotDto>(text).copy(ledgerSeq = revision)))

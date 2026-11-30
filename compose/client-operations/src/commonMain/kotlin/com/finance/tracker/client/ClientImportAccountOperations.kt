@@ -32,8 +32,8 @@ class ClientImportAccountOperations(
     suspend fun ensureCurrencies(
         workspace: String?, batchId: String, revision: Long, accountId: String, accountRevision: Long, currencies: List<String>,
     ): CashAccountCurrenciesResult {
-        val batch = imports.editable(workspace, batchId, revision)
-        val account = session.account(batch.ledger, accountId)
+        val batch = imports.editableAccountCurrencies(workspace, batchId, revision)
+        val account = session.account(batch.scope, accountId)
         if (account.accountRevision != accountRevision) throw ClientOperationFailure("account_changed", 409)
         if (!isSelectableCashAccount(account)) throw ClientOperationFailure("account_unavailable")
         val missing = missingCashAccountCurrencies(account, currencies)
@@ -81,9 +81,9 @@ class ClientImportAccountOperations(
         compensateImportAccounts(object : ImportAccountCompensationHost {
             override fun chains() = chains
             override fun hasUnresolvedWrite(accountId: String) = false
-            override suspend fun requireActive() = session.requireCurrent(batch.ledger.binding)
-            override fun canSubmit() = !batch.ledger.offline
-            override suspend fun read(accountId: String) = session.account(batch.ledger, accountId)
+            override suspend fun requireActive() = session.requireCurrent(batch.scope.binding)
+            override fun canSubmit() = !batch.scope.offline
+            override suspend fun read(accountId: String) = session.account(batch.scope, accountId)
 
             override suspend fun apply(effect: ImportAccountEffect, action: AccountCompensationAction): Boolean {
                 val id = action.current.accountId

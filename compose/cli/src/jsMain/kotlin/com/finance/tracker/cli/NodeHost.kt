@@ -791,8 +791,25 @@ private class NodeSessionStore(
         return state
     }
 
+    private class AccountSnapshotProof(val version: ClientLedgerCacheVersion, val accounts: List<LedgerAccountFactDto>,
+        val requireGeneration: () -> Unit)
+
     override fun authenticatedAccountDirectory(binding: ClientStoredSession, workspace: String):
         Pair<ClientLedgerCacheVersion, (Boolean) -> List<AccountReferenceDto>>? {
+        val proof = accountSnapshotProof(binding, workspace) ?: return null
+        return proof.version to {
+            proof.requireGeneration()
+            cashAccountDirectory(proof.accounts)
+        }
+    }
+
+    override fun authenticatedImportAccountLedger(binding: ClientStoredSession, workspace: String):
+        Pair<ClientLedgerCacheVersion, () -> Unit>? {
+        val proof = accountSnapshotProof(binding, workspace) ?: return null
+        return proof.version to proof.requireGeneration
+    }
+
+    private fun accountSnapshotProof(binding: ClientStoredSession, workspace: String): AccountSnapshotProof? {
         val slot = slot(binding, workspace)
         val manifest = ledgerManifest(slot, workspace) ?: return null
         if (manifest.format != 1) return null
@@ -800,9 +817,8 @@ private class NodeSessionStore(
         val accounts = try { Json.decodeFromString<List<LedgerAccountFactDto>>(text) } catch (_: Exception) { return null }
         val stamp = readLocalState { ledgerStamp(slot) } ?: return null
         readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
-        return ClientLedgerCacheVersion(manifest.generation as String, manifest.ledgerSeq as String) to {
+        return AccountSnapshotProof(ClientLedgerCacheVersion(manifest.generation as String, manifest.ledgerSeq as String), accounts) {
             if (stamp != readLocalState { ledgerStamp(slot) }) throw ClientOperationFailure("read_snapshot_changed")
-            cashAccountDirectory(accounts)
         }
     }
 

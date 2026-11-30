@@ -108,6 +108,9 @@ interface ClientAccountDirectorySnapshotStore {
     suspend fun saveValidatedLedger(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger): Boolean
     fun authenticatedAccountDirectory(binding: ClientStoredSession, workspace: String):
         Pair<ClientLedgerCacheVersion, (Boolean) -> List<AccountReferenceDto>>?
+    /** Returns a validated snapshot version and a check that its generation still owns the workspace. */
+    fun authenticatedImportAccountLedger(binding: ClientStoredSession, workspace: String):
+        Pair<ClientLedgerCacheVersion, () -> Unit>? = null
 }
 
 class ClientCashLedgerRefresh internal constructor(
@@ -285,16 +288,16 @@ class ClientSessionOperations(
         response: DeserializationStrategy<T>,
     ): T = request(activeSession(expected), expected, method, path, body, write, mutates, response)
 
-    internal fun boundCashMaintenance(ledger: ClientLedgerRead): ClientCashMaintenanceOperations =
+    internal fun boundCashMaintenance(scope: ClientImportWorkspace): ClientCashMaintenanceOperations =
         ClientCashMaintenanceOperations(object : ClientCashWorkspaceTransport {
             override suspend fun <T> request(
                 expected: String?, method: String, path: String, body: JsonObject?, write: Boolean, mutates: Boolean,
                 response: DeserializationStrategy<T>,
             ): T {
-                if (ledger.offline) throw ClientNetworkUnavailable()
-                val workspaceId = ledger.ledger.snapshot.workspaceId
+                if (scope.offline) throw ClientNetworkUnavailable()
+                val workspaceId = scope.id
                 if (expected != null && expected != workspaceId) throw ClientOperationFailure("workspace_conflict", 409)
-                return request(ledger.binding, workspaceId, method, path, body, write, mutates, response)
+                return request(scope.binding, workspaceId, method, path, body, write, mutates, response)
             }
         }, ::component)
 
@@ -337,9 +340,8 @@ class ClientSessionOperations(
         return accountOperations(binding, workspace(binding, expectedWorkspace)).read(id)
     }
 
-    internal suspend fun account(ledger: ClientLedgerRead, id: String): AccountCommandViewDto {
-        return accountOperations(ledger.binding, ledger.ledger.snapshot.workspaceId).read(id)
-    }
+    internal suspend fun account(scope: ClientImportWorkspace, id: String): AccountCommandViewDto =
+        accountOperations(scope.binding, scope.id).read(id)
 
     suspend fun accountDetails(expectedWorkspace: String?, id: String): CashAccountDetails {
         val binding = activeSession(expectedWorkspace)
@@ -357,21 +359,21 @@ class ClientSessionOperations(
         return CashAccountDetails(values, balances.accounts.filter { it.name == values.name && it.type == values.type })
     }
 
-    internal suspend fun submitCommand(ledger: ClientLedgerRead, command: ClientPendingCommand): CashMutationReceiptDto {
-        requireOnlineWriter(ledger)
-        val workspace = ledger.ledger.snapshot.workspaceId
+    internal suspend fun submitCommand(scope: ClientImportWorkspace, command: ClientPendingCommand): CashMutationReceiptDto {
+        requireOnlineWriter(scope)
+        val workspace = scope.id
         val headers = mapOf("Idempotency-Key" to command.id)
         if (command.kind.startsWith("account_")) {
-            submitAccountCommand(ledger, command, workspace)
+            submitAccountCommand(scope, command)
             return try {
-                accountReceipt(ledger, command.id) ?: throw ClientOperationFailure("protocol_error")
+                accountReceipt(scope, command.id) ?: throw ClientOperationFailure("protocol_error")
             } catch (failure: ClientOperationFailure) {
                 if (failure.status in setOf(401, 403)) throw failure.withoutWriteProof()
                 throw ClientOperationFailure("result_unknown", failure.status, failure, "unknown", command.id)
             }
         }
-        return authenticated(ledger.binding) {
-            request(command.method, command.path, ledger.binding.token, command.body,
+        return authenticated(scope.binding) {
+            request(command.method, command.path, scope.binding.token, command.body,
                 headers + mapOf("X-FT-Workspace-ID" to workspace) +
                     if (command.accountIds.isEmpty()) emptyMap() else mapOf("X-FT-Account-IDs" to command.accountIds.joinToString(",")))
         }
@@ -392,15 +394,15 @@ class ClientSessionOperations(
         return ClientAccountOperations(transport, ::component)
     }
 
-    internal suspend fun accountReceipt(ledger: ClientLedgerRead, key: String): CashMutationReceiptDto? =
+    internal suspend fun accountReceipt(scope: ClientImportWorkspace, key: String): CashMutationReceiptDto? =
         try {
-            accountOperations(ledger.binding, ledger.ledger.snapshot.workspaceId).receiptByKey(key)
+            accountOperations(scope.binding, scope.id).receiptByKey(key)
         } catch (failure: ClientOperationFailure) {
             if (failure.status == 404 && failure.code == "receipt_not_found") null else throw failure
         }
 
-    private suspend fun submitAccountCommand(ledger: ClientLedgerRead, command: ClientPendingCommand, workspace: String) {
-        val operations = accountOperations(ledger.binding, workspace)
+    private suspend fun submitAccountCommand(scope: ClientImportWorkspace, command: ClientPendingCommand) {
+        val operations = accountOperations(scope.binding, scope.id)
         val original = ClientAccountRequest(command.method, command.path, command.body, command.id)
         try {
             val account = if (command.path == "/api/v1/cash-import/accounts/currency-requirements") {
@@ -422,17 +424,17 @@ class ClientSessionOperations(
 
     internal suspend fun requireOnlineWriter(ledger: ClientLedgerRead) = requireOnlineWriter(ledger.importWorkspace)
 
-    private suspend fun requireOnlineWriter(scope: ClientImportWorkspace) {
+    internal suspend fun requireOnlineWriter(scope: ClientImportWorkspace) {
         requireCurrent(scope.binding)
         if (scope.offline) throw ClientOperationFailure("online_required")
         if (scope.binding.session.workspaces.none { it.id == scope.id && it.role.canWrite })
             throw ClientOperationFailure("workspace_forbidden", 403)
     }
 
-    internal suspend fun cashWriteReceipt(ledger: ClientLedgerRead, key: String): CashMutationReceiptDto? =
-        readCashReceipt(ledger.binding) {
-            val workspace = encodeComponent(ledger.ledger.snapshot.workspaceId)
-            request("GET", "/api/v1/cash-mutations/receipts/by-key?workspace_id=$workspace&key=${encodeComponent(key)}", ledger.binding.token)
+    internal suspend fun cashWriteReceipt(scope: ClientImportWorkspace, key: String): CashMutationReceiptDto? =
+        readCashReceipt(scope.binding) {
+            val workspace = encodeComponent(scope.id)
+            request("GET", "/api/v1/cash-mutations/receipts/by-key?workspace_id=$workspace&key=${encodeComponent(key)}", scope.binding.token)
         }
 
     internal suspend fun cashImportReceipt(binding: ClientStoredSession, workspace: String, key: String): CashMutationReceiptDto? =
@@ -576,6 +578,18 @@ class ClientSessionOperations(
         authenticate: suspend (ClientStoredSession, String) -> Pair<ClientLedgerCacheVersion, (Boolean) -> T>?,
         read: suspend (ClientLedgerRead) -> T,
     ): T = readLedger(requireSession(), expectedWorkspace, false, authenticate, read)
+
+    internal suspend fun importAccountLedgerScope(expectedWorkspace: String?): ClientImportWorkspace {
+        val proof = store as? ClientAccountDirectorySnapshotStore
+        return withAuthenticatedCachedLedger(expectedWorkspace, authenticate = { binding, workspace ->
+            proof?.authenticatedImportAccountLedger(binding, workspace)?.let { (version, requireGeneration) ->
+                version to { offline ->
+                    requireGeneration()
+                    ClientImportWorkspace(binding, workspace, offline)
+                }
+            }
+        }) { it.importWorkspace }
+    }
 
     internal suspend fun refreshLedger(previous: ClientLedgerRead): ClientLedgerRead =
         ledger(previous.binding, previous.ledger.snapshot.workspaceId)
