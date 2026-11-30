@@ -1,0 +1,93 @@
+name: Ktor Argon2 workspace residency comparison
+
+on:
+  push:
+    branches: [perf/backend-argon2-exclusive-pool]
+    paths:
+      - '.github/workflows/backend-argon2-exclusive-pool.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  maximum:
+    name: Original replay prefix
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install synthetic fixture and measurement tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf postgresql-client time
+      - name: Allocate isolated Linux memory accounting
+        run: |
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-perf-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
+      - name: Build matching backend installations and one original ft package
+        run: |
+          baseline="$RUNNER_TEMP/argon2-base"
+          mkdir -p "$RUNNER_TEMP/argon2-evidence"
+          git worktree add --detach "$baseline" a576d617
+          for file in large-bench.mjs large-support.mjs diagnosis/ktor-prefix.mjs; do
+            cp "compose/client-operations/perf/$file" "$baseline/compose/client-operations/perf/$file"
+          done
+          git -C "$baseline" diff --exit-code fbf20c51 -- compose ':!compose/client-operations/perf'
+          (cd "$baseline/compose" && ./gradlew :backend:installDist :backend:stagePerformanceReplayClasspath :cli:stageNpm --max-workers=2 --no-daemon --no-configuration-cache) > "$RUNNER_TEMP/argon2-evidence/build-base.log" 2>&1
+          npm pack --pack-destination "$RUNNER_TEMP" "$baseline/compose/cli/build/npm" > "$RUNNER_TEMP/argon2-evidence/npm.log" 2>&1
+          psql "$FT_PERF_PG_ADMIN_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_argon2_contract_test'
+          export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/ft_argon2_contract_test"
+          (cd compose && ./gradlew :backend:test --tests '*PasswordWorkingBlocks*Test' :backend:installDist :backend:stagePerformanceReplayClasspath --max-workers=2 --no-daemon --no-configuration-cache) > "$RUNNER_TEMP/argon2-evidence/build-candidate.log" 2>&1
+          cp -R compose/backend/build/test-results/test "$RUNNER_TEMP/argon2-evidence/test-results"
+      - name: Compare full authentication and original recovery prefix in ABBA order
+        run: |
+          export FT_PERF_CLI_PACKAGE="$RUNNER_TEMP/finance-tracker-cli-0.1.0.tgz" FT_PERF_ISOLATED_BACKEND=1 FT_PERF_PREFIX_ONLY=1
+          for arm in base1 pooled2 pooled3 base4; do
+            dir="$GITHUB_WORKSPACE"
+            if [[ "$arm" = base* ]]; then dir="$RUNNER_TEMP/argon2-base"; fi
+            db="ft_argon2_${arm}_test"
+            psql "$FT_PERF_PG_ADMIN_URL" -X -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db"
+            export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/$db"
+            export FT_PERF_ARTIFACTS="$RUNNER_TEMP/argon2-evidence/$arm"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            (cd "$dir" && node compose/client-operations/perf/large-bench.mjs) > "$FT_PERF_ARTIFACTS/driver.log" 2>&1
+            node --input-type=module -e 'import {readFileSync} from "node:fs"; import assert from "node:assert/strict"; const run=JSON.parse(readFileSync(process.argv[1])); assert.equal(run.prefixOnly,true); assert.equal(run.checks.controls.recovered,true); assert.equal(run.requestReports.flatMap(x=>x.requests).find(x=>x.route==="receiptPage").responseDecodedBytes,409510)' "$FT_PERF_ARTIFACTS/large-details.json"
+          done
+      - name: Upload the paired diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: argon2-workspace-comparison
+          path: ${{ runner.temp }}/argon2-evidence
+          if-no-files-found: error
+          retention-days: 30
