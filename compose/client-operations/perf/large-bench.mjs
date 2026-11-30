@@ -335,7 +335,7 @@ async function main() {
                 requestFlow.dropSubmission = dropSubmission;
                 await writeFile(clocksPath, '');
             }
-            const measuringReview = flow === 'review' && process.env.FT_PERF_REVIEW_PEAK_MODE;
+            const measuringReview = args[0] === 'import' && args[1] === 'review' && process.env.FT_PERF_REVIEW_PEAK_MODE;
             const reviewTrace = measuringReview === 'phase' ? join(work, label + '-review-peak.jsonl') : null;
             const observeDisk = (!legacyComparison && flow === 'review') ||
                 (diagnosticInstall && ['prepare', 'review', 'confirm', 'result'].includes(flow));
@@ -348,9 +348,9 @@ async function main() {
                     observeNodePhase: observeCheckpointPhase || (nodePhaseMemory && ['confirm', 'resume'].includes(flow)
                         ? phase => nodePhaseMemory.push({ label, flow, ...phase }) : undefined),
                     collectGc: !frozenBlocks && !diagnosticInstall && args[0] === 'import' && args[1] === 'review',
-                    env: { ...cliEnv, FT_CLI_STATE_DIR: state, ...(flow ? {
+                    env: { ...cliEnv, FT_CLI_STATE_DIR: state, ...(flow || reviewTrace ? {
                         NODE_OPTIONS: [
-                            ...(!measuringReview ? [`--import=${new URL('./client-request-clock.mjs', import.meta.url).href}`] : []),
+                            ...(flow && !measuringReview ? [`--import=${new URL('./client-request-clock.mjs', import.meta.url).href}`] : []),
                             ...(reviewTrace ? [`--import=${new URL('./review-peak-observer.mjs', import.meta.url).href}`] : []),
                             ...(observeCheckpointReads ? [
                                 `--import=${new URL('./checkpoint-read-observer.mjs', import.meta.url).href}`,
