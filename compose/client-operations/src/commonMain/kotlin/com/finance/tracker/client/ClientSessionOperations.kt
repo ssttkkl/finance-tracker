@@ -14,6 +14,7 @@ import com.finance.tracker.business.contracts.CashImportConfirmation
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.contracts.CashMutationResultDto
 import com.finance.tracker.business.contracts.CashMutationResultPageDto
+import com.finance.tracker.business.contracts.CashStatementDocument
 import com.finance.tracker.business.contracts.CashXlsParseResultDto
 import com.finance.tracker.business.contracts.CashPdfParseResultDto
 import com.finance.tracker.business.contracts.LedgerSnapshotDto
@@ -538,7 +539,14 @@ class ClientSessionOperations(
 
     internal suspend fun parseStatement(
         ledger: ClientLedgerRead, format: CashStatementFormat, file: CashImportFileInput,
-    ): ParsedCashDocument {
+    ): ParsedCashDocument = parseStatement(ledger, format, file, ::normalizeLocalCashStatement) {
+        localNormalizedCashDocument(it.document)
+    }
+
+    internal suspend fun <T> parseStatement(
+        ledger: ClientLedgerRead, format: CashStatementFormat, file: CashImportFileInput,
+        xls: (CashStatementDocument) -> T, pdf: (CashPdfParseResultDto) -> T,
+    ): T {
         requireCurrent(ledger.binding)
         val kind = when (format) {
             CashStatementFormat.PDF -> "pdf"
@@ -559,8 +567,8 @@ class ClientSessionOperations(
             ClientHttpBody.Statement(metadata, file.ref, "statement.$kind", type, file.bytes),
             mapOf("X-FT-Workspace-ID" to ledger.ledger.snapshot.workspaceId))
         val document = authenticated(ledger.binding) {
-            if (format == CashStatementFormat.PDF) localNormalizedCashDocument(send<CashPdfParseResultDto>(upload).document)
-            else normalizeLocalCashStatement(send<CashXlsParseResultDto>(upload).document)
+            if (format == CashStatementFormat.PDF) pdf(send<CashPdfParseResultDto>(upload))
+            else xls(send<CashXlsParseResultDto>(upload).document)
         }
         requireCurrent(ledger.binding)
         return document

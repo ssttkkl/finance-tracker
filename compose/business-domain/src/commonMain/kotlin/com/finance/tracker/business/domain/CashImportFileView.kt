@@ -7,7 +7,12 @@ fun cashImportFileView(file: ParsedImportFile, copyValue: (Any?) -> Any?): Map<S
         if (row.disposition == "skipped") continue
         for (code in row.issueCodes + listOfNotNull(row.errorCode)) if (code !in ordered) ordered += code
     }
-    file.errorCode?.let { ordered.add(0, it) }
+    return cashImportFileView(file, ordered, copyValue)
+}
+
+internal fun cashImportFileView(file: ParsedImportFile, rowIssues: List<String>,
+    copyValue: (Any?) -> Any?): Map<String, Any?> {
+    val ordered = file.errorCode?.let { listOf(it) + rowIssues } ?: rowIssues
     val status = when {
         file.status == "needs_password" -> "password_required"
         file.status != "parsed" -> "failed"

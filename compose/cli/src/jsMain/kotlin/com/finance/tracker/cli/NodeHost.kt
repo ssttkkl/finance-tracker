@@ -4,6 +4,7 @@ import com.finance.tracker.client.CashLedgerCalendar
 import com.finance.tracker.client.CashImportFileInput
 import com.finance.tracker.client.CashImportFileSource
 import com.finance.tracker.client.ClientCapturedCashImportFile
+import com.finance.tracker.client.ClientFusedCashCaptureStore
 import com.finance.tracker.client.ClientAuthenticatedCashImport
 import com.finance.tracker.client.ClientAuthenticatedCashImportRequest
 import com.finance.tracker.client.ClientAuthenticatedCashImportStore
@@ -322,7 +323,7 @@ private const val largeImportRequestLength = 1024 * 1024
 private class NodeSessionStore(
     private val database: dynamic,
     private val confirmingCashImport: Boolean,
-) : ClientSessionStore, ClientAccountDirectorySnapshotStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientAuthenticatedCashImportStore {
+) : ClientSessionStore, ClientAccountDirectorySnapshotStore, ClientCashImportStore, ClientFusedCashCaptureStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientAuthenticatedCashImportStore {
     private data class WireProof(
         val binding: ClientStoredSession, val key: String, val parent: String?, val journal: String?,
         val source: String?, val version: Int, val digest: String, val batch: ClientAuthenticatedCashImport,
@@ -1244,6 +1245,11 @@ private class NodeSessionStore(
         }
     }
 
+    override fun readFusedPreparation(session: ClientStoredSession, workspace: String, batch: String,
+        storageId: String, ordinal: Int): String? = readLocalState {
+        database.readFusedPreparation("${slot(session, workspace)}.import.$batch.file.$storageId", ordinal, CASH_RULES_VERSION) as String?
+    }
+
     override suspend fun compareAndSave(
         session: ClientStoredSession,
         workspaceId: String,
@@ -1296,7 +1302,21 @@ private class NodeSessionStore(
                 ReviewedImportReference(reviewIdentity, source.rulesVersion, submission.key)
             else null
         } else null
-        file?.let { database.write("$prefix.file.${it.storageId}", it.payload) }
+        file?.let {
+            val key = "$prefix.file.${it.storageId}"
+            val pieces = it.pieces
+            if (pieces == null) database.write(key, it.payload)
+            else {
+                val cursor = {
+                    var index = 0
+                    val next: () -> String? = { pieces.getOrNull(index++) }
+                    next
+                }
+                val ordinal = batch.files.indexOfFirst { ref -> ref.storageId == it.storageId }
+                check(ordinal >= 0)
+                database.writeFusedCapture(key, cursor, ordinal, CASH_RULES_VERSION, it.preparation)
+            }
+        }
         if (reference == null) writeImportBatch(prefix, batch)
         else database.write(prefix, Json.encodeToString(StoredReferencedImportBatch(reference, batch.copy(submission = null))))
         database.remove(receiptSlot)
@@ -1316,7 +1336,10 @@ private class NodeSessionStore(
                 database.writeFrozenImportBatch(slot, metadata, reviewed.request, "command")
             }
         }
-        removedFileIds.forEach { database.remove("$prefix.file.$it") }
+        removedFileIds.forEach {
+            database.remove("$prefix.file.$it")
+            database.remove("$prefix.file.$it.preparation")
+        }
         val confirmationSlot = "$prefix.file.confirmation"
         val pendingKey = batch.submission?.key?.takeIf { batch.result == null }
         if (pendingKey == null) database.remove(confirmationSlot)

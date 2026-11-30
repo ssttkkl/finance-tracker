@@ -1641,6 +1641,11 @@
       ]
     },
     {
+      "signature": "ClientFusedCashCaptureStore.readFusedPreparation|readFusedPreparation(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String;kotlin.String;kotlin.Int){}",
+      "disposition": "spi",
+      "reason": "Host verification of the captured authority exercised by the original cash import preparation"
+    },
+    {
       "signature": "ClientHttp.request|request(com.finance.tracker.client.ClientHttpRequest){}",
       "disposition": "spi",
       "reason": "Host I/O, persistence or recovery adapter exercised through its owning operation"
@@ -2591,6 +2596,8 @@
         "ClientAccountRequest.method.<get-method>|<get-method>(){}",
         "ClientAccountRequest.path.<get-path>|<get-path>(){}",
         "ClientCapturedCashImportFile.payload.<get-payload>|<get-payload>(){}",
+        "ClientCapturedCashImportFile.pieces.<get-pieces>|<get-pieces>(){}",
+        "ClientCapturedCashImportFile.preparation.<get-preparation>|<get-preparation>(){}",
         "ClientCapturedCashImportFile.storageId.<get-storageId>|<get-storageId>(){}",
         "ClientCashImportBatch.attempt.<get-attempt>|<get-attempt>(){}",
         "ClientCashImportBatch.component10|component10(){}",

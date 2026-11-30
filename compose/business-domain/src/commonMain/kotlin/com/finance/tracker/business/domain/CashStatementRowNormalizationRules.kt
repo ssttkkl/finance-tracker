@@ -43,13 +43,20 @@ class CashStatementRowNormalizationRules<A>(
 
     fun normalizePlatformDocument(document: CashStatementDocument,
         observeNativeRow: ((Int, Map<String, Any?>) -> Unit)? = null): ParsedCashDocument {
+        val rows = ArrayList<ParsedCashRow>(document.rows.size)
+        return normalizePlatformInto(document, observeNativeRow) { rows.add(it) }.copy(rows = rows)
+    }
+
+    internal fun normalizePlatformInto(document: CashStatementDocument, observeNativeRow: ((Int, Map<String, Any?>) -> Unit)? = null,
+        consume: (ParsedCashRow) -> Unit): ParsedCashDocument {
         if (document.sourceType !in setOf("alipay", "wechat"))
             throw StatementDocumentFailure("statement_source_unsupported")
-        val rows = document.rows.map { row ->
+        var usable = true
+        for (row in document.rows) {
             val payload = row.payload
             val transactionField = checkNotNull(cashPlatformSourceFields(document.sourceType)).transactionId
             val transactionId = payload?.get(transactionField)?.let { text(it).trimPython() }
-            if (row.errorCode?.isNotEmpty() == true || payload == null) {
+            val normalized = if (row.errorCode?.isNotEmpty() == true || payload == null) {
                 if (document.sourceType == "alipay") throw StatementDocumentFailure("statement_unreadable")
                 ParsedCashRow(row.position, null, errorCode = row.errorCode?.takeIf { it.isNotEmpty() } ?: "row_unreadable", disposition = "skipped")
             } else {
@@ -65,12 +72,13 @@ class CashStatementRowNormalizationRules<A>(
                     ParsedCashRow(row.position, null, providerId = transactionId, errorCode = "row_unreadable", disposition = "skipped")
                 }
             }
+            usable = usable && normalized.issueCodes.isEmpty() &&
+                normalized.errorCode in setOf(null, "unpaid_closed", "failed_repay")
+            consume(normalized)
         }
-        val usable = rows.all { it.issueCodes.isEmpty() &&
-            it.errorCode in setOf(null, "unpaid_closed", "failed_repay") }
         val coverage = if (usable) document.coverage else document.coverage.copy(complete = false, evidence = "")
         return ParsedCashDocument(document.sourceType, document.tableKey, document.parserVersion + "+native-v1",
-            rows, document.sourceAccountIdentifier, document.sourceAccountLabel, coverage,
+            emptyList(), document.sourceAccountIdentifier, document.sourceAccountLabel, coverage,
             document.declaredCount, document.observedCount, document.sourceNickname)
     }
 
@@ -310,11 +318,17 @@ class CashStatementRowNormalizationRules<A>(
     }
 
     fun normalizeBankDocument(document: CashStatementDocument): ParsedCashDocument {
+        val rows = ArrayList<ParsedCashRow>(document.rows.size)
+        return normalizeBankInto(document) { rows.add(it) }.copy(rows = rows)
+    }
+
+    internal fun normalizeBankInto(document: CashStatementDocument, consume: (ParsedCashRow) -> Unit): ParsedCashDocument {
         if (document.sourceType !in setOf("ccb_debit", "icbc_asia"))
             throw StatementDocumentFailure("statement_source_unsupported")
-        val rows = document.rows.map { row ->
+        var usable = true
+        for (row in document.rows) {
             val payload = row.payload
-            if (row.errorCode?.isNotEmpty() == true || payload == null) {
+            val normalized = if (row.errorCode?.isNotEmpty() == true || payload == null) {
                 ParsedCashRow(row.position, null, errorCode = row.errorCode?.takeIf { it.isNotEmpty() } ?: "row_unreadable", disposition = "skipped")
             } else {
                 try {
@@ -327,15 +341,14 @@ class CashStatementRowNormalizationRules<A>(
                     ParsedCashRow(row.position, null, errorCode = "row_unreadable", disposition = "skipped")
                 }
             }
-        }
-        val usable = rows.all { row ->
-            val fields = row.fields
-            row.issueCodes.isEmpty() && row.errorCode in setOf(null, "account_opening") &&
+            val fields = normalized.fields
+            usable = usable && normalized.issueCodes.isEmpty() && normalized.errorCode in setOf(null, "account_opening") &&
                 (fields == null || document.coverage.contains(fields["occurred_at"] as? String))
+            consume(normalized)
         }
         val coverage = if (usable) document.coverage else document.coverage.copy(complete = false, evidence = "")
         return ParsedCashDocument(document.sourceType, document.tableKey, document.parserVersion + "+native-v1",
-            rows, document.sourceAccountIdentifier, document.sourceAccountLabel, coverage,
+            emptyList(), document.sourceAccountIdentifier, document.sourceAccountLabel, coverage,
             document.declaredCount, document.observedCount, document.sourceNickname)
     }
 

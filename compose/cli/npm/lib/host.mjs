@@ -651,6 +651,8 @@ export function openStore(origin, createKey) {
             const item = database.prepare('SELECT wrapped_key FROM client_state WHERE server = ? AND slot = ?').get(server, slot);
             return item ? Buffer.from(item.wrapped_key).toString('base64') : null;
         }
+        const capturePreparationProof = (slot) => createHash('sha256')
+            .update('ft.capture-preparation-v1\0').update(aad(slot));
         let snapshots;
         const snapshotStore = () => snapshots ??= ledgerSnapshots({
             database, server, key, aad, seal, open, generatedStateText, stateStamp, trace: traceCashPhase,
@@ -829,6 +831,56 @@ export function openStore(origin, createKey) {
             },
             write(slot, payload, fingerprint = false) {
                 return writeState(slot, (key, aad) => sealStateText(key, aad, payload), fingerprint);
+            },
+            writeFusedCapture(slot, createCursor, ordinal, rules, summary) {
+                const prepare = typeof summary === 'string' && Buffer.byteLength(summary) <= 64 * 1024;
+                const proof = prepare ? capturePreparationProof(slot) : null;
+                writeState(slot, (dataKey, associated) => sealGeneratedState(dataKey, associated, createCursor), false, proof);
+                if (!proof) return;
+                const derived = JSON.stringify({ proof: proof.digest('hex'), summary, ordinal, rules });
+                if (Buffer.byteLength(derived) > 64 * 1024) return;
+                database.exec('SAVEPOINT cash_capture_preparation');
+                try {
+                    const side = slot + '.preparation';
+                    writeState(side, (dataKey, associated) => sealStateText(dataKey, associated, derived));
+                    database.exec('RELEASE cash_capture_preparation');
+                } catch (error) {
+                    if (!database.isTransaction) throw error;
+                    database.exec('ROLLBACK TO cash_capture_preparation; RELEASE cash_capture_preparation');
+                    if ((error.errcode & 255) !== 13) throw error;
+                }
+            },
+            readFusedPreparation(slot, ordinal, rules) {
+                const side = slot + '.preparation';
+                const derived = database.prepare(
+                    'SELECT wrapped_key, payload FROM client_state WHERE server = ? AND slot = ? ' +
+                    'AND length(wrapped_key) = 60 AND length(payload) BETWEEN 28 AND ?'
+                ).get(server, side, 64 * 1024 + 28);
+                if (!derived) return null;
+                let expected;
+                try {
+                    const associated = aad(side);
+                    const dataKey = open(key, associated, derived.wrapped_key);
+                    try {
+                        const text = open(dataKey, associated, derived.payload);
+                        try { expected = JSON.parse(text.toString('utf8')); }
+                        finally { text.fill(0); }
+                    } finally { dataKey.fill(0); }
+                } catch {
+                    return null;
+                }
+                if (expected?.ordinal !== ordinal || expected.rules !== rules ||
+                    typeof expected.summary !== 'string' || typeof expected.proof !== 'string') return null;
+                const row = database.prepare(
+                    'SELECT wrapped_key, payload FROM client_state WHERE server = ? AND slot = ? ' +
+                    'AND length(wrapped_key) = 60 AND length(payload) >= 28'
+                ).get(server, slot);
+                if (!row) return null;
+                const digest = capturePreparationProof(slot);
+                updateStateCiphertextDigest(digest, row.wrapped_key, row.payload);
+                if (row.payload.byteOffset === 0 && row.payload.byteLength === row.payload.buffer.byteLength)
+                    row.payload.buffer.transfer(0);
+                return digest.digest('hex') === expected.proof ? expected.summary : null;
             },
             writeGeneratedState(slot, createCursor) {
                 writeState(slot, (key, aad) => sealGeneratedState(key, aad, createCursor));

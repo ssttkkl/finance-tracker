@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
+const { DatabaseSync, StatementSync } = require('node:sqlite');
 const { test } = require('node:test');
 
 test('cash review workspaces isolate blocks and cannot survive a checkpoint or interrupted connection', async () => {
@@ -638,4 +638,93 @@ test('a raw reviewed envelope authenticates metadata and the UTF-8 stream before
         else process.env.FT_CLI_STORAGE_KEY = previousKey;
         rmSync(root, { recursive: true, force: true });
     }
+});
+
+test('cash preparation sidecar verifies the exact original envelope after reopening', async t => {
+    const { openStore } = await import('../npm/lib/host.mjs');
+    const root = mkdtempSync(join(tmpdir(), 'ft-capture-proof-'));
+    const origin = 'https://cash-capture.test';
+    const oldRoot = process.env.FT_CLI_STATE_DIR;
+    const oldKey = process.env.FT_CLI_STORAGE_KEY;
+    t.after(() => {
+        if (oldRoot === undefined) delete process.env.FT_CLI_STATE_DIR;
+        else process.env.FT_CLI_STATE_DIR = oldRoot;
+        if (oldKey === undefined) delete process.env.FT_CLI_STORAGE_KEY;
+        else process.env.FT_CLI_STORAGE_KEY = oldKey;
+        rmSync(root, { recursive: true, force: true });
+    });
+    const open = () => {
+        process.env.FT_CLI_STATE_DIR = root;
+        process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 15).toString('base64');
+        return openStore(origin, true);
+    };
+    const slot = 'workspace.batch.file';
+    const pieces = ['{"text":"', ('账😀' + String.fromCharCode(92, 92)).repeat(33000), '"}'];
+    const chunks = () => {
+        const iterator = pieces[Symbol.iterator]();
+        return () => iterator.next().value ?? null;
+    };
+    let store = open();
+    const summary = '{"file":"original"}';
+    store.writeFusedCapture(slot, chunks, 0, 'r1', summary);
+    store.close(true);
+
+    store = open();
+    assert.equal(store.readFusedPreparation(slot, 0, 'r1'), summary);
+    assert.equal(store.readFusedPreparation(slot, 1, 'r1'), null);
+    assert.equal(store.readFusedPreparation(slot, 0, 'r2'), null);
+    assert.equal(store.readFusedPreparation('other.batch.file', 0, 'r1'), null);
+    assert.equal(store.read(slot), pieces.join(''));
+    store.write(slot, 'new generation');
+    assert.equal(store.readFusedPreparation(slot, 0, 'r1'), null);
+    store.close(false);
+
+    const flip = name => {
+        const peer = new DatabaseSync(join(root, 'client.sqlite'));
+        const original = peer.prepare('SELECT payload FROM client_state WHERE slot = ?').get(name).payload;
+        original[12] ^= 1;
+        peer.prepare('UPDATE client_state SET payload = ? WHERE slot = ?').run(original, name);
+        peer.close();
+    };
+    flip(slot + '.preparation');
+    store = open();
+    assert.equal(store.readFusedPreparation(slot, 0, 'r1'), null);
+    assert.equal(store.read(slot), pieces.join(''));
+    store.close(false);
+    flip(slot + '.preparation');
+    flip(slot);
+    store = open();
+    assert.equal(store.readFusedPreparation(slot, 0, 'r1'), null);
+    assert.throws(() => store.read(slot));
+    store.close(false);
+    flip(slot);
+
+    const { spawnSync } = require('node:child_process');
+    const { pathToFileURL } = require('node:url');
+    const host = pathToFileURL(join(__dirname, '../npm/lib/host.mjs')).href;
+    const interrupted = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+        import {openStore} from ${JSON.stringify(host)};
+        const store = openStore(${JSON.stringify(origin)},false);
+        store.writeFusedCapture(${JSON.stringify(slot)},() => {let used=false; return () => used ? null :
+            (used=true, '{"text":"new file"}');},0,'r1','{"file":"new"}');
+        store.write('parent','new batch');
+        process.kill(process.pid,'SIGKILL');
+    `], {env:{...process.env,FT_CLI_STORAGE_KEY:Buffer.alloc(32,15).toString('base64')}, timeout:5000});
+    assert.equal(interrupted.signal, 'SIGKILL', String(interrupted.stderr));
+    store = open();
+    assert.equal(store.readFusedPreparation(slot, 0, 'r1'), summary);
+    assert.equal(store.read('parent'), null);
+    assert.equal(store.read(slot), pieces.join(''));
+    const run = StatementSync.prototype.run;
+    StatementSync.prototype.run = function (...args) {
+        if (args[1] === 'full.file.preparation') throw Object.assign(new Error('Sidecar storage full'), {errcode: 13});
+        return run.apply(this, args);
+    };
+    try { store.writeFusedCapture('full.file', chunks, 0, 'r1', summary); }
+    finally { StatementSync.prototype.run = run; }
+    store.close(true);
+    store = open();
+    assert.equal(store.readFusedPreparation('full.file', 0, 'r1'), null);
+    assert.equal(store.read('full.file'), pieces.join(''));
+    store.close(true);
 });
