@@ -149,6 +149,10 @@ private val platformRules = listOf(
     listOf("杭州乐读", "网易云音乐") to "网易云音乐", listOf("天猫") to "天猫", listOf("淘宝") to "淘宝",
     listOf("拼多多") to "拼多多", listOf("京东", "京东超市") to "京东",
 )
+private val lowercasePlatformRules by lazy {
+    platformRules.map { (keywords, platform) -> keywords.map(::pythonCashLower) to platform }
+}
+
 private val paymentSourceRules = listOf(
     "美团支付" to "美团支付", "京东支付" to "京东支付", "财付通(银联云闪付)" to "银联云闪付",
     "财付通" to "微信支付", "支付宝" to "支付宝", "网银在线" to "网银在线", "Apple.com/bill" to "Apple Pay",
@@ -173,7 +177,7 @@ fun inferIcbcPayment(counterparty: String, description: String): String {
 
 fun inferCashPlatform(counterparty: String, description: String): String {
     val search = pythonCashLower("$counterparty $description").replace("北京东子", "")
-    return platformRules.firstOrNull { (keywords, _) -> keywords.any { pythonCashLower(it) in search } }?.second.orEmpty()
+    return lowercasePlatformRules.firstOrNull { (keywords, _) -> keywords.any { it in search } }?.second.orEmpty()
 }
 
 fun stripCashPaymentPrefix(value: String): String {

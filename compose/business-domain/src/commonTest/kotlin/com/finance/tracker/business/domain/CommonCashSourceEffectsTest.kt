@@ -109,6 +109,16 @@ class CommonCashSourceEffectsTest {
             case.expected.forEach { (key, value) -> assertEquals(value, result.explanation!![key], "${case.source} $key") }
         }
     }
+    @Test fun platformInferencePreservesAliasOrderAndUnicodeLowercase() {
+        assertEquals("滴滴", inferCashPlatform("京东超市", "嘀嘀"))
+        assertEquals("京东", inferCashPlatform("北京东子", "京东超市"))
+        assertEquals("", inferCashPlatform("北京东子", ""))
+        assertEquals("LINLEE林里", inferCashPlatform("LINLEE", ""))
+        assertEquals("", inferCashPlatform("LİNLEE", ""))
+        assertEquals("Steam", inferCashPlatform("", "STEAM"))
+        assertEquals("", inferCashPlatform("", "ſTEAM"))
+    }
+
     @Test fun supplementaryDigitsAndUnixLineBoundariesArePlatformIndependent() {
         val digit=buildString {appendPythonCodePoint(0x104a0)}
         assertEquals("商户",stripCashPaymentPrefix("$digit/$digit\u001c支付宝-商户"))
