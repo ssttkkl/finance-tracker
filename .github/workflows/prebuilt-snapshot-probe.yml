@@ -52,9 +52,23 @@ jobs:
           mkdir -p "$RUNNER_TEMP/snapshot-probe/install" "$RUNNER_TEMP/snapshot-probe/evidence"
           (cd compose && ./gradlew :backend:installDist :backend:test --tests '*SnapshotGenerationProbeTest' \
             :cli:stageNpm :client-operations:jvmTest --tests '*SnapshotProbeRowTest' --no-configuration-cache)
-          npm pack --pack-destination "$RUNNER_TEMP/snapshot-probe" ./compose/cli/build/npm
-          (cd "$RUNNER_TEMP/snapshot-probe" && sha256sum *.tgz > evidence/installation.sha256)
-          npm install --prefix "$RUNNER_TEMP/snapshot-probe/install" "$RUNNER_TEMP/snapshot-probe"/*.tgz
+          out="$RUNNER_TEMP/snapshot-probe"
+          mkdir -p "$out/executables"
+          npm pack --pack-destination "$out/executables" ./compose/cli/build/npm
+          tar -czf "$out/executables/backend.tar.gz" -C compose/backend/build/install backend
+          git rev-parse HEAD > "$out/executables/source.txt"
+          (cd "$out/executables" && sha256sum *.tgz backend.tar.gz > SHA256SUMS)
+          cp "$out/executables/SHA256SUMS" "$out/evidence/installation.sha256"
+          npm install --prefix "$out/install" "$out/executables"/*.tgz
+      - name: Seal the exact runtime binaries for fixture replay
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: snapshot-probe-executables
+          path: ${{ runner.temp }}/snapshot-probe/executables
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: warn
       - name: Measure real 512-row import, complete first cash page, and ordinary writes
         run: |
           set -euo pipefail
