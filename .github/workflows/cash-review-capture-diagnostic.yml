@@ -58,17 +58,25 @@ jobs:
           python3 - "$old" "$out" <<'PY'
           import json
           from pathlib import Path
+          import re
           import sys
           import xml.etree.ElementTree as ET
           old, out = map(Path, sys.argv[1:])
           location = old / "compose/client-operations/build/test-results/jvmTest"
           files = list(location.glob("TEST-*CashImportRecoveryEntryParityTest.xml"))
           assert len(files) == 1
-          red = ET.parse(files[0]).find(".//testcase/failure")
-          assert red is not None and "AssertionFailedError" in red.attrib["type"]
-          expected, separator, actual = red.attrib["message"].partition("but was:")
-          assert separator and "synthetic-first-capture-row" in expected and "synthetic-first-capture-row" not in actual
-          (out / "red-check.json").write_text(json.dumps({"expectedStageBeforeSecondReadMissing": True}))
+          cases = ET.parse(files[0]).findall(".//testcase")
+          assert len(cases) == 1 and cases[0].attrib["name"].startswith("terminalReviewStagesTheFirstCapture")
+          red = cases[0].find("failure")
+          assert red is not None and red.attrib["type"] in {"java.lang.AssertionError", "org.opentest4j.AssertionFailedError"}
+          pair = re.search(r"expected:\s*<\[([^\]]+)\]>\s+but was:\s*<\[([^\]]+)\]>", red.attrib["message"])
+          assert pair is not None, "Expected a comparison of the ordered capture events"
+          expected, actual = (text.split(", ") for text in pair.groups())
+          assert len(expected) == 3 and expected[1] == "synthetic-first-capture-row"
+          assert actual == [expected[0], expected[2]] and actual[0] != actual[1]
+          (out / "red-check.json").write_text(json.dumps({
+              "failedAsExpected": True, "expectedEvents": 3, "actualEvents": 2, "failureType": red.attrib["type"],
+          }))
           PY
           (cd "$old/compose" && ./gradlew --no-configuration-cache --max-workers=2 :cli:stageNpm)
           (
