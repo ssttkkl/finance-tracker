@@ -62,7 +62,7 @@ class LocalCashImportPreparation {
     fun addEncoded(ref: String, text: String): Boolean {
         val captured = try { preparationJson.decodeFromString<PreparationFile>(text) }
         catch (_: IllegalArgumentException) { return false }
-        if (captured.view.clientFileRef != ref || captured.view.status != "parsed" ||
+        if (captured.view.clientFileRef != ref || captured.view.status !in setOf("ready", "partial") ||
             captured.groups.any { it.count <= 0 } || captured.groups.distinctBy { it.ref }.size != captured.groups.size) return false
         if (!fileRefs.add(ref)) repeatedRef = true
         if (fundingFailure == null) {
