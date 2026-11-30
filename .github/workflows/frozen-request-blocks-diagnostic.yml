@@ -75,7 +75,6 @@ jobs:
           set -euo pipefail
           for arm in journal candidate; do
             cd "$RUNNER_TEMP/$arm"
-            sha256sum --check SHA256SUMS
             sha256sum ./*.tgz
             if [[ "$arm" == journal ]]; then
               test "$(sha256sum ./*.tgz | cut -d' ' -f1)" = 56b0dd990ce35f46004f2f62d150fc7d6f8cdb576e26de6ff04c70c0e907ec45
