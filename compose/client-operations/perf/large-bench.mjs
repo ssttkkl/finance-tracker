@@ -302,6 +302,7 @@ async function main() {
             const clocksPath = join(work, `${label}-http.jsonl`);
             const sampleNode = nodePhaseMemory !== null && ['confirm-no-wait', 'resume'].includes(flow);
             let sampleFirstRequest;
+            let receiptRows = 0;
             if (flow) {
                 assert.equal(requestFlow, undefined);
                 requestFlow = { id: flow, concurrent, beginRss: beginRequestRss, started: 0, pending: [], errors: [],
@@ -309,6 +310,19 @@ async function main() {
                     firstRequest: sampleNode ? route => nodePhaseMemory.push({
                         label, flow, phase: 'first_request', route, ...sampleFirstRequest?.(),
                     }) : undefined,
+                    observeDetail: nodePhaseMemory !== null && flow === 'resume' ? route => {
+                        if (route === 'receiptRows') {
+                            receiptRows++;
+                            if (receiptRows !== 1 && receiptRows !== 15) return;
+                        } else if (route !== 'receiptRelations') return;
+                        const sample = phase => nodePhaseMemory.push({
+                            label, flow, phase, route,
+                            ...(route === 'receiptRows' ? { page: receiptRows } : {}),
+                            ...sampleFirstRequest?.(),
+                        });
+                        sample('detail_request');
+                        return () => sample('detail_response_end');
+                    } : undefined,
                 };
                 await writeFile(clocksPath, '');
             }

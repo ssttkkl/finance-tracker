@@ -26,6 +26,7 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         if (observePayload && route === 'submit') observePayloadShape(incoming, route, observePayload);
         let tracker;
         let window;
+        let observeDetailEnd;
         const finishRssWindow = () => {
             try {
                 return window?.close();
@@ -36,6 +37,7 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         if (flow) {
             flow.started += 1;
             if (flow.started === 1) flow.firstRequest?.(route);
+            observeDetailEnd = flow.observeDetail?.(route);
             try {
                 window = flow.beginRss?.();
                 tracker = observeProxyRequest(incoming, { flow: flow.id, route, page,
@@ -81,6 +83,7 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
                     return null;
                 }));
             }
+            if (observeDetailEnd) response.once('end', observeDetailEnd);
             note('backend_headers', { status: response.statusCode, requestId: response.headers['x-request-id'] ?? null });
             response.on('end', () => note('backend_body_complete'));
             response.on('aborted', () => {
