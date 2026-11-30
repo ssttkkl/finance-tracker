@@ -1,0 +1,92 @@
+name: Packaged PDF font byte ownership comparison
+
+on:
+  push:
+    branches: [perf/backend-fontbox-glyf-probe]
+    paths:
+      - '.github/workflows/backend-fontbox-glyf-probe.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  pdf:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      PDF_TEST_ADMIN: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+      PDF_TEST_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_pdf_glyf_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Prepare PostgreSQL and service accounting
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client qpdf
+          psql "$PDF_TEST_ADMIN" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_pdf_glyf_test'
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-pdf-glyf-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/pdf-glyf-evidence"
+          uname -a > "$RUNNER_TEMP/pdf-glyf-evidence/runtime.txt"
+          node --version >> "$RUNNER_TEMP/pdf-glyf-evidence/runtime.txt"
+          java -version >> "$RUNNER_TEMP/pdf-glyf-evidence/runtime.txt" 2>&1
+          psql "$PDF_TEST_ADMIN" -XAtc 'SHOW server_version' >> "$RUNNER_TEMP/pdf-glyf-evidence/runtime.txt"
+      - name: Build and derive the two isolated installations
+        run: |
+          ROOT="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/fontbox"
+          cd compose
+          ./gradlew :backend:installDist --max-workers=2 --no-daemon --no-configuration-cache > "$RUNNER_TEMP/pdf-glyf-evidence/build.log" 2>&1
+          curl --fail --silent --show-error https://repo.maven.apache.org/maven2/org/apache/pdfbox/fontbox/3.0.8/fontbox-3.0.8-sources.jar -o "$RUNNER_TEMP/fontbox-sources.jar"
+          python3 "$ROOT/prepare-paired-fontbox.py" "$GITHUB_WORKSPACE/compose/backend/build/install/backend" "$RUNNER_TEMP/pdf-glyf-candidate" "$RUNNER_TEMP/fontbox-sources.jar" "$RUNNER_TEMP/pdf-glyf-evidence"
+          fc-list -f '%{file}\n' | sort -u > "$RUNNER_TEMP/pdf-glyf-evidence/font-paths.txt"
+      - name: Generate original inputs and authorize
+        run: |
+          perf="$GITHUB_WORKSPACE/compose/client-operations/perf"
+          install="$GITHUB_WORKSPACE/compose/backend/build/install/backend"
+          python3 "$perf/fixtures/large-cash.py" --output "$RUNNER_TEMP/pdf-glyf-fixture" --backend-install "$install"
+          cp "$RUNNER_TEMP/pdf-glyf-fixture/manifest.json" "$RUNNER_TEMP/pdf-glyf-evidence/manifest.json"
+          node "$perf/diagnosis/fontbox/seed-session.mjs" "$install/bin/backend" "$PDF_TEST_URL" "$RUNNER_TEMP/pdf-glyf-private.json"
+      - name: Compare original PDF requests in the original service accounting
+        run: |
+          perf="$GITHUB_WORKSPACE/compose/client-operations/perf"
+          cd "$RUNNER_TEMP/pdf-glyf-evidence"
+          node "$perf/diagnosis/fontbox/compare-pdf-windows.mjs" "$GITHUB_WORKSPACE/compose/backend/build/install/backend/bin/backend" "$RUNNER_TEMP/pdf-glyf-candidate/bin/backend" "$RUNNER_TEMP/pdf-glyf-private.json" "$RUNNER_TEMP/pdf-glyf-fixture" "$perf/service-memory.mjs"
+      - name: Trace selected Linux font files and byte allocations
+        if: always()
+        run: |
+          ROOT="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/fontbox"
+          test -d "$RUNNER_TEMP/pdf-glyf-fixture" && test -d "$RUNNER_TEMP/pdf-glyf-candidate"
+          python3 "$ROOT/trace-font-read-linux.py" "$GITHUB_WORKSPACE/compose/backend/build/install/backend" "$RUNNER_TEMP/pdf-glyf-candidate" "$RUNNER_TEMP/pdf-glyf-fixture" "$RUNNER_TEMP" "$RUNNER_TEMP/pdf-glyf-evidence" "$ROOT/FontReadSummary.java"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pdf-glyf-comparison
+          path: ${{ runner.temp }}/pdf-glyf-evidence
+          if-no-files-found: error
+          retention-days: 30
