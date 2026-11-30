@@ -1312,6 +1312,11 @@
       "reason": "Authenticated host account section read exercised through account.directory"
     },
     {
+      "signature": "ClientAccountDirectorySnapshotStore.authenticatedImportAccountLedger|authenticatedImportAccountLedger(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Verified host ledger generation used by the import currency requirements operations"
+    },
+    {
       "signature": "ClientAccountDirectorySnapshotStore.saveValidatedLedger|saveValidatedLedger(com.finance.tracker.client.ClientStoredSession;kotlin.String?;com.finance.tracker.client.ClientStoredLedger){}",
       "disposition": "spi",
       "reason": "Host persistence of an account section after validating the complete ledger"
