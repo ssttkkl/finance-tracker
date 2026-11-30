@@ -187,3 +187,66 @@ test('section publication reuses verified ciphertext and preserves the last comm
         assert.equal(store.readLedgerManifest(slot).generation, 'b');
     } finally { store.close(false); }
 });
+
+test('account array proof is explicit, generation scoped, and never replaces ledger authentication', async t => {
+    const { openStore } = await import('../npm/lib/host.mjs');
+    const root = mkdtempSync(join(tmpdir(), 'ft-ledger-accounts-'));
+    const previous = process.env.FT_CLI_STATE_DIR;
+    const previousKey = process.env.FT_CLI_STORAGE_KEY;
+    process.env.FT_CLI_STATE_DIR = root;
+    t.after(() => {
+        if (previous === undefined) delete process.env.FT_CLI_STATE_DIR;
+        else process.env.FT_CLI_STATE_DIR = previous;
+        if (previousKey === undefined) delete process.env.FT_CLI_STORAGE_KEY;
+        else process.env.FT_CLI_STORAGE_KEY = previousKey;
+        rmSync(root, { recursive: true, force: true });
+    });
+    const origin = 'https://account-sidecar.test';
+    const open = () => {
+        process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 28).toString('base64');
+        return openStore(origin, true);
+    };
+    const slot = 'cash-book';
+    const a = { generation: 'legacy-generation', workspace: 'w', ledgerSeq: '1', rules: 'r', syncedAt: 'time' };
+    const b = { ...a, generation: 'validated-generation', ledgerSeq: '2' };
+    const cursor = (...values) => () => {
+        const it = values[Symbol.iterator]();
+        return () => it.next().value ?? null;
+    };
+    const accounts = '[{"id":"9007199254740993","currencies":["CNY"]}]';
+    const fullText = '{"data":"' + '账😀'.repeat(50_000) + '"}';
+    let store = open();
+    store.writeLedgerSnapshot(slot, a, cursor('this is not a typed ledger'));
+    assert.equal(store.readAccountDirectorySidecar(slot, store.readLedgerManifest(slot)), null);
+    store.writeLedgerSnapshot(slot, b, cursor(fullText), () => accounts);
+    const manifest = store.readLedgerManifest(slot);
+    assert.equal(store.readAccountDirectorySidecar(slot, manifest), accounts);
+    assert.equal(store.readAccountDirectorySidecar(slot + '-different-scope', manifest), null);
+    assert.equal(store.readAccountDirectorySidecar(slot, { ...manifest, ledgerSeq: '1' }), null);
+    assert.throws(() => store.writeLedgerSnapshot(slot, a, cursor(fullText, 42), () => accounts), /state text/);
+    assert.equal(store.readAccountDirectorySidecar(slot, store.readLedgerManifest(slot)), accounts);
+    store.close(true);
+
+    const peer = new DatabaseSync(join(root, 'client.sqlite'));
+    peer.prepare("UPDATE client_state SET payload = zeroblob(length(payload)) WHERE slot LIKE '%.snapshot.blocks.%.1'").run();
+    peer.close();
+    store = open();
+    assert.equal(store.readAccountDirectorySidecar(slot, store.readLedgerManifest(slot)), accounts);
+    assert.throws(() => store.verifyLedgerSnapshot(slot, store.readLedgerManifest(slot)), /integrity/);
+    store.writeLedgerSnapshot(slot, a, cursor(fullText), () => { throw new Error('Optional proof failed'); });
+    assert.equal(store.readAccountDirectorySidecar(slot, store.readLedgerManifest(slot)), null);
+    assert.equal(store.readLedgerSnapshot(slot, store.readLedgerManifest(slot)), fullText);
+    const deeplyNested = '['.repeat(40) + '0' + ']'.repeat(40);
+    const ineligible = [
+        JSON.stringify([{ name: '账😀'.repeat(25_000) }]),
+        '[{"currencies":' + deeplyNested + '}]',
+    ];
+    for (const rows of ineligible) {
+        const primary = '{"accounts":' + rows + '}';
+        store.writeLedgerSnapshot(slot, b, cursor(primary), () => rows);
+        const current = store.readLedgerManifest(slot);
+        assert.equal(store.readAccountDirectorySidecar(slot, current), null);
+        assert.equal(store.readLedgerSnapshot(slot, current), primary);
+    }
+    store.close(true);
+});

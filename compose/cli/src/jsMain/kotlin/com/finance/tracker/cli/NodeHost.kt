@@ -29,6 +29,7 @@ import com.finance.tracker.business.contracts.CashPageDto
 import com.finance.tracker.business.contracts.LEDGER_CHANGES_MAX_BYTES
 import com.finance.tracker.business.contracts.LEDGER_CHANGES_PATH
 import com.finance.tracker.business.contracts.LedgerAccountFactDto
+import com.finance.tracker.business.contracts.AccountReferenceDto
 import com.finance.tracker.business.contracts.LedgerCashComponentFactDto
 import com.finance.tracker.business.contracts.LedgerCashEntryFactDto
 import com.finance.tracker.business.contracts.LedgerCashEntryMemberFactDto
@@ -74,6 +75,7 @@ import com.finance.tracker.client.ClientNetworkUnavailable
 import com.finance.tracker.client.ClientOperationFailure
 import com.finance.tracker.client.ClientSessionOperations
 import com.finance.tracker.client.ClientSessionStore
+import com.finance.tracker.client.ClientAccountDirectorySnapshotStore
 import com.finance.tracker.client.ClientStoredLedger
 import com.finance.tracker.client.ClientStoredSession
 import kotlinx.serialization.Serializable
@@ -84,6 +86,7 @@ import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
 import kotlin.js.Date
 import kotlin.js.Promise
+import com.finance.tracker.client.cashAccountDirectory
 
 @JsModule("./host.mjs")
 private external object NodeHost {
@@ -319,7 +322,7 @@ private const val largeImportRequestLength = 1024 * 1024
 private class NodeSessionStore(
     private val database: dynamic,
     private val confirmingCashImport: Boolean,
-) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientAuthenticatedCashImportStore {
+) : ClientSessionStore, ClientAccountDirectorySnapshotStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientAuthenticatedCashImportStore {
     private data class WireProof(
         val binding: ClientStoredSession, val key: String, val parent: String?, val journal: String?,
         val source: String?, val version: Int, val digest: String, val batch: ClientAuthenticatedCashImport,
@@ -788,31 +791,56 @@ private class NodeSessionStore(
         return state
     }
 
-    override suspend fun saveLedger(session: ClientStoredSession, expectedGeneration: String?, ledger: ClientStoredLedger): Boolean {
+    override fun authenticatedAccountDirectory(binding: ClientStoredSession, workspace: String):
+        Pair<ClientLedgerCacheVersion, (Boolean) -> List<AccountReferenceDto>>? {
+        val slot = slot(binding, workspace)
+        val manifest = ledgerManifest(slot, workspace) ?: return null
+        if (manifest.format != 1) return null
+        val text = readLocalState { database.readAccountDirectorySidecar(slot, manifest) as String? } ?: return null
+        val accounts = try { Json.decodeFromString<List<LedgerAccountFactDto>>(text) } catch (_: Exception) { return null }
+        val stamp = readLocalState { ledgerStamp(slot) } ?: return null
+        readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
+        return ClientLedgerCacheVersion(manifest.generation as String, manifest.ledgerSeq as String) to {
+            if (stamp != readLocalState { ledgerStamp(slot) }) throw ClientOperationFailure("read_snapshot_changed")
+            cashAccountDirectory(accounts)
+        }
+    }
+
+    override suspend fun saveLedger(session: ClientStoredSession, expectedGeneration: String?, ledger: ClientStoredLedger): Boolean =
+        saveLedgerState(session, expectedGeneration, ledger, false)
+
+    override suspend fun saveValidatedLedger(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger): Boolean =
+        saveLedgerState(binding, generation, ledger, true)
+
+    private suspend fun saveLedgerState(session: ClientStoredSession, expectedGeneration: String?, ledger: ClientStoredLedger,
+        proveAccounts: Boolean): Boolean {
         val workspace = ledger.snapshot.workspaceId
         if (!sameState(session, session())) return false
         val slot = slot(session, workspace)
         val manifest = ledgerManifest(slot, workspace)
         val generation = if (manifest == null) ledgerState(session, workspace).generation else manifest.generation as String
         if (generation != expectedGeneration) return false
-        writeLedgerSnapshot(slot, newReference(), ledger)
+        writeLedgerSnapshot(slot, newReference(), ledger, proveAccounts)
         observedLedger = null
         return true
     }
 
-    private fun writeLedgerSnapshot(slot: String, generation: String, ledger: ClientStoredLedger) {
-        val parts = ledgerCacheText(generation, ledger)
+    private fun writeLedgerSnapshot(slot: String, generation: String, ledger: ClientStoredLedger,
+        proveAccounts: Boolean = false) {
+        val accounts = if (proveAccounts && ledger.snapshot.facts.accounts.size <= 256) AccountSectionCopy() else null
+        val parts = ledgerCacheText(generation, ledger, accounts?.let { it::collect })
         val meta = js("Object.create(null)")
         meta.generation = generation
         meta.workspace = ledger.snapshot.workspaceId
         meta.ledgerSeq = ledger.snapshot.ledgerSeq
         meta.rules = ledger.snapshot.rulesVersion
         meta.syncedAt = ledger.syncedAt
-        database.writeLedgerSnapshot(slot, meta) {
+        val cursorFactory = {
             val cursor = parts.iterator()
             val next: () -> String? = { if (cursor.hasNext()) cursor.next() else null }
             next
         }
+        database.writeLedgerSnapshot(slot, meta, cursorFactory, accounts?.let { it::text })
     }
 
     override suspend fun forgetWorkspace(session: ClientStoredSession, workspaceId: String) {

@@ -7,7 +7,11 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.serializer
 
-internal fun ledgerCacheText(generation: String, ledger: ClientStoredLedger): Sequence<String> = sequence {
+internal fun ledgerCacheText(
+    generation: String,
+    ledger: ClientStoredLedger,
+    accountSection: ((String) -> Unit)? = null,
+): Sequence<String> = sequence {
     val snapshot = ledger.snapshot
     val facts = snapshot.facts
     yield("{\"generation\":")
@@ -21,7 +25,15 @@ internal fun ledgerCacheText(generation: String, ledger: ClientStoredLedger): Se
     yield(",\"facts\":{")
     for (section in LedgerSnapshotSection.entries) {
         yield("\"${section.wireName}\":")
-        yieldAll(ledgerCacheSectionText(section, facts))
+        val chunks = ledgerCacheSectionText(section, facts)
+        if (section == LedgerSnapshotSection.ACCOUNTS && accountSection != null) {
+            for (chunk in chunks) {
+                accountSection(chunk)
+                yield(chunk)
+            }
+        } else {
+            yieldAll(chunks)
+        }
         yield(",")
     }
     yield("\"category_directory_revision\":")
@@ -59,4 +71,24 @@ internal inline fun <reified T> ledgerCacheRows(rows: List<T>): Sequence<String>
         yield(part.substring(1, part.length - 1))
     }
     yield("]")
+}
+
+
+internal class AccountSectionCopy {
+    private val parts = mutableListOf<String>()
+    private var units = 0
+    private var tooLarge = false
+
+    fun collect(part: String) {
+        if (tooLarge) return
+        if (part.length > 16_384 - units) {
+            parts.clear()
+            tooLarge = true
+            return
+        }
+        units += part.length
+        parts.add(part)
+    }
+
+    fun text(): String? = if (tooLarge || parts.isEmpty()) null else parts.joinToString("")
 }

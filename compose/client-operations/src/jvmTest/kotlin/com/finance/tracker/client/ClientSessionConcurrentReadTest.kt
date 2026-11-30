@@ -1,5 +1,6 @@
 package com.finance.tracker.client
 
+import com.finance.tracker.business.contracts.AccountReferenceDto
 import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.business.contracts.SessionDto
@@ -368,6 +369,103 @@ class ClientSessionConcurrentReadTest {
         assertEquals("workspace_forbidden", assertFailsWith<ClientOperationFailure> { read("denied").getOrThrow() }.code)
         assertEquals(false, used)
         assertEquals(true, store.forgotten)
+    }
+
+    @Test
+    fun accountDirectoryPublishesOnlyValidatedFactsAndUsesTheAuthenticatedReadOrder() {
+        val versionPath = "/api/v1/ledger/version"
+        val sessionPath = "/api/v1/auth/session"
+        val snapshotPath = "/api/v1/ledger/snapshot"
+        val expected = Json.decodeFromString<LedgerSnapshotDto>(snapshot("5").body)
+        val backing = Store()
+        var proven = false
+        var authenticated = 0
+        var used = 0
+        var mode = "initial"
+        var remoteSeq = "5"
+        val paths = mutableListOf<String>()
+        val store = object : ClientSessionStore by backing, ClientAccountDirectorySnapshotStore {
+            override suspend fun saveValidatedLedger(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger): Boolean {
+                assertEquals("workspace-a", ledger.snapshot.workspaceId)
+                assertEquals(remoteSeq, ledger.snapshot.ledgerSeq)
+                return backing.saveLedger(binding, generation, ledger).also { proven = it }
+            }
+
+            override fun authenticatedAccountDirectory(binding: ClientStoredSession, workspace: String):
+                Pair<ClientLedgerCacheVersion, (Boolean) -> List<AccountReferenceDto>>? {
+                authenticated++
+                assertEquals("workspace-a", workspace)
+                assertEquals(listOf(sessionPath), paths)
+                if (!proven) return null
+                if (mode == "corrupt") throw ClientOperationFailure("local_state_unreadable")
+                val previous = checkNotNull(backing.cached.ledger).snapshot
+                val generation = checkNotNull(backing.cached.generation)
+                return ClientLedgerCacheVersion(generation, previous.ledgerSeq) to {
+                    used++
+                    cashAccountDirectory(previous.facts.accounts)
+                }
+            }
+        }
+        val client = ClientSessionOperations(ClientHttp { request ->
+            val path = request.path.substringBefore('?')
+            paths += path
+            when (path) {
+                sessionPath -> if (mode == "unauthorized") ClientHttpResponse(401, """{"error":{"code":"authentication_required"}}""")
+                    else ClientHttpResponse(200, Json.encodeToString(session.session))
+                versionPath -> when (mode) {
+                    "denied" -> ClientHttpResponse(403, """{"error":{"code":"workspace_forbidden"}}""")
+                    "offline" -> throw ClientNetworkUnavailable()
+                    "switch" -> {
+                        backing.switchSession(ClientStoredSession(session.token, session.session.copy(activeWorkspaceId = "other-workspace")))
+                        ClientHttpResponse(200, """{"ledger_seq":"$remoteSeq"}""")
+                    }
+                    else -> ClientHttpResponse(200, """{"ledger_seq":"$remoteSeq"}""")
+                }
+                snapshotPath -> if (mode == "invalid-remote")
+                    ClientHttpResponse(200, Json.encodeToString(expected.copy(workspaceId = "other-workspace")))
+                else snapshot(remoteSeq)
+                else -> error("Unexpected path")
+            }
+        }, store, { it }, { "2026-11-26T00:00:00Z" })
+
+        fun <T> perform(block: suspend () -> T): Result<T> {
+            paths.clear()
+            var result: Result<T>? = null
+            block.startCoroutine(capture { result = it })
+            return checkNotNull(result)
+        }
+
+        mode = "invalid-remote"
+        assertEquals("protocol_error", (perform { client.ledger(null) }.exceptionOrNull() as ClientOperationFailure).code)
+        assertEquals(false, proven)
+        mode = "initial"
+        assertEquals(expected, perform { client.ledger(null) }.getOrThrow().ledger.snapshot)
+        assertEquals(true, proven)
+        assertEquals(0, authenticated)
+        val originalDirectory = cashAccountDirectory(expected.facts.accounts)
+        backing.materialized = 0
+        for (kind in listOf("same", "offline")) {
+            mode = kind
+            assertEquals(originalDirectory, perform { client.accounts(null) }.getOrThrow())
+            assertEquals(listOf(sessionPath, versionPath), paths)
+        }
+        assertEquals(2, used)
+        assertEquals(0, backing.materialized)
+        remoteSeq = "6"
+        mode = "advanced"
+        assertEquals(originalDirectory, perform { client.accounts(null) }.getOrThrow())
+        assertEquals(listOf(sessionPath, versionPath, snapshotPath), paths)
+        assertEquals("6", backing.cached.ledger?.snapshot?.ledgerSeq)
+        assertEquals(2, used)
+        for ((kind, code) in listOf("corrupt" to "local_state_unreadable", "switch" to "session_changed",
+            "denied" to "workspace_forbidden", "unauthorized" to "authentication_required")) {
+            mode = kind
+            backing.reset(ClientLedgerState("retained", ClientStoredLedger(expected, "time")))
+            val failure = perform { client.accounts(null) }.exceptionOrNull() as ClientOperationFailure
+            assertEquals(code, failure.code)
+            if (kind in listOf("corrupt", "unauthorized")) assertEquals(listOf(sessionPath), paths)
+        }
+        assertEquals(2, used)
     }
 
     private fun snapshot(revision: String): ClientHttpResponse {

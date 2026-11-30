@@ -4,6 +4,9 @@ const blockBytes = 128 * 1024;
 const envelopeBytes = 28;
 const wrappedBytes = 60;
 const manifestSlot = slot => slot + '.snapshot.manifest';
+const accountSlot = slot => slot + '.snapshot.accounts';
+const maxAccountProofBytes = 65536;
+
 const blocksPrefix = slot => slot + '.snapshot.blocks.';
 const sectionPrefix = slot => slot + '.snapshot.sections.';
 const indexSlot = slot => slot + '.snapshot.binding_index';
@@ -17,6 +20,26 @@ const factNames = [
 const blockSlot = (slot, generation, index) => blocksPrefix(slot) + generation + '.' + index;
 
 class LedgerIntegrityError extends Error {}
+
+function eligibleAccountRows(text) {
+    if (typeof text !== 'string' || text.length > 16_384) return false;
+    let depth = 0;
+    let quoted = false;
+    for (let index = 0; index < text.length; index++) {
+        const character = text[index];
+        if (quoted) {
+            if (character === '\\') index++;
+            else if (character === '"') quoted = false;
+        } else if (character === '"') {
+            quoted = true;
+        } else if (character === '[' || character === '{') {
+            if (++depth > 16) return false;
+        } else if (character === ']' || character === '}') {
+            depth--;
+        }
+    }
+    return true;
+}
 
 function integrity(cause) {
     return new LedgerIntegrityError('Ledger snapshot integrity check failed', { cause });
@@ -195,6 +218,34 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         remove.run(server, slot);
         remove.run(server, slot + '.snapshot.first');
         remove.run(server, slot + '.snapshot.position-first');
+        remove.run(server, accountSlot(slot));
+    }
+
+    function accountEvidence(slot, manifest) {
+        return [
+            manifest.generation, manifest.workspace, manifest.ledgerSeq, manifest.rules, manifest.digest,
+            stateStamp(manifestSlot(slot), true),
+        ];
+    }
+
+    function readAccountDirectorySidecar(slot, manifest) {
+        if (manifest.format !== 1) return null;
+        const name = accountSlot(slot);
+        const row = read.get(server, name, wrappedBytes, envelopeBytes, maxAccountProofBytes + envelopeBytes);
+        if (!row) return null;
+        try {
+            const text = decrypt(name, row);
+            try {
+                const proof = JSON.parse(text.toString('utf8'));
+                return JSON.stringify(proof.source) === JSON.stringify(accountEvidence(slot, manifest)) &&
+                    typeof proof.rows === 'string' ? proof.rows : null;
+            } finally { text.fill(0); }
+        } catch (_error) {
+            return null;
+        } finally {
+            releaseSqliteBlob(row.payload);
+            releaseSqliteBlob(row.wrapped_key);
+        }
     }
 
     function validBlocks(d) {
@@ -302,12 +353,29 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
 
     return {
         readLedgerManifest,
-        writeLedgerSnapshot(slot, meta, createCursor) {
+        readAccountDirectorySidecar,
+        writeLedgerSnapshot(slot, meta, createCursor, proof = null) {
             validateIdentity(meta);
             savepoint(() => {
                 clearPrefix(blocksPrefix(slot));
                 const descriptor = writeBlocks(slot, meta, createCursor);
-                writeManifest(slot, { ...meta, format: 1, ...descriptor });
+                const manifest = { ...meta, format: 1, ...descriptor };
+                writeManifest(slot, manifest);
+                if (typeof proof === 'function') {
+                    try {
+                        savepoint(() => {
+                            const rows = proof();
+                            if (!eligibleAccountRows(rows)) return;
+                            const encoded = JSON.stringify({ source: accountEvidence(slot, manifest), rows });
+                            if (Buffer.byteLength(encoded) > maxAccountProofBytes) return;
+                            const text = Buffer.from(encoded);
+                            try { write(accountSlot(slot), text); }
+                            finally { text.fill(0); }
+                        });
+                    } catch (error) {
+                        if (!database.isTransaction) throw error;
+                    }
+                }
                 clearPrefix(sectionPrefix(slot));
                 clearPrefix(blocksPrefix(indexSlot(slot)));
                 trace('ledger_snapshot_written', descriptor.bytes + descriptor.blocks * (wrappedBytes + envelopeBytes));

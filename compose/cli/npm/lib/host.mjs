@@ -661,7 +661,8 @@ export function openStore(origin, createKey) {
             },
             readLedgerSection(slot, manifest, name) { return snapshotStore().readLedgerSection(slot, manifest, name); },
             readLedgerManifest(slot) { return snapshotStore().readLedgerManifest(slot); },
-            writeLedgerSnapshot(slot, meta, cursor) { snapshotStore().writeLedgerSnapshot(slot, meta, cursor); },
+            writeLedgerSnapshot(slot, meta, cursor, proof) { snapshotStore().writeLedgerSnapshot(slot, meta, cursor, proof); },
+            readAccountDirectorySidecar(slot, manifest) { return snapshotStore().readAccountDirectorySidecar(slot, manifest); },
             verifyLedgerSnapshot(slot, manifest) { snapshotStore().verifyLedgerSnapshot(slot, manifest); },
             readLedgerSnapshot(slot, manifest) { return snapshotStore().readLedgerSnapshot(slot, manifest); },
             openImportWorkset(batch) {

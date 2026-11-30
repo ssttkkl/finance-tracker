@@ -1307,6 +1307,16 @@
       ]
     },
     {
+      "signature": "ClientAccountDirectorySnapshotStore.authenticatedAccountDirectory|authenticatedAccountDirectory(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Authenticated host account section read exercised through account.directory"
+    },
+    {
+      "signature": "ClientAccountDirectorySnapshotStore.saveValidatedLedger|saveValidatedLedger(com.finance.tracker.client.ClientStoredSession;kotlin.String?;com.finance.tracker.client.ClientStoredLedger){}",
+      "disposition": "spi",
+      "reason": "Host persistence of an account section after validating the complete ledger"
+    },
+    {
       "signature": "ClientAccountOperations.Companion.create|create(kotlin.String;kotlin.String;kotlin.collections.List<kotlin.String>;kotlin.String){}",
       "disposition": "implementation",
       "reason": "Validation or request construction within the measured operation"

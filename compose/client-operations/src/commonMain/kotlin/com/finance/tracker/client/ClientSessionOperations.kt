@@ -103,6 +103,13 @@ data class ClientLedgerState(val generation: String? = null, val ledger: ClientS
 
 class ClientLedgerCacheVersion(val generation: String, val ledgerSeq: String)
 
+/** A host can attest an account section when this reader has validated the complete fetched snapshot. */
+interface ClientAccountDirectorySnapshotStore {
+    suspend fun saveValidatedLedger(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger): Boolean
+    fun authenticatedAccountDirectory(binding: ClientStoredSession, workspace: String):
+        Pair<ClientLedgerCacheVersion, (Boolean) -> List<AccountReferenceDto>>?
+}
+
 class ClientCashLedgerRefresh internal constructor(
     val workspace: String,
     val version: LedgerChangeVersionDto?,
@@ -318,8 +325,11 @@ class ClientSessionOperations(
     }
 
     suspend fun accounts(expectedWorkspace: String?): List<AccountReferenceDto> {
-        val read = ledger(expectedWorkspace)
-        return cashAccountDirectory(read.ledger.snapshot.facts.accounts)
+        val directory = store as? ClientAccountDirectorySnapshotStore
+        return if (directory == null) cashAccountDirectory(ledger(expectedWorkspace).ledger.snapshot.facts.accounts)
+        else withAuthenticatedCachedLedger(expectedWorkspace, directory::authenticatedAccountDirectory) {
+            cashAccountDirectory(it.ledger.snapshot.facts.accounts)
+        }
     }
 
     suspend fun account(expectedWorkspace: String?, id: String): AccountCommandViewDto {
@@ -820,7 +830,10 @@ class ClientSessionOperations(
             throw ClientOperationFailure("rules_version_changed", 409, commitState = "not_committed")
         return ClientStoredLedger(snapshot, now()).also {
             beforeSave(it)
-            if (!(publish?.invoke(binding, expectedGeneration, it) ?: store.saveLedger(binding, expectedGeneration, it))) {
+            val saved = publish?.invoke(binding, expectedGeneration, it)
+                ?: (store as? ClientAccountDirectorySnapshotStore)?.saveValidatedLedger(binding, expectedGeneration, it)
+                ?: store.saveLedger(binding, expectedGeneration, it)
+            if (!saved) {
                 requireCurrent(binding)
                 throw ClientOperationFailure("read_snapshot_changed")
             }
