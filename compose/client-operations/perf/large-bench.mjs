@@ -266,7 +266,7 @@ async function main() {
             }
             worker = await startBackend(productionEntry, [], await localPort(), logs);
             if (process.env.FT_PERF_PREFIX_ONLY === '1') {
-                diagnostics = prefixProbe(java, evidenceDir, process.env.FT_PERF_CGROUP_PARENT, server, worker);
+                diagnostics = prefixProbe(java, evidenceDir, process.env.FT_PERF_CGROUP_PARENT, server, worker, serviceMemory);
                 diagnostics.mark('both_healthy');
                 diagnostics.attach();
             }

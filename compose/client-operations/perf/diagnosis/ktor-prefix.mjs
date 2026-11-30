@@ -4,7 +4,7 @@ import {appendFileSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as pause} from 'node:timers/promises';
 
-export function prefixProbe(java, evidenceDir, parent, service, worker) {
+export function prefixProbe(java, evidenceDir, parent, service, worker, serviceMemory) {
     const path = join(parent,'ktor-'+process.pid);
     const timeline = join(evidenceDir,'ktor-prefix.jsonl');
     const runtime = join(evidenceDir,'ktor-prefix-jvm.jsonl');
@@ -45,18 +45,19 @@ export function prefixProbe(java, evidenceDir, parent, service, worker) {
         attach,
         begin(currentLabel) { label = currentLabel; mark('command_start',{label}); },
         end() { mark('command_end',{label}); label=undefined; },
-        request(route, path, method, page) {
+        request(route, path, method, page, counted) {
             const no = ++requestIndex;
             const id = label;
             const coordinates=page?{section:page.section,offset:page.offset,fragmentOffset:page.fragmentOffset}:undefined;
             const category=route !== 'unclassified' ? route : (path.startsWith('/api/v1/auth/')?'auth':
                 path.startsWith('/api/v1/workspaces')?'workspace':'other');
-            mark('request_start',{no,label:id,route:category,method,coordinates});
-            return status=>mark('request_end',{no,label:id,route:category,method,coordinates,status});
+            const window = counted ? null : serviceMemory.start();
+            mark('request_start',{no,label:id,route:category,method,coordinates,baseline:window?.baselineBytes});
+            return status => mark('request_end',{no,label:id,route:category,method,coordinates,status,peak:window?.finish()});
         },
         async finish() {
             mark('sequence_complete');
-            if (process.env.FT_PERF_KTOR_RESIDENCY_JAR) await pause(1200);
+            await pause(2500);
             mark('settled');
             const currentGroup=processSample(service.pid).group;
             assert.notEqual(currentGroup,processSample(worker.pid).group);

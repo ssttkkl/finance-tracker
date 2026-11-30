@@ -22,8 +22,8 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         const path = url.pathname.replace(/\/$/, '');
         const route = importRequestRoute(incoming.method, path);
         const page = readPageCoordinates(route, url);
-        const prefix = observePrefix?.(route, path, incoming.method, page);
         const flow = requestFlow();
+        const prefix = observePrefix?.(route, path, incoming.method, page, !!flow);
         if (observePayload && route === 'submit') observePayloadShape(incoming, route, observePayload);
         let tracker;
         let window;
@@ -102,6 +102,7 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         outgoing.on('finish', () => { note('proxy_reply_complete'); prefix?.(observation.status); });
         outgoing.on('close', () => {
             if (!outgoing.writableFinished) {
+                prefix?.(null);
                 note(proxyClosedDownstream ? 'proxy_closed_downstream' : 'client_disconnected');
                 if (!forwarded.destroyed) {
                     note('proxy_cancelled_upstream');
