@@ -1,0 +1,92 @@
+name: CLI reviewed single-envelope diagnostic
+
+on:
+  push:
+    branches: [perf/cli-reviewed-envelope-reference]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  reviewed-envelope:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_single_envelope_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_single_envelope_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_single_envelope_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: resume-control-executables-1bed3f54
+          run-id: '46327935387'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sealed
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-committed-receipt-checkpoint-package
+          run-id: '46360530056'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/journal
+      - name: Verify and unpack
+        run: |
+          set -euo pipefail
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+          cd "$RUNNER_TEMP/sealed"
+          sha256sum --check SHA256SUMS
+          tar -xzf backend.tar.gz
+          cd "$RUNNER_TEMP/journal"
+          echo '56b0dd990ce35f46004f2f62d150fc7d6f8cdb576e26de6ff04c70c0e907ec45  finance-tracker-cli-0.1.0.tgz' | sha256sum --check
+      - name: Compile and test the candidate
+        run: |
+          set -euo pipefail
+          (cd compose && ./gradlew :cli:stageNpm :client-operations:jvmTest --tests '**.CashImportRecoveryEntryParityTest' --no-configuration-cache && ./gradlew --stop)
+          node --test compose/cli/test/{storage,offline}.test.cjs
+          mkdir -p "$RUNNER_TEMP/candidate"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/candidate" ./compose/cli/build/npm
+      - name: Compare cloned reviewed state and PostgreSQL initial databases in ABBA order
+        run: |
+          set -euo pipefail
+          node compose/client-operations/perf/reviewed-envelope-diagnostic.mjs \
+            "$RUNNER_TEMP/journal/finance-tracker-cli-0.1.0.tgz" \
+            "$RUNNER_TEMP/candidate/finance-tracker-cli-0.1.0.tgz" \
+            "$RUNNER_TEMP/sealed/backend" "$RUNNER_TEMP/evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cli-reviewed-envelope-evidence
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/evidence/summary.json
+            ${{ runner.temp }}/evidence/*.log
+            ${{ runner.temp }}/evidence/*.time
+            ${{ runner.temp }}/evidence/digest-*.jsonl
+            ${{ runner.temp }}/candidate/*.tgz
