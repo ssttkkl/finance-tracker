@@ -58,7 +58,7 @@ internal suspend fun openLocalCashImportPreview(
         override suspend fun confirmation(batchId: String): LocalCashImportSubmission {
             val frozen = freezeCashImportConfirmation(batchId, plan.getValue("can_commit").jsonPrimitive.boolean,
                 calculation.request, calculation.plan)
-            return LocalCashImportSubmission.fromVerifiedStorage(frozen.key, frozen.request, null, false, frozen.resultInput,
+            return LocalCashImportSubmission.fromVerifiedStorage(frozen.key, checkNotNull(frozen.request), null, false, frozen.resultInput,
                 calculation.request.baseLedgerSeq)
         }
     }

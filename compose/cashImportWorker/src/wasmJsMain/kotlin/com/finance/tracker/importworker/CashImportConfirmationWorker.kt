@@ -30,7 +30,7 @@ fun freezeCashImportConfirmation(material: String): JsAny {
     val writeSet = Json.decodeFromJsonElement<CashWriteSetRequestDto>(confirmation.getValue("writeSet"))
     val frozen = freezeCashImportConfirmation(confirmation.getValue("batchId").jsonPrimitive.content,
         confirmation.getValue("canCommit").jsonPrimitive.boolean, writeSet, confirmation.getValue("resultPlan").jsonObject)
-    return confirmationResponse(frozen.request, checkNotNull(frozen.resultInput), writeSet.baseLedgerSeq)
+    return confirmationResponse(checkNotNull(frozen.request), checkNotNull(frozen.resultInput), writeSet.baseLedgerSeq)
 }
 
 private fun confirmationResponse(body: String, resultInput: String, base: String): JsAny = js("({ body, resultInput, base })")

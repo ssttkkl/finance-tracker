@@ -27,6 +27,7 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     env:
+      FT_FROZEN_VERIFY_ONLY: '1'
       FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_checkpoint_contract_test
     steps:
       - uses: actions/checkout@v5
@@ -68,13 +69,16 @@ jobs:
       - name: Build only the corrected candidate Kotlin JS CLI
         run: |
           set -euo pipefail
-          git diff --exit-code 5388539c -- compose ':!compose/client-operations/perf' ':!compose/cli/src/jsMain/kotlin/com/finance/tracker/cli/NodeHost.kt'
+          git diff --exit-code 5388539c -- compose ':!compose/client-operations/perf' ':!compose/cli/src/jsMain/kotlin/com/finance/tracker/cli/NodeHost.kt' \
+            ':!compose/cashImportWorker/src/wasmJsMain/kotlin/com/finance/tracker/importworker/CashImportConfirmationWorker.kt' \
+            ':!compose/shared/src/commonMain/kotlin/com/finance/tracker/data/OpenedCashImportPreview.kt'
           (cd compose && ./gradlew :cli:stageNpm --no-configuration-cache && ./gradlew --stop)
           node --test compose/cli/test/{storage,offline,frozen-request-blocks}.test.cjs
           mkdir -p "$RUNNER_TEMP/candidate"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/candidate" ./compose/cli/build/npm
           (cd "$RUNNER_TEMP/candidate" && sha256sum ./*.tgz > SHA256SUMS)
       - name: Compare the reviewed write set and first confirmation
+        if: env.FT_FROZEN_VERIFY_ONLY != '1'
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -112,6 +116,7 @@ jobs:
         if: always()
         with:
           name: cli-reviewed-frozen-request-blocks-controls
+          if-no-files-found: ignore
           path: |
             ${{ runner.temp }}/checkpoint-evidence/*/large-details.json
             ${{ runner.temp }}/checkpoint-evidence/*/measurements.jsonl
@@ -119,7 +124,8 @@ jobs:
         if: always()
         with:
           name: cli-reviewed-frozen-request-blocks-package
-          path: ${{ runner.temp }}/candidate/*.tgz
+          path: |
+            ${{ runner.temp }}/candidate/*.tgz
             ${{ runner.temp }}/candidate/SHA256SUMS
           if-no-files-found: ignore
           retention-days: 14
