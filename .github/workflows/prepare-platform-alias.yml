@@ -1,0 +1,111 @@
+name: Cash prepare merchant alias replay
+
+on:
+  push:
+    branches: [perf/prepare-platform-alias-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: 20e99b8c6e0dac167f8c85847c30a28d7caa34c6
+          persist-credentials: false
+          path: .prepare-base
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install the original fixture tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf time postgresql-client
+      - name: Build installed packages and one PostgreSQL service
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/prepare-alias"
+          mkdir -p "$output"/{pkg-a,pkg-b,original-host}
+          (
+            cd compose
+            ./gradlew --max-workers=2 --no-configuration-cache :backend:installDist :cli:stageNpm \
+              :client-operations:dumpPerformanceAbi \
+              :business-domain:jvmTest --tests '*CommonCashSourceEffectsTest' --tests '*BankStatementTextReaderTest' \
+              :client-operations:jvmTest --tests '*CashImport*'
+            ./gradlew --stop
+          ) | tee "$output/build-candidate.log"
+          (
+            cd .prepare-base/compose
+            ./gradlew --max-workers=2 --no-configuration-cache :cli:stageNpm
+            ./gradlew --stop
+          ) | tee "$output/build-control.log"
+          cp compose/client-operations/build/performance/client-operations.abi "$output/"
+          node --input-type=module -e '
+            import { inventory, readSignatures } from "./compose/client-operations/perf/gate.mjs";
+            import { readFileSync } from "node:fs";
+            const manifest = JSON.parse(readFileSync("compose/client-operations/perf/budgets.json"));
+            inventory(manifest, readSignatures(process.argv[1]));
+          ' "$output/client-operations.abi"
+          npm pack --ignore-scripts --pack-destination "$output/pkg-a" .prepare-base/compose/cli/build/npm
+          npm pack --ignore-scripts --pack-destination "$output/pkg-b" compose/cli/build/npm
+          tar -xf "$output/pkg-a/finance-tracker-cli-0.1.0.tgz" -C "$output/original-host"
+          git rev-parse HEAD > "$output/source.txt"
+          (cd "$output" && sha256sum pkg-*/*.tgz > package-sha256.txt)
+      - name: Measure the four original prepare commands once per package
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/prepare-alias"
+          admin=postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432
+          python3 compose/client-operations/perf/fixtures/large-cash.py \
+            --backend-install compose/backend/build/install/backend --output "$output/fixed"
+          cp compose/client-operations/perf/fixtures/large-cash.py "$output/fixture-generator.py"
+          for arm in a1 b1; do
+            database="prepare_alias_${arm}_test"
+            dir="$output/$arm"
+            mkdir -p "$dir"
+            psql "$admin/postgres" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $database"
+            FT_TEST_POSTGRES_URL="$admin/$database" FT_PREP_DIAGNOSTIC_ALL=1 FT_PREP_FAULTS=1 \
+            FT_PREP_AUDIT_HOST="$output/original-host/package/lib/host.mjs" \
+            FT_PERF_WORKSPACE_DIAGNOSTIC_FIXTURE="$output/fixed" \
+            FT_PERF_CLI_PACKAGE="$output/pkg-${arm:0:1}/finance-tracker-cli-0.1.0.tgz" \
+            FT_PERF_EVENTS="$dir/measurements.jsonl" FT_PERF_ARTIFACTS="$dir" \
+              node compose/client-operations/perf/large-bench.mjs | tee "$dir/runtime.log"
+          done
+          python3 compose/client-operations/perf/diagnosis/compare-prepare-platform-alias.py "$output" a1 b1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prepare-platform-alias
+          path: |
+            ${{ runner.temp }}/prepare-alias/*/*.json
+            ${{ runner.temp }}/prepare-alias/*/*.jsonl
+            ${{ runner.temp }}/prepare-alias/*/*.log
+            ${{ runner.temp }}/prepare-alias/*/*.tgz
+            ${{ runner.temp }}/prepare-alias/*.log
+            ${{ runner.temp }}/prepare-alias/*.txt
+            ${{ runner.temp }}/prepare-alias/*.abi
+            ${{ runner.temp }}/prepare-alias/summary.json
+          if-no-files-found: error

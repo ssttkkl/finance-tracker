@@ -207,7 +207,7 @@ async function main() {
         };
 
         const diagnosticFixture = process.env.FT_PERF_WORKSPACE_DIAGNOSTIC_FIXTURE;
-        if (diagnosticFixture) await cp(diagnosticFixture, fixture, { recursive: true });
+        if (diagnosticFixture) await cp(diagnosticFixture, fixture, { recursive: true, preserveTimestamps: true });
         else tool('python3', [join(perfDirectory, 'fixtures/large-cash.py'), '--output', fixture, '--backend-install', backend]);
         const manifest = JSON.parse(await readFile(join(fixture, 'manifest.json'), 'utf8'));
         assert.equal(manifest.rows, expected.rows);
@@ -472,14 +472,60 @@ async function main() {
 
         const plainFiles = manifest.files.filter(file => !file.password_required).map(file => file.file);
         const encryptedFiles = manifest.files.filter(file => file.password_required).map(file => file.file);
-        const expectedFiles = [...plainFiles];
+        const prefixLength = Number(process.env.FT_PREP_DIAGNOSTIC_PREFIX ?? plainFiles.length);
+        const initialFiles = plainFiles.slice(0, prefixLength);
+        const expectedFiles = [...initialFiles];
         const preparationReport = [];
         checks.preparation = preparationReport;
         const startPrepare = performance.now();
-        const preparations = [await run(['import', 'prepare', ...plainFiles.map(file => join(fixture, file)), ...scope])];
+        const preparations = [await run(['import', 'prepare', ...initialFiles.map(file => join(fixture, file)), ...scope])];
         let prepared = preparations[0].value;
+        const prepareViews = [prepared];
         verifyPreparedFiles(prepared, expectedFiles, 'prepare', preparationReport);
         const batch = prepared.batch_id;
+        async function auditPreparation() {
+            if (!process.env.FT_PREP_AUDIT_HOST) return;
+            const host = await import(pathToFileURL(process.env.FT_PREP_AUDIT_HOST));
+            const envNames = ['FT_CLI_STATE_DIR', 'FT_CLI_STORAGE_KEY'];
+            const previous = Object.fromEntries(envNames.map(key => [key, process.env[key]]));
+            process.env.FT_CLI_STATE_DIR = primaryState;
+            process.env.FT_CLI_STORAGE_KEY = cliEnv.FT_CLI_STORAGE_KEY;
+            const state = host.openStore(cliEnv.FT_CLI_SERVER, false);
+            assert.ok(!state.error);
+            try {
+                const auth = JSON.parse(state.read('session'));
+                const slot = state.workspaceSlot(auth.token, auth.session.user.email, workspace) + '.import.' + batch;
+                const parent = JSON.parse(state.read(slot));
+                assert.equal(parent.files.length, prepared.files.length);
+                const captures = [];
+                for (const [{ref, storageId}, publicFile] of parent.files.map((item, index) => [item, prepared.files[index]])) {
+                    assert.equal(publicFile.ref, ref);
+                    const text = state.read(slot + '.file.' + storageId);
+                    const value = JSON.parse(text);
+                    assert.equal(value.clientFileRef, ref);
+                    assert.equal(value.filename, publicFile.name);
+                    const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+                    assert.equal(sha(await readFile(join(fixture, value.filename))), value.digest);
+                    if (value.version === 1) assert.equal(sha(Buffer.from(value.bytes, 'base64')), value.digest);
+                    const token = '"clientFileRef":' + JSON.stringify(ref);
+                    assert.equal(text.split(token).length, 2);
+                    captures.push({name:value.filename, version:value.version, error:value.errorCode,
+                        rows:value.document?.rows?.length, body:sha(text.replace(token, '"clientFileRef":"@file"'))});
+                }
+                await writeFile(join(evidenceDir,'preparation-audit.json'),JSON.stringify({views:prepareViews,captures},null,2));
+            } finally {
+                state.close(false);
+                for (const key of envNames) {
+                    if (previous[key] === undefined) delete process.env[key];
+                    else process.env[key] = previous[key];
+                }
+            }
+        }
+        if (!process.env.FT_PREP_DIAGNOSTIC_ALL && prefixLength) {
+            await record('large.prepare', preparations[0], {files: prepared.files.length, groups: prepared.source_accounts.length});
+            await auditPreparation();
+            return;
+        }
         for (const file of encryptedFiles) {
             const addition = await run(
                 ['import', 'file', 'add', batch, join(fixture, file), ...scope, '--revision', prepared.revision, '--password-stdin'],
@@ -487,6 +533,7 @@ async function main() {
             );
             preparations.push(addition);
             prepared = addition.value;
+            prepareViews.push(prepared);
             expectedFiles.push(file);
             verifyPreparedFiles(prepared, expectedFiles, `add ${file}`, preparationReport);
         }
@@ -498,6 +545,28 @@ async function main() {
             files: prepared.files.length, groups: prepared.source_accounts.length, encryptedPdfs: 3,
             subprocesses: preparations.map(({ label, ms, rssBytes }) => ({ label, ms, rssBytes })),
         });
+        if (process.env.FT_PREP_DIAGNOSTIC_ALL) {
+            await auditPreparation();
+            if (process.env.FT_PREP_FAULTS) {
+                const malformed = join(fixture,'ccb-late-wide.xls');
+                tool(java,['--class-path',join(backend,'lib/*'),join(perfDirectory,'diagnosis/CcbLateWide.java'),malformed]);
+                const late = (await run(['import','prepare',malformed,...scope])).value;
+                assert.equal(late.files.length,1);
+                assert.equal(late.files[0].status,'failed');
+                assert.equal(late.files[0].code,'statement_rows_too_large');
+                assert.equal(late.source_accounts.length,0);
+                const pdfPath = join(fixture,encryptedFiles[0]);
+                const need = (await run(['import','prepare',pdfPath,...scope])).value;
+                assert.equal(need.files[0].status,'needs_password');
+                assert.equal(need.files[0].code,'password_required');
+                const wrong = (await run(['import','file','replace',need.batch_id,need.files[0].ref,pdfPath,...scope,
+                    '--revision',need.revision,'--password-stdin'],{input:'wrong-synthetic-password'})).value;
+                assert.equal(wrong.files[0].status,'needs_password');
+                assert.equal(wrong.files[0].code,'password_incorrect');
+                await writeFile(join(evidenceDir,'preparation-faults.json'),JSON.stringify({late,need,wrong},null,2));
+            }
+            return;
+        }
         const account = (await run([
             'import', 'account', 'create', batch, '--revision', prepared.revision, '--name', 'Synthetic settlement',
             '--type', 'cash', '--currency', 'CNY,USD', ...scope,
