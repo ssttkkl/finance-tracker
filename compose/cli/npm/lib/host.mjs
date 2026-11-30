@@ -332,6 +332,22 @@ function escapedJsonStringBytes(text) {
     return bytes;
 }
 
+function sealImportArchive(key, aad, metadata, result) {
+    const token = '"result":""';
+    const position = metadata.indexOf(token);
+    if (position < 0 || position !== metadata.lastIndexOf(token)) throw new Error('Invalid import archive metadata');
+    const boundary = position + token.length - 1;
+    // Match the UTF-8 replacement of isolated surrogates in the original state writer.
+    const text = result.toWellFormed();
+    function* chunks() {
+        yield metadata.slice(0, boundary);
+        for (const chunk of stateTextChunks(text)) yield JSON.stringify(chunk).slice(1, -1);
+        yield metadata.slice(boundary);
+    }
+    const bytes = Buffer.byteLength(metadata, 'utf8') + escapedJsonStringBytes(text);
+    return sealStateChunks(key, aad, bytes, chunks());
+}
+
 function sealFrozenImportBatch(key, aad, metadata, request, field) {
     const reviewed = field === 'command';
     const envelope = parseImportEnvelope(reviewed ? metadata.toWellFormed() : metadata);
@@ -732,6 +748,9 @@ export function openStore(origin, createKey) {
             },
             writeGeneratedState(slot, createCursor) {
                 writeState(slot, (key, aad) => sealGeneratedState(key, aad, createCursor));
+            },
+            writeImportArchive(slot, metadata, result) {
+                return writeState(slot, (key, aad) => sealImportArchive(key, aad, metadata, result), true);
             },
             writeFrozenImportBatch(slot, metadata, request, field = 'submission') {
                 writeState(slot, (key, aad) => sealFrozenImportBatch(key, aad, metadata, request, field));

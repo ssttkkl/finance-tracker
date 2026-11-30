@@ -522,3 +522,34 @@ test('review publication rolls back prior batch and every replaced display block
         rmSync(root, { recursive: true, force: true });
     }
 });
+
+test('large archive writes preserve the complete parent record and its ciphertext fingerprint', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ft-streamed-archive-'));
+    const previousRoot = process.env.FT_CLI_STATE_DIR;
+    const previousKey = process.env.FT_CLI_STORAGE_KEY;
+    process.env.FT_CLI_STATE_DIR = root;
+    process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 31).toString('base64');
+    const { openStore } = await import('../npm/lib/host.mjs');
+    const store = openStore('https://archive-storage.test', true);
+    try {
+        const slot = 'workspace.import.batch';
+        const template = '{"id":"batch","revision":9223372036854775807,"files":[],"result":"","attempt":1}';
+        const result = 'a'.repeat(64 * 1024 - 1) + '😀\u0000"E:\\目录\n\r\t\b\f\u000b\u001f\u2028\u2029\ud800\udc00\ud801';
+        const expected = template.replace('"result":""', () => '"result":' + JSON.stringify(result.toWellFormed()));
+        const fingerprint = store.writeImportArchive(slot, template, result);
+        assert.equal(store.read(slot), expected);
+        assert.equal(fingerprint, store.stateFingerprint(slot));
+        assert.throws(() => store.writeImportArchive(slot, template.replace('"result":""', '"result":null'), result),
+            /Invalid import archive metadata/);
+        assert.throws(() => store.writeImportArchive(slot, template.replace('"attempt":1', '"result":""'), result),
+            /Invalid import archive metadata/);
+        assert.equal(store.stateFingerprint(slot), fingerprint);
+    } finally {
+        store.close(false);
+        if (previousRoot === undefined) delete process.env.FT_CLI_STATE_DIR;
+        else process.env.FT_CLI_STATE_DIR = previousRoot;
+        if (previousKey === undefined) delete process.env.FT_CLI_STORAGE_KEY;
+        else process.env.FT_CLI_STORAGE_KEY = previousKey;
+        rmSync(root, { recursive: true, force: true });
+    }
+});

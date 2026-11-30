@@ -1249,6 +1249,12 @@ private class NodeSessionStore(
 
     private fun writeImportBatch(slot: String, batch: ClientCashImportBatch) {
         val submission = batch.submission
+        val result = batch.result
+        if (submission == null && result != null && result.length >= largeImportRequestLength) {
+            val metadata = Json.encodeToString(batch.copy(reviewed = null, result = ""))
+            savedArchive = slot to (database.writeImportArchive(slot, metadata, result) as String)
+            return
+        }
         if (submission == null || submission.request.length < largeImportRequestLength) {
             val text = Json.encodeToString(batch.copy(reviewed = null))
             if (batch.result == null) database.write(slot, text)
