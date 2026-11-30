@@ -17,13 +17,21 @@ internal fun tokenDigest(value: String): String = sha256Hex(strictUtf8(value))
 internal fun secureToken(): String = Base64.getUrlEncoder().withoutPadding()
     .encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
 
+private const val passwordMemoryKiB = 65_536
+private const val passwordIterations = 3
+private const val passwordLanes = 4
+private const val passwordSaltBytes = 16
+private const val passwordTagBytes = 32
+private val passwordWorkingBlocks = PasswordWorkingBlocks(passwordMemoryKiB)
+
 class Passwords {
     private val base64 = Base64.getEncoder().withoutPadding()
 
     fun hash(password: String): String {
-        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val output = derive(password, Argon2Parameters.ARGON2_id, 19, 65536, 3, 4, salt, 32)
-        return "\$argon2id\$v=19\$m=65536,t=3,p=4\$${base64.encodeToString(salt)}\$${base64.encodeToString(output)}"
+        val salt = ByteArray(passwordSaltBytes).also { SecureRandom().nextBytes(it) }
+        val output = derive(password, Argon2Parameters.ARGON2_id, Argon2Parameters.ARGON2_VERSION_13,
+            passwordMemoryKiB, passwordIterations, passwordLanes, salt, passwordTagBytes)
+        return "\$argon2id\$v=19\$m=$passwordMemoryKiB,t=$passwordIterations,p=$passwordLanes\$${base64.encodeToString(salt)}\$${base64.encodeToString(output)}"
             .also { output.fill(0); salt.fill(0) }
     }
 
@@ -49,10 +57,37 @@ class Passwords {
 
     private fun derive(password: String, type: Int, version: Int, memory: Int, iterations: Int, lanes: Int, salt: ByteArray, length: Int): ByteArray {
         val bytes = strictUtf8(password)
-        val parameters = Argon2Parameters.Builder(type).withVersion(version).withMemoryAsKB(memory)
-            .withIterations(iterations).withParallelism(lanes).withSalt(salt).build()
-        return try {
-            ByteArray(length).also { output -> Argon2BytesGenerator().apply { init(parameters) }.generateBytes(bytes, output) }
-        } finally { bytes.fill(0); parameters.clear() }
+        try {
+            val builder = Argon2Parameters.Builder(type).withVersion(version).withMemoryAsKB(memory)
+                .withIterations(iterations).withParallelism(lanes).withSalt(salt)
+            try {
+                if (type == Argon2Parameters.ARGON2_id && version == Argon2Parameters.ARGON2_VERSION_13 &&
+                    memory == passwordMemoryKiB && iterations == passwordIterations && lanes == passwordLanes &&
+                    salt.size == passwordSaltBytes && length == passwordTagBytes
+                ) return passwordWorkingBlocks.use { pool ->
+                    generate(bytes, length, builder.withBlockPool(pool).build())
+                }
+                return generate(bytes, length, builder.build())
+            } finally {
+                builder.clear()
+            }
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    private fun generate(bytes: ByteArray, length: Int, parameters: Argon2Parameters): ByteArray {
+        try {
+            val output = ByteArray(length)
+            try {
+                Argon2BytesGenerator().apply { init(parameters) }.generateBytes(bytes, output)
+                return output
+            } catch (failure: Throwable) {
+                output.fill(0)
+                throw failure
+            }
+        } finally {
+            parameters.clear()
+        }
     }
 }
