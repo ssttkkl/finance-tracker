@@ -504,6 +504,7 @@ async function main() {
             assert.ok(['accepted', 'running'].includes(accepted.value.status));
             assert.equal(accepted.value.operation_id, recoverable.key);
             if (checkpointControl) {
+                const serverKey = createHash('sha256').update(cliEnv.FT_CLI_SERVER).digest('hex');
                 const cache = (state = primaryState, edit) => {
                     const oldDir = process.env.FT_CLI_STATE_DIR;
                     const oldKey = process.env.FT_CLI_STORAGE_KEY;
@@ -600,7 +601,7 @@ async function main() {
                             const state = await localCopy(slot === after.parent ? 'corrupt-frozen' : 'corrupt-receipt');
                             const db = new DatabaseSync(join(state, 'client.sqlite'));
                             try {
-                                const args = [cliEnv.FT_CLI_SERVER, slot];
+                                const args = [serverKey, slot];
                                 const payload = Buffer.from(db.prepare(
                                     'SELECT payload FROM client_state WHERE server = ? AND slot = ?').get(...args).payload);
                                 payload[payload.length - 1] ^= 1;
@@ -703,7 +704,7 @@ async function main() {
                         const db = new DatabaseSync(join(state, 'client.sqlite'), { readOnly: true });
                         try {
                             return db.prepare('SELECT count(*) AS count FROM client_state WHERE server = ? AND slot = ?')
-                                .get(cliEnv.FT_CLI_SERVER, after.receiptSlot).count;
+                                .get(serverKey, after.receiptSlot).count;
                         } finally { db.close(); }
                     }
                     const switched = await localCopy('receipt-session-switch');

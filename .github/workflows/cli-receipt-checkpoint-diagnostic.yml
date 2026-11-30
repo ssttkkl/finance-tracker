@@ -100,8 +100,9 @@ jobs:
             ${{ runner.temp }}/checkpoint-evidence/*/large-details.json
             ${{ runner.temp }}/checkpoint-evidence/*/measurements.jsonl
       - uses: actions/upload-artifact@v4
-        if: success()
+        if: always()
         with:
           name: cli-committed-receipt-checkpoint-package
           path: ${{ runner.temp }}/candidate/*.tgz
+          if-no-files-found: ignore
           retention-days: 14
