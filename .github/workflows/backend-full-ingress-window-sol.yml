@@ -1,0 +1,113 @@
+name: Frozen original main write-set upload comparison
+
+on:
+  push:
+    branches: [perf/backend-segmented-frozen-ingress-sol]
+    paths:
+      - '.github/workflows/backend-full-ingress-window-sol.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  maximum:
+    name: Frozen main upload
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare the approved baseline and candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          git diff --check 8901a6f133c8432ba1e38b06ec7cc9ec12cd3afe
+          git worktree add --detach "$RUNNER_TEMP/ingress-base" 8901a6f133c8432ba1e38b06ec7cc9ec12cd3afe
+          python3 .github/frozen-ingress-sol/driver.py "$RUNNER_TEMP/ingress-base"
+          python3 .github/frozen-ingress-sol/driver.py "$GITHUB_WORKSPACE"
+          for repo in "$RUNNER_TEMP/ingress-base" "$GITHUB_WORKSPACE"; do
+            node --check "$repo/compose/client-operations/perf/large-bench.mjs"
+            node --check "$repo/compose/client-operations/perf/large-support.mjs"
+          done
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install synthetic fixture and measurement tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf postgresql-client time
+      - name: Allocate isolated Linux memory accounting
+        run: |
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-perf-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
+      - name: Build and freeze the original reviewed input once
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/ingress-evidence/seed"
+          java --version | grep -F 'Temurin-21.0.13.1+2'
+          node --version > "$RUNNER_TEMP/ingress-evidence/node.log"
+          java --version > "$RUNNER_TEMP/ingress-evidence/java.log"
+          cd "$RUNNER_TEMP/ingress-base"
+          (cd compose && ./gradlew :backend:installDist :backend:stagePerformanceReplayClasspath :cli:stageNpm --max-workers=2 --no-daemon --no-configuration-cache) > "$RUNNER_TEMP/ingress-evidence/build.log" 2>&1
+          npm pack --pack-destination "$RUNNER_TEMP" ./compose/cli/build/npm > "$RUNNER_TEMP/ingress-evidence/npm.log" 2>&1
+          psql "$FT_PERF_PG_ADMIN_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_ingress_seed_test'
+          export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/ft_ingress_seed_test"
+          export FT_PERF_CLI_PACKAGE="$RUNNER_TEMP/finance-tracker-cli-0.1.0.tgz" FT_PERF_ISOLATED_BACKEND=1
+          export FT_INGRESS_MODE=seed FT_INGRESS_SEED="$RUNNER_TEMP/ingress-frozen" FT_INGRESS_PROXY_PORT=56813
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/ingress-evidence/seed" FT_PERF_EVENTS="$RUNNER_TEMP/ingress-evidence/seed/measurements.jsonl"
+          node compose/client-operations/perf/large-bench.mjs > "$FT_PERF_ARTIFACTS/driver.log" 2>&1
+          test -f "$FT_INGRESS_SEED/scope.json"
+      - name: Compare the same original authenticated request and subsequent pages
+        shell: bash
+        run: |
+          for variant in base candidate; do
+            if [ "$variant" = base ]; then repo="$RUNNER_TEMP/ingress-base"; else repo="$GITHUB_WORKSPACE"; fi
+            python3 .github/frozen-ingress-sol/instrument.py "$repo"
+            (cd "$repo/compose" && ./gradlew :backend:stagePerformanceReplayClasspath --max-workers=2 --no-daemon --no-configuration-cache) > "$RUNNER_TEMP/ingress-evidence/build-$variant.log" 2>&1
+          done
+          psql "$FT_PERF_PG_ADMIN_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_ingress_base_test TEMPLATE ft_ingress_seed_test'
+          psql "$FT_PERF_PG_ADMIN_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_ingress_candidate_test TEMPLATE ft_ingress_seed_test'
+          export FT_PERF_BACKEND_INSTALL="$RUNNER_TEMP/ingress-base/compose/backend/build/install/backend"
+          export FT_PERF_CLI_PACKAGE="$RUNNER_TEMP/finance-tracker-cli-0.1.0.tgz" FT_PERF_ISOLATED_BACKEND=1
+          export FT_INGRESS_MODE=restore FT_INGRESS_SEED="$RUNNER_TEMP/ingress-frozen" FT_INGRESS_PROXY_PORT=56813
+          for variant in base candidate; do
+            if [ "$variant" = base ]; then repo="$RUNNER_TEMP/ingress-base"; else repo="$GITHUB_WORKSPACE"; fi
+            export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/ft_ingress_${variant}_test"
+            export FT_PERF_ARTIFACTS="$RUNNER_TEMP/ingress-evidence/$variant" FT_PERF_EVENTS="$RUNNER_TEMP/ingress-evidence/$variant/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            (cd "$repo" && node compose/client-operations/perf/large-bench.mjs) > "$FT_PERF_ARTIFACTS/driver.log" 2>&1
+          done
+          python3 .github/frozen-ingress-sol/report.py "$RUNNER_TEMP/ingress-evidence" | tee "$RUNNER_TEMP/ingress-evidence/comparison.txt"
+      - name: Upload the bounded diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: original-frozen-ingress-window
+          path: ${{ runner.temp }}/ingress-evidence
+          if-no-files-found: error
+          retention-days: 30
