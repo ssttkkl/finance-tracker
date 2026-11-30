@@ -10,6 +10,9 @@ private const val OBJECT = 3
 private const val ARRAY = 4
 private const val GROUP_LOGICAL_BYTES = 256 * 1024
 private const val MAX_OBJECT_KEYS = 16
+private const val MAX_SHARED_ROOT_UNITS = 1_024
+private const val MAX_SHARED_ROOTS = 8
+private const val MAX_ROOT_MISSES = 24
 
 private class CoverageBuilder {
     private val text = StringBuilder()
@@ -134,15 +137,78 @@ private class CoverageTape(private val text: String, private val nodes: IntArray
 
 private class CoverageUnrepresentable : RuntimeException()
 
+private fun smallExactCoverageSignature(value: JsonElement): Int? {
+    var remaining = MAX_SHARED_ROOT_UNITS
+    var hash = 17
+    fun token(tag: Int, text: String = ""): Boolean {
+        if (text.length >= remaining) return false
+        remaining -= 1 + text.length
+        hash = (hash * 31 + tag) * 31 + text.hashCode()
+        return true
+    }
+    fun visit(node: JsonElement, depth: Int): Boolean {
+        if (depth > 8) return false
+        return when (node) {
+            JsonNull -> token(NULL)
+            is JsonPrimitive -> token(if (node.isString) STRING else LITERAL, node.content)
+            is JsonObject -> node.size <= MAX_OBJECT_KEYS && token(OBJECT, node.size.toString()) &&
+                node.entries.all { token(STRING, it.key) && visit(it.value, depth + 1) }
+            is JsonArray -> token(ARRAY, node.size.toString()) && node.all { visit(it, depth + 1) }
+        }
+    }
+    return if (visit(value, 0)) hash else null
+}
+
+private fun sameExactCoverage(left: JsonElement, right: JsonElement): Boolean = when (left) {
+    JsonNull -> right === JsonNull
+    is JsonPrimitive -> right is JsonPrimitive && right !== JsonNull && left.isString == right.isString && left.content == right.content
+    is JsonObject -> if (right !is JsonObject || left.size != right.size) false else {
+        val entries = right.entries.iterator()
+        left.entries.all { first ->
+            val second = entries.next()
+            first.key == second.key && sameExactCoverage(first.value, second.value)
+        }
+    }
+    is JsonArray -> right is JsonArray && left.size == right.size &&
+        left.indices.all { sameExactCoverage(left[it], right[it]) }
+}
+
 internal class DetachedCoverage {
+    private class PackedRoot(val signature: Int, val input: JsonElement, val output: JsonElement)
+
     private class Group {
+        private val roots = ArrayList<PackedRoot>(MAX_SHARED_ROOTS)
+        private var misses = 0
         var builder: CoverageBuilder? = CoverageBuilder()
         private var tape: CoverageTape? = null
 
         fun value(id: Int): JsonElement = checkNotNull(tape).value(id)
+
+        fun signature(value: JsonElement): Int? {
+            if (misses >= MAX_ROOT_MISSES) return null
+            return smallExactCoverageSignature(value).also { if (it == null) miss() }
+        }
+
+        private fun miss() {
+            if (++misses == MAX_ROOT_MISSES) roots.clear()
+        }
+
+        fun reuse(signature: Int, value: JsonElement): JsonElement? {
+            val root = roots.firstOrNull { it.signature == signature && sameExactCoverage(it.input, value) }
+            if (root != null) misses = 0
+            else miss()
+            return root?.output
+        }
+
+        fun remember(signature: Int, input: JsonElement, output: JsonElement) {
+            if (misses < MAX_ROOT_MISSES && roots.size < MAX_SHARED_ROOTS)
+                roots += PackedRoot(signature, input, output)
+        }
+
         fun freeze() {
             tape = checkNotNull(builder).finish()
             builder = null
+            roots.clear()
         }
     }
 
@@ -159,6 +225,11 @@ internal class DetachedCoverage {
     fun pack(value: JsonElement): JsonElement {
         check(!finished)
         if (value !is JsonObject && value !is JsonArray) return value
+        val signature = group.signature(value)
+        if (signature != null) group.reuse(signature, value)?.let { shared ->
+            if (++count == 256) rotate()
+            return shared
+        }
         var packed = checkNotNull(group.builder).tryAppend(value)
         if (packed == null && count != 0) {
             rotate()
@@ -185,6 +256,7 @@ internal class DetachedCoverage {
             })
             else -> value
         }
+        if (signature != null) current.remember(signature, value, wrapped)
         if (++count == 256) rotate()
         return wrapped
     }

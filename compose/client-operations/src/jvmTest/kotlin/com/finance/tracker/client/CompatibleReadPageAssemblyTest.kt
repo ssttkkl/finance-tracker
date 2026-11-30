@@ -9,6 +9,54 @@ import kotlinx.serialization.json.*
 
 class CompatibleReadPageAssemblyTest {
     @Test
+    fun packedCoverageSharesOnlyExactOrderedTokensWithinTheGroup() {
+        val packer = DetachedCoverage()
+        val input = listOf(
+            "{\"coverage\":1,\"key\":\"Aa\"}",
+            "{\"coverage\":1,\"key\":\"Aa\"}",
+            "{\"coverage\":1,\"key\":\"BB\"}",
+            "{\"key\":\"Aa\",\"coverage\":1}",
+            "{\"coverage\":1e0,\"key\":\"Aa\"}",
+        )
+        val results = input.map { packer.pack(Json.parseToJsonElement(it)) }
+        packer.finish()
+        assertSame(results[0], results[1])
+        for (index in 2 until input.size) assertNotSame(results[0], results[index])
+        assertEquals(input, results.map { it.toString() })
+    }
+
+    @Test
+    fun packedCoverageStopsProbingUniqueRootsAndStartsAgainAfterRotation() {
+        val packer = DetachedCoverage()
+        val source = (0 until 256).map { JsonObject(mapOf("ordinal" to JsonPrimitive(it))) }
+        val first = packer.pack(source.first())
+        source.subList(1, 24).forEach(packer::pack)
+        assertNotSame(first, packer.pack(source.first()))
+        source.subList(25, source.size).forEach(packer::pack)
+        val nextGroup = packer.pack(source.first())
+        val sharedNextGroup = packer.pack(source.first())
+        packer.finish()
+
+        assertNotSame(first, nextGroup)
+        assertSame(nextGroup, sharedNextGroup)
+        assertEquals(first, nextGroup)
+    }
+
+    @Test
+    fun packedCoverageStopsProbingAfterUnrepresentableRoots() {
+        val packer = DetachedCoverage()
+        val small = Json.parseToJsonElement("""{"value":1}""")
+        val deep = Json.parseToJsonElement("[".repeat(12) + "0" + "]".repeat(12))
+        val first = packer.pack(small)
+        repeat(24) { packer.pack(deep) }
+        val last = packer.pack(small)
+        packer.finish()
+
+        assertNotSame(first, last)
+        assertEquals(first, last)
+    }
+
+    @Test
     fun detachedCoveragePreservesAllValueOperationsAndDeepLegacyValues() {
         val samples = listOf(
             """{"q":"界😀","open":[9007199254740993,-0,1e9999,{"b":1,"a":2,"b":3}],"odd":"\ud800"}""",
