@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          ref: 46730a93
+          ref: 46730a93ddfb6fb2a3d108aedf538284f06a38a6
           persist-credentials: false
           path: .ccb-base
       - uses: actions/setup-node@v5
