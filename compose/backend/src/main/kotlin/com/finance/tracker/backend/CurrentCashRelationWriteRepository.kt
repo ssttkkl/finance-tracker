@@ -8,6 +8,9 @@ import kotlinx.serialization.json.*
 import org.jooq.Field
 import org.jooq.Record
 
+internal const val newMirrorInsertBatchRows = 64
+private const val newMirrorInsertBatchBytes = 512 * 1024
+
 /** 当前角色合同；调用方负责工作区锁、完整图和外层事务。 */
 internal class CurrentCashRelationWriteRepository(private val context: CashSqlContext) {
     private val relation = TRANSACTION_RELATIONS
@@ -141,12 +144,23 @@ internal class CurrentCashRelationWriteRepository(private val context: CashSqlCo
     fun validateInput(raw: Any?) { inputValues(raw) }
     private fun values(raw: Any?): Map<String, Any?> {
         val result = inputValues(raw)
-        val parents = context.sql.selectFrom(parent).where(parent.WORKSPACE_ID.eq(context.workspace)
-            .and(parent.ID.`in`(listOfNotNull(result["primary_transaction_id"] as Long?, result["secondary_transaction_id"] as Long?, result["anchor_transaction_id"] as Long?))))
+        val parents = persistedParents(listOfNotNull(result["primary_transaction_id"] as Long?,
+            result["secondary_transaction_id"] as Long?, result["anchor_transaction_id"] as Long?))
+        val parts = persistedParts(listOfNotNull(result["primary_component_id"] as Long?,
+            result["secondary_component_id"] as Long?, result["anchor_component_id"] as Long?))
+        validateEndpoints(result, parents, parts)
+        return result
+    }
+
+    private fun persistedParents(ids: Collection<Long>): Map<Long, Record> =
+        context.sql.selectFrom(parent).where(parent.WORKSPACE_ID.eq(context.workspace).and(parent.ID.`in`(ids)))
             .fetch().associateBy { it[parent.ID]!! }
-        val parts = context.sql.selectFrom(component).where(component.WORKSPACE_ID.eq(context.workspace)
-            .and(component.ID.`in`(listOfNotNull(result["primary_component_id"] as Long?, result["secondary_component_id"] as Long?, result["anchor_component_id"] as Long?))))
+
+    private fun persistedParts(ids: Collection<Long>): Map<Long, Record> =
+        context.sql.selectFrom(component).where(component.WORKSPACE_ID.eq(context.workspace).and(component.ID.`in`(ids)))
             .fetch().associateBy { it[component.ID]!! }
+
+    private fun validateEndpoints(result: Map<String, Any?>, parents: Map<Long, Record>, parts: Map<Long, Record>) {
         for (role in listOf("primary", "secondary", "anchor")) {
             val p = result["${role}_transaction_id"] as Long?
             val c = result["${role}_component_id"] as Long?
@@ -155,7 +169,11 @@ internal class CurrentCashRelationWriteRepository(private val context: CashSqlCo
         if (result["secondary_transaction_id"] == result["primary_transaction_id"] || result["secondary_transaction_id"] == null && result["secondary_role"] != null ||
             result["anchor_transaction_id"] !in setOf(result["primary_transaction_id"], result["secondary_transaction_id"]) ||
             result["anchor_component_id"] != null && result["anchor_component_id"] !in setOf(result["primary_component_id"], result["secondary_component_id"])) fail("relation_endpoint_incompatible")
-        if (result["active"] == true && result["state"] != "ignored") origin(parents.values, result["kind"] as String)
+        if (result["active"] == true && result["state"] != "ignored") {
+            val endpoints = listOfNotNull(result["primary_transaction_id"] as Long?, result["secondary_transaction_id"] as Long?,
+                result["anchor_transaction_id"] as Long?).distinct().map(parents::getValue)
+            origin(endpoints, result["kind"] as String)
+        }
         if (result["state"] == "confirmed" && result["active"] == true) {
             fun endpoint(role: String): CashRelationEndpoint {
                 val p = parents[result["${role}_transaction_id"]] ?: fail("relation_endpoint_incomplete")
@@ -166,7 +184,6 @@ internal class CurrentCashRelationWriteRepository(private val context: CashSqlCo
             }
             validateCashRelationRoles(result["kind"], endpoint("primary"), endpoint("secondary"), result["primary_role"], result["secondary_role"])
         }
-        return result
     }
     private fun fields(values: Map<String, Any?>): Map<Field<*>, Any?> = values.mapKeys { relation.field(it.key)!! }
     fun add(raw: Any?): Map<String, Any?> {
@@ -176,6 +193,40 @@ internal class CurrentCashRelationWriteRepository(private val context: CashSqlCo
         val identifier = context.sql.insertInto(relation).set(prepared + mapOf(relation.WORKSPACE_ID to context.workspace,
             relation.ROW_REVISION to 1L, relation.CREATED_AT to context.now())).returningResult(relation.ID).fetchSingle().value1()!!
         return get(identifier)
+    }
+    fun addNewConfirmedMirrors(
+        requests: List<Map<String, Any?>>, parentIds: Set<Long>, componentIds: Set<Long>,
+    ): LongArray? {
+        context.requireActive()
+        check(!context.sqlite && requests.size in 2..newMirrorInsertBatchRows)
+        val parents = persistedParents(parentIds)
+        val parts = persistedParts(componentIds)
+        val rows = try {
+            requests.map { input ->
+                val value = inputValues(input)
+                validateEndpoints(value, parents, parts)
+                fields(value).toMutableMap().apply {
+                    this[relation.WORKSPACE_ID] = context.workspace
+                    this[relation.ROW_REVISION] = 1L
+                }
+            }
+        } catch (_: CashRelationFailure) {
+            // No insert has occurred. The original path retains the original error and write precedence.
+            return null
+        }
+        if (rows.sumOf(::cashSourceInsertWeight) > newMirrorInsertBatchBytes) return null
+        for (row in rows) {
+            row[relation.DECIDED_AT] = context.now()
+            row[relation.CREATED_AT] = context.now()
+        }
+        val inserted = CashSourceInsertBatch(context).insert(relation, rows)
+        val persisted = context.sql.select(relation.ID, relation.ROW_REVISION).from(relation)
+            .where(relation.WORKSPACE_ID.eq(context.workspace).and(relation.ID.`in`(inserted.asList())))
+            .fetchMap(relation.ID, relation.ROW_REVISION)
+        check(persisted.size == inserted.size && persisted.values.all { it == 1L })
+        check(!context.sql.fetchExists(context.sql.selectOne().from(candidate).where(
+            candidate.WORKSPACE_ID.eq(context.workspace).and(candidate.RELATION_ID.`in`(inserted.asList())))))
+        return inserted
     }
     private fun checkRevision(row: Record, expected: Any?): Long = integer(expected)?.takeIf { it == row[relation.ROW_REVISION]!!.toBigInteger() }
         ?.toLong() ?: fail("relation_revision_changed")

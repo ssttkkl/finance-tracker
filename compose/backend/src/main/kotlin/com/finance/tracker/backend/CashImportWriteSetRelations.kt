@@ -69,17 +69,47 @@ internal fun saveCashImportWriteSetFirstRelations(context: CashSqlContext, sourc
     applyCashImportWriteSetFirstCommonChoices(context, batches, rows, sources.aliases, ::parent)
     val repository = CurrentCashRelationWriteRepository(context)
     val result = linkedMapOf<CashWriteReferenceDto, Long>()
+    fun input(row: CashRelationWriteDto, groupId: String?): Map<String, Any?> {
+        val edge = prepared.getValue(calculationIds.getValue(row.target.reference))
+        return cashImportEdgeMap(edge).filterKeys { it != "id" && it != "applied_amount" } + mapOf(
+            "anchor_transaction_id" to parent(row.anchorTransaction.reference).toString(), "anchor_component_id" to part(row.anchorComponent),
+            "decision_group_id" to groupId, "decision_source" to row.decisionSource, "evidence" to proofs.getValue(row.target.reference),
+            "applied_amount" to row.appliedAmount, "rule_id" to row.ruleId, "decision_reason" to row.decisionReason,
+            "created_by" to userId, "decided_by" to if (row.state == "draft") "" else userId)
+    }
+    fun stock(row: CashRelationWriteDto): Boolean {
+        val secondary = row.secondaryTransaction ?: return false
+        val parents = listOf(row.primaryTransaction.reference, secondary.reference, row.anchorTransaction.reference)
+        val components = listOfNotNull(row.primaryComponent, row.secondaryComponent, row.anchorComponent)
+        return row.target.reference is NewCashWriteReferenceDto && row.target.expectedRevision == null &&
+            row.kind == "payment_mirror" && row.active && row.state == "confirmed" && row.decisionSource == "rule" &&
+            row.candidates.isEmpty() && components.size == 3 &&
+            parents.all { it is NewCashWriteReferenceDto && it in sources.transactions && it !in sources.identities.transactions } &&
+            components.all { it is NewCashWriteReferenceDto && it in sources.components && it !in sources.identities.components }
+    }
+    fun parents(row: CashRelationWriteDto) = listOf(parent(row.primaryTransaction.reference), parent(checkNotNull(row.secondaryTransaction).reference))
+    val useBatch = !context.sqlite &&
+        ordered.size > 1 && context.connection.metaData.databaseMajorVersion >= 17 &&
+        batches.all { it.size == 1 && it.single().relations.size == 1 && it.single().commonFields.isEmpty() } &&
+        ordered.all(::stock) && ordered.flatMap(::parents).toSet().size == 2 * ordered.size
+    if (useBatch) {
+        for (chunk in ordered.chunked(newMirrorInsertBatchRows)) {
+            val parentIds = chunk.flatMap(::parents).toSet()
+            val componentIds = chunk.flatMap { listOfNotNull(part(it.primaryComponent), part(it.secondaryComponent), part(it.anchorComponent)) }
+                .map(String::toLong).toSet()
+            val ids = if (chunk.size == 1) null else repository.addNewConfirmedMirrors(chunk.map { input(it, null) }, parentIds, componentIds)
+            for ((index, row) in chunk.withIndex()) {
+                val id = ids?.get(index) ?: repository.add(input(row, null) + ("decided_at" to context.now())).getValue("id") as Long
+                result[row.target.reference] = id
+            }
+        }
+        return result
+    }
     for (batch in batches) {
         val members = batch.flatMap { it.relations }.map(rows::getValue)
         val groupId = if (members.size > 1) UUID.randomUUID().toString() else null
         for (row in members) {
-            val edge = prepared.getValue(calculationIds.getValue(row.target.reference))
-            val saved = repository.add(cashImportEdgeMap(edge).filterKeys { it != "id" && it != "applied_amount" } + mapOf(
-                "anchor_transaction_id" to parent(row.anchorTransaction.reference).toString(), "anchor_component_id" to part(row.anchorComponent),
-                "decision_group_id" to groupId, "decision_source" to row.decisionSource, "evidence" to proofs.getValue(row.target.reference),
-                "applied_amount" to row.appliedAmount, "rule_id" to row.ruleId, "decision_reason" to row.decisionReason,
-                "created_by" to userId, "decided_by" to if (row.state == "draft") "" else userId,
-                "decided_at" to if (row.state == "draft") null else context.now()))
+            val saved = repository.add(input(row, groupId) + ("decided_at" to if (row.state == "draft") null else context.now()))
             val id = saved.getValue("id") as Long
             if (row.state == "draft") {
                 val values = row.candidates.mapIndexed { index, candidate -> mapOf(
