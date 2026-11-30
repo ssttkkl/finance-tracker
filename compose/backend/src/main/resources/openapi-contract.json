@@ -13873,6 +13873,32 @@
         ]
       }
     },
+    "/api/v1/ledger/snapshot/generation-probe": {
+      "get": {
+        "operationId": "readDiagnosticLedgerGeneration",
+        "summary": "Read a scoped diagnostic ledger generation",
+        "description": "Available only on explicitly enabled loopback benchmark databases. Without a generation returns the authenticated generation manifest, otherwise returns only the pinned binary blocks.",
+        "parameters": [
+          {"name": "workspace", "in": "query", "required": true, "schema": {"type": "string"}},
+          {"name": "seq", "in": "query", "required": true, "schema": {"type": "string"}},
+          {"name": "epoch", "in": "query", "required": true, "schema": {"type": "string"}},
+          {"name": "generation", "in": "query", "schema": {"type": "string"}},
+          {"name": "reuse", "in": "query", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Pinned generation manifest or checked block stream",
+            "content": {
+              "application/json": {"schema": {"type": "object"}},
+              "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+            }
+          },
+          "401": {"description": "Authentication expired"},
+          "403": {"description": "Workspace access lost"},
+          "409": {"description": "Pinned generation changed"}
+        }
+      }
+    },
     "/api/v1/ledger/snapshot/pages": {
       "get": {
         "operationId": "getCompatibleLedgerSnapshotPage",
