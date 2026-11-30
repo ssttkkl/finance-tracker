@@ -1,3 +1,4 @@
+import { prefixProbe } from './diagnosis/ktor-prefix.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -134,6 +135,7 @@ async function main() {
     let serviceMemory;
     let server;
     let worker;
+    let diagnostics;
     let beginRequestRss;
     let proxy;
     let checkpoints;
@@ -258,12 +260,21 @@ async function main() {
             const classpath = (await readFile(join(checkout, 'compose/backend/build/performance/replay-classpath'), 'utf8')).trim();
             server = await startMeasured(java, ['-cp', classpath, 'com.finance.tracker.backend.PerformanceReplayServerKt'],
                 { FT_PERF_REPLAY: '1' });
+            if (process.env.FT_PERF_KTOR_RESIDENCY_JAR) {
+                const startup = prefixProbe(java, evidenceDir, process.env.FT_PERF_CGROUP_PARENT, server);
+                startup.mark('replay_healthy_before_worker');
+            }
             worker = await startBackend(productionEntry, [], await localPort(), logs);
+            if (process.env.FT_PERF_KTOR_RESIDENCY_JAR) {
+                diagnostics = prefixProbe(java, evidenceDir, process.env.FT_PERF_CGROUP_PARENT, server, worker);
+                diagnostics.mark('both_healthy');
+                diagnostics.attach();
+            }
         } else {
             server = await startMeasured(productionEntry, []);
         }
         proxy = openProxy(await readFile(certPath), await readFile(keyPath), backendPort, observed, () => requestFlow,
-            payloadShapes && (shape => payloadShapes.push(shape)));
+            payloadShapes && (shape => payloadShapes.push(shape)), diagnostics?.request);
         const proxyPort = await listen(proxy, isolated && checkpoints ? checkpoints.checkpoint.port : 0);
         const primaryState = join(work, 'state-primary');
         const coldState = join(work, 'state-cold');
@@ -292,6 +303,7 @@ async function main() {
         let sequence = 0;
         const run = async (args, { input, state = primaryState, flow = args[0] === 'import' ? args[1] : undefined, concurrent = false } = {}) => {
             const label = `${++sequence}-${args[0]}-${args[1]}`;
+            diagnostics?.begin(label);
             const clocksPath = join(work, `${label}-http.jsonl`);
             if (flow) {
                 assert.equal(requestFlow, undefined);
@@ -318,6 +330,7 @@ async function main() {
                 processes.push({ label, error: error.message, ...error.measurement });
                 throw error;
             } finally {
+                diagnostics?.end();
                 if (disk) evidence.workspaceDisk.push({ label, flow, ...disk() });
                 if (flow) {
                     const { started, pending, errors } = requestFlow;
@@ -357,6 +370,7 @@ async function main() {
             for (let i = 0; i < 5; i++) await run(['account', 'list', ...scope], prewarm);
             beginRequestRss = openSerialRssWindows(() => serviceMemory.start());
         }
+        diagnostics?.mark('five_account_list_prewarm_complete');
         const legacySnapshot = legacyComparison || payloadShapes && process.env.FT_PERF_PAYLOAD_PROFILE_LEGACY === '1';
         const snapshotPath = legacySnapshot ? '/api/v1/ledger/snapshot' : '/api/v1/ledger/snapshot/pages';
         const snapshots = after => observed.slice(after)
@@ -468,6 +482,11 @@ async function main() {
             checks.controls.recovered = true;
             await record('large.resume', recovery, { receiptVerified: true, complete: true, created: resumed.receipt.summary.created_posted });
             await run(['workspace', 'use', workspace]);
+            if (process.env.FT_PERF_PREFIX_ONLY === '1') {
+                await diagnostics?.finish();
+                evidence.prefixOnly = true;
+                return;
+            }
         }
 
         const plainFiles = manifest.files.filter(file => !file.password_required).map(file => file.file);

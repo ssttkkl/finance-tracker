@@ -1,0 +1,110 @@
+name: Original first receipt page lifetime
+
+on:
+  push:
+    branches: [perf/backend-receipt-page-lifetime-sol]
+    paths:
+      - '.github/workflows/backend-receipt-page-lifetime-sol.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  maximum:
+    name: Original replay prefix
+    runs-on: ubuntu-26.04
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 6f66a02fed1d5069ee71925351acb5fd6bffae60
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the approved product checkout
+        run: |
+          test "$(git rev-parse HEAD)" = 6f66a02fed1d5069ee71925351acb5fd6bffae60
+          test -z "$(git status --porcelain)"
+          for path in large-bench.mjs large-support.mjs diagnosis/KtorResidency.java diagnosis/ktor-prefix.mjs; do
+            file="compose/client-operations/perf/$path"
+            mkdir -p "$(dirname "$file")"
+            git show "${GITHUB_SHA}:$file" > "$file"
+          done
+          git diff --check
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install synthetic fixture and measurement tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf postgresql-client time
+      - name: Allocate isolated Linux memory accounting
+        run: |
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-perf-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
+      - name: Build the original backend, replay launcher and actual ft package
+        run: |
+          mkdir -p "$RUNNER_TEMP/ktor-prefix"
+          java --version | grep -F 'Temurin-21.0.13.1+2'
+          java --version > "$RUNNER_TEMP/ktor-prefix/java.log"
+          node --version > "$RUNNER_TEMP/ktor-prefix/node.log"
+          (cd compose && ./gradlew :backend:installDist :backend:stagePerformanceReplayClasspath :cli:stageNpm --max-workers=2 --no-daemon --no-configuration-cache) > "$RUNNER_TEMP/ktor-prefix/build.log" 2>&1
+          npm pack --pack-destination "$RUNNER_TEMP" ./compose/cli/build/npm > "$RUNNER_TEMP/ktor-prefix/npm.log" 2>&1
+          mkdir -p "$RUNNER_TEMP/probe-classes"
+          javac --release 21 -d "$RUNNER_TEMP/probe-classes" compose/client-operations/perf/diagnosis/KtorResidency.java
+          printf 'Agent-Class: KtorResidency\n' > "$RUNNER_TEMP/probe-manifest"
+          jar -cfm "$RUNNER_TEMP/prefix-probe.jar" "$RUNNER_TEMP/probe-manifest" -C "$RUNNER_TEMP/probe-classes" KtorResidency.class
+      - name: Replay the fixed startup and recovery prefix with natural memory
+        run: |
+          psql "$FT_PERF_PG_ADMIN_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_receipt_base_test'
+          psql "$FT_PERF_PG_ADMIN_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_receipt_trace_test'
+          export FT_PERF_CLI_PACKAGE="$RUNNER_TEMP/finance-tracker-cli-0.1.0.tgz" FT_PERF_ISOLATED_BACKEND=1 FT_PERF_PREFIX_ONLY=1
+          cp -a compose/backend/build/install/backend "$RUNNER_TEMP/original-install"
+          export FT_PERF_BACKEND_INSTALL="$RUNNER_TEMP/original-install"
+          for variant in base trace; do
+            export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/ft_receipt_${variant}_test"
+            export FT_PERF_ARTIFACTS="$RUNNER_TEMP/ktor-prefix/$variant"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            if [ "$variant" = trace ]; then
+              src=compose/backend/src/main/kotlin/com/finance/tracker/backend
+              for path in ReceiptReadService.kt ReceiptLifetimeProbe.kt; do
+                git show "${GITHUB_SHA}:$src/$path" > "$src/$path"
+              done
+              git diff --check
+              (cd compose && ./gradlew :backend:stagePerformanceReplayClasspath --max-workers=2 --no-daemon --no-configuration-cache) > "$RUNNER_TEMP/ktor-prefix/probe-build.log" 2>&1
+              export FT_PERF_KTOR_RESIDENCY_JAR="$RUNNER_TEMP/prefix-probe.jar"
+            fi
+            node compose/client-operations/perf/large-bench.mjs > "$FT_PERF_ARTIFACTS/driver.log" 2>&1
+            node --input-type=module -e 'import { readFileSync } from "node:fs"; import assert from "node:assert/strict"; const run = JSON.parse(readFileSync(process.argv[1])); assert.equal(run.prefixOnly, true); assert.equal(run.checks.controls.cancelled, true); assert.equal(run.checks.controls.recovered, true); const pages=run.requestReports.find(g=>g.flow==="resume").requests.filter(x=>x.route==="receiptPage"); assert.deepEqual(pages.map(x=>x.responseDecodedBytes),[409510,391776]); assert.ok(pages.every(x=>x.isolated&&x.status===200));' "$FT_PERF_ARTIFACTS/large-details.json"
+          done
+      - name: Upload the bounded diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: receipt-page-lifetime
+          path: ${{ runner.temp }}/ktor-prefix
+          if-no-files-found: error
+          retention-days: 30

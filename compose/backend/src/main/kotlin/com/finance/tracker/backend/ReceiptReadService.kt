@@ -21,6 +21,7 @@ class ReceiptReadService(private val database: Database,private val now: ()->Ins
             val principal=reads.context(c,token,write=false)
             if(principal.workspaceId!=first.workspaceId) throw AccessFailure(true)
             beforeRead()
+            ReceiptLifetimeProbe.mark("authorized")
             val result=action(c,principal)
             if (!snapshot) verifyCurrent(principal, reads.context(c, token, write = false))
             principal to result
@@ -28,6 +29,7 @@ class ReceiptReadService(private val database: Database,private val now: ()->Ins
         return try {
             val (principal, result) = if (lock) database.write(operation) else database.read(operation)
             if (snapshot) verifyCurrent(principal, reads.currentContext(token))
+            ReceiptLifetimeProbe.mark("final_authorization")
             result
         }
         catch(failure: AccessFailure) {throw failure}
@@ -52,7 +54,7 @@ class ReceiptReadService(private val database: Database,private val now: ()->Ins
             publicReceipt(receipt)
         }
 
-    internal fun importReceiptPage(token: String?, key: String, page: ReadPageRequest, encoding: ReadPageEncoding): EncodedReadPage =
+    internal fun importReceiptPage(token: String?, key: String, page: ReadPageRequest, encoding: ReadPageEncoding): EncodedReadPage = ReceiptLifetimeProbe.capture {
         context(token, lock = false, expectedWorkspace = page.workspace, snapshot = true) { connection, principal ->
             val sections = CashImportReceiptSection.entries
             val sectionNames = sections.map { it.wireName }
@@ -60,8 +62,10 @@ class ReceiptReadService(private val database: Database,private val now: ()->Ins
             var identity: Pair<String, String>? = null
             val chunks = page.readChunks(importReceiptReadPageTargetBytes) { window ->
                 val section = sections.singleOrNull { it.wireName == window.position.section } ?: throw ReadPageFailure()
+                ReceiptLifetimeProbe.mark("section_start", window.position.section)
                 val stored = repository.importPage(principal.userId, key, section, window)
                     ?: throw ReceiptFailure("receipt_not_found")
+                ReceiptLifetimeProbe.mark("section_raw_json", window.position.section, stored.items.size)
                 val currentIdentity = stored.id to stored.version
                 if (page.pin != null && page.pin != stored.id || identity != null && identity != currentIdentity)
                     readPageChanged()
@@ -89,14 +93,22 @@ class ReceiptReadService(private val database: Database,private val now: ()->Ins
                         receiptWriteSetResult(arrays, "mutation_receipt_invalid").getValue(section.wireName).jsonArray
                     }
                 }
+                ReceiptLifetimeProbe.mark("section_normalized", window.position.section, items.size)
                 boundedReadPageChunk(window.position, sectionNames, stored.count, items.asSequence(),
-                    window.targetBytes, window.rows)
+                    window.targetBytes, window.rows).also {
+                    ReceiptLifetimeProbe.mark("section_wire_strings", window.position.section, it.items.size)
+                }
             }
             val (receipt, version) = checkNotNull(identity)
             val header = CashImportReceiptReadPage(page.workspace, receipt, version, chunks.first().headerChunk())
-            encoding.encode(encodedReadPageBytes(header, chunks), CASH_IMPORT_RECEIPT_PAGE_MAX_BYTES,
-                page.chunkPositions(chunks))
+            ReceiptLifetimeProbe.mark("chunks_assembled")
+            val bytes = encodedReadPageBytes(header, chunks)
+            ReceiptLifetimeProbe.mark("page_plaintext", count = bytes.size)
+            encoding.encode(bytes, CASH_IMPORT_RECEIPT_PAGE_MAX_BYTES, page.chunkPositions(chunks)).also {
+                ReceiptLifetimeProbe.mark("page_wire", count = it.body.size)
+            }
         }
+    }
 
     internal fun results(token: String?,id: String,kind: String,page: ReceiptPage,expectedWorkspace: String? = null,
         importOnly: Boolean = false): JsonObject=context(token, !importOnly, expectedWorkspace, snapshot = importOnly) {c,principal ->
