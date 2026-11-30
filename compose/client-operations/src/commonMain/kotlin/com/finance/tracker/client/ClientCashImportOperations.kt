@@ -439,6 +439,13 @@ class ClientCashImportOperations(
     ): CashImportReviewOperations.Review =
         reviewWithinWorkspace(ledger, batch, timezone, updatedChoices, false, captureDisplay) { it }
 
+    private data class PreparedReviewPublication<T>(
+        val rendered: T,
+        val reviewed: ClientCashImportReviewedCommand?,
+        val history: String?,
+        val displayStaged: Boolean,
+    )
+
     private suspend fun <T> reviewWithinWorkspace(
         ledger: ClientLedgerRead, batch: ClientCashImportBatch,
         timezone: String, updatedChoices: CashImportPreviewInput?, useWorkspace: Boolean, captureDisplay: Boolean,
@@ -480,34 +487,39 @@ class ClientCashImportOperations(
                 progress = { progress(it.name.lowercase()) }, requireActive = {}, workspace = workspace,
                 evaluatedAt = display?.let { evaluatedAt })
         }
-        var review = calculate()
-        val priorConclusion = previous?.conclusion()
-        if (display != null && reusable && display.previousEvaluation == null && priorConclusion != null &&
-            priorConclusion != review.calculation.review.conclusion()) {
-            reusable = false
-            revision = nextRevision(batch)
-            planId = nextId()
-            review = calculate()
+        fun preparePublication(): PreparedReviewPublication<T> {
+            var review = calculate()
+            val priorConclusion = previous?.conclusion()
+            if (display != null && reusable && display.previousEvaluation == null && priorConclusion != null &&
+                priorConclusion != review.calculation.review.conclusion()) {
+                reusable = false
+                revision = nextRevision(batch)
+                planId = nextId()
+                review = calculate()
+            }
+            val publish = !reusable || (batch.reviewed == null && review.calculation.requestBody != null &&
+                priorConclusion == review.calculation.review.conclusion())
+            val reviewed = review.calculation.requestBody?.takeIf { publish }?.let { body ->
+                ClientCashImportReviewedCommand(CASH_RULES_VERSION, body, review.resultInput().encode())
+            }
+            val rendered = render(review)
+            val publishDisplay = display != null && (publish || display.previousEvaluation == null)
+            if (publishDisplay) checkNotNull(display).stage(review.reads, workspace)
+            return PreparedReviewPublication(rendered, reviewed, review.calculation.review.encode().takeIf { publish }, publishDisplay)
         }
-        val publish = !reusable || (batch.reviewed == null && review.calculation.requestBody != null &&
-            priorConclusion == review.calculation.review.conclusion())
-        val reviewed = review.calculation.requestBody?.takeIf { publish }?.let { body ->
-            ClientCashImportReviewedCommand(CASH_RULES_VERSION, body, review.resultInput().encode())
-        }
-        val rendered = render(review)
-        val publishDisplay = display != null && (publish || display.previousEvaluation == null)
-        if (publishDisplay) checkNotNull(display).stage(review.reads, workspace)
+
+        val publication = preparePublication()
         if (workspace != null) store.finishReviewWorkspace()
         session.requireCurrent(ledger.binding)
-        val next = if (publish) {
+        val next = publication.history?.let { history ->
             progress("save_review")
             batch.copy(revision = revision, planId = planId, ledgerSeq = snapshot.ledgerSeq,
-                review = review.calculation.review.encode(), reviewed = reviewed)
-        } else null
-        if (publishDisplay) {
+                review = history, reviewed = publication.reviewed)
+        }
+        if (publication.displayStaged) {
             if (!checkNotNull(display).publish(next, evaluatedAt)) throw ClientOperationFailure("plan_changed", 409)
         } else if (next != null) save(ledger, batch, next)
-        return rendered
+        return publication.rendered
     }
 
     private fun choices(batch: ClientCashImportBatch): CashImportPreviewInput {

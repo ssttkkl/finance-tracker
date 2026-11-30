@@ -59,7 +59,7 @@ private fun calculateImportPlan(
     val (plan, sources) = localCashImportBusinessPlan(files, source, input, previous, recordIds, requireActive, progress, now)
     progress(CashImportPlanningStage.BUILD_WRITE_SET)
     val empty = JsonArray(emptyList())
-    val frozen = freezeLocalCashImportPreviewPlan(plan, workspace)
+    val frozen = if (workspace == null) freezeLocalCashImportPreviewPlan(plan) else freezeOwnedLocalCashImportPreviewPlan(plan, workspace)
     val changes = buildLocalCashImportWriteSet(source, files, sources, frozen,
         (input["row_choices"] ?: empty).jsonArray, (input["relation_choices"] ?: empty).jsonArray, trustedFrozenPlan = true)
     return CalculatedImportPlan(plan, frozen, changes)

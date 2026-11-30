@@ -13,6 +13,7 @@ class LocalCashImportPlanReader(plan: JsonObject, stored: Boolean, private val m
                 val keys = values.keys.toList()
                 lazyReviewMap(keys) { decode(values.getValue(keys[it])) }
             }
+            value is JsonArray && value.isOwnedReviewOperations() -> BorrowedReviewOperations(value, ::decode)
             value is JsonArray && value.isStoredReviewList() -> {
                 val values = value
                 object : AbstractList<Any?>() {
@@ -87,6 +88,22 @@ class LocalCashImportPlanReader(plan: JsonObject, stored: Boolean, private val m
         is Map<*, *> -> JsonObject(value.entries.associate { (key, item) -> (key as String) to wire(item) })
         is List<*> -> JsonArray(value.map(::wire))
         else -> encodeLocalCashValue(value)
+    }
+}
+
+internal class BorrowedReviewOperations(
+    private val rows: JsonArray, private val decode: (JsonElement) -> Any?,
+) : AbstractList<Any?>() {
+    override val size get() = rows.size
+    override fun get(index: Int): Any? = decode(rows[index])
+
+    fun reference(index: Int): Any? = rows[index].jsonObject["operation_ref"]?.let(decode)
+
+    fun detail(index: Int): Map<String, Any?> {
+        val row = rows[index].jsonObject
+        return buildMap {
+            for (field in listOf("row_refs", "transaction_id", "values")) row[field]?.let { put(field, decode(it)) }
+        }
     }
 }
 
