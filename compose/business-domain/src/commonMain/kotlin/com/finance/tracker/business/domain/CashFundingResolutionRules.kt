@@ -51,17 +51,22 @@ class CashFundingResolutionRules<A : Any>(
     fun resolve(scan: CashFundingScan, selections: Any?, accounts: Any?): List<CashFundingResolution> {
         val validate = newPostingValidation()
         val selected = selections(scan, selections, accounts)
+        val shapes = OwnedCashProjectionShapes()
         return scan.rows.map { row ->
-            val fields = copyFields(row.fields).toMutableMap()
+            val base = row.fields
+            val owned = base as? OwnedCaptureFields
+            val fields = if (owned == null) copyFields(base).toMutableMap() else linkedMapOf()
+            val source = owned ?: fields
+            fun retainedFields(): Map<String, Any?> = if (owned == null) fields else shapes.applyChanges(owned, fields)
             val issues = row.issueCodes.filter { it != "funding_unrecognized" || row.parts.any { it.groupRef == null } ||
                 row.groupRefs.any { ref -> selected.getValue(ref).first == null } }.toMutableList()
             val merged = linkedMapOf<Pair<String, Any>, Merged<A>>(); val used = linkedSetOf<Pair<String, String>>()
             try {
-                val parent = fields["amount"]?.let { values.parse(it.toString()) }
+                val parent = source["amount"]?.let { values.parse(it.toString()) }
                 for ((index, part) in row.parts.withIndex()) {
                     val (account, issue) = part.groupRef?.let { selected.getValue(it) } ?: (null to null)
                     if (issue != null) issues += issue
-                    if (account != null && fields["currency"] != null && !hasCurrency(account, fields.getValue("currency")!!))
+                    if (account != null && source["currency"] != null && !hasCurrency(account, source.getValue("currency")!!))
                         issues += "account_currency_missing"
                     val accountId = account?.let { (if ("id" in it) it["id"] else it["account_id"]).toString() }
                     if (accountId != null && part.groupRef != null) used += part.groupRef to accountId
@@ -77,7 +82,7 @@ class CashFundingResolutionRules<A : Any>(
                     }
                     magnitudes += magnitude
                     val signed = if (parent == null) null else if (values.sign(parent) >= 0) magnitude else magnitude?.let(values::negate)
-                    linkedMapOf<String, Any?>("ordinal" to integerValue(index), "account_id" to value.account, "amount" to signed?.let(values::plain), "currency" to fields["currency"])
+                    linkedMapOf<String, Any?>("ordinal" to integerValue(index), "account_id" to value.account, "amount" to signed?.let(values::plain), "currency" to source["currency"])
                 }
                 val known = magnitudes.filterNotNull()
                 if (parent != null && (values.compare(values.total(known), values.absolute(parent)) > 0 || known.size == magnitudes.size && values.compare(values.total(known), values.absolute(parent)) != 0))
@@ -86,11 +91,12 @@ class CashFundingResolutionRules<A : Any>(
                 fields["cash_granularity"] = if (components.size > 1) "aggregate" else "atomic"
                 fields["components"] = components
                 fields["account_id"] = if (components.size == 1) components.single()["account_id"] else null
-                try { validate(fields) } catch (failure: CashPolicyError) { issues += failure.code }
-                CashFundingResolution(row.rowRef, fields, row.groupRefs, issues.distinct(), issues.isEmpty() && row.errorCode == null,
+                val effective = retainedFields()
+                try { validate(effective) } catch (failure: CashPolicyError) { issues += failure.code }
+                CashFundingResolution(row.rowRef, effective, row.groupRefs, issues.distinct(), issues.isEmpty() && row.errorCode == null,
                     row.errorCode, used.sortedWith(compareBy<Pair<String, String>, String>(Comparator(::pythonStringOrder)) { it.first }.thenBy(Comparator(::pythonStringOrder)) { it.second }))
-            } catch (_: IllegalArgumentException) { CashFundingResolution(row.rowRef, fields, row.groupRefs, issues.distinct(), false, "funding_unreadable", emptyList()) }
-              catch (_: ArithmeticException) { CashFundingResolution(row.rowRef, fields, row.groupRefs, issues.distinct(), false, "funding_unreadable", emptyList()) }
+            } catch (_: IllegalArgumentException) { CashFundingResolution(row.rowRef, retainedFields(), row.groupRefs, issues.distinct(), false, "funding_unreadable", emptyList()) }
+              catch (_: ArithmeticException) { CashFundingResolution(row.rowRef, retainedFields(), row.groupRefs, issues.distinct(), false, "funding_unreadable", emptyList()) }
         }
     }
 }

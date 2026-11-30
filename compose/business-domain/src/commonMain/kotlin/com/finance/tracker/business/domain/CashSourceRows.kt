@@ -61,9 +61,12 @@ object CashSourceRows {
         for (row in document.rows) {
             val fields = row.fields
             if (row.disposition == "skipped" || fields == null) continue
-            val values = LinkedHashMap<String, Any?>()
-            fields.forEach { (key, value) -> values[key] = copyValue(value) }
-            resolvedFields?.get(row.position)?.forEach { (key, value) -> values[key] = copyValue(value) }
+            val overrides = resolvedFields?.get(row.position)
+            val values = if (document.rows is OwnedCashCaptureRows && overrides.isNullOrEmpty()) fields
+            else LinkedHashMap<String, Any?>().also { copy ->
+                fields.forEach { (key, value) -> copy[key] = copyValue(value) }
+                overrides?.forEach { (key, value) -> copy[key] = copyValue(value) }
+            }
             val scope = CashSourceScope.sourceTransactionScopeKey(document.sourceType,
                 row.sourceAccountIdentifier?.takeIf { it.isNotEmpty() } ?: document.sourceAccountIdentifier)
             result["${file.fileRef}:r${row.position}"] = SourceOccurrence(

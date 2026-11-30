@@ -29,6 +29,7 @@ import com.finance.tracker.business.domain.LocalCashImportReview
 import com.finance.tracker.business.domain.ParsedCashDocument
 import com.finance.tracker.business.domain.StatementDocumentFailure
 import com.finance.tracker.business.domain.decodeStoredCashImportFile
+import com.finance.tracker.business.domain.toOwnedParsedImportFile
 import com.finance.tracker.business.domain.toParsedImportFile
 import com.finance.tracker.business.domain.LocalCashImportPreparation
 import com.finance.tracker.business.domain.ParsedImportFile
@@ -372,9 +373,20 @@ class ClientCashImportOperations(
     suspend fun <T> reviewForOutput(
         workspaceId: String?, batchId: String, timezone: String, updatedChoices: CashImportPreviewInput?,
         render: (String, CashImportPlanDto, String) -> T,
+    ): T = reviewForOutput(workspaceId, batchId, timezone, updatedChoices, ownedCapture = false, render)
+
+    suspend fun <T> reviewAuthenticatedCaptureForOutput(
+        workspaceId: String?, batchId: String, timezone: String, updatedChoices: CashImportPreviewInput?,
+        render: (String, CashImportPlanDto, String) -> T,
+    ): T = reviewForOutput(workspaceId, batchId, timezone, updatedChoices, ownedCapture = true, render)
+
+    private suspend fun <T> reviewForOutput(
+        workspaceId: String?, batchId: String, timezone: String, updatedChoices: CashImportPreviewInput?,
+        ownedCapture: Boolean, render: (String, CashImportPlanDto, String) -> T,
     ): T {
         val ledger = ledgerForReview(workspaceId)
-        return reviewWithinWorkspace(ledger, batch(ledger, batchId), timezone, updatedChoices, true, captureDisplay = true) {
+        return reviewWithinWorkspace(ledger, batch(ledger, batchId), timezone, updatedChoices, true,
+            captureDisplay = true, ownedCapture = ownedCapture) {
             render(it.workspaceId, it.plan, it.calculation.request.baseLedgerSeq)
         }
     }
@@ -442,7 +454,7 @@ class ClientCashImportOperations(
     private suspend fun <T> reviewWithinWorkspace(
         ledger: ClientLedgerRead, batch: ClientCashImportBatch,
         timezone: String, updatedChoices: CashImportPreviewInput?, useWorkspace: Boolean, captureDisplay: Boolean,
-        render: (CashImportReviewOperations.Review) -> T,
+        ownedCapture: Boolean = false, render: (CashImportReviewOperations.Review) -> T,
     ): T {
         val snapshot = ledger.ledger.snapshot
         if (batch.submission != null || batch.result != null) throw ClientOperationFailure("plan_changed", 409)
@@ -471,7 +483,8 @@ class ClientCashImportOperations(
         var planId = if (reusable) checkNotNull(batch.planId) else nextId()
         val previous = batch.review?.let(LocalCashImportReview::decode)
         progress("read_files")
-        val files = parsedFiles(ledger, batch)
+        val files = if (ownedCapture) batch.files.map { loadFile(ledger, batch, it).toOwnedParsedImportFile() }
+        else parsedFiles(ledger, batch)
         val workspace = if (useWorkspace) store.openReviewWorkspace(ledger.binding, snapshot.workspaceId, batch.id) else null
         val operations = CashImportReviewOperations(snapshot.workspaceId, calendar)
         fun calculate(): CashImportReviewOperations.Review {

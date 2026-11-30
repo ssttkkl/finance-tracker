@@ -6,13 +6,19 @@ import kotlinx.serialization.json.*
 fun scanLocalCashFunding(files: List<ParsedImportFile>): CashFundingScan = localCashFundingScan.scan(files)
 
 internal val localCashFundingScan by lazy { newLocalCashFundingScan(::copyLocalCashFields) }
+private val localOperationFundingFields = financialCashFields + setOf("record_type", "record_subtype")
 private val localFundingScanForOperations by lazy {
-    val fields = financialCashFields + setOf("record_type", "record_subtype")
-    newLocalCashFundingScan { row -> row.filterKeys { it in fields } }
+    newLocalCashFundingScan { row -> row.filterKeys { it in localOperationFundingFields } }
 }
 
-internal fun scanLocalCashFundingForOperations(files: List<ParsedImportFile>): CashFundingScan =
-    localFundingScanForOperations.scan(files)
+internal fun scanLocalCashFundingForOperations(files: List<ParsedImportFile>): CashFundingScan {
+    if (files.none { it.document?.rows is OwnedCashCaptureRows }) return localFundingScanForOperations.scan(files)
+    val shapes = OwnedCashProjectionShapes()
+    return newLocalCashFundingScan { row ->
+        if (row is OwnedCaptureFields) shapes.project(row, row.keys.filter { it in localOperationFundingFields })
+        else row.filterKeys { it in localOperationFundingFields }
+    }.scan(files)
+}
 
 private fun newLocalCashFundingScan(copyFields: (Map<String, Any?>) -> Map<String, Any?>) =
     CashFundingScanRules(

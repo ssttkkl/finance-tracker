@@ -84,6 +84,7 @@ class CashImportOperationRules(
     ): Pair<OwnedCashImportOperations, CashFundingScan> {
         val validate = postingValidator()
         val filesList = files
+        val projectionShapes = OwnedCashProjectionShapes()
         val preview = previewInput(accountSelections, rowChoices)
         val scan = scanFunding(filesList)
         val choices = (preview.getValue("row_choices") as List<Any?>).associateBy {
@@ -194,6 +195,15 @@ class CashImportOperationRules(
                 operation["occurrence_key"] = occurrenceKey
                 if (record == null && occurrenceKey in recordIds) {
                     (operation["values"] as MutableMap<String, Any?>)["record_id"] = recordIds.getValue(occurrenceKey)
+                }
+                val captured = source.rows.rows.getValue(ref).fields
+                if (captured is OwnedCaptureFields) {
+                    operation["values"] = projectionShapes.overlay(captured, operation["values"] as Map<String, Any?>)
+                    val rawExplanation = allRows.getValue(ref).sourceExplanation
+                    val explanation = operation["source_explanation"]
+                    if (rawExplanation is OwnedCaptureFields && explanation is Map<*, *>) {
+                        operation["source_explanation"] = projectionShapes.overlay(rawExplanation, explanation as Map<String, Any?>)
+                    }
                 }
                 operation["operation_ref"] = "op_${operations.size + 1}"
                 operation["source_updates"] = related.map { item ->

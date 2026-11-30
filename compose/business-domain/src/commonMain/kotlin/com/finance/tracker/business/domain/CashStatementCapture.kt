@@ -65,8 +65,12 @@ fun decodeStoredCashImportFile(encoded: String): StoredCashImportFile {
     return stored
 }
 
-fun StoredCashImportFile.toParsedImportFile(): ParsedImportFile =
+fun StoredCashImportFile.toParsedImportFile(): ParsedImportFile = toParsedImportFile(ownedRows = false)
+
+fun StoredCashImportFile.toOwnedParsedImportFile(): ParsedImportFile = toParsedImportFile(ownedRows = true)
+
+private fun StoredCashImportFile.toParsedImportFile(ownedRows: Boolean): ParsedImportFile =
     ParsedImportFile(clientFileRef, digest, status,
-        document?.let(::localNormalizedCashDocument), lastModifiedAtMs = lastModifiedAtMs,
+        document?.let { localNormalizedCashDocument(it, ownedRows) }, lastModifiedAtMs = lastModifiedAtMs,
         filename = filename, size = size,
         sourceType = document?.sourceType ?: sourceHint?.replace('-', '_'), errorCode = errorCode)

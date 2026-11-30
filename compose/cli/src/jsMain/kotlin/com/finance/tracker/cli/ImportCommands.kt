@@ -92,7 +92,7 @@ internal suspend fun cashImport(action: String?, args: List<String>): TerminalRe
         when (action) {
             "review" -> {
                 val choices = options["--choices"]?.let { decodeInput(CashImportPreviewInput.serializer(), it) }
-                operations.reviewForOutput(expected, batch, zone, choices, ::reviewResult)
+                operations.reviewAuthenticatedCaptureForOutput(expected, batch, zone, choices, ::reviewResult)
             }
             "items" -> {
                 val page = operations.reviewItems(expected, batch, zone, options["--cursor"],
