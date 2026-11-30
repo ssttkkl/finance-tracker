@@ -637,7 +637,13 @@ export function openStore(origin, createKey) {
             try {
                 const payload = encode(dataKey, associated);
                 const wrapped = seal(key, associated, dataKey);
-                database.prepare('INSERT OR REPLACE INTO client_state VALUES (?, ?, ?, ?)').run(server, slot, wrapped, payload);
+                const statement = database.prepare('INSERT OR REPLACE INTO client_state VALUES (?, ?, ?, ?)');
+                try {
+                    statement.run(server, slot, wrapped, payload);
+                } finally {
+                    // Finalization releases SQLite's private copy of the bound ciphertext.
+                    try { statement.close?.(); } catch { /* Preserve the write outcome and let the connection reclaim the statement. */ }
+                }
                 if (columnDigest) updateStateCiphertextDigest(columnDigest, wrapped, payload);
                 if (fingerprint) return createHash('sha256').update(payload).digest('hex');
             } finally {

@@ -5,6 +5,63 @@ const { join } = require('node:path');
 const { DatabaseSync, StatementSync } = require('node:sqlite');
 const { test } = require('node:test');
 
+test('one-shot encrypted state writes finalize their SQLite statements', async (t) => {
+    const { pathToFileURL } = require('node:url');
+    const { openStore } = await import(pathToFileURL(join(__dirname, '../npm/lib/host.mjs')));
+    const root = mkdtempSync(join(tmpdir(), 'ft-state-write-lifetime-'));
+    const savedRoot = process.env.FT_CLI_STATE_DIR;
+    const savedKey = process.env.FT_CLI_STORAGE_KEY;
+    process.env.FT_CLI_STATE_DIR = root;
+    const key = Buffer.alloc(32, 9).toString('base64');
+    process.env.FT_CLI_STORAGE_KEY = key;
+    const prepare = DatabaseSync.prototype.prepare;
+    const writes = [];
+    const sqlFailure = new Error('SQL write failed');
+    const cleanupFailure = new Error('statement cleanup failed');
+    let simulate = 'none';
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+        const statement = prepare.call(this, sql);
+        if (!sql.startsWith('INSERT OR REPLACE INTO client_state VALUES')) return statement;
+        writes.push(statement);
+        if (simulate === 'no-close') return { run: (...args) => statement.run(...args) };
+        if (simulate === 'sql-error') return {
+            run() { throw sqlFailure; },
+            close() { throw cleanupFailure; },
+        };
+        return statement;
+    });
+    let store;
+    try {
+        store = openStore('https://state-write-lifetime.test', true);
+        const payload = 'original \u0001 😀'.repeat(20_000);
+        store.write('ordinary', payload);
+        if (typeof StatementSync.prototype.close === 'function')
+            assert.throws(() => writes[0].columns(), /finalized/);
+        store.checkpoint();
+        assert.equal(store.read('ordinary'), payload);
+
+        simulate = 'no-close';
+        store.write('fallback', payload);
+        assert.equal(store.read('fallback'), payload);
+        simulate = 'sql-error';
+        assert.throws(() => store.write('failed', payload), (error) => error === sqlFailure);
+        assert.equal(store.read('failed'), null);
+
+        store.close(true);
+        process.env.FT_CLI_STORAGE_KEY = key;
+        store = openStore('https://state-write-lifetime.test', false);
+        assert.equal(store.error, undefined);
+        assert.equal(store.read('fallback'), payload);
+    } finally {
+        store?.close?.(false);
+        if (savedRoot === undefined) delete process.env.FT_CLI_STATE_DIR;
+        else process.env.FT_CLI_STATE_DIR = savedRoot;
+        if (savedKey === undefined) delete process.env.FT_CLI_STORAGE_KEY;
+        else process.env.FT_CLI_STORAGE_KEY = savedKey;
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
 test('cash review workspaces isolate blocks and cannot survive a checkpoint or interrupted connection', async () => {
     const { spawnSync } = require('node:child_process');
     const { pathToFileURL } = require('node:url');
