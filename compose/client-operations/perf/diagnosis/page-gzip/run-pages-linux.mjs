@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { openSync, closeSync, readFileSync, readSync, writeFileSync, writeSync } from 'node:fs';
+import { request } from 'node:http';
+import { createServer } from 'node:net';
+import { pathToFileURL } from 'node:url';
+import { resolve, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { gunzipSync } from 'node:zlib';
+
+const [base, candidate, secretState, runtimeModule, pgGroup] = process.argv.slice(2);
+const {createServiceMemory}=await import(pathToFileURL(resolve(runtimeModule)));
+const cgroupParent=process.env.FT_PERF_CGROUP_PARENT;
+assert.ok(cgroupParent && base && candidate && pgGroup);
+const auth = JSON.parse(readFileSync(secretState, 'utf8'));
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const dataSource = auth.postgres;
+const location = (path, params = {}) => path + '?' + new URLSearchParams({ workspace_id: auth.workspace, ...params });
+const snapshot = '/api/v1/ledger/snapshot/pages';
+const receipt = '/api/v1/cash-import/write-set/receipt/pages';
+const pages = [
+    { name: 'receipt-first', path: location(receipt) },
+    { name: 'receipt-transactions', path: location(receipt, { receipt_id: auth.receipt, section: 'transactions', offset: 0 }) },
+    { name: 'snapshot-first', path: location(snapshot) },
+    { name: 'snapshot-transactions', path: location(snapshot, { ledger_seq: auth.version, section: 'cash_transactions', offset: 0 }) },
+];
+
+function stat(group) {
+    const cpu = readFileSync(join(group,'cpu.stat'),'utf8');
+    const memory = readFileSync(join(group,'memory.stat'),'utf8');
+    const bytes = name => Number(memory.match(new RegExp('^'+name+' (\\d+)$','m'))?.[1] ?? 0);
+    return {
+        current: Number(readFileSync(join(group,'memory.current'),'utf8').trim()),
+        cpuUsec: Number(cpu.match(/^usage_usec (\d+)$/m)?.[1]),
+        anon: bytes('anon'),
+        file: bytes('file'),
+    };
+}
+
+function postgresPeak() {
+    const fd = openSync(join(pgGroup,'memory.peak'),'r+');
+    try { writeSync(fd,'reset'); }
+    catch (error) { closeSync(fd); throw error; }
+    return () => {
+        try {
+            const value=Buffer.alloc(64);
+            const length=readSync(fd,value,0,value.length,0);
+            return Number(value.subarray(0,length).toString().trim());
+        } finally { closeSync(fd); }
+    };
+}
+
+function read(port, path, authHeader, encoding = 'gzip, deflate') {
+    return new Promise((resolve, reject) => {
+        const input = request({ host: '127.0.0.1', port, path, headers: {
+            Authorization: authHeader,
+            'Idempotency-Key': auth.key,
+            'Accept-Encoding': encoding,
+            'X-FT-Read-Page-Bundle': '1',
+        }}, response => {
+            const chunks = [];
+            response.on('error', reject);
+            response.on('data', chunk => chunks.push(chunk));
+            response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
+        });
+        input.on('error', reject);
+        input.end();
+    });
+}
+
+const arms = [];
+for (const [index, variant] of ['base','stream','stream','base'].entries()) {
+    const reserve = createServer();
+    reserve.listen(0, '127.0.0.1');
+    await once(reserve, 'listening');
+    const port = reserve.address().port;
+    await new Promise(resolve => reserve.close(resolve));
+    const runName = variant + (index + 1);
+    const output = openSync(runName + '.log', 'w');
+    const serviceGroup=createServiceMemory(cgroupParent, runName);
+    const group = join(cgroupParent,runName);
+    const [command, args] = serviceGroup.command(variant === 'base' ? base : candidate, []);
+    const child = spawn(command, args, { env: {...process.env,
+        PORT: String(port), FT_HOST: '127.0.0.1', FT_DATABASE_URL: dataSource,
+        FT_IMPORT_STAGING_BACKEND: 'memory', FT_IMPORT_STAGING_ALLOW_MEMORY: '1',
+        FT_WEB_ORIGIN: 'http://127.0.0.1:5173',
+    }, stdio: ['ignore', output, output] });
+    closeSync(output);
+    const waiting = once(child, 'exit');
+    const credentials = 'Bearer ' + auth.token;
+    const prepared = [];
+    const faults = [];
+    try {
+        for (let tries = 0; ; tries++) {
+            try {
+                if ((await read(port, '/api/v1/ledger/version', credentials)).status === 200) break;
+            } catch {
+                if (tries >= 100 || child.exitCode !== null) throw new Error('Backend did not start: ' + runName);
+            }
+            if (tries >= 100) throw new Error('Version did not authorize');
+            await delay(100);
+        }
+        const startup = stat(group);
+        for (let warm = 0; warm < 5; warm++) {
+            assert.equal((await read(port,'/api/v1/auth/session',credentials)).status,200);
+            assert.equal((await read(port,location('/api/v1/ledger/version'),credentials)).status,200);
+        }
+        const prewarmed = stat(group);
+        for (let round = 0; round < 4; round++) for (const page of pages) {
+            const serviceWindow=serviceGroup.start();
+            const before=stat(group);
+            const pgBefore=stat(pgGroup);
+            const finishPg=postgresPeak();
+            let result, peak, pgPeak;
+            const started = performance.now();
+            try {
+                result = await read(port, page.path, credentials);
+            } finally {
+                peak=serviceWindow.finish();
+                pgPeak=finishPg();
+            }
+            const elapsed = performance.now() - started;
+            const after=stat(group);
+            const pgAfter=stat(pgGroup);
+            const { status, body, headers } = result;
+            assert.equal(status, 200, JSON.stringify({page:page.name,status,body:body.toString()}));
+            assert.equal(headers['content-encoding'], 'gzip');
+            assert.equal(Number(headers['content-length']), body.length);
+            const raw = gunzipSync(body);
+            const value = JSON.parse(raw.toString());
+            assert.ok(value.chunk);
+            if (round === 0 && variant === 'base' && index === 0)
+                writeFileSync(page.name + '.raw.bin', raw);
+            prepared.push({page:page.name,round,ms:elapsed,
+                baseline:serviceWindow.baselineBytes, peakRss:peak, increaseRss:peak-serviceWindow.baselineBytes,
+                serviceBefore:before, serviceAfter:after, cpuMs:(after.cpuUsec-before.cpuUsec)/1000,
+                pgBefore, pgAfter, pgPeak, pgIncrease:Math.max(0,pgPeak-pgBefore.current),
+                compressed:body.length, uncompressed:raw.length, rawSha:digest(raw), gzipSha:digest(body),
+                cursor:value.more_chunks?.at(-1)?.next ?? value.chunk.next, positions:headers['x-ft-read-page-chunks'] });
+        }
+        for (const page of pages) {
+            const result = await read(port, page.path, credentials, 'identity');
+            const compare = prepared.find(row => row.page === page.name);
+            assert.equal(result.status, 200);
+            assert.equal(result.headers['content-encoding'], undefined);
+            assert.equal(digest(result.body), compare.rawSha);
+        }
+        faults.push((await read(port, location(snapshot,{ledger_seq:90000,section:'cash_transactions',offset:0}), credentials)).status);
+        faults.push((await read(port, location(snapshot), 'Bearer invalid')).status);
+        faults.push((await read(port, location(snapshot), credentials, 'gzip;q=0, identity;q=0')).status);
+        assert.deepEqual(faults, [409,401,406]);
+        const signature = prepared.slice(0,pages.length).map(({rawSha,gzipSha,positions,cursor}) => ({rawSha,gzipSha,positions,cursor}));
+        if (arms.length) assert.deepEqual(signature, arms[0].signature);
+        arms.push({variant, runName, startup, prewarmed, prepared, faults, signature});
+        writeFileSync('pg-socket-summary.json', JSON.stringify(arms,null,2) + '\n');
+        console.log(runName, prepared.length, signature.map(v => v.rawSha.slice(0,8)).join('/'));
+    } finally {
+        child.kill('SIGTERM');
+        await waiting;
+        serviceGroup.remove();
+    }
+}
