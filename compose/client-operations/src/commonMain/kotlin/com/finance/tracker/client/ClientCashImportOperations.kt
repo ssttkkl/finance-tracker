@@ -351,10 +351,7 @@ class ClientCashImportOperations(
         ClientCapturedCashImportFile(nextId(), clientJson.encodeToString(StoredCashImportFile.serializer(), file))
 
     internal suspend fun editable(workspace: String?, id: String, revision: Long): EditableImportBatch =
-        editable(session.ledger(workspace).importWorkspace, id, revision)
-
-    internal suspend fun editableAccountCurrencies(workspace: String?, id: String, revision: Long): EditableImportBatch =
-        editable(session.importAccountLedgerScope(workspace), id, revision)
+        editable(session.ledgerScope(workspace), id, revision)
 
     private suspend fun editable(scope: ClientImportWorkspace, id: String, revision: Long): EditableImportBatch {
         val batch = batch(scope.binding, scope.id, id)

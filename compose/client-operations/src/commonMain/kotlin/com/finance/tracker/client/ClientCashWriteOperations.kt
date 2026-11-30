@@ -118,7 +118,7 @@ class ClientCashWriteOperations(
         reverses: String? = null, completesReversal: Boolean = false,
         request: (String) -> ClientAccountRequest,
     ): ClientCashWriteResult {
-        val scope = batch?.scope ?: session.ledger(workspace).importWorkspace
+        val scope = batch?.scope ?: session.ledgerScope(workspace)
         session.requireOnlineWriter(scope)
         val id = nextId()
         val command = request(id)
@@ -146,21 +146,21 @@ class ClientCashWriteOperations(
 
     suspend fun commitMaintenance(workspace: String?, planId: String, revision: Long): ClientCashWriteResult {
         val command = freezeMaintenanceCommand(planId, revision, nextId(), session::component)
-        val ledger = session.ledger(workspace)
-        session.requireOnlineWriter(ledger)
-        return freezeAndExecute(ledger.importWorkspace, command)
+        val scope = session.ledgerScope(workspace)
+        session.requireOnlineWriter(scope)
+        return freezeAndExecute(scope, command)
     }
 
     suspend fun pending(workspace: String?): List<ClientPendingWrite> {
-        val ledger = session.ledger(workspace)
-        val pending = store.commands(ledger.binding, ledger.ledger.snapshot.workspaceId)
+        val scope = session.ledgerScope(workspace)
+        val pending = store.commands(scope.binding, scope.id)
             .filter { it.receipt == null && it.rejection == null }.map { ClientPendingWrite(it.id, it.kind) }
-        session.requireCurrent(ledger.binding)
+        session.requireCurrent(scope.binding)
         return pending
     }
 
     suspend fun resume(workspace: String?, id: String): ClientCashWriteResult {
-        val scope = session.ledger(workspace).importWorkspace
+        val scope = session.ledgerScope(workspace)
         val command = original(scope, id)
         return complete(scope, command, lookupFirst = true)
     }

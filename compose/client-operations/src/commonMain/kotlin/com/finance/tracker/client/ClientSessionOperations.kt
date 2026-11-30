@@ -587,7 +587,7 @@ class ClientSessionOperations(
         read: suspend (ClientLedgerRead) -> T,
     ): T = readLedger(requireSession(), expectedWorkspace, false, authenticate, read)
 
-    internal suspend fun importAccountLedgerScope(expectedWorkspace: String?): ClientImportWorkspace {
+    internal suspend fun ledgerScope(expectedWorkspace: String?): ClientImportWorkspace {
         val proof = store as? ClientAccountDirectorySnapshotStore
         return withAuthenticatedCachedLedger(expectedWorkspace, authenticate = { binding, workspace ->
             proof?.authenticatedImportAccountLedger(binding, workspace)?.let { (version, requireGeneration) ->

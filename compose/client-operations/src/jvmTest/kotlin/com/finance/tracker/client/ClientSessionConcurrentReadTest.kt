@@ -469,7 +469,7 @@ class ClientSessionConcurrentReadTest {
     }
 
     @Test
-    fun importAccountScopeReusesOnlyItsAuthenticatedGeneration() {
+    fun ledgerScopeReusesOnlyItsAuthenticatedGeneration() {
         val sessionPath = "/api/v1/auth/session"
         val versionPath = "/api/v1/ledger/version"
         val snapshotPath = "/api/v1/ledger/snapshot"
@@ -523,7 +523,7 @@ class ClientSessionConcurrentReadTest {
             backing.reset(initial)
             backing.materialized = 0
             var result: Result<ClientImportWorkspace>? = null
-            suspend { client.importAccountLedgerScope("workspace-a") }.startCoroutine(capture { result = it })
+            suspend { client.ledgerScope("workspace-a") }.startCoroutine(capture { result = it })
             return checkNotNull(result)
         }
 

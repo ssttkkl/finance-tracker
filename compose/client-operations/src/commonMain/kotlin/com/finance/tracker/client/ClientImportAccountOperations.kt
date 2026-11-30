@@ -32,7 +32,7 @@ class ClientImportAccountOperations(
     suspend fun ensureCurrencies(
         workspace: String?, batchId: String, revision: Long, accountId: String, accountRevision: Long, currencies: List<String>,
     ): CashAccountCurrenciesResult {
-        val batch = imports.editableAccountCurrencies(workspace, batchId, revision)
+        val batch = imports.editable(workspace, batchId, revision)
         val account = session.account(batch.scope, accountId)
         if (account.accountRevision != accountRevision) throw ClientOperationFailure("account_changed", 409)
         if (!isSelectableCashAccount(account)) throw ClientOperationFailure("account_unavailable")
