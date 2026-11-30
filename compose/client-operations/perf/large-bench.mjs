@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { createReadStream } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { appendFile, cp, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as reserveServer } from 'node:net';
 import { availableParallelism, release, tmpdir } from 'node:os';
@@ -29,6 +30,20 @@ const checkout = resolve(perfDirectory, '../../..');
 const testPassword = 'synthetic benchmark has no private credentials 683';
 const pdfPassword = 'synthetic-fixture-only-613';
 const expected = { rows: 14424, posted: 12724, duplicates: 1700, relations: 2995, missingIds: 6 };
+
+function checkpointWatermark(pid) {
+    if (!Number.isSafeInteger(pid)) return null;
+    try {
+        const status = readFileSync(join('/proc', String(pid), 'status'), 'utf8');
+        const bytes = key => Number(new RegExp(`^${key}:[ \\t]+(\\d+) kB$`, 'm').exec(status)?.[1]) * 1024;
+        const rssBytes = bytes('VmRSS');
+        const peakRssBytes = bytes('VmHWM');
+        return Number.isSafeInteger(rssBytes) && Number.isSafeInteger(peakRssBytes)
+            ? { rssBytes, peakRssBytes } : null;
+    } catch {
+        return null;
+    }
+}
 
 function validateTestDatabase(value) {
     assert.ok(value, 'Set FT_TEST_POSTGRES_URL to an empty loopback PostgreSQL test database');
@@ -140,6 +155,7 @@ async function main() {
     let checkpoints;
     const checkpointControl = process.env.FT_PERF_RECEIPT_CHECKPOINT_CONTROL;
     assert.ok(!checkpointControl || ['baseline', 'candidate'].includes(checkpointControl));
+    const checkpointFailures = checkpointControl === 'candidate' && process.env.FT_PERF_RECEIPT_CHECKPOINT_FAILURES === '1';
     const isolated = process.env.FT_PERF_ISOLATED_BACKEND === '1';
     const legacyComparison = process.env.FT_PERF_LEGACY_COMPARISON === '1';
     assert.ok(!isolated || !legacyComparison);
@@ -299,7 +315,8 @@ async function main() {
         const proveMarker = marker => assert.equal(psql(['-c',markerReceiptStatement(marker)]),'1');
         let sequence = 0;
         const run = async (args, { input, state = primaryState, flow = args[0] === 'import' ? args[1] : undefined,
-            concurrent = false, interruptReceiptDetails } = {}) => {
+            concurrent = false, interruptReceiptDetails, observeReceiptDetail, observeCheckpointPhase,
+            observeSubmitDigest, dropSubmission = false } = {}) => {
             const label = `${++sequence}-${args[0]}-${args[1]}`;
             const clocksPath = join(work, `${label}-http.jsonl`);
             if (flow) {
@@ -310,6 +327,9 @@ async function main() {
                         ? observeServiceResidency(label, flow, () => serviceMemory.sampleResidency(), serviceResidency) : undefined,
                 };
                 requestFlow.interruptReceiptDetails = interruptReceiptDetails;
+                requestFlow.observeReceiptDetail = observeReceiptDetail;
+                requestFlow.observeSubmitDigest = observeSubmitDigest;
+                requestFlow.dropSubmission = dropSubmission;
                 await writeFile(clocksPath, '');
             }
             const observeDisk = (!legacyComparison && flow === 'review') ||
@@ -319,8 +339,8 @@ async function main() {
                 const measured = await measureCommand(ft, [...args, '--json'], {
                     outputDir, label, timeoutMs: 300_000, input,
                     collectLiveMemory: liveMemoryFlows.has(flow),
-                    observeNodePhase: nodePhaseMemory && ['confirm', 'resume'].includes(flow)
-                        ? phase => nodePhaseMemory.push({ label, flow, ...phase }) : undefined,
+                    observeNodePhase: observeCheckpointPhase || (nodePhaseMemory && ['confirm', 'resume'].includes(flow)
+                        ? phase => nodePhaseMemory.push({ label, flow, ...phase }) : undefined),
                     collectGc: !diagnosticInstall && args[0] === 'import' && args[1] === 'review',
                     env: { ...cliEnv, FT_CLI_STATE_DIR: state, ...(flow ? {
                         NODE_OPTIONS: `--import=${new URL('./client-request-clock.mjs', import.meta.url).href}`,
@@ -468,14 +488,26 @@ async function main() {
                     { status: terminal, sameOperation: true, receiptAbsent: true, unchangedLedger: true });
             }
             const recoverable = await prepareControl('resume');
-            const accepted = await run(recoverable.args, { flow: 'confirm-no-wait' });
+            let firstUnsent;
+            let actualSubmit;
+            if (checkpointControl) {
+                await assert.rejects(run(recoverable.args, { flow: 'confirm-no-wait', dropSubmission: true,
+                    observeSubmitDigest: (sha256, key) => { firstUnsent = { sha256, key }; },
+                }), /result_unknown/);
+                assert.equal(firstUnsent?.key, recoverable.key);
+                assert.equal(writeRequests(recoverable.key).length, 0);
+            }
+            const accepted = await run(recoverable.args, { flow: 'confirm-no-wait',
+                observeSubmitDigest: checkpointControl ? (sha256, key) => { actualSubmit = { sha256, key }; } : undefined,
+            });
+            if (checkpointControl) assert.deepEqual(actualSubmit, firstUnsent);
             assert.ok(['accepted', 'running'].includes(accepted.value.status));
             assert.equal(accepted.value.operation_id, recoverable.key);
             if (checkpointControl) {
-                const cache = () => {
+                const cache = (state = primaryState, edit) => {
                     const oldDir = process.env.FT_CLI_STATE_DIR;
                     const oldKey = process.env.FT_CLI_STORAGE_KEY;
-                    process.env.FT_CLI_STATE_DIR = primaryState;
+                    process.env.FT_CLI_STATE_DIR = state;
                     process.env.FT_CLI_STORAGE_KEY = cliEnv.FT_CLI_STORAGE_KEY;
                     try {
                         const store = openStore(cliEnv.FT_CLI_SERVER, false);
@@ -484,13 +516,16 @@ async function main() {
                             const binding = JSON.parse(store.read('session'));
                             const slot = store.workspaceSlot(binding.token, binding.session.user.email, recoverable.controlWorkspace);
                             const parent = `${slot}.import.${recoverable.key}`;
-                            const row = store.read(`${parent}.file.committed-receipt`);
+                            const receiptSlot = `${parent}.file.committed-receipt`;
+                            const row = store.read(receiptSlot);
+                            if (edit) edit(store, parent, receiptSlot, row);
                             return {
-                                parentStamp: store.stateStamp(parent), parentDigest: store.stateFingerprint(parent),
+                                parent, receiptSlot, parentStamp: store.stateStamp(parent),
+                                parentDigest: store.stateFingerprint(parent),
                                 checkpointBytes: row === null ? null : Buffer.byteLength(row),
                             };
                         } finally {
-                            store.close(false);
+                            store.close(!!edit);
                         }
                     } finally {
                         if (oldDir === undefined) delete process.env.FT_CLI_STATE_DIR;
@@ -501,10 +536,28 @@ async function main() {
                 };
                 const before = cache();
                 assert.equal(before.checkpointBytes, null);
+                const frozen = join(work, 'frozen-cash-import');
+                await cp(primaryState, frozen, { recursive: true });
+                const frozenUnknown = join(work, 'crash-input');
+                if (checkpointFailures) await cp(primaryState, frozenUnknown, { recursive: true });
+                const samples = {};
+                const commands = ['import', 'resume', recoverable.key, ...recoverable.controlScope];
+                function observePhase(label) {
+                    return phase => {
+                        if (phase.phase === 'read_result') samples[label] = { before: phase.node, elapsedMs: phase.elapsedMs };
+                    };
+                }
+                function observeDetails(label) {
+                    return () => {
+                        const sample = samples[label];
+                        if (sample && sample.after === undefined) sample.after = checkpointWatermark(sample.before?.pid);
+                    };
+                }
                 let interrupted = 0;
                 const detailStart = observed.length;
-                const checkpoint = await run(['import', 'resume', recoverable.key, ...recoverable.controlScope], {
+                const checkpoint = await run(commands, {
                     flow: 'resume', interruptReceiptDetails: () => { interrupted++; },
+                    observeCheckpointPhase: observePhase('first'), observeReceiptDetail: observeDetails('first'),
                 });
                 assert.equal(interrupted, 1);
                 assert.equal(checkpoint.value.items_complete, false);
@@ -512,7 +565,7 @@ async function main() {
                 assert.deepEqual(mutatingRequests(detailStart), []);
                 const after = cache();
                 const parentUnchanged = after.parentStamp === before.parentStamp && after.parentDigest === before.parentDigest;
-                evidence.receiptCheckpoint = { parentUnchanged, checkpointBytes: after.checkpointBytes };
+                evidence.receiptCheckpoint = { parentUnchanged, checkpointBytes: after.checkpointBytes, samples };
                 await record('large.resume-checkpoint', checkpoint, { provisional: true, parentUnchanged });
                 if (checkpointControl === 'baseline') {
                     assert.equal(parentUnchanged, false, 'Red control must show that the baseline rewrites the frozen request');
@@ -521,17 +574,56 @@ async function main() {
                     assert.ok(parentUnchanged, 'Committed receipt must preserve the frozen parent bytes');
                     assert.ok(after.checkpointBytes > 0);
                 }
+                const saved = join(work, 'saved-receipt');
+                await cp(primaryState, saved, { recursive: true });
+                async function localCopy(label, from = saved) {
+                    const state = join(work, label);
+                    await cp(from, state, { recursive: true });
+                    return state;
+                }
+                const readResult = ['import', 'result', recoverable.key, ...recoverable.controlScope];
                 await closeServer(proxy);
                 try {
-                    const offline = await run(['import', 'result', recoverable.key, ...recoverable.controlScope], { flow: null });
+                    const offline = await run(readResult, { flow: null });
                     assert.equal(offline.value.items_complete, false);
                     assert.equal(offline.value.receipt.receipt_id, checkpoint.value.receipt.receipt_id);
                     assert.equal(offline.value.receipt.committed, true);
+                    const offlineResume = await run(commands, { flow: null });
+                    assert.equal(offlineResume.value.items_complete, false);
+                    assert.equal(offlineResume.value.receipt.receipt_id, checkpoint.value.receipt.receipt_id);
+                    const listing = await run(['import', 'batches', ...recoverable.controlScope], { flow: null });
+                    assert.equal(listing.value.batches.find(batch => batch.batch_id === recoverable.key)?.status,
+                        'committed_details_pending');
+                    if (checkpointFailures) {
+                        await assert.rejects(run(commands, { state: frozenUnknown, flow: null }), /result_unknown/);
+                        for (const slot of [after.parent, after.receiptSlot]) {
+                            const state = await localCopy(slot === after.parent ? 'corrupt-frozen' : 'corrupt-receipt');
+                            const db = new DatabaseSync(join(state, 'client.sqlite'));
+                            try {
+                                const args = [cliEnv.FT_CLI_SERVER, slot];
+                                const payload = Buffer.from(db.prepare(
+                                    'SELECT payload FROM client_state WHERE server = ? AND slot = ?').get(...args).payload);
+                                payload[payload.length - 1] ^= 1;
+                                assert.equal(db.prepare(
+                                    'UPDATE client_state SET payload = ? WHERE server = ? AND slot = ?').run(payload, ...args).changes, 1);
+                            } finally { db.close(); }
+                            await assert.rejects(run(readResult, { state, flow: null }), /local_state_unreadable/);
+                        }
+                        for (const field of ['operationKey', 'parentStamp']) {
+                            const state = await localCopy('wrong-' + field);
+                            cache(state, (store, _parent, journal, row) => {
+                                store.write(journal, JSON.stringify({ ...JSON.parse(row), [field]: 'wrong' }));
+                            });
+                            await assert.rejects(run(readResult, { state, flow: null }), /local_state_unreadable/);
+                        }
+                    }
                 } finally {
                     assert.equal(await listen(proxy, proxyPort), proxyPort);
                 }
                 const recoveryStart = observed.length;
-                const recovery = await run(['import', 'resume', recoverable.key, ...recoverable.controlScope], { flow: 'resume' });
+                const recovery = await run(commands, {
+                    flow: 'resume', observeCheckpointPhase: observePhase('continued'), observeReceiptDetail: observeDetails('continued'),
+                });
                 const resumed = recovery.value;
                 assert.equal(resumed.items_complete, true);
                 assert.equal(resumed.receipt.receipt_id, checkpoint.value.receipt.receipt_id);
@@ -544,8 +636,100 @@ async function main() {
                 assert.equal(writeRequests(recoverable.key).length, 1);
                 assert.equal(post.status, 202);
                 assert.equal(post.bytes, 14_494_069);
+                assert.match(recoverable.controlWorkspace, /^[a-f0-9-]{36}$/);
+                const fixtureWorkspace = `'${recoverable.controlWorkspace}'`;
+                const verifiedSide = JSON.parse(psql(['-c', `
+                    SELECT json_build_object(
+                        'posted', (SELECT count(*) FROM cash_transactions WHERE workspace_id=${fixtureWorkspace} AND state='posted'),
+                        'cny', (SELECT count(*) FROM cash_transactions WHERE workspace_id=${fixtureWorkspace} AND currency='CNY' AND amount=-12.40),
+                        'amount', (SELECT sum(amount)::numeric(30,2)::text FROM cash_transactions WHERE workspace_id=${fixtureWorkspace}),
+                        'bindings', (SELECT count(*) FROM cash_source_bindings WHERE workspace_id=${fixtureWorkspace}),
+                        'bindingsSha256', (SELECT encode(sha256(convert_to(string_agg(id::text || ':' || revision::text, ',' ORDER BY id), 'UTF8')), 'hex')
+                            FROM cash_source_bindings WHERE workspace_id=${fixtureWorkspace}));
+                `]));
+                assert.deepEqual([verifiedSide.posted, verifiedSide.cny, verifiedSide.amount, verifiedSide.bindings], [3000, 3000, '-37200.00', 9000]);
+                const bindings = resumed.receipt.write_set_result.source_bindings;
+                const identities = bindings.toSorted((left, right) => left.id.length - right.id.length ||
+                    (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+                assert.equal(verifiedSide.bindings, identities.length);
+                assert.equal(verifiedSide.bindingsSha256, createHash('sha256')
+                    .update(identities.map(binding => `${binding.id}:${binding.revision}`).join(',')).digest('hex'));
+                evidence.receiptCheckpoint.proof = { ...verifiedSide, requestBytes: post.bytes, submitCount: 1, resumeSubmitCount: 0, requestSha256: actualSubmit.sha256 };
+                const backendLog = await readFile(join(evidenceDir, 'large-backend.log'), 'utf8');
+                const worker = [...backendLog.matchAll(/cash_import_execution duration_ms=(\d+) stages_ms=\{([a-z0-9_, =]+)\}/g)];
+                assert.equal(worker.length, 1);
+                evidence.receiptCheckpoint.worker = { durationMs: Number(worker[0][1]), stagesMs: worker[0][2] };
                 assert.equal(cache().checkpointBytes, null);
                 await record('large.resume-archived-checkpoint', recovery, { complete: true });
+                const completeStart = observed.length;
+                const normal = await run(commands, { state: frozen, flow: 'resume',
+                    observeCheckpointPhase: observePhase('complete'), observeReceiptDetail: observeDetails('complete') });
+                assert.deepEqual(mutatingRequests(completeStart), []);
+                assert.deepEqual(normal.value, resumed);
+                await record('large.resume-complete', normal, { complete: true });
+                for (const sample of Object.values(samples)) assert.ok(sample.before && sample.after);
+                if (checkpointFailures) {
+                    // Interrupt after the durable commit, before the first body of details can arrive.
+                    const crashState = await localCopy('crash-checkpoint', frozenUnknown);
+                    let killed = false;
+                    await assert.rejects(run(commands, { state: crashState, flow: 'resume',
+                        observeCheckpointPhase: observePhase('crash'),
+                        interruptReceiptDetails: () => {
+                            assert.ok(samples.crash?.before?.pid);
+                            if (!killed) process.kill(samples.crash.before.pid, 'SIGKILL');
+                            killed = true;
+                        },
+                    }), / failed \(code=/);
+                    assert.ok(killed);
+                    assert.equal(cache(crashState).parentDigest, before.parentDigest);
+                    assert.ok(cache(crashState).checkpointBytes > 0);
+                    await closeServer(proxy);
+                    try {
+                        const offline = await run(readResult, { state: crashState, flow: null });
+                        assert.equal(offline.value.items_complete, false);
+                        assert.equal(offline.value.receipt.receipt_id, resumed.receipt.receipt_id);
+                    } finally { assert.equal(await listen(proxy, proxyPort), proxyPort); }
+                    delete samples.crash;
+                    const raceStart = observed.length;
+                    const race = await Promise.all([
+                        run(commands, { state: crashState, flow: null }),
+                        run(commands, { state: crashState, flow: null }),
+                    ]);
+                    for (const result of race) assert.deepEqual(result.value, resumed);
+                    assert.deepEqual(mutatingRequests(raceStart), []);
+                    assert.equal(cache(crashState).checkpointBytes, null);
+
+                    function storedReceiptRows(state) {
+                        const db = new DatabaseSync(join(state, 'client.sqlite'), { readOnly: true });
+                        try {
+                            return db.prepare('SELECT count(*) AS count FROM client_state WHERE server = ? AND slot = ?')
+                                .get(cliEnv.FT_CLI_SERVER, after.receiptSlot).count;
+                        } finally { db.close(); }
+                    }
+                    const switched = await localCopy('receipt-session-switch');
+                    await run(['auth', 'login', '--email', email, '--password-stdin'], {
+                        state: switched, input: testPassword, flow: null,
+                    });
+                    assert.equal(storedReceiptRows(switched), 0);
+
+                    const expired = await localCopy('receipt-session-expired');
+                    const revoked = await localCopy('receipt-workspace-revoked');
+                    assert.match(recoverable.controlWorkspace, /^[a-f0-9-]{36}$/);
+                    assert.match(email, /^synthetic-[a-f0-9-]{36}@example\.test$/);
+                    const recipient = `(select id from users where email = '${email}')`;
+                    const scope = `workspace_id = '${recoverable.controlWorkspace}' and user_id = ${recipient}`;
+                    const role = psql(['-c', `delete from workspace_memberships where ${scope} returning role`]);
+                    assert.equal(role, 'admin');
+                    await assert.rejects(run(readResult, { state: revoked, flow: null }), /workspace_(?:forbidden|conflict)/);
+                    assert.equal(storedReceiptRows(revoked), 0);
+                    psql(['-c', `update user_sessions set expires_at = now() - interval '1 second' where user_id = ${recipient}`]);
+                    await assert.rejects(run(readResult, { state: expired, flow: null }), /authentication_required/);
+                    assert.equal(storedReceiptRows(expired), 0);
+                    evidence.receiptCheckpoint.failures = {
+                        unknownOffline: true, unknownResentOriginal: true, corruptedEnvelope: true, wrongParentOrKey: true, processKilled: true,
+                        competingRecovery: true, switchedSession: true, revokedWorkspace: true, expiredSession: true,
+                    };
+                }
                 checks.completed = true;
                 return;
             }

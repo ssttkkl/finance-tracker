@@ -1,0 +1,107 @@
+name: CLI committed receipt checkpoint
+
+on:
+  push:
+    branches: [perf/cli-committed-receipt-checkpoint]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  receipt-checkpoint:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_checkpoint_contract_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_checkpoint_contract_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_checkpoint_contract_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/download-artifact@v4
+        with:
+          name: resume-control-executables-1bed3f54
+          run-id: '46327935387'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sealed
+      - name: Verify the sealed reference and controller
+        run: |
+          set -euo pipefail
+          git diff --exit-code 1bed3f54 -- compose ':!compose/client-operations/perf' \
+            ':!compose/cli/src/jsMain/kotlin/com/finance/tracker/cli/NodeHost.kt'
+          node --test compose/client-operations/perf/{large-measure,request-observation,maximum-http-gate}.test.mjs
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+          cd "$RUNNER_TEMP/sealed"
+          sha256sum --check SHA256SUMS
+          tar -xzf backend.tar.gz
+      - name: Build only the candidate Kotlin JS CLI
+        run: |
+          set -euo pipefail
+          (cd compose && ./gradlew :cli:stageNpm --no-configuration-cache && ./gradlew --stop)
+          node --test compose/cli/test/{storage,offline}.test.cjs
+          mkdir -p "$RUNNER_TEMP/candidate"
+          npm pack --pack-destination "$RUNNER_TEMP/candidate" ./compose/cli/build/npm
+      - name: Compare the paired real CLI controls
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          reference=("$RUNNER_TEMP/sealed"/*.tgz)
+          candidate=("$RUNNER_TEMP/candidate"/*.tgz)
+          test "${#reference[@]}" -eq 1
+          test "${#candidate[@]}" -eq 1
+          export FT_PERF_BACKEND_INSTALL="$RUNNER_TEMP/sealed/backend"
+          original_url="$FT_TEST_POSTGRES_URL"
+          for arm in a1 b1 b2 a2; do
+            db="ft_checkpoint_${arm}_test"
+            psql "$original_url" -X -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db"
+            export FT_TEST_POSTGRES_URL="${original_url%/*}/$db"
+            export FT_PERF_ARTIFACTS="$RUNNER_TEMP/checkpoint-evidence/$arm"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            export FT_PERF_CLI_PACKAGE="${reference[0]}" FT_PERF_RECEIPT_CHECKPOINT_CONTROL=baseline
+            export FT_PERF_RECEIPT_CHECKPOINT_FAILURES=0
+            if [[ "$arm" == b* ]]; then
+              export FT_PERF_CLI_PACKAGE="${candidate[0]}" FT_PERF_RECEIPT_CHECKPOINT_CONTROL=candidate
+            fi
+            if [[ "$arm" == b1 ]]; then export FT_PERF_RECEIPT_CHECKPOINT_FAILURES=1; fi
+            node compose/client-operations/perf/large-bench.mjs
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cli-committed-receipt-checkpoint-controls
+          path: |
+            ${{ runner.temp }}/checkpoint-evidence/*/large-details.json
+            ${{ runner.temp }}/checkpoint-evidence/*/measurements.jsonl
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: cli-committed-receipt-checkpoint-package
+          path: ${{ runner.temp }}/candidate/*.tgz
+          retention-days: 14

@@ -307,7 +307,9 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     private var reviewWorkspace: dynamic = null
     private var stagedReviewDisplay = false
 
-    private data class SavedConfirmation(val key: String, val stamp: String, val batch: ClientCashImportBatch)
+    private data class SavedConfirmation(
+        val key: String, val stamp: String, val receiptStamp: String?, val batch: ClientCashImportBatch,
+    )
 
     private data class ReviewRead(
         val ledgerSlot: String, val ledgerStamp: String?, val batchSlot: String, val batchStamp: String?, val floor: Long?,
@@ -325,7 +327,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     )
 
     private data class ObservedBatch(
-        val key: String, val parentStamp: String?, val reviewedStamp: String?, val batch: dynamic,
+        val key: String, val parentStamp: String?, val reviewedStamp: String?, val receiptStamp: String?, val batch: dynamic,
     )
 
     suspend fun diagnosticListRead(
@@ -801,7 +803,10 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     override suspend fun batches(session: ClientStoredSession, workspaceId: String): List<ClientCashImportListing> {
         val prefix = "${slot(session, workspaceId)}.import."
         return database.slots(prefix).unsafeCast<Array<String>>()
-            .filterNot { ".file." in it }.map { key -> checkNotNull(read<ClientCashImportBatch>(key)).listing() }
+            .filterNot { ".file." in it }.map { key ->
+                val batch = checkNotNull(read<ClientCashImportBatch>(key))
+                withCommittedReceipt(key, batch).listing()
+            }
     }
 
     override suspend fun read(session: ClientStoredSession, workspaceId: String, batchId: String): ClientCashImportBatch? {
@@ -809,7 +814,8 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val key = "${slot(session, workspaceId)}.import.$batchId"
         val checkpointed = checkpointedConfirmation
         checkpointedConfirmation = null
-        if (checkpointed?.key == key && stateStamp(key) == checkpointed.stamp)
+        if (checkpointed?.key == key && stateStamp(key) == checkpointed.stamp &&
+            stateStamp(committedReceiptSlot(key)) == checkpointed.receiptStamp)
             return observeBatch(key, checkpointed.batch)
         val batch = readPreviewBatch(key, batchId) ?: return null
         if (batch.result != null || batch.planId == null) return batch
@@ -955,7 +961,8 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     }
 
     private fun observeBatch(key: String, batch: ClientCashImportBatch, reviewedStamp: String? = null): ClientCashImportBatch {
-        observedBatch = ObservedBatch(key, stateStamp(key), reviewedStamp, weakReference(batch))
+        observedBatch = ObservedBatch(key, stateStamp(key), reviewedStamp,
+            stateStamp(committedReceiptSlot(key)), weakReference(batch))
         return batch
     }
 
@@ -1002,9 +1009,22 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     private fun readPreviewBatch(key: String, batchId: String): ClientCashImportBatch? =
         readImportRequest<ClientCashImportBatch>(key, "submission") { stored, request ->
             stored.copy(submission = checkNotNull(stored.submission).copy(request = request))
-        }?.also {
+        }?.let {
             if (it.id != batchId) throw ClientOperationFailure("local_state_unreadable")
+            withCommittedReceipt(key, it)
         }
+
+    private fun committedReceiptSlot(batchSlot: String): String = "$batchSlot.file.committed-receipt"
+
+    private fun withCommittedReceipt(batchSlot: String, batch: ClientCashImportBatch): ClientCashImportBatch {
+        val saved = read<StoredCommittedReceipt>(committedReceiptSlot(batchSlot)) ?: return batch
+        return readLocalState {
+            val submission = checkNotNull(batch.submission)
+            check(batch.result == null && submission.receipt == null && saved.parentStamp == stateStamp(batchSlot) &&
+                saved.operationKey == submission.key && saved.receipt.isNotBlank())
+            batch.copy(submission = submission.copy(receipt = saved.receipt, baseRejected = false))
+        }
+    }
 
     override suspend fun compareAndSave(
         session: ClientStoredSession,
@@ -1020,15 +1040,28 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val prefix = "${slot(session, workspaceId)}.import.${batch.id}"
         val observed = observedBatch
         val current = if (observed != null && observed.batch.deref() === previous && observed.key == prefix &&
-            stateStamp(prefix) == observed.parentStamp && (previous?.submission != null ||
+            stateStamp(prefix) == observed.parentStamp &&
+            stateStamp(committedReceiptSlot(prefix)) == observed.receiptStamp && (previous?.submission != null ||
                 batch.submission != null && stateStamp("$prefix.file.reviewed") == observed.reviewedStamp)) previous
             else read(session, workspaceId, batch.id)
         observedBatch = null
         if (current != previous) return false
+        val receiptSlot = committedReceiptSlot(prefix)
+        val pending = current?.submission
+        val receipt = batch.submission?.receipt
+        if (current != null && pending != null && pending.receipt == null && receipt != null && file == null &&
+            removedFileIds.isEmpty() && current.result == null &&
+            batch == current.copy(submission = pending.copy(receipt = receipt, baseRejected = false))) {
+            val stamp = checkNotNull(stateStamp(prefix))
+            database.write(receiptSlot, Json.encodeToString(StoredCommittedReceipt(stamp, pending.key, receipt)))
+            savedConfirmation = SavedConfirmation(prefix, stamp, stateStamp(receiptSlot), batch)
+            return true
+        }
         if (current?.submission == null && batch.submission != null && hasPendingImportAccountCommand(session, workspaceId, batch.id))
             throw ClientOperationFailure("account_result_unknown", commitState = "unknown")
         file?.let { database.write("$prefix.file.${it.storageId}", it.payload) }
         writeImportBatch(prefix, batch)
+        database.remove(receiptSlot)
         val oldDisplay = reviewDisplaySlot(prefix)
         database.remove(oldDisplay)
         database.removeByPrefix("$oldDisplay.block.")
@@ -1051,7 +1084,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         else {
             val stamp = checkNotNull(stateStamp(prefix))
             database.write(confirmationSlot, Json.encodeToString(PendingConfirmationIndex(stamp, pendingKey)))
-            if (batch.reviewed == null) savedConfirmation = SavedConfirmation(prefix, stamp, batch)
+            if (batch.reviewed == null) savedConfirmation = SavedConfirmation(prefix, stamp, null, batch)
         }
         return true
     }
@@ -1168,6 +1201,9 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         throw ClientOperationFailure("local_state_unreadable", cause = failure)
     }
 }
+
+@Serializable
+private data class StoredCommittedReceipt(val parentStamp: String, val operationKey: String, val receipt: String)
 
 @Serializable
 private data class PendingConfirmationIndex(val stamp: String, val operationKey: String)

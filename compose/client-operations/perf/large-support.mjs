@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { request } from 'node:http';
 import { createServer } from 'node:https';
 import { performance } from 'node:perf_hooks';
@@ -23,7 +24,18 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         const route = importRequestRoute(incoming.method, path);
         const page = readPageCoordinates(route, url);
         const flow = requestFlow();
-        if (flow?.interruptReceiptDetails && route === 'receiptPage') {
+        if (route === 'submit' && flow?.observeSubmitDigest) {
+            const digest = createHash('sha256');
+            incoming.on('data', chunk => digest.update(chunk));
+            incoming.on('end', () => flow.observeSubmitDigest(digest.digest('hex'), incoming.headers['idempotency-key']));
+            if (flow.dropSubmission) {
+                incoming.on('end', () => outgoing.writeHead(503, { 'content-type': 'application/json' })
+                    .end('{"error":{"code":"synthetic_submit_interruption"}}'));
+                return;
+            }
+        }
+        if (route === 'receiptRows' && flow?.observeReceiptDetail) flow.observeReceiptDetail();
+        if (flow?.interruptReceiptDetails && route === 'receiptRows') {
             flow.interruptReceiptDetails();
             outgoing.writeHead(503, { 'content-type': 'application/json' }).end('{"error":{"code":"synthetic_detail_interruption"}}');
             return;
