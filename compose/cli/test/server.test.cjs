@@ -15,8 +15,66 @@ const fixture = resolve(__dirname, '../../backend/src/test/resources/cash-import
 
 const postgres = process.env.FT_TEST_POSTGRES_URL;
 if (postgres) assert.match(new URL(postgres).pathname, /_test$/);
+const receiptPages = '/api/v1/cash-import/write-set/receipt/pages';
+const receiptSections = ['header', 'transactions', 'source_bindings', 'issues', 'statement_account_mappings',
+    'relations', 'entries', 'resolved_issue_ids', 'retired_entry_ids', 'pending_transaction_ids'];
+
+function checkOriginalReceiptPages(observations, workspace, operationId, receipt, bundle) {
+    assert.ok(observations.length > 0);
+    if (!bundle) assert.ok(observations.length >= 10, 'legacy recovery must cross physical receipt pages');
+    const sections = new Map(receiptSections.map(section => [section, []]));
+    let next = { section: 'header', offset: 0, fragment_offset: 0 };
+    let sawBundle = false;
+    for (const [index, { query, key, preference, page, chunkPositions }] of observations.entries()) {
+        assert.equal(preference, '1');
+        assert.equal(query.workspace_id, workspace);
+        assert.equal(key, operationId);
+        assert.deepEqual(query, index === 0 ? { workspace_id: workspace } : {
+            workspace_id: workspace, receipt_id: receipt.receipt_id, section: next.section, offset: String(next.offset),
+        });
+        assert.equal(page.workspace_id, workspace);
+        assert.equal(page.receipt_id, receipt.receipt_id);
+        assert.equal(page.ledger_seq, receipt.ledger_seq);
+        const chunks = [page.chunk, ...(page.more_chunks ?? [])];
+        sawBundle ||= chunks.length > 1;
+        const positions = [];
+        for (const chunk of chunks) {
+            assert.deepEqual(chunk.position, next);
+            assert.equal(chunk.fragment, null);
+            const { section, offset, fragment_offset: fragmentOffset } = chunk.position;
+            const rows = sections.get(section);
+            assert.equal(offset, rows.length);
+            assert.equal(fragmentOffset, 0);
+            rows.push(...chunk.items);
+            const expectedCount = section === 'header' ? 1 :
+                (section === 'pending_transaction_ids' ? receipt.pending_transaction_ids ?? [] : receipt.write_set_result[section]).length;
+            assert.equal(chunk.total, expectedCount);
+            assert.ok(rows.length <= expectedCount);
+            const following = receiptSections[receiptSections.indexOf(section) + 1];
+            next = rows.length < expectedCount ? { section, offset: rows.length, fragment_offset: 0 }
+                : following ? { section: following, offset: 0, fragment_offset: 0 } : null;
+            assert.deepEqual(chunk.next, next);
+            positions.push(`${section}:${offset}:${fragmentOffset}:${chunk.total}:${chunk.items.length}:0:0`);
+        }
+        assert.equal(chunkPositions, bundle ? positions.join(',') : null);
+    }
+    assert.equal(next, null);
+    assert.equal(sawBundle, bundle);
+    const [header] = sections.get('header');
+    assert.equal(header.receipt.receipt_id, receipt.receipt_id);
+    assert.equal(header.receipt.ledger_seq, receipt.ledger_seq);
+    assert.equal(header.receipt.operation_kind, receipt.operation_kind);
+    assert.equal(header.receipt.committed, true);
+    assert.equal(header.has_pending_transaction_ids, receipt.pending_transaction_ids != null);
+    for (const section of receiptSections.slice(1, -1)) assert.deepEqual(sections.get(section), receipt.write_set_result[section]);
+    assert.deepEqual(sections.get('pending_transaction_ids'), receipt.pending_transaction_ids ?? []);
+}
+
 const backends = postgres ? ['sqlite', 'postgres'] : ['sqlite'];
-for (const database of backends) test(`the installed CLI resumes the original cash import after the response is lost on ${database}`, async () => {
+const receiptModes = backends.flatMap(database => [true, false].map(bundle => ({ database, bundle })));
+for (const { database, bundle } of receiptModes) test(
+    `the installed CLI resumes the original cash import after the response is lost on ${database} (${bundle ? 'bundled' : 'legacy'} receipt)`,
+    async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ft-server-'));
     const reservation = createServer();
     reservation.listen(0, '127.0.0.1');
@@ -38,6 +96,7 @@ for (const database of backends) test(`the installed CLI resumes the original ca
     let backendLogs = '';
     backend.stderr.on('data', (data) => { backendLogs = (backendLogs + data).slice(-5000); });
     const requestedPaths = [];
+    const receiptPageObservations = [];
     let writeCount = 0;
     let acceptedConfirmation;
     let sentBody;
@@ -61,7 +120,11 @@ for (const database of backends) test(`the installed CLI resumes the original ca
     const oversizedImportAttempts = [];
     const proxy = createServer(async (req, res) => {
         try {
-            requestedPaths.push(new URL(req.url, origin).pathname);
+            const url = new URL(req.url, origin);
+            const requestIndex = requestedPaths.push(url.pathname) - 1;
+            const isReceiptPage = url.pathname === receiptPages;
+            const bundlePreference = req.headers['x-ft-read-page-bundle'];
+            if (isReceiptPage && !bundle) delete req.headers['x-ft-read-page-bundle'];
             const body = Buffer.concat(await Array.fromAsync(req));
             if (disconnected) {
                 req.socket.destroy();
@@ -99,6 +162,11 @@ for (const database of backends) test(`the installed CLI resumes the original ca
                 body: body.length ? body : undefined,
             });
             const text = await response.text();
+            if (isReceiptPage && response.ok) receiptPageObservations.push({
+                requestIndex, query: Object.fromEntries(url.searchParams),
+                key: req.headers['idempotency-key'], preference: bundlePreference, page: JSON.parse(text),
+                chunkPositions: response.headers.get('x-ft-read-page-chunks'),
+            });
             if (req.method === 'POST' && req.url === '/api/v1/cashflow/transfer/commands') {
                 transferWrites++;
                 if (response.ok && transferWrites === 1) {
@@ -345,13 +413,15 @@ for (const database of backends) test(`the installed CLI resumes the original ca
         assert.ok(slots.some(slot => slot.endsWith('.receipt.0')));
         assert.ok(slots.some(slot => slot.endsWith('.row.0')));
         const resumePaths = requestedPaths.slice(resumeStart);
-        const receiptPages = '/api/v1/cash-import/write-set/receipt/pages';
-        assert.ok(requestedPaths.slice(resumeStart, coldResumeStart).filter(path => path === receiptPages).length >= 10);
+        const pages = receiptPageObservations.filter(({ requestIndex }) => requestIndex >= resumeStart && requestIndex < coldResumeStart);
+        assert.equal(pages.length, requestedPaths.slice(resumeStart, coldResumeStart).filter(path => path === receiptPages).length);
+        checkOriginalReceiptPages(pages, workspace, prepared.batch_id, recovered.receipt, bundle);
         assert.ok(!requestedPaths.slice(coldResumeStart).includes(receiptPages),
             'a committed checkpoint must continue without looking up the receipt again');
         assert.ok(!resumePaths.some(path => path.startsWith('/api/v1/ledger/')));
         assert.ok(!resumePaths.includes('/api/v1/cash-import/write-set/receipt'));
         assert.equal(recovered.receipt.receipt_id, alreadyCommitted.receipt_id);
+        assert.deepEqual(recovered.receipt, provisional.receipt);
         const openedOutput = await run(['import', 'result', prepared.batch_id]);
         assert.equal(openedOutput.status, 0);
         const reopened = openedOutput.value;
@@ -423,6 +493,10 @@ for (const database of backends) test(`the installed CLI resumes the original ca
         assert.equal(recovered.receipt.committed, true);
         assert.equal(recovered.items_complete, true);
         assert.equal(recovered.page.items.filter((item) => item.result_kind === 'row' && item.transaction_id).length, 1);
+        if (!bundle) {
+            assert.equal(writeCount, 1);
+            return;
+        }
         const stale = await run(['import', 'confirm', prepared.batch_id, '--review', prepared.revision]);
         assert.equal(stale.value.error.code, 'plan_changed');
         assert.equal(writeCount, 1);
