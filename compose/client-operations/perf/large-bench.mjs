@@ -17,7 +17,7 @@ import {
 } from './large-support.mjs';
 import { holdCashWriteLock, waitForCashWriter } from './postgres-lock.mjs';
 import { createServiceMemory } from './service-memory.mjs';
-import { compareReceiptNormalization } from './receipt-normalization-diagnostic.mjs';
+import { startKtorResidency } from './diagnosis/ktor-residency.mjs';
 import { ordinaryLedgerCsv } from './cli-fixture.mjs';
 import { readEvents } from './gate.mjs';
 import { joinClientRequestClocks, openSerialRssWindows } from './request-observation.mjs';
@@ -151,7 +151,7 @@ async function main() {
     const payloadShapes = process.env.FT_PERF_PAYLOAD_PROFILE === '1' ? [] : undefined;
     const raw = [];
     const processes = [];
-    const checks = {};
+    const checks = resumeControlOnly ? { controls: {} } : {};
     const evidencePath = join(evidenceDir, 'large-details.json');
     const evidence = {
         environment: {
@@ -269,8 +269,17 @@ async function main() {
         } else {
             server = await startMeasured(productionEntry, []);
         }
+        const residencyJar = process.env.FT_PERF_KTOR_RESIDENCY_JAR;
+        let residency;
+        if (residencyJar) {
+            assert.ok(resumeControlOnly && serviceMemory && !isolated);
+            residency = startKtorResidency({
+                java, jar: residencyJar, pid: server.pid, evidenceDir,
+                group: join(process.env.FT_PERF_CGROUP_PARENT, `ktor-${process.pid}`),
+            });
+        }
         proxy = openProxy(await readFile(certPath), await readFile(keyPath), backendPort, observed, () => requestFlow,
-            payloadShapes && (shape => payloadShapes.push(shape)));
+            payloadShapes && (shape => payloadShapes.push(shape)), residency?.request);
         const proxyPort = await listen(proxy, isolated && checkpoints ? checkpoints.checkpoint.port : 0);
         const primaryState = join(work, 'state-primary');
         const coldState = join(work, 'state-cold');
@@ -484,6 +493,7 @@ async function main() {
             }
             checks.controls ??= {};
             const recoverable = await prepareControl('resume');
+            residency?.fixtureReady();
             const accepted = await run(recoverable.args, { flow: 'confirm-no-wait' });
             assert.ok(['accepted', 'running'].includes(accepted.value.status));
             assert.equal(accepted.value.operation_id, recoverable.key);
@@ -535,47 +545,10 @@ async function main() {
                 };
                 await record('large.confirm-no-wait', accepted, { status: accepted.value.status, sameOperation: true });
                 checks.completed = true;
-                if (process.env.FT_PERF_RECEIPT_NORMALIZATION_CANDIDATE) {
-                    assert.ok(process.env.FT_PERF_CGROUP_PARENT);
-                    const stop = async service => {
-                        if (!service?.pid || service.exitCode !== null || service.signalCode !== null) return;
-                        const exited = once(service, 'exit');
-                        process.kill(-service.pid, 'SIGTERM');
-                        await Promise.race([exited, pause(5_000, undefined, { ref: false })]);
-                        if (service.exitCode === null && service.signalCode === null) {
-                            process.kill(-service.pid, 'SIGKILL');
-                            await exited;
-                        }
-                    };
-                    await stop(server);
-                    const queryStats = () => JSON.parse(psql(['-c', `
-                        select json_object_agg(phase, counts)
-                        from (select phase, (select json_build_object('calls', coalesce(sum(calls), 0),
-                          'ms', coalesce(sum(total_exec_time), 0))
-                        from receipt_probe.pg_stat_statements
-                        where dbid = (select oid from pg_database where datname = current_database())
-                        and lower(regexp_replace(query, '^[[:space:]]+', '')) like prefix) as counts
-                        from (values ('metadata', 'with receipt as materialized%'),
-                          ('items', 'select item.value::text%')) as phases(phase, prefix)) as stats
-                    `]));
-                    await compareReceiptNormalization({
-                        activeWorkspace: recoverable.controlWorkspace, key: recoverable.key,
-                        originalReceipt: resumed.receipt.receipt_id, credentials: { email, password: testPassword },
-                        runBackend: async (installation, index, run) => {
-                            const memory = createServiceMemory(process.env.FT_PERF_CGROUP_PARENT, `receipt-${process.pid}-${index}`);
-                            const port = await localPort();
-                            let isolatedService;
-                            try {
-                                const [bin, args] = memory.command(join(installation, 'bin/backend'), []);
-                                isolatedService = await startBackend(bin, args, port, logs);
-                                await run({ origin: `http://127.0.0.1:${port}`, memory, queryStats });
-                            } finally {
-                                try { await stop(isolatedService); }
-                                finally { memory.remove(); }
-                            }
-                        },
-                        writeSample: value => writeFile(join(evidenceDir, 'receipt-normalization.json'), JSON.stringify(value, null, 2) + '\n'),
-                    });
+                if (residency) {
+                    await run(['account', 'list', ...recoverable.controlScope], { flow: 'residency-small' });
+                    await run(['account', 'list', ...recoverable.controlScope], { flow: 'residency-small' });
+                    await residency.finish();
                 }
                 return;
             }

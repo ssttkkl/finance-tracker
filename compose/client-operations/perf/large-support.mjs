@@ -14,7 +14,7 @@ export function observedTime() {
     return { utc: new Date().toISOString(), monotonicMs: performance.now() };
 }
 
-export function openProxy(cert, key, backendPort, observed, requestFlow = () => undefined, observePayload) {
+export function openProxy(cert, key, backendPort, observed, requestFlow = () => undefined, observePayload, observeResidency) {
     // The CLI may spend several seconds parsing local files between two remote parser calls.
     // The temporary TLS front end owns that idle window separately from Ktor connections.
     const proxy = createServer({ cert, key }, (incoming, outgoing) => {
@@ -27,6 +27,7 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         let tracker;
         let window;
         let observeDetailEnd;
+        let observeResidencyEnd;
         const finishRssWindow = () => {
             try {
                 return window?.close();
@@ -36,6 +37,7 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         };
         if (flow) {
             flow.started += 1;
+            observeResidencyEnd = observeResidency?.(flow.id, route, flow.started);
             if (flow.started === 1) flow.firstRequest?.(route);
             observeDetailEnd = flow.observeDetail?.(route);
             try {
@@ -84,6 +86,7 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
                 }));
             }
             if (observeDetailEnd) response.once('end', observeDetailEnd);
+            if (observeResidencyEnd) response.once('end', () => observeResidencyEnd(response.statusCode));
             note('backend_headers', { status: response.statusCode, requestId: response.headers['x-request-id'] ?? null });
             response.on('end', () => note('backend_body_complete'));
             response.on('aborted', () => {

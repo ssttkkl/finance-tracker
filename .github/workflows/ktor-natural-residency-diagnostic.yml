@@ -1,0 +1,89 @@
+name: Natural JVM residency during installed cash recovery
+
+on:
+  push:
+    branches: [perf/diagnose-ktor-natural-residency]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  recover:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_jvm_residency_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_jvm_residency_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_jvm_residency_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v4
+        with:
+          name: resume-control-executables-1bed3f54
+          run-id: '46327935387'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/baseline
+      - name: Verify unchanged product and prepare an isolated service group
+        run: |
+          set -euo pipefail
+          git diff --exit-code 1bed3f54 -- compose ':!compose/client-operations/perf'
+          node --test compose/client-operations/perf/{large-measure,request-observation,maximum-http-gate}.test.mjs
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+          (cd "$RUNNER_TEMP/baseline" && sha256sum --check SHA256SUMS && tar -xzf backend.tar.gz)
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-ktor-residency-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
+      - name: Observe one live Ktor through real 3,000-row acceptance and recovery
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/ktor-residency"
+          mkdir -p "$out" "$RUNNER_TEMP/probe"
+          javac -d "$RUNNER_TEMP/probe" compose/client-operations/perf/diagnosis/KtorResidency.java
+          printf 'Agent-Class: KtorResidency\n' > "$RUNNER_TEMP/probe/manifest"
+          jar --create --file "$RUNNER_TEMP/probe.jar" --manifest "$RUNNER_TEMP/probe/manifest" -C "$RUNNER_TEMP/probe" KtorResidency.class
+          shopt -s nullglob
+          package=("$RUNNER_TEMP/baseline"/*.tgz)
+          test "${#package[@]}" -eq 1
+          export FT_PERF_BACKEND_INSTALL="$RUNNER_TEMP/baseline/backend"
+          export FT_PERF_KTOR_RESIDENCY_JAR="$RUNNER_TEMP/probe.jar"
+          export FT_PERF_RESUME_CONTROL_ONLY=1 FT_PERF_CLI_PACKAGE="${package[0]}"
+          export FT_PERF_ARTIFACTS="$out" FT_PERF_EVENTS="$out/measurements.jsonl"
+          node compose/client-operations/perf/large-bench.mjs
+      - name: Preserve diagnostics without response bodies or JVM logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installed-ktor-natural-residency
+          path: |
+            ${{ runner.temp }}/ktor-residency/ktor-residency-*.jsonl
+            ${{ runner.temp }}/ktor-residency/measurements.jsonl
+            ${{ runner.temp }}/ktor-residency/large-details.json
+          if-no-files-found: warn
