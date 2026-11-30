@@ -151,6 +151,77 @@ class ClientSessionConcurrentReadTest {
     }
 
     @Test
+    fun ordinaryLedgerRefreshPreservesTheCachedGenerationAndErrorOrder() {
+        val old = ClientLedgerState("original", ClientStoredLedger(
+            Json.decodeFromString<LedgerSnapshotDto>(snapshot("5").body), "2026-11-26T00:00:00Z"))
+        val fresh = Json.decodeFromString<LedgerSnapshotDto>(snapshot("6").body)
+        for (mode in listOf("same", "advanced", "interrupted", "bad-page", "conflict", "corrupt", "unauthorized", "forbidden")) {
+            val store = Store().also {
+                it.reset(old)
+                it.typedStateFailure = mode == "corrupt"
+            }
+            val requests = mutableListOf<String>()
+            val client = ClientSessionOperations(ClientHttp { request ->
+                val path = request.path.substringBefore('?')
+                requests += path
+                when (path) {
+                    "/api/v1/auth/session" -> ClientHttpResponse(200, Json.encodeToString(session.session))
+                    "/api/v1/ledger/version" -> when (mode) {
+                        "same" -> ClientHttpResponse(200, """{"ledger_seq":"5"}""")
+                        else -> ClientHttpResponse(200, """{"ledger_seq":"6"}""")
+                    }
+                    "/api/v1/ledger/snapshot" -> when (mode) {
+                        "interrupted" -> throw ClientNetworkUnavailable()
+                        "bad-page" -> ClientHttpResponse(200, "{}")
+                        "unauthorized" -> ClientHttpResponse(401, """{"error":{"code":"authentication_required"}}""")
+                        "forbidden" -> ClientHttpResponse(403, """{"error":{"code":"workspace_forbidden"}}""")
+                        "conflict" -> {
+                            store.cached = old.copy(generation = "competing")
+                            ClientHttpResponse(200, Json.encodeToString(fresh))
+                        }
+                        else -> ClientHttpResponse(200, Json.encodeToString(fresh))
+                    }
+                    else -> error("Unexpected path")
+                }
+            }, store, { it }, { "2026-11-26T00:00:00Z" })
+            var result: Result<ClientLedgerRead>? = null
+            suspend { client.ledger("workspace-a") }.startCoroutine(capture { result = it })
+            val completed = checkNotNull(result)
+            when (mode) {
+                "same", "interrupted" -> {
+                    val read = completed.getOrThrow()
+                    assertSame(old.ledger, read.ledger)
+                    assertEquals(mode == "interrupted", read.offline)
+                    assertSame(old, store.cached)
+                }
+                "advanced" -> {
+                    assertEquals(fresh, completed.getOrThrow().ledger.snapshot)
+                    assertEquals(fresh, store.cached.ledger?.snapshot)
+                }
+                else -> {
+                    val failure = assertFailsWith<ClientOperationFailure> { completed.getOrThrow() }
+                    val (code, generation) = when (mode) {
+                        "bad-page" -> "protocol_error" to "original"
+                        "conflict" -> "read_snapshot_changed" to "competing"
+                        "corrupt" -> "local_state_unreadable" to "original"
+                        "unauthorized" -> "authentication_required" to "cleared"
+                        else -> "workspace_forbidden" to "invalidated"
+                    }
+                    assertEquals(code, failure.code, mode)
+                    assertEquals(generation, store.cached.generation, mode)
+                }
+            }
+            val expected = when (mode) {
+                "corrupt" -> listOf("/api/v1/auth/session")
+                "same" -> listOf("/api/v1/auth/session", "/api/v1/ledger/version")
+                "forbidden" -> listOf("/api/v1/auth/session", "/api/v1/ledger/version", "/api/v1/ledger/snapshot", "/api/v1/auth/session")
+                else -> listOf("/api/v1/auth/session", "/api/v1/ledger/version", "/api/v1/ledger/snapshot")
+            }
+            assertEquals(expected, requests, mode)
+        }
+    }
+
+    @Test
     fun rebaseRefreshAuthenticatesTheOldGenerationWithoutMaterializingItsFacts() {
         val store = Store()
         val previous = Json.decodeFromString<LedgerSnapshotDto>(snapshot("5").body)
@@ -353,7 +424,9 @@ class ClientSessionConcurrentReadTest {
             forgotten = true
             cached = ClientLedgerState("invalidated")
         }
-        override suspend fun clear(session: ClientStoredSession) = error("Unused")
+        override suspend fun clear(session: ClientStoredSession) {
+            cached = ClientLedgerState("cleared")
+        }
     }
 
     private companion object {

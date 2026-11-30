@@ -152,6 +152,12 @@ private class LedgerReadScope(
     val workspace: String get() = scope.id
 }
 
+private sealed interface LedgerReadPlan {
+    data object Derived : LedgerReadPlan
+    data class Cached(val ledger: ClientStoredLedger) : LedgerReadPlan
+    data class Refresh(val generation: String?, val minimumSeq: Long) : LedgerReadPlan
+}
+
 class ClientSessionOperations(
     private val http: ClientHttp,
     private val store: ClientSessionStore,
@@ -746,27 +752,11 @@ class ClientSessionOperations(
             val workspace = verifiedLedgerWorkspace(binding, initialWorkspace)
             val derived = authenticate(binding, workspace)
             verified = derived
-            val indexed = derived?.first ?: if (authenticateCachedVersion)
-                store.authenticatedLedgerVersion(binding, workspace) else null
-            val state = if (indexed == null) store.ledgerState(binding, workspace) else null
-            val generation = indexed?.generation ?: state?.generation
-            val cachedSeq = indexed?.ledgerSeq ?: state?.ledger?.snapshot?.ledgerSeq
-            val suffix = "?workspace_id=${encodeComponent(workspace)}"
-            val remote = ledgerRequest<LedgerVersionDto>("/api/v1/ledger/version$suffix", binding, workspace)
-            requireCurrent(binding)
-            val seq = revision(remote.ledgerSeq)
-            if (derived != null && cachedSeq == remote.ledgerSeq) {
-                return derived.second(false)
-            }
-            val ledger = if (cachedSeq == remote.ledgerSeq) {
-                val matching = store.ledgerState(binding, workspace)
-                if (matching.generation != generation ||
-                    (indexed != null && matching.ledger?.snapshot?.ledgerSeq != cachedSeq))
-                    throw ClientOperationFailure("read_snapshot_changed")
-                checkNotNull(state?.ledger ?: matching.ledger)
-            } else {
-                val minimumSeq = maxOf(seq, cachedSeq?.let(::revision) ?: 0L)
-                fetchAndSaveLedger(binding, workspace, generation, minimumSeq, directRows = true)
+            val ledger = when (val plan = planLedgerRead(binding, workspace, derived?.first, authenticateCachedVersion)) {
+                LedgerReadPlan.Derived -> return checkNotNull(derived).second(false)
+                is LedgerReadPlan.Cached -> plan.ledger
+                is LedgerReadPlan.Refresh ->
+                    fetchAndSaveLedger(binding, workspace, plan.generation, plan.minimumSeq, directRows = true)
             }
             requireCurrent(binding)
             ClientLedgerRead(ledger, offline = false, binding)
@@ -785,6 +775,27 @@ class ClientSessionOperations(
             ClientLedgerRead(cached, offline = true, binding)
         }
         return read(resolved)
+    }
+
+    private suspend fun planLedgerRead(binding: ClientStoredSession, workspace: String, derived: ClientLedgerCacheVersion?,
+        authenticateCachedVersion: Boolean): LedgerReadPlan {
+        val indexed = derived ?: if (authenticateCachedVersion)
+            store.authenticatedLedgerVersion(binding, workspace) else null
+        val state = if (indexed == null) store.ledgerState(binding, workspace) else null
+        val generation = indexed?.generation ?: state?.generation
+        val cachedSeq = indexed?.ledgerSeq ?: state?.ledger?.snapshot?.ledgerSeq
+        val suffix = "?workspace_id=${encodeComponent(workspace)}"
+        val remote = ledgerRequest<LedgerVersionDto>("/api/v1/ledger/version$suffix", binding, workspace)
+        requireCurrent(binding)
+        val seq = revision(remote.ledgerSeq)
+        if (cachedSeq != remote.ledgerSeq)
+            return LedgerReadPlan.Refresh(generation, maxOf(seq, cachedSeq?.let(::revision) ?: 0L))
+        if (derived != null) return LedgerReadPlan.Derived
+        val matching = store.ledgerState(binding, workspace)
+        if (matching.generation != generation ||
+            (indexed != null && matching.ledger?.snapshot?.ledgerSeq != cachedSeq))
+            throw ClientOperationFailure("read_snapshot_changed")
+        return LedgerReadPlan.Cached(checkNotNull(state?.ledger ?: matching.ledger))
     }
 
     private suspend fun fetchAndSaveLedger(binding: ClientStoredSession, workspace: String,
