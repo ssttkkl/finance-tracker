@@ -30,6 +30,28 @@ function postgres(url, statement, timeout = 3000) {
     return command('psql', ['-XqAt', '-v', 'ON_ERROR_STOP=1', '--dbname', url], timeout, statement);
 }
 
+function observeFinalFenceCheck(admin, beforeOid, afterOid, workerPid, ktorPid) {
+    const sample = JSON.parse(postgres(admin,`SELECT json_build_object('count',count(*),'connections',
+        coalesce(json_agg(json_build_object('type',backend_type,
+            'app',case application_name when 'PostgreSQL JDBC Driver' then 'jdbc' when 'psql' then 'psql'
+                when '' then 'unset' else 'other' end,
+            'state',state,'waitType',wait_event_type,'wait',wait_event,
+            'transactionAgeMs',extract(epoch FROM clock_timestamp()-xact_start)*1000)), '[]'::json))
+        FROM pg_stat_activity WHERE datid IN (${beforeOid},${afterOid})`));
+    if (sample.count > 0) {
+        try {
+            const sockets = command('ss',['-Htnp'],500).split('\n').filter(line => line.split(/\s+/)[4]?.endsWith(':5432'));
+            sample.javaSockets = {
+                worker:sockets.filter(line=>line.includes(`pid=${workerPid},`)).length,
+                replay:sockets.filter(line=>line.includes(`pid=${ktorPid},`)).length,
+            };
+        } catch {
+            sample.javaSocketsUnavailable = true;
+        }
+    }
+    return sample;
+}
+
 function checkedConnection(value, maintenance = false) {
     const url = new URL(value);
     assert.equal(url.protocol, 'postgresql:');
@@ -136,6 +158,7 @@ export function ledgerReplayCheckpoints({directory, adminUrl, sourceUrl, replayU
     const snapshots = [];
     const fences = [];
     const polls = [];
+    const fenceDiagnostics = [];
     const names = {v2:alias.replace(/_test$/, '_v2_test'), v3:alias.replace(/_test$/, '_v3_test'),
         parked:alias.replace(/_test$/, '_parked_test')};
     Object.values(names).forEach(identifier);
@@ -219,31 +242,53 @@ export function ledgerReplayCheckpoints({directory, adminUrl, sourceUrl, replayU
         assert.ok(worker.pid && server.pid && worker.exitCode === null && server.exitCode === null);
         const pid = worker.pid;
         let attempts = 0;
+        const diagnostics = process.env.FT_PERF_REPLAY_FENCE_PHASES === '1';
+        let phase = 'enter';
+        let lastCheck;
         try {
             while (true) {
                 attempts++;
+                phase = 'worker-stop-signal';
                 assert.ok(worker.kill('SIGSTOP'));
                 const deadline = performance.now()+75;
                 while (!stopped(pid) && performance.now()<deadline) await sleep(2);
+                phase = 'worker-stop-check';
                 assert.ok(stopped(pid),'Replay worker has a running thread');
-                const count = postgres(admin,`SELECT count(*) FROM pg_stat_activity WHERE datid IN (${beforeOid},${afterOid})`);
+                phase = 'connections-check';
+                if (diagnostics && attempts === 8) {
+                    try { lastCheck = observeFinalFenceCheck(admin,beforeOid,afterOid,pid,server.pid); }
+                    catch { lastCheck = {unavailable:true}; }
+                }
+                const count = lastCheck?.count === undefined ?
+                    postgres(admin,`SELECT count(*) FROM pg_stat_activity WHERE datid IN (${beforeOid},${afterOid})`) :
+                    String(lastCheck.count);
                 if (count==='0') break;
+                phase = 'connections-busy';
                 assert.ok(worker.kill('SIGCONT'));
                 assert.ok(attempts<8,'Replay database did not become quiescent');
                 await sleep(35);
             }
+            phase = 'database-rename';
             postgres(admin,`BEGIN;
                 SET LOCAL lock_timeout='250ms'; SET LOCAL statement_timeout='1s';
                 ALTER DATABASE ${identifier(alias)} RENAME TO ${identifier(moving)};
                 ALTER DATABASE ${identifier(source)} RENAME TO ${identifier(alias)}; COMMIT;`);
             mounted = next;
+            phase = 'destination-identity';
             assert.equal(lookup(alias),afterOid);
+            phase = 'complete';
         } finally {
-            worker.kill('SIGCONT');
-            const deadline = performance.now()+100;
-            while (['T','t'].includes(processState(pid)) && performance.now()<deadline) await sleep(2);
-            assert.ok(!['T','t','Z'].includes(processState(pid)), 'Replay worker did not resume');
-            fences.push({next:next??'original',attempts,ms:performance.now()-started,workerPid:pid,ktorPid:server.pid,port});
+            let resumed = false;
+            try {
+                worker.kill('SIGCONT');
+                const deadline = performance.now()+100;
+                while (['T','t'].includes(processState(pid)) && performance.now()<deadline) await sleep(2);
+                assert.ok(!['T','t','Z'].includes(processState(pid)), 'Replay worker did not resume');
+                resumed = true;
+                fences.push({next:next??'original',attempts,ms:performance.now()-started,workerPid:pid,ktorPid:server.pid,port});
+            } finally {
+                if (diagnostics) fenceDiagnostics.push({next:next??'original',attempts,phase,resumed,lastCheck});
+            }
         }
     }
 
@@ -274,7 +319,8 @@ export function ledgerReplayCheckpoints({directory, adminUrl, sourceUrl, replayU
             }
             polls.push({version,workerPid:pid,windowCount,afterCount,waitMs});
         },
-        report() { return {identity: bothVersions(evidence), fences, polls}; },
+        report() { return {identity: bothVersions(evidence), fences, polls,
+        ...(fenceDiagnostics.length ? {fenceDiagnostics} : {})}; },
         async close() { await Promise.all(snapshots.map(point=>point.close())); },
     };
 }

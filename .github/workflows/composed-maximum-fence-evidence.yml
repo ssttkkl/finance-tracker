@@ -1,0 +1,79 @@
+name: Formal maximum cash import on the composed task branch
+
+on:
+  push:
+    branches: [perf/composed-maximum-fence-evidence]
+    paths:
+      - '.github/workflows/composed-maximum-fence-evidence.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  maximum:
+    name: Maximum cash import (1)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 55
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 6f66a02fed1d5069ee71925351acb5fd6bffae60
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the approved product checkout
+        run: |
+          test "$(git rev-parse HEAD)" = 6f66a02fed1d5069ee71925351acb5fd6bffae60
+          test -z "$(git status --porcelain)"
+          file=compose/client-operations/perf/ledger-replay-checkpoints.mjs
+          git show "${GITHUB_SHA}:$file" > "$file"
+          test "$(git diff --name-only)" = "$file"
+          git diff --check
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install synthetic fixture and measurement tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf postgresql-client time
+      - name: Allocate isolated Linux memory accounting
+        run: |
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-perf-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
+      - name: Verify subprocess failure handling
+        run: node --test compose/client-operations/perf/{large-measure,maximum-http-gate,payload-shape,request-gate,request-observation,service-memory}.test.mjs
+      - name: Measure synthetic 19-file import and cold readback
+        env:
+          FT_PERF_REPLICA: 1
+          FT_PERF_REPLAY_FENCE_PHASES: 1
+        run: node compose/client-operations/perf/run-gate.mjs maximum "$RUNNER_TEMP/client-operations-performance"
+      - name: Upload maximum measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: composed-maximum-fence-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/client-operations-performance
+          if-no-files-found: error
+          retention-days: 30
