@@ -468,6 +468,7 @@ async function main() {
                     { status: terminal, sameOperation: true, receiptAbsent: true, unchangedLedger: true });
 
             }
+            checks.controls ??= {};
             const recoverable = await prepareControl('resume');
             const accepted = await run(recoverable.args, { flow: 'confirm-no-wait' });
             assert.ok(['accepted', 'running'].includes(accepted.value.status));
