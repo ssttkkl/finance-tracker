@@ -335,10 +335,13 @@ async function main() {
                 requestFlow.dropSubmission = dropSubmission;
                 await writeFile(clocksPath, '');
             }
+            const measuringReview = flow === 'review' && process.env.FT_PERF_REVIEW_PEAK_MODE;
+            const reviewTrace = measuringReview === 'phase' ? join(work, label + '-review-peak.jsonl') : null;
             const observeDisk = (!legacyComparison && flow === 'review') ||
                 (diagnosticInstall && ['prepare', 'review', 'confirm', 'result'].includes(flow));
             const disk = observeDisk ? trackDisk(state) : null;
             try {
+                if (reviewTrace) await writeFile(reviewTrace, '');
                 const measured = await measureCommand(ft, [...args, '--json'], {
                     outputDir, label, timeoutMs: 300_000, input,
                     collectLiveMemory: liveMemoryFlows.has(flow),
@@ -347,15 +350,23 @@ async function main() {
                     collectGc: !frozenBlocks && !diagnosticInstall && args[0] === 'import' && args[1] === 'review',
                     env: { ...cliEnv, FT_CLI_STATE_DIR: state, ...(flow ? {
                         NODE_OPTIONS: [
-                            `--import=${new URL('./client-request-clock.mjs', import.meta.url).href}`,
+                            ...(!measuringReview ? [`--import=${new URL('./client-request-clock.mjs', import.meta.url).href}`] : []),
+                            ...(reviewTrace ? [`--import=${new URL('./review-peak-observer.mjs', import.meta.url).href}`] : []),
                             ...(observeCheckpointReads ? [
                                 `--import=${new URL('./checkpoint-read-observer.mjs', import.meta.url).href}`,
                             ] : []),
                         ].join(' '),
                         FT_PERF_CLIENT_REQUEST_CLOCK: clocksPath,
+                        ...(reviewTrace ? { FT_PERF_REVIEW_PEAK_TRACE: reviewTrace } : {}),
                     } : {}) },
                 });
-                processes.push({ label, ...measured.process });
+                const reviewPeak = reviewTrace ? readEvents(reviewTrace) : undefined;
+                if (reviewTrace) {
+                    for (const phase of ['typed', 'encoded', 'before_save', 'after_commit', 'process_exit']) {
+                        assert.ok(reviewPeak.some(sample => sample.phase === phase), phase);
+                    }
+                }
+                processes.push({ label, ...measured.process, reviewPeak });
                 return measured;
             } catch (error) {
                 processes.push({ label, error: error.message, ...error.measurement });
@@ -371,7 +382,7 @@ async function main() {
                     const requestReport = { label, flow, started, requests: observedRequests, errors };
                     requestReports.push(requestReport);
                     try {
-                        requestReport.requests = joinClientRequestClocks(observedRequests, clocks);
+                        if (!measuringReview) requestReport.requests = joinClientRequestClocks(observedRequests, clocks);
                     } catch (error) {
                         errors.push(error.message);
                     }

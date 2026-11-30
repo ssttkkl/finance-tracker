@@ -27,7 +27,6 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     env:
-      FT_FROZEN_VERIFY_ONLY: '1'
       FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_checkpoint_contract_test
     steps:
       - uses: actions/checkout@v5
@@ -42,7 +41,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: gradle
       - uses: actions/download-artifact@v4
         with:
           name: resume-control-executables-1bed3f54
@@ -66,19 +64,31 @@ jobs:
           cd "$RUNNER_TEMP/sealed"
           sha256sum --check SHA256SUMS
           tar -xzf backend.tar.gz
-      - name: Build only the corrected candidate Kotlin JS CLI
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-reviewed-frozen-request-blocks-package
+          run-id: '46373787487'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+      - name: Verify and prepare the sealed review packages
         run: |
           set -euo pipefail
-          git diff --exit-code 5388539c -- compose ':!compose/client-operations/perf' ':!compose/cli/src/jsMain/kotlin/com/finance/tracker/cli/NodeHost.kt' \
-            ':!compose/cashImportWorker/src/wasmJsMain/kotlin/com/finance/tracker/importworker/CashImportConfirmationWorker.kt' \
-            ':!compose/shared/src/commonMain/kotlin/com/finance/tracker/data/OpenedCashImportPreview.kt'
-          (cd compose && ./gradlew :cli:stageNpm --no-configuration-cache && ./gradlew --stop)
-          node --test compose/cli/test/{storage,offline,frozen-request-blocks}.test.cjs
-          mkdir -p "$RUNNER_TEMP/candidate"
-          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/candidate" ./compose/cli/build/npm
-          (cd "$RUNNER_TEMP/candidate" && sha256sum ./*.tgz > SHA256SUMS)
+          for arm in journal candidate; do
+            cd "$RUNNER_TEMP/$arm"
+            sha256sum --check SHA256SUMS
+            sha256sum ./*.tgz
+            if [[ "$arm" == journal ]]; then
+              test "$(sha256sum ./*.tgz | cut -d' ' -f1)" = 56b0dd990ce35f46004f2f62d150fc7d6f8cdb576e26de6ff04c70c0e907ec45
+            else
+              test "$(sha256sum ./*.tgz | cut -d' ' -f1)" = 768eb956512f1bb0ebab626c9c5db270bf8a592929f068a34f3332f57ee39d8a
+            fi
+            mkdir -p phased
+            tar -xzf ./*.tgz -C phased
+            node "$GITHUB_WORKSPACE/compose/client-operations/perf/review-peak-package.mjs" phased/package
+            for patched in host ledger-cli FinanceTracker-client-operations; do node --check "phased/package/lib/$patched.mjs"; done
+            tar -czf phased/instrumented.tgz -C phased package
+          done
       - name: Compare the reviewed write set and first confirmation
-        if: env.FT_FROZEN_VERIFY_ONLY != '1'
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -102,30 +112,19 @@ jobs:
               export FT_PERF_CLI_PACKAGE="${candidate[0]}" FT_PERF_FROZEN_BLOCKS_CONTROL=candidate
               export FT_EXPERIMENT_FROZEN_REQUEST_BLOCKS=1
             fi
+            export FT_PERF_REVIEW_PEAK_MODE=normal
+            if [[ "$arm" == a2 || "$arm" == b2 ]]; then
+              export FT_PERF_REVIEW_PEAK_MODE=phase
+              export FT_PERF_CLI_PACKAGE="$(dirname "$FT_PERF_CLI_PACKAGE")/phased/instrumented.tgz"
+            fi
             if [[ "$arm" == b2 ]]; then export FT_PERF_RECEIPT_CHECKPOINT_FAILURES=1; fi
             node compose/client-operations/perf/large-bench.mjs
           done
-      - name: Check shared callers and WebAssembly worker compilation
-        run: |
-          set -euo pipefail
-          cd compose
-          ./gradlew :client-operations:jvmTest --tests '**.CashImportRecoveryEntryParityTest' \
-            --tests '**.CashImportFrozenReferenceInvariantTest' \
-            :cashImportWorker:compileKotlinWasmJs :shared:compileKotlinWasmJs --no-configuration-cache
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: cli-reviewed-frozen-request-blocks-controls
+          name: cli-reviewed-frozen-request-review-peak
           if-no-files-found: ignore
           path: |
             ${{ runner.temp }}/checkpoint-evidence/*/large-details.json
             ${{ runner.temp }}/checkpoint-evidence/*/measurements.jsonl
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: cli-reviewed-frozen-request-blocks-package
-          path: |
-            ${{ runner.temp }}/candidate/*.tgz
-            ${{ runner.temp }}/candidate/SHA256SUMS
-          if-no-files-found: ignore
-          retention-days: 14
