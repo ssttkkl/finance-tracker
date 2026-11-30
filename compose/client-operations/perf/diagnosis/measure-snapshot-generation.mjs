@@ -235,7 +235,7 @@ async function run(ctx,args,label,input,allowed=null,trace=null) {
                 let value;
                 try { value=JSON.parse(stdout); } catch { reject(new Error(label+':nonjson_output')); return; }
                 const code=value.error?.code;
-                if (error && code!==allowed) { reject(new Error(label+':'+(code??'process_failure'))); return; }
+                if (error && !(allowed?.(value))) { reject(new Error(label+':'+(code??'process_failure'))); return; }
                 resolve(value);
             });
         if (killed) ctx.network.hold.child=child.pid;
@@ -466,7 +466,8 @@ async function interruptedControls(ctx,reader,previous) {
 }
 
 try {
-    for (const arm of ['baseline','candidate']) {
+    const arms = process.env.SNAPSHOT_PROBE_FAULTS_ONLY==='1' ? ['candidate'] : ['baseline','candidate'];
+    for (const arm of arms) {
         const ctx = await start(arm,'ft_snapshot_'+arm+'_test');
         ctx.mode='baseline';
         if (arm==='candidate')

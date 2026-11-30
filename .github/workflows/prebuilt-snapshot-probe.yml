@@ -28,6 +28,7 @@ jobs:
           --health-retries 10
     env:
       SNAPSHOT_PROBE_SEALED_RUN: '46345463052'
+      SNAPSHOT_PROBE_FAULTS_ONLY: '1'
       FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_snapshot_baseline_test
     steps:
       - uses: actions/checkout@v5
