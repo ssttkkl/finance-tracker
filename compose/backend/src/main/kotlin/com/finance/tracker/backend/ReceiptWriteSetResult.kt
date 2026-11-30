@@ -1,10 +1,29 @@
 package com.finance.tracker.backend
 
+import com.finance.tracker.business.contracts.CashImportReceiptSection
+import com.finance.tracker.business.contracts.CashWriteSetIdentityDto
 import com.finance.tracker.business.contracts.CashWriteSetResultDto
+import com.finance.tracker.business.contracts.CashWriteSetTransactionResultDto
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 
-internal fun receiptWriteSetResult(value: Any?, code: String = "mutation_summary_invalid"): JsonObject {
+internal fun receiptWriteSetResult(value: Any?, code: String = "mutation_summary_invalid"): JsonObject =
+    Json.encodeToJsonElement(CashWriteSetResultDto.serializer(), decodeReceiptWriteSetResult(value, code)).jsonObject
+
+internal fun receiptWriteSetPageRows(value: JsonObject, section: CashImportReceiptSection): Sequence<JsonElement> {
+    val decoded = decodeReceiptWriteSetResult(value, "mutation_receipt_invalid")
+    return when (section) {
+        CashImportReceiptSection.TRANSACTIONS -> decoded.transactions.asSequence().map {
+            Json.encodeToJsonElement(CashWriteSetTransactionResultDto.serializer(), it)
+        }
+        CashImportReceiptSection.SOURCE_BINDINGS -> decoded.sourceBindings.asSequence().map {
+            Json.encodeToJsonElement(CashWriteSetIdentityDto.serializer(), it)
+        }
+        else -> error("Unsupported receipt section: ${section.wireName}")
+    }
+}
+
+private fun decodeReceiptWriteSetResult(value: Any?, code: String): CashWriteSetResultDto {
     fun invalid(): Nothing = throw IllegalArgumentException(code)
     val result = value as? JsonObject ?: invalid()
     var bytes = 0L
@@ -55,7 +74,6 @@ internal fun receiptWriteSetResult(value: Any?, code: String = "mutation_summary
         }
     }
     count(result, 0)
-    val decoded = try { Json.decodeFromJsonElement(CashWriteSetResultDto.serializer(), result) }
+    return try { Json.decodeFromJsonElement(CashWriteSetResultDto.serializer(), result) }
     catch (_: SerializationException) { invalid() }
-    return Json.encodeToJsonElement(CashWriteSetResultDto.serializer(), decoded).jsonObject
 }

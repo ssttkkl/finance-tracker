@@ -73,23 +73,27 @@ class ReceiptReadService(private val database: Database,private val now: ()->Ins
                             if (!validReceiptPendingCount(authority["pending_item_count"]?.jsonPrimitive?.intOrNull, count))
                                 throw IllegalArgumentException("mutation_receipt_invalid")
                         }
-                        listOf(buildJsonObject {
+                        sequenceOf(buildJsonObject {
                             put("receipt", authority)
                             put("has_pending_transaction_ids", stored.pendingCount != null)
                         })
                     }
                     CashImportReceiptSection.PENDING_TRANSACTION_IDS ->
-                        receiptPendingTransactions(stored.items, "mutation_receipt_invalid")
+                        receiptPendingTransactions(stored.items, "mutation_receipt_invalid").asSequence()
                     else -> {
                         val arrays = buildJsonObject {
                             for (field in CashImportReceiptSection.entries.drop(1).dropLast(1)) {
                                 put(field.wireName, JsonArray(if (field == section) stored.items else emptyList()))
                             }
                         }
-                        receiptWriteSetResult(arrays, "mutation_receipt_invalid").getValue(section.wireName).jsonArray
+                        val rowEncoding = section == CashImportReceiptSection.TRANSACTIONS ||
+                            section == CashImportReceiptSection.SOURCE_BINDINGS
+                        if (!database.sqlite && rowEncoding)
+                            receiptWriteSetPageRows(arrays, section)
+                        else receiptWriteSetResult(arrays, "mutation_receipt_invalid").getValue(section.wireName).jsonArray.asSequence()
                     }
                 }
-                boundedReadPageChunk(window.position, sectionNames, stored.count, items.asSequence(),
+                boundedReadPageChunk(window.position, sectionNames, stored.count, items,
                     window.targetBytes, window.rows)
             }
             val (receipt, version) = checkNotNull(identity)
