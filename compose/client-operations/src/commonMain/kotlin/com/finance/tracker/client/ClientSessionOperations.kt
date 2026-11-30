@@ -118,12 +118,15 @@ class ClientLedgerDeltaBasis(
     val generation: String,
     val ledgerSeq: String,
     val epoch: String,
+    val stamp: String,
 )
 
 interface ClientLedgerDeltaStore {
     val ledgerDeltaEnabled: Boolean
+    fun ledgerDeltaCacheStamp(binding: ClientStoredSession, workspace: String): String?
     suspend fun authenticatedDeltaBasis(binding: ClientStoredSession, workspace: String): ClientLedgerDeltaBasis?
-    suspend fun saveDeltaBasis(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger, epoch: String): Boolean
+    suspend fun saveDeltaBasis(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger,
+        epoch: String, expectedStamp: String?): Boolean
     suspend fun applyLedgerDelta(binding: ClientStoredSession, workspace: String, basis: ClientLedgerDeltaBasis,
         delta: LedgerChangesDto?): Boolean
 }
@@ -181,7 +184,8 @@ private class LedgerReadScope(
 private sealed interface LedgerReadPlan {
     data object Derived : LedgerReadPlan
     data class Cached(val ledger: ClientStoredLedger) : LedgerReadPlan
-    data class Refresh(val generation: String?, val minimumSeq: Long, val proof: LedgerChangeVersionDto?) : LedgerReadPlan
+    data class Refresh(val generation: String?, val minimumSeq: Long, val proof: LedgerChangeVersionDto?,
+        val expectedStamp: String?) : LedgerReadPlan
 }
 
 class ClientSessionOperations(
@@ -828,7 +832,7 @@ class ClientSessionOperations(
                 }
                 if (targetSeq != baseSeq || remote.epoch != null && !compatible) {
                     val minimum = if (remote.epoch != null && !compatible) targetSeq else maxOf(baseSeq, targetSeq)
-                    fetchAndSaveWithDeltaProof(binding, workspace, basis.generation, minimum, remote)
+                    fetchAndSaveWithDeltaProof(binding, workspace, basis.generation, minimum, remote, basis.stamp)
                     requireCurrent(binding)
                     return pending(ClientImportWorkspace(binding, workspace, false))
                 }
@@ -839,7 +843,7 @@ class ClientSessionOperations(
                 LedgerReadPlan.Derived -> return checkNotNull(derived).second(false)
                 is LedgerReadPlan.Cached -> plan.ledger
                 is LedgerReadPlan.Refresh ->
-                    fetchAndSaveWithDeltaProof(binding, workspace, plan.generation, plan.minimumSeq, plan.proof)
+                    fetchAndSaveWithDeltaProof(binding, workspace, plan.generation, plan.minimumSeq, plan.proof, plan.expectedStamp)
             }
             requireCurrent(binding)
             ClientLedgerRead(ledger, offline = false, binding)
@@ -862,19 +866,25 @@ class ClientSessionOperations(
 
     private suspend fun planLedgerRead(binding: ClientStoredSession, workspace: String, derived: ClientLedgerCacheVersion?,
         authenticateCachedVersion: Boolean): LedgerReadPlan {
-        val indexed = derived ?: if (authenticateCachedVersion)
-            store.authenticatedLedgerVersion(binding, workspace) else null
+        val deltaStore = (store as? ClientLedgerDeltaStore)?.takeIf { it.ledgerDeltaEnabled && binding.supportsCompatibleReadPages }
+        val expectedStamp = deltaStore?.ledgerDeltaCacheStamp(binding, workspace)
+        val basis = deltaStore?.authenticatedDeltaBasis(binding, workspace)
+        val indexed = derived ?: basis?.let { ClientLedgerCacheVersion(it.generation, it.ledgerSeq) }
+            ?: if (authenticateCachedVersion) store.authenticatedLedgerVersion(binding, workspace) else null
         val state = if (indexed == null) store.ledgerState(binding, workspace) else null
         val generation = indexed?.generation ?: state?.generation
         val cachedSeq = indexed?.ledgerSeq ?: state?.ledger?.snapshot?.ledgerSeq
         val suffix = "?workspace_id=${encodeComponent(workspace)}"
-        val proof = if (binding.supportsCompatibleReadPages && (store as? ClientLedgerDeltaStore)?.ledgerDeltaEnabled == true)
-            readLedgerDeltaVersion(binding, workspace) else null
+        val proof = if (deltaStore != null) readLedgerDeltaVersion(binding, workspace) else null
         val remoteSeq = proof?.ledgerSeq ?: ledgerRequest<LedgerVersionDto>("/api/v1/ledger/version$suffix", binding, workspace).ledgerSeq
         requireCurrent(binding)
         val seq = revision(remoteSeq)
-        if (cachedSeq != remoteSeq)
-            return LedgerReadPlan.Refresh(generation, maxOf(seq, cachedSeq?.let(::revision) ?: 0L), proof)
+        val changedEpoch = basis != null && proof?.epoch != basis.epoch
+        val confirmedNewEpoch = changedEpoch && proof?.epoch != null
+        if (cachedSeq != remoteSeq || changedEpoch) {
+            val minimum = if (confirmedNewEpoch) seq else maxOf(seq, cachedSeq?.let(::revision) ?: 0L)
+            return LedgerReadPlan.Refresh(generation, minimum, proof, expectedStamp)
+        }
         if (derived != null) return LedgerReadPlan.Derived
         val matching = store.ledgerState(binding, workspace)
         if (matching.generation != generation ||
@@ -908,17 +918,17 @@ class ClientSessionOperations(
     }
 
     private suspend fun fetchAndSaveWithDeltaProof(binding: ClientStoredSession, workspace: String, generation: String?,
-        minimumSeq: Long, proof: LedgerChangeVersionDto?): ClientStoredLedger =
+        minimumSeq: Long, proof: LedgerChangeVersionDto?, expectedStamp: String?): ClientStoredLedger =
         fetchAndSaveLedger(binding, workspace, generation, minimumSeq, directRows = true,
+            beforeSave = { received ->
+                if (proof?.epoch != null && (received.snapshot.ledgerSeq != proof.ledgerSeq || readLedgerDeltaVersion(binding, workspace) != proof))
+                    throw ClientOperationFailure("read_snapshot_changed")
+            },
             publish = { session, expected, ledger ->
                 val deltaStore = store as? ClientLedgerDeltaStore
                 val epoch = proof?.epoch
-                val stable = if (deltaStore != null && epoch != null && proof.ledgerSeq == ledger.snapshot.ledgerSeq) {
-                    try { readLedgerDeltaVersion(session, workspace) == proof }
-                    catch (_: ClientNetworkUnavailable) { requireCurrent(session); false }
-                } else false
-                if (stable && epoch != null && deltaStore != null) {
-                    deltaStore.saveDeltaBasis(session, expected, ledger, epoch)
+                if (epoch != null && deltaStore != null) {
+                    deltaStore.saveDeltaBasis(session, expected, ledger, epoch, expectedStamp)
                 } else {
                     (store as? ClientAccountDirectorySnapshotStore)?.saveValidatedLedger(session, expected, ledger)
                         ?: store.saveLedger(session, expected, ledger)

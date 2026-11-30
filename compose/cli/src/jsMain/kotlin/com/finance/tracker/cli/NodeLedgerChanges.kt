@@ -71,45 +71,26 @@ private inline fun <reified T : Any> mergeLedgerSection(
 ): List<T> {
     val old = try { Json.decodeFromString<List<T>>(oldText) }
     catch (failure: SerializationException) { throw ClientOperationFailure("local_state_unreadable", cause = failure) }
-    val current = old.associateBy { key(it) }
-    if (current.size != old.size || current.keys.any { !validLedgerKey(it, numeric) })
-        throw ClientOperationFailure("local_state_unreadable")
-    val touched = mutableSetOf<String>()
-    for (id in patch.deleted) if (!validLedgerKey(id, numeric) || !touched.add(id)) throw ClientOperationFailure("protocol_error")
-    val replacements = patch.rows.map { row ->
-        val value = try { ledgerChangeJson.decodeFromJsonElement<T>(row.value) }
-        catch (failure: SerializationException) { throw ClientOperationFailure("protocol_error", cause = failure) }
-        val id = key(value)
-        if (!validLedgerKey(id, numeric) || !touched.add(id)) throw ClientOperationFailure("protocol_error")
-        row.position to value
-    }
-    val unchanged = old.asSequence().filter { key(it) !in touched }.iterator()
-    val finalSize = old.size - touched.count(current::containsKey) + replacements.size
-    val result = MutableList<T?>(finalSize) { null }
-    for ((position, value) in replacements) {
-        if (position !in result.indices || result[position] != null) throw ClientOperationFailure("protocol_error")
-        result[position] = value
-    }
-    return result.map { value -> value ?: unchanged.next() }.also { check(!unchanged.hasNext()) }
+    return mergeVerifiedLedgerRows(old, patch, numeric, key)
 }
 
 internal inline fun <reified T : Any> mergeVerifiedLedgerRows(old: List<T>, patch: LedgerSectionChangesDto, numeric: Boolean,
     crossinline key: (T) -> String): List<T> {
-    val prepared = validateLedgerPatch<T>(old.map(key), patch, numeric, key)
+    val current = old.associateBy { key(it) }
+    val prepared = validateLedgerPatch<T>(old.size, current.keys, patch, numeric, key)
     val unchanged = old.asSequence().filter { key(it) !in prepared.touched }.iterator()
-    val replacements = prepared.replacements.toMap()
-    return List(prepared.finalSize) { position -> replacements[position] ?: unchanged.next() }
-        .also { check(!unchanged.hasNext()) }
+    val result = MutableList<T?>(prepared.finalSize) { null }
+    for ((position, value) in prepared.replacements) result[position] = value
+    return result.map { value -> value ?: unchanged.next() }.also { check(!unchanged.hasNext()) }
 }
 
 internal class ValidatedLedgerPatch<T>(
     val touched: Set<String>, val replacements: List<Pair<Int, T>>, val finalSize: Int,
 )
 
-internal inline fun <reified T : Any> validateLedgerPatch(oldKeys: List<String>, patch: LedgerSectionChangesDto, numeric: Boolean,
-    crossinline key: (T) -> String): ValidatedLedgerPatch<T> {
-    val current = oldKeys.toHashSet()
-    if (current.size != oldKeys.size || current.any { !validLedgerKey(it, numeric) })
+internal inline fun <reified T : Any> validateLedgerPatch(oldCount: Int, current: Set<String>, patch: LedgerSectionChangesDto,
+    numeric: Boolean, crossinline key: (T) -> String): ValidatedLedgerPatch<T> {
+    if (current.size != oldCount || current.any { !validLedgerKey(it, numeric) })
         throw ClientOperationFailure("local_state_unreadable")
     val touched = mutableSetOf<String>()
     for (id in patch.deleted) if (!validLedgerKey(id, numeric) || !touched.add(id)) throw ClientOperationFailure("protocol_error")
@@ -120,7 +101,7 @@ internal inline fun <reified T : Any> validateLedgerPatch(oldKeys: List<String>,
         if (!validLedgerKey(id, numeric) || !touched.add(id)) throw ClientOperationFailure("protocol_error")
         row.position to value
     }
-    val finalSize = oldKeys.size - touched.count(current::contains) + replacements.size
+    val finalSize = oldCount - touched.count(current::contains) + replacements.size
     val positions = mutableSetOf<Int>()
     if (replacements.any { (position, _) -> position !in 0 until finalSize || !positions.add(position) })
         throw ClientOperationFailure("protocol_error")
@@ -140,15 +121,16 @@ internal fun verifyPendingLedgerChanges(keys: Map<String, List<String>>, delta: 
     if (keys.keys != ledgerDeltaSections) throw ClientOperationFailure("local_state_unreadable")
     for ((section, patch) in ledgerPendingSections(delta)) {
         val ids = keys.getValue(section)
+        val unique = ids.toHashSet()
         when (section) {
             LedgerSnapshotSection.CASH_TRANSACTIONS.wireName ->
-                validateLedgerPatch<LedgerCashTransactionFactDto>(ids, patch, true) { it.id }
+                validateLedgerPatch<LedgerCashTransactionFactDto>(ids.size, unique, patch, true) { it.id }
             LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS.wireName ->
-                validateLedgerPatch<LedgerCashComponentFactDto>(ids, patch, true) { it.id }
+                validateLedgerPatch<LedgerCashComponentFactDto>(ids.size, unique, patch, true) { it.id }
             LedgerSnapshotSection.CASH_ENTRIES.wireName ->
-                validateLedgerPatch<LedgerCashEntryFactDto>(ids, patch, false) { it.id }
+                validateLedgerPatch<LedgerCashEntryFactDto>(ids.size, unique, patch, false) { it.id }
             LedgerSnapshotSection.CASH_ENTRY_MEMBERS.wireName ->
-                validateLedgerPatch<LedgerCashEntryMemberFactDto>(ids, patch, true) { it.transactionId }
+                validateLedgerPatch<LedgerCashEntryMemberFactDto>(ids.size, unique, patch, true) { it.transactionId }
         }
     }
 }

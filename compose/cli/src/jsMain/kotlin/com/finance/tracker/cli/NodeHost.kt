@@ -531,21 +531,22 @@ private class NodeSessionStore(
         } catch (_: ClientOperationFailure) { null }
     }
 
+    override fun ledgerDeltaCacheStamp(binding: ClientStoredSession, workspace: String): String? =
+        readLocalState { ledgerStamp(slot(binding, workspace)) }
+
     override suspend fun authenticatedDeltaBasis(binding: ClientStoredSession, workspace: String): ClientLedgerDeltaBasis? {
         val slot = slot(binding, workspace)
         val manifest = ledgerManifest(slot, workspace) ?: return null
         val epoch = manifest.epoch as String? ?: return null
         if (manifest.rules != CASH_RULES_VERSION || (manifest.format != 2 && manifest.format != 5)) return null
-        if (manifest.format == 2 && pendingIndex(slot, ledgerStamp(slot)) == null) return null
+        val stamp = readLocalState { ledgerStamp(slot) } ?: return null
+        if (manifest.format == 2 && pendingIndex(slot, stamp) == null) return null
         readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
-        return ClientLedgerDeltaBasis(manifest.generation as String, manifest.ledgerSeq as String, epoch)
+        return ClientLedgerDeltaBasis(manifest.generation as String, manifest.ledgerSeq as String, epoch, stamp)
     }
 
     override suspend fun saveDeltaBasis(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger,
-        epoch: String): Boolean {
-        val slot = slot(binding, ledger.snapshot.workspaceId)
-        return publishCashLedger(binding, generation, ledger, epoch, readLocalState { ledgerStamp(slot) })
-    }
+        epoch: String, expectedStamp: String?): Boolean = publishCashLedger(binding, generation, ledger, epoch, expectedStamp)
 
     override suspend fun applyLedgerDelta(binding: ClientStoredSession, workspace: String, basis: ClientLedgerDeltaBasis,
         delta: LedgerChangesDto?): Boolean {
@@ -553,9 +554,10 @@ private class NodeSessionStore(
         val manifest = ledgerManifest(slot, workspace) ?: throw ClientOperationFailure("read_snapshot_changed")
         if (manifest.generation != basis.generation || manifest.ledgerSeq != basis.ledgerSeq || manifest.epoch != basis.epoch)
             throw ClientOperationFailure("read_snapshot_changed")
+        val stamp = readLocalState { ledgerStamp(slot) }
+        if (stamp != basis.stamp) throw ClientOperationFailure("read_snapshot_changed")
         if (delta == null) return true
         if (manifest.format != 2 || delta.rulesVersion != CASH_RULES_VERSION) return false
-        val stamp = readLocalState { ledgerStamp(slot) }
         val index = pendingIndex(slot, stamp) ?: return false
         traceCashPhase("pending_overlay_validate_start")
         verifyPendingLedgerChanges(index.orderedKeys, delta)
