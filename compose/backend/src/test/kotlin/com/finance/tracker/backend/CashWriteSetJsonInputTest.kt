@@ -194,6 +194,28 @@ class CashWriteSetJsonInputTest {
         }
     }
 
+    @Test fun frozenByteRangesReuseScratchAcrossWideAndShortRows() {
+        val wide = """{"open":"${"x".repeat(256 * 1024 - 15)}😀"}"""
+        assertEquals(256 * 1024, wide.encodeToByteArray().size)
+        val rows = listOf("""{"early":"😀","amount":-0.0100}""", wide, """{"x":"短"}""","""{}""")
+        val raw = frozenEmpty().replace("\"transactions\":[]", "\"transactions\":[${rows.joinToString(",")}]")
+            .encodeToByteArray()
+        val expected = CashImportProtocol.writeSetInputComplete(raw)
+        val candidate = assertNotNull(cashWriteSetByteRanges(raw))
+        assertEquals(expected.requestDigest, candidate.requestDigest)
+        assertContentEquals(raw, candidate.openUtf8().readBytes())
+        assertEquals("2", candidate.baseLedgerSeq)
+        assertEquals("cash-rules-v1", candidate.rulesVersion)
+
+        val malformed = raw.copyOf()
+        val secondEmojiStart = malformed.indexOfLast { it == 0xF0.toByte() }
+        malformed[secondEmojiStart + 3] = 0x20
+        assertNull(cashWriteSetByteRanges(malformed))
+        val expectedFailure = assertFailsWith<CashImportProtocolError> { CashImportProtocol.writeSetInputComplete(malformed) }
+        val actualFailure = assertFailsWith<CashImportProtocolError> { CashImportProtocol.writeSetInput(malformed) }
+        assertEquals(expectedFailure.message, actualFailure.message)
+    }
+
     @Test fun frozenByteRangesDeclineSpeculationAndKeepAbsoluteDepth() {
         val plain = frozenEmpty()
         fun input(row: String) = plain.replace("\"transactions\":[]", "\"transactions\":[" + row + "]")

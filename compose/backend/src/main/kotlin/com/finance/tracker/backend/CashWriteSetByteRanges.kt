@@ -1,6 +1,7 @@
 package com.finance.tracker.backend
 
 import java.nio.ByteBuffer
+import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
@@ -22,8 +23,27 @@ internal fun cashWriteSetByteRanges(bytes: ByteArray): CashImportWriteSetUpload?
         val layout = scan.layout()
         val decoder = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
-        fun value(start: Int, end: Int, depth: Int) =
-            exactCashWriteSetJson(decoder.decode(ByteBuffer.wrap(bytes, start, end - start)), depth)
+        var scratch: CharBuffer? = null
+        fun value(start: Int, end: Int, depth: Int): kotlinx.serialization.json.JsonElement {
+            val length = end - start
+            val previous = scratch
+            val characters = if (previous != null && length <= previous.capacity()) {
+                previous
+            } else {
+                if (length > maximumRowBytes) throw ByteRangeMismatch
+                // UTF-8 produces at most one UTF-16 unit per input byte.
+                val capacity = maxOf(length, (previous?.capacity() ?: 0) * 2).coerceAtMost(maximumRowBytes)
+                CharBuffer.allocate(capacity).also { scratch = it }
+            }
+            characters.clear()
+            decoder.reset()
+            val decoded = decoder.decode(ByteBuffer.wrap(bytes, start, length), characters, true)
+            if (!decoded.isUnderflow) decoded.throwException()
+            val flushed = decoder.flush(characters)
+            if (!flushed.isUnderflow) flushed.throwException()
+            characters.flip()
+            return exactCashWriteSetJson(characters, depth)
+        }
 
         val base = value(layout.base.start, layout.base.end, 1) as? JsonPrimitive ?: return null
         val rules = value(layout.rules.start, layout.rules.end, 1) as? JsonPrimitive ?: return null
