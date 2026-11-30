@@ -57,7 +57,7 @@ jobs:
       - name: Verify the sealed reference and controller
         run: |
           set -euo pipefail
-          node --test compose/client-operations/perf/{large-measure,request-observation,maximum-http-gate}.test.mjs
+          node --test compose/client-operations/perf/{large-measure,service-residency,request-observation,maximum-http-gate}.test.mjs
           if ! command -v psql >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends postgresql-client
@@ -65,13 +65,19 @@ jobs:
           cd "$RUNNER_TEMP/sealed"
           sha256sum --check SHA256SUMS
           tar -xzf backend.tar.gz
-      - name: Build only the candidate Kotlin JS CLI
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-reviewed-frozen-request-blocks-package
+          run-id: '46365915502'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+      - name: Verify the previously built candidate
         run: |
           set -euo pipefail
-          (cd compose && ./gradlew :cli:stageNpm --no-configuration-cache && ./gradlew --stop)
-          node --test compose/cli/test/{storage,offline,frozen-request-blocks}.test.cjs
-          mkdir -p "$RUNNER_TEMP/candidate"
-          npm pack --pack-destination "$RUNNER_TEMP/candidate" ./compose/cli/build/npm
+          git diff --exit-code 5388539c -- compose ':!compose/client-operations/perf'
+          candidate=("$RUNNER_TEMP/candidate"/*.tgz)
+          test "${#candidate[@]}" -eq 1
+          echo "26b58314e0968cb4bf8f4bfd11c32aac0a86da068039553e1d12684ece3b1bf1  ${candidate[0]}" | sha256sum --check
       - name: Compare the reviewed write set and first confirmation
         run: |
           set -euo pipefail
