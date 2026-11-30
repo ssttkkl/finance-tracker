@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { Agent, get } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -18,7 +18,7 @@ test('the command timer normalizes GNU KiB and BSD byte measurements', () => {
     assert.throws(() => parsePeakRss('100\n200\n', 'linux'), /missing peak RSS/);
 });
 
-test('phase reads only a single direct Node descendant of GNU time', t => {
+test('phase reads at most one validated Node descendant under GNU time', t => {
     const proc = mkdtempSync(join(tmpdir(), 'ft-timed-node-'));
     t.after(() => rmSync(proc, { recursive: true, force: true }));
     const timer = join(proc, '18', 'task', '18');
@@ -27,11 +27,12 @@ test('phase reads only a single direct Node descendant of GNU time', t => {
     mkdirSync(child);
     const children = join(timer, 'children');
     const status = join(child, 'status');
+    writeFileSync(join(proc, '18', 'status'), 'Name:\ttime\n');
 
     assert.equal(sampleTimedNodeMemory(18, proc), null);
     writeFileSync(children, '19 ');
     assert.equal(sampleTimedNodeMemory(18, proc), null);
-    writeFileSync(status, 'Name:\tnode\nPPid:\t18\nVmRSS:\t 1200 kB\nVmHWM:\t 1800 kB\n');
+    writeFileSync(status, 'Name:\tnode-MainThread\nPPid:\t18\nVmRSS:\t 1200 kB\nVmHWM:\t 1800 kB\n');
     assert.deepEqual(sampleTimedNodeMemory(18, proc), { pid: 19, rssBytes: 1_228_800, peakRssBytes: 1_843_200 });
     writeFileSync(status, 'Name:\tnode\nPPid:\t18\nVmHWM:\t 1800 kB\n');
     assert.deepEqual(sampleTimedNodeMemory(18, proc), { pid: 19, rssBytes: null, peakRssBytes: 1_843_200 });
@@ -40,6 +41,17 @@ test('phase reads only a single direct Node descendant of GNU time', t => {
     writeFileSync(status, 'Name:\tnode\nPPid:\t17\n');
     assert.equal(sampleTimedNodeMemory(18, proc), null);
     writeFileSync(children, '19 20');
+    assert.equal(sampleTimedNodeMemory(18, proc), null);
+
+    writeFileSync(children, '19');
+    writeFileSync(status, 'Name:\tft\nPPid:\t18\n');
+    mkdirSync(join(child, 'task', '19'), { recursive: true });
+    writeFileSync(join(child, 'task', '19', 'children'), '20');
+    mkdirSync(join(proc, '20'));
+    writeFileSync(join(proc, '20', 'status'), 'Name:\tother\nPPid:\t19\nVmRSS:\t70 kB\nVmHWM:\t80 kB\n');
+    symlinkSync('/usr/bin/node', join(proc, '20', 'exe'));
+    assert.deepEqual(sampleTimedNodeMemory(18, proc), { pid: 20, rssBytes: 71680, peakRssBytes: 81920 });
+    writeFileSync(join(proc, '18', 'status'), 'Name:\tother\n');
     assert.equal(sampleTimedNodeMemory(18, proc), null);
 });
 

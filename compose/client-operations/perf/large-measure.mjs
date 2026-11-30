@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, openSync, readFileSync, writeSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, existsSync, openSync, readFileSync, readlinkSync, writeSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { StringDecoder } from 'node:string_decoder';
 import { sampleHostProcesses, samplePressure } from './large-telemetry.mjs';
@@ -49,17 +49,41 @@ function seconds(value) {
 
 export function sampleTimedNodeMemory(timerPid, procRoot = '/proc') {
     if (!Number.isSafeInteger(timerPid) || timerPid < 1) return null;
-    try {
-        const children = readFileSync(join(procRoot, String(timerPid), 'task', String(timerPid), 'children'), 'utf8').trim();
+    const statusOf = pid => readFileSync(join(procRoot, String(pid), 'status'), 'utf8');
+    const nameOf = status => /^Name:[ \t]+(\S+)[ \t]*$/m.exec(status)?.[1];
+    function executable(pid) {
+        try {
+            return basename(readlinkSync(join(procRoot, String(pid), 'exe')));
+        } catch {
+            return null;
+        }
+    }
+    function onlyChild(parent) {
+        const children = readFileSync(join(procRoot, String(parent), 'task', String(parent), 'children'), 'utf8').trim();
         if (!/^[1-9]\d*$/.test(children)) return null;
-        const status = readFileSync(join(procRoot, children, 'status'), 'utf8');
-        if (!/^Name:[ \t]+node[ \t]*$/m.test(status) ||
-            Number(/^PPid:[ \t]+(\d+)[ \t]*$/m.exec(status)?.[1]) !== timerPid) return null;
+        const pid = Number(children);
+        if (!Number.isSafeInteger(pid)) return null;
+        const status = statusOf(pid);
+        return Number(/^PPid:[ \t]+(\d+)[ \t]*$/m.exec(status)?.[1]) === parent ? { pid, status } : null;
+    }
+    function isNode(child) {
+        return ['node', 'node-MainThread'].includes(nameOf(child.status)) || executable(child.pid) === 'node';
+    }
+    try {
+        if (executable(timerPid) !== 'time' && nameOf(statusOf(timerPid)) !== 'time') return null;
+        let child = onlyChild(timerPid);
+        if (child === null) return null;
+        if (!isNode(child)) {
+            const wrappers = ['sh', 'dash', 'bash', 'env', 'ft', 'ft.cjs'];
+            if (!wrappers.includes(nameOf(child.status)) && !wrappers.includes(executable(child.pid))) return null;
+            child = onlyChild(child.pid);
+            if (child === null || !isNode(child)) return null;
+        }
         const bytes = name => {
-            const value = Number(new RegExp(`^${name}:[ \\t]+(\\d+)[ \\t]+kB[ \\t]*$`, 'm').exec(status)?.[1]) * 1024;
+            const value = Number(new RegExp(`^${name}:[ \\t]+(\\d+)[ \\t]+kB[ \\t]*$`, 'm').exec(child.status)?.[1]) * 1024;
             return Number.isSafeInteger(value) ? value : null;
         };
-        return { pid: Number(children), rssBytes: bytes('VmRSS'), peakRssBytes: bytes('VmHWM') };
+        return { pid: child.pid, rssBytes: bytes('VmRSS'), peakRssBytes: bytes('VmHWM') };
     } catch {
         return null;
     }
