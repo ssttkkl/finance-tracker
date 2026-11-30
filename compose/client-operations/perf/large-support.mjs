@@ -23,6 +23,11 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         const route = importRequestRoute(incoming.method, path);
         const page = readPageCoordinates(route, url);
         const flow = requestFlow();
+        if (flow?.interruptReceiptDetails && route === 'receiptPage') {
+            flow.interruptReceiptDetails();
+            outgoing.writeHead(503, { 'content-type': 'application/json' }).end('{"error":{"code":"synthetic_detail_interruption"}}');
+            return;
+        }
         if (observePayload && route === 'submit') observePayloadShape(incoming, route, observePayload);
         let tracker;
         let window;
