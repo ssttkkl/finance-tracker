@@ -548,7 +548,7 @@ private class NodeSessionStore(private val database: dynamic, private val origin
             readLocalState { database.resumeLedgerReadWaitingForLock().unsafeCast<Promise<Unit>>().await() }
         }
         val staging = receivedResult.getOrElse { failure ->
-            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            if (failure is kotlin.coroutines.cancellation.CancellationException) throw failure
             when (failure.asDynamic().status as Int?) {
                 404 -> {
                     traceCashPhase("ledger_probe_unavailable")
