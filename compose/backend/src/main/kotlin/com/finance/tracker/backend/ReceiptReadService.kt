@@ -94,7 +94,7 @@ class ReceiptReadService(private val database: Database,private val now: ()->Ins
             }
             val (receipt, version) = checkNotNull(identity)
             val header = CashImportReceiptReadPage(page.workspace, receipt, version, chunks.first().headerChunk())
-            encoding.encode(encodedReadPageBytes(header, chunks), CASH_IMPORT_RECEIPT_PAGE_MAX_BYTES,
+            encoding.encodePage(header, chunks, CASH_IMPORT_RECEIPT_PAGE_MAX_BYTES,
                 page.chunkPositions(chunks))
         }
 

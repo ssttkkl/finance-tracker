@@ -132,7 +132,7 @@ internal class LedgerReadService(private val database: Database, now: () -> Inst
                 repository.categoryDirectoryRevision(), chunks.first().headerChunk())
             Triple(current, header, chunks)
         }
-        val bytes = encoding.encode(encodedReadPageBytes(header, chunks), LEDGER_SNAPSHOT_PAGE_MAX_BYTES, page.chunkPositions(chunks))
+        val bytes = encoding.encodePage(header, chunks, LEDGER_SNAPSHOT_PAGE_MAX_BYTES, page.chunkPositions(chunks))
         afterRead()
         same(principal, reads.currentContext(token))
         return bytes
