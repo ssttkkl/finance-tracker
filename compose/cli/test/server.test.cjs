@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { spawn, execFile, execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { createServer } = require('node:http');
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, truncateSync, rmSync } = require('node:fs');
+const { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, truncateSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { once } = require('node:events');
@@ -56,12 +56,17 @@ for (const database of backends) test(`the installed CLI resumes the original ca
     let damageAccountReceipt = false;
     let rejectReceiptLookup = false;
     let rejectResultRows = false;
+    let disconnected = false;
     let oversizedImportReply;
     const oversizedImportAttempts = [];
     const proxy = createServer(async (req, res) => {
         try {
             requestedPaths.push(new URL(req.url, origin).pathname);
             const body = Buffer.concat(await Array.fromAsync(req));
+            if (disconnected) {
+                req.socket.destroy();
+                return;
+            }
             if (oversizedImportReply && req.method === 'POST' && req.url.startsWith('/api/v1/cash-import/write-set?')) {
                 oversizedImportAttempts.push(req.headers['idempotency-key']);
                 res.writeHead(413, { 'Content-Type': 'application/json' }).end(JSON.stringify(oversizedImportReply));
@@ -184,7 +189,9 @@ for (const database of backends) test(`the installed CLI resumes the original ca
             assert.equal(output.status, 0, JSON.stringify(output));
             return output.value;
         };
-        await ok(['auth', 'register', '--email', `synthetic-${randomUUID()}@example.test`, '--password-stdin'], 'synthetic password both sides');
+        const email = `synthetic-${randomUUID()}@example.test`;
+        const password = 'synthetic password both sides';
+        await ok(['auth', 'register', '--email', email, '--password-stdin'], password);
         const workspace = (await ok(['workspace', 'create', '--name', 'Receipt integration'])).active_workspace_id;
         const account = (await ok(['account', 'create', '--name', 'Synthetic wallet', '--type', 'cash', '--currency', 'CNY'])).account;
         damageAccountReceipt = true;
@@ -245,12 +252,64 @@ for (const database of backends) test(`the installed CLI resumes the original ca
         assert.equal(alreadyCommitted.receipt.receipt_id, alreadyCommitted.receipt_id);
         assert.ok(requestedPaths.slice(cancelStart).includes('/api/v1/cash-import/write-set/receipt/pages'));
         assert.ok(!requestedPaths.slice(cancelStart).some((path) => path.startsWith('/api/v1/ledger/')));
+        const localDb = join(env.FT_CLI_STATE_DIR, 'client.sqlite');
+        const parentSuffix = `.import.${prepared.batch_id}`;
+        const journalSuffix = parentSuffix + '.file.committed-receipt';
+        const checkpointRows = (file = localDb) => {
+            const database = new DatabaseSync(file, { readOnly: true });
+            try {
+                const read = database.prepare(
+                    'SELECT slot, wrapped_key, payload FROM client_state WHERE substr(slot, -length(?)) = ?');
+                return [parentSuffix, journalSuffix].map(suffix => read.get(suffix, suffix));
+            } finally {
+                database.close();
+            }
+        };
+        const changeCiphertext = slot => {
+            const database = new DatabaseSync(localDb);
+            try {
+                const { payload } = database.prepare('SELECT payload FROM client_state WHERE slot = ?').get(slot);
+                payload[12] ^= 1;
+                database.prepare('UPDATE client_state SET payload = ? WHERE slot = ?').run(payload, slot);
+            } finally {
+                database.close();
+            }
+        };
+        const [frozen, previousJournal] = checkpointRows();
+        assert.ok(frozen);
+        assert.equal(previousJournal, undefined);
         const resumeStart = requestedPaths.length;
         rejectResultRows = true;
         const provisional = await ok(['import', 'resume', prepared.batch_id]);
         assert.equal(provisional.receipt.receipt_id, alreadyCommitted.receipt_id);
         assert.equal(provisional.items_complete, false);
         assert.ok(!Object.hasOwn(provisional, 'page'));
+        const coldResumeStart = requestedPaths.length;
+        const checkpointed = checkpointRows();
+        assert.deepEqual(checkpointed[0], frozen, 'saving the receipt must preserve the encrypted frozen request');
+        assert.ok(checkpointed[1], 'the committed receipt must survive a new process');
+        disconnected = true;
+        try {
+            for (const command of ['result', 'resume']) {
+                const offline = await ok(['import', command, prepared.batch_id]);
+                assert.deepEqual(offline, provisional);
+            }
+            for (const { slot } of checkpointed) {
+                changeCiphertext(slot);
+                try {
+                    const damaged = await run(['import', 'resume', prepared.batch_id]);
+                    assert.deepEqual(damaged.value, { error: { code: 'local_state_unreadable' } });
+                } finally {
+                    changeCiphertext(slot);
+                }
+            }
+        } finally {
+            disconnected = false;
+        }
+        const newSessionState = mkdtempSync(join(dir, 'receipt-new-session-'));
+        copyFileSync(localDb, join(newSessionState, 'client.sqlite'));
+        await ok(['auth', 'login', '--email', email, '--password-stdin'], password, { FT_CLI_STATE_DIR: newSessionState });
+        assert.deepEqual(checkpointRows(join(newSessionState, 'client.sqlite')), [undefined, undefined]);
         const archivePrefix = `.import.${prepared.batch_id}.file.archive-output-v1`;
         const interruptedArchive = join(dir, 'interrupt-archive.mjs');
         writeFileSync(interruptedArchive, `
@@ -266,7 +325,6 @@ for (const database of backends) test(`the installed CLI resumes the original ca
         await assert.rejects(run(['import', 'resume', prepared.batch_id], '', {
             NODE_OPTIONS: `--import=${pathToFileURL(interruptedArchive)}`,
         }), error => error.signal === 'SIGKILL');
-        const localDb = join(env.FT_CLI_STATE_DIR, 'client.sqlite');
         const derivedSlots = () => {
             const database = new DatabaseSync(localDb);
             try {
@@ -277,15 +335,20 @@ for (const database of backends) test(`the installed CLI resumes the original ca
             }
         };
         assert.deepEqual(derivedSlots(), [], 'interrupted local archive must roll back every derived row');
+        assert.deepEqual(checkpointRows(), checkpointed, 'interrupted archive must keep the original frozen batch and receipt');
         const resumedOutput = await run(['import', 'resume', prepared.batch_id]);
         assert.equal(resumedOutput.status, 0);
         const recovered = resumedOutput.value;
+        assert.equal(checkpointRows()[1], undefined, 'complete archive consumes the receipt checkpoint');
         const slots = derivedSlots();
         assert.ok(slots.some(slot => slot.endsWith(archivePrefix)));
         assert.ok(slots.some(slot => slot.endsWith('.receipt.0')));
         assert.ok(slots.some(slot => slot.endsWith('.row.0')));
         const resumePaths = requestedPaths.slice(resumeStart);
-        assert.ok(resumePaths.filter(path => path === '/api/v1/cash-import/write-set/receipt/pages').length >= 10);
+        const receiptPages = '/api/v1/cash-import/write-set/receipt/pages';
+        assert.ok(requestedPaths.slice(resumeStart, coldResumeStart).filter(path => path === receiptPages).length >= 10);
+        assert.ok(!requestedPaths.slice(coldResumeStart).includes(receiptPages),
+            'a committed checkpoint must continue without looking up the receipt again');
         assert.ok(!resumePaths.some(path => path.startsWith('/api/v1/ledger/')));
         assert.ok(!resumePaths.includes('/api/v1/cash-import/write-set/receipt'));
         assert.equal(recovered.receipt.receipt_id, alreadyCommitted.receipt_id);
@@ -295,16 +358,6 @@ for (const database of backends) test(`the installed CLI resumes the original ca
         assert.deepEqual(reopened, recovered);
         assert.equal(openedOutput.stdout, resumedOutput.stdout);
 
-        const changeCiphertext = slot => {
-            const database = new DatabaseSync(localDb);
-            try {
-                const { payload } = database.prepare('SELECT payload FROM client_state WHERE slot = ?').get(slot);
-                payload[12] ^= 1;
-                database.prepare('UPDATE client_state SET payload = ? WHERE slot = ?').run(payload, slot);
-            } finally {
-                database.close();
-            }
-        };
         const resultSlot = slots.find(slot => slot.endsWith('.receipt.0'));
         const parentSlot = slots.find(slot => slot.endsWith(archivePrefix)).replace('.file.archive-output-v1', '');
         for (const slot of [resultSlot, parentSlot]) {
