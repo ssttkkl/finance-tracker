@@ -4,14 +4,20 @@ import com.finance.tracker.business.contracts.*
 import kotlinx.serialization.json.*
 
 /** Validate effective choices, without selecting automatic values again after storage IDs have been allocated. */
-fun prepareCashImportWriteSetCommonChoices(changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases()): List<List<CashRelationWriteGroupDto>> {
-    validateCashImportWriteSetScope(changes, facts, aliases)
+fun prepareCashImportWriteSetCommonChoices(changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases()): List<List<CashRelationWriteGroupDto>> =
+    prepareCashImportWriteSetCommonChoices(changes, facts, aliases, financialValidation = null)
+
+internal fun prepareCashImportWriteSetCommonChoices(
+    changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases,
+    financialValidation: CashWriteSetFinancialValidation?,
+): List<List<CashRelationWriteGroupDto>> {
+    validateCashImportWriteSetScope(changes, facts, aliases, financialValidation)
     val normalized = normalizeCashWriteSetEntryValues(changes)
-    val batches = prepareCashImportWriteSetRelationBatches(normalized, facts, aliases)
+    val batches = prepareCashImportWriteSetRelationBatches(normalized, facts, aliases, financialValidation)
     val relations = normalized.relations.associateBy { it.target.reference }
     fun accepted(group: CashRelationWriteGroupDto) = relations.getValue(group.relations.first()).state == "confirmed"
     if (batches.none { batch -> batch.any(::accepted) }) return batches
-    val graph = buildCashWriteSetConfirmedGraph(normalized, facts, aliases)
+    val graph = buildCashWriteSetConfirmedGraph(normalized, facts, aliases, financialValidation)
     val references = facts.cashTransactions.associate { it.id to (ExistingCashWriteReferenceDto(it.id) as CashWriteReferenceDto) }.toMutableMap()
     for (row in normalized.transactions) references[graph.parents.text(row.target.reference)] = aliases.transaction(row.target.reference)
     val requiredByProjection = graph.projections.filter { it.memberIds.size > 1 }.map { projection ->

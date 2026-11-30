@@ -11,15 +11,27 @@ fun buildLocalCashImportWriteSet(source: LedgerSnapshotDto, files: List<ParsedIm
 internal fun buildLocalCashImportWriteSet(source: LedgerSnapshotDto, files: List<ParsedImportFile>, prepared: PreparedCashSourcePlan,
     plan: JsonObject, rowChoices: JsonArray, relationChoices: JsonArray, trustedFrozenPlan: Boolean): CashWriteSetDto =
     buildLocalCashImportEntryWrites(source, plan, buildLocalCashImportRelationWrites(source, plan,
-        buildLocalCashImportSourceWrites(source, files, prepared, plan, rowChoices, trustedFrozenPlan), relationChoices))
+        buildLocalCashImportSourceWrites(source, files, prepared, plan, rowChoices, trustedFrozenPlan), relationChoices),
+        reuseFinancialNormalization = trustedFrozenPlan)
 
 /** Complete the same write set with affected entry results, using private copies of the original ledger state. */
 fun buildLocalCashImportEntryWrites(source: LedgerSnapshotDto, plan: JsonObject, changes: CashWriteSetDto): CashWriteSetDto =
-    LocalEntryWrites(source.facts, plan, changes).build()
+    buildLocalCashImportEntryWrites(source, plan, changes, reuseFinancialNormalization = false)
 
-private class LocalEntryWrites(private val facts: LedgerFactsDto, private val plan: JsonObject, changes: CashWriteSetDto) {
+internal fun buildLocalCashImportEntryWrites(
+    source: LedgerSnapshotDto, plan: JsonObject, changes: CashWriteSetDto, reuseFinancialNormalization: Boolean,
+): CashWriteSetDto = LocalEntryWrites(source.facts, plan, changes, reuseFinancialNormalization).build()
+
+private class LocalEntryWrites(
+    private val facts: LedgerFactsDto, private val plan: JsonObject, changes: CashWriteSetDto,
+    reuseFinancialNormalization: Boolean,
+) {
+    private val aliases = CashWriteSetSourceAliases()
+    private val financialValidation = if (reuseFinancialNormalization) CashWriteSetFinancialValidation() else null
     private fun version(id: String, revision: String) = CashWriteVersionedReferenceDto(ExistingCashWriteReferenceDto(id), revision)
-    private val prepared = prepareCashImportWriteSetEntryEdits(changes.copy(entryDependencies = facts.cashEntries.map { version(it.id, it.revision) }), facts)
+    private val prepared = prepareCashImportWriteSetEntryEdits(
+        changes.copy(entryDependencies = facts.cashEntries.map { version(it.id, it.revision) }), facts, aliases, financialValidation,
+    )
     private val ids = WriteGraphIds(prepared.transactions.map { it.target.reference })
     private fun id(ref: CashWriteReferenceDto) = CashImportPreviewInteger.parse(ids.text(ref))
     private fun stored(id: String) = CashImportPreviewInteger.parse(id)
@@ -31,7 +43,7 @@ private class LocalEntryWrites(private val facts: LedgerFactsDto, private val pl
     private val finalEdits = plan.getValue("entry_edits").jsonArray.map { it.jsonObject }
     private val topology = prepareCashWriteSetEntryTopology(prepared, facts, additionalParents = finalEdits.flatMap {
         it.getValue("target").jsonObject.getValue("parent_ids").jsonArray.map { parent -> reference(parent.jsonPrimitive.content) }
-    }.toSet())
+    }.toSet(), financialValidation = financialValidation)
     private val members = facts.cashEntryMembers.associateTo(linkedMapOf()) {
         val key = stored(it.transactionId)
         key to CashEntryMember(key, it.entryId, it.standaloneValues.jsonObject, flags(it.standaloneManualFields))
@@ -73,7 +85,7 @@ private class LocalEntryWrites(private val facts: LedgerFactsDto, private val pl
             }
         }
         val relations = prepared.relations.associateBy { it.target.reference }
-        for (batch in prepareCashImportWriteSetCommonChoices(prepared, facts)) for (group in batch) {
+        for (batch in prepareCashImportWriteSetCommonChoices(prepared, facts, aliases, financialValidation)) for (group in batch) {
             val choices = group.relations.map(relations::getValue)
             if (choices.first().state != "confirmed") continue
             val parents = choices.flatMap { listOfNotNull(it.primaryTransaction.reference, it.secondaryTransaction?.reference) }.distinct()
@@ -104,7 +116,7 @@ private class LocalEntryWrites(private val facts: LedgerFactsDto, private val pl
                 } }, edited[index].orEmpty().sortedWith(::pythonStringOrder))
         }
         return prepared.copy(entries = results, entryDependencies = topology.affected.map { version(it.id, it.revision) }).also {
-            validateCashImportWriteSetEntryTopology(it, facts)
+            validateCashImportWriteSetEntryTopology(it, facts, aliases, financialValidation)
         }
     }
 
