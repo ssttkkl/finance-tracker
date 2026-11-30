@@ -3,11 +3,25 @@ package com.finance.tracker.business.domain
 import kotlinx.serialization.json.*
 
 /** Independent read-only views of a frozen calculation; lifecycle metadata must come from its actual owner. */
-class LocalCashImportPlanReader(plan: JsonObject, stored: Boolean, private val monthly: (List<*>, String) -> Map<String, Any?>) {
+class LocalCashImportPlanReader private constructor(
+    plan: JsonObject,
+    stored: Boolean,
+    private val borrowOperations: Boolean,
+    private val monthly: (List<*>, String) -> Map<String, Any?>,
+) {
+    constructor(plan: JsonObject, stored: Boolean, monthly: (List<*>, String) -> Map<String, Any?>) :
+        this(plan, stored, false, monthly)
+
     constructor(plan: JsonObject, monthly: (List<*>, String) -> Map<String, Any?>) : this(plan, false, monthly)
+
+    companion object {
+        fun ownedReview(plan: JsonObject, monthly: (List<*>, String) -> Map<String, Any?>): LocalCashImportPlanReader =
+            LocalCashImportPlanReader(plan, true, true, monthly)
+    }
     @Suppress("UNCHECKED_CAST")
-    private val plan = if (stored) plan.mapValues { (_, value) ->
+    private val plan = if (stored) plan.mapValues { (key, value) ->
         when {
+            borrowOperations && key == "operations" -> ownedDisplayValue(value)
             value is JsonObject && value.isStoredReviewMap() -> {
                 val values = value
                 val keys = values.keys.toList()
@@ -55,7 +69,9 @@ class LocalCashImportPlanReader(plan: JsonObject, stored: Boolean, private val m
             val rendered = wire(rules.publicItem(item)).jsonObject
             val id = rendered.getValue("preview_item_id").jsonPrimitive.content
             val detail = details[id]?.let {
-                wire(rules.publicDetail(rules.resolveDetail(plan, it, operations)) + ("preview_item_id" to id)).jsonObject
+                val resolved = if (borrowOperations) rules.resolveBorrowedDetail(plan, it, operations)
+                    else rules.resolveDetail(plan, it, operations)
+                wire(rules.publicDetail(resolved, copyValues = !borrowOperations) + ("preview_item_id" to id)).jsonObject
             }
             visit(rendered, detail)
         }
@@ -73,11 +89,7 @@ class LocalCashImportPlanReader(plan: JsonObject, stored: Boolean, private val m
         JsonNull -> null
         is JsonObject -> value.mapValues { (_, item) -> decode(item) }
         is JsonArray -> value.map(::decode)
-        is JsonPrimitive -> when {
-            value.isString -> value.content
-            value.booleanOrNull != null -> value.boolean
-            else -> value
-        }
+        is JsonPrimitive -> displayScalar(value)
     }
 
     private fun wire(value: Any?): JsonElement = when (value) {
@@ -115,4 +127,38 @@ private fun localVirtualComponent(value: Any?): Boolean {
     }
     if (digits.length > 4300) throw IllegalArgumentException("Exceeds the limit (4300 digits) for integer string conversion: value has ${digits.length} digits; use sys.set_int_max_str_digits() to increase the limit")
     return CashImportPreviewInteger.parse(digits) >= planViewVirtualComponentStart
+}
+
+private fun displayScalar(value: JsonPrimitive): Any = when {
+    value.isString -> value.content
+    value.booleanOrNull != null -> value.boolean
+    else -> value
+}
+
+private fun ownedDisplayValue(value: JsonElement): Any? = when (value) {
+    JsonNull -> null
+    is JsonObject -> object : AbstractMap<String, Any?>() {
+        override val size get() = value.size
+        override fun containsKey(key: String) = key in value
+        override fun get(key: String) = value[key]?.let(::ownedDisplayValue)
+        override val entries: Set<Map.Entry<String, Any?>>
+            get() = object : AbstractSet<Map.Entry<String, Any?>>() {
+                override val size get() = value.size
+
+                override fun iterator(): Iterator<Map.Entry<String, Any?>> = value.entries.asSequence().map { raw ->
+                    object : Map.Entry<String, Any?> {
+                        override val key: String get() = raw.key
+                        override val value: Any? get() = ownedDisplayValue(raw.value)
+                        override fun equals(other: Any?): Boolean =
+                            other is Map.Entry<*, *> && key == other.key && this.value == other.value
+                        override fun hashCode(): Int = key.hashCode() xor (this.value?.hashCode() ?: 0)
+                    }
+                }.iterator()
+            }
+    }
+    is JsonArray -> object : AbstractList<Any?>() {
+        override val size get() = value.size
+        override fun get(index: Int) = ownedDisplayValue(value[index])
+    }
+    is JsonPrimitive -> displayScalar(value)
 }

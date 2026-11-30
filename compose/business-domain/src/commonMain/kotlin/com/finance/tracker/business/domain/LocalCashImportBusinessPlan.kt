@@ -56,16 +56,22 @@ private fun calculateImportPlan(
     progress: (CashImportPlanningStage) -> Unit, now: () -> Instant,
     workspace: CashImportReviewWorkspace? = null,
 ): CalculatedImportPlan {
-    val (plan, sources) = localCashImportBusinessPlan(files, source, input, previous, recordIds, requireActive, progress, now)
+    val (plan, sources, operations) = localCashImportBusinessPlan(files, source, input, previous, recordIds, requireActive, progress, now)
     progress(CashImportPlanningStage.BUILD_WRITE_SET)
     val empty = JsonArray(emptyList())
-    val frozen = freezeLocalCashImportPreviewPlan(plan, workspace)
+    val owner = workspace?.let { OwnedReviewOperations(operations) }
+    val frozen = freezeLocalCashImportPreviewPlan(plan, workspace, owner)
+    if (owner != null) plan["operations"] = owner.history
     val changes = buildLocalCashImportWriteSet(source, files, sources, frozen,
         (input["row_choices"] ?: empty).jsonArray, (input["relation_choices"] ?: empty).jsonArray, trustedFrozenPlan = true)
     return CalculatedImportPlan(plan, frozen, changes)
 }
 
-private data class LocalPreparedImportPlan(val plan: MutableMap<String, Any?>, val sources: PreparedCashSourcePlan)
+private data class LocalPreparedImportPlan(
+    val plan: MutableMap<String, Any?>,
+    val sources: PreparedCashSourcePlan,
+    val operations: MutableList<MutableMap<String, Any?>>,
+)
 
 private fun localCashImportBusinessPlan(files: List<ParsedImportFile>, source: LedgerSnapshotDto, input: JsonObject,
     previous: Map<String, Any?>?, recordIds: Map<String, String>, requireActive: () -> Unit,
@@ -97,5 +103,5 @@ private fun localCashImportBusinessPlan(files: List<ParsedImportFile>, source: L
         source, preview, seeds, prepared.accounts, requireActive)
     val plan = completeLocalCashImportPreviewPlan(source, prepared, preview, proposals, files, choices, previous, operations.candidateSets)
     requireActive()
-    return LocalPreparedImportPlan(plan, operations.source)
+    return LocalPreparedImportPlan(plan, operations.source, operations.operations)
 }

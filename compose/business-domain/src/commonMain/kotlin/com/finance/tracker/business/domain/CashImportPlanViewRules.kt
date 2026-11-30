@@ -200,7 +200,15 @@ open class CashImportPlanViewRules<I : Comparable<I>>(
     }
 
     open fun resolveDetail(plan: Map<String, Any?>, value: Any?,
-        operations: Map<String, Map<String, Any?>> = operationIndex(plan), copyValues: Boolean = true): Map<String, Any?> {
+        operations: Map<String, Map<String, Any?>> = operationIndex(plan), copyValues: Boolean = true): Map<String, Any?> =
+        resolveDetail(plan, value, operations, copyValues, preserveMissingComponents = copyValues)
+
+    internal fun resolveBorrowedDetail(plan: Map<String, Any?>, value: Any?,
+        operations: Map<String, Map<String, Any?>>): Map<String, Any?> =
+        resolveDetail(plan, value, operations, copyValues = false, preserveMissingComponents = true)
+
+    private fun resolveDetail(plan: Map<String, Any?>, value: Any?,
+        operations: Map<String, Map<String, Any?>>, copyValues: Boolean, preserveMissingComponents: Boolean): Map<String, Any?> {
         val result = if (copyValues) deep(value) as? Map<*, *> ?: throw CashImportPlanError("plan_build_failed")
         else (value as? Map<*, *> ?: throw CashImportPlanError("plan_build_failed")).toMutableMap()
         @Suppress("UNCHECKED_CAST") val output = result as MutableMap<String, Any?>
@@ -241,7 +249,7 @@ open class CashImportPlanViewRules<I : Comparable<I>>(
                     val identifier = part["component_id"]
                     if (virtualComponent(identifier)) part.remove("component_id")
                 }
-                if (!copyValues || "components" in mapped) mapped["components"] = if (copyValues) parts.map { it.toMap() } else parts
+                if (!preserveMissingComponents || "components" in mapped) mapped["components"] = if (copyValues) parts.map { it.toMap() } else parts
                 member["fields"] = mapped
             }
             if (!copyValues || role in output) output[role] = copied

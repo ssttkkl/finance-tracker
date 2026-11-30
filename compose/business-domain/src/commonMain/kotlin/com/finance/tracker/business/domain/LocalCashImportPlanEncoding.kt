@@ -6,7 +6,11 @@ import kotlin.time.Instant
 /** Freeze a completed, exclusively computed plan without changing its values or raw JSON number kinds. */
 fun freezeLocalCashImportPreviewPlan(value: Map<String, Any?>): JsonObject = freezeLocalCashImportPreviewPlan(value, null)
 
-internal fun freezeLocalCashImportPreviewPlan(value: Map<String, Any?>, workspace: CashImportReviewWorkspace?): JsonObject {
+internal fun freezeLocalCashImportPreviewPlan(
+    value: Map<String, Any?>,
+    workspace: CashImportReviewWorkspace?,
+    ownedOperations: OwnedReviewOperations? = null,
+): JsonObject {
     fun count(value: Any?, nullable: Boolean = false): Any? {
         if ((value == null || value == JsonNull) && nullable) return null
         val exact = localCashIntegerText(value)
@@ -32,9 +36,13 @@ internal fun freezeLocalCashImportPreviewPlan(value: Map<String, Any?>, workspac
         }
         is List<*> -> {
             val itemPath = path + "[]"
-            val stored = workspace != null && path.size == 1 && path.single() in storedReviewArrays
-            JsonArray(if (stored) checkNotNull(workspace).storeList(value.asSequence().map { encode(it, itemPath) })
-                else buildList(value.size) { for (item in value) add(encode(item, itemPath)) })
+            if (ownedOperations != null && ownedOperations.owns(value)) {
+                JsonArray(ownedOperations.freeze { encode(it, itemPath) })
+            } else {
+                val stored = workspace != null && path.size == 1 && path.single() in storedReviewArrays
+                JsonArray(if (stored) checkNotNull(workspace).storeList(value.asSequence().map { encode(it, itemPath) })
+                    else buildList(value.size) { for (item in value) add(encode(item, itemPath)) })
+            }
         }
         is Map<*, *> -> {
             if (workspace != null && path.size == 1 && path.single() in storedReviewObjects) {
@@ -62,3 +70,27 @@ internal fun freezeLocalCashImportPreviewPlan(value: Map<String, Any?>, workspac
 
 internal val storedReviewArrays = setOf("items", "monthly_source", "processing_details", "row_decisions")
 internal val storedReviewObjects = setOf("item_details", "detail_values")
+
+internal class OwnedReviewOperations(private val live: MutableList<MutableMap<String, Any?>>) {
+    private val retained = ArrayList<Map<String, Any?>>(live.size)
+    private var freezingStarted = false
+    val history: List<Map<String, Any?>> get() = retained
+
+    fun owns(value: List<*>): Boolean = value === live
+
+    fun freeze(encode: (Map<String, Any?>) -> JsonElement): List<JsonElement> {
+        check(!freezingStarted)
+        freezingStarted = true
+        val consumed = linkedMapOf<String, Any?>()
+        return buildList(live.size) {
+            for (index in live.indices) {
+                val operation = live[index]
+                add(encode(operation))
+                val values = operation["values"] as? Map<*, *>
+                retained += mapOf("occurrence_key" to operation["occurrence_key"], "transaction_id" to operation["transaction_id"],
+                    "values" to if (values == null) operation["values"] else mapOf("record_id" to values["record_id"]))
+                live[index] = consumed
+            }
+        }
+    }
+}

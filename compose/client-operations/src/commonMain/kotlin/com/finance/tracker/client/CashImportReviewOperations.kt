@@ -116,11 +116,13 @@ fun freezeCashImportChoices(input: JsonObject): JsonObject {
 fun cashImportPlanReader(plan: JsonObject, calendar: CashLedgerCalendar): LocalCashImportPlanReader =
     cashImportPlanReader(plan, calendar, false)
 
-private fun cashImportPlanReader(plan: JsonObject, calendar: CashLedgerCalendar, stored: Boolean): LocalCashImportPlanReader =
-    LocalCashImportPlanReader(plan, stored) { rows, zone ->
+private fun cashImportPlanReader(plan: JsonObject, calendar: CashLedgerCalendar, stored: Boolean): LocalCashImportPlanReader {
+    val monthly: (List<*>, String) -> Map<String, Any?> = { rows, zone ->
         calendar.validateImportZone(zone)
         summarizeLocalCashImportMonths(rows) { text -> calendar.monthAt(parsePythonCashTimestamp(text, allowNaive = true), zone) }
     }
+    return if (stored) LocalCashImportPlanReader.ownedReview(plan, monthly) else LocalCashImportPlanReader(plan, monthly)
+}
 
 class CashImportReviewView private constructor(
     private val reader: LocalCashImportPlanReader?, private val stored: StoredReviewDisplay?,
