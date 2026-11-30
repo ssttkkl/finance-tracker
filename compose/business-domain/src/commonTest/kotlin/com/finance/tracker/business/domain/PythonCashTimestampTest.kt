@@ -87,6 +87,30 @@ class PythonCashTimestampTest {
     }
 
     @Test
+    fun dateBoundsPreserveEachCallersRangeAndTheExtendedFallback() {
+        val firstBankDay = timestampCalendarDay(-1, 1, 1)
+        val firstCandidateDay = timestampCalendarDay(0, 1, 1)
+        val lastCandidateDay = timestampCalendarDay(10000, 12, 31)
+        assertEquals("-0002-12-31", formatCashWorkbookDay(firstBankDay - 1))
+        assertEquals("-0001-01-01", formatBankCoverageDay(firstBankDay))
+        assertFailsWith<IllegalArgumentException> { formatBankCoverageDay(firstBankDay - 1) }
+        assertFailsWith<IllegalArgumentException> { formatCashCandidateDay(firstCandidateDay - 1) }
+        assertEquals("0000-02-29", formatCashCandidateDay(timestampCalendarDay(0, 2, 29)))
+        assertEquals("+10000-12-31", formatBankCoverageDay(lastCandidateDay))
+        assertFailsWith<IllegalArgumentException> { formatCashCandidateDay(lastCandidateDay + 1) }
+        assertFailsWith<IllegalArgumentException> { formatBankCoverageDay(lastCandidateDay + 1) }
+        assertEquals("+10001-01-01", formatCashWorkbookDay(lastCandidateDay + 1))
+
+        val firstPython = timestampCalendarDay(1, 1, 1) * 86400
+        val lastPython = timestampCalendarDay(10000, 1, 1) * 86400 - 1
+        assertEquals("0001-01-01T00:00:00+00:00", formatPythonCashTimestamp(Instant.fromEpochSeconds(firstPython)))
+        assertEquals("9999-12-31T23:59:59.999999+00:00",
+            formatPythonCashTimestamp(Instant.fromEpochSeconds(lastPython, 999_999_999)))
+        assertFailsWith<IllegalArgumentException> { formatPythonCashTimestamp(Instant.fromEpochSeconds(firstPython - 1)) }
+        assertFailsWith<IllegalArgumentException> { formatPythonCashTimestamp(Instant.fromEpochSeconds(lastPython + 1)) }
+    }
+
+    @Test
     fun separatedSurrogatesCannotBecomeAnAstralSeparator() {
         val text = "2026-08-04😀12:00Z"
         assertFailsWith<IllegalArgumentException> { parsePythonCashTimestamp(text, separateSurrogates = setOf(10, 11)) }

@@ -121,25 +121,44 @@ private fun timestampClock(text: String, local: Boolean): Pair<Long, Int> {
 
 /** UTC text used by stable source and relation keys, with fixed six-digit nonzero microseconds. */
 fun formatPythonCashTimestamp(value: Instant): String {
-    val date=timestampDateText(value.epochSeconds.floorDiv(86400L),1,10000)
+    val date=timestampDateText(value.epochSeconds.floorDiv(86400L), pythonDateBounds)
     val second=value.epochSeconds.mod(86400L)
     val micro=value.nanosecondsOfSecond/1000
     return date+"T"+(second/3600).toString().padStart(2,'0')+":"+(second/60%60).toString().padStart(2,'0')+":"+(second%60).toString().padStart(2,'0')+
         (if(micro==0) "" else "."+micro.toString().padStart(6,'0'))+"+00:00"
 }
 
-internal fun formatCashCandidateDay(day:Long):String=timestampDateText(day,0,10001)
+private class TimestampDateBounds(firstYear: Int, afterLastYear: Int) {
+    val first = timestampYearStart(firstYear)
+    val endExclusive = timestampYearStart(afterLastYear)
+}
 
-internal fun formatBankCoverageDay(day: Long): String = timestampDateText(day, -1, 10001)
+private val pythonDateBounds = TimestampDateBounds(1, 10000)
+private val candidateDateBounds = TimestampDateBounds(0, 10001)
+private val bankDateBounds = TimestampDateBounds(-1, 10001)
+private val workbookDateBounds = TimestampDateBounds(-10_000_000, 10_000_000)
+
+internal fun formatCashCandidateDay(day: Long): String = timestampDateText(day, candidateDateBounds)
+
+internal fun formatBankCoverageDay(day: Long): String = timestampDateText(day, bankDateBounds)
 
 // Raw workbook serials retain the original Java numeric narrowing, even outside business timestamp years.
-internal fun formatCashWorkbookDay(day: Long): String = timestampDateText(day, -10_000_000, 10_000_000)
+internal fun formatCashWorkbookDay(day: Long): String = timestampDateText(day, workbookDateBounds)
 
-private fun timestampDateText(day: Long, firstYear: Int, afterLastYear: Int): String {
-    require(day >= timestampYearStart(firstYear) && day < timestampYearStart(afterLastYear))
-    val ordinal = day + daysBeforeEpoch
-    val cycles = ordinal.floorDiv(146097L).toInt()
-    var remaining = ordinal.mod(146097L).toInt()
+private fun timestampDateText(day: Long, bounds: TimestampDateBounds): String {
+    require(day >= bounds.first && day < bounds.endExclusive)
+    val cycles: Int
+    var remaining: Int
+    // Within the bank date bounds, the Gregorian ordinal is in -731..3652424.
+    if (day >= bankDateBounds.first && day < bankDateBounds.endExclusive) {
+        val ordinal = day.toInt() + daysBeforeEpoch.toInt()
+        cycles = ordinal.floorDiv(146097)
+        remaining = ordinal.mod(146097)
+    } else {
+        val ordinal = day + daysBeforeEpoch
+        cycles = ordinal.floorDiv(146097L).toInt()
+        remaining = ordinal.mod(146097L).toInt()
+    }
     // The last year in the 400-year cycle is a leap year.
     val centuries = minOf(remaining / 36524, 3)
     remaining -= centuries * 36524
