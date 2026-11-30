@@ -276,7 +276,23 @@ private fun wealthPayment(description: String, method: String): String = when {
     else -> method
 }
 
-private fun platformExplanation(sourceType: String, cells: Map<*, *>, amount: CashAmount?): Map<String, Any?> {
+internal class AlipayCounterpartyEvidence {
+    private var counterparty: String? = null
+    private var description: String? = null
+    private var enriched: String? = null
+
+    fun record(counterparty: String, description: String, enriched: String) {
+        this.counterparty = counterparty
+        this.description = description
+        this.enriched = enriched
+    }
+
+    fun descriptionFor(counterparty: String, description: String): String? =
+        enriched.takeIf { this.counterparty == counterparty && this.description == description }
+}
+
+private fun platformExplanation(sourceType: String, cells: Map<*, *>, amount: CashAmount?,
+    alipayEvidence: AlipayCounterpartyEvidence?): Map<String, Any?> {
     val fields = checkNotNull(cashPlatformSourceFields(sourceType))
     if (sourceType == "wechat") {
         val status = cells.sourceText("当前状态")
@@ -291,7 +307,9 @@ private fun platformExplanation(sourceType: String, cells: Map<*, *>, amount: Ca
     val status = cells.sourceText("交易状态")
     val direction = cells.sourceText("收/支")
     val counterparty = cells.sourceText("交易对方")
-    val description = normalizeSourceCounterparty(counterparty, cells.sourceText("商品说明").ifEmpty { counterparty }.sourceTake(80)).second
+    val rawDescription = cells.sourceText("商品说明").ifEmpty { counterparty }.sourceTake(80)
+    val description = alipayEvidence?.descriptionFor(counterparty, rawDescription)
+        ?: normalizeSourceCounterparty(counterparty, rawDescription).second
     val method = cells.sourceText("收/付款方式").let { if (amount == null) it else wealthPayment(description, it) }
     val refund = when {
         status == "退款成功" -> "alipay_status"
@@ -396,7 +414,11 @@ private fun icbcExplanation(sourceType: String, cells: Map<*, *>, amount: CashAm
 }
 
 fun prepareCashSourceEffects(values: Map<String, Any?>, patch: Map<String, Any?>, sourceType: String,
-    sourceExplanation: Any?, protectedFields: Set<String> = emptySet()): CashSourceEffects {
+    sourceExplanation: Any?, protectedFields: Set<String> = emptySet()): CashSourceEffects =
+    prepareCashSourceEffects(values, patch, sourceType, sourceExplanation, protectedFields, alipayEvidence = null)
+
+internal fun prepareCashSourceEffects(values: Map<String, Any?>, patch: Map<String, Any?>, sourceType: String,
+    sourceExplanation: Any?, protectedFields: Set<String> = emptySet(), alipayEvidence: AlipayCounterpartyEvidence?): CashSourceEffects {
     val result = values.toMutableMap()
     val explanation = if ("source_payload" in patch || "amount" in patch) {
         if ("source_payload" in patch && "note" !in patch && "note" !in protectedFields) {
@@ -406,7 +428,7 @@ fun prepareCashSourceEffects(values: Map<String, Any?>, patch: Map<String, Any?>
         val cells = sourceCells(sourceType, result["source_payload"])
         val amount = result["amount"] as CashAmount?
         val evidence = when (sourceType) {
-            "wechat", "alipay" -> platformExplanation(sourceType, cells, amount)
+            "wechat", "alipay" -> platformExplanation(sourceType, cells, amount, alipayEvidence)
             "ccb_debit", "icbc_asia" -> bankExplanation(sourceType, cells, amount, identity)
             "icbc_credit", "icbc_debit" -> icbcExplanation(sourceType, cells, amount)
             else -> emptyMap()

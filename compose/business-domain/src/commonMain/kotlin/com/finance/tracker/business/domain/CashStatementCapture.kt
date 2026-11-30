@@ -93,7 +93,7 @@ fun streamPrepareCashStatement(fileRef: String, filename: String, mediaType: Str
 
     val header = try {
         if (raw.sourceType == "ccb_debit") localCashStatementRules.normalizeBankInto(raw, ::consume)
-        else localCashStatementRules.normalizePlatformInto(raw, consume = ::consume)
+        else localCashStatementRules.normalizePlatformInto(raw, reuseAlipayEvidence = true, consume = ::consume)
     } catch (_: CashCaptureFallback) {
         return null
     }

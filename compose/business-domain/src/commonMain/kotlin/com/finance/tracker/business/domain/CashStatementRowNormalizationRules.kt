@@ -48,7 +48,7 @@ class CashStatementRowNormalizationRules<A>(
     }
 
     internal fun normalizePlatformInto(document: CashStatementDocument, observeNativeRow: ((Int, Map<String, Any?>) -> Unit)? = null,
-        consume: (ParsedCashRow) -> Unit): ParsedCashDocument {
+        reuseAlipayEvidence: Boolean = false, consume: (ParsedCashRow) -> Unit): ParsedCashDocument {
         if (document.sourceType !in setOf("alipay", "wechat"))
             throw StatementDocumentFailure("statement_source_unsupported")
         var usable = true
@@ -63,7 +63,7 @@ class CashStatementRowNormalizationRules<A>(
                 try {
                     if (!CashSourceScope.isValidPlatformTransactionId(transactionId))
                         throw StatementDocumentFailure("statement_unreadable")
-                    normalizePlatformRow(document.sourceType, payload, row.position, observeNativeRow)
+                    normalizePlatformRow(document.sourceType, payload, row.position, observeNativeRow, reuseAlipayEvidence)
                 } catch (_: CashRecordRuleFailure) {
                     ParsedCashRow(row.position, null, providerId = transactionId, errorCode = "row_unreadable", disposition = "skipped")
                 } catch (_: IllegalArgumentException) {
@@ -83,7 +83,7 @@ class CashStatementRowNormalizationRules<A>(
     }
 
     private fun normalizePlatformRow(source: String, payload: Map<String, String>, position: Int,
-        observeNativeRow: ((Int, Map<String, Any?>) -> Unit)?): ParsedCashRow {
+        observeNativeRow: ((Int, Map<String, Any?>) -> Unit)?, reuseAlipayEvidence: Boolean): ParsedCashRow {
         val direction = text(payload["收/支"]).trimPython()
         val amountText = text(payload[if (source == "alipay") "金额" else "金额(元)"]).trimPython()
         val issues = mutableListOf<String>()
@@ -104,8 +104,9 @@ class CashStatementRowNormalizationRules<A>(
         if (source == "wechat" && direction !in setOf("支出", "收入", "/", "", "不计收支")) issues += "direction_unrecognized"
 
         var native: Map<String, Any?>? = null
+        val alipayEvidence = if (reuseAlipayEvidence && observeNativeRow == null && source == "alipay") AlipayCounterpartyEvidence() else null
         if ("amount_unreadable" !in issues && "direction_unrecognized" !in issues) {
-            native = if (source == "alipay") alipayNative(payload, position, amount!!)
+            native = if (source == "alipay") alipayNative(payload, position, amount!!, alipayEvidence)
             else wechatNative(payload, position, amount!!)
             native?.let { observeNativeRow?.invoke(position, nativeRowSnapshot(it)) }
             if (native == null) issues += "direction_unrecognized"
@@ -121,6 +122,7 @@ class CashStatementRowNormalizationRules<A>(
             patch = mapOf("source_payload" to payload, "amount" to cashAmount),
             sourceType = source,
             sourceExplanation = extractCashSourceExplanation(native),
+            alipayEvidence = alipayEvidence,
         ).explanation ?: emptyMap()
         val record = if (native != null) classify(source, native) else null
         val rawAccount = text(if (source == "alipay") payload["对方账号"] else "")
@@ -148,7 +150,8 @@ class CashStatementRowNormalizationRules<A>(
         return ParsedCashRow(position, fields, method, provider, issues, sourceExplanation = explanation)
     }
 
-    private fun alipayNative(payload: Map<String, String>, position: Int, initialAmount: Amount): Map<String, Any?>? {
+    private fun alipayNative(payload: Map<String, String>, position: Int, initialAmount: Amount,
+        evidence: AlipayCounterpartyEvidence?): Map<String, Any?>? {
         val direction = text(payload["收/支"]).trimPython()
         val txnType = text(payload["交易分类"]).trimPython()
         val paymentMethod = text(payload["收/付款方式"]).trimPython()
@@ -185,7 +188,9 @@ class CashStatementRowNormalizationRules<A>(
         if (alipayFailedRepay(status, direction, paymentMethod))
             return mapOf("_skipped" to true, "_skip_reason" to "failed_repay")
         if (amounts.sign(amount.value) != 0) category = if (amounts.sign(amount.value) < 0) "expense" else "income"
-        var (normalizedCounterparty, enrichedDescription) = normalizeSourceCounterparty(counterparty, description.takeCodePoints(80))
+        val sourceDescription = description.takeCodePoints(80)
+        val (normalizedCounterparty, enrichedDescription) = normalizeSourceCounterparty(counterparty, sourceDescription)
+        evidence?.record(counterparty, sourceDescription, enrichedDescription)
         val refundSignal = when {
             status == "退款成功" -> "alipay_status"
             txnType == "退款" && direction == "不计收支" -> "alipay_category_nocount"

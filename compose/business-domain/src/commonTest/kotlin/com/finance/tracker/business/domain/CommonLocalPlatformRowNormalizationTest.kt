@@ -85,6 +85,61 @@ class CommonLocalPlatformRowNormalizationTest {
         }
     }
 
+    @Test fun fusedAlipayEvidenceUsesTheCompleteEnrichedDescription() {
+        val refund = "😀".repeat(78) + "退款" + "尾"
+        val transfer = "转出到银行卡余额宝"
+        val funds = "字".repeat(80 - transfer.length) + transfer + "尾"
+        val rows = listOf(
+            RawCashRow(1, alipayPayload("1001", refund)),
+            RawCashRow(2, alipayPayload("1002", funds)),
+            RawCashRow(3, alipayPayload("1003", "")),
+            RawCashRow(4, alipayPayload("1004", "关闭").apply {
+                put("收/支", "收入")
+                put("交易状态", "交易关闭")
+                put("收/付款方式", "")
+            }),
+        )
+        val document = alipayDocument(rows)
+        val bytes = byteArrayOf(1, 2, 3)
+        val original = normalizeLocalCashStatement(document)
+        assertEquals("alipay_desc", original.rows[0].sourceExplanation["_refund_signal"])
+        assertEquals("余额宝", original.rows[1].paymentMethod)
+        assertEquals("unpaid_closed", original.rows[3].errorCode)
+        val capture = captureCashStatement("test", "alipay.csv", null, 5L, null, bytes, original)
+        val fused = assertNotNull(streamPrepareCashStatement("test", "alipay.csv", null, 5L, null, bytes, document))
+        val encoded = fused.pieces.joinToString("")
+        assertEquals(Json { encodeDefaults = true }.encodeToString(capture), encoded)
+        val decoded = decodeStoredCashImportFile(encoded).toParsedImportFile()
+        assertEquals(buildLocalCashImportContextFiles(listOf(decoded)).single(), fused.preparation.view.getOrThrow())
+        assertEquals(localCashFundingScan.groupsForPreparation(decoded).map { it.copy(rowRefs = emptyList()) to it.rowRefs.size },
+            fused.preparation.funding.getOrThrow())
+    }
+
+    @Test fun publicObserverCanChangeTheLaterAlipayEvidenceWithoutChangingItsNativeSnapshot() {
+        val cells = alipayPayload("1001", "原商品")
+        val document = alipayDocument(listOf(RawCashRow(1, cells)))
+        var observed = false
+        val result = localCashStatementRules.normalizePlatformDocument(document) { _, native ->
+            assertEquals("原商品", (native["_source_payload"] as Map<*, *>)["商品说明"])
+            assertFalse("_alipay_counterparty" in native)
+            cells["商品说明"] = "退款"
+            observed = true
+        }
+        assertTrue(observed)
+        assertEquals("alipay_desc", result.rows.single().sourceExplanation["_refund_signal"])
+    }
+
+    private fun alipayPayload(id: String, description: String) = linkedMapOf(
+        "交易时间" to "2026-01-02 10:00:00", "交易分类" to "交通出行", "交易对方" to "先骑后付",
+        "商品说明" to description, "收/支" to "支出", "金额" to "12.34",
+        "收/付款方式" to "余额", "交易状态" to "交易成功", "交易订单号" to id, "商家订单号" to "",
+    )
+
+    private fun alipayDocument(rows: List<RawCashRow>) = CashStatementDocument(
+        "alipay", "csv:0", "platform-document-v1", rows, null, null,
+        CashSourceCoverage(null, null, false, "", emptyMap(), "platform-coverage-v1"), null, rows.size,
+    )
+
     private fun documentFor(item: JsonObject, name: String): CashStatementDocument {
         val input = item["input"]?.takeIf { it != JsonNull }?.jsonObject
         val source = input?.getValue("source_type")?.jsonPrimitive?.content
