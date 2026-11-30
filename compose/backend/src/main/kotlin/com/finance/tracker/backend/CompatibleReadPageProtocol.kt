@@ -42,7 +42,7 @@ internal const val importReceiptReadPagePath = CASH_IMPORT_RECEIPT_PAGE_PATH
 internal const val readPageRowWindow = 1024
 internal const val snapshotReadPageTargetBytes = 4 * 1024 * 1024
 internal const val importReceiptReadPageTargetBytes = 768 * 1024
-private const val pageEnvelopeReserveBytes = 2048
+internal const val pageEnvelopeReserveBytes = 2048
 
 internal val compatibleReadPageJson = Json { encodeDefaults = true; explicitNulls = true }
 
@@ -218,26 +218,55 @@ internal fun boundedReadPageChunk(
     candidates: Sequence<JsonElement>,
     targetBytes: Int,
     rowWindow: Int = readPageRowWindow,
+): EncodedReadPageChunk = assembleReadPageChunk(position, sections, total, candidates, targetBytes, rowWindow,
+    serialize = { compatibleReadPageJson.encodeToString(ExactJsonElementSerializer, it) },
+    countUtf8 = { it.encodeToByteArray().size },
+    fragment = { it.toString().encodeToByteArray() },
+    isNull = { it == JsonNull })
+
+internal fun boundedReadPageChunk(
+    position: ReadPagePosition,
+    sections: List<String>,
+    total: Int,
+    candidates: CanonicalReceiptRows,
+    targetBytes: Int,
+    rowWindow: Int,
+): EncodedReadPageChunk = assembleReadPageChunk(position, sections, total, candidates.rows.asSequence(), targetBytes, rowWindow,
+    serialize = { it }, countUtf8 = String::length, fragment = { it.encodeToByteArray() }, isNull = { false })
+
+@OptIn(ExperimentalSerializationApi::class)
+private inline fun <T> assembleReadPageChunk(
+    position: ReadPagePosition,
+    sections: List<String>,
+    total: Int,
+    candidates: Sequence<T>,
+    targetBytes: Int,
+    rowWindow: Int,
+    crossinline serialize: (T) -> String,
+    crossinline countUtf8: (String) -> Int,
+    fragment: (T) -> ByteArray,
+    isNull: (T) -> Boolean,
 ): EncodedReadPageChunk {
     if (position.offset > total || position.offset == total && (total != 0 || position.fragmentOffset != 0))
         throw ReadPageFailure()
     val sectionIndex = sections.indexOf(position.section)
     if (sectionIndex < 0) throw ReadPageFailure()
-    fun next(offset: Int): ReadPagePosition? =
+    val next: (Int) -> ReadPagePosition? = { offset ->
         if (offset < total) ReadPagePosition(position.section, offset)
         else sections.getOrNull(sectionIndex + 1)?.let { ReadPagePosition(it, 0) }
+    }
     val items = mutableListOf<JsonElement>()
     var itemBytes = 0
     var remaining = targetBytes - pageEnvelopeReserveBytes
     for (row in candidates) {
         val (encoded, size) = SnapshotReadTrace.stage("row_json_and_size") {
-            val text = compatibleReadPageJson.encodeToString(ExactJsonElementSerializer, row)
+            val text = serialize(row)
             // JVM UTF-8 occupies at least one byte per UTF-16 unit, including replacement.
-            text to if (position.fragmentOffset > 0 || text.length >= remaining) null else text.encodeToByteArray().size
+            text to if (position.fragmentOffset > 0 || text.length >= remaining) null else countUtf8(text)
         }
         if (items.isEmpty() && (size == null || size >= remaining)) {
             // A continuation can refer to bytes emitted by the previous server version.
-            val bytes = row.toString().encodeToByteArray()
+            val bytes = fragment(row)
             if (position.fragmentOffset >= bytes.size) throw ReadPageFailure()
             val end = position.fragmentOffset + minOf(bytes.size - position.fragmentOffset, remaining / 4 * 3)
             val base64 = Base64.getEncoder().encode(ByteBuffer.wrap(bytes, position.fragmentOffset, end - position.fragmentOffset))
@@ -251,7 +280,7 @@ internal fun boundedReadPageChunk(
         if (size == null || size >= remaining || items.size == rowWindow) break
         // Keep JSON emitted by the normal row serializer so the cursor's object graph can be reclaimed.
         if (items.isNotEmpty()) itemBytes++
-        items += if (row == JsonNull) JsonNull else JsonUnquotedLiteral(encoded)
+        items += if (isNull(row)) JsonNull else JsonUnquotedLiteral(encoded)
         itemBytes += size
         remaining -= size + 1
     }

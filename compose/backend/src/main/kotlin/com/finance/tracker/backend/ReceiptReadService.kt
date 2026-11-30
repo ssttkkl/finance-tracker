@@ -66,6 +66,10 @@ class ReceiptReadService(private val database: Database,private val now: ()->Ins
                 if (page.pin != null && page.pin != stored.id || identity != null && identity != currentIdentity)
                     readPageChanged()
                 identity = currentIdentity
+                stored.canonicalRows?.let { rows ->
+                    return@readChunks boundedReadPageChunk(window.position, sectionNames, stored.count, rows,
+                        window.targetBytes, window.rows)
+                }
                 val items = when (section) {
                     CashImportReceiptSection.HEADER -> {
                         val authority = publicReceipt(stored.items.single().jsonObject)

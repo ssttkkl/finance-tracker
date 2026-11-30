@@ -416,6 +416,50 @@ class CashWriteSetReceiptTest(private val backend: String) {
             db.read { c -> assertFailsWith<IllegalArgumentException> { ReceiptRepository(c, ws, db.sqlite).replay(user, "original", "a".repeat(64), "cash_write_set") } }
         }
     }
+    @Test fun originalReceiptPageHandlesHistoricalRowsAndRevocation() = authenticated { db, ws, token, user ->
+        val saved = save(db, ws, user, result(2))
+        val id = saved.getValue("receipt_id").jsonPrimitive.content
+        val section = CashImportReceiptSection.TRANSACTIONS.wireName
+        val page = ReadPageRequest(ws, id, ReadPagePosition(section, 0))
+        val encoding = ReadPageEncoding(0.0, 1.0)
+        val service = ReceiptReadService(db)
+        val original = service.importReceiptPage(token, "original", page, encoding)
+        val rows = result(2).getValue(section).jsonArray
+        val summary = """{"status":"completed","ledger_seq":"9007199254740993","write_set_result":"""
+        fun storeTransactions(replacement: String) = db.write { connection ->
+            val stored = summary + result(2).toString().replace(rows.toString(), replacement) + "}"
+            val json = if (db.sqlite) "?" else "?::json"
+            connection.prepareStatement("update cash_mutation_receipts set result_summary=$json where id=?").use {
+                it.setString(1, stored)
+                it.setString(2, id)
+                assertEquals(1, it.executeUpdate())
+            }
+        }
+        val last = rows.last().toString()
+        val historicalLast = "{\"id\":\"0\", " + last.drop(1)
+        storeTransactions("[${rows.first()},$historicalLast]")
+        assertContentEquals(original.body, service.importReceiptPage(token, "original", page, encoding).body)
+        storeTransactions("[${rows.first()},${last.replace(Long.MAX_VALUE.toString(), "0")}]")
+        assertFailsWith<ReceiptUnavailable> { service.importReceiptPage(token, "original", page, encoding) }
+        val wideRow = """{"id":"1","row_revision":"1","component_ids":[${List(42_000) { "\"9223372036854775807\"" }.joinToString(",")}]}"""
+        storeTransactions("[$wideRow]")
+        val firstFragment = Json.decodeFromString<com.finance.tracker.business.contracts.CashImportReceiptReadPage>(
+            service.importReceiptPage(token, "original", page, encoding).body.decodeToString(),
+        ).chunk
+        val next = assertNotNull(firstFragment.next)
+        assertTrue(next.fragmentOffset > 0)
+        val secondFragment = Json.decodeFromString<com.finance.tracker.business.contracts.CashImportReceiptReadPage>(
+            service.importReceiptPage(token, "original", page.copy(position = next), encoding).body.decodeToString(),
+        ).chunk
+        fun bytes(chunk: ReadPageChunk) = Base64.getDecoder().decode(assertNotNull(chunk.fragment).base64)
+        assertContentEquals(wideRow.encodeToByteArray(), bytes(firstFragment) + bytes(secondFragment))
+        storeTransactions(rows.toString())
+        db.write { connection ->
+            connection.jooq(db.sqlite).deleteFrom(USER_SESSIONS).where(USER_SESSIONS.TOKEN_DIGEST.eq(tokenDigest(token))).execute()
+        }
+        assertFailsWith<AccessFailure> { service.importReceiptPage(token, "original", page, encoding) }
+    }
+
     @Test fun receiptPageRejectsAnExplicitNullPendingListButAllowsAnAbsentPendingList() = authenticated { db, ws, token, user ->
         val saved = save(db, ws, user)
         val page = ReadPageRequest(ws, null, ReadPagePosition(CashImportReceiptSection.HEADER.wireName, 0))
