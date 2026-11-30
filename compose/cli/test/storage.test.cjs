@@ -515,3 +515,122 @@ test('review publication rolls back prior batch and every replaced display block
         rmSync(root, { recursive: true, force: true });
     }
 });
+
+test('prepared capture reuse authenticates its scope and every byte of the original slot', async () => {
+    const { openStore } = await import('../npm/lib/host.mjs');
+    const root = mkdtempSync(join(tmpdir(), 'ft-prepare-proof-'));
+    const previousRoot = process.env.FT_CLI_STATE_DIR;
+    const previousKey = process.env.FT_CLI_STORAGE_KEY;
+    const origin = 'https://prepared-capture.test';
+    const slot = 'workspace.import.batch.file.capture';
+    process.env.FT_CLI_STATE_DIR = root;
+    const open = (create) => {
+        process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 11).toString('base64');
+        return openStore(origin, create);
+    };
+    try {
+        let store = open(true);
+        store.write(slot, 'original capture');
+        store.checkpoint();
+        const original = store.readPreparedCapture(slot, 0, 'rules-a');
+        assert.equal(original.source, 'original capture');
+        const record = { slot, ordinal: 0, rules: 'rules-a', proof: original.proof, summary: 'prepared contribution' };
+        store.publishPreparedCaptures([record]);
+        store.close(true);
+
+        store = open(false);
+        assert.equal(store.readPreparedCapture(slot, 0, 'rules-a').summary, 'prepared contribution');
+        assert.equal(store.readPreparedCapture(slot, 1, 'rules-a').source, 'original capture');
+        assert.equal(store.readPreparedCapture(slot, 0, 'rules-b').source, 'original capture');
+        store.write(slot, 'different authenticated capture');
+        assert.equal(store.readPreparedCapture(slot, 0, 'rules-a').source, 'different authenticated capture');
+        store.close(true);
+
+        store = open(false);
+        store.write(slot, 'final original capture');
+        store.checkpoint();
+        const final = store.readPreparedCapture(slot, 0, 'rules-a');
+        store.publishPreparedCaptures([{ ...record, proof: final.proof }]);
+        store.close(true);
+        const flipLastCiphertextByte = (name) => {
+            const raw = new DatabaseSync(join(root, 'client.sqlite'));
+            try {
+                const { payload } = raw.prepare('SELECT payload FROM client_state WHERE slot = ?').get(name);
+                payload[payload.length - 1] ^= 1;
+                raw.prepare('UPDATE client_state SET payload = ? WHERE slot = ?').run(payload, name);
+            } finally {
+                raw.close();
+            }
+        };
+        flipLastCiphertextByte(slot + '.preparation');
+        store = open(false);
+        assert.equal(store.readPreparedCapture(slot, 0, 'rules-a').source, 'final original capture');
+        store.publishPreparedCaptures([{ ...record, proof: final.proof }]);
+        store.close(true);
+        flipLastCiphertextByte(slot);
+
+        store = open(false);
+        try {
+            assert.throws(() => store.readPreparedCapture(slot, 0, 'rules-a'), /authenticate/);
+        } finally {
+            store.close(false);
+        }
+    } finally {
+        if (previousRoot === undefined) delete process.env.FT_CLI_STATE_DIR;
+        else process.env.FT_CLI_STATE_DIR = previousRoot;
+        if (previousKey === undefined) delete process.env.FT_CLI_STORAGE_KEY;
+        else process.env.FT_CLI_STORAGE_KEY = previousKey;
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+
+test('a failed authoritative commit remains visible after publishing a preparation cache', async () => {
+    const { openStore } = await import('../npm/lib/host.mjs');
+    const root = mkdtempSync(join(tmpdir(), 'ft-prepare-commit-'));
+    const previousRoot = process.env.FT_CLI_STATE_DIR;
+    const previousKey = process.env.FT_CLI_STORAGE_KEY;
+    const origin = 'https://prepared-commit.test';
+    process.env.FT_CLI_STATE_DIR = root;
+    const open = (create) => {
+        process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 12).toString('base64');
+        return openStore(origin, create);
+    };
+    try {
+        let store = open(true);
+        store.write('capture', 'durable original');
+        store.close(true);
+        const raw = new DatabaseSync(join(root, 'client.sqlite'));
+        try {
+            raw.exec(`
+                CREATE TABLE parent(id INTEGER PRIMARY KEY);
+                CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+                CREATE TRIGGER fail_authoritative_commit AFTER INSERT ON client_state WHEN new.slot = 'authority'
+                BEGIN INSERT INTO child VALUES (1); END;
+            `);
+        } finally {
+            raw.close();
+        }
+
+        store = open(false);
+        const { proof } = store.readPreparedCapture('capture', 0, 'rules');
+        store.publishPreparedCaptures([{ slot: 'capture', proof, summary: 'optional', ordinal: 0, rules: 'rules' }]);
+        store.write('authority', 'changes must not be reported as committed');
+        assert.throws(() => store.close(true), /FOREIGN KEY constraint failed/);
+
+        store = open(false);
+        try {
+            assert.equal(store.read('capture'), 'durable original');
+            assert.equal(store.read('authority'), null);
+            assert.equal(store.readPreparedCapture('capture', 0, 'rules').summary, null);
+        } finally {
+            store.close(false);
+        }
+    } finally {
+        if (previousRoot === undefined) delete process.env.FT_CLI_STATE_DIR;
+        else process.env.FT_CLI_STATE_DIR = previousRoot;
+        if (previousKey === undefined) delete process.env.FT_CLI_STORAGE_KEY;
+        else process.env.FT_CLI_STORAGE_KEY = previousKey;
+        rmSync(root, { recursive: true, force: true });
+    }
+});

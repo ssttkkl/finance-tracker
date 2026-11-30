@@ -1,0 +1,149 @@
+name: Verified preparation capture comparison
+
+on:
+  push:
+    branches: [perf/verified-preparation-cache]
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: dfd0c81427ecefe14c35a58d1173b5605382ee8e
+          persist-credentials: false
+          path: .preparation-base
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install fixture tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf time postgresql-client
+      - name: Build the two installation packages and exercise affected contracts
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/preparation"
+          mkdir -p "$out/baseline-host"
+          (
+            cd compose
+            ./gradlew --max-workers=2 --no-configuration-cache :backend:installDist :cli:stageNpm :client-operations:dumpPerformanceAbi \
+              :business-domain:jvmTest --tests '*CashFunding*' \
+              :client-operations:jvmTest --tests '*CashImport*'
+            ./gradlew --stop
+          ) | tee "$out/build-candidate.log"
+          cp compose/client-operations/build/performance/client-operations.abi "$out/"
+          node --input-type=module - "$out" <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { inventory, readSignatures } from './compose/client-operations/perf/gate.mjs';
+          const root = process.argv[2];
+          const signatures = readSignatures(join(root, 'client-operations.abi'));
+          const additions = signatures.filter(item => /^ClientCashImportPreparation(Cache|Read|Write)\./.test(item));
+          assert.equal(additions.length, 10);
+          const classifications = additions.map(signature => ({ signature, disposition:
+            signature.includes('Cache.') ? 'spi' : 'dto',
+            reason: 'Optional CLI host capture verification exercised through import.prepare and file add' }));
+          const manifest = JSON.parse(readFileSync('compose/client-operations/perf/budgets.json'));
+          inventory({ ...manifest, entrypoints: [...manifest.entrypoints, ...classifications] }, signatures);
+          writeFileSync(join(root, 'abi-classification.json'), JSON.stringify(classifications, null, 2));
+          JS
+          node --test compose/cli/test/storage.test.cjs
+          pkg=$(npm pack --ignore-scripts --pack-destination "$out" compose/cli/build/npm --silent)
+          mv "$out/$pkg" "$out/candidate.tgz"
+          (
+            cd .preparation-base/compose
+            ./gradlew --max-workers=2 --no-configuration-cache :cli:stageNpm
+            ./gradlew --stop
+          ) | tee "$out/build-baseline.log"
+          pkg=$(npm pack --ignore-scripts --pack-destination "$out" .preparation-base/compose/cli/build/npm --silent)
+          mv "$out/$pkg" "$out/baseline.tgz"
+          tar -xzf "$out/baseline.tgz" -C "$out/baseline-host"
+          git rev-parse HEAD > "$out/source.txt"
+          (cd "$out" && sha256sum *.tgz > package-sha256.txt)
+      - name: Compare full preparation and three independent additions
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/preparation"
+          admin=postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432
+          for entry in baseline:1 candidate:2 candidate:3 baseline:4 candidate:5; do
+            IFS=: read -r arm order <<< "$entry"
+            name="$arm-$order"
+            database="prepared_${order}_test"
+            mkdir -p "$out/$name"
+            psql "$admin/postgres" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $database"
+            trace=0
+            if [[ "$order" == 5 ]]; then trace=1; fi
+            FT_TEST_POSTGRES_URL="$admin/$database" \
+              FT_PERF_CLI_PACKAGE="$out/$arm.tgz" FT_PREPARATION_ORIGINAL_HOST="$out/baseline-host/package/lib/host.mjs" \
+              FT_PREPARATION_CACHE_CASE=1 FT_PREPARATION_CACHE_TRACE="$trace" FT_PREPARATION_CACHE_ARM="$arm" \
+              FT_PERF_EVENTS="$out/$name/measurements.jsonl" FT_PERF_ARTIFACTS="$out/$name" \
+              node compose/client-operations/perf/large-bench.mjs | tee "$out/$name/runtime.log"
+          done
+          node --input-type=module - "$out" <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const root = process.argv[2];
+          const names = ['baseline-1', 'candidate-2', 'candidate-3', 'baseline-4', 'candidate-5'];
+          const results = names.map(name => JSON.parse(readFileSync(join(root, name, 'large-details.json'))));
+          for (const result of results) {
+            assert(result.checks.completed);
+            for (const field of ['fixture', 'preparationContent', 'captureContent']) {
+              assert.deepEqual(result[field], results[0][field], field);
+            }
+          }
+          const profile = join(root, 'candidate-5');
+          const phases = readdirSync(profile).filter(name => name.endsWith('-preparation.jsonl')).sort()
+            .map(name => {
+              const events = readFileSync(join(profile, name), 'utf8').trim().split('\n').map(JSON.parse);
+              const count = phase => events.filter(event => event.phase === phase).length;
+              return { name, completeSlots: count('preparation_verified_ciphertext'),
+                hits: count('preparation_summary_hit'), fullDecodes: count('preparation_full_decode') };
+            });
+          assert.deepEqual(phases.map(item => item.hits).sort((a, b) => a - b), [0, 16, 17, 18]);
+          assert.deepEqual(phases.map(item => item.fullDecodes).sort((a, b) => a - b), [1, 1, 1, 16]);
+          const report = { samples: results.map((result, index) => ({
+            name: names[index], diagnosticPhaseProbe: index === 4, ...result.measurements[0],
+          })), phases };
+          writeFileSync(join(root, 'comparison.json'), JSON.stringify(report, null, 2) + '\n');
+          JS
+      - name: Upload comparison evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-preparation-capture
+          path: |
+            ${{ runner.temp }}/preparation/*/*.json
+            ${{ runner.temp }}/preparation/*/*.jsonl
+            ${{ runner.temp }}/preparation/*/*.log
+            ${{ runner.temp }}/preparation/*.log
+            ${{ runner.temp }}/preparation/*.txt
+            ${{ runner.temp }}/preparation/*.abi
+            ${{ runner.temp }}/preparation/*.json
+          if-no-files-found: error

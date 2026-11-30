@@ -46,6 +46,14 @@ class CashFundingScanTest {
         assertEquals(listOf(listOf("CNY", "USD"), listOf("CNY")), output.sourceAccounts.map { it.currencies })
         assertEquals(listOf(3, 1), output.sourceAccounts.map { it.rowCount })
         assertEquals(true, output.canPreview)
+        val verified = LocalCashImportPreparation()
+        val reused = LocalCashImportPreparation()
+        for (file in files) {
+            val encoded = checkNotNull(verified.addAndEncode(file))
+            assertFalse(reused.addEncoded("another-file", encoded))
+            assertTrue(reused.addEncoded(file.fileRef, encoded))
+        }
+        assertEquals(output, reused.build("batch", ledger, null))
         val broken = one.copy(document = one.document!!.copy(rows = listOf(one.document.rows.single().copy(
             fields = mapOf("amount" to "-1", "currency" to "invalid")))))
         val corruptAndRepeated = LocalCashImportPreparation()

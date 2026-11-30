@@ -86,6 +86,24 @@ interface ClientCashImportStore {
     suspend fun checkpoint()
 }
 
+interface ClientCashImportPreparationCache {
+    fun readPreparation(
+        session: ClientStoredSession, workspaceId: String, batchId: String, storageId: String, ordinal: Int,
+    ): ClientCashImportPreparationRead?
+
+    suspend fun publishPreparation(
+        session: ClientStoredSession, workspaceId: String, batch: ClientCashImportBatch,
+        captures: List<ClientCashImportPreparationWrite>,
+    )
+}
+
+class ClientCashImportPreparationRead(val source: String?, val summary: String?, val proof: String?)
+
+class ClientCashImportPreparationWrite(val ordinal: Int, val proof: String, val summary: String)
+
+@Serializable
+private data class StoredFilePreparation(val file: CashImportPreparedFile, val contribution: String)
+
 interface ClientCashImportDisplayStore {
     fun observeReviewLedgerVersion(session: ClientStoredSession, workspaceId: String, remoteLedgerSeq: String?): Long?
 
@@ -237,7 +255,8 @@ class ClientCashImportOperations(
             store.checkpoint()
             batch = next
         }
-        val prepared = prepared(ledger, batch)
+        val cache = if (batch != original) store as? ClientCashImportPreparationCache else null
+        val prepared = prepared(ledger, batch, cache)
         return prepared.copy(files = prepared.files + failures)
     }
 
@@ -334,26 +353,51 @@ class ClientCashImportOperations(
         return batch.revision + 1
     }
 
-    private suspend fun prepared(ledger: ClientLedgerRead, batch: ClientCashImportBatch): PreparedCashImport {
+    private suspend fun prepared(
+        ledger: ClientLedgerRead, batch: ClientCashImportBatch, cache: ClientCashImportPreparationCache? = null,
+    ): PreparedCashImport {
         val items = mutableListOf<CashImportPreparedFile>()
         val preparation = LocalCashImportPreparation()
-        for (ref in batch.files) {
-            val file = loadFile(ledger, batch, ref)
-            items += CashImportPreparedFile(file.clientFileRef, file.filename, file.status, file.errorCode)
-            preparation.add(file.toParsedImportFile())
+        val staged = mutableListOf<ClientCashImportPreparationWrite>()
+        val workspace = ledger.ledger.snapshot.workspaceId
+        for ((ordinal, ref) in batch.files.withIndex()) {
+            val observed = cache?.readPreparation(ledger.binding, workspace, batch.id, ref.storageId, ordinal)
+            val summary = observed?.summary?.let { text ->
+                try { clientJson.decodeFromString<StoredFilePreparation>(text) }
+                catch (_: IllegalArgumentException) { null }
+            }
+            if (summary != null && summary.file.ref == ref.ref && summary.file.status == "parsed" &&
+                preparation.addEncoded(ref.ref, summary.contribution)) {
+                items.add(summary.file)
+                continue
+            }
+            val file = observed?.source?.let { checkedCapture(it, ref) } ?: loadFile(ledger, batch, ref)
+            val item = CashImportPreparedFile(file.clientFileRef, file.filename, file.status, file.errorCode)
+            items.add(item)
+            val parsed = file.toParsedImportFile()
+            if (observed?.proof != null && file.version == 1 && file.status == "parsed") {
+                preparation.addAndEncode(parsed)?.let { contribution ->
+                    staged += ClientCashImportPreparationWrite(ordinal, observed.proof,
+                        clientJson.encodeToString(StoredFilePreparation(item, contribution)))
+                }
+            } else preparation.add(parsed)
         }
         val context = preparation.build(batch.id, ledger.ledger.snapshot, batch.review?.let(LocalCashImportReview::decode))
             .copy(sessionRevision = batch.revision, lastPlanId = batch.planId)
+        if (cache != null && staged.isNotEmpty()) cache.publishPreparation(ledger.binding, workspace, batch, staged)
         return PreparedCashImport(batch.id, batch.revision, items, context)
     }
 
     private suspend fun loadFile(ledger: ClientLedgerRead, batch: ClientCashImportBatch, ref: ClientCashImportFileRef): StoredCashImportFile {
         val value = store.readFile(ledger.binding, ledger.ledger.snapshot.workspaceId, batch.id, ref.storageId)
             ?: throw ClientOperationFailure("local_state_unreadable")
-        return decodeStoredCashImportFile(value).also {
+        return checkedCapture(value, ref)
+    }
+
+    private fun checkedCapture(value: String, ref: ClientCashImportFileRef): StoredCashImportFile =
+        decodeStoredCashImportFile(value).also {
             if (it.clientFileRef != ref.ref) throw ClientOperationFailure("local_state_unreadable")
         }
-    }
 
     private suspend fun parsedFiles(ledger: ClientLedgerRead, batch: ClientCashImportBatch): List<ParsedImportFile> =
         batch.files.map { loadFile(ledger, batch, it).toParsedImportFile() }

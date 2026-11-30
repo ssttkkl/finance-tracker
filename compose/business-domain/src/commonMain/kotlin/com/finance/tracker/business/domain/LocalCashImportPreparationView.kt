@@ -1,6 +1,7 @@
 package com.finance.tracker.business.domain
 
 import com.finance.tracker.business.contracts.*
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -23,30 +24,62 @@ class LocalCashImportPreparation {
     private var viewFailure: Exception? = null
 
     fun add(file: ParsedImportFile) {
+        add(file, encode = false)
+    }
+
+    fun addAndEncode(file: ParsedImportFile): String? = add(file, encode = true)
+
+    private fun add(file: ParsedImportFile, encode: Boolean): String? {
         if (!fileRefs.add(file.fileRef)) repeatedRef = true
+        val capturedGroups = if (encode) mutableListOf<PreparationGroup>() else null
         if (fundingFailure == null) {
             try {
                 for (group in localCashFundingScan.groupsForPreparation(file)) {
-                    val ref = group.sourceAccountRef
-                    val current = groups[ref]
-                    groups[ref] = if (current == null) group.copy(rowRefs = emptyList()) else current.copy(
-                        currencies = (current.currencies + group.currencies).distinct().sortedWith(::pythonStringOrder),
-                    )
-                    counts[ref] = (counts[ref] ?: 0) + group.rowRefs.size
+                    merge(group, group.rowRefs.size)
+                    capturedGroups?.add(PreparationGroup.from(group))
                 }
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
                 fundingFailure = failure
             }
         }
+        var capturedView: CashImportContextFileDto? = null
         if (viewFailure == null) {
-            try { files.add(buildLocalCashImportContextFile(file)) }
-            catch (failure: Exception) {
+            try {
+                capturedView = buildLocalCashImportContextFile(file)
+                files.add(capturedView)
+            } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
                 viewFailure = failure
             }
         }
         canPreview = canPreview || file.document != null
+        return if (capturedGroups != null && capturedView != null && fundingFailure == null && viewFailure == null) {
+            preparationJson.encodeToString(PreparationFile(capturedView, capturedGroups))
+        } else null
+    }
+
+    fun addEncoded(ref: String, text: String): Boolean {
+        val captured = try { preparationJson.decodeFromString<PreparationFile>(text) }
+        catch (_: IllegalArgumentException) { return false }
+        if (captured.view.clientFileRef != ref || captured.view.status != "parsed" ||
+            captured.groups.any { it.count <= 0 } || captured.groups.distinctBy { it.ref }.size != captured.groups.size) return false
+        if (!fileRefs.add(ref)) repeatedRef = true
+        if (fundingFailure == null) {
+            for (group in captured.groups) merge(group.group(), group.count)
+        }
+        if (viewFailure == null) files.add(captured.view)
+        canPreview = true
+        return true
+    }
+
+    private fun merge(group: CashFundingGroup, count: Int) {
+        val ref = group.sourceAccountRef
+        val current = groups[ref]
+        groups[ref] = if (current == null) group.copy(rowRefs = emptyList()) else current.copy(
+            currencies = (current.currencies + group.currencies).distinct().sortedWith(::pythonStringOrder),
+        )
+        counts[ref] = (counts[ref] ?: 0) + count
     }
 
     fun build(batchId: String, source: LedgerSnapshotDto, review: LocalCashImportReview?): CashImportSessionDto {
@@ -56,6 +89,22 @@ class LocalCashImportPreparation {
             viewFailure?.let { throw it }
             files.toList()
         }, groups.values.toList(), source, review, canPreview) { counts.getValue(it.sourceAccountRef) }
+    }
+}
+
+@Serializable
+private data class PreparationFile(val view: CashImportContextFileDto, val groups: List<PreparationGroup>)
+
+@Serializable
+private data class PreparationGroup(
+    val ref: String, val source: String, val kind: String, val origin: String, val key: String,
+    val label: String, val sessionLabel: String? = null, val currencies: List<String>, val count: Int,
+) {
+    fun group() = CashFundingGroup(ref, source, kind, origin, key, label, sessionLabel, currencies, emptyList())
+
+    companion object {
+        fun from(group: CashFundingGroup) = PreparationGroup(group.sourceAccountRef, group.sourceType, group.identityKind,
+            group.originKey, group.identityKey, group.displayName, group.sessionLabel, group.currencies, group.rowRefs.size)
     }
 }
 

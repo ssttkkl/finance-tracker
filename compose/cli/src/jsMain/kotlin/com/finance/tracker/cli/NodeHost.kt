@@ -9,6 +9,9 @@ import com.finance.tracker.client.ClientCashImportListing
 import com.finance.tracker.client.ClientCashImportOperations
 import com.finance.tracker.client.ClientCashImportReviewedCommand
 import com.finance.tracker.client.ClientCashImportStore
+import com.finance.tracker.client.ClientCashImportPreparationCache
+import com.finance.tracker.client.ClientCashImportPreparationRead
+import com.finance.tracker.client.ClientCashImportPreparationWrite
 import com.finance.tracker.client.ClientCashImportDisplayPublication
 import com.finance.tracker.client.ClientCashImportDisplayStore
 import com.finance.tracker.client.CashImportReviewView
@@ -297,7 +300,7 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
     }
 private const val largeImportRequestLength = 1024 * 1024
 
-private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
+private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientCashImportPreparationCache {
     private var observedLedger: ObservedLedger? = null
     private var observedBatch: ObservedBatch? = null
     private var savedArchive: Pair<String, String>? = null
@@ -1091,7 +1094,10 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
                 database.writeFrozenImportBatch(slot, metadata, reviewed.request, "command")
             }
         }
-        removedFileIds.forEach { database.remove("$prefix.file.$it") }
+        removedFileIds.forEach {
+            database.remove("$prefix.file.$it")
+            database.remove("$prefix.file.$it.preparation")
+        }
         val confirmationSlot = "$prefix.file.confirmation"
         val pendingKey = batch.submission?.key?.takeIf { batch.result == null }
         if (pendingKey == null) database.remove(confirmationSlot)
@@ -1101,6 +1107,36 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             if (batch.reviewed == null) savedConfirmation = SavedConfirmation(prefix, stamp, null, batch)
         }
         return true
+    }
+
+    override fun readPreparation(
+        session: ClientStoredSession, workspaceId: String, batchId: String, storageId: String, ordinal: Int,
+    ): ClientCashImportPreparationRead? = try {
+        val source = database.readPreparedCapture("${slot(session, workspaceId)}.import.$batchId.file.$storageId",
+            ordinal, CASH_RULES_VERSION)
+        if (source == null) null else ClientCashImportPreparationRead(
+            source.source as String?, source.summary as String?, source.proof as String?)
+    } catch (failure: Throwable) {
+        throw ClientOperationFailure("local_state_unreadable", cause = failure)
+    }
+
+    override suspend fun publishPreparation(
+        session: ClientStoredSession, workspaceId: String, batch: ClientCashImportBatch,
+        captures: List<ClientCashImportPreparationWrite>,
+    ) {
+        val current = session() ?: return
+        if (!sameState(session, current) || current.session.workspaces.none { it.id == workspaceId } ||
+            read(session, workspaceId, batch.id) != batch) return
+        val prefix = "${slot(session, workspaceId)}.import.${batch.id}.file."
+        database.publishPreparedCaptures(captures.map { capture ->
+            val entry = js("({})")
+            entry.slot = prefix + batch.files[capture.ordinal].storageId
+            entry.ordinal = capture.ordinal
+            entry.rules = CASH_RULES_VERSION
+            entry.proof = capture.proof
+            entry.summary = capture.summary
+            entry
+        }.toTypedArray())
     }
 
     override suspend fun readFile(session: ClientStoredSession, workspaceId: String, batchId: String, storageId: String): String? =

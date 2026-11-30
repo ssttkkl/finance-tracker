@@ -556,6 +556,22 @@ export function openStore(origin, createKey) {
             const item = database.prepare('SELECT wrapped_key FROM client_state WHERE server = ? AND slot = ?').get(server, slot);
             return item ? Buffer.from(item.wrapped_key).toString('base64') : null;
         }
+        const preparationLimit = 64 * 1024;
+        const prepareSlot = (slot) => slot + '.preparation';
+        const readStateRow = (slot) => database.prepare(
+            'SELECT wrapped_key, payload FROM client_state WHERE server = ? AND slot = ?',
+        ).get(server, slot);
+        const plaintext = (slot, row) => {
+            const associated = aad(slot);
+            const dataKey = open(key, associated, row.wrapped_key);
+            try {
+                const text = open(dataKey, associated, row.payload);
+                try { return text.toString('utf8'); }
+                finally { text.fill(0); }
+            } finally {
+                dataKey.fill(0);
+            }
+        };
         let snapshots;
         const snapshotStore = () => snapshots ??= ledgerSnapshots({
             database, server, key, aad, seal, open, generatedStateText, stateStamp, trace: traceCashPhase,
@@ -667,6 +683,50 @@ export function openStore(origin, createKey) {
                 traceCashPhase('diagnostic_verified_column_wrapped', wrappedBytes);
                 traceCashPhase('diagnostic_column_verify_ready');
                 return digest.digest('hex') === expected;
+            },
+            readPreparedCapture(slot, ordinal, rules) {
+                const row = readStateRow(slot);
+                if (!row) return null;
+                let proof = null;
+                if (row.wrapped_key.length === 60 && row.payload.length >= 28 && row.payload.length <= 8 * 1024 * 1024) {
+                    const digest = createHash('sha256').update('ft.capture-preparation-v1\0').update(aad(slot));
+                    updateStateCiphertextDigest(digest, row.wrapped_key, row.payload);
+                    proof = digest.digest('hex');
+                    traceCashPhase('preparation_verified_ciphertext', row.payload.length);
+                    const derived = prepareSlot(slot);
+                    const stored = database.prepare(
+                        'SELECT wrapped_key, payload FROM client_state WHERE server = ? AND slot = ? ' +
+                        'AND length(wrapped_key) = 60 AND length(payload) BETWEEN 28 AND ?',
+                    ).get(server, derived, preparationLimit + 28);
+                    if (stored) {
+                        let cached;
+                        try { cached = JSON.parse(plaintext(derived, stored)); }
+                        catch { /* Fall back to the authoritative capture when the derived record is unreadable. */ }
+                        if (cached?.proof === proof && cached.ordinal === ordinal && cached.rules === rules &&
+                            typeof cached.summary === 'string') {
+                            traceCashPhase('preparation_summary_hit');
+                            return { proof, summary: cached.summary, source: null };
+                        }
+                    }
+                }
+                traceCashPhase('preparation_full_decode', row.payload.length);
+                return { proof, summary: null, source: plaintext(slot, row) };
+            },
+            publishPreparedCaptures(records) {
+                if (records.length === 0 || !database.isTransaction) return;
+                database.exec('SAVEPOINT import_preparation_cache');
+                try {
+                    for (const { slot, proof, summary, ordinal, rules } of records) {
+                        const value = JSON.stringify({ proof, summary, ordinal, rules });
+                        if (Buffer.byteLength(value) > preparationLimit) continue;
+                        const derived = prepareSlot(slot);
+                        writeState(derived, (dataKey, associated) => sealStateText(dataKey, associated, value));
+                    }
+                    database.exec('RELEASE import_preparation_cache');
+                } catch (error) {
+                    if (![5, 6, 13].includes(error.errcode & 0xff)) throw error;
+                    if (database.isTransaction) database.exec('ROLLBACK TO import_preparation_cache; RELEASE import_preparation_cache');
+                }
             },
             read(slot, diagnosticLabel = null) {
                 const columns = diagnosticLabel === 'diagnostic_read_columns' && process.env.FT_DIAGNOSTIC_COLUMN_EVIDENCE;
