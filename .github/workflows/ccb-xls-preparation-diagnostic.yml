@@ -1,0 +1,129 @@
+name: CCB XLS capture comparison
+
+on:
+  push:
+    branches: [perf/ccb-xls-row-capture]
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: 46730a93
+          persist-credentials: false
+          path: .ccb-base
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install fixture tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf time postgresql-client
+      - name: Build the two installation packages and exercise affected contracts
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/ccb"
+          mkdir -p "$out/baseline-host"
+          (
+            cd compose
+            ./gradlew --max-workers=2 --no-configuration-cache :backend:installDist :cli:stageNpm :client-operations:dumpPerformanceAbi \
+              :business-domain:jvmTest --tests '*BankStatement*' --tests '*BankRowNormalization*' \
+              :client-operations:jvmTest --tests '*CashImport*'
+            ./gradlew --stop
+          ) | tee "$out/build-candidate.log"
+          cp compose/client-operations/build/performance/client-operations.abi "$out/"
+          node --input-type=module -e '
+            import { inventory, readSignatures } from "./compose/client-operations/perf/gate.mjs";
+            import { readFileSync } from "node:fs";
+            const manifest = JSON.parse(readFileSync("compose/client-operations/perf/budgets.json"));
+            inventory(manifest, readSignatures(process.argv[1]));
+          ' "$out/client-operations.abi"
+          pkg=$(npm pack --ignore-scripts --pack-destination "$out" compose/cli/build/npm --silent)
+          mv "$out/$pkg" "$out/candidate.tgz"
+          (
+            cd .ccb-base/compose
+            ./gradlew --max-workers=2 --no-configuration-cache :cli:stageNpm
+            ./gradlew --stop
+          ) | tee "$out/build-baseline.log"
+          pkg=$(npm pack --ignore-scripts --pack-destination "$out" .ccb-base/compose/cli/build/npm --silent)
+          mv "$out/$pkg" "$out/baseline.tgz"
+          tar -xzf "$out/baseline.tgz" -C "$out/baseline-host"
+          git rev-parse HEAD > "$out/source.txt"
+          (cd "$out" && sha256sum *.tgz > package-sha256.txt)
+      - name: Run fixed prefix ABBA and full preparation
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/ccb"
+          admin=postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432
+          for entry in prefix-xls:baseline:1 prefix-xls:candidate:2 prefix-csv:baseline:3 prefix-csv:candidate:4 \
+              prefix-csv:candidate:5 prefix-csv:baseline:6 full:baseline:7 full:candidate:8; do
+            IFS=: read -r scenario arm order <<< "$entry"
+            name="$scenario-$arm-$order"
+            database="ccb_${order}_test"
+            mkdir -p "$out/$name"
+            psql "$admin/postgres" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $database"
+            FT_TEST_POSTGRES_URL="$admin/$database" \
+              FT_PERF_CLI_PACKAGE="$out/$arm.tgz" FT_PREPARATION_ORIGINAL_HOST="$out/baseline-host/package/lib/host.mjs" \
+              FT_CCB_PREPARATION_CASE="$scenario" FT_PERF_EVENTS="$out/$name/measurements.jsonl" \
+              FT_PERF_ARTIFACTS="$out/$name" node compose/client-operations/perf/large-bench.mjs | tee "$out/$name/runtime.log"
+          done
+          node --input-type=module - "$out" <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          const root = process.argv[2];
+          const report = {};
+          for (const scenario of ['prefix-xls', 'prefix-csv', 'full']) {
+            const names = readdirSync(root).filter(name => name.startsWith(scenario + '-'))
+                .sort((a, b) => Number(a.at(-1)) - Number(b.at(-1)));
+            assert.equal(names.length, scenario === 'prefix-csv' ? 4 : 2);
+            const results = names.map(name => JSON.parse(readFileSync(join(root, name, 'large-details.json'))));
+            for (const result of results) {
+              assert(result.checks.completed);
+              for (const field of ['fixture', 'preparationContent', 'captureContent', 'failureCapture']) {
+                assert.deepEqual(result[field], results[0][field], field);
+              }
+            }
+            report[scenario] = results.map((result, index) => ({ name: names[index], ...result.measurements[0] }));
+          }
+          writeFileSync(join(root, 'comparison.json'), JSON.stringify(report, null, 2) + '\n');
+          JS
+      - name: Upload comparison evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ccb-xls-capture
+          path: |
+            ${{ runner.temp }}/ccb/*/*.json
+            ${{ runner.temp }}/ccb/*/*.jsonl
+            ${{ runner.temp }}/ccb/*/*.log
+            ${{ runner.temp }}/ccb/*.log
+            ${{ runner.temp }}/ccb/*.txt
+            ${{ runner.temp }}/ccb/*.abi
+            ${{ runner.temp }}/ccb/comparison.json
+          if-no-files-found: error

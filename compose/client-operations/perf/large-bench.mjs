@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
-import { appendFile, cp, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, open, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { createServer as reserveServer } from 'node:net';
 import { availableParallelism, release, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -367,7 +367,7 @@ async function main() {
         const mutatingRequests = after => observed.slice(after)
             .filter(item => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(item.method));
 
-        if (!legacyComparison) {
+        if (!legacyComparison && !process.env.FT_CCB_PREPARATION_CASE) {
             const [, controlCsv] = ordinaryLedgerCsv();
             const controlFile = join(work, 'confirmation-control.csv');
             await writeFile(controlFile, controlCsv);
@@ -472,6 +472,102 @@ async function main() {
 
         const plainFiles = manifest.files.filter(file => !file.password_required).map(file => file.file);
         const encryptedFiles = manifest.files.filter(file => file.password_required).map(file => file.file);
+        const ccbCase = process.env.FT_CCB_PREPARATION_CASE;
+        if (ccbCase) {
+            assert(['prefix-xls', 'prefix-csv', 'full'].includes(ccbCase));
+            assert.deepEqual(plainFiles.slice(0, 3).map(name => name.split('.').at(-1)), ['xls', 'xls', 'csv']);
+            const fixedTime = new Date('2026-02-01T00:00:00Z');
+            for (const { file } of manifest.files) await utimes(join(fixture, file), fixedTime, fixedTime);
+            const malformed = 'ccb-late-wide.xls';
+            tool(java, ['--class-path', join(backend, 'lib/*'),
+                join(perfDirectory, 'diagnosis/CcbLateWide.java'), join(fixture, malformed)]);
+            await utimes(join(fixture, malformed), fixedTime, fixedTime);
+            const malformedFixture = { file: malformed, sha256: await sha256(join(fixture, malformed)) };
+            const oldHost = await import(pathToFileURL(process.env.FT_PREPARATION_ORIGINAL_HOST));
+            const shaText = bytes => createHash('sha256').update(bytes).digest('hex');
+            function readCapture(view) {
+                process.env.FT_CLI_STATE_DIR = primaryState;
+                process.env.FT_CLI_STORAGE_KEY = cliEnv.FT_CLI_STORAGE_KEY;
+                const db = oldHost.openStore(cliEnv.FT_CLI_SERVER, false);
+                try {
+                    assert(!db.error);
+                    const auth = JSON.parse(db.read('session'));
+                    const slot = db.workspaceSlot(auth.token, auth.session.user.email, workspace) + '.import.' + view.batch_id;
+                    const parent = JSON.parse(db.read(slot));
+                    assert.equal(parent.files.length, view.files.length);
+                    return parent.files.map(({ ref, storageId }, index) => {
+                        assert.equal(view.files[index].ref, ref);
+                        const text = db.read(slot + '.file.' + storageId);
+                        const file = JSON.parse(text);
+                        assert.equal(file.clientFileRef, ref);
+                        assert.equal(file.filename, view.files[index].name);
+                        const manifestFile = [...manifest.files, malformedFixture].find(item => item?.file === file.filename);
+                        assert.equal(file.digest, manifestFile.sha256);
+                        if (file.version === 1) {
+                            assert.equal(file.status, 'parsed');
+                            assert.equal(file.errorCode, null);
+                            const source = Buffer.from(file.bytes, 'base64');
+                            assert.equal(file.size, source.length);
+                            assert.equal(shaText(source), manifestFile.sha256);
+                            assert.equal(file.document.observed_count, manifestFile.rows);
+                        } else {
+                            assert.equal(file.version, 2);
+                            assert.equal(file.bytes, null);
+                            assert.equal(file.document, null);
+                        }
+                        if (file.filename.endsWith('.xls') && file.version === 1) {
+                            assert.equal(file.document.rows.length, 1500);
+                            assert(file.document.rows.every(row => typeof row.fields?.amount === 'string'));
+                        }
+                        const refToken = '"clientFileRef":' + JSON.stringify(ref);
+                        assert.equal(text.split(refToken).length, 2);
+                        return { status: file.status, code: file.errorCode, name: file.filename,
+                            hash: shaText(text.replace(refToken, '"clientFileRef":"@file"')) };
+                    });
+                } finally {
+                    if (!db.error) db.close(false);
+                    delete process.env.FT_CLI_STATE_DIR;
+                    delete process.env.FT_CLI_STORAGE_KEY;
+                }
+            }
+
+            const firstNames = ccbCase === 'full' ? plainFiles : plainFiles.slice(0, ccbCase === 'prefix-xls' ? 2 : 3);
+            const names = ccbCase === 'full' ? [...firstNames, ...encryptedFiles] : firstNames;
+            const start = performance.now();
+            const samples = [await run(['import', 'prepare', ...firstNames.map(name => join(fixture, name)), ...scope])];
+            let view = samples[0].value;
+            const views = [view];
+            if (ccbCase === 'full') for (const name of encryptedFiles) {
+                const piece = await run(['import', 'file', 'add', view.batch_id, join(fixture, name), ...scope,
+                    '--revision', view.revision, '--password-stdin'], { input: pdfPassword });
+                samples.push(piece);
+                view = piece.value;
+                views.push(view);
+            }
+            const ms = performance.now() - start;
+            assert.deepEqual(view.files.map(file => file.name), names);
+            assert(view.files.every(file => file.status === 'parsed' && !file.code));
+            evidence.preparationContent = views.map(item => ({
+                revision: item.revision,
+                files: item.files.map(({ ref, ...file }) => file),
+                groups: item.source_accounts.map(group => ({
+                    ...group, session_group_ref: group.session_group_ref == null ? null : group.source_account_ref,
+                })),
+            }));
+            evidence.captureContent = readCapture(view);
+            await record('ccb.' + ccbCase, { ms, rssBytes: Math.max(...samples.map(sample => sample.rssBytes)) },
+                samples.map(({ label, ms, rssBytes }) => ({ label, ms, rssBytes })));
+
+            const failure = (await run(['import', 'prepare', join(fixture, malformed), ...scope],
+                { flow: 'ccb-late-malformed' })).value;
+            assert.equal(failure.files.length, 1);
+            assert.equal(failure.files[0].status, 'failed');
+            assert.equal(failure.files[0].code, 'statement_rows_too_large');
+            assert.equal(failure.source_accounts.length, 0);
+            evidence.failureCapture = readCapture(failure);
+            checks.completed = true;
+            return;
+        }
         const expectedFiles = [...plainFiles];
         const preparationReport = [];
         checks.preparation = preparationReport;

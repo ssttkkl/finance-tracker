@@ -1,5 +1,6 @@
 package com.finance.tracker.business.domain
 
+import com.finance.tracker.business.contracts.CashStatementDocument
 import com.finance.tracker.business.contracts.StoredCashImportFile
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -29,6 +30,58 @@ fun captureCashStatement(fileRef: String, filename: String, mediaType: String?, 
     return StoredCashImportFile(2, fileRef, filename, mediaType, lastModified, source, bytes.size.toLong(), digest,
         null, null, if (failure in localCashImportPasswordCodes) "needs_password" else "failed", failure)
 }
+
+fun prepareCcbXlsCapture(
+    fileRef: String, filename: String, mediaType: String?, lastModified: Long?, source: String?,
+    bytes: ByteArray, document: CashStatementDocument,
+): () -> String {
+    fun encode(value: ParsedCashDocument): String =
+        captureJson.encodeToString(StoredCashImportFile.serializer(),
+            captureCashStatement(fileRef, filename, mediaType, lastModified, source, bytes, value))
+    fun original(): () -> String {
+        val fullDocument = normalizeLocalCashStatement(document)
+        return { encode(fullDocument) }
+    }
+
+    if (document.sourceType != "ccb_debit" || bytes.size > XLS_CAPTURE_CHAR_LIMIT) return original()
+    val rows = StringBuilder()
+    var useOriginal = false
+    val header = localCashStatementRules.normalizeBankInto(document) { row ->
+        if (!useOriginal) {
+            val text = try {
+                captureJson.encodeToString(normalizedCashRowWire(row) { storedCashValue(it).jsonObject })
+            } catch (_: InvalidCashValue) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            if (text == null || text.length >= XLS_CAPTURE_CHAR_LIMIT - rows.length) {
+                useOriginal = true
+                rows.clear()
+            } else {
+                if (rows.isNotEmpty()) rows.append(',')
+                rows.append(text)
+            }
+        }
+    }
+    if (useOriginal) return original()
+    return {
+        val envelope = encode(header)
+        val documentStart = envelope.indexOf(""""document":{""")
+        val emptyRows = """"rows":[]"""
+        val after = envelope.indexOf(emptyRows)
+        check(documentStart >= 0 && after > documentStart && after == envelope.lastIndexOf(emptyRows))
+        val insertion = after + emptyRows.length - 1
+        buildString(envelope.length + rows.length) {
+            append(envelope, 0, insertion)
+            append(rows)
+            append(envelope, insertion, envelope.length)
+        }
+    }
+}
+
+private const val XLS_CAPTURE_CHAR_LIMIT = 4 * 1024 * 1024
+private val captureJson = Json { encodeDefaults = true }
 
 /** Existing JSON tokens already passed their transport boundary; do not interpret them as Double. */
 private fun storedCashValue(value: Any?): JsonElement = when (value) {

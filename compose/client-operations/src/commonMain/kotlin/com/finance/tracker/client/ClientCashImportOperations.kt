@@ -59,6 +59,14 @@ fun interface ClientStatementParser {
     suspend fun parse(ledger: ClientLedgerRead, format: CashStatementFormat, file: CashImportFileInput): ParsedCashDocument
 }
 
+private class SessionStatementParser(private val session: ClientSessionOperations) : ClientStatementParser {
+    override suspend fun parse(ledger: ClientLedgerRead, format: CashStatementFormat, file: CashImportFileInput) =
+        session.parseStatement(ledger, format, file)
+
+    suspend fun prepareXlsCapture(ledger: ClientLedgerRead, file: CashImportFileInput) =
+        session.prepareXlsCapture(ledger, file)
+}
+
 interface ClientCashImportStore {
     suspend fun batches(session: ClientStoredSession, workspaceId: String): List<ClientCashImportListing>
     suspend fun read(session: ClientStoredSession, workspaceId: String, batchId: String): ClientCashImportBatch?
@@ -175,7 +183,7 @@ class ClientCashImportOperations(
     private val store: ClientCashImportStore,
     private val calendar: CashLedgerCalendar,
     private val nextId: () -> String,
-    private val remoteParser: ClientStatementParser = ClientStatementParser(session::parseStatement),
+    private val remoteParser: ClientStatementParser = SessionStatementParser(session),
     private val progress: (String) -> Unit = {},
 ) {
     suspend fun batches(workspaceId: String?): List<ClientCashImportListing> {
@@ -229,7 +237,7 @@ class ClientCashImportOperations(
                 failures += CashImportPreparedFile(source.ref, source.name, "failed", failure.code)
                 continue
             }
-            val file = capturePayload(captured)
+            val file = ClientCapturedCashImportFile(nextId(), captured())
             val selection = changeCashImportFiles(batch.files, source.ref, CashImportFileEdit.ADD,
                 ClientCashImportFileRef(source.ref, file.storageId), ClientCashImportFileRef::ref)
             val next = invalidateFileReview(batch, selection.selected, null)
@@ -246,7 +254,8 @@ class ClientCashImportOperations(
         val batch = batch(ledger, batchId)
         requireEditable(batch, revision)
         val old = batch.files.singleOrNull { it.ref == source.ref } ?: throw ClientOperationFailure("file_not_found", 404)
-        val file = capturePayload(capture(ledger, source.read().also { check(it.ref == old.ref) }))
+        val captured = capture(ledger, source.read().also { check(it.ref == old.ref) })
+        val file = ClientCapturedCashImportFile(nextId(), captured())
         val selection = changeCashImportFiles(batch.files, old.ref, CashImportFileEdit.REPLACE,
             ClientCashImportFileRef(old.ref, file.storageId), ClientCashImportFileRef::ref)
         val next = invalidateFileReview(batch, selection.selected, old.ref)
@@ -274,8 +283,8 @@ class ClientCashImportOperations(
             review = retained?.encode(), reviewed = null)
     }
 
-    private fun capturePayload(file: StoredCashImportFile): ClientCapturedCashImportFile =
-        ClientCapturedCashImportFile(nextId(), clientJson.encodeToString(StoredCashImportFile.serializer(), file))
+    private fun captureEncoder(file: StoredCashImportFile): () -> String =
+        { clientJson.encodeToString(StoredCashImportFile.serializer(), file) }
 
     internal suspend fun editable(workspace: String?, id: String, revision: Long): EditableImportBatch {
         val ledger = session.ledger(workspace)
@@ -768,19 +777,24 @@ class ClientCashImportOperations(
     private fun result(batch: ClientCashImportBatch): CashImportResultContent? =
         batch.result?.let(CashImportResultContent::decode)
 
-    private suspend fun capture(ledger: ClientLedgerRead, source: CashImportFileInput): StoredCashImportFile {
+    private suspend fun capture(ledger: ClientLedgerRead, source: CashImportFileInput): () -> String {
         val file = CashImportFileInput(source.ref, source.name, source.modifiedAtMillis, source.bytes.copyOf(),
             source.source?.replace('-', '_'), source.password, source.mediaType)
         return when (val result = captureCashImportFile(file, retainKnownFailure = true)) {
-            is CashImportFileCapture.Prepared -> result.file
+            is CashImportFileCapture.Prepared -> captureEncoder(result.file)
             is CashImportFileCapture.RequiresRemoteParser -> {
                 if (ledger.offline) throw ClientOperationFailure("online_required")
                 try {
-                    completeCashImportFile(file, remoteParser.parse(ledger, result.format, file))
+                    if (remoteParser is SessionStatementParser && result.format == CashStatementFormat.XLS) {
+                        remoteParser.prepareXlsCapture(ledger, file)
+                    } else {
+                        val document = remoteParser.parse(ledger, result.format, file)
+                        captureEncoder(completeCashImportFile(file, document))
+                    }
                 } catch (failure: StatementDocumentFailure) {
-                    retainCashImportFileFailure(file, true, failure.code) ?: throw failure
+                    captureEncoder(retainCashImportFileFailure(file, true, failure.code) ?: throw failure)
                 } catch (failure: ClientOperationFailure) {
-                    retainCashImportFileFailure(file, true, failure.code, failure.status ?: 0) ?: throw failure
+                    captureEncoder(retainCashImportFileFailure(file, true, failure.code, failure.status ?: 0) ?: throw failure)
                 }
             }
         }

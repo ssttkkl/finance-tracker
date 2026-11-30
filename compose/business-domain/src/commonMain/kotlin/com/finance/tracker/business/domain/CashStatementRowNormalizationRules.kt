@@ -310,11 +310,17 @@ class CashStatementRowNormalizationRules<A>(
     }
 
     fun normalizeBankDocument(document: CashStatementDocument): ParsedCashDocument {
+        val rows = ArrayList<ParsedCashRow>(document.rows.size)
+        return normalizeBankInto(document) { rows.add(it) }.copy(rows = rows)
+    }
+
+    internal fun normalizeBankInto(document: CashStatementDocument, accept: (ParsedCashRow) -> Unit): ParsedCashDocument {
         if (document.sourceType !in setOf("ccb_debit", "icbc_asia"))
             throw StatementDocumentFailure("statement_source_unsupported")
-        val rows = document.rows.map { row ->
+        var usable = true
+        for (row in document.rows) {
             val payload = row.payload
-            if (row.errorCode?.isNotEmpty() == true || payload == null) {
+            val normalized = if (row.errorCode?.isNotEmpty() == true || payload == null) {
                 ParsedCashRow(row.position, null, errorCode = row.errorCode?.takeIf { it.isNotEmpty() } ?: "row_unreadable", disposition = "skipped")
             } else {
                 try {
@@ -327,15 +333,14 @@ class CashStatementRowNormalizationRules<A>(
                     ParsedCashRow(row.position, null, errorCode = "row_unreadable", disposition = "skipped")
                 }
             }
-        }
-        val usable = rows.all { row ->
-            val fields = row.fields
-            row.issueCodes.isEmpty() && row.errorCode in setOf(null, "account_opening") &&
+            val fields = normalized.fields
+            usable = usable && normalized.issueCodes.isEmpty() && normalized.errorCode in setOf(null, "account_opening") &&
                 (fields == null || document.coverage.contains(fields["occurred_at"] as? String))
+            accept(normalized)
         }
         val coverage = if (usable) document.coverage else document.coverage.copy(complete = false, evidence = "")
         return ParsedCashDocument(document.sourceType, document.tableKey, document.parserVersion + "+native-v1",
-            rows, document.sourceAccountIdentifier, document.sourceAccountLabel, coverage,
+            emptyList(), document.sourceAccountIdentifier, document.sourceAccountLabel, coverage,
             document.declaredCount, document.observedCount, document.sourceNickname)
     }
 

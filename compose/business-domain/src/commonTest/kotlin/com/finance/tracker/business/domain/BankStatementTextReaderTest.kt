@@ -1,8 +1,11 @@
 package com.finance.tracker.business.domain
 
+import com.finance.tracker.business.contracts.CashStatementDocument
+import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 
 class BankStatementTextReaderTest {
     @Test fun ccbRowsKeepDeclarationSequenceAndWorkbookPadding() {
@@ -44,6 +47,39 @@ class BankStatementTextReaderTest {
             assertEquals("", document.coverage.evidence)
         }
         assertEquals(true, CashBankStatementTextReader.readCcb(declaration).coverage.complete)
+    }
+
+    @Test fun ccbCapturePreservesV1AndLateRowDiagnostics() {
+        val source = CashBankStatementTextReader.readCcb(listOf(
+            listOf("中国建设银行个人活期账户全部交易明细"),
+            listOf("卡号/账号：12345678 起始日期：20260101 结束日期：20260131"),
+            listOf("序号", "交易日期", "交易金额", "账户余额", "摘要", "币别", "rows"),
+            listOf("1", "20260102", "-1.00", "100.00", "合法流水", "人民币", """"rows":[]"""),
+            listOf("2", "20261301", "2.00", "102.00", "日期有误", "人民币"),
+        ))
+        val filename = """账单"rows":[].xls"""
+        val small = byteArrayOf(0, 1, 2, -1)
+        val json = Json { encodeDefaults = true }
+        fun prepared(bytes: ByteArray, document: CashStatementDocument = source): String {
+            val full = captureCashStatement("file", filename, null, 0, "ccb_debit", bytes,
+                normalizeLocalCashStatement(document))
+            val actual = prepareCcbXlsCapture("file", filename, null, 0, "ccb_debit", bytes, document)()
+            assertEquals(json.encodeToString(full), actual)
+            return actual
+        }
+        val capture = decodeStoredCashImportFile(prepared(small))
+        assertEquals(sha256Hex(small), capture.digest)
+        prepared(ByteArray(4 * 1024 * 1024 + 1))
+        val wideFirst = source.rows.first().let { row -> row.copy(
+            payload = checkNotNull(row.payload) + ("rows" to "x".repeat(4 * 1024 * 1024)),
+        ) }
+        prepared(small, source.copy(rows = listOf(wideFirst) + source.rows.drop(1)))
+        val document = checkNotNull(capture.document)
+        val rows = document.rows
+        assertEquals(listOf(4, 5), rows.map { it.position })
+        assertEquals(emptyList(), rows.first().issueCodes)
+        assertEquals(listOf("time_unreadable"), rows.last().issueCodes)
+        assertFalse(document.coverage.complete)
     }
 
     @Test fun asiaCoverageUsesTheSameOrdinalAndPreservesTheDeclaredCount() {

@@ -4,6 +4,7 @@ import com.finance.tracker.business.contracts.CashImportAccountInput
 import com.finance.tracker.business.contracts.CashImportConfirmation
 import com.finance.tracker.business.contracts.CashImportConfirmationStatus
 import com.finance.tracker.business.contracts.CashImportPreviewInput
+import com.finance.tracker.business.contracts.CashXlsParseResultDto
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.contracts.CashMutationResultDto
 import com.finance.tracker.business.contracts.CashMutationResultPageDto
@@ -16,6 +17,7 @@ import com.finance.tracker.business.contracts.StoredCashImportFile
 import com.finance.tracker.business.contracts.StoredCashImportSubmission
 import com.finance.tracker.business.contracts.UserDto
 import com.finance.tracker.business.contracts.WorkspaceDto
+import com.finance.tracker.business.domain.CashBankStatementTextReader
 import com.finance.tracker.business.domain.cashWriteSetJson
 import com.finance.tracker.business.domain.CashImportReviewWorkspace
 import com.finance.tracker.business.domain.page
@@ -122,6 +124,48 @@ class CashImportRecoveryEntryParityTest {
         val state = assertFailsWith<ClientOperationFailure> { imports.resume(workspace.id, prepared.batchId) }
         assertEquals("local_state_unreadable", state.code)
         assertEquals(prepared.revision, checkNotNull(store.batch).revision)
+    }
+
+    @Test
+    fun aSessionChangeDuringXlsParseCannotPublishAnyCapture() = runBlocking {
+        val snapshot = Json.decodeFromString<LedgerSnapshotDto>(resource("cash-operation-snapshot.json").decodeToString())
+        val workspace = WorkspaceDto(snapshot.workspaceId, "Synthetic", Role.EDITOR)
+        val session = ClientStoredSession("test-token", SessionDto(UserDto("synthetic@example.test"), workspace.id, listOf(workspace)))
+        val store = MemoryStore(session)
+        val document = CashBankStatementTextReader.readCcb(listOf(
+            listOf("中国建设银行个人活期账户全部交易明细"),
+            listOf("卡号/账号：12345678 起始日期：20260101 结束日期：20260131"),
+            listOf("序号", "交易日期", "交易金额", "账户余额", "币别"),
+            listOf("1", "20260102", "-1.00", "100.00", "人民币"),
+        ))
+        var parseCalls = 0
+        val transport = ClientHttp { request ->
+            when (request.path.substringBefore('?')) {
+                "/api/v1/auth/session" -> ClientHttpResponse(200, Json.encodeToString(session.session))
+                "/api/v1/ledger/version" -> ClientHttpResponse(200, """{"ledger_seq":"${snapshot.ledgerSeq}"}""")
+                "/api/v1/ledger/snapshot" -> ClientHttpResponse(200, Json.encodeToString(snapshot))
+                "/api/v1/cash-import/xls/parse" -> {
+                    parseCalls++
+                    store.binding = ClientStoredSession("new-token", session.session)
+                    ClientHttpResponse(200, Json.encodeToString(CashXlsParseResultDto("cash-test", document)))
+                }
+                else -> error("Unexpected API call")
+            }
+        }
+        val client = ClientSessionOperations(transport, store, { it }, { "2026-11-26T01:00:00Z" })
+        val calendar = CashLedgerCalendar({ it == "UTC" }, { _, _ -> 0 }, { _, _ -> error("No dates requested") })
+        var ids = 0
+        val imports = ClientCashImportOperations(client, store, calendar, { "fixture-${++ids}" })
+        val ole = intArrayOf(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1).map(Int::toByte).toByteArray()
+        val file = CashImportFileSource("bank", "bank.xls") { CashImportFileInput("bank", "bank.xls", null, ole) }
+        val failure = assertFailsWith<ClientOperationFailure> { imports.prepare(workspace.id, listOf(file)) }
+        assertEquals("session_changed", failure.code)
+        assertEquals(1, parseCalls)
+        assertEquals(1, ids)
+        assertEquals(1L, checkNotNull(store.batch).revision)
+        assertTrue(checkNotNull(store.batch).files.isEmpty())
+        assertTrue(store.files.isEmpty())
+        assertEquals(0, store.checkpoints)
     }
 
     @Test
