@@ -33,11 +33,37 @@ internal class PdfAdmission(private val capacity: Int) {
     fun release() = semaphore.release()
 }
 
+private const val statementWorkerMain = "com.finance.tracker.backend.PdfWorker"
+private const val workerClasspathProperty = "ft.pdf.worker.classpath"
+
 internal data class PdfWorkerLaunch(
-    val mainClass: String = "com.finance.tracker.backend.PdfWorker",
+    val mainClass: String = statementWorkerMain,
     val arguments: List<String> = emptyList(),
-    val classpath: String = System.getProperty("ft.pdf.worker.classpath") ?: System.getProperty("java.class.path"),
-)
+    val classpath: String = System.getProperty(workerClasspathProperty) ?: System.getProperty("java.class.path"),
+) {
+    fun classpathFor(operation: String): String =
+        if (operation == "xls" && mainClass == statementWorkerMain && arguments.isEmpty() &&
+            System.getProperty(workerClasspathProperty) == null && classpath == System.getProperty("java.class.path")
+        ) installedXlsWorkerClasspath ?: classpath else classpath
+}
+
+private val installedXlsWorkerClasspath: String? by lazy {
+    val location = PdfWorker::class.java.protectionDomain.codeSource?.location
+    if (location?.protocol != "file") return@lazy null
+    val application = Path.of(location.toURI()).toAbsolutePath().normalize()
+    if (!Files.isRegularFile(application)) return@lazy null
+    val required = PdfWorker::class.java.getResourceAsStream("/META-INF/ft-xls-worker-runtime.txt")
+        ?.bufferedReader()?.useLines { it.filter(String::isNotBlank).toSet() } ?: return@lazy null
+    if (required.isEmpty()) return@lazy null
+    val paths = System.getProperty("java.class.path").split(java.io.File.pathSeparator)
+        .map { Path.of(it).toAbsolutePath().normalize() }
+    val selected = paths.filter { it == application || it.fileName.toString() in required }
+    val expected = required + application.fileName.toString()
+    if (application !in selected || selected.size != expected.size ||
+        selected.map { it.fileName.toString() }.toSet() != expected || selected.any { !Files.isRegularFile(it) }
+    ) return@lazy null
+    selected.joinToString(java.io.File.pathSeparator)
+}
 
 internal object PdfProcesses {
     val admission = PdfAdmission(2)
@@ -94,7 +120,7 @@ internal class PdfProcessClient(
             if (header.size > PDF_HEADER_LIMIT) throw StatementDocumentFailure("statement_input_invalid")
             directory = Files.createTempDirectory("ft-pdf-worker-", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
             val javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java").toAbsolutePath().toString()
-            val classpath = launch.classpath.split(java.io.File.pathSeparator).joinToString(java.io.File.pathSeparator) { Path.of(it).toAbsolutePath().toString() }
+            val classpath = launch.classpathFor(request.operation).split(java.io.File.pathSeparator).joinToString(java.io.File.pathSeparator) { Path.of(it).toAbsolutePath().toString() }
             val command = listOf(javaExecutable, "-Xmx256m", "-XX:MaxMetaspaceSize=128m", "-XX:MaxDirectMemorySize=32m", "-Xss512k",
                 "-XX:ActiveProcessorCount=1", "-XX:+ExitOnOutOfMemoryError", "-XX:-HeapDumpOnOutOfMemoryError", "-XX:-CreateCoredumpOnCrash", "-XX:ErrorFile=/dev/null",
                 "-Djava.awt.headless=true", "-Duser.home=$directory", "-Djava.io.tmpdir=$directory", "-cp", classpath, launch.mainClass) + launch.arguments
