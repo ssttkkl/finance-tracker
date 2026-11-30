@@ -57,6 +57,49 @@ class ClientSessionConcurrentReadTest {
     }
 
     @Test
+    fun aLatePendingVersionCannotRefreshAnotherSession() {
+        val store = Store()
+        val old = ClientLedgerState("original", ClientStoredLedger(
+            Json.decodeFromString<LedgerSnapshotDto>(snapshot("5").body), "2026-11-26T00:00:00Z"))
+        store.reset(old)
+        val other = ClientStoredSession(session.token, session.session.copy(activeWorkspaceId = "other-workspace"))
+        var sourceReads = 0
+        val sections = object : ClientSessionStore by store, ClientCashLedgerSectionsStore {
+            override suspend fun ledgerSectionSource(binding: ClientStoredSession, workspace: String,
+                verifyAuthority: Boolean): ClientLedgerSectionSource {
+                assertEquals("workspace-a", workspace)
+                assertEquals(true, verifyAuthority)
+                sourceReads++
+                return ClientLedgerSectionSource("stamp", ClientLedgerCacheVersion("original", "5"), "epoch")
+            }
+
+            override suspend fun refreshPendingLedgerSections(binding: ClientStoredSession, source: ClientLedgerSectionSource,
+                refresh: ClientCashLedgerRefresh): Boolean = error("The stale version must not enter the host")
+
+            override suspend fun saveVersionedLedgerSections(binding: ClientStoredSession, generation: String?,
+                ledger: ClientStoredLedger, epoch: String?, expectedStamp: String?): Boolean = error("The stale version must not publish")
+        }
+        var response: Continuation<ClientHttpResponse>? = null
+        val client = ClientSessionOperations(ClientHttp { request ->
+            when (request.path.substringBefore('?')) {
+                "/api/v1/auth/session" -> ClientHttpResponse(200, Json.encodeToString(session.session))
+                "/api/v1/ledger/version" -> suspendCoroutine { response = it }
+                else -> error("Unexpected path")
+            }
+        }, sections, { it }, { "2026-11-26T00:00:00Z" })
+
+        var read: Result<ClientImportWorkspace>? = null
+        suspend { client.pendingLedgerScope("workspace-a") }.startCoroutine(capture { read = it })
+        assertEquals(1, sourceReads)
+        assertNull(read)
+        store.switchSession(other)
+        assertNotNull(response).resume(ClientHttpResponse(200, """{"ledger_seq":"6","epoch":"epoch"}"""))
+        assertEquals("session_changed", (read?.exceptionOrNull() as? ClientOperationFailure)?.code)
+        assertSame(old, store.cached)
+        assertEquals(false, store.forgotten)
+    }
+
+    @Test
     fun lateSnapshotCannotReplaceNewerFactsInTheSameSession() {
         val store = Store()
         var first: Continuation<ClientHttpResponse>? = null

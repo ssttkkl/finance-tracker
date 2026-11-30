@@ -1307,6 +1307,21 @@
       ]
     },
     {
+      "signature": "ClientCashLedgerSectionsStore.ledgerSectionSource|ledgerSectionSource(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.Boolean){}",
+      "disposition": "spi",
+      "reason": "Host-owned authenticated ledger-section refresh and versioned cache publication."
+    },
+    {
+      "signature": "ClientCashLedgerSectionsStore.refreshPendingLedgerSections|refreshPendingLedgerSections(com.finance.tracker.client.ClientStoredSession;com.finance.tracker.client.ClientLedgerSectionSource;com.finance.tracker.client.ClientCashLedgerRefresh){}",
+      "disposition": "spi",
+      "reason": "Host-owned authenticated ledger-section refresh and versioned cache publication."
+    },
+    {
+      "signature": "ClientCashLedgerSectionsStore.saveVersionedLedgerSections|saveVersionedLedgerSections(com.finance.tracker.client.ClientStoredSession;kotlin.String?;com.finance.tracker.client.ClientStoredLedger;kotlin.String?;kotlin.String?){}",
+      "disposition": "spi",
+      "reason": "Host-owned authenticated ledger-section refresh and versioned cache publication."
+    },
+    {
       "signature": "ClientAccountDirectorySnapshotStore.authenticatedAccountDirectory|authenticatedAccountDirectory(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
       "disposition": "spi",
       "reason": "Authenticated host account section read exercised through account.directory"
@@ -2724,6 +2739,10 @@
         "ClientLedgerCacheVersion.<init>|<init>(kotlin.String;kotlin.String){}",
         "ClientLedgerCacheVersion.generation.<get-generation>|<get-generation>(){}",
         "ClientLedgerCacheVersion.ledgerSeq.<get-ledgerSeq>|<get-ledgerSeq>(){}",
+        "ClientLedgerSectionSource.<init>|<init>(kotlin.String?;com.finance.tracker.client.ClientLedgerCacheVersion?;kotlin.String?){}",
+        "ClientLedgerSectionSource.epoch.<get-epoch>|<get-epoch>(){}",
+        "ClientLedgerSectionSource.stamp.<get-stamp>|<get-stamp>(){}",
+        "ClientLedgerSectionSource.version.<get-version>|<get-version>(){}",
         "ClientLedgerRead.canWrite.<get-canWrite>|<get-canWrite>(){}",
         "ClientLedgerRead.ledger.<get-ledger>|<get-ledger>(){}",
         "ClientLedgerRead.offline.<get-offline>|<get-offline>(){}",
