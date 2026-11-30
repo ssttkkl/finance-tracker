@@ -1084,15 +1084,6 @@ private class NodeSessionStore(
         batch: ClientCashImportBatch,
         file: ClientCapturedCashImportFile?,
         removedFileIds: List<String>,
-    ): Boolean = compareAndSaveImport(session, workspaceId, previous, batch, file, removedFileIds, false)
-
-    override suspend fun compareAndFreezeReviewed(
-        session: ClientStoredSession, workspaceId: String, previous: ClientCashImportBatch, frozen: ClientCashImportBatch,
-    ): Boolean = compareAndSaveImport(session, workspaceId, previous, frozen, null, emptyList(), true)
-
-    private suspend fun compareAndSaveImport(
-        session: ClientStoredSession, workspaceId: String, previous: ClientCashImportBatch?, batch: ClientCashImportBatch,
-        file: ClientCapturedCashImportFile?, removedFileIds: List<String>, freezeReviewed: Boolean,
     ): Boolean {
         if (!sameState(session, session())) return false
         savedConfirmation = null
@@ -1123,10 +1114,16 @@ private class NodeSessionStore(
             throw ClientOperationFailure("account_result_unknown", commitState = "unknown")
         val submission = batch.submission
         val source = current?.reviewed
-        val reference = if (freezeReviewed && reviewIdentity != null && source != null && submission != null &&
+        val reference = if (confirmingCashImport && reviewIdentity != null && source != null && submission != null &&
+            current.submission == null && file == null && removedFileIds.isEmpty() &&
             submission.request.length >= largeImportRequestLength) {
+            val workspaceSlot = slot(session, workspaceId)
+            val ledger = observedLedger?.takeIf { it.slot == workspaceSlot && it.stamp == ledgerStamp(workspaceSlot) }
+                ?.ledger?.deref() as ClientStoredLedger?
+            val snapshot = ledger?.snapshot
             val attemptKey = if (current.attempt == 0) current.id else "${current.id}:attempt:${current.attempt}"
-            if (source.rulesVersion == CASH_RULES_VERSION && current.submission == null &&
+            if (snapshot?.rulesVersion == CASH_RULES_VERSION && snapshot.rulesVersion == source.rulesVersion &&
+                snapshot.ledgerSeq == current.ledgerSeq &&
                 submission == StoredCashImportSubmission(attemptKey, source.request, resultInput = source.resultInput) &&
                 batch == current.copy(submission = submission, reviewed = null))
                 ReviewedImportReference(reviewIdentity, source.rulesVersion, submission.key)

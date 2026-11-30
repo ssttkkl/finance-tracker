@@ -77,9 +77,6 @@ interface ClientCashImportStore {
         file: ClientCapturedCashImportFile? = null,
         removedFileIds: List<String> = emptyList(),
     ): Boolean
-    suspend fun compareAndFreezeReviewed(
-        session: ClientStoredSession, workspaceId: String, previous: ClientCashImportBatch, frozen: ClientCashImportBatch,
-    ): Boolean = compareAndSave(session, workspaceId, previous, frozen)
     suspend fun readFile(session: ClientStoredSession, workspaceId: String, batchId: String, storageId: String): String?
     fun openReviewWorkspace(session: ClientStoredSession, workspaceId: String, batchId: String): CashImportReviewWorkspace? = null
     fun finishReviewWorkspace() {}
@@ -555,13 +552,7 @@ class ClientCashImportOperations(
                 throw ClientOperationFailure("plan_changed", 409)
             freezeCashImportConfirmation(key, review.plan.canCommit, review.calculation.request, review.calculation.plan)
         }
-        val next = batch.copy(submission = frozen, reviewed = null)
-        if (reviewed == null) save(ledger, batch, next)
-        else {
-            session.requireCurrent(ledger.binding)
-            if (!store.compareAndFreezeReviewed(ledger.binding, snapshot.workspaceId, batch, next))
-                throw ClientOperationFailure("plan_changed", 409)
-        }
+        save(ledger, batch, batch.copy(submission = frozen, reviewed = null))
         store.checkpoint()
         val durable = batch(ledger, batchId)
         result(durable)?.let { return ClientImportConfirmationOutcome.Complete(it) }
