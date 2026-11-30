@@ -1,0 +1,101 @@
+name: Verify cash pending with existing ledger sections
+on:
+  push:
+    branches: [perf/verify-cash-pending-sections]
+permissions:
+  contents: read
+jobs:
+  ordinary:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Verify gate failure handling
+        run: node --test compose/client-operations/perf/{gate,regular-host}.test.mjs
+      - name: Ensure PostgreSQL and client peak RSS tools are available
+        run: |
+          if ! command -v psql >/dev/null || [ ! -x /usr/bin/time ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client time
+          fi
+          test "$(psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -c 'SHOW server_version_num')" = 180006
+      - name: Measure the original shared cash prefix
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/client-operations-performance"
+          mkdir -p "$out"
+          node --version > "$out/node.txt"
+          uname -sm > "$out/platform.txt"
+          psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -c 'SHOW server_version_num' > "$out/postgresql.txt"
+          git worktree add --detach "$RUNNER_TEMP/backend-source" c04c28bed1f7ee944a89920195144a29b973f6d3
+          (cd "$RUNNER_TEMP/backend-source/compose" && ./gradlew :backend:installDist --no-daemon --no-configuration-cache --max-workers=2) > "$out/backend-build.log" 2>&1
+          export FT_PERF_KTOR="$RUNNER_TEMP/backend-source/compose/backend/build/install/backend/bin/backend"
+          (
+            cd "$RUNNER_TEMP/backend-source"
+            git rev-parse HEAD
+            find compose/backend/build/install/backend -type f -print0 | sort -z | xargs -0 sha256sum
+          ) > "$out/backend-install.sha256"
+          export FT_PERF_SELECT=$(node -e 'const {scenarios}=require("./compose/client-operations/perf/budgets.json");const end=scenarios.findIndex(({id})=>id==="cash.pending");const ids=scenarios.slice(0,end+1).map(({id})=>id);if(ids.length!==37||end<0)throw Error("original prefix changed");console.log(ids.join(","))')
+          printf '%s\n' "$FT_PERF_SELECT" > "$out/selection.txt"
+          for arm in base candidate; do
+            case "$arm" in
+              base) sha=c04c28bed1f7ee944a89920195144a29b973f6d3 ;;
+              candidate) sha=866f98b7c93a88ffee582f8a86eea14aec7bbf32 ;;
+            esac
+            tree="$RUNNER_TEMP/source-$arm"
+            git worktree add --detach "$tree" "$sha"
+            result="$out/$arm"
+            mkdir "$result"
+            git -C "$tree" rev-parse HEAD > "$result/head.txt"
+            sha256sum "$tree/compose/client-operations/perf/budgets.json" > "$result/budgets.sha256"
+            (cd "$tree/compose" && ./gradlew :client-operations-perf:stageBenchmark :client-operations:dumpPerformanceAbi --no-daemon --no-configuration-cache --max-workers=2) > "$result/build.log" 2>&1
+            cp "$tree/compose/client-operations/build/performance/client-operations.abi" "$result/client-operations.abi"
+            node "$tree/compose/client-operations/perf/gate.mjs" inventory "$tree/compose/client-operations/perf/budgets.json" "$result/client-operations.abi"
+            (cd "$tree/compose/client-operations/perf/build/benchmark" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$result/client.sha256"
+            database="ft_pending_${arm}_test"
+            psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $database"
+            export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/$database"
+            export FT_PERF_ARTIFACTS="$result"
+            export FT_PERF_EVENTS="$result/measurements.jsonl"
+            touch "$FT_PERF_EVENTS"
+            (cd "$tree" && node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs) > "$result/runtime.log" 2>&1
+            psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -c "DROP DATABASE $database"
+            test "$(wc -l < "$FT_PERF_EVENTS")" -eq 1295
+          done
+      - name: Upload cash pending measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cash-pending-sections-comparison-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/client-operations-performance
+          if-no-files-found: error
+          retention-days: 30
