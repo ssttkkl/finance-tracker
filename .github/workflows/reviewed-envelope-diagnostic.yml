@@ -3,6 +3,7 @@ name: CLI reviewed single-envelope diagnostic
 on:
   push:
     branches: [perf/cli-reviewed-envelope-reference]
+    paths: ['.github/reviewed-envelope-3k/**']
 
 permissions:
   actions: read

@@ -210,6 +210,26 @@ try {
         envUrl.pathname = '/' + cloned;
         urls.push(envUrl);
     }
+    const watcher = join(root, 'resume-envelope-observer.mjs');
+    await writeFile(watcher, `
+        import { appendFileSync } from 'node:fs';
+        import { StatementSync } from 'node:sqlite';
+        const get = StatementSync.prototype.get;
+        const observed = new Set(['', '.file.reviewed', '.file.committed-receipt']);
+        StatementSync.prototype.get = function (...args) {
+            const row = get.apply(this, args);
+            const slot = args[1];
+            if (typeof slot !== 'string' || !slot.startsWith(process.env.FT_ENVELOPE_PARENT_SLOT) ||
+                !/^SELECT wrapped_key, payload FROM client_state/.test(this.sourceSQL)) return row;
+            const kind = slot.slice(process.env.FT_ENVELOPE_PARENT_SLOT.length);
+            if (row && observed.has(kind)) {
+                appendFileSync(process.env.FT_ENVELOPE_COLD_READS_FILE, JSON.stringify({
+                    kind: kind || 'parent', bytes: row.payload.byteLength, ...process.memoryUsage(),
+                }) + '\n');
+            }
+            return row;
+        };
+    `);
     const confirmArgs = ['import', 'confirm', batchId, '--review', revision, '--no-wait', ...scope];
     const resumeArgs = ['import', 'resume', batchId, ...scope];
     let baselinePost;
@@ -295,7 +315,7 @@ try {
         }
         assert.ok(receipt, 'worker must persist the original receipt');
         const waitedMs = performance.now() - acceptance;
-        if (isCandidate && probing) {
+        if (probing) {
             const interrupted = join(root, 'interrupted-archive.mjs');
             await writeFile(interrupted, `
                 import { StatementSync } from 'node:sqlite';
@@ -307,8 +327,14 @@ try {
                     return result;
                 };
             `);
-            await assert.rejects(command(ft, state, 'interrupted-archive', resumeArgs, undefined,
-                { NODE_OPTIONS: `--import=${pathToFileURL(interrupted).href}` }));
+            const initialColdReads = join(output, `cold-${name}.initial.jsonl`);
+            await assert.rejects(command(ft, state, `interrupted-archive-${name}`, resumeArgs, undefined, {
+                NODE_OPTIONS: `--import=${pathToFileURL(watcher).href} --import=${pathToFileURL(interrupted).href}`,
+                FT_ENVELOPE_PARENT_SLOT: parentSlot, FT_ENVELOPE_COLD_READS_FILE: initialColdReads,
+            }));
+            const initialReads = (await readFile(initialColdReads, 'utf8')).trim().split('\n').map(JSON.parse);
+            assert.equal(initialReads.filter(read => read.kind === 'parent').length, 1);
+            assert.equal(initialReads.filter(read => read.kind === '.file.reviewed').length, isCandidate ? 1 : 0);
             // SQLite needs a write-capable connection to roll back a hot journal after SIGKILL.
             const restored = readPhysicalState(state, true);
             assert.deepEqual(restored.parent, after.parent);
@@ -321,12 +347,22 @@ try {
             } finally { rollback.close(); }
             disconnected = true;
             try {
-                const provisional = await command(ft, state, 'offline-receipt-resume', resumeArgs);
+                const provisional = await command(ft, state, `offline-receipt-resume-${name}`, resumeArgs);
                 assert.equal(provisional.value.items_complete, false);
                 assert.equal(provisional.value.receipt.receipt_id, receipt.id);
             } finally { disconnected = false; }
         }
-        const archive = await command(ft, state, `resume-${name}`, resumeArgs);
+        const observedColdReads = join(output, `cold-${name}.reads.jsonl`);
+        const archive = await command(ft, state, `resume-${name}`, resumeArgs, undefined, probing ? {
+            NODE_OPTIONS: `--import=${pathToFileURL(watcher).href}`, FT_ENVELOPE_PARENT_SLOT: parentSlot,
+            FT_ENVELOPE_COLD_READS_FILE: observedColdReads,
+            FT_DIAGNOSTIC_CASH_PHASES: join(output, `cold-${name}.phases.jsonl`),
+        } : {});
+        const coldReads = probing ? (await readFile(observedColdReads, 'utf8')).trim().split('\n').map(JSON.parse) : null;
+        if (coldReads) {
+            assert.equal(coldReads.filter(read => read.kind === 'parent').length, 1);
+            assert.equal(coldReads.filter(read => read.kind === '.file.reviewed').length, isCandidate ? 1 : 0);
+        }
         assert.equal(archive.value.items_complete, true);
         assert.equal(archive.value.receipt.receipt_id, receipt.id);
         assert.equal(archive.value.receipt.summary.created_posted, 3000);
@@ -356,7 +392,7 @@ try {
         assert.equal(readPhysicalState(state)['.file.confirmation'], undefined);
         assert.equal(readPhysicalState(state)['.file.committed-receipt'], undefined);
         measurements.confirm.push({ name, probing, noWait: concise(accepted), workerAfterCliExitMs: waitedMs, resume: concise(archive),
-            before, after, posts: currentPosts, databaseFacts });
+            before, after, posts: currentPosts, databaseFacts, coldReads });
         await save();
         await closeBackend();
     }

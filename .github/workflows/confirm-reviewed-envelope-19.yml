@@ -1,0 +1,141 @@
+name: CLI 19-file reviewed envelope confirmation
+
+on:
+  push:
+    branches: [perf/cli-reviewed-envelope-reference]
+    paths: ['.github/reviewed-envelope-19/**', '.github/workflows/confirm-reviewed-envelope-19.yml']
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  confirm-maximum:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_confirm_envelope_seed_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_confirm_envelope_seed_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_confirm_envelope_seed_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v4
+        with:
+          name: resume-control-executables-1bed3f54
+          run-id: '46327935387'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sealed
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-committed-receipt-checkpoint-package
+          run-id: '46360530056'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/journal
+      - name: Build and verify the Node-only candidate
+        run: |
+          set -euo pipefail
+          git diff --exit-code ef63187b HEAD -- compose/client-operations/src compose/client-operations/perf/budgets.json
+          (cd compose && ./gradlew :cli:stageNpm :client-operations:dumpPerformanceAbi :client-operations:jvmTest \
+            --tests '**.CashImportRecoveryEntryParityTest' :cashImportWorker:compileKotlinWasmJs :shared:compileKotlinWasmJs \
+            --no-configuration-cache && ./gradlew --stop)
+          node compose/client-operations/perf/gate.mjs inventory compose/client-operations/perf/budgets.json \
+            compose/client-operations/build/performance/client-operations.abi
+          node --test compose/cli/test/{storage,offline}.test.cjs
+          mkdir -p "$RUNNER_TEMP/node-only"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/node-only" ./compose/cli/build/npm
+          cp compose/client-operations/build/performance/client-operations.abi "$RUNNER_TEMP/node-only/"
+          (cd "$RUNNER_TEMP/node-only" && sha256sum *.tgz *.abi > SHA256SUMS)
+      - name: Verify sealed packages and prepare separate probe installations
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qpdf postgresql-client time
+          (cd "$RUNNER_TEMP/sealed" && sha256sum --check SHA256SUMS && tar -xzf backend.tar.gz)
+          journal="$RUNNER_TEMP/journal/finance-tracker-cli-0.1.0.tgz"
+          candidate="$RUNNER_TEMP/node-only/finance-tracker-cli-0.1.0.tgz"
+          echo "56b0dd990ce35f46004f2f62d150fc7d6f8cdb576e26de6ff04c70c0e907ec45  $journal" | sha256sum --check
+          (cd "$RUNNER_TEMP/node-only" && sha256sum --check SHA256SUMS)
+          npm install --ignore-scripts --engine-strict --no-audit --no-fund --prefix "$RUNNER_TEMP/baseline-install" "$journal"
+          npm install --ignore-scripts --engine-strict --no-audit --no-fund --prefix "$RUNNER_TEMP/candidate-install" "$candidate"
+          git show 3990d93b:.github/confirm-client-window/trace.py > "$RUNNER_TEMP/trace.py"
+          for arm in baseline candidate; do
+            cp -a "$RUNNER_TEMP/$arm-install" "$RUNNER_TEMP/$arm-probe"
+            host="$RUNNER_TEMP/$arm-probe/node_modules/finance-tracker-cli/lib/host.mjs"
+            python3 "$RUNNER_TEMP/trace.py" "$host"
+            node --check "$host"
+          done
+      - name: Verify 3,000-row recovery against the same Node-only installation package
+        run: |
+          set -euo pipefail
+          psql "$FT_TEST_POSTGRES_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_envelope_node_only_probe_test'
+          export FT_TEST_POSTGRES_URL="${FT_TEST_POSTGRES_URL%/*}/ft_envelope_node_only_probe_test"
+          export FT_ENVELOPE_PROBE_ONLY=1
+          node compose/client-operations/perf/reviewed-envelope-diagnostic.mjs \
+            "$RUNNER_TEMP/journal/finance-tracker-cli-0.1.0.tgz" \
+            "$RUNNER_TEMP/node-only/finance-tracker-cli-0.1.0.tgz" \
+            "$RUNNER_TEMP/sealed/backend" "$RUNNER_TEMP/node-only-controls"
+      - name: Compare full cold confirmation and separate phase runs
+        run: |
+          set -euo pipefail
+          umask 077
+          unset NODE_OPTIONS FT_DIAGNOSTIC_CASH_PHASES
+          export FT_PERF_BACKEND_INSTALL="$RUNNER_TEMP/sealed/backend"
+          export FT_PERF_CLI_PACKAGE="$RUNNER_TEMP/journal/finance-tracker-cli-0.1.0.tgz"
+          export FT_PERF_WORKSPACE_DIAGNOSTIC_INSTALL="$RUNNER_TEMP/baseline-install"
+          export FT_CONFIRM_CANDIDATE_CLI="$RUNNER_TEMP/candidate-install/node_modules/.bin/ft"
+          export FT_CONFIRM_BASELINE_PROBE_CLI="$RUNNER_TEMP/baseline-probe/node_modules/.bin/ft"
+          export FT_CONFIRM_CANDIDATE_PROBE_CLI="$RUNNER_TEMP/candidate-probe/node_modules/.bin/ft"
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/envelope-19-private"
+          export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+          cp compose/client-operations/perf/large-bench.mjs compose/client-operations/perf/confirm-reviewed-envelope.mjs
+          git show 3990d93b:.github/confirm-client-window/body-digest.py > "$RUNNER_TEMP/body-digest.py"
+          python3 .github/reviewed-envelope-19/pair.py compose/client-operations/perf/confirm-reviewed-envelope.mjs
+          python3 "$RUNNER_TEMP/body-digest.py" compose/client-operations/perf/large-support.mjs
+          node --check compose/client-operations/perf/confirm-reviewed-envelope.mjs
+          node --check compose/client-operations/perf/large-support.mjs
+          node compose/client-operations/perf/confirm-reviewed-envelope.mjs
+      - name: Publish whole-process measurements and isolated window diagnostics
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/envelope-19-private/large-details.json"; then
+            python3 .github/reviewed-envelope-19/report.py "$RUNNER_TEMP/envelope-19-private" "$RUNNER_TEMP/envelope-19-evidence"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cli-reviewed-envelope-19-evidence
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/envelope-19-evidence/
+            ${{ runner.temp }}/envelope-19-private/large-details.json
+            ${{ runner.temp }}/envelope-19-private/measurements.jsonl
+            ${{ runner.temp }}/envelope-19-private/*.phases.jsonl
+            ${{ runner.temp }}/node-only-controls/summary.json
+            ${{ runner.temp }}/node-only-controls/digest-*.jsonl
+            ${{ runner.temp }}/node-only-controls/cold-*.jsonl
+            ${{ runner.temp }}/node-only/SHA256SUMS
+            ${{ runner.temp }}/node-only/client-operations.abi
+            ${{ runner.temp }}/node-only/*.tgz
