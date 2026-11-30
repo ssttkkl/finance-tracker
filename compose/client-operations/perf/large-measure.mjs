@@ -166,6 +166,10 @@ export async function measureCommand(bin, args, { env, input, timeoutMs, outputD
     const stdoutText = readFileSync(stdoutPath, 'utf8');
     const report = platform === 'darwin' ? diagnostics : existsSync(reportPath) ? readFileSync(reportPath, 'utf8') : '';
     const measurement = { label, startedAt, endedAt, before, after, phases, timedOut, ...childResult };
+    const checkpointReads = diagnostics.split('\n')
+        .filter(line => line.startsWith('ft checkpoint read: '))
+        .map(line => JSON.parse(line.slice('ft checkpoint read: '.length)));
+    if (checkpointReads.length) measurement.checkpointReads = checkpointReads;
     if (collectLiveMemory) measurement.liveMemoryFile = label + '.live-memory.jsonl';
     if (collectGc) {
         measurement.gc = existsSync(gcPath)

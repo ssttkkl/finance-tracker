@@ -155,6 +155,7 @@ async function main() {
     let checkpoints;
     const checkpointControl = process.env.FT_PERF_RECEIPT_CHECKPOINT_CONTROL;
     assert.ok(!checkpointControl || ['baseline', 'candidate'].includes(checkpointControl));
+    const expectedCheckpointReads = Number(process.env.FT_PERF_RECEIPT_CHECKPOINT_READS ?? 0);
     const checkpointFailures = checkpointControl === 'candidate' && process.env.FT_PERF_RECEIPT_CHECKPOINT_FAILURES === '1';
     const isolated = process.env.FT_PERF_ISOLATED_BACKEND === '1';
     const legacyComparison = process.env.FT_PERF_LEGACY_COMPARISON === '1';
@@ -316,7 +317,7 @@ async function main() {
         let sequence = 0;
         const run = async (args, { input, state = primaryState, flow = args[0] === 'import' ? args[1] : undefined,
             concurrent = false, interruptReceiptDetails, observeReceiptDetail, observeCheckpointPhase,
-            observeSubmitDigest, dropSubmission = false } = {}) => {
+            observeSubmitDigest, dropSubmission = false, observeCheckpointReads = false } = {}) => {
             const label = `${++sequence}-${args[0]}-${args[1]}`;
             const clocksPath = join(work, `${label}-http.jsonl`);
             if (flow) {
@@ -343,7 +344,12 @@ async function main() {
                         ? phase => nodePhaseMemory.push({ label, flow, ...phase }) : undefined),
                     collectGc: !diagnosticInstall && args[0] === 'import' && args[1] === 'review',
                     env: { ...cliEnv, FT_CLI_STATE_DIR: state, ...(flow ? {
-                        NODE_OPTIONS: `--import=${new URL('./client-request-clock.mjs', import.meta.url).href}`,
+                        NODE_OPTIONS: [
+                            `--import=${new URL('./client-request-clock.mjs', import.meta.url).href}`,
+                            ...(observeCheckpointReads ? [
+                                `--import=${new URL('./checkpoint-read-observer.mjs', import.meta.url).href}`,
+                            ] : []),
+                        ].join(' '),
                         FT_PERF_CLIENT_REQUEST_CLOCK: clocksPath,
                     } : {}) },
                 });
@@ -536,6 +542,8 @@ async function main() {
                     }
                 };
                 const before = cache();
+                const beforeFirst = await sampleConfirmDatabase(psqlArgs, recoverable.controlWorkspace, email, recoverable.key);
+                assert.equal(beforeFirst.originalReceipt, null, 'First recovery must start before PostgreSQL stores the receipt');
                 assert.equal(before.checkpointBytes, null);
                 const frozen = join(work, 'frozen-cash-import');
                 await cp(primaryState, frozen, { recursive: true });
@@ -545,13 +553,23 @@ async function main() {
                 const commands = ['import', 'resume', recoverable.key, ...recoverable.controlScope];
                 function observePhase(label) {
                     return phase => {
-                        if (phase.phase === 'read_result') samples[label] = { before: phase.node, elapsedMs: phase.elapsedMs };
+                        const sample = samples[label] ??= {};
+                        if (phase.phase === 'check_receipt' && sample.firstReceiptCheck === undefined)
+                            sample.firstReceiptCheck = { node: phase.node, elapsedMs: phase.elapsedMs };
+                        if (phase.phase === 'read_result') {
+                            sample.before = phase.node;
+                            sample.elapsedMs = phase.elapsedMs;
+                            sample.observedAtMs = performance.now();
+                        }
                     };
                 }
                 function observeDetails(label) {
                     return () => {
                         const sample = samples[label];
-                        if (sample && sample.after === undefined) sample.after = checkpointWatermark(sample.before?.pid);
+                        if (sample && sample.after === undefined) {
+                            sample.after = checkpointWatermark(sample.before?.pid);
+                            sample.detailRequestAfterPhaseMs = performance.now() - sample.observedAtMs;
+                        }
                     };
                 }
                 let interrupted = 0;
@@ -561,12 +579,15 @@ async function main() {
                     observeCheckpointPhase: observePhase('first'), observeReceiptDetail: observeDetails('first'),
                 });
                 assert.equal(interrupted, 1);
+                const firstRequests = requestReports.find(({ label }) => label === checkpoint.label).requests;
+                const firstStatusPolls = firstRequests.filter(request => request.route === 'status' && request.status === 200).length;
+                assert.ok(firstStatusPolls > 1, 'First recovery must poll the real backend before commitment');
                 assert.equal(checkpoint.value.items_complete, false);
                 assert.equal(checkpoint.value.receipt.committed, true);
                 assert.deepEqual(mutatingRequests(detailStart), []);
                 const after = cache();
                 const parentUnchanged = after.parentStamp === before.parentStamp && after.parentDigest === before.parentDigest;
-                evidence.receiptCheckpoint = { parentUnchanged, checkpointBytes: after.checkpointBytes, samples };
+                evidence.receiptCheckpoint = { parentUnchanged, checkpointBytes: after.checkpointBytes, samples, firstStatusPolls };
                 await record('large.resume-checkpoint', checkpoint, { provisional: true, parentUnchanged });
                 if (checkpointControl === 'baseline') {
                     assert.equal(parentUnchanged, false, 'Red control must show that the baseline rewrites the frozen request');
@@ -609,6 +630,7 @@ async function main() {
                                     'UPDATE client_state SET payload = ? WHERE server = ? AND slot = ?').run(payload, ...args).changes, 1);
                             } finally { db.close(); }
                             await assert.rejects(run(readResult, { state, flow: null }), /local_state_unreadable/);
+                            await assert.rejects(run(commands, { state, flow: null }), /local_state_unreadable/);
                         }
                         for (const field of ['operationKey', 'parentStamp']) {
                             const state = await localCopy('wrong-' + field);
@@ -656,6 +678,18 @@ async function main() {
                 assert.equal(verifiedSide.bindingsSha256, createHash('sha256')
                     .update(identities.map(binding => `${binding.id}:${binding.revision}`).join(',')).digest('hex'));
                 evidence.receiptCheckpoint.proof = { ...verifiedSide, requestBytes: post.bytes, submitCount: 1, resumeSubmitCount: 0, requestSha256: actualSubmit.sha256 };
+                if (expectedCheckpointReads) {
+                    const probe = await run(commands, { state: await localCopy('count-checkpoint-reads'), flow: 'resume',
+                        observeCheckpointReads: true });
+                    assert.deepEqual(probe.value, resumed);
+                    const reads = probe.process.checkpointReads ?? [];
+                    evidence.receiptCheckpoint.coldReads = reads;
+                    assert.equal(reads.filter(read => read.kind === 'parent').length, expectedCheckpointReads,
+                        'Cold archive must authenticate the expected number of frozen parent payloads');
+                    assert.equal(reads.filter(read => read.kind === 'journal').length,
+                        checkpointControl === 'baseline' ? 0 : expectedCheckpointReads,
+                        'Cold archive must authenticate the expected number of committed journals');
+                }
                 const backendLog = await readFile(join(evidenceDir, 'large-backend.log'), 'utf8');
                 const worker = [...backendLog.matchAll(/cash_import_execution duration_ms=(\d+) stages_ms=\{([a-z0-9_, =]+)\}/g)];
                 assert.equal(worker.length, 1);
@@ -700,6 +734,34 @@ async function main() {
                     assert.deepEqual(mutatingRequests(raceStart), []);
                     assert.equal(cache(crashState).checkpointBytes, null);
 
+                    const archiveFault = await localCopy('archive-failure');
+                    const faultDb = new DatabaseSync(join(archiveFault, 'client.sqlite'));
+                    try {
+                        faultDb.exec(`CREATE TRIGGER block_archive_item BEFORE INSERT ON client_state
+                            WHEN new.slot LIKE '%.file.archive-output-v1.%.row.0'
+                            BEGIN SELECT RAISE(ABORT, 'synthetic archive item write failure'); END`);
+                        let lockChecked = false;
+                        await assert.rejects(run(commands, { state: archiveFault, flow: 'resume',
+                            observeReceiptDetail: () => {
+                                if (lockChecked) return;
+                                const mutate = faultDb.prepare(
+                                    'UPDATE client_state SET payload = zeroblob(length(payload)) WHERE server = ? AND slot = ?');
+                                for (const slot of [after.parent, after.receiptSlot]) {
+                                    assert.throws(() => mutate.run(serverKey, slot),
+                                        { code: 'ERR_SQLITE_ERROR', errcode: 5 });
+                                }
+                                lockChecked = true;
+                            },
+                        }), / failed \(code=/);
+                        assert.ok(lockChecked);
+                        assert.deepEqual(cache(archiveFault), after);
+                        assert.equal(faultDb.prepare(`SELECT count(*) AS count FROM client_state
+                            WHERE server = ? AND slot LIKE ?`).get(serverKey, after.parent + '.file.archive-%').count, 0);
+                        faultDb.exec('DROP TRIGGER block_archive_item');
+                    } finally { faultDb.close(); }
+                    const afterFault = await run(commands, { state: archiveFault, flow: 'resume' });
+                    assert.deepEqual(afterFault.value, resumed);
+
                     function storedReceiptRows(state) {
                         const db = new DatabaseSync(join(state, 'client.sqlite'), { readOnly: true });
                         try {
@@ -728,7 +790,7 @@ async function main() {
                     assert.equal(storedReceiptRows(expired), 0);
                     evidence.receiptCheckpoint.failures = {
                         unknownOffline: true, unknownResentOriginal: true, corruptedEnvelope: true, wrongParentOrKey: true, processKilled: true,
-                        competingRecovery: true, switchedSession: true, revokedWorkspace: true, expiredSession: true,
+                        competingRecovery: true, lockedCiphertext: true, archiveRollback: true, switchedSession: true, revokedWorkspace: true, expiredSession: true,
                     };
                 }
                 checks.completed = true;

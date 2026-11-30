@@ -327,7 +327,8 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     )
 
     private data class ObservedBatch(
-        val key: String, val parentStamp: String?, val reviewedStamp: String?, val receiptStamp: String?, val batch: dynamic,
+        val key: String, val parentStamp: String?, val reviewedStamp: String?, val receiptStamp: String?,
+        val batch: dynamic, val binding: ClientStoredSession,
     )
 
     suspend fun diagnosticListRead(
@@ -422,6 +423,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     override suspend fun authenticate(previous: ClientStoredSession?, session: ClientStoredSession): Boolean {
         val current = session()
         if (!sameState(previous, current)) return false
+        forgetImportObservations()
         if (current?.token != session.token || current.session.user != session.session.user) database.clear()
         database.write("session", Json.encodeToString(session))
         return true
@@ -429,6 +431,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     override suspend fun verify(previous: ClientStoredSession, session: ClientStoredSession): Boolean {
         if (!sameState(previous, session())) return false
+        if (!sameState(previous, session)) forgetImportObservations()
         val retain = session.session.workspaces.map { it.id }.toSet()
         previous.session.workspaces.filter { it.id !in retain }.forEach { forgetWorkspace(previous, it.id) }
         database.write("session", Json.encodeToString(session))
@@ -440,6 +443,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     suspend fun withoutLedgerWriteLock(sessionCheck: Boolean, request: suspend () -> ClientHttpResponse): ClientHttpResponse {
         observedLedger = null
+        forgetImportObservations()
         readLocalState { database.releaseImportRead() }
         var denied = false
         try {
@@ -521,6 +525,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     private inline fun <T> withPublishedLedger(query: () -> T): T =
         try { query() } catch (failure: CashProjectionDomainFailure) {
+            forgetImportObservations()
             database.checkpoint()
             throw failure
         }
@@ -784,6 +789,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     }
 
     override suspend fun forgetWorkspace(session: ClientStoredSession, workspaceId: String) {
+        forgetImportObservations()
         val workspaceSlot = slot(session, workspaceId)
         database.write(workspaceSlot, Json.encodeToString(ClientLedgerState(newReference())))
         database.removeByPrefix("$workspaceSlot.")
@@ -792,6 +798,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     override suspend fun clear(session: ClientStoredSession) {
         if (session().let { it?.token == session.token && it.session.user == session.session.user }) {
+            forgetImportObservations()
             database.clear()
             accessInvalidated = true
         }
@@ -810,23 +817,29 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     }
 
     override suspend fun read(session: ClientStoredSession, workspaceId: String, batchId: String): ClientCashImportBatch? {
-        observedBatch = null
         val key = "${slot(session, workspaceId)}.import.$batchId"
+        val observed = observedBatch
+        val previous = observed?.let { it.batch.deref() as ClientCashImportBatch? }
+        if (observed != null && previous?.submission?.receipt != null &&
+            observed.key == key && sameState(session, observed.binding) &&
+            readLocalState { stateStamp(key) == observed.parentStamp &&
+                stateStamp(committedReceiptSlot(key)) == observed.receiptStamp }) return previous
+        observedBatch = null
         val checkpointed = checkpointedConfirmation
         checkpointedConfirmation = null
         if (checkpointed?.key == key && stateStamp(key) == checkpointed.stamp &&
             stateStamp(committedReceiptSlot(key)) == checkpointed.receiptStamp)
-            return observeBatch(key, checkpointed.batch)
+            return observeBatch(session, key, checkpointed.batch)
         val batch = readPreviewBatch(key, batchId) ?: return null
         if (batch.result != null || batch.planId == null) return batch
-        if (batch.submission != null) return observeBatch(key, batch)
+        if (batch.submission != null) return observeBatch(session, key, batch)
         val reviewedSlot = "$key.file.reviewed"
         val review = readImportRequest<StoredReviewedCommand>(reviewedSlot, "command") { stored, request ->
             stored.copy(command = stored.command.copy(request = request))
         }
         if (review == null || review.planId != batch.planId || review.revision != batch.revision ||
             review.ledgerSeq != batch.ledgerSeq) return batch
-        return observeBatch(key, batch.copy(reviewed = review.command), stateStamp(reviewedSlot))
+        return observeBatch(session, key, batch.copy(reviewed = review.command), stateStamp(reviewedSlot))
     }
 
     private fun reviewDisplaySlot(batch: String): String = "$batch.file.display-v1"
@@ -960,9 +973,10 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         }
     }
 
-    private fun observeBatch(key: String, batch: ClientCashImportBatch, reviewedStamp: String? = null): ClientCashImportBatch {
+    private fun observeBatch(binding: ClientStoredSession, key: String, batch: ClientCashImportBatch,
+        reviewedStamp: String? = null): ClientCashImportBatch {
         observedBatch = ObservedBatch(key, stateStamp(key), reviewedStamp,
-            stateStamp(committedReceiptSlot(key)), weakReference(batch))
+            stateStamp(committedReceiptSlot(key)), weakReference(batch), binding)
         return batch
     }
 
@@ -1101,6 +1115,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val batch = "$key.import.$batchId"
         check(reviewRead == null)
         reviewRead = ReviewRead(key, ledgerStamp(key), batch, stateStamp(batch), reviewFloor(key))
+        forgetImportObservations()
         database.releaseImportRead()
         val workset = database.openImportWorkset(batch)
         reviewWorkspace = workset
@@ -1158,12 +1173,16 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         return true
     }
 
+    private fun forgetImportObservations() {
+        observedBatch = null
+        savedConfirmation = null
+        checkpointedConfirmation = null
+    }
+
     override suspend fun checkpoint() {
         val saved = savedConfirmation
-        savedConfirmation = null
-        observedBatch = null
+        forgetImportObservations()
         savedArchive = null
-        checkpointedConfirmation = null
         val version = if (saved != null) database.dataVersion() as Int else null
         observedLedger = null
         database.checkpoint()
