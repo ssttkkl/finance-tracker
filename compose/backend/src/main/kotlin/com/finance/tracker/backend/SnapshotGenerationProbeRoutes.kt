@@ -43,12 +43,12 @@ internal fun Route.snapshotGenerationProbeRoutes(database: Database, principalKe
         } else {
             if (!generation.matches(Regex("[a-f0-9-]{36}"))) throw ReadPageFailure()
             withContext(Dispatchers.IO) { probe.authorizeBody(token, principal, workspace, seq, epoch, generation) }
-            val observeGroups = barrier != null && call.request.headers["X-FT-Probe-Hold-First-Group"] == "1"
+            val observeGroups = barrier != null && call.request.headers["X-FT-Probe-Hold-After-Two-Groups"] == "1"
             call.respondOutputStream(ContentType.Application.OctetStream) {
                 val target = this
                 withContext(Dispatchers.IO) {
                     probe.writeBody(token, principal, workspace, seq, epoch, generation, reuse.toSet(), target) { group ->
-                        if (observeGroups && group == 1) awaitProbeRelease(checkNotNull(barrier))
+                        if (observeGroups && group == 2) awaitProbeRelease(checkNotNull(barrier))
                     }
                 }
             }

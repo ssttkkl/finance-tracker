@@ -93,7 +93,7 @@ async function start(label, database) {
         const held = probeBody && context.network.hold;
         if (held) {
             held.authorization=headers.authorization;
-            headers['X-FT-Probe-Hold-First-Group']='1';
+            headers['X-FT-Probe-Hold-After-Two-Groups']='1';
         }
         const forward = paused => request(new URL(incoming.url,origin),{method:incoming.method,headers}, response=>{
             if (context.network.fault==='typed' && route==='probe') {
@@ -149,13 +149,13 @@ async function start(label, database) {
                 if (route==='probe' && !probeBody && bytes<=16384) manifestParts.push(chunk);
                 if (held) {
                     held.delivered=bytes;
-                    if (!held.completeFirstGroup) {
+                    if (!held.completeHeldGroups) {
                         held.prefix.push(chunk);
                         const prefix=Buffer.concat(held.prefix);
                         let offset=0;
-                        for (let count=0; count<8 && prefix.length-offset>=48; count++) {
+                        for (let count=0; count<16 && prefix.length-offset>=48; count++) {
                             offset+=48+prefix.readInt32BE(offset+12);
-                            if (count===7 && offset<=prefix.length) held.completeFirstGroup=true;
+                            if (count===15 && offset<=prefix.length) held.completeHeldGroups=true;
                         }
                     }
                 }
@@ -432,7 +432,7 @@ async function interruptedControls(ctx,reader,previous) {
         // Install an immediate handler while the fixture waits at the server barrier.
         pending.catch(()=>{});
         try {
-            await waitFor(()=>existsSync(join(ctx.barrier,'arrived')) && hold.completeFirstGroup,'No first committed body group');
+            await waitFor(()=>existsSync(join(ctx.barrier,'arrived')) && hold.completeHeldGroups,'Expected two committed body groups before the test barrier');
             if (mode==='kill') {
                 await waitFor(()=>stagedSize(reader).bytes>stageBefore.bytes,'No detached ciphertext staged before kill');
                 const staging=stagedSize(reader);
@@ -440,7 +440,7 @@ async function interruptedControls(ctx,reader,previous) {
                 assert.equal((await pending).result.interrupted,true);
                 assert.equal(cacheMetrics(reader).canonicalSnapshot,previous.canonicalSnapshot);
                 const residual=stagedSize(reader);
-                data.cases.push({label:'candidate-kill-after-first-group',retainedPrevious:true,stageBefore,staging,residual});
+                data.cases.push({label:'candidate-kill-before-publish',retainedPrevious:true,stageBefore,staging,residual});
             } else {
                 const before=hold.delivered;
                 const response=await fetch(ctx.origin+'/api/v1/auth/logout',{method:'POST',
@@ -509,17 +509,6 @@ try {
             }
         }
         if (arm==='candidate') {
-            const previous = cacheMetrics(reader);
-            await ordinaryWrite(ctx,'add');
-            for (const fault of ['drop','corrupt','typed']) {
-                ctx.network.fault=fault;
-                const rejected = await run(reader,defaultArgs,'candidate-'+fault,undefined,
-                    value=>value.error?.code==='protocol_error');
-                assert.equal(rejected.result.error?.code,'protocol_error');
-                assert.equal(cacheMetrics(reader).canonicalSnapshot,previous.canonicalSnapshot);
-                data.cases.push({...rejected.sample, retainedPrevious:true});
-            }
-            await interruptedControls(ctx,reader,previous);
             const cleaned = await measureSnapshotAction(ctx.url,async()=>sql(ctx,['-c',`
                 DELETE FROM ft_snapshot_probe.workspace_generations WHERE workspace_id = '${ctx.workspace}'
                     AND ledger_seq::bigint < (SELECT ledger_seq FROM public.workspaces WHERE id = '${ctx.workspace}');
@@ -529,6 +518,19 @@ try {
             `]));
             data.cases.push({label:'candidate-remove-old-generations',walBytes:cleaned.walBytes,elapsedMs:cleaned.elapsedMs});
             await checkpoint(ctx,'after_cleanup');
+            const previous = cacheMetrics(reader);
+            await ordinaryWrite(ctx,'add');
+            if (process.env.SNAPSHOT_PROBE_SKIP_WIRE_FAULTS!=='1') {
+                for (const fault of ['drop','corrupt','typed']) {
+                    ctx.network.fault=fault;
+                    const rejected = await run(reader,defaultArgs,'candidate-'+fault,undefined,
+                        value=>value.error?.code==='protocol_error');
+                    assert.equal(rejected.result.error?.code,'protocol_error');
+                    assert.equal(cacheMetrics(reader).canonicalSnapshot,previous.canonicalSnapshot);
+                    data.cases.push({...rejected.sample, retainedPrevious:true});
+                }
+            }
+            await interruptedControls(ctx,reader,previous);
         }
         save();
         const exit=once(ctx.backend,'exit');

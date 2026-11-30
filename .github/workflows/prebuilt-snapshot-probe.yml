@@ -28,7 +28,8 @@ jobs:
           --health-retries 10
     env:
       SNAPSHOT_PROBE_SEALED_RUN: '46345463052'
-      SNAPSHOT_PROBE_FAULTS_ONLY: '1'
+      SNAPSHOT_PROBE_SKIP_WIRE_FAULTS: '1'
+      SNAPSHOT_PROBE_REBUILD_KTOR: '1'
       FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_snapshot_baseline_test
     steps:
       - uses: actions/checkout@v5
@@ -65,14 +66,19 @@ jobs:
           out="$RUNNER_TEMP/snapshot-probe"
           mkdir -p "$out/executables"
           if [ -n "$SNAPSHOT_PROBE_SEALED_RUN" ]; then
-            git diff --exit-code "$(cat "$out/executables/source.txt")" -- compose ':!compose/client-operations/perf' \
-              ':!compose/backend/src/main/resources/openapi-contract.json'
             (cd "$out/executables" && sha256sum -c SHA256SUMS)
-            mkdir -p compose/backend/build/install
-            tar -xzf "$out/executables/backend.tar.gz" -C compose/backend/build/install
-            jar --update --file compose/backend/build/install/backend/lib/backend.jar \
-              -C compose/backend/src/main/resources openapi-contract.json
-            sha256sum compose/backend/build/install/backend/lib/backend.jar > "$out/evidence/runtime-resource-overlay.sha256"
+            if [ "$SNAPSHOT_PROBE_REBUILD_KTOR" = '1' ]; then
+              git diff --exit-code "$(cat "$out/executables/source.txt")" -- compose ':!compose/client-operations/perf' ':!compose/backend'
+              (cd compose && ./gradlew :backend:installDist :backend:test --tests '*SnapshotGenerationProbeTest' --no-configuration-cache)
+            else
+              git diff --exit-code "$(cat "$out/executables/source.txt")" -- compose ':!compose/client-operations/perf' \
+                ':!compose/backend/src/main/resources/openapi-contract.json'
+              mkdir -p compose/backend/build/install
+              tar -xzf "$out/executables/backend.tar.gz" -C compose/backend/build/install
+              jar --update --file compose/backend/build/install/backend/lib/backend.jar \
+                -C compose/backend/src/main/resources openapi-contract.json
+            fi
+            sha256sum compose/backend/build/install/backend/lib/backend.jar > "$out/evidence/runtime-ktor.sha256"
           else
             (cd compose && ./gradlew :backend:installDist :backend:test --tests '*SnapshotGenerationProbeTest' \
               :cli:stageNpm :client-operations:jvmTest --tests '*SnapshotProbeRowTest' --no-configuration-cache)

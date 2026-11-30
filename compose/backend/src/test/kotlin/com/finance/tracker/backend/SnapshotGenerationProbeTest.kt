@@ -33,4 +33,20 @@ class SnapshotGenerationProbeTest {
         assertEquals(bucket("65"), bucket("128"))
         assertTrue(bucket("64") != bucket("65"))
     }
+
+    @Test
+    fun textBucketsKeepAdjacentUuidAndUnicodeRowsTogetherWithoutReordering() {
+        val section = LedgerSnapshotSection.CASH_ENTRIES
+        fun bucket(id: String) = snapshotProbeBucket(section, buildJsonObject { put("id", id) })
+        val ids = listOf("", "a0000000-0000-0000-0000-000000000000", "afffffff-0000-0000-0000-000000000000",
+            "b0000000-0000-0000-0000-000000000000", "界一", "界二", "😀一", "😀二", "😁一")
+        val runs = ids.fold(mutableListOf<MutableList<String>>()) { groups, id ->
+            if (groups.lastOrNull()?.firstOrNull()?.let(::bucket) != bucket(id)) groups.add(mutableListOf())
+            groups.last().add(id)
+            groups
+        }
+        assertEquals(listOf(1, 2, 1, 2, 2, 1), runs.map { it.size })
+        assertEquals(ids, runs.flatten())
+    }
+
 }

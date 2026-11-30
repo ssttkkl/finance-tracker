@@ -243,7 +243,7 @@ internal fun snapshotProbeBucket(section: LedgerSnapshotSection, row: JsonElemen
     val id = (fields[key] as? JsonPrimitive)?.content
     val numeric = id?.toLongOrNull()?.takeIf { it > 0 }
     return if (numeric != null) "n:" + ((numeric - 1) / 64)
-    else if (id != null) "s:" + id.take(5)
+    else if (id != null) "s:" + (if (id.isEmpty()) "" else Character.codePointAt(id, 0).toString())
     else "p:" + listOf("source_type", "parser_version", "document_key", "page_number").joinToString(":") { fields[it].toString() }
 }
 
