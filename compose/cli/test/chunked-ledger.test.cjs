@@ -123,9 +123,25 @@ test('section publication reuses verified ciphertext and preserves the last comm
     store.close(true);
     const brokenIndex = new DatabaseSync(join(root, 'client.sqlite'));
     assert.equal(brokenIndex.prepare("DELETE FROM client_state WHERE slot LIKE '%.snapshot.binding_index.snapshot.blocks.%'").run().changes, 1);
+    const sourceBlocks = db => db.prepare(`SELECT slot, wrapped_key, payload FROM client_state
+        WHERE slot LIKE 'book.snapshot.sections.cash_source_bindings.snapshot.blocks.%' ORDER BY slot`).all();
+    const sealedSource = sourceBlocks(brokenIndex);
+    assert.ok(sealedSource.length > 1);
+    brokenIndex.exec(`CREATE TRIGGER fail_ledger_root BEFORE INSERT ON client_state
+        WHEN NEW.slot = 'book.snapshot.manifest'
+        BEGIN SELECT RAISE(ABORT, 'snapshot publication failed'); END`);
     brokenIndex.close();
     store = open();
     const a = store.readLedgerManifest(slot);
+    assert.throws(() => store.publishLedgerSections(slot, 'a', next, update), /snapshot publication failed/);
+    assert.deepEqual(store.readLedgerManifest(slot), a);
+    assert.doesNotThrow(() => store.verifyLedgerSnapshot(slot, a));
+    store.close(true);
+    const dropTrigger = new DatabaseSync(join(root, 'client.sqlite'));
+    dropTrigger.exec('DROP TRIGGER fail_ledger_root');
+    assert.deepEqual(sourceBlocks(dropTrigger), sealedSource);
+    dropTrigger.close();
+    store = open();
     assert.doesNotThrow(() => store.verifyLedgerSnapshot(slot, a));
     assert.throws(() => store.readLedgerSection(slot, a, 'binding_index'), /integrity/);
     assert.equal(a.format, 2);
@@ -155,6 +171,9 @@ test('section publication reuses verified ciphertext and preserves the last comm
     const lookup = m => m.sections.find(s => s.name === 'cash_source_bindings');
     assert.deepEqual(lookup(a), lookup(b));
     store.close(true);
+    const reopened = new DatabaseSync(join(root, 'client.sqlite'), {readOnly: true});
+    assert.deepEqual(sourceBlocks(reopened), sealedSource);
+    reopened.close();
     // publishLedgerSections releases its savepoint; the outer transaction still belongs to the command.
     const child = require('node:child_process').spawnSync(process.execPath, ['--input-type=module', '--eval', `
         import { openStore } from ${JSON.stringify(require('node:url').pathToFileURL(join(__dirname, '../npm/lib/host.mjs')).href)};

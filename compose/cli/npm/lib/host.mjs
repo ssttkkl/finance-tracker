@@ -253,13 +253,17 @@ function privateFile(root) {
     return filename;
 }
 
-function seal(key, aad, payload) {
+function seal(key, aad, payload, releaseCiphertext = null) {
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', key, nonce);
     cipher.setAAD(aad);
     const value = cipher.update(payload);
-    const tail = cipher.final();
-    return Buffer.concat([nonce, cipher.getAuthTag(), value, tail]);
+    try {
+        const tail = cipher.final();
+        return Buffer.concat([nonce, cipher.getAuthTag(), value, tail]);
+    } finally {
+        releaseCiphertext?.(value);
+    }
 }
 
 const storageTextBlockUnits = 64 * 1024;

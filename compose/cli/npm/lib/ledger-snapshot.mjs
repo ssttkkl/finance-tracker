@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { isMarkedAsUntransferable } from 'node:worker_threads';
 
 const blockBytes = 128 * 1024;
 const envelopeBytes = 28;
@@ -56,6 +57,14 @@ function releaseSqliteBlob(bytes) {
     if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) bytes.buffer.transfer(0);
 }
 
+function releaseOwnedBuffer(bytes) {
+    if (!bytes || bytes.byteLength === 0) return;
+    const backing = bytes.buffer;
+    if (!(backing instanceof ArrayBuffer) || bytes.byteOffset !== 0 || bytes.byteLength !== backing.byteLength ||
+        isMarkedAsUntransferable(backing)) return;
+    try { backing.transfer(0); } catch { /* The runtime can recover the buffer normally. */ }
+}
+
 function validateIdentity(meta) {
     if (typeof meta?.generation !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(meta.generation) ||
         typeof meta.workspace !== 'string' || !meta.workspace ||
@@ -78,13 +87,17 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         const associated = aad(slot);
         // Each block and the manifest have independent keys and associated data.
         const dataKey = randomBytes(32);
+        let wrapped;
+        let payload;
         try {
-            const wrapped = seal(key, associated, dataKey);
-            const payload = seal(dataKey, associated, bytes);
+            wrapped = seal(key, associated, dataKey, releaseOwnedBuffer);
+            payload = seal(dataKey, associated, bytes, releaseOwnedBuffer);
             put.run(server, slot, wrapped, payload);
             if (digest) digest.update(wrapped).update(payload);
         } finally {
             dataKey.fill(0);
+            releaseOwnedBuffer(payload);
+            releaseOwnedBuffer(wrapped);
         }
     }
 
@@ -178,6 +191,7 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
                     }
                 } finally {
                     encoded.fill(0);
+                    releaseOwnedBuffer(encoded);
                 }
             }
             if (bytes <= 0 || bytes > 0x7fffffff) throw integrity();
