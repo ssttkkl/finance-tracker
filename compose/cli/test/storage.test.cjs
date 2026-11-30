@@ -553,3 +553,90 @@ test('large archive writes preserve the complete parent record and its ciphertex
         rmSync(root, { recursive: true, force: true });
     }
 });
+
+test('a raw reviewed envelope authenticates metadata and the UTF-8 stream before it can be sent', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ft-reviewed-wire-'));
+    const previousRoot = process.env.FT_CLI_STATE_DIR;
+    const previousKey = process.env.FT_CLI_STORAGE_KEY;
+    process.env.FT_CLI_STATE_DIR = root;
+    process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 11).toString('base64');
+    const { bindReviewedWire, openStore, reviewedWireText, request } = await import('../npm/lib/host.mjs');
+    const { createServer } = require('node:http');
+    const { once } = require('node:events');
+    const received = [];
+    const server = createServer(async (incoming, response) => {
+        const bytes = Buffer.concat(await Array.fromAsync(incoming));
+        received.push({ headers: incoming.headers, bytes });
+        response.writeHead(202).end('{"status":"accepted"}');
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const endpoint = '/api/v1/cash-import/write-set?workspace_id=test';
+    const slot = 'workspace.import.batch.file.reviewed';
+    const metadata = '{"planId":"p","revision":2,"ledgerSeq":"4","command":{"rulesVersion":"rules","request":"","resultInput":"input"}}';
+    const text = JSON.stringify({ notes: 'a'.repeat(64 * 1024 - 11) + '😀目录' +
+        ('a' + String.fromCharCode(34, 92)).repeat(330_000) + String.fromCharCode(8232, 8233) });
+    try {
+        const store = openStore(origin, true);
+        store.writeFrozenImportBatch(slot, metadata, text, "command");
+        const tooLargeForWire = store.readReviewedWire(slot, 1);
+        assert.equal(tooLargeForWire.source, undefined);
+        assert.equal(JSON.parse(tooLargeForWire.text).command.request, text);
+        const unusual = slot + '.unusual';
+        const uncommonEscape = text + String.fromCharCode(0, 55301);
+        store.writeFrozenImportBatch(unusual, metadata, uncommonEscape, "command");
+        const fallback = store.readReviewedWire(unusual, 64 * 1024 * 1024);
+        assert.equal(fallback.source, undefined);
+        assert.ok(JSON.parse(fallback.text).command.request === uncommonEscape.toWellFormed());
+        const duplicate = slot + '.duplicate';
+        store.write(duplicate, tooLargeForWire.text.replace('"command":{', '"command":{"request":"other",'));
+        assert.equal(store.readReviewedWire(duplicate, 64 * 1024 * 1024).source, undefined);
+        const wire = store.readReviewedWire(slot, 64 * 1024 * 1024);
+        assert.equal(wire.metadata, metadata);
+        assert.equal(reviewedWireText(wire.source), text);
+        assert.deepEqual(Object.keys(wire.source), []);
+        assert.match(wire.digest, /^[a-f0-9]{64}$/);
+        const headers = { 'Content-Type': 'application/json', 'Idempotency-Key': 'wire-original' };
+        const send = (path = endpoint, token = 'wire-session', requestHeaders = headers) =>
+            request(origin, 'POST', path, token, wire.source, requestHeaders);
+        await assert.rejects(send(), /Invalid reviewed import request/);
+        bindReviewedWire(wire.source, 'wire-session', 'test', 'wire-original');
+        await assert.rejects(send(endpoint, 'other-session'), /Invalid reviewed import request/);
+        await assert.rejects(send(endpoint.replace('=test', '=other')), /Invalid reviewed import request/);
+        await assert.rejects(send(endpoint, 'wire-session', { ...headers, 'Idempotency-Key': 'other-operation' }),
+            /Invalid reviewed import request/);
+        assert.equal(received.length, 0);
+        assert.equal((await send()).status, 202);
+        assert.equal(received.length, 1);
+        assert.deepEqual(received[0].bytes, Buffer.from(text, 'utf8'));
+        assert.equal(received[0].headers['content-length'], String(Buffer.byteLength(text)));
+        assert.equal(received[0].headers['idempotency-key'], 'wire-original');
+        assert.equal(received[0].headers['content-encoding'], undefined);
+        store.checkpoint();
+        store.close(true);
+
+        const peer = new DatabaseSync(join(root, 'client.sqlite'));
+        try {
+            const row = peer.prepare('SELECT payload FROM client_state WHERE slot = ?').get(slot);
+            for (const byte of [12, 28, row.payload.length - 1]) {
+                const payload = Uint8Array.from(row.payload);
+                payload[byte] ^= 1;
+                peer.prepare('UPDATE client_state SET payload = ? WHERE slot = ?').run(payload, slot);
+                process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 11).toString('base64');
+                const damaged = openStore(origin, false);
+                try { assert.throws(() => damaged.readReviewedWire(slot, 64 * 1024 * 1024)); }
+                finally { damaged.close(false); }
+                assert.equal(received.length, 1);
+            }
+        } finally { peer.close(); }
+    } finally {
+        server.closeAllConnections();
+        await new Promise((done) => server.close(done));
+        if (previousRoot === undefined) delete process.env.FT_CLI_STATE_DIR;
+        else process.env.FT_CLI_STATE_DIR = previousRoot;
+        if (previousKey === undefined) delete process.env.FT_CLI_STORAGE_KEY;
+        else process.env.FT_CLI_STORAGE_KEY = previousKey;
+        rmSync(root, { recursive: true, force: true });
+    }
+});

@@ -56,6 +56,7 @@ data class ClientHttpResponse(val status: Int, val body: String, val supportsCom
 
 sealed interface ClientHttpBody {
     class Json(val text: String) : ClientHttpBody
+    interface AuthenticatedJson : ClientHttpBody
     class Statement(val metadata: String, val ref: String, val name: String, val mediaType: String, val bytes: ByteArray) : ClientHttpBody
 }
 
@@ -259,10 +260,15 @@ class ClientSessionOperations(
     private suspend inline fun <reified T> scopedRequest(
         method: String, path: String, binding: ClientStoredSession, expected: String?, body: String? = null,
         headers: Map<String, String> = emptyMap(),
+    ): T = scopedRequestBody(method, path, binding, expected, body?.let { ClientHttpBody.Json(it) }, headers)
+
+    private suspend inline fun <reified T> scopedRequestBody(
+        method: String, path: String, binding: ClientStoredSession, expected: String?, body: ClientHttpBody?,
+        headers: Map<String, String>,
     ): T = authenticated(binding) {
         val workspace = workspace(binding, expected)
         requireCurrent(binding)
-        request(method, "$path?workspace_id=${encodeComponent(workspace)}", binding.token, body, headers)
+        send(ClientHttpRequest(method, "$path?workspace_id=${encodeComponent(workspace)}", binding.token, body, headers))
     }
 
     internal fun component(value: String): String = encodeComponent(value)
@@ -464,10 +470,13 @@ class ClientSessionOperations(
         }
     }
 
-    internal suspend fun submitCashImport(scope: ClientImportWorkspace, key: String, body: String): CashImportConfirmation {
+    internal suspend fun submitCashImport(scope: ClientImportWorkspace, key: String, body: String): CashImportConfirmation =
+        submitCashImport(scope, key, ClientHttpBody.Json(body))
+
+    internal suspend fun submitCashImport(scope: ClientImportWorkspace, key: String, body: ClientHttpBody): CashImportConfirmation {
         requireOnlineWriter(scope)
         return authenticated(scope.binding) {
-            scopedRequest("POST", "/api/v1/cash-import/write-set", scope.binding, scope.id,
+            scopedRequestBody("POST", "/api/v1/cash-import/write-set", scope.binding, scope.id,
                 body, mapOf("Idempotency-Key" to key))
         }
     }

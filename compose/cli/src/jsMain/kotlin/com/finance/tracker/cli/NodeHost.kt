@@ -4,6 +4,9 @@ import com.finance.tracker.client.CashLedgerCalendar
 import com.finance.tracker.client.CashImportFileInput
 import com.finance.tracker.client.CashImportFileSource
 import com.finance.tracker.client.ClientCapturedCashImportFile
+import com.finance.tracker.client.ClientAuthenticatedCashImport
+import com.finance.tracker.client.ClientAuthenticatedCashImportRequest
+import com.finance.tracker.client.ClientAuthenticatedCashImportStore
 import com.finance.tracker.client.ClientCashImportBatch
 import com.finance.tracker.client.ClientCashImportListing
 import com.finance.tracker.client.ClientCashImportOperations
@@ -46,6 +49,7 @@ import com.finance.tracker.business.domain.LocalCashLedgerQuery
 import com.finance.tracker.business.domain.normalizeLocalCashLedgerQueryInput
 import com.finance.tracker.business.domain.CASH_PROJECTION_RULES_VERSION
 import com.finance.tracker.business.domain.CASH_RULES_VERSION
+import com.finance.tracker.business.domain.CASH_WRITE_SET_MAX_BYTES
 import com.finance.tracker.business.domain.CachedCashFirstPage
 import com.finance.tracker.business.domain.DiagnosticCashFirstPage
 import com.finance.tracker.business.domain.LocalCashLedgerQueryInput
@@ -93,6 +97,7 @@ private external object NodeHost {
     fun timeZoneOffset(epochSeconds: String, zone: String): Int
     fun startOfDay(date: String, zone: String): String
     fun openStore(origin: String, createKey: Boolean): dynamic
+    fun bindReviewedWire(source: dynamic, token: String, workspace: String, operationKey: String)
     fun splitLargeImportRequest(text: String, field: String, threshold: Int): dynamic
     fun readStatement(path: String, limit: Int): dynamic
 }
@@ -277,10 +282,18 @@ private fun requireServerOrigin(server: String?): String {
     return NodeHost.serverOrigin(address) ?: throw CliFailure("invalid_parameter", "--server")
 }
 
+private class NodeReviewedRequest(var handle: dynamic) : ClientAuthenticatedCashImportRequest {
+    override fun discardBytes() { handle = null }
+}
+
 private fun nodeTransport(origin: String) = ClientHttp { request ->
         val headers = js("Object.create(null)")
         for ((key, value) in request.headers) headers[key] = value
         val body = when (val input = request.body) {
+            is ClientHttpBody.AuthenticatedJson -> {
+                headers["Content-Type"] = "application/json"
+                (input as NodeReviewedRequest).handle
+            }
             is ClientHttpBody.Json -> input.text.also { headers["Content-Type"] = "application/json" }
             is ClientHttpBody.Statement -> NodeHost.statementBody(input.metadata, input.ref, input.name, input.mediaType, input.bytes)
             null -> null
@@ -304,7 +317,12 @@ private const val largeImportRequestLength = 1024 * 1024
 private class NodeSessionStore(
     private val database: dynamic,
     private val confirmingCashImport: Boolean,
-) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
+) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientAuthenticatedCashImportStore {
+    private data class WireProof(
+        val binding: ClientStoredSession, val key: String, val parent: String?, val journal: String?,
+        val source: String?, val version: Int, val digest: String, val batch: ClientAuthenticatedCashImport,
+    )
+    private var wireProof: WireProof? = null
     private var observedLedger: ObservedLedger? = null
     private var observedBatch: ObservedBatch? = null
     private var savedArchive: Pair<String, String>? = null
@@ -843,7 +861,7 @@ private class NodeSessionStore(
         if (batch.submission != null) return observeBatch(session, key, batch)
         val slot = reviewedSlot(key)
         val envelope = if (confirmingCashImport) readReviewedEnvelope(slot) else null
-        val review = if (confirmingCashImport) envelope?.review else readState(slot, ::decodeReviewedCommand)
+        val review = envelope?.review ?: if (confirmingCashImport) null else readState(slot, ::decodeReviewedCommand)
         if (review == null || review.planId != batch.planId || review.revision != batch.revision ||
             review.ledgerSeq != batch.ledgerSeq) return batch
         return observeBatch(session, key, batch.copy(reviewed = review.command), envelope?.digest)
@@ -1028,6 +1046,109 @@ private class NodeSessionStore(
     private fun stateStamp(key: String): String? = database.stateStamp(key) as String?
 
     private fun reviewedSlot(batchSlot: String): String = "$batchSlot.file.reviewed"
+
+    override suspend fun readAuthenticatedImport(
+        session: ClientStoredSession, workspace: String, batchId: String,
+    ): ClientAuthenticatedCashImport? {
+        val key = "${slot(session, workspace)}.import.$batchId"
+        wireProof?.takeIf { it.key == key && wireCurrent(session, it) }?.let { return it.batch }
+        val sourceStamp = stateStamp(reviewedSlot(key)) ?: return null
+        return readState(key) { text ->
+            val reference = if (text.startsWith("{\"reviewedReference\":"))
+                Json.decodeFromString<StoredReferencedImportBatch>(text) else null
+            val metadata = reference?.batch ?: Json.decodeFromString<ClientCashImportBatch>(text)
+            if (metadata.result != null || metadata.planId == null || metadata.submission != null) return@readState null
+            val source = checkNotNull(database.readReviewedWire(reviewedSlot(key), CASH_WRITE_SET_MAX_BYTES))
+            if (source.source == null) return@readState null
+            check(source.stamp as String == sourceStamp)
+            val review = Json.decodeFromString<StoredReviewedCommand>(source.metadata as String)
+            val digest = source.digest as String
+            val attempt = if (metadata.attempt == 0) metadata.id else "${metadata.id}:attempt:${metadata.attempt}"
+            val binds = metadata.id == batchId && metadata.ledgerSeq == review.ledgerSeq && metadata.planId == review.planId &&
+                metadata.revision == review.revision && metadata.reviewed == null && review.command.request.isEmpty()
+            if (reference == null && !binds) return@readState null
+            if (reference != null)
+                check(binds && reference.reviewedReference == ReviewedImportReference(digest, review.command.rulesVersion, attempt))
+            val stamp = stateStamp(key)
+            val journal = committedReceiptSlot(key)
+            val receipt = read<StoredCommittedReceipt>(journal)?.also {
+                check(reference != null && it.parentStamp == stamp && it.operationKey == attempt && it.receipt.isNotBlank())
+            }?.receipt
+            if (reference != null && receipt == null) NodeHost.bindReviewedWire(source.source, session.token, workspace, attempt)
+            val request = NodeReviewedRequest(if (receipt == null) source.source else null)
+            val value = ClientAuthenticatedCashImport(metadata, review.command.rulesVersion, attempt, review.command.resultInput,
+                reference != null, receipt, request)
+            wireProof = WireProof(session, key, stamp, stateStamp(journal), source.stamp as String,
+                database.dataVersion() as Int, digest, value)
+            value
+        }
+    }
+
+    private fun wireCurrent(binding: ClientStoredSession, proof: WireProof): Boolean =
+        sameState(binding, proof.binding) && database.dataVersion() as Int == proof.version &&
+            stateStamp(proof.key) == proof.parent && stateStamp(committedReceiptSlot(proof.key)) == proof.journal &&
+            stateStamp(reviewedSlot(proof.key)) == proof.source
+
+    private suspend fun matchWire(
+        session: ClientStoredSession, workspace: String, current: ClientAuthenticatedCashImport,
+    ): WireProof? {
+        if (!sameState(session, session())) return null
+        val wanted = "${slot(session, workspace)}.import.${current.metadata.id}"
+        val old = wireProof?.takeIf { it.key == wanted && it.batch === current } ?: return null
+        if (wireCurrent(session, old)) return old
+        val fresh = readAuthenticatedImport(session, workspace, current.metadata.id) ?: return null
+        return wireProof?.takeIf { it.digest == old.digest && fresh.metadata == current.metadata &&
+            fresh.pending == current.pending && fresh.receipt == current.receipt && fresh.operationKey == current.operationKey }
+    }
+
+    override suspend fun freezeAuthenticatedImport(
+        session: ClientStoredSession, workspace: String, current: ClientAuthenticatedCashImport,
+    ): Boolean {
+        val proof = matchWire(session, workspace, current) ?: return false
+        check(!current.pending)
+        if (hasPendingImportAccountCommand(session, workspace, current.metadata.id))
+            throw ClientOperationFailure("account_result_unknown", commitState = "unknown")
+        val key = proof.key
+        val reference = ReviewedImportReference(proof.digest, current.rulesVersion, current.operationKey)
+        database.write(key, Json.encodeToString(StoredReferencedImportBatch(reference, current.metadata)))
+        val stamp = checkNotNull(stateStamp(key))
+        database.remove(committedReceiptSlot(key))
+        database.remove(reviewDisplaySlot(key))
+        database.removeByPrefix("${reviewDisplaySlot(key)}.block.")
+        database.write("$key.file.confirmation", Json.encodeToString(PendingConfirmationIndex(stamp, current.operationKey)))
+        val request = proof.batch.request as NodeReviewedRequest
+        NodeHost.bindReviewedWire(request.handle, session.token, workspace, current.operationKey)
+        wireProof = proof.copy(parent = stamp, journal = null, batch = ClientAuthenticatedCashImport(
+            current.metadata, current.rulesVersion, current.operationKey, current.resultInput, true, null, request))
+        return true
+    }
+
+    override suspend fun saveAuthenticatedImportReceipt(
+        session: ClientStoredSession, workspace: String, current: ClientAuthenticatedCashImport, receipt: String,
+    ): Boolean {
+        val proof = matchWire(session, workspace, current) ?: return false
+        val journal = committedReceiptSlot(proof.key)
+        check(current.pending && current.receipt == null)
+        database.write(journal, Json.encodeToString(StoredCommittedReceipt(checkNotNull(proof.parent), current.operationKey, receipt)))
+        wireProof = proof.copy(journal = stateStamp(journal), batch = ClientAuthenticatedCashImport(
+            current.metadata, current.rulesVersion, current.operationKey, current.resultInput, true, receipt, proof.batch.request))
+        return true
+    }
+
+    override suspend fun archiveAuthenticatedImport(
+        session: ClientStoredSession, workspace: String, current: ClientAuthenticatedCashImport, result: String,
+    ): Boolean {
+        val proof = matchWire(session, workspace, current) ?: return false
+        check(current.receipt != null)
+        val key = proof.key
+        writeImportBatch(key, current.metadata.copy(files = emptyList(), review = null, result = result))
+        database.remove(committedReceiptSlot(key))
+        database.remove(reviewedSlot(key))
+        database.remove("$key.file.confirmation")
+        current.metadata.files.forEach { database.remove("$key.file.${it.storageId}") }
+        wireProof = null
+        return true
+    }
 
     private fun readReviewedEnvelope(slot: String): ReviewedEnvelope? = readLocalState {
         val envelope = database.read(slot, null, true) ?: return@readLocalState null
@@ -1235,16 +1356,19 @@ private class NodeSessionStore(
         observedBatch = null
         savedConfirmation = null
         checkpointedConfirmation = null
+        wireProof = null
     }
 
     override suspend fun checkpoint() {
         val saved = savedConfirmation
+        val raw = wireProof
         forgetImportObservations()
         savedArchive = null
         val version = if (saved != null) database.dataVersion() as Int else null
         observedLedger = null
         database.checkpoint()
         if (saved != null && version == database.dataVersion() as Int) checkpointedConfirmation = saved
+        if (raw != null && wireCurrent(raw.binding, raw)) wireProof = raw
     }
 
     private fun writeImportBatch(slot: String, batch: ClientCashImportBatch) {

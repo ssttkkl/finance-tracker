@@ -34,6 +34,33 @@ interface ClientImportSubmissionHost<Result> {
     fun retriesExhausted(reason: ClientOperationFailure): Nothing = throw reason
 }
 
+internal class FrozenImportAttempt<Body>(
+    val key: String,
+    val receipt: String?,
+    val baseRejected: Boolean,
+    val body: Body,
+)
+
+internal sealed interface FrozenImportState<out Body, out Result> {
+    class Pending<Body>(val attempt: FrozenImportAttempt<Body>) : FrozenImportState<Body, Nothing>
+    class Complete<Result>(val result: Result) : FrozenImportState<Nothing, Result>
+}
+
+internal interface FrozenImportHost<Body, Result> {
+    suspend fun current(): FrozenImportState<Body, Result>
+    suspend fun receipt(key: String): CashMutationReceiptDto?
+    suspend fun status(key: String): CashImportConfirmation?
+    suspend fun submit(attempt: FrozenImportAttempt<Body>): CashImportConfirmation
+    suspend fun recordBaseRejection(attempt: FrozenImportAttempt<Body>, reason: ClientOperationFailure)
+    suspend fun rebase(attempt: FrozenImportAttempt<Body>, reason: ClientOperationFailure): CashMutationReceiptDto?
+    suspend fun discardRejectedAttempt(attempt: FrozenImportAttempt<Body>, reason: ClientOperationFailure)
+    suspend fun complete(attempt: FrozenImportAttempt<Body>, receipt: CashMutationReceiptDto): Result
+    suspend fun awaitNextAttempt(attempt: Int)
+    suspend fun awaitStatusPoll()
+    suspend fun observeStatus(operation: CashImportConfirmation)
+    fun retriesExhausted(reason: ClientOperationFailure): Nothing
+}
+
 sealed interface ClientImportConfirmationOutcome<out Result> {
     data class Observed(val operation: CashImportConfirmation) : ClientImportConfirmationOutcome<Nothing>
     data class Complete<Result>(val result: Result) : ClientImportConfirmationOutcome<Result>
@@ -52,11 +79,39 @@ internal fun <Result> completedImport(outcome: ClientImportConfirmationOutcome<R
 suspend fun <Result> continueCashImportSubmission(
     host: ClientImportSubmissionHost<Result>, waitForReceipt: Boolean,
 ): ClientImportConfirmationOutcome<Result> {
+    return continueCashImportSubmission(object : FrozenImportHost<StoredCashImportSubmission, Result> {
+        override suspend fun current() = when (val value = host.current()) {
+            is ClientImportSubmissionState.Pending -> with(value.attempt) {
+                FrozenImportState.Pending(FrozenImportAttempt(key, receipt, baseRejected, this))
+            }
+            is ClientImportSubmissionState.Complete -> FrozenImportState.Complete(value.result)
+        }
+        override suspend fun receipt(key: String) = host.receipt(key)
+        override suspend fun status(key: String) = host.status(key)
+        override suspend fun submit(attempt: FrozenImportAttempt<StoredCashImportSubmission>) = host.submit(attempt.body)
+        override suspend fun recordBaseRejection(attempt: FrozenImportAttempt<StoredCashImportSubmission>, reason: ClientOperationFailure) =
+            host.recordBaseRejection(attempt.body, reason)
+        override suspend fun rebase(attempt: FrozenImportAttempt<StoredCashImportSubmission>, reason: ClientOperationFailure) =
+            host.rebase(attempt.body, reason)
+        override suspend fun discardRejectedAttempt(attempt: FrozenImportAttempt<StoredCashImportSubmission>, reason: ClientOperationFailure) =
+            host.discardRejectedAttempt(attempt.body, reason)
+        override suspend fun complete(attempt: FrozenImportAttempt<StoredCashImportSubmission>, receipt: CashMutationReceiptDto) =
+            host.complete(attempt.body, receipt)
+        override suspend fun awaitNextAttempt(attempt: Int) = host.awaitNextAttempt(attempt)
+        override suspend fun awaitStatusPoll() = host.awaitStatusPoll()
+        override suspend fun observeStatus(operation: CashImportConfirmation) = host.observeStatus(operation)
+        override fun retriesExhausted(reason: ClientOperationFailure): Nothing = host.retriesExhausted(reason)
+    }, waitForReceipt)
+}
+
+internal suspend fun <Body, Result> continueCashImportSubmission(
+    host: FrozenImportHost<Body, Result>, waitForReceipt: Boolean,
+): ClientImportConfirmationOutcome<Result> {
     var retries = 0
     while (true) {
         val original = when (val value = host.current()) {
-            is ClientImportSubmissionState.Pending -> value.attempt
-            is ClientImportSubmissionState.Complete -> return ClientImportConfirmationOutcome.Complete(value.result)
+            is FrozenImportState.Pending -> value.attempt
+            is FrozenImportState.Complete -> return ClientImportConfirmationOutcome.Complete(value.result)
         }
         try {
             val saved = original.receipt?.let { cashWriteSetJson.decodeFromString<CashMutationReceiptDto>(it) }
@@ -86,8 +141,8 @@ private sealed interface FrozenImportResolution {
 
 private class ImportBaseRejected(val reason: ClientOperationFailure) : Exception(reason)
 
-private suspend fun <Result> resolveFrozenImport(
-    host: ClientImportSubmissionHost<Result>, original: StoredCashImportSubmission, waitForReceipt: Boolean,
+private suspend fun <Body, Result> resolveFrozenImport(
+    host: FrozenImportHost<Body, Result>, original: FrozenImportAttempt<Body>, waitForReceipt: Boolean,
 ): FrozenImportResolution {
     val existing = lookupImportOperation { host.status(original.key) }
     if (existing == null && original.baseRejected)
