@@ -29,14 +29,20 @@ val xlsWorkerRuntime by configurations.creating {
 
 val xlsWorkerResources = tasks.register("generateXlsWorkerRuntimeManifest") {
     val resources = layout.buildDirectory.dir("generated/xls-worker")
-    inputs.files(xlsWorkerRuntime)
+    val serviceRuntime = configurations.runtimeClasspath.get()
+    inputs.files(xlsWorkerRuntime, serviceRuntime)
     outputs.dir(resources)
     doLast {
-        val manifest = resources.get().file("META-INF/ft-xls-worker-runtime.txt").asFile
-        manifest.parentFile.mkdirs()
-        val jarNames = xlsWorkerRuntime.files.map(File::getName)
-        check(jarNames.all { it.endsWith(".jar") } && jarNames.distinct().size == jarNames.size)
-        manifest.writeText(jarNames.sorted().joinToString(separator = "\n", postfix = "\n"))
+        fun writeRuntimeManifest(name: String, runtime: Configuration) {
+            val manifest = resources.get().file("META-INF/$name").asFile
+            manifest.parentFile.mkdirs()
+            val jarNames = runtime.files.map(File::getName)
+            check(jarNames.isNotEmpty() && jarNames.all { it.endsWith(".jar") } && jarNames.distinct().size == jarNames.size)
+            manifest.writeText(jarNames.sorted().joinToString(separator = "\n", postfix = "\n"))
+        }
+
+        writeRuntimeManifest("ft-xls-worker-runtime.txt", xlsWorkerRuntime)
+        writeRuntimeManifest("ft-xls-parent-runtime.txt", serviceRuntime)
     }
 }
 tasks.processResources { from(xlsWorkerResources) }
@@ -104,7 +110,10 @@ tasks.register<JavaExec>("generateJooq") {
     outputs.upToDateWhen { false }
 }
 
-application { mainClass.set("com.finance.tracker.backend.MainKt") }
+application {
+    mainClass.set("com.finance.tracker.backend.MainKt")
+    applicationDefaultJvmArgs = listOf("-Dft.xls.worker.installed-runtime=true")
+}
 tasks.register("stagePerformanceReplayClasspath") {
     val testRuntime = sourceSets.test.get().runtimeClasspath
     val output = layout.buildDirectory.file("performance/replay-classpath")

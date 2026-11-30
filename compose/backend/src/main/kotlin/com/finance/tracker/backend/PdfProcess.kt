@@ -35,6 +35,7 @@ internal class PdfAdmission(private val capacity: Int) {
 
 private const val statementWorkerMain = "com.finance.tracker.backend.PdfWorker"
 private const val workerClasspathProperty = "ft.pdf.worker.classpath"
+private const val installedWorkerRuntimeProperty = "ft.xls.worker.installed-runtime"
 
 internal data class PdfWorkerLaunch(
     val mainClass: String = statementWorkerMain,
@@ -43,6 +44,7 @@ internal data class PdfWorkerLaunch(
 ) {
     fun classpathFor(operation: String): String =
         if (operation == "xls" && mainClass == statementWorkerMain && arguments.isEmpty() &&
+            System.getProperty(installedWorkerRuntimeProperty) == "true" &&
             System.getProperty(workerClasspathProperty) == null && classpath == System.getProperty("java.class.path")
         ) installedXlsWorkerClasspath ?: classpath else classpath
 }
@@ -52,18 +54,20 @@ private val installedXlsWorkerClasspath: String? by lazy {
     if (location?.protocol != "file") return@lazy null
     val application = Path.of(location.toURI()).toAbsolutePath().normalize()
     if (!Files.isRegularFile(application)) return@lazy null
-    val required = PdfWorker::class.java.getResourceAsStream("/META-INF/ft-xls-worker-runtime.txt")
-        ?.bufferedReader()?.useLines { it.filter(String::isNotBlank).toSet() } ?: return@lazy null
-    if (required.isEmpty()) return@lazy null
+    val required = xlsRuntimeManifest("ft-xls-worker-runtime.txt") ?: return@lazy null
+    val packaged = xlsRuntimeManifest("ft-xls-parent-runtime.txt") ?: return@lazy null
+    if (!packaged.containsAll(required)) return@lazy null
     val paths = System.getProperty("java.class.path").split(java.io.File.pathSeparator)
         .map { Path.of(it).toAbsolutePath().normalize() }
+    if (application !in paths || paths.any { it.parent != application.parent || !Files.isRegularFile(it) }) return@lazy null
+    val expected = packaged + application.fileName.toString()
+    if (paths.size != expected.size || paths.map { it.fileName.toString() }.toSet() != expected) return@lazy null
     val selected = paths.filter { it == application || it.fileName.toString() in required }
-    val expected = required + application.fileName.toString()
-    if (application !in selected || selected.size != expected.size ||
-        selected.map { it.fileName.toString() }.toSet() != expected || selected.any { !Files.isRegularFile(it) }
-    ) return@lazy null
     selected.joinToString(java.io.File.pathSeparator)
 }
+
+private fun xlsRuntimeManifest(name: String): Set<String>? = PdfWorker::class.java.getResourceAsStream("/META-INF/$name")
+    ?.bufferedReader()?.useLines { lines -> lines.filter(String::isNotBlank).toSet().takeIf(Set<String>::isNotEmpty) }
 
 internal object PdfProcesses {
     val admission = PdfAdmission(2)
