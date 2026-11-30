@@ -61,7 +61,7 @@ private fun archiveResponse(body: String, receipt: String, input: String, summar
 
 @JsExport
 fun inspectCashImportSubmission(body: String): JsAny = inspectStoredCashImportSubmission(body).let { (stored, base) ->
-    submissionResponse(stored.key, stored.request, stored.receipt, stored.baseRejected, stored.resultInput, base, stored.transport)
+    submissionResponse(stored.key, checkNotNull(stored.request), stored.receipt, stored.baseRejected, stored.resultInput, base, stored.transport)
 }
 
 private fun submissionResponse(key: String, request: String, receipt: String?, baseRejected: Boolean,

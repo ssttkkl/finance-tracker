@@ -56,6 +56,7 @@ data class ClientHttpResponse(val status: Int, val body: String, val supportsCom
 
 sealed interface ClientHttpBody {
     class Json(val text: String) : ClientHttpBody
+    class JsonChunks(val bytes: Int, val blocks: Int, val read: (Int) -> ByteArray) : ClientHttpBody
     class Statement(val metadata: String, val ref: String, val name: String, val mediaType: String, val bytes: ByteArray) : ClientHttpBody
 }
 
@@ -458,11 +459,13 @@ class ClientSessionOperations(
         }
     }
 
-    internal suspend fun submitCashImport(scope: ClientImportWorkspace, key: String, body: String): CashImportConfirmation {
+    internal suspend fun submitCashImport(scope: ClientImportWorkspace, key: String, body: ClientHttpBody): CashImportConfirmation {
         requireOnlineWriter(scope)
         return authenticated(scope.binding) {
-            scopedRequest("POST", "/api/v1/cash-import/write-set", scope.binding, scope.id,
-                body, mapOf("Idempotency-Key" to key))
+            val workspace = workspace(scope.binding, scope.id)
+            requireCurrent(scope.binding)
+            send(ClientHttpRequest("POST", "/api/v1/cash-import/write-set?workspace_id=${encodeComponent(workspace)}",
+                scope.binding.token, body, mapOf("Idempotency-Key" to key)))
         }
     }
 

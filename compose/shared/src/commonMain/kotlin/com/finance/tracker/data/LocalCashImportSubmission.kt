@@ -107,7 +107,7 @@ internal class LocalCashImportSubmission private constructor(
         }
 
         fun decode(text: String): LocalCashImportSubmission = inspectStoredCashImportSubmission(text).let { (stored, base) ->
-            fromVerifiedStorage(stored.key, stored.request, stored.receipt, stored.baseRejected, stored.resultInput, base, stored.transport)
+            fromVerifiedStorage(stored.key, checkNotNull(stored.request), stored.receipt, stored.baseRejected, stored.resultInput, base, stored.transport)
         }
 
         fun freezeReceipt(receipt: CashMutationReceiptDto): String {

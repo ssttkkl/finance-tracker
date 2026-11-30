@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { request } from 'node:http';
 import { createServer } from 'node:https';
 import { performance } from 'node:perf_hooks';
@@ -23,9 +24,26 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         const route = importRequestRoute(incoming.method, path);
         const page = readPageCoordinates(route, url);
         const flow = requestFlow();
+        if (route === 'submit' && flow?.observeSubmitDigest) {
+            const digest = createHash('sha256');
+            incoming.on('data', chunk => digest.update(chunk));
+            incoming.on('end', () => flow.observeSubmitDigest(digest.digest('hex'), incoming.headers['idempotency-key']));
+            if (flow.dropSubmission) {
+                incoming.on('end', () => outgoing.writeHead(503, { 'content-type': 'application/json' })
+                    .end('{"error":{"code":"synthetic_submit_interruption"}}'));
+                return;
+            }
+        }
+        if (route === 'receiptRows' && flow?.observeReceiptDetail) flow.observeReceiptDetail();
+        if (flow?.interruptReceiptDetails && route === 'receiptRows') {
+            flow.interruptReceiptDetails();
+            outgoing.writeHead(503, { 'content-type': 'application/json' }).end('{"error":{"code":"synthetic_detail_interruption"}}');
+            return;
+        }
         if (observePayload && route === 'submit') observePayloadShape(incoming, route, observePayload);
         let tracker;
         let window;
+        let finishResidency;
         const finishRssWindow = () => {
             try {
                 return window?.close();
@@ -37,10 +55,12 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
             flow.started += 1;
             try {
                 window = flow.beginRss?.();
+                finishResidency = flow.observeResidency?.(flow.started, route, page);
                 tracker = observeProxyRequest(incoming, { flow: flow.id, route, page,
                     checkpointPage: flow.checkpointPage && route === 'snapshotPage' && !!page });
             } catch (error) {
                 finishRssWindow();
+                finishResidency?.();
                 flow.errors.push(error.message);
             }
         }
@@ -76,14 +96,17 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
                     ...row, concurrent: flow.concurrent, ...(rss ? { ...rss, isolated: true, prewarmed: true } : {}),
                 })).catch(error => {
                     finishRssWindow();
+                    finishResidency?.();
                     flow.errors.push(error.message);
                     return null;
                 }));
+                if (finishResidency) response.once('end', finishResidency);
             }
             note('backend_headers', { status: response.statusCode, requestId: response.headers['x-request-id'] ?? null });
             response.on('end', () => note('backend_body_complete'));
             response.on('aborted', () => {
                 finishRssWindow();
+                finishResidency?.();
                 note('backend_response_aborted');
             });
             response.on('error', error => note('backend_response_error', { code: error.code ?? error.name }));
@@ -93,6 +116,7 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
         forwarded.on('finish', () => note('proxy_forwarded_body', { bytes: observation.bytes }));
         forwarded.on('error', error => {
             finishRssWindow();
+            finishResidency?.();
             observation.transportError = error.code ?? error.name;
             note('backend_socket_error', { code: observation.transportError });
             proxyClosedDownstream = true;

@@ -112,6 +112,12 @@ async function readPageBody(response, limit) {
     }
 }
 
+const frozenImportBody = Symbol('frozenImportBody');
+
+export function importRequestBody(bytes, blocks, read) {
+    return { [frozenImportBody]: true, bytes, blocks, read };
+}
+
 export async function request(origin, method, path, token, body, suppliedHeaders, maxResponseBytes = 0) {
     const url = new URL(path, origin);
     if (url.origin !== origin) throw new Error('Invalid request origin');
@@ -120,15 +126,36 @@ export async function request(origin, method, path, token, body, suppliedHeaders
     const bulk = url.pathname === '/api/v1/ledger/snapshot' || body instanceof FormData;
     const signal = AbortSignal.timeout(bulk ? 90000 : 8000);
     let response;
+    let reading = true;
+    let consumed = 0;
+    const frozen = body?.[frozenImportBody] === true;
     try {
         const options = { method, headers, body, redirect: 'manual', signal };
-        if (method === 'POST' && url.pathname === '/api/v1/cash-import/write-set' &&
+        if (frozen) {
+            if (method !== 'POST' || url.pathname !== '/api/v1/cash-import/write-set')
+                throw new Error('Invalid frozen import target');
+            headers['Content-Length'] = String(body.bytes);
+            options.duplex = 'half';
+            options.body = new ReadableStream({
+                pull(controller) {
+                    if (!reading) {
+                        controller.error(new Error('Closed frozen import transport'));
+                        return;
+                    }
+                    const bytes = body.read(consumed);
+                    controller.enqueue(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+                    if (++consumed === body.blocks) controller.close();
+                },
+                cancel() { reading = false; },
+            });
+        } else if (method === 'POST' && url.pathname === '/api/v1/cash-import/write-set' &&
             typeof body === 'string' && body.length > storageTextBlockUnits) {
             headers['Content-Length'] = String(Buffer.byteLength(body, 'utf8'));
             options.body = streamUtf8(body);
             options.duplex = 'half';
         }
         response = await fetch(url, options);
+        if (frozen && response.ok && consumed !== body.blocks) return { status: -2, body: '' };
         const readPages = response.headers.get('X-FT-Read-Pages');
         const text = maxResponseBytes > 0 ? await readPageBody(response, maxResponseBytes) : await response.text();
         return { status: response.status, body: text, readPages };
@@ -139,6 +166,8 @@ export async function request(origin, method, path, token, body, suppliedHeaders
         if (networkFailure(error, signal)) return { status: 0, body: '', diagnostic };
         if (error instanceof TypeError && error.cause) return { status: -1, body: '', diagnostic };
         throw error;
+    } finally {
+        reading = false;
     }
 }
 
@@ -545,6 +574,39 @@ export function openStore(origin, createKey) {
                 dataKey.fill(0);
             }
         };
+        function readFrozenImportBlock(prefix, ordinal) {
+            if (!database.isTransaction) throw new Error('Frozen import requires a stable transaction');
+            const slot = prefix + ordinal;
+            const row = database.prepare(`
+                SELECT wrapped_key, payload FROM client_state
+                WHERE server = ? AND slot = ? AND length(wrapped_key) = 60
+                  AND length(payload) BETWEEN 29 AND ?
+            `).get(server, slot, storageTextBlockUnits * 3 + 28);
+            if (!row) throw new Error('Frozen import block is missing or invalid');
+            const associated = aad(slot);
+            const dataKey = open(key, associated, row.wrapped_key);
+            try {
+                return open(dataKey, associated, row.payload);
+            } finally {
+                dataKey.fill(0);
+            }
+        }
+
+        function readFrozenImport(prefix, blocks, expectedBytes, expectedDigest, collect = false) {
+            const digest = createHash('sha256');
+            const collected = [];
+            let bytes = 0;
+            for (let index = 0; index < blocks; index++) {
+                const block = readFrozenImportBlock(prefix, index);
+                bytes += block.length;
+                if (bytes > expectedBytes) throw new Error('Frozen import size differs');
+                digest.update(block);
+                if (collect) collected.push(block);
+            }
+            if (bytes !== expectedBytes || digest.digest('hex') !== expectedDigest) throw new Error('Frozen import digest differs');
+            if (collect) return Buffer.concat(collected, bytes).toString('utf8');
+        }
+
         function stateStamp(slot, diagnosticBound = false) {
             if (diagnosticBound) {
                 const size = database.prepare(
@@ -561,6 +623,20 @@ export function openStore(origin, createKey) {
             database, server, key, aad, seal, open, generatedStateText, stateStamp, trace: traceCashPhase,
         });
         return {
+            writeFrozenImportBlocks(prefix, text) {
+                const digest = createHash('sha256');
+                let bytes = 0;
+                let blocks = 0;
+                for (const textBlock of stateTextChunks(text)) {
+                    const value = Buffer.from(textBlock, 'utf8');
+                    bytes += value.length;
+                    digest.update(value);
+                    writeState(prefix + blocks++, (dataKey, associated) => seal(dataKey, associated, value));
+                }
+                return { bytes, blocks, sha256: digest.digest('hex') };
+            },
+            readFrozenImportBlock,
+            readFrozenImport,
             publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp) {
                 return snapshotStore().publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp);
             },

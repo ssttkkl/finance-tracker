@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, openSync, readFileSync, writeSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, existsSync, openSync, readFileSync, readlinkSync, writeSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { StringDecoder } from 'node:string_decoder';
 import { sampleHostProcesses, samplePressure } from './large-telemetry.mjs';
@@ -47,8 +47,50 @@ function seconds(value) {
     return value === undefined ? null : Number(value) * 1000;
 }
 
+export function sampleTimedNodeMemory(timerPid, procRoot = '/proc') {
+    if (!Number.isSafeInteger(timerPid) || timerPid < 1) return null;
+    const statusOf = pid => readFileSync(join(procRoot, String(pid), 'status'), 'utf8');
+    const nameOf = status => /^Name:[ \t]+(\S+)[ \t]*$/m.exec(status)?.[1];
+    function executable(pid) {
+        try {
+            return basename(readlinkSync(join(procRoot, String(pid), 'exe')));
+        } catch {
+            return null;
+        }
+    }
+    function onlyChild(parent) {
+        const children = readFileSync(join(procRoot, String(parent), 'task', String(parent), 'children'), 'utf8').trim();
+        if (!/^[1-9]\d*$/.test(children)) return null;
+        const pid = Number(children);
+        if (!Number.isSafeInteger(pid)) return null;
+        const status = statusOf(pid);
+        return Number(/^PPid:[ \t]+(\d+)[ \t]*$/m.exec(status)?.[1]) === parent ? { pid, status } : null;
+    }
+    function isNode(child) {
+        return ['node', 'node-MainThread'].includes(nameOf(child.status)) || executable(child.pid) === 'node';
+    }
+    try {
+        if (executable(timerPid) !== 'time' && nameOf(statusOf(timerPid)) !== 'time') return null;
+        let child = onlyChild(timerPid);
+        if (child === null) return null;
+        if (!isNode(child)) {
+            const wrappers = ['sh', 'dash', 'bash', 'env', 'ft', 'ft.cjs'];
+            if (!wrappers.includes(nameOf(child.status)) && !wrappers.includes(executable(child.pid))) return null;
+            child = onlyChild(child.pid);
+            if (child === null || !isNode(child)) return null;
+        }
+        const bytes = name => {
+            const value = Number(new RegExp(`^${name}:[ \\t]+(\\d+)[ \\t]+kB[ \\t]*$`, 'm').exec(child.status)?.[1]) * 1024;
+            return Number.isSafeInteger(value) ? value : null;
+        };
+        return { pid: child.pid, rssBytes: bytes('VmRSS'), peakRssBytes: bytes('VmHWM') };
+    } catch {
+        return null;
+    }
+}
+
 /** Measure the installed client only. Diagnostic timestamps use the same clock as the TLS proxy. */
-export async function measureCommand(bin, args, { env, input, timeoutMs, outputDir, label, collectGc = false, collectLiveMemory = false }) {
+export async function measureCommand(bin, args, { env, input, timeoutMs, outputDir, label, collectGc = false, collectLiveMemory = false, observeNodePhase }) {
     const platform = process.platform;
     if (platform !== 'linux' && platform !== 'darwin') throw new Error('Unsupported process measurement platform');
     const stdoutPath = join(outputDir, label + '.json');
@@ -88,7 +130,14 @@ export async function measureCommand(bin, args, { env, input, timeoutMs, outputD
             pending = lines.pop();
             for (const line of lines) {
                 const phase = /^ft import: ([a-z_]+)$/.exec(line)?.[1];
-                if (phase) phases.push({ phase, elapsedMs: performance.now() - start, pressure: samplePressure() });
+                if (phase) {
+                    const elapsedMs = performance.now() - start;
+                    phases.push({ phase, elapsedMs, pressure: samplePressure() });
+                    if (observeNodePhase && platform === 'linux' && ['submit_write_set', 'check_receipt', 'read_result'].includes(phase)) {
+                        const sampledAtMs = performance.now() - start;
+                        observeNodePhase({ phase, elapsedMs, sampledAtMs, node: sampleTimedNodeMemory(child.pid) });
+                    }
+                }
             }
         });
         timer = setTimeout(() => {
@@ -117,6 +166,10 @@ export async function measureCommand(bin, args, { env, input, timeoutMs, outputD
     const stdoutText = readFileSync(stdoutPath, 'utf8');
     const report = platform === 'darwin' ? diagnostics : existsSync(reportPath) ? readFileSync(reportPath, 'utf8') : '';
     const measurement = { label, startedAt, endedAt, before, after, phases, timedOut, ...childResult };
+    const checkpointReads = diagnostics.split('\n')
+        .filter(line => line.startsWith('ft checkpoint read: '))
+        .map(line => JSON.parse(line.slice('ft checkpoint read: '.length)));
+    if (checkpointReads.length) measurement.checkpointReads = checkpointReads;
     if (collectLiveMemory) measurement.liveMemoryFile = label + '.live-memory.jsonl';
     if (collectGc) {
         measurement.gc = existsSync(gcPath)

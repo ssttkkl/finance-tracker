@@ -54,10 +54,13 @@ import com.finance.tracker.business.contracts.CashImportConfirmationStatus
 import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_VERSION
 import com.finance.tracker.business.contracts.LEDGER_SNAPSHOT_PAGE_MAX_BYTES
 import com.finance.tracker.business.contracts.LEDGER_SNAPSHOT_PAGE_PATH
+import com.finance.tracker.business.contracts.FrozenCashImportRequestReference
 import com.finance.tracker.business.domain.CASH_STATEMENT_MAX_BYTES
+import com.finance.tracker.business.domain.CASH_WRITE_SET_MAX_BYTES
 import com.finance.tracker.business.domain.CashImportReviewWorkspace
 import com.finance.tracker.business.domain.CashImportResultContent
 import com.finance.tracker.client.ClientHttp
+import com.finance.tracker.client.ClientCashImportLocalRequests
 import com.finance.tracker.client.ClientCashLedgerRefresh
 import com.finance.tracker.client.ClientHttpBody
 import com.finance.tracker.client.ClientHttpResponse
@@ -87,6 +90,7 @@ private external object NodeHost {
     fun serverOrigin(value: String): String?
     fun request(origin: String, method: String, path: String, token: String?, body: dynamic, headers: dynamic,
         maxResponseBytes: Int): Promise<dynamic>
+    fun importRequestBody(bytes: Int, blocks: Int, read: (Int) -> ByteArray): dynamic
     fun statementBody(metadata: String, ref: String, name: String, mediaType: String, bytes: ByteArray): dynamic
     fun timeZoneExists(zone: String): Boolean
     fun timeZoneOffset(epochSeconds: String, zone: String): Int
@@ -278,6 +282,8 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
         for ((key, value) in request.headers) headers[key] = value
         val body = when (val input = request.body) {
             is ClientHttpBody.Json -> input.text.also { headers["Content-Type"] = "application/json" }
+            is ClientHttpBody.JsonChunks -> NodeHost.importRequestBody(input.bytes, input.blocks, input.read)
+                .also { headers["Content-Type"] = "application/json" }
             is ClientHttpBody.Statement -> NodeHost.statementBody(input.metadata, input.ref, input.name, input.mediaType, input.bytes)
             null -> null
         }
@@ -296,10 +302,13 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
         ClientHttpResponse(status, result.body as String, (result.readPages as String?) == COMPATIBLE_READ_PAGES_VERSION)
     }
 private const val largeImportRequestLength = 1024 * 1024
+private val frozenRequestGeneration = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+private val frozenRequestDigest = Regex("[0-9a-f]{64}")
 
-private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
+private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientCashImportLocalRequests {
     private var observedLedger: ObservedLedger? = null
     private var observedBatch: ObservedBatch? = null
+    private var verifiedFrozenRequest: Pair<String, FrozenCashImportRequestReference>? = null
     private var savedArchive: Pair<String, String>? = null
     private var savedConfirmation: SavedConfirmation? = null
     private var checkpointedConfirmation: SavedConfirmation? = null
@@ -812,6 +821,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         return database.slots(prefix).unsafeCast<Array<String>>()
             .filterNot { ".file." in it }.map { key ->
                 val batch = checkNotNull(read<ClientCashImportBatch>(key))
+                batch.submission?.let { verifyFrozenRequest(key, it.request, it.requestReference) }
                 withCommittedReceipt(key, batch).listing()
             }
     }
@@ -828,8 +838,10 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val checkpointed = checkpointedConfirmation
         checkpointedConfirmation = null
         if (checkpointed?.key == key && stateStamp(key) == checkpointed.stamp &&
-            stateStamp(committedReceiptSlot(key)) == checkpointed.receiptStamp)
+            stateStamp(committedReceiptSlot(key)) == checkpointed.receiptStamp) {
+            checkpointed.batch.submission?.let { verifyFrozenRequest(key, it.request, it.requestReference) }
             return observeBatch(session, key, checkpointed.batch)
+        }
         val batch = readPreviewBatch(key, batchId) ?: return null
         if (batch.result != null || batch.planId == null) return batch
         if (batch.submission != null) return observeBatch(session, key, batch)
@@ -837,6 +849,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val review = readImportRequest<StoredReviewedCommand>(reviewedSlot, "command") { stored, request ->
             stored.copy(command = stored.command.copy(request = request))
         }
+        review?.command?.let { verifyFrozenRequest(key, it.request, it.requestReference) }
         if (review == null || review.planId != batch.planId || review.revision != batch.revision ||
             review.ledgerSeq != batch.ledgerSeq) return batch
         return observeBatch(session, key, batch.copy(reviewed = review.command), stateStamp(reviewedSlot))
@@ -1025,8 +1038,49 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             stored.copy(submission = checkNotNull(stored.submission).copy(request = request))
         }?.let {
             if (it.id != batchId) throw ClientOperationFailure("local_state_unreadable")
+            it.submission?.let { submission -> verifyFrozenRequest(key, submission.request, submission.requestReference) }
             withCommittedReceipt(key, it)
         }
+
+    private fun checkFrozenRequest(request: String?, reference: FrozenCashImportRequestReference?) {
+        if (reference == null) {
+            check(!request.isNullOrEmpty())
+            return
+        }
+        check(request == null && frozenRequestGeneration.matches(reference.generation) &&
+            reference.blocks in 1..2048 && reference.bytes in reference.blocks..CASH_WRITE_SET_MAX_BYTES &&
+            frozenRequestDigest.matches(reference.sha256))
+    }
+
+    private fun frozenRequestPrefix(batchSlot: String, generation: String) = "$batchSlot.file.frozen-request.$generation."
+
+    private fun verifyFrozenRequest(batchSlot: String, request: String?, reference: FrozenCashImportRequestReference?) {
+        readLocalState {
+            checkFrozenRequest(request, reference)
+            if (reference != null && verifiedFrozenRequest != (batchSlot to reference)) {
+                val prefix = frozenRequestPrefix(batchSlot, reference.generation)
+                database.readFrozenImport(prefix, reference.blocks, reference.bytes, reference.sha256)
+                verifiedFrozenRequest = batchSlot to reference
+            }
+        }
+    }
+
+    override fun frozenRequestBody(session: ClientStoredSession, workspaceId: String, batchId: String,
+        reference: FrozenCashImportRequestReference): ClientHttpBody {
+        val batchSlot = "${slot(session, workspaceId)}.import.$batchId"
+        verifyFrozenRequest(batchSlot, null, reference)
+        val prefix = frozenRequestPrefix(batchSlot, reference.generation)
+        return ClientHttpBody.JsonChunks(reference.bytes, reference.blocks) { ordinal ->
+            readLocalState { database.readFrozenImportBlock(prefix, ordinal).unsafeCast<ByteArray>() }
+        }
+    }
+
+    override fun frozenRequestText(session: ClientStoredSession, workspaceId: String, batchId: String,
+        reference: FrozenCashImportRequestReference): String = readLocalState {
+        checkFrozenRequest(null, reference)
+        val prefix = frozenRequestPrefix("${slot(session, workspaceId)}.import.$batchId", reference.generation)
+        database.readFrozenImport(prefix, reference.blocks, reference.bytes, reference.sha256, true) as String
+    }
 
     private fun committedReceiptSlot(batchSlot: String): String = "$batchSlot.file.committed-receipt"
 
@@ -1080,16 +1134,30 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         database.remove(oldDisplay)
         database.removeByPrefix("$oldDisplay.block.")
         val reviewed = batch.reviewed
+        var reviewedReference = reviewed?.requestReference
         if (reviewed == null) database.remove("$prefix.file.reviewed")
         else if (reviewed != current?.reviewed || batch.planId != current.planId || batch.revision != current.revision ||
             batch.ledgerSeq != current.ledgerSeq) {
             val slot = "$prefix.file.reviewed"
             val command = StoredReviewedCommand(checkNotNull(batch.planId), batch.revision, checkNotNull(batch.ledgerSeq), reviewed)
-            if (reviewed.request.length < largeImportRequestLength) database.write(slot, Json.encodeToString(command))
-            else {
+            val request = reviewed.request
+            if (request == null || request.length < largeImportRequestLength) database.write(slot, Json.encodeToString(command))
+            else if (process.env.FT_EXPERIMENT_FROZEN_REQUEST_BLOCKS == "1" && request.asDynamic().isWellFormed() == true) {
+                val generation = newReference()
+                val saved = database.writeFrozenImportBlocks(frozenRequestPrefix(prefix, generation), request)
+                val reference = FrozenCashImportRequestReference(generation, saved.blocks as Int, saved.bytes as Int, saved.sha256 as String)
+                checkFrozenRequest(null, reference)
+                reviewedReference = reference
+                database.write(slot, Json.encodeToString(command.copy(command = reviewed.copy(request = null, requestReference = reference))))
+            } else {
                 val metadata = Json.encodeToString(command.copy(command = reviewed.copy(request = "")))
-                database.writeFrozenImportBatch(slot, metadata, reviewed.request, "command")
+                database.writeFrozenImportBatch(slot, metadata, request, "command")
             }
+        }
+        val previousReference = current?.submission?.requestReference ?: current?.reviewed?.requestReference
+        if (previousReference != null && previousReference != reviewedReference && previousReference != batch.submission?.requestReference) {
+            verifiedFrozenRequest = null
+            database.removeByPrefix(frozenRequestPrefix(prefix, previousReference.generation))
         }
         removedFileIds.forEach { database.remove("$prefix.file.$it") }
         val confirmationSlot = "$prefix.file.confirmation"
@@ -1174,6 +1242,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     }
 
     private fun forgetImportObservations() {
+        verifiedFrozenRequest = null
         observedBatch = null
         savedConfirmation = null
         checkpointedConfirmation = null
@@ -1191,13 +1260,14 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     private fun writeImportBatch(slot: String, batch: ClientCashImportBatch) {
         val submission = batch.submission
-        if (submission == null || submission.request.length < largeImportRequestLength) {
+        val request = submission?.request
+        if (request == null || request.length < largeImportRequestLength) {
             val text = Json.encodeToString(batch.copy(reviewed = null))
             if (batch.result == null) database.write(slot, text)
             else savedArchive = slot to (database.write(slot, text, true) as String)
         } else {
-            val metadata = Json.encodeToString(batch.copy(reviewed = null, submission = submission.copy(request = "")))
-            database.writeFrozenImportBatch(slot, metadata, submission.request)
+            val metadata = Json.encodeToString(batch.copy(reviewed = null, submission = checkNotNull(submission).copy(request = "")))
+            database.writeFrozenImportBatch(slot, metadata, request)
         }
     }
 

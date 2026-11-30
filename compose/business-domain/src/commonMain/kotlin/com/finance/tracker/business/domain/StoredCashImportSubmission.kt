@@ -15,10 +15,10 @@ fun inspectStoredCashImportSubmission(text: String): Pair<StoredCashImportSubmis
         "cash_import_submission_state_invalid"
     }
     val stored = cashWriteSetJson.decodeFromJsonElement<StoredCashImportSubmission>(parsed)
-    check(isCashWriteSetKey(stored.key) && (stored.receipt == null || !stored.baseRejected)) {
+    check(stored.requestReference == null && isCashWriteSetKey(stored.key) && (stored.receipt == null || !stored.baseRejected)) {
         "cash_import_submission_state_invalid"
     }
-    val request = cashWriteSetJson.decodeFromString<CashWriteSetRequestDto>(stored.request)
+    val request = cashWriteSetJson.decodeFromString<CashWriteSetRequestDto>(checkNotNull(stored.request))
     stored.receipt?.let { requireCashWriteSetReceipt(cashWriteSetJson.decodeFromString(it)) }
     stored.resultInput?.let(LocalCashImportResultInput::decode)
     stored.transport?.let { transport ->

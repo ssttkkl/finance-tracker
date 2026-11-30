@@ -10,6 +10,7 @@ import com.finance.tracker.business.contracts.CashPlanItemDetailDto
 import com.finance.tracker.business.contracts.CashPlanItemPageDto
 import com.finance.tracker.business.contracts.CashPlanProcessingPageDto
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
+import com.finance.tracker.business.contracts.FrozenCashImportRequestReference
 import com.finance.tracker.business.contracts.StoredCashImportSubmission
 import com.finance.tracker.business.domain.buildLocalCashImportBusinessPlan
 import com.finance.tracker.business.domain.freezeLocalCashImportPreviewPlan
@@ -86,6 +87,14 @@ interface ClientCashImportStore {
     suspend fun checkpoint()
 }
 
+interface ClientCashImportLocalRequests {
+    fun frozenRequestBody(session: ClientStoredSession, workspaceId: String, batchId: String,
+        reference: FrozenCashImportRequestReference): ClientHttpBody
+
+    fun frozenRequestText(session: ClientStoredSession, workspaceId: String, batchId: String,
+        reference: FrozenCashImportRequestReference): String
+}
+
 interface ClientCashImportDisplayStore {
     fun observeReviewLedgerVersion(session: ClientStoredSession, workspaceId: String, remoteLedgerSeq: String?): Long?
 
@@ -136,7 +145,12 @@ data class ClientCashImportBatch(
 }
 
 @Serializable
-data class ClientCashImportReviewedCommand(val rulesVersion: String, val request: String, val resultInput: String) {
+data class ClientCashImportReviewedCommand(val rulesVersion: String, val request: String?, val resultInput: String,
+    val requestReference: FrozenCashImportRequestReference? = null) {
+    init {
+        check((request == null) != (requestReference == null)) { "cash_import_submission_state_invalid" }
+    }
+
     override fun toString(): String = "ClientCashImportReviewedCommand(rulesVersion=$rulesVersion)"
 }
 
@@ -542,7 +556,9 @@ class ClientCashImportOperations(
             it.rulesVersion == snapshot.rulesVersion && batch.ledgerSeq == snapshot.ledgerSeq
         }
         val frozen = if (reviewed != null) {
-            StoredCashImportSubmission(key, reviewed.request, resultInput = reviewed.resultInput)
+            if (reviewed.requestReference != null) localRequests()
+            StoredCashImportSubmission(key, reviewed.request, resultInput = reviewed.resultInput,
+                requestReference = reviewed.requestReference)
         } else {
             val review = review(ledger, batch, "UTC", updatedChoices = null)
             val expected = checkNotNull(batch.review).let(LocalCashImportReview::decode)
@@ -644,9 +660,12 @@ class ClientCashImportOperations(
             private var scope = initialScope
             private var batch = initialBatch
 
-            override suspend fun current(): ClientImportSubmissionState<CashImportResultContent> =
-                result(batch)?.let { ClientImportSubmissionState.Complete(it) }
-                    ?: ClientImportSubmissionState.Pending(batch.submission ?: throw ClientOperationFailure("plan_changed", 409))
+            override suspend fun current(): ClientImportSubmissionState<CashImportResultContent> {
+                result(batch)?.let { return ClientImportSubmissionState.Complete(it) }
+                val submission = batch.submission ?: throw ClientOperationFailure("plan_changed", 409)
+                if (submission.requestReference != null) localRequests()
+                return ClientImportSubmissionState.Pending(submission)
+            }
 
             override suspend fun receipt(key: String): CashMutationReceiptDto? {
                 progress("check_receipt")
@@ -658,7 +677,9 @@ class ClientCashImportOperations(
 
             override suspend fun submit(attempt: StoredCashImportSubmission): CashImportConfirmation {
                 progress("submit_write_set")
-                return session.submitCashImport(scope, attempt.key, attempt.request)
+                val body = attempt.request?.let { ClientHttpBody.Json(it) }
+                    ?: localRequests().frozenRequestBody(scope.binding, scope.id, batch.id, checkNotNull(attempt.requestReference))
+                return session.submitCashImport(scope, attempt.key, body)
             }
 
             override suspend fun recordBaseRejection(attempt: StoredCashImportSubmission, reason: ClientOperationFailure) {
@@ -676,7 +697,9 @@ class ClientCashImportOperations(
                 val rejected = attempt.copy(baseRejected = true)
                 if (batch.submission != rejected) return null
                 if (ledger.offline) throw reason
-                val before = cashWriteSetJson.decodeFromString<CashWriteSetRequestDto>(attempt.request).baseLedgerSeq
+                val request = attempt.request ?: localRequests().frozenRequestText(scope.binding, scope.id, batch.id,
+                    checkNotNull(attempt.requestReference))
+                val before = cashWriteSetJson.decodeFromString<CashWriteSetRequestDto>(request).baseLedgerSeq
                 val snapshot = ledger.ledger.snapshot
                 val nextAttempt = nextAttempt(batch.attempt)
                 return try {
@@ -689,7 +712,7 @@ class ClientCashImportOperations(
                         } else {
                             batch.copy(attempt = nextAttempt, submission = rejected.copy(
                                 key = attemptKey(batch.id, nextAttempt), request = replacement,
-                                baseRejected = false, transport = null,
+                                baseRejected = false, transport = null, requestReference = null,
                             ))
                         }
                         save(ledger, batch, next)
@@ -710,6 +733,9 @@ class ClientCashImportOperations(
             override suspend fun complete(attempt: StoredCashImportSubmission, receipt: CashMutationReceiptDto) =
                 archive(scope, batch, receipt)
         }
+
+    private fun localRequests(): ClientCashImportLocalRequests =
+        store as? ClientCashImportLocalRequests ?: throw ClientOperationFailure("local_state_unreadable")
 
     private fun nextAttempt(attempt: Int): Int {
         check(attempt < Int.MAX_VALUE) { "cash_import_attempt_exhausted" }
