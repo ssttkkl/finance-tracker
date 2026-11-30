@@ -668,7 +668,7 @@ export function openStore(origin, createKey) {
                 traceCashPhase('diagnostic_column_verify_ready');
                 return digest.digest('hex') === expected;
             },
-            read(slot, diagnosticLabel = null) {
+            read(slot, diagnosticLabel = null, identifyImportEnvelope = false) {
                 const columns = diagnosticLabel === 'diagnostic_read_columns' && process.env.FT_DIAGNOSTIC_COLUMN_EVIDENCE;
                 const started = columns ? performance.now() : 0;
                 if (diagnosticLabel !== null) {
@@ -699,7 +699,13 @@ export function openStore(origin, createKey) {
                         traceCashColumn('utf8_columns', decoded - authenticated, 1);
                     }
                     if (ledger) traceCashPhase('cache_utf8');
-                    return text;
+                    if (!identifyImportEnvelope) return text;
+                    traceCashPhase('reviewed_envelope_digest_start');
+                    const digest = createHash('sha256').update('ft.reviewed-import-envelope.v1\0').update(aad(slot));
+                    updateStateCiphertextDigest(digest, item.wrapped_key, item.payload);
+                    const identity = { text, stamp: Buffer.from(item.wrapped_key).toString('base64'), digest: digest.digest('hex') };
+                    traceCashPhase('reviewed_envelope_digest_end', item.payload.length);
+                    return identity;
                 } finally {
                     dataKey.fill(0);
                 }

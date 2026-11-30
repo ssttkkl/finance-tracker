@@ -17,6 +17,7 @@ import com.finance.tracker.client.ClientCashCommandStore
 import com.finance.tracker.client.ClientCashWriteOperations
 import com.finance.tracker.client.ClientPendingCommand
 import com.finance.tracker.client.ClientCashMaintenanceOperations
+import com.finance.tracker.business.contracts.StoredCashImportSubmission
 import com.finance.tracker.business.contracts.CASH_IMPORT_RECEIPT_PAGE_MAX_BYTES
 import com.finance.tracker.business.contracts.CASH_IMPORT_RECEIPT_PAGE_PATH
 import com.finance.tracker.business.contracts.CashImportConfirmation
@@ -113,8 +114,10 @@ internal suspend fun <T> withClient(
     return withHost(server, createKey) { session, _ -> action(session) }
 }
 
-internal suspend fun <T> withCashImport(server: String?, reportProgress: Boolean = false, action: suspend (ClientCashImportOperations) -> T): T =
-    withHost(server, false) { session, store ->
+internal suspend fun <T> withCashImport(
+    server: String?, reportProgress: Boolean = false, confirming: Boolean = false,
+    action: suspend (ClientCashImportOperations) -> T,
+): T = withHost(server, false, confirmingCashImport = confirming) { session, store ->
         action(ClientCashImportOperations(session, store, nodeCalendar, ::newReference, progress = { stage ->
             if (reportProgress) process.stderr.write("ft import: $stage\n")
         }))
@@ -148,6 +151,7 @@ private suspend fun <T> withHost(
     server: String?,
     createKey: Boolean,
     releaseDuringRequests: Boolean = false,
+    confirmingCashImport: Boolean = false,
     action: suspend (ClientSessionOperations, NodeSessionStore) -> T,
 ): T {
     val origin = requireServerOrigin(server)
@@ -158,7 +162,7 @@ private suspend fun <T> withHost(
     }
     (database.error as String?)?.let { throw ClientOperationFailure(it) }
 
-    val store = NodeSessionStore(database)
+    val store = NodeSessionStore(database, confirmingCashImport)
     val transport = nodeTransport(origin)
     val http = if (releaseDuringRequests) ClientHttp { request ->
         store.withoutLedgerWriteLock(request.path == "/api/v1/auth/session") { transport.request(request) }
@@ -297,7 +301,10 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
     }
 private const val largeImportRequestLength = 1024 * 1024
 
-private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
+private class NodeSessionStore(
+    private val database: dynamic,
+    private val confirmingCashImport: Boolean,
+) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
     private var observedLedger: ObservedLedger? = null
     private var observedBatch: ObservedBatch? = null
     private var savedArchive: Pair<String, String>? = null
@@ -308,7 +315,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     private var stagedReviewDisplay = false
 
     private data class SavedConfirmation(
-        val key: String, val stamp: String, val receiptStamp: String?, val batch: ClientCashImportBatch,
+        val key: String, val stamp: String, val receiptStamp: String?, val reviewedStamp: String?, val batch: ClientCashImportBatch,
     )
 
     private data class ReviewRead(
@@ -328,7 +335,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     private data class ObservedBatch(
         val key: String, val parentStamp: String?, val reviewedStamp: String?, val receiptStamp: String?,
-        val batch: dynamic, val binding: ClientStoredSession,
+        val batch: dynamic, val binding: ClientStoredSession, val reviewIdentity: String? = null,
     )
 
     suspend fun diagnosticListRead(
@@ -811,8 +818,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val prefix = "${slot(session, workspaceId)}.import."
         return database.slots(prefix).unsafeCast<Array<String>>()
             .filterNot { ".file." in it }.map { key ->
-                val batch = checkNotNull(read<ClientCashImportBatch>(key))
-                withCommittedReceipt(key, batch).listing()
+                checkNotNull(readPreviewBatch(key, key.removePrefix(prefix), listing = true)).listing()
             }
     }
 
@@ -823,23 +829,24 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         if (observed != null && previous?.submission?.receipt != null &&
             observed.key == key && sameState(session, observed.binding) &&
             readLocalState { stateStamp(key) == observed.parentStamp &&
-                stateStamp(committedReceiptSlot(key)) == observed.receiptStamp }) return previous
+                stateStamp(committedReceiptSlot(key)) == observed.receiptStamp &&
+                stateStamp(reviewedSlot(key)) == observed.reviewedStamp }) return previous
         observedBatch = null
         val checkpointed = checkpointedConfirmation
         checkpointedConfirmation = null
         if (checkpointed?.key == key && stateStamp(key) == checkpointed.stamp &&
-            stateStamp(committedReceiptSlot(key)) == checkpointed.receiptStamp)
+            stateStamp(committedReceiptSlot(key)) == checkpointed.receiptStamp &&
+            stateStamp(reviewedSlot(key)) == checkpointed.reviewedStamp)
             return observeBatch(session, key, checkpointed.batch)
         val batch = readPreviewBatch(key, batchId) ?: return null
         if (batch.result != null || batch.planId == null) return batch
         if (batch.submission != null) return observeBatch(session, key, batch)
-        val reviewedSlot = "$key.file.reviewed"
-        val review = readImportRequest<StoredReviewedCommand>(reviewedSlot, "command") { stored, request ->
-            stored.copy(command = stored.command.copy(request = request))
-        }
+        val slot = reviewedSlot(key)
+        val envelope = if (confirmingCashImport) readReviewedEnvelope(slot) else null
+        val review = if (confirmingCashImport) envelope?.review else readState(slot, ::decodeReviewedCommand)
         if (review == null || review.planId != batch.planId || review.revision != batch.revision ||
             review.ledgerSeq != batch.ledgerSeq) return batch
-        return observeBatch(session, key, batch.copy(reviewed = review.command), stateStamp(reviewedSlot))
+        return observeBatch(session, key, batch.copy(reviewed = review.command), envelope?.digest)
     }
 
     private fun reviewDisplaySlot(batch: String): String = "$batch.file.display-v1"
@@ -974,9 +981,9 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
     }
 
     private fun observeBatch(binding: ClientStoredSession, key: String, batch: ClientCashImportBatch,
-        reviewedStamp: String? = null): ClientCashImportBatch {
-        observedBatch = ObservedBatch(key, stateStamp(key), reviewedStamp,
-            stateStamp(committedReceiptSlot(key)), weakReference(batch), binding)
+        reviewIdentity: String? = null): ClientCashImportBatch {
+        observedBatch = ObservedBatch(key, stateStamp(key), stateStamp(reviewedSlot(key)),
+            stateStamp(committedReceiptSlot(key)), weakReference(batch), binding, reviewIdentity)
         return batch
     }
 
@@ -1020,13 +1027,43 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
 
     private fun stateStamp(key: String): String? = database.stateStamp(key) as String?
 
-    private fun readPreviewBatch(key: String, batchId: String): ClientCashImportBatch? =
-        readImportRequest<ClientCashImportBatch>(key, "submission") { stored, request ->
-            stored.copy(submission = checkNotNull(stored.submission).copy(request = request))
-        }?.let {
-            if (it.id != batchId) throw ClientOperationFailure("local_state_unreadable")
-            withCommittedReceipt(key, it)
+    private fun reviewedSlot(batchSlot: String): String = "$batchSlot.file.reviewed"
+
+    private fun readReviewedEnvelope(slot: String): ReviewedEnvelope? = readLocalState {
+        val envelope = database.read(slot, null, true) ?: return@readLocalState null
+        val stamp = envelope.stamp as String
+        check(stamp == stateStamp(slot))
+        ReviewedEnvelope(decodeReviewedCommand(envelope.text as String), envelope.digest as String)
+    }
+
+    private fun decodeReviewedCommand(text: String): StoredReviewedCommand =
+        decodeImportRequest<StoredReviewedCommand>(text, "command") { stored, request ->
+            stored.copy(command = stored.command.copy(request = request))
         }
+
+    private fun readPreviewBatch(key: String, batchId: String, listing: Boolean = false): ClientCashImportBatch? = readState(key) { text ->
+        val batch = if (text.startsWith("{\"reviewedReference\":")) {
+            val stored = Json.decodeFromString<StoredReferencedImportBatch>(text)
+            val reference = stored.reviewedReference
+            val metadata = stored.batch
+            val attemptKey = if (metadata.attempt == 0) metadata.id else "${metadata.id}:attempt:${metadata.attempt}"
+            check(metadata.id == batchId && metadata.planId != null && metadata.ledgerSeq != null &&
+                metadata.submission == null && metadata.reviewed == null && metadata.result == null &&
+                reference.operationKey == attemptKey)
+            val source = checkNotNull(readReviewedEnvelope(reviewedSlot(key)))
+            val review = source.review
+            check(source.digest == reference.digest && review.planId == metadata.planId &&
+                review.revision == metadata.revision && review.ledgerSeq == metadata.ledgerSeq &&
+                review.command.rulesVersion == reference.rulesVersion)
+            metadata.copy(submission = StoredCashImportSubmission(reference.operationKey, review.command.request,
+                resultInput = review.command.resultInput))
+        } else if (listing) Json.decodeFromString<ClientCashImportBatch>(text)
+        else decodeImportRequest<ClientCashImportBatch>(text, "submission") { stored, request ->
+            stored.copy(submission = checkNotNull(stored.submission).copy(request = request))
+        }
+        if (!listing) check(batch.id == batchId)
+        withCommittedReceipt(key, batch)
+    }
 
     private fun committedReceiptSlot(batchSlot: String): String = "$batchSlot.file.committed-receipt"
 
@@ -1054,10 +1091,12 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         val prefix = "${slot(session, workspaceId)}.import.${batch.id}"
         val observed = observedBatch
         val current = if (observed != null && observed.batch.deref() === previous && observed.key == prefix &&
-            stateStamp(prefix) == observed.parentStamp &&
-            stateStamp(committedReceiptSlot(prefix)) == observed.receiptStamp && (previous?.submission != null ||
-                batch.submission != null && stateStamp("$prefix.file.reviewed") == observed.reviewedStamp)) previous
+            sameState(session, observed.binding) && stateStamp(prefix) == observed.parentStamp &&
+            stateStamp(committedReceiptSlot(prefix)) == observed.receiptStamp &&
+            stateStamp(reviewedSlot(prefix)) == observed.reviewedStamp &&
+            (previous.submission != null || batch.submission != null)) previous
             else read(session, workspaceId, batch.id)
+        val reviewIdentity = observedBatch?.reviewIdentity
         observedBatch = null
         if (current != previous) return false
         val receiptSlot = committedReceiptSlot(prefix)
@@ -1068,22 +1107,41 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             batch == current.copy(submission = pending.copy(receipt = receipt, baseRejected = false))) {
             val stamp = checkNotNull(stateStamp(prefix))
             database.write(receiptSlot, Json.encodeToString(StoredCommittedReceipt(stamp, pending.key, receipt)))
-            savedConfirmation = SavedConfirmation(prefix, stamp, stateStamp(receiptSlot), batch)
+            savedConfirmation = SavedConfirmation(prefix, stamp, stateStamp(receiptSlot), stateStamp(reviewedSlot(prefix)), batch)
             return true
         }
         if (current?.submission == null && batch.submission != null && hasPendingImportAccountCommand(session, workspaceId, batch.id))
             throw ClientOperationFailure("account_result_unknown", commitState = "unknown")
+        val submission = batch.submission
+        val source = current?.reviewed
+        val reference = if (confirmingCashImport && reviewIdentity != null && source != null && submission != null &&
+            current.submission == null && file == null && removedFileIds.isEmpty() &&
+            submission.request.length >= largeImportRequestLength) {
+            val workspaceSlot = slot(session, workspaceId)
+            val ledger = observedLedger?.takeIf { it.slot == workspaceSlot && it.stamp == ledgerStamp(workspaceSlot) }
+                ?.ledger?.deref() as ClientStoredLedger?
+            val snapshot = ledger?.snapshot
+            val attemptKey = if (current.attempt == 0) current.id else "${current.id}:attempt:${current.attempt}"
+            if (snapshot?.rulesVersion == CASH_RULES_VERSION && snapshot.rulesVersion == source.rulesVersion &&
+                snapshot.ledgerSeq == current.ledgerSeq &&
+                submission == StoredCashImportSubmission(attemptKey, source.request, resultInput = source.resultInput) &&
+                batch == current.copy(submission = submission, reviewed = null))
+                ReviewedImportReference(reviewIdentity, source.rulesVersion, submission.key)
+            else null
+        } else null
         file?.let { database.write("$prefix.file.${it.storageId}", it.payload) }
-        writeImportBatch(prefix, batch)
+        if (reference == null) writeImportBatch(prefix, batch)
+        else database.write(prefix, Json.encodeToString(StoredReferencedImportBatch(reference, batch.copy(submission = null))))
         database.remove(receiptSlot)
         val oldDisplay = reviewDisplaySlot(prefix)
         database.remove(oldDisplay)
         database.removeByPrefix("$oldDisplay.block.")
         val reviewed = batch.reviewed
-        if (reviewed == null) database.remove("$prefix.file.reviewed")
-        else if (reviewed != current?.reviewed || batch.planId != current.planId || batch.revision != current.revision ||
+        if (reviewed == null) {
+            if (reference == null) database.remove(reviewedSlot(prefix))
+        } else if (reviewed != current?.reviewed || batch.planId != current.planId || batch.revision != current.revision ||
             batch.ledgerSeq != current.ledgerSeq) {
-            val slot = "$prefix.file.reviewed"
+            val slot = reviewedSlot(prefix)
             val command = StoredReviewedCommand(checkNotNull(batch.planId), batch.revision, checkNotNull(batch.ledgerSeq), reviewed)
             if (reviewed.request.length < largeImportRequestLength) database.write(slot, Json.encodeToString(command))
             else {
@@ -1098,7 +1156,7 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         else {
             val stamp = checkNotNull(stateStamp(prefix))
             database.write(confirmationSlot, Json.encodeToString(PendingConfirmationIndex(stamp, pendingKey)))
-            if (batch.reviewed == null) savedConfirmation = SavedConfirmation(prefix, stamp, null, batch)
+            if (batch.reviewed == null) savedConfirmation = SavedConfirmation(prefix, stamp, null, stateStamp(reviewedSlot(prefix)), batch)
         }
         return true
     }
@@ -1201,12 +1259,11 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         }
     }
 
-    private inline fun <reified T> readImportRequest(slot: String, field: String, withRequest: (T, String) -> T): T? =
-        readState(slot) { text ->
-            val parts = NodeHost.splitLargeImportRequest(text, field, largeImportRequestLength)
-            if (parts == null) Json.decodeFromString<T>(text)
-            else withRequest(Json.decodeFromString<T>(parts.metadata as String), parts.request as String)
-        }
+    private inline fun <reified T> decodeImportRequest(text: String, field: String, withRequest: (T, String) -> T): T {
+        val parts = NodeHost.splitLargeImportRequest(text, field, largeImportRequestLength)
+        return if (parts == null) Json.decodeFromString<T>(text)
+        else withRequest(Json.decodeFromString<T>(parts.metadata as String), parts.request as String)
+    }
 
     private inline fun <reified T> read(slot: String): T? =
         readState(slot) { Json.decodeFromString<T>(it) }
@@ -1220,6 +1277,17 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
         throw ClientOperationFailure("local_state_unreadable", cause = failure)
     }
 }
+
+private data class ReviewedEnvelope(val review: StoredReviewedCommand, val digest: String)
+
+@Serializable
+private data class ReviewedImportReference(val digest: String, val rulesVersion: String, val operationKey: String)
+
+@Serializable
+private data class StoredReferencedImportBatch(
+    val reviewedReference: ReviewedImportReference,
+    val batch: ClientCashImportBatch,
+)
 
 @Serializable
 private data class StoredCommittedReceipt(val parentStamp: String, val operationKey: String, val receipt: String)

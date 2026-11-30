@@ -87,7 +87,8 @@ internal suspend fun cashImport(action: String?, args: List<String>): TerminalRe
     if (action == "result") return withCashImportResult(options["--server"], expected, batch) {
         ImportResultRange(options["--kind"] ?: "row", options.integer("--offset") ?: 0, options.integer("--limit") ?: 50)
     }
-    return withCashImport(options["--server"], reportProgress = action in setOf("review", "confirm", "resume")) { operations ->
+    return withCashImport(options["--server"], reportProgress = action in setOf("review", "confirm", "resume"),
+        confirming = action == "confirm") { operations ->
         when (action) {
             "review" -> {
                 val choices = options["--choices"]?.let { decodeInput(CashImportPreviewInput.serializer(), it) }

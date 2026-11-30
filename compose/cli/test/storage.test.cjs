@@ -150,10 +150,15 @@ test('encrypted state avoids full-buffer copies and still rejects a modified tag
         try {
             store.write('operation', data);
             assert.equal(store.read('operation'), data);
+            const firstEnvelope = store.read('operation', null, true);
             const stamp = store.stateStamp('operation');
-            assert.equal(store.stateStamp('operation'), stamp);
+            assert.equal(firstEnvelope.text, data);
+            assert.equal(firstEnvelope.stamp, stamp);
+            assert.match(firstEnvelope.digest, /^[a-f0-9]{64}$/);
+            assert.equal(store.read('operation', null, true).digest, firstEnvelope.digest);
             store.write('operation', data);
             assert.notEqual(store.stateStamp('operation'), stamp);
+            assert.notEqual(store.read('operation', null, true).digest, firstEnvelope.digest);
             const version = store.dataVersion();
             store.checkpoint();
             assert.equal(store.dataVersion(), version);
@@ -198,6 +203,8 @@ test('encrypted state avoids full-buffer copies and still rejects a modified tag
         assert.equal(reopened.error, undefined);
         try {
             assert.throws(() => reopened.read('operation'));
+            assert.throws(() => reopened.read('operation', null, true));
+            assert.throws(() => reopened.read('operation.other', null, true));
         } finally {
             reopened.close(false);
         }
