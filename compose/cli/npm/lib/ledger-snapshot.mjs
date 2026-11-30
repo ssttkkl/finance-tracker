@@ -1,4 +1,5 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { downloadSnapshotProbe } from './snapshot-generation-probe.mjs';
 
 const blockBytes = 128 * 1024;
 const envelopeBytes = 28;
@@ -7,6 +8,10 @@ const manifestSlot = slot => slot + '.snapshot.manifest';
 const blocksPrefix = slot => slot + '.snapshot.blocks.';
 const sectionPrefix = slot => slot + '.snapshot.sections.';
 const indexSlot = slot => slot + '.snapshot.binding_index';
+const stagePrefix = slot => slot + '.snapshot.probe.';
+const sectionStorage = (slot, descriptor) => descriptor.storageGeneration === undefined
+    ? sectionSlot(slot, descriptor.name) : stagePrefix(slot) + descriptor.storageGeneration + '.' + descriptor.name;
+const safeGeneration = value => typeof value === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(value);
 const sectionSlot = (slot, name) => name === 'binding_index' ? indexSlot(slot) : sectionPrefix(slot) + name;
 const factNames = [
     'accounts', 'account_aliases', 'statement_account_mappings', 'cash_categories', 'cash_transactions',
@@ -42,6 +47,7 @@ function validateIdentity(meta) {
 }
 
 export function ledgerSnapshots({ database, server, key, aad, seal, open, generatedStateText, stateStamp, trace }) {
+    const stages = new WeakMap();
     const put = database.prepare('INSERT OR REPLACE INTO client_state VALUES (?, ?, ?, ?)');
     const remove = database.prepare('DELETE FROM client_state WHERE server = ? AND slot = ?');
     const removeRange = database.prepare('DELETE FROM client_state WHERE server = ? AND slot >= ? AND slot < ?');
@@ -212,18 +218,20 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         if (typeof m.categoryDirectoryRevision !== 'string' || !m.categoryDirectoryRevision ||
             typeof m.epoch !== 'string' || !m.epoch) throw integrity();
         for (const d of m.sections) {
-            if (!validBlocks(d) || typeof d.generation !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(d.generation) ||
+            if (!validBlocks(d) || !safeGeneration(d.generation) ||
+                (d.storageGeneration !== undefined && (!safeGeneration(d.storageGeneration) || d.name === 'binding_index')) ||
+                (d.probeSha256 !== undefined && (typeof d.probeSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(d.probeSha256))) ||
                 typeof d.ledgerSeq !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(d.ledgerSeq)) throw integrity();
         }
     }
 
     function requireSectionBlockCount(slot, m) {
-        if (countPrefix(sectionPrefix(slot)) !== m.sections.reduce((n, d) => n + (d.name === 'binding_index' ? 0 : d.blocks), 0)) throw integrity();
+        if (countPrefix(sectionPrefix(slot)) !== m.sections.reduce((n, d) => n + (d.name === 'binding_index' || d.storageGeneration !== undefined ? 0 : d.blocks), 0)) throw integrity();
     }
 
     function walkSection(slot, m, descriptor, readPlaintext) {
         const part = { ...descriptor, workspace: m.workspace, rules: m.rules };
-        const storageSlot = sectionSlot(slot, descriptor.name);
+        const storageSlot = sectionStorage(slot, descriptor);
         return readPlaintext ? readText(storageSlot, part) : walk(storageSlot, part, null);
     }
 
@@ -285,12 +293,13 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
                 } else {
                     if (typeof section.cursor !== 'function' || section.sourceGeneration != null) throw integrity();
                     const part = sectionSlot(slot, section.name);
-                    clearPrefix(blocksPrefix(part));
+                    if (d) clearPrefix(blocksPrefix(sectionStorage(slot, d)));
+                    else clearPrefix(blocksPrefix(part));
                     const blocks = writeBlocks(part, meta, section.cursor);
                     descriptors.push({ name: section.name, generation: meta.generation, ledgerSeq: meta.ledgerSeq, ...blocks });
                 }
             }
-            for (const name of old.keys()) clearPrefix(blocksPrefix(sectionSlot(slot, name)));
+            for (const descriptor of old.values()) clearPrefix(blocksPrefix(sectionStorage(slot, descriptor)));
             const manifest = { ...meta, format: 2, sections: descriptors };
             validateSectionManifest(manifest);
             requireSectionBlockCount(slot, manifest);
@@ -300,11 +309,166 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         });
     }
 
+    function newProbeStage(slot, manifest, ready, reused) {
+        const storageGeneration = randomUUID();
+        const descriptors = [];
+        for (const [section, descriptor] of reused) descriptors[section] = descriptor;
+        const buffer = Buffer.alloc(blockBytes);
+        const waiting = [];
+        let index = -1;
+        let used = 0;
+        let state;
+
+        function flush() {
+            if (!waiting.length) return;
+            try {
+                if (database.isTransaction) throw integrity();
+                savepoint(() => { for (const {name, raw, digest} of waiting) write(name, raw, digest); });
+            } finally {
+                for (const {raw} of waiting) raw.fill(0);
+                waiting.length = 0;
+            }
+        }
+
+        function queueBlock() {
+            const {storage, descriptor, digest} = state;
+            waiting.push({ name: blockSlot(storage, storageGeneration, descriptor.blocks++),
+                raw: Buffer.from(buffer.subarray(0, used)), digest });
+            descriptor.bytes += used;
+            used = 0;
+            if (waiting.length === 8) flush();
+        }
+
+        function finishSection() {
+            if (!state) return;
+            if (used) queueBlock();
+            flush();
+            state.descriptor.digest = state.digest.digest('hex');
+            descriptors[index] = state.descriptor;
+        }
+
+        return {
+            push(sectionNumber, raw) {
+                if (sectionNumber !== index) {
+                    finishSection();
+                    index = sectionNumber;
+                    const descriptor = {name: manifest.sections[index].name, storageGeneration,
+                        generation: storageGeneration, ledgerSeq: manifest.ledgerSeq,
+                        probeSha256: manifest.sections[index].sha256, blocks: 0, bytes: 0};
+                    const storage = sectionStorage(slot, descriptor);
+                    state = {storage, descriptor, digest: snapshotHash(storage, {...descriptor,
+                        workspace: manifest.workspace, rules: manifest.rules})};
+                }
+                try {
+                    for (let offset = 0; offset < raw.length;) {
+                        const count = Math.min(blockBytes - used, raw.length - offset);
+                        raw.copy(buffer, used, offset, offset + count);
+                        offset += count;
+                        used += count;
+                        if (used === blockBytes) queueBlock();
+                    }
+                } finally { raw.fill(0); }
+            },
+            finish() {
+                try {
+                    finishSection();
+                    const handle = Object.freeze({generation: manifest.generation, ready,
+                        categoryDirectoryRevision: manifest.categoryDirectoryRevision});
+                    stages.set(handle, {slot, manifest, descriptors, storageGeneration, reused});
+                    return handle;
+                } finally { buffer.fill(0); }
+            },
+            abandon() {
+                buffer.fill(0);
+                for (const {raw} of waiting) raw.fill(0);
+                clearPrefix(stagePrefix(slot) + storageGeneration + '.');
+            },
+        };
+    }
+
+    function abandonSnapshotProbe(slot, staged) {
+        const value = stages.get(staged);
+        if (!value || value.slot !== slot) return;
+        clearPrefix(stagePrefix(slot) + value.storageGeneration + '.');
+        stages.delete(staged);
+    }
+
+    function publishSnapshotProbe(slot, expectedGeneration, meta, staged, expectedLegacyStamp = null) {
+        validateIdentity(meta);
+        const value = stages.get(staged);
+        if (!value || slot !== value.slot || meta.workspace !== value.manifest.workspace ||
+            meta.ledgerSeq !== value.manifest.ledgerSeq || meta.rules !== value.manifest.rules ||
+            meta.epoch !== value.manifest.epoch || meta.categoryDirectoryRevision !== value.manifest.categoryDirectoryRevision)
+            throw integrity();
+        return savepoint(() => {
+            const previous = readLedgerManifest(slot);
+            if (expectedLegacyStamp !== null) {
+                if (previous || typeof expectedLegacyStamp !== 'string' || stateStamp(slot, true) !== expectedLegacyStamp)
+                    return false;
+            } else if (!previous && exists.get(server, slot)) return false;
+            if ((previous?.generation ?? null) !== expectedGeneration ||
+                previous?.epoch === meta.epoch && BigInt(meta.ledgerSeq) < BigInt(previous.ledgerSeq)) return false;
+            if (previous && (previous.generation === meta.generation || previous.workspace !== meta.workspace)) throw integrity();
+            if (previous?.format === 2) verifySections(slot, previous);
+            else if (previous) walk(slot, previous, null);
+            const manifest = {...meta, format: 2, sections: value.descriptors};
+            validateSectionManifest(manifest);
+            if (value.reused.size) {
+                if (previous?.format !== 2 || previous.epoch !== meta.epoch || previous.rules !== meta.rules) return false;
+                for (const [index, part] of value.reused) {
+                    const prior = previous.sections[index];
+                    if (part.name !== prior.name || part.generation !== prior.generation ||
+                        part.storageGeneration !== prior.storageGeneration || part.digest !== prior.digest ||
+                        part.ledgerSeq !== prior.ledgerSeq || part.probeSha256 !== prior.probeSha256 ||
+                        part.blocks !== prior.blocks || part.bytes !== prior.bytes) return false;
+                }
+            }
+            // New stages persisted across network reads; verify their durable ciphertext before switching.
+            manifest.sections.forEach((part, index) => {
+                if (!value.reused.has(index)) walkSection(slot, manifest, part, false);
+            });
+            if (previous?.format === 2) {
+                previous.sections.forEach((part, index) => {
+                    if (!value.reused.has(index)) clearPrefix(blocksPrefix(sectionStorage(slot, part)));
+                });
+            }
+            requireSectionBlockCount(slot, manifest);
+            writeManifest(slot, manifest);
+            clearPrefix(blocksPrefix(slot));
+            stages.delete(staged);
+            trace('ledger_probe_published');
+            return true;
+        });
+    }
+
     return {
         readLedgerManifest,
+        downloadSnapshotProbe(slot, origin, token, workspace, seq, epoch, rules, previous = null, validateRow = null) {
+            if (database.isTransaction) throw integrity();
+            function selectReuse(manifest) {
+                const reused = new Map();
+                if (previous?.format !== 2 || previous.workspace !== workspace || previous.epoch !== epoch ||
+                    previous.rules !== rules || BigInt(previous.ledgerSeq) > BigInt(seq)) return reused;
+                validateSectionManifest(previous);
+                manifest.sections.forEach((section, index) => {
+                    const part = previous.sections[index];
+                    if (part.probeSha256 === section.sha256 && part.bytes === section.bytes) reused.set(index, part);
+                });
+                return reused;
+            }
+            return downloadSnapshotProbe(origin, token, {workspace, seq, epoch, rules}, factNames,
+                (manifest, ready, reused) => newProbeStage(slot, manifest, ready, reused), selectReuse, trace, validateRow);
+        },
+        publishSnapshotProbe,
+        abandonSnapshotProbe,
         writeLedgerSnapshot(slot, meta, createCursor) {
             validateIdentity(meta);
             savepoint(() => {
+                const previous = readLedgerManifest(slot);
+                if (previous?.format === 2) {
+                    for (const part of previous.sections) if (part.storageGeneration !== undefined)
+                        clearPrefix(blocksPrefix(sectionStorage(slot, part)));
+                }
                 clearPrefix(blocksPrefix(slot));
                 const descriptor = writeBlocks(slot, meta, createCursor);
                 writeManifest(slot, { ...meta, format: 1, ...descriptor });

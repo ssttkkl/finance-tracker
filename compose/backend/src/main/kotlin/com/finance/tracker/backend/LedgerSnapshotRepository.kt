@@ -3,6 +3,7 @@ package com.finance.tracker.backend
 import com.finance.tracker.backend.persistence.generated.tables.references.*
 import com.finance.tracker.business.contracts.*
 import java.sql.Connection
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.encodeToJsonElement
@@ -13,7 +14,9 @@ import org.jooq.Select
 import org.jooq.SelectLimitStep
 import org.jooq.impl.DSL
 
-internal class LedgerSnapshotRepository(private val connection: Connection, private val workspace: String, private val sqlite: Boolean) {
+internal class LedgerSnapshotRepository(private val connection: Connection, private val workspace: String, private val sqlite: Boolean,
+    private val probeRow: ((JsonElement) -> Unit)? = null,
+) {
     private val sql = connection.jooq(sqlite)
     fun facts(): LedgerFactsDto = LedgerFactsDto(
         accounts = accounts().rows,
@@ -86,28 +89,42 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
         }
     }
 
-    internal fun page(section: LedgerSnapshotSection, window: ReadPageWindow): EncodedReadPageChunk = checkNotNull(when (section) {
-        LedgerSnapshotSection.ACCOUNTS -> accounts(window).chunk
-        LedgerSnapshotSection.ACCOUNT_ALIASES -> accountAliases(window).chunk
-        LedgerSnapshotSection.STATEMENT_ACCOUNT_MAPPINGS -> statementAccountMappings(window).chunk
-        LedgerSnapshotSection.CASH_CATEGORIES -> cashCategories(window).chunk
-        LedgerSnapshotSection.CASH_TRANSACTIONS -> cashTransactions(window).chunk
-        LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS -> cashTransactionComponents(window).chunk
-        LedgerSnapshotSection.CASH_SOURCE_BINDINGS -> cashSourceBindings(window).chunk
-        LedgerSnapshotSection.CASH_SOURCE_EMPTY_PAGES -> cashSourceEmptyPages(window).chunk
-        LedgerSnapshotSection.TRANSACTION_RELATIONS -> transactionRelations(window).chunk
-        LedgerSnapshotSection.CASH_RELATION_CANDIDATES -> cashRelationCandidates(window).chunk
-        LedgerSnapshotSection.CASH_TRANSACTION_ISSUES -> cashTransactionIssues(window).chunk
-        LedgerSnapshotSection.CASH_ISSUE_CANDIDATES -> cashIssueCandidates(window).chunk
-        LedgerSnapshotSection.CASH_ENTRIES -> cashEntries(window).chunk
-        LedgerSnapshotSection.CASH_ENTRY_MEMBERS -> cashEntryMembers(window).chunk
-        LedgerSnapshotSection.CASH_INVESTMENT_FUNDING_RELATIONS -> cashInvestmentFundingRelations(window).chunk
-    })
+    internal fun page(section: LedgerSnapshotSection, window: ReadPageWindow): EncodedReadPageChunk =
+        checkNotNull(readSection(section, window).chunk)
+
+    internal fun probeSection(section: LedgerSnapshotSection) {
+        check(probeRow != null)
+        readSection(section, null)
+    }
+
+    private fun readSection(section: LedgerSnapshotSection, window: ReadPageWindow?): SnapshotFacts<*> = when (section) {
+        LedgerSnapshotSection.ACCOUNTS -> accounts(window)
+        LedgerSnapshotSection.ACCOUNT_ALIASES -> accountAliases(window)
+        LedgerSnapshotSection.STATEMENT_ACCOUNT_MAPPINGS -> statementAccountMappings(window)
+        LedgerSnapshotSection.CASH_CATEGORIES -> cashCategories(window)
+        LedgerSnapshotSection.CASH_TRANSACTIONS -> cashTransactions(window)
+        LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS -> cashTransactionComponents(window)
+        LedgerSnapshotSection.CASH_SOURCE_BINDINGS -> cashSourceBindings(window)
+        LedgerSnapshotSection.CASH_SOURCE_EMPTY_PAGES -> cashSourceEmptyPages(window)
+        LedgerSnapshotSection.TRANSACTION_RELATIONS -> transactionRelations(window)
+        LedgerSnapshotSection.CASH_RELATION_CANDIDATES -> cashRelationCandidates(window)
+        LedgerSnapshotSection.CASH_TRANSACTION_ISSUES -> cashTransactionIssues(window)
+        LedgerSnapshotSection.CASH_ISSUE_CANDIDATES -> cashIssueCandidates(window)
+        LedgerSnapshotSection.CASH_ENTRIES -> cashEntries(window)
+        LedgerSnapshotSection.CASH_ENTRY_MEMBERS -> cashEntryMembers(window)
+        LedgerSnapshotSection.CASH_INVESTMENT_FUNDING_RELATIONS -> cashInvestmentFundingRelations(window)
+    }
 
     private inline fun <R : Record, reified T> SelectLimitStep<R>.fetchFacts(
         window: ReadPageWindow?, crossinline map: (R) -> T,
     ): SnapshotFacts<T> {
-        if (window == null) return SnapshotFacts(fetch { map(it) }, null)
+        if (window == null) {
+            val consume = probeRow ?: return SnapshotFacts(fetch { map(it) }, null)
+            fetchSize(1).fetchLazy().use { cursor ->
+                for (record in cursor) consume(Json.encodeToJsonElement(map(record)))
+            }
+            return SnapshotFacts(emptyList(), null)
+        }
         val page = window.position
         val total = SnapshotReadTrace.stage("database_count") { this@LedgerSnapshotRepository.sql.fetchCount(this) }
         if (page.offset > total || page.offset == total && total != 0) throw ReadPageFailure()

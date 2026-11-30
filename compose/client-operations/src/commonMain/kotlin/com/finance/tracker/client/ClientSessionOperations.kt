@@ -109,6 +109,8 @@ class ClientCashLedgerRefresh internal constructor(
     val fullRead: suspend (forceRemote: Boolean, resetVersionFloor: Boolean,
         publish: suspend (ClientStoredSession, String?, ClientStoredLedger, String?) -> Boolean) -> ClientLedgerRead,
     val offlineRead: suspend () -> ClientLedgerRead,
+    val verifySnapshotProbe: suspend () -> Unit,
+    val validateSnapshotProbeRow: (section: Int, row: String) -> Unit,
 )
 
 /** Both stores are scoped to this server. Ledger entries are additionally bound to the exact session and workspace. */
@@ -639,7 +641,15 @@ class ClientSessionOperations(
                             throw ClientOperationFailure("read_snapshot_changed")
                     })
             },
-            offlineRead = { offlineLedger(binding, workspace) }))
+            offlineRead = { offlineLedger(binding, workspace) },
+            verifySnapshotProbe = {
+                requireCurrent(binding)
+                val checked = onlineSession(binding)
+                if (verifiedLedgerWorkspace(checked, workspace) != workspace || version() != remote)
+                    throw ClientOperationFailure("read_snapshot_changed")
+                requireCurrent(binding)
+            },
+            validateSnapshotProbeRow = ::validateSnapshotProbeRow))
         requireCurrent(binding)
         return result
     }

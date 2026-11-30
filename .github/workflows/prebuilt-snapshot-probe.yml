@@ -1,0 +1,69 @@
+name: Installed prebuilt ledger snapshot probe
+
+on:
+  push:
+    branches: [perf/diagnose-prebuilt-snapshot-upload]
+
+permissions:
+  contents: read
+
+jobs:
+  sample:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_snapshot_baseline_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_snapshot_baseline_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_snapshot_baseline_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Check stage, protocol, and actual installation
+        run: |
+          set -euo pipefail
+          if ! command -v psql >/dev/null || [ ! -x /usr/bin/time ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client time
+          fi
+          psql "$FT_TEST_POSTGRES_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_snapshot_candidate_test'
+          node --test compose/cli/test/{chunked-ledger,snapshot-generation-probe}.test.cjs
+          mkdir -p "$RUNNER_TEMP/snapshot-probe/install" "$RUNNER_TEMP/snapshot-probe/evidence"
+          (cd compose && ./gradlew :backend:installDist :backend:test --tests '*SnapshotGenerationProbeTest' \
+            :cli:stageNpm :client-operations:jvmTest --tests '*SnapshotProbeRowTest' --no-configuration-cache)
+          npm pack --pack-destination "$RUNNER_TEMP/snapshot-probe" ./compose/cli/build/npm
+          (cd "$RUNNER_TEMP/snapshot-probe" && sha256sum *.tgz > evidence/installation.sha256)
+          npm install --prefix "$RUNNER_TEMP/snapshot-probe/install" "$RUNNER_TEMP/snapshot-probe"/*.tgz
+      - name: Measure real 512-row import, complete first cash page, and ordinary writes
+        run: |
+          set -euo pipefail
+          node compose/client-operations/perf/diagnosis/measure-snapshot-generation.mjs \
+            "$RUNNER_TEMP/snapshot-probe/install" "$RUNNER_TEMP/snapshot-probe/evidence/snapshot-probe.json"
+      - name: Preserve scalar performance and protocol validation
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-prebuilt-snapshot-probe
+          path: ${{ runner.temp }}/snapshot-probe/evidence
+          if-no-files-found: warn

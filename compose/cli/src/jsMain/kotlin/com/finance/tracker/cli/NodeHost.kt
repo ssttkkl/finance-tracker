@@ -158,7 +158,7 @@ private suspend fun <T> withHost(
     }
     (database.error as String?)?.let { throw ClientOperationFailure(it) }
 
-    val store = NodeSessionStore(database)
+    val store = NodeSessionStore(database, origin)
     val transport = nodeTransport(origin)
     val http = if (releaseDuringRequests) ClientHttp { request ->
         store.withoutLedgerWriteLock(request.path == "/api/v1/auth/session") { transport.request(request) }
@@ -297,7 +297,7 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
     }
 private const val largeImportRequestLength = 1024 * 1024
 
-private class NodeSessionStore(private val database: dynamic) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
+private class NodeSessionStore(private val database: dynamic, private val origin: String) : ClientSessionStore, ClientCashImportStore, ClientCashCommandStore, ClientCashImportDisplayStore {
     private var observedLedger: ObservedLedger? = null
     private var observedBatch: ObservedBatch? = null
     private var savedArchive: Pair<String, String>? = null
@@ -492,7 +492,12 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
                 return firstFromSections(slot, manifest, input, limit, offline = remote == null)
             }
         }
-        if (manifest?.format == 2 && manifest.rules == CASH_RULES_VERSION && remote != null && remoteEpoch != null && validEpoch &&
+        val snapshotProbe = process.env.FT_DIAGNOSTIC_SNAPSHOT_GENERATION as String?
+        if (snapshotProbe == "candidate" && remote != null && remoteEpoch != null) {
+            trySnapshotProbe(refresh, binding, slot, stamp, manifest, remote, remoteEpoch, input, limit)?.let { return it }
+        }
+        if (snapshotProbe !in setOf("full-oracle", "candidate") &&
+            manifest?.format == 2 && manifest.rules == CASH_RULES_VERSION && remote != null && remoteEpoch != null && validEpoch &&
             (manifest.ledgerSeq as String).toLong() < remote.ledgerSeq.toLong()) {
             val base = manifest.ledgerSeq as String
             val patch = try { refresh.readChanges(base, remoteEpoch) }
@@ -515,6 +520,67 @@ private class NodeSessionStore(private val database: dynamic) : ClientSessionSto
             publishCashLedger(session, generation, ledger, epoch, stamp)
         }
         return withPublishedLedger { firstFromFull(current, input, limit) }
+    }
+
+    private suspend fun trySnapshotProbe(refresh: ClientCashLedgerRefresh, binding: ClientStoredSession, slot: String,
+        stamp: String?, previous: dynamic, remote: LedgerChangeVersionDto, epoch: String,
+        input: LocalCashLedgerQueryInput, limit: Int,
+    ): CashListRead? {
+        val workspace = refresh.workspace
+        val previousGeneration = previous?.generation as String?
+        val legacyStamp = if (previous == null && stamp != null) {
+            val old = read<ClientLedgerState>(slot) ?: throw ClientOperationFailure("local_state_unreadable")
+            if (old.ledger?.snapshot?.workspaceId != workspace) throw ClientOperationFailure("local_state_unreadable")
+            stamp
+        } else null
+        if (previous != null) readLocalState { database.verifyLedgerSnapshot(slot, previous) }
+        if (previous?.epoch == epoch && (previous.ledgerSeq as String).toLong() > remote.ledgerSeq.toLong())
+            throw ClientOperationFailure("read_snapshot_changed")
+
+        observedLedger = null
+        readLocalState { database.releaseImportRead() }
+        val receivedResult = try {
+            runCatching {
+                database.downloadSnapshotProbe(slot, origin, binding.token, workspace, remote.ledgerSeq, epoch,
+                    CASH_RULES_VERSION, previous, refresh.validateSnapshotProbeRow).unsafeCast<Promise<dynamic>>().await()
+            }
+        } finally {
+            readLocalState { database.resumeLedgerReadWaitingForLock().unsafeCast<Promise<Unit>>().await() }
+        }
+        val staging = receivedResult.getOrElse { failure ->
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            when (failure.asDynamic().status as Int?) {
+                404 -> {
+                    traceCashPhase("ledger_probe_unavailable")
+                    return null
+                }
+                401, 403 -> {
+                    refresh.verifySnapshotProbe()
+                    throw ClientOperationFailure("workspace_forbidden", 403, cause = failure)
+                }
+                409 -> throw ClientOperationFailure("read_snapshot_changed", 409, cause = failure)
+                else -> {
+                    try { refresh.verifySnapshotProbe() }
+                    catch (_: ClientNetworkUnavailable) { /* Retain the original unverified stream failure. */ }
+                    throw ClientOperationFailure("protocol_error", cause = failure)
+                }
+            }
+        }
+        var published = false
+        try {
+            refresh.verifySnapshotProbe()
+            if (!sameState(binding, session()) || stamp != readLocalState { ledgerStamp(slot) })
+                throw ClientOperationFailure("read_snapshot_changed")
+            val meta = sectionMetadata(workspace, remote.ledgerSeq, CASH_RULES_VERSION,
+                staging.categoryDirectoryRevision as String, Date().toISOString(), epoch)
+            published = readLocalState { database.publishSnapshotProbe(slot, previousGeneration, meta, staging, legacyStamp) as Boolean }
+            if (!published) throw ClientOperationFailure("read_snapshot_changed")
+            observedLedger = null
+            val manifest = ledgerManifest(slot, workspace) ?: throw ClientOperationFailure("read_snapshot_changed")
+            return withPublishedLedger { firstFromSections(slot, manifest, input, limit, offline = false) }
+        } finally {
+            if (!published) readLocalState { database.abandonSnapshotProbe(slot, staging) }
+        }
     }
 
     private inline fun <T> withPublishedLedger(query: () -> T): T =

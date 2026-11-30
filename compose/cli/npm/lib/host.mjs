@@ -564,6 +564,9 @@ export function openStore(origin, createKey) {
             publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp) {
                 return snapshotStore().publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp);
             },
+            downloadSnapshotProbe(...args) { return snapshotStore().downloadSnapshotProbe(...args); },
+            publishSnapshotProbe(...args) { return snapshotStore().publishSnapshotProbe(...args); },
+            abandonSnapshotProbe(...args) { return snapshotStore().abandonSnapshotProbe(...args); },
             readLedgerSection(slot, manifest, name) { return snapshotStore().readLedgerSection(slot, manifest, name); },
             readLedgerManifest(slot) { return snapshotStore().readLedgerManifest(slot); },
             writeLedgerSnapshot(slot, meta, cursor) { snapshotStore().writeLedgerSnapshot(slot, meta, cursor); },

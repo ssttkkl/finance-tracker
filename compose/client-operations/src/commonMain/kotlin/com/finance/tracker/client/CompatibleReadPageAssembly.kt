@@ -12,6 +12,31 @@ import kotlinx.serialization.json.*
 
 internal fun invalidReadPage(): Nothing = throw ClientOperationFailure("protocol_error")
 
+internal fun validateSnapshotProbeRow(section: Int, row: String) {
+    val serializer: DeserializationStrategy<Any> = when (LedgerSnapshotSection.entries.getOrNull(section) ?: invalidReadPage()) {
+        LedgerSnapshotSection.ACCOUNTS -> LedgerAccountFactDto.serializer()
+        LedgerSnapshotSection.ACCOUNT_ALIASES -> LedgerAccountAliasFactDto.serializer()
+        LedgerSnapshotSection.STATEMENT_ACCOUNT_MAPPINGS -> LedgerStatementMappingFactDto.serializer()
+        LedgerSnapshotSection.CASH_CATEGORIES -> LedgerCategoryFactDto.serializer()
+        LedgerSnapshotSection.CASH_TRANSACTIONS -> LedgerCashTransactionFactDto.serializer()
+        LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS -> LedgerCashComponentFactDto.serializer()
+        LedgerSnapshotSection.CASH_SOURCE_BINDINGS -> LedgerSourceBindingFactDto.serializer()
+        LedgerSnapshotSection.CASH_SOURCE_EMPTY_PAGES -> LedgerSourceEmptyPageFactDto.serializer()
+        LedgerSnapshotSection.TRANSACTION_RELATIONS -> LedgerCashRelationFactDto.serializer()
+        LedgerSnapshotSection.CASH_RELATION_CANDIDATES -> LedgerRelationCandidateFactDto.serializer()
+        LedgerSnapshotSection.CASH_TRANSACTION_ISSUES -> LedgerCashIssueFactDto.serializer()
+        LedgerSnapshotSection.CASH_ISSUE_CANDIDATES -> LedgerIssueCandidateFactDto.serializer()
+        LedgerSnapshotSection.CASH_ENTRIES -> LedgerCashEntryFactDto.serializer()
+        LedgerSnapshotSection.CASH_ENTRY_MEMBERS -> LedgerCashEntryMemberFactDto.serializer()
+        LedgerSnapshotSection.CASH_INVESTMENT_FUNDING_RELATIONS -> LedgerInvestmentFundingFactDto.serializer()
+    }
+    try {
+        clientJson.decodeFromJsonElement(serializer, clientJson.parseToJsonElement(row))
+    } catch (_: SerializationException) {
+        invalidReadPage()
+    }
+}
+
 internal class ReadPageAssembly(
     private val sections: List<String>,
     private val consume: (String, JsonElement) -> Unit,

@@ -603,6 +603,7 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
     val router = routing {
         cashImportWriteSetRoutes(cashImportConfirmations, receipts, requestPrincipalKey)
         ledgerReadRoutes(ledgerReads, requestPrincipalKey)
+        snapshotGenerationProbeRoutes(database, requestPrincipalKey)
         cashPdfParseRoutes(pdfParses, services, requestPrincipalKey)
         cashXlsParseRoutes(xlsParses, services, requestPrincipalKey)
         get("/health") { call.respondText("ok") }
