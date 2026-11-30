@@ -52,6 +52,7 @@ internal class CashSourceInsertBatch(private val context: CashSqlContext) {
         String::class.java -> "?::text"
         Long::class.javaObjectType -> "?::bigint"
         Int::class.javaObjectType -> "?::integer"
+        Boolean::class.javaObjectType -> "?::boolean"
         Instant::class.java -> "?::timestamptz"
         CashStoredDecimal::class.java -> "?::numeric"
         JsonElement::class.java -> "?::json"
@@ -64,6 +65,7 @@ internal class CashSourceInsertBatch(private val context: CashSqlContext) {
             is String -> setString(index, value)
             is Long -> setLong(index, value)
             is Int -> setInt(index, value)
+            is Boolean -> setBoolean(index, value)
             is Instant -> instant(index, value, sqlite = false)
             is CashStoredDecimal -> setString(index, value.text)
             is JsonElement -> setString(index, value.toString())
