@@ -65,6 +65,8 @@ import com.finance.tracker.business.domain.CASH_STATEMENT_MAX_BYTES
 import com.finance.tracker.business.domain.CashImportReviewWorkspace
 import com.finance.tracker.business.domain.CashImportResultContent
 import com.finance.tracker.client.ClientHttp
+import com.finance.tracker.client.ClientCashLedgerSectionsStore
+import com.finance.tracker.client.ClientLedgerSectionSource
 import com.finance.tracker.client.ClientCashLedgerRefresh
 import com.finance.tracker.client.ClientHttpBody
 import com.finance.tracker.client.ClientHttpResponse
@@ -323,7 +325,7 @@ private const val largeImportRequestLength = 1024 * 1024
 private class NodeSessionStore(
     private val database: dynamic,
     private val confirmingCashImport: Boolean,
-) : ClientSessionStore, ClientAccountDirectorySnapshotStore, ClientCashImportStore, ClientFusedCashCaptureStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientAuthenticatedCashImportStore {
+) : ClientSessionStore, ClientAccountDirectorySnapshotStore, ClientCashLedgerSectionsStore, ClientCashImportStore, ClientFusedCashCaptureStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientAuthenticatedCashImportStore {
     private data class WireProof(
         val binding: ClientStoredSession, val key: String, val parent: String?, val journal: String?,
         val source: String?, val version: Int, val digest: String, val batch: ClientAuthenticatedCashImport,
@@ -511,6 +513,51 @@ private class NodeSessionStore(
         return ClientLedgerCacheVersion(manifest.generation as String, manifest.ledgerSeq as String)
     }
 
+    override suspend fun ledgerSectionSource(binding: ClientStoredSession, workspace: String,
+        verifyAuthority: Boolean): ClientLedgerSectionSource {
+        val slot = slot(binding, workspace)
+        val stamp = readLocalState { ledgerStamp(slot) }
+        val manifest = ledgerManifest(slot, workspace)
+        if (manifest?.format == 2 && manifest.rules == CASH_RULES_VERSION) {
+            if (verifyAuthority) readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
+            return ClientLedgerSectionSource(stamp,
+                ClientLedgerCacheVersion(manifest.generation as String, manifest.ledgerSeq as String), manifest.epoch as String)
+        }
+        if (!verifyAuthority) return ClientLedgerSectionSource(stamp)
+        val proof = authenticatedImportAccountLedger(binding, workspace)
+        if (proof != null) {
+            proof.second()
+            return ClientLedgerSectionSource(stamp, proof.first)
+        }
+        val state = ledgerState(binding, workspace)
+        val version = state.ledger?.snapshot?.ledgerSeq?.let { seq ->
+            state.generation?.let { ClientLedgerCacheVersion(it, seq) }
+        }
+        return ClientLedgerSectionSource(stamp, version)
+    }
+
+    override suspend fun refreshPendingLedgerSections(binding: ClientStoredSession, source: ClientLedgerSectionSource,
+        refresh: ClientCashLedgerRefresh): Boolean {
+        val workspace = refresh.workspace
+        val slot = slot(binding, workspace)
+        if (source.stamp != readLocalState { ledgerStamp(slot) }) throw ClientOperationFailure("read_snapshot_changed")
+        val remote = refresh.version ?: return source.version != null || refresh.offlineRead().offline
+        if (source.version?.ledgerSeq == remote.ledgerSeq && (source.epoch == null || source.epoch == remote.epoch)) return false
+        if (source.epoch != null) {
+            val manifest = ledgerManifest(slot, workspace)
+            val current = try { refreshLedgerSections(binding, slot, manifest, source.stamp, refresh) }
+            catch (_: ClientNetworkUnavailable) { return refresh.offlineRead().offline }
+            if (current != null) return false
+        }
+        val changedEpoch = source.epoch != null && source.epoch != remote.epoch
+        return refresh.fullRead(changedEpoch, changedEpoch && remote.epoch != null) { session, generation, ledger, epoch ->
+            if (source.stamp != readLocalState { ledgerStamp(slot) }) false
+            else if (epoch == null || ledger.snapshot.rulesVersion != CASH_RULES_VERSION)
+                saveValidatedLedger(session, generation, ledger)
+            else saveVersionedLedgerSections(session, generation, ledger, epoch, source.stamp)
+        }.offline
+    }
+
     suspend fun defaultLedgerPage(refresh: ClientCashLedgerRefresh, input: LocalCashLedgerQueryInput, limit: Int): CashListRead {
         val binding = session() ?: throw ClientOperationFailure("session_changed")
         val workspace = refresh.workspace
@@ -529,29 +576,32 @@ private class NodeSessionStore(
                 return firstFromSections(slot, manifest, input, limit, offline = remote == null)
             }
         }
-        if (manifest?.format == 2 && manifest.rules == CASH_RULES_VERSION && remote != null && remoteEpoch != null && validEpoch &&
-            (manifest.ledgerSeq as String).toLong() < remote.ledgerSeq.toLong()) {
-            val base = manifest.ledgerSeq as String
-            val patch = try { refresh.readChanges(base, remoteEpoch) }
-            catch (_: ClientNetworkUnavailable) {
-                cachedFirstPage(workspace, null, input, limit)?.let { return it.copy(offline = true) }
-                return firstFromFull(refresh.offlineRead(), input, limit)
-            }
-            if (patch != null) {
-                validateLedgerChanges(workspace, base, remote, patch)
-                if (patch.epoch == remoteEpoch && patch.rulesVersion == CASH_RULES_VERSION && patch.changes != null) {
-                    if (stamp != readLocalState { ledgerStamp(slot) }) throw ClientOperationFailure("read_snapshot_changed")
-                    val next = applySectionChanges(binding, slot, manifest, patch)
-                    return withPublishedLedger { firstFromSections(slot, next, input, limit, offline = false) }
-                }
-            }
+        val next = try { refreshLedgerSections(binding, slot, manifest, stamp, refresh) }
+        catch (_: ClientNetworkUnavailable) {
+            cachedFirstPage(workspace, null, input, limit)?.let { return it.copy(offline = true) }
+            return firstFromFull(refresh.offlineRead(), input, limit)
         }
+        if (next != null) return withPublishedLedger { firstFromSections(slot, next, input, limit, offline = false) }
         val forceRemote = !validEpoch || remoteEpoch != null && manifest?.rules != CASH_RULES_VERSION
         val resetVersionFloor = remoteEpoch != null && !validEpoch
         val current = refresh.fullRead(forceRemote, resetVersionFloor) { session, generation, ledger, epoch ->
-            publishCashLedger(session, generation, ledger, epoch, stamp)
+            saveVersionedLedgerSections(session, generation, ledger, epoch, stamp)
         }
         return withPublishedLedger { firstFromFull(current, input, limit) }
+    }
+
+    private suspend fun refreshLedgerSections(binding: ClientStoredSession, slot: String, manifest: dynamic,
+        stamp: String?, refresh: ClientCashLedgerRefresh): dynamic {
+        val remote = refresh.version ?: return null
+        val epoch = remote.epoch ?: return null
+        if (manifest?.format != 2 || manifest.rules != CASH_RULES_VERSION || manifest.epoch != epoch) return null
+        val base = manifest.ledgerSeq as String
+        if (base.toLong() >= remote.ledgerSeq.toLong()) return null
+        val patch = refresh.readChanges(base, epoch) ?: return null
+        validateLedgerChanges(refresh.workspace, base, remote, patch)
+        if (patch.rulesVersion != CASH_RULES_VERSION || patch.changes == null) return null
+        if (stamp != readLocalState { ledgerStamp(slot) }) throw ClientOperationFailure("read_snapshot_changed")
+        return applySectionChanges(binding, slot, manifest, patch)
     }
 
     private inline fun <T> withPublishedLedger(query: () -> T): T =
@@ -561,7 +611,7 @@ private class NodeSessionStore(
             throw failure
         }
 
-    private suspend fun publishCashLedger(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger,
+    override suspend fun saveVersionedLedgerSections(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger,
         epoch: String?, expectedStamp: String?): Boolean {
         val snapshot = ledger.snapshot
         if (!sameState(binding, session())) return false

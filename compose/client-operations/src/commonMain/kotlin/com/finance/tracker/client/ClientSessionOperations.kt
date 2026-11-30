@@ -114,6 +114,18 @@ interface ClientAccountDirectorySnapshotStore {
         Pair<ClientLedgerCacheVersion, () -> Unit>? = null
 }
 
+/** Authenticated local generation metadata, shared by the section reader and publisher. */
+class ClientLedgerSectionSource(val stamp: String?, val version: ClientLedgerCacheVersion? = null, val epoch: String? = null)
+
+interface ClientCashLedgerSectionsStore {
+    /** A metadata-only call requires the caller's complete prior authentication of the same generation. */
+    suspend fun ledgerSectionSource(binding: ClientStoredSession, workspace: String, verifyAuthority: Boolean): ClientLedgerSectionSource
+    suspend fun refreshPendingLedgerSections(binding: ClientStoredSession, source: ClientLedgerSectionSource,
+        refresh: ClientCashLedgerRefresh): Boolean
+    suspend fun saveVersionedLedgerSections(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger,
+        epoch: String?, expectedStamp: String?): Boolean
+}
+
 class ClientCashLedgerRefresh internal constructor(
     val workspace: String,
     val version: LedgerChangeVersionDto?,
@@ -167,7 +179,8 @@ private class LedgerReadScope(
 private sealed interface LedgerReadPlan {
     data object Derived : LedgerReadPlan
     data class Cached(val ledger: ClientStoredLedger) : LedgerReadPlan
-    data class Refresh(val generation: String?, val minimumSeq: Long) : LedgerReadPlan
+    data class Refresh(val generation: String?, val minimumSeq: Long, val proof: LedgerChangeVersionDto? = null,
+        val stamp: String? = null) : LedgerReadPlan
 }
 
 class ClientSessionOperations(
@@ -587,6 +600,14 @@ class ClientSessionOperations(
         read: suspend (ClientLedgerRead) -> T,
     ): T = readLedger(requireSession(), expectedWorkspace, false, authenticate, read)
 
+    internal suspend fun pendingLedgerScope(expectedWorkspace: String?): ClientImportWorkspace {
+        val sections = store as? ClientCashLedgerSectionsStore ?: return ledgerScope(expectedWorkspace)
+        return coordinateCashLedgerRefresh(expectedWorkspace, sections) { scope, source, refresh ->
+            val offline = sections.refreshPendingLedgerSections(scope.binding, checkNotNull(source), refresh)
+            scope.copy(offline = offline)
+        }
+    }
+
     internal suspend fun ledgerScope(expectedWorkspace: String?): ClientImportWorkspace {
         val proof = store as? ClientAccountDirectorySnapshotStore
         return withAuthenticatedCachedLedger(expectedWorkspace, authenticate = { binding, workspace ->
@@ -651,21 +672,23 @@ class ClientSessionOperations(
         expectedWorkspace: String?,
         read: suspend (ClientCashLedgerRefresh) -> T,
     ): T {
+        return coordinateCashLedgerRefresh(expectedWorkspace, null) { _, _, refresh -> read(refresh) }
+    }
+
+    private suspend fun <T> coordinateCashLedgerRefresh(
+        expectedWorkspace: String?,
+        sections: ClientCashLedgerSectionsStore?,
+        read: suspend (ClientImportWorkspace, ClientLedgerSectionSource?, ClientCashLedgerRefresh) -> T,
+    ): T {
         val scope = localImportWorkspace(expectedWorkspace)
         val binding = scope.binding
         val workspace = scope.id
         val suffix = "?workspace_id=${encodeComponent(workspace)}"
-        suspend fun version(): LedgerChangeVersionDto {
-            val result = ledgerRequest<LedgerChangeVersionDto>("/api/v1/ledger/version${suffix}&changes=1", binding, workspace)
-            requireCurrent(binding)
-            revision(result.ledgerSeq)
-            if (result.epoch?.let { it.length !in 1..128 } == true) throw ClientOperationFailure("protocol_error")
-            return result
-        }
-        val remote = if (scope.offline) null else try { version() }
+        val source = sections?.ledgerSectionSource(binding, workspace, verifyAuthority = true)
+        val remote = if (scope.offline) null else try { ledgerChangeVersion(binding, workspace) }
         catch (_: ClientNetworkUnavailable) { requireCurrent(binding); null }
         val readScope = LedgerReadScope(scope, remote?.ledgerSeq, remote == null)
-        val result = read(ClientCashLedgerRefresh(workspace, remote,
+        val result = read(scope, source, ClientCashLedgerRefresh(workspace, remote,
             readChanges = { base, epoch ->
                 val target = checkNotNull(remote)
                 val query = "${suffix}&base_ledger_seq=${encodeComponent(base)}" +
@@ -681,10 +704,7 @@ class ClientSessionOperations(
             fullRead = { force, reset, publish ->
                 ledger(readScope, null, 0L, force, reset, directRows = true, packCoverage = true,
                     publish = { session, generation, snapshot -> publish(session, generation, snapshot, remote?.epoch) },
-                    beforeSave = { received ->
-                        if (remote?.epoch != null && (received.snapshot.ledgerSeq != remote.ledgerSeq || version() != remote))
-                            throw ClientOperationFailure("read_snapshot_changed")
-                    })
+                    beforeSave = { received -> verifyLedgerChangeTarget(binding, workspace, remote, received) })
             },
             offlineRead = { offlineLedger(binding, workspace) }))
         requireCurrent(binding)
@@ -796,8 +816,14 @@ class ClientSessionOperations(
             val ledger = when (val plan = planLedgerRead(binding, workspace, derived?.first, authenticateCachedVersion)) {
                 LedgerReadPlan.Derived -> return checkNotNull(derived).second(false)
                 is LedgerReadPlan.Cached -> plan.ledger
-                is LedgerReadPlan.Refresh ->
-                    fetchAndSaveLedger(binding, workspace, plan.generation, plan.minimumSeq, directRows = true)
+                is LedgerReadPlan.Refresh -> fetchAndSaveLedger(binding, workspace, plan.generation, plan.minimumSeq, directRows = true,
+                    beforeSave = { received -> verifyLedgerChangeTarget(binding, workspace, plan.proof, received) },
+                    publish = plan.proof?.epoch?.let { epoch ->
+                        { session, generation, ledger ->
+                            (store as ClientCashLedgerSectionsStore).saveVersionedLedgerSections(
+                                session, generation, ledger, epoch, plan.stamp)
+                        }
+                    })
             }
             requireCurrent(binding)
             ClientLedgerRead(ledger, offline = false, binding)
@@ -818,6 +844,22 @@ class ClientSessionOperations(
         return read(resolved)
     }
 
+    private suspend fun ledgerChangeVersion(binding: ClientStoredSession, workspace: String): LedgerChangeVersionDto {
+        val result = ledgerRequest<LedgerChangeVersionDto>(
+            "/api/v1/ledger/version?workspace_id=${encodeComponent(workspace)}&changes=1", binding, workspace)
+        requireCurrent(binding)
+        revision(result.ledgerSeq)
+        if (result.epoch?.let { it.length !in 1..128 } == true) throw ClientOperationFailure("protocol_error")
+        return result
+    }
+
+    private suspend fun verifyLedgerChangeTarget(binding: ClientStoredSession, workspace: String,
+        proof: LedgerChangeVersionDto?, received: ClientStoredLedger) {
+        if (proof?.epoch != null &&
+            (received.snapshot.ledgerSeq != proof.ledgerSeq || ledgerChangeVersion(binding, workspace) != proof))
+            throw ClientOperationFailure("read_snapshot_changed")
+    }
+
     private suspend fun planLedgerRead(binding: ClientStoredSession, workspace: String, derived: ClientLedgerCacheVersion?,
         authenticateCachedVersion: Boolean): LedgerReadPlan {
         val indexed = derived ?: if (authenticateCachedVersion)
@@ -825,12 +867,24 @@ class ClientSessionOperations(
         val state = if (indexed == null) store.ledgerState(binding, workspace) else null
         val generation = indexed?.generation ?: state?.generation
         val cachedSeq = indexed?.ledgerSeq ?: state?.ledger?.snapshot?.ledgerSeq
+        val sections = (store as? ClientCashLedgerSectionsStore)?.takeIf { binding.supportsCompatibleReadPages }
+        val source = sections?.ledgerSectionSource(binding, workspace, verifyAuthority = false)
         val suffix = "?workspace_id=${encodeComponent(workspace)}"
-        val remote = ledgerRequest<LedgerVersionDto>("/api/v1/ledger/version$suffix", binding, workspace)
+        val proof = source?.version?.let { version ->
+            // Reuse the full decode or the preceding derived read's verification before observing the remote epoch.
+            if (version.generation != generation || version.ledgerSeq != cachedSeq)
+                throw ClientOperationFailure("read_snapshot_changed")
+            ledgerChangeVersion(binding, workspace)
+        }
+        val remoteSeq = proof?.ledgerSeq ?:
+            ledgerRequest<LedgerVersionDto>("/api/v1/ledger/version$suffix", binding, workspace).ledgerSeq
         requireCurrent(binding)
-        val seq = revision(remote.ledgerSeq)
-        if (cachedSeq != remote.ledgerSeq)
-            return LedgerReadPlan.Refresh(generation, maxOf(seq, cachedSeq?.let(::revision) ?: 0L))
+        val seq = revision(remoteSeq)
+        val changedEpoch = proof != null && proof.epoch != source?.epoch
+        if (cachedSeq != remoteSeq || changedEpoch) {
+            val minimum = if (changedEpoch && proof?.epoch != null) seq else maxOf(seq, cachedSeq?.let(::revision) ?: 0L)
+            return LedgerReadPlan.Refresh(generation, minimum, proof, source?.stamp)
+        }
         if (derived != null) return LedgerReadPlan.Derived
         val matching = store.ledgerState(binding, workspace)
         if (matching.generation != generation ||
