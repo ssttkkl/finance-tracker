@@ -542,7 +542,7 @@ private class NodeSessionStore(
         val stamp = readLocalState { ledgerStamp(slot) } ?: return null
         if (manifest.format == 2 && pendingIndex(slot, stamp) == null) return null
         readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
-        return ClientLedgerDeltaBasis(manifest.generation as String, manifest.ledgerSeq as String, epoch, stamp)
+        return ClientLedgerDeltaBasis(manifest.generation as String, manifest.ledgerSeq as String, epoch, stamp, manifest.format == 2)
     }
 
     override suspend fun saveDeltaBasis(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger,

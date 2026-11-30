@@ -119,6 +119,7 @@ class ClientLedgerDeltaBasis(
     val ledgerSeq: String,
     val epoch: String,
     val stamp: String,
+    val acceptsPatch: Boolean,
 )
 
 interface ClientLedgerDeltaStore {
@@ -596,8 +597,35 @@ class ClientSessionOperations(
         ledger(requireSession(), expectedWorkspaceId)
 
     internal suspend fun pendingLedgerScope(expectedWorkspace: String?): ClientImportWorkspace {
-        if ((store as? ClientLedgerDeltaStore)?.ledgerDeltaEnabled != true) return ledgerScope(expectedWorkspace)
-        return readLedger(requireSession(), expectedWorkspace, false, { _, _ -> null }, pending = { it }) { it.importWorkspace }
+        val deltaStore = (store as? ClientLedgerDeltaStore)?.takeIf { it.ledgerDeltaEnabled }
+            ?: return ledgerScope(expectedWorkspace)
+        return coordinateCashLedgerRefresh(expectedWorkspace, deltaStore) { scope, refresh, stamp, basis ->
+            val remote = refresh.version
+            val compatible = basis != null && remote?.epoch == basis.epoch
+            if (basis != null && basis.stamp != stamp) throw ClientOperationFailure("read_snapshot_changed")
+            if (basis != null && remote != null && compatible && remote.ledgerSeq == basis.ledgerSeq) {
+                if (deltaStore.ledgerDeltaCacheStamp(scope.binding, scope.id) != stamp)
+                    throw ClientOperationFailure("read_snapshot_changed")
+                return@coordinateCashLedgerRefresh scope
+            }
+            if (basis != null && remote != null && compatible && basis.acceptsPatch &&
+                revision(remote.ledgerSeq) > revision(basis.ledgerSeq)) {
+                val patch = try { refresh.readChanges(basis.ledgerSeq, basis.epoch) }
+                catch (_: ClientNetworkUnavailable) { return@coordinateCashLedgerRefresh refresh.offlineRead().importWorkspace }
+                if (patch != null) {
+                    if (patch.workspaceId != scope.id || patch.baseLedgerSeq != basis.ledgerSeq ||
+                        patch.ledgerSeq != remote.ledgerSeq || patch.changes != null && patch.epoch != remote.epoch)
+                        throw ClientOperationFailure("protocol_error")
+                    if (patch.changes != null && deltaStore.applyLedgerDelta(scope.binding, scope.id, basis, patch))
+                        return@coordinateCashLedgerRefresh scope
+                }
+            }
+            val reset = basis != null && remote?.epoch != null && !compatible
+            refresh.fullRead(reset, reset) { binding, generation, ledger, epoch ->
+                if (epoch == null) store.saveLedger(binding, generation, ledger)
+                else deltaStore.saveDeltaBasis(binding, generation, ledger, epoch, stamp)
+            }.importWorkspace
+        }
     }
 
     /**
@@ -674,42 +702,33 @@ class ClientSessionOperations(
         expectedWorkspace: String?,
         read: suspend (ClientCashLedgerRefresh) -> T,
     ): T {
+        return coordinateCashLedgerRefresh(expectedWorkspace, null) { _, refresh, _, _ -> read(refresh) }
+    }
+
+    private suspend fun <T> coordinateCashLedgerRefresh(
+        expectedWorkspace: String?,
+        deltaStore: ClientLedgerDeltaStore?,
+        read: suspend (ClientImportWorkspace, ClientCashLedgerRefresh, String?, ClientLedgerDeltaBasis?) -> T,
+    ): T {
         val scope = localImportWorkspace(expectedWorkspace)
         val binding = scope.binding
         val workspace = scope.id
-        val suffix = "?workspace_id=${encodeComponent(workspace)}"
-        suspend fun version(): LedgerChangeVersionDto {
-            val result = ledgerRequest<LedgerChangeVersionDto>("/api/v1/ledger/version${suffix}&changes=1", binding, workspace)
-            requireCurrent(binding)
-            revision(result.ledgerSeq)
-            if (result.epoch?.let { it.length !in 1..128 } == true) throw ClientOperationFailure("protocol_error")
-            return result
-        }
-        val remote = if (scope.offline) null else try { version() }
+        val stamp = deltaStore?.ledgerDeltaCacheStamp(binding, workspace)
+        val basis = if (!scope.offline && binding.supportsCompatibleReadPages)
+            deltaStore?.authenticatedDeltaBasis(binding, workspace) else null
+        val remote = if (scope.offline) null else try { readLedgerDeltaVersion(binding, workspace) }
         catch (_: ClientNetworkUnavailable) { requireCurrent(binding); null }
         val readScope = LedgerReadScope(scope, remote?.ledgerSeq, remote == null)
-        val result = read(ClientCashLedgerRefresh(workspace, remote,
+        val result = read(scope, ClientCashLedgerRefresh(workspace, remote,
             readChanges = { base, epoch ->
-                val target = checkNotNull(remote)
-                val query = "${suffix}&base_ledger_seq=${encodeComponent(base)}" +
-                    "&ledger_seq=${encodeComponent(target.ledgerSeq)}&epoch=${encodeComponent(epoch)}"
-                val delta = try { ledgerRequest<LedgerChangesDto>(LEDGER_CHANGES_PATH + query, binding, workspace) }
-                catch (failure: ClientOperationFailure) {
-                    if (failure.status == 404 || failure.status == 409 && failure.code == "read_page_changed") null
-                    else throw failure
-                }
-                requireCurrent(binding)
-                delta
+                readLedgerDelta(binding, workspace, base, epoch, checkNotNull(remote))
             },
             fullRead = { force, reset, publish ->
                 ledger(readScope, null, 0L, force, reset, directRows = true, packCoverage = true,
                     publish = { session, generation, snapshot -> publish(session, generation, snapshot, remote?.epoch) },
-                    beforeSave = { received ->
-                        if (remote?.epoch != null && (received.snapshot.ledgerSeq != remote.ledgerSeq || version() != remote))
-                            throw ClientOperationFailure("read_snapshot_changed")
-                    })
+                    beforeSave = { received -> verifyLedgerDeltaTarget(binding, workspace, remote, received) })
             },
-            offlineRead = { offlineLedger(binding, workspace) }))
+            offlineRead = { offlineLedger(binding, workspace) }), stamp, basis)
         requireCurrent(binding)
         return result
     }
@@ -805,7 +824,6 @@ class ClientSessionOperations(
         expectedWorkspaceId: String?,
         authenticateCachedVersion: Boolean,
         authenticate: suspend (ClientStoredSession, String) -> Pair<ClientLedgerCacheVersion, (Boolean) -> T>?,
-        pending: ((ClientImportWorkspace) -> T)? = null,
         read: suspend (ClientLedgerRead) -> T,
     ): T {
         requireCurrent(original)
@@ -815,28 +833,6 @@ class ClientSessionOperations(
         val resolved = try {
             binding = onlineSession(original)
             val workspace = verifiedLedgerWorkspace(binding, initialWorkspace)
-            val deltaStore = store as? ClientLedgerDeltaStore
-            val basis = if (pending != null && binding.supportsCompatibleReadPages)
-                deltaStore?.authenticatedDeltaBasis(binding, workspace) else null
-            if (basis != null && pending != null && deltaStore != null) {
-                val remote = readLedgerDeltaVersion(binding, workspace)
-                val baseSeq = revision(basis.ledgerSeq)
-                val targetSeq = revision(remote.ledgerSeq)
-                val compatible = remote.epoch == basis.epoch
-                val delta = if (compatible && targetSeq > baseSeq)
-                    readLedgerDelta(binding, workspace, basis, remote) else null
-                if (compatible && (targetSeq == baseSeq || delta?.changes != null) &&
-                    deltaStore.applyLedgerDelta(binding, workspace, basis, delta)) {
-                    requireCurrent(binding)
-                    return pending(ClientImportWorkspace(binding, workspace, false))
-                }
-                if (targetSeq != baseSeq || remote.epoch != null && !compatible) {
-                    val minimum = if (remote.epoch != null && !compatible) targetSeq else maxOf(baseSeq, targetSeq)
-                    fetchAndSaveWithDeltaProof(binding, workspace, basis.generation, minimum, remote, basis.stamp)
-                    requireCurrent(binding)
-                    return pending(ClientImportWorkspace(binding, workspace, false))
-                }
-            }
             val derived = authenticate(binding, workspace)
             verified = derived
             val ledger = when (val plan = planLedgerRead(binding, workspace, derived?.first, authenticateCachedVersion)) {
@@ -902,27 +898,30 @@ class ClientSessionOperations(
         return result
     }
 
-    private suspend fun readLedgerDelta(binding: ClientStoredSession, workspace: String, basis: ClientLedgerDeltaBasis,
+    private suspend fun readLedgerDelta(binding: ClientStoredSession, workspace: String, base: String, epoch: String,
         target: LedgerChangeVersionDto): LedgerChangesDto? {
-        val query = "?workspace_id=${encodeComponent(workspace)}&base_ledger_seq=${encodeComponent(basis.ledgerSeq)}" +
-            "&ledger_seq=${encodeComponent(target.ledgerSeq)}&epoch=${encodeComponent(basis.epoch)}"
+        val query = "?workspace_id=${encodeComponent(workspace)}&base_ledger_seq=${encodeComponent(base)}" +
+            "&ledger_seq=${encodeComponent(target.ledgerSeq)}&epoch=${encodeComponent(epoch)}"
         val delta = try { ledgerRequest<LedgerChangesDto>(LEDGER_CHANGES_PATH + query, binding, workspace) }
         catch (failure: ClientOperationFailure) {
             if (failure.status == 404 || failure.status == 409 && failure.code == "read_page_changed") null else throw failure
         }
         requireCurrent(binding)
-        if (delta != null && (delta.workspaceId != workspace || delta.baseLedgerSeq != basis.ledgerSeq ||
-            delta.ledgerSeq != target.ledgerSeq || delta.changes != null && delta.epoch != target.epoch))
-            throw ClientOperationFailure("protocol_error")
         return delta
+    }
+
+    private suspend fun verifyLedgerDeltaTarget(binding: ClientStoredSession, workspace: String,
+        proof: LedgerChangeVersionDto?, received: ClientStoredLedger) {
+        if (proof?.epoch != null &&
+            (received.snapshot.ledgerSeq != proof.ledgerSeq || readLedgerDeltaVersion(binding, workspace) != proof))
+            throw ClientOperationFailure("read_snapshot_changed")
     }
 
     private suspend fun fetchAndSaveWithDeltaProof(binding: ClientStoredSession, workspace: String, generation: String?,
         minimumSeq: Long, proof: LedgerChangeVersionDto?, expectedStamp: String?): ClientStoredLedger =
         fetchAndSaveLedger(binding, workspace, generation, minimumSeq, directRows = true,
             beforeSave = { received ->
-                if (proof?.epoch != null && (received.snapshot.ledgerSeq != proof.ledgerSeq || readLedgerDeltaVersion(binding, workspace) != proof))
-                    throw ClientOperationFailure("read_snapshot_changed")
+                verifyLedgerDeltaTarget(binding, workspace, proof, received)
             },
             publish = { session, expected, ledger ->
                 val deltaStore = store as? ClientLedgerDeltaStore
