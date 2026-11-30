@@ -25,7 +25,13 @@ class CashRecordPolicyRules(
     private val subtypes=cashRecordSubtypes
     private fun sorted(values: Collection<String>) = values.sortedWith(Comparator(::pythonStringOrder))
     private fun validPair(type: Any?, subtype: Any?) = validCashRecordPair(type, subtype)
-    fun prepare(current: Map<*,*>,patch: Any?,protected: Set<String> = emptySet()): CashPolicyUpdate {
+    fun prepare(current: Map<*,*>,patch: Any?,protected: Set<String> = emptySet()): CashPolicyUpdate =
+        prepare(current, patch, protected, emptySet())
+
+    internal fun normalizeSourceDraft(patch: Map<String, Any?>, invalidAbsentFields: Set<String>): Map<String, Any?> =
+        prepare(mapOf("state" to "draft"), patch, emptySet(), invalidAbsentFields).normalizedValues
+
+    private fun prepare(current: Map<*, *>, patch: Any?, protected: Set<String>, invalidAbsentFields: Set<String>): CashPolicyUpdate {
         if(patch !is Map<*,*> || patch.keys.any {it !is String}) throw CashPolicyError("invalid_field",emptyList())
         val state=if("state" in current) current["state"] else "posted"
         if(state !in setOf("draft","posted")) throw CashPolicyError("invalid_state",listOf("state"))
@@ -50,7 +56,14 @@ class CashRecordPolicyRules(
             if(type!=null && type !in types) throw CashPolicyError("invalid_record_type",listOf("record_type"))
             if(subtype!=null && subtype !in subtypes) throw CashPolicyError("invalid_record_type",listOf("record_subtype"))
         }
-        val changed=effective.filter {(field,value) ->try {!equal(normalize(field,current[field]),value)} catch (_: InvalidCashValue) {true}}
+        val changed = effective.filter { (field, value) ->
+            try {
+                val previous = current[field]
+                previous == null && field in invalidAbsentFields || !equal(normalize(field, previous), value)
+            } catch (_: InvalidCashValue) {
+                true
+            }
+        }
         return CashPolicyUpdate(changed,changed.keys.any {it in setOf("record_type","record_subtype")},protectedFields,normalized)
     }
     fun sourceNote(payload:Map<*,*>?):String=cashRecordSourceNote(payload)

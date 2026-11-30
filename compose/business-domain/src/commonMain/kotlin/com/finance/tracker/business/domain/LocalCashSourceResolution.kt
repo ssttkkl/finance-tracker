@@ -33,7 +33,7 @@ internal val localCashSourceResolver by lazy {
 private val localCashSourceBatch by lazy {
     CashSourceBatch(
         resolver = localCashSourceResolver,
-        normalizePatch = { patch -> LocalCashRecordValues.prepare(mapOf("state" to "draft"), patch).normalizedValues },
+        normalizePatch = LocalCashRecordValues::normalizeSourceDraft,
         contentValue = ::localCashSourceContent,
         digestValues = ::localCashSourceDigest,
     )
