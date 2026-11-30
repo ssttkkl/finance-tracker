@@ -211,7 +211,7 @@ try {
         urls.push(envUrl);
     }
     const watcher = join(root, 'resume-envelope-observer.mjs');
-    await writeFile(watcher, `
+    await writeFile(watcher, String.raw`
         import { appendFileSync } from 'node:fs';
         import { StatementSync } from 'node:sqlite';
         const get = StatementSync.prototype.get;
@@ -230,6 +230,7 @@ try {
             return row;
         };
     `);
+    execFileSync(process.execPath, ['--check', watcher]);
     const confirmArgs = ['import', 'confirm', batchId, '--review', revision, '--no-wait', ...scope];
     const resumeArgs = ['import', 'resume', batchId, ...scope];
     let baselinePost;

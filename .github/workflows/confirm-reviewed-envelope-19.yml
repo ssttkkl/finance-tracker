@@ -3,7 +3,10 @@ name: CLI 19-file reviewed envelope confirmation
 on:
   push:
     branches: [perf/cli-reviewed-envelope-reference]
-    paths: ['.github/reviewed-envelope-19/**', '.github/workflows/confirm-reviewed-envelope-19.yml']
+    paths:
+      - '.github/reviewed-envelope-19/**'
+      - '.github/workflows/confirm-reviewed-envelope-19.yml'
+      - 'compose/client-operations/perf/reviewed-envelope-diagnostic.mjs'
 
 permissions:
   actions: read
