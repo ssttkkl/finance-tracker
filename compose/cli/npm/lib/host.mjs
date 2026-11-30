@@ -273,6 +273,13 @@ export function traceCashColumn(phase, ms, count) {
     if (destination) appendFileSync(destination, JSON.stringify({ phase, ms, count }) + '\n');
 }
 
+export function diagnosticPendingLedgerProof(text) {
+    const destination = process.env.FT_DIAGNOSTIC_PENDING_LEDGER_PROOF;
+    if (destination) appendFileSync(destination, JSON.stringify({
+        bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text, 'utf8').digest('hex'),
+    }) + '\n');
+}
+
 export function traceCashPhase(phase, count = null) {
     const destination = process.env.FT_DIAGNOSTIC_CASH_PHASES;
     if (!destination) return;
@@ -662,6 +669,10 @@ export function openStore(origin, createKey) {
             database, server, key, aad, seal, open, generatedStateText, stateStamp, trace: traceCashPhase,
         });
         return {
+            publishLedgerOverlay(slot, expectedGeneration, expectedStamp, meta, text) {
+                return snapshotStore().publishLedgerOverlay(slot, expectedGeneration, expectedStamp, meta, text);
+            },
+            readLedgerOverlay(slot, manifest) { return snapshotStore().readLedgerOverlay(slot, manifest); },
             publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp) {
                 return snapshotStore().publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp);
             },

@@ -6,6 +6,9 @@ const envelopeBytes = 28;
 const wrappedBytes = 60;
 const manifestSlot = slot => slot + '.snapshot.manifest';
 const accountSlot = slot => slot + '.snapshot.accounts';
+const pendingOverlaySlot = slot => slot + '.snapshot.pending-overlay';
+const pendingIndexSlot = slot => slot + '.snapshot.pending-key-index';
+const pendingOverlayMaxBytes = 262144;
 const maxAccountProofBytes = 65536;
 
 const blocksPrefix = slot => slot + '.snapshot.blocks.';
@@ -125,7 +128,16 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
             try {
                 const manifest = JSON.parse(text.toString('utf8'));
                 validateIdentity(manifest);
-                if (manifest.format === 2) validateSectionManifest(manifest);
+                if (manifest.format === 5) {
+                    const { base, baseStamp, changes } = manifest;
+                    validateIdentity(base);
+                    validateSectionManifest(base);
+                    if (base.format !== 2 || base.workspace !== manifest.workspace || base.rules !== manifest.rules ||
+                        base.epoch !== manifest.epoch || base.categoryDirectoryRevision !== manifest.categoryDirectoryRevision ||
+                        BigInt(base.ledgerSeq) >= BigInt(manifest.ledgerSeq) || base.generation === manifest.generation ||
+                        typeof baseStamp !== 'string' || !baseStamp || !validBlocks(changes) || changes.bytes > pendingOverlayMaxBytes)
+                        throw integrity();
+                } else if (manifest.format === 2) validateSectionManifest(manifest);
                 else if (manifest.format !== 1 || !validBlocks(manifest)) throw integrity();
                 return manifest;
             } finally {
@@ -312,6 +324,40 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         return text + decoder.decode();
     }
 
+    function verifyPublishedLedger(slot, manifest) {
+        if (manifest.format === 5) {
+            verifySections(slot, manifest.base);
+            walk(pendingOverlaySlot(slot), { ...manifest, ...manifest.changes }, null);
+        } else if (manifest.format === 2) verifySections(slot, manifest);
+        else walk(slot, manifest, null);
+    }
+
+    function publishLedgerOverlay(slot, expectedGeneration, expectedStamp, meta, text) {
+        validateIdentity(meta);
+        if (typeof text !== 'string' || Buffer.byteLength(text) > pendingOverlayMaxBytes) return false;
+        return savepoint(() => {
+            const previous = readLedgerManifest(slot);
+            if (previous?.format !== 2 || previous.generation !== expectedGeneration ||
+                stateStamp(manifestSlot(slot), true) !== expectedStamp) return false;
+            if (previous.workspace !== meta.workspace || previous.rules !== meta.rules || previous.epoch !== meta.epoch ||
+                previous.categoryDirectoryRevision !== meta.categoryDirectoryRevision ||
+                BigInt(previous.ledgerSeq) >= BigInt(meta.ledgerSeq) || previous.generation === meta.generation) throw integrity();
+            verifySections(slot, previous);
+            const dataSlot = pendingOverlaySlot(slot);
+            clearPrefix(blocksPrefix(dataSlot));
+            const changes = writeBlocks(dataSlot, meta, () => {
+                let item = text;
+                return () => {
+                    const output = item;
+                    item = null;
+                    return output;
+                };
+            });
+            writeManifest(slot, { ...meta, format: 5, base: previous, baseStamp: expectedStamp, changes });
+            return true;
+        });
+    }
+
     function publishLedgerSections(slot, expectedGeneration, meta, sections, expectedLegacyStamp = null) {
         validateIdentity(meta);
         validateNames(sections);
@@ -326,9 +372,8 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
             if ((previous?.generation ?? null) !== expectedGeneration) return false;
             if (previous?.epoch === meta.epoch && BigInt(meta.ledgerSeq) < BigInt(previous.ledgerSeq)) return false;
             if (previous?.generation === meta.generation || previous && previous.workspace !== meta.workspace) throw integrity();
-            if (previous?.format === 2) verifySections(slot, previous);
-            else if (previous) walk(slot, previous, null);
-            const old = new Map(previous?.sections?.map(d => [d.name, d]));
+            if (previous) verifyPublishedLedger(slot, previous);
+            const old = new Map((previous?.format === 2 ? previous : null)?.sections?.map(d => [d.name, d]));
             const reuseBindings = sections.find(s => s.name === 'cash_source_bindings').cursor == null;
             const descriptors = [];
             for (const section of sections) {
@@ -361,6 +406,8 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
             requireSectionBlockCount(slot, manifest);
             writeManifest(slot, manifest);
             clearPrefix(blocksPrefix(slot));
+            clearPrefix(blocksPrefix(pendingOverlaySlot(slot)));
+            remove.run(server, pendingIndexSlot(slot));
             return true;
         });
     }
@@ -392,17 +439,24 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
                 }
                 clearPrefix(sectionPrefix(slot));
                 clearPrefix(blocksPrefix(indexSlot(slot)));
+                clearPrefix(blocksPrefix(pendingOverlaySlot(slot)));
+                remove.run(server, pendingIndexSlot(slot));
                 trace('ledger_snapshot_written', descriptor.bytes + descriptor.blocks * (wrappedBytes + envelopeBytes));
             });
         },
         publishLedgerSections,
+        publishLedgerOverlay,
+        readLedgerOverlay(slot, manifest) {
+            if (manifest.format !== 5) throw integrity();
+            return readText(pendingOverlaySlot(slot), { ...manifest, ...manifest.changes });
+        },
         readLedgerSection,
         verifyLedgerSnapshot(slot, manifest) {
             trace('ledger_snapshot_verify_start');
-            if (manifest.format === 2) verifySections(slot, manifest);
-            else walk(slot, manifest, null);
+            verifyPublishedLedger(slot, manifest);
         },
         readLedgerSnapshot(slot, manifest) {
+            if (manifest.format === 5) throw integrity();
             if (manifest.format !== 2) {
                 const text = readText(slot, manifest);
                 trace('ledger_snapshot_decrypted', manifest.bytes);

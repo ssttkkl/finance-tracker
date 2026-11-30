@@ -41,6 +41,13 @@ import com.finance.tracker.business.contracts.LedgerCategoryFactDto
 import com.finance.tracker.business.contracts.LedgerChangeVersionDto
 import com.finance.tracker.business.contracts.LedgerChangesDto
 import com.finance.tracker.business.contracts.LedgerInvestmentFundingFactDto
+import com.finance.tracker.business.contracts.LedgerAccountAliasFactDto
+import com.finance.tracker.business.contracts.LedgerStatementMappingFactDto
+import com.finance.tracker.business.contracts.LedgerSourceEmptyPageFactDto
+import com.finance.tracker.business.contracts.LedgerRelationCandidateFactDto
+import com.finance.tracker.business.contracts.LedgerIssueCandidateFactDto
+import com.finance.tracker.business.contracts.LedgerSnapshotDto
+import com.finance.tracker.business.contracts.LedgerFactsDto
 import com.finance.tracker.business.contracts.LedgerSnapshotSection
 import com.finance.tracker.business.contracts.LedgerSnapshotSection.*
 import com.finance.tracker.business.contracts.LedgerSourceBindingFactDto
@@ -69,6 +76,8 @@ import com.finance.tracker.client.ClientCashLedgerRefresh
 import com.finance.tracker.client.ClientHttpBody
 import com.finance.tracker.client.ClientHttpResponse
 import com.finance.tracker.client.ClientAccessOperations
+import com.finance.tracker.client.ClientLedgerDeltaBasis
+import com.finance.tracker.client.ClientLedgerDeltaStore
 import com.finance.tracker.client.ClientLedgerState
 import com.finance.tracker.client.ClientLedgerCacheVersion
 import com.finance.tracker.client.ClientLedgerRead
@@ -92,6 +101,7 @@ import com.finance.tracker.client.cashAccountDirectory
 @JsModule("./host.mjs")
 private external object NodeHost {
     fun traceCashPhase(phase: String, count: Int?)
+    fun diagnosticPendingLedgerProof(text: String)
     fun traceCashColumn(phase: String, ms: Double, count: Int)
     fun serverOrigin(value: String): String?
     fun request(origin: String, method: String, path: String, token: String?, body: dynamic, headers: dynamic,
@@ -323,7 +333,7 @@ private const val largeImportRequestLength = 1024 * 1024
 private class NodeSessionStore(
     private val database: dynamic,
     private val confirmingCashImport: Boolean,
-) : ClientSessionStore, ClientAccountDirectorySnapshotStore, ClientCashImportStore, ClientFusedCashCaptureStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientAuthenticatedCashImportStore {
+) : ClientSessionStore, ClientLedgerDeltaStore, ClientAccountDirectorySnapshotStore, ClientCashImportStore, ClientFusedCashCaptureStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientAuthenticatedCashImportStore {
     private data class WireProof(
         val binding: ClientStoredSession, val key: String, val parent: String?, val journal: String?,
         val source: String?, val version: Int, val digest: String, val batch: ClientAuthenticatedCashImport,
@@ -511,6 +521,55 @@ private class NodeSessionStore(
         return ClientLedgerCacheVersion(manifest.generation as String, manifest.ledgerSeq as String)
     }
 
+    override val ledgerDeltaEnabled: Boolean
+        get() = process.env.FT_DIAGNOSTIC_PENDING_OVERLAY == "1"
+
+    private fun pendingIndex(slot: String, expectedStamp: String?): PendingLedgerIndex? {
+        if (expectedStamp == null) return null
+        return try {
+            read<PendingLedgerIndex>("$slot.snapshot.pending-key-index")?.takeIf { it.stamp == expectedStamp }
+        } catch (_: ClientOperationFailure) { null }
+    }
+
+    override suspend fun authenticatedDeltaBasis(binding: ClientStoredSession, workspace: String): ClientLedgerDeltaBasis? {
+        val slot = slot(binding, workspace)
+        val manifest = ledgerManifest(slot, workspace) ?: return null
+        val epoch = manifest.epoch as String? ?: return null
+        if (manifest.rules != CASH_RULES_VERSION || (manifest.format != 2 && manifest.format != 5)) return null
+        if (manifest.format == 2 && pendingIndex(slot, ledgerStamp(slot)) == null) return null
+        readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
+        return ClientLedgerDeltaBasis(manifest.generation as String, manifest.ledgerSeq as String, epoch)
+    }
+
+    override suspend fun saveDeltaBasis(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger,
+        epoch: String): Boolean {
+        val slot = slot(binding, ledger.snapshot.workspaceId)
+        return publishCashLedger(binding, generation, ledger, epoch, readLocalState { ledgerStamp(slot) })
+    }
+
+    override suspend fun applyLedgerDelta(binding: ClientStoredSession, workspace: String, basis: ClientLedgerDeltaBasis,
+        delta: LedgerChangesDto?): Boolean {
+        val slot = slot(binding, workspace)
+        val manifest = ledgerManifest(slot, workspace) ?: throw ClientOperationFailure("read_snapshot_changed")
+        if (manifest.generation != basis.generation || manifest.ledgerSeq != basis.ledgerSeq || manifest.epoch != basis.epoch)
+            throw ClientOperationFailure("read_snapshot_changed")
+        if (delta == null) return true
+        if (manifest.format != 2 || delta.rulesVersion != CASH_RULES_VERSION) return false
+        val stamp = readLocalState { ledgerStamp(slot) }
+        val index = pendingIndex(slot, stamp) ?: return false
+        traceCashPhase("pending_overlay_validate_start")
+        verifyPendingLedgerChanges(index.orderedKeys, delta)
+        val text = Json.encodeToString(delta)
+        traceCashPhase("pending_overlay_validated", text.length)
+        if (!sameState(binding, session())) throw ClientOperationFailure("session_changed")
+        val meta = sectionMetadata(workspace, delta.ledgerSeq, delta.rulesVersion, manifest.categoryDirectoryRevision as String,
+            Date().toISOString(), checkNotNull(delta.epoch))
+        val saved = readLocalState { database.publishLedgerOverlay(slot, basis.generation, stamp, meta, text) as Boolean }
+        if (saved) observedLedger = null
+        traceCashPhase("pending_overlay_published")
+        return saved
+    }
+
     suspend fun defaultLedgerPage(refresh: ClientCashLedgerRefresh, input: LocalCashLedgerQueryInput, limit: Int): CashListRead {
         val binding = session() ?: throw ClientOperationFailure("session_changed")
         val workspace = refresh.workspace
@@ -588,7 +647,22 @@ private class NodeSessionStore(
         val parts = LedgerSnapshotSection.entries.map { section ->
             newLedgerSection(section.wireName, ledgerCacheSectionText(section, snapshot.facts))
         } + listOf<dynamic>(newLedgerSection(BINDING_ORDER_INDEX, ledgerCacheRows(sourceOrderBindings(snapshot.facts.cashSourceBindings))))
-        return publishSections(slot, previous?.generation as String?, meta, parts, legacyStamp)
+        val saved = publishSections(slot, previous?.generation as String?, meta, parts, legacyStamp)
+        if (saved && process.env.FT_DIAGNOSTIC_PENDING_OVERLAY == "1") {
+            traceCashPhase("pending_key_index_start")
+            savePendingOverlayIndex(slot, snapshot.facts)
+            traceCashPhase("pending_key_index_end")
+        }
+        return saved
+    }
+
+    private fun savePendingOverlayIndex(slot: String, facts: LedgerFactsDto) {
+        val stamp = ledgerStamp(slot) ?: return
+        val keys = buildPendingLedgerKeys(facts)
+        val text = Json.encodeToString(PendingLedgerIndex(stamp, keys))
+        if (text.length > 256 * 1024) return
+        database.write("$slot.snapshot.pending-key-index", text)
+        traceCashPhase("pending_key_index_text_units", text.length)
     }
 
     private fun validateLedgerChanges(workspace: String, base: String, remote: LedgerChangeVersionDto, patch: LedgerChangesDto) {
@@ -777,7 +851,8 @@ private class NodeSessionStore(
             val manifest = database.readLedgerManifest(key)
             if (manifest == null) read<ClientLedgerState>(key) ?: ClientLedgerState()
             else {
-                val decoded = Json.decodeFromString<ClientLedgerState>(database.readLedgerSnapshot(key, manifest) as String)
+                val decoded = if (manifest.format == 5) openPendingOverlay(key, manifest)
+                    else Json.decodeFromString<ClientLedgerState>(database.readLedgerSnapshot(key, manifest) as String)
                 val ledger = checkNotNull(decoded.ledger)
                 check(decoded.generation == manifest.generation && ledger.snapshot.workspaceId == manifest.workspace &&
                     ledger.snapshot.ledgerSeq == manifest.ledgerSeq && ledger.snapshot.rulesVersion == manifest.rules &&
@@ -788,8 +863,46 @@ private class NodeSessionStore(
         traceCashPhase("ledger_cache_decoded")
         if (state.ledger?.snapshot?.workspaceId?.let { it != workspaceId } == true)
             throw ClientOperationFailure("local_state_unreadable")
+        if (process.env.FT_DIAGNOSTIC_PENDING_LEDGER_PROOF != null)
+            state.ledger?.snapshot?.let { NodeHost.diagnosticPendingLedgerProof(Json.encodeToString(it)) }
         observedLedger = stamp?.let { ObservedLedger(key, it, weakReference(state), state.ledger?.let(::weakReference), state.generation) }
         return state
+    }
+
+    private fun openPendingOverlay(slot: String, manifest: dynamic): ClientLedgerState {
+        traceCashPhase("pending_overlay_open_start")
+        database.verifyLedgerSnapshot(slot, manifest)
+        val base = manifest.base
+        val patch = Json.decodeFromString<LedgerChangesDto>(database.readLedgerOverlay(slot, manifest) as String)
+        check(patch.workspaceId == manifest.workspace && patch.baseLedgerSeq == base.ledgerSeq &&
+            patch.ledgerSeq == manifest.ledgerSeq && patch.rulesVersion == manifest.rules && patch.epoch == manifest.epoch)
+        val changes = ledgerPendingSections(patch)
+        fun merge(section: LedgerSnapshotSection) = changes[section.wireName]
+        val transactions = sectionRows<LedgerCashTransactionFactDto>(slot, base, CASH_TRANSACTIONS)
+        val components = sectionRows<LedgerCashComponentFactDto>(slot, base, CASH_TRANSACTION_COMPONENTS)
+        val entries = sectionRows<LedgerCashEntryFactDto>(slot, base, CASH_ENTRIES)
+        val members = sectionRows<LedgerCashEntryMemberFactDto>(slot, base, CASH_ENTRY_MEMBERS)
+        val facts = LedgerFactsDto(
+            accounts = sectionRows<LedgerAccountFactDto>(slot, base, ACCOUNTS),
+            accountAliases = sectionRows<LedgerAccountAliasFactDto>(slot, base, ACCOUNT_ALIASES),
+            statementAccountMappings = sectionRows<LedgerStatementMappingFactDto>(slot, base, STATEMENT_ACCOUNT_MAPPINGS),
+            cashCategories = sectionRows<LedgerCategoryFactDto>(slot, base, CASH_CATEGORIES),
+            cashTransactions = merge(CASH_TRANSACTIONS)?.let { mergeVerifiedLedgerRows(transactions, it, true) { row -> row.id } } ?: transactions,
+            cashTransactionComponents = merge(CASH_TRANSACTION_COMPONENTS)?.let { mergeVerifiedLedgerRows(components, it, true) { row -> row.id } } ?: components,
+            cashSourceBindings = sectionRows<LedgerSourceBindingFactDto>(slot, base, CASH_SOURCE_BINDINGS),
+            cashSourceEmptyPages = sectionRows<LedgerSourceEmptyPageFactDto>(slot, base, CASH_SOURCE_EMPTY_PAGES),
+            transactionRelations = sectionRows<LedgerCashRelationFactDto>(slot, base, TRANSACTION_RELATIONS),
+            cashRelationCandidates = sectionRows<LedgerRelationCandidateFactDto>(slot, base, CASH_RELATION_CANDIDATES),
+            cashTransactionIssues = sectionRows<LedgerCashIssueFactDto>(slot, base, CASH_TRANSACTION_ISSUES),
+            cashIssueCandidates = sectionRows<LedgerIssueCandidateFactDto>(slot, base, CASH_ISSUE_CANDIDATES),
+            cashEntries = merge(CASH_ENTRIES)?.let { mergeVerifiedLedgerRows(entries, it, false) { row -> row.id } } ?: entries,
+            cashEntryMembers = merge(CASH_ENTRY_MEMBERS)?.let { mergeVerifiedLedgerRows(members, it, true) { row -> row.transactionId } } ?: members,
+            cashInvestmentFundingRelations = sectionRows<LedgerInvestmentFundingFactDto>(slot, base, CASH_INVESTMENT_FUNDING_RELATIONS),
+            categoryDirectoryRevision = manifest.categoryDirectoryRevision as String,
+        )
+        val snapshot = LedgerSnapshotDto(manifest.workspace as String, manifest.ledgerSeq as String, manifest.rules as String, facts)
+        traceCashPhase("pending_overlay_open_complete")
+        return ClientLedgerState(manifest.generation as String, ClientStoredLedger(snapshot, manifest.syncedAt as String))
     }
 
     private class AccountSnapshotProof(val version: ClientLedgerCacheVersion, val accounts: List<LedgerAccountFactDto>,
@@ -813,10 +926,15 @@ private class NodeSessionStore(
     private fun accountSnapshotProof(binding: ClientStoredSession, workspace: String): AccountSnapshotProof? {
         val slot = slot(binding, workspace)
         val manifest = ledgerManifest(slot, workspace) ?: return null
-        if (manifest.format != 1) return null
-        val text = readLocalState { database.readAccountDirectorySidecar(slot, manifest) as String? } ?: return null
-        val accounts = try { Json.decodeFromString<List<LedgerAccountFactDto>>(text) } catch (_: Exception) { return null }
         val stamp = readLocalState { ledgerStamp(slot) } ?: return null
+        val accounts = if (manifest.format == 5 || manifest.format == 2 && pendingIndex(slot, stamp) != null) {
+            val base = if (manifest.format == 5) manifest.base else manifest
+            sectionRows<LedgerAccountFactDto>(slot, base, ACCOUNTS)
+        } else {
+            if (manifest.format != 1) return null
+            val text = readLocalState { database.readAccountDirectorySidecar(slot, manifest) as String? } ?: return null
+            try { Json.decodeFromString<List<LedgerAccountFactDto>>(text) } catch (_: Exception) { return null }
+        }
         readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
         return AccountSnapshotProof(ClientLedgerCacheVersion(manifest.generation as String, manifest.ledgerSeq as String), accounts) {
             if (stamp != readLocalState { ledgerStamp(slot) }) throw ClientOperationFailure("read_snapshot_changed")

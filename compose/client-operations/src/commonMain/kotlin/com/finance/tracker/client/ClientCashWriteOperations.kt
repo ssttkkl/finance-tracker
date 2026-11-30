@@ -152,7 +152,7 @@ class ClientCashWriteOperations(
     }
 
     suspend fun pending(workspace: String?): List<ClientPendingWrite> {
-        val scope = session.ledgerScope(workspace)
+        val scope = session.pendingLedgerScope(workspace)
         val pending = store.commands(scope.binding, scope.id)
             .filter { it.receipt == null && it.rejection == null }.map { ClientPendingWrite(it.id, it.kind) }
         session.requireCurrent(scope.binding)
