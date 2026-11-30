@@ -1,0 +1,87 @@
+name: Installed three-thousand-row import recovery phases
+
+on:
+  push:
+    branches: [perf/diagnose-3k-resume-node]
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_resume_control_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_resume_control_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_resume_control_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Verify exact product and test the diagnostic controller
+        run: |
+          product=1bed3f54e6a00ed9ef9a5b95e0b145e8373c0013
+          git diff --exit-code "$product" -- compose ':(exclude)compose/client-operations/perf'
+          node --test compose/client-operations/perf/{large-measure,request-observation,maximum-http-gate}.test.mjs
+          if ! command -v psql >/dev/null || [ ! -x /usr/bin/time ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client time
+          fi
+      - name: Build and seal the matching installed product
+        run: |
+          out="$RUNNER_TEMP/resume-control/executables"
+          mkdir -p "$out"
+          (cd compose && ./gradlew :backend:installDist :cli:stageNpm --no-configuration-cache && ./gradlew --stop)
+          npm pack --pack-destination "$out" ./compose/cli/build/npm
+          tar -czf "$out/backend.tar.gz" -C compose/backend/build/install backend
+          (cd "$out" && sha256sum ./*.tgz backend.tar.gz > SHA256SUMS)
+      - name: Run original recovery control once on real PostgreSQL
+        run: |
+          out="$RUNNER_TEMP/resume-control/evidence"
+          mkdir -p "$out"
+          shopt -s nullglob
+          packages=("$RUNNER_TEMP/resume-control/executables/"*.tgz)
+          test "${#packages[@]}" -eq 1
+          export FT_PERF_RESUME_CONTROL_ONLY=1 FT_PERF_CLI_PACKAGE="${packages[0]}"
+          export FT_PERF_ARTIFACTS="$out" FT_PERF_EVENTS="$out/measurements.jsonl"
+          node compose/client-operations/perf/large-bench.mjs
+      - name: Preserve exact executables for paired follow-up
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resume-control-executables-1bed3f54
+          path: ${{ runner.temp }}/resume-control/executables
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 14
+      - name: Preserve raw timings, phase samples and original receipt proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installed-resume-control-phases
+          path: ${{ runner.temp }}/resume-control/evidence
+          if-no-files-found: warn
+          retention-days: 30
