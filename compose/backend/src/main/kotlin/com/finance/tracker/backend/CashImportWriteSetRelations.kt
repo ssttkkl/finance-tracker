@@ -77,7 +77,7 @@ internal fun saveCashImportWriteSetFirstRelations(context: CashSqlContext, sourc
             "applied_amount" to row.appliedAmount, "rule_id" to row.ruleId, "decision_reason" to row.decisionReason,
             "created_by" to userId, "decided_by" to if (row.state == "draft") "" else userId)
     }
-    fun stock(row: CashRelationWriteDto): Boolean {
+    fun isNewConfirmedMirror(row: CashRelationWriteDto): Boolean {
         val secondary = row.secondaryTransaction ?: return false
         val parents = listOf(row.primaryTransaction.reference, secondary.reference, row.anchorTransaction.reference)
         val components = listOfNotNull(row.primaryComponent, row.secondaryComponent, row.anchorComponent)
@@ -91,7 +91,7 @@ internal fun saveCashImportWriteSetFirstRelations(context: CashSqlContext, sourc
     val useBatch = !context.sqlite &&
         ordered.size > 1 && context.connection.metaData.databaseMajorVersion >= 17 &&
         batches.all { it.size == 1 && it.single().relations.size == 1 && it.single().commonFields.isEmpty() } &&
-        ordered.all(::stock) && ordered.flatMap(::parents).toSet().size == 2 * ordered.size
+        ordered.all(::isNewConfirmedMirror) && ordered.flatMap(::parents).toSet().size == 2 * ordered.size
     if (useBatch) {
         for (chunk in ordered.chunked(newMirrorInsertBatchRows)) {
             val parentIds = chunk.flatMap(::parents).toSet()

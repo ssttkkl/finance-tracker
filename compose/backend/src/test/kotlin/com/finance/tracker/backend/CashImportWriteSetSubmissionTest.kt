@@ -461,6 +461,56 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
         }
     }
 
+    @Test fun wideNewMirrorSourcesUseBoundedEndpointColumnsAndKeepTheSingletonFallback() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        var relationStage = false
+        var narrowParents = 0
+        var broadParents = 0
+        var batches = 0
+        val observe = { connection: Connection ->
+            Proxy.newProxyInstance(Connection::class.java.classLoader, arrayOf(Connection::class.java)) { _, method, args ->
+                val statement = (args?.firstOrNull() as? String)?.lowercase()?.filterNot { it == '"' }
+                if (relationStage && method.name == "prepareStatement" && statement != null) {
+                    if (statement.startsWith("select cash_transactions.id, cash_transactions.record_origin,")) {
+                        assertFalse(statement.contains("source_payload"))
+                        assertFalse(statement.contains(".note"))
+                        assertEquals(129, statement.count { it == '?' })
+                        narrowParents++
+                    }
+                    if (statement.startsWith("select cash_transactions.id, cash_transactions.workspace_id,") &&
+                        statement.contains("cash_transactions.source_payload")) broadParents++
+                    if (statement.contains("merge into public.transaction_relations")) batches++
+                }
+                try { method.invoke(connection, *(args ?: emptyArray())) }
+                catch (failure: InvocationTargetException) { throw failure.targetException }
+            } as Connection
+        }
+        authenticated(observe) { db, workspace, account, token, _ ->
+            org.junit.Assume.assumeTrue(db.read { it.metaData.databaseMajorVersion } >= 17)
+            val original = independentMirrorChanges(account, 65)
+            val wide = buildJsonObject { put("full_source", "wide bank source".repeat(1024)) }
+            val changes = original.copy(transactions = original.transactions.map { row ->
+                row.copy(values = row.values.copy(sourcePayload = wide))
+            })
+            assertTrue(wide.toString().encodeToByteArray().size * 128 > 512 * 1024)
+            val service = CashImportWriteSetSubmissionService(db, now = clock, afterStep = { stage ->
+                if (stage == "entry_pre_edits") relationStage = true
+                if (stage == "relations") relationStage = false
+            })
+            val receipt = service.submit(token, workspace, payload(db, workspace, changes), "confirmed-mirror-wide-source")
+            assertActualSummary(receipt, mapOf("created_posted" to 130, "relations_confirmed" to 65))
+            assertEquals(1, narrowParents)
+            assertEquals(1, broadParents)
+            assertEquals(1, batches)
+            val saved = facts(db, workspace)
+            assertTrue(saved.cashTransactions.all { it.sourcePayload == wide })
+            assertTrue(saved.transactionRelations.all { it.state == "confirmed" && it.active && it.decisionGroupId == null })
+            val written = identityResult(receipt).relations
+            assertEquals(65, written.size)
+            assertTrue(written.zipWithNext().all { (left, right) -> left.id.toLong() < right.id.toLong() })
+        }
+    }
+
     @Test fun boundedMirrorAppendPreservesCancellationAndLateDatabaseRollback() {
         org.junit.Assume.assumeTrue(backend == "postgres")
         var batches = 0

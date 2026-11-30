@@ -199,8 +199,15 @@ internal class CurrentCashRelationWriteRepository(private val context: CashSqlCo
     ): LongArray? {
         context.requireActive()
         check(!context.sqlite && requests.size in 2..newMirrorInsertBatchRows)
-        val parents = persistedParents(parentIds)
-        val parts = persistedParts(componentIds)
+        // These sources passed the full write validation and were just created in this workspace transaction.
+        val parents = context.sql.select(parent.ID, parent.RECORD_ORIGIN, parent.MANUAL_TRANSFER_ID,
+            parent.RECORD_TYPE, parent.RECORD_SUBTYPE, parent.STATE, parent.DELETED_AT).from(parent)
+            .where(parent.WORKSPACE_ID.eq(context.workspace).and(parent.ID.`in`(parentIds)))
+            .fetch().associateBy { it[parent.ID]!! }
+        val parts = context.sql.select(component.ID, component.CASH_TRANSACTION_ID, component.AMOUNT,
+            component.CURRENCY, component.ACCOUNT_ID).from(component)
+            .where(component.WORKSPACE_ID.eq(context.workspace).and(component.ID.`in`(componentIds)))
+            .fetch().associateBy { it[component.ID]!! }
         val rows = try {
             requests.map { input ->
                 val value = inputValues(input)
