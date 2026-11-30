@@ -226,7 +226,25 @@ export function ledgerReplayCheckpoints({directory, adminUrl, sourceUrl, replayU
                 const deadline = performance.now()+75;
                 while (!stopped(pid) && performance.now()<deadline) await sleep(2);
                 assert.ok(stopped(pid),'Replay worker has a running thread');
-                const count = postgres(admin,`SELECT count(*) FROM pg_stat_activity WHERE datid IN (${beforeOid},${afterOid})`);
+                const probe = process.env.FT_PERF_FENCE_EVIDENCE;
+                const rows = probe ? JSON.parse(postgres(admin,`SELECT coalesce(json_agg(json_build_object(
+                    'type',backend_type,'app',application_name,'state',state,'waitType',wait_event_type,'wait',wait_event,
+                    'ageMs',extract(epoch FROM clock_timestamp()-xact_start)*1000,'port',client_port)), '[]'::json)
+                    FROM pg_stat_activity WHERE datid IN (${beforeOid},${afterOid})`)) : null;
+                const count = rows ? String(rows.length)
+                    : postgres(admin,`SELECT count(*) FROM pg_stat_activity WHERE datid IN (${beforeOid},${afterOid})`);
+                if (rows) {
+                    const sockets = command('ss',['-Htnp'],1000).split('\n');
+                    const categories = rows.map(({type,app,state,waitType,wait,ageMs,port}) => {
+                        const endpoint = port > 0 ? sockets.find(line => line.split(/\s+/)[3]?.endsWith(':' + port)) : null;
+                        const holder = endpoint?.match(/pid=(\d+)/)?.[1];
+                        return {type,app:app==='PostgreSQL JDBC Driver'?'jdbc':app==='ft-fence-control'?'controlled-psql':
+                            app==='psql'?'psql':app?'other':'unset',state,waitType,wait,ageMs,
+                            role:Number(holder)===worker.pid?'worker':Number(holder)===server.pid?'replay':'unknown'};
+                    });
+                    appendFileSync(probe,JSON.stringify({event:'inspection',next:next??'original',attempts,stopped:stopped(pid),
+                        categories})+'\n');
+                }
                 if (count==='0') break;
                 assert.ok(worker.kill('SIGCONT'));
                 assert.ok(attempts<8,'Replay database did not become quiescent');

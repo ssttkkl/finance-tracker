@@ -1,0 +1,69 @@
+name: PostgreSQL replay fence connection evidence
+
+on:
+  push:
+    branches: [perf/replay-fence-connection-evidence]
+    paths:
+      - '.github/workflows/replay-fence-connection-evidence.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  maximum:
+    name: Exact replay switch contract
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build the production worker and unchanged replay process
+        run: |
+          git diff --exit-code 8f03d5ef -- compose ':!compose/client-operations/perf'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client iproute2
+          mkdir -p "$RUNNER_TEMP/replay-fence-evidence"
+          (cd compose && ./gradlew :backend:installDist :backend:stagePerformanceReplayClasspath --max-workers=2 --no-daemon --no-configuration-cache) > "$RUNNER_TEMP/replay-fence-evidence/build.log" 2>&1
+          psql "$FT_PERF_PG_ADMIN_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_fence_alias_test' -c 'CREATE DATABASE ft_fence_source_test'
+      - name: Reproduce the unchanged database switch at the original worker boundary
+        run: |
+          state="$RUNNER_TEMP/fence-private.json"
+          export FT_PERF_FENCE_EVIDENCE="$RUNNER_TEMP/replay-fence-evidence/connection-categories.jsonl"
+          perf="$GITHUB_WORKSPACE/compose/client-operations/perf"
+          backend="$GITHUB_WORKSPACE/compose/backend/build/install/backend/bin/backend"
+          replay="$GITHUB_WORKSPACE/compose/backend/build/performance/replay-classpath"
+          node "$perf/diagnosis/seed-fence-session.mjs" "$backend" "${FT_PERF_PG_ADMIN_URL%/*}/ft_fence_alias_test" "$state"
+          node "$perf/diagnosis/replay-fence-contract.mjs" "$replay" "$backend" "$state" "$RUNNER_TEMP/replay-fence-evidence/contract.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: replay-fence-connection-evidence
+          path: ${{ runner.temp }}/replay-fence-evidence
+          if-no-files-found: error
+          retention-days: 30
