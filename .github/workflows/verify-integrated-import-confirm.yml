@@ -67,7 +67,7 @@ jobs:
             mkdir "$result"
             git -C "$tree" rev-parse HEAD > "$result/head.txt"
             sha256sum "$tree/compose/client-operations/perf/budgets.json" > "$result/budgets.sha256"
-            (cd "$tree/compose" && ./gradlew :backend:installDist :client-operations-perf:stageBenchmark --no-daemon --max-workers=2) > "$result/build.log" 2>&1
+            (cd "$tree/compose" && ./gradlew :backend:installDist :client-operations-perf:stageBenchmark --no-daemon --no-configuration-cache --max-workers=2) > "$result/build.log" 2>&1
             database="ft_confirm_${arm}_test"
             psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $database"
             export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/$database"
