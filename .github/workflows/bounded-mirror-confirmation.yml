@@ -45,37 +45,38 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - uses: actions/download-artifact@v4
-        with:
-          name: resume-control-executables-1bed3f54
-          run-id: '46327935387'
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/sealed
       - name: Build the same integrated CLI and the PostgreSQL candidate
         run: |
           set -euo pipefail
           git diff --exit-code da4d99a5 HEAD -- compose/cli compose/client-operations/src compose/business-contracts compose/business-domain
+          git diff --exit-code da4d99a5 HEAD -- compose/backend/build.gradle.kts compose/build.gradle.kts compose/settings.gradle.kts compose/gradle.properties compose/gradle
+          changed=$(git diff --name-only da4d99a5 HEAD -- compose/backend/src/main)
+          count=$(wc -l <<<"$changed")
+          test "$count" -eq 3
+          for source in CashImportWriteSetRelations CashSourceInsertBatch CurrentCashRelationWriteRepository; do
+            grep -Fx "compose/backend/src/main/kotlin/com/finance/tracker/backend/$source.kt" <<<"$changed"
+          done
           git worktree add --detach "$RUNNER_TEMP/cli-source" da4d99a5
-          (cd "$RUNNER_TEMP/cli-source/compose" && ./gradlew :cli:stageNpm --no-configuration-cache)
+          (cd "$RUNNER_TEMP/cli-source/compose" && ./gradlew :cli:stageNpm :backend:installDist --no-configuration-cache)
           (cd compose && ./gradlew :backend:installDist --no-configuration-cache)
+          (cd "$RUNNER_TEMP/cli-source/compose/backend/build/install/backend/lib" && sha256sum backend*.jar) > "$RUNNER_TEMP/baseline-backend.sha256"
           (cd compose/backend/build/install/backend/lib && sha256sum backend*.jar) > "$RUNNER_TEMP/candidate-backend.sha256"
           mkdir -p "$RUNNER_TEMP/fixed-cli"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/fixed-cli" "$RUNNER_TEMP/cli-source/compose/cli/build/npm"
           (cd "$RUNNER_TEMP/fixed-cli" && sha256sum *.tgz > SHA256SUMS)
           npm install --engine-strict --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/fixed-install" "$RUNNER_TEMP/fixed-cli/finance-tracker-cli-0.1.0.tgz"
           (cd compose && ./gradlew --stop)
-      - name: Verify and unpack the same sealed PostgreSQL backend
+      - name: Install the original fixture and timing tools
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qpdf postgresql-client time
-          (cd "$RUNNER_TEMP/sealed" && sha256sum --check SHA256SUMS && tar -xzf backend.tar.gz)
       - name: Compare uninstrumented full confirmation from two clones of one reviewed state
         run: |
           set -euo pipefail
           umask 077
           unset NODE_OPTIONS FT_DIAGNOSTIC_CASH_PHASES FT_PERF_LIVE_MEMORY_FLOWS
-          export FT_PERF_BACKEND_INSTALL="$RUNNER_TEMP/sealed/backend"
+          export FT_PERF_BACKEND_INSTALL="$RUNNER_TEMP/cli-source/compose/backend/build/install/backend"
           export FT_PERF_CLI_PACKAGE="$RUNNER_TEMP/fixed-cli/finance-tracker-cli-0.1.0.tgz"
           export FT_PERF_WORKSPACE_DIAGNOSTIC_INSTALL="$RUNNER_TEMP/fixed-install"
           export FT_CONFIRM_CANDIDATE_BACKEND="$GITHUB_WORKSPACE/compose/backend/build/install/backend/bin/backend"
@@ -107,4 +108,4 @@ jobs:
             ${{ runner.temp }}/bounded-mirror-private/large-backend.log
             ${{ runner.temp }}/fixed-cli/SHA256SUMS
             ${{ runner.temp }}/candidate-backend.sha256
-            ${{ runner.temp }}/sealed/SHA256SUMS
+            ${{ runner.temp }}/baseline-backend.sha256
