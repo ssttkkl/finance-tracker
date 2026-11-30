@@ -3,6 +3,7 @@ package com.finance.tracker.backend
 import com.finance.tracker.business.contracts.CASH_IMPORT_RECEIPT_PAGE_PATH
 import com.finance.tracker.business.contracts.ExactJsonElementSerializer
 import com.finance.tracker.business.contracts.LEDGER_SNAPSHOT_PAGE_PATH
+import com.finance.tracker.business.contracts.LedgerSnapshotReadPage
 import com.finance.tracker.business.contracts.READ_PAGE_BUNDLE_HEADER
 import com.finance.tracker.business.contracts.READ_PAGE_BUNDLE_VERSION
 import com.finance.tracker.business.contracts.READ_PAGE_CHUNKS_HEADER
@@ -19,6 +20,7 @@ import io.ktor.server.http.content.suppressCompression
 import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
 import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.util.Base64
 import java.util.zip.GZIPOutputStream
@@ -32,6 +34,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonUnquotedLiteral
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.json.jsonObject
 
 internal const val snapshotReadPagePath = LEDGER_SNAPSHOT_PAGE_PATH
@@ -116,17 +119,44 @@ internal data class EncodedReadPageChunk(
     fun encodedSize(): Int = compatibleReadPageJson.encodeToString(headerChunk()).encodeToByteArray().size + itemBytes
 }
 
-internal inline fun <reified T> encodedReadPageBytes(header: T, chunks: List<EncodedReadPageChunk>): ByteArray {
+internal inline fun <reified T> readPageEnvelope(header: T, chunks: List<EncodedReadPageChunk>): JsonObject {
     val fields = compatibleReadPageJson.encodeToJsonElement(header).jsonObject.toMutableMap()
     val encoded = chunks.map { compatibleReadPageJson.encodeToJsonElement(EncodedReadPageChunk.serializer(), it) }
     fields["chunk"] = encoded.first()
     if (encoded.size > 1) fields["more_chunks"] = JsonArray(encoded.drop(1))
-    return SnapshotReadTrace.stage("page_envelope_utf8") {
-        compatibleReadPageJson.encodeToString(JsonObject(fields)).encodeToByteArray()
-    }
+    return JsonObject(fields)
+}
+
+internal inline fun <reified T> encodedReadPageBytes(header: T, chunks: List<EncodedReadPageChunk>): ByteArray =
+    readPageUtf8(readPageEnvelope(header, chunks))
+
+internal fun readPageUtf8(envelope: JsonObject): ByteArray = SnapshotReadTrace.stage("page_envelope_utf8") {
+    compatibleReadPageJson.encodeToString(envelope).encodeToByteArray()
 }
 
 internal class ReadPageEncoding(private val gzipQuality: Double, private val identityQuality: Double) {
+    @OptIn(ExperimentalSerializationApi::class)
+    fun encodeSnapshotPage(header: LedgerSnapshotReadPage, chunks: List<EncodedReadPageChunk>, limit: Int,
+        chunkPositions: String?): EncodedReadPage {
+        val envelope = readPageEnvelope(header, chunks)
+        val knownPayloadBytes = chunks.sumOf { it.itemBytes + (it.fragment?.base64?.length ?: 0) }
+        if (!(gzipQuality > 0 && gzipQuality >= identityQuality) || knownPayloadBytes < 1024)
+            return encode(readPageUtf8(envelope), limit, chunkPositions)
+        val buffer = ByteArrayOutputStream(minOf(knownPayloadBytes, 64 * 1024))
+        val counted = SnapshotReadTrace.stage("page_envelope_gzip") {
+            GZIPOutputStream(buffer).use { gzip ->
+                val stream = BoundedReadPageOutput(gzip, limit)
+                compatibleReadPageJson.encodeToStream(JsonObject.serializer(), envelope, stream)
+                stream
+            }
+        }
+        check(counted.size in 1L..limit.toLong())
+        if (buffer.size() <= limit && (gzipQuality > identityQuality || buffer.size() < counted.size))
+            return EncodedReadPage(buffer.toByteArray(), gzip = true, chunkPositions)
+        if (identityQuality == 0.0) throw ReadPageFailure("read_encoding_not_acceptable", HttpStatusCode.NotAcceptable)
+        return EncodedReadPage(readPageUtf8(envelope), gzip = false, chunkPositions)
+    }
+
     fun encode(body: ByteArray, limit: Int, chunkPositions: String? = null): EncodedReadPage {
         check(body.size in 1..limit)
         if (gzipQuality > 0 && gzipQuality >= identityQuality &&
@@ -137,6 +167,21 @@ internal class ReadPageEncoding(private val gzipQuality: Double, private val ide
         }
         if (identityQuality == 0.0) throw ReadPageFailure("read_encoding_not_acceptable", HttpStatusCode.NotAcceptable)
         return EncodedReadPage(body, gzip = false, chunkPositions)
+    }
+}
+
+private class BoundedReadPageOutput(private val output: OutputStream, private val limit: Int) : OutputStream() {
+    var size = 0L
+        private set
+
+    override fun write(value: Int) {
+        size++
+        if (size <= limit) output.write(value)
+    }
+
+    override fun write(bytes: ByteArray, offset: Int, length: Int) {
+        size += length
+        if (size <= limit) output.write(bytes, offset, length)
     }
 }
 

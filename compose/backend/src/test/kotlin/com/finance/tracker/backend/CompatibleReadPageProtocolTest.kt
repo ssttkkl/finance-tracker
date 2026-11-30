@@ -3,7 +3,9 @@ package com.finance.tracker.backend
 import com.finance.tracker.business.contracts.ReadPageChunk
 import com.finance.tracker.business.contracts.ReadPagePosition
 import com.finance.tracker.business.contracts.CashImportReceiptReadPage
+import com.finance.tracker.business.contracts.LedgerSnapshotReadPage
 import java.util.Base64
+import java.util.zip.GZIPInputStream
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -16,6 +18,46 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonUnquotedLiteral
 
 class CompatibleReadPageProtocolTest {
+    @Test
+    fun streamedGzipPreservesExactEnvelopeBytesAndNegotiation() {
+        val position = ReadPagePosition("transactions", 0)
+        val text = "原值😀\n\t\uD800尾\uDC00".repeat(500)
+        val row = Json.parseToJsonElement("""{"id":9007199254740993,"amount":1e0,"zero":-0}""") as JsonObject
+        val items = sequenceOf(JsonObject(row + ("text" to JsonPrimitive(text))))
+        val chunk = boundedReadPageChunk(position, listOf(position.section), 1, items, 32_768)
+        val header = LedgerSnapshotReadPage("workspace", "42", "rules", "1", chunk.headerChunk())
+        val chunks = listOf(chunk, chunk)
+        val raw = encodedReadPageBytes(header, chunks)
+        val size = raw.size
+        for (preferences in listOf(0.0 to 1.0, 1.0 to 1.0, 1.0 to 0.0, 0.4 to 1.0)) {
+            val encoding = ReadPageEncoding(preferences.first, preferences.second)
+            val baseline = encoding.encode(raw, size, "cursor")
+            val actual = encoding.encodeSnapshotPage(header, chunks, size, "cursor")
+            assertEquals(baseline.gzip, actual.gzip)
+            assertEquals(baseline.chunkPositions, actual.chunkPositions)
+            assertContentEquals(baseline.body, actual.body)
+            if (actual.gzip) assertContentEquals(raw, GZIPInputStream(actual.body.inputStream()).use { it.readBytes() })
+            assertFailsWith<IllegalStateException> { encoding.encodeSnapshotPage(header, chunks, size - 1, null) }
+        }
+    }
+
+    @Test
+    fun streamedGzipPreservesAnOversizedRowFragmentAndItsCursor() {
+        val position = ReadPagePosition("transactions", 0)
+        val row = JsonPrimitive("账😀\uD800".repeat(600))
+        val chunk = boundedReadPageChunk(position, listOf(position.section), 1, sequenceOf(row), 4_096)
+        assertNotNull(chunk.fragment)
+        assertNotNull(chunk.next)
+        val header = LedgerSnapshotReadPage("workspace", "42", "rules", "1", chunk.headerChunk())
+        val raw = encodedReadPageBytes(header, listOf(chunk))
+        val encoding = ReadPageEncoding(1.0, 0.0)
+        val baseline = encoding.encode(raw, raw.size)
+        val streamed = encoding.encodeSnapshotPage(header, listOf(chunk), raw.size, null)
+        assertContentEquals(baseline.body, streamed.body)
+        assertContentEquals(raw, GZIPInputStream(streamed.body.inputStream()).use { it.readBytes() })
+        assertFailsWith<IllegalStateException> { encoding.encodeSnapshotPage(header, listOf(chunk), raw.size - 1, null) }
+    }
+
     @Test
     fun acceptedRowsCaptureTheExactResponseBeforeAdvancingTheCursor() {
         val position = ReadPagePosition("transactions", 0)
