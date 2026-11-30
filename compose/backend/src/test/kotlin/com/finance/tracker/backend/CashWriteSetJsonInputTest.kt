@@ -234,6 +234,31 @@ class CashWriteSetJsonInputTest {
         }
     }
 
+    @Test fun segmentedFrozenRangesKeepCrossBlockExactTokensAndOriginalReplays() = runBlocking {
+        val row = """{"t":"${"x".repeat(65_490)}界😀","\uD83D\uDE00":9007199254740993,"n":-1.020e+03}"""
+        val raw = frozenEmpty().replace(""""transactions":[]""", """"transactions":[$row]""").encodeToByteArray()
+        assertTrue(raw.size > 65_536)
+        val original = CashImportProtocol.writeSetInputComplete(raw)
+        SegmentedFrozenWriteSet.read(ByteReadChannel(raw), raw.size, raw.size.toLong()).use { owner ->
+            val parsed = assertNotNull(cashWriteSetByteRanges(owner))
+            assertEquals(original.requestDigest, parsed.requestDigest)
+            assertEquals(original.baseLedgerSeq, parsed.baseLedgerSeq)
+            repeat(2) { parsed.openUtf8().use { assertContentEquals(raw, it.readBytes()) } }
+        }
+        assertFailsWith<CashImportProtocolError> {
+            SegmentedFrozenWriteSet.read(ByteReadChannel(raw), raw.size, raw.size + 1L)
+        }
+        assertEquals("payload_too_large", assertFailsWith<CashImportProtocolError> {
+            SegmentedFrozenWriteSet.read(ByteReadChannel(raw), raw.size - 1, raw.size.toLong())
+        }.code)
+        val wideRow = """{"x":"${"a".repeat(256 * 1024)}"}"""
+        val wide = frozenEmpty().replace(""""entries":[]""", """"entries":[$wideRow]""").encodeToByteArray()
+        SegmentedFrozenWriteSet.read(ByteReadChannel(wide), wide.size, null).use { owner ->
+            assertNull(cashWriteSetByteRanges(owner))
+            assertContentEquals(wide, owner.flattenAndClose())
+        }
+    }
+
     private fun frozenEmpty(): String = com.finance.tracker.business.domain.cashWriteSetJson.encodeToString(
         com.finance.tracker.business.contracts.CashWriteSetRequestDto("2", "cash-rules-v1",
             com.finance.tracker.business.contracts.CashWriteSetDto()))

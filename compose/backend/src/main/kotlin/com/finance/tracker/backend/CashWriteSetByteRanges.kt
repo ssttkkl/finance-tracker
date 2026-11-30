@@ -1,6 +1,5 @@
 package com.finance.tracker.backend
 
-import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
@@ -16,14 +15,17 @@ private val digestChangesOrder = frozenChangesOrder.sorted()
 private const val maximumHeaderBytes = 512
 private const val maximumRowBytes = 256 * 1024
 
-internal fun cashWriteSetByteRanges(bytes: ByteArray): CashImportWriteSetUpload? {
+internal fun cashWriteSetByteRanges(bytes: ByteArray): CashImportWriteSetUpload? =
+    cashWriteSetByteRanges(ContiguousFrozenWriteSet(bytes))
+
+internal fun cashWriteSetByteRanges(bytes: FrozenWriteSetBytes): CashImportWriteSetUpload? {
     val scan = FrozenWriteSetBoundaries(bytes)
     return try {
         val layout = scan.layout()
         val decoder = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT)
         fun value(start: Int, end: Int, depth: Int) =
-            exactCashWriteSetJson(decoder.decode(ByteBuffer.wrap(bytes, start, end - start)), depth)
+            exactCashWriteSetJson(bytes.characters(start, end, decoder), depth)
 
         val base = value(layout.base.start, layout.base.end, 1) as? JsonPrimitive ?: return null
         val rules = value(layout.rules.start, layout.rules.end, 1) as? JsonPrimitive ?: return null
@@ -82,7 +84,7 @@ private data class FrozenWriteSetLayout(val base: ByteSlice, val rules: ByteSlic
 private object ByteRangeMismatch : RuntimeException(null, null, false, false)
 
 /** Locates slices for one writer shape. The ordinary parser validates the contents of every slice. */
-private class FrozenWriteSetBoundaries(private val bytes: ByteArray) {
+private class FrozenWriteSetBoundaries(private val bytes: FrozenWriteSetBytes) {
     private val closes = IntArray(129)
     var offset = 0
         private set
@@ -159,6 +161,6 @@ private class FrozenWriteSetBoundaries(private val bytes: ByteArray) {
         for (character in text) if (next(bytes.size) != character.code) throw ByteRangeMismatch
     }
 
-    private fun peek(): Int = bytes.getOrNull(offset)?.toInt() ?: throw ByteRangeMismatch
+    private fun peek(): Int = if (offset < bytes.size) bytes[offset].toInt() else throw ByteRangeMismatch
     private fun next(end: Int): Int = if (offset < end) bytes[offset++].toInt() else throw ByteRangeMismatch
 }

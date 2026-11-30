@@ -1,0 +1,47 @@
+name: Frozen write-set segmented ingress contract
+on:
+  push:
+    branches: [perf/backend-segmented-frozen-ingress-sol]
+    paths:
+      - .github/workflows/backend-segmented-frozen-ingress-sol.yml
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: ft_segmented_ingress_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d ft_segmented_ingress_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Run actual Netty PostgreSQL and the range parity contracts
+        env:
+          FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_segmented_ingress_test
+        run: |
+          mkdir -p "$RUNNER_TEMP/ingress-contract"
+          java --version | grep -F 'Temurin-21.0.13.1+2'
+          (cd compose && ./gradlew --max-workers=2 --no-daemon --no-configuration-cache :backend:test --tests '*CashWriteSetJsonInputTest*' --tests '*CashImportTransportHttpTest*') 2>&1 | tee "$RUNNER_TEMP/ingress-contract/test.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: segmented-frozen-contract
+          path: |
+            ${{ runner.temp }}/ingress-contract
+            compose/backend/build/test-results/test/TEST-*.xml
+          if-no-files-found: error

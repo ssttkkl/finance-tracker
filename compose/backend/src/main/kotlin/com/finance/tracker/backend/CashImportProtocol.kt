@@ -24,11 +24,11 @@ internal data class CashImportUploadMetadata(val files: List<CashImportFileMetad
 
 internal data class CashImportPreviewRequest(val expectedRevision: Long, val previousPlanId: String?, val input: Map<String, Any?>, val timezoneName: String = "UTC")
 
-internal class CashImportWriteSetUpload(private val utf8: ByteArray, val requestDigest: String,
+internal class CashImportWriteSetUpload(private val utf8: FrozenWriteSetBytes, val requestDigest: String,
     val baseLedgerSeq: String?, val rulesVersion: String?) {
-    val validatedText: String get() = utf8.toString(StandardCharsets.UTF_8)
+    val validatedText: String get() = utf8.text()
     val utf8Size: Int get() = utf8.size
-    fun openUtf8() = utf8.inputStream()
+    fun openUtf8() = utf8.open()
 }
 
 internal object CashImportProtocol {
@@ -55,9 +55,24 @@ internal object CashImportProtocol {
         val decoded = strictCharacters(bytes)
         val body = exactCashWriteSetJson(decoded) as? JsonObject ?: fail()
         fun text(field: String) = (body[field] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        CashImportWriteSetUpload(bytes, cashWriteSetRequestBody(body, canonicalTree = false).digest,
+        CashImportWriteSetUpload(ContiguousFrozenWriteSet(bytes), cashWriteSetRequestBody(body, canonicalTree = false).digest,
             text("base_ledger_seq"), text("rules_version"))
     } catch (_: CategoryFailure) { fail() }
+
+    suspend fun <T> withWriteSetInput(call: ApplicationCall, segmentedIdentity: Boolean,
+        consume: suspend (CashImportWriteSetUpload) -> T): T {
+        val encoding = call.request.headers[io.ktor.http.HttpHeaders.ContentEncoding]?.trim()?.lowercase()
+        if (!segmentedIdentity || encoding !in setOf(null, "", "identity"))
+            return consume(jsonInput(call, allowGzip = true, validate = ::writeSetInput))
+
+        val size = call.request.headers[io.ktor.http.HttpHeaders.ContentLength]?.toLongOrNull()
+        return SegmentedFrozenWriteSet.read(call.receiveChannel(), MAX_PLAN_INPUT_BYTES, size).use { received ->
+            val upload = withContext(Dispatchers.IO) {
+                cashWriteSetByteRanges(received) ?: writeSetInputComplete(received.flattenAndClose())
+            }
+            consume(upload)
+        }
+    }
 
     fun commitInput(text: String): Long = commitInput(text.encodeToByteArray())
     fun commitInput(bytes: ByteArray): Long {

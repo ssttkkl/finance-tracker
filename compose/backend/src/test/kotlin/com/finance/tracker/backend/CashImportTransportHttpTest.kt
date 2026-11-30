@@ -8,6 +8,10 @@ import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.server.testing.*
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
+import java.net.Socket
+import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.util.UUID
@@ -63,6 +67,76 @@ class CashImportTransportHttpTest(private val backend: String) {
                 sql.deleteFrom(USERS).where(USERS.ID.eq(user)).execute()
             } }
         }
+
+    @Test fun postgresIdentityFramesDoNotQueueTruncatedValidPrefixes() = authenticated { db, ws, account, token ->
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        val base = sequence(db, ws)
+        val note = "Synthetic 😀"
+        val raw = json.encodeToString(CashWriteSetRequestDto.serializer(),
+            CashWriteSetRequestDto(base.toString(), CASH_RULES_VERSION, changes(account, note))).encodeToByteArray()
+        assertNotNull(cashWriteSetByteRanges(raw))
+        val expected = CashImportProtocol.writeSetInputComplete(raw).requestDigest
+        val jobs = CASH_IMPORT_CONFIRMATIONS
+        fun pending(key: String) = db.read { c ->
+            c.jooq(db.sqlite).select(jobs.PAYLOAD, jobs.REQUEST_DIGEST).from(jobs)
+                .where(jobs.WORKSPACE_ID.eq(ws).and(jobs.OPERATION_KEY.eq(key))).fetchOne()
+        }
+        val server = embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+            financeModule(db, clock = clock, runCashImportWorker = false)
+        }.start(wait = false)
+        try {
+            val port = runBlocking { server.engine.resolvedConnectors().single().port }
+            fun socket(key: String, declared: Int, encoding: String = "identity") =
+                Socket("127.0.0.1", port).apply {
+                    soTimeout = 10_000
+                    getOutputStream().write((
+                        "POST /api/v1/cash-import/write-set?workspace_id=$ws HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1:$port\r\nAuthorization: Bearer $token\r\n" +
+                        "Content-Length: $declared\r\nContent-Type: application/json\r\nContent-Encoding: $encoding\r\n" +
+                        "Idempotency-Key: $key\r\nConnection: close\r\n\r\n").encodeToByteArray())
+                }
+            fun status(socket: Socket) =
+                socket.getInputStream().bufferedReader().use { it.readLine().split(' ')[1].toInt() }
+            fun send(key: String, input: ByteArray, encoding: String = "identity") = socket(key, input.size, encoding).use {
+                it.getOutputStream().write(input)
+                status(it)
+            }
+
+            socket("truncated", raw.size + 1).use { it.getOutputStream().write(raw) }
+            socket("slow-abandon", CashImportProtocol.MAX_PLAN_INPUT_BYTES).use {
+                it.getOutputStream().write(raw, 0, 12)
+                assertNull(pending("slow-abandon"))
+            }
+            val key = "original"
+            val split = raw.indexOf(0xF0.toByte()) + 1
+            assertTrue(split > 1)
+            socket(key, raw.size).use {
+                it.getOutputStream().write(raw, 0, split)
+                it.getOutputStream().flush()
+                assertNull(pending(key))
+                it.getOutputStream().write(raw, split, raw.size - split)
+                assertEquals(202, status(it))
+            }
+            val queued = assertNotNull(pending(key))
+            assertContentEquals(raw, queued[jobs.PAYLOAD]!!.encodeToByteArray())
+            assertEquals(expected, queued[jobs.REQUEST_DIGEST])
+            assertEquals(202, send(key, gzip(raw), "gzip"))
+            assertEquals(409, send(key, raw.decodeToString().replace(note, "Changed").encodeToByteArray()))
+            assertEquals(400, send("bad-gzip", byteArrayOf(1, 2), "gzip"))
+            val worker = CashImportConfirmationService(db, CashImportWriteSetSubmissionService(db, now = clock), clock)
+            worker.workOnce()
+            val committed = worker.status(token, ws, key)
+            assertEquals(CashImportConfirmationStatus.COMMITTED, committed?.status)
+            assertEquals(200, send(key, raw))
+            assertEquals(committed, worker.status(token, ws, key))
+            assertEquals(base + 1, sequence(db, ws))
+        } finally {
+            server.stop(100, 1000)
+        }
+        assertNull(pending("truncated"))
+        assertNull(pending("slow-abandon"))
+        assertNull(pending("bad-gzip"))
+    }
 
     private fun changes(account: Long, note: String = "S"): CashWriteSetDto {
         val target = CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("transport-row"), null)

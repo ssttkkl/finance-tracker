@@ -16,7 +16,7 @@ import kotlinx.serialization.json.*
 
 private const val cashImportConfirmationPath = "/api/v1/cash-import/write-set"
 
-internal fun Route.cashImportWriteSetRoutes(service: CashImportConfirmationService, receipts: ReceiptReadService, principalKey: AttributeKey<Principal>) {
+internal fun Route.cashImportWriteSetRoutes(service: CashImportConfirmationService, receipts: ReceiptReadService, principalKey: AttributeKey<Principal>, segmentedIdentity: Boolean) {
     options(cashImportConfirmationPath) {
         call.response.headers.append(HttpHeaders.CacheControl, "no-store")
         val values = call.request.queryParameters.getAll("workspace_id")
@@ -41,9 +41,10 @@ internal fun Route.cashImportWriteSetRoutes(service: CashImportConfirmationServi
         val key = CashImportProtocol.idempotencyKey(call.request.headers["Idempotency-Key"])
         try {
             val requestStart = System.nanoTime()
-            val payload = CashImportProtocol.jsonInput(call, allowGzip = true, validate = CashImportProtocol::writeSetInput)
-            val parsed = System.nanoTime()
-            val operation = withContext(Dispatchers.IO) { service.accept(token, workspace, key, payload) }
+            val (operation, parsed) = CashImportProtocol.withWriteSetInput(call, segmentedIdentity) { payload ->
+                val parsed = System.nanoTime()
+                withContext(Dispatchers.IO) { service.accept(token, workspace, key, payload) } to parsed
+            }
             val elapsed = System.nanoTime()
             call.respond(
                 if (operation.status in setOf(CashImportConfirmationStatus.ACCEPTED, CashImportConfirmationStatus.RUNNING,
