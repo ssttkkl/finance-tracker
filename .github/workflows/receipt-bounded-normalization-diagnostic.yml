@@ -113,3 +113,13 @@ jobs:
             compose/backend/build/test-results/test/TEST-*ReceiptWriteSetPageRowsTest*.xml
             compose/backend/build/test-results/test/TEST-*CashWriteSetReceiptTest*.xml
           if-no-files-found: warn
+      - name: Preserve the separate installed CLI recovery and client phases
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installed-resume-control-phases
+          path: |
+            ${{ runner.temp }}/receipt-evidence/large-details.json
+            ${{ runner.temp }}/receipt-evidence/measurements.jsonl
+            ${{ runner.temp }}/receipt-evidence/node-phase-memory.json
+          if-no-files-found: warn

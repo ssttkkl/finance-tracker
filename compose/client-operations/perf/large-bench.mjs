@@ -499,10 +499,19 @@ async function main() {
                         'cny', (SELECT count(*) FROM cash_transactions WHERE workspace_id=${workspaceLiteral} AND currency='CNY' AND amount=-12.40),
                         'amount', (SELECT sum(amount)::numeric(30,2)::text FROM cash_transactions WHERE workspace_id=${workspaceLiteral}),
                         'bindings', (SELECT count(*) FROM cash_source_bindings WHERE workspace_id=${workspaceLiteral}),
+                        'bindingsSha256', (SELECT encode(sha256(convert_to(string_agg(id::text || ':' || revision::text, ',' ORDER BY id), 'UTF8')), 'hex')
+                            FROM cash_source_bindings WHERE workspace_id=${workspaceLiteral}),
                         'boundTransactions', (SELECT count(DISTINCT transaction_id) FROM cash_source_bindings WHERE workspace_id=${workspaceLiteral}));
                 `]));
                 assert.deepEqual([facts.posted, facts.cny, facts.amount, facts.boundTransactions], [3000, 3000, '-37200.00', 3000]);
-                assert.equal(facts.bindings, resumed.receipt.write_set_result.source_bindings.length);
+                const bindings = resumed.receipt.write_set_result.source_bindings;
+                assert.equal(facts.bindings, bindings.length);
+                assert.ok(bindings.every(binding => typeof binding.id === 'string' && typeof binding.revision === 'string'));
+                const identities = bindings.toSorted((left, right) => left.id.length - right.id.length ||
+                    (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+                const bindingsSha256 = createHash('sha256')
+                    .update(identities.map(binding => `${binding.id}:${binding.revision}`).join(',')).digest('hex');
+                assert.equal(facts.bindingsSha256, bindingsSha256);
                 assert.equal(recovered.originalReceipt.key, recoverable.key);
                 checks.resumeControl = {
                     inputSha256: createHash('sha256').update(controlCsv).digest('hex'),
