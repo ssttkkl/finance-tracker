@@ -170,6 +170,8 @@ export async function measureCommand(bin, args, { env, input, timeoutMs, outputD
         .filter(line => line.startsWith('ft checkpoint read: '))
         .map(line => JSON.parse(line.slice('ft checkpoint read: '.length)));
     if (checkpointReads.length) measurement.checkpointReads = checkpointReads;
+    const systemError = /^ft: system_error \(([A-Za-z][A-Za-z0-9_]{0,79})\)$/m.exec(diagnostics);
+    if (systemError) measurement.systemErrorClass = systemError[1];
     if (collectLiveMemory) measurement.liveMemoryFile = label + '.live-memory.jsonl';
     if (collectGc) {
         measurement.gc = existsSync(gcPath)

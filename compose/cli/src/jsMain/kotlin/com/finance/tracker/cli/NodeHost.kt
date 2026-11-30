@@ -282,8 +282,10 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
         for ((key, value) in request.headers) headers[key] = value
         val body = when (val input = request.body) {
             is ClientHttpBody.Json -> input.text.also { headers["Content-Type"] = "application/json" }
-            is ClientHttpBody.JsonChunks -> NodeHost.importRequestBody(input.bytes, input.blocks, input.read)
-                .also { headers["Content-Type"] = "application/json" }
+            is ClientHttpBody.JsonChunks -> {
+                headers["Content-Type"] = "application/json"
+                NodeHost.importRequestBody(input.bytes, input.blocks, input.read)
+            }
             is ClientHttpBody.Statement -> NodeHost.statementBody(input.metadata, input.ref, input.name, input.mediaType, input.bytes)
             null -> null
         }

@@ -65,19 +65,15 @@ jobs:
           cd "$RUNNER_TEMP/sealed"
           sha256sum --check SHA256SUMS
           tar -xzf backend.tar.gz
-      - uses: actions/download-artifact@v4
-        with:
-          name: cli-reviewed-frozen-request-blocks-package
-          run-id: '46365915502'
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/candidate
-      - name: Verify the previously built candidate
+      - name: Build only the corrected candidate Kotlin JS CLI
         run: |
           set -euo pipefail
-          git diff --exit-code 5388539c -- compose ':!compose/client-operations/perf'
-          candidate=("$RUNNER_TEMP/candidate"/*.tgz)
-          test "${#candidate[@]}" -eq 1
-          echo "26b58314e0968cb4bf8f4bfd11c32aac0a86da068039553e1d12684ece3b1bf1  ${candidate[0]}" | sha256sum --check
+          git diff --exit-code 5388539c -- compose ':!compose/client-operations/perf' ':!compose/cli/src/jsMain/kotlin/com/finance/tracker/cli/NodeHost.kt'
+          (cd compose && ./gradlew :cli:stageNpm --no-configuration-cache && ./gradlew --stop)
+          node --test compose/cli/test/{storage,offline,frozen-request-blocks}.test.cjs
+          mkdir -p "$RUNNER_TEMP/candidate"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/candidate" ./compose/cli/build/npm
+          (cd "$RUNNER_TEMP/candidate" && sha256sum ./*.tgz > SHA256SUMS)
       - name: Compare the reviewed write set and first confirmation
         run: |
           set -euo pipefail
@@ -124,5 +120,6 @@ jobs:
         with:
           name: cli-reviewed-frozen-request-blocks-package
           path: ${{ runner.temp }}/candidate/*.tgz
+            ${{ runner.temp }}/candidate/SHA256SUMS
           if-no-files-found: ignore
           retention-days: 14
