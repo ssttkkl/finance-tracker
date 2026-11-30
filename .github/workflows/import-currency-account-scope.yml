@@ -1,0 +1,136 @@
+name: Import currency account scope comparison
+
+on:
+  push:
+    branches: [perf/diagnose-import-currency-scope]
+    paths: [.github/workflows/import-currency-account-scope.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  comparison:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - '5432:5432'
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build identical backend and both original account workers
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/account-scope"
+          mkdir -p "$result"
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+          test "$(psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -c 'SHOW server_version_num')" = 180006
+          git worktree add --detach "$RUNNER_TEMP/control" 82343fc1fc340ff6f6f633827a3a702a2b971f6a
+          git rev-parse HEAD > "$result/workflow-commit.txt"
+          git rev-parse HEAD^ > "$result/candidate-commit.txt"
+          git -C "$RUNNER_TEMP/control" rev-parse HEAD > "$result/control-commit.txt"
+          (
+            cd "$RUNNER_TEMP/control/compose"
+            ./gradlew :backend:installDist :client-operations-perf:stageBenchmark :client-operations:dumpPerformanceAbi --no-configuration-cache --max-workers=2
+          ) 2>&1 | tee "$result/control-build.log"
+          (
+            cd compose
+            ./gradlew :client-operations-perf:stageBenchmark :client-operations:jvmTest :client-operations:dumpPerformanceAbi --no-configuration-cache --max-workers=2
+            ./gradlew --stop
+          ) 2>&1 | tee "$result/candidate-build.log"
+          perf=compose/client-operations/perf
+          abi=compose/client-operations/build/performance/client-operations.abi
+          for checkout in "$RUNNER_TEMP/control" "$GITHUB_WORKSPACE"; do
+            node "$checkout/$perf/gate.mjs" inventory "$checkout/$perf/budgets.json" "$checkout/$abi"
+          done
+          cp "$RUNNER_TEMP/control/$abi" "$result/control.abi"
+          cp "$GITHUB_WORKSPACE/$abi" "$result/candidate.abi"
+          node --input-type=module - "$RUNNER_TEMP/control/$perf/budgets.json" "$GITHUB_WORKSPACE/$perf/budgets.json" <<'JS'
+          import {readFileSync} from 'node:fs';
+          import assert from 'node:assert/strict';
+          const [control, candidate] = process.argv.slice(2).map(f=>JSON.parse(readFileSync(f,'utf8')));
+          assert.deepEqual(control.scenarios,candidate.scenarios);
+          JS
+          sha256sum "$RUNNER_TEMP/control/compose/backend/build/install/backend/lib/backend.jar" > "$result/backend-sha256.txt"
+          sha256sum compose/client-operations/perf/budgets.json > "$result/budget-sha256.txt"
+          { uname -a; node --version; java -version; } > "$result/environment.txt" 2>&1
+      - name: Run original account worker scope with its fixed 5 plus 30 windows
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/account-scope"
+          export FT_PERF_KTOR="$RUNNER_TEMP/control/compose/backend/build/install/backend/bin/backend"
+          export FT_PERF_SELECT="$(node -e 'console.log(require("./compose/client-operations/perf/budgets.json").scenarios.map(s=>s.id).filter(s=>s.startsWith("account.")).join(","))')"
+          for arm in control candidate; do
+            checkout=$GITHUB_WORKSPACE
+            if [ "$arm" = control ]; then checkout="$RUNNER_TEMP/control"; fi
+            database="account_scope_${arm}_test"
+            psql -Xq --set ON_ERROR_STOP=1 --dbname "$FT_PERF_PG_ADMIN_URL" -c "CREATE DATABASE $database"
+            export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/$database"
+            export FT_PERF_ARTIFACTS="$result/$arm"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            mkdir "$FT_PERF_ARTIFACTS"
+            (
+              cd "$checkout"
+              node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs
+            ) 2>&1 | tee "$FT_PERF_ARTIFACTS/client.log"
+            psql -Xq --set ON_ERROR_STOP=1 --dbname "$FT_PERF_PG_ADMIN_URL" -c "DROP DATABASE $database"
+          done
+      - name: Summarize exact no-change operation windows
+        run: |
+          node --input-type=module - "$RUNNER_TEMP/account-scope" <<'JS' | tee -a "$GITHUB_STEP_SUMMARY"
+          import {readFileSync, writeFileSync} from 'node:fs';
+          import assert from 'node:assert/strict';
+          const result = process.argv[2];
+          const arms = {};
+          const id = 'account.currencies-noop';
+          const budget = JSON.parse(readFileSync('compose/client-operations/perf/budgets.json','utf8')).scenarios.find(s=>s.id===id);
+          for (const arm of ['control','candidate']) {
+            const rows = readFileSync(result+'/'+arm+'/measurements.jsonl','utf8').trim().split('\n').map(JSON.parse).filter(s=>s.id===id);
+            assert.equal(rows.length, 35);
+            assert.equal(rows.filter(s=>s.warmup).length, 5);
+            assert.ok(rows.every(s=>s.asserted));
+            const windows = rows.filter(s=>!s.warmup);
+            const times = windows.map(s=>s.ms).sort((a,b)=>a-b);
+            const p95 = times[Math.ceil(times.length*0.95)-1];
+            const peak = Math.max(...windows.map(s=>s.rssBytes));
+            arms[arm] = {warmups:5,samples:30,p95Ms:p95,peakRssBytes:peak,baselineRssBytes:windows.map(s=>s.baselineRssBytes),
+              timePass:p95<=budget.budgetMs,rssPass:peak<=budget.maxRssBytes};
+          }
+          const summary = {id,scope:'original ordinary account worker group',budgetMs:budget.budgetMs,maxRssBytes:budget.maxRssBytes,arms};
+          const text=JSON.stringify(summary,null,2)+'\n';
+          writeFileSync(result+'/comparison.json',text);
+          process.stdout.write(text);
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: import-currency-scope-evidence
+          path: ${{ runner.temp }}/account-scope
+          if-no-files-found: error
+          retention-days: 14
