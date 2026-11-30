@@ -560,7 +560,7 @@ test('a raw reviewed envelope authenticates metadata and the UTF-8 stream before
     const previousKey = process.env.FT_CLI_STORAGE_KEY;
     process.env.FT_CLI_STATE_DIR = root;
     process.env.FT_CLI_STORAGE_KEY = Buffer.alloc(32, 11).toString('base64');
-    const { bindReviewedWire, openStore, reviewedWireText, request } = await import('../npm/lib/host.mjs');
+    const { bindReviewedWire, openStore, request } = await import('../npm/lib/host.mjs');
     const { createServer } = require('node:http');
     const { once } = require('node:events');
     const received = [];
@@ -594,7 +594,6 @@ test('a raw reviewed envelope authenticates metadata and the UTF-8 stream before
         assert.equal(store.readReviewedWire(duplicate, 64 * 1024 * 1024).source, undefined);
         const wire = store.readReviewedWire(slot, 64 * 1024 * 1024);
         assert.equal(wire.metadata, metadata);
-        assert.equal(reviewedWireText(wire.source), text);
         assert.deepEqual(Object.keys(wire.source), []);
         assert.match(wire.digest, /^[a-f0-9]{64}$/);
         const headers = { 'Content-Type': 'application/json', 'Idempotency-Key': 'wire-original' };

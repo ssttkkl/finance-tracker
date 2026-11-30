@@ -118,10 +118,6 @@ const reviewedWireOwner = Buffer.from('"command":{');
 const reviewedWireProperty = Buffer.from('"request":"');
 const reviewedWirePlaceholder = 'ft-embedded-import-request';
 
-export function reviewedWireText(source) {
-    return reviewedWireBytes.get(source).bytes.toString('utf8');
-}
-
 export function bindReviewedWire(source, token, workspace, operationKey) {
     const wire = reviewedWireBytes.get(source);
     if (!wire || wire.scope !== undefined || !token || !workspace || !operationKey) {

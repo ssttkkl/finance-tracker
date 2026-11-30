@@ -292,7 +292,9 @@ private fun nodeTransport(origin: String) = ClientHttp { request ->
         val body = when (val input = request.body) {
             is ClientHttpBody.AuthenticatedJson -> {
                 headers["Content-Type"] = "application/json"
-                (input as NodeReviewedRequest).handle
+                val source = (input as NodeReviewedRequest).handle
+                check(source != null)
+                source
             }
             is ClientHttpBody.Json -> input.text.also { headers["Content-Type"] = "application/json" }
             is ClientHttpBody.Statement -> NodeHost.statementBody(input.metadata, input.ref, input.name, input.mediaType, input.bytes)
