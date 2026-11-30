@@ -1,3 +1,5 @@
+BEGIN;
+
 CREATE SCHEMA ft_snapshot_probe;
 
 CREATE TABLE ft_snapshot_probe.workspace_generations (
@@ -26,6 +28,8 @@ CREATE TABLE ft_snapshot_probe.generation_sections (
     ordinal integer NOT NULL,
     digest text NOT NULL,
     PRIMARY KEY (workspace_id, generation, section, ordinal),
-    FOREIGN KEY (workspace_id, generation) REFERENCES ft_snapshot_probe.workspace_generations ON DELETE CASCADE,
-    FOREIGN KEY (workspace_id, digest) REFERENCES ft_snapshot_probe.section_blocks
+    FOREIGN KEY (workspace_id, generation) REFERENCES ft_snapshot_probe.workspace_generations (workspace_id, generation) ON DELETE CASCADE,
+    FOREIGN KEY (workspace_id, digest) REFERENCES ft_snapshot_probe.section_blocks (workspace_id, digest)
 );
+
+COMMIT;

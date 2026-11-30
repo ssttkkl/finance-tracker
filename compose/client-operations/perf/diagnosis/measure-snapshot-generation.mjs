@@ -48,6 +48,8 @@ function sql(ctx, args) {
         return execFileSync('psql',['-XqAt','-v','ON_ERROR_STOP=1',ctx.url,...args],
             {encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).trim();
     } catch (failure) {
+        const sqlError=String(failure.stderr ?? '').split('\n').find(line=>line.includes('ERROR:'));
+        if (sqlError) console.error(sqlError.replace(/postgres(?:ql)?:\/\/[^@\s]+@/g,'postgresql://[redacted]@'));
         throw new Error(ctx.label+':postgres_control:'+(failure.code ?? failure.status ?? 'failed'));
     }
 }
