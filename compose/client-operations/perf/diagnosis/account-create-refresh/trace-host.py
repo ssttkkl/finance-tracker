@@ -18,10 +18,15 @@ start = """    function verifySections(slot, m) {
         }
     }"""
 assert text.count(start) == 1
-text = text.replace(start, start.replace("        requireSectionBlockCount", "        trace('diagnostic_authority_start');
-        requireSectionBlockCount")
-                    .removesuffix("    }") + "        trace('diagnostic_authority_end');
-    }")
+replacement = """    function verifySections(slot, m) {
+        trace('diagnostic_authority_start');
+        requireSectionBlockCount(slot, m);
+        for (const d of m.sections) {
+            if (d.name !== 'binding_index') walkSection(slot, m, d, false);
+        }
+        trace('diagnostic_authority_end');
+    }"""
+text = text.replace(start, replacement)
 start = """        validateNames(sections);
         return savepoint(() => {"""
 assert text.count(start) == 1
@@ -33,7 +38,11 @@ start = """            clearPrefix(blocksPrefix(slot));
         });
     }"""
 assert text.count(start) == 1
-text = text.replace(start, start.removesuffix("    }") + "        trace('diagnostic_publication_end');
+replacement = """            clearPrefix(blocksPrefix(slot));
+            return true;
+        });
+        trace('diagnostic_publication_end');
         return published;
-    }")
+    }"""
+text = text.replace(start, replacement)
 path.write_text(text)
