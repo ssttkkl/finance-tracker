@@ -1322,6 +1322,11 @@
       "reason": "Host-owned authenticated ledger-section refresh and versioned cache publication."
     },
     {
+      "signature": "ClientAccountDirectorySnapshotStore.authenticatedAccountFacts|authenticatedAccountFacts(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Host proof of the exact typed account facts in an authenticated ledger generation."
+    },
+    {
       "signature": "ClientAccountDirectorySnapshotStore.authenticatedAccountDirectory|authenticatedAccountDirectory(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
       "disposition": "spi",
       "reason": "Authenticated host account section read exercised through account.directory"

@@ -1,5 +1,6 @@
 package com.finance.tracker.client
 
+import com.finance.tracker.business.contracts.LedgerAccountFactDto
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.contracts.AccountCommandViewDto
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementDto
@@ -134,13 +135,13 @@ class ClientCashWriteOperations(
     }
 
     suspend fun add(workspace: String?, input: NewCashRecord): ClientCashWriteResult =
-        execute(workspace) { ledger, key ->
-            freezeCashRecord(input, accountNames(ledger, listOf(input.accountId)).single(), key)
+        execute(workspace) { accounts, key ->
+            freezeCashRecord(input, accountNames(accounts, listOf(input.accountId)).single(), key)
         }
 
     suspend fun transfer(workspace: String?, input: NewCashTransfer): ClientCashWriteResult =
-        execute(workspace) { ledger, key ->
-            val (from, to) = accountNames(ledger, listOf(input.fromAccountId, input.toAccountId))
+        execute(workspace) { accounts, key ->
+            val (from, to) = accountNames(accounts, listOf(input.fromAccountId, input.toAccountId))
             freezeCashTransfer(input, from, to, key)
         }
 
@@ -166,11 +167,11 @@ class ClientCashWriteOperations(
     }
 
     private suspend fun execute(
-        workspace: String?, freeze: (ClientLedgerRead, String) -> ClientPendingCommand,
+        workspace: String?, freeze: (List<LedgerAccountFactDto>, String) -> ClientPendingCommand,
     ): ClientCashWriteResult {
-        val ledger = session.ledger(workspace)
-        session.requireOnlineWriter(ledger)
-        return freezeAndExecute(ledger.importWorkspace, freeze(ledger, nextId()))
+        val (scope, accounts) = session.cashWriteScope(workspace)
+        session.requireOnlineWriter(scope)
+        return freezeAndExecute(scope, freeze(accounts, nextId()))
     }
 
     private suspend fun freezeAndExecute(
@@ -270,8 +271,7 @@ class ClientCashWriteOperations(
             throw ClientOperationFailure("operation_conflict", operationId = command.id)
     }
 
-    private fun accountNames(ledger: ClientLedgerRead, ids: List<String>): List<String> {
-        val accounts = ledger.ledger.snapshot.facts.accounts
+    private fun accountNames(accounts: List<LedgerAccountFactDto>, ids: List<String>): List<String> {
         return ids.map { id ->
             cashAccountFact(accounts, id)?.takeIf { it.active }?.name
                 ?: throw ClientOperationFailure("account_not_available")

@@ -20,6 +20,7 @@ import com.finance.tracker.business.contracts.CashPdfParseResultDto
 import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import com.finance.tracker.business.contracts.LedgerVersionDto
 import com.finance.tracker.business.contracts.LedgerChangesDto
+import com.finance.tracker.business.contracts.LedgerAccountFactDto
 import com.finance.tracker.business.contracts.LedgerChangeVersionDto
 import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.business.contracts.WorkspaceMembersDto
@@ -107,11 +108,23 @@ class ClientLedgerCacheVersion(val generation: String, val ledgerSeq: String)
 /** A host can attest an account section when this reader has validated the complete fetched snapshot. */
 interface ClientAccountDirectorySnapshotStore {
     suspend fun saveValidatedLedger(binding: ClientStoredSession, generation: String?, ledger: ClientStoredLedger): Boolean
+    /** The exact typed account rows of a fully authenticated ledger generation. */
+    fun authenticatedAccountFacts(binding: ClientStoredSession, workspace: String):
+        Pair<ClientLedgerCacheVersion, () -> List<LedgerAccountFactDto>>? = null
+
     fun authenticatedAccountDirectory(binding: ClientStoredSession, workspace: String):
-        Pair<ClientLedgerCacheVersion, (Boolean) -> List<AccountReferenceDto>>?
+        Pair<ClientLedgerCacheVersion, (Boolean) -> List<AccountReferenceDto>>? =
+        authenticatedAccountFacts(binding, workspace)?.let { (version, facts) -> version to { cashAccountDirectory(facts()) } }
+
     /** Returns a validated snapshot version and a check that its generation still owns the workspace. */
     fun authenticatedImportAccountLedger(binding: ClientStoredSession, workspace: String):
-        Pair<ClientLedgerCacheVersion, () -> Unit>? = null
+        Pair<ClientLedgerCacheVersion, () -> Unit>? =
+        authenticatedAccountFacts(binding, workspace)?.let { (version, facts) ->
+            version to {
+                facts()
+                Unit
+            }
+        }
 }
 
 /** Authenticated local generation metadata, shared by the section reader and publisher. */
@@ -618,6 +631,15 @@ class ClientSessionOperations(
                 }
             }
         }) { it.importWorkspace }
+    }
+
+    internal suspend fun cashWriteScope(expectedWorkspace: String?): Pair<ClientImportWorkspace, List<LedgerAccountFactDto>> {
+        val proof = store as? ClientAccountDirectorySnapshotStore
+        return withAuthenticatedCachedLedger(expectedWorkspace, authenticate = { binding, workspace ->
+            proof?.authenticatedAccountFacts(binding, workspace)?.let { (version, accounts) ->
+                version to { offline -> ClientImportWorkspace(binding, workspace, offline) to accounts() }
+            }
+        }) { it.importWorkspace to it.ledger.snapshot.facts.accounts }
     }
 
     internal suspend fun refreshLedger(previous: ClientLedgerRead): ClientLedgerRead =

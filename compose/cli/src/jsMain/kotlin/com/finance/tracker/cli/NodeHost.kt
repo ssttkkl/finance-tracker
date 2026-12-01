@@ -89,7 +89,6 @@ import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
 import kotlin.js.Date
 import kotlin.js.Promise
-import com.finance.tracker.client.cashAccountDirectory
 
 @JsModule("./host.mjs")
 private external object NodeHost {
@@ -845,19 +844,13 @@ private class NodeSessionStore(
     private class AccountSnapshotProof(val version: ClientLedgerCacheVersion, val accounts: List<LedgerAccountFactDto>,
         val requireGeneration: () -> Unit)
 
-    override fun authenticatedAccountDirectory(binding: ClientStoredSession, workspace: String):
-        Pair<ClientLedgerCacheVersion, (Boolean) -> List<AccountReferenceDto>>? {
+    override fun authenticatedAccountFacts(binding: ClientStoredSession, workspace: String):
+        Pair<ClientLedgerCacheVersion, () -> List<LedgerAccountFactDto>>? {
         val proof = accountSnapshotProof(binding, workspace) ?: return null
         return proof.version to {
             proof.requireGeneration()
-            cashAccountDirectory(proof.accounts)
+            proof.accounts
         }
-    }
-
-    override fun authenticatedImportAccountLedger(binding: ClientStoredSession, workspace: String):
-        Pair<ClientLedgerCacheVersion, () -> Unit>? {
-        val proof = accountSnapshotProof(binding, workspace) ?: return null
-        return proof.version to proof.requireGeneration
     }
 
     private fun accountSnapshotProof(binding: ClientStoredSession, workspace: String): AccountSnapshotProof? {

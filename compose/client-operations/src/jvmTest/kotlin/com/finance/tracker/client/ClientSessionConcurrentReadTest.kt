@@ -1,12 +1,14 @@
 package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.AccountReferenceDto
+import com.finance.tracker.business.contracts.LedgerAccountFactDto
 import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.business.contracts.SessionDto
 import com.finance.tracker.business.contracts.UserDto
 import com.finance.tracker.business.contracts.WorkspaceDto
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
@@ -97,6 +99,40 @@ class ClientSessionConcurrentReadTest {
         assertEquals("session_changed", (read?.exceptionOrNull() as? ClientOperationFailure)?.code)
         assertSame(old, store.cached)
         assertEquals(false, store.forgotten)
+    }
+
+    @Test
+    fun cashWriteReusesTypedAccountFactsFromTheAuthenticatedMatchingGeneration() {
+        val store = Store().also { it.typedStateFailure = true }
+        val exact = listOf(LedgerAccountFactDto("001", "Account", "cash", true, JsonNull, "1"))
+        var factReads = 0
+        val proof = object : ClientSessionStore by store, ClientAccountDirectorySnapshotStore {
+            override suspend fun saveValidatedLedger(binding: ClientStoredSession, generation: String?,
+                ledger: ClientStoredLedger): Boolean = error("There is no version change")
+
+            override fun authenticatedAccountFacts(binding: ClientStoredSession, workspace: String):
+                Pair<ClientLedgerCacheVersion, () -> List<LedgerAccountFactDto>> {
+                assertEquals("workspace-a", workspace)
+                return ClientLedgerCacheVersion("original", "5") to {
+                    factReads++
+                    exact
+                }
+            }
+        }
+        val client = ClientSessionOperations(ClientHttp { request ->
+            when (request.path.substringBefore('?')) {
+                "/api/v1/auth/session" -> ClientHttpResponse(200, Json.encodeToString(session.session))
+                "/api/v1/ledger/version" -> ClientHttpResponse(200, """{"ledger_seq":"5"}""")
+                else -> error("The matching generation must not require a ledger snapshot")
+            }
+        }, proof, { it }, { "2026-11-26T00:00:00Z" })
+        var read: Result<Pair<ClientImportWorkspace, List<LedgerAccountFactDto>>>? = null
+        suspend { client.cashWriteScope("workspace-a") }.startCoroutine(capture { read = it })
+        val (scope, accounts) = checkNotNull(read).getOrThrow()
+        assertSame(exact, accounts)
+        assertEquals("workspace-a", scope.id)
+        assertEquals(false, scope.offline)
+        assertEquals(1, factReads)
     }
 
     @Test
