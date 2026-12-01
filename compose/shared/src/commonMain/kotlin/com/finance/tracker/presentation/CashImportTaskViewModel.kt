@@ -528,18 +528,26 @@ class CashImportTaskViewModel(
         val batch = before.recoveryBatchId ?: return
         val operation = before.observedConfirmation ?: return
         job?.cancel()
-        mutableState.value = before.copy(activeRequest = null, requestingCancellation = true)
+        mutableState.value = before.copy(activeRequest = null, requestingCancellation = true, cancellationError = null)
+        fun matches() = state.value.taskId == before.taskId && state.value.recoveryBatchId == batch &&
+            state.value.observedConfirmation?.operationId == operation.operationId
         job = viewModelScope.launch {
             try {
                 repository.finishCancelledConfirmation(batch, operation.operationId)
-                if (state.value.taskId != before.taskId) return@launch
+                if (!matches()) return@launch
                 if ((recovery.load() as? ImportRecoveryPointer.LocalBatch)?.batchId == batch) recovery.clear()
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (failure: DomainFailure) {
+                if (matches()) mutableState.value = state.value.copy(cancellationError = failure.safeFailure().code)
+                return@launch
             } catch (failure: Exception) {
-                if (state.value.taskId == before.taskId && failure !is DomainFailure) stopForInternalFailure(failure)
+                if (matches()) stopForInternalFailure(failure)
+                return@launch
+            } finally {
+                if (matches()) mutableState.value = state.value.copy(requestingCancellation = false)
             }
-            if (state.value.taskId == before.taskId) {
+            if (matches()) {
                 mutableState.value = ImportTaskUiState(recoveryReady = true)
                 onExit()
             }

@@ -331,7 +331,7 @@ jobs:
 
   summarize:
     name: Summarize installed CLI evidence
-    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: always() && github.event_name == 'pull_request'
     needs: [daily-plan, daily, gate]
     runs-on: ubuntu-26.04
     timeout-minutes: 8
@@ -371,89 +371,17 @@ jobs:
     name: Report installed CLI measurements
     if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     needs: [gate, summarize]
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
     permissions:
+      actions: read
       pull-requests: write
-    steps:
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: installed-cli-summary-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/cli-summary
-      - uses: actions/github-script@v7
-        env:
-          REPORT_FILE: ${{ runner.temp }}/cli-summary/cli-summary.json
-          GATE_RESULT: ${{ needs.gate.result }}
-        with:
-          script: |
-            const fs = require('node:fs');
-            const issue_number = context.payload.pull_request.number;
-            const head = context.payload.pull_request.head.sha;
-            const scope = { ...context.repo, issue_number };
-            const marker = '<!-- installed-cli-performance-run:' + context.runId + ' -->';
-            const current = async () => {
-              const { data } = await github.rest.pulls.get({ ...context.repo, pull_number: issue_number });
-              return data.state === 'open' && data.head.sha === head;
-            };
-            if (!await current()) return;
-            const reason = new Map([
-              ['invalid', '原始证据格式无效'], ['timeout', '作业超时'],
-              ['execution', '命令、断言或执行器未完成'], ['setup', '构建或夹具准备未完成'],
-              ['archive', '作业未交付归档'],
-            ]);
-            let rows;
-            try {
-              const stat = fs.lstatSync(process.env.REPORT_FILE);
-              if (stat.isFile() && stat.size <= 128 * 1024)
-                rows = JSON.parse(fs.readFileSync(process.env.REPORT_FILE, 'utf8')).rows;
-            } catch {}
-            const positive = value => Number.isSafeInteger(value) && value > 0;
-            const valid = Array.isArray(rows) && rows.length > 0 && rows.length <= 150 &&
-              new Set(rows.map(row => row?.id)).size === rows.length &&
-              rows.every(row => row && /^[a-z][a-z0-9.-]{0,79}$/.test(row.id) &&
-                typeof row.id === 'string' && positive(row.budgetMs) && positive(row.maxRssBytes) &&
-                Number.isSafeInteger(row.warmups) && row.warmups >= 0 &&
-                Number.isSafeInteger(row.samples) && row.samples >= 0 &&
-                (reason.has(row.state) || row.state === 'measured' && Number.isFinite(row.ms) &&
-                  row.ms > 0 && positive(row.rssBytes)));
-            const red = [];
-            const gaps = [];
-            let timeRed = 0;
-            let rssRed = 0;
-            for (const row of valid ? rows : []) {
-              const label = '`' + row.id + '`';
-              const limits = row.budgetMs + ' ms / ' + row.maxRssBytes + ' B';
-              if (row.state !== 'measured') {
-                gaps.push('- ' + label + ' · ' + reason.get(row.state) + '，取得 ' +
-                  row.warmups + '+' + row.samples + ' · 上限 ' + limits);
-                continue;
-              }
-              if (row.ms > row.budgetMs) timeRed++;
-              if (row.rssBytes > row.maxRssBytes) rssRed++;
-              if (row.ms > row.budgetMs || row.rssBytes > row.maxRssBytes)
-                red.push('- ' + label + ' · ' + row.ms.toFixed(3) + ' ms / ' + row.rssBytes + ' B · 上限 ' + limits);
-            }
-            const run = context.serverUrl + '/' + context.repo.owner + '/' + context.repo.repo + '/actions/runs/' + context.runId;
-            const body = [
-              marker, '## 安装版 CLI 日常门禁',
-              '', '提交 `' + head + '` · [Actions 原件](' + run + ') · 第 ' + process.env.GITHUB_RUN_ATTEMPT + ' 次',
-              '', '固定门禁 `' + process.env.GATE_RESULT + '`。',
-              valid ? '业务断言及采样有效 ' + (rows.length - gaps.length) + '/' + rows.length +
-                '，双预算通过 ' + (rows.length - gaps.length - red.length) + '，耗时超限 ' + timeRed +
-                '，RSS 超限 ' + rssRed + '，无完整证据 ' + gaps.length + '。'
-                : '未取得可信汇总，场景与预算结果均待核对。运行链接包含构建及断言失败日志。',
-              ...(red.length ? ['', '### 业务完成但预算超限', '', ...red] : []),
-              ...(gaps.length ? ['', '### 执行失败或缺少证据', '', ...gaps] : []),
-            ].join('\n');
-            const comments = await github.paginate(github.rest.issues.listComments, { ...scope, per_page: 100 });
-            const existing = comments.find(comment => comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
-            if (!await current()) return;
-            if (existing) {
-              if (existing.body !== body) await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
-            } else {
-              await github.rest.issues.createComment({ ...scope, body });
-            }
+    uses: ./.github/workflows/installed-cli-comment.yml
+    with:
+      pull: ${{ github.event.pull_request.number }}
+      source_run: ${{ fromJSON(github.run_id) }}
+      source_attempt: ${{ fromJSON(github.run_attempt) }}
+      source_sha: ${{ github.event.pull_request.head.sha }}
+      source_head_repository: ${{ github.event.pull_request.head.repo.id }}
+      source_result: ${{ needs.gate.result }}
 
   diagnostic:
     name: client-operations-performance-diagnostic
