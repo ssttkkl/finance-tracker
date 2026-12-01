@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: 03eaff481d97e74341f6f65ae27503b60642d85a
+          ref: c8813eb7f895e0ce40876bb2b1fedc3b2cb751b1
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v5
