@@ -1,8 +1,15 @@
 name: Client operations performance
 
 on:
+  workflow_dispatch:
+    inputs:
+      diagnostic:
+        description: Legacy diagnostic lane
+        type: choice
+        default: both
+        options: [ordinary, maximum, both]
   push:
-    branches: [perf-calibration/async-import-cgroup]
+    branches: [perf-calibration/async-import-cgroup, perf-calibration/daily-cli-installed]
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, edited, ready_for_review]
@@ -19,6 +26,7 @@ env:
 
 jobs:
   plan:
+    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/perf-calibration/daily-cli-installed'
     name: Select performance repetitions
     runs-on: ubuntu-26.04
     outputs:
@@ -38,6 +46,7 @@ jobs:
           fi
 
   ordinary:
+    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/perf-calibration/daily-cli-installed' && inputs.diagnostic != 'maximum'
     name: Ordinary operations (${{ matrix.lane }} / ${{ matrix.replica }})
     needs: plan
     strategy:
@@ -101,6 +110,7 @@ jobs:
           retention-days: 30
 
   maximum:
+    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/perf-calibration/daily-cli-installed' && inputs.diagnostic != 'ordinary'
     name: Maximum cash import (${{ matrix.replica }})
     needs: plan
     strategy:
@@ -164,20 +174,153 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  gate:
-    name: ${{ github.event_name == 'pull_request' && 'client-operations-performance' || 'client-operations-performance-diagnostic' }}
+  daily-plan:
+    name: Validate the daily CLI inventory
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/perf-calibration/daily-cli-installed'
     runs-on: ubuntu-26.04
-    if: always()
-    needs: [plan, ordinary, maximum]
+    outputs:
+      lanes: ${{ steps.inventory.outputs.lanes }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - name: Verify missing and invalid CLI evidence is rejected
+        run: node --test compose/client-operations/perf/{daily-cli-gate,gate}.test.mjs
+      - id: inventory
+        run: |
+          node compose/client-operations/perf/run-daily-cli.mjs --validate
+          printf 'lanes=%s\n' "$(node compose/client-operations/perf/run-daily-cli.mjs --list-lanes)" >> "$GITHUB_OUTPUT"
+
+  daily:
+    name: Installed CLI (${{ matrix.lane }})
+    needs: daily-plan
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(needs.daily-plan.outputs.lanes) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: daily_cli_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d daily_cli_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/daily_cli_test
+      FT_PERF_DAILY_LANE: ${{ matrix.lane }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Verify PostgreSQL and OS process timing
+        run: |
+          if ! command -v psql >/dev/null || [ ! -x /usr/bin/time ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client time
+          fi
+          test "$(psql -XqAt --dbname "$FT_TEST_POSTGRES_URL" -c 'SHOW server_version_num')" = 180006
+          test "$(uname -m)" = x86_64
+      - name: Build and install the package from this commit
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/daily-cli-report"
+          packages="$RUNNER_TEMP/daily-cli-package"
+          mkdir -p "$report" "$packages"
+          (
+            cd compose
+            ./gradlew :backend:installDist :cli:stageNpm --no-configuration-cache
+            ./gradlew --stop
+          ) 2>&1 | tee "$report/build.log"
+          npm pack --json --pack-destination "$packages" ./compose/cli/build/npm > "$report/package.json"
+          archive=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[0].filename' "$report/package.json")
+          npm install --prefix "$packages" --ignore-scripts --engine-strict --no-audit --no-fund "$packages/$archive"
+          {
+            git rev-parse HEAD HEAD:compose
+            node --version
+            java -version
+            uname -a
+            sha256sum "$packages/$archive" compose/client-operations/perf/{budgets,daily-cli-scenarios}.json
+          } > "$report/environment.txt" 2>&1
+          printf 'FT_PERF_FT=%s\n' "$packages/node_modules/.bin/ft" >> "$GITHUB_ENV"
+      - name: Generate fixed synthetic inputs
+        if: matrix.lane == 'import-local' || matrix.lane == 'import-confirmation'
+        run: |
+          fixture="$RUNNER_TEMP/daily-cli-inputs"
+          backend="$GITHUB_WORKSPACE/compose/backend/build/install/backend"
+          python3 compose/client-operations/perf/fixtures/daily-cash.py --output "$fixture" --backend-install "$backend"
+          printf 'FT_PERF_DAILY_IMPORT_FIXTURE=%s\n' "$fixture" >> "$GITHUB_ENV"
+          if [ "$FT_PERF_DAILY_LANE" = import-local ]; then
+            python3 compose/client-operations/perf/fixtures/daily-cash.py --ambiguous --output "$fixture-ambiguous" --backend-install "$backend"
+            printf 'FT_PERF_DAILY_AMBIGUOUS_FIXTURE=%s\n' "$fixture-ambiguous" >> "$GITHUB_ENV"
+          fi
+      - name: Measure installed CLI commands
+        run: |
+          set -euo pipefail
+          export FT_PERF_DAILY_EVENTS="$RUNNER_TEMP/daily-cli-report/events.jsonl"
+          node compose/client-operations/perf/run-daily-cli.mjs --lane "$FT_PERF_DAILY_LANE" |
+            tee "$RUNNER_TEMP/daily-cli-report/result.json"
+      - name: Upload installed CLI measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-cli-${{ matrix.lane }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/daily-cli-report
+          if-no-files-found: error
+          retention-days: 30
+
+  gate:
+    name: ${{ github.event_name == 'pull_request' && 'client-operations-performance' || 'client-operations-performance-daily-verification' }}
+    if: always() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/perf-calibration/daily-cli-installed')
+    needs: [daily-plan, daily]
+    runs-on: ubuntu-26.04
     permissions: {}
     steps:
-      - name: Require both measurements to finish and pass
+      - name: Require the complete installed CLI gate to pass
+        env:
+          PLAN_RESULT: ${{ needs.daily-plan.result }}
+          DAILY_RESULT: ${{ needs.daily.result }}
+        run: |
+          test "$PLAN_RESULT" = success
+          test "$DAILY_RESULT" = success
+
+  diagnostic:
+    name: client-operations-performance-diagnostic
+    if: always() && github.event_name != 'pull_request' && github.ref != 'refs/heads/perf-calibration/daily-cli-installed'
+    needs: [plan, ordinary, maximum]
+    runs-on: ubuntu-26.04
+    permissions: {}
+    steps:
+      - name: Require the selected diagnostic lanes to finish
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           ORDINARY_RESULT: ${{ needs.ordinary.result }}
           MAXIMUM_RESULT: ${{ needs.maximum.result }}
+          REQUESTED: ${{ inputs.diagnostic || 'both' }}
         run: |
           test "$PLAN_RESULT" = success
-          printf 'Ordinary: %s\nMaximum: %s\n' "$ORDINARY_RESULT" "$MAXIMUM_RESULT"
-          test "$ORDINARY_RESULT" = success
-          test "$MAXIMUM_RESULT" = success
+          if [ "$REQUESTED" != maximum ]; then test "$ORDINARY_RESULT" = success; fi
+          if [ "$REQUESTED" != ordinary ]; then test "$MAXIMUM_RESULT" = success; fi
