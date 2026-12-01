@@ -19,7 +19,7 @@ internal object ResumeUpstreamTrace {
     private val memoryFields = Regex("(?m)^(VmRSS|VmHWM):[ \\t]+([0-9]+) kB$")
     private val statementTables = listOf("cash_mutation_results", "cash_mutation_receipts", "cash_source_bindings",
         "cash_transactions", "cash_transaction_components", "cash_entries", "cash_entry_members", "transaction_relations")
-    private val writer = org.slf4j.LoggerFactory.getLogger("resume.upstream.scalar")
+    private val writer = org.slf4j.LoggerFactory.getLogger("com.finance.tracker.diagnostics")
     private fun allocated() = bean?.getThreadAllocatedBytes(Thread.currentThread().threadId())?.coerceAtLeast(0) ?: 0L
 
     fun begin() { active.set(Run()) }

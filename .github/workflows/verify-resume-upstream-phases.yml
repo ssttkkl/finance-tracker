@@ -74,12 +74,12 @@ jobs:
           node "$tree/compose/client-operations/perf/large-bench.mjs" > "$evidence/driver.log" 2>&1
           jq -e '.checks.controls.cancelled==true and .checks.controls.recovered==true
              and ([.measurements[]|select(.id=="large.resume" and .checks.created==3000)]|length==1)' "$FT_PERF_ARTIFACTS/large-details.json"
-          test "$(grep -c 'resume_stage_totals receipt_rows=3000 ' "$FT_PERF_ARTIFACTS/large-backend.log")" = 1
           jq '{checks:.checks.controls,measurements,processes:[.processes[]|select(.label|contains("resume"))|
             {label,ms,rssBytes,startedAt,endedAt,phases:[.phases[]|{phase,elapsedMs}]}],
             requests:[.requestReports[]|select(.flow=="resume")|.requests[]|
               {route,status,clientMs,serverMs,responseDecodedBytes}]}' "$FT_PERF_ARTIFACTS/large-details.json" > "$evidence/resume-scalar.json"
           grep -E 'resume_stage_totals|cash_import_execution duration' "$FT_PERF_ARTIFACTS/large-backend.log" > "$evidence/scalar.log"
+          test "$(grep -c 'resume_stage_totals receipt_rows=3000 ' "$evidence/scalar.log")" = 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
