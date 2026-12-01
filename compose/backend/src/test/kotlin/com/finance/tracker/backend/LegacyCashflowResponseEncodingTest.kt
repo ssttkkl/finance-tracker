@@ -52,4 +52,24 @@ class LegacyCashflowResponseEncodingTest {
         for(nano in listOf(0L,1L,999L)) assertEquals("2026-08-04T12:00:00+00:00",manualInstantText(Instant.parse("2026-08-04T12:00:00Z").plusNanos(nano)))
         assertEquals("2026-08-04T12:00:00.000001+00:00",manualInstantText(Instant.parse("2026-08-04T12:00:00Z").plusNanos(1999)))
     }
+
+    @Test fun sharedCashWireTimePreservesExtendedYearsAndMicroseconds() {
+        val cases = mapOf(
+            "1969-12-31T23:59:59.999999999Z" to "1969-12-31T23:59:59.999999+00:00",
+            "-0001-12-31T23:59:59.000000999Z" to "-0001-12-31T23:59:59+00:00",
+            "0000-01-01T00:00:00Z" to "0000-01-01T00:00:00+00:00",
+            "+10000-01-01T00:00:00.000001999Z" to "+10000-01-01T00:00:00.000001+00:00",
+            "+999999999-12-31T23:59:59.999999999Z" to "+999999999-12-31T23:59:59.999999+00:00",
+        )
+        for ((raw, expected) in cases) {
+            val instant = Instant.parse(raw)
+            assertEquals(expected, cashInstantWireText(instant))
+            assertEquals(expected, manualInstantText(instant))
+        }
+        for (instant in listOf(Instant.MIN, Instant.MAX)) {
+            val expected = assertFailsWith<java.time.DateTimeException> { instant.atOffset(java.time.ZoneOffset.UTC) }
+            val actual = assertFailsWith<java.time.DateTimeException> { manualInstantText(instant) }
+            assertEquals(expected.message, actual.message)
+        }
+    }
 }

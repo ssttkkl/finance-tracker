@@ -3,10 +3,7 @@ package com.finance.tracker.backend
 import com.finance.tracker.business.contracts.CashImportReceiptSection
 import com.finance.tracker.business.contracts.ReadPagePosition
 import java.sql.Connection
-import java.time.Instant
 import java.time.OffsetDateTime
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
 import kotlinx.serialization.json.*
 import org.jooq.Field
 import com.finance.tracker.backend.persistence.generated.tables.references.*
@@ -67,7 +64,7 @@ internal class ReceiptRepository(private val connection: Connection,private val 
         val row = sql.select(receipts.ID, receipts.PLAN_ID, receipts.OPERATION_KIND, receipts.REQUEST_DIGEST,
             receipts.SESSION_DIGEST, receipts.EDIT_CONTEXT_DIGEST, receipts.CREATED_AT, receipts.RESULT_SUMMARY).from(receipts)
             .where(receipts.WORKSPACE_ID.eq(workspace)).and(receipts.USER_ID.eq(user)).and(column.eq(value)).fetchOne() ?: return null
-        val created = formatReceiptCreationTime(row[receipts.CREATED_AT]!!)
+        val created = cashInstantWireText(row[receipts.CREATED_AT]!!)
         val summary = row[receipts.RESULT_SUMMARY]!!.jsonObject
         if ("write_set_result" in summary) {
             if (row[receipts.OPERATION_KIND] != "cash_write_set") throw IllegalArgumentException("mutation_receipt_invalid")
@@ -158,7 +155,7 @@ internal class ReceiptRepository(private val connection: Connection,private val 
                     listOf(buildJsonObject {
                         put("receipt_id", id)
                         put("plan_id", row.getString("plan_id")?.let(::JsonPrimitive) ?: JsonNull)
-                        put("created_at", formatReceiptCreationTime(row.getObject("created_at", OffsetDateTime::class.java).toInstant()))
+                        put("created_at", cashInstantWireText(row.getObject("created_at", OffsetDateTime::class.java).toInstant()))
                         put("operation_kind", "cash_write_set")
                         put("committed", true)
                         summary.forEach { (name, value) -> put(name, value) }
@@ -234,11 +231,3 @@ internal data class StoredImportReceiptPage(
     val count: Int,
     val items: List<JsonElement>,
 )
-
-private val receiptTimeFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss").withZone(ZoneOffset.UTC)
-
-private fun formatReceiptCreationTime(instant: Instant): String {
-    val micros = instant.nano / 1000
-    val fraction = if (micros == 0) "" else "." + micros.toString().padStart(6, '0')
-    return receiptTimeFormat.format(instant) + fraction + "+00:00"
-}
