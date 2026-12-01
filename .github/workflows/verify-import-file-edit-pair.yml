@@ -1,0 +1,86 @@
+name: Compare authenticated import file edits
+on:
+  push:
+    branches: [perf/verify-0e75627a-cash-writes]
+    paths: ['.github/workflows/verify-import-file-edit-pair.yml']
+permissions:
+  contents: read
+jobs:
+  ordinary:
+    name: Installed file edits (ABBA)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Build and install both original npm packages
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/edit-pair-results"
+          mkdir -p "$evidence"
+          { uname -sm; lscpu; node --version; java -version 2>&1; psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -c 'SHOW server_version_num'; } > "$evidence/runtime.txt"
+          test "$(tail -n 1 "$evidence/runtime.txt")" = 180006
+          for arm in old new; do
+            tree="$RUNNER_TEMP/edit-$arm-src"
+            case "$arm" in
+              old) commit=03eaff481d97e74341f6f65ae27503b60642d85a ;;
+              new) commit=4cb170b83df9a505dba0d6377a8594c1e8eb080f ;;
+            esac
+            git worktree add --detach "$tree" "$commit"
+            git -C "$tree" rev-parse HEAD 'HEAD^{tree}' > "$evidence/$arm-git.txt"
+            (cd "$tree/compose" && ./gradlew --no-configuration-cache :cli:stageNpm :backend:installDist) > "$evidence/$arm-build.log" 2>&1
+            mkdir -p "$RUNNER_TEMP/edit-$arm-installed"
+            (cd "$RUNNER_TEMP/edit-$arm-installed"
+             npm pack --json "$tree/compose/cli/build/npm" > "$evidence/$arm-npm.json"
+             sha256sum ./*.tgz > "$evidence/$arm-npm.sha256"
+             npm install --engine-strict --ignore-scripts --no-audit --no-fund ./*.tgz
+             node_modules/.bin/ft --help) > "$evidence/$arm-install.log" 2>&1
+          done
+      - name: Measure each installed edit command from the same authenticated seed
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/edit-pair-results"
+          old="$RUNNER_TEMP/edit-old-src"
+          new="$RUNNER_TEMP/edit-new-src"
+          psql "$FT_PERF_PG_ADMIN_URL" -Xq -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_file_edit_pair_test'
+          export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/ft_file_edit_pair_test"
+          export FT_PERF_ARTIFACTS="$evidence"
+          export FT_PERF_KTOR="$old/compose/backend/build/install/backend/bin/backend"
+          node compose/client-operations/perf/diagnostics/import-file-edit-pair.mjs "$new" \
+            "$RUNNER_TEMP/edit-old-installed/node_modules/.bin/ft" \
+            "$RUNNER_TEMP/edit-new-installed/node_modules/.bin/ft" "$evidence" > "$evidence/commands.log" 2>&1
+      - name: Upload the installed edit comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installed-import-file-edit-pair
+          path: ${{ runner.temp }}/edit-pair-results
+          if-no-files-found: error
+          retention-days: 30
