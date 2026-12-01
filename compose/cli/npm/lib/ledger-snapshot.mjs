@@ -6,7 +6,8 @@ const envelopeBytes = 28;
 const wrappedBytes = 60;
 const manifestSlot = slot => slot + '.snapshot.manifest';
 const accountSlot = slot => slot + '.snapshot.accounts';
-const maxAccountProofBytes = 65536;
+const preparationSlot = slot => slot + '.snapshot.import-preparation';
+const maxProofBytes = 65536;
 
 const blocksPrefix = slot => slot + '.snapshot.blocks.';
 const sectionPrefix = slot => slot + '.snapshot.sections.';
@@ -22,7 +23,7 @@ const blockSlot = (slot, generation, index) => blocksPrefix(slot) + generation +
 
 class LedgerIntegrityError extends Error {}
 
-function eligibleAccountRows(text) {
+function eligibleProofPayload(text) {
     if (typeof text !== 'string' || text.length > 16_384) return false;
     let depth = 0;
     let quoted = false;
@@ -233,25 +234,25 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         remove.run(server, slot + '.snapshot.first');
         remove.run(server, slot + '.snapshot.position-first');
         remove.run(server, accountSlot(slot));
+        remove.run(server, preparationSlot(slot));
     }
 
-    function accountEvidence(slot, manifest) {
+    function snapshotEvidence(slot, manifest) {
         return [
             manifest.generation, manifest.workspace, manifest.ledgerSeq, manifest.rules, manifest.digest,
             stateStamp(manifestSlot(slot), true),
         ];
     }
 
-    function readAccountDirectorySidecar(slot, manifest) {
+    function readSnapshotSidecar(slot, manifest, name) {
         if (manifest.format !== 1) return null;
-        const name = accountSlot(slot);
-        const row = read.get(server, name, wrappedBytes, envelopeBytes, maxAccountProofBytes + envelopeBytes);
+        const row = read.get(server, name, wrappedBytes, envelopeBytes, maxProofBytes + envelopeBytes);
         if (!row) return null;
         try {
             const text = decrypt(name, row);
             try {
                 const proof = JSON.parse(text.toString('utf8'));
-                return JSON.stringify(proof.source) === JSON.stringify(accountEvidence(slot, manifest)) &&
+                return JSON.stringify(proof.source) === JSON.stringify(snapshotEvidence(slot, manifest)) &&
                     typeof proof.rows === 'string' ? proof.rows : null;
             } finally { text.fill(0); }
         } catch (_error) {
@@ -365,31 +366,36 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         });
     }
 
+    function writeSnapshotSidecar(slot, manifest, name, proof) {
+        if (typeof proof !== 'function') return;
+        try {
+            savepoint(() => {
+                const rows = proof();
+                if (!eligibleProofPayload(rows)) return;
+                const encoded = JSON.stringify({ source: snapshotEvidence(slot, manifest), rows });
+                if (Buffer.byteLength(encoded) > maxProofBytes) return;
+                const text = Buffer.from(encoded);
+                try { write(name, text); }
+                finally { text.fill(0); }
+            });
+        } catch (error) {
+            if (!database.isTransaction) throw error;
+        }
+    }
+
     return {
         readLedgerManifest,
-        readAccountDirectorySidecar,
-        writeLedgerSnapshot(slot, meta, createCursor, proof = null) {
+        readAccountDirectorySidecar(slot, manifest) { return readSnapshotSidecar(slot, manifest, accountSlot(slot)); },
+        readImportPreparationSidecar(slot, manifest) { return readSnapshotSidecar(slot, manifest, preparationSlot(slot)); },
+        writeLedgerSnapshot(slot, meta, createCursor, proof = null, preparation = null) {
             validateIdentity(meta);
             savepoint(() => {
                 clearPrefix(blocksPrefix(slot));
                 const descriptor = writeBlocks(slot, meta, createCursor);
                 const manifest = { ...meta, format: 1, ...descriptor };
                 writeManifest(slot, manifest);
-                if (typeof proof === 'function') {
-                    try {
-                        savepoint(() => {
-                            const rows = proof();
-                            if (!eligibleAccountRows(rows)) return;
-                            const encoded = JSON.stringify({ source: accountEvidence(slot, manifest), rows });
-                            if (Buffer.byteLength(encoded) > maxAccountProofBytes) return;
-                            const text = Buffer.from(encoded);
-                            try { write(accountSlot(slot), text); }
-                            finally { text.fill(0); }
-                        });
-                    } catch (error) {
-                        if (!database.isTransaction) throw error;
-                    }
-                }
+                writeSnapshotSidecar(slot, manifest, accountSlot(slot), proof);
+                writeSnapshotSidecar(slot, manifest, preparationSlot(slot), preparation);
                 clearPrefix(sectionPrefix(slot));
                 clearPrefix(blocksPrefix(indexSlot(slot)));
                 trace('ledger_snapshot_written', descriptor.bytes + descriptor.blocks * (wrappedBytes + envelopeBytes));

@@ -7,6 +7,7 @@ import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.business.contracts.SessionDto
 import com.finance.tracker.business.contracts.UserDto
 import com.finance.tracker.business.contracts.WorkspaceDto
+import com.finance.tracker.business.domain.CashImportPreparationFacts
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlin.coroutines.Continuation
@@ -17,6 +18,7 @@ import kotlin.coroutines.suspendCoroutine
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -545,6 +547,76 @@ class ClientSessionConcurrentReadTest {
             if (kind in listOf("corrupt", "unauthorized")) assertEquals(listOf(sessionPath), paths)
         }
         assertEquals(2, used)
+    }
+
+    @Test
+    fun importPreparationUsesTheSameValidatedGenerationAndRefreshesOrRejectsIt() {
+        val backing = Store()
+        val old = Json.decodeFromString<LedgerSnapshotDto>(snapshot("5").body)
+        val initial = ClientLedgerState("initial", ClientStoredLedger(old, "time"))
+        backing.reset(initial)
+        var current = old
+        var offline = false
+        var forbidden = false
+        var derivedAvailable = true
+        var uses = 0
+        val paths = mutableListOf<String>()
+        val store = object : ClientSessionStore by backing, ClientImportPreparationSnapshotStore {
+            override fun authenticatedImportPreparation(binding: ClientStoredSession, workspace: String):
+                Pair<ClientLedgerCacheVersion, () -> CashImportPreparationFacts>? {
+                if (!derivedAvailable) return null
+                val cached = backing.cached
+                val ledger = checkNotNull(cached.ledger).snapshot
+                assertEquals(ledger.workspaceId, workspace)
+                return ClientLedgerCacheVersion(checkNotNull(cached.generation), ledger.ledgerSeq) to {
+                    uses++
+                    CashImportPreparationFacts(ledger.facts)
+                }
+            }
+        }
+        val client = ClientSessionOperations(ClientHttp { call ->
+            val path = call.path.substringBefore('?')
+            paths += path
+            when (path) {
+                "/api/v1/auth/session" -> ClientHttpResponse(200, Json.encodeToString(session.session))
+                "/api/v1/ledger/version" -> when {
+                    offline -> throw ClientNetworkUnavailable()
+                    forbidden -> ClientHttpResponse(403, """{"error":{"code":"workspace_forbidden"}}""")
+                    else -> ClientHttpResponse(200, """{"ledger_seq":"${current.ledgerSeq}"}""")
+                }
+                "/api/v1/ledger/snapshot" -> ClientHttpResponse(200, Json.encodeToString(current))
+                else -> error("Unexpected path")
+            }
+        }, store, { it }, { "2026-11-26T00:00:00Z" })
+
+        fun read(): Result<ClientImportPreparationLedger> {
+            paths.clear()
+            var result: Result<ClientImportPreparationLedger>? = null
+            suspend { client.importPreparationLedger(null) }.startCoroutine(capture { result = it })
+            return checkNotNull(result)
+        }
+
+        backing.materialized = 0
+        assertEquals(old.facts.accounts, read().getOrThrow().facts.accounts)
+        offline = true
+        assertEquals(true, read().getOrThrow().scope.offline)
+        assertEquals(2, uses)
+        assertEquals(0, backing.materialized)
+
+        offline = false
+        derivedAvailable = false
+        assertEquals(old.facts.statementAccountMappings, read().getOrThrow().facts.statementAccountMappings)
+        assertEquals(true, backing.materialized > 0)
+        derivedAvailable = true
+        current = old.copy(ledgerSeq = "6", facts = old.facts.copy(accounts = listOf(
+            LedgerAccountFactDto("9007199254740993", "Updated", "cash", true, JsonNull, "9007199254740995"),
+        )))
+        assertEquals("9007199254740995", read().getOrThrow().facts.accounts.single().revision)
+        assertEquals("/api/v1/ledger/snapshot", paths.last())
+        assertEquals(2, uses)
+        forbidden = true
+        assertEquals("workspace_forbidden", assertIs<ClientOperationFailure>(read().exceptionOrNull()).code)
+        assertEquals(2, uses)
     }
 
     @Test

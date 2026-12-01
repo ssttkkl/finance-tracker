@@ -95,4 +95,23 @@ class CashFundingSuggestionRulesTest {
         val tailOnly = aliasOnly.copy(facts = aliasOnly.facts.copy(accountAliases = listOf(alias.copy(aliasType = "card_tail"))))
         assertEquals(none, suggestLocalCashFundingAccounts(listOf(group()), tailOnly).getValue("ref"))
     }
+    @Test fun preparationFactsPreserveOldMappingKeysAndExactRevisions() {
+        val initial = LocalCashImportBusinessPlanTest().source()
+        val time = "2026-10-01T00:00:00Z"
+        val account = initial.facts.accounts.first().copy(id = "9007199254740993", revision = "9007199254740995")
+        val alias = LedgerAccountAliasFactDto("1", "account_identifier", "123456", account.id, time, time)
+        val mapping = LedgerStatementMappingFactDto("1", "icbc_asia", "account_identifier", "123456", account.id,
+            "user", "1", time, time)
+        val groups = listOf(group().copy(sourceType = "icbc_asia"))
+        val facts = initial.facts.copy(accounts = listOf(account), accountAliases = listOf(alias),
+            statementAccountMappings = listOf(mapping))
+        assertEquals(CashFundingSuggestion(account.id, 9007199254740995L, "legacy_mapping"),
+            suggestLocalCashFundingAccounts(groups, CashImportPreparationFacts(facts)).getValue("ref"))
+        assertEquals(suggestLocalCashFundingAccounts(groups, initial.copy(facts = facts)),
+            suggestLocalCashFundingAccounts(groups, CashImportPreparationFacts(facts)))
+        assertEquals(CashFundingSuggestion(account.id, 9007199254740995L, "account_alias"),
+            suggestLocalCashFundingAccounts(groups, CashImportPreparationFacts(facts.copy(statementAccountMappings = emptyList())))
+                .getValue("ref"))
+    }
+
 }

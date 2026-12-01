@@ -9,7 +9,7 @@ import kotlin.coroutines.cancellation.CancellationException
 fun prepareLocalCashImportView(batchId: String, parsed: List<ParsedImportFile>,
     source: LedgerSnapshotDto, review: LocalCashImportReview?): CashImportSessionDto {
     val groups = scanLocalCashFunding(parsed).groups
-    return preparationView(batchId, { buildLocalCashImportContextFiles(parsed) }, groups, source, review,
+    return preparationView(batchId, { buildLocalCashImportContextFiles(parsed) }, groups, CashImportPreparationFacts(source.facts), review,
         parsed.any { it.document != null }) { it.rowRefs.size }
 }
 
@@ -71,7 +71,10 @@ class LocalCashImportPreparation {
         }
     }
 
-    fun build(batchId: String, source: LedgerSnapshotDto, review: LocalCashImportReview?): CashImportSessionDto {
+    fun build(batchId: String, source: LedgerSnapshotDto, review: LocalCashImportReview?): CashImportSessionDto =
+        build(batchId, CashImportPreparationFacts(source.facts), review)
+
+    fun build(batchId: String, source: CashImportPreparationFacts, review: LocalCashImportReview?): CashImportSessionDto {
         if (repeatedRef) throw CashFundingInputError()
         fundingFailure?.let { throw it }
         return preparationView(batchId, {
@@ -145,7 +148,7 @@ private data class PreparationGroup(
 )
 
 private fun preparationView(batchId: String, files: () -> List<CashImportContextFileDto>,
-    groups: List<CashFundingGroup>, source: LedgerSnapshotDto, review: LocalCashImportReview?,
+    groups: List<CashFundingGroup>, source: CashImportPreparationFacts, review: LocalCashImportReview?,
     canPreview: Boolean, rowCount: (CashFundingGroup) -> Int): CashImportSessionDto {
     val suggestions = suggestLocalCashFundingAccounts(groups, source)
     val input = review?.inputJson()

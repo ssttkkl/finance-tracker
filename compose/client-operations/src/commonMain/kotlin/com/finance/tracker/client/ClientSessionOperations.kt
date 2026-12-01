@@ -34,6 +34,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.SerializationException
+import com.finance.tracker.business.domain.CashImportPreparationFacts
 import com.finance.tracker.business.domain.CashStatementFormat
 import com.finance.tracker.business.domain.ParsedCashDocument
 import com.finance.tracker.business.domain.localNormalizedCashDocument
@@ -127,6 +128,12 @@ interface ClientAccountDirectorySnapshotStore {
         }
 }
 
+/** Preparation facts issued by the same producer that validated and published the authoritative ledger. */
+interface ClientImportPreparationSnapshotStore {
+    fun authenticatedImportPreparation(binding: ClientStoredSession, workspace: String):
+        Pair<ClientLedgerCacheVersion, () -> CashImportPreparationFacts>?
+}
+
 /** Authenticated local generation metadata, shared by the section reader and publisher. */
 class ClientLedgerSectionSource(val stamp: String?, val version: ClientLedgerCacheVersion? = null, val epoch: String? = null)
 
@@ -180,6 +187,17 @@ internal val ClientLedgerRead.importWorkspace: ClientImportWorkspace
     get() = ClientImportWorkspace(binding, ledger.snapshot.workspaceId, offline)
 
 internal data class ClientImportWorkspace(val binding: ClientStoredSession, val id: String, val offline: Boolean)
+
+internal class ClientImportPreparationLedger(
+    val scope: ClientImportWorkspace,
+    val facts: CashImportPreparationFacts,
+    val customParserLedger: ClientLedgerRead? = null,
+) {
+    constructor(ledger: ClientLedgerRead, customParser: Boolean) : this(
+        ledger.importWorkspace, CashImportPreparationFacts(ledger.ledger.snapshot.facts), if (customParser) ledger else null,
+    )
+}
+
 
 private class LedgerReadScope(
     val scope: ClientImportWorkspace,
@@ -565,15 +583,19 @@ class ClientSessionOperations(
 
     internal suspend fun parseStatement(
         ledger: ClientLedgerRead, format: CashStatementFormat, file: CashImportFileInput,
-    ): ParsedCashDocument = parseStatement(ledger, format, file, ::normalizeLocalCashStatement) {
+    ): ParsedCashDocument = parseStatement(ledger.importWorkspace, format, file)
+
+    internal suspend fun parseStatement(
+        scope: ClientImportWorkspace, format: CashStatementFormat, file: CashImportFileInput,
+    ): ParsedCashDocument = parseStatement(scope, format, file, ::normalizeLocalCashStatement) {
         localNormalizedCashDocument(it.document)
     }
 
     internal suspend fun <T> parseStatement(
-        ledger: ClientLedgerRead, format: CashStatementFormat, file: CashImportFileInput,
+        scope: ClientImportWorkspace, format: CashStatementFormat, file: CashImportFileInput,
         xls: (CashStatementDocument) -> T, pdf: (CashPdfParseResultDto) -> T,
     ): T {
-        requireCurrent(ledger.binding)
+        requireCurrent(scope.binding)
         val kind = when (format) {
             CashStatementFormat.PDF -> "pdf"
             CashStatementFormat.XLS -> "xls"
@@ -589,14 +611,14 @@ class ClientSessionOperations(
                 file.modifiedAtMillis?.let { put("last_modified_at_ms", it) }
             }) })
         }.toString()
-        val upload = ClientHttpRequest("POST", "/api/v1/cash-import/$kind/parse", ledger.binding.token,
+        val upload = ClientHttpRequest("POST", "/api/v1/cash-import/$kind/parse", scope.binding.token,
             ClientHttpBody.Statement(metadata, file.ref, "statement.$kind", type, file.bytes),
-            mapOf("X-FT-Workspace-ID" to ledger.ledger.snapshot.workspaceId))
-        val document = authenticated(ledger.binding) {
+            mapOf("X-FT-Workspace-ID" to scope.id))
+        val document = authenticated(scope.binding) {
             if (format == CashStatementFormat.PDF) pdf(send<CashPdfParseResultDto>(upload))
             else xls(send<CashXlsParseResultDto>(upload).document)
         }
-        requireCurrent(ledger.binding)
+        requireCurrent(scope.binding)
         return document
     }
 
@@ -612,6 +634,15 @@ class ClientSessionOperations(
         authenticate: suspend (ClientStoredSession, String) -> Pair<ClientLedgerCacheVersion, (Boolean) -> T>?,
         read: suspend (ClientLedgerRead) -> T,
     ): T = readLedger(requireSession(), expectedWorkspace, false, authenticate, read)
+
+    internal suspend fun importPreparationLedger(expectedWorkspace: String?): ClientImportPreparationLedger {
+        val proofs = store as? ClientImportPreparationSnapshotStore
+        return withAuthenticatedCachedLedger(expectedWorkspace, authenticate = { binding, workspace ->
+            proofs?.authenticatedImportPreparation(binding, workspace)?.let { (version, facts) ->
+                version to { offline -> ClientImportPreparationLedger(ClientImportWorkspace(binding, workspace, offline), facts()) }
+            }
+        }) { ClientImportPreparationLedger(it, customParser = false) }
+    }
 
     internal suspend fun pendingLedgerScope(expectedWorkspace: String?): ClientImportWorkspace {
         val sections = store as? ClientCashLedgerSectionsStore ?: return ledgerScope(expectedWorkspace)
