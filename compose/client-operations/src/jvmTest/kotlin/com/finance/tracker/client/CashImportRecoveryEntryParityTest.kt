@@ -17,6 +17,7 @@ import com.finance.tracker.business.contracts.StoredCashImportSubmission
 import com.finance.tracker.business.contracts.UserDto
 import com.finance.tracker.business.contracts.WorkspaceDto
 import com.finance.tracker.business.domain.cashWriteSetJson
+import com.finance.tracker.business.domain.CashImportPreparationFacts
 import com.finance.tracker.business.domain.CashImportReviewWorkspace
 import com.finance.tracker.business.domain.page
 import java.nio.charset.Charset
@@ -84,6 +85,48 @@ class CashImportRecoveryEntryParityTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun anInjectedStatementParserStillReceivesTheCompleteLedger() = runBlocking {
+        val snapshot = Json.decodeFromString<LedgerSnapshotDto>(resource("cash-operation-snapshot.json").decodeToString())
+        val workspace = WorkspaceDto(snapshot.workspaceId, "Synthetic", Role.EDITOR)
+        val session = ClientStoredSession("test-token", SessionDto(UserDto("synthetic@example.test"), workspace.id, listOf(workspace)))
+        val backing = MemoryStore(session)
+        val store = object : ClientSessionStore by backing, ClientImportPreparationSnapshotStore {
+            override fun authenticatedImportPreparation(binding: ClientStoredSession, workspace: String):
+                Pair<ClientLedgerCacheVersion, () -> CashImportPreparationFacts>? = error("Injected parser needs the complete snapshot")
+        }
+        val reads = mutableListOf<String>()
+        val transport = ClientHttp { request ->
+            val path = request.path.substringBefore('?')
+            reads += path
+            when (path) {
+                "/api/v1/auth/session" -> ClientHttpResponse(200, Json.encodeToString(session.session))
+                "/api/v1/ledger/version" -> ClientHttpResponse(200, """{"ledger_seq":"${snapshot.ledgerSeq}"}""")
+                "/api/v1/ledger/snapshot" -> ClientHttpResponse(200, Json.encodeToString(snapshot))
+                else -> error("Unexpected API call")
+            }
+        }
+        val client = ClientSessionOperations(transport, store, { it }, { "2026-11-26T01:00:00Z" })
+        val calendar = CashLedgerCalendar({ it == "UTC" }, { _, _ -> 0 }, { _, _ -> error("No dates requested") })
+        val stop = IllegalStateException("injected parser reached")
+        val operations = ClientCashImportOperations(client, backing, calendar, { "test-batch" },
+            remoteParser = ClientStatementParser { ledger, _, _ ->
+                assertEquals(snapshot, ledger.ledger.snapshot)
+                throw stop
+            })
+        assertEquals("import_payload_invalid", assertFailsWith<ClientOperationFailure> {
+            operations.prepare(workspace.id, emptyList())
+        }.code)
+        assertTrue(reads.isEmpty())
+        val failure = assertFailsWith<IllegalStateException> {
+            operations.prepare(workspace.id, listOf(CashImportFileSource("pdf", "test.pdf") {
+                CashImportFileInput("pdf", "test.pdf", null, "%PDF-1.7".encodeToByteArray())
+            }))
+        }
+        assertEquals(stop, failure)
+        assertEquals("/api/v1/ledger/snapshot", reads.last())
     }
 
     @Test
