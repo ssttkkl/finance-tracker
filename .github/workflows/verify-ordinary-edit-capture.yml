@@ -1,0 +1,79 @@
+name: Attribute the first prefilled three-file import RSS crossing
+on:
+  push:
+    branches: [perf/verify-0e75627a-cash-writes]
+    paths: ['.github/workflows/verify-ordinary-edit-capture.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  frontier:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_edit_frontier_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Stage the pinned product with observation-only markers
+        run: |
+          evidence="$RUNNER_TEMP/edit-frontier"
+          tree="$RUNNER_TEMP/edit-product"
+          diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/edit-frontier"
+          mkdir -p "$evidence"
+          git worktree add --detach "$tree" c8813eb7f895e0ce40876bb2b1fedc3b2cb751b1
+          git -C "$tree" rev-parse HEAD HEAD:compose > "$evidence/product.txt"
+          { uname -sm; node --version; java -version 2>&1; lscpu; } > "$evidence/runtime.txt"
+          python3 "$diagnostic/instrument.py" "$tree"
+          python3 "$diagnostic/short-setup.py" "$tree"
+          (cd "$tree/compose" && ./gradlew :backend:installDist :client-operations-perf:stageBenchmark --no-configuration-cache && ./gradlew --stop) > "$evidence/build.log" 2>&1
+          bench="$tree/compose/client-operations/perf/build/benchmark"
+          cp "$diagnostic/probe.mjs" "$bench/edit-frontier-probe.mjs"
+          printf "\nimport './edit-frontier-probe.mjs';\n" >> "$bench/operations-benchmarks.mjs"
+          python3 "$diagnostic/short-markers.py" "$bench"
+          for file in "$bench"/*.mjs; do node --check "$file"; done
+          (cd "$bench" && sha256sum *.mjs) > "$evidence/observed-modules.sha256"
+      - name: Compare cloned initial states with original import operations
+        run: |
+          admin="${FT_TEST_POSTGRES_URL%/*}/postgres"
+          if ! command -v psql >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y postgresql-client; fi
+          test "$(psql "$admin" -XqAtc 'SHOW server_version_num')" = 180006
+          psql "$admin" -Xq -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_edit_frontier_test'
+          export FT_PERF_SELECT=import.batches
+          export FT_EDIT_FRONTIER=1
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/edit-frontier"
+          export FT_EDIT_TRACE="$FT_PERF_ARTIFACTS/phase-scalars.jsonl"
+          cd "$RUNNER_TEMP/edit-product"
+          node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs > "$FT_PERF_ARTIFACTS/driver.log" 2>&1
+          python3 "$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/edit-frontier/short-check.py" "$FT_PERF_ARTIFACTS" > "$FT_PERF_ARTIFACTS/summary.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ordinary-edit-capture-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/edit-frontier
+          if-no-files-found: error
+          retention-days: 30
