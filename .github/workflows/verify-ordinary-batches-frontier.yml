@@ -1,0 +1,79 @@
+name: Attribute the original ordinary import batches setup
+on:
+  push:
+    branches: [perf/verify-0e75627a-cash-writes]
+    paths: ['.github/workflows/verify-ordinary-batches-frontier.yml']
+permissions:
+  contents: read
+jobs:
+  batches:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_batches_frontier_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build the exact ordinary product and stage its instrumented measurement copy
+        run: |
+          evidence="$RUNNER_TEMP/batches-frontier"
+          tree="$RUNNER_TEMP/batches-product"
+          mkdir -p "$evidence"
+          git worktree add --detach "$tree" 03f7f5184e59c04d20adfcf90978f2e5b6311700
+          test -z "$(git -C "$tree" status --porcelain)"
+          git -C "$tree" rev-parse HEAD > "$evidence/product.txt"
+          { uname -sm; node --version; java -version 2>&1; lscpu; } > "$evidence/runtime.txt"
+          (cd "$tree/compose" && ./gradlew :backend:installDist :client-operations-perf:stageBenchmark --no-configuration-cache && ./gradlew --stop) > "$evidence/build.log" 2>&1
+          bench="$tree/compose/client-operations/perf/build/benchmark"
+          (cd "$bench" && sha256sum *.mjs) > "$evidence/original-modules.sha256"
+          diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/ordinary-batches-frontier"
+          python3 "$diagnostic/instrument.py" "$bench"
+          cp "$diagnostic/probe.mjs" "$bench/batches-probe.mjs"
+          printf "\\nimport './batches-probe.mjs';\\n" >> "$bench/operations-benchmarks.mjs"
+          for file in "$bench"/*.mjs; do node --check "$file"; done
+          (cd "$bench" && sha256sum *.mjs) > "$evidence/observed-modules.sha256"
+      - name: Run the original batches setup in one client worker
+        run: |
+          admin="${FT_TEST_POSTGRES_URL%/*}/postgres"
+          if ! command -v psql >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y postgresql-client; fi
+          test "$(psql "$admin" -XqAtc 'SHOW server_version_num')" = 180006
+          psql "$admin" -Xq -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_batches_frontier_test'
+          tree="$RUNNER_TEMP/batches-product"
+          export FT_PERF_SELECT=import.batches
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/batches-frontier"
+          export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+          export FT_BATCHES_SCALARS="$FT_PERF_ARTIFACTS/phase-scalars.jsonl"
+          cd "$tree"
+          node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs > "$FT_PERF_ARTIFACTS/driver.log" 2>&1
+          jq -s -e 'length==35 and all(.[];.asserted and .id=="import.batches") and ([.[]|select(.warmup)]|length)==5' "$FT_PERF_EVENTS"
+          jq -s -e '([.[]|.pid]|unique|length)==1 and ([.[]|select(.phase=="cancel_return")]|length)==35' "$FT_BATCHES_SCALARS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ordinary-batches-frontier-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/batches-frontier
+          if-no-files-found: error
+          retention-days: 30
