@@ -1041,9 +1041,10 @@ private class NodeSessionStore(
 
             override fun stage(view: CashImportReviewView, workspace: CashImportReviewWorkspace?) {
                 if (workspace == null) {
-                    val workset = database.openImportWorkset(batchSlot)
+                    val workset = database.openImportDisplayWorkset(batchSlot)
                     temporary = workset
                     index = view.writeBlocks { text -> workset.write(count++, text) }
+                    workset.sync()
                     staged = { for (block in 0 until count) database.write("$root.block.$block", workset.read(block)) }
                 } else {
                     val blocks = mutableListOf<Int>()

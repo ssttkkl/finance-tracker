@@ -179,6 +179,92 @@ test('the file review workspace releases the main state transaction and recovers
     }
 });
 
+test('isolated review display synchronizes once before exposing authenticated blocks', async (t) => {
+    const fs = require('node:fs');
+    const { syncBuiltinESMExports } = require('node:module');
+    const { openStore } = await import('../npm/lib/host.mjs');
+    const root = mkdtempSync(join(tmpdir(), 'ft-review-display-sync-'));
+    const savedRoot = process.env.FT_CLI_STATE_DIR;
+    const savedKey = process.env.FT_CLI_STORAGE_KEY;
+    const key = Buffer.alloc(32, 16).toString('base64');
+    const origin = 'https://review-display-sync.test';
+    const fsync = fs.fsyncSync;
+    const write = fs.writeSync;
+    const failure = Object.assign(new Error('scratch writeback failed'), { code: 'ENOSPC' });
+    let syncs = 0;
+    let fail = false;
+    let noProgress = false;
+    let descriptor;
+    let store;
+    try {
+        process.env.FT_CLI_STATE_DIR = root;
+        process.env.FT_CLI_STORAGE_KEY = key;
+        t.mock.method(fs, 'fsyncSync', (fd) => {
+            syncs++;
+            descriptor = fd;
+            if (fail) throw failure;
+            return fsync(fd);
+        });
+        t.mock.method(fs, 'writeSync', (fd, ...args) => noProgress ? 0 : write(fd, ...args));
+        syncBuiltinESMExports();
+        store = openStore(origin, true);
+        store.write('durable', 'original frozen request');
+        store.checkpoint();
+
+        const ordinary = store.openImportWorkset('same-batch');
+        ordinary.write(0, 'ordinary');
+        assert.equal(syncs, 1);
+        ordinary.close();
+
+        const empty = store.openImportDisplayWorkset('same-batch');
+        empty.sync();
+        assert.equal(syncs, 1);
+        empty.close();
+
+        const short = store.openImportDisplayWorkset('same-batch');
+        noProgress = true;
+        assert.throws(() => short.write(0, 'short write'), /did not progress/);
+        noProgress = false;
+        assert.throws(() => short.read(0), /not synchronized/);
+        assert.equal(syncs, 1);
+        short.close();
+
+        const display = store.openImportDisplayWorkset('same-batch');
+        display.write(0, 'first');
+        display.write(1, 'last');
+        assert.equal(syncs, 1);
+        assert.throws(() => display.read(0), /not synchronized/);
+        fail = true;
+        assert.throws(() => display.sync(), error => error === failure);
+        assert.throws(() => display.read(0), /not synchronized/);
+        fail = false;
+        display.sync();
+        assert.equal(syncs, 3);
+        assert.equal(display.read(0), 'first');
+        assert.equal(display.read(1), 'last');
+        const byte = Buffer.alloc(1);
+        fs.readSync(descriptor, byte, 0, 1, 0);
+        byte[0] ^= 1;
+        fs.writeSync(descriptor, byte, 0, 1, 0);
+        assert.throws(() => display.read(0), /authenticate/);
+        display.close();
+        store.close(false);
+        process.env.FT_CLI_STORAGE_KEY = key;
+        store = openStore(origin, false);
+        assert.equal(store.read('durable'), 'original frozen request');
+        assert.equal(fs.readdirSync(root).filter(name => name.startsWith('.cash-review-')).length, 0);
+    } finally {
+        store?.close?.(false);
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        if (savedRoot === undefined) delete process.env.FT_CLI_STATE_DIR;
+        else process.env.FT_CLI_STATE_DIR = savedRoot;
+        if (savedKey === undefined) delete process.env.FT_CLI_STORAGE_KEY;
+        else process.env.FT_CLI_STORAGE_KEY = savedKey;
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
 test('encrypted state avoids full-buffer copies and still rejects a modified tag', async () => {
     const root = mkdtempSync(join(tmpdir(), 'ft-encrypted-storage-'));
     const originalRoot = process.env.FT_CLI_STATE_DIR;
