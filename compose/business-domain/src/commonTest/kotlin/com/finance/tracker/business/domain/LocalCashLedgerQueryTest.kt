@@ -374,6 +374,45 @@ class LocalCashLedgerQueryTest {
         assertEquals(30L, restored.items.single { it.transactionId == "1" }.transfer?.toAccount?.id)
     }
 
+    @Test fun anOverflowingAccountLookupProofCannotReuseAnyPartOfItsPage() {
+        val base = snapshot()
+        val source = base.facts.cashTransactions.first().copy(recordType = "transfer_out", recordSubtype = "ordinary_transfer")
+        val empty = JsonObject(emptyMap())
+        val month: (Instant, String) -> String = { instant, _ -> cashLedgerMonthAtOffset(instant, 0) }
+        fun first(count: Int): CachedCashFirstPage {
+            val transactions = List(count) { index ->
+                source.copy(id = (index + 1).toString(), recordId = "funding:$index")
+            }
+            val facts = base.facts.copy(
+                cashTransactions = transactions,
+                cashTransactionComponents = transactions.map {
+                    LedgerCashComponentFactDto(it.id, it.id, "10", it.amount, "CNY", "0", "", "", empty, it.createdAt)
+                },
+                cashEntries = transactions.map {
+                    LedgerCashEntryFactDto("entry:${it.id}", it.id, it.id, "1", null, "", "", "",
+                        JsonArray(emptyList()), JsonArray(emptyList()), null)
+                },
+                cashEntryMembers = transactions.map {
+                    LedgerCashEntryMemberFactDto(it.id, "entry:${it.id}", empty, JsonArray(emptyList()))
+                },
+                cashInvestmentFundingRelations = transactions.mapIndexed { index, row ->
+                    LedgerInvestmentFundingFactDto(row.id, row.id, row.id, "cash_to_investment", "accepted", "fixture",
+                        empty, "active", "system", row.createdAt, "user", row.createdAt, "",
+                        LedgerFundingEventFactDto((1000 + index).toString(), "USD", null, "2.34"))
+                })
+            return LocalCashLedgerQuery.cacheDefaultFirstPage(base.copy(facts = facts), month, input()) { _, _ -> }
+        }
+        val complete = first(128)
+        assertTrue(complete.page.items.isEmpty())
+        assertEquals((1000..1127).map(Int::toString).toSet(), complete.missingAccountIds)
+        assertNull(complete.afterAccountCreation("1127", 9007199254740994L))
+        assertNotNull(complete.afterAccountCreation("1128", 9007199254740994L))
+        val overflow = first(129)
+        assertNull(overflow.missingAccountIds)
+        assertNull(overflow.afterAccountCreation("1128", 9007199254740994L))
+        assertNull(overflow.afterAccountCreation("2000", 9007199254740994L))
+    }
+
     @Test fun currentMembersUseEachOriginalRevisionAndConfirmationState() {
         val base = snapshot()
         val source = base.facts.cashTransactions.first()
