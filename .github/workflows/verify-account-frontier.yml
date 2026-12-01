@@ -39,7 +39,7 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - name: Stage the pinned product with observation-only markers
+      - name: Stage the pinned product with portable observation markers
         run: |
           evidence="$RUNNER_TEMP/account-frontier"
           tree="$RUNNER_TEMP/account-product"

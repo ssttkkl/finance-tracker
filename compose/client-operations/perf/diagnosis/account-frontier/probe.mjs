@@ -50,6 +50,7 @@ export function sampleProcess(pid) {
     const timer=setInterval(sample,50);
     return ()=>clearInterval(timer);
 }
+globalThis.ftAccountFrontier={ start(){}, mark(){} };
 if (enabled) {
     let scenario=null, iteration=null;
     function record(phase,extra={}) {
