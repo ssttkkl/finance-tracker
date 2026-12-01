@@ -1,0 +1,94 @@
+name: Daily category directory paired verification
+
+on:
+  push:
+    branches: [perf-calibration/category-directory-daily-pair]
+
+permissions:
+  contents: read
+
+jobs:
+  category-pair:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: daily_category_pair_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ft_performance -d daily_category_pair_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/daily_category_pair_test
+      FT_DAILY_CATEGORY_BASE: cb3ef4523eb9f93839062369eec628ab62f3bbc9
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Verify environment
+        run: |
+          test "$(uname -m)" = x86_64
+          test -x /usr/bin/time
+          test "$(psql -XqAt --dbname "$FT_TEST_POSTGRES_URL" -c 'SHOW server_version_num')" = 180006
+          node --test compose/client-operations/perf/category-directory-proof.test.mjs
+      - name: Build the two actual npm packages
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/category-base"
+          report="$RUNNER_TEMP/daily-category-pair"
+          mkdir -p "$report" "$RUNNER_TEMP/install-base" "$RUNNER_TEMP/install-candidate"
+          git worktree add --detach "$base" "$FT_DAILY_CATEGORY_BASE"
+          (
+            cd "$base/compose"
+            ./gradlew :cli:stageNpm --no-configuration-cache
+          ) > "$report/build-base.log" 2>&1
+          (
+            cd compose
+            ./gradlew :backend:installDist :cli:stageNpm --no-configuration-cache
+            ./gradlew --stop
+          ) > "$report/build-candidate.log" 2>&1
+          npm pack --pack-destination "$RUNNER_TEMP/install-base" "$base/compose/cli/build/npm"
+          npm pack --pack-destination "$RUNNER_TEMP/install-candidate" ./compose/cli/build/npm
+          for arm in base candidate; do
+            npm install --prefix "$RUNNER_TEMP/install-$arm" --ignore-scripts --engine-strict --no-audit --no-fund \
+              "$RUNNER_TEMP/install-$arm"/finance-tracker-cli-*.tgz
+          done
+          {
+            git rev-parse HEAD HEAD^ HEAD:compose/cli
+            git -C "$base" rev-parse HEAD HEAD:compose/cli
+            sha256sum "$RUNNER_TEMP"/install-*/*.tgz
+            cat /etc/os-release
+            lscpu
+            node --version
+            java -version
+          } > "$report/environment.txt" 2>&1
+      - name: Pair the real installed CLI measurements
+        run: |
+          node compose/client-operations/perf/diagnosis/category-directory-pair.mjs \
+            "$RUNNER_TEMP/install-base/node_modules/.bin/ft" "$RUNNER_TEMP/install-candidate/node_modules/.bin/ft" \
+            "$GITHUB_WORKSPACE/compose/backend/build/install/backend/bin/backend" "$RUNNER_TEMP/daily-category-pair"
+      - name: Preserve original samples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-category-pair-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/daily-category-pair
+          if-no-files-found: error
+          retention-days: 30
