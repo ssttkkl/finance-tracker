@@ -673,9 +673,10 @@ export function openStore(origin, createKey) {
             },
             readLedgerSection(slot, manifest, name) { return snapshotStore().readLedgerSection(slot, manifest, name); },
             readLedgerManifest(slot) { return snapshotStore().readLedgerManifest(slot); },
-            writeLedgerSnapshot(slot, meta, cursor, proof, preparation) {
-                snapshotStore().writeLedgerSnapshot(slot, meta, cursor, proof, preparation);
+            writeLedgerSnapshot(slot, meta, cursor, proof, preparation, categories) {
+                snapshotStore().writeLedgerSnapshot(slot, meta, cursor, proof, preparation, categories);
             },
+            readCategoryDirectorySidecar(slot, manifest) { return snapshotStore().readCategoryDirectorySidecar(slot, manifest); },
             readImportPreparationSidecar(slot, manifest) { return snapshotStore().readImportPreparationSidecar(slot, manifest); },
             readAccountDirectorySidecar(slot, manifest) { return snapshotStore().readAccountDirectorySidecar(slot, manifest); },
             verifyLedgerSnapshot(slot, manifest) { snapshotStore().verifyLedgerSnapshot(slot, manifest); },
