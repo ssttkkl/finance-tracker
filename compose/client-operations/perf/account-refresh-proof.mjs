@@ -46,6 +46,21 @@ export function readAccountPatch(body, request) {
     return { position, accountHash: accountHash(value), accountIdHash: evidenceDigest(value.id), rules: rules_version };
 }
 
+export function requireAccountPatch(requests, workspace, accountId) {
+    const ledgerReads = requests.filter(row => ['snapshotPage', 'snapshot', 'changes'].includes(row.route));
+    assert.equal(ledgerReads.length, 1, 'Expected one changes request and zero full snapshots');
+    const [change] = ledgerReads;
+    assert.equal(change.route, 'changes');
+    assert.equal(change.status, 200);
+    assert.equal(change.change.workspaceHash, evidenceDigest(workspace));
+    assert.equal(change.change.base, '2');
+    assert.equal(change.change.target, '3');
+    assert.match(change.change.epochHash, /^[0-9a-f]{64}$/);
+    assert.match(change.responseSha256, /^[0-9a-f]{64}$/);
+    assert.equal(change.accountPatch.accountIdHash, evidenceDigest(accountId));
+    return change;
+}
+
 export function proveAccountRefresh(requests, workspace, before, after, accountId) {
     assert.equal(before.seq, '2');
     assert.equal(after.seq, '3');
@@ -53,17 +68,9 @@ export function proveAccountRefresh(requests, workspace, before, after, accountI
     assert.equal(before.rules, after.rules);
     assert.equal(before.category, after.category);
     assert.equal(before.otherSections, after.otherSections);
-    const ledgerReads = requests.filter(row => ['snapshotPage', 'snapshot', 'changes'].includes(row.route));
-    assert.equal(ledgerReads.length, 1, 'Expected one changes request and zero full snapshots');
-    const [change] = ledgerReads;
-    assert.equal(change.route, 'changes');
-    assert.equal(change.status, 200);
-    assert.deepEqual(change.change, {
-        workspaceHash: evidenceDigest(workspace), base: before.seq, target: after.seq, epochHash: before.epochHash,
-    });
-    assert.match(change.responseSha256, /^[0-9a-f]{64}$/);
+    const change = requireAccountPatch(requests, workspace, accountId);
+    assert.equal(change.change.epochHash, before.epochHash);
     assert.equal(change.accountPatch.rules, after.rules);
-    assert.equal(change.accountPatch.accountIdHash, evidenceDigest(accountId));
     const position = change.accountPatch.position;
     assert.equal(accountHash(after.accounts[position]), change.accountPatch.accountHash);
     assert.ok(before.accounts.every(account => account.id !== accountId), 'Marker account already in v2');

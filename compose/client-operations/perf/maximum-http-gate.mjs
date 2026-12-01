@@ -175,11 +175,12 @@ function requireCheckpointEvidence(details, replayDetails) {
             (row.windowCount>0 ? row.afterCount===0 && row.waitMs===0
                 : row.afterCount>0 && Number.isFinite(row.waitMs) && row.waitMs>0)))
         faults.push('Missing same-process replay fence or worker poll evidence');
-    const pages = details => (details?.requestReports ?? []).filter(row => row.flow === 'cold-snapshot')
-        .flatMap(report => report.requests.filter(row => row.route === 'snapshotPage'));
-    const a = pages(details);
-    const b = pages(replayDetails);
-    if (!a.length || a.length !== b.length || !a.every((page, index) =>
+    const cold = details => (details?.requestReports ?? []).filter(row => row.flow === 'cold-snapshot');
+    const realCold = cold(details);
+    const replayCold = cold(replayDetails);
+    const a = realCold[0]?.requests.filter(row => row.route === 'snapshotPage') ?? [];
+    const b = replayCold[0]?.requests.filter(row => row.route === 'snapshotPage') ?? [];
+    if (realCold.length !== 1 || replayCold.length !== 1 || !a.length || a.length !== b.length || !a.every((page, index) =>
         sha256.test(page.responseSha256 ?? '') && replayKey(page) === replayKey(b[index])))
         faults.push('cold-snapshot: mismatched ordered decoded page identity');
     if (!matchingAccountRefresh(details, replayDetails, real?.identity))

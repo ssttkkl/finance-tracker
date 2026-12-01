@@ -21,7 +21,7 @@ import { ordinaryLedgerCsv } from './cli-fixture.mjs';
 import { readEvents } from './gate.mjs';
 import { joinClientRequestClocks, openSerialRssWindows } from './request-observation.mjs';
 import { collectRunnerFacts } from './large-telemetry.mjs';
-import { evidenceDigest, proveAccountRefresh } from './account-refresh-proof.mjs';
+import { evidenceDigest, proveAccountRefresh, requireAccountPatch } from './account-refresh-proof.mjs';
 import { ledgerReplayCheckpoints, markerReceiptStatement } from './ledger-replay-checkpoints.mjs';
 
 const perfDirectory = dirname(fileURLToPath(import.meta.url));
@@ -679,6 +679,18 @@ async function main() {
         const refreshObservationStart = observed.length;
         const beforeRefreshPolls = useCheckpoint ? checkpoints.startPollCount() : null;
         const refresh = await run(listArgs, { state: readState, flow: 'refreshed-snapshot' });
+        const snapshotDownloads = snapshots(refreshObservationStart);
+        assert.equal(requestReports.length, refreshStart + 1);
+        const report = requestReports[refreshStart];
+        assert.equal(report.flow, 'refreshed-snapshot');
+        assert.deepEqual(report.errors, []);
+        // The historical fixture uses the unpaged snapshot transport. The current single-account fixture negotiates changes.
+        if (legacySnapshot) {
+            assert.equal(snapshotDownloads, 1);
+            assert.ok(report.requests.every(row => row.route !== 'changes'));
+        } else {
+            requireAccountPatch(report.requests, readWorkspace, appMarker.accountId);
+        }
         if (useCheckpoint) await checkpoints.recordPolls('v3',beforeRefreshPolls,worker);
         assert.deepEqual(readCashList(refresh.value, readWorkspace, '3', false), expectedPage);
         assert.notEqual(refresh.value.synced_at, first.value.synced_at);
@@ -686,10 +698,6 @@ async function main() {
             ? checkpoints.checkpoint.v3 : {seq:'3'}, 'target');
         let refreshProof;
         if (checkpoints) {
-            assert.equal(requestReports.length, refreshStart + 1);
-            const report = requestReports[refreshStart];
-            assert.equal(report.flow, 'refreshed-snapshot');
-            assert.deepEqual(report.errors, []);
             const cursor = JSON.parse(Buffer.from(refresh.value.page.next_cursor, 'base64url').toString('utf8'));
             assert.equal(cursor.workspace, readWorkspace);
             assert.equal(cursor.ledger_seq, '3');
@@ -705,10 +713,9 @@ async function main() {
         const refreshed = accountList.value.accounts.find(account => account.id === appMarker.accountId);
         assert.equal(refreshed?.name, marker);
         assert.deepEqual(refreshed.currencies, ['CNY']);
-        assert.equal(snapshots(refreshObservationStart), checkpoints ? 0 : 1);
         assert.equal(writeRequests(batch).length, 1);
         await record('large.cash-refresh', refresh, {
-            ledgerSeq: '3', snapshotDownloads: checkpoints ? 0 : 1, rows: expectedPage.length, newAccount: refreshed.id,
+            ledgerSeq: '3', snapshotDownloads, rows: expectedPage.length, newAccount: refreshed.id,
         });
         if (useCheckpoint) await switchReplayDatabase(undefined);
         else if (checkpoints) checkpoints.materialize(

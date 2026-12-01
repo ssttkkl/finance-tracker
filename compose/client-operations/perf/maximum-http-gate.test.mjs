@@ -130,6 +130,11 @@ test('committed checkpoint replays require ordered exact decoded health and keep
     assert.equal(initial.ok,false);
     assert.ok(initial.errors.some(error=>error.includes('peakServiceBytes 678723584 exceeds 536870912')));
     assert.ok(!initial.errors.some(error=>error.includes('mismatched ordered decoded page identity')));
+    for (const details of [real, replay]) {
+        details.requestReports.push({ flow: 'cold-snapshot', label: 'extra-cold-command', started: 0, errors: [], requests: [] });
+        assert.ok(exact().errors.includes('cold-snapshot: mismatched ordered decoded page identity'));
+        details.requestReports.pop();
+    }
     assert.ok(!initial.errors.includes('Missing same-process replay fence or worker poll evidence'));
     replay.ledgerReplay.polls[1].afterCount = 0;
     assert.ok(exact().errors.includes('Missing same-process replay fence or worker poll evidence'));
