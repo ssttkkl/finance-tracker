@@ -45,7 +45,7 @@ jobs:
           candidate="$RUNNER_TEMP/preparation-candidate"
           mkdir -p "$evidence/"{npm,installed}
           git worktree add --detach "$base" a59a74e5b31b5f74212a3fe5bfeb88dd81053e76
-          git worktree add --detach "$candidate" 131b0ad4f3e2b53fa56e273f6855e4ea8f1fb8fe
+          git worktree add --detach "$candidate" 029cd9095f4b4068a22200fa1b1b811769abc6c7
           { uname -sm; node --version; java -version 2>&1; lscpu; } > "$evidence/runtime.txt"
           git -C "$base" rev-parse HEAD > "$evidence/base.txt"
           git -C "$candidate" rev-parse HEAD > "$evidence/candidate.txt"
@@ -75,6 +75,29 @@ jobs:
             (cd "$tree" && node "$bench/operations-benchmarks.mjs") > "$FT_PERF_ARTIFACTS/driver.log" 2>&1
             jq -s -e 'length==35 and all(.[];.asserted and .id=="import.batches") and ([.[]|select(.warmup)]|length)==5' "$FT_PERF_EVENTS"
           done
+      - name: Measure preparation boundaries and first authority publication separately
+        run: |
+          evidence="$RUNNER_TEMP/preparation-facts"
+          probe="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/ordinary-batches-frontier"
+          for variant in base candidate; do
+            tree="$RUNNER_TEMP/preparation-$variant"
+            bench="$tree/compose/client-operations/perf/build/benchmark"
+            python3 "$probe/publication.py" "$bench"
+            cp "$probe/probe.mjs" "$bench/batches-probe.mjs"
+            printf "\nimport './batches-probe.mjs';\n" >> "$bench/operations-benchmarks.mjs"
+            for file in "$bench"/*.mjs; do node --check "$file"; done
+            db="ft_preparation_probe_${variant}_test"
+            psql "$FT_PERF_PG_ADMIN_URL" -Xq -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db"
+            export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/$db"
+            export FT_PERF_SELECT=import.batches
+            export FT_PERF_ARTIFACTS="$evidence/probe-$variant"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            export FT_BATCHES_SCALARS="$FT_PERF_ARTIFACTS/phase-scalars.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            (cd "$tree" && node "$bench/operations-benchmarks.mjs") > "$FT_PERF_ARTIFACTS/driver.log" 2>&1
+            jq -s -e 'length==35 and all(.[];.asserted and .id=="import.batches") and ([.[]|select(.warmup)]|length)==5' "$FT_PERF_EVENTS"
+            jq -s -e '([.[]|.pid]|unique|length)==1 and ([.[]|select(.phase=="cancel_return")]|length)==35' "$FT_BATCHES_SCALARS"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -86,6 +109,7 @@ jobs:
             ${{ runner.temp }}/preparation-facts/*.sha256
             ${{ runner.temp }}/preparation-facts/*/driver.log
             ${{ runner.temp }}/preparation-facts/*/measurements.jsonl
+            ${{ runner.temp }}/preparation-facts/*/phase-scalars.jsonl
             ${{ runner.temp }}/preparation-facts/*/modules.sha256
             ${{ runner.temp }}/preparation-facts/*/ordinary-shared-fixture.json
             ${{ runner.temp }}/preparation-facts/*/regular-client-processes.jsonl
