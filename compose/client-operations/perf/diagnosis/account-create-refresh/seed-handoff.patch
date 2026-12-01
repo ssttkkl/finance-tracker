@@ -1,0 +1,34 @@
+--- a/compose/client-operations/perf/large-bench.mjs
++++ b/compose/client-operations/perf/large-bench.mjs
+@@ -264,7 +264,10 @@
+         }
+         proxy = openProxy(await readFile(certPath), await readFile(keyPath), backendPort, observed, () => requestFlow,
+             payloadShapes && (shape => payloadShapes.push(shape)));
+-        const proxyPort = await listen(proxy, isolated && checkpoints ? checkpoints.checkpoint.port : 0);
++        const accountRefreshHandoff = process.env.FT_ACCOUNT_REFRESH_HANDOFF;
++        const requestedPort = accountRefreshHandoff ? Number(process.env.FT_ACCOUNT_REFRESH_PORT) : 0;
++        if (accountRefreshHandoff) assert.ok(Number.isSafeInteger(requestedPort) && requestedPort > 0 && !isolated);
++        const proxyPort = await listen(proxy, isolated && checkpoints ? checkpoints.checkpoint.port : requestedPort);
+         const primaryState = join(work, 'state-primary');
+         const coldState = join(work, 'state-cold');
+         const liveMemoryFlows = new Set((process.env.FT_PERF_LIVE_MEMORY_FLOWS ?? '').split(',').filter(Boolean));
+@@ -640,6 +643,19 @@
+             ? checkpoints.checkpoint.v2 : {seq:'2'});
+         assert.equal(snapshots(firstStart), 1);
+         await record('large.cash-first', first, { ledgerSeq: '2', snapshotDownloads: 1, rows: expectedPage.length });
++        if (accountRefreshHandoff) {
++            assert.equal(first.value.ledger_seq, '2');
++            assert.equal(writeRequests(batch).length, 1);
++            await mkdir(accountRefreshHandoff, { recursive: true, mode: 0o700 });
++            await cp(join(readState,'client.sqlite'),join(accountRefreshHandoff,'client.sqlite'));
++            await cp(certPath,join(accountRefreshHandoff,'loopback-cert.pem'));
++            await cp(keyPath,join(accountRefreshHandoff,'loopback-key.pem'));
++            await writeFile(join(accountRefreshHandoff,'seed.json'),
++                JSON.stringify({ workspace: readWorkspace, port: proxyPort }), { mode: 0o600 });
++            checks.diagnosticAccountRefreshSeedCompleted = true;
++            return;
++        }
++
+
+         const onlineStart = observed.length;
+         const online = await run(listArgs, { state: readState, flow: 'revalidated' });
