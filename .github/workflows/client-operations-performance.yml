@@ -9,7 +9,7 @@ on:
         default: both
         options: [ordinary, maximum, both]
   push:
-    branches: [perf-calibration/async-import-cgroup, perf-calibration/daily-cli-installed]
+    branches: [perf-calibration/async-import-cgroup, perf-calibration/daily-cli-installed, 'perf-calibration/daily-cli-repair/**']
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, edited, ready_for_review]
@@ -26,7 +26,7 @@ env:
 
 jobs:
   plan:
-    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/perf-calibration/daily-cli-installed'
+    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/perf-calibration/daily-cli-installed' && !startsWith(github.ref, 'refs/heads/perf-calibration/daily-cli-repair/')
     name: Select performance repetitions
     runs-on: ubuntu-26.04
     outputs:
@@ -46,7 +46,7 @@ jobs:
           fi
 
   ordinary:
-    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/perf-calibration/daily-cli-installed' && inputs.diagnostic != 'maximum'
+    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/perf-calibration/daily-cli-installed' && !startsWith(github.ref, 'refs/heads/perf-calibration/daily-cli-repair/') && inputs.diagnostic != 'maximum'
     name: Ordinary operations (${{ matrix.lane }} / ${{ matrix.replica }})
     needs: plan
     strategy:
@@ -110,7 +110,7 @@ jobs:
           retention-days: 30
 
   maximum:
-    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/perf-calibration/daily-cli-installed' && inputs.diagnostic != 'ordinary'
+    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/perf-calibration/daily-cli-installed' && !startsWith(github.ref, 'refs/heads/perf-calibration/daily-cli-repair/') && inputs.diagnostic != 'ordinary'
     name: Maximum cash import (${{ matrix.replica }})
     needs: plan
     strategy:
@@ -176,7 +176,7 @@ jobs:
 
   daily-plan:
     name: Validate the daily CLI inventory
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/perf-calibration/daily-cli-installed'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/perf-calibration/daily-cli-installed' || startsWith(github.ref, 'refs/heads/perf-calibration/daily-cli-repair/')
     runs-on: ubuntu-26.04
     outputs:
       lanes: ${{ steps.inventory.outputs.lanes }}
@@ -194,7 +194,12 @@ jobs:
       - id: inventory
         run: |
           node compose/client-operations/perf/run-daily-cli.mjs --validate
-          printf 'lanes=%s\n' "$(node compose/client-operations/perf/run-daily-cli.mjs --list-lanes)" >> "$GITHUB_OUTPUT"
+          lanes=$(node compose/client-operations/perf/run-daily-cli.mjs --list-lanes)
+          if [[ "$GITHUB_EVENT_NAME:$GITHUB_REF_NAME" == push:perf-calibration/daily-cli-repair/* ]]; then
+            repair=${GITHUB_REF_NAME##*/}
+            lanes=$(jq -ce --arg lane "$repair" '[.[] | select(. == $lane)] | select(length == 1)' <<<"$lanes")
+          fi
+          printf 'lanes=%s\n' "$lanes" >> "$GITHUB_OUTPUT"
 
   daily:
     name: Installed CLI (${{ matrix.lane }})
@@ -309,7 +314,7 @@ jobs:
 
   diagnostic:
     name: client-operations-performance-diagnostic
-    if: always() && github.event_name != 'pull_request' && github.ref != 'refs/heads/perf-calibration/daily-cli-installed'
+    if: always() && github.event_name != 'pull_request' && github.ref != 'refs/heads/perf-calibration/daily-cli-installed' && !startsWith(github.ref, 'refs/heads/perf-calibration/daily-cli-repair/')
     needs: [plan, ordinary, maximum]
     runs-on: ubuntu-26.04
     permissions: {}

@@ -804,22 +804,9 @@ async function runFixture() {
             mirrors: mirror.page.items.length, originalReceipt: true,
         }) + '\n');
     }
-    if (selected.has('import.batches')) {
-        const primary = await prepare(ordinaryImportSources().map(([filename, content]) => [`draft-${filename}`, content]));
-        const draftFile = ['saved-draft.csv', ordinaryImportSources()[0][1]];
-        const other = await prepare([draftFile]);
-        const args = ['import', 'batches', ...scope];
-        const reference = await run(args);
-        for (const batch of [primary, other]) {
-            const entry = reference.batches.find(item => item.batch_id === batch.batch_id);
-            assert.equal(String(entry?.revision), batch.revision);
-            assert.equal(entry?.file_count, batch.files.length);
-        }
-        scenarios['import.batches'] = { fixture: ledgerFixture, args, verify(value) { assert.deepEqual(value, reference); } };
-    }
     if (needsImport) {
         const batch = await prepare(ordinaryImportSources(), Boolean(reviewEvidence));
-        const fixture = fixtureHash.digest('hex');
+        const fixture = fixtureHash.copy().digest('hex');
         const plan = await review(batch, Boolean(reviewEvidence));
         assert.deepEqual(plan.file_results.map(file => file.recognized_row_count), [300, 350, 350]);
         assert.equal(plan.summary.create_posted, 985);
@@ -962,6 +949,19 @@ async function runFixture() {
                 assert.ok(refs.every(Boolean) && new Set(refs).size === 15);
             },
         };
+    }
+    if (selected.has('import.batches')) {
+        const primary = await prepare(ordinaryImportSources().map(([filename, content]) => [`draft-${filename}`, content]));
+        const draftFile = ['saved-draft.csv', ordinaryImportSources()[0][1]];
+        const other = await prepare([draftFile]);
+        const args = ['import', 'batches', ...scope];
+        const reference = await run(args);
+        for (const batch of [primary, other]) {
+            const entry = reference.batches.find(item => item.batch_id === batch.batch_id);
+            assert.equal(String(entry?.revision), batch.revision);
+            assert.equal(entry?.file_count, batch.files.length);
+        }
+        scenarios['import.batches'] = { fixture: ledgerFixture, args, verify(value) { assert.deepEqual(value, reference); } };
     }
     return { scenarios, verifyReviewedDisplay };
 }
