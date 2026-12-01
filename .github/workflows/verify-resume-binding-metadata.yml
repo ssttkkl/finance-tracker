@@ -40,7 +40,7 @@ jobs:
       - name: Prepare isolated service memory and databases
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends postgresql-client time
+          sudo apt-get install -y --no-install-recommends postgresql-client time qpdf
           psql "$FT_PERF_PG_ADMIN_URL" -Xq -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_resume_contract_test' -c 'CREATE DATABASE ft_resume_seed_test'
           test "$(psql "$FT_PERF_PG_ADMIN_URL" -XqAt -c 'SHOW server_version_num')" = 180006
           parent=$(sudo mktemp -d /sys/fs/cgroup/ft-resume-binding-XXXXXX)
@@ -57,7 +57,7 @@ jobs:
             tree="$RUNNER_TEMP/resume-binding-$arm"
             package="$RUNNER_TEMP/resume-binding-package-$arm"
             mkdir -p "$package"
-            if [[ "$arm" == base ]]; then sha=40eaefbdead624fef62e76c5097a77bafd26790b; else sha=a64ea18625b6c5e1382564156942f1f221b2ac40; fi
+            if [[ "$arm" == base ]]; then sha=40eaefbdead624fef62e76c5097a77bafd26790b; else sha=37261f861830e744e1a86b74bedad9208643dab7; fi
             git worktree add --detach "$tree" "$sha"
             git -C "$tree" rev-parse HEAD > "$evidence/$arm-head.txt"
             test -z "$(git -C "$tree" status --porcelain)"
@@ -82,11 +82,11 @@ jobs:
               results[suite.attrib['name']] = {k:int(suite.attrib[k]) for k in ('tests','skipped','failures','errors')}
               for test in suite.findall('testcase'):
                   assert test.find('failure') is None and test.find('error') is None
-                  for name in ('lateSourceMetadataKeeps','writtenBindingsCannot','cancellationBetweenBinding'):
+                  for name in ('lateSourceMetadataKeeps','writtenBindingsCannot','cancellationBetweenBinding','rolledBackBindingWritesInvalidate'):
                       if test.attrib['name'].startswith(name):
                           assert test.find('skipped') is None
                           checked.add(test.attrib['name'])
-          assert len(checked) == 6
+          assert len(checked) == 8
           pathlib.Path(sys.argv[2]).write_text(json.dumps({'suites':results,'specific':sorted(checked)},indent=2))
           PY
       - name: Freeze one original 3000-row request and compare cloned states in ABBA order
