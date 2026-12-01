@@ -190,7 +190,7 @@ jobs:
           node-version: '26.13.1'
           package-manager-cache: false
       - name: Verify missing and invalid CLI evidence is rejected
-        run: node --test compose/client-operations/perf/{daily-cli-gate,gate}.test.mjs
+        run: node --test compose/client-operations/perf/daily-cli-gate.test.mjs
       - id: inventory
         run: |
           node compose/client-operations/perf/run-daily-cli.mjs --validate

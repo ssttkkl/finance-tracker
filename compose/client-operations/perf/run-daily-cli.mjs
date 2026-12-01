@@ -79,7 +79,9 @@ if (ids.some(id => id !== 'help' && id !== 'version')) assert.ok(process.env.FT_
 
 const work = mkdtempSync(join(tmpdir(), 'ft-daily-cli-'));
 try {
-    const eventsFile = join(work, 'events.jsonl');
+    const artifact = process.env.FT_PERF_DAILY_EVENTS;
+    const eventsFile = artifact ? artifact + '.raw' : join(work, 'events.jsonl');
+    if (artifact) writeFileSync(eventsFile, '', { flag: 'wx' });
     const env = { ...process.env, FT_PERF_EVENTS: eventsFile, FT_PERF_WARMUPS: '5', FT_PERF_SAMPLES: '30',
         FT_PERF_ONLY: ids.map(id => installedReads.get(id)).join(',') };
     for (const key of ['FT_PERF_REVIEW_EVIDENCE', 'FT_PERF_DAILY_AMBIGUITY']) delete env[key];
@@ -104,8 +106,8 @@ try {
         const event = JSON.parse(line);
         return { ...event, id: scenarioByLegacyId.get(event.id) };
     });
-    if (process.env.FT_PERF_DAILY_EVENTS) {
-        writeFileSync(process.env.FT_PERF_DAILY_EVENTS, events.map(event => JSON.stringify(event)).join('\n') + '\n', { flag: 'wx' });
+    if (artifact) {
+        writeFileSync(artifact, events.map(event => JSON.stringify(event)).join('\n') + '\n', { flag: 'wx' });
     }
     const commandOk = child.status === 0;
     const result = diagnostic ? evaluate(catalog.filter(scenario => ids.includes(scenario.id)), events, commandOk)
