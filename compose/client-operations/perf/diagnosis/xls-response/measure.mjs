@@ -130,7 +130,7 @@ const frames = [...docs, invalid].map(doc => {
         assert.equal(result.status, 0, result.stderr?.toString());
         assert.equal(result.stdout.readInt32BE(0), result.stdout.length - 4);
         const response = JSON.parse(result.stdout.subarray(4));
-        if (doc === invalid) assert.equal(response.error, 'statement_unreadable');
+        if (doc === invalid) assert.equal(response.error, 'statement_source_unsupported');
         else assert.ok(response.document.rows.length > 0);
         return {bytes: result.stdout.length, sha256: digest(result.stdout)};
     });

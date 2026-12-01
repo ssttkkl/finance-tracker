@@ -75,7 +75,7 @@ jobs:
           python3 "$source/compose/client-operations/perf/fixtures/large-cash.py"             --output "$RUNNER_TEMP/document-fixture" --backend-install "$install"
           cp "$RUNNER_TEMP/document-fixture/manifest.json" "$RUNNER_TEMP/xls-response-evidence/manifest.json"
           node "$diagnostic/seed-session.mjs" "$install/bin/backend" "$DOCUMENT_TEST_URL" "$RUNNER_TEMP/document-private.json"             > "$RUNNER_TEMP/xls-response-evidence/seed.log" 2>&1
-      - name: Compare four uninstrumented cgroup arms and exact response bytes
+      - name: Compare four uninstrumented cgroup arms and exact framed response bytes
         run: |
           diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/xls-response"
           baseline="$RUNNER_TEMP/document-unmarked/compose"
