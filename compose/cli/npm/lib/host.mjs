@@ -1,9 +1,12 @@
+import { ledgerSnapshots } from './ledger-snapshot.mjs';
+import { isUtf8 } from 'node:buffer';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
-import { mkdirSync, lstatSync, fstatSync, closeSync, openSync, readSync, constants } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, lstatSync, fstatSync, closeSync, openSync, readSync, readFileSync, writeSync, fsyncSync, readdirSync, rmSync, constants } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export function serverOrigin(value) {
     try {
@@ -28,20 +31,146 @@ function networkFailure(error, signal) {
     return signal.aborted || networkCodes.has(error.cause?.code);
 }
 
-export async function request(origin, method, path, token, body, suppliedHeaders) {
+function parseImportEnvelope(text) {
+    return JSON.parse(text, (_, value, context) =>
+        typeof value === 'number' ? JSON.rawJSON(context.source) : value);
+}
+
+function afterJsonString(text, start) {
+    let index = start + 1;
+    while (index < text.length) {
+        const quote = text.indexOf('"', index);
+        if (quote < 0) break;
+        let backslashes = 0;
+        while (text[quote - 1 - backslashes] === '\\') backslashes++;
+        if (backslashes % 2 === 0) return quote + 1;
+        index = quote + 1;
+    }
+    return -1;
+}
+
+export function splitLargeImportRequest(text, field, threshold) {
+    if (text.length < threshold) return null;
+    const owner = text.indexOf(`"${field}":{`);
+    const requestKey = '"request":';
+    const property = owner < 0 ? -1 : text.indexOf(requestKey, owner);
+    if (property < 0) return null;
+    const start = property + requestKey.length;
+    if (text[start] !== '"') return null;
+    const end = afterJsonString(text, start);
+    if (end - start < threshold) return null;
+
+    const placeholder = 'ft-embedded-import-request';
+    const placeholderToken = JSON.stringify(placeholder);
+    if (text.includes(placeholderToken)) return null;
+    const head = text.slice(0, start);
+    const tail = text.slice(end);
+    const envelopeText = head + placeholderToken + tail;
+    try {
+        const envelope = parseImportEnvelope(envelopeText);
+        // Only lift the exact field from a canonical envelope. Keep unusual inputs with the original typed decoder.
+        if (envelope?.[field]?.request !== placeholder || JSON.stringify(envelope) !== envelopeText) return null;
+        const request = JSON.parse(text.slice(start, end));
+        return request.length < threshold ? null : { metadata: head + '""' + tail, request };
+    } catch (error) {
+        if (error instanceof SyntaxError) return null;
+        throw error;
+    }
+}
+
+class InvalidReadPage extends Error {}
+
+async function readPageBody(response, limit) {
+    const reader = response.body?.getReader();
+    if (!reader) throw new InvalidReadPage();
+    const encoding = response.headers.get('Content-Encoding')?.toLowerCase();
+    const length = response.headers.get('Content-Length');
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let body = '';
+    let bytes = 0;
+    try {
+        if (encoding && encoding !== 'gzip' && encoding !== 'identity') throw new InvalidReadPage();
+        if ((encoding === 'gzip' && length === null) ||
+            (length !== null && (!/^\d+$/.test(length) || !Number.isSafeInteger(Number(length)) || Number(length) > limit))) {
+            throw new InvalidReadPage();
+        }
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            bytes += value.byteLength;
+            if (bytes > limit) throw new InvalidReadPage();
+            try { body += decoder.decode(value, { stream: true }); }
+            catch (error) { throw new InvalidReadPage('Invalid UTF-8 in read page', { cause: error }); }
+        }
+        try { return body + decoder.decode(); }
+        catch (error) { throw new InvalidReadPage('Invalid UTF-8 in read page', { cause: error }); }
+    } catch (error) {
+        await reader.cancel().catch(() => {});
+        throw error;
+    } finally {
+        reader.releaseLock();
+    }
+}
+
+const reviewedWireBytes = new WeakMap();
+const reviewedWireOwner = Buffer.from('"command":{');
+const reviewedWireProperty = Buffer.from('"request":"');
+const reviewedWirePlaceholder = 'ft-embedded-import-request';
+
+export function bindReviewedWire(source, token, workspace, operationKey) {
+    const wire = reviewedWireBytes.get(source);
+    if (!wire || wire.scope !== undefined || !token || !workspace || !operationKey) {
+        throw new Error('Invalid reviewed import binding');
+    }
+    wire.scope = { token, workspace, operationKey };
+}
+
+export async function request(origin, method, path, token, body, suppliedHeaders, maxResponseBytes = 0) {
     const url = new URL(path, origin);
     if (url.origin !== origin) throw new Error('Invalid request origin');
     const headers = { Accept: 'application/json', ...suppliedHeaders };
     if (token !== null) headers.Authorization = `Bearer ${token}`;
-    const bulk = url.pathname === '/api/v1/ledger/snapshot' ||
-        url.pathname === '/api/v1/cash-import/write-set' || body instanceof FormData;
+    const bulk = url.pathname === '/api/v1/ledger/snapshot' || body instanceof FormData;
     const signal = AbortSignal.timeout(bulk ? 90000 : 8000);
     let response;
     try {
-        response = await fetch(url, { method, headers, body, redirect: 'manual', signal });
-        return { status: response.status, body: await response.text() };
+        const options = { method, headers, body, redirect: 'manual', signal };
+        const reviewed = reviewedWireBytes.get(body);
+        if (reviewed) {
+            const scope = reviewed.scope;
+            if (reviewed.origin !== origin || method !== 'POST' || url.pathname !== '/api/v1/cash-import/write-set' ||
+                !scope || scope.token !== token || scope.workspace !== url.searchParams.get('workspace_id') ||
+                scope.operationKey !== headers['Idempotency-Key'] || headers['Content-Encoding'] !== undefined) {
+                throw new Error('Invalid reviewed import request');
+            }
+            const wire = reviewed.bytes;
+            headers['Content-Length'] = String(wire.length);
+            let offset = 0;
+            options.body = new ReadableStream({
+                pull(controller) {
+                    if (offset === wire.length) {
+                        controller.close();
+                        return;
+                    }
+                    const end = Math.min(wire.length, offset + storageTextBlockUnits);
+                    controller.enqueue(wire.subarray(offset, end));
+                    offset = end;
+                },
+            });
+            options.duplex = 'half';
+        } else if (method === 'POST' && url.pathname === '/api/v1/cash-import/write-set' &&
+            typeof body === 'string' && body.length > storageTextBlockUnits) {
+            headers['Content-Length'] = String(Buffer.byteLength(body, 'utf8'));
+            options.body = streamUtf8(body);
+            options.duplex = 'half';
+        }
+        response = await fetch(url, options);
+        const readPages = response.headers.get('X-FT-Read-Pages');
+        const text = maxResponseBytes > 0 ? await readPageBody(response, maxResponseBytes) : await response.text();
+        return { status: response.status, body: text, readPages };
     } catch (error) {
         if (response && !response.ok) return { status: response.status, body: '' };
+        if (error instanceof InvalidReadPage) return { status: -2, body: '' };
         const diagnostic = error.cause?.code || error.name;
         if (networkFailure(error, signal)) return { status: 0, body: '', diagnostic };
         if (error instanceof TypeError && error.cause) return { status: -1, body: '', diagnostic };
@@ -123,21 +252,336 @@ function privateFile(root) {
     return filename;
 }
 
-function seal(key, aad, payload) {
+function seal(key, aad, payload, releaseCiphertext = null) {
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', key, nonce);
     cipher.setAAD(aad);
-    const value = Buffer.concat([cipher.update(payload), cipher.final()]);
-    return Buffer.concat([nonce, cipher.getAuthTag(), value]);
+    const value = cipher.update(payload);
+    try {
+        const tail = cipher.final();
+        return Buffer.concat([nonce, cipher.getAuthTag(), value, tail]);
+    } finally {
+        releaseCiphertext?.(value);
+    }
+}
+
+const storageTextBlockUnits = 64 * 1024;
+
+export function traceCashPhase(phase, count = null) {
+    const destination = process.env.FT_DIAGNOSTIC_CASH_PHASES;
+    if (!destination) return;
+    const timeMs = performance.now();
+    const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
+    const io = process.platform === 'linux' ? readFileSync('/proc/self/io', 'utf8') : '';
+    const physicalReadBytes = Number(/^read_bytes: ([0-9]+)$/m.exec(io)?.[1] ?? NaN);
+    appendFileSync(destination, JSON.stringify({ phase, timeMs, rss, heapUsed, external, arrayBuffers, count, physicalReadBytes }) + '\n');
+}
+
+function* stateTextChunks(payload) {
+    let start = 0;
+    while (start < payload.length) {
+        let end = Math.min(start + storageTextBlockUnits, payload.length);
+        const last = payload.charCodeAt(end - 1);
+        if (end < payload.length && last >= 0xd800 && last <= 0xdbff) end--;
+        yield payload.slice(start, end);
+        start = end;
+    }
+}
+
+function streamUtf8(text) {
+    const chunks = stateTextChunks(text);
+    return new ReadableStream({
+        pull(controller) {
+            const next = chunks.next();
+            if (next.done) controller.close();
+            else controller.enqueue(Buffer.from(next.value, 'utf8'));
+        },
+        cancel() { chunks.return(); },
+    });
+}
+
+function sealStateChunks(key, aad, bytes, chunks, releaseChunks = false) {
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', key, nonce);
+    cipher.setAAD(aad);
+    const encrypted = Buffer.allocUnsafe(28 + bytes);
+    nonce.copy(encrypted);
+    let written = 28;
+    for (const text of chunks) {
+        const ciphertext = cipher.update(text, 'utf8');
+        ciphertext.copy(encrypted, written);
+        written += ciphertext.length;
+        if (releaseChunks && ciphertext.length > 0 && ciphertext.byteOffset === 0 &&
+            ciphertext.buffer instanceof ArrayBuffer && ciphertext.byteLength === ciphertext.buffer.byteLength &&
+            typeof ciphertext.buffer.transfer === 'function') {
+            // The cipher output has been copied into the only buffer that will be bound to SQLite.
+            try { ciphertext.buffer.transfer(0); } catch { /* Keep normal garbage collection for this block. */ }
+        }
+    }
+    const tail = cipher.final();
+    tail.copy(encrypted, written);
+    written += tail.length;
+    if (written !== encrypted.length) throw new Error('Invalid encrypted state length');
+    cipher.getAuthTag().copy(encrypted, nonce.length);
+    return encrypted;
+}
+
+function openReviewedWire(plaintext, origin, maxRequestBytes) {
+    const owner = plaintext.indexOf(reviewedWireOwner);
+    const field = owner < 0 ? -1 : plaintext.indexOf(reviewedWireProperty, owner + reviewedWireOwner.length);
+    if (field < 0) return null;
+    const start = field + reviewedWireProperty.length;
+    let end = start;
+    let escapes = 0;
+    for (; end < plaintext.length; end++) {
+        const byte = plaintext[end];
+        if (byte === 0x22) break;
+        if (byte < 32) return null;
+        if (byte === 0x5c) {
+            if (++end === plaintext.length) return null;
+            const escaped = plaintext[end];
+            if (escaped !== 0x22 && escaped !== 0x5c) return null;
+            escapes++;
+        }
+    }
+    const bytes = end - start - escapes;
+    if (end === plaintext.length || bytes < 1024 * 1024 || bytes > maxRequestBytes || !isUtf8(plaintext)) return null;
+    const head = plaintext.toString('utf8', 0, start);
+    const tail = plaintext.toString('utf8', end);
+    const token = JSON.stringify(reviewedWirePlaceholder);
+    const check = head + reviewedWirePlaceholder + tail;
+    try {
+        const envelope = parseImportEnvelope(check);
+        if (envelope?.command?.request !== reviewedWirePlaceholder ||
+            check.indexOf(token) !== check.lastIndexOf(token) || JSON.stringify(envelope) !== check) return null;
+    } catch (error) {
+        if (error instanceof SyntaxError) return null;
+        throw error;
+    }
+    let offset = start;
+    for (let input = start; input < end; input++) {
+        if (plaintext[input] === 0x5c) input++;
+        plaintext[offset++] = plaintext[input];
+    }
+    const source = Object.freeze({});
+    reviewedWireBytes.set(source, { bytes: plaintext.subarray(start, offset), origin });
+    return { metadata: head + tail, source };
+}
+
+function sealStateText(key, aad, payload) {
+    if (payload.length <= storageTextBlockUnits) return seal(key, aad, Buffer.from(payload));
+    return sealStateChunks(key, aad, Buffer.byteLength(payload, 'utf8'), stateTextChunks(payload));
+}
+
+function* generatedStateText(createCursor) {
+    const next = createCursor();
+    for (let part = next(); part !== null; part = next()) {
+        if (typeof part !== 'string') throw new Error('Invalid encrypted state text');
+        yield* stateTextChunks(part);
+    }
+}
+
+function sealGeneratedState(key, aad, createCursor) {
+    let bytes = 0;
+    for (const part of generatedStateText(createCursor)) bytes += Buffer.byteLength(part, 'utf8');
+    return sealStateChunks(key, aad, bytes, generatedStateText(createCursor));
+}
+
+function escapedJsonStringBytes(text) {
+    let bytes = Buffer.byteLength(text, 'utf8');
+    for (let index = 0; index < text.length; index++) {
+        const code = text.charCodeAt(index);
+        if (code === 34 || code === 92 || code === 8 || code === 9 || code === 10 || code === 12 || code === 13) {
+            bytes++;
+        } else if (code < 32) {
+            bytes += 5;
+        } else if (code >= 0xd800 && code <= 0xdfff) {
+            const next = text.charCodeAt(index + 1);
+            if (code < 0xdc00 && next >= 0xdc00 && next <= 0xdfff) index++;
+            else bytes += 3;
+        }
+    }
+    return bytes;
+}
+
+function sealImportArchive(key, aad, metadata, result) {
+    const token = '"result":""';
+    const position = metadata.indexOf(token);
+    if (position < 0 || position !== metadata.lastIndexOf(token)) throw new Error('Invalid import archive metadata');
+    const boundary = position + token.length - 1;
+    // Match the UTF-8 replacement of isolated surrogates in the original state writer.
+    const text = result.toWellFormed();
+    function* chunks() {
+        yield metadata.slice(0, boundary);
+        for (const chunk of stateTextChunks(text)) yield JSON.stringify(chunk).slice(1, -1);
+        yield metadata.slice(boundary);
+    }
+    const bytes = Buffer.byteLength(metadata, 'utf8') + escapedJsonStringBytes(text);
+    return sealStateChunks(key, aad, bytes, chunks());
+}
+
+function sealFrozenImportBatch(key, aad, metadata, request, field) {
+    const reviewed = field === 'command';
+    const envelope = parseImportEnvelope(reviewed ? metadata.toWellFormed() : metadata);
+    const record = envelope?.[field];
+    if ((!reviewed && field !== 'submission') || record?.request !== '') throw new Error('Invalid frozen import metadata');
+    // The original Kotlin encoder passed isolated surrogates directly to the UTF-8 encoder for reviewed commands.
+    if (reviewed) request = request.toWellFormed();
+    const placeholder = '\u0000ft.import.request';
+    const token = JSON.stringify(placeholder);
+    record.request = placeholder;
+    const canonical = JSON.stringify(envelope);
+    const position = canonical.indexOf(token);
+    if (position < 0 || position !== canonical.lastIndexOf(token)) {
+        record.request = request;
+        return sealStateText(key, aad, JSON.stringify(envelope));
+    }
+    function* chunks() {
+        yield canonical.slice(0, position + 1);
+        for (const text of stateTextChunks(request)) yield JSON.stringify(text).slice(1, -1);
+        yield canonical.slice(position + token.length - 1);
+    }
+    const bytes = Buffer.byteLength(canonical, 'utf8') - token.length + 2 + escapedJsonStringBytes(request);
+    return sealStateChunks(key, aad, bytes, chunks(), !reviewed);
 }
 
 function open(key, aad, encrypted) {
-    const value = Buffer.from(encrypted);
+    const value = Buffer.from(encrypted.buffer, encrypted.byteOffset, encrypted.byteLength);
     if (value.length < 28) throw new Error('Unrecognized ciphertext');
     const decipher = createDecipheriv('aes-256-gcm', key, value.subarray(0, 12));
     decipher.setAAD(aad);
     decipher.setAuthTag(value.subarray(12, 28));
-    return Buffer.concat([decipher.update(value.subarray(28)), decipher.final()]);
+    const plaintext = decipher.update(value.subarray(28));
+    const tail = decipher.final();
+    return tail.length === 0 ? plaintext : Buffer.concat([plaintext, tail]);
+}
+
+function fileReviewBlocks(filename) {
+    const descriptor = openSync(filename, 'wx+', 0o600);
+    const index = new Map();
+    let offset = 0;
+    return {
+        write(block, parts, encode) {
+            if (index.has(block)) throw new Error('Cash review block must be UNIQUE');
+            const positions = [];
+            for (const [part, piece] of parts.entries()) {
+                const bytes = encode(piece, part, parts.length);
+                positions.push([offset, bytes.length]);
+                let written = 0;
+                while (written < bytes.length) {
+                    const count = writeSync(descriptor, bytes, written, bytes.length - written, offset + written);
+                    if (count === 0) throw new Error('Cash review block write did not progress');
+                    written += count;
+                }
+                offset += bytes.length;
+            }
+            fsyncSync(descriptor);
+            index.set(block, positions);
+        },
+        read(block) {
+            const positions = index.get(block) ?? [];
+            return positions.map(([offset, size], part) => {
+                const payload = Buffer.alloc(size);
+                let read = 0;
+                while (read < size) {
+                    const count = readSync(descriptor, payload, read, size - read, offset + read);
+                    if (count === 0) throw new Error('Cash review block is incomplete');
+                    read += count;
+                }
+                return { part, total: positions.length, payload };
+            });
+        },
+        close() { closeSync(descriptor); },
+    };
+}
+
+function processAlive(pid) {
+    if (!Number.isSafeInteger(pid) || pid < 1 || pid > 2147483647) return true;
+    try { process.kill(pid, 0); return true; }
+    catch (error) {
+        if (error.code === 'ESRCH') return false;
+        if (error.code === 'EPERM') return true;
+        throw error;
+    }
+}
+
+function importWorksets(server, root) {
+    const active = new Set();
+    let checkedOrphans = false;
+    return {
+        open(batch) {
+            if (!checkedOrphans) {
+                for (const entry of readdirSync(root, { withFileTypes: true })) {
+                    const owner = /^\.cash-review-(\d+)-[a-zA-Z0-9]{6}$/.exec(entry.name);
+                    if (entry.isDirectory() && owner && !processAlive(Number(owner[1])))
+                        rmSync(join(root, entry.name), { recursive: true, force: true });
+                }
+                checkedOrphans = true;
+            }
+            const generation = process.pid + '-' + randomBytes(16).toString('hex');
+            const directory = mkdtempSync(join(root, '.cash-review-' + process.pid + '-'));
+            let blocks;
+            try {
+                blocks = fileReviewBlocks(join(directory, 'blocks'));
+            } catch (error) {
+                rmSync(directory, { recursive: true, force: true });
+                throw error;
+            }
+            const key = randomBytes(32);
+            const associated = (block, part, total) =>
+                Buffer.from(JSON.stringify(['ft-cash-review-v1', server, batch, generation, block, part, total]));
+            function requireBlock(block) {
+                if (!active.has(workset)) throw new Error('Cash review workspace is closed');
+                if (!Number.isSafeInteger(block) || block < 0) throw new Error('Invalid cash review block');
+            }
+            const workset = {
+                write(block, text) {
+                    requireBlock(block);
+                    if (typeof text !== 'string') throw new Error('Invalid cash review block text');
+                    const parts = [...stateTextChunks(text)];
+                    if (parts.length === 0) parts.push('');
+                    blocks.write(block, parts, (piece, part, total) => {
+                        const bytes = Buffer.from(piece);
+                        try { return seal(key, associated(block, part, total), bytes); }
+                        finally { bytes.fill(0); }
+                    });
+                },
+                read(block) {
+                    requireBlock(block);
+                    const parts = blocks.read(block);
+                    if (parts.length === 0 || parts.some((row, part) => row.part !== part || row.total !== parts.length))
+                        throw new Error('Cash review block is missing or incomplete');
+                    return parts.map(({ part, payload }) => {
+                        const bytes = open(key, associated(block, part, parts.length), payload);
+                        try { return bytes.toString('utf8'); }
+                        finally { bytes.fill(0); }
+                    }).join('');
+                },
+                close() {
+                    if (!active.delete(workset)) return;
+                    key.fill(0);
+                    try { blocks.close(); }
+                    finally { rmSync(directory, { recursive: true, force: true }); }
+                },
+            };
+            active.add(workset);
+            return workset;
+        },
+        requireClosed() {
+            if (active.size !== 0) throw new Error('Open cash review workspace at checkpoint');
+        },
+        close() {
+            for (const workset of active) workset.close();
+        },
+    };
+}
+
+const cashPageBlockMax = 1024 * 1024 + 28;
+
+function updateStateCiphertextDigest(digest, wrapped, payload) {
+    const count = Buffer.allocUnsafe(4);
+    count.writeUInt32BE(payload.byteLength);
+    digest.update(count).update(wrapped).update(payload);
 }
 
 export function openStore(origin, createKey) {
@@ -146,6 +590,7 @@ export function openStore(origin, createKey) {
     let key;
     try {
         database.exec('PRAGMA busy_timeout = 10000; PRAGMA secure_delete = ON; BEGIN IMMEDIATE');
+        const worksets = importWorksets(origin, root);
         const version = database.prepare('PRAGMA user_version').get().user_version;
         if (version > 1) {
             database.close();
@@ -169,29 +614,211 @@ export function openStore(origin, createKey) {
             return { error: existing || createKey ? 'storage_key_unavailable' : 'authentication_required' };
         }
         const aad = (slot) => Buffer.from(`ft-client-v1\0${server}\0${slot}`);
+        const writeState = (slot, encode, fingerprint = false, columnDigest = null) => {
+            const dataKey = randomBytes(32);
+            const associated = aad(slot);
+            try {
+                const payload = encode(dataKey, associated);
+                const wrapped = seal(key, associated, dataKey);
+                const statement = database.prepare('INSERT OR REPLACE INTO client_state VALUES (?, ?, ?, ?)');
+                try {
+                    statement.run(server, slot, wrapped, payload);
+                } finally {
+                    // Finalization releases SQLite's private copy of the bound ciphertext.
+                    try { statement.close?.(); } catch { /* Preserve the write outcome and let the connection reclaim the statement. */ }
+                }
+                if (columnDigest) updateStateCiphertextDigest(columnDigest, wrapped, payload);
+                if (fingerprint) return createHash('sha256').update(payload).digest('hex');
+            } finally {
+                dataKey.fill(0);
+            }
+        };
+        function stateStamp(slot, boundedKey = false) {
+            if (boundedKey) {
+                const size = database.prepare(
+                    'SELECT length(wrapped_key) AS size FROM client_state WHERE server = ? AND slot = ?',
+                ).get(server, slot)?.size;
+                if (size === undefined) return null;
+                if (size !== 60) throw new Error('Invalid ledger manifest key size');
+            }
+            const item = database.prepare('SELECT wrapped_key FROM client_state WHERE server = ? AND slot = ?').get(server, slot);
+            return item ? Buffer.from(item.wrapped_key).toString('base64') : null;
+        }
+        const capturePreparationProof = (slot) => createHash('sha256')
+            .update('ft.capture-preparation-v1\0').update(aad(slot));
+        let snapshots;
+        const snapshotStore = () => snapshots ??= ledgerSnapshots({
+            database, server, key, aad, seal, open, generatedStateText, stateStamp, trace: traceCashPhase,
+        });
         return {
+            publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp) {
+                return snapshotStore().publishLedgerSections(slot, expected, meta, sections, expectedLegacyStamp);
+            },
+            readLedgerSection(slot, manifest, name) { return snapshotStore().readLedgerSection(slot, manifest, name); },
+            readLedgerManifest(slot) { return snapshotStore().readLedgerManifest(slot); },
+            writeLedgerSnapshot(slot, meta, cursor, proof, preparation, categories) {
+                snapshotStore().writeLedgerSnapshot(slot, meta, cursor, proof, preparation, categories);
+            },
+            readCategoryDirectorySidecar(slot, manifest) { return snapshotStore().readCategoryDirectorySidecar(slot, manifest); },
+            readImportPreparationSidecar(slot, manifest) { return snapshotStore().readImportPreparationSidecar(slot, manifest); },
+            readAccountDirectorySidecar(slot, manifest) { return snapshotStore().readAccountDirectorySidecar(slot, manifest); },
+            verifyLedgerSnapshot(slot, manifest) { snapshotStore().verifyLedgerSnapshot(slot, manifest); },
+            readLedgerSnapshot(slot, manifest) { return snapshotStore().readLedgerSnapshot(slot, manifest); },
+            openImportWorkset(batch) {
+                return worksets.open(batch);
+            },
+            releaseImportRead() { database.exec('COMMIT'); },
+            resumeImportWrite() { database.exec('BEGIN IMMEDIATE'); },
+            async resumeLedgerReadWaitingForLock() {
+                for (;;) {
+                    try {
+                        database.exec('BEGIN IMMEDIATE');
+                        return;
+                    } catch (error) {
+                        const code = error.errcode & 0xff;
+                        if (error.code !== 'ERR_SQLITE_ERROR' || (code !== 5 && code !== 6)) throw error;
+                        traceCashPhase('ledger_denial_lock_busy', code);
+                    }
+                    await delay(25);
+                }
+            },
             workspaceSlot(token, email, workspace) {
                 return createHmac('sha256', key).update(JSON.stringify([server, token, email, workspace])).digest('hex');
             },
-            read(slot) {
+            stateStamp,
+            stateFingerprint(slot) {
+                const item = database.prepare('SELECT payload FROM client_state WHERE server = ? AND slot = ?').get(server, slot);
+                return item ? createHash('sha256').update(item.payload).digest('hex') : null;
+            },
+            reviewCiphertextDigest(slots, label) {
+                const read = database.prepare('SELECT wrapped_key, payload FROM client_state WHERE server = ? AND slot = ?');
+                const digest = createHash('sha256').update('ft.review-display.v1\0');
+                let bytes = 0;
+                for (const slot of slots) {
+                    const row = read.get(server, slot);
+                    if (!row || row.wrapped_key.byteLength !== 60 || row.payload.byteLength < 28) {
+                        throw new Error('Invalid cash import review ciphertext');
+                    }
+                    digest.update(aad(slot));
+                    updateStateCiphertextDigest(digest, row.wrapped_key, row.payload);
+                    bytes += row.wrapped_key.byteLength + row.payload.byteLength;
+                }
+                traceCashPhase(label, bytes);
+                return digest.digest('hex');
+            },
+            beginReviewPublication() { database.exec('SAVEPOINT review_display_publication'); },
+            finishReviewPublication() { database.exec('RELEASE review_display_publication'); },
+            rollbackReviewPublication() {
+                database.exec('ROLLBACK TO review_display_publication; RELEASE review_display_publication');
+            },
+            readReviewedWire(slot, maxRequestBytes) {
+                return this.read(slot, null, true, maxRequestBytes);
+            },
+            read(slot, boundedLabel = null, identifyImportEnvelope = false, maxRequestBytes = 0) {
+                if (boundedLabel !== null) {
+                    const sizes = database.prepare(
+                        'SELECT length(payload) AS payload, length(wrapped_key) AS key FROM client_state WHERE server = ? AND slot = ?',
+                    ).get(server, slot);
+                    if (!sizes) return null;
+                    if (sizes.payload > cashPageBlockMax || sizes.key !== 60) throw new Error('Invalid cash page block size');
+                }
+                const ledger = process.env.FT_DIAGNOSTIC_CASH_PHASES && /^[0-9a-f]{64}$/.test(slot);
+                if (ledger) traceCashPhase('cache_blob_start');
                 const item = database.prepare('SELECT wrapped_key, payload FROM client_state WHERE server = ? AND slot = ?').get(server, slot);
                 if (!item) return null;
+                if (ledger) traceCashPhase('cache_blob_loaded', item.payload.length);
+                if (boundedLabel !== null) traceCashPhase(boundedLabel, item.payload.length);
                 const dataKey = open(key, aad(slot), item.wrapped_key);
                 try {
-                    return open(dataKey, aad(slot), item.payload).toString('utf8');
+                    const plaintext = open(dataKey, aad(slot), item.payload);
+                    if (ledger) traceCashPhase('cache_authenticated', item.payload.length);
+                    const content = (maxRequestBytes > 0 ? openReviewedWire(plaintext, origin, maxRequestBytes) : null)
+                        ?? { text: plaintext.toString('utf8') };
+                    if (ledger) traceCashPhase('cache_utf8');
+                    if (!identifyImportEnvelope) return content.text;
+                    traceCashPhase('reviewed_envelope_digest_start');
+                    const digest = createHash('sha256').update('ft.reviewed-import-envelope.v1\0').update(aad(slot));
+                    updateStateCiphertextDigest(digest, item.wrapped_key, item.payload);
+                    const identity = { ...content, stamp: Buffer.from(item.wrapped_key).toString('base64'), digest: digest.digest('hex') };
+                    traceCashPhase('reviewed_envelope_digest_end', item.payload.length);
+                    return identity;
                 } finally {
                     dataKey.fill(0);
                 }
             },
-            write(slot, payload) {
-                const dataKey = randomBytes(32);
+            writeCashFirstPage(slot, payload) {
+                if (Buffer.byteLength(payload) > cashPageBlockMax - 28) return;
+                writeState(slot, (key, aad) => sealStateText(key, aad, payload));
+            },
+            writeCashPositionPage(slot, payload) {
+                if (Buffer.byteLength(payload) > cashPageBlockMax - 28) return;
                 try {
-                    database.prepare('INSERT OR REPLACE INTO client_state VALUES (?, ?, ?, ?)').run(
-                        server, slot, seal(key, aad(slot), dataKey), seal(dataKey, aad(slot), Buffer.from(payload)),
-                    );
-                } finally {
-                    dataKey.fill(0);
+                    writeState(slot, (key, aad) => sealStateText(key, aad, payload));
+                } catch (error) {
+                    if ((error.errcode & 255) !== 13 || !database.isTransaction) throw error;
                 }
+            },
+            write(slot, payload, fingerprint = false) {
+                return writeState(slot, (key, aad) => sealStateText(key, aad, payload), fingerprint);
+            },
+            writeFusedCapture(slot, createCursor, ordinal, rules, summary) {
+                const prepare = typeof summary === 'string' && Buffer.byteLength(summary) <= 64 * 1024;
+                const proof = prepare ? capturePreparationProof(slot) : null;
+                writeState(slot, (dataKey, associated) => sealGeneratedState(dataKey, associated, createCursor), false, proof);
+                if (!proof) return;
+                const derived = JSON.stringify({ proof: proof.digest('hex'), summary, ordinal, rules });
+                if (Buffer.byteLength(derived) > 64 * 1024) return;
+                database.exec('SAVEPOINT cash_capture_preparation');
+                try {
+                    const side = slot + '.preparation';
+                    writeState(side, (dataKey, associated) => sealStateText(dataKey, associated, derived));
+                    database.exec('RELEASE cash_capture_preparation');
+                } catch (error) {
+                    if (!database.isTransaction) throw error;
+                    database.exec('ROLLBACK TO cash_capture_preparation; RELEASE cash_capture_preparation');
+                    if ((error.errcode & 255) !== 13) throw error;
+                }
+            },
+            readFusedPreparation(slot, ordinal, rules) {
+                const side = slot + '.preparation';
+                const derived = database.prepare(
+                    'SELECT wrapped_key, payload FROM client_state WHERE server = ? AND slot = ? ' +
+                    'AND length(wrapped_key) = 60 AND length(payload) BETWEEN 28 AND ?'
+                ).get(server, side, 64 * 1024 + 28);
+                if (!derived) return null;
+                let expected;
+                try {
+                    const associated = aad(side);
+                    const dataKey = open(key, associated, derived.wrapped_key);
+                    try {
+                        const text = open(dataKey, associated, derived.payload);
+                        try { expected = JSON.parse(text.toString('utf8')); }
+                        finally { text.fill(0); }
+                    } finally { dataKey.fill(0); }
+                } catch {
+                    return null;
+                }
+                if (expected?.ordinal !== ordinal || expected.rules !== rules ||
+                    typeof expected.summary !== 'string' || typeof expected.proof !== 'string') return null;
+                const row = database.prepare(
+                    'SELECT wrapped_key, payload FROM client_state WHERE server = ? AND slot = ? ' +
+                    'AND length(wrapped_key) = 60 AND length(payload) >= 28'
+                ).get(server, slot);
+                if (!row) return null;
+                const digest = capturePreparationProof(slot);
+                updateStateCiphertextDigest(digest, row.wrapped_key, row.payload);
+                if (row.payload.byteOffset === 0 && row.payload.byteLength === row.payload.buffer.byteLength)
+                    row.payload.buffer.transfer(0);
+                return digest.digest('hex') === expected.proof ? expected.summary : null;
+            },
+            writeGeneratedState(slot, createCursor) {
+                writeState(slot, (key, aad) => sealGeneratedState(key, aad, createCursor));
+            },
+            writeImportArchive(slot, metadata, result) {
+                return writeState(slot, (key, aad) => sealImportArchive(key, aad, metadata, result), true);
+            },
+            writeFrozenImportBatch(slot, metadata, request, field = 'submission') {
+                writeState(slot, (key, aad) => sealFrozenImportBatch(key, aad, metadata, request, field));
             },
             remove(slot) {
                 database.prepare('DELETE FROM client_state WHERE server = ? AND slot = ?').run(server, slot);
@@ -206,12 +833,18 @@ export function openStore(origin, createKey) {
             clear() {
                 database.prepare('DELETE FROM client_state WHERE server = ?').run(server);
             },
+            dataVersion() {
+                return database.prepare('PRAGMA data_version').get().data_version;
+            },
             checkpoint() {
+                worksets.requireClosed();
                 database.exec('COMMIT; BEGIN IMMEDIATE');
             },
             close(commit) {
                 try {
-                    database.exec(commit ? 'COMMIT' : 'ROLLBACK');
+                    if (!commit && database.isTransaction) database.exec('ROLLBACK');
+                    worksets.close();
+                    if (database.isTransaction) database.exec('COMMIT');
                 } finally {
                     key.fill(0);
                     database.close();

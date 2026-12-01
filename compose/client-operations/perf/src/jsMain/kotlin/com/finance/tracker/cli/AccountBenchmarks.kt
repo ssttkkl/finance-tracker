@@ -17,6 +17,8 @@ import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 private fun Suite.accountPorts(token: String): ClientAccountOperations =
@@ -32,23 +34,11 @@ private fun Suite.accountPorts(token: String): ClientAccountOperations =
     }, ::encodeComponent)
 
 internal suspend fun Suite.accountBenchmarks() {
-    val token = access.login(ownerEmail, password).accessToken
-    access.selectWorkspace(token, workspace)
-    val ports = accountPorts(token)
-    select(workspace)
-    val snapshot = withClient(origin) { it.ledger(workspace).ledger.snapshot }
-    check(snapshot.facts.accounts.size == 50 && count("rows") == 3000)
-    scenario("account.directory") {
-        val value = withClient(origin) { measure { it.accounts(workspace) } }
-        check(value.size == 50 && value.any { it.id.toString() == account })
+    if (snapshotSection) {
+        accountSnapshotBenchmarks()
+        return
     }
-    scenario("account.selection") {
-        val value = measure {
-            val fact = checkNotNull(cashAccountFact(snapshot.facts.accounts, account))
-            cashAccountSelection(fact, canWrite = true).also { check(isSelectableCashAccount(it)) }
-        }
-        check(value.accountId == account && value.currencies == listOf("CNY") && value.capabilities["can_update"] == true)
-    }
+    val ports = accountPorts(hostCall("accountAccess") as String)
     scenario("account.detail") {
         val value = withClient(origin) { measure { it.account(workspace, account) } }
         check(value.accountId == account && value.accountRevision > 0 && value.name == "Perf account 0")
@@ -61,10 +51,10 @@ internal suspend fun Suite.accountBenchmarks() {
     var savedReceipt: Pair<String, String>? = null
     suspend fun originalReceipt(): Pair<String, String> {
         savedReceipt?.let { return it }
-        val created = withCashWrites(origin) { it.createAccount(workspace, "Perf receipt account", CashAccountType.CASH, listOf("CNY")) }
-        val createdId = checkNotNull(created.receipt.account).accountId
-        host.removeAccount(workspace, createdId)
-        return (created.receipt.receiptId to created.operationId).also { savedReceipt = it }
+        val created = benchmarkJson.parseToJsonElement(hostCall("clientFixture", "prepare-account-receipt", workspace, "") as String).jsonObject
+        hostCall("removeAccount", workspace, created.getValue("accountId").jsonPrimitive.content)
+        return (created.getValue("receiptId").jsonPrimitive.content to created.getValue("operationId").jsonPrimitive.content)
+            .also { savedReceipt = it }
     }
     scenario("account.receipt") {
         val (receiptId, _) = originalReceipt()
@@ -87,7 +77,7 @@ internal suspend fun Suite.accountBenchmarks() {
         val created = checkNotNull(value.receipt.account)
         check(value.receipt.committed && created.name == name && created.currencies == listOf("CNY"))
         check(count("accounts") == 51)
-        host.removeAccount(workspace, created.accountId)
+        hostCall("removeAccount", workspace, created.accountId)
     }
     scenario("account.edit") {
         val before = ports.read(account)
@@ -122,7 +112,7 @@ internal suspend fun Suite.accountBenchmarks() {
     scenario("account.currencies-noop") {
         val (batchId, revision) = noOpBatch ?: run {
             val name = "account-noop.csv"
-            host.writeFixture(name, listOf(
+            hostCall("writeFixture", name, listOf(
                 "支付宝交易记录明细查询", "支付宝账户：[owner@example.test]", "共1笔记录",
                 "交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号",
                 "2025-08-01 00:00:00,日用百货,Perf Merchant,account,Perf synthetic,支出,20.00,支付宝余额,交易成功,1,merchant",
@@ -132,12 +122,42 @@ internal suspend fun Suite.accountBenchmarks() {
             (batch.batchId to batch.revision.toLong()).also { noOpBatch = it }
         }
         val existing = ports.read(account)
-        val version = host.ledgerRevision(workspace) as Int
+        val version = hostCall("ledgerRevision", workspace) as Int
         val mark = markRequests()
         val value = withImportAccounts(origin) {
             measure { it.ensureCurrencies(workspace, batchId, revision, account, existing.accountRevision, listOf(" cny ", "CNY")) }
         }
         check(value is CashAccountCurrenciesResult.Unchanged && value.account == existing && writeCount(mark) == 0)
-        check(host.ledgerRevision(workspace) == version && ports.read(account).accountRevision == existing.accountRevision)
+        val resultingVersion = hostCall("ledgerRevision", workspace) as Int
+        check(resultingVersion == version && ports.read(account).accountRevision == existing.accountRevision)
     }
+}
+
+private suspend fun Suite.accountSnapshotBenchmarks() {
+    val token = access.login(ownerEmail, password).accessToken
+    access.selectWorkspace(token, workspace)
+    select(workspace)
+    val snapshot = withClient(origin) { it.ledger(workspace).ledger.snapshot }
+    check(snapshot.facts.accounts.size == 50 && count("rows") == 3000)
+    hostCall("saveAccountAccess", token)
+    scenario("account.directory") {
+        val value = withClient(origin) { measure { it.accounts(workspace) } }
+        check(value.size == 50 && value.any { it.id.toString() == account })
+    }
+    scenario("account.selection") {
+        val value = measure {
+            val fact = checkNotNull(cashAccountFact(snapshot.facts.accounts, account))
+            cashAccountSelection(fact, canWrite = true).also { check(isSelectableCashAccount(it)) }
+        }
+        check(value.accountId == account && value.currencies == listOf("CNY") && value.capabilities["can_update"] == true)
+    }
+}
+
+internal suspend fun prepareAccountReceiptFixture(origin: String, workspace: String): String {
+    val created = withCashWrites(origin) { it.createAccount(workspace, "Perf receipt account", CashAccountType.CASH, listOf("CNY")) }
+    return buildJsonObject {
+        put("accountId", checkNotNull(created.receipt.account).accountId)
+        put("receiptId", created.receipt.receiptId)
+        put("operationId", created.operationId)
+    }.toString()
 }

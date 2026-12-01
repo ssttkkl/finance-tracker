@@ -8,8 +8,6 @@ import java.math.MathContext
 import java.math.BigInteger
 import java.math.RoundingMode
 import java.time.Instant
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
 import kotlinx.serialization.json.*
 
 internal class ManualCashBusinessFailure(message:String):RuntimeException(message)
@@ -46,10 +44,7 @@ private fun manualAmount(value:JsonElement?,name:String="value",original:Decoded
     if(value!=null && original?.stringRawSurrogates(value).orEmpty().isNotEmpty()) manualBusiness("$name must be decimal-compatible")
     return try {exactCashAmount(pythonString(value ?: JsonNull),name)} catch(failure:IllegalArgumentException) {manualBusiness(failure.message!!)}
 }
-internal fun manualInstantText(value:Instant):String {
-    val time=value.atOffset(ZoneOffset.UTC)
-    return DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss").format(time)+(if(time.nano/1000==0) "" else "."+(time.nano/1000).toString().padStart(6,'0'))+"+00:00"
-}
+internal fun manualInstantText(value: Instant): String = cashInstantWireText(value)
 
 internal class ManualCashRecordRepository(private val context:CashSqlContext) {
     private data class Account(val id:Long,val name:String,val type:String,val currencies:JsonElement)
@@ -247,7 +242,9 @@ class ManualCashService(private val database:Database,private val now:()->Instan
                 beforeReturn();reads.lockedContext(c,token,workspace,write=true)
                 return result
             }
-            if (command == null) writeRecord() else command.apply(c, database.sqlite, principal, kind, now) { writeRecord() }
+            if (command == null) writeRecord() else command.apply(c, database.sqlite, principal, kind, now) {
+                database.captureLedgerChanges(c, workspace) { writeRecord() }
+            }
         }
     }
 }

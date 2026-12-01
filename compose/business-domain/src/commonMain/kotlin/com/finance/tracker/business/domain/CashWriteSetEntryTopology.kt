@@ -10,8 +10,11 @@ internal data class CashWriteEntryTopology(val groups: List<CashWriteEntryGroup>
 private fun invalidWriteEntry(path: String): Nothing = throw CashPolicyError("entry_result_invalid", listOf(path))
 
 /** Affected business groups and old-entry dependencies only; stored identities, values and authorization remain caller-owned. */
-internal fun validateCashWriteSetEntryTopology(changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases()): List<LedgerCashEntryFactDto> {
-    val topology = prepareCashWriteSetEntryTopology(changes, facts, aliases)
+internal fun validateCashWriteSetEntryTopology(
+    changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases(),
+    financialValidation: CashWriteSetFinancialValidation? = null,
+): List<LedgerCashEntryFactDto> {
+    val topology = prepareCashWriteSetEntryTopology(changes, facts, aliases, financialValidation = financialValidation)
     val requested = changes.entries.mapIndexed { index, row ->
         val group = row.members.mapTo(linkedSetOf()) { aliases.transaction(it.transaction.reference) }
         val path = "entries[$index]"
@@ -34,8 +37,10 @@ internal fun validateCashWriteSetEntryTopology(changes: CashWriteSetDto, facts: 
 
 /** Shared selection for construction and validation; no stored identity or public value is chosen here. */
 internal fun prepareCashWriteSetEntryTopology(changes: CashWriteSetDto, facts: LedgerFactsDto,
-    aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases(), additionalParents: Set<CashWriteReferenceDto> = emptySet()): CashWriteEntryTopology {
-    val graph = buildCashWriteSetConfirmedGraph(changes, facts, aliases)
+    aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases(), additionalParents: Set<CashWriteReferenceDto> = emptySet(),
+    financialValidation: CashWriteSetFinancialValidation? = null,
+): CashWriteEntryTopology {
+    val graph = buildCashWriteSetConfirmedGraph(changes, facts, aliases, financialValidation)
     val normalized = graph.normalized
     val refs = facts.cashTransactions.associate { it.id to (ExistingCashWriteReferenceDto(it.id) as CashWriteReferenceDto) }.toMutableMap()
     for (row in normalized.transactions) refs[graph.parents.text(row.target.reference)] = aliases.transaction(row.target.reference)

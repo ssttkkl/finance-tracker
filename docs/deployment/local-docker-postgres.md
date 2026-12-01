@@ -116,14 +116,19 @@ docker compose exec -T db pg_dump -U "$FT_POSTGRES_USER" -d "$FT_POSTGRES_DB" -F
   > "$HOME/finance-tracker-backups/finance-$(date +%Y%m%d-%H%M%S).dump"
 ```
 
-恢复前停止写入，确认备份文件可读，再执行：
+在仓库根目录确认备份文件可读，停止所有连接该库的应用写入进程。恢复完成后，在重开服务前为每个工作区更换增量同步标识，清除备份内的历史变更标记。支持增量同步的 `ft` 下次联网时重新获取完整快照，即使恢复后的账本版本号与设备缓存相同也适用。
 
 ```bash
+set -e
 docker compose stop caddy web api
 docker compose exec -T db pg_restore -U "$FT_POSTGRES_USER" -d "$FT_POSTGRES_DB" \
-  --clean --if-exists < "$HOME/finance-tracker-backups/<备份文件>.dump"
+  --clean --if-exists --single-transaction --exit-on-error < "$HOME/finance-tracker-backups/<备份文件>.dump"
+docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U "$FT_POSTGRES_USER" -d "$FT_POSTGRES_DB" \
+  < scripts/invalidate-restored-ledger-changes.sql
 docker compose start api web caddy
 ```
+
+跨数据库结构版本恢复时，先将旧备份还原到新建的空数据库，再按服务支持的迁移流程升级并切换。旧备份的清理清单不包含新版新增的数据表和约束。
 
 数据库密码通过 `.env` 和容器环境传递，不要写进命令行或提交到 Git。
 
@@ -155,4 +160,4 @@ docker compose up -d --build
 3. 证书错误时重新安装根证书；`curl --cacert` 失败时检查地址、端口和系统时间。
 4. `curl -I --cacert certs/finance-tracker-local-ca.crt https://192.168.1.111:8443/` 的响应头应包含 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: require-corp`。
 5. 登录返回 CORS 或 origin 错误时，核对 `.env` 的 `FT_WEB_HOST`/`FT_WEB_PORT` 与浏览器地址是否完全一致（协议、主机、端口）。
-6. schema 版本不匹配时，后端会失败关闭；空库由后端建立当前基线（本次代码为 `20261104_54`），非空库只校验版本。不要删除表或手改版本号，先核对代码与数据库版本并恢复备份。
+6. schema 版本不匹配时，后端会失败关闭；空库由后端建立当前 PostgreSQL 基线。已有库先核对版本和备份，再按[后端升级说明](../../compose/backend/README.md#render-部署)迁移。

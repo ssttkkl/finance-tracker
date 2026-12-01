@@ -11,12 +11,13 @@ class LedgerDecimal private constructor(internal val digits: String, internal va
 
     companion object {
         private val pattern = Regex("^([+-]?)([0-9]*)(?:\\.([0-9]*))?(?:[eE]([+-]?[0-9]+))?$")
+        private val nonFinitePattern = Regex("[+-]?(?:s?nan[0-9]*|inf(?:inity)?)")
 
         fun parseRepresentationOrNull(value:String,onInvalid:(InputError)->Unit = {}):DecimalRepresentation? {
             fun invalid(reason:InputError):DecimalRepresentation? {onInvalid(reason);return null}
             val text = normalizeCharacters(value.trim { it.code in decimalWhitespace })
             val asciiLower=buildString {for(char in text) append(if(char in 'A'..'Z') char+32 else char)}
-            if(Regex("[+-]?(?:s?nan[0-9]*|inf(?:inity)?)").matches(asciiLower)) return invalid(InputError.FINITE)
+            if(nonFinitePattern.matches(asciiLower)) return invalid(InputError.FINITE)
             val match = pattern.matchEntire(text) ?: return invalid(InputError.DECIMAL_COMPATIBLE)
             val whole = match.groupValues[2]
             val fraction = match.groupValues[3]

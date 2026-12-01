@@ -15,6 +15,41 @@ class CommonPlatformXlsxOriginalTest {
         }
     }
 
+    @Test fun fusedWorkbookCaptureKeepsTheOriginalBytesFundingAndFailureOrder() {
+        val writer = Json { encodeDefaults = true }
+        val examples = Json.parseToJsonElement(PlatformXlsxOriginalVectors.json).jsonArray
+            .map { it.jsonObject }.filter { it.getValue("ok").jsonPrimitive.boolean }
+        for (example in examples) {
+            val bytes = kotlin.io.encoding.Base64.decode(example.getValue("content").jsonPrimitive.content)
+            val document = readLocalCashXlsxDocument(bytes, example.getValue("source").jsonPrimitive.content)
+            val fused = assertNotNull(streamPrepareCashStatement("fixture", "账单.xlsx", null, 5L, null, bytes, document))
+            val original = captureCashStatement("fixture", "账单.xlsx", null, 5L, null, bytes, normalizeLocalCashStatement(document))
+            val text = fused.pieces.joinToString("")
+            assertEquals(writer.encodeToString(original), text)
+            val verified = decodeStoredCashImportFile(text).toParsedImportFile()
+            assertEquals(buildLocalCashImportContextFiles(listOf(verified)).single(), fused.preparation.view.getOrThrow())
+            assertEquals(localCashFundingScan.groupsForPreparation(verified).map { it.copy(rowRefs = emptyList()) to it.rowRefs.size },
+                fused.preparation.funding.getOrThrow())
+
+            if (document.sourceType == "alipay" && document.rows.isNotEmpty()) {
+                val last = document.rows.last()
+                val invalid = document.copy(rows = document.rows + last.copy(payload = last.payload.orEmpty() - "交易订单号"))
+                val expected = assertFailsWith<StatementDocumentFailure> { normalizeLocalCashStatement(invalid) }
+                val failed = assertFailsWith<StatementDocumentFailure> {
+                    streamPrepareCashStatement("fixture", "账单.xlsx", null, 5L, null, bytes, invalid)
+                }
+                assertEquals(expected.code, failed.code)
+                val first = document.rows.first()
+                val wide = first.copy(payload = first.payload.orEmpty() + ("备注" to "宽".repeat(70_000)))
+                val wideThenInvalid = invalid.copy(rows = listOf(wide) + invalid.rows.drop(1))
+                assertNull(streamPrepareCashStatement("fixture", "账单.xlsx", null, 5L, null, bytes, wideThenInvalid))
+                assertEquals(expected.code, assertFailsWith<StatementDocumentFailure> {
+                    normalizeLocalCashStatement(wideThenInvalid)
+                }.code)
+            }
+        }
+    }
+
     @Test fun xlsxBytesKeepEveryOriginalDocumentAndFailure() {
         val cases = Json.parseToJsonElement(PlatformXlsxOriginalVectors.json).jsonArray
         assertEquals(8, cases.size)

@@ -11,6 +11,7 @@ class LocalCashImportEntryWritesTest {
     @Test fun deferredCandidateContextDoesNotWriteUnrelatedOldEntries() {
         val (source, plan, changes) = calculated(alternatives = true)
         val result = buildLocalCashImportEntryWrites(source, plan, changes)
+        assertEquals(result, buildLocalCashImportEntryWrites(source, plan, changes, reuseFinancialNormalization = true))
         val entry = result.entries.single()
         assertEquals(changes.transactions.single().target, entry.rootTransaction)
         assertEquals("Refund S", entry.note); assertTrue(entry.manualFields.isEmpty())
@@ -31,6 +32,7 @@ class LocalCashImportEntryWritesTest {
             put("edit_ref", editRef); put("patch", buildJsonObject { put("note", "D") })
         }) }, original, emptySet())
         val result = buildLocalCashImportEntryWrites(source, plan, changes)
+        assertEquals(result, buildLocalCashImportEntryWrites(source, plan, changes, reuseFinancialNormalization = true))
         val entry = result.entries.single()
         assertEquals("Refund S", result.transactions.single().values.note)
         assertEquals("Chosen B", result.relationGroups.single().commonFields.getValue("note").jsonPrimitive.content)

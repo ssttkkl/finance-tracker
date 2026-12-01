@@ -123,17 +123,31 @@ class CashProjectionRules<I:Comparable<I>,T:Comparable<T>>(private val values:Ca
             RelationList(listOf("payment_mirror","transfer_pair","refund_offset").filter {kind ->contained.any {it.kind==kind}}),root.fundingRelationId,
             attentionCount=members.count {it.first.needsAttention}, economicRootIds=group.filter {canonical[it]==rootId}.sorted())
     }
-    private fun singleProjection(fact: CashProjectionFact<I,T>): CashProjection<I,T> {
+    private fun singleProjection(fact: CashProjectionFact<I,T>, inRelationGraph: Boolean = false): CashProjection<I,T> {
+        fun <E> members(values: List<E>): List<E> = if (inRelationGraph) RelationList(values) else values
         val amount=fact.amount ?: invalidProjectionFact();val sign=amount.number().signum
         val type=when {fact.fundingRelationId!=null || sign==0 ->CashEconomicType.INTERNAL_TRANSFER;sign<0 ->CashEconomicType.EXPENSE;else ->CashEconomicType.INCOME}
         val zero=sign==0 && fact.fundingRelationId==null
         return CashProjection("cash:${fact.id}",fact,if(fact.fundingRelationId!=null || zero) CashAmount.parse("0") else amount,type,!zero,
             if(zero) "balance_adjustment" else null,if(fact.fundingRelationId!=null) "bank_security_transfer" else if(zero) "balance_adjustment" else null,
-            listOf(fact.id),listOf(fact to listOf("root")),emptyList(),emptyList(),fact.fundingRelationId,attentionCount=if(fact.needsAttention) 1 else 0,
+            members(listOf(fact.id)),members(listOf(fact to members(listOf("root")))),members(emptyList()),members(emptyList()),
+            fact.fundingRelationId,attentionCount=if(fact.needsAttention) 1 else 0,
             economicRootIds=listOf(fact.id))
     }
     fun build(facts: List<CashProjectionFact<I,T>>,relations: List<CashProjectionRelation<I>>,
-        observeGroup: ((List<I>,List<CashProjectionRelation<I>>)->Unit)?=null): CashProjectionBuild<I,T> {
+        observeGroup: ((List<I>,List<CashProjectionRelation<I>>)->Unit)?=null): CashProjectionBuild<I,T> =
+        build(facts, relations, observeGroup, emptyMap())
+
+    internal fun buildWithCheckedGroups(facts: List<CashProjectionFact<I, T>>,
+        checked: CashProjectionBuild<I, T>): CashProjectionBuild<I, T> {
+        val groups = checked.projections.filter { it.relations.isNotEmpty() }.associateBy { it.memberIds.min() }
+        val relations = checked.projections.flatMap { it.relations }.sortedBy { it.id }
+        return build(facts, relations, null, groups)
+    }
+
+    private fun build(facts: List<CashProjectionFact<I, T>>, relations: List<CashProjectionRelation<I>>,
+        observeGroup: ((List<I>, List<CashProjectionRelation<I>>) -> Unit)?,
+        checkedGroups: Map<I, CashProjection<I, T>>): CashProjectionBuild<I, T> {
         val factById=facts.associateBy {it.id}
         if(factById.size!=facts.size) invalidProjectionFact()
         val accepted=relations.filter {it.status=="accepted"}
@@ -145,14 +159,19 @@ class CashProjectionRules<I:Comparable<I>,T:Comparable<T>>(private val values:Ca
         }
         for(relation in accepted) if(relation.primaryFactId==relation.secondaryFactId || factById[relation.primaryFactId]?.state!="posted" || factById[relation.secondaryFactId]?.state!="posted") invalidProjectionRelation()
         val posted=facts.filter {it.state=="posted"};val projections=mutableListOf<CashProjection<I,T>>()
-        if(accepted.isEmpty()) projections.addAll(posted.map(::singleProjection))
+        if(accepted.isEmpty()) projections.addAll(posted.map { singleProjection(it) })
         else {
             val components=CashProjectionComponents(posted.map {it.id});accepted.forEach {components.union(it.primaryFactId,it.secondaryFactId)}
             val groups=components.groups();val groupByFact=groups.flatMapIndexed {index,group ->group.map {it to index}}.toMap()
             val byGroup=accepted.groupBy {groupByFact.getValue(it.primaryFactId)}
             for((index,group) in groups.withIndex()) {
                 val selected=byGroup[index].orEmpty();observeGroup?.invoke(RelationList(group),RelationList(selected))
-                projections.add(validateGroup(group,factById,selected))
+                projections.add(if (observeGroup == null && group.size == 1 && selected.isEmpty())
+                    singleProjection(factById.getValue(group.single()), inRelationGraph = true)
+                else checkedGroups[group.first()]?.takeIf { checked ->
+                    checked.memberIds.size == group.size && checked.relations == selected &&
+                        checked.members.all { (fact, _) -> factById[fact.id] === fact }
+                } ?: validateGroup(group, factById, selected))
             }
         }
         for(fact in facts.filter {it.state=="draft"}) projections.add(CashProjection("cash:${fact.id}",fact,fact.amount,null,true,null,null,

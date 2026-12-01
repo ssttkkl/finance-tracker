@@ -14,11 +14,12 @@ fun readLocalCashXlsxDocument(content: ByteArray, source: String? = null): CashS
     if (source != null && !CashPlatformStatementTextReader.supportsSource(source)) throw StatementDocumentFailure("statement_source_unsupported")
     if (content.size > CashPlatformStatementTextReader.MAX_INPUT_BYTES) throw StatementDocumentFailure("statement_input_invalid")
     val parts = mutableMapOf<String, ByteArray>()
+    val guardedWorksheets = mutableSetOf<String>()
     scanCashWorkbookParts(content, MAX_WORKBOOK_INFLATED_BYTES, retain = { true }) { name, bytes ->
-        validateCashWorkbookXml(bytes)
+        if (validateCashWorkbookXml(bytes)) guardedWorksheets.add(name)
         parts[name] = bytes
     }
-    return LocalCashXlsx(parts).document(source)
+    return LocalCashXlsx(parts, guardedWorksheets).document(source)
 }
 
 fun parseLocalCashXlsxStatement(content: ByteArray, source: String? = null): ParsedCashDocument =
@@ -27,7 +28,10 @@ fun parseLocalCashXlsxStatement(content: ByteArray, source: String? = null): Par
 private data class WorkbookLink(val id: String, val type: String, val target: String, val external: Boolean)
 private data class WorkbookStyle(val formatId: Int, val format: String?)
 
-private class LocalCashXlsx(private val parts: Map<String, ByteArray>) {
+private class LocalCashXlsx(
+    private val parts: Map<String, ByteArray>,
+    private val guardedWorksheets: Set<String>,
+) {
     private fun part(name: String) = parts[name] ?: workbookUnreadable()
     private fun relationships(name: String): List<WorkbookLink> {
         val result = mutableListOf<WorkbookLink>()
@@ -79,9 +83,10 @@ private class LocalCashXlsx(private val parts: Map<String, ByteArray>) {
         val selected = links.firstOrNull { it.id == sheets[active] && it.type == OFFICE_REL + "worksheet" } ?: workbookUnreadable()
         val styles = links.firstOrNull { it.type == OFFICE_REL + "styles" }?.let { styles(part(target(workbook, it))) }.orEmpty()
         val strings = links.firstOrNull { it.type == OFFICE_REL + "sharedStrings" }?.let { strings(part(target(workbook, it))) }.orEmpty()
-        val bytes = part(target(workbook, selected))
-        // Also guard worksheets outside conventional xl/worksheets paths before consuming cells.
-        validateCashWorksheetXml(bytes)
+        val sheet = target(workbook, selected)
+        val bytes = part(sheet)
+        // A non-worksheet root did not get the coordinate guard during archive validation.
+        if (sheet !in guardedWorksheets) validateCashWorksheetXml(bytes)
         return CashPlatformStatementTextReader.collectRows(rows(bytes, strings, styles, use1904), source, "sheet:$active", padTrailing = true)
     }
     private fun contentTypes(): Map<String, String> {

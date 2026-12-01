@@ -1,5 +1,6 @@
 package com.finance.tracker.business.domain
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.*
 import kotlin.test.*
 
@@ -44,6 +45,34 @@ class LocalCashRecordPolicyTest {
         assertEquals(SourceJsonInteger(0), (components.single() as Map<*, *>)["ordinal"])
         assertEquals("invalid_field", assertFailsWith<CashPolicyError> { patch("""{"source_payload":[]}""") }.code)
     }
+
+    @Test
+    @OptIn(ExperimentalSerializationApi::class)
+    fun sourceDraftNormalizesOnlyAfterTheSameInputChecks() {
+        val draft = mapOf("state" to "draft")
+        val sourcePatch = linkedMapOf(
+            "counterparty" to "商户", "counterparty_account" to "", "counterparty_account_attrs" to listOf("备注"),
+            "note" to "原文", "category_id" to null, "account_name" to JsonUnquotedLiteral("1.0"), "amount" to "-5.00",
+        )
+        val previous = LocalCashRecordValues.prepare(draft, sourcePatch, emptySet())
+        val normalized = LocalCashRecordValues.normalizeSourceDraft(sourcePatch)
+        assertEquals(previous.normalizedValues, normalized)
+        assertEquals(sourcePatch.keys.toList(), normalized.keys.toList())
+        assertTrue(previous.values.keys.containsAll(listOf("counterparty", "counterparty_account", "counterparty_account_attrs", "note")))
+
+        val unsupportedNumber = sourcePatch + ("account_name" to JsonUnquotedLiteral("invalid-number"))
+        assertFailsWith<NumberFormatException> { LocalCashRecordValues.prepare(draft, unsupportedNumber, emptySet()) }
+        assertFailsWith<NumberFormatException> { LocalCashRecordValues.normalizeSourceDraft(unsupportedNumber) }
+
+        for (invalid in listOf(sourcePatch + ("note" to null), sourcePatch + ("counterparty_account_attrs" to listOf(3)),
+            sourcePatch + ("record_subtype" to "unsupported"), sourcePatch + ("unknown" to true))) {
+            val expected = assertFailsWith<CashPolicyError> { LocalCashRecordValues.prepare(draft, invalid, emptySet()) }
+            val actual = assertFailsWith<CashPolicyError> { LocalCashRecordValues.normalizeSourceDraft(invalid) }
+            assertEquals(expected.code, actual.code)
+            assertEquals(expected.fields, actual.fields)
+        }
+    }
+
     @Test fun exactNumericEqualityAndLocalJsonKeepTheOriginalKinds() {
         val decimal = CashAmount.parse("0.1")
         assertFalse(LocalCashRecordValues.equal(decimal, Json.parseToJsonElement("0.1")))

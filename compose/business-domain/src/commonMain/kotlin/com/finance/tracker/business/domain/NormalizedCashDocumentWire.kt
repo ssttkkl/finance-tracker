@@ -11,12 +11,15 @@ fun normalizedCashDocumentWire(document: ParsedCashDocument,
     val observed = count(document.observedCount)
     require(observed in 0..Int.MAX_VALUE)
     return NormalizedCashDocumentDto(document.sourceType, document.tableKey, document.parserVersion,
-        document.rows.map { row -> NormalizedCashRowDto(row.position, row.fields?.let(fields), row.paymentMethod,
-            row.providerId, row.issueCodes, row.errorCode, row.disposition, row.sourceAccountIdentifier,
-            row.documentPosition, fields(row.sourceExplanation)) }, document.sourceAccountIdentifier,
+        document.rows.map { normalizedCashRowWire(it, fields) }, document.sourceAccountIdentifier,
         document.sourceAccountLabel, document.coverage, document.declaredCount?.let(::count), observed.toInt(),
         document.sourceNickname)
 }
+
+internal fun normalizedCashRowWire(row: ParsedCashRow, fields: (Map<String, Any?>) -> JsonObject) =
+    NormalizedCashRowDto(row.position, row.fields?.let(fields), row.paymentMethod, row.providerId,
+        row.issueCodes, row.errorCode, row.disposition, row.sourceAccountIdentifier,
+        row.documentPosition, fields(row.sourceExplanation))
 
 /** Restore only normalized values; source matching, account selection and relations remain local. */
 fun localNormalizedCashDocument(document: NormalizedCashDocumentDto): ParsedCashDocument = ParsedCashDocument(

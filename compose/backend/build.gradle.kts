@@ -1,3 +1,5 @@
+import org.gradle.api.attributes.java.TargetJvmVersion
+
 plugins {
     kotlin("jvm")
     alias(libs.plugins.kotlinSerialization)
@@ -13,9 +15,45 @@ val codegen by sourceSets.creating
 val codegenTest by sourceSets.creating
 kotlin.sourceSets.main { kotlin.srcDir("src/generated/kotlin") }
 
+val xlsWorkerRuntime by configurations.creating {
+    isCanBeConsumed = false
+    attributes {
+        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+        attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
+        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
+        attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling.EXTERNAL))
+        attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 21)
+    }
+    shouldResolveConsistentlyWith(configurations.runtimeClasspath.get())
+}
+
+val xlsWorkerResources = tasks.register("generateXlsWorkerRuntimeManifest") {
+    val resources = layout.buildDirectory.dir("generated/xls-worker")
+    val serviceRuntime = configurations.runtimeClasspath.get()
+    inputs.files(xlsWorkerRuntime, serviceRuntime)
+    outputs.dir(resources)
+    doLast {
+        fun writeRuntimeManifest(name: String, runtime: Configuration) {
+            val manifest = resources.get().file("META-INF/$name").asFile
+            manifest.parentFile.mkdirs()
+            val jarNames = runtime.files.map(File::getName)
+            check(jarNames.isNotEmpty() && jarNames.all { it.endsWith(".jar") } && jarNames.distinct().size == jarNames.size)
+            manifest.writeText(jarNames.sorted().joinToString(separator = "\n", postfix = "\n"))
+        }
+
+        writeRuntimeManifest("ft-xls-worker-runtime.txt", xlsWorkerRuntime)
+        writeRuntimeManifest("ft-xls-parent-runtime.txt", serviceRuntime)
+    }
+}
+tasks.processResources { from(xlsWorkerResources) }
+
 dependencies {
-    implementation(project(":business-contracts"))
-    implementation(project(":business-domain"))
+    fun xlsWorkerDependency(dependency: Any) {
+        implementation(dependency)
+        add(xlsWorkerRuntime.name, dependency)
+    }
+    xlsWorkerDependency(project(":business-contracts"))
+    xlsWorkerDependency(project(":business-domain"))
     implementation("io.ktor:ktor-server-core:${libs.versions.ktor.get()}")
     implementation("io.ktor:ktor-server-netty:${libs.versions.ktor.get()}")
     implementation("io.ktor:ktor-server-content-negotiation:${libs.versions.ktor.get()}")
@@ -23,12 +61,14 @@ dependencies {
     implementation("io.ktor:ktor-server-status-pages:${libs.versions.ktor.get()}")
     implementation(libs.ktor.serialization.kotlinx.json)
     implementation("io.sentry:sentry:8.65.0")
-    runtimeOnly("ch.qos.logback:logback-classic:${libs.versions.logback.get()}")
+    val logback = "ch.qos.logback:logback-classic:${libs.versions.logback.get()}"
+    runtimeOnly(logback)
+    add(xlsWorkerRuntime.name, logback)
     implementation("org.xerial:sqlite-jdbc:${libs.versions.sqliteJdbc.get()}")
     implementation("org.postgresql:postgresql:${libs.versions.postgresJdbc.get()}")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.86")
-    implementation("org.apache.poi:poi-ooxml:5.4.1")
-    implementation("org.apache.pdfbox:pdfbox:3.0.8")
+    xlsWorkerDependency("org.bouncycastle:bcprov-jdk18on:1.86")
+    xlsWorkerDependency("org.apache.poi:poi-ooxml:5.4.1")
+    xlsWorkerDependency("org.apache.pdfbox:pdfbox:3.0.8")
     implementation("org.yaml:snakeyaml:2.7")
     implementation("org.apache.httpcomponents.client5:httpclient5:5.6.4")
     implementation(platform("io.netty:netty-bom:4.2.17.Final"))
@@ -63,12 +103,28 @@ tasks.register<JavaExec>("generateJooq") {
     classpath = codegen.runtimeClasspath
     mainClass.set("com.finance.tracker.backend.codegen.GenerateJooq")
     args(providers.gradleProperty("jooqOutput").getOrElse(layout.projectDirectory.dir("src/generated/kotlin").asFile.path))
-    inputs.files(file("src/main/resources/schema/postgresql-baseline.sql"), "src/codegen/java")
+    inputs.files(file("src/main/resources/schema/postgresql-baseline.sql"),
+        file("src/main/resources/schema/cash-import-confirmation.sql"),
+        file("src/main/resources/schema/ledger-change-journal.sql"), "src/codegen/java")
     // The external schema is an explicit input and must be verified on every invocation.
     outputs.upToDateWhen { false }
 }
 
-application { mainClass.set("com.finance.tracker.backend.MainKt") }
+application {
+    mainClass.set("com.finance.tracker.backend.MainKt")
+    applicationDefaultJvmArgs = listOf("-Dft.xls.worker.installed-runtime=true")
+}
+tasks.register("stagePerformanceReplayClasspath") {
+    val testRuntime = sourceSets.test.get().runtimeClasspath
+    val output = layout.buildDirectory.file("performance/replay-classpath")
+    dependsOn(tasks.named("testClasses"))
+    inputs.files(testRuntime)
+    outputs.file(output)
+    doLast {
+        output.get().asFile.writeText(testRuntime.asPath)
+    }
+}
+
 tasks.test {
     useJUnit { excludeCategories("com.finance.tracker.backend.HistoricalMigrationEvidence") }
 }

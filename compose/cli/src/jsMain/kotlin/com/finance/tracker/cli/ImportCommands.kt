@@ -1,8 +1,8 @@
 package com.finance.tracker.cli
 
 import com.finance.tracker.business.contracts.CashImportAccountInput
+import com.finance.tracker.business.contracts.CashImportConfirmation
 import com.finance.tracker.business.contracts.AccountCommandViewDto
-import com.finance.tracker.business.contracts.CashImportArchivePage
 import com.finance.tracker.business.contracts.CashImportPlanDto
 import com.finance.tracker.business.contracts.CashImportPreviewInput
 import com.finance.tracker.business.contracts.CashImportSessionDto
@@ -10,14 +10,13 @@ import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.contracts.CashPlanItemDetailDto
 import com.finance.tracker.business.contracts.CashPlanItemPageDto
 import com.finance.tracker.business.contracts.CashPlanProcessingPageDto
-import com.finance.tracker.business.domain.CashImportResultContent
-import com.finance.tracker.business.domain.page
 import com.finance.tracker.client.CashAccountType
 import com.finance.tracker.client.CashAccountCurrenciesResult
 import com.finance.tracker.client.CashImportPreparedFile
 import com.finance.tracker.client.CashImportReviewOperations
 import com.finance.tracker.client.ClientCashImportListing
 import com.finance.tracker.client.ClientCashImportResume
+import com.finance.tracker.client.ClientImportConfirmationOutcome
 import com.finance.tracker.client.ImportAccountChangeResult
 import com.finance.tracker.client.PreparedCashImport
 import kotlinx.serialization.json.JsonArray
@@ -35,8 +34,8 @@ internal val importHelp = """
            ft import items BATCH [--status confirmed|pending|all] [--cursor CURSOR] [--limit N]
            ft import item BATCH --id ID
            ft import processing BATCH [--cursor CURSOR] [--limit N]
-           ft import confirm BATCH --review REV
-           ft import <result|resume> BATCH
+           ft import confirm BATCH --review REV [--no-wait]
+           ft import <status|cancel-confirmation|result|resume> BATCH
            ft import account create BATCH --revision REV --name NAME --type TYPE --currency CNY[,USD]
            ft import account currencies BATCH --revision REV --account ID --account-revision REV --currency CNY[,USD]
            ft import account undo BATCH --revision REV
@@ -77,34 +76,38 @@ internal suspend fun cashImport(action: String?, args: List<String>): TerminalRe
         "processing" -> setOf("--cursor", "--limit", "--timezone")
         "map" -> setOf("--timezone", "--revision", "--source-account", "--account", "--account-revision")
         "confirm" -> setOf("--review")
-        "resume" -> emptySet()
+        "resume", "status", "cancel-confirmation" -> emptySet()
         "result" -> setOf("--kind", "--offset", "--limit")
         else -> throw CliFailure("unknown_command")
     }
     val batch = positional(args, "BATCH")
-    val options = parseOptions(args.drop(1), scopeOptions + optionsAllowed)
+    val options = parseOptions(args.drop(1), scopeOptions + optionsAllowed, if (action == "confirm") setOf("--no-wait") else emptySet())
     val expected = options["--workspace"]
     val zone = options["--timezone"] ?: "UTC"
-    return withCashImport(options["--server"], reportProgress = action in setOf("review", "confirm", "resume")) { operations ->
+    if (action == "result") return withCashImportResult(options["--server"], expected, batch) {
+        ImportResultRange(options["--kind"] ?: "row", options.integer("--offset") ?: 0, options.integer("--limit") ?: 50)
+    }
+    return withCashImport(options["--server"], reportProgress = action in setOf("review", "confirm", "resume"),
+        confirming = action == "confirm") { operations ->
         when (action) {
             "review" -> {
                 val choices = options["--choices"]?.let { decodeInput(CashImportPreviewInput.serializer(), it) }
-                reviewResult(operations.review(expected, batch, zone, choices))
+                operations.reviewForOutput(expected, batch, zone, choices, ::reviewResult)
             }
             "items" -> {
-                val review = operations.review(expected, batch, zone)
-                val page = review.items(options["--cursor"], options.integer("--limit") ?: 50, options["--status"] ?: "all")
+                val page = operations.reviewItems(expected, batch, zone, options["--cursor"],
+                    options.integer("--limit") ?: 50, options["--status"] ?: "all")
                 terminal(CashPlanItemPageDto.serializer(), page, buildString {
                     page.items.forEach { appendLine("${it.previewItemId}  ${it.confirmationStatus}  ${it.display.amount.orEmpty()}  ${it.display.currency.orEmpty()}") }
                     page.nextCursor?.let { appendLine("Next cursor $it") }
                 }.trimEnd())
             }
             "item" -> {
-                val item = operations.review(expected, batch, zone).item(options.required("--id"))
+                val item = operations.reviewItem(expected, batch, zone, options.required("--id"))
                 terminal(CashPlanItemDetailDto.serializer(), item, item.issues.joinToString("\n") { "${it.code}  ${it.message}" })
             }
             "processing" -> {
-                val page = operations.review(expected, batch, zone).processing(options["--cursor"], options.integer("--limit") ?: 50)
+                val page = operations.reviewProcessing(expected, batch, zone, options["--cursor"], options.integer("--limit") ?: 50)
                 terminal(CashPlanProcessingPageDto.serializer(), page, buildString {
                     page.items.forEach { appendLine("${it.rowRef.orEmpty()}  ${it.plannedAction}  ${it.code.orEmpty()}") }
                     page.nextCursor?.let { appendLine("Next cursor $it") }
@@ -117,13 +120,23 @@ internal suspend fun cashImport(action: String?, args: List<String>): TerminalRe
                 reviewResult(operations.mapAccounts(expected, batch, revision,
                     listOf(CashImportAccountInput(source, account, options.revision("--account-revision"))), zone))
             }
-            "confirm" -> importResult(operations.confirm(expected, batch, options.revision("--review")))
+            "confirm" -> {
+                val revision = options.revision("--review")
+                if ("--no-wait" !in options) importResult(operations.confirm(expected, batch, revision))
+                else when (val confirmation = operations.acceptConfirmation(expected, batch, revision)) {
+                    is ClientImportConfirmationOutcome.Complete -> importResult(confirmation.result)
+                    is ClientImportConfirmationOutcome.Observed -> confirmationResult(batch, confirmation.operation)
+                }
+            }
+            "status" -> confirmationResult(batch, operations.confirmationStatus(expected, batch))
+            "cancel-confirmation" -> {
+                val confirmation = operations.cancelConfirmation(expected, batch)
+                confirmationResult(batch, confirmation.operation, confirmation.receipt)
+            }
             "resume" -> when (val resumed = operations.resume(expected, batch)) {
                 is ClientCashImportResume.Committed -> importResult(resumed.result)
                 is ClientCashImportResume.Editable -> preparedResult(resumed.preparation)
             }
-            "result" -> importResult(operations.result(expected, batch), options["--kind"] ?: "row",
-                options.integer("--offset") ?: 0, options.integer("--limit") ?: 50)
             else -> error("unreachable import command")
         }
     }
@@ -219,13 +232,15 @@ private fun preparedResult(result: PreparedCashImport): TerminalResult {
     }.trimEnd())
 }
 
-private fun reviewResult(review: CashImportReviewOperations.Review): TerminalResult {
-    val plan = review.plan
+private fun reviewResult(review: CashImportReviewOperations.Review): TerminalResult =
+    reviewResult(review.workspaceId, review.plan, review.calculation.request.baseLedgerSeq)
+
+private fun reviewResult(workspaceId: String, plan: CashImportPlanDto, ledgerSeq: String): TerminalResult {
     val document = exactReadIdentifiers(outputJson.encodeToJsonElement(CashImportPlanDto.serializer(), plan)).jsonObject
     return TerminalResult(buildJsonObject {
         for ((key, value) in document) put(key, value)
-        put("workspace_id", review.workspaceId)
-        put("ledger_seq", review.calculation.request.baseLedgerSeq)
+        put("workspace_id", workspaceId)
+        put("ledger_seq", ledgerSeq)
         put("review_revision", plan.sessionRevision.toString())
     }, buildString {
         appendLine("Batch ${plan.sessionId}  Review ${plan.sessionRevision}")
@@ -234,22 +249,15 @@ private fun reviewResult(review: CashImportReviewOperations.Review): TerminalRes
     }.trimEnd())
 }
 
-private fun importResult(result: CashImportResultContent, kind: String = "row", offset: Int = 0, limit: Int = 50): TerminalResult {
-    if (kind !in setOf("row", "relation") || offset < 0 || limit !in 1..200) throw CliFailure("invalid_parameter")
-    val page = if (result.hasServerItems) try {
-        result.page(kind, offset, limit)
-    } catch (_: IllegalArgumentException) {
-        throw CliFailure("invalid_parameter", "--offset")
-    } else null
-    val receipt = result.displayReceipt()
+private fun confirmationResult(batch: String, value: CashImportConfirmation, receipt: CashMutationReceiptDto? = null): TerminalResult {
+    val encoded = outputJson.encodeToJsonElement(CashImportConfirmation.serializer(), value).jsonObject
+    val status = encoded.getValue("status")
     return TerminalResult(buildJsonObject {
-        put("batch_id", result.batchId)
-        put("receipt", exactReadIdentifiers(outputJson.encodeToJsonElement(CashMutationReceiptDto.serializer(), receipt)))
-        put("items_complete", result.hasServerItems)
-        page?.let { put("page", outputJson.encodeToJsonElement(CashImportArchivePage.serializer(), it)) }
+        put("batch_id", batch)
+        encoded.forEach { (key, item) -> put(key, item) }
+        receipt?.let { put("receipt", exactReadIdentifiers(outputJson.encodeToJsonElement(CashMutationReceiptDto.serializer(), it))) }
     }, buildString {
-        appendLine("Batch ${result.batchId}  Receipt ${receipt.receiptId}")
-        for ((key, count) in receipt.summary) appendLine("$key  $count")
-        if (!result.hasServerItems) appendLine("Saved. Use ft import resume ${result.batchId} to finish retrieving results.")
-    }.trimEnd())
+        append("Batch $batch  Operation ${value.operationId}  ${status.toString().trim('"')}")
+        if (receipt != null) append("  Receipt ${receipt.receiptId}")
+    })
 }

@@ -11,24 +11,65 @@ enum class CashImportPlanningStage { PREPARE_SOURCES, DISCOVER_RELATIONS, BUILD_
 fun buildLocalCashImportBusinessPlan(files: List<ParsedImportFile>, source: LedgerSnapshotDto, input: JsonObject,
     previous: Map<String, Any?>? = null, recordIds: Map<String, String> = emptyMap(), requireActive: () -> Unit,
     now: () -> Instant): MutableMap<String, Any?> = localCashImportBusinessPlan(files, source, input, previous, recordIds,
-    requireActive, {}, now) { plan, _ -> plan }
+    requireActive, {}, now).plan
 
 /** Build the complete plan and command from the same source preparation and exclusive preview. */
 fun calculateLocalCashImportBusinessPlan(files: List<ParsedImportFile>, source: LedgerSnapshotDto, input: JsonObject,
     previous: Map<String, Any?>? = null, recordIds: Map<String, String> = emptyMap(), requireActive: () -> Unit,
     progress: (CashImportPlanningStage) -> Unit = {},
-    now: () -> Instant): Pair<Map<String, Any?>, CashWriteSetDto> = localCashImportBusinessPlan(files, source, input, previous,
-    recordIds, requireActive, progress, now) { plan, sources ->
-        progress(CashImportPlanningStage.BUILD_WRITE_SET)
-        val empty = JsonArray(emptyList())
-        plan to buildLocalCashImportWriteSet(source, files, sources, freezeLocalCashImportPreviewPlan(plan),
-            (input["row_choices"] ?: empty).jsonArray, (input["relation_choices"] ?: empty).jsonArray)
-    }
+    now: () -> Instant): Pair<Map<String, Any?>, CashWriteSetDto> {
+    val calculated = calculateImportPlan(files, source, input, previous, recordIds, requireActive, progress, now)
+    return calculated.plan to calculated.changes
+}
 
-private fun <R> localCashImportBusinessPlan(files: List<ParsedImportFile>, source: LedgerSnapshotDto, input: JsonObject,
+class PreparedCashImportReview internal constructor(
+    val plan: JsonObject,
+    val changes: CashWriteSetDto,
+    val canCommit: Boolean,
+    val previousReviewFor: (JsonObject) -> LocalCashImportReview,
+    val previewContext: JsonElement?,
+    private val source: LedgerSnapshotDto,
+    private val retainedReview: LocalCashImportReview,
+    private val trustedWorkspacePlan: Boolean,
+) {
+    fun confirmedReview(): LocalCashImportReview = retainedReview.withConclusion(source, changes, plan, trustedWorkspacePlan)
+}
+
+/** Snapshot the choice history while the typed plan is still in scope. */
+fun prepareLocalCashImportReview(
+    files: List<ParsedImportFile>, source: LedgerSnapshotDto, input: JsonObject,
+    previous: Map<String, Any?>?, recordIds: Map<String, String>, includePreviewContext: Boolean,
+    requireActive: () -> Unit, progress: (CashImportPlanningStage) -> Unit, now: () -> Instant,
+    workspace: CashImportReviewWorkspace? = null,
+): PreparedCashImportReview {
+    val (plan, frozen, changes) = calculateImportPlan(files, source, input, previous, recordIds, requireActive, progress, now, workspace)
+    return PreparedCashImportReview(frozen, changes, plan["can_commit"] == true, LocalCashImportReview.forPreview(plan),
+        if (includePreviewContext) LocalCashImportReview.encodePreviewContext(plan) else null,
+        source, LocalCashImportReview.freeze(input, plan), trustedWorkspacePlan = workspace != null)
+}
+
+private data class CalculatedImportPlan(val plan: Map<String, Any?>, val frozen: JsonObject, val changes: CashWriteSetDto)
+
+private fun calculateImportPlan(
+    files: List<ParsedImportFile>, source: LedgerSnapshotDto, input: JsonObject,
     previous: Map<String, Any?>?, recordIds: Map<String, String>, requireActive: () -> Unit,
     progress: (CashImportPlanningStage) -> Unit, now: () -> Instant,
-    complete: (MutableMap<String, Any?>, PreparedCashSourcePlan) -> R): R {
+    workspace: CashImportReviewWorkspace? = null,
+): CalculatedImportPlan {
+    val (plan, sources) = localCashImportBusinessPlan(files, source, input, previous, recordIds, requireActive, progress, now)
+    progress(CashImportPlanningStage.BUILD_WRITE_SET)
+    val empty = JsonArray(emptyList())
+    val frozen = freezeLocalCashImportPreviewPlan(plan, workspace)
+    val changes = buildLocalCashImportWriteSet(source, files, sources, frozen,
+        (input["row_choices"] ?: empty).jsonArray, (input["relation_choices"] ?: empty).jsonArray, trustedFrozenPlan = true)
+    return CalculatedImportPlan(plan, frozen, changes)
+}
+
+private data class LocalPreparedImportPlan(val plan: MutableMap<String, Any?>, val sources: PreparedCashSourcePlan)
+
+private fun localCashImportBusinessPlan(files: List<ParsedImportFile>, source: LedgerSnapshotDto, input: JsonObject,
+    previous: Map<String, Any?>?, recordIds: Map<String, String>, requireActive: () -> Unit,
+    progress: (CashImportPlanningStage) -> Unit, now: () -> Instant): LocalPreparedImportPlan {
     requireActive()
     progress(CashImportPlanningStage.PREPARE_SOURCES)
     val empty = JsonArray(emptyList())
@@ -44,17 +85,17 @@ private fun <R> localCashImportBusinessPlan(files: List<ParsedImportFile>, sourc
         }
     }
     retainedIds.putAll(recordIds)
-    val operations = prepareLocalCashImportOperations(files, source, input["account_selections"] ?: empty,
-        input["row_choices"] ?: empty, retainedIds, wireValues = false)
+    val operations = prepareOwnedLocalCashImportOperations(files, source, input["account_selections"] ?: empty,
+        input["row_choices"] ?: empty, retainedIds)
     @Suppress("UNCHECKED_CAST") val entries = choices["entry_choices"] as List<Map<String, Any?>>
-    val prepared = LocalCashImportPreviewPreparation(source, requireActive).prepare(
+    val prepared = LocalCashImportPreviewPreparation(source, requireActive).prepareOwned(
         operations.operations, operations.source.rows.rows, entries, previous)
-    val preview = buildLocalCashImportPreviewSnapshot(source, prepared.context, prepared.operations, operations.rows, now)
+    val preview = buildOwnedLocalCashImportPreviewSnapshot(source, prepared.context, operations.operations, operations.rows, now)
     val seeds = cashImportPreviewDiscoverySeeds(preview)
     progress(CashImportPlanningStage.DISCOVER_RELATIONS)
     val proposals = if (seeds.isEmpty()) emptyList() else discoverLocalCashImportRelations(
         source, preview, seeds, prepared.accounts, requireActive)
     val plan = completeLocalCashImportPreviewPlan(source, prepared, preview, proposals, files, choices, previous, operations.candidateSets)
     requireActive()
-    return complete(plan, operations.source)
+    return LocalPreparedImportPlan(plan, operations.source)
 }

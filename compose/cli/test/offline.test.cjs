@@ -1,11 +1,13 @@
 const assert = require('node:assert/strict');
 const { execFile, execFileSync } = require('node:child_process');
 const { createServer } = require('node:http');
-const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
+const { DatabaseSync } = require('node:sqlite');
+const { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { once } = require('node:events');
 const { test } = require('node:test');
+const { pathToFileURL } = require('node:url');
 
 const snapshot = require('../../client-operations/src/jvmTest/resources/cash-operation-snapshot.json');
 const expectedSummary = require('../../client-operations/src/jvmTest/resources/cash-operation-summary.json');
@@ -17,6 +19,9 @@ test('installed ft restores the original snapshot in a new process when disconne
     let mode = 'online';
     let downloads = 0;
     let denialSent = false;
+    const wireBatchId = 'on-disk-authenticated-wire';
+    const expectedWire = Buffer.from(JSON.stringify({ text: '😀目录'.concat(String.fromCharCode(92, 34)).repeat(160_000) }));
+    const wirePosts = [];
     const server = createServer(async (request, response) => {
         response.setHeader('Content-Type', 'application/json');
         const url = new URL(request.url, 'http://127.0.0.1');
@@ -28,6 +33,20 @@ test('installed ft restores the original snapshot in a new process when disconne
             return;
         }
         assert.equal(request.headers.authorization, 'Bearer synthetic-token');
+        if (mode.startsWith('wire-') && url.pathname === '/api/v1/cash-import/write-set/status') {
+            response.writeHead(404).end('{"error":{"code":"import_confirmation_not_found"}}');
+            return;
+        }
+        if (mode.startsWith('wire-') && url.pathname === '/api/v1/cash-import/write-set') {
+            assert.equal(url.searchParams.get('workspace_id'), workspace.id);
+            assert.equal(request.headers['idempotency-key'], wireBatchId);
+            assert.equal(Number(request.headers['content-length']), expectedWire.length);
+            assert.equal(request.headers['content-encoding'], undefined);
+            wirePosts.push(Buffer.concat(await Array.fromAsync(request)));
+            if (mode === 'wire-drop') request.socket.destroy();
+            else response.writeHead(202).end(JSON.stringify({ operation_id: wireBatchId, status: 'accepted' }));
+            return;
+        }
         if (mode === 'logout-failure' && url.pathname === '/api/v1/auth/logout') {
             request.socket.end('DATA IS NOT HTTP\r\n');
             return;
@@ -109,6 +128,33 @@ test('installed ft restores the original snapshot in a new process when disconne
         assert.equal(summary.filters.timezone, 'Asia/Shanghai');
         assert.deepEqual(summary.months, expectedSummary);
         assert.equal(downloads, 1);
+        const probe = join(directory, 'count-ledger-reads.mjs');
+        const readCount = join(directory, 'ledger-reads');
+        writeFileSync(probe, `
+            import { writeFileSync } from 'node:fs';
+            import { DatabaseSync } from 'node:sqlite';
+            let reads = 0;
+            const prepare = DatabaseSync.prototype.prepare;
+            DatabaseSync.prototype.prepare = function (sql) {
+                const statement = prepare.call(this, sql);
+                if (sql.startsWith('SELECT wrapped_key, payload FROM client_state')) {
+                    const get = statement.get;
+                    statement.get = function (server, slot, ...args) {
+                        if (/^[0-9a-f]{64}$/.test(slot)) reads++;
+                        return get.call(this, server, slot, ...args);
+                    };
+                }
+                return statement;
+            };
+            process.on('exit', () => writeFileSync(process.env.FT_TEST_READ_COUNT, String(reads)));
+        `);
+        const cached = await run(['cash', 'list', '--workspace', workspace.id], '', {
+            NODE_OPTIONS: `--import=${pathToFileURL(probe).href}`, FT_TEST_READ_COUNT: readCount,
+        });
+        assert.equal(cached.status, 0);
+        assert.deepEqual(cached.value, online);
+        assert.equal(downloads, 1);
+        assert.equal(readFileSync(readCount, 'utf8'), '0');
         const disk = readFileSync(join(state, 'client.sqlite'));
         for (const secret of ['synthetic-token', 'person@example.test', '合成-交易号']) assert.equal(disk.includes(secret), false);
 
@@ -142,6 +188,60 @@ test('installed ft restores the original snapshot in a new process when disconne
         assert.equal(wrongKey.value.error.code, 'local_state_unreadable');
         const wrongWorkspace = await run(['cash', 'list', '--workspace', 'workspace-b']);
         assert.equal(wrongWorkspace.value.error.code, 'workspace_conflict');
+
+        const wireState = join(directory, 'wire-state');
+        cpSync(state, wireState, { recursive: true });
+        const host = pathToFileURL(join(directory, 'node_modules', 'finance-tracker-cli', 'lib', 'host.mjs')).href;
+        const input = JSON.stringify({ batch: wireBatchId, workspace, snapshot, request: expectedWire.toString('utf8') });
+        const wireEnv = { ...env, FT_CLI_STATE_DIR: wireState };
+        const sourceSlot = execFileSync(process.execPath, ['--input-type=module', '-e', `
+            import { readFileSync } from 'node:fs';
+            import { openStore } from ${JSON.stringify(host)};
+            const { batch, workspace, snapshot, request } = JSON.parse(readFileSync(0, 'utf8'));
+            const store = openStore(process.env.FT_CLI_SERVER, false);
+            const slot = store.workspaceSlot('synthetic-token', 'person@example.test', workspace.id) + '.import.' + batch;
+            try {
+                const reviewed = { planId: 'existing-plan', revision: 1, ledgerSeq: snapshot.ledger_seq };
+                store.write(slot, JSON.stringify({ id: batch, files: [], ...reviewed }));
+                store.writeFrozenImportBatch(slot + '.file.reviewed', JSON.stringify({
+                    ...reviewed, command: { rulesVersion: snapshot.rules_version, request: '', resultInput: '{}' },
+                }), request, 'command');
+                process.stdout.write(slot + '.file.reviewed');
+            } finally { store.close(true); }
+        `], { env: wireEnv, encoding: 'utf8', input });
+        const witness = join(directory, 'check-wire-read.mjs');
+        writeFileSync(witness, `
+            const toString = Buffer.prototype.toString;
+            Buffer.prototype.toString = function (encoding, start, end) {
+                if (encoding === 'utf8' && start === undefined && this.byteLength > 1024 * 1024)
+                    throw new Error('Unexpected whole reviewed envelope text allocation');
+                return toString.call(this, encoding, start, end);
+            };
+        `);
+        const confirm = ['import', 'confirm', wireBatchId, '--review', '1', '--no-wait', '--workspace', workspace.id];
+        const runWire = (cache) => run(confirm, '', { FT_CLI_STATE_DIR: cache, NODE_OPTIONS: '--import=' + pathToFileURL(witness).href });
+        mode = 'wire-drop';
+        server.listen(port, '127.0.0.1');
+        await once(server, 'listening');
+        assert.equal((await runWire(wireState)).value.error.code, 'result_unknown');
+        assert.equal(wirePosts.length, 1);
+        assert.ok(wirePosts[0].equals(expectedWire));
+
+        const altered = join(directory, 'wire-altered');
+        cpSync(wireState, altered, { recursive: true });
+        const db = new DatabaseSync(join(altered, 'client.sqlite'));
+        try {
+            const { payload } = db.prepare('SELECT payload FROM client_state WHERE slot = ?').get(sourceSlot);
+            payload[payload.length - 1] ^= 1;
+            db.prepare('UPDATE client_state SET payload = ? WHERE slot = ?').run(payload, sourceSlot);
+        } finally { db.close(); }
+        mode = 'wire-accept';
+        assert.equal((await runWire(altered)).value.error.code, 'local_state_unreadable');
+        assert.equal(wirePosts.length, 1);
+        assert.equal((await runWire(wireState)).value.status, 'accepted');
+        assert.equal(wirePosts.length, 2);
+        assert.ok(wirePosts[1].equals(expectedWire));
+        await new Promise((resolve) => server.close(resolve));
 
         mode = 'revoked';
         server.listen(port, '127.0.0.1');

@@ -3,8 +3,11 @@ package com.finance.tracker.business.domain
 import com.finance.tracker.business.contracts.*
 
 /** File-command scope only; trusted facts, source legitimacy, effects and the transaction remain caller-owned. */
-internal fun validateCashImportWriteSetScope(changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases()) {
-    validateCashWriteSetFixedRecords(changes, facts, aliases)
+internal fun validateCashImportWriteSetScope(
+    changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases(),
+    financialValidation: CashWriteSetFinancialValidation? = null,
+) {
+    validateCashWriteSetFixedRecords(changes, facts, aliases, financialValidation)
     fun denied(path: String): Nothing = throw CashPolicyError("field_not_editable", listOf(path))
     if (changes.deletedTransactions.isNotEmpty()) denied("deleted_transactions")
     if (changes.issueResolutions.isNotEmpty()) denied("issue_resolutions")

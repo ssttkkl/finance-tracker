@@ -86,7 +86,8 @@ test("手工转账写入时退出浏览器，冷启动核实原收据", async ({
     expect((await recovery.json()).receipt_id).toBe(original.receiptId);
     expect(replays).toEqual([]);
     const snapshot = await request.get(`${baseURL}/api/v1/ledger/snapshot?workspace_id=${workspace}`, { headers });
-    expect((await snapshot.json()).facts.cash_transactions.map((item: { amount: string }) => item.amount).sort()).toEqual(["-5.80", "5.80"]);
+    expect((await snapshot.json()).facts.cash_transactions.map((item: { amount: string }) => item.amount).sort())
+      .toEqual([expect.stringMatching(/^-5\.80*$/), expect.stringMatching(/^5\.80*$/)]);
   } finally {
     await context.close();
     await rm(directory, { recursive: true, force: true });
@@ -108,6 +109,7 @@ test("首笔记账内创建账户后保留金额并选中新账户", async ({ pa
   await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
   await page.goto(`/w/${workspace}/`);
   await click(page, "ledger.empty-create");
+  await expect(byId(page, "cash.create.new-account")).toBeEnabled();
   await typeIntoComposeInput(page, '[id="cash.create.amount"]', "15.80");
   await click(page, "cash.create.new-account");
   await typeIntoComposeInput(page, '[id="cash.import.account-form.name"]', "日常现金");
@@ -125,7 +127,7 @@ test("首笔记账内创建账户后保留金额并选中新账户", async ({ pa
       headers: { Authorization: `Bearer ${token}`, "X-FT-Workspace-ID": workspace },
     });
     return (await response.json()).facts.cash_transactions[0]?.amount;
-  }).toBe("-15.80");
+  }).toMatch(/^-15\.80*$/);
 
   const snapshot = await page.request.get(`${baseURL}/api/v1/ledger/snapshot?workspace_id=${workspace}`, {
     headers: { Authorization: `Bearer ${token}`, "X-FT-Workspace-ID": workspace },

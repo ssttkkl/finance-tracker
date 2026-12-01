@@ -18,6 +18,12 @@
         "maxRequestBytes": 0,
         "maxResponseBytes": 262144
       },
+      "changes": {
+        "maxServerMs": 500,
+        "maxServiceIncreaseBytes": 16777216,
+        "maxRequestBytes": 0,
+        "maxResponseBytes": 262144
+      },
       "status": {
         "maxServerMs": 500,
         "maxServiceIncreaseBytes": 16777216,
@@ -42,7 +48,7 @@
         "maxRequestBytes": 65536,
         "maxResponseBytes": 262144
       },
-      "receipt": {
+      "receiptPage": {
         "maxServerMs": 1000,
         "maxServiceIncreaseBytes": 33554432,
         "maxRequestBytes": 0,
@@ -60,7 +66,7 @@
         "maxRequestBytes": 0,
         "maxResponseBytes": 2097152
       },
-      "snapshot": {
+      "snapshotPage": {
         "maxServerMs": 2000,
         "maxServiceIncreaseBytes": 67108864,
         "maxRequestBytes": 0,
@@ -922,8 +928,8 @@
       "id": "cli.import-items",
       "job": "ordinary",
       "mode": "cold",
-      "workload": "new installed-ft process, production re-review of 3 files / 1000 rows",
-      "checks": "actual updated review and page, expected IDs and totals",
+      "workload": "new installed-ft process, published review of 3 files / 1000 rows, same input and ledger versions",
+      "checks": "same published revision, original page order, IDs, totals, and cursor",
       "warmups": 5,
       "samples": 30,
       "budgetMs": 1000,
@@ -934,8 +940,8 @@
       "id": "cli.import-item",
       "job": "ordinary",
       "mode": "cold",
-      "workload": "new installed-ft process, production re-review of 3 files / 1000 rows",
-      "checks": "actual updated review and stable source content",
+      "workload": "new installed-ft process, published review of 3 files / 1000 rows, same input and ledger versions",
+      "checks": "same published revision, original item ID, member and source content",
       "warmups": 5,
       "samples": 30,
       "budgetMs": 1000,
@@ -946,8 +952,8 @@
       "id": "cli.import-processing",
       "job": "ordinary",
       "mode": "cold",
-      "workload": "new installed-ft process, production re-review of 3 files / 1000 rows",
-      "checks": "actual updated review and status details",
+      "workload": "new installed-ft process, published review of 3 files / 1000 rows, same input and ledger versions",
+      "checks": "same published revision, original duplicate and skipped processing details",
       "warmups": 5,
       "samples": 30,
       "budgetMs": 1000,
@@ -1097,6 +1103,31 @@
     }
   ],
   "entrypoints": [
+    {
+      "signature": "ClientAuthenticatedCashImportRequest.discardBytes|discardBytes(){}",
+      "disposition": "spi",
+      "reason": "Authenticated host storage and request lifecycle used by the existing cash import operation"
+    },
+    {
+      "signature": "ClientAuthenticatedCashImportStore.archiveAuthenticatedImport|archiveAuthenticatedImport(com.finance.tracker.client.ClientStoredSession;kotlin.String;com.finance.tracker.client.ClientAuthenticatedCashImport;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Authenticated host storage and request lifecycle used by the existing cash import operation"
+    },
+    {
+      "signature": "ClientAuthenticatedCashImportStore.freezeAuthenticatedImport|freezeAuthenticatedImport(com.finance.tracker.client.ClientStoredSession;kotlin.String;com.finance.tracker.client.ClientAuthenticatedCashImport){}",
+      "disposition": "spi",
+      "reason": "Authenticated host storage and request lifecycle used by the existing cash import operation"
+    },
+    {
+      "signature": "ClientAuthenticatedCashImportStore.readAuthenticatedImport|readAuthenticatedImport(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Authenticated host storage and request lifecycle used by the existing cash import operation"
+    },
+    {
+      "signature": "ClientAuthenticatedCashImportStore.saveAuthenticatedImportReceipt|saveAuthenticatedImportReceipt(com.finance.tracker.client.ClientStoredSession;kotlin.String;com.finance.tracker.client.ClientAuthenticatedCashImport;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Authenticated host storage and request lifecycle used by the existing cash import operation"
+    },
     {
       "signature": "CashImportReviewOperations.Review.items|items(kotlin.String?;kotlin.Int;kotlin.String){}",
       "scenarios": [
@@ -1282,6 +1313,46 @@
       ]
     },
     {
+      "signature": "ClientCashLedgerSectionsStore.ledgerSectionSource|ledgerSectionSource(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.Boolean){}",
+      "disposition": "spi",
+      "reason": "Host-owned authenticated ledger-section refresh and versioned cache publication."
+    },
+    {
+      "signature": "ClientCashLedgerSectionsStore.refreshPendingLedgerSections|refreshPendingLedgerSections(com.finance.tracker.client.ClientStoredSession;com.finance.tracker.client.ClientLedgerSectionSource;com.finance.tracker.client.ClientCashLedgerRefresh){}",
+      "disposition": "spi",
+      "reason": "Host-owned authenticated ledger-section refresh and versioned cache publication."
+    },
+    {
+      "signature": "ClientCashLedgerSectionsStore.saveVersionedLedgerSections|saveVersionedLedgerSections(com.finance.tracker.client.ClientStoredSession;kotlin.String?;com.finance.tracker.client.ClientStoredLedger;kotlin.String?;kotlin.String?){}",
+      "disposition": "spi",
+      "reason": "Host-owned authenticated ledger-section refresh and versioned cache publication."
+    },
+    {
+      "signature": "ClientAccountDirectorySnapshotStore.authenticatedAccountFacts|authenticatedAccountFacts(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Host proof of the exact typed account facts in an authenticated ledger generation."
+    },
+    {
+      "signature": "ClientAccountDirectorySnapshotStore.authenticatedAccountDirectory|authenticatedAccountDirectory(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Authenticated host account section read exercised through account.directory"
+    },
+    {
+      "signature": "ClientAccountDirectorySnapshotStore.authenticatedImportAccountLedger|authenticatedImportAccountLedger(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Verified host ledger generation used by the import currency requirements operations"
+    },
+    {
+      "signature": "ClientAccountDirectorySnapshotStore.saveValidatedLedger|saveValidatedLedger(com.finance.tracker.client.ClientStoredSession;kotlin.String?;com.finance.tracker.client.ClientStoredLedger){}",
+      "disposition": "spi",
+      "reason": "Host persistence of an account section after validating the complete ledger"
+    },
+    {
+      "signature": "ClientImportPreparationSnapshotStore.authenticatedImportPreparation|authenticatedImportPreparation(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Exact preparation facts proved by the validated authoritative ledger publication used by import.prepare"
+    },
+    {
       "signature": "ClientAccountOperations.Companion.create|create(kotlin.String;kotlin.String;kotlin.collections.List<kotlin.String>;kotlin.String){}",
       "disposition": "implementation",
       "reason": "Validation or request construction within the measured operation"
@@ -1419,10 +1490,17 @@
       ]
     },
     {
+      "signature": "ClientCashImportOperations.result|result(kotlin.String?;kotlin.String;kotlin.coroutines.SuspendFunction2<com.finance.tracker.client.ClientStoredSession,kotlin.String,0:0?>;kotlin.Function1<com.finance.tracker.business.domain.CashImportResultContent,0:0>){0§<kotlin.Any>}",
+      "scenarios": [
+        "large.result"
+      ]
+    },
+    {
       "signature": "ClientCashImportOperations.resume|resume(kotlin.String?;kotlin.String){}",
       "scenarios": [
         "import.resume",
-        "import.rebase"
+        "import.rebase",
+        "large.resume"
       ]
     },
     {
@@ -1431,6 +1509,23 @@
         "import.review",
         "large.review"
       ]
+    },
+    {
+      "signature": "ClientCashImportOperations.reviewForOutput|reviewForOutput(kotlin.String?;kotlin.String;kotlin.String;com.finance.tracker.business.contracts.CashImportPreviewInput?;kotlin.Function3<kotlin.String,com.finance.tracker.business.contracts.CashImportPlanDto,kotlin.String,0:0>){0§<kotlin.Any?>}",
+      "scenarios": [
+        "import.review",
+        "large.review"
+      ]
+    },
+    {
+      "signature": "ClientCashImportStore.finishReviewWorkspace|finishReviewWorkspace(){}",
+      "disposition": "spi",
+      "reason": "Host transaction fence exercised by the installed CLI review"
+    },
+    {
+      "signature": "ClientCashImportStore.openReviewWorkspace|openReviewWorkspace(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Operation-scoped temporary storage exercised by the installed CLI review"
     },
     {
       "signature": "ClientCashImportStore.batches|batches(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
@@ -1575,6 +1670,11 @@
       "scenarios": [
         "cash.transfer"
       ]
+    },
+    {
+      "signature": "ClientFusedCashCaptureStore.readFusedPreparation|readFusedPreparation(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String;kotlin.String;kotlin.Int){}",
+      "disposition": "spi",
+      "reason": "Host verification of the captured authority exercised by the original cash import preparation"
     },
     {
       "signature": "ClientHttp.request|request(com.finance.tracker.client.ClientHttpRequest){}",
@@ -1775,9 +1875,30 @@
       ]
     },
     {
+      "signature": "ClientSessionOperations.withAuthenticatedCachedLedger|withAuthenticatedCachedLedger(kotlin.String?;kotlin.coroutines.SuspendFunction2<com.finance.tracker.client.ClientStoredSession,kotlin.String,kotlin.Pair<com.finance.tracker.client.ClientLedgerCacheVersion,kotlin.Function1<kotlin.Boolean,0:0>>?>;kotlin.coroutines.SuspendFunction1<com.finance.tracker.client.ClientLedgerRead,0:0>){0§<kotlin.Any>}",
+      "scenarios": [
+        "cli.cash-list",
+        "cli.cash-summary"
+      ]
+    },
+    {
+      "signature": "ClientSessionOperations.withCashLedgerRefresh|withCashLedgerRefresh(kotlin.String?;kotlin.coroutines.SuspendFunction1<com.finance.tracker.client.ClientCashLedgerRefresh,0:0>){0§<kotlin.Any?>}",
+      "scenarios": [
+        "large.cash-first",
+        "large.cash-online",
+        "large.cash-offline",
+        "large.cash-refresh"
+      ]
+    },
+    {
       "signature": "ClientSessionStore.authenticate|authenticate(com.finance.tracker.client.ClientStoredSession?;com.finance.tracker.client.ClientStoredSession){}",
       "disposition": "spi",
       "reason": "Host I/O, persistence or recovery adapter exercised through its owning operation"
+    },
+    {
+      "signature": "ClientSessionStore.authenticatedLedgerVersion|authenticatedLedgerVersion(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Complete source authentication exercised through the owning cash import rebase refresh"
     },
     {
       "signature": "ClientSessionStore.clear|clear(com.finance.tracker.client.ClientStoredSession){}",
@@ -1788,6 +1909,11 @@
       "signature": "ClientSessionStore.forgetWorkspace|forgetWorkspace(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
       "disposition": "spi",
       "reason": "Host I/O, persistence or recovery adapter exercised through its owning operation"
+    },
+    {
+      "signature": "ClientSessionStore.indexedLedgerVersion|indexedLedgerVersion(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Verified host generation lookup exercised through the cached ledger read"
     },
     {
       "signature": "ClientSessionStore.ledgerState|ledgerState(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
@@ -2056,9 +2182,172 @@
       "signature": "validateCashAccountCurrencyChange|validateCashAccountCurrencyChange(com.finance.tracker.business.contracts.AccountCommandViewDto){}",
       "disposition": "implementation",
       "reason": "Validation or request construction within the measured operation"
+    },
+    {
+      "signature": "ClientCashImportOperations.acceptConfirmation|acceptConfirmation(kotlin.String?;kotlin.String;kotlin.Long){}",
+      "scenarios": [
+        "large.confirm-no-wait"
+      ]
+    },
+    {
+      "signature": "ClientCashImportOperations.cancelConfirmation|cancelConfirmation(kotlin.String?;kotlin.String){}",
+      "scenarios": [
+        "large.cancel-confirmation"
+      ]
+    },
+    {
+      "signature": "ClientCashImportOperations.confirmationStatus|confirmationStatus(kotlin.String?;kotlin.String){}",
+      "scenarios": [
+        "large.confirmation-status"
+      ]
+    },
+    {
+      "signature": "ClientImportSubmissionHost.awaitStatusPoll|awaitStatusPoll(){}",
+      "disposition": "spi",
+      "reason": "Included in confirmation and readback"
+    },
+    {
+      "signature": "ClientImportSubmissionHost.observeStatus|observeStatus(com.finance.tracker.business.contracts.CashImportConfirmation){}",
+      "disposition": "spi",
+      "reason": "Included in confirmation and readback"
+    },
+    {
+      "signature": "ClientImportSubmissionHost.status|status(kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Included in confirmation and readback"
+    },
+    {
+      "signature": "continueCashImportSubmission|continueCashImportSubmission(com.finance.tracker.client.ClientImportSubmissionHost<0:0>;kotlin.Boolean){0§<kotlin.Any?>}",
+      "disposition": "implementation",
+      "reason": "Included in confirmation and readback"
+    },
+    {
+      "signature": "requireCashImportConfirmation|requireCashImportConfirmation(kotlin.String;com.finance.tracker.business.contracts.CashImportConfirmation){}",
+      "disposition": "implementation",
+      "reason": "Included in confirmation and readback"
+    },
+    {
+      "signature": "ClientCashImportOperations.reviewItems|reviewItems(kotlin.String?;kotlin.String;kotlin.String;kotlin.String?;kotlin.Int;kotlin.String){}",
+      "scenarios": ["cli.import-items"]
+    },
+    {
+      "signature": "ClientCashImportOperations.reviewItem|reviewItem(kotlin.String?;kotlin.String;kotlin.String;kotlin.String){}",
+      "scenarios": ["cli.import-item"]
+    },
+    {
+      "signature": "ClientCashImportOperations.reviewProcessing|reviewProcessing(kotlin.String?;kotlin.String;kotlin.String;kotlin.String?;kotlin.Int){}",
+      "scenarios": ["cli.import-processing"]
+    },
+    {
+      "signature": "CashImportReviewView.writeBlocks|writeBlocks(kotlin.Function1<kotlin.String,kotlin.Unit>){}",
+      "disposition": "implementation",
+      "reason": "Stores the display produced by a real review"
+    },
+    {
+      "signature": "CashImportReviewView.Companion.open|open(kotlin.String;kotlin.String;kotlin.Function1<kotlin.Int,kotlin.String>){}",
+      "disposition": "spi",
+      "reason": "Reopens an authenticated display in the shared client"
+    },
+    {
+      "signature": "ClientCashImportDisplayStore.observeReviewLedgerVersion|observeReviewLedgerVersion(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String?){}",
+      "disposition": "spi",
+      "reason": "Remembers confirmed newer versions between cold review reads"
+    },
+    {
+      "signature": "ClientCashImportDisplayStore.readReviewedDisplay|readReviewedDisplay(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String;kotlin.String?;kotlin.Long?){}",
+      "disposition": "spi",
+      "reason": "Supplies the display from the authorized local cache"
+    },
+    {
+      "signature": "ClientCashImportDisplayStore.beginReviewDisplay|beginReviewDisplay(com.finance.tracker.client.ClientStoredSession;kotlin.String;com.finance.tracker.client.ClientCashImportBatch;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Captures the local authority for a real review"
+    },
+    {
+      "signature": "ClientCashImportDisplayPublication.previousEvaluation.<get-previousEvaluation>|<get-previousEvaluation>(){}",
+      "disposition": "spi",
+      "reason": "Retains the evaluation time of the same published revision"
+    },
+    {
+      "signature": "ClientCashImportDisplayPublication.outdatedRules.<get-outdatedRules>|<get-outdatedRules>(){}",
+      "disposition": "spi",
+      "reason": "Invalidates a published display when the import rules change"
+    },
+    {
+      "signature": "ClientCashImportDisplayPublication.stage|stage(com.finance.tracker.client.CashImportReviewView;com.finance.tracker.business.domain.CashImportReviewWorkspace?){}",
+      "disposition": "spi",
+      "reason": "Stages encrypted display blocks for publication"
+    },
+    {
+      "signature": "ClientCashImportDisplayPublication.publish|publish(com.finance.tracker.client.ClientCashImportBatch?;kotlin.time.Instant){}",
+      "disposition": "spi",
+      "reason": "Publishes the display and review in the same transaction"
+    },
+    {
+      "signature": "CashImportReviewView.items|items(kotlin.String?;kotlin.Int;kotlin.String){}",
+      "scenarios": [
+        "import.items",
+        "cli.import-items"
+      ]
+    },
+    {
+      "signature": "CashImportReviewView.item|item(kotlin.String){}",
+      "scenarios": [
+        "import.item",
+        "cli.import-item"
+      ]
+    },
+    {
+      "signature": "CashImportReviewView.processing|processing(kotlin.String?;kotlin.Int){}",
+      "scenarios": [
+        "import.processing",
+        "cli.import-processing"
+      ]
+    },
+    {
+      "signature": "ClientCashImportOperations.reviewView|reviewView(kotlin.String?;kotlin.String;kotlin.String){}",
+      "scenarios": [
+        "cli.import-items",
+        "cli.import-item",
+        "cli.import-processing"
+      ]
+    },
+    {
+      "signature": "ClientCashImportStore.readPreview|readPreview(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Read-only preview storage; covered by installed review pagination commands"
+    },
+    {
+      "signature": "ClientCashImportStore.pendingConfirmationKey|pendingConfirmationKey(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Local pending-operation lookup covered by the installed confirmation status and cancellation scenarios"
+    },
+    {
+      "signature": "ClientCashImportStore.archivedConfirmation|archivedConfirmation(com.finance.tracker.client.ClientStoredSession;kotlin.String;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Narrow committed status record covered by installed status after archiving the original receipt"
+    },
+    {
+      "signature": "ClientCashImportStore.rememberArchivedConfirmation|rememberArchivedConfirmation(com.finance.tracker.client.ClientStoredSession;kotlin.String;com.finance.tracker.business.domain.CashImportResultContent){}",
+      "disposition": "spi",
+      "reason": "Archive commit and authenticated local projections covered by installed response-loss recovery and large.result"
     }
   ],
   "nonOperations": [
+    {
+      "disposition": "binding",
+      "reason": "Scope and durable confirmation metadata for hosts that attest and transmit an opaque request",
+      "signatures": [
+        "ClientAuthenticatedCashImport.<init>|<init>(com.finance.tracker.client.ClientCashImportBatch;kotlin.String;kotlin.String;kotlin.String?;kotlin.Boolean;kotlin.String?;com.finance.tracker.client.ClientAuthenticatedCashImportRequest){}",
+        "ClientAuthenticatedCashImport.metadata.<get-metadata>|<get-metadata>(){}",
+        "ClientAuthenticatedCashImport.operationKey.<get-operationKey>|<get-operationKey>(){}",
+        "ClientAuthenticatedCashImport.pending.<get-pending>|<get-pending>(){}",
+        "ClientAuthenticatedCashImport.receipt.<get-receipt>|<get-receipt>(){}",
+        "ClientAuthenticatedCashImport.request.<get-request>|<get-request>(){}",
+        "ClientAuthenticatedCashImport.resultInput.<get-resultInput>|<get-resultInput>(){}",
+        "ClientAuthenticatedCashImport.rulesVersion.<get-rulesVersion>|<get-rulesVersion>(){}"
+      ]
+    },
     {
       "disposition": "binding",
       "reason": "Constructors bind data or host dependencies before calling an operation.",
@@ -2083,6 +2372,8 @@
         "CashImportReviewOperations.<init>|<init>(kotlin.String;com.finance.tracker.client.CashLedgerCalendar){}",
         "CashLedgerCalendar.<init>|<init>(kotlin.Function1<kotlin.String,kotlin.Boolean>;kotlin.Function2<kotlin.String,kotlin.String,kotlin.Int>;kotlin.Function2<kotlin.String,kotlin.String,kotlin.time.Instant>){}",
         "CashLedgerOperations.<init>|<init>(com.finance.tracker.business.contracts.LedgerSnapshotDto;com.finance.tracker.client.CashLedgerCalendar){}",
+        "CashLedgerOperations.<init>|<init>(com.finance.tracker.business.contracts.LedgerSnapshotDto;com.finance.tracker.client.CashLedgerCalendar;kotlin.Function2<kotlin.String,kotlin.Int?,kotlin.Unit>){}",
+        "CashLedgerOperations.<init>|<init>(com.finance.tracker.business.contracts.LedgerSnapshotDto;kotlin.Function2<kotlin.time.Instant,kotlin.String,kotlin.String>;kotlin.Function3<kotlin.String?,kotlin.String?,kotlin.String?,com.finance.tracker.business.domain.CashLedgerDateBounds>?;kotlin.Function2<kotlin.String,kotlin.Int?,kotlin.Unit>){}",
         "CashLedgerOperations.<init>|<init>(com.finance.tracker.business.contracts.LedgerSnapshotDto;kotlin.Function2<kotlin.time.Instant,kotlin.String,kotlin.String>;kotlin.Function3<kotlin.String?,kotlin.String?,kotlin.String?,com.finance.tracker.business.domain.CashLedgerDateBounds>?){}",
         "CashLedgerSummary.<init>|<init>(kotlin.String;kotlin.String;kotlin.collections.Map<kotlin.String,kotlin.String?>;kotlin.collections.List<com.finance.tracker.business.contracts.CashMonthlySummaryDto>;kotlin.Long){}",
         "CashMaintenanceRecovery.<init>|<init>(com.finance.tracker.client.CashMaintenanceRecoveryStatus;1:0?){}",
@@ -2104,7 +2395,7 @@
         "ClientHttpBody.Json.<init>|<init>(kotlin.String){}",
         "ClientHttpBody.Statement.<init>|<init>(kotlin.String;kotlin.String;kotlin.String;kotlin.String;kotlin.ByteArray){}",
         "ClientHttpRequest.<init>|<init>(kotlin.String;kotlin.String;kotlin.String?;com.finance.tracker.client.ClientHttpBody?;kotlin.collections.Map<kotlin.String,kotlin.String>){}",
-        "ClientHttpResponse.<init>|<init>(kotlin.Int;kotlin.String){}",
+        "ClientHttpResponse.<init>|<init>(kotlin.Int;kotlin.String;kotlin.Boolean){}",
         "ClientImportAccountOperations.<init>|<init>(com.finance.tracker.client.ClientCashImportOperations;com.finance.tracker.client.ClientCashWriteOperations;com.finance.tracker.client.ClientSessionOperations){}",
         "ClientImportSubmissionState.Complete.<init>|<init>(1:0){}",
         "ClientImportSubmissionState.Pending.<init>|<init>(com.finance.tracker.business.contracts.StoredCashImportSubmission){}",
@@ -2116,7 +2407,7 @@
         "ClientPendingWrite.<init>|<init>(kotlin.String;kotlin.String){}",
         "ClientSessionOperations.<init>|<init>(com.finance.tracker.client.ClientHttp;com.finance.tracker.client.ClientSessionStore;kotlin.Function1<kotlin.String,kotlin.String>;kotlin.Function0<kotlin.String>){}",
         "ClientStoredLedger.<init>|<init>(com.finance.tracker.business.contracts.LedgerSnapshotDto;kotlin.String){}",
-        "ClientStoredSession.<init>|<init>(kotlin.String;com.finance.tracker.business.contracts.SessionDto){}",
+        "ClientStoredSession.<init>|<init>(kotlin.String;com.finance.tracker.business.contracts.SessionDto;kotlin.Boolean){}",
         "ConfirmedAccountWrite.<init>|<init>(1:0;com.finance.tracker.business.contracts.AccountCommandViewDto;kotlin.String){}",
         "EditCashCategory.<init>|<init>(kotlin.String;kotlin.String?;kotlin.String;kotlin.Long){}",
         "ImportAccountChangeResult.<init>|<init>(kotlin.String;kotlin.String?;kotlin.String;kotlin.String?){}",
@@ -2326,6 +2617,8 @@
         "ClientAccountRequest.method.<get-method>|<get-method>(){}",
         "ClientAccountRequest.path.<get-path>|<get-path>(){}",
         "ClientCapturedCashImportFile.payload.<get-payload>|<get-payload>(){}",
+        "ClientCapturedCashImportFile.pieces.<get-pieces>|<get-pieces>(){}",
+        "ClientCapturedCashImportFile.preparation.<get-preparation>|<get-preparation>(){}",
         "ClientCapturedCashImportFile.storageId.<get-storageId>|<get-storageId>(){}",
         "ClientCashImportBatch.attempt.<get-attempt>|<get-attempt>(){}",
         "ClientCashImportBatch.component10|component10(){}",
@@ -2415,10 +2708,12 @@
         "ClientHttpResponse.body.<get-body>|<get-body>(){}",
         "ClientHttpResponse.component1|component1(){}",
         "ClientHttpResponse.component2|component2(){}",
-        "ClientHttpResponse.copy|copy(kotlin.Int;kotlin.String){}",
+        "ClientHttpResponse.component3|component3(){}",
+        "ClientHttpResponse.copy|copy(kotlin.Int;kotlin.String;kotlin.Boolean){}",
         "ClientHttpResponse.equals|equals(kotlin.Any?){}",
         "ClientHttpResponse.hashCode|hashCode(){}",
         "ClientHttpResponse.status.<get-status>|<get-status>(){}",
+        "ClientHttpResponse.supportsCompatibleReadPages.<get-supportsCompatibleReadPages>|<get-supportsCompatibleReadPages>(){}",
         "ClientHttpResponse.toString|toString(){}",
         "ClientImportSubmissionState.Complete.component1|component1(){}",
         "ClientImportSubmissionState.Complete.copy|copy(1:0){}",
@@ -2432,6 +2727,11 @@
         "ClientImportSubmissionState.Pending.equals|equals(kotlin.Any?){}",
         "ClientImportSubmissionState.Pending.hashCode|hashCode(){}",
         "ClientImportSubmissionState.Pending.toString|toString(){}",
+        "ClientCashLedgerRefresh.fullRead.<get-fullRead>|<get-fullRead>(){}",
+        "ClientCashLedgerRefresh.offlineRead.<get-offlineRead>|<get-offlineRead>(){}",
+        "ClientCashLedgerRefresh.readChanges.<get-readChanges>|<get-readChanges>(){}",
+        "ClientCashLedgerRefresh.version.<get-version>|<get-version>(){}",
+        "ClientCashLedgerRefresh.workspace.<get-workspace>|<get-workspace>(){}",
         "ClientInvitation.component1|component1(){}",
         "ClientInvitation.component2|component2(){}",
         "ClientInvitation.component3|component3(){}",
@@ -2442,6 +2742,13 @@
         "ClientInvitation.role.<get-role>|<get-role>(){}",
         "ClientInvitation.toString|toString(){}",
         "ClientInvitation.token.<get-token>|<get-token>(){}",
+        "ClientLedgerCacheVersion.<init>|<init>(kotlin.String;kotlin.String){}",
+        "ClientLedgerCacheVersion.generation.<get-generation>|<get-generation>(){}",
+        "ClientLedgerCacheVersion.ledgerSeq.<get-ledgerSeq>|<get-ledgerSeq>(){}",
+        "ClientLedgerSectionSource.<init>|<init>(kotlin.String?;com.finance.tracker.client.ClientLedgerCacheVersion?;kotlin.String?){}",
+        "ClientLedgerSectionSource.epoch.<get-epoch>|<get-epoch>(){}",
+        "ClientLedgerSectionSource.stamp.<get-stamp>|<get-stamp>(){}",
+        "ClientLedgerSectionSource.version.<get-version>|<get-version>(){}",
         "ClientLedgerRead.canWrite.<get-canWrite>|<get-canWrite>(){}",
         "ClientLedgerRead.ledger.<get-ledger>|<get-ledger>(){}",
         "ClientLedgerRead.offline.<get-offline>|<get-offline>(){}",
@@ -2708,6 +3015,35 @@
         "ImportAccountChangeResult.$serializer.deserialize|deserialize(kotlinx.serialization.encoding.Decoder){}",
         "ImportAccountChangeResult.$serializer.serialize|serialize(kotlinx.serialization.encoding.Encoder;com.finance.tracker.client.ImportAccountChangeResult){}",
         "ImportAccountChangeResult.Companion.serializer|serializer(){}"
+      ]
+    },
+    {
+      "disposition": "data-model",
+      "reason": "Immutable confirmation and cancellation results",
+      "signatures": [
+        "ClientCashImportCancellation.<init>|<init>(com.finance.tracker.business.contracts.CashImportConfirmation;com.finance.tracker.business.contracts.CashMutationReceiptDto?){}",
+        "ClientCashImportCancellation.component1|component1(){}",
+        "ClientCashImportCancellation.component2|component2(){}",
+        "ClientCashImportCancellation.copy|copy(com.finance.tracker.business.contracts.CashImportConfirmation;com.finance.tracker.business.contracts.CashMutationReceiptDto?){}",
+        "ClientCashImportCancellation.equals|equals(kotlin.Any?){}",
+        "ClientCashImportCancellation.hashCode|hashCode(){}",
+        "ClientCashImportCancellation.operation.<get-operation>|<get-operation>(){}",
+        "ClientCashImportCancellation.receipt.<get-receipt>|<get-receipt>(){}",
+        "ClientCashImportCancellation.toString|toString(){}",
+        "ClientImportConfirmationOutcome.Complete.<init>|<init>(1:0){}",
+        "ClientImportConfirmationOutcome.Complete.component1|component1(){}",
+        "ClientImportConfirmationOutcome.Complete.copy|copy(1:0){}",
+        "ClientImportConfirmationOutcome.Complete.equals|equals(kotlin.Any?){}",
+        "ClientImportConfirmationOutcome.Complete.hashCode|hashCode(){}",
+        "ClientImportConfirmationOutcome.Complete.result.<get-result>|<get-result>(){}",
+        "ClientImportConfirmationOutcome.Complete.toString|toString(){}",
+        "ClientImportConfirmationOutcome.Observed.<init>|<init>(com.finance.tracker.business.contracts.CashImportConfirmation){}",
+        "ClientImportConfirmationOutcome.Observed.component1|component1(){}",
+        "ClientImportConfirmationOutcome.Observed.copy|copy(com.finance.tracker.business.contracts.CashImportConfirmation){}",
+        "ClientImportConfirmationOutcome.Observed.equals|equals(kotlin.Any?){}",
+        "ClientImportConfirmationOutcome.Observed.hashCode|hashCode(){}",
+        "ClientImportConfirmationOutcome.Observed.operation.<get-operation>|<get-operation>(){}",
+        "ClientImportConfirmationOutcome.Observed.toString|toString(){}"
       ]
     }
   ]

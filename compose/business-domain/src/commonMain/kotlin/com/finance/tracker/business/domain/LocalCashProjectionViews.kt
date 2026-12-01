@@ -8,9 +8,13 @@ fun buildLocalCashProjectionViews(snapshot:LedgerSnapshotDto):List<CashProjectio
 /** Options describe the whole ledger's base visibility, independently of a selected page/filter. */
 fun buildLocalCashFilterOptions(snapshot: LedgerSnapshotDto): CashFilterOptionsDto = LocalCashProjectionViews(snapshot).options()
 
-internal class LocalCashProjectionViews(private val snapshot:LedgerSnapshotDto) {
-    val entries: List<LocalCashLedgerEntry> = buildLocalCashLedgerEntries(snapshot)
-    private val facts=snapshot.facts
+internal class LocalCashProjectionViews(
+    private val facts: CashLedgerReadFacts,
+    private val sample: (String, Int?) -> Unit = { _, _ -> },
+    private val missingAccount: ((String) -> Unit)? = null,
+) {
+    constructor(snapshot: LedgerSnapshotDto) : this(snapshot.cashLedgerReadFacts())
+    val entries: List<LocalCashLedgerEntry> = buildLocalCashLedgerEntries(facts, sample)
     private val accounts=facts.accounts.associateBy {it.id}
     private val categories=facts.cashCategories.associateBy {it.id}
     private val categoryCache=mutableMapOf<String,CashCategoryDto?>()
@@ -21,7 +25,15 @@ internal class LocalCashProjectionViews(private val snapshot:LedgerSnapshotDto) 
     private val pending=facts.transactionRelations.filter {it.active && it.state=="draft"}
         .flatMap {listOfNotNull(it.primaryTransactionId,it.secondaryTransactionId)}.toSet()
 
-    fun account(id:String?):AccountReferenceDto?=accounts[id]?.let {AccountReferenceDto(it.id.toLong(),it.name,it.type,it.active)}
+    fun account(id: String?): AccountReferenceDto? {
+        if (id == null) return null
+        val fact = accounts[id]
+        if (fact == null) {
+            if (id.isNotEmpty()) missingAccount?.invoke(id)
+            return null
+        }
+        return AccountReferenceDto(fact.id.toLong(), fact.name, fact.type, fact.active)
+    }
     fun category(id:String?):CashCategoryDto? {
         if(id.isNullOrEmpty())return null
         return categoryCache.getOrPut(id) {
@@ -76,37 +88,53 @@ internal class LocalCashProjectionViews(private val snapshot:LedgerSnapshotDto) 
                 ?: first.sortOrder.toLong().compareTo(second.sortOrder.toLong()).takeIf { it != 0 }
                 ?: pythonStringOrder(first.id, second.id)
         }.mapNotNull { category(it.id) }
-        val base = build().filter { it.visible || it.attentionCount > 0 }
         fun trimmed(value: String?) = value?.trim { it.code in pythonWhitespace }?.takeIf(String::isNotEmpty)
-        val currencies = base.mapNotNull { trimmed(it.currency)?.let(::pythonCashUpper) }.distinct().sortedWith(::pythonStringOrder)
-        val economics = base.mapNotNull { trimmed(it.economicType) }.distinct().sortedWith(::pythonStringOrder).map { kind ->
-            val labels = if (kind == "internal_transfer") base.filter { trimmed(it.economicType) == kind }
-                .mapNotNull { trimmed(it.businessLabel) }.distinct().sortedWith(::pythonStringOrder) else emptyList()
-            CashEconomicTypeFilterOptionDto(kind, labels)
+        val currencies = mutableSetOf<String>()
+        val economics = mutableSetOf<String>()
+        val internalTransferLabels = mutableSetOf<String>()
+        var transferChecks = 0
+        var transferViews = 0
+        for (row in entries) {
+            val projection = row.projection
+            if (projection.fundingRelationId != null || "transfer_pair" in projection.compositions) {
+                transferChecks++
+                if (transfer(row) != null) transferViews++
+            }
+            if (!projection.visible && projection.attentionCount == 0) continue
+            trimmed(projection.primaryRecord.currency)?.let { currencies.add(pythonCashUpper(it)) }
+            val kind = trimmed(projection.economicType?.value) ?: continue
+            economics.add(kind)
+            if (kind == "internal_transfer") trimmed(projection.businessLabel)?.let(internalTransferLabels::add)
         }
-        return CashFilterOptionsDto(catalog, currencies, economics)
+        sample("ledger_option_transfer_checks", transferChecks)
+        sample("ledger_option_transfer_views", transferViews)
+        return CashFilterOptionsDto(catalog, currencies.sortedWith(::pythonStringOrder),
+            economics.sortedWith(::pythonStringOrder).map { kind ->
+                val labels = if (kind == "internal_transfer") internalTransferLabels.sortedWith(::pythonStringOrder) else emptyList()
+                CashEconomicTypeFilterOptionDto(kind, labels)
+            })
     }
     fun build(): List<CashProjectionDto> = views
 
-    private val views: List<CashProjectionDto> by lazy {
-        val version=snapshot.ledgerSeq.toLong()
-        entries.map {row ->
-            val projection=row.projection;val primary=projection.primaryRecord
-            val kinds=projection.relations.map {it.kind}
-            val codes=projection.memberIds.flatMap {id ->
-                issues[id.toString()].orEmpty().map {it.code}+if(id.toString() in pending)listOf("relation_pending") else emptyList()
-            }.distinct().sortedWith(::pythonStringOrder)
-            CashProjectionDto(row.projectionId,primary.occurredAt?.let(::formatPythonCashTimestamp),
-                account=account(primary.accountId?.toString()),counterparty=row.entry.counterparty,category=category(row.entry.categoryId),note=row.entry.note,
-                amount=money(projection.netAmount),currency=primary.currency,economicType=projection.economicType?.value,businessLabel=projection.businessLabel,
-                composition=kinds.distinct().sortedWith(::pythonStringOrder),memberCount=projection.members.size,
-                acceptedRelationSummary=kinds.groupingBy {it}.eachCount().entries.sortedWith {a,b->pythonStringOrder(a.key,b.key)}
-                    .map {(kind,count)->AcceptedRelationSummaryDto(kind,count)},
-                sourceType=primary.sourceType,sourceTypes=projection.members.mapNotNull {it.first.sourceType?.takeIf(String::isNotEmpty)}.distinct(),
-                recordId=primary.recordId,visible=projection.visible,hiddenReason=projection.hiddenReason,transfer=transfer(row),state=projection.state,
-                statisticsEligible=projection.statisticsEligible,attentionCount=projection.attentionCount.toLong(),confirmationStatus=projection.confirmationStatus,
-                projectionVersion=version,entryId=row.entry.id,transactionId=row.transactionId,recordType=primary.recordType,recordSubtype=primary.recordSubtype,
-                attentionCodes=codes)
-        }
+    private val views by lazy { entries.map(::render) }
+
+    fun render(row: LocalCashLedgerEntry): CashProjectionDto {
+        val version = facts.ledgerSeq.toLong()
+        val projection=row.projection;val primary=projection.primaryRecord
+        val kinds=projection.relations.map {it.kind}
+        val codes=projection.memberIds.flatMap {id ->
+            issues[id.toString()].orEmpty().map {it.code}+if(id.toString() in pending)listOf("relation_pending") else emptyList()
+        }.distinct().sortedWith(::pythonStringOrder)
+        return CashProjectionDto(row.projectionId,primary.occurredAt?.let(::formatPythonCashTimestamp),
+            account=account(primary.accountId?.toString()),counterparty=row.entry.counterparty,category=category(row.entry.categoryId),note=row.entry.note,
+            amount=money(projection.netAmount),currency=primary.currency,economicType=projection.economicType?.value,businessLabel=projection.businessLabel,
+            composition=kinds.distinct().sortedWith(::pythonStringOrder),memberCount=projection.members.size,
+            acceptedRelationSummary=kinds.groupingBy {it}.eachCount().entries.sortedWith {a,b->pythonStringOrder(a.key,b.key)}
+                .map {(kind,count)->AcceptedRelationSummaryDto(kind,count)},
+            sourceType=primary.sourceType,sourceTypes=projection.members.mapNotNull {it.first.sourceType?.takeIf(String::isNotEmpty)}.distinct(),
+            recordId=primary.recordId,visible=projection.visible,hiddenReason=projection.hiddenReason,transfer=transfer(row),state=projection.state,
+            statisticsEligible=projection.statisticsEligible,attentionCount=projection.attentionCount.toLong(),confirmationStatus=projection.confirmationStatus,
+            projectionVersion=version,entryId=row.entry.id,transactionId=row.transactionId,recordType=primary.recordType,recordSubtype=primary.recordSubtype,
+            attentionCodes=codes)
     }
 }

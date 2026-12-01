@@ -1,12 +1,12 @@
 package com.finance.tracker.cli
 
+import com.finance.tracker.business.contracts.CASH_IMPORT_RECEIPT_PAGE_PATH
 import com.finance.tracker.business.contracts.CashImportAccountInput
 import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import com.finance.tracker.business.domain.CashImportResultContent
 import com.finance.tracker.business.domain.ParsedImportFile
 import com.finance.tracker.business.domain.captureCashStatement
 import com.finance.tracker.business.domain.parseLocalCashCsvStatement
-import com.finance.tracker.business.domain.sha256Hex
 import com.finance.tracker.business.domain.toParsedImportFile
 import com.finance.tracker.client.CashAccountCurrenciesResult
 import com.finance.tracker.client.CashAccountType
@@ -15,46 +15,18 @@ import com.finance.tracker.client.ClientCashImportResume
 import com.finance.tracker.client.ClientOperationFailure
 import com.finance.tracker.client.PreparedCashImport
 import com.finance.tracker.client.rebaseCashImportReview
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 
-@JsModule("./cli-fixture.mjs")
-private external object ImportFixture {
-    fun ordinaryImportSources(): Array<Array<String>>
-    fun ordinaryLedgerCsv(): Array<String>
-}
+private fun stringifyFixture(value: dynamic): String = js("JSON.stringify(value)")
 
 private const val writeSetPath = "/api/v1/cash-import/write-set"
-private const val receiptPath = "/api/v1/cash-mutations/receipts/by-key"
-
-private class Statements(private val suite: Suite) {
-    private val rows = ImportFixture.ordinaryImportSources()
-    val names = rows.map { it[0] }
-    val replacement = "preview-replacement.csv"
-    val ledgerName: String
-    val fixture: JsonObject
-
-    init {
-        rows.forEach { (name, content) -> suite.host.writeFixture(name, content) }
-        suite.host.writeFixture(replacement, rows[0][1].replaceFirst("合成日用品", "合成替换日用品"))
-        val (name, content) = ImportFixture.ordinaryLedgerCsv()
-        suite.host.writeFixture(name, content)
-        ledgerName = name
-        fixture = buildJsonObject {
-            put("ledgerRows", 3000)
-            put("sourceFiles", 3)
-            put("sourceRows", 1000)
-            put("posted", 985)
-            put("duplicates", 10)
-            put("unpaidClosed", 5)
-            put("sha256", sha256Hex((listOf(arrayOf(name, content)) + rows.toList())
-                .joinToString("") { (filename, body) -> filename + "\u0000" + body }.encodeToByteArray()))
-        }
-    }
+private class Statements(private val suite: Suite, files: dynamic) {
+    val names = files.names.unsafeCast<Array<String>>().toList()
+    val replacement = files.replacement as String
+    val ledgerName = files.ledgerName as String
+    val fixture = benchmarkJson.parseToJsonElement(stringifyFixture(files.summary)).jsonObject
 
     fun source(name: String, ref: String = newReference()) = statementSource(suite.fixturePath(name), null, ref)
 
@@ -115,40 +87,58 @@ private fun checkCommitted(result: CashImportResultContent, batchId: String) {
     check(receipt.summary["created_posted"] == 985L && receipt.summary["duplicate"] == 10L)
 }
 
-private data class ImportWorkspace(val id: String, val account: String)
+private data class ImportWorkspace(val id: String, val name: String, val account: String)
 
-private suspend fun Suite.inNewWorkspace(
-    block: suspend (ImportWorkspace) -> Unit,
-) {
+private suspend fun Suite.newImportWorkspace(): ImportWorkspace {
     val name = "Perf import " + newReference()
     val id = withClient(origin) { checkNotNull(it.createWorkspace(name).activeWorkspaceId) }
-    var firstFailure: Throwable? = null
     try {
         val account = withCashWrites(origin) {
             checkNotNull(it.createAccount(id, "Synthetic settlement", CashAccountType.CASH, listOf("CNY")).receipt.account)
         }
-        block(ImportWorkspace(id, account.accountId))
+        return ImportWorkspace(id, name, account.accountId)
+    } catch (failure: Throwable) {
+        deleteImportWorkspace(id, name, failure)
+        throw failure
+    }
+}
+
+private suspend fun Suite.deleteImportWorkspace(id: String, name: String, firstFailure: Throwable?) {
+    try {
+        withClient(origin) { it.deleteWorkspace(id, name) }
+        select(workspace)
+    } catch (failure: Throwable) {
+        val original = firstFailure ?: throw failure
+        original.addSuppressed(failure)
+    }
+}
+
+private suspend fun Suite.withImportWorkspace(ws: ImportWorkspace, block: suspend (ImportWorkspace) -> Unit) {
+    var firstFailure: Throwable? = null
+    try {
+        block(ws)
     } catch (failure: Throwable) {
         firstFailure = failure
         throw failure
     } finally {
-        try {
-            withClient(origin) { it.deleteWorkspace(id, name) }
-            select(workspace)
-        } catch (failure: Throwable) {
-            val original = firstFailure ?: throw failure
-            original.addSuppressed(failure)
-        }
+        deleteImportWorkspace(ws.id, ws.name, firstFailure)
     }
 }
+
+private suspend fun Suite.inNewWorkspace(block: suspend (ImportWorkspace) -> Unit) =
+    withImportWorkspace(newImportWorkspace(), block)
 
 private suspend fun Suite.seedLedger(workspace: ImportWorkspace, statements: Statements) {
     val batch = prepare(workspace.id, statements, listOf(statements.ledgerName))
     val choices = mapping(workspace.id, batch, workspace.account)
     val review = withCashImport(origin) { it.mapAccounts(workspace.id, batch.batchId, batch.revision, choices, "UTC") }
     check(review.plan.summary["create_posted"] == 3000L)
+    val before = count("receipts", workspace.id)
     val written = withCashImport(origin) { it.confirm(workspace.id, batch.batchId, review.plan.sessionRevision) }
-    check(written.hasServerItems && written.displayReceipt().summary["created_posted"] == 3000L)
+    val expectedReceipt = written.displayReceipt()
+    val storedReceipt = hostCall("receiptId", workspace.id, batch.batchId) as String?
+    check(written.hasServerItems && expectedReceipt.committed && expectedReceipt.summary["created_posted"] == 3000L)
+    check(expectedReceipt.receiptId == storedReceipt && count("receipts", workspace.id) == before + 1)
     check(count("rows", workspace.id) == 3000)
 }
 
@@ -342,40 +332,63 @@ private suspend fun Suite.writeImportBenchmarks(files: Statements) {
             val review = openReview(ws.id, files, ws.account)
             val batch = review.plan.sessionId
             val before = count("receipts", ws.id)
-            host.dropReply("POST", writeSetPath)
+            hostCall("dropReply", "POST", writeSetPath)
             try {
                 withCashImport(origin) { it.confirm(ws.id, batch, review.plan.sessionRevision) }
                 error("Missing simulated lost response")
             } catch (failure: ClientOperationFailure) {
                 check(failure.code == "result_unknown")
             }
-            val original = checkNotNull(host.receiptId(ws.id, batch) as String?)
+            val original = hostCall("waitForReceipt", ws.id, batch) as String
             val mark = markRequests()
             val result = measure { withCashImport(origin) { it.resume(ws.id, batch) } } as ClientCashImportResume.Committed
             checkCommitted(result.result, batch)
             check(result.result.displayReceipt().receiptId == original)
-            check(requestCount(mark, "POST", writeSetPath) == 0 && requestCount(mark, "GET", receiptPath) == 1)
+            check(requestCount(mark, "POST", writeSetPath) == 0) { "Resume submitted another write set" }
+            val receiptStarts = hostCall("cashImportReceiptStarts", mark, ws.id, batch, CASH_IMPORT_RECEIPT_PAGE_PATH) as Int
+            check(receiptStarts == 1) { "Resume must fetch the original receipt exactly once" }
             check(count("receipts", ws.id) == before + 1 && count("rows", ws.id) == 985)
         }
     }
 }
 
-internal suspend fun Suite.importBenchmarks() {
-    val selection = process.env.FT_PERF_SELECT as? String
-    if (selection != null && selection.split(",").none { it.startsWith("import.") }) return
-    val files = Statements(this)
-    val readScenarios = setOf("batches", "prepare", "add-file", "replace-file", "remove-file", "map-accounts",
-        "cancel", "review", "items", "item", "processing", "result-input", "rebase")
-    if (selection == null || selection.split(",").any { it.removePrefix("import.") in readScenarios }) {
-        inNewWorkspace { ws ->
+private val importReadScenarios = setOf("batches", "prepare", "add-file", "replace-file", "remove-file", "map-accounts",
+    "cancel", "review", "items", "item", "processing", "result-input", "rebase")
+
+private suspend fun Suite.prepareImportBenchmarks(includeReadScenarios: Boolean) {
+    val files = Statements(this, hostCall("prepareImportFixtures"))
+    if (includeReadScenarios) {
+        val ws = newImportWorkspace()
+        try {
             seedLedger(ws, files)
-            editingBenchmarks(ws, files)
-            reviewBenchmarks(ws, files)
+            hostCall("saveImportWorkspace", ws.id, ws.name, ws.account)
+        } catch (failure: Throwable) {
+            deleteImportWorkspace(ws.id, ws.name, failure)
+            throw failure
+        }
+    }
+}
+
+internal suspend fun Suite.importBenchmarks() {
+    val selection = (process.env.FT_PERF_SELECT as? String)?.split(",")
+    val includeReadScenarios = selection == null || selection.any { it.removePrefix("import.") in importReadScenarios }
+    if (fixtureSection) {
+        prepareImportBenchmarks(includeReadScenarios)
+        return
+    }
+
+    val prepared = hostCall("preparedImport")
+    val files = Statements(this, prepared.files)
+    if (includeReadScenarios) {
+        val ws = checkNotNull(prepared.workspace)
+        withImportWorkspace(ImportWorkspace(ws.id as String, ws.name as String, ws.account as String)) {
+            editingBenchmarks(it, files)
+            reviewBenchmarks(it, files)
         }
     }
     accountImportBenchmarks(files)
     writeImportBenchmarks(files)
-    if (selection == null || "import.result" in selection.split(",")) {
+    if (selection == null || "import.result" in selection) {
         inNewWorkspace { ws ->
             val review = openReview(ws.id, files, ws.account)
             val batch = review.plan.sessionId

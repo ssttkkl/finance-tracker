@@ -4,14 +4,22 @@ import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import kotlin.time.Instant
 
 /** Derive a cash ledger from one complete fact snapshot without network, storage or mutation. */
-fun buildLocalCashProjections(snapshot: LedgerSnapshotDto): CashProjectionBuild<Long, Instant> {
-    val data = snapshot.facts
+fun buildLocalCashProjections(snapshot: LedgerSnapshotDto): CashProjectionBuild<Long, Instant> =
+    buildLocalCashProjections(snapshot) { _, _ -> }
+
+internal fun buildLocalCashProjections(snapshot: LedgerSnapshotDto,
+    sample: (String, Int?) -> Unit): CashProjectionBuild<Long, Instant> =
+    buildLocalCashProjections(snapshot.cashLedgerReadFacts(), sample)
+
+internal fun buildLocalCashProjections(data: CashLedgerReadFacts,
+    sample: (String, Int?) -> Unit): CashProjectionBuild<Long, Instant> {
     val values = CashProjectionValues<Long, Instant>({ it > 0 },
         { runCatching { formatPythonCashTimestamp(it) }.isSuccess }, ::pythonCashUpper)
     val projections = CashProjectionRules(values, ::localCashInstantText)
     val graph = CashRelationGraphRules(values, projections, { it as? Long }, String::toLong)
     val rows = data.cashTransactions.filter { it.deletedAt == null }.sortedBy { it.id.toLong() }
     val live = rows.map { it.id }.toSet()
+    sample("ledger_live_facts", rows.size)
     fun touches(primary: String, secondary: String?, anchor: String, ids: Set<String>) =
         primary in ids || secondary in ids || anchor in ids
     val relations = data.transactionRelations.filter { it.active && touches(it.primaryTransactionId,
@@ -28,21 +36,22 @@ fun buildLocalCashProjections(snapshot: LedgerSnapshotDto): CashProjectionBuild<
     for (item in funding) components[item.cashTransactionComponentId]?.let { component ->
         if (component.cashTransactionId !in fundingByParent) fundingByParent[component.cashTransactionId] = item.id.toLong()
     }
-    val bindings = data.cashSourceBindings.groupBy { it.transactionId }
+    val bindings = data.sourceOrder()
+    sample("ledger_fact_dependencies", bindings.count)
     val facts = rows.map { row ->
-        val key = cashSourceOrderKey(row.sourceType, row.recordId, bindings[row.id].orEmpty().map {
-            listOf(it.sourceType, it.sourceScopeKind, it.sourceScopeKey, it.identityKind, it.identityKey)
-        }, row.recordOrigin, row.manualTransferId, row.amount?.let { parseSourceAccountAmount(it).signum })
+        val key = cashSourceOrderKey(row.sourceType, row.recordId, bindings.keys(row.id),
+            row.recordOrigin, row.manualTransferId, row.amount?.let { parseSourceAccountAmount(it).signum })
         CashProjectionFact.create(values, row.id.toLong(), row.accountId?.toLong(),
             row.occurredAt?.let { parsePythonCashTimestamp(it) }, row.amount, row.currency, row.counterparty,
             row.categoryId, row.note, row.sourceType, row.recordId, fundingByParent[row.id], row.cashGranularity,
             row.state, parsePythonCashTimestamp(row.createdAt), row.id in attention, row.recordType, row.recordSubtype,
             key, row.recordOrigin)
     }
+    sample("ledger_projection_facts", facts.size)
     val related = relations.filter { it.state == "confirmed" }
         .flatMap { listOfNotNull(it.primaryTransactionId, it.secondaryTransactionId) }.toSet()
     if (!live.containsAll(related)) throw CashProjectionDomainFailure("projection.incomplete")
-    val resolved = if (related.isEmpty()) emptyList() else {
+    val checked = if (related.isEmpty()) null else {
         // Every live confirmed edge contributes both ends; this is already the complete confirmed closure.
         val formal = facts.filter { it.id.toString() in related && it.state == "posted" }
         val parents = data.cashTransactions.associateBy { it.id }
@@ -65,10 +74,12 @@ fun buildLocalCashProjections(snapshot: LedgerSnapshotDto): CashProjectionBuild<
         val partIds = parts.map { it.componentId }.toSet()
         try {
             graph.build(formal, parts, edges, funding.map { it.cashTransactionComponentId }.filter { it in partIds })
-                .projections.flatMap { it.relations }.sortedBy { it.id }
         } catch (_: CashRelationFailure) {
             throw CashProjectionDomainFailure("projection.invalid_relation")
         }
     }
-    return projections.build(facts, resolved)
+    sample("ledger_relation_closure", checked?.projections?.sumOf { it.relations.size } ?: 0)
+    val result = if (checked == null) projections.build(facts, emptyList())
+        else projections.buildWithCheckedGroups(facts, checked)
+    return result.also { sample("ledger_projections", it.projections.size) }
 }

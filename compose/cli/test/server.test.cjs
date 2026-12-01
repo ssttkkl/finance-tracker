@@ -2,19 +2,79 @@ const assert = require('node:assert/strict');
 const { spawn, execFile, execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { createServer } = require('node:http');
-const { mkdtempSync, readFileSync, writeFileSync, truncateSync, rmSync } = require('node:fs');
+const { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, truncateSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { once } = require('node:events');
+const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
+const { pathToFileURL } = require('node:url');
 const { setTimeout: sleep } = require('node:timers/promises');
 
 const fixture = resolve(__dirname, '../../backend/src/test/resources/cash-import-slice/alipay-01.csv');
 
 const postgres = process.env.FT_TEST_POSTGRES_URL;
 if (postgres) assert.match(new URL(postgres).pathname, /_test$/);
+const receiptPages = '/api/v1/cash-import/write-set/receipt/pages';
+const receiptSections = ['header', 'transactions', 'source_bindings', 'issues', 'statement_account_mappings',
+    'relations', 'entries', 'resolved_issue_ids', 'retired_entry_ids', 'pending_transaction_ids'];
+
+function checkOriginalReceiptPages(observations, workspace, operationId, receipt, bundle) {
+    assert.ok(observations.length > 0);
+    if (!bundle) assert.ok(observations.length >= 10, 'legacy recovery must cross physical receipt pages');
+    const sections = new Map(receiptSections.map(section => [section, []]));
+    let next = { section: 'header', offset: 0, fragment_offset: 0 };
+    let sawBundle = false;
+    for (const [index, { query, key, preference, page, chunkPositions }] of observations.entries()) {
+        assert.equal(preference, '1');
+        assert.equal(query.workspace_id, workspace);
+        assert.equal(key, operationId);
+        assert.deepEqual(query, index === 0 ? { workspace_id: workspace } : {
+            workspace_id: workspace, receipt_id: receipt.receipt_id, section: next.section, offset: String(next.offset),
+        });
+        assert.equal(page.workspace_id, workspace);
+        assert.equal(page.receipt_id, receipt.receipt_id);
+        assert.equal(page.ledger_seq, receipt.ledger_seq);
+        const chunks = [page.chunk, ...(page.more_chunks ?? [])];
+        sawBundle ||= chunks.length > 1;
+        const positions = [];
+        for (const chunk of chunks) {
+            assert.deepEqual(chunk.position, next);
+            assert.equal(chunk.fragment, null);
+            const { section, offset, fragment_offset: fragmentOffset } = chunk.position;
+            const rows = sections.get(section);
+            assert.equal(offset, rows.length);
+            assert.equal(fragmentOffset, 0);
+            rows.push(...chunk.items);
+            const expectedCount = section === 'header' ? 1 :
+                (section === 'pending_transaction_ids' ? receipt.pending_transaction_ids ?? [] : receipt.write_set_result[section]).length;
+            assert.equal(chunk.total, expectedCount);
+            assert.ok(rows.length <= expectedCount);
+            const following = receiptSections[receiptSections.indexOf(section) + 1];
+            next = rows.length < expectedCount ? { section, offset: rows.length, fragment_offset: 0 }
+                : following ? { section: following, offset: 0, fragment_offset: 0 } : null;
+            assert.deepEqual(chunk.next, next);
+            positions.push(`${section}:${offset}:${fragmentOffset}:${chunk.total}:${chunk.items.length}:0:0`);
+        }
+        assert.equal(chunkPositions, bundle ? positions.join(',') : null);
+    }
+    assert.equal(next, null);
+    assert.equal(sawBundle, bundle);
+    const [header] = sections.get('header');
+    assert.equal(header.receipt.receipt_id, receipt.receipt_id);
+    assert.equal(header.receipt.ledger_seq, receipt.ledger_seq);
+    assert.equal(header.receipt.operation_kind, receipt.operation_kind);
+    assert.equal(header.receipt.committed, true);
+    assert.equal(header.has_pending_transaction_ids, receipt.pending_transaction_ids != null);
+    for (const section of receiptSections.slice(1, -1)) assert.deepEqual(sections.get(section), receipt.write_set_result[section]);
+    assert.deepEqual(sections.get('pending_transaction_ids'), receipt.pending_transaction_ids ?? []);
+}
+
 const backends = postgres ? ['sqlite', 'postgres'] : ['sqlite'];
-for (const database of backends) test(`the installed CLI resumes the original cash import after the response is lost on ${database}`, async () => {
+const receiptModes = backends.flatMap(database => [true, false].map(bundle => ({ database, bundle })));
+for (const { database, bundle } of receiptModes) test(
+    `the installed CLI resumes the original cash import after the response is lost on ${database} (${bundle ? 'bundled' : 'legacy'} receipt)`,
+    async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ft-server-'));
     const reservation = createServer();
     reservation.listen(0, '127.0.0.1');
@@ -35,8 +95,10 @@ for (const database of backends) test(`the installed CLI resumes the original ca
     });
     let backendLogs = '';
     backend.stderr.on('data', (data) => { backendLogs = (backendLogs + data).slice(-5000); });
+    const requestedPaths = [];
+    const receiptPageObservations = [];
     let writeCount = 0;
-    let writtenReceipt;
+    let acceptedConfirmation;
     let sentBody;
     let sentKey;
     let manualWrites = 0;
@@ -52,11 +114,22 @@ for (const database of backends) test(`the installed CLI resumes the original ca
     let dropAccountRequest = false;
     let damageAccountReceipt = false;
     let rejectReceiptLookup = false;
+    let rejectResultRows = false;
+    let disconnected = false;
     let oversizedImportReply;
     const oversizedImportAttempts = [];
     const proxy = createServer(async (req, res) => {
         try {
+            const url = new URL(req.url, origin);
+            const requestIndex = requestedPaths.push(url.pathname) - 1;
+            const isReceiptPage = url.pathname === receiptPages;
+            const bundlePreference = req.headers['x-ft-read-page-bundle'];
+            if (isReceiptPage && !bundle) delete req.headers['x-ft-read-page-bundle'];
             const body = Buffer.concat(await Array.fromAsync(req));
+            if (disconnected) {
+                req.socket.destroy();
+                return;
+            }
             if (oversizedImportReply && req.method === 'POST' && req.url.startsWith('/api/v1/cash-import/write-set?')) {
                 oversizedImportAttempts.push(req.headers['idempotency-key']);
                 res.writeHead(413, { 'Content-Type': 'application/json' }).end(JSON.stringify(oversizedImportReply));
@@ -67,11 +140,16 @@ for (const database of backends) test(`the installed CLI resumes the original ca
                 req.socket.destroy();
                 return;
             }
-            if (rejectReceiptLookup && req.method === 'GET' && req.url.startsWith('/api/v1/cash-mutations/receipts/by-key?')) {
+            if (rejectReceiptLookup && req.method === 'GET' && req.url.startsWith('/api/v1/cash-import/write-set/receipt/pages?')) {
                 rejectReceiptLookup = false;
                 res.writeHead(409, { 'Content-Type': 'application/json' }).end(JSON.stringify({
                     error: { code: 'ledger_base_changed' }, commit_state: 'not_committed',
                 }));
+                return;
+            }
+            if (rejectResultRows && req.method === 'GET' && /\/receipt\/[^/?]+\/rows\?/.test(req.url)) {
+                rejectResultRows = false;
+                res.writeHead(502, { 'Content-Type': 'application/json' }).end('{}');
                 return;
             }
             const response = await fetch(origin + req.url, {
@@ -84,6 +162,11 @@ for (const database of backends) test(`the installed CLI resumes the original ca
                 body: body.length ? body : undefined,
             });
             const text = await response.text();
+            if (isReceiptPage && response.ok) receiptPageObservations.push({
+                requestIndex, query: Object.fromEntries(url.searchParams),
+                key: req.headers['idempotency-key'], preference: bundlePreference, page: JSON.parse(text),
+                chunkPositions: response.headers.get('x-ft-read-page-chunks'),
+            });
             if (req.method === 'POST' && req.url === '/api/v1/cashflow/transfer/commands') {
                 transferWrites++;
                 if (response.ok && transferWrites === 1) {
@@ -112,7 +195,8 @@ for (const database of backends) test(`the installed CLI resumes the original ca
                 authorization = req.headers.authorization;
                 writeCount++;
                 if (response.ok && writeCount === 1) {
-                    writtenReceipt = JSON.parse(text);
+                    assert.equal(response.status, 202);
+                    acceptedConfirmation = JSON.parse(text);
                     sentKey = req.headers['idempotency-key'];
                     sentBody = JSON.parse(body);
                     req.socket.destroy();
@@ -134,7 +218,9 @@ for (const database of backends) test(`the installed CLI resumes the original ca
                     return;
                 }
             }
-            res.writeHead(response.status, { 'Content-Type': 'application/json' }).end(text);
+            const readPages = response.headers.get('X-FT-Read-Pages');
+            res.writeHead(response.status, { 'Content-Type': 'application/json',
+                ...(readPages ? { 'X-FT-Read-Pages': readPages } : {}) }).end(text);
         } catch {
             res.writeHead(502).end('{}');
         }
@@ -158,20 +244,22 @@ for (const database of backends) test(`the installed CLI resumes the original ca
             ...process.env, FT_CLI_SERVER: `http://127.0.0.1:${proxy.address().port}`,
             FT_CLI_STATE_DIR: join(dir, 'state'), FT_CLI_STORAGE_KEY: Buffer.alloc(32, 23).toString('base64'),
         };
-        const run = (args, input = '', override = {}) => new Promise((resolve, reject) => {
-            const child = execFile(bin, [...args, '--json'], { cwd: dir, env: { ...env, ...override }, timeout: 20000 }, (error, stdout, stderr) => {
+        const run = (args, input = '', override = {}, executable = bin) => new Promise((resolve, reject) => {
+            const child = execFile(executable, [...args, '--json'], { cwd: dir, env: { ...env, ...override }, timeout: 20000 }, (error, stdout, stderr) => {
                 if (error && typeof error.code !== 'number') return reject(error);
-                try { resolve({ status: error?.code || 0, value: JSON.parse(stdout), stderr }); }
+                try { resolve({ status: error?.code || 0, value: JSON.parse(stdout), stdout, stderr }); }
                 catch (failure) { reject(new Error(`Invalid CLI response: ${stdout} ${stderr}`, { cause: failure })); }
             });
             child.stdin.end(input);
         });
-        const ok = async (args, input, override) => {
-            const output = await run(args, input, override);
+        const ok = async (args, input, override, executable) => {
+            const output = await run(args, input, override, executable);
             assert.equal(output.status, 0, JSON.stringify(output));
             return output.value;
         };
-        await ok(['auth', 'register', '--email', `synthetic-${randomUUID()}@example.test`, '--password-stdin'], 'synthetic password both sides');
+        const email = `synthetic-${randomUUID()}@example.test`;
+        const password = 'synthetic password both sides';
+        await ok(['auth', 'register', '--email', email, '--password-stdin'], password);
         const workspace = (await ok(['workspace', 'create', '--name', 'Receipt integration'])).active_workspace_id;
         const account = (await ok(['account', 'create', '--name', 'Synthetic wallet', '--type', 'cash', '--currency', 'CNY'])).account;
         damageAccountReceipt = true;
@@ -218,23 +306,219 @@ for (const database of backends) test(`the installed CLI resumes the original ca
         assert.equal(writeCount, 1);
         assert.equal(sentKey, prepared.batch_id);
         assert.equal(sentBody.base_ledger_seq, review.ledger_seq);
-        assert.ok(writtenReceipt.committed);
+        assert.equal(acceptedConfirmation.operation_id, sentKey);
+        assert.equal(acceptedConfirmation.status, 'accepted');
 
         rejectReceiptLookup = true;
         const failedLookup = await run(['import', 'resume', prepared.batch_id]);
         assert.equal(failedLookup.value.error?.code, 'result_unknown');
         assert.equal(failedLookup.value.error.commit_state, 'unknown');
         assert.equal(writeCount, 1);
-        const recovered = await ok(['import', 'resume', prepared.batch_id]);
-        const reopened = await ok(['import', 'result', prepared.batch_id]);
+        const cancelStart = requestedPaths.length;
+        const alreadyCommitted = await ok(['import', 'cancel-confirmation', prepared.batch_id]);
+        assert.equal(alreadyCommitted.status, 'committed');
+        assert.equal(alreadyCommitted.receipt.receipt_id, alreadyCommitted.receipt_id);
+        assert.ok(requestedPaths.slice(cancelStart).includes('/api/v1/cash-import/write-set/receipt/pages'));
+        assert.ok(!requestedPaths.slice(cancelStart).some((path) => path.startsWith('/api/v1/ledger/')));
+        const localDb = join(env.FT_CLI_STATE_DIR, 'client.sqlite');
+        const parentSuffix = `.import.${prepared.batch_id}`;
+        const journalSuffix = parentSuffix + '.file.committed-receipt';
+        const checkpointRows = (file = localDb) => {
+            const database = new DatabaseSync(file, { readOnly: true });
+            try {
+                const read = database.prepare(
+                    'SELECT slot, wrapped_key, payload FROM client_state WHERE substr(slot, -length(?)) = ?');
+                return [parentSuffix, journalSuffix].map(suffix => read.get(suffix, suffix));
+            } finally {
+                database.close();
+            }
+        };
+        const changeCiphertext = slot => {
+            const database = new DatabaseSync(localDb);
+            try {
+                const { payload } = database.prepare('SELECT payload FROM client_state WHERE slot = ?').get(slot);
+                payload[12] ^= 1;
+                database.prepare('UPDATE client_state SET payload = ? WHERE slot = ?').run(payload, slot);
+            } finally {
+                database.close();
+            }
+        };
+        const [frozen, previousJournal] = checkpointRows();
+        assert.ok(frozen);
+        assert.equal(previousJournal, undefined);
+        const resumeStart = requestedPaths.length;
+        rejectResultRows = true;
+        const provisional = await ok(['import', 'resume', prepared.batch_id]);
+        assert.equal(provisional.receipt.receipt_id, alreadyCommitted.receipt_id);
+        assert.equal(provisional.items_complete, false);
+        assert.ok(!Object.hasOwn(provisional, 'page'));
+        const coldResumeStart = requestedPaths.length;
+        const checkpointed = checkpointRows();
+        assert.deepEqual(checkpointed[0], frozen, 'saving the receipt must preserve the encrypted frozen request');
+        assert.ok(checkpointed[1], 'the committed receipt must survive a new process');
+        disconnected = true;
+        try {
+            for (const command of ['result', 'resume']) {
+                const offline = await ok(['import', command, prepared.batch_id]);
+                assert.deepEqual(offline, provisional);
+            }
+            for (const { slot } of checkpointed) {
+                changeCiphertext(slot);
+                try {
+                    const damaged = await run(['import', 'resume', prepared.batch_id]);
+                    assert.deepEqual(damaged.value, { error: { code: 'local_state_unreadable' } });
+                } finally {
+                    changeCiphertext(slot);
+                }
+            }
+        } finally {
+            disconnected = false;
+        }
+        const newSessionState = mkdtempSync(join(dir, 'receipt-new-session-'));
+        copyFileSync(localDb, join(newSessionState, 'client.sqlite'));
+        await ok(['auth', 'login', '--email', email, '--password-stdin'], password, { FT_CLI_STATE_DIR: newSessionState });
+        assert.deepEqual(checkpointRows(join(newSessionState, 'client.sqlite')), [undefined, undefined]);
+        const archivePrefix = `.import.${prepared.batch_id}.file.archive-output-v1`;
+        const interruptedArchive = join(dir, 'interrupt-archive.mjs');
+        writeFileSync(interruptedArchive, `
+            import { StatementSync } from 'node:sqlite';
+            const run = StatementSync.prototype.run;
+            StatementSync.prototype.run = function (...args) {
+                const result = run.apply(this, args);
+                if (String(args[1]).includes('.file.archive-output-v1.') && String(args[1]).endsWith('.receipt.0'))
+                    process.kill(process.pid, 'SIGKILL');
+                return result;
+            };
+        `);
+        await assert.rejects(run(['import', 'resume', prepared.batch_id], '', {
+            NODE_OPTIONS: `--import=${pathToFileURL(interruptedArchive)}`,
+        }), error => error.signal === 'SIGKILL');
+        const derivedSlots = () => {
+            const database = new DatabaseSync(localDb);
+            try {
+                return database.prepare('SELECT slot FROM client_state WHERE instr(slot, ?) > 0 ORDER BY slot')
+                    .all(archivePrefix).map(row => row.slot);
+            } finally {
+                database.close();
+            }
+        };
+        assert.deepEqual(derivedSlots(), [], 'interrupted local archive must roll back every derived row');
+        assert.deepEqual(checkpointRows(), checkpointed, 'interrupted archive must keep the original frozen batch and receipt');
+        const resumedOutput = await run(['import', 'resume', prepared.batch_id]);
+        assert.equal(resumedOutput.status, 0);
+        const recovered = resumedOutput.value;
+        assert.equal(checkpointRows()[1], undefined, 'complete archive consumes the receipt checkpoint');
+        const slots = derivedSlots();
+        assert.ok(slots.some(slot => slot.endsWith(archivePrefix)));
+        assert.ok(slots.some(slot => slot.endsWith('.receipt.0')));
+        assert.ok(slots.some(slot => slot.endsWith('.row.0')));
+        const resumePaths = requestedPaths.slice(resumeStart);
+        const pages = receiptPageObservations.filter(({ requestIndex }) => requestIndex >= resumeStart && requestIndex < coldResumeStart);
+        assert.equal(pages.length, requestedPaths.slice(resumeStart, coldResumeStart).filter(path => path === receiptPages).length);
+        checkOriginalReceiptPages(pages, workspace, prepared.batch_id, recovered.receipt, bundle);
+        assert.ok(!requestedPaths.slice(coldResumeStart).includes(receiptPages),
+            'a committed checkpoint must continue without looking up the receipt again');
+        assert.ok(!resumePaths.some(path => path.startsWith('/api/v1/ledger/')));
+        assert.ok(!resumePaths.includes('/api/v1/cash-import/write-set/receipt'));
+        assert.equal(recovered.receipt.receipt_id, alreadyCommitted.receipt_id);
+        assert.deepEqual(recovered.receipt, provisional.receipt);
+        const openedOutput = await run(['import', 'result', prepared.batch_id]);
+        assert.equal(openedOutput.status, 0);
+        const reopened = openedOutput.value;
         assert.deepEqual(reopened, recovered);
-        assert.equal(recovered.receipt.receipt_id, writtenReceipt.receipt_id);
-        assert.equal(recovered.receipt.ledger_seq, writtenReceipt.ledger_seq);
+        assert.equal(openedOutput.stdout, resumedOutput.stdout);
+
+        const resultSlot = slots.find(slot => slot.endsWith('.receipt.0'));
+        const parentSlot = slots.find(slot => slot.endsWith(archivePrefix)).replace('.file.archive-output-v1', '');
+        for (const slot of [resultSlot, parentSlot]) {
+            changeCiphertext(slot);
+            try {
+                const damaged = await run(['import', 'result', prepared.batch_id, '--limit', '1']);
+                assert.equal(damaged.status, 1);
+                assert.deepEqual(damaged.value, { error: { code: 'local_state_unreadable' } });
+                assert.equal(damaged.stdout, '{"error":{"code":"local_state_unreadable"}}' + '\n');
+            } finally {
+                changeCiphertext(slot);
+            }
+        }
+        const oneResult = await ok(['import', 'result', prepared.batch_id, '--limit', '1']);
+        assert.deepEqual(oneResult.receipt, reopened.receipt);
+        assert.deepEqual(oneResult.page.items, reopened.page.items.slice(0, 1));
+        assert.equal(typeof oneResult.receipt.write_set_result.transactions[0].row_revision, 'string');
+        assert.equal(reopened.page.nextAfter, null);
+        const emptyResult = await ok(['import', 'result', prepared.batch_id, '--offset', String(reopened.page.items.length)]);
+        assert.deepEqual(emptyResult.page, { items: [], nextAfter: null });
+        const humanResult = await new Promise((resolve, reject) => {
+            execFile(bin, ['import', 'result', prepared.batch_id, '--limit', '1'], { cwd: dir, env, timeout: 20000 },
+                (error, stdout) => error ? reject(error) : resolve(stdout));
+        });
+        assert.equal(humanResult.split('\n')[0], `Batch ${prepared.batch_id}  Receipt ${reopened.receipt.receipt_id}`);
+        const statusStart = requestedPaths.length;
+        const statusProbe = join(dir, 'status-probe.mjs');
+        const archiveReads = join(dir, 'status-archive-reads');
+        writeFileSync(statusProbe, `
+            import { StatementSync } from 'node:sqlite';
+            import { appendFileSync } from 'node:fs';
+            const get = StatementSync.prototype.get;
+            StatementSync.prototype.get = function (...parameters) {
+                const row = get.apply(this, parameters);
+                if (row?.payload && String(parameters[1]).endsWith('.import.' + process.env.FT_TEST_ARCHIVE_BATCH))
+                    appendFileSync(process.env.FT_TEST_ARCHIVE_READ_REPORT, '1');
+                return row;
+            };
+        `);
+        const confirmedOperation = await ok(['import', 'status', prepared.batch_id], '', {
+            NODE_OPTIONS: `--import=${pathToFileURL(statusProbe)}`,
+            FT_TEST_ARCHIVE_BATCH: prepared.batch_id, FT_TEST_ARCHIVE_READ_REPORT: archiveReads,
+        });
+        assert.deepEqual(requestedPaths.slice(statusStart), ['/api/v1/auth/session']);
+        assert.equal(existsSync(archiveReads), false, 'archived status should not read the encrypted batch payload');
+        assert.equal(confirmedOperation.status, 'committed');
+        assert.equal(confirmedOperation.receipt_id, recovered.receipt.receipt_id);
+        assert.equal(confirmedOperation.operation_id, prepared.batch_id);
+        const previousPackage = process.env.FT_TEST_ARCHIVED_PREVIOUS_PACKAGE;
+        if (previousPackage) {
+            const previous = join(dir, 'previous');
+            mkdirSync(previous);
+            execFileSync('npm', ['install', '--prefix', previous, '--no-audit', '--no-fund', '--ignore-scripts', resolve(previousPackage)]);
+            const oldBin = join(previous, 'node_modules/.bin/ft');
+            assert.deepEqual(await ok(['import', 'status', prepared.batch_id], '', {}, oldBin), confirmedOperation);
+            const oldOutput = await run(['import', 'result', prepared.batch_id], '', {}, oldBin);
+            assert.equal(oldOutput.status, 0);
+            assert.equal(oldOutput.stdout, openedOutput.stdout);
+            const oldCancel = await ok(['import', 'cancel-confirmation', prepared.batch_id], '', {}, oldBin);
+            assert.equal(oldCancel.status, 'committed');
+            assert.deepEqual(oldCancel.receipt, alreadyCommitted.receipt);
+        }
+        assert.equal(recovered.receipt.committed, true);
         assert.equal(recovered.items_complete, true);
         assert.equal(recovered.page.items.filter((item) => item.result_kind === 'row' && item.transaction_id).length, 1);
+        if (!bundle) {
+            assert.equal(writeCount, 1);
+            return;
+        }
         const stale = await run(['import', 'confirm', prepared.batch_id, '--review', prepared.revision]);
         assert.equal(stale.value.error.code, 'plan_changed');
         assert.equal(writeCount, 1);
+        execFileSync(process.execPath, ['--input-type=module', '-e', `
+            import { openStore } from './node_modules/finance-tracker-cli/lib/host.mjs';
+            const database = openStore(process.env.FT_CLI_SERVER, false);
+            const slot = database.slots('').find(slot => slot.endsWith('.import.' + process.argv[1]));
+            const batch = JSON.parse(database.read(slot));
+            const archive = JSON.parse(batch.result);
+            archive.receipt = archive.receipt.replace('"projection_version":null', '"projection_version":9223372036854775807');
+            batch.result = JSON.stringify(archive);
+            database.write(slot, JSON.stringify(batch));
+            database.close(true);
+        `, prepared.batch_id], { cwd: dir, env });
+        const historical = await ok(['import', 'result', prepared.batch_id]);
+        assert.deepEqual(historical, { ...reopened, receipt: { ...reopened.receipt, projection_version: '9223372036854775807' } });
+        const legacyStatus = await ok(['import', 'status', prepared.batch_id], '', {
+            NODE_OPTIONS: `--import=${pathToFileURL(statusProbe)}`,
+            FT_TEST_ARCHIVE_BATCH: prepared.batch_id, FT_TEST_ARCHIVE_READ_REPORT: archiveReads,
+        });
+        assert.deepEqual(legacyStatus, confirmedOperation);
+        assert.equal(existsSync(archiveReads), true, 'a legacy overwrite must follow the original authenticated read');
         const ledger = await ok(['cash', 'list']);
         assert.equal(ledger.page.items.length, 1);
         const balances = await ok(['account', 'show', account.account_id]);

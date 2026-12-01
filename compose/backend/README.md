@@ -4,10 +4,9 @@ Kotlin/Ktor 后端是 Finance Tracker 的唯一生产入口，提供 `/api/v1` �
 
 ## 数据契约
 
-- 只通过 `FT_DATABASE_URL`（或平台注入的 `DATABASE_URL`）选择一个 PostgreSQL 或文件型 SQLite 数据库；不自动探测、不静默回退、不双写。
-- 空数据库在启动时创建 `20261104_54` 基线 schema 并写入 `alembic_version`；已有数据库只校验完整表集合和版本。旧版本、未知版本或残缺 schema 直接失败关闭，不会自动升级或改写。
-- 基线 SQL 位于 `src/main/resources/schema/{sqlite,postgresql}-baseline.sql`，在已退役迁移的 53 基线之上加入本分支的 ledger_seq 和 54 版本。历史 Alembic revision 已随 Python 后端退役，仓库不提供从旧 revision 升级的路径。
-- 金额、数量、汇率和成本使用精确十进制语义；SQLite 与 PostgreSQL 共享同一组 Application Service 和用户合同。
+生产服务通过 `FT_DATABASE_URL` 或平台注入的 `DATABASE_URL` 连接 PostgreSQL。空库创建 `20261129_56`。已有完整的 55 版库可继续提供全量账本快照，启用增量刷新需执行下方升级。未知或残缺的 schema 会阻止启动。客户端离线账本保存在设备自己的加密 SQLite 中。
+
+金额、数量、汇率和成本沿用精确十进制语义。数据库中的同步记录只保存版本、集合和受影响的稳定键，行内容从目标版本的事实表读取。
 
 ## 启动
 
@@ -16,7 +15,8 @@ Kotlin/Ktor 后端是 Finance Tracker 的唯一生产入口，提供 `/api/v1` �
 ```bash
 cd compose
 ./gradlew :backend:installDist --no-configuration-cache
-FT_DATABASE_URL='sqlite+pysqlite:////absolute/path/finance-tracker.db' \
+: "${FT_DATABASE_URL:?请先设置 PostgreSQL 连接串}"
+export FT_DATABASE_URL
 FT_IMPORT_STAGING_BACKEND=memory FT_IMPORT_STAGING_ALLOW_MEMORY=1 \
 FT_HOST=127.0.0.1 FT_KOTLIN_PORT=18240 FT_WEB_ORIGIN=http://127.0.0.1:5173 \
 ./backend/build/install/backend/bin/backend
@@ -55,23 +55,17 @@ TLS 按 [PGJDBC 语义](https://jdbc.postgresql.org/documentation/ssl/) 执行�
 
 `memory` 暂存仅适合本机或单实例演示：进程重启会丢失导入会话；生产应使用 `r2`。`FT_IMPORT_STAGING_TTL_SECONDS`（1–1800）、`FT_IMPORT_STAGING_SWEEP_SECONDS`（1–60）和 `FT_IMPORT_STAGING_SWEEP_PAGE_SIZE`（1–200）控制会话 TTL 与清扫。
 
-本地构建镜像：
+本地容器服务使用仓库 Compose 提供的 PostgreSQL、API 和 Web 配置。初始化、备份与恢复见[本机 PostgreSQL 部署](../../docs/deployment/local-docker-postgres.md)。
 
-```bash
-docker build -t finance-tracker-api .
-docker volume create finance-tracker-data
-docker run --rm -p 8080:8080 \
-  -e FT_DATABASE_URL='sqlite+pysqlite:////data/finance.db' \
-  -e FT_IMPORT_STAGING_BACKEND=memory -e FT_IMPORT_STAGING_ALLOW_MEMORY=1 \
-  -e FT_WEB_ORIGIN='http://127.0.0.1:5186' \
-  -v finance-tracker-data:/data finance-tracker-api
-```
+已有数据库升级时，先停旧服务并备份，再使用与服务相同的数据库配置运行目标版本的安装包。
 
-镜像预建由 UID `10001` 拥有的 `/data`；新命名卷沿用该目录权限。已有卷或绑定目录须由操作者核对该 UID 的写权限，不能用放宽全部权限解决。数据库与运行数据位于仓库外的 Docker 卷中。
+| 当前 PostgreSQL schema | 执行顺序 |
+|---|---|
+| `20261104_54` | `backend upgrade-cash-import-confirmation`，随后 `backend upgrade-ledger-change-journal` |
+| `20261127_55` | `backend upgrade-ledger-change-journal` |
+| `20261129_56` | 已具备变更记录，重复运行 `backend upgrade-ledger-change-journal` 可校验当前版本 |
 
-首次启动会按规定建立基线；`alembic_version` 应等于 `20261104_54`。
-
-发布前确认已有数据库的版本为 `20261104_54`，并完成当前提交的门禁；已有 53 库缺少 ledger_seq 时直接拒绝；须显式升级字段、约束及版本，不能只修改版本号或交给 Kotlin 自动修复。本分支后续破坏性 schema 调整的升级方案仍待完成。Render 从仓库根目录的 Dockerfile 构建并运行 `/app/bin/backend`，不配置 Python 或 Alembic 构建、启动命令。
+升级至 56 时，在同一事务中建立变更记录表、触发器并为已有工作区生成初始代次。重新开放服务前，核对版本、健康检查、原导入收据和账本版本接口。需要回退二进制时，先保存升级后的已入账结果，使用与目标程序匹配的数据库备份。还原备份后须在开放流量前执行部署文档中的代次失效脚本。
 
 获得具体服务和提交的发布授权后，可用该服务 Settings 中的秘密 Deploy Hook URL 触发指定提交。URL 只保存在受控环境变量中，不写进仓库或日志：
 
@@ -84,10 +78,6 @@ curl --fail --silent --show-error --get \
 
 该请求只表示触发部署，仍需检查部署状态和 `/health`，再验证登录及一个业务读取。指定 `ref` 会关闭该服务的自动部署；恢复自动部署应另行确认目标分支。操作定义见 [Render Deploy Hooks](https://render.com/docs/deploy-hooks) 和 [指定提交部署](https://render.com/docs/deploys#deploying-a-specific-commit)。本 change 未执行真实 Render 发布。
 
-首次空库启动的实际本机记录位于 change 的 `tasks.md`：安装产物输出日志框架缺少 provider 的警告，没有 schema 创建成功日志。不能以没有报错作为建库证明；需同时核对 `SELECT version_num FROM alembic_version` 返回 `20261104_54`、28 张 public 表及 HTTP 主流程。日志中不输出连接串、凭据或业务数据。
-
-本分支使用 54 schema，不能直接沿用 main 的 53／旧 Python 回退步骤。pre-python-backend-removal 标签只接受 53，直接连接本分支数据库会失败；不得仅修改版本标记规避校验。代码合并可恢复合并前的 65be32d9（备份分支 backup/offline-first-before-main-20261106），该代码同样要求 54；它不会撤回已执行的数据写入。后续破坏性 schema 改动须提供对应的显式升级及相称恢复方案，部署与真实数据恢复仍需具体授权。
-
 ## 测试
 
 ```bash
@@ -96,7 +86,7 @@ cd compose
   :backend:ktlintCheck :backend:detekt :backend:installDist --no-configuration-cache
 ```
 
-PostgreSQL 基线与双后端验证需要显式、名称以 `_test` 结尾的数据库：
+PostgreSQL 基线与迁移验证需要显式、名称以 `_test` 结尾的数据库：
 
 ```bash
 export FT_TEST_POSTGRES_URL='postgresql://localhost/finance_tracker_test'
@@ -118,7 +108,7 @@ export FT_TEST_POSTGRES_URL='postgresql://localhost/finance_tracker_test'
 
 ## jOOQ 代码生成
 
-普通构建直接使用已提交的生成代码，无需连接数据库。schema 事实源是 `src/main/resources/schema/postgresql-baseline.sql`，不再读取 Alembic 目录。
+普通构建直接使用已提交的生成代码，无需连接数据库。生成器使用已迁移到 56 版的 PostgreSQL 测试库。schema 由 `src/main/resources/schema/` 下的 `postgresql-baseline.sql`、`cash-import-confirmation.sql` 和 `ledger-change-journal.sql` 共同定义。
 
 ```bash
 FT_JOOQ_CODEGEN_URL=jdbc:postgresql://127.0.0.1:55432/finance_jooq_test \
@@ -139,6 +129,9 @@ Python 后端、Alembic 历史迁移和契约导出器的完成证据保留在�
 当前行为以 `openspec/specs/` 为准，不以归档任务或旧 Python 实现为准。
 
 ## 离线账本改造（尚未完成）
+
+默认现金首屏可通过 `GET /api/v1/ledger/version?workspace_id=…&changes=1` 取得当前版本和证据代次。已保存完整基线的客户端调用 `GET /api/v1/ledger/changes`，按授权工作区、基线版本、目标版本和代次查询。普通新增、备注编辑和删除返回目标状态下的行和删除键。每个变化行带有它在目标集合中的位置。客户端按该位置重建全量快照顺序。超出留存窗口、变更规模或可追踪范围时，`changes` 为 `null`，客户端重新取得完整快照。字段与响应形状见服务的 `/openapi.json`。
+
 
 `workspaces.ledger_seq` 由 Kotlin 基线 SQL 定义，托管事务按工作区合并一次推进并与事实一同回滚。账户、分类、别名、账单账户映射，以及现金流水、来源证据、条目、关系和资金对应的写入口已接入并完成独立写面审计。幂等收据重放及没有事实变化的操作不推进。
 
