@@ -3,7 +3,7 @@ index 86eb367d6..67b4d7862 100644
 --- a/compose/backend/src/main/kotlin/com/finance/tracker/backend/BankStatementDocument.kt
 +++ b/compose/backend/src/main/kotlin/com/finance/tracker/backend/BankStatementDocument.kt
 @@ -41,7 +41,9 @@ internal object BankStatementDocumentReader {
- 
+
      private fun readCcb(content: ByteArray): CashStatementDocument {
          if (content.size % 512 != 0) fail("statement_unreadable")
 +        workerStatementPhase("xls_before_workbook")
@@ -23,7 +23,7 @@ index 86eb367d6..67b4d7862 100644
 +            }
          }
      }
- 
+
 diff --git a/compose/backend/src/main/kotlin/com/finance/tracker/backend/IcbcPdfDocument.kt b/compose/backend/src/main/kotlin/com/finance/tracker/backend/IcbcPdfDocument.kt
 index 0ac7a0f95..d47b90edc 100644
 --- a/compose/backend/src/main/kotlin/com/finance/tracker/backend/IcbcPdfDocument.kt
@@ -99,7 +99,7 @@ index af7994c95..e020f7b73 100644
 --- a/compose/backend/src/main/kotlin/com/finance/tracker/backend/PdfWorker.kt
 +++ b/compose/backend/src/main/kotlin/com/finance/tracker/backend/PdfWorker.kt
 @@ -13,6 +13,7 @@ import org.apache.pdfbox.text.TextPosition
- 
+
  internal object PdfWorker {
      @JvmStatic fun main(args: Array<String>) {
 +        workerStatementPhase("worker_entry")
@@ -127,7 +127,7 @@ index af7994c95..e020f7b73 100644
          output.writeInt(result.size); output.write(result); output.flush()
 +        workerStatementPhase("worker_output_sent", result.size)
      }
- 
+
      private fun text(content: ByteArray, request: PdfRequest, firstPageOnly: Boolean = false): String {
 diff --git a/compose/backend/src/main/kotlin/com/finance/tracker/backend/StatementWorkerPhase.kt b/compose/backend/src/main/kotlin/com/finance/tracker/backend/StatementWorkerPhase.kt
 new file mode 100644
