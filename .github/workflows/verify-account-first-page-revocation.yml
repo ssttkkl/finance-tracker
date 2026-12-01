@@ -1,0 +1,99 @@
+name: Check workspace access revocation during an incremental refresh
+
+on:
+  push:
+    branches: [perf/verify-0e75627a-cash-writes]
+    paths: ['.github/workflows/verify-account-first-page-revocation.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  account-refresh:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_account_refresh_contract_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Prepare the diagnostic environment
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client time
+          psql "$FT_PERF_PG_ADMIN_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_account_refresh_contract_test'
+          test "$(psql "$FT_PERF_PG_ADMIN_URL" -XqAtc 'SHOW server_version_num')" = 180006
+          evidence="$RUNNER_TEMP/account-refresh-evidence"
+          mkdir -p "$evidence"
+          { uname -sm; node --version; java -version 2>&1; lscpu; } > "$evidence/runtime.txt"
+      - name: Build and install the pinned candidate
+        run: |
+          evidence="$RUNNER_TEMP/account-refresh-evidence"
+          candidate=7576298ada8a04d226430e2b059e2596591029f7
+          for arm in candidate; do
+            tree="$RUNNER_TEMP/account-$arm"
+            installed="$RUNNER_TEMP/account-installed-$arm"
+            mkdir -p "$installed"
+            git worktree add --detach "$tree" "$candidate"
+            git -C "$tree" rev-parse HEAD > "$evidence/$arm-head.txt"
+            test -z "$(git -C "$tree" status --porcelain)"
+            (
+              cd "$tree/compose"
+              ./gradlew :backend:installDist :cli:stageNpm --no-configuration-cache --max-workers=2 --no-daemon
+              if [[ "$arm" == candidate ]]; then
+                ./gradlew :backend:test --tests '*LedgerChangeHttpContractTest' --no-configuration-cache --max-workers=2 --no-daemon
+              fi
+            ) > "$evidence/$arm-build.log" 2>&1
+            npm pack --json --pack-destination "$installed" "$tree/compose/cli/build/npm" > "$evidence/$arm-pack.json"
+            archive="$installed/finance-tracker-cli-0.1.0.tgz"
+            sha256sum "$archive" > "$evidence/$arm-sha.txt"
+            npm install --prefix "$installed" --engine-strict --ignore-scripts --no-audit --no-fund "$archive" > "$evidence/$arm-install.log" 2>&1
+          done
+          grep 'tests="2" skipped="0" failures="0" errors="0"' "$RUNNER_TEMP/account-candidate/compose/backend/build/test-results/test/TEST-com.finance.tracker.backend.LedgerChangeHttpContractTest.xml"
+      - name: Verify the real PostgreSQL authorization and offline rejection
+        run: |
+          evidence="$RUNNER_TEMP/account-refresh-evidence"
+          diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/account-create-refresh"
+          base="$RUNNER_TEMP/account-candidate/compose"
+          candidate="$RUNNER_TEMP/account-candidate/compose"
+          for arm in candidate; do
+            cp -a "$RUNNER_TEMP/account-installed-$arm" "$RUNNER_TEMP/account-traced-$arm"
+            python3 "$diagnostic/trace-host.py" "$RUNNER_TEMP/account-traced-$arm"
+          done
+          cd "$evidence"
+          FT_ACCOUNT_REUSE=1 FT_ACCOUNT_DENIAL_ONLY=1 node "$diagnostic/measure.mjs" "$base/backend/build/install/backend/bin/backend" \
+            "$candidate/backend/build/install/backend/bin/backend" \
+            "$RUNNER_TEMP/account-installed-candidate" "$RUNNER_TEMP/account-installed-candidate" \
+            "$RUNNER_TEMP/account-traced-candidate" "$RUNNER_TEMP/account-traced-candidate" \
+            "$base/client-operations/perf/diagnosis/postgres-ledger-change-seed.sql"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: account-first-page-revocation-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/account-refresh-evidence
+          if-no-files-found: error
+          retention-days: 30

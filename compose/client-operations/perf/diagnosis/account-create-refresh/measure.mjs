@@ -23,6 +23,7 @@ const admin = new URL(process.env.FT_PERF_PG_ADMIN_URL);
 assert.equal(admin.hostname, '127.0.0.1');
 assert.equal(admin.pathname, '/postgres');
 const reuse = process.env.FT_ACCOUNT_REUSE === '1';
+const denialOnly = process.env.FT_ACCOUNT_DENIAL_ONLY === '1';
 const missingId = '9007199254740003';
 const handoffDir = process.env.FT_ACCOUNT_REFRESH_HANDOFF;
 const handoff = handoffDir ? JSON.parse(readFileSync(join(handoffDir,'seed.json'),'utf8')) : null;
@@ -33,7 +34,7 @@ const defaultArgs = ['cash', 'list', '--limit', '20'];
 const marker = 'Synthetic refresh marker';
 const evidence = { node: process.version, cases: [] };
 const observed = [];
-let authority, disabled = false, offline = false, denied = false, counter = 0;
+let authority, disabled = false, offline = false, revokeAccess, counter = 0;
 
 function save() {
     writeFileSync('account-refresh.json', JSON.stringify(evidence, null, 2) + '\n');
@@ -60,10 +61,9 @@ const forwardHttp = (incoming, outgoing) => {
     }
     const target = new URL(incoming.url, authority);
     const route = target.pathname;
-    if (denied && route === '/api/v1/ledger/changes') {
-        observed.push({method:incoming.method,route,status:403});
-        outgoing.writeHead(403, {'content-type':'application/json'}).end('{"error":{"code":"workspace_forbidden"}}');
-        return;
+    if (revokeAccess && route === '/api/v1/ledger/changes') {
+        revokeAccess();
+        revokeAccess = null;
     }
     if (disabled && route === '/api/v1/ledger/version') target.searchParams.delete('changes');
     const start = performance.now();
@@ -186,7 +186,7 @@ try {
             sql(template,'-v','workspace_id='+workspace,'-v','account_id='+account.value.account.account_id,'-f',resolve(seed));
             if (reuse) sql(template,'-v','workspace_id='+workspace,'-v','missing_id='+missingId,
                 '-f',new URL('./reuse-funding.sql',import.meta.url).pathname);
-            if (reuse) {
+            if (reuse && !denialOnly) {
                 evidence.coldProof = [];
                 for (const [name,index] of [['base1',0],['candidate1',1],['candidate2',1],['base2',0]]) {
                     const state=join(work,'proof-'+name);
@@ -210,7 +210,7 @@ try {
     }
     let reference;
     const uninstrumented = [['base1',0],['candidate1',1],['candidate2',1],['base2',0]];
-    const arms = handoff && !reuse ? uninstrumented :
+    const arms = denialOnly ? [] : handoff && !reuse ? uninstrumented :
         uninstrumented.concat([['base-phases',2],['candidate-phases',3]],
             handoff ? [] : [['unnegotiated',1]]);
     for (const arm of arms) {
@@ -299,7 +299,7 @@ try {
                 const refresh = (step,error) => {
                     const trace = join(process.cwd(), label+'-'+step+'.jsonl');
                     return ft(cli,state,[...defaultArgs,'--workspace',workspace],undefined,trace,error)
-                        .then(result => ({result, phases:existsSync(trace) ? readFileSync(trace,'utf8') : ''}));
+                        .then(result => ({result, phases:error==='workspace_forbidden' && !existsSync(trace) ? '' : readFileSync(trace,'utf8')}));
                 };
                 const erase = slot => {
                     const db = new DatabaseSync(join(state,'client.sqlite'));
@@ -309,6 +309,7 @@ try {
                 await action({cli,state,create,refresh,erase,database});
             });
         }
+        if (!denialOnly) {
         await checkCase('negative-reference',async ({cli,state,create,refresh})=>{
             const funding = async () => {
                 const result = await ft(cli,state,['cash','list','--hide-zero-amount','false','--business-label','bank_security_transfer','--workspace',workspace]);
@@ -341,17 +342,36 @@ try {
             const rejected = await refresh(1,'local_state_unreadable');
             assert.doesNotMatch(rejected.phases,/ledger_first_account_reused/);
         });
-        await checkCase('lost-access',async ({create,refresh})=>{
+        }
+        await checkCase('lost-access',async ({cli,state,create,refresh,database})=>{
             await create('Forbidden refresh');
-            denied=true;
+            const count = () => {
+                const db = new DatabaseSync(join(state,'client.sqlite'),{readOnly:true});
+                try { return db.prepare("SELECT count(*) AS count FROM client_state WHERE slot LIKE '%.snapshot.%'").get().count; }
+                finally { db.close(); }
+            };
+            const before = count();
+            assert.ok(before > 0);
+            revokeAccess=()=>{
+                assert.equal(sql(database,'-v','workspace_id='+workspace,'-f',new URL('./revoke-test-membership.sql',import.meta.url).pathname),'1');
+            };
+            const rejected = await refresh(1,'workspace_forbidden');
+            assert.equal(revokeAccess,null);
+            assert.ok(!Object.hasOwn(rejected.result.value,'page') && !rejected.result.value.data?.page);
+            assert.ok(rejected.result.requests.some(item=>item.route==='/api/v1/ledger/changes' && item.status===403));
+            assert.doesNotMatch(rejected.phases,/ledger_first_account_reused|ledger_first_from_sections_start/);
+            assert.equal(count(),0);
+            offline=true;
             try {
-                const rejected = await refresh(1,'workspace_forbidden');
-                assert.doesNotMatch(rejected.phases,/ledger_first_account_reused/);
-            } finally { denied=false; }
+                const reopened = await ft(cli,state,defaultArgs,undefined,undefined,'offline_sync_required');
+                assert.ok(!Object.hasOwn(reopened.value,'page') && !reopened.value.data?.page);
+                assert.deepEqual(reopened.requests,[]);
+                evidence.denial={before,after:count(),requests:rejected.result.requests,
+                    error:rejected.result.value.error.code,offlineError:reopened.value.error.code};
+            } finally { offline=false; }
         });
-        evidence.boundaries = ['two unrelated account creations, then previously missing transfer account',
-            'damaged derived index falls back', 'authority corruption reports local_state_unreadable',
-            '403 rejects before cache reuse'];
+        if (!denialOnly) evidence.boundaries = ['two unrelated account creations, then previously missing transfer account',
+            'damaged derived index falls back', 'authority corruption reports local_state_unreadable'];
         save();
     }
 } finally {
