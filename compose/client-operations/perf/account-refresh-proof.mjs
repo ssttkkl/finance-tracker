@@ -99,7 +99,10 @@ export function matchingAccountRefresh(real, replay, identity) {
         const [row] = reads;
         if (row?.route !== 'changes' || row.status !== 200 || !sha.test(row.responseSha256) ||
             !same(row.change, { workspaceHash: identity.workspaceHash, base: '2', target: '3', epochHash: identity.v2.epochHash }) ||
-            row.accountPatch?.accountIdHash !== expected.accountIdHash) return null;
+            row.accountPatch?.accountIdHash !== expected.accountIdHash ||
+            !sha.test(row.accountPatch.accountHash) ||
+            !Number.isSafeInteger(row.accountPatch.position) || row.accountPatch.position < 0 ||
+            typeof row.accountPatch.rules !== 'string' || row.accountPatch.rules.length === 0) return null;
         return row;
     };
     const a = changes(real);

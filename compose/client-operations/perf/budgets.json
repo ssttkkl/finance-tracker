@@ -18,6 +18,12 @@
         "maxRequestBytes": 0,
         "maxResponseBytes": 262144
       },
+      "changes": {
+        "maxServerMs": 500,
+        "maxServiceIncreaseBytes": 16777216,
+        "maxRequestBytes": 0,
+        "maxResponseBytes": 262144
+      },
       "status": {
         "maxServerMs": 500,
         "maxServiceIncreaseBytes": 16777216,

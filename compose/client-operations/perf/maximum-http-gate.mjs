@@ -33,6 +33,7 @@ const flows = {
 };
 
 function workloadRoute(flow, route) {
+    if (route === 'changes') return 'account-refresh-changes';
     if (route === 'submit' && flow === 'confirm-no-wait') return 'submit-control';
     if (route === 'snapshotPage') return flow === 'prepare' || flow === 'review' ? 'snapshot-initial' : 'snapshot-populated';
     return route;
@@ -151,7 +152,7 @@ function replayKey(row) {
         row.requestDecodedBytes, row.change ?? null, row.page ?? null, row.pageChunks ?? null, responseShape, row.responseSha256 ?? null]);
 }
 
-function requireCheckpointEvidence(details, replayDetails) {
+function requireCheckpointEvidence(details, replayDetails, verifiedRefresh) {
     const real = details?.ledgerReplay;
     const replay = replayDetails?.ledgerReplay;
     const faults = [];
@@ -183,7 +184,7 @@ function requireCheckpointEvidence(details, replayDetails) {
     if (realCold.length !== 1 || replayCold.length !== 1 || !a.length || a.length !== b.length || !a.every((page, index) =>
         sha256.test(page.responseSha256 ?? '') && replayKey(page) === replayKey(b[index])))
         faults.push('cold-snapshot: mismatched ordered decoded page identity');
-    if (!matchingAccountRefresh(details, replayDetails, real?.identity))
+    if (!verifiedRefresh)
         faults.push('refreshed-snapshot: mismatched authenticated account refresh');
     return faults;
 }
@@ -191,8 +192,9 @@ function requireCheckpointEvidence(details, replayDetails) {
 export function evaluateMaximumHttpGate(details, replayDetails, http, exactCheckpoints = false) {
     const real = requestEvidence(details, 'real');
     const replay = requestEvidence(replayDetails, 'replay');
+    const verifiedRefresh = exactCheckpoints && matchingAccountRefresh(details, replayDetails, details?.ledgerReplay?.identity);
     const collectionErrors = [...real.errors, ...replay.errors,
-        ...(exactCheckpoints ? requireCheckpointEvidence(details,replayDetails) : [])];
+        ...(exactCheckpoints ? requireCheckpointEvidence(details, replayDetails, verifiedRefresh) : [])];
     if (details?.payloadProfile || replayDetails?.payloadProfile) {
         collectionErrors.push('Payload shape profiling runs separately from the performance gate');
     }
@@ -208,6 +210,12 @@ export function evaluateMaximumHttpGate(details, replayDetails, http, exactCheck
     }
     if (JSON.stringify(pagedPositions(real.requests)) !== JSON.stringify(pagedPositions(replay.requests))) {
         collectionErrors.push('Real and isolated runs used different page positions or decoded sizes');
+    }
+    for (const row of [...real.requests, ...replay.requests]) {
+        if (row.route === 'account-refresh-changes' && (!verifiedRefresh || row.flow !== 'refreshed-snapshot')) {
+            collectionErrors.push(`${row.flow}: account changes lack an authenticated single-account refresh witness`);
+            row.route = 'unclassified';
+        }
     }
     const candidates = new Map();
     for (const row of replay.requests) {
@@ -232,10 +240,7 @@ export function evaluateMaximumHttpGate(details, replayDetails, http, exactCheck
         });
     }
 
-    const scoredFlows = http.routes.changes ? flows : { ...flows, 'refreshed-snapshot': sessionReads };
-    if (!http.routes.changes && (exactCheckpoints || [...real.requests, ...replay.requests].some(row => row.route === 'changes')))
-        collectionErrors.push('Missing approved HTTP resource budget for the account changes route');
-    const result = evaluateImportRequests(requestLimits(http, scoredFlows, workloadRoute), coverageFor(scoredFlows), {
+    const result = evaluateImportRequests(requestLimits(http, flows, workloadRoute), coverageFor(flows), {
         requests: real.requests, replays: matches,
         rawReplays: replay.requests.map(row => ({ ...row, asserted: replayDetails?.checks.completed === true })),
         concurrentServicePeakBytes: details?.concurrentServicePeakBytes,

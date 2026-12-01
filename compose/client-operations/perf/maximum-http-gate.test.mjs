@@ -2,6 +2,8 @@ import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { compatibleReadSections, readPageCoordinates, readPageChunks } from './import-request-routes.mjs';
+import { requestLimits } from './http-budgets.mjs';
+import { evaluateImportRequests } from './request-gate.mjs';
 import { completeReadPageSequence, evaluateMaximumHttpGate } from './maximum-http-gate.mjs';
 
 const position = (section, offset = 0, fragmentOffset = 0) => ({ page: { section, offset, fragmentOffset } });
@@ -95,8 +97,10 @@ test('smaller isolated decoded bodies cannot substantiate the same real chunk po
 
 test('committed checkpoint replays require ordered exact decoded health and keep raw red windows', () => {
     const makeReport = isolated => {
-        const identity = {workspaceHash:'a'.repeat(64),port:20000,
-            v2:{seq:'2',epochHash:'b'.repeat(64)},v3:{seq:'3',epochHash:'b'.repeat(64)}};
+        const refresh = {base:'c'.repeat(64),target:'d'.repeat(64),accountIdHash:'e'.repeat(64),firstPage:'f'.repeat(64)};
+        const identity = {workspaceHash:'a'.repeat(64),port:20000,refresh,
+            v2:{seq:'2',epochHash:'b'.repeat(64),authority:refresh.base},
+            v3:{seq:'3',epochHash:'b'.repeat(64),authority:refresh.target}};
         const fences = isolated ? ['v2','original','v3','original'].map(next=>
             ({next,workerPid:12,ktorPid:10,port:20000,ms:80})) : [];
         const polls = isolated ? [
@@ -104,7 +108,7 @@ test('committed checkpoint replays require ordered exact decoded health and keep
             {version:'v3',workerPid:12,windowCount:0,afterCount:1,waitMs:81},
         ] : [];
         return {
-            fixture:{}, checks:{completed:true,controls:{recovered:true,cancelled:true}},
+            fixture:{}, checks:{completed:true,refresh,controls:{recovered:true,cancelled:true}},
             ledgerReplay:{identity,fences,polls},
             requestReports:['cold-snapshot','refreshed-snapshot'].map((flow,index)=>{
                 const measured = {
@@ -117,7 +121,9 @@ test('committed checkpoint replays require ordered exact decoded health and keep
                     } : {}),
                 };
                 return {flow,label:flow,started:1,errors:[],requests:[
-                    {...measured,...bundle(null,compatibleReadSections.snapshotPage.map(section=>chunk(section,0,0,0)))},
+                    index === 0 ? {...measured,...bundle(null,compatibleReadSections.snapshotPage.map(section=>chunk(section,0,0,0)))} :
+                        {...measured,route:'changes',change:{workspaceHash:identity.workspaceHash,base:'2',target:'3',epochHash:identity.v2.epochHash},
+                            accountPatch:{accountIdHash:refresh.accountIdHash,accountHash:'a'.repeat(64),rules:'fixture-rules',position:0}},
                 ]};
             }),
         };
@@ -130,6 +136,8 @@ test('committed checkpoint replays require ordered exact decoded health and keep
     assert.equal(initial.ok,false);
     assert.ok(initial.errors.some(error=>error.includes('peakServiceBytes 678723584 exceeds 536870912')));
     assert.ok(!initial.errors.some(error=>error.includes('mismatched ordered decoded page identity')));
+    assert.ok(!initial.errors.some(error=>error.includes('mismatched authenticated account refresh')));
+    assert.ok(initial.maxByRoute['account-refresh-changes']);
     for (const details of [real, replay]) {
         details.requestReports.push({ flow: 'cold-snapshot', label: 'extra-cold-command', started: 0, errors: [], requests: [] });
         assert.ok(exact().errors.includes('cold-snapshot: mismatched ordered decoded page identity'));
@@ -153,4 +161,52 @@ test('committed checkpoint replays require ordered exact decoded health and keep
     assert.ok(exact().errors.includes('Checkpoint scope, versions or epochs do not match'));
     delete replay.ledgerReplay;
     assert.ok(exact().errors.includes('Checkpoint scope, versions or epochs do not match'));
+});
+
+
+test('one verified account changes request uses every original version-query limit', () => {
+    const { http } = JSON.parse(readFileSync(new URL('./budgets.json', import.meta.url)));
+    assert.deepEqual(http.routes.changes, http.routes.version);
+    const flow = 'refreshed-snapshot';
+    const route = 'account-refresh-changes';
+    const limits = requestLimits(http, { [flow]: { changes: {} } }, () => route);
+    const coverage = { [flow]: { [route]: { minimum: 1, maximum: 1, statuses: [200] } } };
+    const real = {
+        flow, route, sequence: 1, status: 200, concurrent: false, serverMs: 500, clientMs: 502,
+        requestWireBytes: 0, requestDecodedBytes: 0, responseWireBytes: 262144, responseDecodedBytes: 262144,
+    };
+    const replay = {
+        ...real, isolated: true, prewarmed: true, asserted: true, method: 'linux-cgroup-v2-memory-peak',
+        baselineServiceBytes: 536870912 - 16777216, peakServiceBytes: 536870912,
+    };
+    const evaluate = (original, window) => evaluateImportRequests(limits, coverage,
+        { requests: [original], replays: [window] }, http.maxConcurrentServiceBytes);
+    assert.equal(evaluate(real, replay).ok, true);
+    for (const [field, value] of Object.entries({
+        serverMs: 500.001, requestWireBytes: 1, requestDecodedBytes: 1,
+        responseWireBytes: 262145, responseDecodedBytes: 262145,
+    })) {
+        const result = evaluate({ ...real, [field]: value }, { ...replay, [field]: value });
+        assert.ok(result.errors.some(error => error.includes(`${field} ${value} exceeds`)));
+    }
+    assert.ok(evaluate(real, { ...replay, peakServiceBytes: 536870913, baselineServiceBytes: 536870913 - 16777216 })
+        .errors.some(error => error.includes('peakServiceBytes 536870913 exceeds')));
+    assert.ok(evaluate(real, { ...replay, baselineServiceBytes: replay.baselineServiceBytes - 1 })
+        .errors.some(error => error.includes('serviceIncreaseBytes 16777217 exceeds')));
+    assert.ok(evaluate({ ...real, flow: 'prepare' }, { ...replay, flow: 'prepare' })
+        .errors.some(error => error.includes('unexpected request')));
+});
+
+test('a changes route without the authenticated shape does not receive the account refresh budget', () => {
+    const { http } = JSON.parse(readFileSync(new URL('./budgets.json', import.meta.url)));
+    const make = patch => ({
+        fixture: {}, checks: { completed: true, controls: { cancelled: true, recovered: true } },
+        requestReports: [{ flow: 'refreshed-snapshot', started: 1, label: 'refresh', errors: [],
+            requests: [{ sequence: 1, flow: 'refreshed-snapshot', route: 'changes', status: 200,
+                responseWireBytes: 300000, responseDecodedBytes: 300000, accountPatch: patch }] }],
+    });
+    const result = evaluateMaximumHttpGate(make(null), make(null), http, true);
+    assert.ok(result.errors.some(error => error.includes('lack an authenticated single-account refresh witness')));
+    assert.equal(result.maxByRoute['account-refresh-changes'], undefined);
+    assert.equal(result.ok, false);
 });
