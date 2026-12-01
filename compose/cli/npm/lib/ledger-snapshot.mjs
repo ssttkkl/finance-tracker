@@ -7,6 +7,7 @@ const wrappedBytes = 60;
 const manifestSlot = slot => slot + '.snapshot.manifest';
 const accountSlot = slot => slot + '.snapshot.accounts';
 const preparationSlot = slot => slot + '.snapshot.import-preparation';
+const categorySlot = slot => slot + '.snapshot.categories';
 const maxProofBytes = 65536;
 
 const blocksPrefix = slot => slot + '.snapshot.blocks.';
@@ -235,6 +236,7 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         remove.run(server, slot + '.snapshot.position-first');
         remove.run(server, accountSlot(slot));
         remove.run(server, preparationSlot(slot));
+        remove.run(server, categorySlot(slot));
     }
 
     function snapshotEvidence(slot, manifest) {
@@ -387,7 +389,8 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
         readLedgerManifest,
         readAccountDirectorySidecar(slot, manifest) { return readSnapshotSidecar(slot, manifest, accountSlot(slot)); },
         readImportPreparationSidecar(slot, manifest) { return readSnapshotSidecar(slot, manifest, preparationSlot(slot)); },
-        writeLedgerSnapshot(slot, meta, createCursor, proof = null, preparation = null) {
+        readCategoryDirectorySidecar(slot, manifest) { return readSnapshotSidecar(slot, manifest, categorySlot(slot)); },
+        writeLedgerSnapshot(slot, meta, createCursor, proof = null, preparation = null, categories = null) {
             validateIdentity(meta);
             savepoint(() => {
                 clearPrefix(blocksPrefix(slot));
@@ -396,6 +399,7 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
                 writeManifest(slot, manifest);
                 writeSnapshotSidecar(slot, manifest, accountSlot(slot), proof);
                 writeSnapshotSidecar(slot, manifest, preparationSlot(slot), preparation);
+                writeSnapshotSidecar(slot, manifest, categorySlot(slot), categories);
                 clearPrefix(sectionPrefix(slot));
                 clearPrefix(blocksPrefix(indexSlot(slot)));
                 trace('ledger_snapshot_written', descriptor.bytes + descriptor.blocks * (wrappedBytes + envelopeBytes));

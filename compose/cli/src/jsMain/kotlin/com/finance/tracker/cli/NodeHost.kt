@@ -37,6 +37,7 @@ import com.finance.tracker.business.contracts.LedgerCashEntryMemberFactDto
 import com.finance.tracker.business.contracts.LedgerCashIssueFactDto
 import com.finance.tracker.business.contracts.LedgerCashRelationFactDto
 import com.finance.tracker.business.contracts.LedgerCashTransactionFactDto
+import com.finance.tracker.business.contracts.CategoryDirectoryDto
 import com.finance.tracker.business.contracts.LedgerCategoryFactDto
 import com.finance.tracker.business.contracts.LedgerChangeVersionDto
 import com.finance.tracker.business.contracts.LedgerChangesDto
@@ -45,6 +46,7 @@ import com.finance.tracker.business.contracts.LedgerInvestmentFundingFactDto
 import com.finance.tracker.business.contracts.LedgerSnapshotSection
 import com.finance.tracker.business.contracts.LedgerSnapshotSection.*
 import com.finance.tracker.business.contracts.LedgerSourceBindingFactDto
+import com.finance.tracker.business.domain.buildLocalCashCategoryDirectory
 import com.finance.tracker.business.domain.CashImportPreparationFacts
 import com.finance.tracker.business.domain.CashLedgerReadFacts
 import com.finance.tracker.business.domain.CashProjectionDomainFailure
@@ -125,6 +127,15 @@ internal suspend fun <T> withClient(
     action: suspend (ClientSessionOperations) -> T,
 ): T {
     return withHost(server, createKey) { session, _ -> action(session) }
+}
+
+internal suspend fun <T> withCategoryDirectory(server: String?, workspace: String?,
+    action: (CategoryDirectoryDto) -> T): T = withHost(server, false) { session, store ->
+    val directory = session.withAuthenticatedCachedLedger(workspace, store::authenticatedCategoryDirectory) {
+        val facts = it.ledger.snapshot.facts
+        buildLocalCashCategoryDirectory(facts.cashCategories, facts.categoryDirectoryRevision)
+    }
+    action(directory)
 }
 
 internal suspend fun <T> withCashImport(
@@ -896,6 +907,37 @@ private class NodeSessionStore(
         }
     }
 
+    fun authenticatedCategoryDirectory(binding: ClientStoredSession, workspace: String):
+        Pair<ClientLedgerCacheVersion, (Boolean) -> CategoryDirectoryDto>? {
+        val slot = slot(binding, workspace)
+        val manifest = ledgerManifest(slot, workspace) ?: return null
+        if (manifest.rules != CASH_RULES_VERSION) return null
+        val cached = when (manifest.format) {
+            1 -> {
+                val text = readLocalState { database.readCategoryDirectorySidecar(slot, manifest) as String? } ?: return null
+                try { Json.decodeFromString<CategoryDirectoryFacts>(text) }
+                catch (_: IllegalArgumentException) { return null }
+            }
+            2 -> {
+                val descriptor = (manifest.sections as Array<dynamic>).firstOrNull { it.name == CASH_CATEGORIES.wireName }
+                    ?: return null
+                if ((descriptor.bytes as Int) !in 1..65_536) return null
+                null
+            }
+            else -> return null
+        }
+        val stamp = checkNotNull(readLocalState { ledgerStamp(slot) })
+        readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
+        val version = ClientLedgerCacheVersion(manifest.generation as String, manifest.ledgerSeq as String)
+        return version to {
+            if (stamp != readLocalState { ledgerStamp(slot) }) throw ClientOperationFailure("read_snapshot_changed")
+            val facts = cached ?: CategoryDirectoryFacts(manifest.categoryDirectoryRevision as String,
+                sectionRows<LedgerCategoryFactDto>(slot, manifest, CASH_CATEGORIES))
+            traceCashPhase("category_authenticated_read", facts.categories.size)
+            buildLocalCashCategoryDirectory(facts.categories, facts.revision)
+        }
+    }
+
     private fun accountSnapshotProof(binding: ClientStoredSession, workspace: String): AccountSnapshotProof? {
         val slot = slot(binding, workspace)
         val manifest = ledgerManifest(slot, workspace) ?: return null
@@ -963,7 +1005,24 @@ private class NodeSessionStore(
             boundedImportPreparation(ledger.snapshot.facts)) {
             { Json.encodeToString(CashImportPreparationFacts(ledger.snapshot.facts)) }
         } else null
-        database.writeLedgerSnapshot(slot, meta, cursorFactory, accounts?.let { it::text }, preparation)
+        val categoryFacts = ledger.snapshot.facts.takeIf {
+            proveAccounts && ledger.snapshot.rulesVersion == CASH_RULES_VERSION && boundedCategoryDirectory(it)
+        }?.let { CategoryDirectoryFacts(it.categoryDirectoryRevision, it.cashCategories) }
+        database.writeLedgerSnapshot(slot, meta, cursorFactory, accounts?.let { it::text }, preparation,
+            categoryFacts?.let { facts -> { Json.encodeToString(facts) } })
+    }
+
+    private fun boundedCategoryDirectory(facts: LedgerFactsDto): Boolean {
+        if (facts.cashCategories.size > 256) return false
+        var remaining = 8_192 - facts.categoryDirectoryRevision.length
+        for (row in facts.cashCategories) {
+            for (text in listOf(row.id, row.parentId, row.parentScopeKey, row.name, row.normalizedName, row.description,
+                row.categoryPath, row.sortOrder, row.revision, row.createdAt, row.updatedAt)) {
+                if ((text?.length ?: 0) > remaining) return false
+                remaining -= text?.length ?: 0
+            }
+        }
+        return remaining >= 0
     }
 
     private fun boundedImportPreparation(facts: LedgerFactsDto): Boolean {
@@ -1599,6 +1658,9 @@ private class NodeSessionStore(
         throw ClientOperationFailure("local_state_unreadable", cause = failure)
     }
 }
+
+@Serializable
+private data class CategoryDirectoryFacts(val revision: String, val categories: List<LedgerCategoryFactDto>)
 
 private data class ReviewedEnvelope(val review: StoredReviewedCommand, val digest: String)
 
