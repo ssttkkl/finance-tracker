@@ -279,6 +279,8 @@ private data class StoredCashFirstPage(
     val generation: String, val stamp: String, val ledgerRules: String, val projectionRules: String, val first: CachedCashFirstPage,
 )
 
+private class PublishedLedgerSections(val manifest: dynamic, val first: CachedCashFirstPage?)
+
 internal suspend fun previewInvitation(server: String?, token: String) =
     ClientAccessOperations(nodeTransport(requireServerOrigin(server)), ::encodeUrlComponent).previewInvitation(token)
 
@@ -575,12 +577,21 @@ private class NodeSessionStore(
                 return firstFromSections(slot, manifest, input, limit, offline = remote == null)
             }
         }
-        val next = try { refreshLedgerSections(binding, slot, manifest, stamp, refresh) }
+        val next = try { refreshLedgerSections(binding, slot, manifest, stamp, refresh, input) }
         catch (_: ClientNetworkUnavailable) {
             cachedFirstPage(workspace, null, input, limit)?.let { return it.copy(offline = true) }
             return firstFromFull(refresh.offlineRead(), input, limit)
         }
-        if (next != null) return withPublishedLedger { firstFromSections(slot, next, input, limit, offline = false) }
+        if (next != null) return withPublishedLedger {
+            val first = next.first
+            if (first == null) firstFromSections(slot, next.manifest, input, limit, offline = false)
+            else {
+                traceCashPhase("ledger_first_account_reused")
+                writeCachedFirstPage(slot, next.manifest.generation as String, next.manifest.rules as String, first)
+                CashListRead(workspace, next.manifest.ledgerSeq as String, next.manifest.syncedAt as String,
+                    false, first.firstPage(workspace, input, limit))
+            }
+        }
         val forceRemote = !validEpoch || remoteEpoch != null && manifest?.rules != CASH_RULES_VERSION
         val resetVersionFloor = remoteEpoch != null && !validEpoch
         val current = refresh.fullRead(forceRemote, resetVersionFloor) { session, generation, ledger, epoch ->
@@ -590,7 +601,7 @@ private class NodeSessionStore(
     }
 
     private suspend fun refreshLedgerSections(binding: ClientStoredSession, slot: String, manifest: dynamic,
-        stamp: String?, refresh: ClientCashLedgerRefresh): dynamic {
+        stamp: String?, refresh: ClientCashLedgerRefresh, defaultInput: LocalCashLedgerQueryInput? = null): PublishedLedgerSections? {
         val remote = refresh.version ?: return null
         val epoch = remote.epoch ?: return null
         if (manifest?.format != 2 || manifest.rules != CASH_RULES_VERSION || manifest.epoch != epoch) return null
@@ -600,7 +611,7 @@ private class NodeSessionStore(
         validateLedgerChanges(refresh.workspace, base, remote, patch)
         if (patch.rulesVersion != CASH_RULES_VERSION || patch.changes == null) return null
         if (stamp != readLocalState { ledgerStamp(slot) }) throw ClientOperationFailure("read_snapshot_changed")
-        return applySectionChanges(binding, slot, manifest, patch)
+        return applySectionChanges(binding, slot, manifest, patch, defaultInput)
     }
 
     private inline fun <T> withPublishedLedger(query: () -> T): T =
@@ -646,26 +657,51 @@ private class NodeSessionStore(
             throw ClientOperationFailure("protocol_error")
     }
 
-    private suspend fun applySectionChanges(binding: ClientStoredSession, slot: String, old: dynamic, delta: LedgerChangesDto): dynamic {
+    private suspend fun applySectionChanges(binding: ClientStoredSession, slot: String, old: dynamic, delta: LedgerChangesDto,
+        defaultInput: LocalCashLedgerQueryInput?): PublishedLedgerSections {
         val sections = checkNotNull(delta.changes)
         val bySection = sections.associateBy { it.section }
         if (bySection.size != sections.size || bySection.keys.any { it !in ledgerDeltaSections } ||
             sections.sumOf { it.rows.size + it.deleted.size } > 512)
             throw ClientOperationFailure("protocol_error")
         val generation = old.generation as String
+        val oldIndex = bindingIndex(old)
+        var newAccount: String? = null
+        val trackAccount: ((String) -> Unit)? =
+            if (defaultInput != null && oldIndex != null && bySection.size == 1 && ACCOUNTS.wireName in bySection)
+                ({ id: String -> newAccount = id })
+            else null
         val parts = LedgerSnapshotSection.entries.map { section ->
             val patch = bySection[section.wireName]
             if (patch == null) reusedLedgerSection(section.wireName, generation)
             else {
                 val text = readLocalState { database.readLedgerSection(slot, old, section.wireName) as String }
-                newLedgerSection(section.wireName, ledgerSectionChanges(section, text, patch))
+                newLedgerSection(section.wireName, ledgerSectionChanges(section, text, patch, trackAccount))
             }
-        } + if (hasBindingIndex(old)) listOf(reusedLedgerSection(BINDING_ORDER_INDEX, generation)) else emptyList()
+        } + if (oldIndex != null) listOf(reusedLedgerSection(BINDING_ORDER_INDEX, generation)) else emptyList()
+        val first = newAccount?.let { id ->
+            val cached = readCachedFirstPage(slot, old)?.first
+            cached?.afterAccountCreation(id, delta.ledgerSeq.toLong())?.takeIf { next ->
+                try {
+                    next.firstPage(delta.workspaceId, checkNotNull(defaultInput), 50)
+                    true
+                } catch (_: IllegalStateException) {
+                    false
+                } catch (_: IllegalArgumentException) {
+                    false
+                }
+            }
+        }
         if (!sameState(binding, session())) throw ClientOperationFailure("session_changed")
         val meta = sectionMetadata(delta.workspaceId, delta.ledgerSeq, delta.rulesVersion, old.categoryDirectoryRevision as String,
             Date().toISOString(), checkNotNull(delta.epoch))
+        traceCashPhase("ledger_delta_publish_start")
         if (!publishSections(slot, generation, meta, parts)) throw ClientOperationFailure("read_snapshot_changed")
-        return ledgerManifest(slot, delta.workspaceId) ?: throw ClientOperationFailure("read_snapshot_changed")
+        val current = ledgerManifest(slot, delta.workspaceId) ?: throw ClientOperationFailure("read_snapshot_changed")
+        traceCashPhase("ledger_delta_publish_return")
+        val canReuse = first != null && current.rules == old.rules && current.categoryDirectoryRevision == old.categoryDirectoryRevision &&
+            kotlin.js.JSON.stringify(bindingIndex(current)) == kotlin.js.JSON.stringify(oldIndex)
+        return PublishedLedgerSections(current, first.takeIf { canReuse })
     }
 
     private fun sectionMetadata(workspace: String, seq: String, rules: String, categoryRevision: String,
@@ -687,11 +723,14 @@ private class NodeSessionStore(
         return saved
     }
 
-    private fun hasBindingIndex(manifest: dynamic): Boolean =
-        (manifest.sections as Array<dynamic>).any { it.name == BINDING_ORDER_INDEX }
+    private fun bindingIndex(manifest: dynamic): dynamic =
+        (manifest.sections as Array<dynamic>).firstOrNull { it.name == BINDING_ORDER_INDEX }
+
+    private fun hasBindingIndex(manifest: dynamic): Boolean = bindingIndex(manifest) != null
 
     private fun firstFromSections(slot: String, manifest: dynamic, input: LocalCashLedgerQueryInput,
         limit: Int, offline: Boolean): CashListRead {
+        traceCashPhase("ledger_first_from_sections_start")
         val workspace = manifest.workspace as String
         val version = manifest.ledgerSeq as String
         val order = if (hasBindingIndex(manifest)) try {
@@ -709,8 +748,9 @@ private class NodeSessionStore(
             sectionRows<LedgerCashEntryMemberFactDto>(slot, manifest, CASH_ENTRY_MEMBERS),
             sectionRows<LedgerInvestmentFundingFactDto>(slot, manifest, CASH_INVESTMENT_FUNDING_RELATIONS),
             order ?: sourceOrderBindings(sectionRows<LedgerSourceBindingFactDto>(slot, manifest, CASH_SOURCE_BINDINGS)))
-        val first = LocalCashLedgerQuery.cacheFirstPage(facts, nodeCalendar::monthAt, input, ::traceCashPhase)
+        val first = LocalCashLedgerQuery.cacheDefaultFirstPage(facts, nodeCalendar::monthAt, input, ::traceCashPhase)
         writeCachedFirstPage(slot, manifest.generation as String, manifest.rules as String, first)
+        traceCashPhase("ledger_first_from_sections_end")
         return CashListRead(workspace, version, manifest.syncedAt as String, offline, first.firstPage(workspace, input, limit))
     }
 
@@ -719,7 +759,7 @@ private class NodeSessionStore(
 
     private suspend fun firstFromFull(current: ClientLedgerRead, input: LocalCashLedgerQueryInput, limit: Int): CashListRead {
         val snapshot = current.ledger.snapshot
-        val first = LocalCashLedgerQuery(snapshot, nodeCalendar::monthAt, ::traceCashPhase).cacheFirstPage(input)
+        val first = LocalCashLedgerQuery.cacheDefaultFirstPage(snapshot, nodeCalendar::monthAt, input, ::traceCashPhase)
         cacheFirstPage(current.ledger, first)
         return CashListRead(snapshot.workspaceId, snapshot.ledgerSeq, current.ledger.syncedAt, current.offline,
             first.firstPage(snapshot.workspaceId, input, limit))

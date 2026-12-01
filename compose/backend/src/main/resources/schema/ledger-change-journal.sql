@@ -16,7 +16,7 @@ CREATE TABLE public.ledger_change_versions (
 CREATE TABLE public.ledger_change_keys (
     workspace_id varchar(64) NOT NULL,
     ledger_seq bigint NOT NULL,
-    section text NOT NULL CHECK (section IN ('cash_transactions', 'cash_transaction_components', 'cash_entries', 'cash_entry_members')),
+    section text NOT NULL CHECK (section IN ('accounts', 'cash_transactions', 'cash_transaction_components', 'cash_entries', 'cash_entry_members')),
     row_id varchar(64) NOT NULL,
     deleted boolean NOT NULL,
     PRIMARY KEY (workspace_id, ledger_seq, section, row_id),
@@ -105,7 +105,11 @@ BEGIN
     SELECT ledger_seq INTO STRICT current_version FROM public.workspaces WHERE id=workspace;
     IF current_version = target AND current_setting('ft.delta_invalid', true) IS DISTINCT FROM '1' THEN
         UPDATE public.ledger_change_versions SET complete=true
-            WHERE workspace_id=workspace AND ledger_seq=target;
+            WHERE workspace_id=workspace AND ledger_seq=target
+                AND (current_setting('ft.delta_account_creation', true) IS DISTINCT FROM '1' OR row_count=1);
+        IF NOT FOUND THEN
+            PERFORM public.ledger_changes_barrier(workspace);
+        END IF;
     ELSIF current_version <> target THEN
         SELECT row_count INTO captured FROM public.ledger_change_versions
             WHERE workspace_id=workspace AND ledger_seq=target;
@@ -118,6 +122,7 @@ BEGIN
         WHERE workspace_id=workspace AND ledger_seq < greatest(0, current_version - 63);
     PERFORM set_config('ft.delta_workspace', '', true);
     PERFORM set_config('ft.delta_version', '', true);
+    PERFORM set_config('ft.delta_account_creation', '', true);
 END
 $$;
 
@@ -148,6 +153,7 @@ CREATE FUNCTION public.ledger_changes_mark_fact() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
 DECLARE
     capture_workspace text := current_setting('ft.delta_workspace', true);
+    account_creation boolean := current_setting('ft.delta_account_creation', true) IS NOT DISTINCT FROM '1';
     workspace text;
     old_key text;
     new_key text;
@@ -165,7 +171,9 @@ BEGIN
         RETURN NULL;
     END IF;
     IF capture_workspace IS DISTINCT FROM workspace OR TG_NARGS=0 OR pg_trigger_depth()>1
-        OR (TG_TABLE_NAME='cash_transactions' AND TG_OP='DELETE') THEN
+        OR (TG_TABLE_NAME='cash_transactions' AND TG_OP='DELETE')
+        OR (TG_TABLE_NAME='accounts' AND (NOT account_creation OR TG_OP<>'INSERT'))
+        OR (account_creation AND TG_TABLE_NAME<>'accounts') THEN
         IF nullif(capture_workspace, '') IS NOT NULL AND capture_workspace <> workspace THEN
             PERFORM public.ledger_changes_barrier(capture_workspace);
         END IF;
@@ -195,7 +203,7 @@ BEGIN
     END IF;
     SELECT row_count INTO STRICT captured_count FROM public.ledger_change_versions v
         WHERE v.workspace_id=workspace AND v.ledger_seq=target;
-    IF captured_count >= 128 THEN
+    IF captured_count >= 128 OR (account_creation AND captured_count > 0) THEN
         PERFORM public.ledger_changes_barrier(workspace);
         RETURN NULL;
     END IF;
@@ -243,7 +251,8 @@ BEGIN
         'cash_transaction_issues', 'cash_issue_candidates', 'cash_entries', 'cash_entry_members',
         'cash_investment_funding_relations', 'investment_events'] LOOP
         key_column := CASE table_name WHEN 'cash_entry_members' THEN 'transaction_id'
-            WHEN 'cash_transactions' THEN 'id' WHEN 'cash_transaction_components' THEN 'id' WHEN 'cash_entries' THEN 'id'
+            WHEN 'accounts' THEN 'id' WHEN 'cash_transactions' THEN 'id'
+            WHEN 'cash_transaction_components' THEN 'id' WHEN 'cash_entries' THEN 'id'
             ELSE NULL END;
         EXECUTE format('CREATE TRIGGER ledger_versioned_fact AFTER INSERT OR UPDATE OR DELETE ON public.%I
             FOR EACH ROW EXECUTE FUNCTION public.ledger_changes_mark_fact(%s)',

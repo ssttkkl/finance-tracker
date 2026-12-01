@@ -206,7 +206,7 @@ class AccountService(private val database: Database, private val now: () -> Inst
             val receipts=ReceiptRepository(c,workspace,database.sqlite,now,receiptId)
             try {receipts.replay(user.userId,key,digest,operation)?.let {return@context it}}
             catch(failure: ReceiptConflict) {throw AccountFailure(failure.code,failure.receiptId)}
-            try {
+            val mutate = {
                 var row = accountId?.let { account(c,workspace,it,true) }
                 if(row!=null && row.revision!=revision) throw AccountFailure("account_changed")
                 val sql = c.jooq(database.sqlite)
@@ -266,6 +266,10 @@ class AccountService(private val database: Database, private val now: () -> Inst
                 }))} catch(failure: ReceiptConflict) {throw AccountFailure(failure.code,failure.receiptId)}
                 beforeCommit()
                 saved
+            }
+            try {
+                if (operation == "account_create") database.captureLedgerChanges(c, workspace, accountCreation = true, operation = mutate)
+                else mutate()
             } catch(failure: DataAccessException) {
                 val cause = failure.sqlCause() ?: throw failure
                 if(cause.sqlState?.startsWith("23")==true || cause.errorCode and 0xff == 19)

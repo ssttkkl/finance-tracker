@@ -8,6 +8,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import io.ktor.server.testing.testApplication
 import java.net.URI
+import java.sql.Connection
 import java.util.UUID
 import kotlin.test.*
 import kotlinx.serialization.json.*
@@ -110,4 +111,127 @@ class LedgerChangeHttpContractTest {
             assertNull(widePatch.changes)
         }
     }
+    @Test fun postgresAccountCreationCapturesOnlyTheNewAccountInFullSnapshotOrder() {
+        val url = System.getenv("FT_TEST_POSTGRES_URL")
+        org.junit.Assume.assumeTrue("Explicit PostgreSQL test database required", url != null)
+        require(URI(url!!.replaceFirst("postgresql+psycopg://", "postgresql://")).path.endsWith("_test"))
+        val config = databaseConnectionConfig(mapOf("FT_DATABASE_URL" to url))
+        val db = Database(config.jdbcUrl, config.user, config.password)
+        db.bootstrapSchema()
+        db.validateSchema()
+        assertTrue(db.ledgerChangeJournalEnabled)
+        val token = AuthenticationService(db).register("account-refresh-${UUID.randomUUID()}@example.invalid",
+            "synthetic secure password").accessToken
+        val workspace = WorkspaceService(db).create(token, "Account refresh").activeWorkspaceId!!
+        fun insertAccount(connection: Connection, name: String, id: Long? = null) {
+            val idValue = if (id == null) "DEFAULT" else "?"
+            connection.prepareStatement("""
+                INSERT INTO accounts (workspace_id, name, type, active, metadata_json, currencies, created_at, updated_at, id)
+                VALUES (?, ?, 'cash', true, '{}'::json, '["CNY"]'::json, now(), now(), $idValue)
+            """.trimIndent()).use {
+                it.setString(1, workspace)
+                it.setString(2, name)
+                if (id != null) it.setLong(3, id)
+                assertEquals(1, it.executeUpdate())
+            }
+        }
+        val lateId = Long.MAX_VALUE - 100
+        db.write { connection -> insertAccount(connection, "Ordinary account ordered last", lateId) }
+        testApplication {
+            application { financeModule(db, runCashImportWorker = false) }
+            suspend fun version() = compatibleReadPageJson.decodeFromString<LedgerChangeVersionDto>(
+                client.get("/api/v1/ledger/version?changes=1") { bearerAuth(token); parameter("workspace_id", workspace) }.bodyAsText())
+            suspend fun facts() = Json.parseToJsonElement(client.get("/api/v1/ledger/snapshot") {
+                bearerAuth(token)
+                parameter("workspace_id", workspace)
+            }.bodyAsText()).jsonObject.getValue("facts").jsonObject
+            suspend fun delta(base: LedgerChangeVersionDto, target: LedgerChangeVersionDto) =
+                compatibleReadPageJson.decodeFromString<LedgerChangesDto>(client.get(LEDGER_CHANGES_PATH) {
+                    bearerAuth(token)
+                    parameter("workspace_id", workspace)
+                    parameter("base_ledger_seq", base.ledgerSeq)
+                    parameter("ledger_seq", target.ledgerSeq)
+                    parameter("epoch", assertNotNull(base.epoch))
+                }.bodyAsText())
+
+            val initialFacts = facts()
+            val knownAccounts = initialFacts.getValue("accounts").jsonArray.toMutableList()
+            assertEquals(lateId.toString(), knownAccounts.single().jsonObject.getValue("id").jsonPrimitive.content)
+            for (type in listOf("cash", "loan", "lend", "security", "crypto")) {
+                val before = version()
+                suspend fun create() = client.post("/api/v1/accounts") {
+                    bearerAuth(token)
+                    parameter("workspace_id", workspace)
+                    header("Idempotency-Key", "create-$type")
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"name":"Test $type","type":"$type","currencies":["CNY","USD"]}""")
+                }
+                assertEquals(HttpStatusCode.Created, create().status)
+                val after = version()
+                assertEquals(before.ledgerSeq.toLong() + 1, after.ledgerSeq.toLong())
+                assertEquals(before.epoch, after.epoch, type)
+                assertEquals(HttpStatusCode.Created, create().status)
+                assertEquals(after, version())
+                val section = assertNotNull(delta(before, after).changes).single()
+                assertEquals("accounts", section.section)
+                assertTrue(section.deleted.isEmpty())
+                val added = section.rows.single()
+                assertEquals(knownAccounts.lastIndex, added.position)
+                assertEquals(type, added.value.jsonObject.getValue("type").jsonPrimitive.content)
+                knownAccounts.add(added.position, added.value)
+                val updated = facts()
+                assertEquals(knownAccounts, updated.getValue("accounts").jsonArray.toList())
+                assertEquals(initialFacts - "accounts", updated - "accounts")
+            }
+            val legacy = client.get("/api/v1/ledger/version") {
+                bearerAuth(token)
+                parameter("workspace_id", workspace)
+            }
+            assertEquals(setOf("ledger_seq"), Json.parseToJsonElement(legacy.bodyAsText()).jsonObject.keys)
+            assertEquals(knownAccounts, facts().getValue("accounts").jsonArray.toList())
+
+            val beforeRollback = version()
+            db.write { connection ->
+                val savepoint = connection.setSavepoint()
+                db.captureLedgerChanges(connection, workspace, accountCreation = true) {
+                    connection.markLedgerChanged(workspace)
+                    insertAccount(connection, "Rolled back")
+                }
+                connection.rollback(savepoint)
+                connection.releaseSavepoint(savepoint)
+            }
+            assertEquals(beforeRollback, version())
+            assertEquals(knownAccounts, facts().getValue("accounts").jsonArray.toList())
+
+            val beforeMixed = version()
+            db.write { connection -> db.captureLedgerChanges(connection, workspace, accountCreation = true) {
+                connection.markLedgerChanged(workspace)
+                insertAccount(connection, "Mixed fact")
+                connection.prepareStatement("""
+                    INSERT INTO account_aliases(workspace_id, alias_type, alias_value, account_id, created_at, updated_at)
+                    VALUES (?, 'name', 'mixed', ?, now(), now())
+                """.trimIndent()).use {
+                    it.setString(1, workspace)
+                    it.setLong(2, lateId)
+                    assertEquals(1, it.executeUpdate())
+                }
+            } }
+            val afterMixed = version()
+            assertNotEquals(beforeMixed.epoch, afterMixed.epoch)
+            assertNull(delta(beforeMixed, afterMixed).changes)
+
+            val beforeSql = version()
+            db.write { connection ->
+                connection.markLedgerChanged(workspace)
+                connection.prepareStatement("UPDATE accounts SET name=name || ' SQL' WHERE workspace_id=?").use {
+                    it.setString(1, workspace)
+                    assertEquals(7, it.executeUpdate())
+                }
+            }
+            val afterSql = version()
+            assertNotEquals(beforeSql.epoch, afterSql.epoch)
+            assertNull(delta(beforeSql, afterSql).changes)
+        }
+    }
+
 }

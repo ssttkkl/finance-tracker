@@ -4,7 +4,9 @@ import com.finance.tracker.business.contracts.LedgerSnapshotSection
 import com.finance.tracker.business.domain.CASH_RULES_VERSION
 import java.sql.Connection
 
-internal fun <T> Database.captureLedgerChanges(connection: Connection, workspace: String, operation: () -> T): T {
+internal fun <T> Database.captureLedgerChanges(
+    connection: Connection, workspace: String, accountCreation: Boolean = false, operation: () -> T,
+): T {
     if (!ledgerChangeJournalEnabled) return operation()
     val capturing = connection.prepareStatement("SELECT public.ledger_changes_begin(?)").use { statement ->
         statement.setString(1, workspace)
@@ -12,6 +14,9 @@ internal fun <T> Database.captureLedgerChanges(connection: Connection, workspace
             check(rows.next())
             rows.getBoolean(1)
         }
+    }
+    if (capturing && accountCreation) connection.createStatement().use {
+        it.execute("SELECT set_config('ft.delta_account_creation', '1', true)")
     }
     val result = operation()
     if (capturing) connection.prepareStatement("SELECT public.ledger_changes_finish(?)").use { statement ->

@@ -38,6 +38,8 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
         .where(CASH_CATEGORY_STATES.WORKSPACE_ID.eq(workspace)).fetchOne(CASH_CATEGORY_STATES.REVISION)?.toString() ?: "0"
 
     internal fun changedRow(key: LedgerChangeKey): JsonElement? = when (key.section) {
+        LedgerSnapshotSection.ACCOUNTS ->
+            accounts(id = key.id.toLong()).rows.singleOrNull()?.let { compatibleReadPageJson.encodeToJsonElement(it) }
         LedgerSnapshotSection.CASH_TRANSACTIONS ->
             cashTransactions(id = key.id.toLong()).rows.singleOrNull()?.let { compatibleReadPageJson.encodeToJsonElement(it) }
         LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS ->
@@ -51,6 +53,7 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
 
     internal fun changedRowUpperBytes(key: LedgerChangeKey): Long? {
         val (idColumn, variableFields) = when (key.section) {
+            LedgerSnapshotSection.ACCOUNTS -> "id" to listOf("currencies")
             LedgerSnapshotSection.CASH_TRANSACTIONS -> "id" to
                 listOf("note", "delete_reason", "source_payload", "relation_metadata", "manual_overrides", "counterparty_account_attrs")
             LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS -> "id" to listOf("metadata_json")
@@ -176,12 +179,13 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
 
     private data class SnapshotFacts<T>(val rows: List<T>, val chunk: EncodedReadPageChunk?)
 
-    private fun accounts(window: ReadPageWindow? = null): SnapshotFacts<LedgerAccountFactDto> {
+    private fun accounts(window: ReadPageWindow? = null, id: Long? = null): SnapshotFacts<LedgerAccountFactDto> {
         val table = ACCOUNTS
         return sql.select(listOf(
             table.ID, table.NAME, table.TYPE, table.ACTIVE,
             table.CURRENCIES, table.REVISION,
         )).from(table).where(table.WORKSPACE_ID.eq(workspace))
+            .and(id?.let(table.ID::eq) ?: org.jooq.impl.DSL.noCondition())
             .orderBy(table.ID).fetchFacts(window) { row -> LedgerAccountFactDto(
                 id = row[table.ID]!!.toString(),
                 name = row[table.NAME]!!,

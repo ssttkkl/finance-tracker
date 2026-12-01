@@ -1,5 +1,6 @@
 package com.finance.tracker.cli
 
+import com.finance.tracker.business.contracts.LedgerAccountFactDto
 import com.finance.tracker.business.contracts.LedgerCashComponentFactDto
 import com.finance.tracker.business.contracts.LedgerCashEntryFactDto
 import com.finance.tracker.business.contracts.LedgerCashEntryMemberFactDto
@@ -14,6 +15,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 
 internal const val BINDING_ORDER_INDEX = "binding_index"
 internal val ledgerDeltaSections = setOf(
+    LedgerSnapshotSection.ACCOUNTS.wireName,
     LedgerSnapshotSection.CASH_TRANSACTIONS.wireName, LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS.wireName,
     LedgerSnapshotSection.CASH_ENTRIES.wireName, LedgerSnapshotSection.CASH_ENTRY_MEMBERS.wireName,
 )
@@ -40,8 +42,11 @@ internal fun reusedLedgerSection(name: String, sourceGeneration: String): dynami
     return section
 }
 
-internal fun ledgerSectionChanges(section: LedgerSnapshotSection, oldText: String, patch: LedgerSectionChangesDto): Sequence<String> =
+internal fun ledgerSectionChanges(section: LedgerSnapshotSection, oldText: String, patch: LedgerSectionChangesDto,
+    singleNewAccount: ((String) -> Unit)? = null): Sequence<String> =
     when (section) {
+        LedgerSnapshotSection.ACCOUNTS ->
+            ledgerCacheRows(mergeLedgerSection<LedgerAccountFactDto>(oldText, patch, true, singleNewAccount) { it.id })
         LedgerSnapshotSection.CASH_TRANSACTIONS ->
             ledgerCacheRows(mergeLedgerSection<LedgerCashTransactionFactDto>(oldText, patch, true) { it.id })
         LedgerSnapshotSection.CASH_TRANSACTION_COMPONENTS ->
@@ -54,7 +59,8 @@ internal fun ledgerSectionChanges(section: LedgerSnapshotSection, oldText: Strin
     }
 
 private inline fun <reified T : Any> mergeLedgerSection(
-    oldText: String, patch: LedgerSectionChangesDto, numeric: Boolean, crossinline key: (T) -> String,
+    oldText: String, patch: LedgerSectionChangesDto, numeric: Boolean,
+    noinline singleNewAccount: ((String) -> Unit)? = null, crossinline key: (T) -> String,
 ): List<T> {
     val old = try { Json.decodeFromString<List<T>>(oldText) }
     catch (failure: SerializationException) { throw ClientOperationFailure("local_state_unreadable", cause = failure) }
@@ -77,7 +83,13 @@ private inline fun <reified T : Any> mergeLedgerSection(
         if (position !in result.indices || result[position] != null) throw ClientOperationFailure("protocol_error")
         result[position] = value
     }
-    return result.map { value -> value ?: unchanged.next() }.also { check(!unchanged.hasNext()) }
+    val merged = result.map { value -> value ?: unchanged.next() }
+    check(!unchanged.hasNext())
+    if (singleNewAccount != null && patch.deleted.isEmpty() && replacements.size == 1) {
+        val id = key(replacements.single().second)
+        if (id !in current) singleNewAccount(id)
+    }
+    return merged
 }
 
 private fun validLedgerKey(value: String, numeric: Boolean): Boolean {

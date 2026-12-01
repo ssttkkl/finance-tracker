@@ -8,7 +8,11 @@ fun buildLocalCashProjectionViews(snapshot:LedgerSnapshotDto):List<CashProjectio
 /** Options describe the whole ledger's base visibility, independently of a selected page/filter. */
 fun buildLocalCashFilterOptions(snapshot: LedgerSnapshotDto): CashFilterOptionsDto = LocalCashProjectionViews(snapshot).options()
 
-internal class LocalCashProjectionViews(private val facts: CashLedgerReadFacts, private val sample: (String, Int?) -> Unit = { _, _ -> }) {
+internal class LocalCashProjectionViews(
+    private val facts: CashLedgerReadFacts,
+    private val sample: (String, Int?) -> Unit = { _, _ -> },
+    private val missingAccount: ((String) -> Unit)? = null,
+) {
     constructor(snapshot: LedgerSnapshotDto) : this(snapshot.cashLedgerReadFacts())
     val entries: List<LocalCashLedgerEntry> = buildLocalCashLedgerEntries(facts, sample)
     private val accounts=facts.accounts.associateBy {it.id}
@@ -21,7 +25,15 @@ internal class LocalCashProjectionViews(private val facts: CashLedgerReadFacts, 
     private val pending=facts.transactionRelations.filter {it.active && it.state=="draft"}
         .flatMap {listOfNotNull(it.primaryTransactionId,it.secondaryTransactionId)}.toSet()
 
-    fun account(id:String?):AccountReferenceDto?=accounts[id]?.let {AccountReferenceDto(it.id.toLong(),it.name,it.type,it.active)}
+    fun account(id: String?): AccountReferenceDto? {
+        if (id == null) return null
+        val fact = accounts[id]
+        if (fact == null) {
+            if (id.isNotEmpty()) missingAccount?.invoke(id)
+            return null
+        }
+        return AccountReferenceDto(fact.id.toLong(), fact.name, fact.type, fact.active)
+    }
     fun category(id:String?):CashCategoryDto? {
         if(id.isNullOrEmpty())return null
         return categoryCache.getOrPut(id) {
