@@ -6,7 +6,7 @@ import com.finance.tracker.business.domain.PreparedCashImportSourceBindings
 private const val SOURCE_BINDING_BATCH_ROWS = 64
 private const val SOURCE_BINDING_BATCH_BYTES = 512 * 1024L
 
-internal class CashImportWrittenBindings(
+internal class CashImportWrittenBindings private constructor(
     val ids: Map<CashWriteReferenceDto, Long>,
     private val owner: CashImportWriteSetSourceResult,
     private var preparation: PreparedCashImportSourceBindings?,
@@ -18,13 +18,19 @@ internal class CashImportWrittenBindings(
         preparation = null
         return prepared.prepareMetadata()
     }
+
+    companion object {
+        fun save(context: CashSqlContext, sources: CashImportWriteSetSourceResult): CashImportWrittenBindings {
+            sources.requireOwner(context)
+            val prepared = PreparedCashImportSourceBindings(sources.changes, sources.before, sources.aliases)
+            val ids = saveBindings(context, sources, prepared.normalized)
+            return CashImportWrittenBindings(ids, sources, prepared)
+        }
+    }
 }
 
-/** Same source transaction only; the outer command still owns identity replay, authorization, baseline and receipt. */
-internal fun saveCashImportWriteSetBindings(context: CashSqlContext, sources: CashImportWriteSetSourceResult): CashImportWrittenBindings {
-    sources.requireOwner(context)
-    val prepared = PreparedCashImportSourceBindings(sources.changes, sources.before, sources.aliases)
-    val changes = prepared.normalized
+private fun saveBindings(context: CashSqlContext, sources: CashImportWriteSetSourceResult,
+    changes: CashWriteSetDto): Map<CashWriteReferenceDto, Long> {
     val writer = CashSourceBindingValueWriter(context)
     val saved = linkedMapOf<CashWriteReferenceDto, Long>()
     val pending = mutableListOf<Pair<CashWriteReferenceDto, NewCashSourceBinding>>()
@@ -62,5 +68,5 @@ internal fun saveCashImportWriteSetBindings(context: CashSqlContext, sources: Ca
         }
     }
     flush()
-    return CashImportWrittenBindings(saved, sources, prepared)
+    return saved
 }

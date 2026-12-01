@@ -373,7 +373,7 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
     private fun saveBindings(db: Database, workspace: String, changes: CashWriteSetDto): Map<CashWriteReferenceDto, Long> = db.write { c ->
         check(c.lockWorkspace(db.sqlite, workspace))
         val context = CashSqlContext(c, workspace, db.sqlite) { deletionTime }
-        saveCashImportWriteSetBindings(context, saveCashImportWriteSetSources(context, changes)).ids
+        CashImportWrittenBindings.save(context, saveCashImportWriteSetSources(context, changes)).ids
     }
 
     @Test fun sourceAndBindingUseServerIdsInOneLedgerVersionWithoutReplayingDiscovery() = inWorkspace { db, workspace, account ->
@@ -638,7 +638,7 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
         val failure = assertFailsWith<com.finance.tracker.business.domain.CashPolicyError> { db.write { c ->
             check(c.lockWorkspace(db.sqlite, workspace)); val context = CashSqlContext(c, workspace, db.sqlite)
             val sources = saveCashImportWriteSetSources(context, changes)
-            saveCashImportWriteSetBindings(context, sources)
+            CashImportWrittenBindings.save(context, sources)
         } }
         assertEquals("source_identity_conflict", failure.code)
         assertEquals(state, detailDatabaseState(db))
@@ -664,7 +664,7 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
         val row = boundRow(account); val state = detailDatabaseState(db)
         assertFailsWith<IllegalStateException> { db.write { c ->
             check(c.lockWorkspace(db.sqlite, workspace)); val context = CashSqlContext(c, workspace, db.sqlite)
-            assertEquals(1, saveCashImportWriteSetBindings(context,
+            assertEquals(1, CashImportWrittenBindings.save(context,
                 saveCashImportWriteSetSources(context, CashWriteSetDto(transactions = listOf(row), sourceBindings = listOf(binding(row))))).ids.size)
             assertEquals(1, context.sql.selectFrom(CASH_SOURCE_BINDINGS).where(CASH_SOURCE_BINDINGS.WORKSPACE_ID.eq(workspace)).fetch().size)
             error("late binding failure")
@@ -696,15 +696,15 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
             saveCashImportWriteSetSources(CashSqlContext(c, workspace, db.sqlite), changes)
         }
         val state = detailDatabaseState(db)
-        assertFailsWith<CashProjectionFailure> { db.write { c -> saveCashImportWriteSetBindings(CashSqlContext(c, workspace, db.sqlite), expired) } }
+        assertFailsWith<CashProjectionFailure> { db.write { c -> CashImportWrittenBindings.save(CashSqlContext(c, workspace, db.sqlite), expired) } }
         db.write { c ->
             check(c.lockWorkspace(db.sqlite, workspace)); val context = CashSqlContext(c, workspace, db.sqlite)
             val observed = LedgerSnapshotRepository(c, workspace, db.sqlite).facts()
             val input = CashWriteSetDto(transactions = listOf(existing(observed)), sourceBindings = listOf(binding(row).copy(transaction = ExistingCashWriteReferenceDto(observed.cashTransactions.single().id))))
             val savepoint = c.setSavepoint(); val sources = saveCashImportWriteSetSources(context, input)
-            assertFailsWith<CashProjectionFailure> { saveCashImportWriteSetBindings(CashSqlContext(c, "another-workspace", db.sqlite), sources) }
+            assertFailsWith<CashProjectionFailure> { CashImportWrittenBindings.save(CashSqlContext(c, "another-workspace", db.sqlite), sources) }
             c.rollback(savepoint)
-            assertFailsWith<CashProjectionFailure> { saveCashImportWriteSetBindings(context, sources) }
+            assertFailsWith<CashProjectionFailure> { CashImportWrittenBindings.save(context, sources) }
         }
         assertEquals(state, detailDatabaseState(db))
     }
@@ -776,7 +776,7 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
     private fun saveMetadata(db: Database, workspace: String, changes: CashWriteSetDto): Map<CashWriteReferenceDto, Long> = db.write { c ->
         check(c.lockWorkspace(db.sqlite, workspace)); val context = CashSqlContext(c, workspace, db.sqlite) { deletionTime }
         val sources = saveCashImportWriteSetSources(context, changes)
-        saveCashImportWriteSetBindings(context, sources)
+        CashImportWrittenBindings.save(context, sources)
         saveCashImportWriteSetSourceMetadata(context, sources)
     }
     private fun existingOnly(source: LedgerFactsDto, id: String) = existing(source.copy(
@@ -959,7 +959,7 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
             check(c.lockWorkspace(db.sqlite, workspace))
             val context = CashSqlContext(c, workspace, db.sqlite)
             val sources = saveCashImportWriteSetSources(context, input)
-            val result = saveCashImportWriteSetBindings(context, sources)
+            val result = CashImportWrittenBindings.save(context, sources)
             val different = CashImportWriteSetSourceResult(context, sources.changes, sources.before.copy(),
                 sources.transactions, sources.components, sources.balanceChanges, sources.affected,
                 sources.identities, sources.aliases)
@@ -974,6 +974,23 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
             written.prepareMetadata(CashSqlContext(c, workspace, db.sqlite), owner)
         } }
         assertEquals(committed, detailDatabaseState(db))
+    }
+
+    @Test fun rolledBackBindingWritesInvalidateTheUnconsumedPreparation() = inWorkspace { db, workspace, account ->
+        val row = boundRow(account)
+        val input = CashWriteSetDto(transactions = listOf(row), sourceBindings = listOf(binding(row)))
+        val state = detailDatabaseState(db)
+        assertFailsWith<CashProjectionFailure> { db.write { c ->
+            check(c.lockWorkspace(db.sqlite, workspace))
+            val context = CashSqlContext(c, workspace, db.sqlite)
+            val sources = saveCashImportWriteSetSources(context, input)
+            val savepoint = c.setSavepoint()
+            val written = CashImportWrittenBindings.save(context, sources)
+            assertEquals(1, written.ids.size)
+            c.rollback(savepoint)
+            written.prepareMetadata(context, sources)
+        } }
+        assertEquals(state, detailDatabaseState(db))
     }
 
     @Test fun emptyPageConflictsIncludeOrdinaryFileAndExistingProviderAliases() = inWorkspace { db, workspace, account ->
@@ -1012,7 +1029,7 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
     private fun saveFirstRelations(db: Database, workspace: String, changes: CashWriteSetDto): Map<CashWriteReferenceDto, Long> = db.write { c ->
         check(c.lockWorkspace(db.sqlite, workspace)); val context = CashSqlContext(c, workspace, db.sqlite) { deletionTime }
         val sources = saveCashImportWriteSetSources(context, changes)
-        saveCashImportWriteSetBindings(context, sources)
+        CashImportWrittenBindings.save(context, sources)
         applyCashImportWriteSetEntryEdits(context, sources.changes, sources.before) { ref -> sources.transactions[ref] ?: (ref as ExistingCashWriteReferenceDto).id.toLong() }
         saveCashImportWriteSetFirstRelations(context, sources, "trusted-actor")
     }
@@ -1086,7 +1103,7 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
         assertFailsWith<IllegalStateException> { db.write { c ->
             check(c.lockWorkspace(db.sqlite, workspace)); val context = CashSqlContext(c, workspace, db.sqlite) { deletionTime }
             val sources = saveCashImportWriteSetSources(context, input)
-            saveCashImportWriteSetBindings(context, sources)
+            CashImportWrittenBindings.save(context, sources)
             assertEquals(1, saveCashImportWriteSetFirstRelations(context, sources, "trusted-actor").size)
             assertEquals(1, context.sql.selectFrom(TRANSACTION_RELATIONS).where(TRANSACTION_RELATIONS.WORKSPACE_ID.eq(workspace)).fetch().size)
             assertEquals(setOf("B"), sources.transactions.values.map { context.entries.current(it)!!.values["note"]!!.jsonPrimitive.content }.toSet())
@@ -1190,7 +1207,7 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
                 it.copy(standaloneValues = JsonObject(it.standaloneValues.jsonObject + ("note" to JsonPrimitive("forged")))) })))
             val saved = saveCashImportWriteSetSources(context, input)
             com.finance.tracker.business.domain.validateCashImportWriteSetEntryTopology(saved.changes, saved.before)
-            saveCashImportWriteSetBindings(context, saved); saveCashImportWriteSetSourceMetadata(context, saved)
+            CashImportWrittenBindings.save(context, saved); saveCashImportWriteSetSourceMetadata(context, saved)
             fun resolve(ref: CashWriteReferenceDto) = saved.transactions[ref] ?: (ref as ExistingCashWriteReferenceDto).id.toLong()
             applyCashImportWriteSetEntryEdits(context, saved.changes, saved.before, resolve = ::resolve)
             assertEquals(1, saveCashImportWriteSetFirstRelations(context, saved, "trusted-actor").size)
@@ -1448,7 +1465,7 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
             val checkpoint = c.setSavepoint()
             val context = CashSqlContext(c, workspace, db.sqlite) { deletionTime }
             val sources = saveCashImportWriteSetSources(context, changes)
-            saveCashImportWriteSetBindings(context, sources)
+            CashImportWrittenBindings.save(context, sources)
             fun text(ref: CashWriteReferenceDto) = when (ref) { is ExistingCashWriteReferenceDto -> ref.id; is NewCashWriteReferenceDto -> ref.ref }
             @Suppress("UNCHECKED_CAST") val raw = cashSourceValue(plan) as Map<String, Any?>
             @Suppress("UNCHECKED_CAST") val groups = raw.getValue("relation_groups") as List<Map<String, Any?>>
@@ -1483,7 +1500,7 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
         check(c.lockWorkspace(db.sqlite, workspace))
         val context = CashSqlContext(c, workspace, db.sqlite) { deletionTime }
         saveCashImportWriteSetSources(context, changes).also { sources ->
-            saveCashImportWriteSetBindings(context, sources)
+            CashImportWrittenBindings.save(context, sources)
             saveCashImportWriteSetSourceMetadata(context, sources)
             saveCashImportWriteSetMappings(context, sources, "local import actor")
         }

@@ -31,7 +31,7 @@ class CashImportWriteSetSourceIdentitiesTest(private val backend: String) {
     }
     private fun store(db: Database, ws: String, changes: CashWriteSetDto) = db.write { c ->
         check(c.lockWorkspace(db.sqlite, ws)); val context = CashSqlContext(c, ws, db.sqlite) { deletionTime }
-        saveCashImportWriteSetBindings(context, saveCashImportWriteSetSources(context, changes))
+        CashImportWrittenBindings.save(context, saveCashImportWriteSetSources(context, changes))
     }
     private fun resolve(db: Database, ws: String, changes: CashWriteSetDto) = db.write { c ->
         check(c.lockWorkspace(db.sqlite, ws)); resolveCashImportWriteSetSourceIdentities(CashSqlContext(c, ws, db.sqlite), changes)
@@ -320,7 +320,7 @@ class CashImportWriteSetSourceIdentitiesTest(private val backend: String) {
     private fun persist(db: Database, ws: String, changes: CashWriteSetDto, lateFailure: Boolean = false) = db.write { c ->
         check(c.lockWorkspace(db.sqlite, ws)); val context = CashSqlContext(c, ws, db.sqlite) { deletionTime }
         val sources = saveCashImportWriteSetSources(context, changes)
-        val bindings = saveCashImportWriteSetBindings(context, sources).ids
+        val bindings = CashImportWrittenBindings.save(context, sources).ids
         CashPlanFinalizer(context).balances(sources.balanceChanges)
         if (lateFailure) error("after-source-bindings")
         sources to bindings
