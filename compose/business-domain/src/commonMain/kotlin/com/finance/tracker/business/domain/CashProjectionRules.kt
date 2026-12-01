@@ -135,7 +135,19 @@ class CashProjectionRules<I:Comparable<I>,T:Comparable<T>>(private val values:Ca
             economicRootIds=listOf(fact.id))
     }
     fun build(facts: List<CashProjectionFact<I,T>>,relations: List<CashProjectionRelation<I>>,
-        observeGroup: ((List<I>,List<CashProjectionRelation<I>>)->Unit)?=null): CashProjectionBuild<I,T> {
+        observeGroup: ((List<I>,List<CashProjectionRelation<I>>)->Unit)?=null): CashProjectionBuild<I,T> =
+        build(facts, relations, observeGroup, emptyMap())
+
+    internal fun buildWithCheckedGroups(facts: List<CashProjectionFact<I, T>>,
+        checked: CashProjectionBuild<I, T>): CashProjectionBuild<I, T> {
+        val groups = checked.projections.filter { it.relations.isNotEmpty() }.associateBy { it.memberIds.min() }
+        val relations = checked.projections.flatMap { it.relations }.sortedBy { it.id }
+        return build(facts, relations, null, groups)
+    }
+
+    private fun build(facts: List<CashProjectionFact<I, T>>, relations: List<CashProjectionRelation<I>>,
+        observeGroup: ((List<I>, List<CashProjectionRelation<I>>) -> Unit)?,
+        checkedGroups: Map<I, CashProjection<I, T>>): CashProjectionBuild<I, T> {
         val factById=facts.associateBy {it.id}
         if(factById.size!=facts.size) invalidProjectionFact()
         val accepted=relations.filter {it.status=="accepted"}
@@ -156,7 +168,10 @@ class CashProjectionRules<I:Comparable<I>,T:Comparable<T>>(private val values:Ca
                 val selected=byGroup[index].orEmpty();observeGroup?.invoke(RelationList(group),RelationList(selected))
                 projections.add(if (observeGroup == null && group.size == 1 && selected.isEmpty())
                     singleProjection(factById.getValue(group.single()), inRelationGraph = true)
-                else validateGroup(group,factById,selected))
+                else checkedGroups[group.first()]?.takeIf { checked ->
+                    checked.memberIds.size == group.size && checked.relations == selected &&
+                        checked.members.all { (fact, _) -> factById[fact.id] === fact }
+                } ?: validateGroup(group, factById, selected))
             }
         }
         for(fact in facts.filter {it.state=="draft"}) projections.add(CashProjection("cash:${fact.id}",fact,fact.amount,null,true,null,null,
