@@ -1,0 +1,170 @@
+diff --git a/compose/backend/src/main/kotlin/com/finance/tracker/backend/BankStatementDocument.kt b/compose/backend/src/main/kotlin/com/finance/tracker/backend/BankStatementDocument.kt
+index 86eb367d6..67b4d7862 100644
+--- a/compose/backend/src/main/kotlin/com/finance/tracker/backend/BankStatementDocument.kt
++++ b/compose/backend/src/main/kotlin/com/finance/tracker/backend/BankStatementDocument.kt
+@@ -41,7 +41,9 @@ internal object BankStatementDocumentReader {
+ 
+     private fun readCcb(content: ByteArray): CashStatementDocument {
+         if (content.size % 512 != 0) fail("statement_unreadable")
++        workerStatementPhase("xls_before_workbook")
+         return WorkbookFactory.create(ByteArrayInputStream(content)).use { workbook ->
++            workerStatementPhase("xls_workbook_ready", workbook.numberOfSheets)
+             if (workbook.numberOfSheets == 0) fail("statement_unreadable")
+             val sheet = workbook.getSheetAt(0)
+             if (sheet.lastRowNum + 1 > MAX_PHYSICAL_ROWS || sheet.lastRowNum >= 0 &&
+@@ -53,7 +55,10 @@ internal object BankStatementDocumentReader {
+                     cellText(row.getCell(column, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL))
+                 }
+             }
+-            com.finance.tracker.business.domain.CashBankStatementTextReader.readCcb(records)
++            workerStatementPhase("xls_records_ready", records.size)
++            com.finance.tracker.business.domain.CashBankStatementTextReader.readCcb(records).also {
++                workerStatementPhase("xls_document_ready", it.rows.size)
++            }
+         }
+     }
+ 
+diff --git a/compose/backend/src/main/kotlin/com/finance/tracker/backend/IcbcPdfDocument.kt b/compose/backend/src/main/kotlin/com/finance/tracker/backend/IcbcPdfDocument.kt
+index 0ac7a0f95..d47b90edc 100644
+--- a/compose/backend/src/main/kotlin/com/finance/tracker/backend/IcbcPdfDocument.kt
++++ b/compose/backend/src/main/kotlin/com/finance/tracker/backend/IcbcPdfDocument.kt
+@@ -46,6 +46,7 @@ internal object IcbcPdfDocumentReader {
+         if (content.isEmpty() || content.size > limits.maxInputBytes || !content.startsWithPdf()) fail("statement_input_invalid")
+         if (source != null && source !in setOf("icbc", "icbc_credit", "icbc_debit")) fail("statement_source_unsupported")
+         if (!STARTXREF_POINTER.containsMatchIn(tail(content))) fail("statement_unreadable")
++        workerStatementPhase("pdf_before_loader")
+         val document = try {
+             if (password == null) Loader.loadPDF(content) else Loader.loadPDF(content, password)
+         } catch (_: InvalidPasswordException) {
+@@ -53,6 +54,7 @@ internal object IcbcPdfDocumentReader {
+         } catch (_: Exception) {
+             fail("statement_unreadable")
+         }
++        workerStatementPhase("pdf_document_ready")
+         document.use {
+             try {
+                 return read(document, source, content, limits)
+@@ -76,6 +78,7 @@ internal object IcbcPdfDocumentReader {
+         var parsedBytes = 0L
+         var complete = true
+         fun processPage(index: Int, page: PDPage, positions: List<TextPosition>) {
++            workerStatementPhase("pdf_glyphs_ready", positions.size)
+             val pageNumber = index + 1
+             if (pageNumber > limits.maxPdfPages) fail("statement_rows_too_large")
+             val all = positions.map(PdfChar::from)
+@@ -124,6 +127,7 @@ internal object IcbcPdfDocumentReader {
+             pageCounts += rows.size - before
+         }
+         CharacterCollector(limits.maxPdfChars, ::processPage).getText(document)
++        workerStatementPhase("pdf_rows_ready", rows.size)
+         val kind = detected ?: fail("statement_header_not_found")
+         val owner = if (kind == "icbc_debit") one(texts.map { headerOwner(it, kind) }) else null
+         complete = complete && STARTXREF.containsMatchIn(tail(content))
+diff --git a/compose/backend/src/main/kotlin/com/finance/tracker/backend/PdfProcess.kt b/compose/backend/src/main/kotlin/com/finance/tracker/backend/PdfProcess.kt
+index 097d3bd58..c80efd310 100644
+--- a/compose/backend/src/main/kotlin/com/finance/tracker/backend/PdfProcess.kt
++++ b/compose/backend/src/main/kotlin/com/finance/tracker/backend/PdfProcess.kt
+@@ -127,10 +127,14 @@ internal class PdfProcessClient(
+             val classpath = launch.classpathFor(request.operation).split(java.io.File.pathSeparator).joinToString(java.io.File.pathSeparator) { Path.of(it).toAbsolutePath().toString() }
+             val command = listOf(javaExecutable, "-Xmx256m", "-XX:MaxMetaspaceSize=128m", "-XX:MaxDirectMemorySize=32m", "-Xss512k",
+                 "-XX:ActiveProcessorCount=1", "-XX:+ExitOnOutOfMemoryError", "-XX:-HeapDumpOnOutOfMemoryError", "-XX:-CreateCoredumpOnCrash", "-XX:ErrorFile=/dev/null",
+-                "-Djava.awt.headless=true", "-Duser.home=$directory", "-Djava.io.tmpdir=$directory", "-cp", classpath, launch.mainClass) + launch.arguments
++                "-Djava.awt.headless=true", "-Duser.home=$directory", "-Djava.io.tmpdir=$directory") +
++                listOfNotNull(statementPhaseLog?.let { "-Dft.diagnostic.statement.phase-log=$it" }) + listOf("-cp", classpath, launch.mainClass) + launch.arguments
+             val builder = ProcessBuilder(command).directory(directory.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD)
+             builder.environment().clear()
++            val parentPid = ProcessHandle.current().pid()
++            statementPhase("launch_" + request.operation, parentPid, size = content.size)
+             val running = builder.start(); process = running
++            statementPhase("launched", parentPid, running.pid())
+             val writer = executor.submit {
+                 DataOutputStream(running.outputStream).use { output ->
+                     output.writeInt(header.size); output.write(header); output.writeInt(content.size); output.write(content)
+@@ -148,11 +152,13 @@ internal class PdfProcessClient(
+             val result = reader.get(remaining(), TimeUnit.NANOSECONDS)
+             writer.get(remaining(), TimeUnit.NANOSECONDS)
+             if (!running.waitFor(remaining(), TimeUnit.NANOSECONDS)) throw TimeoutException()
++            statementPhase("child_exited", parentPid, running.pid(), result.size)
+             if (running.exitValue() != 0) throw StatementDocumentFailure("statement_unreadable")
+             val response = try {
+                 checkPdfJsonDepth(result)
+                 Json.parseToJsonElement(Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(result)).toString()).jsonObject
+             } catch (failure: IllegalArgumentException) { processFailure(failure) }
++            statementPhase("parent_json_parsed", parentPid, size = result.size)
+             if ("internal_failure" in response) {
+                 try {
+                     require(response.keys == setOf("internal_failure"))
+diff --git a/compose/backend/src/main/kotlin/com/finance/tracker/backend/PdfWorker.kt b/compose/backend/src/main/kotlin/com/finance/tracker/backend/PdfWorker.kt
+index af7994c95..e020f7b73 100644
+--- a/compose/backend/src/main/kotlin/com/finance/tracker/backend/PdfWorker.kt
++++ b/compose/backend/src/main/kotlin/com/finance/tracker/backend/PdfWorker.kt
+@@ -13,6 +13,7 @@ import org.apache.pdfbox.text.TextPosition
+ 
+ internal object PdfWorker {
+     @JvmStatic fun main(args: Array<String>) {
++        workerStatementPhase("worker_entry")
+         val output = DataOutputStream(System.out)
+         System.setOut(PrintStream(OutputStream.nullOutputStream()))
+         val input = DataInputStream(System.`in`)
+@@ -21,7 +22,9 @@ internal object PdfWorker {
+         val raw = input.readNBytes(size); require(raw.size == size)
+         val request = try { Json.decodeFromString<PdfRequest>(Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw)).toString()) } finally { raw.fill(0) }
+         val count = input.readInt(); require(count in 1..request.limits.maxInputBytes)
++        workerStatementPhase("worker_before_body", count)
+         val content = input.readNBytes(count); require(content.size == count && input.read() == -1)
++        workerStatementPhase("worker_body_ready", count)
+         val response = try { statementWorkerResponse {
+             when (request.operation) {
+                 "text" -> buildJsonObject { put("text", text(content, request)) }
+@@ -31,9 +34,12 @@ internal object PdfWorker {
+                 else -> throw IllegalArgumentException("unsupported PDF operation")
+             }
+         } } finally { content.fill(0) }
++        workerStatementPhase("worker_json_tree")
+         val result = response.toString().toByteArray(Charsets.UTF_8)
++        workerStatementPhase("worker_output_encoded", result.size)
+         require(result.size in 1..PDF_RESPONSE_LIMIT)
+         output.writeInt(result.size); output.write(result); output.flush()
++        workerStatementPhase("worker_output_sent", result.size)
+     }
+ 
+     private fun text(content: ByteArray, request: PdfRequest, firstPageOnly: Boolean = false): String {
+diff --git a/compose/backend/src/main/kotlin/com/finance/tracker/backend/StatementWorkerPhase.kt b/compose/backend/src/main/kotlin/com/finance/tracker/backend/StatementWorkerPhase.kt
+new file mode 100644
+index 000000000..1321ffbb3
+--- /dev/null
++++ b/compose/backend/src/main/kotlin/com/finance/tracker/backend/StatementWorkerPhase.kt
+@@ -0,0 +1,33 @@
++package com.finance.tracker.backend
++
++import java.nio.file.Files
++import java.nio.file.Path
++import java.nio.file.StandardOpenOption
++
++internal val statementPhaseLog: String? = System.getProperty("ft.diagnostic.statement.phase-log")
++
++internal fun statementPhase(stage: String, parent: Long, worker: Long? = null, size: Int? = null) {
++    val log = statementPhaseLog ?: return
++    val tick = System.nanoTime()
++    fun rss(pid: Long?): Long? = pid?.let {
++        Path.of("/proc", it.toString(), "status").takeIf(Files::exists)
++            ?.let { path -> Regex("(?m)^VmRSS:\\s+(\\d+)").find(Files.readString(path)) }
++            ?.groupValues?.get(1)?.toLong()?.times(1024)
++    }
++    runCatching {
++        val membership = Files.readString(Path.of("/proc/self/cgroup")).lineSequence()
++            .first { it.startsWith("0::/") }.substring(4)
++        val current = Files.readString(Path.of("/sys/fs/cgroup", membership, "memory.current")).trim()
++        val parentRss = rss(parent)
++        val workerRss = rss(worker)
++        Files.writeString(Path.of(log),
++            """{"stage":"$stage","tick":$tick,"parent":$parent,"worker":$worker,"parentRss":$parentRss,"workerRss":$workerRss,"current":$current,"size":$size}""" + "\n",
++            StandardOpenOption.CREATE, StandardOpenOption.APPEND)
++    }
++}
++
++internal fun workerStatementPhase(stage: String, size: Int? = null) {
++    if (statementPhaseLog == null) return
++    val self = ProcessHandle.current()
++    statementPhase(stage, self.parent().orElseThrow().pid(), self.pid(), size)
++}

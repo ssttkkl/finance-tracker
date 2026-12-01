@@ -1,0 +1,94 @@
+name: Attribute original XLS and PDF service windows
+
+on:
+  push:
+    branches: [perf/verify-0e75627a-cash-writes]
+    paths: ['.github/workflows/verify-statement-worker-phases.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  document-phases:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DOCUMENT_TEST_ADMIN: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+      DOCUMENT_TEST_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_document_phases_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Prepare the original accounting boundary
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client qpdf
+          psql "$DOCUMENT_TEST_ADMIN" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_document_phases_test'
+          test "$(psql "$DOCUMENT_TEST_ADMIN" -XAtc 'SHOW server_version_num')" = 180006
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-document-phases-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/document-phase-evidence"
+          { uname -sm; node --version; java -version 2>&1; } > "$RUNNER_TEMP/document-phase-evidence/runtime.txt"
+      - name: Build the original and phase-marked parser
+        run: |
+          diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/document-phases"
+          evidence="$RUNNER_TEMP/document-phase-evidence"
+          sha=74906e29f08f31f8ac54c63fe25ebea6320bcc32
+          for flavor in unmarked marked; do
+            tree="$RUNNER_TEMP/document-$flavor"
+            git worktree add --detach "$tree" "$sha"
+            git -C "$tree" rev-parse HEAD > "$evidence/$flavor-head.txt"
+            if [[ "$flavor" == marked ]]; then
+              git -C "$tree" apply --check "$diagnostic/phase-markers.patch"
+              git -C "$tree" apply "$diagnostic/phase-markers.patch"
+            fi
+            (cd "$tree/compose" && ./gradlew :backend:installDist :backend:stagePerformanceReplayClasspath               --max-workers=2 --no-daemon --no-configuration-cache) > "$evidence/$flavor-build.log" 2>&1
+          done
+      - name: Generate and check the seven unchanged documents
+        run: |
+          source="$RUNNER_TEMP/document-unmarked"
+          diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/document-phases"
+          install="$source/compose/backend/build/install/backend"
+          python3 "$source/compose/client-operations/perf/fixtures/large-cash.py"             --output "$RUNNER_TEMP/document-fixture" --backend-install "$install"
+          cp "$RUNNER_TEMP/document-fixture/manifest.json" "$RUNNER_TEMP/document-phase-evidence/manifest.json"
+          node "$diagnostic/seed-session.mjs" "$install/bin/backend" "$DOCUMENT_TEST_URL" "$RUNNER_TEMP/document-private.json"             > "$RUNNER_TEMP/document-phase-evidence/seed.log" 2>&1
+      - name: Collect phase endpoints and original per-request cgroup peaks
+        run: |
+          diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/document-phases"
+          baseline="$RUNNER_TEMP/document-unmarked/compose"
+          marked="$RUNNER_TEMP/document-marked/compose"
+          sed '/^                    baselineBytes,$/a\                    peakSoFar: readPeak,'             "$baseline/client-operations/perf/service-memory.mjs" > "$RUNNER_TEMP/phase-service-memory.mjs"
+          grep -q 'peakSoFar: readPeak' "$RUNNER_TEMP/phase-service-memory.mjs"
+          cd "$RUNNER_TEMP/document-phase-evidence"
+          node "$diagnostic/measure.mjs"             "$baseline/backend/build/performance/replay-classpath" "$marked/backend/build/performance/replay-classpath"             "$RUNNER_TEMP/document-private.json" "$RUNNER_TEMP/document-fixture" "$RUNNER_TEMP/phase-service-memory.mjs"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: document-worker-phases-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/document-phase-evidence
+          if-no-files-found: error
+          retention-days: 30

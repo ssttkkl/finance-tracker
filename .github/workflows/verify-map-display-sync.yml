@@ -1,7 +1,6 @@
 name: Compare isolated import display synchronization
 on:
-  push:
-    branches: [perf/verify-0e75627a-cash-writes]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
