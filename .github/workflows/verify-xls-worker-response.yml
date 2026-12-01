@@ -1,0 +1,94 @@
+name: Compare the XLS worker response encoder
+
+on:
+  push:
+    branches: [perf/verify-0e75627a-cash-writes]
+    paths: ['.github/workflows/verify-xls-worker-response.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  xls-response:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DOCUMENT_TEST_ADMIN: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+      DOCUMENT_TEST_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_document_phases_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Prepare the original accounting boundary
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client qpdf
+          psql "$DOCUMENT_TEST_ADMIN" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_document_phases_test'
+          test "$(psql "$DOCUMENT_TEST_ADMIN" -XAtc 'SHOW server_version_num')" = 180006
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-document-phases-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/xls-response-evidence"
+          { uname -sm; node --version; java -version 2>&1; } > "$RUNNER_TEMP/xls-response-evidence/runtime.txt"
+      - name: Build the unchanged and candidate installed backend
+        run: |
+          evidence="$RUNNER_TEMP/xls-response-evidence"
+          baseline=ebefb2b7558dd27f22b92c65825c9ea8a573b2d6
+          candidate=8a1c09b20e84aefa9f269aa09e94971a23bd4cea
+          for flavor in unmarked candidate; do
+            tree="$RUNNER_TEMP/document-$flavor"
+            if [[ "$flavor" == unmarked ]]; then sha=$baseline; else sha=$candidate; fi
+            git worktree add --detach "$tree" "$sha"
+            git -C "$tree" rev-parse HEAD > "$evidence/$flavor-head.txt"
+            (cd "$tree/compose" && ./gradlew :backend:installDist :backend:stagePerformanceReplayClasspath \
+              --max-workers=2 --no-daemon --no-configuration-cache) > "$evidence/$flavor-build.log" 2>&1
+            (cd "$tree/compose/backend/build/install/backend/lib" && sha256sum backend.jar) > "$evidence/$flavor-backend-sha.txt"
+          done
+      - name: Generate the original two XLS files unchanged
+        run: |
+          source="$RUNNER_TEMP/document-unmarked"
+          diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/document-phases"
+          install="$source/compose/backend/build/install/backend"
+          python3 "$source/compose/client-operations/perf/fixtures/large-cash.py"             --output "$RUNNER_TEMP/document-fixture" --backend-install "$install"
+          cp "$RUNNER_TEMP/document-fixture/manifest.json" "$RUNNER_TEMP/xls-response-evidence/manifest.json"
+          node "$diagnostic/seed-session.mjs" "$install/bin/backend" "$DOCUMENT_TEST_URL" "$RUNNER_TEMP/document-private.json"             > "$RUNNER_TEMP/xls-response-evidence/seed.log" 2>&1
+      - name: Compare four uninstrumented cgroup arms and exact response bytes
+        run: |
+          diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/xls-response"
+          baseline="$RUNNER_TEMP/document-unmarked/compose"
+          candidate="$RUNNER_TEMP/document-candidate/compose"
+          cd "$RUNNER_TEMP/xls-response-evidence"
+          node "$diagnostic/measure.mjs" \
+            "$baseline/backend/build/performance/replay-classpath" "$candidate/backend/build/performance/replay-classpath" \
+            "$RUNNER_TEMP/document-private.json" "$RUNNER_TEMP/document-fixture" \
+            "$baseline/client-operations/perf/service-memory.mjs"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xls-worker-response-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/xls-response-evidence
+          if-no-files-found: error
+          retention-days: 30
