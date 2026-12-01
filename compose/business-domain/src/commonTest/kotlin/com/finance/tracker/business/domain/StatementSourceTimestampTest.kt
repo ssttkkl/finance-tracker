@@ -28,6 +28,20 @@ class StatementSourceTimestampTest {
         assertEquals("2024-12-31T16:00:00+00:00", normalizeStatementTimestamp("20250101", "wechat"))
     }
 
+    @Test fun canonicalLocalTimesKeepTheOriginalCalendarAndZoneRules() {
+        assertEquals("2024-02-29T15:59:59+00:00", normalizeStatementTimestamp("2024-02-29T23:59:59", "alipay"))
+        assertEquals("9999-12-31T23:59:59+00:00", normalizeStatementTimestamp("9999-12-31T23:59:59", "unknown"))
+        assertEquals("2024-02-29T15:59:59+00:00", normalizeStatementTimestamp("  2024-02-29 23:59:59  ", "alipay"))
+        assertEquals("2024-02-29T15:59:59+00:00", normalizeStatementTimestamp("20240229T235959", "alipay"))
+        assertEquals("2024-02-29T23:59:59+00:00", normalizeStatementTimestamp("2024-02-29T23:59:59Z", "alipay"))
+        assertEquals("2024-03-01T01:29:59+00:00", normalizeStatementTimestamp("2024-02-29T23:59:59-01:30", "alipay"))
+        for (input in listOf("1900-02-29T23:59:59", "2024-13-01T00:00:00", "2024-02-29T24:00:00")) {
+            assertEquals("invalid timestamp", assertFailsWith<IllegalArgumentException> {
+                normalizeStatementTimestamp(input, "alipay")
+            }.message)
+        }
+    }
+
     @Test fun invalidSourceTimesRemainRejected() {
         for (value in listOf("", "2025-02-29T00:00:00", "0000-01-01T00:00:00", "2025-01-01T24:00:00", "bad")) {
             assertEquals("invalid timestamp", assertFailsWith<IllegalArgumentException> {

@@ -3,6 +3,7 @@ package com.finance.tracker.business.domain
 import kotlin.time.Instant
 
 private val explicitStatementOffset = Regex("(?:Z|[+-][0-9]{2}(?::?[0-9]{2})?)$")
+private val localStatementDateTime = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}")
 private val basicStatementDate = Regex("[0-9]{8}")
 private val basicStatementDateTime = Regex("([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})([^\\n\\r\\u0085\\u2028\\u2029]*)")
 private val compactStatementOffset = Regex("([+-][0-9]{2})([0-9]{2})$")
@@ -24,11 +25,15 @@ fun normalizeStatementTimestamp(value: String, source: String): String {
         parsed.nanosecondsOfSecond.toLong(),
     )
     val instant = try {
-        try {
-            val parsed = parsePythonCashTimestamp(text)
-            if (explicitStatementOffset.containsMatchIn(text) || text.endsWith("Z")) parsed else localToUtc(parsed)
-        } catch (_: IllegalArgumentException) {
+        if (text.length == 19 && localStatementDateTime.matches(text)) {
             localToUtc(parsePythonCashTimestamp(text, allowNaive = true))
+        } else {
+            try {
+                val parsed = parsePythonCashTimestamp(text)
+                if (explicitStatementOffset.containsMatchIn(text) || text.endsWith("Z")) parsed else localToUtc(parsed)
+            } catch (_: IllegalArgumentException) {
+                localToUtc(parsePythonCashTimestamp(text, allowNaive = true))
+            }
         }
     } catch (_: IllegalArgumentException) {
         throw IllegalArgumentException("invalid timestamp")
