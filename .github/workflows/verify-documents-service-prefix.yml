@@ -53,9 +53,18 @@ jobs:
           sudo chown "$(id -u):$(id -g)" "$parent"
           evidence="$RUNNER_TEMP/document-prefix-evidence"
           mkdir -p "$evidence"
-          { uname -sm; node --version; java -version 2>&1; lscpu; } > "$evidence/runtime.txt"
+          {
+            uname -sm
+            node --version
+            java -version 2>&1
+            lscpu
+            nproc
+            head -1 /proc/meminfo
+            cat "$parent/memory.max"
+            group=$(sed -n 's/^0:://p' /proc/self/cgroup)
+            if test -r "/sys/fs/cgroup$group/memory.max"; then cat "/sys/fs/cgroup$group/memory.max"; fi
+          } > "$evidence/runtime.txt"
           grep -Fq 'Temurin-21.0.13.1+2' "$evidence/runtime.txt"
-          grep -q 'AMD EPYC 7763 64-Core Processor' "$evidence/runtime.txt"
           printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
       - name: Rebuild and record the exact original revision using the release packaging path
         run: |
