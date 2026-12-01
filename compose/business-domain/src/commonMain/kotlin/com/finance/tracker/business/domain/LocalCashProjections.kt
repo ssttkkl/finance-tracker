@@ -51,7 +51,7 @@ internal fun buildLocalCashProjections(data: CashLedgerReadFacts,
     val related = relations.filter { it.state == "confirmed" }
         .flatMap { listOfNotNull(it.primaryTransactionId, it.secondaryTransactionId) }.toSet()
     if (!live.containsAll(related)) throw CashProjectionDomainFailure("projection.incomplete")
-    val resolved = if (related.isEmpty()) emptyList() else {
+    val checked = if (related.isEmpty()) null else {
         // Every live confirmed edge contributes both ends; this is already the complete confirmed closure.
         val formal = facts.filter { it.id.toString() in related && it.state == "posted" }
         val parents = data.cashTransactions.associateBy { it.id }
@@ -74,11 +74,12 @@ internal fun buildLocalCashProjections(data: CashLedgerReadFacts,
         val partIds = parts.map { it.componentId }.toSet()
         try {
             graph.build(formal, parts, edges, funding.map { it.cashTransactionComponentId }.filter { it in partIds })
-                .projections.flatMap { it.relations }.sortedBy { it.id }
         } catch (_: CashRelationFailure) {
             throw CashProjectionDomainFailure("projection.invalid_relation")
         }
     }
-    sample("ledger_relation_closure", resolved.size)
-    return projections.build(facts, resolved).also { sample("ledger_projections", it.projections.size) }
+    sample("ledger_relation_closure", checked?.projections?.sumOf { it.relations.size } ?: 0)
+    val result = if (checked == null) projections.build(facts, emptyList())
+        else projections.buildWithCheckedGroups(facts, checked)
+    return result.also { sample("ledger_projections", it.projections.size) }
 }

@@ -121,6 +121,28 @@ class CommonCashProjectionGoldenTest {
         }.code)
     }
 
+    @Test fun closedConfirmedGroupsReuseOnlyTheSameValidatedFacts() {
+        val time = Instant.parse("2026-10-02T00:00:00Z")
+        fun fact(id: Long, amount: String) = CashProjectionFact.create(projectionFixtureValues, id, 1L,
+            time, amount, "CNY", "", null, "", "alipay", "r$id", createdAt = time)
+        val left = fact(12, "-10.00")
+        val right = fact(20, "-10.00")
+        val isolated = fact(1, "5.00")
+        val edge = CashProjectionRelation.create(projectionFixtureValues, 1L, "payment_mirror", 12L, 20L)
+        val all = listOf(right, left, isolated)
+        val checked = rules.build(listOf(left, right), listOf(edge))
+        val resolved = rules.buildWithCheckedGroups(all, checked)
+        assertEquals(rules.build(all, listOf(edge)), resolved)
+        assertSame(checked.projections.single(), resolved.projections.last())
+        val replacement = fact(20, "-11.00")
+        assertEquals("projection.invalid_relation", assertFailsWith<CashProjectionDomainFailure> {
+            rules.buildWithCheckedGroups(listOf(left, replacement, isolated), checked)
+        }.code)
+        assertEquals("projection.invalid_fact", assertFailsWith<CashProjectionDomainFailure> {
+            rules.buildWithCheckedGroups(all + isolated, checked)
+        }.code)
+    }
+
     @Test fun wholeProjectionResultsAndErrorsMatchPythonAcrossGraphsAndDraftStates() {
         val rows=Json.parseToJsonElement(CashProjectionOriginalVectors.json).jsonArray
         assertEquals(2592,rows.size)

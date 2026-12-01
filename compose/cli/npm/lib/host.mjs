@@ -467,13 +467,15 @@ function open(key, aad, encrypted) {
     return tail.length === 0 ? plaintext : Buffer.concat([plaintext, tail]);
 }
 
-function fileReviewBlocks(filename) {
+function fileReviewBlocks(filename, syncEachBlock) {
     const descriptor = openSync(filename, 'wx+', 0o600);
     const index = new Map();
     let offset = 0;
+    let needsSync = false;
     return {
         write(block, parts, encode) {
             if (index.has(block)) throw new Error('Cash review block must be UNIQUE');
+            if (!syncEachBlock) needsSync = true;
             const positions = [];
             for (const [part, piece] of parts.entries()) {
                 const bytes = encode(piece, part, parts.length);
@@ -486,10 +488,16 @@ function fileReviewBlocks(filename) {
                 }
                 offset += bytes.length;
             }
-            fsyncSync(descriptor);
+            if (syncEachBlock) fsyncSync(descriptor);
             index.set(block, positions);
         },
+        sync() {
+            if (!needsSync) return;
+            fsyncSync(descriptor);
+            needsSync = false;
+        },
         read(block) {
+            if (needsSync) throw new Error('Cash review display is not synchronized');
             const positions = index.get(block) ?? [];
             return positions.map(([offset, size], part) => {
                 const payload = Buffer.alloc(size);
@@ -520,7 +528,7 @@ function importWorksets(server, root) {
     const active = new Set();
     let checkedOrphans = false;
     return {
-        open(batch) {
+        open(batch, syncEachBlock = true) {
             if (!checkedOrphans) {
                 for (const entry of readdirSync(root, { withFileTypes: true })) {
                     const owner = /^\.cash-review-(\d+)-[a-zA-Z0-9]{6}$/.exec(entry.name);
@@ -533,7 +541,7 @@ function importWorksets(server, root) {
             const directory = mkdtempSync(join(root, '.cash-review-' + process.pid + '-'));
             let blocks;
             try {
-                blocks = fileReviewBlocks(join(directory, 'blocks'));
+                blocks = fileReviewBlocks(join(directory, 'blocks'), syncEachBlock);
             } catch (error) {
                 rmSync(directory, { recursive: true, force: true });
                 throw error;
@@ -567,6 +575,10 @@ function importWorksets(server, root) {
                         try { return bytes.toString('utf8'); }
                         finally { bytes.fill(0); }
                     }).join('');
+                },
+                sync() {
+                    if (!active.has(workset)) throw new Error('Cash review workspace is closed');
+                    blocks.sync();
                 },
                 close() {
                     if (!active.delete(workset)) return;
@@ -679,6 +691,9 @@ export function openStore(origin, createKey) {
             readLedgerSnapshot(slot, manifest) { return snapshotStore().readLedgerSnapshot(slot, manifest); },
             openImportWorkset(batch) {
                 return worksets.open(batch);
+            },
+            openImportDisplayWorkset(batch) {
+                return worksets.open(batch, false);
             },
             releaseImportRead() { database.exec('COMMIT'); },
             resumeImportWrite() { database.exec('BEGIN IMMEDIATE'); },
