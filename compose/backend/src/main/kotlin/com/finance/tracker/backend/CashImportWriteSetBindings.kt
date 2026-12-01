@@ -1,15 +1,30 @@
 package com.finance.tracker.backend
 
 import com.finance.tracker.business.contracts.*
-import com.finance.tracker.business.domain.prepareCashImportWriteSetBindings
+import com.finance.tracker.business.domain.PreparedCashImportSourceBindings
 
 private const val SOURCE_BINDING_BATCH_ROWS = 64
 private const val SOURCE_BINDING_BATCH_BYTES = 512 * 1024L
 
+internal class CashImportWrittenBindings(
+    val ids: Map<CashWriteReferenceDto, Long>,
+    private val owner: CashImportWriteSetSourceResult,
+    private var preparation: PreparedCashImportSourceBindings?,
+) {
+    fun prepareMetadata(context: CashSqlContext, sources: CashImportWriteSetSourceResult): CashWriteSetDto {
+        owner.requireOwner(context)
+        if (sources !== owner) throw CashProjectionFailure("projection.incomplete")
+        val prepared = preparation ?: throw CashProjectionFailure("projection.incomplete")
+        preparation = null
+        return prepared.prepareMetadata()
+    }
+}
+
 /** Same source transaction only; the outer command still owns identity replay, authorization, baseline and receipt. */
-internal fun saveCashImportWriteSetBindings(context: CashSqlContext, sources: CashImportWriteSetSourceResult): Map<CashWriteReferenceDto, Long> {
+internal fun saveCashImportWriteSetBindings(context: CashSqlContext, sources: CashImportWriteSetSourceResult): CashImportWrittenBindings {
     sources.requireOwner(context)
-    val changes = prepareCashImportWriteSetBindings(sources.changes, sources.before, sources.aliases)
+    val prepared = PreparedCashImportSourceBindings(sources.changes, sources.before, sources.aliases)
+    val changes = prepared.normalized
     val writer = CashSourceBindingValueWriter(context)
     val saved = linkedMapOf<CashWriteReferenceDto, Long>()
     val pending = mutableListOf<Pair<CashWriteReferenceDto, NewCashSourceBinding>>()
@@ -47,5 +62,5 @@ internal fun saveCashImportWriteSetBindings(context: CashSqlContext, sources: Ca
         }
     }
     flush()
-    return saved
+    return CashImportWrittenBindings(saved, sources, prepared)
 }

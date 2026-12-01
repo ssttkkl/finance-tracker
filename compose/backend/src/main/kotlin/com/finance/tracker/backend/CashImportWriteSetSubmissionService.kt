@@ -103,8 +103,9 @@ internal class CashImportWriteSetSubmissionService(private val database: Databas
                     val appliedRelations = stage("relation_identities") { resolveCashImportWriteSetRelationIdentities(context, originalSources) }
                     val sources = originalSources.withoutAppliedRelations(context, appliedRelations.keys)
                     validateCashImportWriteSetEntryTopology(sources.changes, sources.before, sources.aliases)
-                    val bindings = stage("source_bindings") { saveCashImportWriteSetBindings(context, sources) }
-                    val issues = stage("source_metadata") { saveCashImportWriteSetSourceMetadata(context, sources) }
+                    val writtenBindings = stage("source_bindings") { saveCashImportWriteSetBindings(context, sources) }
+                    val issues = stage("source_metadata") { saveCashImportWriteSetSourceMetadata(context, sources, writtenBindings) }
+                    val bindings = writtenBindings.ids
                     val mappings = stage("account_mappings") { saveCashImportWriteSetMappings(context, sources, current.userId) }
                     fun resolve(ref: CashWriteReferenceDto): Long = sources.transactions[ref] ?: (ref as ExistingCashWriteReferenceDto).id.toLong()
                     stage("entry_pre_edits") { applyCashImportWriteSetEntryEdits(context, sources.changes, sources.before, sources.aliases, ::resolve) }

@@ -3,9 +3,24 @@ package com.finance.tracker.business.domain
 import com.finance.tracker.business.contracts.*
 import kotlinx.serialization.json.*
 
+/** The immutable inputs and successful binding validation for one owned file command. */
+class PreparedCashImportSourceBindings(
+    private val changes: CashWriteSetDto,
+    private val facts: LedgerFactsDto,
+    private val aliases: CashWriteSetSourceAliases,
+) {
+    val normalized: CashWriteSetDto = prepareCashImportWriteSetBindings(changes, facts, aliases)
+
+    fun prepareMetadata(): CashWriteSetDto = prepareCashImportWriteSetSourceMetadata(changes, facts, aliases, normalized)
+}
+
 /** File metadata and immutable observations of existing relation issues. Complete effects remain caller-owned. */
-fun prepareCashImportWriteSetSourceMetadata(changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases()): CashWriteSetDto {
-    val normalized = prepareCashImportWriteSetBindings(changes, facts, aliases)
+fun prepareCashImportWriteSetSourceMetadata(changes: CashWriteSetDto, facts: LedgerFactsDto,
+    aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases()): CashWriteSetDto =
+    PreparedCashImportSourceBindings(changes, facts, aliases).prepareMetadata()
+
+private fun prepareCashImportWriteSetSourceMetadata(changes: CashWriteSetDto, facts: LedgerFactsDto,
+    aliases: CashWriteSetSourceAliases, normalized: CashWriteSetDto): CashWriteSetDto {
     fun fail(code: String, path: String): Nothing = throw CashPolicyError(code, listOf(path))
     val parents = facts.cashTransactions.associateBy { it.id }
     val writes = changes.transactions.associateBy { aliases.transaction(it.target.reference) }

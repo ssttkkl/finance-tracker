@@ -894,6 +894,68 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
         assertEquals(base + 1, sequence(db, ws)); assertEquals(JsonPrimitive((base + 1).toString()), receipt["ledger_seq"])
     }
 
+    @Test fun lateSourceMetadataKeepsErrorOrderAndRollsBackEarlierBindingWrites() = authenticated { db, ws, account, token, _ ->
+        val original = changes(account)
+        val row = original.transactions.single()
+        val invalidPage = LedgerSourceEmptyPageFactDto("ccb_debit", "fixture-v1", "a".repeat(64), 0, empty)
+        val invalidIssue = CashIssueWriteDto(CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("issue"), null),
+            row.target, "import:issue", "posting_incomplete", null, JsonNull, JsonNull,
+            buildJsonObject { put("unexpected", true) }, emptyList())
+        val cases = listOf(
+            original.copy(issues = listOf(invalidIssue)) to "invalid_source_issue",
+            original.copy(sourceEmptyPages = listOf(invalidPage)) to "invalid_source_coverage",
+            original.copy(issues = listOf(invalidIssue), sourceEmptyPages = listOf(invalidPage)) to "invalid_source_coverage",
+        )
+        val state = detailDatabaseState(db)
+        for ((input, code) in cases) {
+            val stages = mutableListOf<String>()
+            val service = CashImportWriteSetSubmissionService(db, now = clock, afterStep = stages::add)
+            val failure = assertFailsWith<CashWriteSetSubmissionFailure> {
+                service.submit(token, ws, payload(db, ws, input), "source-metadata-retry")
+            }
+            assertEquals(code, failure.code)
+            assertTrue("source_bindings" in stages)
+            assertFalse("source_metadata" in stages)
+            assertEquals(state, detailDatabaseState(db))
+        }
+        val request = payload(db, ws, original)
+        val service = CashImportWriteSetSubmissionService(db, now = clock)
+        val receipt = service.submit(token, ws, request, "source-metadata-retry")
+        val committed = detailDatabaseState(db)
+        assertEquals(receipt, service.submit(token, ws, request, "source-metadata-retry"))
+        assertEquals(committed, detailDatabaseState(db))
+        assertEquals(1, facts(db, ws).cashSourceBindings.size)
+    }
+
+    @Test fun cancellationBetweenBindingAndMetadataRollsBackAndRetryKeepsOneReceipt() = authenticated { db, ws, account, token, user ->
+        val request = payload(db, ws, changes(account))
+        val grant = db.write { ReadServices(db, clock).importGrant(it, token, ws) }
+        val before = detailDatabaseState(db)
+        var bindingFinished = false
+        var checkedCancellation = false
+        val service = CashImportWriteSetSubmissionService(db, now = clock, afterStep = { stage ->
+            if (stage == "source_bindings") bindingFinished = true
+        })
+        assertFailsWith<CashImportClaimLost> {
+            service.execute(grant, "cancel-binding-stage", cashWriteSetRequestBody(request), verifyClaim = {}, verifyRunning = { connection ->
+                if (bindingFinished) {
+                    val table = CASH_SOURCE_BINDINGS
+                    assertEquals(1, connection.jooq(db.sqlite).fetchCount(table, table.WORKSPACE_ID.eq(ws)))
+                    checkedCancellation = true
+                    throw CashImportClaimLost()
+                }
+            }, completeClaim = { error("cancelled request committed") }, recordStage = { _, _ -> })
+        }
+        assertTrue(checkedCancellation)
+        assertEquals(before, detailDatabaseState(db))
+        val receipt = service.submit(token, ws, request, "cancel-binding-stage")
+        assertEquals(receipt, service.submit(token, ws, request, "cancel-binding-stage"))
+        assertEquals(1, db.read { connection ->
+            val table = CASH_MUTATION_RECEIPTS
+            connection.jooq(db.sqlite).fetchCount(table, table.WORKSPACE_ID.eq(ws).and(table.USER_ID.eq(user)))
+        })
+    }
+
     private fun finalMapping(account: Long) = CashStatementMappingWriteDto(CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("mapping"), null),
         "ccb_debit", "funding_group_v1", "same-funding-key", account.toString())
 

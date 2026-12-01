@@ -6,9 +6,11 @@ import com.finance.tracker.business.domain.prepareCashImportWriteSetSourceMetada
 import com.finance.tracker.business.domain.resolveCashWriteSetSourceIssueReferences
 
 /** After bindings, in the same transaction. Existing relation issues are observed and preserved. */
-internal fun saveCashImportWriteSetSourceMetadata(context: CashSqlContext, sources: CashImportWriteSetSourceResult): Map<CashWriteReferenceDto, Long> {
+internal fun saveCashImportWriteSetSourceMetadata(context: CashSqlContext, sources: CashImportWriteSetSourceResult,
+    bindings: CashImportWrittenBindings? = null): Map<CashWriteReferenceDto, Long> {
     sources.requireOwner(context)
-    val changes = prepareCashImportWriteSetSourceMetadata(sources.changes, sources.before, sources.aliases)
+    val changes = bindings?.prepareMetadata(context, sources)
+        ?: prepareCashImportWriteSetSourceMetadata(sources.changes, sources.before, sources.aliases)
     CashSourceDocumentWriteRepository(context).saveEmptyEvidence(changes.sourceEmptyPages.map {
         SourceDocumentEvidence(it.sourceType, it.parserVersion, cashSourceCoverage(it.coverage)) })
     val issues = changes.issues
