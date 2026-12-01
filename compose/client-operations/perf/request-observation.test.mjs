@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { instrumentClientRequests } from './client-request-clock.mjs';
 import { createIsolatedRssRecorder, joinClientRequestClocks, observeProxyRequest } from './request-observation.mjs';
+import { readChangeCoordinates } from './account-refresh-proof.mjs';
 import { startPeakRss } from './peak-rss.mjs';
 
 async function listen(t, handler) {
@@ -60,6 +61,40 @@ test('records gzip wire bytes in both directions and decoded bytes after each bo
     assert.equal(metrics.responseSha256, createHash('sha256').update(responsePayload).digest('hex'));
     assert.ok(metrics.serverMs > 0 && metrics.clientMs > 0);
     assert.throws(() => joinClientRequestClocks([metrics], []), /counts differ/);
+});
+
+test('observes a complete gzip account patch with exact query and decoded digest', async (t) => {
+    const body = JSON.stringify({
+        workspace_id: 'w', base_ledger_seq: '2', ledger_seq: '3', epoch: 'e', rules_version: 'rules',
+        changes: [{ section: 'accounts', deleted: [], rows: [{ position: 1,
+            value: { id: '2', revision: '1', type: 'cash', active: true, name: '新账户', currencies: ['CNY'] } }] }],
+    });
+    const compressed = gzipSync(body);
+    const upstream = await listen(t, (_incoming, outgoing) => {
+        outgoing.writeHead(200, { 'Content-Encoding': 'gzip' });
+        outgoing.end(compressed);
+    });
+    let sample;
+    const proxy = await listen(t, (incoming, outgoing) => {
+        const change = readChangeCoordinates(new URL(incoming.url, upstream));
+        const observer = observeProxyRequest(incoming, { flow: 'refreshed-snapshot', route: 'changes', change });
+        observer.startServerWindow();
+        incoming.pipe(request(upstream, response => {
+            sample = observer.response(response);
+            outgoing.writeHead(response.statusCode, response.headers);
+            response.pipe(outgoing);
+        }));
+    });
+    const path = new URL('/api/v1/ledger/changes?workspace_id=w&base_ledger_seq=2&ledger_seq=3&epoch=e', proxy);
+    const response = await fetch(path, { headers: { 'x-ft-performance-request-sequence': '1' } });
+    assert.equal(await response.text(), body);
+    const metrics = await sample;
+    assert.deepEqual(metrics.change, readChangeCoordinates(path));
+    assert.equal(metrics.accountPatch.position, 1);
+    assert.equal(metrics.requestWireBytes, 0);
+    assert.equal(metrics.responseWireBytes, compressed.length);
+    assert.equal(metrics.responseDecodedBytes, Buffer.byteLength(body));
+    assert.equal(metrics.responseSha256, createHash('sha256').update(body).digest('hex'));
 });
 
 test('records a paged response only after its streaming reader reaches the end', async (t) => {

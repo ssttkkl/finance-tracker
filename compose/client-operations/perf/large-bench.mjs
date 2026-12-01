@@ -21,6 +21,7 @@ import { ordinaryLedgerCsv } from './cli-fixture.mjs';
 import { readEvents } from './gate.mjs';
 import { joinClientRequestClocks, openSerialRssWindows } from './request-observation.mjs';
 import { collectRunnerFacts } from './large-telemetry.mjs';
+import { evidenceDigest, proveAccountRefresh } from './account-refresh-proof.mjs';
 import { ledgerReplayCheckpoints, markerReceiptStatement } from './ledger-replay-checkpoints.mjs';
 
 const perfDirectory = dirname(fileURLToPath(import.meta.url));
@@ -637,7 +638,7 @@ async function main() {
         if (useCheckpoint) await checkpoints.recordPolls('v2',beforeFirstPolls,worker);
         const expectedPage = readCashList(first.value, readWorkspace, '2', false);
         const firstCache = checkpoints?.cacheVersion(cacheValues(readState,readWorkspace),useCheckpoint
-            ? checkpoints.checkpoint.v2 : {seq:'2'});
+            ? checkpoints.checkpoint.v2 : {seq:'2'}, 'base');
         assert.equal(snapshots(firstStart), 1);
         await record('large.cash-first', first, { ledgerSeq: '2', snapshotDownloads: 1, rows: expectedPage.length });
 
@@ -670,27 +671,50 @@ async function main() {
             await switchReplayDatabase('v3');
             proveMarker(appMarker);
         } else if (checkpoints) await checkpoints.capture('v3');
-        if (checkpoints) checkpoints.cacheVersion(cacheValues(readState,readWorkspace),firstCache);
+        if (checkpoints) assert.deepEqual(checkpoints.cacheVersion(
+            cacheValues(readState,readWorkspace), firstCache, 'base',
+        ), firstCache);
 
-        const refreshStart = observed.length;
+        const refreshStart = requestReports.length;
+        const refreshObservationStart = observed.length;
         const beforeRefreshPolls = useCheckpoint ? checkpoints.startPollCount() : null;
         const refresh = await run(listArgs, { state: readState, flow: 'refreshed-snapshot' });
         if (useCheckpoint) await checkpoints.recordPolls('v3',beforeRefreshPolls,worker);
         assert.deepEqual(readCashList(refresh.value, readWorkspace, '3', false), expectedPage);
         assert.notEqual(refresh.value.synced_at, first.value.synced_at);
         const refreshCache = checkpoints?.cacheVersion(cacheValues(readState,readWorkspace),useCheckpoint
-            ? checkpoints.checkpoint.v3 : {seq:'3'});
+            ? checkpoints.checkpoint.v3 : {seq:'3'}, 'target');
+        let refreshProof;
+        if (checkpoints) {
+            assert.equal(requestReports.length, refreshStart + 1);
+            const report = requestReports[refreshStart];
+            assert.equal(report.flow, 'refreshed-snapshot');
+            assert.deepEqual(report.errors, []);
+            const cursor = JSON.parse(Buffer.from(refresh.value.page.next_cursor, 'base64url').toString('utf8'));
+            assert.equal(cursor.workspace, readWorkspace);
+            assert.equal(cursor.ledger_seq, '3');
+            assert.equal(cursor.projection_id, refresh.value.page.items.at(-1).projection_id);
+            refreshProof = {
+                ...proveAccountRefresh(report.requests, readWorkspace, firstCache, refreshCache, appMarker.accountId),
+                firstPage: evidenceDigest(JSON.stringify(refresh.value.page)),
+            };
+            if (useCheckpoint) assert.deepEqual(refreshProof, checkpoints.checkpoint.refresh);
+            checks.refresh = refreshProof;
+        }
         const accountList = await run(['account', 'list', ...readScope], { state: readState });
         const refreshed = accountList.value.accounts.find(account => account.id === appMarker.accountId);
         assert.equal(refreshed?.name, marker);
         assert.deepEqual(refreshed.currencies, ['CNY']);
-        assert.equal(snapshots(refreshStart), 1);
+        assert.equal(snapshots(refreshObservationStart), checkpoints ? 0 : 1);
         assert.equal(writeRequests(batch).length, 1);
         await record('large.cash-refresh', refresh, {
-            ledgerSeq: '3', snapshotDownloads: 1, rows: expectedPage.length, newAccount: refreshed.id,
+            ledgerSeq: '3', snapshotDownloads: checkpoints ? 0 : 1, rows: expectedPage.length, newAccount: refreshed.id,
         });
         if (useCheckpoint) await switchReplayDatabase(undefined);
-        else if (checkpoints) checkpoints.materialize(firstCache,refreshCache,originalMarker);
+        else if (checkpoints) checkpoints.materialize(
+            { ...firstCache, authority: refreshProof.base }, { ...refreshCache, authority: refreshProof.target },
+            originalMarker, refreshProof,
+        );
         checks.completed = true;
     } catch (error) {
         checks.completed = false;

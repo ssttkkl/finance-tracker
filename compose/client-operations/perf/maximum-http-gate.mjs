@@ -1,3 +1,4 @@
+import { matchingAccountRefresh } from './account-refresh-proof.mjs';
 import { compatibleReadSections } from './import-request-routes.mjs';
 import { requestLimits } from './http-budgets.mjs';
 import { evaluateImportRequests } from './request-gate.mjs';
@@ -28,7 +29,7 @@ const flows = {
     batches: { session: expectation(1, 1) },
     'cold-snapshot': { ...sessionReads, snapshotPage: expectation(1, Infinity) },
     revalidated: { ...sessionReads, version: expectation(1, Infinity) },
-    'refreshed-snapshot': { ...sessionReads, snapshotPage: expectation(1, Infinity) },
+    'refreshed-snapshot': { ...sessionReads, changes: expectation(1, 1) },
 };
 
 function workloadRoute(flow, route) {
@@ -37,7 +38,7 @@ function workloadRoute(flow, route) {
     return route;
 }
 
-const coverage = Object.fromEntries(Object.entries(flows).map(([flow, requirements]) => [
+const coverageFor = (requirementsByFlow) => Object.fromEntries(Object.entries(requirementsByFlow).map(([flow, requirements]) => [
     flow, Object.fromEntries(Object.entries(requirements).map(([route, expected]) => [workloadRoute(flow, route), expected])),
 ]));
 
@@ -141,14 +142,13 @@ function requestEvidence(details, phase) {
     return { errors, requests };
 }
 
-const exactFlows = ['cold-snapshot','refreshed-snapshot'];
 const sha256 = /^[a-f0-9]{64}$/;
 
 function replayKey(row) {
     // Match poll state and the decoded load of each read window, including equally positioned bundles.
     const responseShape = row.route === 'status' || row.page ? row.responseDecodedBytes : null;
     return JSON.stringify([row.flow, row.route, row.status, row.concurrent, row.requestWireBytes,
-        row.requestDecodedBytes, row.page ?? null, row.pageChunks ?? null, responseShape, row.responseSha256 ?? null]);
+        row.requestDecodedBytes, row.change ?? null, row.page ?? null, row.pageChunks ?? null, responseShape, row.responseSha256 ?? null]);
 }
 
 function requireCheckpointEvidence(details, replayDetails) {
@@ -160,7 +160,7 @@ function requireCheckpointEvidence(details, replayDetails) {
         !sha256.test(real.identity.workspaceHash ?? '') || !Number.isInteger(real.identity.port) ||
         real.identity.port<=1024 || real.identity.port>=65536 || real.identity.v2?.seq!=='2' || real.identity.v3?.seq!=='3' ||
         !sha256.test(real.identity.v2.epochHash ?? '') || !sha256.test(real.identity.v3.epochHash ?? '') ||
-        real.identity.v2.epochHash===real.identity.v3.epochHash)
+        real.identity.v2.epochHash!==real.identity.v3.epochHash)
         faults.push('Checkpoint scope, versions or epochs do not match');
     const fences = replay?.fences ?? [];
     const polls = replay?.polls ?? [];
@@ -175,19 +175,15 @@ function requireCheckpointEvidence(details, replayDetails) {
             (row.windowCount>0 ? row.afterCount===0 && row.waitMs===0
                 : row.afterCount>0 && Number.isFinite(row.waitMs) && row.waitMs>0)))
         faults.push('Missing same-process replay fence or worker poll evidence');
-    for (const flow of exactFlows) {
-        const actual = (details?.requestReports ?? []).filter(row=>row.flow===flow);
-        const isolated = (replayDetails?.requestReports ?? []).filter(row=>row.flow===flow);
-        if (actual.length!==1 || isolated.length!==1) {
-            faults.push(`${flow}: expected one matched command per arm`);
-            continue;
-        }
-        const pages = row => row.requests.filter(request=>request.route==='snapshotPage');
-        const a = pages(actual[0]);
-        const b = pages(isolated[0]);
-        if (!a.length || a.length!==b.length || !a.every((page,index)=>sha256.test(page.responseSha256 ?? '') &&
-            replayKey(page)===replayKey(b[index]))) faults.push(`${flow}: mismatched ordered decoded page identity`);
-    }
+    const pages = details => (details?.requestReports ?? []).filter(row => row.flow === 'cold-snapshot')
+        .flatMap(report => report.requests.filter(row => row.route === 'snapshotPage'));
+    const a = pages(details);
+    const b = pages(replayDetails);
+    if (!a.length || a.length !== b.length || !a.every((page, index) =>
+        sha256.test(page.responseSha256 ?? '') && replayKey(page) === replayKey(b[index])))
+        faults.push('cold-snapshot: mismatched ordered decoded page identity');
+    if (!matchingAccountRefresh(details, replayDetails, real?.identity))
+        faults.push('refreshed-snapshot: mismatched authenticated account refresh');
     return faults;
 }
 
@@ -235,7 +231,10 @@ export function evaluateMaximumHttpGate(details, replayDetails, http, exactCheck
         });
     }
 
-    const result = evaluateImportRequests(requestLimits(http, flows, workloadRoute), coverage, {
+    const scoredFlows = http.routes.changes ? flows : { ...flows, 'refreshed-snapshot': sessionReads };
+    if (!http.routes.changes && (exactCheckpoints || [...real.requests, ...replay.requests].some(row => row.route === 'changes')))
+        collectionErrors.push('Missing approved HTTP resource budget for the account changes route');
+    const result = evaluateImportRequests(requestLimits(http, scoredFlows, workloadRoute), coverageFor(scoredFlows), {
         requests: real.requests, replays: matches,
         rawReplays: replay.requests.map(row => ({ ...row, asserted: replayDetails?.checks.completed === true })),
         concurrentServicePeakBytes: details?.concurrentServicePeakBytes,

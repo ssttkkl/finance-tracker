@@ -1,3 +1,4 @@
+import { readChangeCoordinates } from './account-refresh-proof.mjs';
 import { execFile } from 'node:child_process';
 import { request } from 'node:http';
 import { createServer } from 'node:https';
@@ -37,7 +38,8 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () => 
             flow.started += 1;
             try {
                 window = flow.beginRss?.();
-                tracker = observeProxyRequest(incoming, { flow: flow.id, route, page,
+                const change = route === 'changes' ? readChangeCoordinates(url) : undefined;
+                tracker = observeProxyRequest(incoming, { flow: flow.id, route, page, change,
                     checkpointPage: flow.checkpointPage && route === 'snapshotPage' && !!page });
             } catch (error) {
                 finishRssWindow();

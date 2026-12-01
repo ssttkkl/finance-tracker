@@ -7,6 +7,7 @@ import { copyFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { compatibleReadSections } from './import-request-routes.mjs';
 
 const dbNamePattern = /^[a-z0-9_]+_test$/;
 const identifier = name => {
@@ -86,7 +87,7 @@ function stopped(pid) {
         .every(thread => ['T', 't', 'Z'].includes(processState(pid, `task/${thread}/status`)));
 }
 
-function tokenScope(stateDir, origin, workspace, storageKey, openStore, verify) {
+function tokenScope(stateDir, origin, workspace, storageKey, openStore, verify, readFacts) {
     const oldDir = process.env.FT_CLI_STATE_DIR;
     const oldKey = process.env.FT_CLI_STORAGE_KEY;
     process.env.FT_CLI_STATE_DIR = stateDir;
@@ -107,7 +108,19 @@ function tokenScope(stateDir, origin, workspace, storageKey, openStore, verify) 
                 assert.equal(manifest, null);
                 assert.equal(store.read(slot), null);
             }
-            return manifest ? {seq:manifest.ledgerSeq, epochHash:digest(manifest.epoch)} : null;
+            if (!manifest) return null;
+            const version = {seq:manifest.ledgerSeq, epochHash:digest(manifest.epoch)};
+            if (!readFacts) return version;
+            assert.equal(manifest.workspace, workspace);
+            const names = compatibleReadSections.snapshotPage;
+            assert.deepEqual(manifest.sections.map(row => row.name).filter(name => name !== 'binding_index'), names);
+            const accountText = store.readLedgerSection(slot, manifest, 'accounts');
+            const descriptors = manifest.sections.filter(row => !['accounts', 'binding_index'].includes(row.name));
+            return { ...version, accounts: JSON.parse(accountText), accountTextHash: digest(accountText),
+                category: manifest.categoryDirectoryRevision, rules: manifest.rules,
+                otherSections: digest(JSON.stringify(descriptors)),
+                ...(readFacts === 'target' ? { sectionHashes: descriptors.map(({ name }) =>
+                    [name, digest(store.readLedgerSection(slot, manifest, name))]) } : {}) };
         } finally { store.close(false); }
     } catch {
         throw new Error('Replay CLI scope, authority or epoch did not match');
@@ -182,10 +195,14 @@ export function ledgerReplayCheckpoints({directory, adminUrl, sourceUrl, replayU
         snapshots.push({version, ...await exportSnapshot(source.href)});
     }
 
-    function materialize(v2, v3, marker) {
+    function materialize(v2, v3, marker, refresh) {
         assert.ok(!isolated);
         assert.equal(snapshots.length,2);
-        assert.notEqual(v2.epochHash,v3.epochHash);
+        assert.deepEqual(snapshots.map(point => point.version), ['v2', 'v3']);
+        assert.deepEqual([v2.seq, v3.seq], ['2', '3']);
+        assert.equal(v2.epochHash, v3.epochHash);
+        assert.equal(refresh.base, v2.authority);
+        assert.equal(refresh.target, v3.authority);
         for (const [index, point] of snapshots.entries()) {
             const {name} = objects[point.version];
             const file = join(directory,point.version+'.dump');
@@ -196,9 +213,11 @@ export function ledgerReplayCheckpoints({directory, adminUrl, sourceUrl, replayU
             appendFileSync(registry,JSON.stringify({name,oid})+'\n',{mode:0o600});
             command('pg_restore',['--no-owner','--no-acl','--exit-on-error','--single-transaction','--dbname='+urlFor(name),file],90000);
             postgres(admin,`ALTER DATABASE ${identifier(name)} SET default_transaction_read_only=on`);
-            evidence[point.version] = {...(index===0?v2:v3), oid};
+            const { seq, epochHash, authority } = index===0 ? v2 : v3;
+            evidence[point.version] = { seq, epochHash, authority, oid };
         }
         evidence.marker = marker;
+        evidence.refresh = refresh;
         writeFileSync(manifestFile,JSON.stringify(evidence),{mode:0o600,flag:'wx'});
     }
 
@@ -251,7 +270,9 @@ export function ledgerReplayCheckpoints({directory, adminUrl, sourceUrl, replayU
         get checkpoint() { return evidence; },
         capture, materialize, switchDatabase,
         async stageState(destination) { await copyClosedState(stateSeed,destination); },
-        cacheVersion(values, verify) { return tokenScope(values.state,values.origin,values.workspace,values.storageKey,values.openStore,verify); },
+        cacheVersion(values, verify, readFacts = false) {
+            return tokenScope(values.state, values.origin, values.workspace, values.storageKey, values.openStore, verify, readFacts);
+        },
         startPollCount() { return +postgres(replay.href,queueScans); },
         async recordPolls(version, before, worker) {
             const pid = worker.pid;
@@ -281,8 +302,10 @@ export function ledgerReplayCheckpoints({directory, adminUrl, sourceUrl, replayU
 
 function bothVersions(evidence) {
     if (!evidence.v2 || !evidence.v3) return null;
-    return {workspaceHash:digest(evidence.workspace),port:evidence.port,v2:{seq:evidence.v2.seq,epochHash:evidence.v2.epochHash},
-        v3:{seq:evidence.v3.seq,epochHash:evidence.v3.epochHash}};
+    const { seq: base, epochHash, authority: baseAuthority } = evidence.v2;
+    const { seq: target, epochHash: targetEpoch, authority: targetAuthority } = evidence.v3;
+    return {workspaceHash:digest(evidence.workspace),port:evidence.port,v2:{seq:base,epochHash,authority:baseAuthority},
+        v3:{seq:target,epochHash:targetEpoch,authority:targetAuthority},refresh:evidence.refresh};
 }
 
 export function markerReceiptStatement({receiptId,workspace,accountId}) {

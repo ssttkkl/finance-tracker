@@ -10,6 +10,7 @@ export const importRequestRoutes = {
     xls: ['POST', `${importPath}/xls/parse`],
     snapshot: ['GET', `${ledger}/snapshot`],
     snapshotPage: ['GET', `${ledger}/snapshot/pages`],
+    changes: ['GET', `${ledger}/changes`],
     version: ['GET', `${ledger}/version`],
     accounts: ['GET', accounts],
     account: ['GET', `${accounts}/by-id/{account_id}`],
