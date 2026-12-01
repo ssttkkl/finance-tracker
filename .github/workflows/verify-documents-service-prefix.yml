@@ -1,0 +1,97 @@
+name: Attribute the original document service prefix
+
+on:
+  push:
+    branches: [perf/verify-0e75627a-cash-writes]
+    paths: ['.github/workflows/verify-documents-service-prefix.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  prefix:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_ADMIN: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_document_prefix_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Create the original isolation boundary
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client qpdf time
+          psql "$DATABASE_ADMIN" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_document_prefix_test'
+          test "$(psql "$DATABASE_ADMIN" -XAtc 'SHOW server_version_num')" = 180006
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-document-prefix-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          evidence="$RUNNER_TEMP/document-prefix-evidence"
+          mkdir -p "$evidence"
+          { uname -sm; node --version; java -version 2>&1; lscpu; } > "$evidence/runtime.txt"
+          grep -Fq 'Temurin-21.0.13.1+2' "$evidence/runtime.txt"
+          grep -q 'AMD EPYC 7763 64-Core Processor' "$evidence/runtime.txt"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\n' "$parent" >> "$GITHUB_ENV"
+      - name: Rebuild and record the exact original revision using the release packaging path
+        run: |
+          set -euxo pipefail
+          tree="$RUNNER_TEMP/document-original"
+          evidence="$RUNNER_TEMP/document-prefix-evidence"
+          git worktree add --detach "$tree" 74906e29f08f31f8ac54c63fe25ebea6320bcc32
+          git -C "$tree" rev-parse HEAD > "$evidence/head.txt"
+          test -z "$(git -C "$tree" status --porcelain)"
+          (cd "$tree/compose" && ./gradlew :backend:installDist :backend:stagePerformanceReplayClasspath :cli:stageNpm --no-configuration-cache && ./gradlew --stop) > "$evidence/build.log" 2>&1
+          npm pack --json --pack-destination "$RUNNER_TEMP" "$tree/compose/cli/build/npm" > "$evidence/npm-pack.json"
+          archive="$RUNNER_TEMP/$(jq -er '.[0].filename' "$evidence/npm-pack.json")"
+          printf 'FT_PERF_CLI_PACKAGE=%s\n' "$archive" >> "$GITHUB_ENV"
+          sha256sum "$archive" > "$evidence/archive-sha.txt"
+      - name: Observe the fixed isolated prefix through the first document command
+        run: |
+          set -euxo pipefail
+          tree="$RUNNER_TEMP/document-original"
+          evidence="$RUNNER_TEMP/document-prefix-evidence"
+          diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/service-prefix"
+          git -C "$tree" apply --check "$diagnostic/bench.patch"
+          git -C "$tree" apply "$diagnostic/bench.patch"
+          export FT_PERF_EVENTS="$evidence/measurements.jsonl"
+          export FT_PERF_ARTIFACTS="$evidence"
+          export FT_PERF_SERVICE_PREFIX_TRACE="$evidence/trace.jsonl"
+          export FT_PERF_ISOLATED_BACKEND=1
+          python3 "$diagnostic/sample.py" "$FT_PERF_CGROUP_PARENT" "$evidence" "$JAVA_HOME" &
+          observer=$!
+          trap 'kill "$observer"; wait "$observer"' EXIT
+          node "$tree/compose/client-operations/perf/large-bench.mjs" > "$evidence/runtime-bench.log" 2>&1
+          node "$diagnostic/check.mjs" "$diagnostic" "$evidence"
+          test -s "$evidence/cgroup.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: document-service-prefix-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/document-prefix-evidence
+          if-no-files-found: error
+          retention-days: 30

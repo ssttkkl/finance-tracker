@@ -1,0 +1,110 @@
+diff --git a/compose/client-operations/perf/large-bench.mjs b/compose/client-operations/perf/large-bench.mjs
+index aff9970d3..183306cf8 100644
+--- a/compose/client-operations/perf/large-bench.mjs
++++ b/compose/client-operations/perf/large-bench.mjs
+@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
+ import { measureCommand } from './large-measure.mjs';
+ import { trackDisk } from './workspace-diagnostic/disk.mjs';
+ import {
+-    collectConfirmObservations, inspectLostConfirmation, observedTime, openProxy, sampleConfirmDatabase, verifyPreparedFiles,
++    collectConfirmObservations, inspectLostConfirmation, noteServicePrefix, observedTime, openProxy, sampleConfirmDatabase, verifyPreparedFiles,
+ } from './large-support.mjs';
+ import { holdCashWriteLock, waitForCashWriter } from './postgres-lock.mjs';
+ import { createServiceMemory } from './service-memory.mjs';
+@@ -251,6 +251,7 @@ async function main() {
+         if (!legacyComparison && process.env.FT_PERF_CGROUP_PARENT) {
+             serviceMemory = createServiceMemory(process.env.FT_PERF_CGROUP_PARENT, `ktor-${process.pid}`);
+         }
++        noteServicePrefix({ event: 'service-launch' });
+         const startMeasured = (bin, args, extraEnv) =>
+             startBackend(...(serviceMemory ? serviceMemory.command(bin, args) : [bin, args]), backendPort, logs, extraEnv);
+         const productionEntry = join(backend, 'bin/backend');
+@@ -262,6 +263,7 @@ async function main() {
+         } else {
+             server = await startMeasured(productionEntry, []);
+         }
++        noteServicePrefix({ event: 'services-healthy', server: server.pid, worker: worker?.pid ?? null });
+         proxy = openProxy(await readFile(certPath), await readFile(keyPath), backendPort, observed, () => requestFlow,
+             payloadShapes && (shape => payloadShapes.push(shape)));
+         const proxyPort = await listen(proxy, isolated && checkpoints ? checkpoints.checkpoint.port : 0);
+@@ -292,6 +294,7 @@ async function main() {
+         let sequence = 0;
+         const run = async (args, { input, state = primaryState, flow = args[0] === 'import' ? args[1] : undefined, concurrent = false } = {}) => {
+             const label = `${++sequence}-${args[0]}-${args[1]}`;
++            noteServicePrefix({ event: 'cli-start', label, flow: flow ?? null });
+             const clocksPath = join(work, `${label}-http.jsonl`);
+             if (flow) {
+                 assert.equal(requestFlow, undefined);
+@@ -318,6 +321,7 @@ async function main() {
+                 processes.push({ label, error: error.message, ...error.measurement });
+                 throw error;
+             } finally {
++                noteServicePrefix({ event: 'cli-end', label });
+                 if (disk) evidence.workspaceDisk.push({ label, flow, ...disk() });
+                 if (flow) {
+                     const { started, pending, errors } = requestFlow;
+@@ -479,6 +483,15 @@ async function main() {
+         const preparations = [await run(['import', 'prepare', ...plainFiles.map(file => join(fixture, file)), ...scope])];
+         let prepared = preparations[0].value;
+         verifyPreparedFiles(prepared, expectedFiles, 'prepare', preparationReport);
++        if (process.env.FT_PERF_SERVICE_PREFIX_TRACE) {
++            assert.ok(isolated);
++            assert.equal(prepared.files.length, 16);
++            assert.ok(checks.controls.cancelled && checks.controls.recovered);
++            assert.equal(observed.filter(r => r.status === 200 && r.path === '/api/v1/cash-import/xls/parse').length, 2);
++            assert.equal(observed.filter(r => r.status === 200 && r.path === '/api/v1/cash-import/pdf/parse').length, 2);
++            checks.diagnosticPrefixCompleted = true;
++            return;
++        }
+         const batch = prepared.batch_id;
+         for (const file of encryptedFiles) {
+             const addition = await run(
+diff --git a/compose/client-operations/perf/large-support.mjs b/compose/client-operations/perf/large-support.mjs
+index 2ca3a6b3c..4c38e803c 100644
+--- a/compose/client-operations/perf/large-support.mjs
++++ b/compose/client-operations/perf/large-support.mjs
+@@ -1,5 +1,6 @@
+ import { execFile } from 'node:child_process';
+ import { request } from 'node:http';
++import { appendFileSync } from 'node:fs';
+ import { createServer } from 'node:https';
+ import { performance } from 'node:perf_hooks';
+ import { setTimeout as pause } from 'node:timers/promises';
+@@ -14,15 +15,25 @@ export function observedTime() {
+     return { utc: new Date().toISOString(), monotonicMs: performance.now() };
+ }
+
++export function noteServicePrefix(record) {
++    const path = process.env.FT_PERF_SERVICE_PREFIX_TRACE;
++    if (path) appendFileSync(path, JSON.stringify({ monoNs: process.hrtime.bigint().toString(), ...record }) + '\n');
++}
++
+ export function openProxy(cert, key, backendPort, observed, requestFlow = () => undefined, observePayload) {
+     // The CLI may spend several seconds parsing local files between two remote parser calls.
+     // The temporary TLS front end owns that idle window separately from Ktor connections.
++    let requestNumber = 0;
+     const proxy = createServer({ cert, key }, (incoming, outgoing) => {
+         const url = new URL(incoming.url, 'https://127.0.0.1');
+         const path = url.pathname.replace(/\/$/, '');
+         const route = importRequestRoute(incoming.method, path);
+         const page = readPageCoordinates(route, url);
+         const flow = requestFlow();
++        const requestId = ++requestNumber;
++        noteServicePrefix({ event: 'http-start', request: requestId, route, method: incoming.method,
++            path: path.replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi, ':uuid'),
++            flow: flow?.id ?? null, sequence: flow ? flow.started + 1 : null });
+         if (observePayload && route === 'submit') observePayloadShape(incoming, route, observePayload);
+         let tracker;
+         let window;
+@@ -81,7 +92,10 @@ export function openProxy(cert, key, backendPort, observed, requestFlow = () =>
+                 }));
+             }
+             note('backend_headers', { status: response.statusCode, requestId: response.headers['x-request-id'] ?? null });
+-            response.on('end', () => note('backend_body_complete'));
++            response.on('end', () => {
++                note('backend_body_complete');
++                noteServicePrefix({ event: 'http-end', request: requestId, status: observation.status });
++            });
+             response.on('aborted', () => {
+                 finishRssWindow();
+                 note('backend_response_aborted');

@@ -1,0 +1,21 @@
+[
+  {"file":"bank-0.xls","sha256":"15f42f43e4b8ba96964eaa1b1e0b98c35ea915e9bd8c8c87ed6585de7f4474d9"},
+  {"file":"bank-1.xls","sha256":"428e794d3502276295185a6f070e756b7b9f8d36e2c02b4e44f1f5c6ebe9f7b4"},
+  {"file":"alipay-0.csv","sha256":"1a94e83f6945609804f794225e915b487923015302f6982badde6eed13bd747e"},
+  {"file":"alipay-1.csv","sha256":"e4557cd6299070800090fb54745f2413f5896716a7a1dec3e87b485ecfd45026"},
+  {"file":"alipay-2.csv","sha256":"abc1a268121dfc44fe331ebebddffb57514649d30b669fd779647f37ced02876"},
+  {"file":"alipay-3.csv","sha256":"5a873c8707ed8a8760c81aea186694e04f009f3cdf74dcf61203dab5a055b47f"},
+  {"file":"alipay-4.csv","sha256":"ab7a7901ecc549ff0ba8e2e05fbd69562820a03a7253c6a1c6875995cbcae50e"},
+  {"file":"alipay-5.csv","sha256":"d14dbb74603c97d67f030d184f6681d20831f637629a4bc4b53a725c7ca6ae29"},
+  {"file":"alipay-6.xlsx","sha256":"1ed6dc3022b1a24117dc0b3bda6dd53a505695390a76d84d0c1375ddb513562c"},
+  {"file":"wechat-0.xlsx","sha256":"d7faf31d48560eb72f77193107a0d0e841d57fe67e159ab26434d83b3b5599b8"},
+  {"file":"wechat-1.xlsx","sha256":"94b1139914a2ce1605b0666d03da468e7abebca812f0db8668c308e72cccccb1"},
+  {"file":"wechat-2.xlsx","sha256":"aa044d7a14128f742b00a93451102713bbbf146dd53142bfa3eba06353786cb5"},
+  {"file":"wechat-3.xlsx","sha256":"02041bc08fe09c57f906d81bad8d39176a8050fdae5a780fd9e94d53fef9e30e"},
+  {"file":"wechat-4.xlsx","sha256":"6aebecddba1c213cff090848975de6be15f617b6a44f2aae4b105f65cda32eae"},
+  {"file":"open-0.pdf","sha256":"3100807a67aad2c5f70c1402499f78c945117fd9dc199709b9f3a19222867a20"},
+  {"file":"secure-1.pdf","sha256":"0445cec62088825bb8f2a9b8d96dae94ba4044c6521654c40761332809f8c2ae"},
+  {"file":"open-2.pdf","sha256":"f816ca204fd848d67d9d40fd8489cc4df10695fc428c65a2b73ba842acfca9c1"},
+  {"file":"secure-3.pdf","sha256":"8efc39a9c680b3b47d6b3a4453e6914e07d548d8290fe5cedbd0d77da50bb4b0"},
+  {"file":"secure-4.pdf","sha256":"1d70b00f388469aee77fd37ed6eafebcb3ebc711eff1018e9eef3f4dc254f5a8"}
+]
