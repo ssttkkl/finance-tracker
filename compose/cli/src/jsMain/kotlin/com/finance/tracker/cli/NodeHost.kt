@@ -44,6 +44,7 @@ import com.finance.tracker.business.contracts.LedgerInvestmentFundingFactDto
 import com.finance.tracker.business.contracts.LedgerSnapshotSection
 import com.finance.tracker.business.contracts.LedgerSnapshotSection.*
 import com.finance.tracker.business.contracts.LedgerSourceBindingFactDto
+import com.finance.tracker.business.domain.CashImportPreparationFacts
 import com.finance.tracker.business.domain.CashLedgerReadFacts
 import com.finance.tracker.business.domain.CashProjectionDomainFailure
 import com.finance.tracker.business.domain.DiagnosticCashListDirectory
@@ -79,6 +80,7 @@ import com.finance.tracker.client.ClientOperationFailure
 import com.finance.tracker.client.ClientSessionOperations
 import com.finance.tracker.client.ClientSessionStore
 import com.finance.tracker.client.ClientAccountDirectorySnapshotStore
+import com.finance.tracker.client.ClientImportPreparationSnapshotStore
 import com.finance.tracker.client.ClientStoredLedger
 import com.finance.tracker.client.ClientStoredSession
 import kotlinx.serialization.Serializable
@@ -326,7 +328,7 @@ private const val largeImportRequestLength = 1024 * 1024
 private class NodeSessionStore(
     private val database: dynamic,
     private val confirmingCashImport: Boolean,
-) : ClientSessionStore, ClientAccountDirectorySnapshotStore, ClientCashLedgerSectionsStore, ClientCashImportStore, ClientFusedCashCaptureStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientAuthenticatedCashImportStore {
+) : ClientSessionStore, ClientAccountDirectorySnapshotStore, ClientImportPreparationSnapshotStore, ClientCashLedgerSectionsStore, ClientCashImportStore, ClientFusedCashCaptureStore, ClientCashCommandStore, ClientCashImportDisplayStore, ClientAuthenticatedCashImportStore {
     private data class WireProof(
         val binding: ClientStoredSession, val key: String, val parent: String?, val journal: String?,
         val source: String?, val version: Int, val digest: String, val batch: ClientAuthenticatedCashImport,
@@ -906,6 +908,22 @@ private class NodeSessionStore(
         }
     }
 
+    override fun authenticatedImportPreparation(binding: ClientStoredSession, workspace: String):
+        Pair<ClientLedgerCacheVersion, () -> CashImportPreparationFacts>? {
+        val slot = slot(binding, workspace)
+        val manifest = ledgerManifest(slot, workspace) ?: return null
+        if (manifest.format != 1 || manifest.rules != CASH_RULES_VERSION) return null
+        val text = readLocalState { database.readImportPreparationSidecar(slot, manifest) as String? } ?: return null
+        val facts = try { Json.decodeFromString<CashImportPreparationFacts>(text) }
+            catch (_: IllegalArgumentException) { return null }
+        val stamp = checkNotNull(readLocalState { ledgerStamp(slot) })
+        readLocalState { database.verifyLedgerSnapshot(slot, manifest) }
+        return ClientLedgerCacheVersion(manifest.generation as String, manifest.ledgerSeq as String) to {
+            if (stamp != readLocalState { ledgerStamp(slot) }) throw ClientOperationFailure("read_snapshot_changed")
+            facts
+        }
+    }
+
     override suspend fun saveLedger(session: ClientStoredSession, expectedGeneration: String?, ledger: ClientStoredLedger): Boolean =
         saveLedgerState(session, expectedGeneration, ledger, false)
 
@@ -940,7 +958,12 @@ private class NodeSessionStore(
             val next: () -> String? = { if (cursor.hasNext()) cursor.next() else null }
             next
         }
-        database.writeLedgerSnapshot(slot, meta, cursorFactory, accounts?.let { it::text })
+        val facts = ledger.snapshot.facts
+        val preparation = if (proveAccounts && ledger.snapshot.rulesVersion == CASH_RULES_VERSION &&
+            facts.accounts.size <= 256 && facts.accountAliases.size <= 256 && facts.statementAccountMappings.size <= 256) {
+            { Json.encodeToString(CashImportPreparationFacts(facts)) }
+        } else null
+        database.writeLedgerSnapshot(slot, meta, cursorFactory, accounts?.let { it::text }, preparation)
     }
 
     override suspend fun forgetWorkspace(session: ClientStoredSession, workspaceId: String) {

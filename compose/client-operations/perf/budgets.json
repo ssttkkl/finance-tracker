@@ -1348,6 +1348,11 @@
       "reason": "Host persistence of an account section after validating the complete ledger"
     },
     {
+      "signature": "ClientImportPreparationSnapshotStore.authenticatedImportPreparation|authenticatedImportPreparation(com.finance.tracker.client.ClientStoredSession;kotlin.String){}",
+      "disposition": "spi",
+      "reason": "Exact preparation facts proved by the validated authoritative ledger publication used by import.prepare"
+    },
+    {
       "signature": "ClientAccountOperations.Companion.create|create(kotlin.String;kotlin.String;kotlin.collections.List<kotlin.String>;kotlin.String){}",
       "disposition": "implementation",
       "reason": "Validation or request construction within the measured operation"
