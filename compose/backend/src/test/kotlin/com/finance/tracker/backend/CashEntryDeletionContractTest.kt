@@ -141,7 +141,7 @@ class CashEntryDeletionContractTest(private val backend: String) {
 
     private fun snapshot(db: Database, ws: String) = db.read { c ->
         val sql = c.jooq(db.sqlite)
-        com.finance.tracker.backend.persistence.generated.DefaultSchema.DEFAULT_SCHEMA.tables.mapNotNull { table ->
+        db.fixtureSnapshotTables().mapNotNull { table ->
             val scope = table.field(if (table.name == "workspaces") "id" else "workspace_id", String::class.java) ?: return@mapNotNull null
             table.name to sql.selectFrom(table).where(scope.eq(ws)).fetch().map { row ->
                 row.intoArray().map { it?.toString() }

@@ -1,7 +1,6 @@
 package com.finance.tracker.backend
 
 import com.finance.tracker.business.contracts.CashImportReceiptSection
-import com.finance.tracker.business.contracts.ReadPagePosition
 import java.sql.Connection
 import java.time.OffsetDateTime
 import kotlinx.serialization.json.*

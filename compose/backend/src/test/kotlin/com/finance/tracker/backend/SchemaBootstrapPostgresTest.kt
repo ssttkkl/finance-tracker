@@ -75,7 +75,8 @@ class SchemaBootstrapPostgresTest {
             }
             assertEquals(32, tableCount)
             upgradePreservesOriginalReceipt(database)
-            for (table in listOf("cash_entries", "cash_entry_members", "cash_relation_migration_audit", "ledger_change_keys")) {
+            for (table in listOf("cash_entries", "cash_entry_members", "cash_relation_migration_audit",
+                "ledger_change_heads", "ledger_change_versions", "ledger_change_keys")) {
                 database.write { connection ->
                     connection.createStatement().use {
                         it.execute("DROP SCHEMA public CASCADE")

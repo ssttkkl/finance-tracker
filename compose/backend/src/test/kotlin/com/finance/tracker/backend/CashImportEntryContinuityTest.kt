@@ -1,6 +1,5 @@
 package com.finance.tracker.backend
 
-import com.finance.tracker.backend.persistence.generated.DefaultSchema
 import com.finance.tracker.backend.persistence.generated.tables.references.*
 import com.finance.tracker.business.contracts.*
 import com.finance.tracker.business.domain.*
@@ -35,7 +34,7 @@ class CashImportEntryContinuityTest(private val backend: String) {
     }
     private inner class Fixture(val db: Database, val workspace: String, val account: Long, val token: String) {
         fun snapshot() = LedgerReadService(db, now = { at }).snapshot(token)
-        fun state() = db.read { c -> DefaultSchema.DEFAULT_SCHEMA.tables.associate { table ->
+        fun state() = db.read { c -> db.fixtureSnapshotTables().associate { table ->
             table.name to c.createStatement().use { statement -> statement.executeQuery("SELECT * FROM \"${table.name}\"").use { rows ->
                 buildList { while (rows.next()) add(JsonArray((1..rows.metaData.columnCount).map { rows.getString(it)?.let(::JsonPrimitive) ?: JsonNull }).toString()) }.sorted()
             } }

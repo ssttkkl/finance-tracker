@@ -1,6 +1,5 @@
 package com.finance.tracker.backend
 
-import com.finance.tracker.backend.persistence.generated.DefaultSchema
 import com.finance.tracker.backend.persistence.generated.tables.references.*
 import com.finance.tracker.business.contracts.*
 import com.finance.tracker.business.domain.CASH_RULES_VERSION
@@ -23,6 +22,8 @@ import kotlin.test.*
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
 
@@ -46,7 +47,7 @@ class CashImportWriteSetHttpTest(private val backend: String) {
         c.jooq(db.sqlite).select(WORKSPACES.LEDGER_SEQ).from(WORKSPACES).where(WORKSPACES.ID.eq(workspace)).fetchOne(WORKSPACES.LEDGER_SEQ)!!
     }
     private fun facts(db: Database, workspace: String) = db.read { LedgerSnapshotRepository(it, workspace, db.sqlite).facts() }
-    private fun databaseState(db: Database) = db.read { connection -> DefaultSchema.DEFAULT_SCHEMA.tables.sortedBy { it.name }.associate { table ->
+    private fun databaseState(db: Database) = db.read { connection -> db.fixtureSnapshotTables().sortedBy { it.name }.associate { table ->
         table.name to connection.createStatement().use { statement -> statement.executeQuery("SELECT * FROM \"${table.name}\"").use { rows ->
             buildList { while (rows.next()) add(JsonArray((1..rows.metaData.columnCount).map { index ->
                 rows.getString(index)?.let(::JsonPrimitive) ?: JsonNull
@@ -104,9 +105,25 @@ class CashImportWriteSetHttpTest(private val backend: String) {
             if (key != null) header("Idempotency-Key", key)
             contentType(ContentType.Application.Json); setBody(body)
         }
+    private suspend fun ApplicationTestBuilder.retryContendedAcceptance(workspace: String, token: String,
+        body: String, key: String): HttpResponse = withTimeout(5_000) {
+        var acceptance = submit(workspace, token, body, key)
+        while (acceptance.status == HttpStatusCode.ServiceUnavailable) {
+            val unavailable = response(acceptance, 503, "import_unavailable")
+            assertEquals(JsonPrimitive(true), unavailable.getValue("error").jsonObject["retryable"])
+            delay(25)
+            acceptance = submit(workspace, token, body, key)
+        }
+        acceptance
+    }
+
     private suspend fun ApplicationTestBuilder.importResult(workspace: String, token: String, body: String,
-        key: String = "original", gzip: Boolean = false): JsonObject {
-        val acceptance = if (gzip) submitGzip(workspace, token, body, key) else submit(workspace, token, body, key)
+        key: String = "original", gzip: Boolean = false, retryContention: Boolean = false): JsonObject {
+        val acceptance = when {
+            gzip -> submitGzip(workspace, token, body, key)
+            retryContention -> retryContendedAcceptance(workspace, token, body, key)
+            else -> submit(workspace, token, body, key)
+        }
         val terminal = client.awaitCashImport(acceptance, workspace, token, key)
         val result = response(client.originalCashImportReceipt(terminal, workspace, token), 200)
         assertEquals(terminal.receiptId, result.getValue("receipt_id").jsonPrimitive.content)
@@ -757,8 +774,8 @@ class CashImportWriteSetHttpTest(private val backend: String) {
             }
             assertEquals(before.getValue("cash_transactions").size + created, faults.visibleParents.get())
             if (secondEntryGroup) {
-                assertEquals(65, faults.visibleEntries.get())
-                assertEquals(if (kind == "members-second-group") 65 else 0, faults.visibleMembers.get())
+                assertEquals(before.getValue("cash_entries").size + 65, faults.visibleEntries.get())
+                assertEquals(before.getValue("cash_entry_members").size + if (kind == "members-second-group") 65 else 0, faults.visibleMembers.get())
             }
             assertEquals(before, databaseState(db)); assertEquals(base, sequence(db, ws))
             response(client.get("/api/v1/cash-mutations/receipts/by-key?key=original&workspace_id=$ws") { bearerAuth(token) }, 404, "receipt_not_found")
@@ -787,7 +804,7 @@ class CashImportWriteSetHttpTest(private val backend: String) {
                 assertEquals(65, result.transactions.size)
                 assertEquals(65, parents.size)
                 assertEquals(65, parts.size)
-                assertEquals(1, complete.getValue("cash_mutation_receipts").size)
+                assertEquals(before.getValue("cash_mutation_receipts").size + 1, complete.getValue("cash_mutation_receipts").size)
                 for ((ordinal, transaction) in result.transactions.withIndex()) {
                     val parent = parents.getValue(transaction.id)
                     val component = parts.getValue(transaction.componentIds.single())
@@ -975,7 +992,7 @@ class CashImportWriteSetHttpTest(private val backend: String) {
         testApplication {
             application { financeModule(db, clock = clock) }
             val replies = coroutineScope { listOf("race-a", "race-b").map { key ->
-                async { client.awaitCashImport(submit(ws, token, input, key), ws, token, key) }
+                async { client.awaitCashImport(retryContendedAcceptance(ws, token, input, key), ws, token, key) }
             }.map { it.await() } }
             assertEquals(setOf(CashImportConfirmationStatus.COMMITTED, CashImportConfirmationStatus.REJECTED),
                 replies.map { it.status }.toSet())
@@ -988,7 +1005,7 @@ class CashImportWriteSetHttpTest(private val backend: String) {
         val input = payload(db, ws, changes(account)).toString(); val base = sequence(db, ws)
         testApplication {
             application { financeModule(db, clock = clock) }
-            val replies = coroutineScope { List(2) { async { importResult(ws, token, input) } }.map { it.await() } }
+            val replies = coroutineScope { List(2) { async { importResult(ws, token, input, retryContention = true) } }.map { it.await() } }
             assertEquals(replies[0], replies[1])
             assertEquals(1, facts(db, ws).cashTransactions.size); assertEquals(base + 1, sequence(db, ws))
         }

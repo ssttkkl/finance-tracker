@@ -27,7 +27,7 @@ class FinanceReportRetirementTest(private val backend: String) {
         fun backends(): List<Array<String>> = listOf(arrayOf("sqlite"), arrayOf("postgres"))
     }
     private val at = Instant.parse("2026-11-17T00:00:00Z")
-    private fun state(db: Database) = db.read { c -> DefaultSchema.DEFAULT_SCHEMA.tables.associate { table ->
+    private fun state(db: Database) = db.read { c -> db.fixtureSnapshotTables().associate { table ->
         table.name to c.createStatement().use { statement -> statement.executeQuery("SELECT * FROM \"${table.name}\"").use { rows ->
             buildList { while (rows.next()) add(JsonArray((1..rows.metaData.columnCount).map { rows.getString(it)?.let(::JsonPrimitive) ?: JsonNull }).toString()) }.sorted()
         } }
@@ -80,7 +80,7 @@ class FinanceReportRetirementTest(private val backend: String) {
             }
             val before = state(db)
             testApplication {
-                application { financeModule(db, clock = { at }, financeQueries = FinanceQueryService(db, now = { at }, quoteProvider = provider)) }
+                application { financeModule(db, clock = { at }, financeQueries = FinanceQueryService(db, now = { at }, quoteProvider = provider), runCashImportWorker = false) }
                 observe.set(true)
                 try {
                     for (query in listOf("", "?month=2026-07", "?month=invalid", "?month=2026-07&month=invalid")) {

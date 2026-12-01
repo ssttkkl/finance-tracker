@@ -1,5 +1,6 @@
 package com.finance.tracker.backend
 
+import com.finance.tracker.backend.persistence.generated.DefaultSchema
 import java.net.URI
 import java.nio.file.Files
 import java.util.UUID
@@ -26,4 +27,10 @@ internal fun withCashWriteSetTestWorkspace(backend: String, decorateConnection: 
         db.write { c -> c.prepareStatement("DELETE FROM workspaces WHERE id=?").use { it.setString(1, workspace); it.executeUpdate() } }
         directory?.let { Files.walk(it).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) } }
     }
+}
+
+private val ledgerJournalTables = setOf("ledger_change_heads", "ledger_change_versions", "ledger_change_keys")
+
+internal fun Database.fixtureSnapshotTables() = DefaultSchema.DEFAULT_SCHEMA.tables.filter {
+    ledgerChangeJournalEnabled || it.name !in ledgerJournalTables
 }

@@ -42,7 +42,7 @@ class CashCanonicalMaintenanceContractTest(private val backend: String) {
     private fun snapshot(db: Database, ws: String) = db.read { c -> LedgerSnapshotDto(ws, c.jooq(db.sqlite).select(WORKSPACES.LEDGER_SEQ)
         .from(WORKSPACES).where(WORKSPACES.ID.eq(ws)).fetchSingle(WORKSPACES.LEDGER_SEQ)!!.toString(), CASH_RULES_VERSION, LedgerSnapshotRepository(c, ws, db.sqlite).facts()) }
     private fun allTables(db: Database, ws: String) = db.read { c ->
-        com.finance.tracker.backend.persistence.generated.DefaultSchema.DEFAULT_SCHEMA.tables.mapNotNull { table ->
+        db.fixtureSnapshotTables().mapNotNull { table ->
             val scope = table.field(if (table.name == "workspaces") "id" else "workspace_id", String::class.java) ?: return@mapNotNull null
             table.name to c.jooq(db.sqlite).selectFrom(table).where(scope.eq(ws)).fetch().map { it.intoArray().map { it?.toString() } }.sortedBy { it.toString() }
         }.toMap()
