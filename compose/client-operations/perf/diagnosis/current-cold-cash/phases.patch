@@ -1,0 +1,153 @@
+diff --git a/compose/backend/src/main/kotlin/com/finance/tracker/backend/LedgerReadRoutes.kt b/compose/backend/src/main/kotlin/com/finance/tracker/backend/LedgerReadRoutes.kt
+index ee4eb9283..cb82bc315 100644
+--- a/compose/backend/src/main/kotlin/com/finance/tracker/backend/LedgerReadRoutes.kt
++++ b/compose/backend/src/main/kotlin/com/finance/tracker/backend/LedgerReadRoutes.kt
+@@ -43 +43,11 @@ internal fun Route.ledgerReadRoutes(service: LedgerReadService, principalKey: At
+-        val body = runInterruptible(Dispatchers.IO) { service.snapshotPage(token, request, page, encoding) }
++        val diagnostic = call.request.headers["X-FT-Perf-Cold-Snapshot"]?.toIntOrNull()
++            ?.takeIf { it in 1..64 && System.getenv("FT_COLD_SNAPSHOT_TRACE") == "1" }
++        val stages = linkedMapOf<String, SnapshotReadTrace.Timing>()
++        val started = System.nanoTime()
++        val body = runInterruptible(Dispatchers.IO) {
++            if (diagnostic == null) service.snapshotPage(token, request, page, encoding)
++            else SnapshotReadTrace.capture(stages) {
++                SnapshotReadTrace.stage("service_total") { service.snapshotPage(token, request, page, encoding) }
++            }
++        }
++        val ready = System.nanoTime()
+@@ -44,0 +55,5 @@ internal fun Route.ledgerReadRoutes(service: LedgerReadService, principalKey: At
++        if (diagnostic != null) {
++            val observed = stages.entries.joinToString(",") { (name, time) -> "$name:${time.calls}:${time.elapsedNs}" }
++            serverDiagnosticLog.info("cold_snapshot_phase page={} route_ns={} response_api_ns={} wire_bytes={} stages={}",
++                diagnostic, ready - started, System.nanoTime() - ready, body.body.size, observed)
++        }
+diff --git a/compose/backend/src/main/kotlin/com/finance/tracker/backend/LedgerSnapshotRepository.kt b/compose/backend/src/main/kotlin/com/finance/tracker/backend/LedgerSnapshotRepository.kt
+index 838d40d23..af0f05070 100644
+--- a/compose/backend/src/main/kotlin/com/finance/tracker/backend/LedgerSnapshotRepository.kt
++++ b/compose/backend/src/main/kotlin/com/finance/tracker/backend/LedgerSnapshotRepository.kt
+@@ -129,0 +130 @@ internal class LedgerSnapshotRepository(private val connection: Connection, priv
++            SnapshotReadTrace.stage("jdbc_selected_${fetchSize}_${page.section}") { Unit }
+diff --git a/compose/cli/npm/lib/host.mjs b/compose/cli/npm/lib/host.mjs
+index 6c4969328..168e25335 100644
+--- a/compose/cli/npm/lib/host.mjs
++++ b/compose/cli/npm/lib/host.mjs
+@@ -280 +280 @@ export function traceCashPhase(phase, count = null) {
+-    const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
++    const { rss, heapUsed, heapTotal, external, arrayBuffers } = process.memoryUsage();
+@@ -283 +283,6 @@ export function traceCashPhase(phase, count = null) {
+-    appendFileSync(destination, JSON.stringify({ phase, timeMs, rss, heapUsed, external, arrayBuffers, count, physicalReadBytes }) + '\n');
++    const status = process.platform === 'linux' ? readFileSync('/proc/self/status', 'utf8') : '';
++    const vmRssBytes = Number(/^VmRSS:\s+(\d+) kB$/m.exec(status)?.[1] ?? NaN) * 1024;
++    const vmHwmBytes = Number(/^VmHWM:\s+(\d+) kB$/m.exec(status)?.[1] ?? NaN) * 1024;
++    const { userCPUTime, systemCPUTime } = process.resourceUsage();
++    appendFileSync(destination, JSON.stringify({ phase, timeMs, epochMs: performance.timeOrigin + timeMs, pid: process.pid, rss, heapUsed, heapTotal, external, arrayBuffers, count,
++        physicalReadBytes, vmRssBytes, vmHwmBytes, userCPUTime, systemCPUTime }) + '\n');
+@@ -931 +936,5 @@ export function openStore(origin, createKey) {
+-                    if (database.isTransaction) database.exec('COMMIT');
++                    if (database.isTransaction) {
++                        traceCashPhase('cash_commit_start');
++                        database.exec('COMMIT');
++                        traceCashPhase('cash_commit_ready');
++                    }
+@@ -934,0 +944 @@ export function openStore(origin, createKey) {
++                    traceCashPhase('cash_store_closed');
+diff --git a/compose/cli/npm/lib/ledger-snapshot.mjs b/compose/cli/npm/lib/ledger-snapshot.mjs
+index 24e20de06..a6ea84a8b 100644
+--- a/compose/cli/npm/lib/ledger-snapshot.mjs
++++ b/compose/cli/npm/lib/ledger-snapshot.mjs
+@@ -87 +87 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
+-    function write(slot, bytes, digest) {
++    function write(slot, bytes, digest, observeBlock = false) {
+@@ -93,0 +94 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
++            if (observeBlock) trace('cash_sample_seal_start', bytes.length);
+@@ -95,0 +97 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
++            if (observeBlock) trace('cash_sample_sqlite_put_start', wrapped.length + payload.length);
+@@ -96,0 +99 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
++            if (observeBlock) trace('cash_sample_sqlite_put_ready', wrapped.length + payload.length);
+@@ -172 +175 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
+-    function writeBlocks(slot, meta, createCursor) {
++    function writeBlocks(slot, meta, createCursor, observeFirstBlock = false) {
+@@ -189 +192,2 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
+-                            write(blockSlot(slot, meta.generation, count++), buffer, digest);
++                            const observeBlock = observeFirstBlock && count === 0;
++                            write(blockSlot(slot, meta.generation, count++), buffer, digest, observeBlock);
+@@ -355 +359,4 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
+-                    const blocks = writeBlocks(part, meta, section.cursor);
++                    const observed = process.env.FT_DIAGNOSTIC_CASH_PHASES != null;
++                    if (observed) trace('cash_section_start:' + section.name);
++                    const blocks = writeBlocks(part, meta, section.cursor, observed && section.name === 'cash_source_bindings');
++                    if (observed) trace('cash_section_ready:' + section.name, blocks.bytes + blocks.blocks * (wrappedBytes + envelopeBytes));
+@@ -362,0 +370 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
++            trace('cash_manifest_start');
+@@ -364,0 +373 @@ export function ledgerSnapshots({ database, server, key, aad, seal, open, genera
++            trace('cash_manifest_ready');
+diff --git a/compose/cli/src/jsMain/kotlin/com/finance/tracker/cli/Main.kt b/compose/cli/src/jsMain/kotlin/com/finance/tracker/cli/Main.kt
+index 744b8a968..1b59e3646 100644
+--- a/compose/cli/src/jsMain/kotlin/com/finance/tracker/cli/Main.kt
++++ b/compose/cli/src/jsMain/kotlin/com/finance/tracker/cli/Main.kt
+@@ -30,0 +31 @@ suspend fun main() {
++        traceCashPhase("cash_stdout_start")
+@@ -31,0 +33 @@ suspend fun main() {
++        traceCashPhase("cash_stdout_written")
+diff --git a/compose/cli/src/jsMain/kotlin/com/finance/tracker/cli/NodeHost.kt b/compose/cli/src/jsMain/kotlin/com/finance/tracker/cli/NodeHost.kt
+index 703b51733..ddab29ec3 100644
+--- a/compose/cli/src/jsMain/kotlin/com/finance/tracker/cli/NodeHost.kt
++++ b/compose/cli/src/jsMain/kotlin/com/finance/tracker/cli/NodeHost.kt
+@@ -183 +183,3 @@ private suspend fun <T> withHost(
+-    val operations = ClientSessionOperations(http, store, ::encodeUrlComponent, { Date().toISOString() })
++    val snapshotPhase = if (process.env.FT_DIAGNOSTIC_CASH_PHASES != null) ::traceCashPhase else null
++    val operations = ClientSessionOperations(http, store, ::encodeUrlComponent, { Date().toISOString() }, snapshotPhase)
++    traceCashPhase("cash_host_open")
+@@ -653,2 +655,8 @@ private class NodeSessionStore(
+-        } + listOf<dynamic>(newLedgerSection(BINDING_ORDER_INDEX, ledgerCacheRows(sourceOrderBindings(snapshot.facts.cashSourceBindings))))
+-        return publishSections(slot, previous?.generation as String?, meta, parts, legacyStamp)
++        }
++        traceCashPhase("cash_binding_order_start", snapshot.facts.cashSourceBindings.size)
++        val order = sourceOrderBindings(snapshot.facts.cashSourceBindings)
++        traceCashPhase("cash_binding_order_ready", order.size)
++        val allParts = parts + listOf<dynamic>(newLedgerSection(BINDING_ORDER_INDEX, ledgerCacheRows(order)))
++        traceCashPhase("cash_format2_publish_start")
++        return publishSections(slot, previous?.generation as String?, meta, allParts, legacyStamp)
++            .also { traceCashPhase("cash_format2_publish_ready") }
+@@ -764,0 +773 @@ private class NodeSessionStore(
++        traceCashPhase("cash_query_start", snapshot.facts.cashTransactions.size)
+@@ -765,0 +775 @@ private class NodeSessionStore(
++        traceCashPhase("cash_derived_write_start", first.page.items.size)
+@@ -766,0 +777 @@ private class NodeSessionStore(
++        traceCashPhase("cash_derived_write_ready")
+diff --git a/compose/client-operations/src/commonMain/kotlin/com/finance/tracker/client/ClientSessionOperations.kt b/compose/client-operations/src/commonMain/kotlin/com/finance/tracker/client/ClientSessionOperations.kt
+index 953ed32d1..a6c9b8281 100644
+--- a/compose/client-operations/src/commonMain/kotlin/com/finance/tracker/client/ClientSessionOperations.kt
++++ b/compose/client-operations/src/commonMain/kotlin/com/finance/tracker/client/ClientSessionOperations.kt
+@@ -221,0 +222 @@ class ClientSessionOperations(
++    private val cashSnapshotPhase: ((String, Int?) -> Unit)? = null,
+@@ -740,0 +742 @@ class ClientSessionOperations(
++        cashSnapshotPhase?.invoke("cash_initial_version_start", null)
+@@ -742,0 +745 @@ class ClientSessionOperations(
++        cashSnapshotPhase?.invoke("cash_initial_version_checked", null)
+@@ -760 +763,5 @@ class ClientSessionOperations(
+-                    beforeSave = { received -> verifyLedgerChangeTarget(binding, workspace, remote, received) })
++                    beforeSave = { received ->
++                        cashSnapshotPhase?.invoke("cash_final_version_start", null)
++                        verifyLedgerChangeTarget(binding, workspace, remote, received)
++                        cashSnapshotPhase?.invoke("cash_final_version_checked", null)
++                    })
+@@ -975,0 +983 @@ class ClientSessionOperations(
++        var pageNumber = 0
+@@ -979,0 +988 @@ class ClientSessionOperations(
++            cashSnapshotPhase?.invoke("cash_page_request", ++pageNumber)
+@@ -984,2 +993,7 @@ class ClientSessionOperations(
+-                            headers = readPageBundlePreference)
+-                        assembly.decodeDirect(http.request(call), null)
++                            headers = readPageBundlePreference + if (cashSnapshotPhase != null)
++                                mapOf("X-FT-Perf-Cold-Snapshot" to pageNumber.toString()) else emptyMap())
++                        val response = http.request(call)
++                        cashSnapshotPhase?.invoke("cash_page_body", response.body.length)
++                        assembly.decodeDirect(response, cashSnapshotPhase).also {
++                            cashSnapshotPhase?.invoke("cash_page_decoded", pageNumber)
++                        }
+@@ -994,0 +1009 @@ class ClientSessionOperations(
++            cashSnapshotPhase?.invoke("cash_page_appended", pageNumber)
+@@ -996 +1011 @@ class ClientSessionOperations(
+-        return assembly.complete()
++        return assembly.complete().also { cashSnapshotPhase?.invoke("cash_snapshot_complete", null) }
