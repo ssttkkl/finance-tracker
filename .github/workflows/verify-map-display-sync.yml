@@ -1,4 +1,4 @@
-name: Verify authenticated account facts for cash writes
+name: Compare isolated import display synchronization
 on:
   push:
     branches: [perf/verify-0e75627a-cash-writes]
@@ -47,7 +47,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends postgresql-client time
           fi
           test "$(psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -c 'SHOW server_version_num')" = 180006
-      - name: Measure the original shared cash prefix
+      - name: Measure the original shared account mapping
         shell: bash
         run: |
           set -euo pipefail
@@ -57,12 +57,12 @@ jobs:
           uname -sm > "$out/platform.txt"
           psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -c 'SHOW server_version_num' > "$out/postgresql.txt"
           unset NODE_OPTIONS FT_PERF_DIAGNOSTIC FT_PERF_WARMUPS FT_PERF_SAMPLES FT_PERF_ONLY
-          export FT_PERF_SELECT=$(node -e 'const {scenarios}=require("./compose/client-operations/perf/budgets.json");const end=scenarios.findIndex(({id})=>id==="cash.pending");const ids=scenarios.slice(0,end+1).map(({id})=>id);if(ids.length!==37||!scenarios.some(({id})=>id==="cash.resume"))throw Error("original prefix changed");console.log([...ids,"cash.resume"].join(","))')
+          export FT_PERF_SELECT=import.map-accounts
           printf '%s\n' "$FT_PERF_SELECT" > "$out/selection.txt"
           for arm in base candidate; do
             case "$arm" in
-              base) sha=74906e29f08f31f8ac54c63fe25ebea6320bcc32 ;;
-              candidate) sha=0e75627a41507ba5ddb0c3a38a7f72dcc03a86e0 ;;
+              base) sha=d90aef79e279226f2812d8f56d11b90ba948b58c ;;
+              candidate) sha=80e169619534f84e7e289990910a10bb07391428 ;;
             esac
             tree="$RUNNER_TEMP/source-$arm"
             git worktree add --detach "$tree" "$sha"
@@ -72,13 +72,18 @@ jobs:
             test "$(cat "$result/head.txt")" = "$sha"
             test -z "$(git -C "$tree" status --porcelain)"
             sha256sum "$tree/compose/client-operations/perf/budgets.json" > "$result/budgets.sha256"
-            (cd "$tree/compose" && ./gradlew :backend:installDist :client-operations-perf:stageBenchmark :client-operations:dumpPerformanceAbi --no-daemon --no-configuration-cache --max-workers=2) > "$result/build.log" 2>&1
+            (cd "$tree/compose" && ./gradlew :backend:installDist :cli:stageNpm :client-operations-perf:stageBenchmark :client-operations:dumpPerformanceAbi --no-daemon --no-configuration-cache --max-workers=2) > "$result/build.log" 2>&1
             cp "$tree/compose/client-operations/build/performance/client-operations.abi" "$result/client-operations.abi"
             node "$tree/compose/client-operations/perf/gate.mjs" inventory "$tree/compose/client-operations/perf/budgets.json" "$result/client-operations.abi"
             (cd "$tree/compose/client-operations/perf/build/benchmark" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$result/client.sha256"
+            npm pack --silent --pack-destination "$result" "$tree/compose/cli/build/npm" > "$result/npm-filename.txt"
+            (cd "$result" && sha256sum "$(cat npm-filename.txt)" > npm.sha256)
+            if [[ "$arm" == candidate ]]; then
+              node --test "$tree/compose/cli/test/storage.test.cjs" > "$result/storage-tests.log" 2>&1
+            fi
             export FT_PERF_KTOR="$tree/compose/backend/build/install/backend/bin/backend"
             (cd "$tree/compose/backend/build/install/backend" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$result/backend-install.sha256"
-            database="ft_cash_writes_${arm}_test"
+            database="ft_map_display_${arm}_test"
             psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $database"
             export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/$database"
             export FT_PERF_ARTIFACTS="$result"
@@ -86,13 +91,15 @@ jobs:
             touch "$FT_PERF_EVENTS"
             (cd "$tree" && node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs) > "$result/runtime.log" 2>&1
             psql -XqAt --dbname "$FT_PERF_PG_ADMIN_URL" -v ON_ERROR_STOP=1 -c "DROP DATABASE $database"
-            test "$(wc -l < "$FT_PERF_EVENTS")" -eq 1330
+            test "$(wc -l < "$FT_PERF_EVENTS")" -eq 35
           done
-      - name: Upload cash-write measurements
+          cmp "$out/base/client-operations.abi" "$out/candidate/client-operations.abi"
+          cmp "$out/base/ordinary-shared-fixture.json" "$out/candidate/ordinary-shared-fixture.json"
+      - name: Upload account-mapping measurements
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cash-writes-749-0e-comparison-${{ github.run_attempt }}
+          name: map-display-sync-comparison-${{ github.run_attempt }}
           path: ${{ runner.temp }}/client-operations-performance
           if-no-files-found: error
           retention-days: 30
