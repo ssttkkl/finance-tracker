@@ -1,0 +1,99 @@
+name: Measure the original receipt SQL frontier
+
+on:
+  push:
+    branches: [perf/verify-0e75627a-cash-writes]
+    paths: ['.github/workflows/verify-receipt-sql-frontier.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  receipt:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      PAGE_TEST_ADMIN: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+      PAGE_TEST_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_original_receipt_plan_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Prepare separate Ktor and PostgreSQL accounting
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client
+          psql "$PAGE_TEST_ADMIN" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_original_receipt_plan_test'
+          test "$(psql "$PAGE_TEST_ADMIN" -XAtc 'SHOW server_version_num')" = 180006
+          parent=$(sudo mktemp -d /sys/fs/cgroup/ft-page-sql-XXXXXX)
+          printf '+memory\n' | sudo tee "$parent/cgroup.subtree_control" >/dev/null
+          sudo chown "$(id -u):$(id -g)" "$parent"
+          pg_pid=$(docker inspect -f '{{.State.Pid}}' "$PG_CONTAINER")
+          pg_path="/sys/fs/cgroup$(awk -F: '$1==0 {print $3}' "/proc/$pg_pid/cgroup")"
+          test -f "$pg_path/memory.peak"
+          sudo chown "$(id -u):$(id -g)" "$pg_path/memory.peak"
+          printf 'FT_PERF_CGROUP_PARENT=%s\nFT_PERF_CGROUP_SUDO=1\nPAGE_PG_CGROUP=%s\n' "$parent" "$pg_path" >> "$GITHUB_ENV"
+          evidence="$RUNNER_TEMP/receipt-sql-evidence"
+          mkdir -p "$evidence" "$RUNNER_TEMP/receipt-package"
+          { uname -sm; node --version; java -version 2>&1; lscpu; } > "$evidence/runtime.txt"
+          grep -Fq 'Temurin-21.0.13.1+2' "$evidence/runtime.txt"
+      - name: Package the original code and recover the genuine 3000-row receipt
+        run: |
+          tree="$RUNNER_TEMP/receipt-original"
+          evidence="$RUNNER_TEMP/receipt-sql-evidence"
+          git worktree add --detach "$tree" 74906e29f08f31f8ac54c63fe25ebea6320bcc32
+          git -C "$tree" rev-parse HEAD > "$evidence/head.txt"
+          test -z "$(git -C "$tree" status --porcelain)"
+          (cd "$tree/compose" && ./gradlew :backend:installDist :cli:stageNpm --max-workers=2 --no-daemon --no-configuration-cache) > "$evidence/build.log" 2>&1
+          npm pack --json --pack-destination "$RUNNER_TEMP/receipt-package" "$tree/compose/cli/build/npm" > "$evidence/pack.json"
+          tar -xzf "$RUNNER_TEMP/receipt-package/finance-tracker-cli-0.1.0.tgz" -C "$RUNNER_TEMP/receipt-package"
+          diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/receipt-sql"
+          node "$diagnostic/seed-actual.mjs" "$tree/compose/backend/build/install/backend/bin/backend" \
+            "$RUNNER_TEMP/receipt-package/package" "$tree/compose/client-operations/perf/cli-fixture.mjs" \
+            "$PAGE_TEST_URL" "$RUNNER_TEMP/receipt-state.json" > "$evidence/seed.log" 2>&1
+      - name: Measure the unchanged HTTP requests and replay PostgreSQL statements outside their windows
+        run: |
+          tree="$RUNNER_TEMP/receipt-original"
+          evidence="$RUNNER_TEMP/receipt-sql-evidence"
+          installed="$tree/compose/backend/build/install/backend"
+          state="$RUNNER_TEMP/receipt-state.json"
+          diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/receipt-sql"
+          cd "$evidence"
+          node "$diagnostic/read-actual.mjs" "$installed/bin/backend" "$state" \
+            "$tree/compose/client-operations/perf/service-memory.mjs" "$PAGE_PG_CGROUP"
+          jq -r '.prepared[] | .page as $page | .chunks[] | [$page,.section,.offset,.rows,.total] | @tsv' \
+            receipt-http.json > receipt-windows.tsv
+          "$JAVA_HOME/bin/java" -cp "$installed/lib/*" "$diagnostic/ReceiptSqlPlan.java" \
+            "$tree/compose/backend/src/main/kotlin/com/finance/tracker/backend/ReceiptRepository.kt" \
+            receipt-windows.tsv "$evidence" "$(jq -er .workspace "$state")" "$(jq -er .key "$state")"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: receipt-sql-frontier-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receipt-sql-evidence
+          if-no-files-found: error
+          retention-days: 30
