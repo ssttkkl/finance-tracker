@@ -4,6 +4,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -20,7 +21,9 @@ const template = 'ft_ledger_gateway_test';
 const admin = new URL(process.env.FT_PERF_PG_ADMIN_URL);
 assert.equal(admin.hostname, '127.0.0.1');
 assert.equal(admin.pathname, '/postgres');
-const key = randomBytes(32).toString('base64');
+const handoffDir = process.env.FT_ACCOUNT_REFRESH_HANDOFF;
+const handoff = handoffDir ? JSON.parse(readFileSync(join(handoffDir,'seed.json'),'utf8')) : null;
+const key = (handoff ? Buffer.alloc(32, 23) : randomBytes(32)).toString('base64');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const password = randomBytes(21).toString('base64');
 const defaultArgs = ['cash', 'list', '--limit', '20'];
@@ -42,12 +45,12 @@ function sql(database, ...args) {
     return execFileSync('psql', ['-XqAt', '-v', 'ON_ERROR_STOP=1', database === 'postgres' ? admin.href : url(database), ...args],
         {encoding:'utf8', stdio:['ignore','pipe','pipe']}).trim();
 }
-async function listening(server) {
-    server.listen(0, '127.0.0.1');
+async function listening(server, port = 0) {
+    server.listen(port, '127.0.0.1');
     await once(server, 'listening');
     return server.address().port;
 }
-const proxy = createServer((incoming, outgoing) => {
+const forwardHttp = (incoming, outgoing) => {
     if (offline || authority == null) {
         incoming.socket.destroy();
         return;
@@ -66,8 +69,10 @@ const proxy = createServer((incoming, outgoing) => {
     });
     forward.on('error', () => outgoing.destroy());
     incoming.pipe(forward);
-});
-const origin = 'http://127.0.0.1:' + await listening(proxy);
+};
+const proxy = handoff ? createTlsServer({key:readFileSync(join(handoffDir,'loopback-key.pem')),
+    cert:readFileSync(join(handoffDir,'loopback-cert.pem'))},forwardHttp) : createServer(forwardHttp);
+const origin = (handoff ? 'https' : 'http') + '://127.0.0.1:' + await listening(proxy, handoff?.port);
 
 async function usingServer(executable, database, label, action) {
     const reservation = createServer();
@@ -102,6 +107,7 @@ async function ft(installation, state, args, input, trace = undefined) {
     const time = join(work, 'time-' + (++counter));
     const env = {...process.env, FT_CLI_SERVER:origin, FT_CLI_STATE_DIR:state, FT_CLI_STORAGE_KEY:key};
     delete env.FT_DIAGNOSTIC_CASH_PHASES;
+    if (handoff) env.NODE_EXTRA_CA_CERTS = join(handoffDir,'loopback-cert.pem');
     if (trace) env.FT_DIAGNOSTIC_CASH_PHASES=trace;
     const began = performance.now();
     const child = spawn('/usr/bin/time', ['-f','%M','-o',time,installation.cli,...args,'--json'],
@@ -109,8 +115,13 @@ async function ft(installation, state, args, input, trace = undefined) {
     const done = once(child, 'close');
     child.stdin.end(input);
     const bytes = Buffer.concat(await Array.fromAsync(child.stdout));
-    assert.equal((await done)[0], 0, args.slice(0,2).join(' '));
-    return {value:JSON.parse(bytes), ms:performance.now()-began,
+    const exitCode = (await done)[0];
+    const command = args.slice(0,2).join(' ');
+    let value;
+    try { value=JSON.parse(bytes); }
+    catch { throw new Error(command + ': no JSON output (exit ' + exitCode + ')'); }
+    assert.equal(exitCode,0,command+': '+(value.error?.code??'unexpected exit'));
+    return {value, ms:performance.now()-began,
         rssBytes:1024*Number(readFileSync(time,'utf8').trim()), requests:observed.slice()};
 }
 function cache(state, workspace, includeSections = true) {
@@ -143,35 +154,45 @@ function journalSizes(database) {
     `));
 }
 const initial = join(work,'initial');
-mkdirSync(initial);
+mkdirSync(initial,{mode:0o700});
 let workspace;
 try {
-    sql('postgres','-c','CREATE DATABASE ' + template);
-    await usingServer(candidateServer,template,'seed',async()=>{
-        await ft(installations[1],initial,['auth','register','--email','account-refresh@example.invalid','--password-stdin'],password+'\n');
-        workspace = (await ft(installations[1],initial,['workspace','create','--name','Synthetic Ledger'])).value.active_workspace_id;
-        const account = await ft(installations[1],initial,['account','create','--name','Synthetic wallet',
-            '--type','cash','--currency','CNY','--workspace',workspace]);
-        sql(template,'-v','workspace_id='+workspace,'-v','account_id='+account.value.account.account_id,'-f',resolve(seed));
-        const first = await ft(installations[1],initial,[...defaultArgs,'--workspace',workspace]);
-        assert.ok(first.requests.some(item => item.route.endsWith('/snapshot/pages')));
-        assert.equal(first.value.ledger_seq,'2');
-        assert.equal(first.value.page.items.length,20);
-        evidence.seed = { first:{ms:first.ms,rssBytes:first.rssBytes,requests:first.requests}, authority:cache(initial,workspace) };
-        assert.equal(evidence.seed.authority.format,2);
-        assert.equal(evidence.seed.authority.sections.length,16);
-    });
+    if (handoff) {
+        workspace = handoff.workspace;
+        copyFileSync(join(handoffDir,'client.sqlite'),join(initial,'client.sqlite'));
+        const existing = cache(initial,workspace);
+        assert.equal(existing.format,2);
+        assert.equal(existing.seq,'2');
+        assert.equal(existing.sections.length,16);
+        evidence.seed={authority:existing, kind:'committed-original-19-files'};
+    } else {
+        sql('postgres','-c','CREATE DATABASE ' + template);
+        await usingServer(candidateServer,template,'seed',async()=>{
+            await ft(installations[1],initial,['auth','register','--email','account-refresh@example.invalid','--password-stdin'],password+'\n');
+            workspace = (await ft(installations[1],initial,['workspace','create','--name','Synthetic Ledger'])).value.active_workspace_id;
+            const account = await ft(installations[1],initial,['account','create','--name','Synthetic wallet',
+                '--type','cash','--currency','CNY','--workspace',workspace]);
+            sql(template,'-v','workspace_id='+workspace,'-v','account_id='+account.value.account.account_id,'-f',resolve(seed));
+            const first = await ft(installations[1],initial,[...defaultArgs,'--workspace',workspace]);
+            assert.ok(first.requests.some(item => item.route.endsWith('/snapshot/pages')));
+            assert.equal(first.value.ledger_seq,'2');
+            assert.equal(first.value.page.items.length,20);
+            evidence.seed = { first:{ms:first.ms,rssBytes:first.rssBytes,requests:first.requests}, authority:cache(initial,workspace) };
+            assert.equal(evidence.seed.authority.format,2);
+            assert.equal(evidence.seed.authority.sections.length,16);
+        });
+    }
     let reference;
-    for (const arm of [
-        ['base1',0],['candidate1',1],['candidate2',1],['base2',0],
-        ['base-phases',2],['candidate-phases',3],['unnegotiated',1],
-    ]) {
+    const uninstrumented = [['base1',0],['candidate1',1],['candidate2',1],['base2',0]];
+    const arms = handoff ? uninstrumented :
+        uninstrumented.concat([['base-phases',2],['candidate-phases',3],['unnegotiated',1]]);
+    for (const arm of arms) {
         const [name,index] = arm;
         const isCandidate = index%2===1;
         const database = 'ft_acct_' + name.replaceAll('-','_') + '_test';
         sql('postgres','-c',`CREATE DATABASE ${database} TEMPLATE ${template}`);
         const state=join(work,name);
-        mkdirSync(state);
+        mkdirSync(state,{mode:0o700});
         copyFileSync(join(initial,'client.sqlite'),join(state,'client.sqlite'));
         await usingServer(isCandidate?candidateServer:baseServer,database,name,async()=>{
             const old=cache(state,workspace);

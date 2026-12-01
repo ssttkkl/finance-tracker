@@ -76,7 +76,7 @@ jobs:
             npm install --prefix "$installed" --engine-strict --ignore-scripts --no-audit --no-fund "$archive" > "$evidence/$arm-install.log" 2>&1
           done
           grep 'tests="2" skipped="0" failures="0" errors="0"' "$RUNNER_TEMP/account-candidate/compose/backend/build/test-results/test/TEST-com.finance.tracker.backend.LedgerChangeHttpContractTest.xml"
-      - name: Compare cloned account creation and complete refresh
+      - name: Compare cloned account creation from private state directories
         run: |
           evidence="$RUNNER_TEMP/account-refresh-evidence"
           diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/account-create-refresh"
