@@ -516,19 +516,22 @@ class CashImportWriteSetSourcesTest(private val backend: String) {
                     assertEquals("CNY", part.currency)
                 }
             }
+            val supportsBatch = db.read { it.metaData.databaseMajorVersion } >= 17
+            val single = listOf("insert cash_transactions", "insert cash_transaction_components")
+            val batch = listOf("merge cash_transactions", "merge cash_transaction_components")
             statements.clear()
             val before = sequence(db, workspace)
             val rows = List(5) { source(it, wide = it == 2) }
             assertRows(rows, write(rows))
             assertEquals(before + 1, sequence(db, workspace))
-            assertEquals(listOf("merge cash_transactions", "merge cash_transaction_components",
-                "insert cash_transactions", "insert cash_transaction_components",
-                "merge cash_transactions", "merge cash_transaction_components"), statements)
-            previousVersion = true
-            statements.clear()
-            val legacyRows = listOf(source(5, false), source(6, false))
-            assertRows(legacyRows, write(legacyRows))
-            assertEquals(List(2) { listOf("insert cash_transactions", "insert cash_transaction_components") }.flatten(), statements)
+            assertEquals(if (supportsBatch) batch + single + batch else List(rows.size) { single }.flatten(), statements)
+            if (supportsBatch) {
+                previousVersion = true
+                statements.clear()
+                val legacyRows = listOf(source(5, false), source(6, false))
+                assertRows(legacyRows, write(legacyRows))
+                assertEquals(List(legacyRows.size) { single }.flatten(), statements)
+            }
         }
     }
 

@@ -719,7 +719,12 @@ class CashImportWriteSetHttpTest(private val backend: String) {
         val secondSourceGroup = kind in setOf("parents-second-group", "components-second-group")
         val secondEntryGroup = kind in setOf("entries-second-group", "members-second-group")
         val faults = WriteSqlFault(table, failAt = if (secondBindingGroup || secondSourceGroup || secondEntryGroup) 2 else 1)
-        authenticated(faults::decorate) { db, ws, account, token, _ -> testApplication {
+        authenticated(faults::decorate) { db, ws, account, token, _ ->
+            if (secondSourceGroup) {
+                org.junit.Assume.assumeTrue("PostgreSQL 17+ supports the source batch",
+                    db.read { it.metaData.databaseMajorVersion } >= 17)
+            }
+            testApplication {
             application { financeModule(db, clock = clock) }
             if (kind == "mixed") importResult(ws, token, payload(db, ws, changes(account)).toString(), "saved-original")
             val input = when (kind) {
