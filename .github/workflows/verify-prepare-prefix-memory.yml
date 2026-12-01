@@ -1,0 +1,97 @@
+name: Attribute CLI memory in the original 16-file prepare prefix
+on:
+  push:
+    branches: [perf/verify-0e75627a-cash-writes]
+    paths: ['.github/workflows/verify-prepare-prefix-memory.yml']
+permissions:
+  contents: read
+jobs:
+  prepare-prefix:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_prepare_prefix_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Prepare the genuine PostgreSQL and document runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-client time qpdf
+          admin="${FT_TEST_POSTGRES_URL%/*}/postgres"
+          psql "$admin" -Xq -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_prepare_prefix_test'
+          test "$(psql "$admin" -XqAtc 'SHOW server_version_num')" = 180006
+          evidence="$RUNNER_TEMP/prepare-prefix-evidence"
+          mkdir -p "$evidence" "$RUNNER_TEMP/prepare-production-package" "$RUNNER_TEMP/prepare-observed-package"
+          { uname -sm; node --version; java -version 2>&1; lscpu; } > "$evidence/runtime.txt"
+      - name: Build and stage one original CLI package with scalar sample points
+        run: |
+          tree="$RUNNER_TEMP/prepare-product"
+          evidence="$RUNNER_TEMP/prepare-prefix-evidence"
+          diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/prepare-prefix-memory"
+          git worktree add --detach "$tree" 40eaefbdead624fef62e76c5097a77bafd26790b
+          test -z "$(git -C "$tree" status --porcelain)"
+          git -C "$tree" rev-parse HEAD > "$evidence/head.txt"
+          (cd "$tree/compose" && ./gradlew :backend:installDist :cli:stageNpm --max-workers=2 --no-daemon --no-configuration-cache) > "$evidence/build.log" 2>&1
+          npm pack --json --pack-destination "$RUNNER_TEMP/prepare-production-package" "$tree/compose/cli/build/npm" > "$evidence/production-pack.json"
+          python3 "$diagnostic/instrument.py" "$tree"
+          perf="$tree/compose/client-operations/perf"
+          cp "$diagnostic/sample.mjs" "$perf/prepare-prefix-sample.mjs"
+          printf "\nimport './prepare-prefix-sample.mjs';\n" >> "$perf/client-request-clock.mjs"
+          node --check "$perf/large-bench.mjs"
+          node --check "$tree/compose/cli/build/npm/lib/FinanceTracker-client-operations.mjs"
+          node --check "$tree/compose/cli/build/npm/lib/FinanceTracker-business-domain.mjs"
+          node --check "$tree/compose/cli/build/npm/lib/host.mjs"
+          npm pack --json --pack-destination "$RUNNER_TEMP/prepare-observed-package" "$tree/compose/cli/build/npm" > "$evidence/observed-pack.json"
+          sha256sum "$RUNNER_TEMP"/prepare-{production,observed}-package/finance-tracker-cli-0.1.0.tgz > "$evidence/packages-sha.txt"
+      - name: Prepare the original first 16 files once
+        run: |
+          tree="$RUNNER_TEMP/prepare-product"
+          evidence="$RUNNER_TEMP/prepare-prefix-evidence"
+          export FT_PREPARE_PREFIX_ONLY=1
+          export FT_PREPARE_PREFIX_SCALARS="$evidence/process-phases.jsonl"
+          export FT_PERF_BACKEND_INSTALL="$tree/compose/backend/build/install/backend"
+          export FT_PERF_CLI_PACKAGE="$RUNNER_TEMP/prepare-observed-package/finance-tracker-cli-0.1.0.tgz"
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/prepare-prefix-private"
+          export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+          node "$tree/compose/client-operations/perf/large-bench.mjs" > "$evidence/driver.log" 2>&1
+          official="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/service-prefix/official-files.json"
+          details="$FT_PERF_ARTIFACTS/large-details.json"
+          jq -e --slurpfile official "$official" '
+             ([.fixture.files[]|{file,sha256}]==$official[0]) and
+             (.measurements[0].id=="large.prepare-prefix" and .measurements[0].checks.files==16 and .measurements[0].checks.groups==5)' "$details"
+          jq '{files:[.fixture.files[]|select(.password_required|not)|{file,sha256}],measurements,
+             processes:[.processes[]|select(.label|endswith("-import-prepare"))|{label,ms,rssBytes,timerWallMs}],
+             requests:[.requestReports[]|select(.flow=="prepare")|.requests[]|{route,status,serverMs,clientMs,responseDecodedBytes}]}' \
+             "$details" > "$evidence/prepare-prefix.json"
+          jq -s -e '[.[]|.pid]|unique|length==1' "$FT_PREPARE_PREFIX_SCALARS"
+          jq -s -e '[.[]|select(.phase=="file-enter")]|length==16' "$FT_PREPARE_PREFIX_SCALARS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cli-prepare-prefix-scalars-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prepare-prefix-evidence
+          if-no-files-found: error
+          retention-days: 30
