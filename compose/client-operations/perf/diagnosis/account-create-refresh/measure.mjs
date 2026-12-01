@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,6 +22,8 @@ const template = 'ft_ledger_gateway_test';
 const admin = new URL(process.env.FT_PERF_PG_ADMIN_URL);
 assert.equal(admin.hostname, '127.0.0.1');
 assert.equal(admin.pathname, '/postgres');
+const reuse = process.env.FT_ACCOUNT_REUSE === '1';
+const missingId = '9007199254740003';
 const handoffDir = process.env.FT_ACCOUNT_REFRESH_HANDOFF;
 const handoff = handoffDir ? JSON.parse(readFileSync(join(handoffDir,'seed.json'),'utf8')) : null;
 const key = (handoff ? Buffer.alloc(32, 23) : randomBytes(32)).toString('base64');
@@ -30,7 +33,7 @@ const defaultArgs = ['cash', 'list', '--limit', '20'];
 const marker = 'Synthetic refresh marker';
 const evidence = { node: process.version, cases: [] };
 const observed = [];
-let authority, disabled = false, offline = false, counter = 0;
+let authority, disabled = false, offline = false, denied = false, counter = 0;
 
 function save() {
     writeFileSync('account-refresh.json', JSON.stringify(evidence, null, 2) + '\n');
@@ -57,6 +60,11 @@ const forwardHttp = (incoming, outgoing) => {
     }
     const target = new URL(incoming.url, authority);
     const route = target.pathname;
+    if (denied && route === '/api/v1/ledger/changes') {
+        observed.push({method:incoming.method,route,status:403});
+        outgoing.writeHead(403, {'content-type':'application/json'}).end('{"error":{"code":"workspace_forbidden"}}');
+        return;
+    }
     if (disabled && route === '/api/v1/ledger/version') target.searchParams.delete('changes');
     const start = performance.now();
     const forward = request(target, {method: incoming.method, headers: incoming.headers, agent:false}, response => {
@@ -102,7 +110,7 @@ async function usingServer(executable, database, label, action) {
         await stopped;
     }
 }
-async function ft(installation, state, args, input, trace = undefined) {
+async function ft(installation, state, args, input, trace = undefined, expectedFailure = undefined) {
     observed.length = 0;
     const time = join(work, 'time-' + (++counter));
     const env = {...process.env, FT_CLI_SERVER:origin, FT_CLI_STATE_DIR:state, FT_CLI_STORAGE_KEY:key};
@@ -120,7 +128,10 @@ async function ft(installation, state, args, input, trace = undefined) {
     let value;
     try { value=JSON.parse(bytes); }
     catch { throw new Error(command + ': no JSON output (exit ' + exitCode + ')'); }
-    assert.equal(exitCode,0,command+': '+(value.error?.code??'unexpected exit'));
+    if (expectedFailure) {
+        assert.notEqual(exitCode, 0, command);
+        assert.equal(value.error?.code, expectedFailure, command);
+    } else assert.equal(exitCode,0,command+': '+(value.error?.code??'unexpected exit'));
     return {value, ms:performance.now()-began,
         rssBytes:1024*Number(readFileSync(time,'utf8').trim()), requests:observed.slice()};
 }
@@ -173,7 +184,22 @@ try {
             const account = await ft(installations[1],initial,['account','create','--name','Synthetic wallet',
                 '--type','cash','--currency','CNY','--workspace',workspace]);
             sql(template,'-v','workspace_id='+workspace,'-v','account_id='+account.value.account.account_id,'-f',resolve(seed));
-            const first = await ft(installations[1],initial,[...defaultArgs,'--workspace',workspace]);
+            if (reuse) sql(template,'-v','workspace_id='+workspace,'-v','missing_id='+missingId,
+                '-f',new URL('./reuse-funding.sql',import.meta.url).pathname);
+            if (reuse) {
+                evidence.coldProof = [];
+                for (const [name,index] of [['base1',0],['candidate1',1],['candidate2',1],['base2',0]]) {
+                    const state=join(work,'proof-'+name);
+                    mkdirSync(state,{mode:0o700});
+                    copyFileSync(join(initial,'client.sqlite'),join(state,'client.sqlite'));
+                    const cold=await ft(installations[index],state,[...defaultArgs,'--workspace',workspace]);
+                    evidence.coldProof.push({name,ms:cold.ms,rssBytes:cold.rssBytes,page:hash(JSON.stringify(cold.value.page))});
+                }
+                assert.equal(new Set(evidence.coldProof.map(sample=>sample.page)).size,1);
+                save();
+            }
+            const first = await ft(installations[1],initial,[...defaultArgs,'--workspace',workspace],undefined,
+                reuse ? join(process.cwd(),'candidate-seed-phases.jsonl') : undefined);
             assert.ok(first.requests.some(item => item.route.endsWith('/snapshot/pages')));
             assert.equal(first.value.ledger_seq,'2');
             assert.equal(first.value.page.items.length,20);
@@ -184,8 +210,9 @@ try {
     }
     let reference;
     const uninstrumented = [['base1',0],['candidate1',1],['candidate2',1],['base2',0]];
-    const arms = handoff ? uninstrumented :
-        uninstrumented.concat([['base-phases',2],['candidate-phases',3],['unnegotiated',1]]);
+    const arms = handoff && !reuse ? uninstrumented :
+        uninstrumented.concat([['base-phases',2],['candidate-phases',3]],
+            handoff ? [] : [['unnegotiated',1]]);
     for (const arm of arms) {
         const [name,index] = arm;
         const isCandidate = index%2===1;
@@ -211,11 +238,16 @@ try {
             const refresh=await ft(installations[index],state,[...defaultArgs,'--workspace',workspace],undefined,trace);
             disabled=false;
             const routes=refresh.requests.map(item=>item.route);
-            const incremental=isCandidate && name!=='unnegotiated';
+            const incremental=(isCandidate || reuse) && name!=='unnegotiated';
             if(incremental) assert.deepEqual(routes,['/api/v1/auth/session','/api/v1/ledger/version','/api/v1/ledger/changes']);
             else {
                 assert.ok(routes.some(route=>route.endsWith('/snapshot/pages')));
                 assert.ok(!routes.some(route=>route.endsWith('/ledger/changes')));
+            }
+            if (reuse && trace && isCandidate) {
+                const phases = readFileSync(trace,'utf8');
+                assert.match(phases, /ledger_first_account_reused/);
+                assert.doesNotMatch(phases, /ledger_first_from_sections_start/);
             }
             assert.equal(refresh.value.ledger_seq,'3');
             assert.equal(refresh.value.offline,false);
@@ -253,6 +285,74 @@ try {
                 offline:{ms:reopened.ms,rssBytes:reopened.rssBytes}, cache:current, incremental });
             save();
         });
+    }
+    if (reuse && !handoff) {
+        async function checkCase(label, action) {
+            const database = 'ft_acct_' + label.replaceAll('-','_') + '_test';
+            sql('postgres','-c',`CREATE DATABASE ${database} TEMPLATE ${template}`);
+            const state=join(work,label);
+            mkdirSync(state,{mode:0o700});
+            copyFileSync(join(initial,'client.sqlite'),join(state,'client.sqlite'));
+            await usingServer(candidateServer,database,label,async()=>{
+                const cli=installations[1];
+                const create = name => ft(cli,state,['account','create','--name',name,'--type','cash','--currency','CNY','--workspace',workspace]);
+                const refresh = (step,error) => {
+                    const trace = join(process.cwd(), label+'-'+step+'.jsonl');
+                    return ft(cli,state,[...defaultArgs,'--workspace',workspace],undefined,trace,error)
+                        .then(result => ({result, phases:readFileSync(trace,'utf8')}));
+                };
+                const erase = slot => {
+                    const db = new DatabaseSync(join(state,'client.sqlite'));
+                    try { assert.ok(db.prepare("DELETE FROM client_state WHERE slot LIKE ?").run(slot).changes > 0); }
+                    finally { db.close(); }
+                };
+                await action({cli,state,create,refresh,erase,database});
+            });
+        }
+        await checkCase('negative-reference',async ({cli,state,create,refresh})=>{
+            const funding = async () => {
+                const result = await ft(cli,state,['cash','list','--hide-zero-amount','false','--business-label','bank_security_transfer','--workspace',workspace]);
+                assert.equal(result.value.page.items.length,1);
+                return result.value.page.items[0].transfer;
+            };
+            assert.equal(await funding() ?? null,null);
+            for (const ordinal of [1,2]) {
+                const created = await create('Unrelated account '+ordinal);
+                assert.notEqual(created.value.account.account_id,missingId);
+                assert.match((await refresh(ordinal)).phases,/ledger_first_account_reused/);
+            }
+            const created = await create('Previously missing investment display');
+            assert.equal(created.value.account.account_id,missingId);
+            const recomputed = await refresh(3);
+            assert.match(recomputed.phases,/ledger_first_from_sections_start/);
+            assert.doesNotMatch(recomputed.phases,/ledger_first_account_reused/);
+            assert.equal(String((await funding()).to_account.id),missingId);
+        });
+        await checkCase('damaged-index',async ({create,refresh,erase})=>{
+            erase('%.snapshot.binding_index.snapshot.blocks.%');
+            await create('Index fallback');
+            const recomputed = await refresh(1);
+            assert.match(recomputed.phases,/ledger_first_from_sections_start/);
+            assert.doesNotMatch(recomputed.phases,/ledger_first_account_reused/);
+        });
+        await checkCase('damaged-authority',async ({create,refresh,erase})=>{
+            await create('Authority failure');
+            erase('%.snapshot.sections.cash_transactions.snapshot.blocks.%');
+            const rejected = await refresh(1,'local_state_unreadable');
+            assert.doesNotMatch(rejected.phases,/ledger_first_account_reused/);
+        });
+        await checkCase('lost-access',async ({create,refresh})=>{
+            await create('Forbidden refresh');
+            denied=true;
+            try {
+                const rejected = await refresh(1,'workspace_forbidden');
+                assert.doesNotMatch(rejected.phases,/ledger_first_account_reused/);
+            } finally { denied=false; }
+        });
+        evidence.boundaries = ['two unrelated account creations, then previously missing transfer account',
+            'damaged derived index falls back', 'authority corruption reports local_state_unreadable',
+            '403 rejects before cache reuse'];
+        save();
     }
 } finally {
     proxy.closeAllConnections();
