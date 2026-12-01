@@ -40,6 +40,7 @@ import com.finance.tracker.business.contracts.LedgerCashTransactionFactDto
 import com.finance.tracker.business.contracts.LedgerCategoryFactDto
 import com.finance.tracker.business.contracts.LedgerChangeVersionDto
 import com.finance.tracker.business.contracts.LedgerChangesDto
+import com.finance.tracker.business.contracts.LedgerFactsDto
 import com.finance.tracker.business.contracts.LedgerInvestmentFundingFactDto
 import com.finance.tracker.business.contracts.LedgerSnapshotSection
 import com.finance.tracker.business.contracts.LedgerSnapshotSection.*
@@ -958,12 +959,28 @@ private class NodeSessionStore(
             val next: () -> String? = { if (cursor.hasNext()) cursor.next() else null }
             next
         }
-        val facts = ledger.snapshot.facts
         val preparation = if (proveAccounts && ledger.snapshot.rulesVersion == CASH_RULES_VERSION &&
-            facts.accounts.size <= 256 && facts.accountAliases.size <= 256 && facts.statementAccountMappings.size <= 256) {
-            { Json.encodeToString(CashImportPreparationFacts(facts)) }
+            boundedImportPreparation(ledger.snapshot.facts)) {
+            { Json.encodeToString(CashImportPreparationFacts(ledger.snapshot.facts)) }
         } else null
         database.writeLedgerSnapshot(slot, meta, cursorFactory, accounts?.let { it::text }, preparation)
+    }
+
+    private fun boundedImportPreparation(facts: LedgerFactsDto): Boolean {
+        val accounts = facts.accounts
+        val aliases = facts.accountAliases
+        val mappings = facts.statementAccountMappings
+        if (accounts.size > 256 || aliases.size > 256 || mappings.size > 256) return false
+        // JSON escaping needs at most six units per original UTF-16 unit.
+        var remaining = 16_384L - 256L * (accounts.size + aliases.size + mappings.size) - 256
+        fun fits(vararg fields: String?): Boolean {
+            for (field in fields) remaining -= 6L * (field?.length ?: 0)
+            return remaining >= 0
+        }
+        return accounts.all { fits(it.id, it.revision, it.type) } &&
+            aliases.all { fits(it.id, it.aliasType, it.aliasValue, it.accountId, it.createdAt, it.updatedAt) } &&
+            mappings.all { fits(it.id, it.sourceType, it.identityKind, it.sourceAccountKey, it.accountId,
+                it.confirmedBy, it.revision, it.createdAt, it.updatedAt) }
     }
 
     override suspend fun forgetWorkspace(session: ClientStoredSession, workspaceId: String) {

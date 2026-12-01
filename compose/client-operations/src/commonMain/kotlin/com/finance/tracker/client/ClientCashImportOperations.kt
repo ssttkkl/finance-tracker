@@ -902,7 +902,7 @@ class ClientCashImportOperations(
                 batch = batch(ledger, batch.id)
                 val rejected = attempt.copy(baseRejected = true)
                 if (batch.submission != rejected) return null
-                if (ledger.scope.offline) throw reason
+                if (ledger.offline) throw reason
                 val before = cashWriteSetJson.decodeFromString<CashWriteSetRequestDto>(attempt.request).baseLedgerSeq
                 val snapshot = ledger.ledger.snapshot
                 val nextAttempt = nextAttempt(batch.attempt)
@@ -1016,7 +1016,7 @@ class ClientCashImportOperations(
                 else AppendCapture.Fused(file.name, captured.pieces, captured.preparation)
         }
         return routeCashImportFile(file, true, AppendCapture::Original, remote = { format ->
-            if (ledger.offline) throw ClientOperationFailure("online_required")
+            if (ledger.scope.offline) throw ClientOperationFailure("online_required")
             try {
                 if (prepareRows && format == CashStatementFormat.XLS && remoteParser is SessionCashStatementParser)
                     remoteParser.session.parseStatement(ledger.scope, format, file, ::consumed) { error("statement_xls_expected") }

@@ -2,14 +2,21 @@ package com.finance.tracker.business.domain
 
 import com.finance.tracker.business.contracts.*
 
+@kotlinx.serialization.Serializable
+class CashImportPreparationAccount(val id: String, val revision: String, val active: Boolean, val type: String)
+
 /** Account preselection only: publishing a mapping still requires the actual used choices. */
 @kotlinx.serialization.Serializable
 class CashImportPreparationFacts(
-    val accounts: List<LedgerAccountFactDto>,
+    val accounts: List<CashImportPreparationAccount>,
     val accountAliases: List<LedgerAccountAliasFactDto>,
     val statementAccountMappings: List<LedgerStatementMappingFactDto>,
 ) {
-    constructor(facts: LedgerFactsDto) : this(facts.accounts, facts.accountAliases, facts.statementAccountMappings)
+    constructor(facts: LedgerFactsDto) : this(
+        facts.accounts.map { CashImportPreparationAccount(it.id, it.revision, it.active, it.type) },
+        facts.accountAliases,
+        facts.statementAccountMappings,
+    )
 }
 
 fun suggestLocalCashFundingAccounts(groups: List<CashFundingGroup>, source: LedgerSnapshotDto): Map<String, CashFundingSuggestion> =

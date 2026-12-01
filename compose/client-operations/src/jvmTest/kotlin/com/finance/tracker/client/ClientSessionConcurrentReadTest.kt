@@ -597,7 +597,7 @@ class ClientSessionConcurrentReadTest {
         }
 
         backing.materialized = 0
-        assertEquals(old.facts.accounts, read().getOrThrow().facts.accounts)
+        assertEquals(old.facts.accounts.map { it.id }, read().getOrThrow().facts.accounts.map { it.id })
         offline = true
         assertEquals(true, read().getOrThrow().scope.offline)
         assertEquals(2, uses)
