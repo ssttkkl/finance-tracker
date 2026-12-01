@@ -254,6 +254,25 @@ HTTP 两层观察 254／257 请求，194 个隔离窗口匹配，无观察错误
 
 同次正式最大工件 15436844902，ZIP SHA-256 `d5a7a7a0bedf481426f6079f236e13bc0ced10091c73c08e29cc1c5f67bf4292`，两层使用相同安装包 SHA-256 `0b08dd034c2d4ca9bf3ba3e6aa06e32441daf5cbcea661b5dd69bcb6ab5e93d5`。 [完整 19 文件及 HTTP 原件](https://github.com/ssttkkl/finance-tracker/actions/runs/46541837022/artifacts/15436844902)
 
+#### 集成包的固定普通门禁
+
+诊断工作流 `8f7d961935684360006cccff942a5896b219380d` 在两个 Ubuntu 26.04 x64 runner 用同一净产品 `da446cbc913aaac2fc02a266234ded81ea2c657f`、Node 26.13.1、Temurin 21.0.13.1+2、PostgreSQL 18.6 运行原 ordinary 两臂。与 `74906e29` 对照的场景、预算、工作进程和每项 5 次预热／30 次采样一致。原 3,000 笔、50 账户夹具的事实 SHA-256 `679c0bf3ad65ec6a8e1a3b6c3486371871f47017f4f0e97e56ef618e5a49fa97` 相同。该组合补验 `46542047403` 的旧共享 72 项及 `46541837022` 的旧安装 CLI 6 项，也覆盖 `46547276462` 同机 38 项涉及的账户和现金命令。普通首屏账本没有已接受关联的重负载，首次换版及文档解析仍由最大门禁核验。此次未使用待定的增量 HTTP 档。
+
+独立复算 2,520 条共享事件及 210 条安装 CLI 事件，全部断言成功且有效。共享 69／72 达 p95、20／72 同时达 RSS，52 项超 RSS，其中三项时间同时超限。安装 CLI 6／6 双预算通过，现金列表 314.007 ms／128,786,432 B，汇总 300.648 ms／118,157,312 B。与旧正式共享 72 项相比，唯一预算状态变化是 `account.balances` 从红转绿，本轮 79.316 ms／132,464,640 B，距 RSS 门限 1,753,088 B。对 `0e75627a` 的 38 项子集也仅此一项翻转。两轮使用不同 runner，不能归因于单项改动。 [共享原件](https://github.com/ssttkkl/finance-tracker/actions/runs/46591604458/artifacts/15460983107) [安装 CLI 原件](https://github.com/ssttkkl/finance-tracker/actions/runs/46591604458/artifacts/15459667550)
+
+| 共享场景 | p95 ms | 首个正式窗起点 B | 全部正式窗峰 B |
+|---|---:|---:|---:|
+| account.directory | 49.054 | 202,670,080 | 203,907,072 |
+| cash.add | 95.246 | 448,192,512 | 490,450,944 |
+| cash.transfer | 97.746 | 473,362,432 | 490,651,648 |
+| cash.pending | 265.427 | 490,168,320 | 492,335,104 |
+| cash.resume | 524.313 | 502,886,400 | 527,560,704 |
+| import.map-accounts | 4,405.251 | 996,941,824 | 1,179,508,736 |
+| import.review | 4,340.496 | 1,246,633,984 | 1,864,851,456 |
+| import.rebase | 4,314.105 | 2,082,398,208 | 2,290,774,016 |
+
+表中八项每个正式窗起点已超过对应 RSS 预算。账户目录仍是首个实际超线的操作。三条耗时超限分别是映射 1 秒、核对 3 秒、重新核对 3 秒。共享 ZIP SHA-256 `600d1f20d28b480065513c5ef5ac185fe931b989b3e6458558819e5b12cbe2cf`，CLI ZIP SHA-256 `5dae0ca175499333d7e3e3e596510df8773b0f9729a68b1e09299ccc170f2816`。五机门禁无新增结果。
+
 #### 集成包的固定最大门禁与刷新见证
 
 同仓诊断工作流 `1977f6fef00bb18dfe87f1f8ee1e8c84ccbc51fa` checkout `da26146cf24dc410023c19eeb65900a180da05a2`。该提交和 `40eaefbde` 只差本任务文档，`compose` 树均为 `720f354b53d40c1c042a606bab56a748e0eb0651`。Ubuntu 26.04 x64／Xeon 6975P-C 四核、Node 26.13.1、Temurin 21.0.13.1+2、PostgreSQL 18.6，原 `run-gate.mjs maximum` 无附加探针。安装 npm SHA-256 `e6d442beef5dd1da2cdbbceeb0069e94a4363b7caa62638f181ba08b9a648a6e`。最大 12 项及 HTTP 预算与 `74906e29` 逐项相同，预算总文件 SHA-256 `7cc6fe760f2ff9ca739adfe9ec797ab6b98b828b46258d578de78115e7d6f51d` 的差异是普通入口清单。19 文件夹具字段与 `46541837022` 原件完全一致，源 SHA-256 `3041824a49c7ff0a643e6a3123f3d09dca51de8e8efd7c22f2245e6e48f79a61`。作业终态失败，ZIP SHA-256 `8a71741ccdde12a32ac9a74368dd248f97b8189991b8ddd9e20a8cadbbf78811`。 [集成复验原件](https://github.com/ssttkkl/finance-tracker/actions/runs/46588685935/artifacts/15458209175)
