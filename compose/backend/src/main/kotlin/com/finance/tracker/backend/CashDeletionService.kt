@@ -79,7 +79,7 @@ class CashDeletionService(private val database: Database, private val now: () ->
                 CashBalanceService(context).applyChanges(previous.map { it to null }); afterStage("balance")
             }
             if (selected.members.size == 1 && selected.groups == 0)
-                database.captureLedgerChanges(context.connection, context.workspace, ::removeEntries)
+                database.captureLedgerChanges(context.connection, context.workspace, operation = ::removeEntries)
             else removeEntries()
             val version = context.sql.select(WORKSPACES.LEDGER_SEQ).from(WORKSPACES)
                 .where(WORKSPACES.ID.eq(context.workspace)).fetchSingle(WORKSPACES.LEDGER_SEQ)!!
