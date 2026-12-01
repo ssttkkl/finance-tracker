@@ -130,6 +130,98 @@ class CashImportRecoveryEntryParityTest {
     }
 
     @Test
+    fun authenticatedPreparationFactsServeEachFileEditWithTheSameResultAsTheFullLedger() = runBlocking {
+        val snapshot = Json.decodeFromString<LedgerSnapshotDto>(resource("cash-operation-snapshot.json").decodeToString())
+        val workspace = WorkspaceDto(snapshot.workspaceId, "Synthetic", Role.EDITOR)
+        val binding = ClientStoredSession("test-token", SessionDto(UserDto("synthetic@example.test"), workspace.id, listOf(workspace)))
+        val backing = MemoryStore(binding)
+        var proofEnabled = false
+        var proofsUsed = 0
+        val store = object : ClientSessionStore by backing, ClientImportPreparationSnapshotStore {
+            override fun authenticatedImportPreparation(binding: ClientStoredSession, workspace: String):
+                Pair<ClientLedgerCacheVersion, () -> CashImportPreparationFacts>? {
+                if (!proofEnabled) return null
+                assertEquals(snapshot.workspaceId, workspace)
+                return ClientLedgerCacheVersion(checkNotNull(backing.state.generation), snapshot.ledgerSeq) to {
+                    proofsUsed++
+                    CashImportPreparationFacts(snapshot.facts)
+                }
+            }
+        }
+        val reads = mutableListOf<String>()
+        val transport = ClientHttp { request ->
+            val path = request.path.substringBefore('?')
+            reads += path
+            when (path) {
+                "/api/v1/auth/session" -> ClientHttpResponse(200, Json.encodeToString(binding.session))
+                "/api/v1/ledger/version" -> ClientHttpResponse(200, """{"ledger_seq":"${snapshot.ledgerSeq}"}""")
+                "/api/v1/ledger/snapshot" -> ClientHttpResponse(200, Json.encodeToString(snapshot))
+                else -> error("Unexpected API call")
+            }
+        }
+        val client = ClientSessionOperations(transport, store, { it }, { "2026-11-26T01:00:00Z" })
+        val calendar = CashLedgerCalendar({ it == "UTC" }, { _, _ -> 0 }, { _, _ -> error("No dates requested") })
+        var ids = 0
+        val operations = ClientCashImportOperations(client, backing, calendar, { "file-edit-${++ids}" })
+        fun file(ref: String, name: String = "$ref.csv") = CashImportFileSource(ref, name) {
+            CashImportFileInput(ref, name, null, resource("alipay-01.csv"), source = "alipay")
+        }
+        val original = operations.prepare(workspace.id, listOf(file("first")))
+        val previousBatch = backing.batch
+        val previousFiles = backing.files.toMap()
+        val previousIds = ids
+
+        suspend fun edit(imports: ClientCashImportOperations = operations): List<PreparedCashImport> {
+            val added = imports.addFiles(workspace.id, original.batchId, original.revision, listOf(file("second")))
+            val replaced = imports.replaceFile(workspace.id, original.batchId, added.revision, file("second", "updated.csv"))
+            val removed = imports.removeFile(workspace.id, original.batchId, replaced.revision, "first")
+            assertEquals(listOf("first.csv", "second.csv"), added.files.map { it.name })
+            assertEquals(listOf("first.csv", "updated.csv"), replaced.files.map { it.name })
+            assertEquals(listOf("updated.csv"), removed.files.map { it.name })
+            return listOf(added, replaced, removed)
+        }
+
+        fun resetBatch() {
+            backing.batch = previousBatch
+            backing.files.clear()
+            backing.files.putAll(previousFiles)
+            ids = previousIds
+        }
+
+        val full = edit()
+        resetBatch()
+        val readsBefore = backing.ledgerStateReads
+        proofEnabled = true
+        assertEquals(full, edit())
+        assertEquals(3, proofsUsed)
+        assertEquals(readsBefore, backing.ledgerStateReads)
+        assertEquals(1, reads.count { it == "/api/v1/ledger/snapshot" })
+
+        resetBatch()
+        val custom = ClientCashImportOperations(client, backing, calendar, { "file-edit-${++ids}" },
+            remoteParser = ClientStatementParser { _, _, _ -> error("Only CSV fixtures") })
+        assertEquals(full, edit(custom))
+        assertEquals(3, proofsUsed)
+        assertTrue(backing.ledgerStateReads > readsBefore)
+
+        resetBatch()
+        val interruptingStore = object : ClientCashImportStore by backing {
+            override suspend fun checkpoint() {
+                backing.checkpoint()
+                backing.binding = ClientStoredSession("different-session", binding.session)
+            }
+        }
+        val interrupted = ClientCashImportOperations(client, interruptingStore, calendar, { "file-edit-${++ids}" })
+        val failure = assertFailsWith<ClientOperationFailure> {
+            interrupted.addFiles(workspace.id, original.batchId, original.revision, listOf(file("second"), file("third")))
+        }
+        assertEquals("session_changed", failure.code)
+        assertEquals(original.revision + 1, backing.batch?.revision)
+        assertEquals(listOf("first", "second"), backing.batch?.files?.map { it.ref })
+        assertEquals(2, backing.files.size)
+    }
+
+    @Test
     fun aLaterUnreadableCaptureTakesPrecedenceOverInvalidFundingInAnEarlierFile() = runBlocking {
         val snapshot = Json.decodeFromString<LedgerSnapshotDto>(resource("cash-operation-snapshot.json").decodeToString())
         val workspace = WorkspaceDto(snapshot.workspaceId, "Synthetic", Role.EDITOR)

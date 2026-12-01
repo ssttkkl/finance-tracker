@@ -244,21 +244,24 @@ class ClientCashImportOperations(
 
     suspend fun prepare(workspaceId: String?, files: List<CashImportFileSource>): PreparedCashImport {
         validateFiles(files)
-        val ledger = if (remoteParser is SessionCashStatementParser) session.importPreparationLedger(workspaceId)
-            else ClientImportPreparationLedger(session.ledger(workspaceId), customParser = true)
+        val ledger = preparationLedger(workspaceId)
         val batch = ClientCashImportBatch(nextId(), 1, emptyList())
         save(ledger.scope, null, batch)
         return appendFiles(ledger, batch, files)
     }
 
+    private suspend fun preparationLedger(workspaceId: String?): ClientImportPreparationLedger =
+        if (remoteParser is SessionCashStatementParser) session.importPreparationLedger(workspaceId)
+        else ClientImportPreparationLedger(session.ledger(workspaceId), customParser = true)
+
     suspend fun addFiles(workspaceId: String?, batchId: String, revision: Long, files: List<CashImportFileSource>): PreparedCashImport {
         validateFiles(files)
-        val ledger = session.ledger(workspaceId)
-        val batch = batch(ledger, batchId)
+        val ledger = preparationLedger(workspaceId)
+        val batch = batch(ledger.scope.binding, ledger.scope.id, batchId)
         requireEditable(batch, revision)
         if (batch.files.size + files.size > 20 || files.any { file -> batch.files.any { it.ref == file.ref } })
             throw ClientOperationFailure("import_payload_invalid")
-        return appendFiles(ClientImportPreparationLedger(ledger, remoteParser !is SessionCashStatementParser), batch, files)
+        return appendFiles(ledger, batch, files)
     }
 
     private fun validateFiles(files: List<CashImportFileSource>) {
@@ -315,28 +318,28 @@ class ClientCashImportOperations(
     }
 
     suspend fun replaceFile(workspaceId: String?, batchId: String, revision: Long, source: CashImportFileSource): PreparedCashImport {
-        val ledger = session.ledger(workspaceId)
-        val batch = batch(ledger, batchId)
+        val ledger = preparationLedger(workspaceId)
+        val batch = batch(ledger.scope.binding, ledger.scope.id, batchId)
         requireEditable(batch, revision)
         val old = batch.files.singleOrNull { it.ref == source.ref } ?: throw ClientOperationFailure("file_not_found", 404)
-        val capture = capture(ClientImportPreparationLedger(ledger, remoteParser !is SessionCashStatementParser), source.read().also { check(it.ref == old.ref) }, prepareRows = false)
+        val capture = capture(ledger, source.read().also { check(it.ref == old.ref) }, prepareRows = false)
         val file = capturePayload((capture as AppendCapture.Original).value)
         val selection = changeCashImportFiles(batch.files, old.ref, CashImportFileEdit.REPLACE,
             ClientCashImportFileRef(old.ref, file.storageId), ClientCashImportFileRef::ref)
         val next = invalidateFileReview(batch, selection.selected, old.ref)
-        save(ledger, batch, next, file, listOf(old.storageId))
+        save(ledger.scope, batch, next, file, listOf(old.storageId))
         return prepared(ledger, next)
     }
 
     suspend fun removeFile(workspaceId: String?, batchId: String, revision: Long, fileRef: String): PreparedCashImport {
-        val ledger = session.ledger(workspaceId)
-        val batch = batch(ledger, batchId)
+        val ledger = preparationLedger(workspaceId)
+        val batch = batch(ledger.scope.binding, ledger.scope.id, batchId)
         requireEditable(batch, revision)
         val selection = try { changeCashImportFiles(batch.files, fileRef, CashImportFileEdit.REMOVE, fileRef = ClientCashImportFileRef::ref) }
         catch (failure: CashImportPlanError) { throw ClientOperationFailure(failure.code, 404, failure) }
         val old = checkNotNull(selection.previous)
         val next = invalidateFileReview(batch, selection.selected, old.ref)
-        save(ledger, batch, next, removedFileIds = listOf(old.storageId))
+        save(ledger.scope, batch, next, removedFileIds = listOf(old.storageId))
         return prepared(ledger, next)
     }
 
