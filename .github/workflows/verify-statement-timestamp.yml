@@ -1,0 +1,98 @@
+name: Compare canonical local statement timestamp captures
+on:
+  push:
+    branches: [perf/verify-0e75627a-cash-writes]
+    paths: ['.github/workflows/verify-statement-timestamp.yml']
+permissions:
+  contents: read
+jobs:
+  timestamp:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_TEST_POSTGRES_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/ft_timestamp_test
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build both product packages and run the timestamp contract
+        run: |
+          evidence="$RUNNER_TEMP/timestamp"
+          frontier="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/edit-frontier"
+          diagnostic="$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/statement-timestamp"
+          mkdir -p "$evidence"
+          { uname -sm; node --version; java -version 2>&1; lscpu; } > "$evidence/runtime.txt"
+          git worktree add --detach "$RUNNER_TEMP/timestamp-old" c8813eb7f895e0ce40876bb2b1fedc3b2cb751b1
+          git worktree add --detach "$RUNNER_TEMP/timestamp-new" af1c7416605185da69093e32b3a99a10cd8a9c12
+          for arm in old new; do
+            tree="$RUNNER_TEMP/timestamp-$arm"
+            git -C "$tree" rev-parse HEAD HEAD:compose > "$evidence/$arm-product.txt"
+            (
+              cd "$tree/compose"
+              ./gradlew --no-configuration-cache :business-domain:jvmTest --tests '*StatementSourceTimestampTest'
+              if [ "$arm" = old ]; then
+                ./gradlew --no-configuration-cache :backend:installDist :cli:stageNpm
+              else
+                ./gradlew --no-configuration-cache :cli:stageNpm
+              fi
+            ) > "$evidence/$arm-build.log" 2>&1
+            npmroot="$tree/compose/cli/build/npm"
+            mkdir -p "$RUNNER_TEMP/tar-$arm"
+            (cd "$npmroot" && npm pack --json --pack-destination "$RUNNER_TEMP/tar-$arm") > "$evidence/$arm-npm.json"
+            sha256sum "$RUNNER_TEMP/tar-$arm/"*.tgz > "$evidence/$arm-npm.sha256"
+            python3 "$frontier/instrument.py" "$tree"
+            cp "$frontier/probe.mjs" "$tree/timestamp-probe.mjs"
+            python3 "$diagnostic/setup.py" "$tree" "$tree/timestamp-probe.mjs"
+            (cd "$tree/compose" && ./gradlew --no-configuration-cache :client-operations-perf:stageBenchmark && ./gradlew --stop) >> "$evidence/$arm-build.log" 2>&1
+            bench="$tree/compose/client-operations/perf/build/benchmark"
+            cp "$tree/timestamp-probe.mjs" "$bench/edit-frontier-probe.mjs"
+            printf "\nimport './edit-frontier-probe.mjs';\n" >> "$bench/operations-benchmarks.mjs"
+            printf "\nexport { normalizeStatementTimestamp as diagnosticStatementTimestamp };\n" >> "$bench/FinanceTracker-business-domain.mjs"
+            for file in "$bench"/*.mjs; do node --check "$file"; done
+            (cd "$bench" && sha256sum *.mjs) > "$evidence/$arm-benchmark.sha256"
+          done
+          node "$diagnostic/gold.mjs" "$RUNNER_TEMP/timestamp-old/compose/client-operations/perf/build/benchmark" "$RUNNER_TEMP/timestamp-new/compose/client-operations/perf/build/benchmark" > "$evidence/gold.json"
+      - name: Measure four warm workers in original import scenario order
+        run: |
+          admin="${FT_TEST_POSTGRES_URL%/*}/postgres"
+          if ! command -v psql >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y postgresql-client; fi
+          test "$(psql "$admin" -XqAtc 'SHOW server_version_num')" = 180006
+          psql "$admin" -Xq -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ft_timestamp_test'
+          export FT_PERF_SELECT=import.batches,import.prepare,import.add-file,import.replace-file,import.remove-file
+          export FT_EDIT_FRONTIER=1
+          export FT_PERF_ARTIFACTS="$RUNNER_TEMP/timestamp"
+          export FT_EDIT_TRACE="$FT_PERF_ARTIFACTS/phase-scalars.jsonl"
+          export FT_TIMESTAMP_ALTERNATE="$RUNNER_TEMP/timestamp-new/compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs"
+          cd "$RUNNER_TEMP/timestamp-old"
+          node compose/client-operations/perf/build/benchmark/operations-benchmarks.mjs > "$FT_PERF_ARTIFACTS/driver.log" 2>&1
+          python3 "$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/edit-frontier/check.py" "$FT_PERF_ARTIFACTS" > "$FT_PERF_ARTIFACTS/summary.json"
+          python3 "$GITHUB_WORKSPACE/compose/client-operations/perf/diagnosis/statement-timestamp/report.py" "$FT_PERF_ARTIFACTS" > "$FT_PERF_ARTIFACTS/cpu-summary.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: statement-timestamp-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/timestamp
+          if-no-files-found: error
+          retention-days: 30
