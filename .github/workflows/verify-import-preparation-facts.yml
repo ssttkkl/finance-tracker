@@ -1,0 +1,93 @@
+
+name: Verify the validated import preparation facts
+on:
+  push:
+    branches: [perf/verify-0e75627a-cash-writes]
+    paths: ['.github/workflows/verify-import-preparation-facts.yml']
+permissions:
+  contents: read
+jobs:
+  preparation-facts:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:18.6
+        env:
+          POSTGRES_USER: ft_performance
+          POSTGRES_PASSWORD: disposable_ci_password
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ft_performance"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FT_PERF_PG_ADMIN_URL: postgresql://ft_performance:disposable_ci_password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Validate the candidate and installed package
+        run: |
+          evidence="$RUNNER_TEMP/preparation-facts"
+          base="$RUNNER_TEMP/preparation-base"
+          candidate="$RUNNER_TEMP/preparation-candidate"
+          mkdir -p "$evidence/"{npm,installed}
+          git worktree add --detach "$base" a59a74e5b31b5f74212a3fe5bfeb88dd81053e76
+          git worktree add --detach "$candidate" 131b0ad4f3e2b53fa56e273f6855e4ea8f1fb8fe
+          { uname -sm; node --version; java -version 2>&1; lscpu; } > "$evidence/runtime.txt"
+          git -C "$base" rev-parse HEAD > "$evidence/base.txt"
+          git -C "$candidate" rev-parse HEAD > "$evidence/candidate.txt"
+          (cd "$candidate/compose" &&
+           ./gradlew --no-configuration-cache :business-domain:jvmTest --tests '*CashFundingSuggestionRulesTest' :client-operations:jvmTest --tests '*ClientSessionConcurrentReadTest' --tests '*CashImportRecoveryEntryParityTest' :cli:stageNpm :client-operations:dumpPerformanceAbi :backend:installDist :client-operations-perf:stageBenchmark) > "$evidence/candidate-build.log" 2>&1
+          node --test "$candidate"/compose/cli/test/{chunked-ledger,storage}.test.cjs > "$evidence/node-tests.log" 2>&1
+          npm pack --json --pack-destination "$evidence/npm" "$candidate/compose/cli/build/npm" > "$evidence/npm.json"
+          sha256sum "$evidence/npm/"*.tgz > "$evidence/npm.sha256"
+          (cd "$evidence/installed" && npm install --engine-strict --ignore-scripts --no-audit --no-fund "$evidence/npm/"*.tgz && node_modules/.bin/ft --help) > "$evidence/installed.log" 2>&1
+          (cd "$base/compose" && ./gradlew --no-configuration-cache :backend:installDist :client-operations-perf:stageBenchmark && ./gradlew --stop) > "$evidence/base-build.log" 2>&1
+      - name: Measure original batches setup in baseline candidate candidate baseline order
+        run: |
+          evidence="$RUNNER_TEMP/preparation-facts"
+          if ! command -v psql >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y postgresql-client; fi
+          test "$(psql "$FT_PERF_PG_ADMIN_URL" -XqAtc 'SHOW server_version_num')" = 180006
+          for arm in base1 candidate1 candidate2 base2; do
+            tree="$RUNNER_TEMP/preparation-${arm%[12]}"
+            db="ft_preparation_${arm}_test"
+            psql "$FT_PERF_PG_ADMIN_URL" -Xq -v ON_ERROR_STOP=1 -c "CREATE DATAa59a74e5b31b5f74212a3fe5bfeb88dd81053e76 $db"
+            export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/$db"
+            export FT_PERF_SELECT=import.batches
+            export FT_PERF_ARTIFACTS="$evidence/$arm"
+            export FT_PERF_EVENTS="$FT_PERF_ARTIFACTS/measurements.jsonl"
+            mkdir -p "$FT_PERF_ARTIFACTS"
+            bench="$tree/compose/client-operations/perf/build/benchmark"
+            (cd "$bench" && sha256sum *.mjs) > "$FT_PERF_ARTIFACTS/modules.sha256"
+            (cd "$tree" && node "$bench/operations-benchmarks.mjs") > "$FT_PERF_ARTIFACTS/driver.log" 2>&1
+            jq -s -e 'length==35 and all(.[];.asserted and .id=="import.batches") and ([.[]|select(.warmup)]|length)==5' "$FT_PERF_EVENTS"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: import-preparation-facts-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/preparation-facts/*.log
+            ${{ runner.temp }}/preparation-facts/*.txt
+            ${{ runner.temp }}/preparation-facts/*.json
+            ${{ runner.temp }}/preparation-facts/*.sha256
+            ${{ runner.temp }}/preparation-facts/*/driver.log
+            ${{ runner.temp }}/preparation-facts/*/measurements.jsonl
+            ${{ runner.temp }}/preparation-facts/*/modules.sha256
+            ${{ runner.temp }}/preparation-facts/*/ordinary-shared-fixture.json
+            ${{ runner.temp }}/preparation-facts/*/regular-client-processes.jsonl
+          if-no-files-found: error
+          retention-days: 30
