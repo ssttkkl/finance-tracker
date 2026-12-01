@@ -51,6 +51,29 @@ function scenarioLane(id) {
     throw new Error('missing installed CLI lane for ' + id);
 }
 const [mode, ...requested] = process.argv.slice(2);
+const resetLanes = new Set(['cash-writes', 'categories', 'import-confirmation', 'import-accounts']);
+const allIds = catalog.map(scenario => scenario.id);
+function validateIds(ids) {
+    assert.ok(Array.isArray(ids) && ids.length > 0, 'expected a nonempty list of scenario IDs');
+    assert.equal(new Set(ids).size, ids.length, 'duplicate installed CLI scenario');
+    for (const id of ids) assert.ok(allIds.includes(id) && installedReads.has(id), 'unknown installed CLI scenario: ' + id);
+}
+if (mode === '--plan' && requested.length <= 1) {
+    const ids = requested.length ? JSON.parse(readFileSync(requested[0], 'utf8')) : allIds;
+    validateIds(ids);
+    const include = lanes.flatMap(lane => {
+        const selected = ids.filter(id => scenarioLane(id) === lane);
+        const size = resetLanes.has(lane) ? 2 : Math.max(1, selected.length);
+        const parts = [];
+        for (let start = 0; start < selected.length; start += size) {
+            parts.push({ lane, part: parts.length + 1, cases: JSON.stringify(selected.slice(start, start + size)) });
+        }
+        return parts;
+    });
+    assert.deepEqual(include.flatMap(part => JSON.parse(part.cases)).sort(), [...ids].sort());
+    console.log(JSON.stringify({ include }));
+    process.exit(0);
+}
 if (mode === '--list-lanes' && requested.length === 0) {
     const used = new Set(catalog.map(scenario => scenarioLane(scenario.id)));
     assert.deepEqual([...used].sort(), [...lanes].sort());
@@ -59,11 +82,18 @@ if (mode === '--list-lanes' && requested.length === 0) {
 }
 assert.ok((mode === undefined || mode === '--validate') && requested.length === 0 ||
     (mode === '--diagnostic' && requested.length > 0) ||
-    (mode === '--lane' && requested.length === 1 && lanes.includes(requested[0])),
-    'usage: node run-daily-cli.mjs [--validate | --list-lanes | --lane NAME | --diagnostic scenario-id ...]');
+    (mode === '--lane' && requested.length === 1 && lanes.includes(requested[0])) ||
+    (mode === '--shard' && requested.length === 2 && lanes.includes(requested[0])),
+    'usage: node run-daily-cli.mjs [--validate | --list-lanes | --plan [FILE] | --shard NAME IDS | --lane NAME | --diagnostic scenario-id ...]');
 const diagnostic = mode === '--diagnostic';
+const shardIds = mode === '--shard' ? JSON.parse(requested[1]) : undefined;
+if (mode === '--shard') {
+    validateIds(shardIds);
+    assert.ok(shardIds.every(id => scenarioLane(id) === requested[0]), 'scenario outside its logical lane');
+    assert.ok(!resetLanes.has(requested[0]) || shardIds.length <= 2, 'too many reset scenarios in a shard');
+}
 const required = mode === '--lane' ? catalog.filter(scenario => scenarioLane(scenario.id) === requested[0]) : catalog;
-const ids = diagnostic ? requested : required.map(scenario => scenario.id);
+const ids = diagnostic ? requested : shardIds ?? required.map(scenario => scenario.id);
 if (!diagnostic) {
     const catalogIds = new Set(catalog.map(scenario => scenario.id));
     const unknown = [...installedReads.keys()].filter(id => !catalogIds.has(id));
@@ -111,7 +141,9 @@ try {
     }
     const commandOk = child.status === 0;
     const result = diagnostic ? evaluate(catalog.filter(scenario => ids.includes(scenario.id)), events, commandOk)
-        : mode === '--lane' ? evaluate(required, events, commandOk) : scoreDailyCli(ids, events, commandOk);
+        : mode === '--lane' || mode === '--shard'
+            ? evaluate(catalog.filter(scenario => ids.includes(scenario.id)), events, commandOk)
+            : scoreDailyCli(ids, events, commandOk);
     console.log(JSON.stringify({ diagnostic, ...result }, null, 2));
     if (!result.ok) process.exitCode = 1;
 } finally {

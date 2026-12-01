@@ -1020,6 +1020,7 @@ try {
     for (const id of selected) {
         const { args, verify, setup, finish, options, writes, verifyRequests, localOnly, allowNoRequests, cleanup, expectedParseCalls = 0, fixture = null } = scenarios[id];
         for (let sample = 0; sample < warmups + samples; sample++) {
+            let event;
             try {
                 const command = setup ? await setup() : args;
                 const start = log.length;
@@ -1034,12 +1035,12 @@ try {
                 if (id === 'cli.help' || id === 'version' || localOnly) assert.equal(requests.length, 0);
                 else if (!allowNoRequests) assert.ok(requests.length > 0, 'expected a real loopback request');
                 if (finish) await finish(value);
-                const event = sample < warmups ? { id, warmup: true, asserted: true }
+                event = sample < warmups ? { id, warmup: true, asserted: true }
                     : { id, ms, rssBytes, asserted: true, fixture };
-                await appendFile(events, JSON.stringify(event) + '\n');
             } finally {
                 await cleanup?.();
             }
+            await appendFile(events, JSON.stringify(event) + '\n');
         }
         if (reviewEvidence && id.startsWith('cli.import-')) {
             const trace = join(reviewEvidence, `${id}.jsonl`);
