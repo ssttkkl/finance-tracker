@@ -64,7 +64,7 @@ jobs:
           for arm in base1 candidate1 candidate2 base2; do
             tree="$RUNNER_TEMP/preparation-${arm%[12]}"
             db="ft_preparation_${arm}_test"
-            psql "$FT_PERF_PG_ADMIN_URL" -Xq -v ON_ERROR_STOP=1 -c "CREATE DATAa59a74e5b31b5f74212a3fe5bfeb88dd81053e76 $db"
+            psql "$FT_PERF_PG_ADMIN_URL" -Xq -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db"
             export FT_TEST_POSTGRES_URL="${FT_PERF_PG_ADMIN_URL%/*}/$db"
             export FT_PERF_SELECT=import.batches
             export FT_PERF_ARTIFACTS="$evidence/$arm"
