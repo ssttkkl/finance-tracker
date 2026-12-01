@@ -1,7 +1,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, cp, readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -17,7 +17,6 @@ const host = await startRegularHost();
 const { root, master } = host.configuration();
 const runRoot = await mkdtemp(join(tmpdir(), 'ft-file-edit-pair-'));
 const state = join(runRoot, 'seed-state');
-await mkdir(state, { recursive: true });
 const measure = (file, trace) => trace ? ['/usr/bin/time', ['-f', '%M', '-o', trace, file]] : [file, []];
 
 async function run(file, argv, { dir = state, input = '', name } = {}) {
@@ -54,7 +53,11 @@ async function run(file, argv, { dir = state, input = '', name } = {}) {
         child.once('close', resolve);
     }).finally(() => clearInterval(timer));
     const ms = performance.now() - started;
-    assert.equal(status, 0, argv.slice(0, 3).join(' ') + ' ' + stderr.slice(0, 160));
+    if (status !== 0) {
+        let errorCode;
+        try { errorCode = JSON.parse(stdout).error?.code; } catch { /* CLI can also fail before JSON output. */ }
+        throw new Error(argv.slice(0, 3).join(' ') + ' exited ' + status + ' ' + (errorCode || stderr.slice(0, 160)));
+    }
     const result = JSON.parse(stdout);
     if (!metrics) return result;
     const peakRssBytes = Number((await readFile(metrics, 'utf8')).trim()) * 1024;

@@ -63,7 +63,7 @@ jobs:
              npm install --engine-strict --ignore-scripts --no-audit --no-fund ./*.tgz
              node_modules/.bin/ft --help) > "$evidence/$arm-install.log" 2>&1
           done
-      - name: Measure each installed edit command from the same authenticated seed
+      - name: Measure each installed edit from the same private authenticated seed
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/edit-pair-results"
