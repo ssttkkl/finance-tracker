@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import { DatabaseSync } from 'node:sqlite';
@@ -299,7 +299,7 @@ try {
                 const refresh = (step,error) => {
                     const trace = join(process.cwd(), label+'-'+step+'.jsonl');
                     return ft(cli,state,[...defaultArgs,'--workspace',workspace],undefined,trace,error)
-                        .then(result => ({result, phases:readFileSync(trace,'utf8')}));
+                        .then(result => ({result, phases:existsSync(trace) ? readFileSync(trace,'utf8') : ''}));
                 };
                 const erase = slot => {
                     const db = new DatabaseSync(join(state,'client.sqlite'));

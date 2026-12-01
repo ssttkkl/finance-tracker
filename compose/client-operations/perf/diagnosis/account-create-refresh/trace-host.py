@@ -46,3 +46,12 @@ replacement = """            clearPrefix(blocksPrefix(slot));
     }"""
 text = text.replace(start, replacement)
 path.write_text(text)
+
+host = path.with_name("host.mjs")
+text = host.read_text()
+start = """    appendFileSync(destination, JSON.stringify({ phase, timeMs, rss, heapUsed, external, arrayBuffers, count, physicalReadBytes }) + '\\n');"""
+replacement = """    const status = process.platform === 'linux' ? readFileSync('/proc/self/status', 'utf8') : '';
+    const peakRss = 1024 * Number(/^VmHWM:[ \\t]+(\\d+) kB$/m.exec(status)?.[1] ?? NaN);
+    appendFileSync(destination, JSON.stringify({ phase, timeMs, rss, peakRss, heapUsed, external, arrayBuffers, count, physicalReadBytes }) + '\\n');"""
+assert text.count(start) == 1
+host.write_text(text.replace(start, replacement))
