@@ -343,6 +343,37 @@ class LocalCashLedgerQueryTest {
         assertTrue(q.page(input(mapOf("account_id" to "30", "hide_zero_amount" to "False"))).items.isEmpty())
     }
 
+    @Test fun cachedDefaultPageRebuildsWhenAnInvestmentTransferAccountBecomesAvailable() {
+        val base = snapshot()
+        val source = base.facts.cashTransactions.first().copy(recordType = "transfer_out", recordSubtype = "ordinary_transfer")
+        val event = LedgerFundingEventFactDto("30", "USD", null, "2.340000000000000001")
+        val link = LedgerInvestmentFundingFactDto("3", "11", "4", "cash_to_investment", "accepted", "fixture", JsonObject(emptyMap()),
+            "active", "system", source.createdAt, "user", source.createdAt, "", event)
+        val facts = base.facts.copy(
+            cashTransactions = base.facts.cashTransactions.map { if (it.id == "1") source else it },
+            cashTransactionComponents = listOf(LedgerCashComponentFactDto("11", "1", "10", source.amount, "CNY", "0", "", "", JsonObject(emptyMap()), source.createdAt)),
+            cashInvestmentFundingRelations = listOf(link))
+        val filters = input(mapOf("hide_zero_amount" to "False"))
+        val month: (Instant, String) -> String = { instant, _ -> cashLedgerMonthAtOffset(instant, 0) }
+        val before = base.copy(facts = facts)
+        val cached = LocalCashLedgerQuery.cacheDefaultFirstPage(before, month, filters) { _, _ -> }
+        assertNull(cached.page.items.single { it.transactionId == "1" }.transfer)
+        assertNull(cached.afterAccountCreation("30", 9007199254740994L))
+        val next = assertNotNull(cached.afterAccountCreation("40", 9007199254740994L))
+        val third = assertNotNull(next.afterAccountCreation("50", 9007199254740995L))
+        assertNull(third.afterAccountCreation("30", 9007199254740996L))
+        val investment = LedgerAccountFactDto("30", "Investment", "security", true, JsonArray(emptyList()), "1")
+        val unrelated = investment.copy(id = "40", name = "Unrelated")
+        val newFacts = facts.copy(accounts = facts.accounts + unrelated)
+        val expected = query(before.copy(ledgerSeq = "9007199254740994", facts = newFacts))
+        for (limit in listOf(1, 2, 20, 50)) {
+            assertEquals(expected.page(filters, limit = limit), next.firstPage(before.workspaceId, filters, limit))
+        }
+        val restored = query(before.copy(ledgerSeq = "9007199254740996",
+            facts = newFacts.copy(accounts = newFacts.accounts + investment))).page(filters)
+        assertEquals(30L, restored.items.single { it.transactionId == "1" }.transfer?.toAccount?.id)
+    }
+
     @Test fun currentMembersUseEachOriginalRevisionAndConfirmationState() {
         val base = snapshot()
         val source = base.facts.cashTransactions.first()

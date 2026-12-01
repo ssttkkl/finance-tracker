@@ -20,7 +20,17 @@ class LocalCashLedgerQueryInput internal constructor(filters: Map<String, String
 data class CachedCashFirstPage(
     val page: CashPageDto,
     val positions: List<String>,
+    val missingAccountIds: Set<String>? = null,
 ) {
+    fun afterAccountCreation(accountId: String, version: Long): CachedCashFirstPage? {
+        val missing = missingAccountIds ?: return null
+        if (missing.size > MAX_CACHED_ACCOUNT_MISSES || accountId in missing ||
+            version <= 0 || page.projectionVersion != version - 1 ||
+            page.items.any { it.projectionVersion != page.projectionVersion }) return null
+        return copy(page = page.copy(projectionVersion = version,
+            items = page.items.map { it.copy(projectionVersion = version) }))
+    }
+
     fun firstPage(workspace: String, input: LocalCashLedgerQueryInput, limit: Int): CashPageDto {
         val count = checkNotNull(page.totalCount)
         check(count >= 0 && positions.size == minOf(count, page.pageSize) && page.items.size == positions.size)
@@ -40,19 +50,22 @@ data class CachedCashFirstPage(
     }
 }
 
+private const val MAX_CACHED_ACCOUNT_MISSES = 128
+
 /** One committed snapshot; filtering, counts and pagination cannot observe different captures. */
 class LocalCashLedgerQuery private constructor(
     facts: CashLedgerReadFacts,
     private val monthAt: (Instant, String) -> String,
     private val sample: (String, Int?) -> Unit,
     detailSnapshot: LedgerSnapshotDto?,
+    missingAccount: ((String) -> Unit)? = null,
 ) {
     constructor(snapshot: LedgerSnapshotDto, monthAt: (Instant, String) -> String, sample: (String, Int?) -> Unit) :
         this(snapshot.cashLedgerReadFacts(), monthAt, sample, snapshot)
     constructor(snapshot: LedgerSnapshotDto, monthAt: (Instant, String) -> String) : this(snapshot, monthAt, { _, _ -> })
     private val workspace = facts.workspaceId
     private val version = facts.ledgerSeq.toLong()
-    private val renderer = LocalCashProjectionViews(facts, sample).also { sample("ledger_graph_ready", null) }
+    private val renderer = LocalCashProjectionViews(facts, sample, missingAccount).also { sample("ledger_graph_ready", null) }
     private val details by lazy { LocalCashEntryRead(checkNotNull(detailSnapshot), renderer) }
     private val records by lazy { LocalCashRecordRead(checkNotNull(detailSnapshot), renderer) }
     private val projectionByTransactionId by lazy {
@@ -195,6 +208,22 @@ class LocalCashLedgerQuery private constructor(
         fun cacheFirstPage(facts: CashLedgerReadFacts, monthAt: (Instant, String) -> String,
             input: LocalCashLedgerQueryInput, sample: (String, Int?) -> Unit): CachedCashFirstPage =
             LocalCashLedgerQuery(facts, monthAt, sample, detailSnapshot = null).cacheFirstPage(input)
+
+        fun cacheDefaultFirstPage(snapshot: LedgerSnapshotDto, monthAt: (Instant, String) -> String,
+            input: LocalCashLedgerQueryInput, sample: (String, Int?) -> Unit): CachedCashFirstPage =
+            cacheDefaultFirstPage(snapshot.cashLedgerReadFacts(), monthAt, input, sample)
+
+        fun cacheDefaultFirstPage(facts: CashLedgerReadFacts, monthAt: (Instant, String) -> String,
+            input: LocalCashLedgerQueryInput, sample: (String, Int?) -> Unit): CachedCashFirstPage {
+            // Use the same lookup for option calculation and all 50 rendered cache rows.
+            var missing: MutableSet<String>? = linkedSetOf()
+            val query = LocalCashLedgerQuery(facts, monthAt, sample, detailSnapshot = null, missingAccount = { id ->
+                missing?.let { if (it.add(id) && it.size > MAX_CACHED_ACCOUNT_MISSES) missing = null }
+            })
+            val first = query.cacheFirstPage(input)
+            sample("ledger_first_account_misses", missing?.size)
+            return first.copy(missingAccountIds = missing)
+        }
     }
 
     private fun selectPage(input: LocalCashLedgerQueryInput, cursor: String?, startIndex: Int?,
