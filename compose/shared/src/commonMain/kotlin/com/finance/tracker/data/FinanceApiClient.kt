@@ -133,6 +133,7 @@ internal fun FinanceApiClient.clientHttp(
     val body = when (val supplied = request.body) {
         null -> NoRequestBody
         is ClientHttpBody.Json -> FrozenJsonBody(supplied.text)
+        is ClientHttpBody.AuthenticatedJson -> error("Unsupported authenticated request body")
         is ClientHttpBody.Statement -> error("Statement requests use the platform statement transport")
     }
     exchange(HttpMethod.parse(request.method), request.path,

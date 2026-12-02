@@ -22,12 +22,23 @@ internal object PdfWorker {
         val request = try { Json.decodeFromString<PdfRequest>(Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw)).toString()) } finally { raw.fill(0) }
         val count = input.readInt(); require(count in 1..request.limits.maxInputBytes)
         val content = input.readNBytes(count); require(content.size == count && input.read() == -1)
+        if (request.operation == "xls") {
+            val response = try {
+                prepareXlsWorkerResponse {
+                    BankStatementDocumentReader.readBankDocument(content, "ccb_debit")
+                }
+            } finally {
+                content.fill(0)
+            }
+            response(output)
+            output.flush()
+            return
+        }
         val response = try { statementWorkerResponse {
             when (request.operation) {
                 "text" -> buildJsonObject { put("text", text(content, request)) }
                 "first_page" -> buildJsonObject { put("text", text(content, request, firstPageOnly = true)) }
                 "icbc" -> buildJsonObject { put("document", Json.encodeToJsonElement(IcbcPdfDocumentReader.decodeInWorker(content, request.source, request.password, request.icbcLimits))) }
-                "xls" -> buildJsonObject { put("document", Json.encodeToJsonElement(BankStatementDocumentReader.readBankDocument(content, "ccb_debit"))) }
                 else -> throw IllegalArgumentException("unsupported PDF operation")
             }
         } } finally { content.fill(0) }

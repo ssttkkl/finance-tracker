@@ -114,7 +114,10 @@ object CashBankStatementTextReader {
         val endText = oneString(dates.getOrNull(1) ?: emptyList())?.let(::bankDate)?.let { Instant.fromEpochSeconds(it.epochSeconds + 86400L) }
         val sequenceKey = if (source == "ccb_debit") "序号" else "序號"
         val verified = complete && owner != null && startText != null && endText != null && startText < endText &&
-            rows.all { row -> row.errorCode == null && row.payload?.get(sequenceKey)?.bankTrim() == (rows.indexOf(row) + 1).toString() }
+            rows.indices.all { index ->
+                val row = rows[index]
+                row.errorCode == null && row.payload?.get(sequenceKey)?.bankTrim() == (index + 1).toString()
+            }
         val filters = linkedMapOf("export_type" to "all")
         if (source == "icbc_asia" && currency != null) filters["currency"] = currency
         return CashSourceCoverage(

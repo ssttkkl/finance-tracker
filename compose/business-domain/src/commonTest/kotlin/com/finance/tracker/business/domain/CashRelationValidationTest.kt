@@ -39,6 +39,34 @@ class CashRelationValidationTest {
                 buildJsonObject {put("key",serialization.proposalKey(p));put("body",p.toJsonValue(::encode))}})
         assertEquals(golden.getValue("filtered"),result)
     }
+    @Test fun ownedBatchKeepsOriginalProposalOrderAndGraphErrors() {
+        val facts = listOf(fact(), fact("r1", "30.00", "R1", "refund"))
+        val legal = proposal()
+        val open = legal.copy(secondaryFactId = null, openLeg = true, status = "pending_review")
+        val duplicate = legal.copy(confidence = "weak")
+        for (proposals in listOf(emptyList(), listOf(open), listOf(legal), listOf(open, legal, duplicate),
+            listOf(proposal("130.00"), open), listOf(legal.copy(secondaryFactId = "missing"), open))) {
+            val explicitContext = rules.buildValidationContext(facts)
+            assertEquals(rules.filterIllegalProposals(facts, emptyList(), proposals, explicitContext),
+                rules.filterIllegalProposals(facts, emptyList(), proposals))
+        }
+        var reads = 0
+        val externalFacts = object : AbstractList<RelationFact<CashAmount>>() {
+            override val size: Int get() = facts.size
+            override fun get(index: Int): RelationFact<CashAmount> {
+                reads++
+                return facts[index]
+            }
+        }
+        val explicitContext = rules.buildValidationContext(facts).copy(activeFacts = externalFacts)
+        val proposals = listOf(open, legal, duplicate)
+        assertEquals(proposals, rules.filterIllegalProposals(facts, emptyList(), proposals, explicitContext))
+        assertEquals(6, reads)
+        val wrongStoredRelation = listOf(mapOf("kind" to "refund_offset", "status" to "accepted",
+            "primary_fact_id" to "e1", "secondary_fact_id" to "missing"))
+        assertEquals(listOf(open), rules.filterIllegalProposals(facts, wrongStoredRelation, listOf(legal, open)))
+    }
+
     @Test fun localizedInputsExcludeUnrelatedProjectionButRetainWholeComponentContext() {
         val facts=listOf(fact(),fact("r1","30.00","R1","refund"),fact("other","-5","O"))
         val context=rules.buildValidationContext(facts)

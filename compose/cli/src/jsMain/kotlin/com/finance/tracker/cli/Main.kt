@@ -4,21 +4,12 @@ import com.finance.tracker.business.domain.CashImportPlanError
 import com.finance.tracker.business.domain.CashProjectionDomainFailure
 import com.finance.tracker.client.ClientNetworkUnavailable
 import com.finance.tracker.client.ClientOperationFailure
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal val process: dynamic = js("globalThis.process")
 
 internal class CliFailure(val code: String, val parameter: String? = null, val exitCode: Int = 2) : Exception(code)
-
-internal data class TerminalResult(val value: JsonElement, val text: String)
-
-internal val outputJson = Json { encodeDefaults = true }
 
 private val rootHelp = """
     Usage: ft [--json] <command>
@@ -37,7 +28,7 @@ suspend fun main() {
     val machine = "--json" in args
     try {
         val result = dispatch(args.filterNot { it == "--json" })
-        println(if (machine) result.value.toString() else result.text)
+        result.print(machine)
     } catch (failure: CliFailure) {
         report(machine, failure.code, failure.exitCode, failure.parameter)
     } catch (failure: ClientOperationFailure) {
@@ -158,22 +149,3 @@ internal fun passwordFromStdin(options: Map<String, String>, required: Boolean =
 
 internal fun Map<String, String>.revision(flag: String): Long =
     required(flag).toLongOrNull()?.takeIf { it > 0 } ?: throw CliFailure("invalid_parameter", flag)
-
-
-private val exactReadIdentifiers = setOf("id", "account_id", "revision", "row_revision", "account_revision", "projection_version",
-    "plan_revision", "session_revision", "category_revision", "expected_account_revision")
-
-internal fun exactReadIdentifiers(value: JsonElement): JsonElement = when (value) {
-    is JsonArray -> JsonArray(value.map(::exactReadIdentifiers))
-    is JsonObject -> buildJsonObject {
-        for ((key, field) in value) {
-            put(key, when {
-                key == "evidence" -> field
-                key in exactReadIdentifiers && field is JsonPrimitive && !field.isString && field.content.toLongOrNull() != null ->
-                    JsonPrimitive(field.content)
-                else -> exactReadIdentifiers(field)
-            })
-        }
-    }
-    else -> value
-}

@@ -2,6 +2,7 @@ package com.finance.tracker.backend
 
 import com.finance.tracker.backend.persistence.generated.tables.references.CASH_TRANSACTIONS
 import com.finance.tracker.business.contracts.*
+import com.finance.tracker.business.domain.CashWriteSetSourceAliases
 import com.finance.tracker.business.domain.prepareCashImportWriteSetCommonChoices
 import java.math.BigInteger
 import java.util.UUID
@@ -65,20 +66,50 @@ internal fun saveCashImportWriteSetFirstRelations(context: CashSqlContext, sourc
     val revisions = candidateIds.chunked(400).flatMap { ids -> context.sql.select(table.ID, table.ROW_REVISION).from(table)
         .where(table.WORKSPACE_ID.eq(context.workspace).and(table.ID.`in`(ids)).and(table.DELETED_AT.isNull)).fetch() }
         .associate { it.value1()!! to it.value2()!! }
-    applyCashImportWriteSetFirstCommonChoices(context, changes, sources.before, sources.aliases, ::parent)
+    applyCashImportWriteSetFirstCommonChoices(context, batches, rows, sources.aliases, ::parent)
     val repository = CurrentCashRelationWriteRepository(context)
     val result = linkedMapOf<CashWriteReferenceDto, Long>()
+    fun input(row: CashRelationWriteDto, groupId: String?): Map<String, Any?> {
+        val edge = prepared.getValue(calculationIds.getValue(row.target.reference))
+        return cashImportEdgeMap(edge).filterKeys { it != "id" && it != "applied_amount" } + mapOf(
+            "anchor_transaction_id" to parent(row.anchorTransaction.reference).toString(), "anchor_component_id" to part(row.anchorComponent),
+            "decision_group_id" to groupId, "decision_source" to row.decisionSource, "evidence" to proofs.getValue(row.target.reference),
+            "applied_amount" to row.appliedAmount, "rule_id" to row.ruleId, "decision_reason" to row.decisionReason,
+            "created_by" to userId, "decided_by" to if (row.state == "draft") "" else userId)
+    }
+    fun isNewConfirmedMirror(row: CashRelationWriteDto): Boolean {
+        val secondary = row.secondaryTransaction ?: return false
+        val parents = listOf(row.primaryTransaction.reference, secondary.reference, row.anchorTransaction.reference)
+        val components = listOfNotNull(row.primaryComponent, row.secondaryComponent, row.anchorComponent)
+        return row.target.reference is NewCashWriteReferenceDto && row.target.expectedRevision == null &&
+            row.kind == "payment_mirror" && row.active && row.state == "confirmed" && row.decisionSource == "rule" &&
+            row.candidates.isEmpty() && components.size == 3 &&
+            parents.all { it is NewCashWriteReferenceDto && it in sources.transactions && it !in sources.identities.transactions } &&
+            components.all { it is NewCashWriteReferenceDto && it in sources.components && it !in sources.identities.components }
+    }
+    fun parents(row: CashRelationWriteDto) = listOf(parent(row.primaryTransaction.reference), parent(checkNotNull(row.secondaryTransaction).reference))
+    val useBatch = !context.sqlite &&
+        ordered.size > 1 && context.connection.metaData.databaseMajorVersion >= 17 &&
+        batches.all { it.size == 1 && it.single().relations.size == 1 && it.single().commonFields.isEmpty() } &&
+        ordered.all(::isNewConfirmedMirror) && ordered.flatMap(::parents).toSet().size == 2 * ordered.size
+    if (useBatch) {
+        for (chunk in ordered.chunked(newMirrorInsertBatchRows)) {
+            val parentIds = chunk.flatMap(::parents).toSet()
+            val componentIds = chunk.flatMap { listOfNotNull(part(it.primaryComponent), part(it.secondaryComponent), part(it.anchorComponent)) }
+                .map(String::toLong).toSet()
+            val ids = if (chunk.size == 1) null else repository.addNewConfirmedMirrors(chunk.map { input(it, null) }, parentIds, componentIds)
+            for ((index, row) in chunk.withIndex()) {
+                val id = ids?.get(index) ?: repository.add(input(row, null) + ("decided_at" to context.now())).getValue("id") as Long
+                result[row.target.reference] = id
+            }
+        }
+        return result
+    }
     for (batch in batches) {
         val members = batch.flatMap { it.relations }.map(rows::getValue)
         val groupId = if (members.size > 1) UUID.randomUUID().toString() else null
         for (row in members) {
-            val edge = prepared.getValue(calculationIds.getValue(row.target.reference))
-            val saved = repository.add(cashImportEdgeMap(edge).filterKeys { it != "id" && it != "applied_amount" } + mapOf(
-                "anchor_transaction_id" to parent(row.anchorTransaction.reference).toString(), "anchor_component_id" to part(row.anchorComponent),
-                "decision_group_id" to groupId, "decision_source" to row.decisionSource, "evidence" to proofs.getValue(row.target.reference),
-                "applied_amount" to row.appliedAmount, "rule_id" to row.ruleId, "decision_reason" to row.decisionReason,
-                "created_by" to userId, "decided_by" to if (row.state == "draft") "" else userId,
-                "decided_at" to if (row.state == "draft") null else context.now()))
+            val saved = repository.add(input(row, groupId) + ("decided_at" to if (row.state == "draft") null else context.now()))
             val id = saved.getValue("id") as Long
             if (row.state == "draft") {
                 val values = row.candidates.mapIndexed { index, candidate -> mapOf(
@@ -95,6 +126,34 @@ internal fun saveCashImportWriteSetFirstRelations(context: CashSqlContext, sourc
         }
     }
     return result
+}
+
+private fun applyCashImportWriteSetFirstCommonChoices(
+    context: CashSqlContext,
+    batches: List<List<CashRelationWriteGroupDto>>,
+    rows: Map<CashWriteReferenceDto, CashRelationWriteDto>,
+    aliases: CashWriteSetSourceAliases,
+    resolve: (CashWriteReferenceDto) -> Long,
+) {
+    context.requireTransactionStamp()
+    val groups = batches.flatten().filter { rows.getValue(it.relations.first()).state == "confirmed" }
+    val parents = groups.map { group ->
+        group.relations.flatMap { reference ->
+            val row = rows.getValue(reference)
+            listOfNotNull(row.primaryTransaction.reference, row.secondaryTransaction?.reference).map(aliases::transaction)
+        }.distinct()
+    }
+    val identifiers = linkedMapOf<CashWriteReferenceDto, Long>()
+    val claimed = mutableSetOf<Long>()
+    for (reference in parents.flatten().distinct()) {
+        val id = resolve(reference)
+        if (id <= 0 || !claimed.add(id)) throw CashPolicyError("entry_result_invalid", listOf("relation_groups"))
+        identifiers[reference] = id
+    }
+    for ((index, group) in groups.withIndex()) context.entries.chooseCommon(
+        parents[index].map(identifiers::getValue).sortedBy(Long::toString),
+        group.commonFields.mapValues { cashSourceValue(it.value) },
+    )
 }
 
 internal fun checkedRelationWriteEvidence(value: JsonElement): Map<String, Any?> {

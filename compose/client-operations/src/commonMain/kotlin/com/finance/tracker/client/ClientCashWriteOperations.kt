@@ -1,5 +1,6 @@
 package com.finance.tracker.client
 
+import com.finance.tracker.business.contracts.LedgerAccountFactDto
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.contracts.AccountCommandViewDto
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementDto
@@ -118,105 +119,105 @@ class ClientCashWriteOperations(
         reverses: String? = null, completesReversal: Boolean = false,
         request: (String) -> ClientAccountRequest,
     ): ClientCashWriteResult {
-        val ledger = batch?.ledger ?: session.ledger(workspace)
-        session.requireOnlineWriter(ledger)
+        val scope = batch?.scope ?: session.ledgerScope(workspace)
+        session.requireOnlineWriter(scope)
         val id = nextId()
         val command = request(id)
-        return freezeAndExecute(ledger, ClientPendingCommand(id, kind, command.path, checkNotNull(command.body), emptyList(),
+        return freezeAndExecute(scope, ClientPendingCommand(id, kind, command.path, checkNotNull(command.body), emptyList(),
             method = command.method, batchId = batch?.batch?.id, beforeAccount = before, reverses = reverses,
             completesReversal = completesReversal), batch?.batch)
     }
 
     internal suspend fun importCommands(batch: EditableImportBatch): List<ClientPendingCommand> {
-        val commands = store.commands(batch.ledger.binding, batch.workspaceId).filter { it.batchId == batch.batch.id }
-        session.requireCurrent(batch.ledger.binding)
+        val commands = store.commands(batch.scope.binding, batch.workspaceId).filter { it.batchId == batch.batch.id }
+        session.requireCurrent(batch.scope.binding)
         return commands
     }
 
     suspend fun add(workspace: String?, input: NewCashRecord): ClientCashWriteResult =
-        execute(workspace) { ledger, key ->
-            freezeCashRecord(input, accountNames(ledger, listOf(input.accountId)).single(), key)
+        execute(workspace) { accounts, key ->
+            freezeCashRecord(input, accountNames(accounts, listOf(input.accountId)).single(), key)
         }
 
     suspend fun transfer(workspace: String?, input: NewCashTransfer): ClientCashWriteResult =
-        execute(workspace) { ledger, key ->
-            val (from, to) = accountNames(ledger, listOf(input.fromAccountId, input.toAccountId))
+        execute(workspace) { accounts, key ->
+            val (from, to) = accountNames(accounts, listOf(input.fromAccountId, input.toAccountId))
             freezeCashTransfer(input, from, to, key)
         }
 
     suspend fun commitMaintenance(workspace: String?, planId: String, revision: Long): ClientCashWriteResult {
         val command = freezeMaintenanceCommand(planId, revision, nextId(), session::component)
-        val ledger = session.ledger(workspace)
-        session.requireOnlineWriter(ledger)
-        return freezeAndExecute(ledger, command)
+        val scope = session.ledgerScope(workspace)
+        session.requireOnlineWriter(scope)
+        return freezeAndExecute(scope, command)
     }
 
     suspend fun pending(workspace: String?): List<ClientPendingWrite> {
-        val ledger = session.ledger(workspace)
-        val pending = store.commands(ledger.binding, ledger.ledger.snapshot.workspaceId)
+        val scope = session.pendingLedgerScope(workspace)
+        val pending = store.commands(scope.binding, scope.id)
             .filter { it.receipt == null && it.rejection == null }.map { ClientPendingWrite(it.id, it.kind) }
-        session.requireCurrent(ledger.binding)
+        session.requireCurrent(scope.binding)
         return pending
     }
 
     suspend fun resume(workspace: String?, id: String): ClientCashWriteResult {
-        val ledger = session.ledger(workspace)
-        val command = original(ledger, id)
-        return complete(ledger, command, lookupFirst = true)
+        val scope = session.ledgerScope(workspace)
+        val command = original(scope, id)
+        return complete(scope, command, lookupFirst = true)
     }
 
     private suspend fun execute(
-        workspace: String?, freeze: (ClientLedgerRead, String) -> ClientPendingCommand,
+        workspace: String?, freeze: (List<LedgerAccountFactDto>, String) -> ClientPendingCommand,
     ): ClientCashWriteResult {
-        val ledger = session.ledger(workspace)
-        session.requireOnlineWriter(ledger)
-        return freezeAndExecute(ledger, freeze(ledger, nextId()))
+        val (scope, accounts) = session.cashWriteScope(workspace)
+        session.requireOnlineWriter(scope)
+        return freezeAndExecute(scope, freeze(accounts, nextId()))
     }
 
     private suspend fun freezeAndExecute(
-        ledger: ClientLedgerRead, command: ClientPendingCommand, batch: ClientCashImportBatch? = null,
+        scope: ClientImportWorkspace, command: ClientPendingCommand, batch: ClientCashImportBatch? = null,
     ): ClientCashWriteResult {
-        save(ledger, null, command, batch)
+        save(scope, null, command, batch)
         store.checkpoint()
-        return complete(ledger, original(ledger, command.id), lookupFirst = false)
+        return complete(scope, original(scope, command.id), lookupFirst = false)
     }
 
-    private suspend fun original(ledger: ClientLedgerRead, id: String): ClientPendingCommand {
-        session.requireCurrent(ledger.binding)
-        val command = store.command(ledger.binding, ledger.ledger.snapshot.workspaceId, id)
-        session.requireCurrent(ledger.binding)
+    private suspend fun original(scope: ClientImportWorkspace, id: String): ClientPendingCommand {
+        session.requireCurrent(scope.binding)
+        val command = store.command(scope.binding, scope.id, id)
+        session.requireCurrent(scope.binding)
         return command ?: throw ClientOperationFailure("operation_not_found", 404)
     }
 
-    private suspend fun complete(ledger: ClientLedgerRead, command: ClientPendingCommand, lookupFirst: Boolean): ClientCashWriteResult {
+    private suspend fun complete(scope: ClientImportWorkspace, command: ClientPendingCommand, lookupFirst: Boolean): ClientCashWriteResult {
         val verified = withMaintenancePlan(command, session::component)
         val result = try {
             val original = if (lookupFirst && verified.planId != null && command.receipt == null && command.rejection == null) {
-                resolveMaintenanceCommand(ledger, verified)
+                resolveMaintenanceCommand(scope, verified)
             } else verified
-            if (original.kind.startsWith("account_")) completeAccount(ledger, original, lookupFirst)
+            if (original.kind.startsWith("account_")) completeAccount(scope, original, lookupFirst)
             else executeCashCommand(original, lookupFirst && verified.planId == null,
                 findReceipt = { key ->
-                    if (ledger.offline) throw ClientNetworkUnavailable()
-                    session.cashImportReceipt(ledger, key)
+                    if (scope.offline) throw ClientNetworkUnavailable()
+                    session.cashWriteReceipt(scope, key)
                 },
                 submit = { original ->
-                    if (ledger.offline) throw ClientNetworkUnavailable()
-                    session.submitCommand(ledger, original)
+                    if (scope.offline) throw ClientNetworkUnavailable()
+                    session.submitCommand(scope, original)
                 })
         } catch (failure: ClientOperationFailure) {
             if (failure.commitState == "not_committed" && command.rejection == null)
-                save(ledger, command, verified.copy(rejection = failure.code, receipt = null, body = "", accountIds = emptyList()))
+                save(scope, command, verified.copy(rejection = failure.code, receipt = null, body = "", accountIds = emptyList()))
             if (failure.operationId == null && failure.commitState != null)
                 throw ClientOperationFailure(failure.code, failure.status, failure, failure.commitState, command.id)
             throw failure
         }
         if (command.receipt == null)
-            save(ledger, command, verified.copy(receipt = result.receipt, body = "", accountIds = emptyList()))
+            save(scope, command, verified.copy(receipt = result.receipt, body = "", accountIds = emptyList()))
         return result
     }
 
-    private suspend fun completeAccount(ledger: ClientLedgerRead, original: ClientPendingCommand, lookupFirst: Boolean): ClientCashWriteResult {
+    private suspend fun completeAccount(scope: ClientImportWorkspace, original: ClientPendingCommand, lookupFirst: Boolean): ClientCashWriteResult {
         original.rejection?.let { throw ClientOperationFailure(it, commitState = "not_committed") }
         val action = when {
             original.receipt != null -> AccountWriteAction.VERIFY
@@ -225,22 +226,22 @@ class ClientCashWriteOperations(
         }
         val confirmed = executeAccountWrite(accountWriteExpectation(original), action, read = {
             val receipt = original.receipt ?: run {
-                if (ledger.offline) throw ClientNetworkUnavailable()
-                session.accountReceipt(ledger, original.id)
+                if (scope.offline) throw ClientNetworkUnavailable()
+                session.accountReceipt(scope, original.id)
             }
             receipt?.let { accountReceiptEvidence(it, it) }
         }, submit = {
-            if (ledger.offline) throw ClientNetworkUnavailable()
-            val receipt = session.submitCommand(ledger, original)
+            if (scope.offline) throw ClientNetworkUnavailable()
+            val receipt = session.submitCommand(scope, original)
             accountReceiptEvidence(receipt, receipt)
         })
         return ClientCashWriteResult(original.id, confirmed.result)
     }
 
-    private suspend fun resolveMaintenanceCommand(ledger: ClientLedgerRead, command: ClientPendingCommand): ClientPendingCommand {
+    private suspend fun resolveMaintenanceCommand(scope: ClientImportWorkspace, command: ClientPendingCommand): ClientPendingCommand {
         val resolution = resumeCashMaintenance(canReplay = { true }, verify = {
             try {
-                val response = session.boundCashMaintenance(ledger).resolve(ledger.ledger.snapshot.workspaceId,
+                val response = session.boundCashMaintenance(scope).resolve(scope.id,
                     checkNotNull(command.planId), command.id)
                 cashMaintenanceRecovery(response.status, response.receipt)
             } catch (failure: ClientNetworkUnavailable) {
@@ -251,7 +252,7 @@ class ClientCashWriteOperations(
             }
         }, submit = {
             executeCashCommand(command, lookupFirst = false, findReceipt = { error("original_retry_does_not_query") },
-                submit = { session.submitCommand(ledger, it) }).receipt
+                submit = { session.submitCommand(scope, it) }).receipt
         })
         return when (resolution.status) {
             CashMaintenanceRecoveryStatus.COMMITTED -> command.copy(receipt = checkNotNull(resolution.receipt))
@@ -263,15 +264,14 @@ class ClientCashWriteOperations(
     }
 
     private suspend fun save(
-        ledger: ClientLedgerRead, previous: ClientPendingCommand?, command: ClientPendingCommand, expectedBatch: ClientCashImportBatch? = null,
+        scope: ClientImportWorkspace, previous: ClientPendingCommand?, command: ClientPendingCommand, expectedBatch: ClientCashImportBatch? = null,
     ) {
-        session.requireCurrent(ledger.binding)
-        if (!store.saveCommand(ledger.binding, ledger.ledger.snapshot.workspaceId, previous, command, expectedBatch))
+        session.requireCurrent(scope.binding)
+        if (!store.saveCommand(scope.binding, scope.id, previous, command, expectedBatch))
             throw ClientOperationFailure("operation_conflict", operationId = command.id)
     }
 
-    private fun accountNames(ledger: ClientLedgerRead, ids: List<String>): List<String> {
-        val accounts = ledger.ledger.snapshot.facts.accounts
+    private fun accountNames(accounts: List<LedgerAccountFactDto>, ids: List<String>): List<String> {
         return ids.map { id ->
             cashAccountFact(accounts, id)?.takeIf { it.active }?.name
                 ?: throw ClientOperationFailure("account_not_available")

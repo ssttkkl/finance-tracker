@@ -362,29 +362,11 @@ open class CashImportPlanViewRules<I : Comparable<I>>(
         if (kind == "items" && selected != "all") values = values.filter {
             (it as? Map<*, *>)?.get("confirmation_status") == selected
         }
-        var offset = startIndex ?: 0
-        if (cursor != null) {
-            if (cursor.length !in 1..4096) throw CashImportPlanError("plan_cursor_invalid")
-            val data = try {
-                val padded = cursor + "=".repeat((4 - cursor.length % 4) % 4)
-                Json.parseToJsonElement(Base64.UrlSafe.decode(padded).decodeToString())
-            } catch (_: IllegalArgumentException) { throw CashImportPlanError("plan_cursor_invalid") }
-            val array = data as? JsonArray ?: throw CashImportPlanError("plan_cursor_invalid")
-            if (array.size != 4 || (array[0] as? JsonPrimitive)?.contentOrNull != planId ||
-                (array[1] as? JsonPrimitive)?.contentOrNull != kind || (array[2] as? JsonPrimitive)?.contentOrNull != selected)
-                throw CashImportPlanError("plan_cursor_invalid")
-            val index = (array[3] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
-                ?: throw CashImportPlanError("plan_cursor_invalid")
-            if (index < 0 || index > values.size) throw CashImportPlanError("plan_cursor_invalid")
-            offset = index
-        }
-        if (offset > values.size) throw CashImportPlanError("plan_page_invalid")
-        val next = offset + limit
-        val nextCursor = if (next < values.size) cashImportPageCursor(planId, kind, selected, next) else null
-        val page = values.subList(offset, minOf(next, values.size))
+        val window = cashImportPageWindow(planId, kind, selected, cursor, startIndex, limit, values.size)
+        val page = values.subList(window.start, window.end)
         val rendered: List<Any?> = if (kind == "items") page.map(::publicItem) else processing(page)
-        val result = linkedMapOf<String, Any?>("items" to deep(rendered), "next_cursor" to nextCursor)
-        if (indexed) { result["start_index"] = offset; result["total_count"] = values.size }
+        val result = linkedMapOf<String, Any?>("items" to deep(rendered), "next_cursor" to window.nextCursor)
+        if (indexed) { result["start_index"] = window.start; result["total_count"] = values.size }
         return result
     }
 
@@ -409,3 +391,32 @@ private fun Map<*, *>.valueOrDefault(key: String, default: Any?): Any? = if (con
 fun cashImportPageCursor(planId: String, kind: String, status: String, index: Int): String =
     Base64.UrlSafe.encode(JsonArray(listOf(JsonPrimitive(planId), JsonPrimitive(kind), JsonPrimitive(status),
         JsonPrimitive(index))).toString().encodeToByteArray()).trimEnd('=')
+
+
+data class CashImportPageWindow(val start: Int, val end: Int, val nextCursor: String?)
+
+fun cashImportPageWindow(planId: String, kind: String, selected: String, cursor: String?, startIndex: Int?,
+    limit: Int, total: Int): CashImportPageWindow {
+    if (limit !in 1..200 || startIndex != null && startIndex < 0 || cursor != null && startIndex != null ||
+        selected !in setOf("all", "confirmed", "pending")) throw CashImportPlanError("plan_page_invalid")
+    var offset = startIndex ?: 0
+    if (cursor != null) {
+        if (cursor.length !in 1..4096) throw CashImportPlanError("plan_cursor_invalid")
+        val data = try {
+            val padded = cursor + "=".repeat((4 - cursor.length % 4) % 4)
+            Json.parseToJsonElement(Base64.UrlSafe.decode(padded).decodeToString())
+        } catch (_: IllegalArgumentException) { throw CashImportPlanError("plan_cursor_invalid") }
+        val array = data as? JsonArray ?: throw CashImportPlanError("plan_cursor_invalid")
+        if (array.size != 4 || (array[0] as? JsonPrimitive)?.contentOrNull != planId ||
+            (array[1] as? JsonPrimitive)?.contentOrNull != kind || (array[2] as? JsonPrimitive)?.contentOrNull != selected)
+            throw CashImportPlanError("plan_cursor_invalid")
+        val index = (array[3] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
+            ?: throw CashImportPlanError("plan_cursor_invalid")
+        if (index < 0 || index > total) throw CashImportPlanError("plan_cursor_invalid")
+        offset = index
+    }
+    if (offset > total) throw CashImportPlanError("plan_page_invalid")
+    val next = offset + limit
+    val nextCursor = if (next < total) cashImportPageCursor(planId, kind, selected, next) else null
+    return CashImportPageWindow(offset, minOf(next, total), nextCursor)
+}

@@ -3,9 +3,26 @@ package com.finance.tracker.business.domain
 import kotlinx.serialization.json.*
 
 /** Independent read-only views of a frozen calculation; lifecycle metadata must come from its actual owner. */
-class LocalCashImportPlanReader(plan: JsonObject, private val monthly: (List<*>, String) -> Map<String, Any?>) {
+class LocalCashImportPlanReader(plan: JsonObject, stored: Boolean, private val monthly: (List<*>, String) -> Map<String, Any?>) {
+    constructor(plan: JsonObject, monthly: (List<*>, String) -> Map<String, Any?>) : this(plan, false, monthly)
     @Suppress("UNCHECKED_CAST")
-    private val plan = decode(plan) as Map<String, Any?>
+    private val plan = if (stored) plan.mapValues { (_, value) ->
+        when {
+            value is JsonObject && value.isStoredReviewMap() -> {
+                val values = value
+                val keys = values.keys.toList()
+                lazyReviewMap(keys) { decode(values.getValue(keys[it])) }
+            }
+            value is JsonArray && value.isStoredReviewList() -> {
+                val values = value
+                object : AbstractList<Any?>() {
+                    override val size get() = values.size
+                    override fun get(index: Int): Any? = decode(values[index])
+                }
+            }
+            else -> decode(value)
+        }
+    } else decode(plan) as Map<String, Any?>
     private val rules = CashImportPlanViewRules(LocalCashRecordValues, ::localCashPreviewInteger,
         { CashImportPreviewInteger.parse(it.toString()) }, ::localVirtualComponent,
         { it is String || it is Number || it is Boolean || it is JsonPrimitive || it is CashImportPreviewInteger }, monthly)
@@ -28,6 +45,28 @@ class LocalCashImportPlanReader(plan: JsonObject, private val monthly: (List<*>,
         val details = plan["item_details"] as? Map<*, *> ?: throw CashImportPlanError("plan_build_failed")
         val detail = details[itemId] ?: throw CashImportPlanError("plan_item_not_found")
         return wire(rules.publicDetail(rules.resolveDetail(plan, detail)) + ("preview_item_id" to itemId)).jsonObject
+    }
+
+    fun visitReviewItems(visit: (item: JsonObject, detail: JsonObject?) -> Unit) {
+        val items = plan["items"] as? List<*> ?: throw CashImportPlanError("plan_build_failed")
+        val details = plan["item_details"] as? Map<*, *> ?: throw CashImportPlanError("plan_build_failed")
+        val operations = rules.operationIndex(plan)
+        for (item in items) {
+            val rendered = wire(rules.publicItem(item)).jsonObject
+            val id = rendered.getValue("preview_item_id").jsonPrimitive.content
+            val detail = details[id]?.let {
+                wire(rules.publicDetail(rules.resolveDetail(plan, it, operations)) + ("preview_item_id" to id)).jsonObject
+            }
+            visit(rendered, detail)
+        }
+    }
+
+    fun visitReviewProcessing(visit: (JsonObject) -> Unit) {
+        val processing = plan["processing_details"] as? List<*> ?: return
+        for (index in processing.indices step 32) {
+            for (item in rules.processing(processing.subList(index, minOf(index + 32, processing.size))))
+                visit(wire(item).jsonObject)
+        }
     }
 
     private fun decode(value: JsonElement): Any? = when (value) {

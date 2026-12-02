@@ -173,10 +173,15 @@ ft import map "$BATCH_ID" --revision "$BATCH_REV" \
 ft import review "$BATCH_ID" --json
 ft import items "$BATCH_ID" --status pending --json
 ft import confirm "$BATCH_ID" --review "$REVIEW_REV" --json
+ft import status "$BATCH_ID" --json
 ft import result "$BATCH_ID" --kind row --json
 ```
 
 准备结果列出文件、来源账户与批次修订。每次文件或选择变化都使用最新修订；确认使用整批核对返回的 `review_revision`。CSV／XLSX 本地解析，PDF／旧 XLS 需要服务端解析。PDF 密码按文件从标准输入提供。退出后用 `ft import batches` 查批次，用 `ft import resume "$BATCH_ID"` 接续准备或核实收据。标为已保存但明细待补齐时，也用原批次继续。账户创建与补币种即时生效，用 `ft import account undo` 按原修订逐项撤回。
+
+用 `ft import items`、`item` 或 `processing` 查看已核对修订。批次文件、选择、账本及规则版本未变化时，重开或断网仍可查看同一顺序、条目标识和游标。要更新结论，运行 `ft import review`。输入变更或旧批次缺少已保存的核对展示时，查看会先重新核对。
+
+默认确认等到原操作的入账收据才报告成功。要在服务端持久受理后退出，在确认命令加 `--no-wait`。它会返回批次、操作标识和实际状态。用 `ft import status` 只查询，用 `ft import resume` 接续原确认并读取收据。退出 CLI 只结束本次等待。使用 `ft import cancel-confirmation "$BATCH_ID"` 显式取消已受理的确认。服务端未记录取消时可沿用原批次重试，已提交时读取原收据。
 
 核对和确认的阶段进展写入标准错误，`--json` 的标准输出仍是单个 JSON 结果。批次和账本版本未变化时，确认直接使用已核对的整批内容。`error.code` 为 `payload_too_large` 且 `error.commit_state` 为 `not_committed` 时，可在原批次调整文件并重新核对。状态为 `unknown` 时先接续原批次核实结果。
 
@@ -196,3 +201,17 @@ Learn more about [Kotlin Multiplatform](https://www.jetbrains.com/help/kotlin-mu
 
 We would appreciate your feedback on Compose/Web and Kotlin/Wasm in the public Slack channel [#compose-web](https://slack-chats.kotlinlang.org/c/compose-web).
 If you face any issues, please report them on [YouTrack](https://youtrack.jetbrains.com/newIssue?project=CMP).
+
+## 共享客户端性能门禁
+
+每次以 main 为目标的 PR 都在独立 runner 上运行普通共享入口、安装包冷命令和 19 文件导入，通过 `client-operations-performance` 汇总结果。预算、公共入口归属和场景定义维护在 [budgets.json](client-operations/perf/budgets.json)。GitHub Actions 为每组上传独立的环境、原始样本、判定和诊断。首次目标基线缺少共享模块或 CLI 时，报告会标明不可比，head 仍执行全部绝对预算。
+
+从仓库根目录运行以下命令。构建和打包会先于计时。最大场景使用显式指定、空的环回 PostgreSQL 测试库，库名以 `_test` 结尾，另需 Python 3、`qpdf`、`openssl`、`psql` 和系统 `time`。脚本生成合成数据及临时本地状态。
+
+```bash
+node compose/client-operations/perf/run-gate.mjs ordinary /tmp/ft-perf-ordinary
+FT_TEST_POSTGRES_URL='postgresql://ft_test@127.0.0.1:5432/ft_perf_test' \
+  node compose/client-operations/perf/run-gate.mjs maximum /tmp/ft-perf-maximum
+```
+
+CI 基准固定 Ubuntu 26.04 x64、Node 26.13.1 和 JDK 21。候选提交正文中使用独立一行 `Performance-Calibration: five hosted runners` 时，同一 head 的每组负载在五台独立主机上运行。日常 PR 每组执行一次。本机可通过 `FT_PERF_ORDINARY_LANE=shared` 或 `FT_PERF_ORDINARY_LANE=cli` 单独核对一组。预算以 CI 报告为准，本机结果用于诊断。

@@ -1,7 +1,8 @@
 package com.finance.tracker.backend
 
+import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_HEADER
+import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_VERSION
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_ROUND_HEADER
-
 import io.ktor.server.application.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
@@ -80,8 +81,11 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
     syncOperations: SyncHttpService = SyncHttpService(database),
     xlsParses: CashXlsParseService = CashXlsParseService(),
     writeSetSubmissions: CashImportWriteSetSubmissionService = CashImportWriteSetSubmissionService(database, now = clock),
+    cashImportConfirmations: CashImportConfirmationService = CashImportConfirmationService(database, writeSetSubmissions, clock),
     sentry: BackendSentry? = null,
+    runCashImportWorker: Boolean = true,
     assistantInference: LedgerAssistantInference? = null) {
+    if (runCashImportWorker) installCashImportConfirmationWorker(cashImportConfirmations)
     install(RequestDiagnostics)
     installPortfolioRuntime(portfolio)
     val configuredOrigin = validateWebOrigin(allowedOrigin)
@@ -359,6 +363,11 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
                 })
             })
         }
+        exception<ReadPageFailure> { call, failure ->
+            call.respond(failure.status, buildJsonObject {
+                put("error", buildJsonObject { put("code", JsonPrimitive(failure.code)) })
+            })
+        }
         exception<CashImportProtocolError> { call, failure ->
             val status = when (failure.code) {
                 "upload_too_large", "payload_too_large" -> HttpStatusCode.PayloadTooLarge
@@ -596,7 +605,7 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
         }
     }
     val router = routing {
-        cashImportWriteSetRoutes(writeSetSubmissions, requestPrincipalKey)
+        cashImportWriteSetRoutes(cashImportConfirmations, receipts, requestPrincipalKey)
         ledgerReadRoutes(ledgerReads, requestPrincipalKey)
         ledgerAssistantInferenceRoute(requestPrincipalKey, assistantInference, clock)
         cashPdfParseRoutes(pdfParses, services, requestPrincipalKey)
@@ -961,7 +970,9 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
             call.respond(mapOf("ok" to true))
         }
         get("/api/v1/auth/session") {
-            call.respond(withContext(Dispatchers.IO) { services.state(bearerToken(call.request.headers[HttpHeaders.Authorization])) })
+            val state = withContext(Dispatchers.IO) { services.state(bearerToken(call.request.headers[HttpHeaders.Authorization])) }
+            call.response.header(COMPATIBLE_READ_PAGES_HEADER, COMPATIBLE_READ_PAGES_VERSION)
+            call.respond(state)
         }
         post("/api/v1/cash-import/accounts/currency-requirements") {
             val expectedWorkspace=call.accountWorkspace(call.attributes[requestPrincipalKey])

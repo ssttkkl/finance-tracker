@@ -34,6 +34,44 @@ class LocalCashLedgerQueryTest {
         LocalCashLedgerQueryInput(mapOf("state" to "all", "hide_zero_amount" to "True", "uncategorized" to "False", "timezone" to "UTC") + filters,
             start?.let(Instant::parse), end?.let(Instant::parse))
     private fun query(snapshot: LedgerSnapshotDto = snapshot()) = LocalCashLedgerQuery(snapshot) { instant, _ -> cashLedgerMonthAtOffset(instant, 0) }
+    @Test fun defaultPageFromNarrowFactsMatchesCompleteSnapshotAndValidation() {
+        val snapshot = snapshot()
+        val data = snapshot.facts
+        fun narrow(facts: LedgerFactsDto) = CashLedgerReadFacts(snapshot.workspaceId, snapshot.ledgerSeq, facts.accounts,
+            facts.cashCategories, facts.cashTransactions, facts.cashTransactionComponents, facts.transactionRelations,
+            facts.cashTransactionIssues, facts.cashEntries, facts.cashEntryMembers, facts.cashInvestmentFundingRelations,
+            facts.cashSourceBindings.map {
+                listOf(it.transactionId, it.sourceType, it.sourceScopeKind, it.sourceScopeKey, it.identityKind, it.identityKey)
+            })
+        val month: (Instant, String) -> String = { instant, _ -> cashLedgerMonthAtOffset(instant, 0) }
+        val first = LocalCashLedgerQuery.cacheFirstPage(narrow(data), month, input()) { _, _ -> }
+        assertEquals(query(snapshot).cacheFirstPage(input()), first)
+        for (limit in listOf(1, 2, 20)) assertEquals(
+            query(snapshot).cacheFirstPage(input()).firstPage(snapshot.workspaceId, input(), limit),
+            first.firstPage(snapshot.workspaceId, input(), limit))
+        val dangling = data.copy(cashEntryMembers = data.cashEntryMembers.dropLast(1))
+        val full = assertFailsWith<CashProjectionDomainFailure> { query(snapshot.copy(facts = dangling)).cacheFirstPage(input()) }
+        val slim = assertFailsWith<CashProjectionDomainFailure> {
+            LocalCashLedgerQuery.cacheFirstPage(narrow(dangling), month, input()) { _, _ -> }
+        }
+        assertEquals(full.code, slim.code)
+    }
+    @Test fun cachedPositionPagePreservesTheWholeQueryAndOnlyReusesCoveredRows() {
+        val live = query()
+        val default = input()
+        val cached = live.cacheFirstPage(default, 2)
+        for (limit in listOf(1, 2)) {
+            assertEquals(live.page(default, startIndex = 0, limit = limit), cached.firstPositionPage(default, limit))
+            assertEquals(live.page(default, limit = limit), cached.firstPage("workspace", default, limit))
+        }
+        assertFailsWith<IllegalStateException> { cached.firstPositionPage(default, 3) }
+        assertFailsWith<IllegalStateException> { cached.firstPositionPage(input(mapOf("timezone" to "Asia/Tokyo")), 1) }
+        val complete = live.cacheFirstPage(default, 4)
+        assertEquals(live.page(default, startIndex = 0, limit = 50), complete.firstPositionPage(default, 50))
+        val empty = input(mapOf("account_id" to "999"))
+        assertEquals(live.page(empty, startIndex = 0, limit = 50), live.cacheFirstPage(empty, 1).firstPositionPage(empty, 50))
+    }
+
     @Test fun callerMutationCannotSeparateCanonicalFiltersFromExecutedAmounts() {
         val input = normalizeLocalCashLedgerQueryInput(CashFiltersDto(amountMin = "0"), null) { _, _, _ ->
             CashLedgerDateBounds(null, null, "UTC", null, null)
@@ -60,6 +98,51 @@ class LocalCashLedgerQueryTest {
         assertEquals(listOf(CashMonthPositionDto("unknown", 0, 1), CashMonthPositionDto("2026-08", 1, 3), CashMonthPositionDto("2026-07", 3, 4)), page.monthPositions)
         assertEquals(listOf("expense", "income"), page.filterOptions.economicTypes.map { it.economicType })
     }
+    @Test fun pageRowsMatchFullRenderingWithGlobalOptionsAndPrecision() {
+        val facts = snapshot()
+        val q = query(facts)
+        val full = buildLocalCashProjectionViews(facts).associateBy { it.transactionId }
+        val expected = listOf("3", "4", "1", "2").map(full::getValue)
+        val page = q.page(input(), startIndex = 0, limit = 2)
+        val later = q.page(input(), startIndex = 2, expectedLedgerSeq = page.projectionVersion, limit = 2)
+        assertEquals(expected, page.items + later.items)
+        assertEquals(buildLocalCashFilterOptions(facts), page.filterOptions)
+        assertEquals(page.filterOptions, later.filterOptions)
+        assertEquals(page.totalCount, later.totalCount)
+        assertEquals(page.pendingItemCount, later.pendingItemCount)
+        assertEquals("-12.340000000000000002", page.monthlySummaries.first().currencies.single().expense)
+    }
+
+    @Test fun badFundingAmountOutsidePageStillRejectsWholeSnapshot() {
+        val base = snapshot()
+        val row = base.facts.cashTransactions.first().copy(recordType = "transfer_out", recordSubtype = "ordinary_transfer")
+        val component = LedgerCashComponentFactDto("91", row.id, "10", row.amount, "CNY", "0", "", "",
+            JsonObject(emptyMap()), row.createdAt)
+        val event = LedgerFundingEventFactDto("20", "USD", null, "invalid")
+        val funding = LedgerInvestmentFundingFactDto("3", component.id, "4", "cash_to_investment",
+            "accepted", "fixture", JsonObject(emptyMap()), "active", "system", row.createdAt, "user", row.createdAt, "", event)
+        val facts = base.facts.copy(
+            cashTransactions = base.facts.cashTransactions.map { if (it.id == row.id) row else it },
+            cashTransactionComponents = listOf(component),
+            cashInvestmentFundingRelations = listOf(funding),
+        )
+        val broken = base.copy(facts = facts)
+        val error = assertFailsWith<IllegalArgumentException> { buildLocalCashProjectionViews(broken) }
+        assertEquals(error.message, assertFailsWith<IllegalArgumentException> {
+            query(broken).page(input(), limit = 1)
+        }.message)
+        val absent = funding.copy(investmentEvent = event.copy(toAmount = null))
+        val compatible = query(base.copy(facts = facts.copy(cashInvestmentFundingRelations = listOf(absent))))
+        val first = compatible.page(input(), limit = 1)
+        assertEquals("3", first.items.single().transactionId)
+        assertEquals(listOf("bank_security_transfer"),
+            first.filterOptions.economicTypes.single { it.economicType == "internal_transfer" }.businessLabels)
+        val fundingPage = compatible.page(input(mapOf("business_label" to "bank_security_transfer",
+            "hide_zero_amount" to "False")), limit = 1)
+        assertEquals("1", fundingPage.items.single().transactionId)
+        assertNull(fundingPage.items.single().transfer)
+    }
+
     @Test fun publicTextDateAndExactAmountsFilterBeforeCountsAndOptionsStayGlobal() {
         val q = query()
         assertEquals(listOf("1"), q.page(input(mapOf("counterparty" to "cafe")), startIndex = 0).items.map { it.transactionId })
@@ -219,6 +302,76 @@ class LocalCashLedgerQueryTest {
         val result = q.page(input(mapOf("economic_type" to "internal_transfer", "business_label" to "bank_security_transfer", "hide_zero_amount" to "False")))
         assertEquals("1", result.items.single().transactionId); assertEquals(30L, result.items.single().transfer!!.toAccount.id)
         assertTrue(q.page(input(mapOf("account_id" to "30", "hide_zero_amount" to "False"))).items.isEmpty())
+    }
+
+    @Test fun cachedDefaultPageRebuildsWhenAnInvestmentTransferAccountBecomesAvailable() {
+        val base = snapshot()
+        val source = base.facts.cashTransactions.first().copy(recordType = "transfer_out", recordSubtype = "ordinary_transfer")
+        val event = LedgerFundingEventFactDto("30", "USD", null, "2.340000000000000001")
+        val link = LedgerInvestmentFundingFactDto("3", "11", "4", "cash_to_investment", "accepted", "fixture", JsonObject(emptyMap()),
+            "active", "system", source.createdAt, "user", source.createdAt, "", event)
+        val facts = base.facts.copy(
+            cashTransactions = base.facts.cashTransactions.map { if (it.id == "1") source else it },
+            cashTransactionComponents = listOf(LedgerCashComponentFactDto("11", "1", "10", source.amount, "CNY", "0", "", "", JsonObject(emptyMap()), source.createdAt)),
+            cashInvestmentFundingRelations = listOf(link))
+        val filters = input(mapOf("hide_zero_amount" to "False"))
+        val month: (Instant, String) -> String = { instant, _ -> cashLedgerMonthAtOffset(instant, 0) }
+        val before = base.copy(facts = facts)
+        val cached = LocalCashLedgerQuery.cacheDefaultFirstPage(before, month, filters) { _, _ -> }
+        assertNull(cached.page.items.single { it.transactionId == "1" }.transfer)
+        assertNull(cached.afterAccountCreation("30", 9007199254740994L))
+        val next = assertNotNull(cached.afterAccountCreation("40", 9007199254740994L))
+        val third = assertNotNull(next.afterAccountCreation("50", 9007199254740995L))
+        assertNull(third.afterAccountCreation("30", 9007199254740996L))
+        val investment = LedgerAccountFactDto("30", "Investment", "security", true, JsonArray(emptyList()), "1")
+        val unrelated = investment.copy(id = "40", name = "Unrelated")
+        val newFacts = facts.copy(accounts = facts.accounts + unrelated)
+        val expected = query(before.copy(ledgerSeq = "9007199254740994", facts = newFacts))
+        for (limit in listOf(1, 2, 20, 50)) {
+            assertEquals(expected.page(filters, limit = limit), next.firstPage(before.workspaceId, filters, limit))
+        }
+        val restored = query(before.copy(ledgerSeq = "9007199254740996",
+            facts = newFacts.copy(accounts = newFacts.accounts + investment))).page(filters)
+        assertEquals(30L, restored.items.single { it.transactionId == "1" }.transfer?.toAccount?.id)
+    }
+
+    @Test fun anOverflowingAccountLookupProofCannotReuseAnyPartOfItsPage() {
+        val base = snapshot()
+        val source = base.facts.cashTransactions.first().copy(recordType = "transfer_out", recordSubtype = "ordinary_transfer")
+        val empty = JsonObject(emptyMap())
+        val month: (Instant, String) -> String = { instant, _ -> cashLedgerMonthAtOffset(instant, 0) }
+        fun first(count: Int): CachedCashFirstPage {
+            val transactions = List(count) { index ->
+                source.copy(id = (index + 1).toString(), recordId = "funding:$index")
+            }
+            val facts = base.facts.copy(
+                cashTransactions = transactions,
+                cashTransactionComponents = transactions.map {
+                    LedgerCashComponentFactDto(it.id, it.id, "10", it.amount, "CNY", "0", "", "", empty, it.createdAt)
+                },
+                cashEntries = transactions.map {
+                    LedgerCashEntryFactDto("entry:${it.id}", it.id, it.id, "1", null, "", "", "",
+                        JsonArray(emptyList()), JsonArray(emptyList()), null)
+                },
+                cashEntryMembers = transactions.map {
+                    LedgerCashEntryMemberFactDto(it.id, "entry:${it.id}", empty, JsonArray(emptyList()))
+                },
+                cashInvestmentFundingRelations = transactions.mapIndexed { index, row ->
+                    LedgerInvestmentFundingFactDto(row.id, row.id, row.id, "cash_to_investment", "accepted", "fixture",
+                        empty, "active", "system", row.createdAt, "user", row.createdAt, "",
+                        LedgerFundingEventFactDto((1000 + index).toString(), "USD", null, "2.34"))
+                })
+            return LocalCashLedgerQuery.cacheDefaultFirstPage(base.copy(facts = facts), month, input()) { _, _ -> }
+        }
+        val complete = first(128)
+        assertTrue(complete.page.items.isEmpty())
+        assertEquals((1000..1127).map(Int::toString).toSet(), complete.missingAccountIds)
+        assertNull(complete.afterAccountCreation("1127", 9007199254740994L))
+        assertNotNull(complete.afterAccountCreation("1128", 9007199254740994L))
+        val overflow = first(129)
+        assertNull(overflow.missingAccountIds)
+        assertNull(overflow.afterAccountCreation("1128", 9007199254740994L))
+        assertNull(overflow.afterAccountCreation("2000", 9007199254740994L))
     }
 
     @Test fun currentMembersUseEachOriginalRevisionAndConfirmationState() {

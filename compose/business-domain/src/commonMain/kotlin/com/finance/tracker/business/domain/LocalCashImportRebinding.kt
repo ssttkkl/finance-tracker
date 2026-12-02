@@ -14,8 +14,10 @@ class LocalCashImportReboundInput internal constructor(internal val owner: Local
 }
 
 internal fun freezeLocalCashImportChoiceBindings(source: LedgerSnapshotDto, plan: JsonObject, changes: CashWriteSetDto,
-    input: JsonObject, context: JsonObject): JsonObject {
-    val keys = localCashImportChoiceKeys(source, plan, changes)
+    input: JsonObject, context: JsonObject, trustedPlan: Boolean = false): JsonObject {
+    val noChoices = trustedPlan && input.getValue("relation_choices").jsonArray.isEmpty() &&
+        input.getValue("entry_choices").jsonArray.isEmpty()
+    val keys = if (noChoices) JsonObject(emptyMap()) else localCashImportChoiceKeys(source, plan, changes)
     val groups = context.objects("relation_groups").map { it.text("suggestion_id") }.toSet()
     val stale = context.getValue("invalidated_relation_choices").jsonObject
     val relations = linkedMapOf<String, JsonElement>()
@@ -119,11 +121,13 @@ fun LocalCashImportReview.rebindEntries(source: LedgerSnapshotDto, plan: Map<Str
     if (relations.owner !== this || relations.workspace != source.workspaceId || relations.sequence != source.ledgerSeq || source.rulesVersion != CASH_RULES_VERSION) changed()
     val document = Json.parseToJsonElement(encode()).jsonObject
     val bindings = document.getValue("bindings").jsonObject
+    val originalChoices = document.getValue("input").jsonObject.objects("entry_choices")
+    if (originalChoices.isEmpty()) return relations
     val keys = localCashImportChoiceKeys(source, freezeLocalCashImportPreviewPlan(plan), changes).getValue("entries").jsonObject
     val byMembers = keys.entries.groupBy { it.value }
     val targets = plan.getValue("entry_targets") as Map<*, *>
     val selectedTargets = linkedMapOf<String, Any?>()
-    val choices = document.getValue("input").jsonObject.objects("entry_choices").map { choice ->
+    val choices = originalChoices.map { choice ->
         val expected = bindings.getValue("entries").jsonObject.getValue(choice.text("edit_ref")!!)
         val current = byMembers[expected]?.singleOrNull()?.key ?: changed()
         if (current in selectedTargets) changed()

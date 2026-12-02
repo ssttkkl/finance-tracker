@@ -11,6 +11,7 @@ import com.finance.tracker.backend.persistence.generated.tables.CashCategories
 import com.finance.tracker.backend.persistence.generated.tables.CashCategoryStates
 import com.finance.tracker.backend.persistence.generated.tables.CashEntries
 import com.finance.tracker.backend.persistence.generated.tables.CashEntryMembers
+import com.finance.tracker.backend.persistence.generated.tables.CashImportConfirmations
 import com.finance.tracker.backend.persistence.generated.tables.CashInvestmentFundingRelations
 import com.finance.tracker.backend.persistence.generated.tables.CashIssueCandidates
 import com.finance.tracker.backend.persistence.generated.tables.CashMutationReceipts
@@ -23,6 +24,9 @@ import com.finance.tracker.backend.persistence.generated.tables.CashTransactionC
 import com.finance.tracker.backend.persistence.generated.tables.CashTransactionIssues
 import com.finance.tracker.backend.persistence.generated.tables.CashTransactions
 import com.finance.tracker.backend.persistence.generated.tables.InvestmentEvents
+import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeHeads
+import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeKeys
+import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeVersions
 import com.finance.tracker.backend.persistence.generated.tables.LedgerSnapshots
 import com.finance.tracker.backend.persistence.generated.tables.StatementAccountMappings
 import com.finance.tracker.backend.persistence.generated.tables.SyncCursors
@@ -47,6 +51,8 @@ internal val CASH_ENTRIES: CashEntries = CashEntries.CASH_ENTRIES
 
 internal val CASH_ENTRY_MEMBERS: CashEntryMembers = CashEntryMembers.CASH_ENTRY_MEMBERS
 
+internal val CASH_IMPORT_CONFIRMATIONS: CashImportConfirmations = CashImportConfirmations.CASH_IMPORT_CONFIRMATIONS
+
 internal val CASH_INVESTMENT_FUNDING_RELATIONS: CashInvestmentFundingRelations = CashInvestmentFundingRelations.CASH_INVESTMENT_FUNDING_RELATIONS
 
 internal val CASH_ISSUE_CANDIDATES: CashIssueCandidates = CashIssueCandidates.CASH_ISSUE_CANDIDATES
@@ -70,6 +76,12 @@ internal val CASH_TRANSACTION_ISSUES: CashTransactionIssues = CashTransactionIss
 internal val CASH_TRANSACTIONS: CashTransactions = CashTransactions.CASH_TRANSACTIONS
 
 internal val INVESTMENT_EVENTS: InvestmentEvents = InvestmentEvents.INVESTMENT_EVENTS
+
+internal val LEDGER_CHANGE_HEADS: LedgerChangeHeads = LedgerChangeHeads.LEDGER_CHANGE_HEADS
+
+internal val LEDGER_CHANGE_KEYS: LedgerChangeKeys = LedgerChangeKeys.LEDGER_CHANGE_KEYS
+
+internal val LEDGER_CHANGE_VERSIONS: LedgerChangeVersions = LedgerChangeVersions.LEDGER_CHANGE_VERSIONS
 
 internal val LEDGER_SNAPSHOTS: LedgerSnapshots = LedgerSnapshots.LEDGER_SNAPSHOTS
 

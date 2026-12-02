@@ -1,11 +1,9 @@
 package com.finance.tracker.backend
 
-import com.finance.tracker.backend.persistence.generated.DefaultSchema
 import com.finance.tracker.backend.persistence.generated.tables.references.*
 import com.finance.tracker.business.contracts.*
 import com.finance.tracker.business.domain.*
 import io.ktor.client.request.*
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import io.ktor.server.testing.testApplication
 import java.sql.Connection
@@ -36,7 +34,7 @@ class CashImportEntryContinuityTest(private val backend: String) {
     }
     private inner class Fixture(val db: Database, val workspace: String, val account: Long, val token: String) {
         fun snapshot() = LedgerReadService(db, now = { at }).snapshot(token)
-        fun state() = db.read { c -> DefaultSchema.DEFAULT_SCHEMA.tables.associate { table ->
+        fun state() = db.read { c -> db.fixtureSnapshotTables().associate { table ->
             table.name to c.createStatement().use { statement -> statement.executeQuery("SELECT * FROM \"${table.name}\"").use { rows ->
                 buildList { while (rows.next()) add(JsonArray((1..rows.metaData.columnCount).map { rows.getString(it)?.let(::JsonPrimitive) ?: JsonNull }).toString()) }.sorted()
             } }
@@ -118,7 +116,8 @@ class CashImportEntryContinuityTest(private val backend: String) {
                 bearerAuth(f.token); header("Idempotency-Key", "clear-entry")
                 contentType(ContentType.Application.Json); setBody(Json.encodeToJsonElement(twice.request).toString())
             }
-            val body = response.bodyAsText(); assertEquals(200, response.status.value, body)
+            val operation = client.awaitCashImport(response, f.workspace, f.token, "clear-entry")
+            assertEquals(200, client.originalCashImportReceipt(operation, f.workspace, f.token).status.value)
         }
         val facts = f.snapshot().facts; val parent = facts.cashTransactions.single(); val entry = facts.cashEntries.single()
         assertEquals("原始备注", parent.note); assertEquals(sourceJson(files.single().document!!.rows.single().fields!!["source_payload"]), parent.sourcePayload)

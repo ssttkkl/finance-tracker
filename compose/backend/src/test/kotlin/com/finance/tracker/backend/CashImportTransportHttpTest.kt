@@ -11,8 +11,14 @@ import io.ktor.server.testing.*
 import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.Executors
 import java.util.zip.GZIPOutputStream
 import kotlin.test.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
 import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
@@ -28,6 +34,7 @@ class CashImportTransportHttpTest(private val backend: String) {
     private val clock = { Instant.parse("2026-11-14T00:00:00Z") }
     private val empty = JsonObject(emptyMap())
     private val array = JsonArray(emptyList())
+    private fun upload(payload: JsonObject) = CashImportProtocol.writeSetInput(payload.toString().encodeToByteArray())
 
     private fun sequence(db: Database, workspace: String) = db.read { c ->
         c.jooq(db.sqlite).select(WORKSPACES.LEDGER_SEQ).from(WORKSPACES).where(WORKSPACES.ID.eq(workspace)).fetchOne(WORKSPACES.LEDGER_SEQ)!!
@@ -57,17 +64,17 @@ class CashImportTransportHttpTest(private val backend: String) {
             } }
         }
 
-    private fun changes(account: Long): CashWriteSetDto {
+    private fun changes(account: Long, note: String = "S"): CashWriteSetDto {
         val target = CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("transport-row"), null)
         val row = CashTransactionWriteDto(target, CashTransactionWriteValuesDto(account.toString(), "posted", "import", null, "atomic",
             "ccb_debit", "transport-source", empty, empty, null, empty, "2026-11-14T00:00:00Z", "-12.30", "CNY", "Party", "", array,
-            "S", null, "consumption", "not_applicable"),
+            note, null, "consumption", "not_applicable"),
             listOf(CashComponentWriteDto(NewCashWriteReferenceDto("transport-part"), account.toString(), "-12.30", "CNY", "0", "", "", empty)))
         val values = buildJsonObject {
-            put("category_id", JsonNull); put("note", "S"); put("counterparty", "Party")
+            put("category_id", JsonNull); put("note", note); put("counterparty", "Party")
             put("counterparty_account", ""); put("counterparty_account_attrs", array)
         }
-        val entry = CashEntryWriteDto(target, null, "S", "Party", "", array, emptyList(),
+        val entry = CashEntryWriteDto(target, null, note, "Party", "", array, emptyList(),
             listOf(CashEntryMemberWriteDto(target, values, emptyList())))
         return CashWriteSetDto(transactions = listOf(row), entries = listOf(entry))
     }
@@ -112,6 +119,308 @@ class CashImportTransportHttpTest(private val backend: String) {
         }
     }
 
+    @Test fun confirmationAcceptsAndRemainsQueryableWhileTheWriteTransactionIsOpen() = authenticated { db, ws, account, token ->
+        org.junit.Assume.assumeTrue("Asynchronous confirmation is validated on PostgreSQL", backend == "postgres")
+        val base = sequence(db, ws)
+        val key = "transport-long-confirmation"
+        val input = json.encodeToString(CashWriteSetRequestDto(base.toString(), CASH_RULES_VERSION, changes(account)))
+        val executing = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val laterStages = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val service = CashImportWriteSetSubmissionService(db, now = clock, afterStep = { step ->
+            if (step == "sources") {
+                executing.countDown()
+                check(finish.await(12, TimeUnit.SECONDS)) { "test held the write transaction too long" }
+            } else laterStages.add(step)
+        })
+        testApplication {
+            application { financeModule(db, clock = clock, writeSetSubmissions = service) }
+            val path = "/api/v1/cash-import/write-set"
+            suspend fun status() = client.get("$path/status?workspace_id=$ws") {
+                bearerAuth(token)
+                header("Idempotency-Key", key)
+            }
+            fun state(body: String) = Json.parseToJsonElement(body).jsonObject.getValue("status").jsonPrimitive.content
+            try {
+                val submitted = withTimeout(2_000) {
+                    client.post("$path?workspace_id=$ws") {
+                        bearerAuth(token)
+                        header("Idempotency-Key", key)
+                        contentType(ContentType.Application.Json)
+                        setBody(input)
+                    }
+                }
+                assertEquals(202, submitted.status.value, submitted.bodyAsText())
+                assertEquals("accepted", state(submitted.bodyAsText()))
+                assertTrue(executing.await(5, TimeUnit.SECONDS), "worker did not enter the write transaction")
+                val running = withTimeout(2_000) { status() }
+                assertEquals(200, running.status.value, running.bodyAsText())
+                assertEquals("running", state(running.bodyAsText()))
+                assertEquals(base, sequence(db, ws))
+                val cancelling = withTimeout(2_000) {
+                    client.post("$path/cancel?workspace_id=$ws") {
+                        bearerAuth(token)
+                        header("Idempotency-Key", key)
+                    }
+                }
+                assertEquals(200, cancelling.status.value, cancelling.bodyAsText())
+                assertEquals("cancel_requested", state(cancelling.bodyAsText()))
+            } finally {
+                finish.countDown()
+            }
+            val terminal = withTimeout(5_000) {
+                var current = state(status().bodyAsText())
+                while (current in setOf("accepted", "running", "cancel_requested")) {
+                    delay(30)
+                    current = state(status().bodyAsText())
+                }
+                current
+            }
+            assertEquals("cancelled", terminal)
+            assertTrue(laterStages.isEmpty(), "cancelled operation continued into ${laterStages.toList()}")
+            assertEquals(base, sequence(db, ws))
+            val receipt = client.get("/api/v1/cash-mutations/receipts/by-key?workspace_id=$ws&key=$key") { bearerAuth(token) }
+            assertEquals(404, receipt.status.value, receipt.bodyAsText())
+        }
+    }
+
+    @Test fun acceptedWriteSurvivesWorkerRestartAndAnUnstartedWriteCanBeCancelled() = authenticated { db, ws, account, token ->
+        org.junit.Assume.assumeTrue("Asynchronous confirmation is validated on PostgreSQL", backend == "postgres")
+        val base = sequence(db, ws)
+        val first = CashImportConfirmationService(db, CashImportWriteSetSubmissionService(db, now = clock), clock)
+        val payload = json.encodeToJsonElement(CashWriteSetRequestDto(base.toString(), CASH_RULES_VERSION, changes(account))).jsonObject
+        val submitted = upload(payload)
+        val cancelledKey = "async-cancel-queued"
+        val completeKey = "async-restarted"
+        assertEquals(CashImportConfirmationStatus.ACCEPTED, first.accept(token, ws, cancelledKey, submitted).status)
+        assertEquals(CashImportConfirmationStatus.CANCELLED, first.cancel(token, ws, cancelledKey).status)
+        assertEquals(CashImportConfirmationStatus.ACCEPTED, first.accept(token, ws, completeKey, submitted).status)
+        assertEquals(CashImportConfirmationStatus.ACCEPTED, first.accept(token, ws, completeKey, submitted).status)
+        val different = JsonObject(payload + ("base_ledger_seq" to JsonPrimitive((base + 1).toString())))
+        assertFailsWith<ReceiptConflict> { first.accept(token, ws, completeKey, upload(different)) }
+        val restarted = CashImportConfirmationService(db, CashImportWriteSetSubmissionService(db, now = clock), clock)
+        restarted.workOnce()
+        assertEquals(CashImportConfirmationStatus.CANCELLED, restarted.status(token, ws, cancelledKey).status)
+        val committed = restarted.status(token, ws, completeKey)
+        assertEquals(CashImportConfirmationStatus.COMMITTED, committed.status)
+        assertEquals(committed, restarted.cancel(token, ws, completeKey))
+        assertEquals(committed, restarted.accept(token, ws, completeKey, submitted))
+        assertEquals(base + 1, sequence(db, ws))
+        db.read { c ->
+            val jobs = CASH_IMPORT_CONFIRMATIONS
+            assertEquals(0, c.jooq(db.sqlite).selectCount().from(jobs).where(jobs.WORKSPACE_ID.eq(ws)).and(jobs.PAYLOAD.isNotNull).fetchOne(0))
+            val permanent = c.jooq(db.sqlite).select(CASH_MUTATION_RECEIPTS.ID).from(CASH_MUTATION_RECEIPTS)
+                .where(CASH_MUTATION_RECEIPTS.WORKSPACE_ID.eq(ws)).fetch(CASH_MUTATION_RECEIPTS.ID)
+            assertEquals(listOf(committed.receiptId), permanent)
+        }
+    }
+
+    @Test fun acceptedUploadCanPersistItsStrictJsonSpellingAndReplayAcrossWorkerRestart() = authenticated { db, ws, account, token ->
+        org.junit.Assume.assumeTrue("Asynchronous confirmation is validated on PostgreSQL", backend == "postgres")
+        val base = sequence(db, ws)
+        val note = "合成 / 😀"
+        val input = json.encodeToJsonElement(CashWriteSetRequestDto(base.toString(), CASH_RULES_VERSION, changes(account, note)))
+        fun reorder(value: JsonElement): JsonElement = when (value) {
+            is JsonObject -> JsonObject(value.entries.reversed().associate { (key, field) -> key to reorder(field) })
+            is JsonArray -> JsonArray(value.map(::reorder))
+            is JsonPrimitive -> value
+        }
+        val original = " \n".repeat(48 * 1024) + reorder(input).toString().replace(note, "\\u5408成 \\/ \\ud83d\\ude00") + "\t "
+        val key = "async-raw-validated-body"
+        testApplication {
+            application { financeModule(db, clock = clock, runCashImportWorker = false) }
+            suspend fun submit(text: String) = client.post("/api/v1/cash-import/write-set?workspace_id=$ws") {
+                bearerAuth(token)
+                header("Idempotency-Key", key)
+                contentType(ContentType.Application.Json)
+                setBody(text)
+            }
+            val accepted = submit(original)
+            val pendingReplay = submit(input.toString())
+            assertEquals(202, accepted.status.value)
+            assertEquals(202, pendingReplay.status.value)
+            assertEquals(accepted.bodyAsText(), pendingReplay.bodyAsText())
+            db.read { connection ->
+                val jobs = CASH_IMPORT_CONFIRMATIONS
+                val queued = connection.jooq(db.sqlite).select(jobs.PAYLOAD).from(jobs)
+                    .where(jobs.WORKSPACE_ID.eq(ws).and(jobs.OPERATION_KEY.eq(key))).fetchOne(jobs.PAYLOAD)
+                assertEquals(original, queued)
+            }
+            val restarted = CashImportConfirmationService(db, CashImportWriteSetSubmissionService(db, now = clock), clock)
+            restarted.workOnce()
+            val committed = restarted.status(token, ws, key)
+            assertEquals(CashImportConfirmationStatus.COMMITTED, committed.status)
+            val replay = submit(input.toString())
+            assertEquals(200, replay.status.value)
+            assertEquals(committed.receiptId, Json.parseToJsonElement(replay.bodyAsText()).jsonObject["receipt_id"]?.jsonPrimitive?.content)
+            assertEquals(base + 1, sequence(db, ws))
+            assertEquals(note, db.read { LedgerSnapshotRepository(it, ws, db.sqlite).facts().cashTransactions.single().note })
+        }
+    }
+
+    @Test fun frozenWriteSetBytesPersistAndReplayWithoutChangingRejectionOrder() = authenticated { db, ws, account, token ->
+        org.junit.Assume.assumeTrue("Asynchronous confirmation is validated on PostgreSQL", backend == "postgres")
+        val base = sequence(db, ws)
+        val body = json.encodeToString(CashWriteSetRequestDto(base.toString(), CASH_RULES_VERSION, changes(account, "合成 😀")))
+        val raw = body.encodeToByteArray()
+        val frozen = assertNotNull(cashWriteSetByteRanges(raw))
+        testApplication {
+            application { financeModule(db, clock = clock, runCashImportWorker = false) }
+            suspend fun submit(key: String, text: String) = client.post("/api/v1/cash-import/write-set?workspace_id=$ws") {
+                bearerAuth(token)
+                header("Idempotency-Key", key)
+                contentType(ContentType.Application.Json)
+                setBody(text)
+            }
+            val key = "async-frozen-byte-ranges"
+            assertEquals(202, submit(key, body).status.value)
+            db.read { connection ->
+                val jobs = CASH_IMPORT_CONFIRMATIONS
+                val queued = connection.jooq(db.sqlite).select(jobs.PAYLOAD, jobs.REQUEST_DIGEST).from(jobs)
+                    .where(jobs.WORKSPACE_ID.eq(ws).and(jobs.OPERATION_KEY.eq(key))).fetchSingle()
+                assertContentEquals(raw, queued.value1()!!.encodeToByteArray())
+                assertEquals(frozen.requestDigest, queued.value2())
+            }
+            val service = CashImportConfirmationService(db, CashImportWriteSetSubmissionService(db, now = clock), clock)
+            val unpaired = body.replace("\"issue_resolutions\":[]", """"issue_resolutions":[{"note":"\uD800"}]""")
+            val malformed = unpaired.replace("\"entry_split_choices\":[]", """"entry_split_choices":[{"late":[1 2]}]""")
+            for ((text, code) in listOf(malformed to "import_payload_invalid", unpaired to "write_set_payload_invalid")) {
+                val rejected = submit("async-frozen-invalid", text)
+                assertEquals(422, rejected.status.value)
+                assertEquals(code, Json.parseToJsonElement(rejected.bodyAsText())
+                    .jsonObject.getValue("error").jsonObject.getValue("code").jsonPrimitive.content)
+                assertFailsWith<CashImportConfirmationMissing> { service.status(token, ws, "async-frozen-invalid") }
+            }
+            service.workOnce()
+            val committed = service.status(token, ws, key)
+            assertEquals(CashImportConfirmationStatus.COMMITTED, committed.status)
+            val replay = submit(key, " " + body)
+            assertEquals(200, replay.status.value)
+            assertEquals(committed.receiptId,
+                Json.parseToJsonElement(replay.bodyAsText()).jsonObject.getValue("receipt_id").jsonPrimitive.content)
+            assertEquals(base + 1, sequence(db, ws))
+        }
+    }
+
+    @Test fun expiredClaimCannotReplaceAnExecutingPostgresTransaction() = authenticated { db, ws, account, token ->
+        org.junit.Assume.assumeTrue("Asynchronous confirmation is validated on PostgreSQL", backend == "postgres")
+        val base = sequence(db, ws)
+        val time = AtomicLong(1_000)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val first = CashImportConfirmationService(db,
+            CashImportWriteSetSubmissionService(db, now = clock, afterStep = { stage ->
+                if (stage == "sources") {
+                    entered.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                }
+            }), clock, time::get)
+        val second = CashImportConfirmationService(db, CashImportWriteSetSubmissionService(db, now = clock), clock, time::get)
+        val body = json.encodeToJsonElement(CashWriteSetRequestDto(base.toString(), CASH_RULES_VERSION, changes(account))).jsonObject
+        val key = "async-expired-active"
+        first.accept(token, ws, key, upload(body))
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val active = executor.submit { first.workOnce() }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            time.addAndGet(31_000)
+            second.workOnce()
+            assertEquals(CashImportConfirmationStatus.RUNNING, second.status(token, ws, key).status)
+            release.countDown()
+            active.get(5, TimeUnit.SECONDS)
+            second.workOnce()
+            val committed = second.status(token, ws, key)
+            assertEquals(CashImportConfirmationStatus.COMMITTED, committed.status)
+            assertEquals(base + 1, sequence(db, ws))
+            db.read { connection ->
+                val sql = connection.jooq(false)
+                val jobs = CASH_IMPORT_CONFIRMATIONS
+                assertEquals(1L, sql.select(jobs.GENERATION).from(jobs).where(jobs.WORKSPACE_ID.eq(ws)).fetchOne(jobs.GENERATION))
+                val receipts = CASH_MUTATION_RECEIPTS
+                assertEquals(listOf(committed.receiptId), sql.select(receipts.ID).from(receipts)
+                    .where(receipts.WORKSPACE_ID.eq(ws)).fetch(receipts.ID))
+            }
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test fun expiredGrantDoesNotUseLaterAuthorization() = authenticated { db, ws, account, token ->
+        org.junit.Assume.assumeTrue("Asynchronous confirmation is validated on PostgreSQL", backend == "postgres")
+        val base = sequence(db, ws)
+        val payload = json.encodeToJsonElement(CashWriteSetRequestDto(base.toString(), CASH_RULES_VERSION, changes(account))).jsonObject
+        val service = CashImportConfirmationService(db, CashImportWriteSetSubmissionService(db, now = clock), clock)
+        val key = "async-revoked-grant"
+        service.accept(token, ws, key, upload(payload))
+        val replacement = "$token-new"
+        db.write { c ->
+            val sql = c.jooq(db.sqlite)
+            val sessions = USER_SESSIONS
+            val user = sql.select(sessions.USER_ID).from(sessions).where(sessions.TOKEN_DIGEST.eq(tokenDigest(token))).fetchOne(sessions.USER_ID)!!
+            sql.deleteFrom(sessions).where(sessions.TOKEN_DIGEST.eq(tokenDigest(token))).execute()
+            sql.insertInto(sessions).set(sessions.ID, UUID.randomUUID().toString()).set(sessions.USER_ID, user)
+                .set(sessions.ACTIVE_WORKSPACE_ID, ws).set(sessions.TOKEN_DIGEST, tokenDigest(replacement))
+                .set(sessions.EXPIRES_AT, Instant.parse("2099-01-01T00:00:00Z")).set(sessions.CREATED_AT, clock()).execute()
+        }
+        service.workOnce()
+        val result = service.status(replacement, ws, key)
+        assertEquals(CashImportConfirmationStatus.REJECTED, result.status)
+        assertEquals("workspace_forbidden", result.rejection?.code)
+        assertEquals(base, sequence(db, ws))
+    }
+
+    @Test fun previousImportReceiptAndPageCanBeReadWhileAnotherImportHoldsTheWorkspace() = authenticated { db, ws, account, token ->
+        org.junit.Assume.assumeTrue("Asynchronous confirmation is validated on PostgreSQL", backend == "postgres")
+        val priorKey = "async-previous-receipt"
+        val priorBody = json.encodeToJsonElement(CashWriteSetRequestDto(sequence(db, ws).toString(), CASH_RULES_VERSION, changes(account))).jsonObject
+        val prior = CashImportWriteSetSubmissionService(db, now = clock).submit(token, ws, priorBody, priorKey)
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val nextService = CashImportWriteSetSubmissionService(db, now = clock, afterStep = { step ->
+            if (step == "sources") {
+                held.countDown()
+                check(release.await(12, TimeUnit.SECONDS)) { "test transaction waited too long" }
+            }
+        })
+        val next = json.encodeToString(CashWriteSetRequestDto(sequence(db, ws).toString(), CASH_RULES_VERSION, CashWriteSetDto()))
+        testApplication {
+            application { financeModule(db, clock = clock, writeSetSubmissions = nextService) }
+            val path = "/api/v1/cash-import/write-set"
+            try {
+                val submitted = client.post("$path?workspace_id=$ws") {
+                    bearerAuth(token); header("Idempotency-Key", "async-next-import")
+                    contentType(ContentType.Application.Json); setBody(next)
+                }
+                assertEquals(202, submitted.status.value, submitted.bodyAsText())
+                assertTrue(held.await(5, TimeUnit.SECONDS))
+                val actual = withTimeout(2_000) {
+                    client.get("$path/receipt?workspace_id=$ws") { bearerAuth(token); header("Idempotency-Key", priorKey) }
+                }
+                assertEquals(200, actual.status.value, actual.bodyAsText())
+                val id = prior.getValue("receipt_id").jsonPrimitive.content
+                assertEquals(id, Json.parseToJsonElement(actual.bodyAsText()).jsonObject.getValue("receipt_id").jsonPrimitive.content)
+                val page = withTimeout(2_000) {
+                    client.get("$path/receipt/$id/rows?workspace_id=$ws&after=0&limit=20") { bearerAuth(token) }
+                }
+                assertEquals(200, page.status.value, page.bodyAsText())
+                assertEquals(1, Json.parseToJsonElement(page.bodyAsText()).jsonObject.getValue("items").jsonArray.size)
+            } finally {
+                release.countDown()
+            }
+            withTimeout(5_000) {
+                while (true) {
+                    val confirmation = client.get("$path/status?workspace_id=$ws") {
+                        bearerAuth(token); header("Idempotency-Key", "async-next-import")
+                    }
+                    if (Json.parseToJsonElement(confirmation.bodyAsText()).jsonObject.getValue("status") == JsonPrimitive("committed"))
+                        break
+                    delay(30)
+                }
+            }
+        }
+    }
+
     @Test fun gzipRequestBodyIsDigestedAsTheDecodedCommandAndReplaysByKey() = authenticated { db, ws, account, token ->
         val base = sequence(db, ws)
         val command = CashWriteSetRequestDto(base.toString(), CASH_RULES_VERSION, changes(account))
@@ -126,13 +435,14 @@ class CashImportTransportHttpTest(private val backend: String) {
                 contentType(ContentType.Application.Json)
                 setBody(ByteArrayContent(bytes, ContentType.Application.Json))
             }
-            val saved = submit("transport-gzip", compressed)
-            assertEquals(200, saved.status.value, saved.bodyAsText())
-            val receipt = Json.parseToJsonElement(saved.bodyAsText()).jsonObject
+            val saved = client.awaitCashImport(submit("transport-gzip", compressed), ws, token, "transport-gzip")
+            val receipt = Json.parseToJsonElement(client.originalCashImportReceipt(saved, ws, token).bodyAsText()).jsonObject
             assertEquals(JsonPrimitive((base + 1).toString()), receipt["ledger_seq"])
             val replay = submit("transport-gzip", compressed)
             assertEquals(200, replay.status.value)
-            assertEquals(receipt, Json.parseToJsonElement(replay.bodyAsText()).jsonObject)
+            val replayed = client.awaitCashImport(replay, ws, token, "transport-gzip")
+            assertEquals(saved, replayed)
+            assertEquals(receipt, Json.parseToJsonElement(client.originalCashImportReceipt(replayed, ws, token).bodyAsText()).jsonObject)
         }
     }
 
@@ -196,15 +506,14 @@ class CashImportTransportHttpTest(private val backend: String) {
                 bearerAuth(token); header("Idempotency-Key", key)
                 contentType(ContentType.Application.Json); setBody(body)
             }
-            val rejected = submit(compact("0".repeat(64)), "transport-digest-bad")
-            assertEquals(422, rejected.status.value, rejected.bodyAsText())
-            val failure = Json.parseToJsonElement(rejected.bodyAsText()).jsonObject
-            assertEquals(JsonPrimitive("write_set_replay_mismatch"), failure.getValue("error").jsonObject.getValue("code"))
-            assertEquals(JsonPrimitive("not_committed"), failure["commit_state"])
+            val rejected = client.awaitCashImport(submit(compact("0".repeat(64)), "transport-digest-bad"), ws, token, "transport-digest-bad")
+            assertEquals(CashImportConfirmationStatus.REJECTED, rejected.status)
+            assertEquals(CashImportConfirmationRejection("write_set_replay_mismatch", 422), rejected.rejection)
             assertEquals(0, db.read { c -> c.jooq(db.sqlite).selectCount().from(CASH_TRANSACTIONS)
                 .where(CASH_TRANSACTIONS.WORKSPACE_ID.eq(ws)).fetchOne(0) })
             val accepted = submit(compact(com.finance.tracker.business.domain.cashWriteSetRequestDigest(request)), "transport-digest-good")
-            assertEquals(200, accepted.status.value, accepted.bodyAsText())
+            assertEquals(CashImportConfirmationStatus.COMMITTED,
+                client.awaitCashImport(accepted, ws, token, "transport-digest-good").status)
             assertEquals(1, db.read { c -> c.jooq(db.sqlite).selectCount().from(CASH_TRANSACTIONS)
                 .where(CASH_TRANSACTIONS.WORKSPACE_ID.eq(ws)).fetchOne(0) })
         }
@@ -238,10 +547,9 @@ class CashImportTransportHttpTest(private val backend: String) {
                 bearerAuth(token); header("Idempotency-Key", "transport-amplified")
                 contentType(ContentType.Application.Json); setBody(body)
             }
-            assertEquals(413, response.status.value, response.bodyAsText())
-            val refusal = Json.parseToJsonElement(response.bodyAsText()).jsonObject
-            assertEquals(JsonPrimitive("payload_too_large"), refusal.getValue("error").jsonObject.getValue("code"))
-            assertEquals(JsonPrimitive("not_committed"), refusal["commit_state"])
+            val rejected = client.awaitCashImport(response, ws, token, "transport-amplified")
+            assertEquals(CashImportConfirmationStatus.REJECTED, rejected.status)
+            assertEquals(CashImportConfirmationRejection("payload_too_large", 413), rejected.rejection)
             assertEquals(0, db.read { c -> c.jooq(db.sqlite).selectCount().from(CASH_TRANSACTIONS)
                 .where(CASH_TRANSACTIONS.WORKSPACE_ID.eq(ws)).fetchOne(0) })
         }
@@ -255,10 +563,8 @@ class CashImportTransportHttpTest(private val backend: String) {
                 bearerAuth(token); header("Idempotency-Key", "transport-receipt")
                 contentType(ContentType.Application.Json); setBody(input)
             }
-            assertEquals(200, saved.status.value, saved.bodyAsText())
-            val receipt = client.get("/api/v1/cash-mutations/receipts/by-key?workspace_id=$ws&key=transport-receipt") {
-                bearerAuth(token); header(HttpHeaders.AcceptEncoding, "gzip")
-            }
+            val operation = client.awaitCashImport(saved, ws, token, "transport-receipt")
+            val receipt = client.originalCashImportReceipt(operation, ws, token, "gzip")
             assertEquals(200, receipt.status.value)
             assertEquals("gzip", receipt.headers[HttpHeaders.ContentEncoding])
             val decoded = Json.parseToJsonElement(gunzip(receipt.bodyAsBytes()).decodeToString()).jsonObject
@@ -275,7 +581,8 @@ class CashImportTransportHttpTest(private val backend: String) {
                 bearerAuth(token); header("Idempotency-Key", "transport-response")
                 contentType(ContentType.Application.Json); setBody(input)
             }
-            assertEquals(200, saved.status.value)
+            assertEquals(CashImportConfirmationStatus.COMMITTED,
+                client.awaitCashImport(saved, ws, token, "transport-response").status)
             val identitySnapshot = client.get("/api/v1/ledger/snapshot?workspace_id=$ws") {
                 bearerAuth(token); header(HttpHeaders.AcceptEncoding, "identity")
             }

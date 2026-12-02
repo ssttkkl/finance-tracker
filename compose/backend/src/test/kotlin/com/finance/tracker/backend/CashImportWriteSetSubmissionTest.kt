@@ -3,6 +3,10 @@ package com.finance.tracker.backend
 import com.finance.tracker.backend.persistence.generated.tables.references.*
 import com.finance.tracker.business.contracts.*
 import com.finance.tracker.business.domain.CASH_RULES_VERSION
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
+import java.sql.Connection
+import java.sql.DriverManager
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -27,7 +31,8 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
         c.jooq(db.sqlite).select(WORKSPACES.LEDGER_SEQ).from(WORKSPACES).where(WORKSPACES.ID.eq(workspace)).fetchOne(WORKSPACES.LEDGER_SEQ)!!
     }
     private fun facts(db: Database, workspace: String) = db.read { LedgerSnapshotRepository(it, workspace, db.sqlite).facts() }
-    private fun authenticated(action: (Database, String, Long, String, String) -> Unit) = withCashWriteSetTestWorkspace(backend) { db, workspace, account ->
+    private fun authenticated(decorate: (Connection) -> Connection = { it },
+        action: (Database, String, Long, String, String) -> Unit) = withCashWriteSetTestWorkspace(backend, decorate) { db, workspace, account ->
         val user = UUID.randomUUID().toString(); val token = "write-set-$user"
         db.write { c ->
             val sql = c.jooq(db.sqlite)
@@ -374,6 +379,408 @@ class CashImportWriteSetSubmissionTest(private val backend: String) {
         val results = db.read { ReceiptRepository(it, ws, db.sqlite).results(user, receipt.getValue("receipt_id").jsonPrimitive.content)!! }.getValue("items").jsonArray
         assertEquals(after.transactionRelations.single().id, results.single { it.jsonObject["result_kind"] == JsonPrimitive("relation") }.jsonObject.getValue("relation_id").jsonPrimitive.content)
     }
+    private fun independentMirrorWrites(account: Long, count: Int) = (0 until count).map { index ->
+        val source = changes(account, "-left-$index")
+        val linked = changes(account, "-right-$index")
+        val first = source.transactions.single()
+        val second = linked.transactions.single().let { it.copy(values = it.values.copy(sourceType = "wechat")) }
+        val relation = CashRelationWriteDto(CashWriteVersionedReferenceDto(NewCashWriteReferenceDto("postwrite-mirror:$index"), null),
+            "payment_mirror", first.target, second.target, first.components.single().reference, second.components.single().reference,
+            first.target, first.components.single().reference, "expense", "expense", "confirmed", true, null, "rule",
+            empty, "12.30", "fixture-v1", "", emptyList())
+        val provider = linked.sourceBindings.single().copy(sourceType = "wechat", sourceScopeKind = "account",
+            sourceScopeKey = requireNotNull(com.finance.tracker.business.domain.CashSourceScope.sourceTransactionScopeKey("wechat")),
+            identityKind = "provider_id", identityStrength = "provider", identityKey = "postwrite-provider:$index")
+        val entry = linked.entries.single().copy(members = source.entries.single().members + linked.entries.single().members)
+        CashWriteSetDto(
+            transactions = listOf(first, second),
+            sourceBindings = listOf(source.sourceBindings.single(), provider),
+            entries = listOf(entry),
+            relations = listOf(relation),
+            relationGroups = listOf(CashRelationWriteGroupDto(listOf(relation.target.reference))),
+        )
+    }
+
+    private fun independentMirrorChanges(account: Long, count: Int): CashWriteSetDto {
+        val rows = independentMirrorWrites(account, count)
+        return CashWriteSetDto(
+            transactions = rows.flatMap { it.transactions },
+            sourceBindings = rows.flatMap { it.sourceBindings },
+            relations = rows.flatMap { it.relations },
+            relationGroups = rows.flatMap { it.relationGroups },
+            entries = rows.flatMap { it.entries },
+        )
+    }
+
+    @Test fun newMirrorWritesRespectThePostgresVersionGateAndOriginalOrder() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        var batches = 0
+        val observe = { connection: Connection ->
+            Proxy.newProxyInstance(Connection::class.java.classLoader, arrayOf(Connection::class.java)) { _, method, args ->
+                if (method.name == "prepareStatement" &&
+                    (args?.firstOrNull() as? String)?.contains("MERGE INTO public.transaction_relations") == true) batches++
+                try { method.invoke(connection, *(args ?: emptyArray())) }
+                catch (failure: InvocationTargetException) { throw failure.targetException }
+            } as Connection
+        }
+        authenticated(observe) { db, workspace, account, token, _ ->
+            val changes = independentMirrorChanges(account, 131)
+            val major = db.read { it.metaData.databaseMajorVersion }
+            val service = CashImportWriteSetSubmissionService(db, now = clock)
+            for (index in listOf(0, 130)) {
+                val invalid = changes.copy(relations = changes.relations.mapIndexed { position, edge ->
+                    if (position == index) edge.copy(decisionReason = "x".repeat(4097)) else edge
+                })
+                val rejected = assertFailsWith<CashWriteSetSubmissionFailure> {
+                    service.submit(token, workspace, payload(db, workspace, invalid), "invalid-stock-$index")
+                }
+                assertEquals("relation_data_invalid", rejected.code)
+                assertTrue(facts(db, workspace).transactionRelations.isEmpty())
+                assertEquals(0, batches)
+            }
+            val receipt = service.submit(token, workspace, payload(db, workspace, changes), "confirmed-mirror-stock")
+            assertActualSummary(receipt, mapOf("created_posted" to 262, "relations_confirmed" to 131))
+            assertEquals(if (major >= 17) 3 else 0, batches)
+            val saved = facts(db, workspace)
+            val relations = saved.transactionRelations.associateBy { it.id }
+            val parents = saved.cashTransactions.associateBy { it.id }
+            val members = saved.cashEntryMembers.associateBy { it.transactionId }
+            val written = identityResult(receipt).relations
+            assertTrue(written.zipWithNext().all { (left, right) -> left.id.toLong() < right.id.toLong() })
+            for ((index, write) in written.withIndex()) {
+                val relation = relations.getValue(write.id)
+                val secondary = checkNotNull(relation.secondaryTransactionId)
+                assertEquals(write.revision, relation.rowRevision)
+                assertNull(relation.decisionGroupId)
+                assertEquals(clock(), Instant.parse(relation.createdAt))
+                assertEquals(clock(), Instant.parse(checkNotNull(relation.decidedAt)))
+                assertEquals(changes.transactions[index * 2].values.recordId, parents.getValue(relation.primaryTransactionId).recordId)
+                assertEquals(changes.transactions[index * 2 + 1].values.recordId, parents.getValue(secondary).recordId)
+                assertEquals(members.getValue(relation.primaryTransactionId).entryId, members.getValue(secondary).entryId)
+            }
+        }
+    }
+
+    @Test fun wideNewMirrorSourcesUseBoundedEndpointColumnsAndKeepTheSingletonFallback() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        var relationStage = false
+        var narrowParents = 0
+        var broadParents = 0
+        var batches = 0
+        val observe = { connection: Connection ->
+            Proxy.newProxyInstance(Connection::class.java.classLoader, arrayOf(Connection::class.java)) { _, method, args ->
+                val statement = (args?.firstOrNull() as? String)?.lowercase()?.filterNot { it == '"' }
+                if (relationStage && method.name == "prepareStatement" && statement != null) {
+                    if (statement.startsWith("select cash_transactions.id, cash_transactions.record_origin,")) {
+                        assertFalse(statement.contains("source_payload"))
+                        assertFalse(statement.contains(".note"))
+                        assertEquals(129, statement.count { it == '?' })
+                        narrowParents++
+                    }
+                    if (statement.startsWith("select cash_transactions.id, cash_transactions.workspace_id,") &&
+                        statement.contains("cash_transactions.source_payload")) broadParents++
+                    if (statement.contains("merge into public.transaction_relations")) batches++
+                }
+                try { method.invoke(connection, *(args ?: emptyArray())) }
+                catch (failure: InvocationTargetException) { throw failure.targetException }
+            } as Connection
+        }
+        authenticated(observe) { db, workspace, account, token, _ ->
+            org.junit.Assume.assumeTrue(db.read { it.metaData.databaseMajorVersion } >= 17)
+            val original = independentMirrorChanges(account, 65)
+            val wide = buildJsonObject { put("full_source", "wide bank source".repeat(1024)) }
+            val changes = original.copy(transactions = original.transactions.map { row ->
+                row.copy(values = row.values.copy(sourcePayload = wide))
+            })
+            assertTrue(wide.toString().encodeToByteArray().size * 128 > 512 * 1024)
+            val service = CashImportWriteSetSubmissionService(db, now = clock, afterStep = { stage ->
+                if (stage == "entry_pre_edits") relationStage = true
+                if (stage == "relations") relationStage = false
+            })
+            val receipt = service.submit(token, workspace, payload(db, workspace, changes), "confirmed-mirror-wide-source")
+            assertActualSummary(receipt, mapOf("created_posted" to 130, "relations_confirmed" to 65))
+            assertEquals(1, narrowParents)
+            assertEquals(1, broadParents)
+            assertEquals(1, batches)
+            val saved = facts(db, workspace)
+            assertTrue(saved.cashTransactions.all { it.sourcePayload == wide })
+            assertTrue(saved.transactionRelations.all { it.state == "confirmed" && it.active && it.decisionGroupId == null })
+            val written = identityResult(receipt).relations
+            assertEquals(65, written.size)
+            assertTrue(written.zipWithNext().all { (left, right) -> left.id.toLong() < right.id.toLong() })
+        }
+    }
+
+    @Test fun boundedMirrorAppendPreservesCancellationAndLateDatabaseRollback() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        var batches = 0
+        var batchToFail = 0
+        var visiblyInserted = 0
+        val observe = { connection: Connection ->
+            Proxy.newProxyInstance(Connection::class.java.classLoader, arrayOf(Connection::class.java)) { _, method, args ->
+                val result = try { method.invoke(connection, *(args ?: emptyArray())) }
+                catch (failure: InvocationTargetException) { throw failure.targetException }
+                val sql = args?.firstOrNull() as? String
+                if (method.name != "prepareStatement" || sql?.contains("MERGE INTO public.transaction_relations") != true ||
+                    result !is java.sql.PreparedStatement) return@newProxyInstance result
+                val ordinal = ++batches
+                Proxy.newProxyInstance(java.sql.PreparedStatement::class.java.classLoader,
+                    arrayOf(java.sql.PreparedStatement::class.java)) { _, call, values ->
+                    val returned = try { call.invoke(result, *(values ?: emptyArray())) }
+                    catch (failure: InvocationTargetException) { throw failure.targetException }
+                    if (ordinal == batchToFail && call.name == "executeQuery" && returned is java.sql.ResultSet) {
+                        returned.use { while (it.next()) visiblyInserted++ }
+                        throw java.sql.SQLException("late bounded relation write failure", "08006")
+                    }
+                    returned
+                }
+            } as Connection
+        }
+        authenticated(observe) { db, workspace, account, token, user ->
+            val major = db.read { it.metaData.databaseMajorVersion }
+            org.junit.Assume.assumeTrue(major >= 17)
+            val changes = independentMirrorChanges(account, 131)
+            val start = facts(db, workspace)
+            val version = sequence(db, workspace)
+            val raw = payload(db, workspace, changes)
+            val upload = CashImportProtocol.writeSetInput(raw.toString().encodeToByteArray())
+            val reached = CountDownLatch(1)
+            val cancelled = CountDownLatch(1)
+            val submissions = CashImportWriteSetSubmissionService(db, now = clock, afterStep = { stage ->
+                if (stage == "relations") {
+                    reached.countDown()
+                    check(cancelled.await(10, TimeUnit.SECONDS))
+                }
+            })
+            val service = CashImportConfirmationService(db, submissions, clock)
+            assertEquals(CashImportConfirmationStatus.ACCEPTED, service.accept(token, workspace, "cancel-stock", upload).status)
+            val worker = Executors.newSingleThreadExecutor()
+            try {
+                val running = worker.submit { service.workOnce() }
+                assertTrue(reached.await(10, TimeUnit.SECONDS))
+                assertEquals(3, batches)
+                assertEquals(CashImportConfirmationStatus.CANCEL_REQUESTED, service.cancel(token, workspace, "cancel-stock").status)
+                cancelled.countDown()
+                running.get(10, TimeUnit.SECONDS)
+            } finally {
+                cancelled.countDown()
+                worker.shutdownNow()
+            }
+            assertEquals(CashImportConfirmationStatus.CANCELLED, service.status(token, workspace, "cancel-stock").status)
+            assertEquals(start, facts(db, workspace))
+            assertEquals(version, sequence(db, workspace))
+            assertNull(db.read { ReceiptRepository(it, workspace, false).lookupKey(user, "cancel-stock") })
+
+            val direct = CashImportWriteSetSubmissionService(db, now = clock)
+            for ((batchNumber, returnedRows) in listOf(2 to 64, 3 to 3)) {
+                batches = 0
+                visiblyInserted = 0
+                batchToFail = batchNumber
+                val failure = assertFailsWith<CashImportCommitFailure> { direct.submit(token, workspace, raw, "late-stock") }
+                assertEquals("not_committed", failure.commitState)
+                assertEquals(batchNumber, batches)
+                assertEquals(returnedRows, visiblyInserted)
+                assertEquals(start, facts(db, workspace))
+                assertEquals(version, sequence(db, workspace))
+                assertNull(db.read { ReceiptRepository(it, workspace, false).lookupKey(user, "late-stock") })
+            }
+
+            batchToFail = 0
+            batches = 0
+            val receipt = direct.submit(token, workspace, raw, "late-stock")
+            assertActualSummary(receipt, mapOf("created_posted" to 262, "relations_confirmed" to 131))
+            assertEquals(3, batches)
+            assertEquals(version + 1, sequence(db, workspace))
+            assertEquals(receipt, direct.submit(token, workspace, raw, "late-stock"))
+            assertEquals(3, batches)
+            assertEquals(131, facts(db, workspace).transactionRelations.size)
+        }
+    }
+
+    @Test fun postgresConfirmedImportPreservesGroupsAcrossTheRelationBatchBoundary() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        var recursiveQueries = 0
+        var headChecks = 0
+        val observe = { connection: Connection ->
+            Proxy.newProxyInstance(Connection::class.java.classLoader, arrayOf(Connection::class.java)) { _, method, args ->
+                if (method.name == "prepareStatement") {
+                    val sql = args?.firstOrNull() as? String
+                    if (sql?.contains("current_relation_closure") == true) recursiveQueries++
+                    if (sql?.contains("pg_current_xact_id_if_assigned") == true) headChecks++
+                }
+                try { method.invoke(connection, *(args ?: emptyArray())) }
+                catch (failure: InvocationTargetException) { throw failure.targetException }
+            } as Connection
+        }
+        authenticated(observe) { db, ws, account, token, _ ->
+            val service = CashImportWriteSetSubmissionService(db, now = clock)
+            val existing = refundRelationInput(db, ws, account, token)
+            val refund = existing.copy(
+                relationGroups = existing.relationGroups.map { it.copy(commonFields = empty) },
+                entries = existing.entries.map { it.copy(note = "S", manualFields = emptyList()) },
+            )
+            val outsideBase = changes(account, "-outside-draft")
+            val outside = outsideBase.copy(transactions = outsideBase.transactions.map { it.copy(values = it.values.copy(state = "draft")) })
+            service.submit(token, ws, payload(db, ws, outside), "outside-old-draft")
+            val oldFacts = facts(db, ws)
+            val oldOutside = oldFacts.cashTransactions.single { it.state == "draft" }
+            val mirrors = independentMirrorWrites(account, 258)
+            val independent = (0 until 16).map { changes(account, "-independent-$it") }
+            val parts = mirrors + refund + independent
+            val input = CashWriteSetDto(
+                transactions = parts.flatMap { it.transactions },
+                sourceBindings = parts.flatMap { it.sourceBindings },
+                entries = parts.flatMap { it.entries },
+                relations = parts.flatMap { it.relations },
+                relationGroups = parts.flatMap { it.relationGroups },
+                entryDependencies = refund.entryDependencies,
+            )
+            assertTrue(input.transactions.none { it.entryEdit != null })
+            assertTrue(input.relationGroups.all { it.commonFields.isEmpty() })
+            assertTrue(input.entries.all { it.editedFields.isEmpty() })
+            val request = payload(db, ws, input)
+            val base = sequence(db, ws)
+            val receipt = service.submit(token, ws, request, "postwrite-mixed")
+            assertActualSummary(receipt, mapOf("created_posted" to 532, "duplicate" to 1, "relations_confirmed" to 259))
+            assertEquals(base + 1, sequence(db, ws))
+            val after = facts(db, ws)
+            assertEquals(oldOutside, after.cashTransactions.single { it.id == oldOutside.id })
+            assertEquals(535, after.cashTransactions.size)
+            assertEquals(setOf("CNY"), after.cashTransactions.map { it.currency }.toSet())
+            assertEquals(259, after.transactionRelations.size)
+            val result = identityResult(receipt)
+            val relations = after.transactionRelations.associateBy { it.id }
+            val members = after.cashEntryMembers.associateBy { it.transactionId }
+            val entries = after.cashEntries.associateBy { it.id }
+            val transactions = after.cashTransactions.associateBy { it.id }
+            val components = after.cashTransactionComponents.associateBy { it.id }
+            assertEquals(input.relations.map { it.kind }, result.relations.map { relations.getValue(it.id).kind })
+            for (saved in result.relations) {
+                val relation = relations.getValue(saved.id)
+                val first = relation.primaryTransactionId
+                val second = checkNotNull(relation.secondaryTransactionId)
+                val firstPart = components.getValue(checkNotNull(relation.primaryComponentId))
+                val secondPart = components.getValue(checkNotNull(relation.secondaryComponentId))
+                assertEquals(first, firstPart.cashTransactionId)
+                assertEquals(second, secondPart.cashTransactionId)
+                assertEquals(saved.revision, relation.rowRevision)
+                assertEquals(0, "12.30".toBigDecimal().compareTo(relation.appliedAmount.toBigDecimal()))
+                assertEquals(0, "-12.30".toBigDecimal().compareTo(transactions.getValue(first).amount!!.toBigDecimal()))
+                assertEquals(0, (if (relation.kind == "refund_offset") "12.30" else "-12.30").toBigDecimal()
+                    .compareTo(transactions.getValue(second).amount!!.toBigDecimal()))
+                assertEquals(members.getValue(first).entryId, members.getValue(second).entryId)
+                val entry = entries.getValue(members.getValue(first).entryId)
+                assertTrue(entry.rootTransactionId in setOf(first, second))
+            }
+            assertEquals(276, after.cashEntries.size)
+            assertEquals(535, after.cashEntryMembers.size)
+            assertEquals(receipt, service.submit(token, ws, request, "postwrite-mixed"))
+            assertEquals(receipt, ReceiptReadService(db, clock).receiptByKey(token, "postwrite-mixed"))
+            assertEquals(after, facts(db, ws))
+            db.read { c ->
+                val table = CASH_MUTATION_RECEIPTS
+                assertEquals(1, c.jooq(db.sqlite).fetchCount(table, table.WORKSPACE_ID.eq(ws).and(table.IDEMPOTENCY_KEY.eq("postwrite-mixed"))))
+            }
+            val mirrorParents = result.relations.map { relations.getValue(it.id) }
+                .filter { it.kind == "payment_mirror" }.take(251)
+                .flatMap { listOf(it.primaryTransactionId.toLong(), checkNotNull(it.secondaryTransactionId).toLong()) }
+            val independentParent = after.cashTransactions.first { it.recordId.contains("-independent-") }.id.toLong()
+            val allParents = after.cashTransactions.mapTo(sortedSetOf()) { it.id.toLong() }
+            verifyPostwriteClosure(db, ws, mirrorParents + independentParent, allParents, oldFacts.cashTransactions.size) {
+                recursiveQueries to headChecks
+            }
+        }
+    }
+
+    private fun verifyPostwriteClosure(db: Database, workspace: String, parents: List<Long>,
+        allParents: Set<Long>, previousParentCount: Int, queryCounts: () -> Pair<Int, Int>) {
+        withCashWriteSetTestWorkspace(backend) { _, foreignWorkspace, foreignAccount ->
+            val outside = db.write { c ->
+                check(c.lockWorkspace(false, foreignWorkspace))
+                deletionFact(c, db, foreignWorkspace, foreignAccount, null)
+            }
+            val closed = parents.take(502).toSet()
+            val crossing = parents.take(501).toSet()
+            fun read(c: Connection, wanted: Set<Long>, expectedQueries: Int, afterWrite: Boolean = true): CashRelationSqlContext {
+                val repository = CashRelationReadRepository(CashSqlContext(c, workspace, false))
+                val before = queryCounts().first
+                val result = if (afterWrite) repository.readConfirmedImportContext(wanted) else repository.readContext(wanted)
+                assertEquals(expectedQueries, queryCounts().first - before)
+                return result
+            }
+            fun outer(c: Connection, seeds: Set<Long>, expectedQueries: Int, previousCount: Int = previousParentCount,
+                expectedHeadChecks: Int = 1): Set<Long> {
+                val repository = CashRelationReadRepository(CashSqlContext(c, workspace, false))
+                val (beforeQueries, beforeHead) = queryCounts()
+                val result = repository.confirmedImportClosure(seeds, previousCount)
+                val (afterQueries, afterHead) = queryCounts()
+                assertEquals(expectedQueries, afterQueries - beforeQueries)
+                assertEquals(expectedHeadChecks, afterHead - beforeHead)
+                return result
+            }
+            db.write { c ->
+                check(c.lockWorkspace(false, workspace))
+                val expected = read(c, closed, 2, afterWrite = false)
+                assertEquals(closed.sorted(), expected.transactionIds.toList())
+                assertEquals(expected, read(c, closed, 2))
+                assertEquals(allParents, outer(c, allParents, 2))
+                c.markLedgerChanged(foreignWorkspace)
+                assertEquals(expected, read(c, closed, 2))
+                assertEquals(allParents, outer(c, allParents, 2))
+                val savepoint = c.setSavepoint()
+                c.markLedgerChanged(workspace)
+                assertEquals(expected, read(c, closed, 0))
+                val selected = outer(c, allParents + outside + Long.MAX_VALUE, 0)
+                assertEquals(allParents.sorted(), selected.toList())
+                assertFailsWith<UnsupportedOperationException> { (selected as MutableSet<Long>).remove(parents[1]) }
+                assertEquals(allParents, outer(c, allParents, 2, previousCount = allParents.size, expectedHeadChecks = 0))
+                assertEquals(closed, outer(c, closed, 2))
+                val expanded = read(c, crossing, 2)
+                assertEquals(closed, expanded.transactionIds)
+                assertEquals(read(c, crossing, 2, afterWrite = false), expanded)
+                c.rollback(savepoint)
+                c.releaseSavepoint(savepoint)
+                assertEquals(expected, read(c, closed, 2))
+                assertEquals(allParents, outer(c, allParents, 2))
+                val repository = CashRelationReadRepository(CashSqlContext(c, workspace, false))
+                assertEquals("relation_endpoint_incomplete", assertFailsWith<CashRelationFailure> {
+                    repository.readConfirmedImportContext(closed + outside)
+                }.code)
+            }
+            db.write { c ->
+                check(c.lockWorkspace(false, workspace))
+                c.markLedgerChanged(workspace)
+                val relation = TRANSACTION_RELATIONS
+                val relationId = checkNotNull(c.jooq(false).select(relation.ID).from(relation)
+                    .where(relation.WORKSPACE_ID.eq(workspace)).orderBy(relation.ID).limit(1).fetchOne(relation.ID))
+                val url = checkNotNull(System.getenv("FT_TEST_POSTGRES_URL"))
+                val config = databaseConnectionConfig(mapOf("FT_DATABASE_URL" to url))
+                DriverManager.getConnection(config.jdbcUrl, config.user, config.password).use { concurrent ->
+                    concurrent.createStatement().use { it.execute("SET lock_timeout = '250ms'") }
+                    val error = assertFailsWith<org.postgresql.util.PSQLException> {
+                        concurrent.prepareStatement("UPDATE transaction_relations SET active=false WHERE id=?").use {
+                            it.setLong(1, relationId)
+                            it.executeUpdate()
+                        }
+                    }
+                    assertEquals("55P03", error.sqlState)
+                    assertTrue(error.serverErrorMessage?.where?.contains("ledger_changes_barrier") == true)
+                }
+                val cash = CASH_TRANSACTIONS
+                assertEquals(1, c.jooq(false).update(cash).set(cash.DELETED_AT, deletionTime)
+                    .where(cash.WORKSPACE_ID.eq(workspace)).and(cash.ID.eq(parents[1])).execute())
+                assertEquals(allParents, outer(c, allParents, 0))
+                assertEquals(allParents, outer(c, allParents - parents[1], 2))
+                val crossesSoftDeletedParent = crossing - parents.first() + parents.last()
+                val withSoftDeletion = read(c, crossesSoftDeletedParent, 2)
+                assertEquals(read(c, crossesSoftDeletedParent, 2, afterWrite = false), withSoftDeletion)
+                assertTrue(parents.first() in withSoftDeletion.transactionIds)
+                assertTrue(parents[1] !in withSoftDeletion.activeTransactionIds)
+                assertEquals(read(c, closed, 2, afterWrite = false), read(c, closed, 0))
+            }
+        }
+    }
+
     @Test fun rawInputBudgetIsEnforcedBeforeContractDecodeAndNewWrites() = authenticated { db, ws, _, token, _ ->
         val state = detailDatabaseState(db)
         val input = JsonObject(mapOf("large" to JsonPrimitive("x".repeat(CashImportProtocol.MAX_PLAN_INPUT_BYTES))))

@@ -153,7 +153,7 @@ class CashRelationPlanningRules<A:Comparable<A>,I:Comparable<I>,T:Comparable<T>>
             context.mirrorPairs())
         val all = (phaseA + proposals).map { serialization.proposalKey(it, factById) to it }
             .sortedBy { it.first }.map { it.second }
-        val filtered=validation.filterIllegalProposals(normalized,activeRelations,all,validation.buildValidationContext(normalized))
+        val filtered=validation.filterIllegalProposals(normalized,activeRelations,all)
         return result(normalized, activeRelations, filtered)
     }
 }

@@ -55,14 +55,17 @@ internal fun readStatementWorkerFailure(value: JsonElement): CashStatementParseI
     return CashStatementParseInternalFailure(CashStatementWorkerFailure(trace))
 }
 
-internal fun statementWorkerResponse(action: () -> JsonObject): JsonObject = try {
+internal fun statementWorkerResponse(action: () -> JsonObject): JsonObject =
+    statementWorkerResponse({ it }, action)
+
+internal fun <T> statementWorkerResponse(encodeFailure: (JsonObject) -> T, action: () -> T): T = try {
     action()
 } catch (failure: StatementPdfPasswordFailure) {
-    buildJsonObject { put("error", if (failure.required) "password_required" else "password_invalid") }
+    encodeFailure(buildJsonObject { put("error", if (failure.required) "password_required" else "password_invalid") })
 } catch (failure: StatementDocumentFailure) {
-    buildJsonObject { put("error", if (failure.code in PDF_ERROR_CODES) failure.code else "statement_unreadable") }
+    encodeFailure(buildJsonObject { put("error", if (failure.code in PDF_ERROR_CODES) failure.code else "statement_unreadable") })
 } catch (_: java.io.IOException) {
-    buildJsonObject { put("error", "statement_unreadable") }
+    encodeFailure(buildJsonObject { put("error", "statement_unreadable") })
 } catch (failure: Throwable) {
-    buildJsonObject { put("internal_failure", statementFailureTrace(failure)) }
+    encodeFailure(buildJsonObject { put("internal_failure", statementFailureTrace(failure)) })
 }

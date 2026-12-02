@@ -482,7 +482,8 @@ test("assistant tool sheet dismisses without moving the conversation or issuing 
   });
   await page.route("**/api/v1/ledger-assistant/inference", async route => {
     inferenceRequests += 1;
-    const messages = route.request().postDataJSON();
+    const { messages, capabilities } = route.request().postDataJSON();
+    expect(capabilities).toEqual(["assistant-skills-v2"]);
     const last = messages[messages.length - 1];
     await route.fulfill({
       json: last.role === "tool"

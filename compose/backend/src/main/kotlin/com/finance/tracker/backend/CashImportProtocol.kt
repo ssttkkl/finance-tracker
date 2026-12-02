@@ -5,6 +5,7 @@ import io.ktor.server.application.*
 import io.ktor.server.request.*
 import io.ktor.utils.io.*
 import java.nio.ByteBuffer
+import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
@@ -23,6 +24,13 @@ internal data class CashImportUploadMetadata(val files: List<CashImportFileMetad
 
 internal data class CashImportPreviewRequest(val expectedRevision: Long, val previousPlanId: String?, val input: Map<String, Any?>, val timezoneName: String = "UTC")
 
+internal class CashImportWriteSetUpload(private val utf8: ByteArray, val requestDigest: String,
+    val baseLedgerSeq: String?, val rulesVersion: String?) {
+    val validatedText: String get() = utf8.toString(StandardCharsets.UTF_8)
+    val utf8Size: Int get() = utf8.size
+    fun openUtf8() = utf8.inputStream()
+}
+
 internal object CashImportProtocol {
     const val MAX_FILE_BYTES = 100 * 1024 * 1024
     const val MAX_METADATA_BYTES = 65536
@@ -40,8 +48,15 @@ internal object CashImportProtocol {
         strictCashJsonRequest(pythonJsonText(bytes)).value as? JsonObject ?: fail()
     } catch (_: CategoryFailure) { fail() }
 
-    fun writeSetInput(bytes: ByteArray): JsonObject = try {
-        exactCashWriteSetJson(strictText(bytes)) as? JsonObject ?: fail()
+    fun writeSetInput(bytes: ByteArray): CashImportWriteSetUpload =
+        cashWriteSetByteRanges(bytes) ?: writeSetInputComplete(bytes)
+
+    internal fun writeSetInputComplete(bytes: ByteArray): CashImportWriteSetUpload = try {
+        val decoded = strictCharacters(bytes)
+        val body = exactCashWriteSetJson(decoded) as? JsonObject ?: fail()
+        fun text(field: String) = (body[field] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        CashImportWriteSetUpload(bytes, cashWriteSetRequestBody(body, canonicalTree = false).digest,
+            text("base_ledger_seq"), text("rules_version"))
     } catch (_: CategoryFailure) { fail() }
 
     fun commitInput(text: String): Long = commitInput(text.encodeToByteArray())
@@ -73,9 +88,11 @@ internal object CashImportProtocol {
         return planId to key
     }
 
-    private fun strictText(bytes: ByteArray): String = try {
+    private fun strictText(bytes: ByteArray): String = strictCharacters(bytes).toString()
+
+    private fun strictCharacters(bytes: ByteArray): CharBuffer = try {
         StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
+            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes))
     } catch (_: CharacterCodingException) { fail() }
 
     private fun integer(value: JsonElement?, minimum: Long): Long? {

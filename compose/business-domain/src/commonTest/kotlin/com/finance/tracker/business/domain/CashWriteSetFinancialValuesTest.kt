@@ -123,4 +123,50 @@ class CashWriteSetFinancialValuesTest {
         assertEquals("2026-01-01T08:00:00+08:00", changes.transactions.first().values.occurredAt)
         assertEquals(listOf(first, invalid), changes.transactions)
     }
+
+    @Test fun localEntryBuildReusesOnlyTheSameFinancialInputs() {
+        val original = row()
+        val initial = CashWriteSetDto(transactions = listOf(original))
+        val validation = CashWriteSetFinancialValidation()
+        val first = validation.normalize(initial).transactions.single()
+        val edit = CashEntryBeforeRelationEditDto(null, buildJsonObject { put("note", "pre-merge note") })
+        val edited = initial.copy(transactions = listOf(original.copy(entryEdit = edit)), entryDependencies = listOf(target))
+        val checked = validation.normalize(edited)
+        assertEquals(normalizeCashWriteSetFinancialValues(edited), checked)
+        assertSame(first.values, checked.transactions.single().values)
+        assertSame(first.components, checked.transactions.single().components)
+        for (changed in listOf(
+            original.copy(values = original.values.copy(amount = "NaN")),
+            original.copy(components = listOf(part(amount = "NaN"))),
+        )) {
+            val raw = initial.copy(transactions = listOf(changed))
+            val expected = assertFailsWith<CashPolicyError> { normalizeCashWriteSetFinancialValues(raw) }
+            val actual = assertFailsWith<CashPolicyError> { validation.normalize(raw) }
+            assertEquals(expected.code, actual.code)
+            assertEquals(expected.fields, actual.fields)
+        }
+    }
+
+    @Test fun verifiedCanonicalRowsAreBorrowedAndOnlyChangedRowsAreCopied() {
+        val canonical = row(values().copy(occurredAt = "2026-01-01T00:00:00+00:00"))
+        val relation = CashRelationWriteDto(target, "payment_mirror", target, null, null, null, target, null, null, null,
+            "confirmed", true, null, "user", empty, "-12.300", "rule", "", emptyList())
+        val original = CashWriteSetDto(transactions = listOf(canonical), relations = listOf(relation))
+        assertSame(original, CashWriteSetFinancialValidation().normalize(original))
+        val public = normalizeCashWriteSetFinancialValues(original)
+        assertEquals(original, public)
+        assertNotSame(canonical, public.transactions.single())
+        assertNotSame(canonical.components.single(), public.transactions.single().components.single())
+        assertNotSame(relation, public.relations.single())
+
+        val offset = row()
+        val mixed = original.copy(transactions = listOf(canonical, offset),
+            relations = listOf(relation, relation.copy(appliedAmount = "-1.2300E1")))
+        val checked = CashWriteSetFinancialValidation().normalize(mixed)
+        assertEquals(normalizeCashWriteSetFinancialValues(mixed), checked)
+        assertSame(canonical, checked.transactions.first())
+        assertSame(offset.components, checked.transactions.last().components)
+        assertSame(relation, checked.relations.first())
+        assertEquals("-12.300", checked.relations.last().appliedAmount)
+    }
 }

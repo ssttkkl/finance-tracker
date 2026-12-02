@@ -86,11 +86,20 @@ class CashImportWriteSetEntryTopologyTest {
 
     @Test fun revisionsScopeAndTheActualFinalGraphStillFailBeforeOldGroupChecks() {
         val source = facts()
+        val valid = changes(group("1", "1", "2"))
+        val aliases = CashWriteSetSourceAliases()
+        val validation = CashWriteSetFinancialValidation()
+        validateCashImportWriteSetEntryTopology(valid, source, aliases, validation)
+        val outdated = valid.copy(entryDependencies = listOf(target("old").copy(expectedRevision = "2")))
         val stale = assertFailsWith<CashWriteSetReferenceFailure> {
-            validateCashImportWriteSetEntryTopology(changes(group("1", "1", "2")).copy(
-                entryDependencies = listOf(target("old").copy(expectedRevision = "2"))), source)
+            validateCashImportWriteSetEntryTopology(outdated, source)
+        }
+        val stillStale = assertFailsWith<CashWriteSetReferenceFailure> {
+            validateCashImportWriteSetEntryTopology(outdated, source, aliases, validation)
         }
         assertEquals("reference_changed", stale.code)
+        assertEquals(stale.code, stillStale.code)
+        assertEquals(stale.fieldPath, stillStale.fieldPath)
         val maintenance = assertFailsWith<CashPolicyError> {
             validateCashImportWriteSetEntryTopology(changes(group("1", "1", "2")).copy(
                 deletedTransactions = listOf(CashTransactionDeleteDto(target("1"), "delete"))), source)

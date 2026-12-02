@@ -27,21 +27,39 @@ internal class CashImportWriteSetSubmissionService(private val database: Databas
     private fun same(first: Principal, current: Principal) {
         if (first.userId != current.userId || first.workspaceId != current.workspaceId) throw AccessFailure(true)
     }
-    fun submit(token: String?, expectedWorkspace: String, payload: JsonObject, idempotencyKey: String?): JsonObject {
+    fun submit(token: String?, expectedWorkspace: String, payload: JsonObject, idempotencyKey: String?): JsonObject =
+        transact(expectedWorkspace, CashImportProtocol.idempotencyKey(idempotencyKey), { cashWriteSetRequestBody(payload) },
+            context = { connection, lock ->
+                if (lock) reads.lockedContext(connection, token, expectedWorkspace, write = true)
+                else reads.context(connection, token, write = true)
+            })
+
+    internal fun execute(grant: CashImportExecutionGrant, key: String, body: CashWriteSetRequestBody,
+        verifyClaim: (Connection) -> Unit, verifyRunning: (Connection) -> Unit,
+        completeClaim: (Connection) -> Unit,
+        recordStage: (String, Long) -> Unit): JsonObject =
+        transact(grant.workspace, key, { body }, verifyClaim, verifyRunning, completeClaim,
+            sharedAuthorizationLock = true, recordStage = recordStage) { connection, lock ->
+            reads.importGrantContext(connection, grant, lock)
+        }
+
+    private fun transact(expectedWorkspace: String, key: String, prepared: () -> CashWriteSetRequestBody,
+        verifyClaim: (Connection) -> Unit = {}, verifyRunning: ((Connection) -> Unit)? = null,
+        completeClaim: (Connection) -> Unit = {}, sharedAuthorizationLock: Boolean = false,
+        recordStage: ((String, Long) -> Unit)? = null,
+        context: (Connection, Boolean) -> Principal): JsonObject {
         val boundary = CashImportCommitBoundary(afterStep)
         try {
-            val key = CashImportProtocol.idempotencyKey(idempotencyKey)
-            val body = cashWriteSetRequestBody(payload)
+            val body = prepared()
             val receipt = database.writeGuarded(boundary::committing) { c ->
-                val first = reads.context(c, token, write = true)
+                val first = context(c, false)
                 if (first.workspaceId != expectedWorkspace) throw AccessFailure(true)
                 beforeWorkspaceLock(c)
                 if (!c.lockWorkspace(database.sqlite, expectedWorkspace)) throw AccessFailure(true)
-                val current = reads.lockedContext(c, token, expectedWorkspace, write = true)
+                val current = context(c, true)
                 same(first, current)
-                val m = WORKSPACE_MEMBERSHIPS
-                val membership = c.jooq(database.sqlite).select(m.ROLE).from(m).where(m.WORKSPACE_ID.eq(expectedWorkspace)).and(m.USER_ID.eq(current.userId))
-                if ((if (database.sqlite) membership else membership.forUpdate()).fetchOne(m.ROLE) !in setOf("admin", "editor")) throw AccessFailure(true)
+                reads.requireCashImportMembership(c, current.userId, expectedWorkspace, shared = sharedAuthorizationLock)
+                verifyClaim(c)
                 val repository = ReceiptRepository(c, expectedWorkspace, database.sqlite, now)
                 val result = repository.replay(current.userId, key, body.digest, "cash_write_set") ?: run {
                     boundary.noPriorResult()
@@ -71,10 +89,17 @@ internal class CashImportWriteSetSubmissionService(private val database: Databas
                     if (request.baseLedgerSeq != baseText) throw CashWriteSetSubmissionFailure("write_set_payload_invalid", listOf("base_ledger_seq"))
                     val context = CashSqlContext(c, expectedWorkspace, database.sqlite, { java.util.UUID.randomUUID().toString() }, now)
                     fun <T> stage(name: String, action: () -> T): T {
+                        verifyRunning?.invoke(c)
                         boundary.enter(name)
-                        return action().also { boundary.done(name) }
+                        val start = System.nanoTime()
+                        val value = action()
+                        recordStage?.invoke(name, (System.nanoTime() - start) / 1_000_000)
+                        boundary.done(name)
+                        return value
                     }
-                    val originalSources = stage("sources") { saveCashImportWriteSetSources(context, request.changes) }
+                    val originalSources = stage("sources") {
+                        saveCashImportWriteSetSources(context, request.changes, verifyRunning?.let { verify -> { verify(c) } })
+                    }
                     val appliedRelations = stage("relation_identities") { resolveCashImportWriteSetRelationIdentities(context, originalSources) }
                     val sources = originalSources.withoutAppliedRelations(context, appliedRelations.keys)
                     validateCashImportWriteSetEntryTopology(sources.changes, sources.before, sources.aliases)
@@ -85,12 +110,14 @@ internal class CashImportWriteSetSubmissionService(private val database: Databas
                     stage("entry_pre_edits") { applyCashImportWriteSetEntryEdits(context, sources.changes, sources.before, sources.aliases, ::resolve) }
                     val relations = appliedRelations + stage("relations") { saveCashImportWriteSetFirstRelations(context, sources, current.userId) }
                     boundary.enter("entries")
+                    val entriesStart = System.nanoTime()
                     val seeds = sources.changes.entries.flatMap { it.members.map { member -> resolve(member.transaction.reference) } }.toSet()
                     val sourceRepository = CashProjectionSourceRepository(context)
-                    val graph = sourceRepository.readSourcesForFacts(sourceRepository.confirmedTransactionClosure(seeds))
+                    val graph = sourceRepository.readConfirmedImportSources(seeds, sources.before.cashTransactions.size)
                     val projections = buildCashProjections(graph.facts, graph.relations).projections
                     val finalEntries = finishCashImportWriteSetEntries(context, sources.changes, projections, ::resolve)
                     val finalFacts = finalEntries.facts ?: LedgerSnapshotRepository(c, expectedWorkspace, database.sqlite).facts()
+                    recordStage?.invoke("entries", (System.nanoTime() - entriesStart) / 1_000_000)
                     boundary.done("entries")
                     stage("balances") { CashPlanFinalizer(context).balances(sources.balanceChanges) }
                     val identities = stage("identity_result") { cashImportWriteSetResult(context, originalSources, bindings, issues, mappings, relations, finalFacts) }
@@ -108,7 +135,8 @@ internal class CashImportWriteSetSubmissionService(private val database: Databas
                 }
                 boundary.enter("authorization")
                 beforeFinalAuthorization(c)
-                same(first, reads.lockedContext(c, token, expectedWorkspace, write = true))
+                same(first, context(c, true))
+                completeClaim(c)
                 ReceiptRepositoryView.strip(result)
             }
             boundary.enter("response")
@@ -129,53 +157,50 @@ internal class CashImportWriteSetSubmissionService(private val database: Databas
         } catch (failure: AccessFailure) { throw failure }
         catch (failure: LedgerBaseChanged) { throw failure }
         catch (failure: CashImportProtocolError) { throw failure }
+        catch (failure: CashImportClaimLost) { throw failure }
         catch (failure: Exception) { throw CashImportCommitFailure(boundary.commitState, boundary.diagnostic(), failure) }
     }
 }
 
 /** Sorted object keys, exact number lexemes, bounded before recursive contract decoding. */
-private data class CashWriteSetRequestBody(val payload: JsonObject, val digest: String)
-private fun cashWriteSetRequestBody(payload: JsonObject): CashWriteSetRequestBody {
-    val digest = java.security.MessageDigest.getInstance("SHA-256")
-    var remaining = CashImportProtocol.MAX_PLAN_INPUT_BYTES
-    fun invalid(): Nothing = throw CashWriteSetSubmissionFailure("write_set_payload_invalid")
-    fun emit(text: String) {
-        if (text.length > remaining) invalid()
-        val bytes = try { strictUtf8(text) } catch (_: java.nio.charset.CharacterCodingException) { invalid() }
-        if (bytes.size > remaining) invalid()
-        remaining -= bytes.size; digest.update(bytes)
-    }
-    fun quoted(text: String) {
-        if (text.length > remaining) invalid()
-        val bytes = try { strictUtf8(text) } catch (_: java.nio.charset.CharacterCodingException) { invalid() }
-        var encodedSize = bytes.size.toLong() + 2
-        for (char in text) encodedSize += when (char) {
-            '"', '\\', '\b', '\u000c', '\n', '\r', '\t' -> 1
-            else -> if (char.code < 32) 5 else 0
+internal data class CashWriteSetRequestBody(val payload: JsonObject, val digest: String)
+internal fun cashWriteSetRequestBody(payload: JsonObject, canonicalTree: Boolean = true): CashWriteSetRequestBody {
+    val digest = CashWriteSetCanonicalDigest(CashImportProtocol.MAX_PLAN_INPUT_BYTES)
+    val frozen = appendCanonicalCashWriteSetValue(payload, digest, 0, canonicalTree).jsonObject
+    return CashWriteSetRequestBody(frozen, digest.finish())
+}
+
+internal fun appendCanonicalCashWriteSetValue(value: JsonElement, digest: CashWriteSetCanonicalDigest,
+    depth: Int, canonicalTree: Boolean = false): JsonElement {
+    if (depth > 128) throw CashWriteSetSubmissionFailure("write_set_payload_invalid")
+    return when (value) {
+        is JsonObject -> {
+            digest.append("{")
+            val fields = if (canonicalTree) linkedMapOf<String, JsonElement>() else null
+            value.keys.sorted().forEachIndexed { index, key ->
+                if (index > 0) digest.append(",")
+                digest.quoted(key)
+                digest.append(":")
+                val member = appendCanonicalCashWriteSetValue(value.getValue(key), digest, depth + 1, canonicalTree)
+                fields?.put(key, member)
+            }
+            digest.append("}")
+            if (fields == null) value else JsonObject(fields)
         }
-        if (encodedSize > remaining) invalid()
-        emit(JsonPrimitive(text).toString())
-    }
-    fun visit(value: JsonElement, depth: Int): JsonElement {
-        if (depth > 128) invalid()
-        return when (value) {
-            is JsonObject -> {
-                emit("{")
-                val result = linkedMapOf<String, JsonElement>()
-                value.keys.sorted().forEachIndexed { index, key ->
-                    if (index > 0) emit(",")
-                    quoted(key); emit(":"); result[key] = visit(value.getValue(key), depth + 1)
-                }
-                emit("}"); JsonObject(result)
+        is JsonArray -> {
+            digest.append("[")
+            val items = if (canonicalTree) ArrayList<JsonElement>(value.size) else null
+            value.forEachIndexed { index, item ->
+                if (index > 0) digest.append(",")
+                val member = appendCanonicalCashWriteSetValue(item, digest, depth + 1, canonicalTree)
+                items?.add(member)
             }
-            is JsonArray -> {
-                emit("[")
-                val result = value.mapIndexed { index, item -> if (index > 0) emit(","); visit(item, depth + 1) }
-                emit("]"); JsonArray(result)
-            }
-            is JsonPrimitive -> { if (value.isString) quoted(value.content) else emit(value.toString()); value }
+            digest.append("]")
+            if (items == null) value else JsonArray(items)
+        }
+        is JsonPrimitive -> {
+            if (value.isString) digest.quoted(value.content) else digest.append(value.toString())
+            value
         }
     }
-    val frozen = visit(payload, 0).jsonObject
-    return CashWriteSetRequestBody(frozen, digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) })
 }
