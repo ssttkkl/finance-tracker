@@ -50,6 +50,8 @@
 
 - [x] 独立工程与范围审查、契约及 UI 复用审查、视觉审查。
 
+- 合并复核以 `1d507161c` 为目标基线，助手增量从原分支的 `7428120a5` 起比较。核对手工记账在原事务和保存点内记录账本增量并返回原键收据，收据携带同一笔已保存记录的 ID。OpenAPI 结构比对确认保留目标分支的所有操作和字段，助手增加推理操作及手工记账收据字段。对照分支差异未发现重复带入已 squash 合并的 CLI 或导入改动。助手界面和原生交互沿用原实现，浏览器回归夹具按实际 v2 请求格式接收消息。
+
 - 独立契约复核覆盖推理代理、设备 HTTP 及会话范围、检查点、授权及收据恢复。发现原实现重复发送历史工具结果、不同会话可取新凭据、确认遗漏审查字段、工作区重启未核实原收据。修复对话上下文裁剪、捕获同一会话、通过共享控件显示可写字段、只读收据核实和本机卡片身份。仅用户动作可继续推理。供应商数量、读体时限与来源记录暴露边界已收紧，剩余发现需复核。
 - 独立 UI 复核覆盖导航、确认卡、详情和原型。确认卡原先显示内部身份，详情缺版本围栏，汇总缺少数据卡。已复用现有记账字段、选项、金额及详情面板，补选中状态与来源版本围栏。聊天主区按新版 HTML #chat 检查正文、工具记录、卡片和输入。
 
@@ -91,7 +93,11 @@
 
 ## 6. 测试与 QA
 
-- [ ] Web 实际操作、Android 和 iOS 编译及单测、适用后端回归；记录当前证据。
+- [x] Web 实际操作、Android 和 iOS 编译及单测、适用后端回归；记录当前证据。
+
+- 合并回归于 2026-12-02（UTC+8）验证实现提交 `bdee3c132`，比较基线 `1d507161c`。`npm run test:e2e -- tests/compose-app-shell.e2e.ts` 在 `http://127.0.0.1:18973/` 的生产 Wasm 构建通过 Chromium 151 的 AppShell 全部 14 项，覆盖 1440×900 和 390×844 的助手导航、窄屏工具面板打开与键盘关闭、原对话位置、两次推理及零写入，以及手工记账的三个失败或恢复场景。`npm run test:node` 通过 44 项。日志见 `/tmp/rainy-deer-pr-playwright.log` 和 `/tmp/rainy-deer-pr-web-node.log`。
+- 在 `compose/` 运行 `:androidApp:assembleDebug`、`:shared:testAndroidHostTest --tests '*Assistant*'` 和 `:shared:iosSimulatorArm64Test --tests '*Assistant*'`，构建 Debug APK，Android 主机通过 20 项、iOS 模拟器通过 16 项。`:client-operations:jvmTest`、`:business-contracts:jvmTest` 和 `:business-domain:jvmTest` 分别通过 37、35、965 项。`:backend:codegenTest :backend:ktlintCheck :backend:detekt :backend:installDist` 通过。Gradle 使用 CI 同样的 `--no-configuration-cache`，目标分支已有的 XLS 运行时资源任务不支持配置缓存。日志见 `/tmp/rainy-deer-pr-regression.log`。原生正式包交互、进程内存和发行专项仍见第 3 阶段待验收项。
+- 显式配置全新的 PostgreSQL 16 专用测试库后，`./gradlew :backend:test --no-configuration-cache --max-workers=3` 完成 1621 项，1593 通过、28 跳过、零失败。助手推理、OpenAPI、SQLite 与 PostgreSQL 原键收据、PostgreSQL 增量账本证明共 30 项均通过且无跳过。首次全量使用复用库时遇到固定 ID 夹具重复，以上为全新库的完整结果。日志见 `/tmp/rainy-deer-pr-backend-fresh.log`。
 
 - 比较基线 `ca4b6d61`，2026-11-27（UTC+8）。`:backend:test --tests '*CashCreationCommandHttpTest' --tests '*LedgerAssistantInferenceTest'` 使用独立 SQLite 与显式 `ledger_assistant_20261127_test` PostgreSQL，5 项通过，零跳过，核原键重放、流水 ID、真实记录、仅查看成员及工作区拒绝。
 - Chrome 1440×900 在本机 QA 构建经真实登录、合成模型回复、正式记账接口，验证未送达、重载零推理、明确重试、把 38 改 36 后提交一次、SQLite 仅一条支出、成功卡打开现有详情。浏览器无未捕获异常，预期 503 及 Wasm 弃用提示见日志。证据位于 `/tmp/ledger-assistant-qa.7TIsiI/`。随后补跑 Chrome 同视口的并发与结果未知分支，确认排队后续输入会随原收据继续，结果丢失后重载只读收据，显式继续后仍只有一次写入。
