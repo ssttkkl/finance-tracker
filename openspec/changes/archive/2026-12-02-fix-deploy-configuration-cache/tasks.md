@@ -31,13 +31,13 @@
 - [x] 6.4 `:backend:stagePerformanceReplayClasspath`：`BUILD SUCCESSFUL in 16s`，`Configuration cache entry stored`，同文件的另一任务已兼容，无需改动。
 - [x] 6.5 在基于 `origin/main=1d507161c1508d00feccecc4bb86a148ef9409ac` 的干净检出上按 Dockerfile 命令构建：`BUILD SUCCESSFUL in 47s`，`Configuration cache entry stored`，两份清单生成。
 - [x] 6.6 `openspec validate --all --strict` 37/37 与 `git diff --check` 通过（含新增规格要求）。
-- [ ] 6.7 PR 检查（GitHub Actions）结果。
+- [x] 6.7 PR #128 在 `2ae3cb2` 的检查（run `46882163860`）：Backend (Kotlin) 通过（含新增的配置缓存构建步骤），Compose Web E2E、Build and verify ft npm package、Validate the daily CLI inventory 通过。`Compose shared and native checks` 与 `Compose client` 的 wasm 浏览器用例随机报 `Error`：同一套件两次运行分别失败不同用例，Compose client 重跑后该套件通过；同期无关 PR #127（run `46883327180`）失败同类用例，确认与本次改动无关。
 - [x] 6.8 未运行 Docker 镜像构建：本环境 Docker 守护进程不可用；按 Dockerfile 相同 Gradle 命令在干净检出验证，镜像分层与 Docker 缓存行为未覆盖，残余风险限于 Docker 构建环境本身。
 
 ## 7. 发布
 
 - [x] 7.1 归档 change 并同步主规格。
-- [ ] 7.2 提交并推送分支，创建到 `main` 的 PR `#128`，记录 CI 结果。
+- [x] 7.2 已推送 `adc56d5`、`2ae3cb2` 并创建到 `main` 的 PR #128；本 tasks 随 PR 更新。
 - [x] 7.3 用户决策反思：本次为构建失败的直接修复，用户未提出新的产品、UI、系统或数据库取舍；无需新增规范条目。
 
-当前基线：分支 `fix/deploy-configuration-cache`，比较基线 `origin/main=1d507161c1508d00feccecc4bb86a148ef9409ac`，本机 Darwin、Temurin 21、Gradle 9.5.1，验证执行时间 2026-12-02。
+当前基线：分支 `fix/deploy-configuration-cache`，代码提交 `2ae3cb2`，比较基线 `origin/main=1d507161c1508d00feccecc4bb86a148ef9409ac`，本机 Darwin、Temurin 21、Gradle 9.5.1，本地验证执行时间 2026-12-02；CI 结果取自 run `46882163860`。
