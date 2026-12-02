@@ -125,7 +125,8 @@ internal class CashImportConfirmationService(
                     if (!repository(it).finish(claim, "committed")) throw CashImportClaimLost()
                 }, recordStage = { stage, millis -> stages[stage] = millis })
         } catch (_: CashImportClaimLost) {
-            database.writeNonblocking { repository(it).finish(claim, "cancelled", expected = "cancel_requested") }
+            // The lease already expired; leave the persisted state for the next tick to re-claim.
+            settle(claim, rejection = null, retryDelayMillis = null)
         } catch (failure: RuntimeException) {
             val rejection = when (failure) {
                 is LedgerBaseChanged -> CashImportConfirmationRejection("ledger_base_changed", 409)
@@ -147,15 +148,43 @@ internal class CashImportConfirmationService(
                 is StorageFailure -> if (failure.code == "storage.busy") null else throw failure
                 else -> throw failure
             }
-            database.writeNonblocking { c ->
-                val repo = repository(c)
-                if (repo.receipt(claim.identity)?.kind == "cash_write_set") return@writeNonblocking
-                if (repo.finish(claim, "cancelled", expected = "cancel_requested")) return@writeNonblocking
-                if (rejection == null) repo.backOff(claim, nowMillis() + 2_000) else repo.finish(claim, "rejected", rejection = rejection)
-            }
+            settle(claim, rejection)
         } finally {
             serverDiagnosticLog.info("cash_import_execution duration_ms={} stages_ms={}",
                 (System.nanoTime() - started) / 1_000_000, stages)
+        }
+    }
+
+    /**
+     * Terminal bookkeeping is tiny and must not inherit the 30 s execution lease when SQLite is
+     * momentarily busy (for example during a WAL checkpoint). Retry briefly, then make the operation
+     * eligible for the next scheduler tick so a status poll observes the outcome promptly.
+     */
+    private fun settle(claim: CashImportClaim, rejection: CashImportConfirmationRejection?,
+        retryDelayMillis: Long? = 2_000) {
+        repeat(5) { attempt ->
+            val recorded = try {
+                database.writeNonblocking(lockTimeoutMillis = 250) { c ->
+                    val repo = repository(c)
+                    when {
+                        repo.receipt(claim.identity)?.kind == "cash_write_set" -> true
+                        repo.finish(claim, "cancelled", expected = "cancel_requested") -> true
+                        rejection != null -> repo.finish(claim, "rejected", rejection = rejection)
+                        retryDelayMillis != null -> { repo.backOff(claim, nowMillis() + retryDelayMillis); true }
+                        else -> true
+                    }
+                }
+            } catch (failure: StorageFailure) {
+                if (failure.code != "storage.busy") throw failure
+                false
+            }
+            if (recorded) return
+            if (attempt < 4) Thread.sleep(25)
+        }
+        runCatching {
+            database.writeNonblocking(lockTimeoutMillis = 250) { repository(it).backOff(claim, nowMillis()) }
+        }.onFailure { failure ->
+            if (failure is StorageFailure && failure.code != "storage.busy") throw failure
         }
     }
 }

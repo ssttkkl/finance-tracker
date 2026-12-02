@@ -1,4 +1,4 @@
-import { chromium, expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { chromium, expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -125,6 +125,22 @@ async function waitForCanvasToSettle(page: import("@playwright/test").Page) {
   }, { intervals: [100] }).toBe(true);
 }
 
+/**
+ * Compose Web can drop the first canvas click while the file step is still settling.
+ * Click "next" until the account step actually renders instead of assuming one click lands.
+ */
+async function openImportAccountStep(page: Page, next: Locator): Promise<Locator> {
+  const review = page.locator('[id="cash.import.review"]:visible').last();
+  await expect(next).toBeEnabled();
+  for (let attempt = 0; attempt < 3 && !(await review.isVisible()); attempt++) {
+    if (!(await next.isVisible())) break;
+    await clickStableComposeTarget(page, next);
+    await expect(review).toBeVisible({ timeout: 3_000 }).catch(() => {});
+  }
+  await expect(review).toBeVisible();
+  return review;
+}
+
 const feedbackCsv = [
     "支付宝交易记录明细查询", "支付宝账户：[synthetic@example.test]",
     "起始时间：[2026-08-01 00:00:00] 终止时间：[2026-08-31 23:59:59]", "交易类型：[全部]", "共1笔记录",
@@ -156,10 +172,8 @@ test("导入补币种后按原修订撤销账户改动", async ({ page, baseURL 
   const chooser = page.waitForEvent("filechooser");
   await click("cash.import.add-files");
   await (await chooser).setFiles({ name: "account-undo.csv", mimeType: "text/csv", buffer: Buffer.from(feedbackCsv) });
-  await expect(tagged("cash.import.to-accounts")).toBeEnabled();
-  await click("cash.import.to-accounts");
+  const review = await openImportAccountStep(page, tagged("cash.import.to-accounts"));
   const group = page.locator('[id^="cash.import.account-group-"]:visible').last();
-  const review = tagged("cash.import.review");
   await expect(review).toBeEnabled();
   const bounds = (await review.boundingBox())!;
   const closeBounds = (await tagged("cash.import.close").boundingBox())!;
@@ -262,8 +276,7 @@ test("新建账户重试沿用原保存，返回时刷新账户列表", async ({
     await clickStableComposeTarget(page, tagged("cash.import.add-files"));
     await (await chooser).setFiles({ name: "account-feedback.csv", mimeType: "text/csv", buffer: Buffer.from(feedbackCsv) });
     const next = tagged("cash.import.to-accounts");
-    await expect(next).toBeEnabled();
-    await clickStableComposeTarget(page, next);
+    await openImportAccountStep(page, next);
     const group = page.locator('[id^="cash.import.account-group-"]:visible').first();
     await expect(group).toBeVisible();
     const picker = group.locator('[id^="cash.import.account-"]:visible').first();

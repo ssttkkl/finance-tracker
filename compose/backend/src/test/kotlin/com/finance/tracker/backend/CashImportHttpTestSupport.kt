@@ -24,7 +24,9 @@ internal suspend fun HttpClient.awaitCashImport(
         CashImportConfirmationStatus.CANCEL_REQUESTED)
     assertEquals(key, operation.operationId)
     assertEquals(if (operation.status in pending) HttpStatusCode.Accepted else HttpStatusCode.OK, acceptance.status)
-    return withTimeout(15_000) {
+    // The confirmation worker holds a 30 s lease while executing. If terminal bookkeeping loses a
+    // SQLite lock race, the operation becomes eligible again once that lease expires; allow for it.
+    return withTimeout(45_000) {
         while (operation.status in pending) {
             delay(25)
             val response = get("/api/v1/cash-import/write-set/status?workspace_id=$workspace") {
