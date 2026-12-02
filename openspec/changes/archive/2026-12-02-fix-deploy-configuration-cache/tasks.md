@@ -41,3 +41,4 @@
 - [x] 7.3 用户决策反思：本次为构建失败的直接修复，用户未提出新的产品、UI、系统或数据库取舍；无需新增规范条目。
 
 当前基线：分支 `fix/deploy-configuration-cache`，代码提交 `2ae3cb2`，比较基线 `origin/main=1d507161c1508d00feccecc4bb86a148ef9409ac`，本机 Darwin、Temurin 21、Gradle 9.5.1，本地验证执行时间 2026-12-02；CI 结果取自 run `46882163860`。
+- [x] 7.4 文档核对：`README.md`、`compose/README.md`、`compose/backend/README.md` 的本地构建命令仍显式关闭配置缓存，没有描述部署构建路径；`docs/deployment/local-docker-postgres.md` 的 `docker compose up -d --build` 流程与产物不变。本次无需修改文档，构建保证记录在 `shared/deployment-diagnostics` 规格。
