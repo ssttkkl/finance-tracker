@@ -225,6 +225,10 @@ jobs:
           :business-contracts:jvmTest :business-domain:jvmTest
           :backend:ktlintCheck :backend:detekt :backend:installDist --no-configuration-cache
 
+      - name: Verify the backend builds with the deployment configuration cache
+        working-directory: compose
+        run: ./gradlew :backend:installDist
+
       - name: Verify modern PostgreSQL source batch and rollback
         working-directory: compose
         env:
