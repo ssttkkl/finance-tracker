@@ -14,9 +14,12 @@ internal data class CashWriteSetConfirmedGraphResult(
     val projections: List<CashProjection<CashImportPreviewInteger, Instant>>,
 )
 
-internal fun buildCashWriteSetConfirmedGraph(changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases()): CashWriteSetConfirmedGraphResult {
+internal fun buildCashWriteSetConfirmedGraph(
+    changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases(),
+    financialValidation: CashWriteSetFinancialValidation? = null,
+): CashWriteSetConfirmedGraphResult {
     validateCashWriteSetReferences(changes, facts, aliases)
-    val normalized = normalizeCashWriteSetFinancialValues(changes)
+    val normalized = financialValidation?.normalize(changes) ?: normalizeCashWriteSetFinancialValues(changes)
     val parents = WriteGraphIds(normalized.transactions.map { it.target.reference }, aliases::transaction)
     val parts = WriteGraphIds(normalized.transactions.flatMap { it.components }.map { it.reference }, aliases::component)
     val edges = WriteGraphIds(normalized.relations.map { it.target.reference })

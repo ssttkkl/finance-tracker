@@ -156,37 +156,56 @@ open class CashFundingScanRules(
             currencies.sortedWith(Comparator(::pythonStringOrder)), rows.toList())
     }
     fun scan(files: List<ParsedImportFile>): CashFundingScan {
+        val rows = mutableListOf<CashFundingRow>()
+        return CashFundingScan(scanGroups(files, rows), rows)
+    }
+
+    internal fun groupsForPreparation(file: ParsedImportFile): List<CashFundingGroup> = scanGroups(listOf(file), null)
+
+    internal fun prepareRows(file: ParsedImportFile): Pair<(ParsedCashRow) -> Unit, () -> List<Pair<CashFundingGroup, Int>>> {
+        val document = requireNotNull(file.document)
+        val groups = linkedMapOf<String, Group>()
+        return { row: ParsedCashRow -> scanRow(file, document, row, groups, null) } to {
+            groups.values.map { group -> group.value().copy(rowRefs = emptyList()) to group.rows.size }
+        }
+    }
+
+    private fun scanGroups(files: List<ParsedImportFile>, rows: MutableList<CashFundingRow>?): List<CashFundingGroup> {
         if (files.map { it.fileRef }.distinct().size != files.size) throw CashFundingInputError()
-        val groups = linkedMapOf<String, Group>(); val rows = mutableListOf<CashFundingRow>()
+        val groups = linkedMapOf<String, Group>()
         for (file in files) {
             val doc = file.document ?: continue
             if (file.status != "parsed") continue
-            for (row in doc.rows) {
-                if (row.disposition == "skipped" || row.fields == null) continue
-                val ref = "${file.fileRef}:r${row.position}"
-                val fields = copyFields(row.fields)
-                try {
-                    val currency = fields["currency"]
-                    require(currency == null || currency is String && fundingSourcePattern("[A-Z]{3}").matches(currency)) { "funding_currency_invalid" }
-                    val computed = parts(file, row)
-                    val values = computed.parts.map { part ->
-                        if (part.kind == "unresolved") CashFundingPart(null, part.amount)
-                        else {
-                            val groupRef = digest("funding-group-v1", doc.sourceType, part.kind, part.origin, part.key)
-                            val group = groups.getOrPut(groupRef) { Group(groupRef, doc.sourceType, part.kind, part.origin,
-                                part.key, part.label, computed.sessionLabel) }
-                            if (currency is String && currency.isNotEmpty()) group.currencies += currency
-                            group.rows += ref
-                            CashFundingPart(groupRef, part.amount)
-                        }
-                    }
-                    rows += CashFundingRow(ref, fields, values, (row.issueCodes + computed.issues).distinct())
-                } catch (_: CashFundingPartsTooLarge) {
-                    rows += CashFundingRow(ref, fields, emptyList(), row.issueCodes, "funding_unreadable")
+            for (row in doc.rows) scanRow(file, doc, row, groups, rows)
+        }
+        return groups.values.map { it.value() }
+    }
+
+    private fun scanRow(file: ParsedImportFile, doc: ParsedCashDocument, row: ParsedCashRow,
+        groups: MutableMap<String, Group>, rows: MutableList<CashFundingRow>?) {
+        if (row.disposition == "skipped" || row.fields == null) return
+        val ref = "${file.fileRef}:r${row.position}"
+        val fields = if (rows == null) row.fields else copyFields(row.fields)
+        try {
+            val currency = fields["currency"]
+            require(currency == null || currency is String && fundingSourcePattern("[A-Z]{3}").matches(currency)) { "funding_currency_invalid" }
+            val computed = parts(file, row)
+            val values = if (rows == null) null else ArrayList<CashFundingPart>(computed.parts.size)
+            for (part in computed.parts) {
+                if (part.kind == "unresolved") values?.add(CashFundingPart(null, part.amount))
+                else {
+                    val groupRef = digest("funding-group-v1", doc.sourceType, part.kind, part.origin, part.key)
+                    val group = groups.getOrPut(groupRef) { Group(groupRef, doc.sourceType, part.kind, part.origin,
+                        part.key, part.label, computed.sessionLabel) }
+                    if (currency is String && currency.isNotEmpty()) group.currencies += currency
+                    group.rows += ref
+                    values?.add(CashFundingPart(groupRef, part.amount))
                 }
             }
+            rows?.add(CashFundingRow(ref, fields, checkNotNull(values), (row.issueCodes + computed.issues).distinct()))
+        } catch (_: CashFundingPartsTooLarge) {
+            rows?.add(CashFundingRow(ref, fields, emptyList(), row.issueCodes, "funding_unreadable"))
         }
-        return CashFundingScan(groups.values.map { it.value() }, rows)
     }
 }
 

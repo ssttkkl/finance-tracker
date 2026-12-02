@@ -4,8 +4,14 @@ import com.finance.tracker.business.contracts.*
 import kotlinx.serialization.json.*
 
 /** Coalesce validated pre-merge edits by their original owner; neither source values nor persisted entries are changed. */
-fun prepareCashImportWriteSetEntryEdits(changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases()): CashWriteSetDto {
-    validateCashImportWriteSetScope(changes, facts, aliases)
+fun prepareCashImportWriteSetEntryEdits(changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases()): CashWriteSetDto =
+    prepareCashImportWriteSetEntryEdits(changes, facts, aliases, financialValidation = null)
+
+internal fun prepareCashImportWriteSetEntryEdits(
+    changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases,
+    financialValidation: CashWriteSetFinancialValidation?,
+): CashWriteSetDto {
+    validateCashImportWriteSetScope(changes, facts, aliases, financialValidation)
     val normalized = normalizeCashWriteSetEntryValues(changes)
     val owners = facts.cashEntryMembers.associate { it.transactionId to it.entryId }
     val groups = linkedMapOf<String, MutableList<Int>>()

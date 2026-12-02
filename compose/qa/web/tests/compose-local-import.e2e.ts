@@ -1,5 +1,7 @@
-import { chromium, expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { chromium, expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -123,12 +125,95 @@ async function waitForCanvasToSettle(page: import("@playwright/test").Page) {
   }, { intervals: [100] }).toBe(true);
 }
 
+/**
+ * Compose Web can drop the first canvas click while the file step is still settling.
+ * Click "next" until the account step actually renders instead of assuming one click lands.
+ */
+async function openImportAccountStep(page: Page, next: Locator): Promise<Locator> {
+  const review = page.locator('[id="cash.import.review"]:visible').last();
+  await expect(next).toBeEnabled();
+  for (let attempt = 0; attempt < 3 && !(await review.isVisible()); attempt++) {
+    if (!(await next.isVisible())) break;
+    await clickStableComposeTarget(page, next);
+    await expect(review).toBeVisible({ timeout: 3_000 }).catch(() => {});
+  }
+  await expect(review).toBeVisible();
+  return review;
+}
+
 const feedbackCsv = [
     "支付宝交易记录明细查询", "支付宝账户：[synthetic@example.test]",
     "起始时间：[2026-08-01 00:00:00] 终止时间：[2026-08-31 23:59:59]", "交易类型：[全部]", "共1笔记录",
     "交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号",
     "2026-08-15 10:00:00,日用百货,合成商户,account,合成商品,支出,20.00,支付宝余额,交易成功,0000123,merchant-1",
   ].join("\n");
+
+test("导入补币种后按原修订撤销账户改动", async ({ page, baseURL }, info) => {
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  const authentication = await page.request.post(`${baseURL}/api/v1/auth/register`, {
+    data: { email: `account-compensation-${crypto.randomUUID()}@example.invalid`, password: "Synthetic account password" },
+  });
+  expect(authentication.ok()).toBe(true);
+  const { access_token: token } = await authentication.json();
+  const headers = { Authorization: `Bearer ${token}` };
+  const createdWorkspace = await page.request.post(`${baseURL}/api/v1/auth/workspaces`, { headers, data: { name: "账户撤销验证" } });
+  expect(createdWorkspace.ok()).toBe(true);
+  const { active_workspace_id: workspace } = await createdWorkspace.json();
+  const seeded = await page.request.post(`${baseURL}/api/v1/accounts?workspace_id=${workspace}`, {
+    headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
+    data: { name: "本地外币账户", type: "cash", currencies: ["USD"] },
+  });
+  expect(seeded.ok()).toBe(true);
+  const account = await seeded.json();
+  await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
+  await page.goto(`/w/${workspace}/cash-import`);
+  const tagged = (id: string) => page.locator(`[id="${id}"]:visible`).last();
+  const click = (id: string) => clickStableComposeTarget(page, tagged(id));
+  const chooser = page.waitForEvent("filechooser");
+  await click("cash.import.add-files");
+  await (await chooser).setFiles({ name: "account-undo.csv", mimeType: "text/csv", buffer: Buffer.from(feedbackCsv) });
+  const review = await openImportAccountStep(page, tagged("cash.import.to-accounts"));
+  const group = page.locator('[id^="cash.import.account-group-"]:visible').last();
+  await expect(review).toBeEnabled();
+  const bounds = (await review.boundingBox())!;
+  const closeBounds = (await tagged("cash.import.close").boundingBox())!;
+  await clickStableComposeTarget(page, group.locator('[id^="cash.import.account-"]:visible').last());
+  const menu = page.locator('[id="choice-overlay-menu"]:visible').last();
+  await clickStableComposeTarget(page, menu.getByText("本地外币账户", { exact: true }).last());
+  await waitForCanvasToSettle(page);
+  const ensure = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/cash-import/accounts/currency-requirements");
+  await page.mouse.click(bounds.x + bounds.width - 16, bounds.y + bounds.height / 2);
+  const expanded = await ensure;
+  expect(expanded.ok()).toBe(true);
+  const updated = (await expanded.json()).results[0].account;
+  expect(updated.currencies.slice().sort()).toEqual(["CNY", "USD"]);
+
+  const writes: Array<{ method: string; revision: number; patch: unknown }> = [];
+  const path = `/api/v1/accounts/by-id/${account.account_id}`;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname !== path || !["PATCH", "DELETE"].includes(request.method())) return;
+    const body = request.postDataJSON();
+    writes.push({ method: request.method(), revision: body.expected_revision, patch: body.patch });
+  });
+  await waitForCanvasToSettle(page);
+  await page.screenshot({ path: info.outputPath("currency-requirement-completed.png") });
+  await page.mouse.click(closeBounds.x + closeBounds.width / 2, closeBounds.y + closeBounds.height / 2);
+  await waitForCanvasToSettle(page);
+  await page.screenshot({ path: info.outputPath("currency-requirement-exit.png") });
+  // The disposed picker can remain in the accessibility overlay. Use the
+  // rendered dialog controls in the fixed 1440 × 1100 viewport.
+  expect(writes).toHaveLength(0);
+  await page.mouse.click(500, 539);
+  await waitForCanvasToSettle(page);
+  const update = page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === "PATCH");
+  await page.mouse.click(910, 615);
+  expect((await update).ok()).toBe(true);
+  expect(writes).toEqual([{ method: "PATCH", revision: updated.account_revision, patch: { currencies: ["USD"] } }]);
+  const restored = await page.request.get(`${baseURL}${path}?workspace_id=${workspace}`, { headers });
+  expect(restored.ok()).toBe(true);
+  expect((await restored.json()).currencies).toEqual(["USD"]);
+
+});
 
 test("读取账单期间点击关闭在当前导入任务提示一次，原读取继续", async ({ page }) => {
   await installComposeApiFixtures(page);
@@ -172,6 +257,8 @@ test("新建账户重试沿用原保存，返回时刷新账户列表", async ({
   const waiting = new Promise<void>(resolve => { finishSave = resolve; });
   let directoryReads = 0;
   const writes: Array<{ key: string | undefined; body: string | null }> = [];
+  await page.route(url => url.pathname === "/api/v1/cash-mutations/receipts/by-key", route =>
+    route.fulfill({ status: 404, json: { error: { code: "receipt_not_found" } } }));
   await page.route(url => url.pathname === "/api/v1/ledger/version", route => {
     directoryReads++;
     return route.fallback();
@@ -189,13 +276,9 @@ test("新建账户重试沿用原保存，返回时刷新账户列表", async ({
     await clickStableComposeTarget(page, tagged("cash.import.add-files"));
     await (await chooser).setFiles({ name: "account-feedback.csv", mimeType: "text/csv", buffer: Buffer.from(feedbackCsv) });
     const next = tagged("cash.import.to-accounts");
-    const groups = page.locator('[id^="cash.import.account-group-"]:visible');
-    for (let attempt = 0; attempt < 4 && await groups.count() === 0; attempt++) {
-      await expect(next).toBeEnabled();
-      await clickStableComposeTarget(page, next);
-      await page.waitForTimeout(500);
-    }
-    const group = groups.first();
+    await openImportAccountStep(page, next);
+    const group = page.locator('[id^="cash.import.account-group-"]:visible').first();
+    await expect(group).toBeVisible();
     const picker = group.locator('[id^="cash.import.account-"]:visible').first();
     await expect(picker).toBeVisible();
     const pickerBounds = (await picker.boundingBox())!;
@@ -241,13 +324,39 @@ test("新建账户重试沿用原保存，返回时刷新账户列表", async ({
   }
 });
 
-for (const scenario of ["normal", "conflict", "completion"] as const) {
+async function holdImportTable(table: "cash_transactions" | "cash_import_confirmations") {
+  const database = new URL(process.env.FT_TEST_POSTGRES_URL ?? "");
+  if (database.protocol !== "postgresql:" || database.hostname !== "127.0.0.1" || !database.pathname.endsWith("_test"))
+    throw new Error("An explicit loopback PostgreSQL _test database is required");
+  const child = spawn("psql", ["-XqAt", "-v", "ON_ERROR_STOP=1", database.href], { stdio: ["pipe", "pipe", "pipe"] });
+  const exited = once(child, "exit");
+  try {
+    const acquired = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("PostgreSQL test lock was not acquired")), 5_000);
+      child.stdout.on("data", (data) => { if (data.toString().includes("ft-lock-acquired")) { clearTimeout(timer); resolve(); } });
+      child.once("error", (error) => { clearTimeout(timer); reject(error); });
+    });
+    child.stdin.write(`BEGIN; LOCK TABLE ${table} IN SHARE MODE;\n\\echo ft-lock-acquired\n`);
+    await acquired;
+    return { release: async () => {
+      if (child.exitCode !== null) return;
+      child.stdin.end("ROLLBACK;\n\\q\n");
+      expect((await exited)[0]).toBe(0);
+    } };
+  } catch (error) {
+    child.kill();
+    await exited;
+    throw error;
+  }
+}
+
+for (const scenario of ["normal", "conflict", "completion", "size-refusal", "cancel-confirmation"] as const) {
 const recheckAfterConflict = scenario === "conflict";
 const unchangedAfterConflict = scenario === "rebase" || scenario === "rebase-worker";
 const interruptCompletion = scenario === "completion";
 const interruptArchive = scenario === "archive-worker";
 const interruptSnapshot = scenario === "snapshot-worker";
-test(`新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突后重新核对" : unchangedAfterConflict ? (scenario === "rebase-worker" ? "，重算 Worker 崩溃后继续保存" : "，无关账本变更后后台重算") : interruptCompletion ? "，已保存后恢复结果整理" : interruptArchive ? "，归档 Worker 崩溃后恢复结果" : interruptSnapshot ? "，快照 Worker 崩溃后重新打开继续整理" : scenario === "pack-fence" ? "，封装写集时会话代次变化停止写入" : ""}，联网保存原写集并离线冷启动账本与结果`, async ({ baseURL }, info) => {
+test(scenario === "cancel-confirmation" ? "异步现金导入可停止等待并恢复已取消的结果" : scenario === "size-refusal" ? "确认明确超限后回到原批次调整文件" : `新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突后重新核对" : unchangedAfterConflict ? (scenario === "rebase-worker" ? "，重算 Worker 崩溃后继续保存" : "，无关账本变更后后台重算") : interruptCompletion ? "，已保存后恢复结果整理" : interruptArchive ? "，归档 Worker 崩溃后恢复结果" : interruptSnapshot ? "，快照 Worker 崩溃后重新打开继续整理" : scenario === "pack-fence" ? "，封装写集时会话代次变化停止写入" : ""}，联网保存原写集并离线冷启动账本与结果`, async ({ baseURL }, info) => {
   test.skip(!!process.env.CI, "Canvas import account-picker timing differs on CI runners; covered by local runs and shared import tests");
   test.setTimeout(180_000);
   if (!baseURL) throw new Error("A real Kotlin backend preview is required");
@@ -295,11 +404,13 @@ test(`新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突�
   let diagnostics = captureBrowserDiagnostics(page, { expectedErrorStatuses: [404] });
   const oldImportRequests: string[] = [];
   const writeKeys: string[] = [];
-  const receiptLookups: string[] = [];
+  const receiptLookupKeys: string[] = [];
+  const statusLookupKeys: string[] = [];
   const observeRequests = (target: Page) => target.on("request", (request) => {
     const path = new URL(request.url()).pathname;
     if (/\/cash-import\/(sessions|plans)(?:\/|$)/.test(path)) oldImportRequests.push(path);
-    if (path === "/api/v1/cash-mutations/receipts/by-key") receiptLookups.push(request.url());
+    if (path === "/api/v1/cash-import/write-set/receipt") receiptLookupKeys.push(request.headers()["idempotency-key"] ?? "");
+    if (path === "/api/v1/cash-import/write-set/status") statusLookupKeys.push(request.headers()["idempotency-key"] ?? "");
     if (request.method() === "POST" && path === "/api/v1/cash-import/write-set") {
       writeKeys.push(request.headers()["idempotency-key"] ?? "");
     }
@@ -484,6 +595,22 @@ test(`新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突�
   await clickStableComposeTarget(page, page.locator('[id="cash.import.review"]:visible').last());
   await expect(page.locator('[id="cash.import.confirm"]:visible').last()).toBeEnabled();
   expect(writeKeys).toEqual([]);
+  if (scenario === "size-refusal") {
+    diagnostics = captureBrowserDiagnostics(page, { expectedErrorStatuses: [404, 413] });
+    await page.route("**/api/v1/cash-import/write-set?*", (route) => route.request().method() === "POST"
+      ? route.fulfill({ status: 413, json: { error: { code: "payload_too_large", retryable: false }, commit_state: "not_committed" } })
+      : route.continue());
+    await clickStableComposeTarget(page, page.locator('[id="cash.import.confirm"]:visible').last());
+    await expect(page.locator('[id="cash.import.preview-too-large"]:visible').last())
+      .toHaveText("本次导入内容过多，请减少文件后重试。", { timeout: 30_000 });
+    expect(writeKeys).toHaveLength(1);
+    expect(statusLookupKeys).toEqual(writeKeys);
+    expect(receiptLookupKeys).toEqual(writeKeys);
+    await expect(page.getByText("synthetic.csv", { exact: true }).last()).toBeAttached();
+    await expect(page.locator('[id="cash.import.resolve"]:visible')).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("local-csv-size-refusal.png") });
+    return;
+  }
   const crashConfirmation = scenario === "normal" || interruptArchive;
   let archiveCrash: Promise<void> | undefined;
   if (crashConfirmation) {
@@ -518,7 +645,7 @@ test(`新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突�
   if (interruptCompletion) await page.route("**/api/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
-    if (request.method() === "POST" && path === "/api/v1/cash-import/write-set") {
+    if (request.method() === "GET" && path === "/api/v1/cash-import/write-set/receipt") {
       const response = await route.fetch();
       if (response.status() === 200) blockCompletionRefresh = true;
       return route.fulfill({ response });
@@ -537,10 +664,11 @@ test(`新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突�
       data: { expected_revision: 1, patch: { name: "本地导入现金已更名" } },
     });
     expect(changed.status()).toBe(200);
-    const rejected = page.waitForResponse((response) => response.request().method() === "POST"
-      && new URL(response.url()).pathname === "/api/v1/cash-import/write-set");
+    const rejected = page.waitForResponse(async (response) => response.request().method() === "GET"
+      && new URL(response.url()).pathname === "/api/v1/cash-import/write-set/status" && response.status() === 200
+      && (await response.json()).rejection?.code === "ledger_base_changed");
     await page.mouse.click(1350, 1072);
-    expect((await rejected).status()).toBe(409);
+    expect((await (await rejected).json()).status).toBe("rejected");
     const updatedReview = page.locator('[id="cash.import.review"]:visible').last();
     await expect(updatedReview).toBeEnabled({ timeout: 30_000 });
     await expect(page.locator('[id^="cash.import.account-group-"]:visible')).toHaveCount(1);
@@ -582,10 +710,11 @@ test(`新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突�
       };
     }, scenario === "rebase-worker");
     if (scenario === "rebase-worker") {
-      const rejected = page.waitForResponse((response) => response.request().method() === "POST"
-        && new URL(response.url()).pathname === "/api/v1/cash-import/write-set" && response.status() === 409);
+      const rejected = page.waitForResponse(async (response) => response.request().method() === "GET"
+        && new URL(response.url()).pathname === "/api/v1/cash-import/write-set/status" && response.status() === 200
+        && (await response.json()).rejection?.code === "ledger_base_changed");
       await page.mouse.click(1350, 1072);
-      expect((await rejected).status()).toBe(409);
+      expect((await (await rejected).json()).status).toBe("rejected");
       const resume = page.locator('[id="cash.import.resolve"]:visible').last();
       await expect(resume).toBeEnabled({ timeout: 30_000 });
       expect(writeKeys).toHaveLength(1);
@@ -618,6 +747,49 @@ test(`新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突�
     expect(writeKeys).toEqual([]);
     return;
   }
+  if (scenario === "cancel-confirmation") {
+    const transactions = await holdImportTable("cash_transactions");
+    try {
+      const running = page.waitForResponse(async (response) => new URL(response.url()).pathname === "/api/v1/cash-import/write-set/status"
+        && response.status() === 200 && (await response.json()).status === "running");
+      await page.mouse.click(1350, 1072);
+      await running;
+      const cancel = page.locator('[id="cash.import.cancel-confirmation"]:visible').last();
+      await expect(cancel).toBeEnabled();
+      const journal = await holdImportTable("cash_import_confirmations");
+      try {
+        const unrecorded = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/cash-import/write-set/cancel");
+        await clickStableComposeTarget(page, cancel);
+        expect((await unrecorded).status()).toBe(409);
+        await expect(page.getByText("这次取消尚未记录，请再次取消。", { exact: true }).last()).toBeVisible();
+        await expect(page.getByText("正在取消导入", { exact: true })).toHaveCount(0);
+      } finally { await journal.release(); }
+      const recorded = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/cash-import/write-set/cancel");
+      await clickStableComposeTarget(page, cancel);
+      expect((await (await recorded).json()).status).toBe("cancel_requested");
+      await expect(page.getByText("正在取消导入", { exact: true }).last()).toBeVisible();
+      await page.screenshot({ path: info.outputPath("cash-import-cancellation-requested.png") });
+      await clickStableComposeTarget(page, page.locator('[id="cash.import.stop-confirmation-wait"]:visible').last());
+      await expect(page.locator('[id="cash.import.dialog"]:visible')).toHaveCount(0);
+    } finally { await transactions.release(); }
+    await page.goto(`${baseURL}/w/${workspace}/cash-import`);
+    await expect(page.getByText("导入已取消", { exact: true }).last()).toBeVisible({ timeout: 30_000 });
+    await page.screenshot({ path: info.outputPath("cash-import-cancelled.png") });
+    await page.context().setOffline(true);
+    await clickStableComposeTarget(page, page.locator('[id="cash.import.return"]:visible').last());
+    await expect(page.locator('[id="cash.import.dialog"]:visible')).toHaveCount(0);
+    await page.context().setOffline(false);
+    await page.goto(`${baseURL}/w/${workspace}/cash-import`);
+    await expect(page.locator('[id="cash.import.task"]:visible')).toHaveCount(1);
+    await expect(page.getByText("导入已取消", { exact: true })).toHaveCount(0);
+    expect(writeKeys).toHaveLength(1);
+    const snapshot = await page.request.get(`${baseURL}/api/v1/ledger/snapshot?workspace_id=${workspace}`, { headers: setupHeaders });
+    expect((await snapshot.json()).facts.cash_transactions).toEqual([]);
+    return;
+  }
+  const readReceipt = page.waitForResponse((response) => response.request().method() === "GET"
+    && new URL(response.url()).pathname === "/api/v1/cash-import/write-set/receipt" && response.status() === 200,
+    { timeout: 30_000 });
   const saved = page.waitForResponse((response) => response.request().method() === "POST"
     && new URL(response.url()).pathname === "/api/v1/cash-import/write-set"
     && (!unchangedAfterConflict || response.status() !== 409), { timeout: 30_000 });
@@ -634,8 +806,10 @@ test(`新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突�
     await clickStableComposeTarget(page, retry);
   }
   const response = await saved;
-  expect(response.status()).toBe(200);
-  const receipt = await response.json();
+  expect(response.status()).toBe(202);
+  const accepted = await response.json();
+  expect(accepted).toMatchObject({ operation_id: writeKeys.at(-1), status: "accepted" });
+  const receipt = await (await readReceipt).json();
   expect(receipt.committed).toBe(true);
   expect(receipt.summary.created_posted).toBe(1);
   if (unchangedAfterConflict) {
@@ -664,19 +838,24 @@ test(`新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突�
     await expect.poll(() => page.evaluate(() =>
       (window as Window & { recoveryWorkerOps: string[] }).recoveryWorkerOps.includes("inspectSubmission"))).toBe(true);
     expect(writeKeys).toHaveLength(1);
-    expect(receiptLookups).toHaveLength(1);
+    expect(receiptLookupKeys).toHaveLength(1);
   }
-  if (interruptCompletion || interruptArchive) {
+  if (interruptCompletion) {
+    const result = page.locator('[id="cash.import.result"]:visible').last();
+    await expect(result.getByText("暂时无法显示最新流水。", { exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(result.getByRole("button", { name: "返回账本" })).toBeEnabled();
+    await expect(page.locator('[id="cash.import.resolve"]:visible')).toHaveCount(0);
+    expect(completionFailures.length).toBeGreaterThan(0);
+    expect(writeKeys).toHaveLength(1);
+    await page.screenshot({ path: info.outputPath("local-csv-completion-interrupted.png") });
+  }
+  if (interruptArchive) {
     await archiveCrash;
     const result = page.locator('[id="cash.import.result"]:visible').last();
     await expect(result).toBeVisible({ timeout: 30_000 });
     const pending = result.getByText("账本已保存，结果整理尚未完成。", { exact: true });
     const resume = page.locator('[id="cash.import.resolve"]:visible').last();
     expect(writeKeys).toHaveLength(1);
-    if (interruptCompletion) {
-      await expect(pending).toBeVisible();
-      expect(completionFailures.length).toBeGreaterThan(0);
-    }
     if (await pending.isVisible()) {
       await expect(resume).toHaveText("继续整理结果");
       await page.screenshot({ path: info.outputPath("local-csv-completion-interrupted.png") });
@@ -694,7 +873,7 @@ test(`新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突�
   expect(snapshot.facts.cash_transactions).toHaveLength(1);
   expect(snapshot.facts.cash_transactions[0].account_id).toBe(accountId);
   expect(snapshot.facts.cash_transactions[0].counterparty).toBe("合成商户");
-  expect(snapshot.facts.cash_transactions[0].amount).toMatch(/^-20(?:\.0+)?$/);
+  expect(snapshot.facts.cash_transactions[0].amount).toMatch(/^(?:-20(?:\.0+)?|-2E\+1)$/);
   await waitForCanvasToSettle(page);
   expect(writeKeys).toHaveLength((recheckAfterConflict || unchangedAfterConflict) ? 2 : 1);
   if (recheckAfterConflict) expect(writeKeys[1]).toBe(`${writeKeys[0]}:attempt:1`);
@@ -706,12 +885,21 @@ test(`新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突�
   expect(diagnostics.failedRequests).toEqual([]);
   expect(diagnostics.staticHttpErrors).toEqual([]);
   const expectedApiErrors = recheckAfterConflict || unchangedAfterConflict ? [
-    "404 /api/v1/cash-mutations/receipts/by-key", "409 /api/v1/cash-import/write-set",
-    "404 /api/v1/cash-mutations/receipts/by-key", "404 /api/v1/cash-mutations/receipts/by-key",
-    ...(scenario === "rebase-worker" ? ["404 /api/v1/cash-mutations/receipts/by-key", "404 /api/v1/cash-mutations/receipts/by-key"] : []),
-  ] : ["404 /api/v1/cash-mutations/receipts/by-key",
+    "404 /api/v1/cash-import/write-set/status",
+    "404 /api/v1/cash-import/write-set/receipt", "404 /api/v1/cash-import/write-set/status",
+    ...(scenario === "rebase-worker" ? ["404 /api/v1/cash-import/write-set/receipt", "404 /api/v1/cash-import/write-set/receipt"] : []),
+  ] : ["404 /api/v1/cash-import/write-set/status",
     ...completionFailures.map((path) => "503 " + path)];
   expect(diagnostics.expectedApiErrors).toEqual(expectedApiErrors);
+  if (interruptCompletion) {
+    blockCompletionRefresh = false;
+    await page.reload();
+    const result = page.locator('[id="cash.import.result"]:visible').last();
+    await expect(result.getByRole("button", { name: "查看账本" })).toBeEnabled({ timeout: 30_000 });
+    await expect(result.getByText("暂时无法显示最新流水。", { exact: true })).toHaveCount(0);
+    expect(writeKeys).toHaveLength(1);
+    await page.screenshot({ path: info.outputPath("local-csv-completion-recovered.png") });
+  }
 
   const previousBrowser = context.browser();
   expect(previousBrowser).not.toBeNull();

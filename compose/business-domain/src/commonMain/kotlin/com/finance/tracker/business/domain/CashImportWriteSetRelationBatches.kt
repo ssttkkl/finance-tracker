@@ -3,8 +3,14 @@ package com.finance.tracker.business.domain
 import com.finance.tracker.business.contracts.*
 
 /** Structural batches only; public-value inheritance, effects and the authoritative transaction remain caller-owned. */
-fun prepareCashImportWriteSetRelationBatches(changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases()): List<List<CashRelationWriteGroupDto>> {
-    validateCashImportWriteSetScope(changes, facts, aliases)
+fun prepareCashImportWriteSetRelationBatches(changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases()): List<List<CashRelationWriteGroupDto>> =
+    prepareCashImportWriteSetRelationBatches(changes, facts, aliases, financialValidation = null)
+
+internal fun prepareCashImportWriteSetRelationBatches(
+    changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases,
+    financialValidation: CashWriteSetFinancialValidation?,
+): List<List<CashRelationWriteGroupDto>> {
+    validateCashImportWriteSetScope(changes, facts, aliases, financialValidation)
     // Typed, private link keys preserve opaque references; they are neither stored IDs nor execution-order keys.
     fun key(reference: CashWriteReferenceDto): String = when (reference) {
         is ExistingCashWriteReferenceDto -> "existing:${reference.id}"

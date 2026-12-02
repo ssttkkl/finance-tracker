@@ -42,7 +42,7 @@ class CashCanonicalMaintenanceContractTest(private val backend: String) {
     private fun snapshot(db: Database, ws: String) = db.read { c -> LedgerSnapshotDto(ws, c.jooq(db.sqlite).select(WORKSPACES.LEDGER_SEQ)
         .from(WORKSPACES).where(WORKSPACES.ID.eq(ws)).fetchSingle(WORKSPACES.LEDGER_SEQ)!!.toString(), CASH_RULES_VERSION, LedgerSnapshotRepository(c, ws, db.sqlite).facts()) }
     private fun allTables(db: Database, ws: String) = db.read { c ->
-        com.finance.tracker.backend.persistence.generated.DefaultSchema.DEFAULT_SCHEMA.tables.mapNotNull { table ->
+        db.fixtureSnapshotTables().mapNotNull { table ->
             val scope = table.field(if (table.name == "workspaces") "id" else "workspace_id", String::class.java) ?: return@mapNotNull null
             table.name to c.jooq(db.sqlite).selectFrom(table).where(scope.eq(ws)).fetch().map { it.intoArray().map { it?.toString() } }.sortedBy { it.toString() }
         }.toMap()
@@ -369,6 +369,51 @@ class CashCanonicalMaintenanceContractTest(private val backend: String) {
             val balances = cashCreationBalances(db, ws)
             assertEquals(JsonPrimitive("-123.4500"), balances.getValue("账户").jsonObject["CNY"])
             assertEquals(JsonPrimitive("17.25000"), balances.getValue("目标").jsonObject["USD"])
+        }
+    }
+
+    @Test fun securityTransferKeepsTheCashMembershipAndFundingAmounts() {
+        org.junit.Assume.assumeTrue(backend == "postgres")
+        authenticated { db, ws, _, token, _ ->
+            db.write { c -> deletionInsert(c, db, "accounts", linkedMapOf(
+                "workspace_id" to ws, "name" to "证券", "type" to "security", "active" to true,
+                "revision" to 1L, "currencies" to JsonArray(emptyList()), "metadata_json" to JsonObject(emptyMap()),
+                "created_at" to deletionTime, "updated_at" to deletionTime))
+            }
+            val before = allTables(db, ws)
+            val version = sequence(db, ws)
+            val body = buildJsonObject {
+                put("from_account", "账户"); put("to_account", "证券"); put("from_currency", "CNY"); put("to_currency", "USD")
+                put("amount", "123.4500"); put("to_amount", "17.25000"); put("date", "2026-10-24"); put("time", "04:30:00")
+            }
+            assertEquals("late security transfer", assertFailsWith<IllegalStateException> {
+                CashTransferService(db, beforeReturn = { error("late security transfer") }).transfer(token, body)
+            }.message)
+            assertEquals(before, allTables(db, ws))
+            assertEquals(version, sequence(db, ws))
+            val result = CashTransferService(db).transfer(token, body)
+            val rows = result.getValue("rows").jsonArray.map { it.jsonObject }
+            assertEquals("-123.4500", rows[0].getValue("amount").jsonPrimitive.content)
+            assertEquals("17.25000", rows[1].getValue("to_amount").jsonPrimitive.content)
+            val facts = snapshot(db, ws)
+            assertEquals(version + 1, facts.ledgerSeq.toLong())
+            val cash = facts.facts.cashTransactions.single()
+            val entry = facts.facts.cashEntries.single()
+            val member = facts.facts.cashEntryMembers.single()
+            assertEquals(0, "-123.4500".toBigDecimal().compareTo(checkNotNull(cash.amount).toBigDecimal()))
+            assertEquals("CNY", cash.currency)
+            assertEquals(cash.id, entry.rootTransactionId)
+            assertEquals(cash.id, member.transactionId)
+            assertEquals(entry.id, member.entryId)
+            assertEquals(emptyList(), facts.facts.transactionRelations)
+            db.read { c ->
+                val table = INVESTMENT_EVENTS
+                val funding = c.jooq(db.sqlite).select(table.RECORD_TYPE, table.CURRENCY, table.TO_AMOUNT)
+                    .from(table).where(table.WORKSPACE_ID.eq(ws)).fetchSingle()
+                assertEquals("funding", funding[table.RECORD_TYPE])
+                assertEquals("USD", funding[table.CURRENCY])
+                assertEquals(0, "17.25000".toBigDecimal().compareTo(checkNotNull(funding[table.TO_AMOUNT]).text.toBigDecimal()))
+            }
         }
     }
 

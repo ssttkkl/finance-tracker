@@ -64,18 +64,23 @@ class CashDeletionService(private val database: Database, private val now: () ->
             val selected = entryTargets(context, ids, ledgerSeq)
             val previous = CashDeletionBalanceRows(context).read(selected.members)
             val references = CashDeletionReferences(context, selected.members.toSet())
-            context.connection.markLedgerChanged(context.workspace)
-            references.clear(); afterStage("references")
-            val transaction = CASH_TRANSACTIONS
-            val deletedAt = now()
-            for (batch in selected.members.chunked(500)) {
-                check(context.sql.update(transaction).set(transaction.DELETED_AT, deletedAt).set(transaction.DELETED_BY, "web")
-                    .set(transaction.DELETE_REASON, "delete_all").where(transaction.WORKSPACE_ID.eq(context.workspace))
-                    .and(transaction.ID.`in`(batch)).and(transaction.DELETED_AT.isNull).execute() == batch.size)
+            fun removeEntries() {
+                context.connection.markLedgerChanged(context.workspace)
+                references.clear(); afterStage("references")
+                val transaction = CASH_TRANSACTIONS
+                val deletedAt = now()
+                for (batch in selected.members.chunked(500)) {
+                    check(context.sql.update(transaction).set(transaction.DELETED_AT, deletedAt).set(transaction.DELETED_BY, "web")
+                        .set(transaction.DELETE_REASON, "delete_all").where(transaction.WORKSPACE_ID.eq(context.workspace))
+                        .and(transaction.ID.`in`(batch)).and(transaction.DELETED_AT.isNull).execute() == batch.size)
+                }
+                afterStage("facts")
+                context.entries.removeCompleteEntries(ids, selected.members.toSet()); afterStage("entries")
+                CashBalanceService(context).applyChanges(previous.map { it to null }); afterStage("balance")
             }
-            afterStage("facts")
-            context.entries.removeCompleteEntries(ids, selected.members.toSet()); afterStage("entries")
-            CashBalanceService(context).applyChanges(previous.map { it to null }); afterStage("balance")
+            if (selected.members.size == 1 && selected.groups == 0)
+                database.captureLedgerChanges(context.connection, context.workspace, operation = ::removeEntries)
+            else removeEntries()
             val version = context.sql.select(WORKSPACES.LEDGER_SEQ).from(WORKSPACES)
                 .where(WORKSPACES.ID.eq(context.workspace)).fetchSingle(WORKSPACES.LEDGER_SEQ)!!
             JsonObject(selected.impact() + mapOf("deleted" to JsonPrimitive(true),

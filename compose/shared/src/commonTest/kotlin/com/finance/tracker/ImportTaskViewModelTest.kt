@@ -1,5 +1,7 @@
 package com.finance.tracker
 
+import com.finance.tracker.business.contracts.CashImportConfirmation
+import com.finance.tracker.business.contracts.CashImportConfirmationStatus
 import com.finance.tracker.core.*
 import com.finance.tracker.domain.*
 import com.finance.tracker.data.*
@@ -11,6 +13,37 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ImportTaskViewModelTest {
+    @Test fun finishingCancelledConfirmationKeepsTheOriginalRecoveryOnFailure() = runTest { task { vm, repo, store ->
+        val pointer = ImportRecoveryPointer.LocalBatch("batch")
+        store.pointer = pointer
+        repo.resumeStatus = CashImportConfirmation("original", CashImportConfirmationStatus.CANCELLED)
+        repo.batchHandler = { _, _ -> throw DomainFailure("cash_import_confirmation_cancelled", 409, FailureCategory.RECOVERABLE) }
+        vm.restore(); advanceUntilIdle()
+        assertTrue(vm.state.value.confirmationCancelled)
+
+        var exits = 0
+        val failure = DomainFailure("plan_changed", 409, FailureCategory.RECOVERABLE)
+        repo.finishCancelledFailure = failure
+        vm.finishCancelledConfirmation { exits++ }; advanceUntilIdle()
+        assertEquals("plan_changed", vm.state.value.cancellationError)
+        assertFalse(vm.state.value.requestingCancellation)
+        assertEquals(pointer, store.pointer)
+        assertEquals(0, exits)
+
+        val fault = IllegalStateException("synthetic local storage failure")
+        repo.finishCancelledFailure = fault
+        vm.finishCancelledConfirmation { exits++ }; advanceUntilIdle()
+        assertSame(fault, vm.state.value.internalFailure)
+        assertFalse(vm.state.value.requestingCancellation)
+        assertEquals(pointer, store.pointer)
+        assertEquals(0, exits)
+
+        repo.finishCancelledFailure = null
+        vm.finishCancelledConfirmation { exits++ }; advanceUntilIdle()
+        assertEquals(1, exits)
+        assertNull(store.pointer)
+    } }
+
     @Test fun aProgramFaultPreparingARetiredReviewPreservesItsCauseAndStopsRetrying() = runTest { task { vm, repo, store ->
         store.pointer = ImportRecoveryPointer.LocalBatch("batch")
         val cause = IllegalStateException("synthetic review storage fault")
@@ -44,6 +77,19 @@ class ImportTaskViewModelTest {
         assertFalse(vm.state.value.canConfirm)
         assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
         assertTrue(repo.confirmations.isEmpty())
+    } }
+
+    @Test fun restoringAnExplicitSizeRefusalLetsTheUserAdjustTheSameBatch() = runTest { task { vm, repo, store ->
+        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
+        val context = repo.current.copy(sessionId = "batch", origin = ImportContextOrigin.LOCAL)
+        repo.batchHandler = { batch, _ -> throw ImportReviewRequired(batch, context,
+            DomainFailure("payload_too_large", 413, FailureCategory.RECOVERABLE, commitState = "not_committed")) }
+        vm.restore(); advanceUntilIdle()
+        assertEquals(context, vm.state.value.context)
+        assertEquals("import_session_draft_too_large", vm.state.value.errorCode)
+        assertTrue(vm.state.value.canAdjustRejectedPreviewFiles)
+        assertFalse(vm.state.value.canConfirm)
+        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
     } }
 
     @Test fun aRetiredRequestForAnotherBatchCannotUnlockTheCurrentSubmission() = runTest { task { vm, repo, store ->
@@ -1158,7 +1204,7 @@ class ImportTaskViewModelTest {
         val before = vm.state.value.context
         var previews = 0
         repo.beforePreview = { previews++ }
-        repo.previewFailure = DomainFailure("import_session_draft_too_large", 422, FailureCategory.RECOVERABLE)
+        repo.previewFailure = DomainFailure("payload_too_large", 0, FailureCategory.RECOVERABLE, commitState = "not_committed")
         vm.preview(); advanceUntilIdle()
         assertEquals(ImportTaskPhase.PREPARE, vm.state.value.phase)
         assertTrue(vm.state.value.canEdit)
@@ -1714,6 +1760,16 @@ internal class TaskRepository : CashImportLifecycleRepository {
     override suspend fun resumeBatch(batchId: String, onCommitted: suspend (ImportReceipt) -> Unit): ImportContext {
         batchCalls += batchId
         return batchHandler(batchId, onCommitted)
+    }
+    var resumeStatus: CashImportConfirmation? = null
+    var finishCancelledFailure: Exception? = null
+    override suspend fun resumeBatchWithStatus(batchId: String, onStatus: suspend (CashImportConfirmation) -> Unit,
+        onCommitted: suspend (ImportReceipt) -> Unit): ImportContext {
+        resumeStatus?.let { onStatus(it) }
+        return resumeBatch(batchId, onCommitted)
+    }
+    override suspend fun finishCancelledConfirmation(batchId: String, key: String) {
+        finishCancelledFailure?.let { throw it }
     }
     var current = ImportContext(TASK_SESSION, 2, "future", "open", emptyList(), emptyList(), ImportChoiceSet(), null, true, null)
     var contextReads = 0

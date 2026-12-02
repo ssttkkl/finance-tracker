@@ -3,9 +3,15 @@ package com.finance.tracker.business.domain
 import com.finance.tracker.business.contracts.*
 
 /** Check fixed fields and forward state direction; intent, protection and posting eligibility require separate checks. */
-fun validateCashWriteSetFixedRecords(changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases()) {
+fun validateCashWriteSetFixedRecords(changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases = CashWriteSetSourceAliases()) =
+    validateCashWriteSetFixedRecords(changes, facts, aliases, financialValidation = null)
+
+internal fun validateCashWriteSetFixedRecords(
+    changes: CashWriteSetDto, facts: LedgerFactsDto, aliases: CashWriteSetSourceAliases,
+    financialValidation: CashWriteSetFinancialValidation?,
+) {
     validateCashWriteSetReferences(changes, facts, aliases)
-    val normalized = normalizeCashWriteSetFinancialValues(changes)
+    val normalized = financialValidation?.normalize(changes) ?: normalizeCashWriteSetFinancialValues(changes)
     val records = facts.cashTransactions.associateBy { it.id }
     val components = facts.cashTransactionComponents.groupBy { it.cashTransactionId }
     for ((index, row) in normalized.transactions.withIndex()) {

@@ -1,6 +1,5 @@
 package com.finance.tracker.backend
 
-import com.finance.tracker.backend.persistence.generated.DefaultSchema
 import com.finance.tracker.backend.persistence.generated.tables.references.*
 import com.finance.tracker.business.domain.scanLocalCashFunding
 import io.ktor.client.request.*
@@ -27,7 +26,7 @@ class CashSourceImportContinuityTest(private val backend: String) {
         val store = InMemoryParsedImportStore(clock = { storageTime })
         val maintenance = MutationPlanService(db, now = { at }, staging = store)
         fun snapshot() = LedgerReadService(db, now = { at }).snapshot(token)
-        fun state() = db.read { c -> DefaultSchema.DEFAULT_SCHEMA.tables.associate { table ->
+        fun state() = db.read { c -> db.fixtureSnapshotTables().associate { table ->
             table.name to c.createStatement().use { statement -> statement.executeQuery("SELECT * FROM \"${table.name}\"").use { rows ->
                 buildList { while (rows.next()) add(JsonArray((1..rows.metaData.columnCount).map { rows.getString(it)?.let(::JsonPrimitive) ?: JsonNull }).toString()) }.sorted()
             } }

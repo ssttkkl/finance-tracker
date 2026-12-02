@@ -185,7 +185,12 @@ class MutationPlanService internal constructor(
                 .build(transaction, request, plan)
             MutationPlanRevalidation.validate(plan, fresh)
             val context = CashSqlContext(connection, workspace, database.sqlite, now)
-            val result = CurrentCashMaintenanceCommitWriter(context, current.userId, boundary).apply(plan, fresh, request)
+            val writer = CurrentCashMaintenanceCommitWriter(context, current.userId, boundary)
+            val noteOnly = request.intent == "edit_entry" && request.patch.keys == setOf("note") &&
+                request.relationChoices.isEmpty() && request.memberPatches.isEmpty() &&
+                request.issueResolutions.isEmpty() && request.relationAdditions.isEmpty()
+            val result = if (noteOnly) database.captureLedgerChanges(connection, workspace) { writer.apply(plan, fresh, request) }
+                else writer.apply(plan, fresh, request)
             val created = repository.create(current.userId, key, digest, "mutation", result.summary, result.results,
                 planId = planId, editContextDigest = contextDigest)
             boundary.done("receipt")

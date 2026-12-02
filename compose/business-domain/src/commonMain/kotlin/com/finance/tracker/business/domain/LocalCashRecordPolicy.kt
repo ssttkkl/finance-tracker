@@ -12,10 +12,22 @@ fun prepareLocalCashRecord(current: JsonObject, patch: JsonElement?, protectedFi
 /** Production values for normalized documents and decoded cached facts; not arbitrary JVM object graphs. */
 internal object LocalCashRecordValues : CashRecordValues {
     private val rules = CashRecordPolicyRules(::normalize, ::equal)
+    private val commonFieldsRequiringPreviousValue by lazy {
+        commonCashFields.filterTo(mutableSetOf()) { field ->
+            try {
+                normalize(field, null)
+                false
+            } catch (_: InvalidCashValue) {
+                true
+            }
+        }
+    }
     override fun valuesEqual(left: Any?, right: Any?): Boolean = equal(left, right)
     override fun copyValue(value: Any?): Any? = copyLocalCashValue(value)
     private fun invalid(): Nothing = throw InvalidCashValue()
     override fun prepare(current: Map<*, *>, patch: Any?, protected: Set<String>) = rules.prepare(current, patch, protected)
+    fun normalizeSourceDraft(patch: Map<String, Any?>): Map<String, Any?> =
+        rules.normalizeSourceDraft(patch, commonFieldsRequiringPreviousValue)
     fun validateForPosting(record: Map<*, *>) = rules.validateForPosting(record)
     override fun validateConsistency(record: Map<*, *>) = rules.validateConsistency(record)
 

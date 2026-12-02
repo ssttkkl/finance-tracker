@@ -3508,6 +3508,261 @@
         ],
         "type": "object"
       },
+      "LedgerChanges": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "base_ledger_seq": {
+            "description": "Non-negative signed 64-bit version encoded as exact decimal text",
+            "maxLength": 19,
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "type": "string"
+          },
+          "ledger_seq": {
+            "description": "Non-negative signed 64-bit version encoded as exact decimal text",
+            "maxLength": 19,
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "type": "string"
+          },
+          "rules_version": {
+            "type": "string"
+          },
+          "epoch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changes": {
+            "description": "Null requests a complete snapshot. Each changed row carries its zero-based position in the target snapshot section. Remove changed and deleted keys from the base, insert the changed rows at the supplied positions, and fill the remaining positions with the unchanged rows in their original order.",
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "cash_transactions"
+                        },
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "position": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 2147483647
+                              },
+                              "value": {
+                                "$ref": "#/components/schemas/LedgerCashTransactionFactDto"
+                              }
+                            },
+                            "required": [
+                              "position",
+                              "value"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "deleted": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "rows",
+                        "deleted"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "cash_transaction_components"
+                        },
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "position": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 2147483647
+                              },
+                              "value": {
+                                "$ref": "#/components/schemas/LedgerCashComponentFactDto"
+                              }
+                            },
+                            "required": [
+                              "position",
+                              "value"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "deleted": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "rows",
+                        "deleted"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "cash_entries"
+                        },
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "position": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 2147483647
+                              },
+                              "value": {
+                                "$ref": "#/components/schemas/LedgerCashEntryFactDto"
+                              }
+                            },
+                            "required": [
+                              "position",
+                              "value"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "deleted": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "rows",
+                        "deleted"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "section": {
+                          "type": "string",
+                          "const": "cash_entry_members"
+                        },
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "position": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 2147483647
+                              },
+                              "value": {
+                                "$ref": "#/components/schemas/LedgerCashEntryMemberFactDto"
+                              }
+                            },
+                            "required": [
+                              "position",
+                              "value"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "deleted": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "section",
+                        "rows",
+                        "deleted"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "workspace_id",
+          "base_ledger_seq",
+          "ledger_seq",
+          "rules_version",
+          "epoch",
+          "changes"
+        ],
+        "additionalProperties": false
+      },
+      "LedgerVersionWithEpoch": {
+        "type": "object",
+        "properties": {
+          "ledger_seq": {
+            "description": "Non-negative signed 64-bit version encoded as exact decimal text",
+            "maxLength": 19,
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "type": "string"
+          },
+          "epoch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "ledger_seq",
+          "epoch"
+        ],
+        "additionalProperties": false
+      },
       "LedgerVersion": {
         "additionalProperties": false,
         "properties": {
@@ -6835,6 +7090,225 @@
         "discriminator": {
           "propertyName": "type"
         }
+      },
+      "CashImportConfirmation": {
+        "type": "object",
+        "required": [
+          "operation_id",
+          "status"
+        ],
+        "properties": {
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "running",
+              "cancel_requested",
+              "cancelled",
+              "rejected",
+              "committed"
+            ]
+          },
+          "receipt_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Original permanent receipt ID for committed operations."
+          },
+          "rejection": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "http_status": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "code",
+              "http_status"
+            ]
+          }
+        }
+      },
+      "CompatibleReadPosition": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "section": {
+            "type": "string",
+            "minLength": 1
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "fragment_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          }
+        },
+        "required": [
+          "section",
+          "offset",
+          "fragment_offset"
+        ]
+      },
+      "CompatibleReadFragment": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "total_bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "base64": {
+            "type": "string",
+            "minLength": 4,
+            "contentEncoding": "base64"
+          }
+        },
+        "required": [
+          "total_bytes",
+          "base64"
+        ]
+      },
+      "CompatibleReadChunk": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "position": {
+            "$ref": "#/components/schemas/CompatibleReadPosition"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "items": {
+            "type": "array",
+            "items": {},
+            "maxItems": 8192,
+            "description": "At most 1024 items when the bundle preference is absent."
+          },
+          "fragment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompatibleReadFragment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompatibleReadPosition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "position",
+          "total",
+          "items",
+          "fragment",
+          "next"
+        ]
+      },
+      "CompatibleLedgerSnapshotPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "ledger_seq": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "rules_version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "category_directory_revision": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "chunk": {
+            "$ref": "#/components/schemas/CompatibleReadChunk"
+          },
+          "more_chunks": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 14,
+            "description": "Consecutive sections sharing the version or receipt identity above. Present only with the bundle preference. The last chunk supplies the next request position.",
+            "items": {
+              "$ref": "#/components/schemas/CompatibleReadChunk"
+            }
+          }
+        },
+        "required": [
+          "workspace_id",
+          "ledger_seq",
+          "rules_version",
+          "category_directory_revision",
+          "chunk"
+        ]
+      },
+      "CompatibleCashImportReceiptPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "receipt_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ledger_seq": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "chunk": {
+            "$ref": "#/components/schemas/CompatibleReadChunk"
+          },
+          "more_chunks": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 9,
+            "description": "Consecutive sections sharing the version or receipt identity above. Present only with the bundle preference. The last chunk supplies the next request position.",
+            "items": {
+              "$ref": "#/components/schemas/CompatibleReadChunk"
+            }
+          }
+        },
+        "required": [
+          "workspace_id",
+          "receipt_id",
+          "ledger_seq",
+          "chunk"
+        ]
       }
     },
     "securitySchemes": {
@@ -7462,6 +7936,17 @@
     "/api/v1/auth/invitations": {
       "post": {
         "operationId": "invitation_api_v1_auth_invitations_post",
+        "parameters": [
+          {
+            "description": "Expected active workspace. The server checks it within the management write transaction.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -7470,6 +7955,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "description": "The active workspace differs from the expected workspace (workspace_conflict)."
           }
         },
         "summary": "Invitation"
@@ -7609,39 +8097,13 @@
               "title": "User Id",
               "type": "string"
             }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
           },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Remove Member"
-      },
-      "put": {
-        "operationId": "update_member_api_v1_auth_members__user_id__put",
-        "parameters": [
           {
-            "in": "path",
-            "name": "user_id",
-            "required": true,
+            "description": "Expected active workspace. The server checks it within the management write transaction.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
             "schema": {
-              "title": "User Id",
               "type": "string"
             }
           }
@@ -7664,6 +8126,56 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "The active workspace differs from the expected workspace (workspace_conflict)."
+          }
+        },
+        "summary": "Remove Member"
+      },
+      "put": {
+        "operationId": "update_member_api_v1_auth_members__user_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Expected active workspace. The server checks it within the management write transaction.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "409": {
+            "description": "The active workspace differs from the expected workspace (workspace_conflict)."
           }
         },
         "summary": "Update Member"
@@ -7695,7 +8207,16 @@
                 "schema": {}
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "X-FT-Read-Pages": {
+                "description": "On successful session verification, version 1 advertises optional ledger snapshot and cash import receipt pages.",
+                "schema": {
+                  "type": "string",
+                  "const": "1"
+                }
+              }
+            }
           }
         },
         "summary": "Session"
@@ -7704,6 +8225,17 @@
     "/api/v1/auth/workspace": {
       "delete": {
         "operationId": "delete_workspace_api_v1_auth_workspace_delete",
+        "parameters": [
+          {
+            "description": "Expected active workspace. The server checks it within the management write transaction.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -7712,6 +8244,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "description": "The active workspace differs from the expected workspace (workspace_conflict)."
           }
         },
         "summary": "Delete Workspace"
@@ -7732,6 +8267,17 @@
       },
       "put": {
         "operationId": "update_workspace_api_v1_auth_workspace_put",
+        "parameters": [
+          {
+            "description": "Expected active workspace. The server checks it within the management write transaction.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -7740,6 +8286,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "description": "The active workspace differs from the expected workspace (workspace_conflict)."
           }
         },
         "summary": "Update Workspace"
@@ -13324,6 +13873,275 @@
         ]
       }
     },
+    "/api/v1/ledger/snapshot/pages": {
+      "get": {
+        "operationId": "getCompatibleLedgerSnapshotPage",
+        "parameters": [
+          {
+            "name": "X-FT-Read-Page-Bundle",
+            "in": "header",
+            "required": false,
+            "description": "Opt in to a response containing consecutive sections. Servers that only support individual pages ignore this header.",
+            "schema": {
+              "type": "string",
+              "enum": ["1"]
+            }
+          },
+          {
+            "description": "Expected selected workspace for the local cache. A mismatch is forbidden; it does not select a workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "name": "ledger_seq",
+            "in": "query",
+            "required": false,
+            "description": "The identity from the first response. Required with continuation coordinates.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18})$"
+            }
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "required": false,
+            "description": "Collection name from the preceding next position.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "accounts",
+                "account_aliases",
+                "statement_account_mappings",
+                "cash_categories",
+                "cash_transactions",
+                "cash_transaction_components",
+                "cash_source_bindings",
+                "cash_source_empty_pages",
+                "transaction_relations",
+                "cash_relation_candidates",
+                "cash_transaction_issues",
+                "cash_issue_candidates",
+                "cash_entries",
+                "cash_entry_members",
+                "cash_investment_funding_relations"
+              ]
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Zero-based index supplied by the preceding response.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "name": "fragment_offset",
+            "in": "query",
+            "required": false,
+            "description": "UTF-8 byte offset from the preceding fragment response.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One version-pinned response encoded as identity or negotiated gzip, at most 33554432 bytes both transferred and decoded. With the bundle preference, continuation comes from the final chunk. Null next marks the complete representation.",
+            "headers": {
+              "X-FT-Read-Page-Chunks": {
+                "description": "For a bundled response, comma-separated segment descriptions. Each segment lists the collection, row offset, fragment offset, collection total, item count, complete fragment size, and fragment bytes, separated by colons. The header contains no user or receipt identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompatibleLedgerSnapshotPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed page position or missing continuation identity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Selected workspace is not accessible"
+          },
+          "406": {
+            "description": "No acceptable page encoding could stay within the byte limit."
+          },
+          "409": {
+            "description": "The pinned snapshot version or original receipt identity changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Read one ledger snapshot page",
+        "tags": [
+          "ledger-sync"
+        ]
+      }
+    },
+    "/api/v1/ledger/changes": {
+      "get": {
+        "operationId": "getLedgerChanges",
+        "summary": "Refresh the selected workspace from a proven ledger version",
+        "tags": [
+          "ledger-sync"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "description": "Expected selected workspace for the local cache. A mismatch is forbidden; it does not select a workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "name": "base_ledger_seq",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "description": "Non-negative signed 64-bit version encoded as exact decimal text",
+              "maxLength": 19,
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "type": "string"
+            },
+            "description": "Version of the authenticated local snapshot."
+          },
+          {
+            "name": "ledger_seq",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "description": "Non-negative signed 64-bit version encoded as exact decimal text",
+              "maxLength": 19,
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "type": "string"
+            },
+            "description": "Pinned target version."
+          },
+          {
+            "name": "epoch",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Opaque evidence returned with the cached ledger basis."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Changes between the authenticated base and target, or a full-snapshot fallback.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerChanges"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid change request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Selected workspace is not accessible"
+          },
+          "406": {
+            "description": "Unsupported response encoding"
+          },
+          "409": {
+            "description": "Pinned target changed"
+          },
+          "503": {
+            "description": "Storage unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/ledger/version": {
       "get": {
         "operationId": "getLedgerVersion",
@@ -13337,6 +14155,18 @@
               "minLength": 1,
               "type": "string"
             }
+          },
+          {
+            "name": "changes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            },
+            "description": "Request a change epoch for the selected workspace. A missing epoch requires a full snapshot."
           }
         ],
         "responses": {
@@ -13344,7 +14174,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/LedgerVersion"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/LedgerVersion"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LedgerVersionWithEpoch"
+                    }
+                  ]
                 }
               }
             },
@@ -13587,7 +14424,7 @@
         "tags": [
           "cash-import"
         ],
-        "description": "Strict UTF-8 JSON, at most 64 MiB and 128 levels. Object keys are canonicalized; array order and numeric lexemes are preserved for idempotency. Replays precede rules and baseline checks. Verify unknown outcomes with the original key through the permanent receipt lookup; legacy plan-based resolve does not apply. File imports reject deletion, standalone issue resolution, relation rewrites and explicit entry splits.",
+        "description": "Durably accept the complete frozen cash import write set. Poll the original operation when the response is interrupted. Completed operations identify the original receipt. Worker rejection, including a stale baseline or rules revision, is reported by status.",
         "parameters": [
           {
             "in": "header",
@@ -13634,21 +14471,31 @@
         },
         "responses": {
           "200": {
-            "description": "Permanent receipt with the complete actual identity snapshot",
+            "description": "Existing terminal confirmation. A committed result identifies the original permanent receipt.",
             "content": {
               "application/json": {
                 "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/MutationReceiptView"
-                    },
-                    {
-                      "required": [
-                        "ledger_seq",
-                        "write_set_result"
-                      ]
-                    }
-                  ]
+                  "$ref": "#/components/schemas/CashImportConfirmation"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The complete frozen write set is durably accepted. Poll its status with the original key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashImportConfirmation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed compressed request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
                 }
               }
             }
@@ -13674,7 +14521,27 @@
             }
           },
           "409": {
-            "description": "Idempotency conflict, ledger_base_changed or rules_version_changed",
+            "description": "Original operation key is already bound to another command",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Encoded input exceeds the request size limit; no operation was accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported request Content-Encoding",
             "content": {
               "application/json": {
                 "schema": {
@@ -13684,7 +14551,7 @@
             }
           },
           "422": {
-            "description": "Invalid JSON, write-set structure or business constraints",
+            "description": "Malformed or invalid acceptance input",
             "content": {
               "application/json": {
                 "schema": {
@@ -13712,42 +14579,831 @@
                 }
               }
             }
-          },
-          "400": {
-            "description": "Malformed compressed request body",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CashPlanErrorView"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "Decoded or expanded command exceeds 64 MiB",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CashPlanErrorView"
-                }
-              }
-            }
-          },
-          "415": {
-            "description": "Unsupported request Content-Encoding",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CashPlanErrorView"
-                }
-              }
-            }
           }
         },
         "security": [
           {
             "BearerAuth": []
           }
+        ]
+      }
+    },
+    "/api/v1/cash-import/write-set/status": {
+      "get": {
+        "operationId": "readCashImportConfirmation",
+        "summary": "Read the original import confirmation",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_:.~-]{1,255}$"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "The fixed workspace of the original import intent; must match the authenticated active workspace."
+          }
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read the original import confirmation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashImportConfirmation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed control request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Workspace or requested action unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Original confirmation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Missing or invalid workspace or idempotency key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cash-import/write-set/cancel": {
+      "post": {
+        "operationId": "cancelCashImportConfirmation",
+        "summary": "Request cancellation of the original import confirmation",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_:.~-]{1,255}$"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "The fixed workspace of the original import intent; must match the authenticated active workspace."
+          }
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Request cancellation of the original import confirmation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashImportConfirmation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed control request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Workspace or requested action unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Original confirmation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Cancellation was not recorded. The caller may retry this cancellation with the original key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Missing or invalid workspace or idempotency key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cash-import/write-set/receipt": {
+      "get": {
+        "operationId": "readCashImportConfirmationReceipt",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_:.~-]{1,255}$"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "The fixed workspace of the original import intent; must match the authenticated active workspace."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MutationReceiptView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Gone"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Read the original cash import receipt by operation key",
+        "tags": [
+          "cash-plans"
+        ]
+      }
+    },
+    "/api/v1/cash-import/write-set/receipt/pages": {
+      "get": {
+        "operationId": "getCompatibleCashImportReceiptPage",
+        "parameters": [
+          {
+            "name": "X-FT-Read-Page-Bundle",
+            "in": "header",
+            "required": false,
+            "description": "Opt in to a response containing consecutive sections. Servers that only support individual pages ignore this header.",
+            "schema": {
+              "type": "string",
+              "enum": ["1"]
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_:.~-]{1,255}$"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "The fixed workspace of the original import intent; must match the authenticated active workspace."
+          },
+          {
+            "name": "receipt_id",
+            "in": "query",
+            "required": false,
+            "description": "The identity from the first response. Required with continuation coordinates.",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "required": false,
+            "description": "Collection name from the preceding next position.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "header",
+                "transactions",
+                "source_bindings",
+                "issues",
+                "statement_account_mappings",
+                "relations",
+                "entries",
+                "resolved_issue_ids",
+                "retired_entry_ids",
+                "pending_transaction_ids"
+              ]
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Zero-based index supplied by the preceding response.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "name": "fragment_offset",
+            "in": "query",
+            "required": false,
+            "description": "UTF-8 byte offset from the preceding fragment response.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One receipt-pinned response encoded as identity or negotiated gzip, at most 2097152 bytes both transferred and decoded. With the bundle preference, continuation comes from the final chunk. Null next marks the complete original receipt.",
+            "headers": {
+              "X-FT-Read-Page-Chunks": {
+                "description": "For a bundled response, comma-separated segment descriptions. Each segment lists the collection, row offset, fragment offset, collection total, item count, complete fragment size, and fragment bytes, separated by colons. The header contains no user or receipt identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompatibleCashImportReceiptPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed page position or missing continuation identity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "406": {
+            "description": "No acceptable page encoding could stay within the byte limit."
+          },
+          "409": {
+            "description": "The pinned snapshot version or original receipt identity changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Read one original cash import receipt page by idempotency key",
+        "tags": [
+          "cash-plans"
+        ]
+      }
+    },
+    "/api/v1/cash-import/write-set/receipt/{receipt_id}/rows": {
+      "get": {
+        "operationId": "readCashImportConfirmationRows",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "receipt_id",
+            "required": true,
+            "schema": {
+              "title": "Receipt Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": "0",
+              "pattern": "^(0|[1-9][0-9]{0,18})$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "When provided, fixes the original workspace for result verification. A session switch rejects the read."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MutationResultPageView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Gone"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Row Results",
+        "tags": [
+          "cash-plans"
+        ]
+      }
+    },
+    "/api/v1/cash-import/write-set/receipt/{receipt_id}/relations": {
+      "get": {
+        "operationId": "readCashImportConfirmationRelations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "receipt_id",
+            "required": true,
+            "schema": {
+              "title": "Receipt Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": "0",
+              "pattern": "^(0|[1-9][0-9]{0,18})$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "When provided, fixes the original workspace for result verification. A session switch rejects the read."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MutationResultPageView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Gone"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashPlanErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Relation Results",
+        "tags": [
+          "cash-plans"
         ]
       }
     }

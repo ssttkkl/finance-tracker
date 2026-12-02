@@ -21,6 +21,14 @@ internal fun storedCashInstant(value:String?,sqlite:Boolean):Instant?=value?.let
     val text=it.replace(' ','T')
     if(sqlite) LocalDateTime.parse(text).toInstant(ZoneOffset.UTC) else OffsetDateTime.parse(text).toInstant()
 }
+private val cashInstantWireFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss").withZone(ZoneOffset.UTC)
+
+internal fun cashInstantWireText(instant: Instant): String {
+    val micros = instant.nano / 1000
+    val fraction = if (micros == 0) "" else "." + micros.toString().padStart(6, '0')
+    return cashInstantWireFormat.format(instant) + fraction + "+00:00"
+}
+
 private fun canonicalCashDecimal(value:CashStoredDecimal):String {
     fun invalid():Nothing=throw CashCanonicalFailure("canonical.invalid_decimal")
     val amount=CashAmount.parseOrNull(value.text) ?: invalid();val r=amount.representation

@@ -1,5 +1,7 @@
 package com.finance.tracker.backend
 
+import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_HEADER
+import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_VERSION
 import io.ktor.server.application.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
@@ -78,7 +80,10 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
     syncOperations: SyncHttpService = SyncHttpService(database),
     xlsParses: CashXlsParseService = CashXlsParseService(),
     writeSetSubmissions: CashImportWriteSetSubmissionService = CashImportWriteSetSubmissionService(database, now = clock),
-    sentry: BackendSentry? = null) {
+    cashImportConfirmations: CashImportConfirmationService = CashImportConfirmationService(database, writeSetSubmissions, clock),
+    sentry: BackendSentry? = null,
+    runCashImportWorker: Boolean = true) {
+    if (runCashImportWorker) installCashImportConfirmationWorker(cashImportConfirmations)
     install(RequestDiagnostics)
     installPortfolioRuntime(portfolio)
     val configuredOrigin = validateWebOrigin(allowedOrigin)
@@ -356,6 +361,11 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
                 })
             })
         }
+        exception<ReadPageFailure> { call, failure ->
+            call.respond(failure.status, buildJsonObject {
+                put("error", buildJsonObject { put("code", JsonPrimitive(failure.code)) })
+            })
+        }
         exception<CashImportProtocolError> { call, failure ->
             val status = when (failure.code) {
                 "upload_too_large", "payload_too_large" -> HttpStatusCode.PayloadTooLarge
@@ -491,7 +501,8 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
             call.respond(if (impact) HttpStatusCode.NotFound else if (conflict) HttpStatusCode.Conflict else HttpStatusCode.BadRequest, ErrorBody(ErrorDetail(failure.code, message)))
         }
         exception<WorkspaceFailure> { call, failure ->
-            call.respond(HttpStatusCode.BadRequest, ErrorBody(ErrorDetail(failure.code, "请求未获授权或无效。")))
+            val status = if (failure.code == "workspace_conflict") HttpStatusCode.Conflict else HttpStatusCode.BadRequest
+            call.respond(status, ErrorBody(ErrorDetail(failure.code, "请求未获授权或无效。")))
         }
         exception<CredentialFailure> { call, _ ->
             call.respond(HttpStatusCode.BadRequest, ErrorBody(ErrorDetail("invalid_credentials", "请求未获授权或无效。")))
@@ -590,7 +601,7 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
         }
     }
     val router = routing {
-        cashImportWriteSetRoutes(writeSetSubmissions, requestPrincipalKey)
+        cashImportWriteSetRoutes(cashImportConfirmations, receipts, requestPrincipalKey)
         ledgerReadRoutes(ledgerReads, requestPrincipalKey)
         cashPdfParseRoutes(pdfParses, services, requestPrincipalKey)
         cashXlsParseRoutes(xlsParses, services, requestPrincipalKey)
@@ -910,6 +921,10 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
             val body = Json.parseToJsonElement(receiveText()) as JsonObject
             return body[name]?.let(::pythonString) ?: ""
         }
+        fun ApplicationCall.expectedManagementWorkspace(): String? {
+            val values = request.queryParameters.getAll("workspace_id") ?: return null
+            return values.singleOrNull()?.takeIf(String::isNotBlank) ?: throw WorkspaceFailure("invalid_workspace")
+        }
         post("/api/v1/auth/workspaces") {
             val name = call.field("name")
             call.respond(withContext(Dispatchers.IO) { workspaces.create(call.token(), name) })
@@ -925,15 +940,15 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
         }
         put("/api/v1/auth/workspace") {
             val name = call.field("name")
-            call.respond(withContext(Dispatchers.IO) { workspaces.rename(call.token(), name) })
+            call.respond(withContext(Dispatchers.IO) { workspaces.rename(call.token(), name, call.expectedManagementWorkspace()) })
         }
         delete("/api/v1/auth/workspace") {
             val name = call.field("name")
-            call.respond(withContext(Dispatchers.IO) { workspaces.delete(call.token(), name) })
+            call.respond(withContext(Dispatchers.IO) { workspaces.delete(call.token(), name, call.expectedManagementWorkspace()) })
         }
         post("/api/v1/auth/invitations") {
             val role = call.field("role")
-            call.respond(withContext(Dispatchers.IO) { workspaces.invite(call.token(), role) })
+            call.respond(withContext(Dispatchers.IO) { workspaces.invite(call.token(), role, call.expectedManagementWorkspace()) })
         }
         get("/api/v1/auth/invitations/{invitation_token}") {
             call.respond(withContext(Dispatchers.IO) { workspaces.preview(call.parameters["invitation_token"]!!) })
@@ -943,14 +958,16 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
         }
         put("/api/v1/auth/members/{user_id}") {
             val role = call.field("role")
-            call.respond(withContext(Dispatchers.IO) { workspaces.updateMember(call.token(), call.parameters["user_id"]!!, role) })
+            call.respond(withContext(Dispatchers.IO) { workspaces.updateMember(call.token(), call.parameters["user_id"]!!, role, call.expectedManagementWorkspace()) })
         }
         delete("/api/v1/auth/members/{user_id}") {
-            withContext(Dispatchers.IO) { workspaces.removeMember(call.token(), call.parameters["user_id"]!!) }
+            withContext(Dispatchers.IO) { workspaces.removeMember(call.token(), call.parameters["user_id"]!!, call.expectedManagementWorkspace()) }
             call.respond(mapOf("ok" to true))
         }
         get("/api/v1/auth/session") {
-            call.respond(withContext(Dispatchers.IO) { services.state(bearerToken(call.request.headers[HttpHeaders.Authorization])) })
+            val state = withContext(Dispatchers.IO) { services.state(bearerToken(call.request.headers[HttpHeaders.Authorization])) }
+            call.response.header(COMPATIBLE_READ_PAGES_HEADER, COMPATIBLE_READ_PAGES_VERSION)
+            call.respond(state)
         }
         post("/api/v1/cash-import/accounts/currency-requirements") {
             val expectedWorkspace=call.accountWorkspace(call.attributes[requestPrincipalKey])

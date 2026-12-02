@@ -8,7 +8,10 @@ fun normalizeLocalCashStatement(document: CashStatementDocument): ParsedCashDocu
 
 /** Platform CSV only; workbook and PDF dispatch use their own decoding boundary. */
 fun parseLocalCashCsvStatement(content: ByteArray, source: String? = null): ParsedCashDocument =
-    normalizeLocalCashStatement(CashPlatformStatementTextReader.readCsvBytes(content, source?.replace('-', '_')))
+    normalizeLocalCashStatement(readLocalCashCsvDocument(content, source))
+
+fun readLocalCashCsvDocument(content: ByteArray, source: String? = null): CashStatementDocument =
+    CashPlatformStatementTextReader.readCsvBytes(content, source?.replace('-', '_'))
 
 /** ICBC Asia's existing BOM-gated UTF-16 TSV path, normalized without a network request. */
 fun parseLocalIcbcAsiaStatement(content: ByteArray, source: String? = null): ParsedCashDocument =

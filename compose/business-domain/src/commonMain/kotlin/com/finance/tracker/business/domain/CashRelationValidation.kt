@@ -112,7 +112,12 @@ class CashRelationValidationRules<A,I:Comparable<I>,T:Comparable<T>>(private val
 
     fun validationReason(facts: List<RelationFact<A>>, acceptedRelations: List<Map<String, Any?>>, proposal: RelationProposal,
         companionProposals: List<RelationProposal> = emptyList(),
-        validationContext: ProjectionValidationContext<A,I,T>? = null): String? {
+        validationContext: ProjectionValidationContext<A,I,T>? = null): String? =
+        validationReason(facts, acceptedRelations, proposal, companionProposals, validationContext, reuseActiveFacts = false)
+
+    private fun validationReason(facts: List<RelationFact<A>>, acceptedRelations: List<Map<String, Any?>>,
+        proposal: RelationProposal, companionProposals: List<RelationProposal>,
+        validationContext: ProjectionValidationContext<A,I,T>?, reuseActiveFacts: Boolean): String? {
         if (proposal.secondaryFactId.isNullOrEmpty() || proposal.isOpenLeg) return null
         return try {
             val context = validationContext ?: buildValidationContext(facts)
@@ -120,14 +125,20 @@ class CashRelationValidationRules<A,I:Comparable<I>,T:Comparable<T>>(private val
             val relationPayloads = acceptedRelations.filter { it["status"] == "accepted" }.map(::relationPayload).toMutableList()
             val seenProposals = mutableSetOf<String>()
             val seenRelationKeys = relationPayloads.map(::relationKey).toMutableSet()
+            var activeById: Map<String, RelationFact<A>>? = null
+            fun proposalKey(candidate: RelationProposal): String {
+                if (!reuseActiveFacts) return serialization.proposalKey(candidate, context.activeFacts)
+                val index = activeById ?: context.activeFacts.associateBy { it.id }.also { activeById = it }
+                return serialization.proposalKey(candidate, index)
+            }
             for (candidate in companionProposals) {
                 if (candidate.secondaryFactId.isNullOrEmpty() || candidate.isOpenLeg) continue
-                val key = serialization.proposalKey(candidate, context.activeFacts)
+                val key = proposalKey(candidate)
                 if (!seenProposals.add(key)) continue
                 val payload = relationPayload(candidate)
                 if (seenRelationKeys.add(relationKey(payload))) relationPayloads += payload
             }
-            val candidateKey = serialization.proposalKey(proposal, context.activeFacts)
+            val candidateKey = proposalKey(proposal)
             if (candidateKey !in seenProposals) {
                 val payload = relationPayload(proposal)
                 if (seenRelationKeys.add(relationKey(payload))) relationPayloads += payload
@@ -166,14 +177,14 @@ class CashRelationValidationRules<A,I:Comparable<I>,T:Comparable<T>>(private val
         val acceptedBatch = proposals.filter { it.createdBy == "system" && it.status == "accepted" &&
             !it.secondaryFactId.isNullOrEmpty() && !it.isOpenLeg }
         val batchReason = if (acceptedBatch.isEmpty()) null else validationReason(facts, activeRelations,
-            acceptedBatch.first(), acceptedBatch, context)
+            acceptedBatch.first(), acceptedBatch, context, reuseActiveFacts = validationContext == null)
         val filtered = mutableListOf<RelationProposal>()
         for (proposal in proposals) {
             if (proposal.createdBy != "system" || proposal.secondaryFactId.isNullOrEmpty() || proposal.isOpenLeg) {
                 filtered += proposal; continue
             }
             val reason = if (proposal.status == "accepted") batchReason else validationReason(facts, activeRelations,
-                proposal, acceptedBatch + proposal, context)
+                proposal, acceptedBatch + proposal, context, reuseActiveFacts = validationContext == null)
             if (reason != null) continue
             filtered += proposal
         }

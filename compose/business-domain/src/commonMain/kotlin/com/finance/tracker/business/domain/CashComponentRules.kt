@@ -43,9 +43,10 @@ fun cashComponentError(record: CashFinancialSnapshot): CashRuleError? {
     return null
 }
 
+private val componentIntegerPattern = Regex("^-?(?:0|[1-9][0-9]*)$")
+
 /** Preserves JSON scalar types before applying known-value consistency rules. */
 fun cashComponentError(record: JsonObject): CashRuleError? {
-    val integer = Regex("^-?(?:0|[1-9][0-9]*)$")
     class InvalidInput : RuntimeException()
     fun text(value: JsonElement?): String? {
         if (value == null || value == JsonNull) return null
@@ -54,14 +55,14 @@ fun cashComponentError(record: JsonObject): CashRuleError? {
     }
     fun amount(value: JsonElement?): String? {
         if (value == null || value == JsonNull) return null
-        if (value !is JsonPrimitive || !value.isString && !integer.matches(value.content)) throw InvalidInput()
+        if (value !is JsonPrimitive || !value.isString && !componentIntegerPattern.matches(value.content)) throw InvalidInput()
         return value.content.also { if (LedgerDecimal.parseOrNull(it) == null) throw InvalidInput() }
     }
     fun reference(value: JsonElement?): String? {
         if (value == null || value == JsonNull) return null
         if (value !is JsonPrimitive) throw InvalidInput()
         if (value.isString) return value.content.takeIf { it.isNotEmpty() } ?: throw InvalidInput()
-        if (!integer.matches(value.content) || value.content.startsWith('-') || value.content == "0") throw InvalidInput()
+        if (!componentIntegerPattern.matches(value.content) || value.content.startsWith('-') || value.content == "0") throw InvalidInput()
         return value.content
     }
     fun currency(value: JsonElement?): String? = text(value)?.also {
@@ -85,7 +86,7 @@ fun cashComponentError(record: JsonObject): CashRuleError? {
             val partAmount = amount(value["amount"])
             val ordinal = if ("ordinal" in value) {
                 val item = value["ordinal"]
-                if (item !is JsonPrimitive || item.isString || !integer.matches(item.content)) throw InvalidInput()
+                if (item !is JsonPrimitive || item.isString || !componentIntegerPattern.matches(item.content)) throw InvalidInput()
                 item.content.toLongOrNull()?.takeIf { it in 0..2147483647L } ?: throw InvalidInput()
             } else null
             CashComponent(partAccount, partAmount, currency(value["currency"]), ordinal, "ordinal" in value, id)

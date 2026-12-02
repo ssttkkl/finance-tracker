@@ -10,6 +10,7 @@ import com.finance.tracker.backend.persistence.generated.tables.CashCategories
 import com.finance.tracker.backend.persistence.generated.tables.CashCategoryStates
 import com.finance.tracker.backend.persistence.generated.tables.CashEntries
 import com.finance.tracker.backend.persistence.generated.tables.CashEntryMembers
+import com.finance.tracker.backend.persistence.generated.tables.CashImportConfirmations
 import com.finance.tracker.backend.persistence.generated.tables.CashInvestmentFundingRelations
 import com.finance.tracker.backend.persistence.generated.tables.CashIssueCandidates
 import com.finance.tracker.backend.persistence.generated.tables.CashMutationReceipts
@@ -22,6 +23,9 @@ import com.finance.tracker.backend.persistence.generated.tables.CashTransactionC
 import com.finance.tracker.backend.persistence.generated.tables.CashTransactionIssues
 import com.finance.tracker.backend.persistence.generated.tables.CashTransactions
 import com.finance.tracker.backend.persistence.generated.tables.InvestmentEvents
+import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeHeads
+import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeKeys
+import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeVersions
 import com.finance.tracker.backend.persistence.generated.tables.LedgerSnapshots
 import com.finance.tracker.backend.persistence.generated.tables.StatementAccountMappings
 import com.finance.tracker.backend.persistence.generated.tables.SyncCursors
@@ -59,6 +63,8 @@ internal open class DefaultSchema : SchemaImpl(DSL.name(""), DefaultCatalog.DEFA
 
     internal val CASH_ENTRY_MEMBERS: CashEntryMembers get() = CashEntryMembers.CASH_ENTRY_MEMBERS
 
+    internal val CASH_IMPORT_CONFIRMATIONS: CashImportConfirmations get() = CashImportConfirmations.CASH_IMPORT_CONFIRMATIONS
+
     internal val CASH_INVESTMENT_FUNDING_RELATIONS: CashInvestmentFundingRelations get() = CashInvestmentFundingRelations.CASH_INVESTMENT_FUNDING_RELATIONS
 
     internal val CASH_ISSUE_CANDIDATES: CashIssueCandidates get() = CashIssueCandidates.CASH_ISSUE_CANDIDATES
@@ -82,6 +88,12 @@ internal open class DefaultSchema : SchemaImpl(DSL.name(""), DefaultCatalog.DEFA
     internal val CASH_TRANSACTIONS: CashTransactions get() = CashTransactions.CASH_TRANSACTIONS
 
     internal val INVESTMENT_EVENTS: InvestmentEvents get() = InvestmentEvents.INVESTMENT_EVENTS
+
+    internal val LEDGER_CHANGE_HEADS: LedgerChangeHeads get() = LedgerChangeHeads.LEDGER_CHANGE_HEADS
+
+    internal val LEDGER_CHANGE_KEYS: LedgerChangeKeys get() = LedgerChangeKeys.LEDGER_CHANGE_KEYS
+
+    internal val LEDGER_CHANGE_VERSIONS: LedgerChangeVersions get() = LedgerChangeVersions.LEDGER_CHANGE_VERSIONS
 
     internal val LEDGER_SNAPSHOTS: LedgerSnapshots get() = LedgerSnapshots.LEDGER_SNAPSHOTS
 
@@ -110,6 +122,7 @@ internal open class DefaultSchema : SchemaImpl(DSL.name(""), DefaultCatalog.DEFA
         CashCategoryStates.CASH_CATEGORY_STATES,
         CashEntries.CASH_ENTRIES,
         CashEntryMembers.CASH_ENTRY_MEMBERS,
+        CashImportConfirmations.CASH_IMPORT_CONFIRMATIONS,
         CashInvestmentFundingRelations.CASH_INVESTMENT_FUNDING_RELATIONS,
         CashIssueCandidates.CASH_ISSUE_CANDIDATES,
         CashMutationReceipts.CASH_MUTATION_RECEIPTS,
@@ -122,6 +135,9 @@ internal open class DefaultSchema : SchemaImpl(DSL.name(""), DefaultCatalog.DEFA
         CashTransactionIssues.CASH_TRANSACTION_ISSUES,
         CashTransactions.CASH_TRANSACTIONS,
         InvestmentEvents.INVESTMENT_EVENTS,
+        LedgerChangeHeads.LEDGER_CHANGE_HEADS,
+        LedgerChangeKeys.LEDGER_CHANGE_KEYS,
+        LedgerChangeVersions.LEDGER_CHANGE_VERSIONS,
         LedgerSnapshots.LEDGER_SNAPSHOTS,
         StatementAccountMappings.STATEMENT_ACCOUNT_MAPPINGS,
         SyncCursors.SYNC_CURSORS,

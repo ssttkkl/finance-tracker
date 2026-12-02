@@ -1,6 +1,7 @@
 package com.finance.tracker.business.domain
 
 import com.finance.tracker.business.contracts.*
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.*
 
 /** The write-effects component of a file-import conclusion. Never sufficient by itself to authorize a retry. */
@@ -34,52 +35,122 @@ internal class CashImportConclusionValues(private val facts: LedgerFactsDto, pri
     fun hash(value: JsonElement): String = conclusionHash(value)
     fun ordered(values: List<JsonElement>): JsonArray = JsonArray(ordered<JsonElement>(values))
     fun decimal(text: String): String = amount(text)
-    fun timestamp(text: String): String = formatPythonCashTimestamp(parsePythonCashTimestamp(text))
+    private val timestamps = mutableMapOf<String, String>()
+    fun timestamp(text: String): String = timestamps.getOrPut(text) {
+        formatPythonCashTimestamp(parsePythonCashTimestamp(text))
+    }
     private fun CashWriteReferenceDto.key(): String = when (this) {
         is ExistingCashWriteReferenceDto -> id
         is NewCashWriteReferenceDto -> ref
     }
 
-    fun normalized(): CashWriteSetDto {
+    fun normalized(): CashWriteSetDto = normalized(deferCollections = false)
+
+    fun forSerialization(trustedSourceBindings: Boolean = false): CashWriteSetDto =
+        normalized(deferCollections = true, trustedSourceBindings = trustedSourceBindings)
+
+    private fun normalized(deferCollections: Boolean, trustedSourceBindings: Boolean = false): CashWriteSetDto {
         require(changes.deletedTransactions.isEmpty() && changes.issueResolutions.isEmpty() && changes.entrySplitChoices.isEmpty()) {
             "cash_import_conclusion_file_only"
         }
         require(transactions.size == changes.transactions.size && transactions.values.toSet().size == transactions.size &&
             components.size == changes.transactions.sumOf { it.components.size } && components.values.toSet().size == components.size &&
             relations.size == changes.relations.size && relations.values.toSet().size == relations.size) { "cash_import_conclusion_identity_collision" }
+        fun <T> collection(size: Int, read: () -> List<T>): List<T> = when {
+            size == 0 -> emptyList()
+            deferCollections -> ConclusionWriteCollection(size, read)
+            else -> read()
+        }
         return changes.copy(
-            transactions = ordered(changes.transactions.map { row -> row.copy(target = transaction(row.target),
-                values = row.values.copy(amount = row.values.amount?.let(::amount), occurredAt = row.values.occurredAt?.let {
-                    formatPythonCashTimestamp(parsePythonCashTimestamp(it))
-                }), components = ordered(row.components.map { it.copy(reference = componentRef(it.reference), amount = it.amount?.let(::amount), ordinal = integer(it.ordinal)) }),
-                editedFields = row.editedFields.sorted(), entryEdit = row.entryEdit?.let { it.copy(entry = it.entry?.let(::entry)) }) }),
-            relations = ordered(changes.relations.map { relation -> relation.copy(target = CashWriteVersionedReferenceDto(relations.getValue(relation.target.reference), null),
+            transactions = collection(changes.transactions.size) { ordered(changes.transactions.map { row -> row.copy(target = transaction(row.target),
+                values = row.values.copy(amount = row.values.amount?.let(::amount), occurredAt = row.values.occurredAt?.let(::timestamp)), components = ordered(row.components.map { it.copy(reference = componentRef(it.reference), amount = it.amount?.let(::amount), ordinal = integer(it.ordinal)) }),
+                editedFields = row.editedFields.sorted(), entryEdit = row.entryEdit?.let { it.copy(entry = it.entry?.let(::entry)) }) }) },
+            relations = collection(changes.relations.size) { ordered(changes.relations.map { relation -> relation.copy(target = CashWriteVersionedReferenceDto(relations.getValue(relation.target.reference), null),
                 primaryTransaction = transaction(relation.primaryTransaction), secondaryTransaction = relation.secondaryTransaction?.let(::transaction),
                 primaryComponent = relation.primaryComponent?.let(::componentRef), secondaryComponent = relation.secondaryComponent?.let(::componentRef),
                 anchorTransaction = transaction(relation.anchorTransaction), anchorComponent = relation.anchorComponent?.let(::componentRef),
                 decisionGroupId = null, appliedAmount = amount(relation.appliedAmount), candidates = ordered(relation.candidates.map {
                     it.copy(transaction = transaction(it.transaction), component = it.component?.let(::componentRef))
-                })) }),
+                })) }) },
             // Group order is retained: B is applied in this order before final entry edits.
-            relationGroups = changes.relationGroups.map { it.copy(relations = it.relations.map(relations::getValue).sortedBy { it.ref }) },
-            issues = ordered(changes.issues.map { it.copy(target = CashWriteVersionedReferenceDto(issue(it.transaction.reference, it.issueKey), null),
-                transaction = transaction(it.transaction), candidates = ordered(it.candidates.map(::transaction))) }),
-            resolvedIssues = ordered(changes.resolvedIssues.map { version ->
+            relationGroups = collection(changes.relationGroups.size) {
+                changes.relationGroups.map { it.copy(relations = it.relations.map(relations::getValue).sortedBy { it.ref }) }
+            },
+            issues = collection(changes.issues.size) { ordered(changes.issues.map { it.copy(target = CashWriteVersionedReferenceDto(issue(it.transaction.reference, it.issueKey), null),
+                transaction = transaction(it.transaction), candidates = ordered(it.candidates.map(::transaction))) }) },
+            resolvedIssues = collection(changes.resolvedIssues.size) { ordered(changes.resolvedIssues.map { version ->
                 val old = oldIssues.getValue((version.reference as ExistingCashWriteReferenceDto).id)
                 CashWriteVersionedReferenceDto(issue(ExistingCashWriteReferenceDto(old.transactionId), old.issueKey), null)
-            }),
-            entries = ordered(changes.entries.map { it.copy(rootTransaction = transaction(it.rootTransaction),
+            }) },
+            entries = collection(changes.entries.size) { ordered(changes.entries.map { it.copy(rootTransaction = transaction(it.rootTransaction),
                 manualFields = it.manualFields.sorted(), editedFields = it.editedFields.sorted(), members = ordered(it.members.map { member ->
                     member.copy(transaction = transaction(member.transaction), standaloneManualFields = member.standaloneManualFields.sorted())
-                })) }),
+                })) }) },
             entryDependencies = emptyList(),
-            sourceBindings = ordered(changes.sourceBindings.map { it.copy(target = CashWriteVersionedReferenceDto(identity("binding",
-                JsonPrimitive(it.sourceType), JsonPrimitive(it.sourceScopeKind), JsonPrimitive(it.sourceScopeKey),
-                JsonPrimitive(it.identityKind), JsonPrimitive(it.identityKey)), null), transaction = transactionRef(it.transaction)) }),
-            sourceEmptyPages = ordered(changes.sourceEmptyPages),
-            statementAccountMappings = ordered(changes.statementAccountMappings.map { it.copy(target = CashWriteVersionedReferenceDto(
-                identity("mapping", JsonPrimitive(it.sourceType), JsonPrimitive(it.identityKind), JsonPrimitive(it.sourceAccountKey)), null)) }),
+            sourceBindings = if (trustedSourceBindings && hasSourceBindingSortPrefix && changes.sourceBindings.size > 1)
+                streamedSourceBindings() else collection(changes.sourceBindings.size) {
+                    ordered(changes.sourceBindings.map(::normalizeSourceBinding))
+                },
+            sourceEmptyPages = collection(changes.sourceEmptyPages.size) { ordered(changes.sourceEmptyPages) },
+            statementAccountMappings = collection(changes.statementAccountMappings.size) { ordered(changes.statementAccountMappings.map {
+                it.copy(target = CashWriteVersionedReferenceDto(
+                    identity("mapping", JsonPrimitive(it.sourceType), JsonPrimitive(it.identityKind), JsonPrimitive(it.sourceAccountKey)), null))
+            }) },
         )
+    }
+
+    private fun normalizeSourceBinding(binding: CashSourceBindingWriteDto) = binding.copy(
+        target = CashWriteVersionedReferenceDto(identity("binding", JsonPrimitive(binding.sourceType),
+            JsonPrimitive(binding.sourceScopeKind), JsonPrimitive(binding.sourceScopeKey),
+            JsonPrimitive(binding.identityKind), JsonPrimitive(binding.identityKey)), null),
+        transaction = transactionRef(binding.transaction),
+    )
+
+    private fun streamedSourceBindings(): List<CashSourceBindingWriteDto> = object : AbstractList<CashSourceBindingWriteDto>() {
+        override val size get() = changes.sourceBindings.size
+
+        override fun iterator(): Iterator<CashSourceBindingWriteDto> = sequence {
+            val bindings = changes.sourceBindings.toList()
+            if (bindings.any { it.coverage !is JsonObject ||
+                    (it.transaction !in transactions && (it.transaction as? ExistingCashWriteReferenceDto)?.id !in rows) }) {
+                yieldAll(ordered(bindings.map(::normalizeSourceBinding)))
+                return@sequence
+            }
+            val keys = try {
+                sourceBindingKeys(bindings).sortedWith(sourceBindingSortOrder)
+            } catch (_: IllegalArgumentException) {
+                yieldAll(ordered(bindings.map(::normalizeSourceBinding)))
+                return@sequence
+            }
+            var start = 0
+            while (start < keys.size) {
+                var end = start + 1
+                while (end < keys.size && sourceBindingSortOrder.compare(keys[start], keys[end]) == 0) end++
+                if (end == start + 1) yield(normalizeSourceBinding(keys[start].binding))
+                else yieldAll(ordered(keys.subList(start, end).map { normalizeSourceBinding(it.binding) }))
+                start = end
+            }
+        }.iterator()
+
+        override fun get(index: Int): CashSourceBindingWriteDto {
+            if (index !in indices) throw IndexOutOfBoundsException("Invalid source binding position")
+            return iterator().asSequence().drop(index).first()
+        }
+    }
+
+    private fun sourceBindingKeys(bindings: List<CashSourceBindingWriteDto>): List<SourceBindingSortKey> {
+        val coverageKeys = mutableListOf<Pair<JsonElement, String>>()
+        return bindings.map { binding ->
+            val proof = binding.coverage
+            val coverage = coverageKeys.firstOrNull { it.first === proof }?.second ?: conclusionText(
+                conclusionJson.encodeToJsonElement(binding).jsonObject.getValue("coverage"),
+            ).also {
+                require(conclusionJson.parseToJsonElement(it) is JsonObject)
+                if (coverageKeys.size < 64) coverageKeys += proof to it
+            }
+            SourceBindingSortKey(binding, coverage, conclusionText(JsonPrimitive(binding.identityKey)),
+                conclusionText(JsonPrimitive(binding.identityKind)), conclusionText(JsonPrimitive(binding.identityStrength)))
+        }
     }
 
     private fun transaction(value: CashWriteVersionedReferenceDto) = CashWriteVersionedReferenceDto(transactionRef(value.reference), null)
@@ -108,6 +179,27 @@ internal class CashImportConclusionValues(private val facts: LedgerFactsDto, pri
     private fun issue(owner: CashWriteReferenceDto, key: String) = identity("issue", reference(owner), JsonPrimitive(key))
 }
 
+/** The serializer uses each iterator once. The normalized list belongs to that iterator, not the write set. */
+private class ConclusionWriteCollection<T>(override val size: Int, private val read: () -> List<T>) : AbstractList<T>() {
+    override fun iterator(): Iterator<T> = read().iterator()
+
+    override fun get(index: Int): T = read()[index]
+}
+
+private class SourceBindingSortKey(
+    val binding: CashSourceBindingWriteDto, val coverage: String, val identity: String, val kind: String, val strength: String,
+)
+
+private val sourceBindingSortOrder = compareBy(SourceBindingSortKey::coverage, SourceBindingSortKey::identity,
+    SourceBindingSortKey::kind, SourceBindingSortKey::strength)
+
+// Every prefix value is a complete object or string, so its canonical bytes cannot prefix a different value.
+@OptIn(ExperimentalSerializationApi::class)
+private val hasSourceBindingSortPrefix = CashSourceBindingWriteDto.serializer().descriptor.let { descriptor ->
+    (0 until descriptor.elementsCount).map(descriptor::getElementName).sortedWith(::pythonStringOrder).take(4) ==
+        listOf("coverage", "identity_key", "identity_kind", "identity_strength")
+}
+
 private val conclusionJson = Json { encodeDefaults = true }
 private fun identity(kind: String, vararg parts: JsonElement) = NewCashWriteReferenceDto(conclusionHash(JsonArray(listOf(JsonPrimitive(kind)) + parts)))
 private fun integer(text: String): String = CashImportPreviewInteger.parse(text).toString()
@@ -121,15 +213,21 @@ private fun amount(text: String): String {
 private inline fun <reified T> ordered(items: List<T>): List<T> = items.map { conclusionText(conclusionJson.encodeToJsonElement(it)) to it }
     .sortedBy { it.first }.map { it.second }
 
-private fun conclusionHash(value: JsonElement): String = sha256Hex(conclusionText(value).encodeToByteArray())
-private fun conclusionText(value: JsonElement): String {
-    fun sorted(item: JsonElement): JsonElement = when (item) {
-        is JsonObject -> JsonObject(item.entries.sortedWith { a, b -> pythonStringOrder(a.key, b.key) }.associate { it.key to sorted(it.value) })
-        is JsonArray -> JsonArray(item.map(::sorted))
-        else -> item
-    }
-    // ASCII escapes preserve every UTF-16 code unit, including isolated surrogate source text.
-    return buildString { for (char in sorted(value).toString()) {
-        if (char.code >= 128) append("\\u" + char.code.toString(16).padStart(4, '0')) else append(char)
-    } }
+private fun canonicalConclusion(value: JsonElement): JsonElement = when (value) {
+    is JsonObject -> JsonObject(value.entries.sortedWith { a, b -> pythonStringOrder(a.key, b.key) }
+        .associate { it.key to canonicalConclusion(it.value) })
+    is JsonArray -> JsonArray(value.map(::canonicalConclusion))
+    else -> value
 }
+
+private fun conclusionHash(value: JsonElement): String {
+    val text = canonicalConclusion(value).toString()
+    val size = text.length + 5 * text.count { it.code >= 128 }
+    val bytes = ByteArray(size)
+    var index = 0
+    writeConclusionText(text) { bytes[index++] = it.toByte() }
+    return sha256Hex(bytes)
+}
+
+private fun conclusionText(value: JsonElement): String =
+    asciiConclusionSortKey(canonicalConclusion(value).toString())

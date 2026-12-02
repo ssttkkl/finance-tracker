@@ -1,0 +1,65 @@
+name: Authenticated ledger version refresh comparison
+
+on:
+  push:
+    branches: [perf/chunked-ledger-snapshot]
+
+permissions:
+  contents: read
+
+jobs:
+  chunked-ledger-refresh:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/checkout@v5
+        with:
+          ref: 25b3abcafff41744e1ad12d07978e74164d72ac9
+          path: .refresh-baseline
+          persist-credentials: false
+      - name: Install both revisions, then measure the same encrypted fixture in new processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/chunked-ledger-refresh"
+          mkdir -p "$out"
+          node --version > "$out/node.txt"
+          install_package() {
+            local source="$1" variant="$2" check="${3:-}"
+            local installed="$RUNNER_TEMP/ledger-refresh-package-$variant" package
+            mkdir -p "$installed"
+            git -C "$source" rev-parse HEAD > "$out/source-$variant.txt"
+            local -a tasks=(:cli:stageNpm)
+            if [[ "$check" == test ]]; then
+              tasks+=(:client-operations:dumpPerformanceAbi :client-operations:jvmTest --tests '**.ClientSessionConcurrentReadTest' --tests '**.CompatibleReadPageAssemblyTest')
+            fi
+            (cd "$source/compose" && ./gradlew --no-configuration-cache --max-workers=2 "${tasks[@]}" && ./gradlew --stop)
+            package=$(npm pack --pack-destination "$installed" "$source/compose/cli/build/npm" --silent)
+            sha256sum "$installed/$package" | cut -d' ' -f1 > "$out/npm-sha256-$variant.txt"
+            npm --prefix "$installed" install --no-audit --no-fund --ignore-scripts "$installed/$package"
+          }
+          install_package "$GITHUB_WORKSPACE/.refresh-baseline" old
+          install_package "$GITHUB_WORKSPACE" default test
+          cp compose/client-operations/build/performance/client-operations.abi "$out/installed.abi"
+          node compose/client-operations/perf/diagnosis/measure-chunked-ledger.mjs \
+            "$RUNNER_TEMP/ledger-refresh-package-default" "$out/results.json" refresh "$RUNNER_TEMP/ledger-refresh-package-old"
+          node --input-type=module -e 'import { readFileSync } from "node:fs"; import { inventory, readSignatures } from "./compose/client-operations/perf/gate.mjs"; inventory(JSON.parse(readFileSync("compose/client-operations/perf/budgets.json", "utf8")), readSignatures(process.argv[1]));' "$out/installed.abi"
+      - name: Keep only aggregate synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunked-ledger-refresh
+          path: ${{ runner.temp }}/chunked-ledger-refresh
+          if-no-files-found: error

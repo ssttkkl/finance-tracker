@@ -13,7 +13,8 @@ internal class CashRecordValueWriter(private val context: CashSqlContext) {
     private fun id(value: Any?): Long? = value?.toString()?.toLong()
     private fun amount(value: Any?): CashStoredDecimal? = value?.let { CashStoredDecimal(it.toString()) }
 
-    fun saveParent(operation: Map<String, Any?>, values: Map<String, Any?>, parentId: Long?, parent: Record?, sourceChanged: Boolean): Long {
+    private fun parentFields(operation: Map<String, Any?>, values: Map<String, Any?>, parentId: Long?,
+        parent: Record?, sourceChanged: Boolean): Map<Field<*>, Any?> {
         val fact = CASH_TRANSACTIONS
         val manual = (operation["manual_fields"] as List<*>).map { it.toString() }
         val updates = linkedMapOf<Field<*>, Any?>()
@@ -45,8 +46,24 @@ internal class CashRecordValueWriter(private val context: CashSqlContext) {
                 fact.COUNTERPARTY_ACCOUNT_ATTRS to JsonArray(emptyList()), fact.NOTE to "", fact.CATEGORY_ID to null,
                 fact.RECORD_TYPE to null, fact.RECORD_SUBTYPE to null, fact.CREATED_AT to context.now(), fact.DELETED_AT to null,
                 fact.DELETED_BY to "", fact.DELETE_REASON to "")
-            context.connection.markLedgerChanged(workspace)
-            sql.insertInto(fact).set(defaults + updates).returningResult(fact.ID).fetchSingle().value1()!!
+            defaults + updates
+        } else updates
+    }
+
+    fun newParentFields(operation: Map<String, Any?>, values: Map<String, Any?>): Map<Field<*>, Any?> =
+        parentFields(operation, values, null, null, true)
+
+    fun insertParent(fields: Map<Field<*>, Any?>): Long {
+        val fact = CASH_TRANSACTIONS
+        context.connection.markLedgerChanged(workspace)
+        return sql.insertInto(fact).set(fields).returningResult(fact.ID).fetchSingle().value1()!!
+    }
+
+    fun saveParent(operation: Map<String, Any?>, values: Map<String, Any?>, parentId: Long?, parent: Record?, sourceChanged: Boolean): Long {
+        val fact = CASH_TRANSACTIONS
+        val updates = parentFields(operation, values, parentId, parent, sourceChanged)
+        return if (parentId == null) {
+            insertParent(updates)
         } else {
             if (updates.isNotEmpty()) {
                 context.connection.markLedgerChanged(workspace)
@@ -55,6 +72,24 @@ internal class CashRecordValueWriter(private val context: CashSqlContext) {
             parentId
         }
     }
+
+    private fun componentFields(value: Map<String, Any?>): Map<Field<*>, Any?> {
+        val part = CASH_TRANSACTION_COMPONENTS
+        return linkedMapOf(part.ORDINAL to id(value["ordinal"]), part.ACCOUNT_ID to id(value["account_id"]),
+            part.AMOUNT to amount(value["amount"]), part.CURRENCY to value["currency"])
+    }
+
+    private fun newComponentFields(parent: Long?, fields: Map<Field<*>, Any?>): Map<Field<*>, Any?> {
+        val part = CASH_TRANSACTION_COMPONENTS
+        return fields + mapOf(part.WORKSPACE_ID to workspace, part.CASH_TRANSACTION_ID to parent,
+            part.LABEL to "", part.SOURCE_KEY to "", part.METADATA_JSON to JsonObject(emptyMap()), part.CREATED_AT to context.now())
+    }
+
+    /** Prepare the values and clock reads in source order. The transaction ID is supplied after the parent insert. */
+    fun prepareNewComponentRows(values: Map<String, Any?>): List<Pair<Long, Map<Field<*>, Any?>>> =
+        maps(values["components"]).map { value ->
+            checkNotNull(id(value["ordinal"])) to newComponentFields(null, componentFields(value))
+        }
 
     fun saveComponents(parent: Long, operation: Map<String, Any?>, values: Map<String, Any?>,
         before: Map<String, Any?>?, existing: Boolean, wasPosted: Boolean, beforeDeleteComponents: (Set<Long>) -> Unit): Map<String, String> {
@@ -89,12 +124,10 @@ internal class CashRecordValueWriter(private val context: CashSqlContext) {
         val mapping = linkedMapOf<String, String>()
         for (value in desired) {
             val old = id(value["component_id"])?.let { parts[it] }
-            val fields = linkedMapOf<Field<*>, Any?>(part.ORDINAL to id(value["ordinal"]), part.ACCOUNT_ID to id(value["account_id"]),
-                part.AMOUNT to amount(value["amount"]), part.CURRENCY to value["currency"])
+            val fields = componentFields(value)
             val identifier = if (old == null) {
                 context.connection.markLedgerChanged(workspace)
-                sql.insertInto(part).set(fields + mapOf(part.WORKSPACE_ID to workspace, part.CASH_TRANSACTION_ID to parent,
-                    part.LABEL to "", part.SOURCE_KEY to "", part.METADATA_JSON to JsonObject(emptyMap()), part.CREATED_AT to context.now()))
+                sql.insertInto(part).set(newComponentFields(parent, fields))
                     .returningResult(part.ID).fetchSingle().value1()!!
             } else old[part.ID]!!.also { key ->
                 if (fields.any { (field, value) ->
