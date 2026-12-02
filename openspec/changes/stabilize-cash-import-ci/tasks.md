@@ -24,15 +24,15 @@
 
 ## 6. 测试与 QA
 
-- [x] 6.1 后端：`./gradlew :backend:test --tests "*CashImportWriteSetHttpTest*" --no-configuration-cache`，`BUILD SUCCESSFUL in 30s`（包含 sqlite 参数化用例；未配置 PostgreSQL 时按现有约定跳过）。
+- [x] 6.1 后端：`./gradlew :backend:test --tests "*CashImportWriteSetHttpTest*" --no-configuration-cache`，`BUILD SUCCESSFUL in 30s`；完整 `./gradlew :backend:test --no-configuration-cache` 通过，`BUILD SUCCESSFUL in 2m16s`（包含 sqlite 参数化用例；未配置 PostgreSQL 时按现有约定跳过）。
 - [x] 6.2 后端质量门禁：`./gradlew :backend:ktlintCheck :backend:detekt --no-configuration-cache`，`BUILD SUCCESSFUL in 5s`。
 - [x] 6.3 Web E2E：本地真实后端与当前 Web 构建，`新建账户重试沿用原保存` 单跑 1 次及 `--repeat-each=5` 共 6 次通过；`导入补币种后按原修订撤销账户改动` `--repeat-each=3` 共 3 次通过；每轮约 7 秒，无控制台或失败请求断言回归。
-- [ ] 6.4 远端 PR #126 非性能必需检查重新运行并通过；性能检查按用户决定保持不处理。
-- [ ] 6.5 OpenSpec `validate` 与最终 `git diff --check` 在提交前执行。
+- [x] 6.4 远端 PR #126 非性能必需检查在 `9f12481fb` 通过：Backend (Kotlin)、Compose Web E2E（70 passed／5 skipped，目标两用例分别 9.9s／8.5s 通过）、Compose client、Compose shared and native checks、Build and verify ft npm package、Validate the daily CLI inventory。性能检查按用户决定保持不处理；`Installed CLI` 当轮另有 Maven Central 429 与 p95／RSS 超限，均属性能门禁范围。
+- [x] 6.5 `openspec validate --all --strict` 36/36 通过，`git diff --check` 通过。
 
 ## 7. 发布
 
-- [ ] 7.1 提交并推送本 change 与代码修复，等待 PR #126 的 Backend、Compose Web E2E 等非性能检查结果；不合并、不部署。
-- [ ] 7.2 用户决策反思：本次用户明确要求只修 performance 以外失败。该取舍是本次交付边界，不构成新的通用规则；无可沉淀的 spec 或规范修改。
+- [x] 7.1 已提交并推送代码修复 `9f12481fb`；PR #126 非性能检查通过，未合并、未部署。本 tasks 记录更新为同范围文档收尾。
+- [x] 7.2 用户决策反思：本次用户明确要求只修 performance 以外失败。该取舍是本次交付边界，不构成新的通用规则；无可沉淀的 spec 或规范修改。
 
-当前基线：分支 `money-hedgehog`，`HEAD=74720492be2b9229ee2396de87be5206a1fc5739`，比较基线 `origin/main=5e847a7e15053ced533127bf4e317aea1d174729`。本机为 Darwin，后端目标用例与 E2E 证据于 2026-12-02 记录。远端结果以推送后的 PR 检查为准。
+当前基线：分支 `money-hedgehog`，已核验代码提交 `9f12481fb`，比较基线 `origin/main=5e847a7e15053ced533127bf4e317aea1d174729`。本机为 Darwin，后端目标用例、完整后端回归与 E2E 证据于 2026-12-02 记录；远端非性能检查结果取自同一提交的 GitHub Actions 运行。性能门禁的预算和测量方法未在本次改动范围内。
