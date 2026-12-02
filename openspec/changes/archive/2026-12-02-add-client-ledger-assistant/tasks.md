@@ -25,7 +25,9 @@
 - [x] 客户端协商、脚本宿主、文件事务、附件、预览与导出。
 - [x] 三币种确认退款对照、三端 QuickJS 堆采样、原生系统保存字节和 SQLite 空间不足验收。
 - [x] 真实模型在宽窄屏导出并下载 CSV；核对内嵌技能示例的日期、时区和签名。
-- [ ] 原生正式应用从对话到系统保存、应用进程内存和发行验收。
+- [x] Android Release QA 包从对话到系统保存及应用进程内存采样。
+- [x] iOS Release QA 包从对话到系统保存及应用进程内存采样。
+- [ ] 原生发行验收。
 
 - [x] 附件跨截止、重放不续期、临时文件独立及整卡保存。
 - [x] 共用历史菜单首图标，核对右键、长按、侧栏和页头入口、操作对象及禁用删除。
@@ -94,6 +96,9 @@
 ## 6. 测试与 QA
 
 - [x] Web 实际操作、Android 和 iOS 编译及单测、适用后端回归；记录当前证据。
+
+- 原生专项基线 `962248270`，2026-12-02（UTC+8）。Android API 36 模拟器使用 `:androidApp:assembleRelease --no-configuration-cache` 通过标准 Release 构建。实测包使用相同 Release 代码、隔离应用 ID、本地测试签名和环回 HTTP 配置，连接独立 SQLite 及确定性 HTTPS 模型夹具。登录合成账本，从助手发起 2026 年 11 月支出导出，经过执行脚本、发送附件和回复三次推理，打开系统文件选择器并保存到 Downloads。读回 56 字节 CSV，逐字段匹配 CLI 汇总的 `2026-11`、`CNY`、`-88.25`，SHA-256 为 `685dc1c66eebe8c72992108bd8396f6075fdd7b813207b7bfca2d96268fdebb7`。重启后历史仍在，推理请求保持三次。180 次约 200 ms 间隔采样的 RSS 首次、最高、末次分别为 186276、187300、172424 KiB。保存前后 `dumpsys meminfo` 的 PSS 为 96079、91340 KiB。采样覆盖一次合成报告流程，无法代表未采样的瞬时峰值或实机内存。截图、CSV 和采样见 `/tmp/rainy-native-qa/`，构建日志见 `/tmp/rainy-native-android.log` 和 `/tmp/rainy-native-android-qa.log`。
+- 同一基线在 iPhone 16 Pro 模拟器（iOS 18.3）以 Xcode 执行 Release 模拟器目标构建。Gradle 堆增至 8 GiB 后共享框架链接通过。当前 SDK 26.2 与已装运行时不匹配，标准应用构建在资源目录编译失败。QA 包仅省略图标、强调色及预览的 Xcode 资源目录，使用隔离应用 ID 和本地签名，保留 Release 共享框架及 Compose 资源。应用通过本地 HTTPS 连接与 Android 相同的合成账本和模型夹具，经三次推理生成报告，从附件卡打开 Files，保存到「我的 iPhone」。读回 56 字节 CSV 与 Android 文件逐字节相同。重启后可见原对话，两端累计推理仍为六次，SQLite 仍只有预置的一笔收支。220 次约 200 ms 间隔的 RSS 首次、最高、末次为 332448、349232、341408 KiB，保存前后 `footprint` 分别报告 94 MB 和 99 MB。此为模拟器进程测量。日志见 `/tmp/rainy-native-ios-retry.log`、`/tmp/rainy-native-ios-qa.log`，截图、CSV 和内存记录见 `/tmp/rainy-native-qa/`。
 
 - 合并回归于 2026-12-02（UTC+8）验证实现提交 `bdee3c132`，比较基线 `1d507161c`。`npm run test:e2e -- tests/compose-app-shell.e2e.ts` 在 `http://127.0.0.1:18973/` 的生产 Wasm 构建通过 Chromium 151 的 AppShell 全部 14 项，覆盖 1440×900 和 390×844 的助手导航、窄屏工具面板打开与键盘关闭、原对话位置、两次推理及零写入，以及手工记账的三个失败或恢复场景。`npm run test:node` 通过 44 项。日志见 `/tmp/rainy-deer-pr-playwright.log` 和 `/tmp/rainy-deer-pr-web-node.log`。
 - 在 `compose/` 运行 `:androidApp:assembleDebug`、`:shared:testAndroidHostTest --tests '*Assistant*'` 和 `:shared:iosSimulatorArm64Test --tests '*Assistant*'`，构建 Debug APK，Android 主机通过 20 项、iOS 模拟器通过 16 项。`:client-operations:jvmTest`、`:business-contracts:jvmTest` 和 `:business-domain:jvmTest` 分别通过 37、35、965 项。`:backend:codegenTest :backend:ktlintCheck :backend:detekt :backend:installDist` 通过。Gradle 使用 CI 同样的 `--no-configuration-cache`，目标分支已有的 XLS 运行时资源任务不支持配置缓存。日志见 `/tmp/rainy-deer-pr-regression.log`。原生正式包交互、进程内存和发行专项仍见第 3 阶段待验收项。
@@ -180,6 +185,9 @@
 
 - [x] 更新功能地图及相关文档，记录用户决策反思。
 - [x] PR 前同步主规格并归档。用户确认保留原生正式包的系统保存、应用进程内存和发行验收待办，以 Draft PR 进入评审。
+
+- Android 和 iOS 本地 Release QA 包的保存及内存采样已通过。发行验收仍需标准 iOS 包在匹配的 SDK 和运行时下构建、核对正式签名与分发包，并确认 iOS 上架范围。模型可提供应用在设备执行的 JavaScript，是否符合现有功能边界需按 App Review 审核确认。当前未送审。 [Apple App Review Guidelines §2.5.2](https://developer.apple.com/app-store/review/guidelines/#software-requirements)
+- PR #127 的实现验证基线为 `962248270`。后端 CI 和助手的两项浏览器用例通过。Web E2E 共 71 项通过、5 项跳过，Worker 故障后重试筛选的用例在 CI 偶见一次额外版本查询，本机同一生产构建连续复跑三次均通过。CLI 尚有延迟、内存超预算及邀请和导入恢复失败。PR #126 的目录查询也超过相同预算，工作区和导入恢复检查当时的失败原因与本次不同。本机合成账本的 CLI 创建邀请返回令牌，CI 的邀请及导入错误仍缺同环境复现。保留 Draft，未据此降低 CI 门槛。[Web E2E](https://github.com/ssttkkl/finance-tracker/actions/runs/46876713313/job/143444729598) · [CLI 验证](https://github.com/ssttkkl/finance-tracker/actions/runs/46876713378)
 
 - 本次用户明确以既有 AppShell 为导航基线，新版 HTML 原型定义多行聊天及真实工具记录的显示，工程主题定义具体样式。决定适用于本助手，已记入本 change，无需改动通用 UI 规范。投递、断流和手动重试语义，以及本机历史菜单与写入期间的删除保护均适用于本助手，保留在本 change。回滚代码时可继续读取原消息字段，新增设备历史属性均有默认值；已记账流水及原键收据继续由现有账本接口持有。
 
