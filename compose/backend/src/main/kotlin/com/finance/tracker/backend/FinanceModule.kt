@@ -2,6 +2,7 @@ package com.finance.tracker.backend
 
 import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_HEADER
 import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_VERSION
+import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_ROUND_HEADER
 import io.ktor.server.application.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
@@ -82,7 +83,8 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
     writeSetSubmissions: CashImportWriteSetSubmissionService = CashImportWriteSetSubmissionService(database, now = clock),
     cashImportConfirmations: CashImportConfirmationService = CashImportConfirmationService(database, writeSetSubmissions, clock),
     sentry: BackendSentry? = null,
-    runCashImportWorker: Boolean = true) {
+    runCashImportWorker: Boolean = true,
+    assistantInference: LedgerAssistantInference? = null) {
     if (runCashImportWorker) installCashImportConfirmationWorker(cashImportConfirmations)
     install(RequestDiagnostics)
     installPortfolioRuntime(portfolio)
@@ -575,7 +577,9 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
             if (acceptedOrigin) {
                 call.response.headers.append(HttpHeaders.AccessControlAllowOrigin, origin)
                 call.response.headers.append(HttpHeaders.Vary, "Origin")
-                call.response.headers.append(HttpHeaders.AccessControlExposeHeaders, REQUEST_ID_HEADER)
+                call.response.headers.append(HttpHeaders.AccessControlExposeHeaders,
+                    if (call.request.path() == LEDGER_ASSISTANT_INFERENCE_PATH) "$REQUEST_ID_HEADER, $LEDGER_ASSISTANT_ROUND_HEADER"
+                    else REQUEST_ID_HEADER)
             }
             val path = call.request.path()
             if (path.startsWith("/api/v1") && !path.startsWith("/api/v1/auth")) {
@@ -591,7 +595,7 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
                     if(path=="/api/v1/cash-mutations/receipts/by-key") receiptKeyQuery(query)
                     else if(path.startsWith("/api/v1/cash-mutations/receipts/") && (path.endsWith("/rows") || path.endsWith("/relations"))) receiptPageQuery(query)
                 }
-                if (write && principal.role?.canWrite == false) {
+                if (write && path != LEDGER_ASSISTANT_INFERENCE_PATH && principal.role?.canWrite == false) {
                     if(path.startsWith("/api/v1/cash-import") || path.startsWith("/api/v1/cash-mutations") || path.startsWith("/api/v1/cash-projections/") || path.startsWith("/api/v1/cash-records/") && path.endsWith("/draft")) call.respond(HttpStatusCode.Forbidden,kotlinx.serialization.json.buildJsonObject {
                         put("error",kotlinx.serialization.json.buildJsonObject {put("code",JsonPrimitive("workspace_forbidden"));put("message",JsonPrimitive("当前角色仅可查看账本。"));put("field_errors",JsonArray(emptyList()));put("retryable",JsonPrimitive(false))})
                     }) else call.respond(HttpStatusCode.Forbidden, ErrorBody(ErrorDetail("workspace_forbidden", "当前角色仅可查看账本。")))
@@ -603,6 +607,7 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
     val router = routing {
         cashImportWriteSetRoutes(cashImportConfirmations, receipts, requestPrincipalKey)
         ledgerReadRoutes(ledgerReads, requestPrincipalKey)
+        ledgerAssistantInferenceRoute(requestPrincipalKey, assistantInference, clock)
         cashPdfParseRoutes(pdfParses, services, requestPrincipalKey)
         cashXlsParseRoutes(xlsParses, services, requestPrincipalKey)
         get("/health") { call.respondText("ok") }

@@ -243,7 +243,8 @@ class ManualCashService(private val database:Database,private val now:()->Instan
                 return result
             }
             if (command == null) writeRecord() else command.apply(c, database.sqlite, principal, kind, now) {
-                database.captureLedgerChanges(c, workspace) { writeRecord() }
+                val saved = database.captureLedgerChanges(c, workspace, operation = ::writeRecord)
+                saved.getValue("record").jsonObject.getValue("id").jsonPrimitive.content
             }
         }
     }
