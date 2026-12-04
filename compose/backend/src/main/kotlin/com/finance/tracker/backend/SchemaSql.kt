@@ -14,6 +14,9 @@ internal object SchemaSql {
         "UPDATE alembic_version SET version_num='20261129_56' WHERE version_num='20261127_55'",
     )
 
+    fun ledgerChangeJournalValidation(): String =
+        resource("validate-ledger-change-journal.sql").bufferedReader(Charsets.UTF_8).use { it.readText() }
+
     private fun load(name: String): List<String> {
         val text = resource(name).bufferedReader(Charsets.UTF_8).use { it.readText() }
         val withoutComments = text.lineSequence()

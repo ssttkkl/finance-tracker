@@ -6,13 +6,13 @@
 
 现金收支的关系约束、派生业务标签和稳定收支引用已接入后端与 Compose。当前行为以 [交易关系规格](openspec/specs/cash-ledger/transaction-relations/spec.md) 和 [功能地图](docs/feature-map.md) 为准；本工作树的界面修复范围与验证见 [UI 审查修复](openspec/changes/archive/2026-10-31-fix-cash-ui-audit-findings/tasks.md)。
 
-Kotlin 后端是唯一生产入口，启动时会为空的 PostgreSQL／SQLite 数据库创建 `20261030_53` 基线 schema；非空库只校验版本。部署与运行参数见 [后端说明](compose/backend/README.md)。
+Kotlin 后端是唯一生产入口，负责初始化空库和校验数据库版本。部署与运行参数见[后端说明](compose/backend/README.md)。
 
 ## 运行边界
 
-运行时通过 `FT_DATABASE_URL`（或 Render 的 `DATABASE_URL`）显式选择一个事实源——PostgreSQL 或文件型 SQLite。二者共享 Application Service、财务语义与同一份 Kotlin 基线 schema；不得自动回退（no fallback）、不得双写（dual-write）、不得从旧版本隐式迁移。CSV、XLS、PDF 只作导入输入或预览，不是账本。
+运行时通过 `FT_DATABASE_URL`（或 Render 的 `DATABASE_URL`）显式选择 PostgreSQL 或文件型 SQLite。二者共享应用服务和财务语义，各自使用对应基线。CSV、XLS、PDF 只用于导入和预览。
 
-空库会在启动时建到当前基线；已有库不会自动改表，也不会创建 workspace 或切换数据库。库不可达、schema 版本不是 `20261030_53` 或残缺时直接失败。SQLite 使用 WAL、外键与有界写锁等待；数据库繁忙、读写权限或 schema 故障会返回脱敏的 `storage.*` 错误码。
+Render 上的 PostgreSQL 在监听 HTTP 前应用已登记的向前迁移，其他普通启动校验现有库。库不可达、版本不受支持或结构残缺时停止启动。SQLite 使用 WAL、外键与有界写锁等待。
 
 ## 环境准备
 

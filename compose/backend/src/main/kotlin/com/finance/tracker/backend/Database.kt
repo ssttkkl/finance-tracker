@@ -6,6 +6,7 @@ import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
+import java.sql.Statement
 
 class StorageFailure(val code: String, cause: Throwable? = null) : RuntimeException(code, cause)
 
@@ -40,9 +41,9 @@ class Database(private val jdbcUrl: String, private val user: String? = null, pr
         if (!sqlite && !jdbcUrl.startsWith("jdbc:postgresql:")) throw StorageFailure("storage.config")
     }
 
-    internal fun bootstrapSchema() {
+    internal fun bootstrapSchema(migratePostgres: Boolean = false) {
         try {
-            if (sqlite) bootstrapSqlite() else bootstrapPostgres()
+            if (sqlite) bootstrapSqlite() else bootstrapPostgres(migratePostgres)
         } catch (failure: StorageFailure) {
             throw failure
         } catch (failure: SQLException) {
@@ -80,7 +81,7 @@ class Database(private val jdbcUrl: String, private val user: String? = null, pr
         catch (_: java.io.IOException) { }
     }
 
-    private fun bootstrapPostgres() {
+    private fun bootstrapPostgres(migrate: Boolean) {
         val properties = java.util.Properties().apply {
             user?.let { setProperty("user", it) }
             password?.let { setProperty("password", it) }
@@ -89,18 +90,68 @@ class Database(private val jdbcUrl: String, private val user: String? = null, pr
         }
         DriverManager.getConnection(jdbcUrl, properties).use { rawConnection ->
             val connection = decorateConnection(rawConnection)
+            if (migrate) connection.transactionIsolation = Connection.TRANSACTION_READ_COMMITTED
             connection.autoCommit = false
             try {
-                connection.createStatement().use { it.execute("SELECT pg_advisory_xact_lock(7210319053)") }
-                if (postgresTables(connection).isNotEmpty()) {
+                connection.createStatement().use { statement ->
+                    if (migrate) {
+                        statement.execute("SET LOCAL lock_timeout = '5s'")
+                        statement.execute("SET LOCAL search_path TO public")
+                    }
+                    statement.execute("SELECT pg_advisory_xact_lock(7210319053)")
+                }
+                val tables = postgresTables(connection)
+                if (tables.isEmpty()) {
+                    connection.createStatement().use { statement -> SchemaSql.postgresql().forEach(statement::execute) }
+                } else if (migrate) {
+                    migrateRenderSchema(connection, tables)
+                } else {
                     connection.rollback()
                     return
                 }
-                connection.createStatement().use { statement -> SchemaSql.postgresql().forEach(statement::execute) }
+                if (migrate) {
+                    if (!validatedLedgerChangeSchema(connection)) throw StorageFailure("storage.schema")
+                    validateRenderJournal(connection)
+                }
                 connection.commit()
             } catch (failure: Throwable) {
                 try { connection.rollback() } catch (rollback: SQLException) { failure.addSuppressed(rollback) }
                 throw failure
+            }
+        }
+    }
+
+    private fun migrateRenderSchema(connection: Connection, tables: Set<String>) {
+        if ("alembic_version" !in tables || !tables.containsAll(requiredTables - cashImportConfirmationTable)) {
+            throw StorageFailure("storage.schema")
+        }
+        connection.createStatement().use { statement ->
+            val version = schemaVersion(statement)
+            when (version) {
+                ledgerChangeRevision -> Unit
+                cashImportRevision -> {
+                    if (cashImportConfirmationTable !in tables || tables.any { it in ledgerChangeTables }) {
+                        throw StorageFailure("storage.schema")
+                    }
+                }
+                beforeCashImportRevision -> {
+                    if (cashImportConfirmationTable in tables || tables.any { it in ledgerChangeTables }) {
+                        throw StorageFailure("storage.schema")
+                    }
+                    applyCashImportConfirmationUpgrade(statement)
+                }
+                else -> throw StorageFailure("storage.schema")
+            }
+            if (version != ledgerChangeRevision) {
+                SchemaSql.ledgerChangeJournal().forEach(statement::execute)
+            }
+        }
+    }
+
+    private fun validateRenderJournal(connection: Connection) {
+        connection.createStatement().use { statement ->
+            statement.executeQuery(SchemaSql.ledgerChangeJournalValidation()).use { rows ->
+                if (!rows.next() || !rows.getBoolean(1)) throw StorageFailure("storage.schema")
             }
         }
     }
@@ -197,22 +248,29 @@ class Database(private val jdbcUrl: String, private val user: String? = null, pr
         if (sqlite) throw StorageFailure("storage.schema")
         connection.createStatement().use { it.execute("SELECT pg_advisory_xact_lock(7210319053)") }
         val tables = postgresTables(connection)
-        val bulkImport = "cash_import_confirmations"
-        if ("alembic_version" !in tables || !tables.containsAll(requiredTables - bulkImport)) throw StorageFailure("storage.schema")
+        if ("alembic_version" !in tables || !tables.containsAll(requiredTables - cashImportConfirmationTable)) {
+            throw StorageFailure("storage.schema")
+        }
         connection.createStatement().use { statement ->
-            val version = statement.executeQuery("SELECT version_num FROM alembic_version").use { rows ->
-                if (!rows.next()) throw StorageFailure("storage.schema")
-                rows.getString(1).also { if (rows.next()) throw StorageFailure("storage.schema") }
-            }
-            when {
-                version == "20261127_55" && bulkImport in tables -> Unit
-                version == "20261104_54" && bulkImport !in tables -> {
-                    SchemaSql.cashImportConfirmation().forEach(statement::execute)
-                    check(statement.executeUpdate("UPDATE alembic_version SET version_num='20261127_55' WHERE version_num='20261104_54'") == 1)
+            when (schemaVersion(statement)) {
+                cashImportRevision -> {
+                    if (cashImportConfirmationTable !in tables) throw StorageFailure("storage.schema")
+                    Unit
+                }
+                beforeCashImportRevision -> {
+                    if (cashImportConfirmationTable in tables) throw StorageFailure("storage.schema")
+                    applyCashImportConfirmationUpgrade(statement)
                 }
                 else -> throw StorageFailure("storage.schema")
             }
         }
+    }
+
+    private fun applyCashImportConfirmationUpgrade(statement: Statement) {
+        SchemaSql.cashImportConfirmation().forEach(statement::execute)
+        check(statement.executeUpdate(
+            "UPDATE public.alembic_version SET version_num='$cashImportRevision' WHERE version_num='$beforeCashImportRevision'",
+        ) == 1)
     }
 
     internal fun upgradeLedgerChangeJournalSchema() = write { connection ->
@@ -221,16 +279,27 @@ class Database(private val jdbcUrl: String, private val user: String? = null, pr
         val tables = postgresTables(connection)
         if ("alembic_version" !in tables || !tables.containsAll(requiredTables)) throw StorageFailure("storage.schema")
         connection.createStatement().use { statement ->
-            val version = statement.executeQuery("SELECT version_num FROM alembic_version").use { rows ->
-                if (!rows.next()) throw StorageFailure("storage.schema")
-                rows.getString(1).also { if (rows.next()) throw StorageFailure("storage.schema") }
-            }
-            when {
-                version == "20261129_56" && tables.containsAll(ledgerChangeTables) -> Unit
-                version == "20261127_55" && tables.none { it in ledgerChangeTables } ->
+            when (schemaVersion(statement)) {
+                ledgerChangeRevision -> {
+                    if (!tables.containsAll(ledgerChangeTables)) throw StorageFailure("storage.schema")
+                    Unit
+                }
+                cashImportRevision -> {
+                    if (tables.any { it in ledgerChangeTables }) throw StorageFailure("storage.schema")
                     SchemaSql.ledgerChangeJournal().forEach(statement::execute)
+                }
                 else -> throw StorageFailure("storage.schema")
             }
+        }
+    }
+
+    private fun schemaVersion(statement: Statement): String {
+        val table = if (sqlite) "alembic_version" else "public.alembic_version"
+        return statement.executeQuery("SELECT version_num FROM $table").use { rows ->
+            if (!rows.next()) throw StorageFailure("storage.schema")
+            val version = rows.getString(1) ?: throw StorageFailure("storage.schema")
+            if (rows.next()) throw StorageFailure("storage.schema")
+            version
         }
     }
 
@@ -249,15 +318,11 @@ class Database(private val jdbcUrl: String, private val user: String? = null, pr
             if (requiredTables.any { it !in tables } || "alembic_version" !in tables)
                 throw StorageFailure("storage.schema")
             connection.createStatement().use { statement ->
-                statement.executeQuery("SELECT version_num FROM alembic_version").use { rows ->
-                    if (!rows.next()) throw StorageFailure("storage.schema")
-                    val version = rows.getString(1)
-                    if (rows.next()) throw StorageFailure("storage.schema")
-                    return when {
-                        version == "20261127_55" && tables.none { it in ledgerChangeTables } -> false
-                        version == "20261129_56" && !sqlite && tables.containsAll(ledgerChangeTables) -> true
-                        else -> throw StorageFailure("storage.schema")
-                    }
+                val version = schemaVersion(statement)
+                return when {
+                    version == cashImportRevision && tables.none { it in ledgerChangeTables } -> false
+                    version == ledgerChangeRevision && !sqlite && tables.containsAll(ledgerChangeTables) -> true
+                    else -> throw StorageFailure("storage.schema")
                 }
             }
         } catch (failure: StorageFailure) { throw failure }
@@ -265,6 +330,10 @@ class Database(private val jdbcUrl: String, private val user: String? = null, pr
     }
 
     private companion object {
+        const val beforeCashImportRevision = "20261104_54"
+        const val cashImportRevision = "20261127_55"
+        const val ledgerChangeRevision = "20261129_56"
+        const val cashImportConfirmationTable = "cash_import_confirmations"
         val ledgerChangeTables = setOf("ledger_change_heads", "ledger_change_versions", "ledger_change_keys")
         val requiredTables = setOf(
             "workspaces", "accounts", "cash_transactions", "cash_transaction_components", "investment_events",
@@ -274,7 +343,7 @@ class Database(private val jdbcUrl: String, private val user: String? = null, pr
             "statement_account_mappings", "cash_source_bindings", "cash_source_empty_pages",
             "cash_transaction_issues", "cash_issue_candidates", "cash_mutation_receipts",
             "cash_mutation_results", "cash_relation_candidates",
-            "cash_import_confirmations", "cash_entries", "cash_entry_members", "cash_relation_migration_audit",
+            cashImportConfirmationTable, "cash_entries", "cash_entry_members", "cash_relation_migration_audit",
         )
     }
 }
