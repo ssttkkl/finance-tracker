@@ -66,6 +66,8 @@ Render 平台为实例注入 `RENDER=true`。每次部署、冷启动或重启�
 | `20261129_56` | 校验现有结构并启动 |
 | 未知版本或残缺结构 | 记录脱敏错误并退出 |
 
+新增 PostgreSQL 版本时，将迁移 SQL 和对象校验追加到 [PostgreSQL 迁移登记](src/main/kotlin/com/finance/tracker/backend/SchemaSql.kt)。登记最后一步就是当前启动目标，Render 和空 PostgreSQL 使用同一顺序。迁移 SQL 专注于本步的结构或数据修改，版本行由执行器统一推进。新增或移除表时同步声明对应表集合，校验清单沿用上一步，直到登记新的完整清单。涉及 jOOQ 模型时，同步更新生成器的测试库版本门禁。
+
 所需迁移在同一事务内提交。并发启动先取得同一个数据库锁再读取版本，等待锁超时或迁移失败会回滚整次操作。部署首次触发迁移前，应核对目标数据库和备份。迁移与流量切换分别完成。数据库已到 56 时，若新实例启动失败，可用支持 56 的镜像恢复服务。若必须回到只接受 54 的镜像，先核对升级后的写入，再恢复与旧镜像匹配的数据库。还原备份后须按[恢复说明](../../docs/deployment/local-docker-postgres.md#手工备份与恢复)处理账本增量标识。
 
 非 Render 的普通启动只校验或初始化空库。需要手动迁移 PostgreSQL 时，先停旧服务并备份，再使用目标版本的安装包执行对应命令。从 54 运行 `backend upgrade-cash-import-confirmation`，从 55 运行 `backend upgrade-ledger-change-journal`。SQLite 的启动行为与迁移入口保持独立。

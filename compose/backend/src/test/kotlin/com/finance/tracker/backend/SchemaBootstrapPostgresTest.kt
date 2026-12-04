@@ -80,6 +80,19 @@ class SchemaBootstrapPostgresTest {
             assertEquals(32, tableCount)
             upgradePreservesOriginalReceipt(database)
             validateRenderUpgrade(database)
+            val production = SchemaSql.postgresMigrations
+            val currentRevision = production.steps.last().to
+            val testRevision = "test_future_revision"
+            val futureChain = PostgresMigrationChain(
+                production.baseline,
+                production.steps + PostgresMigration(
+                    from = currentRevision, to = testRevision,
+                    statements = { listOf("CREATE TABLE public.future_migration_probe (id INT PRIMARY KEY)") },
+                    addedTables = setOf("future_migration_probe"),
+                ),
+            )
+            val future = Database("jdbc:postgresql://$host:$port/$databaseName", user, password, { it }, futureChain)
+            validateFutureRegistration(database, future, currentRevision, testRevision)
             for (table in listOf("cash_entries", "cash_entry_members", "cash_relation_migration_audit",
                 "ledger_change_heads", "ledger_change_versions", "ledger_change_keys")) {
                 database.write { connection ->
@@ -109,6 +122,38 @@ class SchemaBootstrapPostgresTest {
             DriverManager.getConnection(adminUrl, properties).use { admin ->
                 admin.createStatement().use { it.execute("DROP DATABASE IF EXISTS \"$databaseName\" WITH (FORCE)") }
             }
+        }
+    }
+
+    private fun validateFutureRegistration(database: Database, future: Database, current: String, next: String) {
+        for (startEmpty in listOf(false, true)) {
+            database.write { connection ->
+                connection.createStatement().use {
+                    it.execute("DROP SCHEMA public CASCADE")
+                    it.execute("CREATE SCHEMA public")
+                }
+            }
+            if (!startEmpty) {
+                database.bootstrapSchema()
+                assertEquals("$current:true", cashImportSchemaState(database))
+                future.bootstrapSchema()
+                assertEquals("$current:true", cashImportSchemaState(database))
+            }
+            repeat(2) {
+                future.bootstrapSchema(migratePostgres = true)
+                future.validateSchema()
+                kotlin.test.assertTrue(future.ledgerChangeJournalEnabled)
+                assertEquals("$next:true", cashImportSchemaState(future))
+                assertEquals("future_migration_probe", future.read { connection ->
+                    connection.createStatement().use { statement ->
+                        statement.executeQuery("SELECT to_regclass('public.future_migration_probe')::text").use { rows ->
+                            check(rows.next())
+                            rows.getString(1)
+                        }
+                    }
+                })
+            }
+            assertFailsWith<StorageFailure> { database.bootstrapSchema(migratePostgres = true) }
         }
     }
 
@@ -255,7 +300,6 @@ class SchemaBootstrapPostgresTest {
                 it.execute("CREATE SCHEMA public")
                 val baseline = checkNotNull(javaClass.getResourceAsStream("/schema/postgresql-baseline.sql"))
                 baseline.bufferedReader().use { sql -> it.execute(sql.readText()) }
-                it.execute("UPDATE alembic_version SET version_num='20261104_54'")
             }
             val sql = connection.jooq(false)
             sql.insertInto(WORKSPACES).set(WORKSPACES.ID, workspace).set(WORKSPACES.NAME, "Old ledger")

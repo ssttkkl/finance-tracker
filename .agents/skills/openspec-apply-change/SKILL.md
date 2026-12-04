@@ -12,7 +12,7 @@ metadata:
 
 Implement tasks from an OpenSpec change.
 
-验证 Render PostgreSQL 启动迁移时，通过实际安装包以平台注入的 `RENDER=true` 运行专用测试库，检查版本和 `/health`。覆盖普通启动、两个已登记旧版本、并发重试和整链回滚。迁移事务通过不表示真实 Render 流量已切换，生产发布另按项目授权执行。
+验证 Render PostgreSQL 启动迁移时，通过实际安装包以平台注入的 `RENDER=true` 运行专用测试库，检查版本和 `/health`。覆盖普通启动、两个已登记旧版本、并发重试和整链回滚。新增迁移时把前后版本、SQL 和校验追加到统一登记，由已有库及空库的启动入口共同执行。迁移事务通过不表示真实 Render 流量已切换，生产发布另按项目授权执行。
 
 账本 CLI 的生产入口位于 `compose/cli`，有类型的共享操作与宿主接口位于 `compose/client-operations`。改动收支查询或现金导入核对、恢复时，同时验证 Kotlin 调用方和实际 npm 安装后的 `ft`；命令、夹具和验证结果见对应 OpenSpec 任务。后端账本增量查询使用真实 PostgreSQL，安装包的离线状态使用本机加密 SQLite。
 
