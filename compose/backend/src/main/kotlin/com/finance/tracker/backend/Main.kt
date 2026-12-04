@@ -52,10 +52,15 @@ private fun runServer() {
     val config = databaseConnectionConfig(environment)
     val database = Database(config.jdbcUrl, config.user, config.password)
     database.runtimeNotices.forEach { System.err.println("finance-tracker: $it") }
-    database.bootstrapSchema()
-    database.validateSchema()
+    val migratePostgres = !database.sqlite && environment["RENDER"] == "true"
+    fun prepareSchema() {
+        database.bootstrapSchema(migratePostgres)
+        database.validateSchema()
+    }
+    if (!migratePostgres) prepareSchema()
     BackendSentry.create(environment["FT_SENTRY_DSN"], environment["FT_RELEASE"] ?: environment["RENDER_GIT_COMMIT"]).use { sentry ->
-        ParsedImportSettings.load(System.getenv()).build().use { parsedImports ->
+        ParsedImportSettings.load(environment).build().use { parsedImports ->
+            if (migratePostgres) prepareSchema()
             embeddedServer(Netty,environment=applicationEnvironment {},configure={connector {host=bindHost;this.port=port};configureFinanceHttp()}) {
                 installParsedImportRuntime(parsedImports)
                 financeModule(database, origin, mutationPlans = MutationPlanService(database, staging = parsedImports.store), sentry = sentry)

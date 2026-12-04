@@ -4,7 +4,7 @@ Kotlin/Ktor 后端是 Finance Tracker 的唯一生产入口，提供 `/api/v1` �
 
 ## 数据契约
 
-生产服务通过 `FT_DATABASE_URL` 或平台注入的 `DATABASE_URL` 连接 PostgreSQL。空库创建 `20261129_56`。已有完整的 55 版库可继续提供全量账本快照，启用增量刷新需执行下方升级。未知或残缺的 schema 会阻止启动。客户端离线账本保存在设备自己的加密 SQLite 中。
+运行时通过 `FT_DATABASE_URL` 或平台注入的 `DATABASE_URL` 选择 PostgreSQL 或 SQLite。空 PostgreSQL 库初始化到 `20261129_56`，空 SQLite 库初始化到 `20261127_55`。PostgreSQL 55 可使用全量账本快照，56 支持增量刷新。Render 上的 PostgreSQL 自动升级见下文。客户端离线账本保存在设备的加密 SQLite 中。
 
 金额、数量、汇率和成本沿用精确十进制语义。数据库中的同步记录只保存版本、集合和受影响的稳定键，行内容从目标版本的事实表读取。
 
@@ -57,15 +57,20 @@ TLS 按 [PGJDBC 语义](https://jdbc.postgresql.org/documentation/ssl/) 执行�
 
 本地容器服务使用仓库 Compose 提供的 PostgreSQL、API 和 Web 配置。初始化、备份与恢复见[本机 PostgreSQL 部署](../../docs/deployment/local-docker-postgres.md)。
 
-已有数据库升级时，先停旧服务并备份，再使用与服务相同的数据库配置运行目标版本的安装包。
+Render 平台为实例注入 `RENDER=true`。每次部署、冷启动或重启，后端在监听端口前校验 PostgreSQL 并应用需要的迁移。
 
-| 当前 PostgreSQL schema | 执行顺序 |
+| 当前 PostgreSQL schema | Render 启动时的操作 |
 |---|---|
-| `20261104_54` | `backend upgrade-cash-import-confirmation`，随后 `backend upgrade-ledger-change-journal` |
-| `20261127_55` | `backend upgrade-ledger-change-journal` |
-| `20261129_56` | 已具备变更记录，重复运行 `backend upgrade-ledger-change-journal` 可校验当前版本 |
+| `20261104_54` | 创建导入确认表，随后建立账本变更记录，升到 56 |
+| `20261127_55` | 建立账本变更记录，升到 56 |
+| `20261129_56` | 校验现有结构并启动 |
+| 未知版本或残缺结构 | 记录脱敏错误并退出 |
 
-升级至 56 时，在同一事务中建立变更记录表、触发器并为已有工作区生成初始代次。重新开放服务前，核对版本、健康检查、原导入收据和账本版本接口。需要回退二进制时，先保存升级后的已入账结果，使用与目标程序匹配的数据库备份。还原备份后须在开放流量前执行部署文档中的代次失效脚本。
+新增 PostgreSQL 版本时，将迁移 SQL 和对象校验追加到 [PostgreSQL 迁移登记](src/main/kotlin/com/finance/tracker/backend/SchemaSql.kt)。登记最后一步就是当前启动目标，Render 和空 PostgreSQL 使用同一顺序。迁移 SQL 专注于本步的结构或数据修改，版本行由执行器统一推进。新增或移除表时同步声明对应表集合，校验清单沿用上一步，直到登记新的完整清单。涉及 jOOQ 模型时，同步更新生成器的测试库版本门禁。
+
+所需迁移在同一事务内提交。并发启动先取得同一个数据库锁再读取版本，等待锁超时或迁移失败会回滚整次操作。部署首次触发迁移前，应核对目标数据库和备份。迁移与流量切换分别完成。数据库已到 56 时，若新实例启动失败，可用支持 56 的镜像恢复服务。若必须回到只接受 54 的镜像，先核对升级后的写入，再恢复与旧镜像匹配的数据库。还原备份后须按[恢复说明](../../docs/deployment/local-docker-postgres.md#手工备份与恢复)处理账本增量标识。
+
+非 Render 的普通启动只校验或初始化空库。需要手动迁移 PostgreSQL 时，先停旧服务并备份，再使用目标版本的安装包执行对应命令。从 54 运行 `backend upgrade-cash-import-confirmation`，从 55 运行 `backend upgrade-ledger-change-journal`。SQLite 的启动行为与迁移入口保持独立。
 
 获得具体服务和提交的发布授权后，可用该服务 Settings 中的秘密 Deploy Hook URL 触发指定提交。URL 只保存在受控环境变量中，不写进仓库或日志：
 
