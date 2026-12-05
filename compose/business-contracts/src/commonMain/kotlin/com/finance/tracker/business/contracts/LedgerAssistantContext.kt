@@ -20,7 +20,7 @@ data class LedgerAssistantContextPolicy(
     val version: Int = LEDGER_ASSISTANT_CONTEXT_VERSION,
 )
 
-fun ledgerAssistantLegacyHistory(wire: List<JsonObject>): List<JsonObject> = buildList {
+fun withoutRetiredLedgerAssistantToolCalls(wire: List<JsonObject>): List<JsonObject> = buildList {
     var removedCall: JsonElement? = null
     for (item in wire) {
         if (removedCall != null && item["tool_call_id"] == removedCall) {

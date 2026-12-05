@@ -17,13 +17,10 @@ import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.MessagePart
 import ai.koog.serialization.typeToken
 import kotlinx.serialization.Serializable
-import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_HISTORY_TOOL
 import com.finance.tracker.domain.DomainFailure
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 
 internal const val CREATE_ASSISTANT_TRANSACTION = "create_transaction"
@@ -63,7 +60,6 @@ internal suspend fun runLedgerAssistantAgent(
     onReadMessages: suspend (List<LedgerAssistantMessage>) -> Unit = {},
     executeSkill: (suspend (String, String, JsonObject) -> LedgerAssistantSkillOutcome)? = null,
     persistSkill: (suspend (LedgerAssistantSkillCommit, List<LedgerAssistantMessage>) -> Unit)? = null,
-    readHistoricalResult: ((String?, Int) -> JsonObject)? = null,
     readTool: suspend (String, JsonObject) -> JsonObject,
 ): LedgerAssistantRound {
     var appendInitialInput = savedCheckpoint == null
@@ -137,11 +133,6 @@ internal suspend fun runLedgerAssistantAgent(
                     fields == null -> buildJsonObject { put("error", "invalid_tool_input") }
                     call.tool in ledgerAssistantSkillToolNames && executeSkill != null ->
                         executeSkill(id, call.tool, fields).also { skill = it }.output
-                    call.tool == LEDGER_ASSISTANT_HISTORY_TOOL && readHistoricalResult != null -> {
-                        val reference = (fields["result_ref"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                        val offset = if ("offset" in fields) (fields["offset"] as? JsonPrimitive)?.intOrNull ?: -1 else 0
-                        readHistoricalResult(reference, offset)
-                    }
                     call.tool in ledgerAssistantReadTools -> readTool(call.tool, fields)
                     else -> buildJsonObject { put("error", "invalid_tool_input") }
                 }
@@ -153,7 +144,7 @@ internal suspend fun runLedgerAssistantAgent(
                 val result = ledgerAssistantTraceResult(call.tool, output)
                 val trace = skill?.trace
                 messages[messages.lastIndex] = LedgerAssistantMessage(
-                    result = if (failed || skill != null || call.tool == LEDGER_ASSISTANT_HISTORY_TOOL) null else LedgerAssistantToolResult(call.tool, output),
+                    result = if (failed || skill != null) null else LedgerAssistantToolResult(call.tool, output),
                     toolTrace = readTrace.copy(
                         status = if (failed) LedgerAssistantToolStatus.FAILED else LedgerAssistantToolStatus.COMPLETED,
                         result = if (trace == null) result else JsonObject(result.orEmpty() + trace),
@@ -193,8 +184,7 @@ internal suspend fun runLedgerAssistantAgent(
         strategy = agentStrategy,
         toolRegistry = ToolRegistry {
             val enabledSkills = if (executeSkill == null) emptySet() else ledgerAssistantSkillToolNames
-            val historyTool = listOfNotNull(LEDGER_ASSISTANT_HISTORY_TOOL.takeIf { readHistoricalResult != null })
-            (ledgerAssistantReadTools + CREATE_ASSISTANT_TRANSACTION + enabledSkills + historyTool).forEach { tool(LedgerAssistantHostTool(it)) }
+            (ledgerAssistantReadTools + CREATE_ASSISTANT_TRANSACTION + enabledSkills).forEach { tool(LedgerAssistantHostTool(it)) }
         },
         maxIterations = 24,
     ) {

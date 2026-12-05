@@ -1,6 +1,5 @@
 package com.finance.tracker.data
 
-import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_HISTORY_TOOL
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -39,16 +38,12 @@ internal fun ledgerAssistantTraceParameters(tool: String, fields: JsonObject?): 
         "get_transaction" -> setOf("projection_id")
         "read_skill" -> setOf("skill_id", "resource")
         "run_script" -> setOf("code", "skill_id", "resource")
-        LEDGER_ASSISTANT_HISTORY_TOOL -> setOf("result_ref", "offset")
         else -> emptySet()
     }
     return JsonObject(fields.orEmpty().filter { (key, value) -> key in allowed && value is JsonPrimitive })
 }
 
 internal fun ledgerAssistantTraceResult(tool: String, output: JsonObject): JsonObject? {
-    if (tool == LEDGER_ASSISTANT_HISTORY_TOOL) {
-        return JsonObject(output.filterKeys { it in setOf("result_ref", "next_offset") })
-    }
     if (tool in ledgerAssistantSkillToolNames) {
         val allowed = when (tool) {
             "read_skill" -> setOf("error", "skill_id", "version", "resource")

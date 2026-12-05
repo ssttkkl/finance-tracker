@@ -15,23 +15,22 @@ import kotlin.test.assertTrue
 
 class LedgerAssistantContextTest {
     @Test
-    fun onlyPrunesUnderPressureAndCanReadExactOriginal() = runTest {
+    fun onlyPrunesUnderPressureWithoutChangingOriginalResults() = runTest {
         val result = "前😀" + "中".repeat(8_300) + "尾"
         val exchange = listOf(user("核对"), call, tool(result), user("导出"))
-        val context = LedgerAssistantContext("local-chat")
+        val context = LedgerAssistantContext()
         var summaries = 0
         val summarize: suspend (JsonArray) -> String = { summaries++; "Unexpected summary" }
         assertEquals(JsonArray(exchange), context.project(exchange, LedgerAssistantContextPolicy(50_000), summarize = summarize))
 
         val window = context.project(exchange, LedgerAssistantContextPolicy(20_000), summarize = summarize)
-        assertTrue("result:local-chat:2" in window.toString())
+        assertTrue("[... tool result middle pruned ...]" in window.toString())
+        assertFalse("result:local-chat:2" in window.toString())
         assertTrue("前😀" in window.toString())
         assertTrue("尾" in window.toString())
         assertFalse(result in window.toString())
         assertEquals(0, summaries)
-        assertEquals(result, readAll(context, "result:local-chat:2"))
-        assertEquals(JsonPrimitive("unknown_result"), context.readResult("result:other-chat:2", 0)["error"])
-        assertEquals(JsonPrimitive("unknown_result"), context.readResult("result:local-chat:1", 0)["error"])
+        assertEquals(JsonPrimitive(result), exchange[2]["content"])
     }
 
     @Test
@@ -39,24 +38,23 @@ class LedgerAssistantContextTest {
         val previous = listOf(user("核对"), call, tool("100 USD"), reply("详情".repeat(2000)))
         val active = listOf(user("继续上次"))
         val full = previous + active
-        val context = LedgerAssistantContext("local-chat")
+        val context = LedgerAssistantContext()
         val budget = LedgerAssistantContextPolicy(3000)
         val project = context.project(full, budget) { selected ->
             assertEquals(4, selected.size)
-            assertTrue("result:local-chat:2" in selected.toString())
-            "An earlier lookup returned 100 USD [result:local-chat:2]."
+            assertEquals(JsonPrimitive("100 USD"), selected[2].let { it as JsonObject }["content"])
+            "An earlier lookup returned 100 USD."
         }
         assertEquals(active, project.drop(1))
         assertTrue("<compacted-summary>" in project.first().toString())
-        val reopened = LedgerAssistantContext("local-chat", context.projection)
+        val reopened = LedgerAssistantContext(context.projection)
         assertEquals(project, reopened.project(full, budget) { error("Already compacted") })
-        assertEquals("100 USD", readAll(reopened, "result:local-chat:2"))
     }
 
     @Test
     fun doesNotReplaceHistoryWithAnOversizedSummary() = runTest {
         val raw = listOf(user("核对"), reply("record ".repeat(500)), user("继续"))
-        val context = LedgerAssistantContext("local-chat")
+        val context = LedgerAssistantContext()
         assertFailsWith<ApiFailure> {
             context.project(raw, LedgerAssistantContextPolicy(20_000, triggerTokens = 450, retainTokens = 250)) {
                 "bloated ".repeat(1000)
@@ -70,11 +68,11 @@ class LedgerAssistantContextTest {
         val input = user("核对三笔")
         val firstTool = tool("old detail ".repeat(500))
         val active = listOf(input, call, firstTool, call, tool("latest result"))
-        val context = LedgerAssistantContext("local-chat")
+        val context = LedgerAssistantContext()
         val history = context.project(active, LedgerAssistantContextPolicy(4000)) { selected ->
             assertEquals(input, selected.first())
-            assertTrue("result:local-chat:2" in selected.last().toString())
-            "One lookup completed. See result:local-chat:2."
+            assertEquals(firstTool, selected.last())
+            "One lookup completed."
         }
         assertEquals(listOf(input, call, active.last()), history.drop(1))
         val fresh = user("继续")
@@ -83,36 +81,6 @@ class LedgerAssistantContextTest {
         }
         assertFalse(input in next)
         assertEquals(fresh, next.last())
-    }
-
-    @Test
-    fun rejectsInventedOrForeignReferencesAndDoesNotUpdateProjection() = runTest {
-        val full = listOf(user("核对"), call, tool("100 USD"), reply("详情".repeat(2000)), user("继续"))
-        val context = LedgerAssistantContext("local-chat")
-        for (reference in listOf("result:foreign:2", "result:local-chat:3")) {
-            assertFailsWith<ApiFailure> {
-                context.project(full, LedgerAssistantContextPolicy(3000)) { "Check $reference." }
-            }
-            assertEquals(0, context.projection.coveredMessages)
-        }
-    }
-
-    @Test
-    fun resultDirectoryStillFindsEveryOriginalWhenTheSummaryOmitsReferences() = runTest {
-        val outputs = (1..22).map { "Result $it" }
-        val raw = listOf(user("核对")) + outputs.flatMap { listOf(call, tool(it)) } +
-            listOf(reply("详细".repeat(2000)), user("继续"))
-        val context = LedgerAssistantContext("local-chat")
-        val window = context.project(raw, LedgerAssistantContextPolicy(3000)) { "Earlier lookups were completed." }
-        assertFalse("result:local-chat" in window.toString())
-        val first = context.readResult(null, 0)
-        assertEquals(20, (first["results"] as JsonArray).size)
-        val tail = context.readResult(null, (first.getValue("next_offset") as JsonPrimitive).content.toInt())
-        val remaining = (tail["results"] as JsonArray).filterIsInstance<JsonObject>()
-        assertEquals(2, remaining.size)
-        val oldestReference = (remaining.last().getValue("result_ref") as JsonPrimitive).content
-        assertEquals("Result 1", readAll(context, oldestReference))
-        assertFalse("next_offset" in tail)
     }
 
     @Test
@@ -142,15 +110,6 @@ class LedgerAssistantContextTest {
             }
         }
         assertEquals(1, attempts)
-    }
-
-    private fun readAll(context: LedgerAssistantContext, reference: String): String = buildString {
-        var offset = 0
-        do {
-            val page = context.readResult(reference, offset)
-            append((page.getValue("text") as JsonPrimitive).content)
-            offset = (page["next_offset"] as? JsonPrimitive)?.content?.toInt() ?: break
-        } while (true)
     }
 
     private fun user(value: String) = buildJsonObject { put("role", "user"); put("content", value) }

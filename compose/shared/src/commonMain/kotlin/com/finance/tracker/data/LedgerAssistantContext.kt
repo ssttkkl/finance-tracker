@@ -1,7 +1,6 @@
 package com.finance.tracker.data
 
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_HISTORY_BYTES
-import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_HISTORY_TOOL
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_PROVIDER_OVERFLOW
 import com.finance.tracker.business.contracts.LedgerAssistantContextPolicy
 import kotlinx.serialization.Serializable
@@ -13,12 +12,9 @@ import kotlinx.serialization.json.put
 
 private val toolRole = JsonPrimitive("tool")
 private val userRole = JsonPrimitive("user")
-private val resultReferencePattern = Regex("""\bresult:([a-zA-Z0-9-]+):([0-9]+)\b""")
 private const val PRUNE_THRESHOLD = 8192
 private const val PRUNE_HEAD = 4096
 private const val PRUNE_TAIL = 1024
-private const val RESULT_PAGE = 4096
-private const val RESULT_DIRECTORY_PAGE = 20
 
 @Serializable
 internal data class LedgerAssistantContextProjection(
@@ -28,7 +24,6 @@ internal data class LedgerAssistantContextProjection(
 )
 
 internal class LedgerAssistantContext(
-    private val conversationId: String,
     initial: LedgerAssistantContextProjection = LedgerAssistantContextProjection(),
 ) {
     var projection = initial
@@ -66,7 +61,7 @@ internal class LedgerAssistantContext(
             )
             val shorter = view(condensed)
             val shorterSize = shorter.sizeForContext()
-            if (!validSummary(summary, boundary) || !shorterSize.smallerThan(size)) {
+            if (summary.isBlank() || !shorterSize.smallerThan(size)) {
                 throw assistantContextTooLarge()
             }
             candidate = condensed
@@ -78,56 +73,11 @@ internal class LedgerAssistantContext(
         return JsonArray(window)
     }
 
-    fun readResult(reference: String?, offset: Int): JsonObject {
-        if (reference == null) return resultDirectory(offset)
-        val prefix = "result:$conversationId:"
-        val index = reference.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)?.toIntOrNull()
-        val item = index?.let(history::getOrNull)
-        val text = item?.let(::toolText)
-        if (text == null || offset !in 0..text.length ||
-            (offset in 1 until text.length && text[offset].isLowSurrogate() && text[offset - 1].isHighSurrogate())
-        ) return unknownResult()
-        val remaining = text.substring(offset)
-        val end = offset + remaining.prefixEnd(RESULT_PAGE)
-        return buildJsonObject {
-            put("result_ref", reference)
-            put("text", text.substring(offset, end))
-            if (end < text.length) put("next_offset", end)
-        }
-    }
-
-    private fun resultDirectory(offset: Int): JsonObject {
-        if (offset < 0) return unknownResult()
-        val results = (history.lastIndex downTo 1).asSequence().mapNotNull { index ->
-            if (toolText(history[index]) == null) return@mapNotNull null
-            val name = toolName(history[index - 1])?.takeUnless { it == LEDGER_ASSISTANT_HISTORY_TOOL }
-                ?: return@mapNotNull null
-            index to name
-        }.drop(offset).take(RESULT_DIRECTORY_PAGE + 1).toList()
-        return buildJsonObject {
-            put("results", JsonArray(results.take(RESULT_DIRECTORY_PAGE).map { (index, name) ->
-                buildJsonObject {
-                    put("result_ref", reference(index))
-                    put("tool", name)
-                }
-            }))
-            if (results.size > RESULT_DIRECTORY_PAGE) put("next_offset", offset + RESULT_DIRECTORY_PAGE)
-        }
-    }
-
-    private fun unknownResult() = buildJsonObject { put("error", "unknown_result") }
-
-    private fun validSummary(summary: String, boundary: Int): Boolean =
-        summary.isNotBlank() && resultReferencePattern.findAll(summary).all { match ->
-            val index = match.groupValues[2].toIntOrNull()
-            match.groupValues[1] == conversationId && index != null && index in 0 until boundary && toolText(history[index]) != null
-        }
-
     private fun view(state: LedgerAssistantContextProjection): List<JsonObject> = buildList {
         state.summary?.let { add(summaryMessage(it)) }
         if (lastUser in 0 until state.coveredMessages) add(history[lastUser])
         for (index in state.coveredMessages until history.size) {
-            add(if (index in state.prunedResults) prunedResult(index) else history[index])
+            add(projectedItem(index, state))
         }
     }
 
@@ -158,13 +108,13 @@ internal class LedgerAssistantContext(
             }
         }
         val boundariesSet = boundaries.toSet()
-        // Leave room for source references and the compaction request wrapper.
+        // Leave room for the compaction request wrapper.
         val sourceLimit = LEDGER_ASSISTANT_HISTORY_BYTES - 1024
         var source = state.summary?.let { summaryMessage(it).sizeForContext() } ?: ContextSize(1, 0)
         var boundary: Int? = null
         for (index in state.coveredMessages until retainFrom) {
             if (index in boundariesSet) boundary = index
-            source += summaryItem(index, state).sizeForContext()
+            source += projectedItem(index, state).sizeForContext()
             if (source.bytes > sourceLimit) return boundary
         }
         return retainFrom
@@ -172,28 +122,17 @@ internal class LedgerAssistantContext(
 
     private fun summaryInput(state: LedgerAssistantContextProjection, boundary: Int) = JsonArray(buildList {
         state.summary?.let { add(summaryMessage(it)) }
-        for (index in state.coveredMessages until boundary) add(summaryItem(index, state))
+        for (index in state.coveredMessages until boundary) add(projectedItem(index, state))
     })
 
     private fun projectedItem(index: Int, state: LedgerAssistantContextProjection) =
         if (index in state.prunedResults) prunedResult(index) else history[index]
 
-    private fun summaryItem(index: Int, state: LedgerAssistantContextProjection): JsonObject {
-        val item = projectedItem(index, state)
-        return if (index !in state.prunedResults && toolText(item) != null) referencedResult(index, item) else item
-    }
-
-    private fun reference(index: Int) = "result:$conversationId:$index"
-
-    private fun referencedResult(index: Int, item: JsonObject): JsonObject = JsonObject(
-        item + ("content" to JsonPrimitive("[${reference(index)}]\n${toolText(item)}")),
-    )
-
     private fun prunedResult(index: Int): JsonObject {
         val original = history[index]
         val text = checkNotNull(toolText(original))
         val pruned = text.take(text.prefixEnd(PRUNE_HEAD)) +
-            "\n\n[... tool result middle pruned. Full result: ${reference(index)} ...]\n\n" +
+            "\n\n[... tool result middle pruned ...]\n\n" +
             text.substring(text.suffixStart(PRUNE_TAIL))
         return JsonObject(original + ("content" to JsonPrimitive(pruned)))
     }
@@ -230,7 +169,7 @@ private fun toolName(item: JsonObject): String? {
 
 private fun summaryMessage(text: String) = buildJsonObject {
     put("role", "user")
-    put("content", "Conversation checkpoint. Use this earlier context as background. Verify ledger facts against tools or referenced results.\n\n" +
+    put("content", "Conversation checkpoint. Use this earlier context as background. Distinguish new ledger queries from earlier results.\n\n" +
         "<compacted-summary>\n$text\n</compacted-summary>")
 }
 

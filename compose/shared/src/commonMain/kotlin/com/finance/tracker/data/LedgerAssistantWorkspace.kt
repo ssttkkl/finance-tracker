@@ -321,7 +321,7 @@ internal class LedgerAssistantWorkspace(
         val inputIndex = initial.messages.indexOfLast { it.delivery != null }
         val originalInput = initial.messages.getOrNull(inputIndex)
         val conversationContext = LedgerAssistantContext(
-            initial.id, initial.contextProjection ?: LedgerAssistantContextProjection(),
+            initial.contextProjection ?: LedgerAssistantContextProjection(),
         )
         var replyStartedAt = originalInput?.replyStartedAt
         var device = originalInput?.assistantContext ?: currentLedgerAssistantDeviceContext().copy(
@@ -406,7 +406,6 @@ internal class LedgerAssistantWorkspace(
                         attachments.putAll(sent)
                         saved = next.also(onUpdate)
                     },
-                    readHistoricalResult = conversationContext::readResult,
                     readTool = { name, fields -> readAssistantTool(name, fields, device.timeZoneId) },
                 )
             }

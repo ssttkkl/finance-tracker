@@ -104,10 +104,10 @@ class LedgerAssistantInferenceTest {
     }
 
     @Test
-    fun retainedHistoryToolIsNegotiatedAndLegacyRequestsDropItsArchivedExchange() {
+    fun retiredHistoryToolIsAbsentAndOldExchangesAreOmitted() {
         val history = """
             [{"role":"user","content":"核对"},
-            {"role":"assistant","content":"我会查阅记录","tool_calls":[{"id":"read","type":"function","function":{"name":"read_tool_result","arguments":"{}"}}]},
+            {"role":"assistant","content":"我会查阅记录 result:old-chat:2","tool_calls":[{"id":"read","type":"function","function":{"name":"read_tool_result","arguments":"{}"}}]},
             {"role":"tool","tool_call_id":"read","content":"{}"},{"role":"user","content":"继续"}]
         """.trimIndent()
         val legacy = assistantModelRequest("fixture", Json.parseToJsonElement(history))
@@ -117,8 +117,36 @@ class LedgerAssistantInferenceTest {
         val current = assistantModelRequest("fixture", Json.parseToJsonElement(
             """{"messages":$history,"capabilities":["assistant-skills-v2"],"context_version":1}""",
         ))
-        assertTrue(current.getValue("tools").jsonArray.any { "read_tool_result" in it.toString() })
-        assertTrue(current.getValue("messages").jsonArray.any { it.jsonObject["tool_call_id"] == JsonPrimitive("read") })
+        assertFalse("read_tool_result" in current.toString())
+        assertFalse("result:old-chat:2" in current.toString())
+        assertFalse(current.getValue("messages").jsonArray.any { it.jsonObject["tool_call_id"] == JsonPrimitive("read") })
+        assertTrue("我会查阅记录" in current.toString())
+    }
+
+    @Test
+    fun providerCannotCallRetiredHistoryTool(): Unit = runBlocking {
+        val tool = """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"retired","type":"function","function":{"name":"read_tool_result","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"""
+        assertFailsWith<LedgerAssistantUnavailable> {
+            relayAssistantStream("data: $tool\n\ndata: [DONE]\n\n".byteInputStream(), hasSkills = true) {
+                error("Retired tool was forwarded")
+            }
+        }
+    }
+
+    @Test
+    fun oldCompactionReferencesAreOmittedWhileTheCurrentInputIsPreserved() {
+        val legacyCheckpoint = "Conversation checkpoint. Use this earlier context as background. " +
+            "Verify ledger facts against tools or referenced results.\n\n<compacted-summary>result:test-chat:2</compacted-summary>"
+        val raw = buildJsonObject {
+            put("messages", kotlinx.serialization.json.JsonArray(listOf(legacyCheckpoint, legacyCheckpoint).map { text ->
+                buildJsonObject { put("role", "user"); put("content", text) }
+            }))
+            put("capabilities", Json.parseToJsonElement("""["assistant-skills-v2"]"""))
+            put("context_version", 1)
+        }
+        val history = assistantModelRequest("fixture", raw).getValue("messages").jsonArray
+        assertFalse("result:test-chat:2" in history[1].toString())
+        assertEquals(JsonPrimitive(legacyCheckpoint), history.last().jsonObject["content"])
     }
 
     @Test

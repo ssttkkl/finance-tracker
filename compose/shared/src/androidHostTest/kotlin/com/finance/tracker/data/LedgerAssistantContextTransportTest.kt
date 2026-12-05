@@ -74,7 +74,7 @@ class LedgerAssistantContextTransportTest {
             val scoped = api.boundTo(credentials, "workspace-1")
             fun executor() = LedgerAssistantPromptExecutor(
                 scoped, credentials, scoped.requireCurrentRequest, skillsAvailable = true,
-                conversationContext = LedgerAssistantContext("device-chat"),
+                conversationContext = LedgerAssistantContext(),
             ) { }
             val earlier = runLedgerAssistantAgent(executor(), "device-chat", null, LedgerAssistantContinuation("Earlier question")) { _, _ ->
                 error("No tool expected in the earlier round")

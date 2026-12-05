@@ -7,7 +7,7 @@ import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_PROVIDER_OVERFLOW
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_ROUND_HEADER
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_SKILLS_V2
 import com.finance.tracker.business.contracts.LedgerAssistantContextPolicy
-import com.finance.tracker.business.contracts.ledgerAssistantLegacyHistory
+import com.finance.tracker.business.contracts.withoutRetiredLedgerAssistantToolCalls
 import ai.koog.prompt.Prompt
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLModel
@@ -204,7 +204,7 @@ private fun parseAssistantObject(source: String): JsonObject =
     runCatching { Json.parseToJsonElement(source) as? JsonObject }.getOrNull() ?: throw unavailableAssistantResponse()
 
 internal fun assistantInferenceHistory(messages: List<Message>): JsonArray = JsonArray(
-    assistantHistoryWindow(ledgerAssistantLegacyHistory(messages.flatMap(::assistantWireMessages)), LEDGER_ASSISTANT_HISTORY_BYTES),
+    assistantHistoryWindow(withoutRetiredLedgerAssistantToolCalls(messages.flatMap(::assistantWireMessages)), LEDGER_ASSISTANT_HISTORY_BYTES),
 )
 
 internal fun assistantHistoryWindow(wire: List<JsonObject>, budgetBytes: Int): List<JsonObject> {
