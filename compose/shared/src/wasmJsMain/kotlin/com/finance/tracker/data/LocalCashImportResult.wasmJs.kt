@@ -2,6 +2,8 @@
 
 package com.finance.tracker.data
 
+import com.finance.tracker.business.contracts.CashMutationReceiptDto
+
 import com.finance.tracker.business.contracts.CashMutationResultDto
 import com.finance.tracker.core.ComputeWorkerRequest
 import com.finance.tracker.core.awaitResult
@@ -26,6 +28,11 @@ private suspend fun archiveRequest(call: (CashComputeWorkerClient) -> ComputeWor
     val response = importComputeWorkerCall {
         call(loadCashComputeWorkerClient().await()).awaitResult()
     }
+    return response.archive()
+}
+
+private fun ImportArchiveResponse.archive(): LocalCashImportResult {
+    val response = this
     response.checkHandler()
     return LocalCashImportResult.fromWorker(
         checkNotNull(response.body) { "cash_import_worker_archive_invalid" },
@@ -76,8 +83,18 @@ internal external interface SubmissionWorkerResponse : ImportComputeResponse {
 internal actual val archiveCashImportPagesInWorker = true
 
 internal actual suspend fun assembleCashImportArchivePages(batchId: String, submission: LocalCashImportSubmission,
-    pages: List<String>): LocalCashImportResult? {
-    val input = submission.resultInput ?: return null
-    val receipt = checkNotNull(submission.receiptBody) { "cash_import_receipt_missing" }
-    return archiveRequest { it.assembleArchivePages(batchId, submission.idempotencyKey, receipt, input.encode(), computeWorkerStringArray(pages)) }
+    receipt: CashMutationReceiptDto, readPage: suspend (String, String) -> String): LocalCashImportResult {
+    val reader = importComputeWorkerCall { loadCashComputeWorkerClient().await().createArchiveReader() }
+    try {
+        collectImportResultPages(receipt) { kind, after, remaining ->
+            val text = readPage(kind, after)
+            val page = importComputeWorkerCall { reader.append(text, kind, after, remaining).awaitResult() }
+            page.checkHandler()
+            ResultContinuation(page.count, page.next)
+        }
+        return importComputeWorkerCall {
+            reader.finish(batchId, submission.idempotencyKey, checkNotNull(submission.receiptBody),
+                checkNotNull(submission.resultInput).encode()).awaitResult()
+        }.archive()
+    } finally { reader.close() }
 }

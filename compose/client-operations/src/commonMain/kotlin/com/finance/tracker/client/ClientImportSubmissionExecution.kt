@@ -155,7 +155,7 @@ private suspend fun <Body, Result> resolveFrozenImport(
             while (status.status.awaitingResult) {
                 host.awaitStatusPoll()
                 val next = requireCashImportConfirmation(original.key, lookupImportOperation { host.status(original.key) } ?: throw unknownImport())
-                if (next != status) host.observeStatus(next)
+                host.observeStatus(next)
                 status = next
             }
             status

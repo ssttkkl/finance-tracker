@@ -77,6 +77,6 @@ internal expect suspend fun inspectCashImportArchive(body: String): LocalCashImp
 internal expect val archiveCashImportPagesInWorker: Boolean
 
 internal expect suspend fun assembleCashImportArchivePages(batchId: String, submission: LocalCashImportSubmission,
-    pages: List<String>): LocalCashImportResult?
+    receipt: CashMutationReceiptDto, readPage: suspend (String, String) -> String): LocalCashImportResult
 
 internal expect suspend fun readCashImportArchivePage(archive: LocalCashImportResult, kind: String, offset: Int, limit: Int): CashImportArchivePage

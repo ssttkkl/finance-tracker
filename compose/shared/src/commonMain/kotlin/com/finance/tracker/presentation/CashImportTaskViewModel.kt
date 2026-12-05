@@ -462,27 +462,20 @@ class CashImportTaskViewModel(
         execute(state.value.beginConfirmation(state.value.context?.takeIf { it.origin == ImportContextOrigin.LOCAL }?.sessionId ?: newKey())) { sendOriginal(it) }
     }
 
-    fun stopWaitingForConfirmation(): Boolean {
-        val before = state.value
-        if (!before.canStopWaiting || before.requestingCancellation) return false
-        mutableState.value = before.copy(activeRequest = null, busy = false, submission = ImportSubmissionState.UNKNOWN)
-        job?.cancel()
-        job = null
-        return true
-    }
-
-    fun cancelConfirmation() {
+    fun cancelConfirmation(operationId: String, canSubmit: () -> Boolean) {
         val before = state.value
         val batch = before.recoveryBatchId ?: return
         val key = before.observedConfirmation?.operationId ?: return
-        if (!before.canCancelConfirmation || before.requestingCancellation) return
+        if (!before.canCancelConfirmation || key != operationId || !canSubmit()) return
         mutableState.value = before.copy(requestingCancellation = true, cancellationError = null)
         fun matches() = state.value.taskId == before.taskId && state.value.recoveryBatchId == batch &&
             state.value.observedConfirmation?.operationId == key
         confirmationCancelJob = viewModelScope.launch {
             try {
-                val result = repository.cancelConfirmation(batch)
-                if (matches() && result.operationId == key) {
+                if (!matches() || !canSubmit() || !state.value.hasCancellableOperation) return@launch
+                val result = repository.cancelConfirmation(batch, key)
+                if (matches() && result.operationId == key && state.value.receipt == null &&
+                    state.value.confirmationStatus !in setOf(CashImportConfirmationStatus.COMMITTED, CashImportConfirmationStatus.REJECTED, CashImportConfirmationStatus.CANCELLED)) {
                     val current = state.value
                     if (result.status == CashImportConfirmationStatus.CANCELLED) {
                         mutableState.value = current.copy(observedConfirmation = result, cancellationError = null,
@@ -490,20 +483,31 @@ class CashImportTaskViewModel(
                         job?.cancel()
                         job = null
                     } else {
-                        mutableState.value = current.copy(observedConfirmation = result)
+                        current.activeRequest?.let { publishConfirmationStatus(it, result) }
                         if (!current.busy) resolve()
                     }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: DomainFailure) {
-                if (matches()) mutableState.value = state.value.copy(cancellationError = failure.safeFailure().code)
+                if (matches() && state.value.hasCancellableOperation) {
+                    val current = state.value
+                    mutableState.value = if (failure.code == "import_cancel_not_recorded")
+                        current.copy(cancellationError = failure.code)
+                    else current.copy(observedConfirmation = null, requestingCancellation = false,
+                        workStage = ImportWorkStage.VERIFYING, cancellationError = failure.safeFailure().code)
+                }
             } catch (failure: Exception) {
                 if (matches()) stopForInternalFailure(failure)
             } finally {
                 if (matches()) mutableState.value = state.value.copy(requestingCancellation = false)
             }
         }
+    }
+
+    private fun publishWorkStage(request: ImportTaskRequest, stage: ImportWorkStage) {
+        if (current(request)) mutableState.value = state.value.copy(workStage = stage, observedConfirmation = null,
+            requestingCancellation = false, cancellationError = null)
     }
 
     private fun publishConfirmationStatus(request: ImportTaskRequest, update: CashImportConfirmation) {
@@ -516,8 +520,10 @@ class CashImportTaskViewModel(
             if (old.status == CashImportConfirmationStatus.CANCEL_REQUESTED &&
                 update.status in setOf(CashImportConfirmationStatus.ACCEPTED, CashImportConfirmationStatus.RUNNING)) return
         }
+        if (old?.operationId == update.operationId && old.status == CashImportConfirmationStatus.RUNNING &&
+            update.status == CashImportConfirmationStatus.ACCEPTED) return
         val changedOperation = old?.operationId != update.operationId
-        mutableState.value = previous.copy(observedConfirmation = update,
+        mutableState.value = previous.copy(observedConfirmation = update, workStage = null,
             cancellationError = if (changedOperation) null else previous.cancellationError,
             requestingCancellation = !changedOperation && previous.requestingCancellation)
     }
@@ -586,7 +592,11 @@ class CashImportTaskViewModel(
         }
         if (!current(request)) return
         try {
-            val receipt = repository.confirmWithStatus(command, { publishConfirmationStatus(request, it) }) { receipt ->
+            val receipt = repository.confirmWithStatus(command, { status ->
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { publishConfirmationStatus(request, status) }
+            }, { stage ->
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { publishWorkStage(request, stage) }
+            }) { receipt ->
                 publishReceipt(request, receipt, command, pendingCleanupBatchId = sessionId.takeIf { local })
             }
             if (local) saveCompletedReceipt(request, receipt)
@@ -694,7 +704,11 @@ class CashImportTaskViewModel(
 
     private suspend fun resumeBatch(request: ImportTaskRequest, batchId: String) {
         val context = try {
-            repository.resumeBatchWithStatus(batchId, { publishConfirmationStatus(request, it) }) { receipt ->
+            repository.resumeBatchWithStatus(batchId, { status ->
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { publishConfirmationStatus(request, status) }
+            }, { stage ->
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { publishWorkStage(request, stage) }
+            }) { receipt ->
                 publishReceipt(request, receipt, originalBatchId = batchId, pendingCleanupBatchId = batchId)
             }
         } catch (failure: ImportCompletionFailure) {

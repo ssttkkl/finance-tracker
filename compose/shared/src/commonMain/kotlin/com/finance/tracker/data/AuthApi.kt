@@ -15,8 +15,14 @@ suspend fun FinanceApiClient.hasStoredSessionToken(): Boolean = readToken() != n
 suspend fun FinanceApiClient.session(): SessionDto = session(captureCredentials())
 
 internal suspend fun FinanceApiClient.session(credentials: ApiCredentialSnapshot,
-    preserveHttpRejectionOnBodyFailure: Boolean = false): SessionDto =
-    access(credentials, preserveHttpRejectionOnBodyFailure = preserveHttpRejectionOnBodyFailure) { session(credentials.token) }
+    preserveHttpRejectionOnBodyFailure: Boolean = false): SessionDto {
+    val previous = pagedReadIdentity.value
+    val (verified, pages) = access(credentials, preserveHttpRejectionOnBodyFailure = preserveHttpRejectionOnBodyFailure) {
+        sessionCapabilities(credentials.token)
+    }
+    pagedReadIdentity.compareAndSet(previous, credentials.takeIf { pages && it.token != null })
+    return verified
+}
 
 suspend fun FinanceApiClient.restoreSession(attempts: Int = 3, retryDelayMillis: Long = 200): SessionDto {
     if (!hasStoredSessionToken()) throw ApiFailure("authentication_required", 401)

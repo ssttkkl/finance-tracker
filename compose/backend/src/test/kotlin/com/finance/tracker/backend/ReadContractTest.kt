@@ -9,6 +9,7 @@ import java.nio.file.Files
 import kotlin.io.path.readText
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlin.test.assertFalse
 import kotlinx.serialization.json.*
 
@@ -26,11 +27,12 @@ class ReadContractTest {
         }
         assertEquals(200, simple.status.value)
         assertEquals("https://example.invalid", simple.headers["Access-Control-Allow-Origin"])
-        for (path in listOf("/api/v1/auth/session", "/api/v1/accounts?view=cash", "/api/v1/cash-categories")) {
+        assertTrue("x-ft-read-pages" in simple.headers["Access-Control-Expose-Headers"].orEmpty().lowercase())
+        for (path in listOf("/api/v1/ledger/snapshot/pages", "/api/v1/auth/session", "/api/v1/accounts?view=cash", "/api/v1/cash-categories")) {
             val preflight = client.options(path) {
                 header("Origin", "https://example.invalid")
                 header("Access-Control-Request-Method", "GET")
-                header("Access-Control-Request-Headers", "authorization")
+                header("Access-Control-Request-Headers", "authorization,x-ft-read-page-bundle")
             }
             assertEquals(200, preflight.status.value)
             assertEquals("https://example.invalid", preflight.headers["Access-Control-Allow-Origin"])

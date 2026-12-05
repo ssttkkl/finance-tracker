@@ -90,9 +90,13 @@ fun freezeCashImportConfirmation(
     key: String, canCommit: Boolean, request: CashWriteSetRequestDto, resultPlan: JsonObject,
 ): StoredCashImportSubmission {
     if (!canCommit) throw CashImportPlanError("plan_changed")
+    return freezeReviewedCashImport(key, encodeCashImportRequest(request), resultPlan)
+}
+
+fun freezeReviewedCashImport(key: String, reviewedBody: String?, resultPlan: JsonObject): StoredCashImportSubmission {
+    val body = reviewedBody ?: throw CashImportPlanError("plan_changed")
     if (!isCashWriteSetKey(key)) throw CashImportPlanError("plan_input_invalid")
-    return StoredCashImportSubmission(key, encodeCashImportRequest(request), null, false,
-        LocalCashImportResultInput.freeze(resultPlan).encode(), null)
+    return StoredCashImportSubmission(key, body, null, false, LocalCashImportResultInput.freeze(resultPlan).encode(), null)
 }
 
 private val cashImportJsonWithDefaultsOmitted = Json(cashWriteSetJson) { encodeDefaults = false }
