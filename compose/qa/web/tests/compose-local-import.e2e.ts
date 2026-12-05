@@ -617,7 +617,25 @@ test(scenario === "result-skipped" ? "导入结果按实际原因解释跳过并
   await expect(page.locator('[id="cash.import.confirm"]:visible').last()).toBeEnabled();
   if (scenario === "result-skipped") {
     await expect(page.getByRole("button", { name: "处理明细", exact: true })).toHaveCount(0);
+    const reviewRow = page.locator('[id^="ledger.record-import-"]:visible').last();
+    const completeDetails = page.locator('[id^="ledger.record-action-import-"]:visible');
+    await expect(reviewRow).toContainText("草稿待补充");
+    await expect(completeDetails).toHaveCount(0);
     await page.screenshot({ path: info.outputPath("cash-import-review-wide.png") });
+    await clickStableComposeTarget(page, reviewRow);
+    const detail = page.locator('[id="cash.import.detail"]:visible').last();
+    await expect(detail.locator('[id="cash.import.sources"]:visible')).toBeVisible();
+    await expect(detail.getByRole("textbox")).toHaveCount(0);
+    await expect(detail.getByRole("button", { name: "保存", exact: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(detail).toHaveCount(0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await stableComposeBounds(page, reviewRow);
+    await expect(reviewRow).toContainText("草稿待补充");
+    await expect(completeDetails).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("cash-import-review-compact.png") });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await stableComposeBounds(page, reviewRow);
   }
   expect(writeKeys).toEqual([]);
   if (scenario === "size-refusal") {
@@ -863,6 +881,15 @@ test(scenario === "result-skipped" ? "导入结果按实际原因解释跳过并
         }
         await expect(keepImporting).toHaveCount(0);
         await expect(page.locator('[id="cash.import.cancel-confirmation"]:visible')).toHaveCount(0);
+        if (scenario === "result-skipped") {
+          await clickStableComposeTarget(page, page.locator('[id="cash.import.review-pending"]:visible').last());
+          await expect(page.locator('[id="ledger.screen"]:visible')).toBeVisible();
+          const savedDraft = page.locator('[id^="ledger.record-cash-entry:"]:visible').last();
+          await expect(savedDraft).toContainText("草稿待补充");
+          await clickStableComposeTarget(page, savedDraft);
+          await clickStableComposeTarget(page, page.getByRole("button", { name: "核对信息", exact: true }).last());
+          await expect(page.locator('[id="cash.draft.editor"]:visible').last()).toBeVisible();
+        }
         expect(cancellations).toEqual([]);
         expect(writeKeys).toHaveLength(1);
         return;

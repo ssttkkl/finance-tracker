@@ -115,7 +115,7 @@ class CashImportTaskViewModel(
                     val context = state.value.context
                     if (current(request) && state.value.receipt == null && context?.state == "open" && context.lastPlanId != null) {
                         val plan = repository.plan(context.lastPlanId)
-                        publishPlan(request, plan, state.value.choices)
+                        publishPlan(request, plan, state.value.previewChoices())
                     }
                 }
                 is ImportRecoveryPointer.Submission -> {
@@ -353,9 +353,6 @@ class CashImportTaskViewModel(
     fun selectAccount(sourceRef: String, target: ImportAccountTarget) = edit { it.selectAccount(sourceRef, target) }
     fun setMergeSameNameAcrossChannels(enabled: Boolean) = edit { it.setMergeSameNameAcrossChannels(enabled) }
     fun selectReviewFilter(value: String) = edit { it.changeFilter(value) }
-    fun editRow(choice: ImportRecordChoice) = edit { it.editRow(choice) }
-    fun editEntry(choice: ImportEntryChoice) = edit { it.editEntry(choice) }
-    fun editPair(choice: ImportPairChoice) = edit { it.editPair(choice) }
 
     fun restartPreview() {
         val before = state.value
@@ -368,7 +365,10 @@ class CashImportTaskViewModel(
             }
             loadContext(request, sessionId)
             if (current(request) && state.value.receipt == null && state.value.context?.state == "open" && state.value.context?.canPreview == true) {
-                mutableState.value = state.value.copy(choices = state.value.choices.copy(entries = emptyList(), relations = emptyList()))
+                val loaded = state.value
+                mutableState.value = loaded.copy(context = loaded.context?.let { context ->
+                    context.copy(lastChoices = context.lastChoices?.copy(entries = emptyList(), relations = emptyList()))
+                })
                 buildPlan(request)
             }
         }
@@ -383,10 +383,13 @@ class CashImportTaskViewModel(
         if (state.value.previewDirty && !state.value.canAdjustRejectedPreviewFiles) buildPlan(request)
     }
 
+    private fun ImportTaskUiState.previewChoices(): ImportChoiceSet =
+        context?.lastChoices?.copy(accountSelections = accountSelections) ?: ImportChoiceSet(accountSelections = accountSelections)
+
     private suspend fun buildPlan(request: ImportTaskRequest) {
         val before = state.value
         val context = before.context ?: invalidTask()
-        val choices = before.choices
+        val choices = before.previewChoices()
         mutableState.value = before.copy(needsContextRefresh = true)
         val plan = try { repository.preview(context.sessionId, context.revision ?: invalidTask(), before.plan?.planId ?: context.lastPlanId, choices) }
         catch (failure: DomainFailure) {
@@ -444,16 +447,6 @@ class CashImportTaskViewModel(
         execute(before.beginRequest()) { request ->
             val detail = repository.item(planId, itemId)
             if (current(request)) mutableState.value = state.value.acceptDetail(request, planId, detail)
-        }
-    }
-
-    fun loadProcessing(append: Boolean = false) {
-        val before = state.value
-        val planId = before.plan?.planId ?: return
-        if (!before.canEdit || append && before.processingNextCursor == null) return
-        execute(before.beginRequest()) { request ->
-            val page = repository.processing(planId, if (append) before.processingNextCursor else null)
-            if (current(request)) mutableState.value = state.value.acceptProcessingPage(request, planId, page, append)
         }
     }
 
@@ -634,30 +627,6 @@ class CashImportTaskViewModel(
         }
         val command = state.value.frozenCommand ?: return
         execute(state.value.beginResolution()) { resolveRequest(it, command) }
-    }
-
-    fun loadResults(kind: ImportResultKind, append: Boolean = false) {
-        val before = state.value
-        val receiptId = before.receipt?.receiptId ?: return
-        val previous = before.resultPages[kind]
-        if (before.busy || append && previous?.nextAfter == null) return
-        val after = if (append) previous?.nextAfter ?: return else "0"
-        execute(before.beginRequest()) { request ->
-            val page = repository.results(receiptId, kind, after)
-            if (!current(request) || state.value.receipt?.receiptId != receiptId) return@execute
-            val latestVersion = state.value.resultProjectionVersionFloor
-            check(page.projectionVersion == 0L && page.projectionRefs.isEmpty() ||
-                page.projectionVersion > 0 && page.projectionVersion >= latestVersion) { "import_result_version_regressed" }
-            val old = previous.takeIf { append }
-            val refs = (old?.projectionRefs?.takeIf { old.projectionVersion == page.projectionVersion }.orEmpty() + page.projectionRefs)
-                .distinctBy { it.transactionId }
-            val combined = page.copy(items = (old?.items.orEmpty() + page.items).distinctBy { it.resultId }, projectionRefs = refs)
-            val pages = state.value.resultPages.mapValues { (_, value) ->
-                if (value.projectionVersion == page.projectionVersion) value else value.copy(projectionRefs = emptyList(), projectionVersion = page.projectionVersion)
-            }
-            mutableState.value = state.value.copy(resultPages = pages + (kind to combined),
-                resultProjectionVersionFloor = maxOf(latestVersion, page.projectionVersion), errorCode = null, errorDiagnostic = null)
-        }
     }
 
     fun cancel() {

@@ -211,7 +211,7 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
                         }
                     }
                     entries.forEachIndexed { index, members ->
-                        val target = state.choices.accountSelections
+                        val target = state.accountSelections
                             .firstOrNull { it.sourceAccountRef == members.first().sourceAccountRef }?.target
                         val memberLabels = mutableListOf<String>()
                         for (member in members) {
@@ -252,7 +252,7 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (hasAccountHeader) Text(cashImportAccountGroupChannelLabel(firstGroup.sourceType), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         groups.forEachIndexed { index, group ->
-                            val target = state.choices.accountSelections.firstOrNull { it.sourceAccountRef == group.sourceAccountRef }?.target
+                            val target = state.accountSelections.firstOrNull { it.sourceAccountRef == group.sourceAccountRef }?.target
                             val accountName = group.sessionLabel?.takeIf {
                                 !hasAccountHeader && it.isNotBlank() && it != group.displayName
                             }?.let { "$it · ${group.displayName}" } ?: group.displayName

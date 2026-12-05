@@ -11,7 +11,7 @@ Compose Wasm 在后台读取和解析 CSV／XLSX、组装核对输入并生成�
 
 服务端旧会话、上传、计划、分页及确认 HTTP 方法已退役，维护核实只接收自己的计划。新导入继续使用本地完整计算、写集与永久收据；PDF／旧 XLS 保留无状态解析。原 11 份月度文件经本地计算和真实双库写集核对独立事实与重复导入；四份实际格式文件的浏览器回归已通过，验证本地 XLSX 无来源提示识别、原账户与补币种、有效选择恢复／冲突同名组重选、206 条事实及结果和本地账本；更广 parity、内部旧编排及导入专属暂存尚待清理。准确覆盖见[回归夹具](cash-import-fixtures.md)和[当前任务](../../openspec/changes/offline-first-ledger-import/tasks.md)。
 
-公共字段编辑已由当前完整文件计算、真实 Task 和正式写集验证：首次选择当前目标可继续核对，未知／过期目标和不可用分类保留原核对，清空值可恢复，来源原文与整批回滚保持。当前 Compose 导入详情仍为只读，尚未提供公共字段编辑入口；这些内部验证不代表页面入口已接通。实现证据见 [Task](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/LocalCashImportTask.kt) 与[当前合同测试](../../compose/backend/src/test/kotlin/com/finance/tracker/backend/CashImportEntryContinuityTest.kt)。
+公共字段编辑已由当前完整文件计算、真实 Task 和正式写集验证：首次选择当前目标可继续核对，未知／过期目标和不可用分类保留原核对，清空值可恢复，来源原文与整批回滚保持。Compose 核对与详情为只读。导入后在账本补齐草稿或编辑公共字段。实现证据见 [Task](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/LocalCashImportTask.kt) 与[当前合同测试](../../compose/backend/src/test/kotlin/com/finance/tracker/backend/CashImportEntryContinuityTest.kt)。
 
 旧服务端的文件导入预览／确认协调器及专用提交器已移除；完整文件计算与正式写集覆盖多行双来源、公共人工值、组成项及精确余额，联合退款确认／暂缓、组内实际写后整体回滚，以及草稿更换／重排组成项后的实际身份。无状态 PDF／旧 XLS 解析、维护提交及永久收据保持；旧导入计划的暂存副本、页面缓存及批量写入准备器已移除，维护计划的通用存储与 TTL 清理保持；旧文件空页发现写入入口已移除，文件占用页与空页选择由真实本地计算完成，服务端校验并保存明确证据；物化表及 parity 清理仍待完成，不能据本片视为整个退役结束。
 

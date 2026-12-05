@@ -70,7 +70,7 @@ class ImportTaskViewModelTest {
         vm.restore(); advanceUntilIdle()
         assertNull(vm.state.value.internalFailure)
         assertEquals(context, vm.state.value.context)
-        assertEquals(choices, vm.state.value.choices)
+        assertEquals(choices, vm.state.value.context?.lastChoices)
         assertEquals("plan_changed", vm.state.value.errorCode)
         assertTrue(vm.state.value.canEdit)
         assertFalse(vm.state.value.hasSubmission)
@@ -688,31 +688,40 @@ class ImportTaskViewModelTest {
         assertTrue(vm.state.value.localFileFailures.isEmpty())
     } }
     @Test fun explicitRestartDiscardsOldEntryTargetBeforeRebuildingTheCurrentPlan() = runTest { task { vm, repo, _ ->
+        val saved = ImportChoiceSet(entries = listOf(
+            ImportEntryChoice("ie_whole", StructuredObject(mapOf("note" to StructuredText("old target")))),
+        ))
+        repo.current = repo.current.copy(lastChoices = saved)
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
-        vm.loadDetail("one"); advanceUntilIdle()
-        vm.editEntry(ImportEntryChoice("ie_whole", StructuredObject(mapOf("note" to StructuredText("old target")))))
-        vm.preview(); advanceUntilIdle()
-        assertTrue(vm.state.value.choices.entries.isNotEmpty())
+        assertEquals(saved, repo.lastChoices)
         repo.previewFailure = DomainFailure("plan_changed", 409, FailureCategory.RECOVERABLE)
         vm.preview(); advanceUntilIdle()
         assertTrue(vm.state.value.needsContextRefresh)
         repo.previewFailure = null
         vm.restartPreview(); advanceUntilIdle()
         assertTrue(assertNotNull(repo.lastChoices).entries.isEmpty())
-        assertTrue(vm.state.value.choices.entries.isEmpty())
+        assertTrue(assertNotNull(vm.state.value.context?.lastChoices).entries.isEmpty())
         assertTrue(vm.state.value.canConfirm)
     } }
 
-    @Test fun workerFailureRetriesTheSameUnpublishedChoices() = runTest { task { vm, repo, _ ->
+    @Test fun workerFailureRetriesNewAccountSelectionWithSavedDecisions() = runTest { task { vm, repo, _ ->
+        val saved = ImportChoiceSet(
+            rows = listOf(ImportRecordChoice("f:r1", ImportRowDecision.DEFER)),
+            relations = listOf(ImportPairChoice("sg_one", ImportPairDecision.IGNORE)),
+            entries = listOf(ImportEntryChoice("ie_whole", StructuredObject(mapOf("category_id" to StructuredNull)))),
+        )
+        repo.current = repo.current.copy(
+            lastChoices = saved,
+            sourceAccounts = listOf(ImportSourceAccount("src", "wechat", "synthetic", listOf("CNY"), 1, null, "none", null)),
+        )
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
-        vm.loadDetail("one"); advanceUntilIdle()
-        vm.editEntry(ImportEntryChoice("ie_whole", StructuredObject(mapOf("note" to StructuredText("keep this edit")))))
-        val original = vm.state.value.choices
-        assertTrue(original.entries.isNotEmpty())
+        val target = ImportAccountTarget("2", 1)
+        vm.selectAccount("src", target)
+        val original = saved.copy(accountSelections = listOf(ImportAccountSelection("src", target)))
         repo.previewFailure = DomainFailure("cash_import_worker_failed", 0, FailureCategory.RECOVERABLE)
         vm.preview(); advanceUntilIdle()
         assertFalse(vm.state.value.canConfirm)
-        assertEquals(original, vm.state.value.choices)
+        assertEquals(original.accountSelections, vm.state.value.accountSelections)
         assertTrue(repo.confirmations.isEmpty())
 
         repo.previewFailure = null
@@ -900,18 +909,6 @@ class ImportTaskViewModelTest {
         assertFalse(vm.state.value.canEdit)
     } }
 
-    @Test fun lateResultPageCannotRepopulateDetachedTask() = runTest { task { vm, repo, store ->
-        vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle(); vm.confirm(); advanceUntilIdle()
-        val started = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
-        repo.beforeResults = { withContext(NonCancellable) { started.complete(Unit); release.await() } }
-        repo.resultPages.add(ImportResultPage(listOf(taskResult("1", "101")), null, listOf(ImportProjectionRef("101", "projection")), 10))
-        vm.loadResults(ImportResultKind.ROW); started.await()
-        vm.detach(); release.complete(Unit); advanceUntilIdle()
-        assertTrue(vm.state.value.resultPages.isEmpty())
-        assertNull(vm.state.value.receipt)
-        assertEquals(ImportRecoveryPointer.Receipt("receipt1"), store.pointer)
-    } }
-
     @Test fun failedLocalClearAfterServerCancellationCannotPretendTaskIsGone() = runTest { task { vm, repo, store ->
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
         store.failClear = true
@@ -939,73 +936,6 @@ class ImportTaskViewModelTest {
             assertEquals(1, repo.cancelCalls)
             assertTrue(vm.state.value.canEdit)
         }
-    } }
-
-    @Test fun actualResultsAccumulateOutcomesButOnlyKeepLatestProjectionReferences() = runTest { task { vm, repo, _ ->
-        vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle(); vm.confirm(); advanceUntilIdle()
-        repo.resultPages.addAll(listOf(
-            ImportResultPage(listOf(taskResult("1", "101")), "9007199254740993", listOf(ImportProjectionRef("101", "old")), 10),
-            ImportResultPage(listOf(taskResult("2", "102")), null, listOf(ImportProjectionRef("102", "new")), 11),
-            ImportResultPage(emptyList(), null, emptyList(), 12)))
-        vm.loadResults(ImportResultKind.ROW); advanceUntilIdle()
-        vm.loadResults(ImportResultKind.ROW, append = true); advanceUntilIdle()
-        val rows = assertNotNull(vm.state.value.resultPages[ImportResultKind.ROW])
-        assertEquals(listOf("1", "2"), rows.items.map { it.resultId })
-        assertEquals(listOf(ImportProjectionRef("102", "new")), rows.projectionRefs)
-        assertEquals(listOf("0", "9007199254740993"), repo.resultCalls.map { it.third })
-        vm.loadResults(ImportResultKind.RELATION); advanceUntilIdle()
-        assertTrue(vm.state.value.resultPages[ImportResultKind.ROW]!!.projectionRefs.isEmpty())
-        assertEquals(12, vm.state.value.resultPages[ImportResultKind.ROW]!!.projectionVersion)
-        assertTrue(vm.state.value.items.isEmpty())
-    } }
-
-    @Test fun unavailableCurrentLocationsKeepPermanentOutcomesAndCanRecoverAtANewerVersion() = runTest { task { vm, repo, _ ->
-        vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle(); vm.confirm(); advanceUntilIdle()
-        repo.resultPages.addAll(listOf(
-            ImportResultPage(listOf(taskResult("1", "101")), "1", listOf(ImportProjectionRef("101", "old")), 10),
-            ImportResultPage(listOf(taskResult("2", "102")), "2", emptyList(), 0),
-            ImportResultPage(listOf(taskResult("3", "103")), null, listOf(ImportProjectionRef("103", "current")), 11)))
-        vm.loadResults(ImportResultKind.ROW); advanceUntilIdle()
-        vm.loadResults(ImportResultKind.ROW, append = true); advanceUntilIdle()
-        val withoutLocations = assertNotNull(vm.state.value.resultPages[ImportResultKind.ROW])
-        assertEquals(listOf("1", "2"), withoutLocations.items.map { it.resultId })
-        assertTrue(withoutLocations.projectionRefs.isEmpty())
-        assertEquals(0, withoutLocations.projectionVersion)
-        assertNull(vm.state.value.internalFailure)
-        assertNull(vm.state.value.errorCode)
-        vm.loadResults(ImportResultKind.ROW, append = true); advanceUntilIdle()
-        val recovered = assertNotNull(vm.state.value.resultPages[ImportResultKind.ROW])
-        assertEquals(listOf("1", "2", "3"), recovered.items.map { it.resultId })
-        assertEquals(listOf(ImportProjectionRef("103", "current")), recovered.projectionRefs)
-        assertEquals(11, recovered.projectionVersion)
-    } }
-
-    @Test fun anUnavailableCurrentSnapshotDoesNotForgetThePreviousResultVersionFloor() = runTest { task { vm, repo, _ ->
-        vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle(); vm.confirm(); advanceUntilIdle()
-        repo.resultPages.addAll(listOf(
-            ImportResultPage(listOf(taskResult("1", "101")), null, listOf(ImportProjectionRef("101", "new")), 10),
-            ImportResultPage(emptyList(), null, emptyList(), 0),
-            ImportResultPage(emptyList(), null, listOf(ImportProjectionRef("101", "stale")), 9)))
-        vm.loadResults(ImportResultKind.ROW); advanceUntilIdle()
-        vm.loadResults(ImportResultKind.RELATION); advanceUntilIdle()
-        assertNull(vm.state.value.internalFailure)
-        assertTrue(assertNotNull(vm.state.value.resultPages[ImportResultKind.ROW]).projectionRefs.isEmpty())
-        assertEquals("1", vm.state.value.resultPages[ImportResultKind.ROW]?.items?.single()?.resultId)
-        vm.loadResults(ImportResultKind.RELATION); advanceUntilIdle()
-        assertIs<IllegalStateException>(vm.state.value.internalFailure)
-        assertTrue(assertNotNull(vm.state.value.resultPages[ImportResultKind.RELATION]).projectionRefs.isEmpty())
-    } }
-
-    @Test fun staleResultVersionCannotReplaceCurrentNavigationReferences() = runTest { task { vm, repo, _ ->
-        vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle(); vm.confirm(); advanceUntilIdle()
-        repo.resultPages.addAll(listOf(
-            ImportResultPage(listOf(taskResult("1", "101")), null, listOf(ImportProjectionRef("101", "new")), 10),
-            ImportResultPage(emptyList(), null, listOf(ImportProjectionRef("101", "old")), 9)))
-        vm.loadResults(ImportResultKind.ROW); advanceUntilIdle()
-        vm.loadResults(ImportResultKind.ROW); advanceUntilIdle()
-        assertEquals(listOf(ImportProjectionRef("101", "new")), vm.state.value.resultPages[ImportResultKind.ROW]!!.projectionRefs)
-        assertEquals("unknown_error", vm.state.value.errorCode)
-        assertIs<IllegalStateException>(vm.state.value.internalFailure)
     } }
 
     @Test fun confirmedCancellationClearsRecoveryAndStartsFreshTask() = runTest { task { vm, repo, store ->
@@ -1234,7 +1164,7 @@ class ImportTaskViewModelTest {
         }
         vm.upload(listOf(ImportUpload("new", taskFile()))); advanceUntilIdle()
         assertEquals(1, previews)
-        assertEquals(listOf(ImportAccountSelection("src", target)), vm.state.value.choices.accountSelections)
+        assertEquals(listOf(ImportAccountSelection("src", target)), vm.state.value.accountSelections)
         assertEquals(listOf("new"), vm.state.value.context?.files?.map { it.fileRef })
         repo.previewFailure = null
         vm.preview(); advanceUntilIdle()
@@ -1259,7 +1189,7 @@ class ImportTaskViewModelTest {
         assertTrue(repo.confirmations.isEmpty())
         repo.current = repo.current.copy(sourceAccounts = emptyList())
         vm.removeFile("first"); advanceUntilIdle()
-        assertTrue(vm.state.value.choices.accountSelections.isEmpty())
+        assertTrue(vm.state.value.accountSelections.isEmpty())
         assertEquals(listOf("preview:2", "remove:3"), repo.events)
         repo.failFileMutation = true
         vm.removeFile("second"); advanceUntilIdle()
@@ -1282,7 +1212,7 @@ class ImportTaskViewModelTest {
         vm.upload(listOf(ImportUpload("second", taskFile()))); advanceUntilIdle()
         assertEquals(listOf("first", "second"), repo.uploadCalls.flatMap { it.first })
         assertEquals(1, previews)
-        assertEquals(listOf(ImportAccountSelection("src", ImportAccountTarget("3", 2))), vm.state.value.choices.accountSelections)
+        assertEquals(listOf(ImportAccountSelection("src", ImportAccountTarget("3", 2))), vm.state.value.accountSelections)
     } }
 
     @Test fun rejectedPreviewAppendWaitsForActiveReplacement() = runTest { task { vm, repo, _ ->
@@ -1331,7 +1261,7 @@ class ImportTaskViewModelTest {
             ImportUploadBatch(updated, emptyList(), null)
         }
         vm.upload(listOf(ImportUpload("new", taskFile()))); advanceUntilIdle()
-        assertEquals(listOf(ImportAccountSelection("src", target)), vm.state.value.choices.accountSelections)
+        assertEquals(listOf(ImportAccountSelection("src", target)), vm.state.value.accountSelections)
         assertEquals(ImportTaskPhase.PREPARE, vm.state.value.phase)
     } }
 
@@ -1366,7 +1296,7 @@ class ImportTaskViewModelTest {
         assertTrue(repo.uploadCalls.isEmpty())
         gate.complete(Unit); advanceUntilIdle()
         assertEquals(listOf("first", "second"), repo.uploadCalls.flatMap { it.first })
-        assertEquals(listOf(ImportAccountSelection("src", ImportAccountTarget("2", 1))), vm.state.value.choices.accountSelections)
+        assertEquals(listOf(ImportAccountSelection("src", ImportAccountTarget("2", 1))), vm.state.value.accountSelections)
     } }
 
     @Test fun firstUploadCreatesEmptySessionBeforeReadingFiles() = runTest { task { vm, repo, store ->
@@ -1531,12 +1461,12 @@ class ImportTaskViewModelTest {
         vm.removeFile("f1"); advanceUntilIdle()
         assertEquals(listOf("preview:2", "remove:3"), repo.events)
         assertTrue(repo.lastChoices?.accountSelections.orEmpty().isEmpty())
-        assertEquals(repo.lastChoices, vm.state.value.choices)
+        assertEquals(repo.lastChoices, vm.state.value.context?.lastChoices)
         assertEquals(4, vm.state.value.context?.revision)
         assertNull(vm.state.value.plan)
     } }
 
-    @Test fun pagesDetailsAndRowChoicesUseCurrentPlanAndFullInputs() = runTest { task { vm, repo, _ ->
+    @Test fun pagesAndDetailsUseTheCurrentReadOnlyPlan() = runTest { task { vm, repo, _ ->
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
         repo.pages.addAll(listOf(ImportItemPage(listOf(taskItem("one")), "opaque/+"), ImportItemPage(listOf(taskItem("two")), null)))
         vm.loadItems("pending"); advanceUntilIdle()
@@ -1544,11 +1474,10 @@ class ImportTaskViewModelTest {
         assertEquals(listOf("one", "two"), vm.state.value.items.map { it.itemId })
         assertEquals(listOf(null to "pending", "opaque/+" to "pending"), repo.pageCalls)
         vm.loadDetail("one"); advanceUntilIdle()
-        vm.editRow(ImportRecordChoice("f:r1", ImportRowDecision.APPLY, StructuredObject(mapOf("note" to StructuredNull))))
-        vm.editPair(ImportPairChoice("sg_one", ImportPairDecision.DEFER))
+        assertEquals("one", vm.state.value.details["one"]?.itemId)
+        assertFalse(vm.state.value.previewDirty)
         vm.preview(); advanceUntilIdle()
-        assertEquals(StructuredNull, repo.lastChoices?.rows?.single()?.patch?.fields?.get("note"))
-        assertEquals(ImportPairDecision.DEFER, repo.lastChoices?.relations?.single()?.action)
+        assertEquals(ImportChoiceSet(), repo.lastChoices)
         assertTrue(vm.state.value.details.isEmpty())
     } }
 
@@ -1678,7 +1607,7 @@ class ImportTaskViewModelTest {
         val vm = CashImportTaskViewModel(repo, store)
         vm.restore(); advanceUntilIdle()
         assertEquals(1, repo.contextReads)
-        assertEquals(choices, vm.state.value.choices)
+        assertEquals(choices, vm.state.value.context?.lastChoices)
         assertNull(vm.state.value.frozenCommand)
         assertTrue(vm.state.value.canEdit)
         assertEquals(ImportRecoveryPointer.Session(TASK_SESSION), store.pointer)
@@ -1738,7 +1667,6 @@ private fun taskFile() = object : FileSource {
     override suspend fun read() = byteArrayOf(1)
 }
 private fun taskItem(id: String) = ImportProjectedItem(id, "pending", "draft", ImportDisplay(null, null, null, null, null, emptyList()), false, emptyList(), emptyList(), true)
-private fun taskResult(id: String, transactionId: String) = ImportResultItem(id, "row", "f:r$id", "created_posted", null, null, null, transactionId, null, null)
 
 private class TaskRecovery : ImportRecoveryStore {
     var pointer: ImportRecoveryPointer? = ImportRecoveryPointer.Session(TASK_SESSION)
@@ -1791,9 +1719,6 @@ internal class TaskRepository : CashImportLifecycleRepository {
     var failCancel = false
     var cancelFailure: DomainFailure? = null
     var cancelCalls = 0
-    val resultPages = ArrayDeque<ImportResultPage>()
-    val resultCalls = mutableListOf<Triple<String, ImportResultKind, String>>()
-    var beforeResults: suspend () -> Unit = {}
     var contextFailure: DomainFailure? = null
     var receiptFailure: DomainFailure? = null
     var uploadAction: (suspend (suspend (ImportContext) -> Unit) -> ImportUploadBatch)? = null
@@ -1892,11 +1817,7 @@ internal class TaskRepository : CashImportLifecycleRepository {
         ImportEntryFields(StructuredObject(mapOf("note" to StructuredText("original"))), listOf("note"), "ie_whole"))
     override suspend fun processing(planId: String, cursor: String?, limit: Int): ImportProcessingPage = error("unused")
     override suspend fun receiptByKey(key: String): ImportReceipt = error("unused")
-    override suspend fun results(receiptId: String, kind: ImportResultKind, after: String, limit: Int): ImportResultPage {
-        resultCalls += Triple(receiptId, kind, after)
-        beforeResults()
-        return resultPages.removeFirst()
-    }
+    override suspend fun results(receiptId: String, kind: ImportResultKind, after: String, limit: Int): ImportResultPage = error("unused")
     override suspend fun accounts(): List<ImportAccountListItem> = error("unused")
     override suspend fun account(accountId: String): ImportAccount = error("unused")
     override suspend fun createAccount(name: String, type: String, currencies: List<String>, idempotencyKey: String): ImportAccount = error("unused")

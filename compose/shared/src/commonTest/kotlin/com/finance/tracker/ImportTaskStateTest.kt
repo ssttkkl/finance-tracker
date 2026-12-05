@@ -56,7 +56,7 @@ class ImportTaskStateTest {
             val selected = initial.selectAccount("src", target)
             val started = selected.beginRequest()
             val refreshed = started.acceptContext(started.activeRequest!!, context(null))
-            assertEquals(selected.choices.accountSelections, refreshed.choices.accountSelections)
+            assertEquals(selected.accountSelections, refreshed.accountSelections)
             assertTrue(refreshed.previewDirty)
         }
     }
@@ -66,55 +66,16 @@ class ImportTaskStateTest {
         assertEquals("cash", cashImportAccountTypeForName("微信零钱"))
     }
 
-    @Test fun repeatedMemberApplyPreservesEarlierPatchesAndExplicitNullWhileOtherDecisionsClearThem() {
-        val fields = detail().copy(members = listOf(detail().members.single().copy(
-            plannedAction = "update_posted", rowRevision = 3,
-            editableFields = listOf("amount", "account_id"), allowedActions = listOf("apply", "keep_existing", "defer"))))
-        val first = prepared().loadedDetail("ip_one", fields).editRow(ImportRecordChoice("f:r1", ImportRowDecision.APPLY,
-            StructuredObject(mapOf("amount" to StructuredText("-12.5000")))))
-        val next = first.loadedPlan(plan("ip_two", 5), first.choices).loadedDetail("ip_two", fields)
-            .editRow(ImportRecordChoice("f:r1", ImportRowDecision.APPLY, StructuredObject(mapOf("account_id" to StructuredNull))))
-        assertEquals(mapOf("amount" to StructuredText("-12.5000"), "account_id" to StructuredNull), next.choices.rows.single().patch.fields)
-        for (decision in listOf(ImportRowDecision.DEFER, ImportRowDecision.KEEP_EXISTING)) {
-            val cleared = next.editRow(ImportRecordChoice("f:r1", decision))
-            assertTrue(cleared.choices.rows.single().patch.fields.isEmpty())
-            val applied = cleared.editRow(ImportRecordChoice("f:r1", ImportRowDecision.APPLY, StructuredObject(mapOf("amount" to StructuredText("-3")))))
-            assertEquals(mapOf("amount" to StructuredText("-3")), applied.choices.rows.single().patch.fields)
-        }
-    }
-
-    @Test fun newMemberCannotKeepExistingEvenIfAnOldServerOffersTheAction() {
-        val fields = detail().copy(members = listOf(detail().members.single().copy(
-            allowedActions = listOf("apply", "keep_existing", "defer"))))
-        val state = prepared().loadedDetail("ip_one", fields)
-        assertFailsWith<DomainFailure> { state.editRow(ImportRecordChoice("f:r1", ImportRowDecision.KEEP_EXISTING)) }
-        assertTrue(state.choices.rows.isEmpty())
-    }
-
     @Test fun invalidPreviewInputClearsOnlyOptionalDecisionsAndAllowsReviewAgain() {
-        val before = prepared().loadedDetail("ip_one", detail())
-            .editRow(ImportRecordChoice("f:r1", ImportRowDecision.DEFER))
-            .copy(needsContextRefresh = true)
+        val selections = listOf(ImportAccountSelection("src", ImportAccountTarget("a1", 7)))
+        val saved = ImportChoiceSet(accountSelections = selections, rows = listOf(ImportRecordChoice("f:r1", ImportRowDecision.DEFER)))
+        val before = prepared().loadedPlan(plan("ip_two", 5), saved).copy(needsContextRefresh = true)
         val after = before.rejectInvalidPreviewInput("plan_input_invalid")
-        assertTrue(after.choices.rows.isEmpty())
-        assertEquals(before.choices.accountSelections, after.choices.accountSelections)
+        assertTrue(assertNotNull(after.context?.lastChoices).rows.isEmpty())
+        assertEquals(before.accountSelections, after.accountSelections)
         assertTrue(after.previewDirty)
         assertFalse(after.needsContextRefresh)
         assertTrue(after.canEdit)
-    }
-
-    @Test fun wholeEntryEditUsesOnlyItsExplicitTargetAndPreservesSourceDecisions() {
-        val entry = ImportEntryFields(StructuredObject(mapOf("note" to StructuredText("original"))), listOf("note", "category_id"), "ie_whole")
-        val original = prepared().loadedDetail("ip_one", detail().copy(entry = entry))
-            .editRow(ImportRecordChoice("f:r1", ImportRowDecision.DEFER))
-        val edited = original.editEntry(ImportEntryChoice("ie_whole", StructuredObject(mapOf("note" to StructuredText("")))))
-            .editEntry(ImportEntryChoice("ie_whole", StructuredObject(mapOf("category_id" to StructuredNull))))
-        assertEquals(original.choices.rows, edited.choices.rows)
-        assertEquals(StructuredText(""), edited.choices.entries.single().patch.fields["note"])
-        assertEquals(StructuredNull, edited.choices.entries.single().patch.fields["category_id"])
-        assertTrue(edited.previewDirty)
-        assertFailsWith<DomainFailure> { original.editEntry(ImportEntryChoice("invented", StructuredObject(emptyMap()))) }
-        assertFailsWith<DomainFailure> { original.editEntry(ImportEntryChoice("ie_whole", StructuredObject(mapOf("amount" to StructuredText("1"))))) }
     }
 
     @Test fun defaultReviewLoadsPendingPageAndExplicitAllGetsItsOwnPage() {
@@ -182,14 +143,14 @@ class ImportTaskStateTest {
         val choices = ImportChoiceSet(listOf(clear), listOf(ImportRecordChoice("f:r1", ImportRowDecision.DEFER)),
             listOf(ImportPairChoice("stale", ImportPairDecision.IGNORE)))
         val state = ImportTaskUiState().loadedContext(context(choices))
-        assertEquals(choices, state.choices)
-        assertNull(state.choices.accountSelections.single().target.accountId)
+        assertEquals(choices, state.context?.lastChoices)
+        assertNull(state.accountSelections.single().target.accountId)
     }
 
     @Test fun unchangedSuggestionsFillOnlyMissingSelections() {
         val state = ImportTaskUiState().loadedContext(context(null))
-        assertEquals("a1", state.choices.accountSelections.single().target.accountId)
-        assertEquals(7L, state.choices.accountSelections.single().target.revision)
+        assertEquals("a1", state.accountSelections.single().target.accountId)
+        assertEquals(7L, state.accountSelections.single().target.revision)
     }
 
     @Test fun defaultMergeFansOutSameNameSelectionAcrossChannels() {
@@ -199,7 +160,7 @@ class ImportTaskStateTest {
         assertTrue(state.mergeSameNameAcrossChannels)
         val selected = state.selectAccount("ali", ImportAccountTarget("target", 9))
         assertEquals(mapOf("ali" to "target", "wechat" to "target"),
-            selected.choices.accountSelections.associate { it.sourceAccountRef to it.target.accountId })
+            selected.accountSelections.associate { it.sourceAccountRef to it.target.accountId })
         assertTrue(selected.previewDirty)
     }
 
@@ -210,7 +171,7 @@ class ImportTaskStateTest {
         val selectedAlipay = state.selectAccount("ali", ImportAccountTarget("target-a", 9)).setMergeSameNameAcrossChannels(false)
         val selectedWechat = selectedAlipay.selectAccount("wechat", ImportAccountTarget("target-b", 10))
         assertEquals(mapOf("ali" to "target-a", "wechat" to "target-b"),
-            selectedWechat.choices.accountSelections.associate { it.sourceAccountRef to it.target.accountId })
+            selectedWechat.accountSelections.associate { it.sourceAccountRef to it.target.accountId })
         assertFalse(selectedWechat.mergeSameNameAcrossChannels)
     }
 
@@ -222,7 +183,7 @@ class ImportTaskStateTest {
         val state = ImportTaskUiState(mergeSameNameAcrossChannels = false).loadedContext(context(choices, listOf(
             sourceAccount("ali", "alipay", "零钱"), sourceAccount("wechat", "wechat", "零钱"),
         ))).setMergeSameNameAcrossChannels(true)
-        assertTrue(state.choices.accountSelections.isEmpty())
+        assertTrue(state.accountSelections.isEmpty())
         assertTrue(state.previewDirty)
     }
 
@@ -232,7 +193,7 @@ class ImportTaskStateTest {
         )))
         val selected = state.selectAccount("ali-one", ImportAccountTarget("target-a", 9))
         assertEquals(mapOf("ali-one" to "target-a", "ali-two" to "target-a"),
-            selected.choices.accountSelections.associate { it.sourceAccountRef to it.target.accountId })
+            selected.accountSelections.associate { it.sourceAccountRef to it.target.accountId })
     }
 
     @Test fun repeatedSameNameAccountsAcrossChannelsAllShareOneTarget() {
@@ -242,7 +203,7 @@ class ImportTaskStateTest {
         )))
         val selected = state.selectAccount("wechat", ImportAccountTarget("target", 9))
         assertEquals(mapOf("ali-one" to "target", "ali-two" to "target", "wechat" to "target"),
-            selected.choices.accountSelections.associate { it.sourceAccountRef to it.target.accountId })
+            selected.accountSelections.associate { it.sourceAccountRef to it.target.accountId })
     }
 
     @Test fun confirmsOnceWithFrozenPlanRevisionAndKey() {
@@ -289,13 +250,12 @@ class ImportTaskStateTest {
         assertFalse(done.canEdit)
     }
 
-    @Test fun newPlanKeepsOldAndNewGroupChoicesButClearsOldDetailAndPages() {
+    @Test fun newPlanKeepsSavedGroupChoicesButClearsOldDetail() {
         val choices = ImportChoiceSet(relations = listOf(ImportPairChoice("old", ImportPairDecision.ACCEPT), ImportPairChoice("fresh", ImportPairDecision.IGNORE)))
-        val state = prepared().copy(choices = choices, processingItems = listOf(processing()))
+        val state = prepared().loadedDetail("ip_one", detail())
         val latest = state.loadedPlan(plan("ip_two", 5), choices)
-        assertEquals(choices, latest.choices)
+        assertEquals(choices, latest.context?.lastChoices)
         assertTrue(latest.details.isEmpty())
-        assertTrue(latest.processingItems.isEmpty())
         assertEquals("ip_two", latest.context?.lastPlanId)
         assertEquals(5L, latest.context?.revision)
     }
@@ -312,13 +272,15 @@ class ImportTaskStateTest {
         assertTrue(filtered.items.isEmpty())
     }
 
-    @Test fun allowedEditsBecomeDirtyUntilNewPreviewAndCannotUseMissingFields() {
-        val state = prepared().loadedDetail("ip_one", detail())
-        val changed = state.editRow(ImportRecordChoice("f:r1", ImportRowDecision.APPLY, StructuredObject(mapOf("note" to StructuredText("新备注")))))
+    @Test fun accountChangesRequireNewPreviewAndAreBlockedDuringConfirmation() {
+        val state = prepared()
+        val target = ImportAccountTarget("a2", 9)
+        val changed = state.selectAccount("src", target)
         assertTrue(changed.previewDirty)
         assertFalse(changed.canConfirm)
-        assertFailsWith<DomainFailure> { state.editRow(ImportRecordChoice("f:r1", ImportRowDecision.APPLY, StructuredObject(mapOf("amount" to StructuredText("9"))))) }
-        assertEquals(state.choices, state.beginConfirmation("original").editRow(ImportRecordChoice("f:r1", ImportRowDecision.DEFER)).choices)
+        assertFailsWith<DomainFailure> { state.selectAccount("unknown", target) }
+        val sending = state.beginConfirmation("original")
+        assertEquals(sending, sending.selectAccount("src", target))
     }
 
     @Test fun oldPlanResponseCannotUndoANewerFileRevision() {
@@ -352,14 +314,13 @@ class ImportTaskStateTest {
         assertTrue(done.items.isEmpty())
     }
 
-    @Test fun committedResultRejectsLatePreviewPagesDetailsAndProcessing() {
+    @Test fun committedResultRejectsLatePreviewPagesAndDetails() {
         val sending = prepared().beginConfirmation("original")
         val request = assertNotNull(sending.activeRequest)
         val done = sending.acceptReceipt(request, receipt())
         assertNull(done.plan)
         assertEquals(done, done.acceptItemPage(request, "ip_one", "all", ImportItemPage(plan().items, null), false))
         assertEquals(done, done.acceptDetail(request, "ip_one", detail()))
-        assertEquals(done, done.acceptProcessingPage(request, "ip_one", ImportProcessingPage(listOf(processing()), null), false))
     }
 
     @Test fun oldContextRevisionAndOtherSessionCannotOverwriteCurrentPlan() {
@@ -494,7 +455,6 @@ class ImportTaskStateTest {
             listOf(ImportMemberRef("f:r1", null)), emptyList(), true)), emptyList(), "next", emptyList())
     private fun detail() = ImportItemDetail("item1", listOf(ImportMemberDetail("f:r1", null, "create_posted", StructuredObject(emptyMap()),
         listOf("note"), listOf("apply", "defer"), null)), emptyList(), emptyList(), emptyList(), emptyList())
-    private fun processing() = ImportProcessingDetail("f:r2", null, "f", "skip", null, null, "row_unreadable", "未能读取", null, null, null)
     private fun receipt() = ImportReceipt("receipt1", "ip_one", "import", true, "2026-01-01", "partial", emptyMap(), emptyMap(),
         1, 1, 9, null, null, null, null)
 }

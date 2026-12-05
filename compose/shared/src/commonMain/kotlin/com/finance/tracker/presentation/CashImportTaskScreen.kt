@@ -523,7 +523,7 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
                     }
                 } else Button(onClick = {
                     val groups = state.context?.sourceAccounts.orEmpty()
-                    val selections = state.choices.accountSelections.associateBy { it.sourceAccountRef }
+                    val selections = state.accountSelections.associateBy { it.sourceAccountRef }
                     val currenciesByAccount = linkedMapOf<String, MutableSet<String>>()
                     for (group in groups) {
                         val accountId = selections[group.sourceAccountRef]?.target?.accountId ?: continue

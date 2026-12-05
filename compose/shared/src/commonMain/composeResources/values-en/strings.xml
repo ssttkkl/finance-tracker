@@ -877,7 +877,6 @@
     <string name="cash_import_pending_title">Needs review</string>
     <string name="cash_import_draft_incomplete_fields">%1$s information is incomplete</string>
     <string name="cash_import_draft_incomplete_fallback">Transaction information is incomplete</string>
-    <string name="cash_import_complete_details">Complete details</string>
     <string name="cash_import_excluded_statistics">Excluded from totals</string>
     <string name="cash_import_pair_proposed">Proposed; effective after import</string>
     <string name="cash_import_pair_unmerged">Not merged; relationship pending</string>

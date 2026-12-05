@@ -218,7 +218,7 @@ class LocalCashImportRecoveryTest {
             }
             assertNull(imports.importSubmission("batch"))
             assertNotNull(imports.importFiles("batch"))
-            assertEquals(choices, vm.state.value.choices)
+            assertEquals(choices, vm.state.value.context?.lastChoices)
             if (!failFirstRefresh) assertEquals("plan_changed", vm.state.value.errorCode)
             assertFalse(vm.state.value.hasSubmission)
             assertNull(vm.state.value.receipt)
@@ -230,7 +230,7 @@ class LocalCashImportRecoveryTest {
             vm.preview(); idle()
             vm.loadItems(); idle()
             assertTrue(vm.state.value.canConfirm)
-            assertEquals(choices, vm.state.value.choices)
+            assertEquals(choices, vm.state.value.context?.lastChoices)
             assertNotEquals(originalCommand.planId, vm.state.value.plan?.planId)
         } finally { viewModel?.detach(); f.close(); kotlinx.coroutines.Dispatchers.resetMain() }
         }

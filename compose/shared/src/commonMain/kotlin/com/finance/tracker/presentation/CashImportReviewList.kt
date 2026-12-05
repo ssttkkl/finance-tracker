@@ -174,7 +174,6 @@ internal fun CashImportReviewList(
                                     onOpen = { onOpen(item) },
                                     showSelection = false,
                                     fieldLabels = true,
-                                    attentionAction = true,
                                 )
                             }
                         }
