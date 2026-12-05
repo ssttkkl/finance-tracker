@@ -131,7 +131,8 @@ class DemoCashImportLifecycleRepository(private val finance: DemoFinanceReposito
             choices[planId]?.entries?.firstOrNull { it.editRef == "demo-edit-${item.itemId}" }?.let { finance.saveCommonFields(transactionId, it.patch.fields) }
         }
         val receipt = ImportReceipt("demo-import-receipt-${++next}", planId, "import", true, "2026-10-24T00:00:00Z", "completed",
-            mapOf("created_posted" to plan.items.size.toLong() - pending, "saved_draft" to pending), emptyMap(), pending, pending, 1, null, null, null, null, ImportCommitOutcome(false, plan.items.isNotEmpty(), emptyList()))
+            mapOf("created_posted" to plan.items.size.toLong() - pending, "saved_draft" to pending), emptyMap(), pending, pending, 1, null, null, null, null,
+            ImportCommitOutcome(false, plan.items.isNotEmpty(), emptyList()), createdDraftCount = pending)
         receipts[idempotencyKey] = receipt
         contexts[plan.sessionId] = contexts[plan.sessionId]!!.copy(state = "committed", receiptId = receipt.receiptId, canPreview = false)
         return receipt

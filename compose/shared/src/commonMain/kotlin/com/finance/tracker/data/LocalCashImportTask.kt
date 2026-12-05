@@ -5,7 +5,6 @@ import com.finance.tracker.business.domain.CashImportPlanError
 import com.finance.tracker.client.CashImportFileEdit
 import com.finance.tracker.client.cancelPreparedCashImport
 import com.finance.tracker.client.changeCashImportFiles
-import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -174,7 +173,7 @@ internal class LocalCashImportTask(
      */
     suspend fun resume(onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit = {},
         onStage: suspend (ImportWorkStage) -> Unit = {},
-        beforeCompletion: suspend (CashMutationReceiptDto) -> Unit = {}): LocalCashImportSubmissionResult = recoveryMutex.withLock {
+        beforeCompletion: suspend (LocalCashImportSubmissionResult) -> Unit = {}): LocalCashImportSubmissionResult = recoveryMutex.withLock {
         val previous = mutex.withLock {
             imports.checkActive()
             if (closing) throw CashImportPlanError("plan_changed")

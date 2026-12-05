@@ -129,7 +129,8 @@ class ImportTaskViewModelTest {
     @Test fun laterCompletionFailureWithRawAuthorityKeepsTheAlreadyArchivedDisplay() = runTest { task { vm, repo, store ->
         val raw = localCashWriteSetReceiptFixture().copy(status = "completed", summary = mapOf("created_posted" to 2L))
         val submission = LocalCashImportSubmission.freeze("batch", localCashWriteSetFixture(), localCashImportResultInputFixture()).withReceipt(raw)
-        val displayed = assertNotNull(LocalCashImportResult.from("batch", submission)).displayReceipt().toDomain()
+        val result = assertNotNull(LocalCashImportResult.from("batch", submission))
+        val displayed = result.displayReceipt().toDomain(result.skippedByReason, result.createdDraftCount)
         store.pointer = ImportRecoveryPointer.LocalBatch("batch")
         val unavailable = DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE)
         repo.batchHandler = { batch, _ -> throw ImportCompletionFailure(batch, displayed, unavailable) }
@@ -155,7 +156,7 @@ class ImportTaskViewModelTest {
         val raw = localCashWriteSetReceiptFixture().copy(status = "complete", summary = mapOf("created_posted" to 2L))
         val submission = LocalCashImportSubmission.freeze("batch", localCashWriteSetFixture(), localCashImportResultInputFixture()).withReceipt(raw)
         val result = assertNotNull(LocalCashImportResult.from("batch", submission))
-        val displayed = result.displayReceipt().toDomain()
+        val displayed = result.displayReceipt().toDomain(result.skippedByReason, result.createdDraftCount)
         assertNotEquals(raw.toDomain(), displayed)
         store.pointer = ImportRecoveryPointer.LocalBatch("batch")
         val unavailable = DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE)
@@ -175,11 +176,18 @@ class ImportTaskViewModelTest {
     } }
 
     @Test fun completionCannotChangeAuthorityOrDecreasePreviouslyDisplayedLocalCounts() = runTest {
-        val original = taskWriteSetReceipt().copy(summary = mapOf("created_posted" to 2L, "duplicate" to 3L, "skipped" to 1L), status = "partial")
+        val original = taskWriteSetReceipt().copy(
+            summary = mapOf("created_posted" to 2L, "duplicate" to 3L, "skipped" to 1L, "saved_draft" to 2L),
+            status = "partial",
+            skippedByReason = mapOf("row_unreadable" to 1L),
+            createdDraftCount = 1L,
+        )
         val invalid = listOf(original.copy(ledgerSeq = "8"), original.copy(createdAt = "another-time"),
             original.copy(summary = original.summary + ("created_posted" to 3L)),
             original.copy(summary = original.summary + ("duplicate" to 2L)),
             original.copy(summary = original.summary - "skipped"), original.copy(status = "complete"),
+            original.copy(skippedByReason = emptyMap()), original.copy(skippedByReason = mapOf("row_unreadable" to 2L)),
+            original.copy(createdDraftCount = 0L),
             original.copy(writeSetResult = original.writeSetResult?.copy(retiredEntryIds = listOf("other-entry"))))
         for (changed in invalid) task { vm, repo, store ->
             store.pointer = ImportRecoveryPointer.LocalBatch("batch")

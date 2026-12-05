@@ -122,13 +122,13 @@ internal class LedgerSessionImports(
         use { checkWrite(); owner.recordImportTransport(batchId, expected, transport) }
     suspend fun resumeLocalCashImport(batchId: String, onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit = {},
         onStage: suspend (ImportWorkStage) -> Unit = {},
-        beforeCompletion: suspend (CashMutationReceiptDto) -> Unit = {}) = use {
+        beforeCompletion: suspend (LocalCashImportSubmissionResult) -> Unit = {}) = use {
         val original = owner.importSubmission(batchId)
         if (original != null && original.receipt() == null) checkWrite()
         recover {
-            owner.resumeLocalCashImport(batchId, onStatus = onStatus, onStage = onStage) { receipt ->
+            owner.resumeLocalCashImport(batchId, onStatus = onStatus, onStage = onStage) { result ->
                 checkCurrent(false)
-                beforeCompletion(receipt)
+                beforeCompletion(result)
                 checkCurrent(false)
             }
         }

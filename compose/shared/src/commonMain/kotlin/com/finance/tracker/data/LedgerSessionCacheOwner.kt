@@ -317,7 +317,7 @@ internal class LedgerSessionCacheOwner(
     suspend fun resumeLocalCashImport(batchId: String,
         onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit = {},
         onStage: suspend (ImportWorkStage) -> Unit = {},
-        beforeCompletion: suspend (CashMutationReceiptDto) -> Unit = {}): LocalCashImportSubmissionResult = withContext(Dispatchers.Default) {
+        beforeCompletion: suspend (LocalCashImportSubmissionResult) -> Unit = {}): LocalCashImportSubmissionResult = withContext(Dispatchers.Default) {
         submissionMutex.withLock {
             resumeImportSubmissionLocked(batchId, ::rebaseCashImport, beforeCompletion, onStatus = onStatus, onStage = onStage)
         }
@@ -377,7 +377,7 @@ internal class LedgerSessionCacheOwner(
         }
 
     private suspend fun resumeImportSubmissionLocked(batchId: String, rebase: CashImportRebase?,
-        beforeCompletion: suspend (CashMutationReceiptDto) -> Unit = {},
+        beforeCompletion: suspend (LocalCashImportSubmissionResult) -> Unit = {},
         captureSnapshot: suspend (LocalCashLedgerOwner) -> CashImportRebaseSnapshot? = ::captureCashImportRebaseSnapshot,
         onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit = {},
         onStage: suspend (ImportWorkStage) -> Unit = {}): LocalCashImportSubmissionResult =
@@ -565,17 +565,18 @@ internal class LedgerSessionCacheOwner(
     }
 
     private suspend fun finishImportSubmission(batchId: String, original: LocalCashImportSubmission, receipt: CashMutationReceiptDto,
-        beforeCompletion: suspend (CashMutationReceiptDto) -> Unit, onStage: suspend (ImportWorkStage) -> Unit): LocalCashImportSubmissionResult {
+        beforeCompletion: suspend (LocalCashImportSubmissionResult) -> Unit, onStage: suspend (ImportWorkStage) -> Unit): LocalCashImportSubmissionResult {
         var recoveryFailure: Throwable? = null
-        var displayedReceipt = receipt
+        var result = LocalCashImportSubmissionResult(receipt)
         try {
             onStage(ImportWorkStage.ARCHIVING)
             val committed = if (original.receiptBody == null) withImportFiles { it.recordReceipt(batchId, receipt) } else original
             val archived = archiveImportResults(batchId, committed, receipt)
-            displayedReceipt = archived?.displayReceipt(receipt) ?: receipt
+            result = LocalCashImportSubmissionResult(archived?.displayReceipt(receipt) ?: receipt,
+                skippedByReason = archived?.skippedByReason.orEmpty(), createdDraftCount = archived?.createdDraftCount)
             requireImportSession()
             onStage(ImportWorkStage.REFRESHING)
-            beforeCompletion(displayedReceipt)
+            beforeCompletion(result)
             requireImportSession()
             refreshFacts(checkNotNull(receipt.ledgerSeq))
             withImportFiles { it.completeSubmission(batchId, archived) }
@@ -586,7 +587,7 @@ internal class LedgerSessionCacheOwner(
             recoveryFailure = failure
         }
         requireImportSession()
-        return LocalCashImportSubmissionResult(displayedReceipt, recoveryFailure)
+        return result.copy(recoveryFailure = recoveryFailure)
     }
 
     private suspend fun archiveImportResults(batchId: String, original: LocalCashImportSubmission,

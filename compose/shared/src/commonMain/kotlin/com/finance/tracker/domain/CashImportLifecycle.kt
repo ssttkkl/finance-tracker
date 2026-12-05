@@ -144,6 +144,8 @@ data class ImportReceipt(
     val ledgerSeq: String? = null,
     val writeSetResult: CashWriteSetResultDto? = null,
     val pendingTransactionIds: List<String>? = null,
+    val skippedByReason: Map<String, Long> = emptyMap(),
+    val createdDraftCount: Long? = null,
 )
 data class ImportResultItem(
     val resultId: String, val resultKind: String, val itemRef: String, val outcome: String, val code: String?,

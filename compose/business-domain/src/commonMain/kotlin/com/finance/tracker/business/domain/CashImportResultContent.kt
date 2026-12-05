@@ -22,12 +22,61 @@ class CashImportResultContent private constructor(
     fun authoritativeReceipt(): CashMutationReceiptDto = authority
     fun archiveSummary(): CashImportArchiveSummary {
         val display = displayReceipt()
-        return CashImportArchiveSummary(batchId, submissionKey, display.receiptId, hasServerItems, display.status, display.summary)
+        return CashImportArchiveSummary(batchId, submissionKey, display.receiptId, hasServerItems, display.status, display.summary, skippedByReason(), createdDraftCount)
     }
-    fun displayReceipt(actual: CashMutationReceiptDto = authoritativeReceipt()): CashMutationReceiptDto {
+    private data class Omissions(val duplicates: Int, val skipped: Int, val failedRelations: Int, val hasProblems: Boolean,
+        val skippedByReason: Map<String, Long>)
+
+    private val omissions by lazy {
         val local = input.content()
-        val rows = local.getValue("rows").jsonArray.map { it.jsonObject }
-        val failures = local.getValue("relation_failures").jsonArray
+        val reasons = linkedMapOf<String, Long>()
+        var skipped = 0
+        var duplicates = 0
+        val failures = local.getValue("relation_failures").jsonArray.size
+        var hasProblems = failures != 0 ||
+            local.getValue("files").jsonArray.any { it.jsonObject.text("status") in setOf("failed", "password_required") }
+        for (value in local.getValue("rows").jsonArray) {
+            val row = value.jsonObject
+            when (row.text("planned_action")) {
+                "skip" -> {
+                    skipped++
+                    val code = row.optionalText("code")
+                    if (code != null) reasons[code] = reasons.getOrElse(code) { 0L } + 1
+                    if (code !in normalSkips) hasProblems = true
+                }
+                "duplicate", "duplicate_in_batch" -> duplicates++
+            }
+        }
+        Omissions(duplicates, skipped, failures, hasProblems, reasons)
+    }
+
+    fun skippedByReason(): Map<String, Long> = omissions.skippedByReason
+
+    val createdDraftCount: Long? by lazy {
+        val counts = authoritativeReceipt().summary
+        val savedDrafts = counts["saved_draft"] ?: 0L
+        if (savedDrafts == 0L) return@lazy 0L
+        val createdPosted = counts["created_posted"] ?: 0L
+        val updatedPosted = counts["updated_posted"] ?: 0L
+        val finalizedDrafts = counts["finalized_draft"] ?: 0L
+        if (minOf(savedDrafts, createdPosted, updatedPosted, finalizedDrafts) < 0L) return@lazy null
+        val serverItems = items ?: return@lazy null
+        var created = 0L
+        var updated = 0L
+        for (item in serverItems) {
+            if (item.resultKind != "row") continue
+            when (item.outcome) {
+                "created" -> created++
+                "updated" -> updated++
+            }
+        }
+        if (createdPosted > created || updatedPosted > updated || finalizedDrafts > updated - updatedPosted) return@lazy null
+        val newDrafts = created - createdPosted
+        val changedDrafts = updated - updatedPosted - finalizedDrafts
+        newDrafts.takeIf { newDrafts + changedDrafts == savedDrafts }
+    }
+
+    fun displayReceipt(actual: CashMutationReceiptDto = authoritativeReceipt()): CashMutationReceiptDto {
         val summary = actual.summary.toMutableMap()
         fun add(key: String, count: Int) {
             if (count == 0) return
@@ -35,13 +84,11 @@ class CashImportResultContent private constructor(
             check(old >= 0 && old <= Long.MAX_VALUE - count) { "cash_import_result_count_invalid" }
             summary[key] = old + count
         }
-        add("duplicate", rows.count { it.text("planned_action") in setOf("duplicate", "duplicate_in_batch") })
-        add("skipped", rows.count { it.text("planned_action") == "skip" })
-        add("relations_failed", failures.size)
-        val problem = rows.any { it.text("planned_action") == "skip" && it.optionalText("code") !in normalSkips } ||
-            failures.isNotEmpty() || local.getValue("files").jsonArray.any { it.jsonObject.text("status") in setOf("failed", "password_required") }
+        add("duplicate", omissions.duplicates)
+        add("skipped", omissions.skipped)
+        add("relations_failed", omissions.failedRelations)
         val succeeded = summary.any { (key, value) -> value > 0 && key in successfulCounts }
-        val status = if (problem && succeeded) "partial" else if (problem) "failed" else actual.status
+        val status = if (omissions.hasProblems && succeeded) "partial" else if (omissions.hasProblems) "failed" else actual.status
         return actual.copy(status = status, summary = summary)
     }
     fun rows(): JsonArray {

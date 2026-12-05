@@ -26,6 +26,7 @@ import com.finance.tracker.resources.ic_close
 import org.jetbrains.compose.resources.painterResource
 
 internal val CashImportHorizontalContentInset = 24.dp
+internal val CashImportFormMaxWidth = 720.dp
 private const val CashImportCreateAccountOption = "__create_cash_account__"
 
 internal data class CashImportPendingFile(
@@ -69,7 +70,7 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
             val failures = state.localFileFailures.filterNot { it.clientFileRef in removingClientFileRefs || it.clientFileRef in pendingRefs ||
                 files.any { file -> file.clientFileRef == it.clientFileRef } }
             Column(Modifier.fillMaxWidth().testTag("cash.import.files-step"), horizontalAlignment = Alignment.CenterHorizontally) {
-                Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+                Column(Modifier.widthIn(max = CashImportFormMaxWidth).fillMaxWidth()) {
                     CashImportPreparationHeading(localizedText("cash_import_files_heading")) {
                         val hasFiles = files.isNotEmpty() || pendingFiles.isNotEmpty() || failures.isNotEmpty()
                         val addFile: @Composable RowScope.() -> Unit = {
@@ -158,7 +159,7 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
                     key(file.clientFileRef) { CashImportPendingFileRow(file, onPendingFinished, onRemovePending) }
                 }
                 if (failures.isNotEmpty()) {
-                    Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+                    Column(Modifier.widthIn(max = CashImportFormMaxWidth).fillMaxWidth()) {
                         failures.forEach { failure ->
                             Column(Modifier.fillMaxWidth().padding(vertical = 16.dp).testTag("cash.import.local-file-${failure.clientFileRef}"),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -181,7 +182,7 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
             }
         }
         if (mappingStep) {
-            Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().testTag("cash.import.mapping-step")) {
+            Column(Modifier.widthIn(max = CashImportFormMaxWidth).fillMaxWidth().testTag("cash.import.mapping-step")) {
                 CashImportPreparationHeading(localizedText("cash_import_accounts_heading")) {}
                 val sourceAccounts = state.context?.sourceAccounts.orEmpty()
                 val multipleChannels = sourceAccounts.map(ImportSourceAccount::sourceType).distinct().size > 1
@@ -280,7 +281,7 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
             Text(localizedText("cash_import_account_save_incomplete"), color = LocalFinanceColorRoles.current.warning)
         }
         if (showAccountFeedback) accountState.errorCode?.takeUnless { showPendingAccounts && it == "account_result_unknown" }?.let {
-            Text(cashImportTaskErrorText(it), Modifier.widthIn(max = 720.dp).fillMaxWidth(), color = MaterialTheme.colorScheme.error)
+            Text(cashImportTaskErrorText(it), Modifier.widthIn(max = CashImportFormMaxWidth).fillMaxWidth(), color = MaterialTheme.colorScheme.error)
         }
     }
 }
@@ -379,9 +380,9 @@ private fun CashImportPendingFileRow(file: CashImportPendingFile, onFinished: (S
     LaunchedEffect(file.clientFileRef, file.parseSucceeded) {
         if (file.parseSucceeded != null) onFinished(file.clientFileRef)
     }
-    Box(Modifier.widthIn(max = 720.dp).fillMaxWidth()
+    Box(Modifier.widthIn(max = CashImportFormMaxWidth).fillMaxWidth()
         .testTag("cash.import.file-uploading-${file.clientFileRef}"), contentAlignment = Alignment.Center) {
-        Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(vertical = 16.dp),
+        Column(Modifier.widthIn(max = CashImportFormMaxWidth).fillMaxWidth().padding(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -395,7 +396,7 @@ private fun CashImportPendingFileRow(file: CashImportPendingFile, onFinished: (S
             }.testTag("cash.import.file-loading-${file.clientFileRef}"))
         }
     }
-    HorizontalDivider(Modifier.widthIn(max = 720.dp).fillMaxWidth())
+    HorizontalDivider(Modifier.widthIn(max = CashImportFormMaxWidth).fillMaxWidth())
 }
 
 @Composable

@@ -1100,7 +1100,8 @@ class LocalCashImportRecoveryTest {
             task.preview(1, null, plan.input, "UTC"); task.freeze("actual_plan", 2)
             f.source.current = plan.source.copy(ledgerSeq = "9")
             var deliveries = 0
-            val result = task.resume(beforeCompletion = { confirmed ->
+            val result = task.resume(beforeCompletion = { result ->
+                val confirmed = result.receipt
                 deliveries++
                 assertEquals(confirmed, f.readSubmission()?.receipt())
                 assertEquals(plan.files.map { it.encode() }, f.owner.importFiles("batch")?.map { it.encode() })
@@ -1127,7 +1128,8 @@ class LocalCashImportRecoveryTest {
             val failure = IOException("synthetic refresh failure after delivery")
             f.source.failure = failure
             val deliveries = mutableListOf<String>()
-            val deliver: suspend (com.finance.tracker.business.contracts.CashMutationReceiptDto) -> Unit = { confirmed ->
+            val deliver: suspend (LocalCashImportSubmissionResult) -> Unit = { result ->
+                val confirmed = result.receipt
                 deliveries += confirmed.receiptId
                 recovery.save(com.finance.tracker.core.ImportRecoveryPointer.Receipt(confirmed.receiptId))
             }
@@ -1159,7 +1161,7 @@ class LocalCashImportRecoveryTest {
                 f.reopen()
                 val resumed = LocalCashImportTask("batch", LedgerSessionImports(f.owner, checkWrite = {}, checkCurrent = {})) { "unused" }
                 var delivered: com.finance.tracker.business.contracts.CashMutationReceiptDto? = null
-                val completed = resumed.resume(beforeCompletion = { delivered = it })
+                val completed = resumed.resume(beforeCompletion = { delivered = it.receipt })
                 assertEquals(result.receipt, completed.receipt); assertEquals(result.receipt, delivered)
                 assertNull(completed.recoveryFailure); assertNull(f.readSubmission()); assertEquals(1, requests)
             } finally { f.close() }
@@ -1260,7 +1262,8 @@ class LocalCashImportRecoveryTest {
             f.reopen()
             val second = f.owner.resumeLocalCashImport("batch") { displayed ->
                 deliveries++
-                assertEquals(archived.displayReceipt(), displayed)
+                assertEquals(archived.displayReceipt(), displayed.receipt)
+                assertEquals(mapOf("row_not_selected" to 1L, "row_unreadable" to 1L), displayed.skippedByReason)
                 assertEquals(localCashWriteSetReceiptFixture(), f.readSubmission()?.receipt())
                 assertEquals(archived.encode(), f.owner.importResultByBatchId("batch")?.encode())
                 assertNotNull(f.owner.importFiles("batch"))

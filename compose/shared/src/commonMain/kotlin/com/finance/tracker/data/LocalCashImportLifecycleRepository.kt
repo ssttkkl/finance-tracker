@@ -109,7 +109,7 @@ internal class LocalCashImportLifecycleRepository(
 
     override suspend fun context(sessionId: String): ImportContext = guarded {
         val binding = binding()
-        binding.imports.importResultByBatchId(sessionId)?.let { return@guarded committedContext(sessionId, it.displayReceipt().toDomain()) }
+        binding.imports.importResultByBatchId(sessionId)?.let { return@guarded committedContext(sessionId, it.toDisplayReceipt()) }
         val task = binding.task(sessionId)
         if (binding.imports.importSubmission(sessionId) == null && binding.imports.importFiles(sessionId) == null) emptyContext(sessionId)
         else if (binding.imports.importSubmission(sessionId) == null) reviewContext(binding, task)
@@ -199,7 +199,7 @@ internal class LocalCashImportLifecycleRepository(
             if (archived == null) {
                 if (binding.imports.importFiles(batchId) == null) emptyContext(batchId) else reviewContext(binding, task)
             }
-            else archived.displayReceipt().toDomain().also { onCommitted(it); binding.imports.checkActive() }
+            else archived.toDisplayReceipt().also { onCommitted(it); binding.imports.checkActive() }
                 .let { committedContext(batchId, it) }
         }
     }
@@ -212,9 +212,9 @@ internal class LocalCashImportLifecycleRepository(
         var delivered: ImportReceipt? = null
         val original = binding.imports.importSubmission(batchId)
         val command = task.mutex.withLock { task.command }
-        val result = try { task.coordinator.resume(onStatus = onStatus, onStage = onStage) { displayedReceipt ->
+        val result = try { task.coordinator.resume(onStatus = onStatus, onStage = onStage) { completed ->
             check(original?.resultInput != null) { "cash_import_result_missing" }
-            val displayed = displayedReceipt.toDomain()
+            val displayed = completed.receipt.toDomain(completed.skippedByReason, completed.createdDraftCount)
             delivered = displayed
             onCommitted(displayed)
         } } catch (changed: CashImportPlanError) {
@@ -231,14 +231,14 @@ internal class LocalCashImportLifecycleRepository(
         }
         result.recoveryFailure?.let { failure ->
             val displayed = delivered ?: try {
-                binding.imports.importResultByBatchId(batchId)?.displayReceipt()?.toDomain() ?: result.receipt.toDomain()
+                binding.imports.importResultByBatchId(batchId)?.toDisplayReceipt() ?: result.receipt.toDomain(result.skippedByReason, result.createdDraftCount)
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (readFailure: Exception) { failure.addSuppressed(readFailure); result.receipt.toDomain() }
+            catch (readFailure: Exception) { failure.addSuppressed(readFailure); result.receipt.toDomain(result.skippedByReason, result.createdDraftCount) }
             val mapped = failure.toDomainFailure()
             throw ImportCompletionFailure(batchId, displayed, if (mapped.category == FailureCategory.UNKNOWN) failure else mapped)
         }
         return delivered ?: checkNotNull(binding.imports.importResultByBatchId(batchId)) { "cash_import_result_missing" }
-            .displayReceipt().toDomain().also { onCommitted(it); binding.imports.checkActive() }
+            .toDisplayReceipt().also { onCommitted(it); binding.imports.checkActive() }
     }
 
     private suspend fun reviewContext(binding: Binding, task: Task): ImportContext = try {
@@ -273,7 +273,7 @@ internal class LocalCashImportLifecycleRepository(
             return@guarded
         }
         val submission = binding.imports.importSubmission(saved.batchId)
-        if (submission == null) onCommitted(saved.displayReceipt().toDomain())
+        if (submission == null) onCommitted(saved.toDisplayReceipt())
         else {
             check(submission.receipt()?.receiptId == receiptId) { "cash_import_receipt_changed" }
             finish(binding, binding.task(saved.batchId), onCommitted)
@@ -287,18 +287,18 @@ internal class LocalCashImportLifecycleRepository(
         if (submission?.receipt() != null) {
             finish(binding, binding.task(batchId), onCommitted)
         } else if (submission == null) {
-            binding.imports.importResultByBatchId(batchId)?.let { onCommitted(it.displayReceipt().toDomain()) }
+            binding.imports.importResultByBatchId(batchId)?.let { onCommitted(it.toDisplayReceipt()) }
         }
         Unit
     }
 
     override suspend fun receipt(receiptId: String): ImportReceipt = guarded {
         val binding = binding()
-        binding.imports.importResult(receiptId)?.displayReceipt()?.toDomain() ?: binding.imports.accountReceipt(receiptId).toDomain()
+        binding.imports.importResult(receiptId)?.toDisplayReceipt() ?: binding.imports.accountReceipt(receiptId).toDomain()
     }
     override suspend fun receiptByKey(key: String): ImportReceipt = guarded {
         val binding = binding()
-        binding.imports.importResultByKey(key)?.displayReceipt()?.toDomain() ?: binding.imports.accountReceiptByKey(key).toDomain()
+        binding.imports.importResultByKey(key)?.toDisplayReceipt() ?: binding.imports.accountReceiptByKey(key).toDomain()
     }
     override suspend fun results(receiptId: String, kind: ImportResultKind, after: String, limit: Int): ImportResultPage = guarded {
         val offset = after.toIntOrNull()?.takeIf { it >= 0 && it.toString() == after } ?: invalidLocalImportInput()
@@ -374,3 +374,5 @@ internal class LocalImportFileSource(val original: BoundedFileSource) : BoundedF
     override suspend fun readBounded(maxBytes: Int): ByteArray = try { original.readBounded(maxBytes) }
         catch (failure: kotlinx.io.IOException) { throw LocalImportFileReadFailure(failure) }
 }
+
+private fun LocalCashImportResult.toDisplayReceipt(): ImportReceipt = displayReceipt().toDomain(skippedByReason, createdDraftCount)

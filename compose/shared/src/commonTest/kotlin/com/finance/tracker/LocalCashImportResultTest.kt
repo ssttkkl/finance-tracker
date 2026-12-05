@@ -74,6 +74,63 @@ class LocalCashImportResultTest {
         assertFalse(input.encode().contains("must-not-persist"))
     }
 
+    @Test fun archiveSummarizesOnlyKnownReasonsForSkippedRows() {
+        val input = localCashImportResultInputFixture()
+        val actual = localCashWriteSetReceiptFixture().copy(summary = mapOf("created_posted" to 1L, "skipped" to 3L))
+        val submission = LocalCashImportSubmission.freeze("batch", localCashWriteSetFixture(), input).withReceipt(actual)
+        val archive = assertNotNull(LocalCashImportResult.from("batch", submission))
+        val saved = com.finance.tracker.business.domain.CashImportResultContent.decode(archive.encode())
+        val summary = saved.archiveSummary()
+        assertEquals(mapOf("row_not_selected" to 1L, "row_unreadable" to 1L), summary.skippedByReason)
+        assertEquals(5L, summary.counts["skipped"])
+        assertEquals(actual, saved.authoritativeReceipt())
+    }
+
+    @Test fun draftSplitUsesActualCreatedAndUpdatedRowsAndSurvivesReopening() {
+        val original = localCashWriteSetReceiptFixture()
+        val input = localCashImportResultInputFixture()
+        val createdItem = localCashImportServerResultItemsFixture().single()
+        val updatedItem = createdItem.copy(outcome = "updated")
+        val raw = original.copy(summary = mapOf("saved_draft" to 1L))
+        val submission = LocalCashImportSubmission.freeze("batch", localCashWriteSetFixture(), input).withReceipt(raw)
+        val newDraft = assertNotNull(LocalCashImportResult.from("batch", submission, listOf(createdItem)))
+        val changedDraft = assertNotNull(LocalCashImportResult.from("batch", submission, listOf(updatedItem)))
+        val oldArchive = assertNotNull(LocalCashImportResult.from("batch", submission))
+        assertEquals(1L, LocalCashImportResult.decode(newDraft.encode()).createdDraftCount)
+        assertEquals(0L, LocalCashImportResult.decode(changedDraft.encode()).createdDraftCount)
+        assertNull(oldArchive.createdDraftCount)
+        assertEquals(raw.summary, newDraft.authoritativeReceipt().summary)
+    }
+
+    @Test fun draftSplitExcludesPostedRowsAndRelationsAndRejectsInconsistentAttribution() {
+        val receipt = localCashWriteSetReceiptFixture()
+        val originalResult = assertNotNull(receipt.writeSetResult)
+        val transaction = originalResult.transactions.single()
+        val outcomes = listOf("created", "created", "updated", "updated", "updated")
+        val transactions = outcomes.indices.map { index -> transaction.copy(id = (index + 1).toString()) }
+        val relations = listOf(com.finance.tracker.business.contracts.CashWriteSetIdentityDto("77", "1"))
+        val rows = outcomes.mapIndexed { index, outcome ->
+            CashMutationResultDto((index + 1).toString(), "row", "row:$index", outcome, transactionId = transactions[index].id)
+        }
+        val items = rows + CashMutationResultDto("6", "relation", "relation:0", "confirmed", relationId = "77")
+        val summary = mapOf("created_posted" to 1L, "updated_posted" to 1L, "finalized_draft" to 1L, "saved_draft" to 2L)
+        val actual = receipt.copy(summary = summary, writeSetResult = originalResult.copy(transactions = transactions, relations = relations))
+        val submission = LocalCashImportSubmission.freeze("batch", localCashWriteSetFixture()).withReceipt(actual)
+        val input = LocalCashImportResultInput.freeze(buildJsonObject {
+            put("operations", JsonArray(emptyList()))
+            put("row_decisions", JsonArray(emptyList()))
+            put("file_results", JsonArray(emptyList()))
+            put("relation_failures", JsonArray(emptyList()))
+        })
+        val content = com.finance.tracker.business.domain.CashImportResultContent.assemble(
+            "batch", "batch", assertNotNull(submission.receiptBody), input, items)
+        assertEquals(1L, content.archiveSummary().createdDraftCount)
+        val inconsistent = actual.copy(summary = summary + ("saved_draft" to 3L))
+        val invalid = com.finance.tracker.business.domain.CashImportResultContent.assemble(
+            "batch", "batch", LocalCashImportSubmission.freezeReceipt(inconsistent), input, items)
+        assertNull(invalid.archiveSummary().createdDraftCount)
+    }
+
     @Test fun inputIsImmutableAndDoesNotRetainPreviewSuccessCountsOrPayloads() {
         val plan = localCashImportResultPlanFixture().toMutableMap()
         val frozen = LocalCashImportResultInput.freeze(JsonObject(plan))

@@ -351,18 +351,19 @@ async function holdImportTable(table: "cash_transactions" | "cash_import_confirm
   }
 }
 
-for (const scenario of ["normal", "conflict", "completion", "size-refusal", "cancel-confirmation", "commit-during-dialog", "result-mixed", "result-duplicate", "archive-worker", "snapshot-worker"]) {
+for (const scenario of ["normal", "conflict", "completion", "size-refusal", "cancel-confirmation", "commit-during-dialog", "result-mixed", "result-duplicate", "result-skipped", "archive-worker", "snapshot-worker"]) {
 const recheckAfterConflict = scenario === "conflict";
 const unchangedAfterConflict = scenario === "rebase" || scenario === "rebase-worker";
 const interruptCompletion = scenario === "completion";
 const interruptArchive = scenario === "archive-worker";
 const interruptSnapshot = scenario === "snapshot-worker";
 const resultFixture = scenario === "result-mixed"
-  ? { created_posted: 18, updated_posted: 0, duplicate: 42, saved_draft: 2, finalized_draft: 1, skipped: 3 }
+  ? { created_posted: 0, updated_posted: 0, duplicate: 42, saved_draft: 0, finalized_draft: 1, skipped: 3 }
   : scenario === "result-duplicate"
     ? { created_posted: 0, updated_posted: 0, duplicate: 1170, saved_draft: 0, finalized_draft: 0, skipped: 0 }
     : null;
-test(scenario === "result-mixed" ? "导入结果显示非零提示卡" : scenario === "result-duplicate" ? "纯重复导入结果显示数量和短横线" : scenario === "commit-during-dialog" ? "打开取消弹窗时已入账会自动显示导入结果" : scenario === "cancel-confirmation" ? "异步现金导入确认取消后可重开查看结果" : scenario === "size-refusal" ? "确认明确超限后回到原批次调整文件" : `新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突后重新核对" : unchangedAfterConflict ? (scenario === "rebase-worker" ? "，重算 Worker 崩溃后继续保存" : "，无关账本变更后后台重算") : interruptCompletion ? "，已保存后恢复结果整理" : interruptArchive ? "，归档 Worker 崩溃后恢复结果" : interruptSnapshot ? "，快照 Worker 崩溃后重新打开继续整理" : scenario === "pack-fence" ? "，封装写集时会话代次变化停止写入" : ""}，联网保存原写集并离线冷启动账本与结果`, async ({ baseURL }, info) => {
+const finishWhileDialog = scenario === "commit-during-dialog" || scenario === "result-skipped" || resultFixture !== null;
+test(scenario === "result-skipped" ? "导入结果按实际原因解释跳过并可重开" : scenario === "result-mixed" ? "导入结果显示非零提示卡" : scenario === "result-duplicate" ? "纯重复导入结果显示数量和短横线" : scenario === "commit-during-dialog" ? "打开取消弹窗时已入账会自动显示导入结果" : scenario === "cancel-confirmation" ? "异步现金导入确认取消后可重开查看结果" : scenario === "size-refusal" ? "确认明确超限后回到原批次调整文件" : `新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突后重新核对" : unchangedAfterConflict ? (scenario === "rebase-worker" ? "，重算 Worker 崩溃后继续保存" : "，无关账本变更后后台重算") : interruptCompletion ? "，已保存后恢复结果整理" : interruptArchive ? "，归档 Worker 崩溃后恢复结果" : interruptSnapshot ? "，快照 Worker 崩溃后重新打开继续整理" : scenario === "pack-fence" ? "，封装写集时会话代次变化停止写入" : ""}，联网保存原写集并离线冷启动账本与结果`, async ({ baseURL }, info) => {
   test.skip(!!process.env.CI, "Canvas import account-picker timing differs on CI runners; covered by local runs and shared import tests");
   test.setTimeout(180_000);
   if (!baseURL) throw new Error("A real Kotlin backend preview is required");
@@ -466,11 +467,20 @@ test(scenario === "result-mixed" ? "导入结果显示非零提示卡" : scenari
     offlineRequests.push(new URL(route.request().url()).pathname);
     return route.abort("failed");
   });
+  const skippedRows = scenario === "result-skipped" ? [
+    "2026-08-15 11:00:00,日用百货,合成商户,account,未付款账单,不计收支,20.00,,交易关闭,0000130,merchant-2",
+    "2026-08-15 12:00:00,日用百货,合成商户,account,未付款账单,不计收支,30.00,,已关闭,0000131,merchant-3",
+    "2026-08-15 13:00:00,信用借还,合成商户,account,还款,不计收支,10.00,,还款失败,0000132,merchant-4",
+  ] : [];
+  const paidRow = "2026-08-15 10:00:00,日用百货,合成商户,account,合成商品,支出,20.00,支付宝余额,交易成功,0000123,merchant-1";
+  const duplicateRows = scenario === "result-skipped" ? [paidRow] : [];
   const csv = [
     "支付宝交易记录明细查询", "支付宝账户：[synthetic@example.test]",
-    "起始时间：[2026-08-01 00:00:00] 终止时间：[2026-08-31 23:59:59]", "交易类型：[全部]", "共1笔记录",
+    "起始时间：[2026-08-01 00:00:00] 终止时间：[2026-08-31 23:59:59]", "交易类型：[全部]", `共${1 + duplicateRows.length + skippedRows.length}笔记录`,
     "交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号",
-    "2026-08-15 10:00:00,日用百货,合成商户,account,合成商品,支出,20.00,支付宝余额,交易成功,0000123,merchant-1",
+    paidRow,
+    ...duplicateRows,
+    ...skippedRows,
   ].join("\n");
   const previewWorker = () => page.workers().find(isCashImportPreviewWorker);
   await expect.poll(() => previewWorker()?.evaluate(() => typeof self.onmessage)).toBe("function");
@@ -515,10 +525,12 @@ test(scenario === "result-mixed" ? "导入结果显示非零提示卡" : scenari
   await expect(review).toBeVisible({ timeout: 30_000 });
   const reviewBounds = await review.boundingBox();
   if (!reviewBounds) throw new Error("Missing review action bounds before opening the account popup");
-  const picker = group.locator('[id^="cash.import.account-"]:visible').last();
-  await clickStableComposeTarget(page, picker);
-  const menu = page.locator('[id="choice-overlay-menu"]:visible').last();
-  await clickStableComposeTarget(page, menu.getByText("本地导入现金", { exact: true }).last());
+  if (scenario !== "result-skipped") {
+    const picker = group.locator('[id^="cash.import.account-"]:visible').last();
+    await clickStableComposeTarget(page, picker);
+    const menu = page.locator('[id="choice-overlay-menu"]:visible').last();
+    await clickStableComposeTarget(page, menu.getByText("本地导入现金", { exact: true }).last());
+  }
   // CMP-10623 can leave the disposed popup in the exported semantics mirror.
   // Click the previously measured real canvas action after the popup finishes closing.
   await waitForCanvasToSettle(page);
@@ -598,8 +610,15 @@ test(scenario === "result-mixed" ? "导入结果显示非零提示卡" : scenari
   await expect(page.locator('[id="cash.import.to-accounts"]:visible').last()).toBeEnabled();
   expect(writeKeys).toEqual([]);
   await clickStableComposeTarget(page, page.locator('[id="cash.import.to-accounts"]:visible').last());
+  const accountContent = finishWhileDialog || scenario === "cancel-confirmation"
+    ? await stableComposeBounds(page, page.locator('[id="cash.import.mapping-step"]:visible').last())
+    : null;
   await clickStableComposeTarget(page, page.locator('[id="cash.import.review"]:visible').last());
   await expect(page.locator('[id="cash.import.confirm"]:visible').last()).toBeEnabled();
+  if (scenario === "result-skipped") {
+    await expect(page.getByRole("button", { name: "处理明细", exact: true })).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("cash-import-review-wide.png") });
+  }
   expect(writeKeys).toEqual([]);
   if (scenario === "size-refusal") {
     diagnostics = captureBrowserDiagnostics(page, { expectedErrorStatuses: [404, 413] });
@@ -757,7 +776,7 @@ test(scenario === "result-mixed" ? "导入结果显示非零提示卡" : scenari
     expect(writeKeys).toEqual([]);
     return;
   }
-  if (scenario === "cancel-confirmation" || scenario === "commit-during-dialog" || resultFixture) {
+  if (scenario === "cancel-confirmation" || finishWhileDialog) {
     const transactions = await holdImportTable("cash_transactions");
     try {
       const running = page.waitForResponse(async (response) => new URL(response.url()).pathname === "/api/v1/cash-import/write-set/status"
@@ -767,20 +786,26 @@ test(scenario === "result-mixed" ? "导入结果显示非零提示卡" : scenari
       const cancel = page.locator('[id="cash.import.cancel-confirmation"]:visible').last();
       await expect(cancel).toBeEnabled();
       const close = page.locator('[id="cash.import.close"]:visible').last();
-      if (scenario === "commit-during-dialog" || resultFixture) {
+      const waitingContent = await stableComposeBounds(page, page.locator('[id="cash.import.waiting"]:visible').last());
+      expect(accountContent).not.toBeNull();
+      expect(Math.abs(waitingContent.x - accountContent!.x)).toBeLessThan(2);
+      expect(Math.abs(waitingContent.width - accountContent!.width)).toBeLessThan(2);
+      await expect(page.getByText("正在保存收支记录……", { exact: true }).last()).toBeVisible();
+      await page.screenshot({ path: info.outputPath("cash-import-running-wide.png") });
+      if (finishWhileDialog) {
         await page.emulateMedia({ colorScheme: "dark" });
         await page.setViewportSize({ width: 390, height: 844 });
         await stableComposeBounds(page, cancel);
       }
       await expect(page.getByText("正在导入", { exact: true }).last()).toBeVisible();
-      await expect(page.getByText("正在保存收支记录", { exact: true }).last()).toBeVisible();
+      await expect(page.getByText("正在保存收支记录……", { exact: true }).last()).toBeVisible();
       await expect(page.getByText("停止等待", { exact: true })).toHaveCount(0);
       await page.screenshot({ path: info.outputPath("cash-import-running.png") });
       await clickStableComposeTarget(page, close);
       const keepImporting = page.getByRole("button", { name: "继续导入", exact: true }).last();
       await expect(keepImporting).toBeVisible();
       await page.screenshot({ path: info.outputPath("cash-import-cancel-dialog.png") });
-      if (scenario === "commit-during-dialog" || resultFixture) {
+      if (finishWhileDialog) {
         const cancellations: string[] = [];
         page.on("request", request => {
           if (new URL(request.url()).pathname.endsWith("/write-set/cancel")) cancellations.push(request.method());
@@ -802,19 +827,40 @@ test(scenario === "result-mixed" ? "导入结果显示非零提示卡" : scenari
         await transactions.release();
         await expect(page.getByText("导入结果", { exact: true }).last()).toBeVisible({ timeout: 30_000 });
         const result = page.locator('[id="cash.import.result"]:visible').last();
-        const counts = resultFixture ?? { created_posted: 1, updated_posted: 0, duplicate: 0 };
-        for (const [field, count] of Object.entries(counts)) {
-          if (["created_posted", "updated_posted", "duplicate"].includes(field)) {
-            const metric = result.locator(`[id="cash.import.result.metric.${field}"]`);
-            await expect(metric).toContainText(count === 0 ? "-" : String(count));
-          } else {
-            const notice = result.locator(`[id="cash.import.result.notice.${field}"]`);
-            if (count === 0) await expect(notice).toHaveCount(0);
-            else await expect(notice).toContainText(String(count));
-          }
-        }
-        await expect(result.locator('[id^="cash.import.result.notice."]')).toHaveCount(scenario === "result-mixed" ? 3 : 0);
+        const counts = resultFixture ?? { created_posted: 1, updated_posted: 0, finalized_draft: 0, duplicate: duplicateRows.length, skipped: skippedRows.length };
+        const metric = (field: string) => result.locator(`[id="cash.import.result.metric.${field}"]`);
+        await expect(metric("created_posted")).toContainText(new RegExp(`${counts.created_posted || "-"}\\s*新增记录`));
+        await expect(metric("updated_posted")).toContainText(new RegExp(`${scenario === "result-mixed" ? "1" : "-"}\\s*更新记录`));
+        const finalized = result.locator('[id="cash.import.result.notice.finalized_draft"]');
+        if (scenario === "result-mixed") {
+          await expect(finalized).toContainText("【更新记录】补全原有草稿并正式入账");
+          await expect(finalized).toContainText("共 1 笔");
+        } else await expect(finalized).toHaveCount(0);
+        const skippedTotal = counts.duplicate + counts.skipped;
+        await expect(metric("skipped")).toContainText(new RegExp(`${skippedTotal || "-"}\\s*跳过记录`));
+        const duplicates = result.locator('[id="cash.import.result.notice.duplicate"]');
+        if (counts.duplicate > 0) {
+          await expect(duplicates).toContainText("【跳过记录】重复记录");
+          await expect(duplicates).toContainText(`共 ${counts.duplicate} 条`);
+        } else await expect(duplicates).toHaveCount(0);
+        const otherSkips = result.locator('[id="cash.import.result.notice.skipped"]');
+        if (skippedRows.length) {
+          const draft = result.locator('[id="cash.import.result.notice.created_draft"]');
+          await expect(draft).toContainText("【新增记录】保存为草稿");
+          await expect(draft).toContainText("共 1 笔");
+          await expect(otherSkips).toContainText("交易未付款，已关闭：2 条");
+          await expect(otherSkips).toContainText("还款未成功：1 条");
+        } else if (counts.skipped > 0) {
+          await expect(otherSkips).toContainText("未保留具体原因：3 条");
+        } else await expect(otherSkips).toHaveCount(0);
         await page.screenshot({ path: info.outputPath("cash-import-result-compact.png") });
+        if (skippedRows.length) {
+          await page.reload();
+          await expect(otherSkips).toContainText("交易未付款，已关闭：2 条", { timeout: 30_000 });
+          await expect(otherSkips).toContainText("还款未成功：1 条");
+          await expect(duplicates).toContainText("【跳过记录】重复记录");
+          await expect(duplicates).toContainText("共 1 条");
+        }
         await expect(keepImporting).toHaveCount(0);
         await expect(page.locator('[id="cash.import.cancel-confirmation"]:visible')).toHaveCount(0);
         expect(cancellations).toEqual([]);
@@ -846,7 +892,7 @@ test(scenario === "result-mixed" ? "导入结果显示非零提示卡" : scenari
         await clickStableComposeTarget(page, confirmCancel);
         expect((await unrecorded).status()).toBe(409);
         await expect(page.getByText("这次取消尚未记录，请再次取消。", { exact: true }).last()).toBeVisible();
-        await expect(page.getByText("正在取消导入", { exact: true })).toHaveCount(0);
+        await expect(page.getByText("正在取消导入……", { exact: true })).toHaveCount(0);
       } finally { await journal.release(); }
       // The server records this cancellation, but the browser loses its reply.
       let recordedOperation: string | undefined;
@@ -862,7 +908,7 @@ test(scenario === "result-mixed" ? "导入结果显示非零提示卡" : scenari
       await clickStableComposeTarget(page, confirmCancel);
       await observed;
       expect(recordedOperation).toBe(writeKeys[0]);
-      await expect(page.getByText("正在取消导入", { exact: true }).last()).toBeVisible();
+      await expect(page.getByText("正在取消导入……", { exact: true }).last()).toBeVisible();
       await page.screenshot({ path: info.outputPath("cash-import-cancellation-requested.png") });
       await expect(close).toBeDisabled();
       await expect(cancel).toBeDisabled();

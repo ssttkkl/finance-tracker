@@ -364,7 +364,10 @@ private fun ImportReceipt.isWriteSetReceipt(): Boolean {
 }
 
 private fun ImportReceipt.acceptsCompletedLocalView(value: ImportReceipt): Boolean {
-    if (copy(status = value.status, summary = value.summary) != value) return false
+    if (createdDraftCount != null && createdDraftCount != value.createdDraftCount) return false
+    if (!value.skippedByReason.entries.containsAll(skippedByReason.entries)) return false
+    if (copy(status = value.status, summary = value.summary, skippedByReason = value.skippedByReason,
+            createdDraftCount = value.createdDraftCount) != value) return false
     val localCounts = setOf("duplicate", "skipped", "relations_failed")
     if (summary.filterKeys { it !in localCounts } != value.summary.filterKeys { it !in localCounts } ||
         !value.summary.keys.containsAll(summary.keys)) return false

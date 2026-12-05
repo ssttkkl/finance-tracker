@@ -2013,7 +2013,8 @@ class LedgerSessionImportsTest {
             task.preview(1, null, f.plan.input, "UTC"); task.freeze("actual_plan", 2)
             f.current = f.plan.source.copy(ledgerSeq = "9")
             var delivered: CashMutationReceiptDto? = null
-            val result = task.resume(beforeCompletion = { confirmed ->
+            val result = task.resume(beforeCompletion = { result ->
+                val confirmed = result.receipt
                 assertEquals(confirmed, f.storage.submission?.receipt()); assertNotNull(imports.importFiles("batch"))
                 assertNotNull(imports.importReview("batch")?.conclusion()); delivered = confirmed
             })

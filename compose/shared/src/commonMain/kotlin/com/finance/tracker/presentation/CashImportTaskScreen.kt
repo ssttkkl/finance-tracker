@@ -99,16 +99,13 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     LaunchedEffect(fileStepNotice) {
         if (notice?.source == "files" && notice?.textKey != fileStepNotice) notice = null
     }
-    var processingOpen by remember { mutableStateOf(false) }
     var selectedItem by remember { mutableStateOf<ImportProjectedItem?>(null) }
     var accountForm by remember { mutableStateOf<String?>(null) }
     var accountFormSource by remember { mutableStateOf<ImportSourceAccount?>(null) }
     var accountCreateSourceRef by remember { mutableStateOf<String?>(null) }
     var accountDirty by remember { mutableStateOf(false) }
-    LaunchedEffect(accountForm, processingOpen) {
-        // 主任务提示不得漂入账户表单或处理明细；账户只保留自己的读取/保存提示。
+    LaunchedEffect(accountForm) {
         if (accountForm != null && notice?.source != "account") notice = null
-        if (processingOpen) notice = null
     }
     var discardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var exitDialog by remember { mutableStateOf<ImportTaskExitAction?>(null) }
@@ -150,7 +147,6 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
         if (state.activeRequest == null && state.errorCode == "import_session_draft_too_large" && state.previewContentRejected) {
             mappingStep = false
             selectedItem = null
-            processingOpen = false
             rejectedFileToken = fileToken
             task.acknowledgePreviewContentNotice()
         }
@@ -352,10 +348,8 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     val result = state.receipt != null || state.hasSubmission
     val busy = state.busy || accountState.busy || closingTaskId != null || connection.checking
     LaunchedEffect(busy) { if (!busy && notice?.source == "busy") notice = null }
-    val hasProcessing = state.phase == ImportTaskPhase.REVIEW && (state.plan?.summary?.get("duplicate") ?: 0L) +
-        (state.plan?.summary?.get("skip") ?: 0L) + (state.plan?.summary?.get("relations_failed") ?: 0L) > 0L
     val title = localizedText("cash_import_title")
-    val canDismissLayer = selectedItem == null && !processingOpen && accountForm == null &&
+    val canDismissLayer = selectedItem == null && accountForm == null &&
         discardAction == null && exitDialog == null
     PlatformModalEscapeHandler(enabled = isWebPlatform && canDismissLayer, onEscape = { requestExit(onBack) })
     val importContent: @Composable () -> Unit = {
@@ -374,16 +368,23 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
           HorizontalDivider()
           Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = CashImportHorizontalContentInset).padding(top = 24.dp)
               .testTag("cash.import.task"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (accountForm == null && selectedItem == null && !processingOpen) SessionConnectionNotice()
+        if (accountForm == null && selectedItem == null) SessionConnectionNotice()
         if ((state.busy || accountState.busy || closingTaskId != null) && pendingFiles.isEmpty() && canDismissLayer) {
             val label = localizedText("copy_1cac8ac7f5")
-            LinearProgressIndicator(Modifier.fillMaxWidth().semantics { contentDescription = label })
+            val progressWidth = if (state.activelyImporting) Modifier.widthIn(max = CashImportFormMaxWidth) else Modifier
+            LinearProgressIndicator(
+                progressWidth.align(Alignment.CenterHorizontally).fillMaxWidth().semantics { contentDescription = label },
+            )
         }
         if (!canWrite) Text(localizedText("copy_dd9a4bdee0"), color = MaterialTheme.colorScheme.error)
-        if (state.activelyImporting) CashImportWaiting(state, canCancel, cancelButtonFocus, onCancel = {
-            restoreFocus = cancelButtonFocus
-            requestExit(onBack)
-        })
+        if (state.activelyImporting) CashImportWaiting(
+            state, canCancel, cancelButtonFocus,
+            modifier = Modifier.align(Alignment.CenterHorizontally).widthIn(max = CashImportFormMaxWidth),
+            onCancel = {
+                restoreFocus = cancelButtonFocus
+                requestExit(onBack)
+            },
+        )
         else if (result) key(state.receipt?.receiptId, state.submission) { CashImportTaskResult(state, canWrite,
             onContinue = { task.continueSubmission { canContinueWrite } },
             onReturn = { requestExit(onBack) },
@@ -410,7 +411,7 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 // 表单步骤与居中 720 表单同轴；核对步骤与整宽列表同轴（父级已留 24 px）。
                 CashImportTaskSteps(step, Modifier.then(
-                    if (step < 2) Modifier.widthIn(max = 720.dp) else Modifier
+                    if (step < 2) Modifier.widthIn(max = CashImportFormMaxWidth) else Modifier
                 ).fillMaxWidth())
             }
             if (step == 2) Text(
@@ -427,7 +428,6 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
                 if (state.phase == ImportTaskPhase.REVIEW) CashImportReviewList(state, reviewRows, categories, options, sizeClass, listState,
                     onFilter = task::selectReviewFilter,
                     onOpen = { item -> selectedItem = item; if (item.itemId !in state.details) task.loadDetail(item.itemId) },
-                    onProcessing = if (hasProcessing) ({ processingOpen = true; task.loadProcessing() }) else null,
                     modifier = Modifier.fillMaxSize())
                 else CashImportPreparation(if (canWrite && connection.ready && !connection.checking) state else state.copy(busy = true),
                     accountState, canWrite && connection.ready && !connection.checking, fileNames,
@@ -481,7 +481,7 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
                     modifier = Modifier.fillMaxSize())
             }
             HorizontalDivider()
-            Row(Modifier.align(Alignment.CenterHorizontally).then(if (step < 2) Modifier.widthIn(max = 720.dp) else Modifier).fillMaxWidth().height(56.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Row(Modifier.align(Alignment.CenterHorizontally).then(if (step < 2) Modifier.widthIn(max = CashImportFormMaxWidth) else Modifier).fillMaxWidth().height(56.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (state.phase == ImportTaskPhase.REVIEW) TextButton(onClick = { mappingStep = true; task.showPreparation() }, enabled = !busy && state.canEdit,
                     modifier = Modifier.testTag("cash.import.back-accounts")) {
@@ -550,7 +550,7 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
         }
           }
         }
-        if (accountForm == null && !processingOpen) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing)
+        if (accountForm == null) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(bottom = 64.dp).testTag("cash.import.file-notice"))
        }
       }
@@ -562,15 +562,6 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
             usePlatformDefaultWidth = false, dismissOnBackPress = !isWebPlatform, dismissOnClickOutside = false,
         )) { importContent() }
     }
-    if (processingOpen && state.plan != null) CashImportProcessingPanel(
-        state, sizeClass, snackbar,
-        onMore = { task.loadProcessing(append = true) },
-        onRetry = { task.loadProcessing() },
-        onClose = {
-            if (task.state.value.busy) showBusyNotice()
-            else processingOpen = false
-        },
-    )
     val item = selectedItem
     if (item != null && state.plan != null) CashImportPreviewPanel(item, state.details[item.itemId], state.plan!!.planId, state.busy,
         sizeClass, currentAccounts, categories, options, state.errorCode, canRetry = !busy && canWrite,
@@ -660,7 +651,13 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
 }
 
 @Composable
-private fun CashImportWaiting(state: ImportTaskUiState, canCancel: Boolean, focus: FocusRequester, onCancel: () -> Unit) {
+private fun CashImportWaiting(
+    state: ImportTaskUiState,
+    canCancel: Boolean,
+    focus: FocusRequester,
+    modifier: Modifier = Modifier,
+    onCancel: () -> Unit,
+) {
     val stage = when {
         state.requestingCancellation -> "cash_import_cancel_sending"
         state.confirmationStatus == CashImportConfirmationStatus.CANCEL_REQUESTED -> "cash_import_confirmation_cancelling"
@@ -676,7 +673,7 @@ private fun CashImportWaiting(state: ImportTaskUiState, canCancel: Boolean, focu
             ImportWorkStage.VERIFYING, null -> "cash_import_wait_verifying"
         }
     }
-    Column(Modifier.fillMaxSize().testTag("cash.import.waiting")) {
+    Column(modifier.fillMaxSize().testTag("cash.import.waiting")) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 32.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(localizedText("cash_import_confirmation_running"), style = MaterialTheme.typography.headlineMedium)
@@ -709,7 +706,7 @@ private fun CashImportTaskResult(state: ImportTaskUiState, canWrite: Boolean,
         state.submission == ImportSubmissionState.RETRY_ORIGINAL && state.errorCode != null
     Column(Modifier.fillMaxSize().testTag("cash.import.result"), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-            Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            Column(Modifier.widthIn(max = CashImportFormMaxWidth).fillMaxWidth().padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
                 val heading = when {
                     receipt == null && state.confirmationCancelled -> "cash_import_confirmation_cancelled"
                     failed -> "cash_import_error"
@@ -732,7 +729,7 @@ private fun CashImportTaskResult(state: ImportTaskUiState, canWrite: Boolean,
                 } else if (receipt != null) {
                     Text(localizedText(if (receipt.status == "no_changes") "cash_import_no_changes" else "cash_import_processing",
                         importTaskProcessedRows(receipt).toString()), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    CashImportResultCounts(receipt.summary)
+                    CashImportResultCounts(receipt)
                     receipt.pendingItemCount?.takeIf { it > 0 }?.let { Text(localizedText("cash_pending_count", it.toString())) }
                 } else {
                     state.errorCode?.let { Text(cashImportTaskErrorText(it), color = MaterialTheme.colorScheme.error) }
@@ -791,43 +788,89 @@ private fun CashImportTaskResult(state: ImportTaskUiState, canWrite: Boolean,
 }
 
 @Composable
-private fun CashImportResultCounts(summary: Map<String, Long>) {
-    val primary = listOf(
-        "created_posted" to "cash_import_result_created",
-        "updated_posted" to "cash_import_result_updated",
-        "duplicate" to "cash_import_result_duplicate",
+private fun CashImportResultCounts(receipt: ImportReceipt) {
+    val summary = receipt.summary
+    val savedDrafts = summary["saved_draft"] ?: 0L
+    val createdDrafts = if (savedDrafts == 0L) 0L else receipt.createdDraftCount
+    val updatedDrafts = createdDrafts?.let { savedDrafts - it }
+    val finalizedDrafts = summary["finalized_draft"] ?: 0L
+    val duplicates = summary["duplicate"] ?: 0L
+    val skipped = summary["skipped"] ?: 0L
+
+    val metrics = listOf(
+        Triple("created_posted", "cash_import_result_created", createdDrafts?.plus(summary["created_posted"] ?: 0L)),
+        Triple("updated_posted", "cash_import_result_updated", updatedDrafts?.plus((summary["updated_posted"] ?: 0L) + finalizedDrafts)),
+        Triple("skipped", "cash_import_result_skipped_total", duplicates + skipped),
     )
     HorizontalDivider()
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        primary.forEach { (field, label) ->
+        metrics.forEach { (field, label, count) ->
             Column(
                 Modifier.weight(1f).testTag("cash.import.result.metric.$field"),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                val count = summary[field] ?: 0L
-                Text(if (count == 0L) "-" else count.toString(), style = MaterialTheme.typography.headlineMedium)
+                val display = when (count) {
+                    null -> localizedText("cash_import_result_count_unavailable")
+                    0L -> "-"
+                    else -> count.toString()
+                }
+                Text(display, style = MaterialTheme.typography.headlineMedium)
                 Text(localizedText(label), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
     HorizontalDivider()
 
-    val other = listOf(
-        Triple("saved_draft", "cash_import_result_drafts", "cash_import_result_drafts_detail"),
-        Triple("finalized_draft", "cash_import_result_finalized", "cash_import_result_finalized_detail"),
-        Triple("skipped", "cash_import_result_skipped", "cash_import_result_skipped_detail"),
-    ).filter { (field) -> (summary[field] ?: 0L) > 0 }
-    if (other.isNotEmpty()) {
+    val notices = listOf(
+        CashImportCountNotice("created_draft", "cash_import_result_created", "cash_import_result_drafts", "cash_import_result_drafts_detail", createdDrafts ?: 0L),
+        CashImportCountNotice("updated_draft", "cash_import_result_updated", "cash_import_result_updated_drafts", "cash_import_result_drafts_detail", updatedDrafts ?: 0L),
+        CashImportCountNotice("finalized_draft", "cash_import_result_updated", "cash_import_result_finalized", "cash_import_result_finalized_detail", finalizedDrafts),
+        CashImportCountNotice("duplicate", "cash_import_result_skipped_total", "cash_import_result_duplicate", "cash_import_result_duplicate_detail", duplicates),
+        CashImportCountNotice("skipped", "cash_import_result_skipped_total", "cash_import_result_skipped", null, skipped),
+    ).filter { it.count > 0 }
+    if (createdDrafts == null) Text(localizedText("cash_import_result_draft_breakdown_unavailable", savedDrafts.toString()))
+    if (notices.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            other.forEach { (field, label, detail) ->
+            for (notice in notices) {
                 CashRecordStatusBanner(
-                    title = localizedText(label),
-                    message = localizedText(detail, summary.getValue(field).toString()),
-                    modifier = Modifier.testTag("cash.import.result.notice.$field"),
+                    title = localizedText("cash_import_result_notice_title", localizedText(notice.metric), localizedText(notice.label)),
+                    message = notice.detail?.let { localizedText(it, notice.count.toString()) }
+                        ?: cashImportSkippedDetails(notice.count, receipt.skippedByReason),
+                    modifier = Modifier.testTag("cash.import.result.notice.${notice.field}"),
                 )
             }
         }
     }
+}
+
+private data class CashImportCountNotice(val field: String, val metric: String, val label: String,
+    val detail: String?, val count: Long)
+
+@Composable
+private fun cashImportSkippedDetails(count: Long, reasons: Map<String, Long>): String {
+    val groups = reasons.entries.groupingBy { entry ->
+        when (entry.key) {
+            "row_not_selected" -> "cash_import_skip_unselected"
+            "unpaid_closed" -> "cash_import_skip_unpaid"
+            "failed_repay" -> "cash_import_skip_failed_repayment"
+            "account_opening" -> "cash_import_skip_account_opening"
+            "row_unreadable", "funding_unreadable" -> "cash_import_skip_unreadable"
+            "fixed_field_conflict" -> "cash_import_skip_existing_conflict"
+            "source_identity_conflict", "source_document_conflict", "batch_identity_conflict" -> "cash_import_skip_source_conflict"
+            "relation_endpoint_incompatible" -> "cash_import_skip_relation_conflict"
+            "category_unavailable" -> "cash_import_skip_category_unavailable"
+            "field_not_editable", "invalid_field", "invalid_record_type", "batch_choice_conflict" -> "cash_import_skip_invalid_fields"
+            "account_missing", "account_unavailable", "account_changed", "account_currency_missing" -> "cash_import_skip_account_invalid"
+            else -> "cash_import_skip_other"
+        }
+    }.fold(0L) { sum, entry -> sum + entry.value }
+    return buildList {
+        for ((reason, amount) in groups.entries.sortedWith(compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key })) {
+            add(localizedText("cash_import_skip_reason_line", localizedText(reason), amount.toString()))
+        }
+        val missing = count - groups.values.sum()
+        if (missing > 0) add(localizedText("cash_import_result_skipped_detail", missing.toString()))
+    }.joinToString("\n")
 }
 
 @Composable

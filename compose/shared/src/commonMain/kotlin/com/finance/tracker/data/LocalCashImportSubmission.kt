@@ -120,7 +120,12 @@ internal class LocalCashImportSubmission private constructor(
 internal expect suspend fun readStoredCashImportSubmission(body: String): LocalCashImportSubmission
 
 /** A confirmed write stays successful when its local recovery work fails; retain the original cause. */
-internal data class LocalCashImportSubmissionResult(val receipt: CashMutationReceiptDto, val recoveryFailure: Throwable? = null)
+internal data class LocalCashImportSubmissionResult(
+    val receipt: CashMutationReceiptDto,
+    val recoveryFailure: Throwable? = null,
+    val skippedByReason: Map<String, Long> = emptyMap(),
+    val createdDraftCount: Long? = null,
+)
 
 /** Both the authoritative rejection and the local failure remain available without relying on suppressed exceptions. */
 internal class LocalCashImportRejectionStorageFailure(val rejection: ApiFailure, cause: Throwable) :

@@ -30,7 +30,6 @@ internal fun CashImportReviewList(
     listState: LazyListState,
     onFilter: (String) -> Unit,
     onOpen: (ImportProjectedItem) -> Unit,
-    onProcessing: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val pendingCount = state.plan?.itemCounts?.get("pending") ?: 0L
@@ -222,13 +221,6 @@ internal fun CashImportReviewList(
                 }
             }
 
-        }
-        if (onProcessing != null) {
-            TextButton(
-                onClick = onProcessing,
-                enabled = state.canEdit,
-                modifier = Modifier.testTag("cash.import.processing"),
-            ) { Text(localizedText("cash_import_processing_details")) }
         }
     }
 }
