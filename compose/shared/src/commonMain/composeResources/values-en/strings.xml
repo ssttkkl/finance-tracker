@@ -1057,6 +1057,7 @@
     <string name="assistant_tool_skill">Read skill</string>
     <string name="assistant_tool_script">Run script</string>
     <string name="assistant_tool_send_file">Send file</string>
+    <string name="assistant_tool_historical_result">Review earlier result</string>
     <string name="assistant_attachment_export_failed">Could not export this file</string>
     <string name="assistant_attachment_save_named">Save %1$s</string>
     <string name="assistant_attachment_expiry">Expires %1$s</string>

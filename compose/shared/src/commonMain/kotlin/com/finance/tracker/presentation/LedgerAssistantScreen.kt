@@ -742,6 +742,7 @@ private fun assistantToolLabel(tool: String) = localizedText(when (tool) {
     "get_transaction" -> "assistant_tool_detail"
     "create_transaction" -> "assistant_tool_create"
     "read_skill" -> "assistant_tool_skill"
+    com.finance.tracker.business.contracts.LEDGER_ASSISTANT_HISTORY_TOOL -> "assistant_tool_historical_result"
     "run_script" -> "assistant_tool_script"
     "send_file" -> "assistant_tool_send_file"
     else -> "assistant_tool_unknown"

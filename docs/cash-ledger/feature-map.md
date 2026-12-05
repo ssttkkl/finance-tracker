@@ -176,4 +176,4 @@ Compose Wasm 在后台从当前账本缓存生成流水列表、筛选和月度�
 
 Web、Android 和 iOS 共用该页面及缓存逻辑。推理需要服务端配置模型，本机预览可连接合成模型或已配置的 DeepSeek。当前变更的实测范围和未完成验收见 [助手验收记录](../../openspec/changes/archive/2026-12-02-add-client-ledger-assistant/tasks.md)。
 
-对话在推理预算内保留较早的工具调用及结果，供助手继续查账。技能目录会随推理请求提供，所需说明可以再次读取。
+对话在推理预算内保留较早的工具调用及结果，供助手继续查账。长对话会自动压缩早期上下文，当前设备对话保留原始消息与结果，助手可按需查阅。技能目录会随推理请求提供，已压缩的技能说明可重新读取。 [上下文验收记录](../../openspec/changes/archive/2026-12-06-preserve-ledger-assistant-context/tasks.md)。

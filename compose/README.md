@@ -133,12 +133,17 @@ The Kotlin backend and the pure business modules (`business-contracts`, `busines
 | `FT_ASSISTANT_COMPLETIONS_URL` | 支持工具调用的 HTTPS Chat Completions 完整地址 |
 | `FT_ASSISTANT_MODEL` | 该地址所用的模型名称 |
 | `FT_ASSISTANT_API_KEY` | 由服务端保管的供应商凭据 |
+| `FT_ASSISTANT_CONTEXT_WINDOW_TOKENS` | 可选。所配模型实际支持的上下文容量，至少 8192。设置后须同时设置回复上限 |
+| `FT_ASSISTANT_MAX_OUTPUT_TOKENS` | 可选。正常回复的模型输出上限；不设置时使用供应商默认值 |
+| `FT_ASSISTANT_CONTEXT_HEADROOM_TOKENS` | 可选。配置上下文容量时使用的额外余量，默认 65536；小容量模型应配置较小的值 |
 
 `POST /api/v1/ledger-assistant/inference` 使用当前登录会话和工作区，允许仅查看成员查询。它只代理推理，普通记账仍通过原命令及收据接口。服务端日志记录请求路径、状态和耗时。客户端保留设备上的对话，供应商是否留存请求由所选服务和配置决定。
 
 客户端协商 `assistant-skills-v2` 后可发现英文 `ft-api` 手册和账本分析与导出技能。`read_skill` 返回当前技能的资源清单，`run_script` 接受原内联源码，或通过 `skill_id` 和 `resource` 执行已登记脚本。v1 客户端仍使用原导出工具格式，旧消息数组仍使用原工具目录。所有脚本借用现有设备端只读账本接口。报告支持 CSV、Markdown 和纯文本，发出的附件正文随本机对话固定保存 30 天，卡片可直接保存，过期后保留消息及文件名。完整文件、逐行读取和工具详情留在本机，显式返回的有界脚本结果可进入下一次模型请求。Web 构建的 QuickJS Worker 和 Wasm 由锁定的 npm 依赖生成，并在首次运行脚本时加载。
 
 v2 请求可提供应用语言和设备 IANA 时区。服务端从可信当前时间计算当地日期，并在当前回合的工具续跑中沿用。默认使用进程内随机签名密钥。多实例或需要跨重启保持既有回合日期时，在各实例设置同一个独立的高熵 `FT_ASSISTANT_ROUND_SIGNING_KEY`（32 至 256 字符）。密钥变更后，旧凭据无法验证时客户端会清除它，并等待用户手动继续。先部署支持 v2 的服务端，再更新客户端。
+
+支持会话压缩的客户端先用同一工作区请求 `GET /api/v1/ledger-assistant/inference` 获取预算，再在模型调用前检查历史。未配置模型容量时仍执行 HTTP 字节预算。压力触发后先缩短过大的工具结果，再摘要较旧的已闭合历史。原始消息和结果保存在本机，模型可以在当前会话逐页查阅原结果。明确超长且未收到正文或工具片段时，该模型调用最多自动重试一次。摘要请求没有可执行工具，服务器也不保存摘要或对话正文。
 
 ## 账本 CLI
 

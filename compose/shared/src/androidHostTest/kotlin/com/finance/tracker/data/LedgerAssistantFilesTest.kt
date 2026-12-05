@@ -5,6 +5,7 @@ import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlPreparedStatement
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
@@ -15,6 +16,39 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LedgerAssistantFilesTest {
+    @Test
+    fun projectionCanReopenAnExistingLocalDatabaseWithoutChangingLegacyConversationJson() = runTest {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            driver.execute(null, """
+                CREATE TABLE local_ledger_assistant_conversations (
+                    id TEXT PRIMARY KEY NOT NULL, updated_at TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL
+                )
+            """.trimIndent(), 0).await()
+            val initial = LedgerAssistantConversation("legacy", "2026-11-28T00:00:00Z")
+            driver.execute(null, "INSERT INTO local_ledger_assistant_conversations VALUES (?, ?, 0, ?)", 3) {
+                bindString(0, initial.id)
+                bindString(1, initial.updatedAt)
+                bindString(2, Json.encodeToString(initial))
+            }.await()
+            val store = SqlLedgerAssistantConversations.open(driver)
+            assertEquals(initial, store.list().single())
+            val next = initial.copy(revision = 1, contextProjection = LedgerAssistantContextProjection(2, "Earlier conversation"))
+            assertTrue(store.swap(initial, next))
+            val reopened = SqlLedgerAssistantConversations.open(driver)
+            assertEquals(next, reopened.list().single())
+            val legacyJson = driver.executeQuery(null, "SELECT data FROM local_ledger_assistant_conversations", { cursor ->
+                check(cursor.next().value)
+                QueryResult.Value(checkNotNull(cursor.getString(0)))
+            }, 0).await()
+            assertFalse("contextProjection" in legacyJson)
+            val editedByLegacy = next.copy(revision = 2, titleOverride = "Old app edited")
+            driver.execute(null, "UPDATE local_ledger_assistant_conversations SET revision = 2, data = ?", 1) {
+                bindString(0, Json.encodeToString(editedByLegacy))
+            }.await()
+            assertEquals(editedByLegacy.copy(contextProjection = null), reopened.list().single())
+        }
+    }
+
     @Test
     fun fileChangesAndReceiptsAreAtomicAndConversationScoped() = runTest {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->

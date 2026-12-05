@@ -1057,6 +1057,7 @@
     <string name="assistant_tool_skill">读取技能</string>
     <string name="assistant_tool_script">运行脚本</string>
     <string name="assistant_tool_send_file">发送文件</string>
+    <string name="assistant_tool_historical_result">查阅先前结果</string>
     <string name="assistant_attachment_export_failed">无法导出此文件</string>
     <string name="assistant_attachment_save_named">保存 %1$s</string>
     <string name="assistant_attachment_expiry">到期日期 %1$s</string>

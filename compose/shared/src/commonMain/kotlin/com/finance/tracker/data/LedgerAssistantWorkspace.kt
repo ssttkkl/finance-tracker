@@ -320,6 +320,9 @@ internal class LedgerAssistantWorkspace(
         var saved = initial
         val inputIndex = initial.messages.indexOfLast { it.delivery != null }
         val originalInput = initial.messages.getOrNull(inputIndex)
+        val conversationContext = LedgerAssistantContext(
+            initial.id, initial.contextProjection ?: LedgerAssistantContextProjection(),
+        )
         var replyStartedAt = originalInput?.replyStartedAt
         var device = originalInput?.assistantContext ?: currentLedgerAssistantDeviceContext().copy(
             roundId = originalInput?.delivery?.messageId,
@@ -353,6 +356,7 @@ internal class LedgerAssistantWorkspace(
                 val executor = LedgerAssistantPromptExecutor(
                     api, checkNotNull(api.boundCredentials), api.requireCurrentRequest, skillsAvailable = skills != null,
                     context = { device },
+                    conversationContext = conversationContext,
                     onRoundToken = { token ->
                         if (device.roundToken != token) {
                             device = device.copy(roundToken = token)
@@ -402,13 +406,16 @@ internal class LedgerAssistantWorkspace(
                         attachments.putAll(sent)
                         saved = next.also(onUpdate)
                     },
+                    readHistoricalResult = conversationContext::readResult,
                     readTool = { name, fields -> readAssistantTool(name, fields, device.timeZoneId) },
                 )
             }
             markReplyVisible(round.messages.any { !it.reply.isNullOrBlank() })
             update(saved) {
                 val completed = copy(messages = initial.messages + withAttachmentDeadlines(round.messages),
-                    checkpoint = round.checkpoint, draft = round.draft, incompleteReply = null).withRoundProgress()
+                    checkpoint = round.checkpoint, draft = round.draft, incompleteReply = null,
+                    contextProjection = conversationContext.projection.takeUnless { it == LedgerAssistantContextProjection() },
+                ).withRoundProgress()
                 if (delivery == null) completed else completed.replaceDelivery(checkNotNull(delivery.delivered(delivery.attempt)))
             }
         } catch (failure: ApiFailure) {

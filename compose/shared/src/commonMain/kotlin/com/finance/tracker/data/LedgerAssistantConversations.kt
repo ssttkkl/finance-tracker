@@ -6,6 +6,8 @@ import app.cash.sqldelight.db.SqlDriver
 import com.finance.tracker.client.ClientPendingCommand
 import com.finance.tracker.client.LedgerAssistantDelivery
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -21,6 +23,7 @@ internal data class LedgerAssistantConversation(
     val incompleteReply: String? = null,
     val titleOverride: String? = null,
     val pinned: Boolean = false,
+    @Transient val contextProjection: LedgerAssistantContextProjection? = null,
 ) {
     val originalTitle: String? get() = messages.firstNotNullOfOrNull { it.delivery?.input }?.trim()
     val historyTitle: String? get() = titleOverride ?: originalTitle
@@ -31,6 +34,9 @@ internal data class LedgerAssistantConversation(
 
 internal fun sentAssistantConversationFiles(messages: List<LedgerAssistantMessage>): List<LedgerAssistantFile> =
     messages.asReversed().mapNotNull { it.attachment?.takeIf(LedgerAssistantFile::attached) }
+
+@Serializable
+private data class StoredAssistantContext(val revision: Long, val projection: LedgerAssistantContextProjection)
 
 @Serializable
 internal data class LedgerAssistantMessage(
@@ -88,10 +94,14 @@ internal class SqlLedgerAssistantConversations private constructor(
 ) : LedgerAssistantConversations, SuspendingTransacterImpl(driver) {
     override suspend fun list(): List<LedgerAssistantConversation> = driver.executeQuery(
         null,
-        "SELECT data FROM local_ledger_assistant_conversations ORDER BY updated_at DESC, id DESC",
+        "SELECT data, context_projection FROM local_ledger_assistant_conversations ORDER BY updated_at DESC, id DESC",
         { cursor ->
             QueryResult.Value(buildList {
-                while (cursor.next().value) add(Json.decodeFromString<LedgerAssistantConversation>(checkNotNull(cursor.getString(0))))
+                while (cursor.next().value) {
+                    val conversation = Json.decodeFromString<LedgerAssistantConversation>(checkNotNull(cursor.getString(0)))
+                    val context = cursor.getString(1)?.let { Json.decodeFromString<StoredAssistantContext>(it) }
+                    add(conversation.copy(contextProjection = context?.takeIf { it.revision == conversation.revision }?.projection))
+                }
             })
         },
         0,
@@ -99,40 +109,43 @@ internal class SqlLedgerAssistantConversations private constructor(
 
     override suspend fun swap(previous: LedgerAssistantConversation?, next: LedgerAssistantConversation): Boolean {
         val text = Json.encodeToString(next)
+        val context = next.contextProjection?.let { Json.encodeToString(StoredAssistantContext(next.revision, it)) }
         if (previous == null) {
             check(next.revision == 0L)
             driver.execute(null, """
-                INSERT OR IGNORE INTO local_ledger_assistant_conversations (id, updated_at, revision, data)
-                VALUES (?, ?, ?, ?)
-            """.trimIndent(), 4) {
+                INSERT OR IGNORE INTO local_ledger_assistant_conversations (id, updated_at, revision, data, context_projection)
+                VALUES (?, ?, ?, ?, ?)
+            """.trimIndent(), 5) {
                 bindString(0, next.id)
                 bindString(1, next.updatedAt)
                 bindLong(2, next.revision)
                 bindString(3, text)
+                bindString(4, context)
             }.await()
-            return readText(next.id) == text
+            return readRow(next.id) == (text to context)
         }
         check(previous.id == next.id && previous.revision < Long.MAX_VALUE && next.revision == previous.revision + 1)
         driver.execute(null, """
-            UPDATE local_ledger_assistant_conversations SET updated_at = ?, revision = ?, data = ?
+            UPDATE local_ledger_assistant_conversations SET updated_at = ?, revision = ?, data = ?, context_projection = ?
             WHERE id = ? AND revision = ?
-        """.trimIndent(), 5) {
+        """.trimIndent(), 6) {
             bindString(0, next.updatedAt)
             bindLong(1, next.revision)
             bindString(2, text)
-            bindString(3, next.id)
-            bindLong(4, previous.revision)
+            bindString(3, context)
+            bindString(4, next.id)
+            bindLong(5, previous.revision)
         }.await()
-        return readText(next.id) == text
+        return readRow(next.id) == (text to context)
     }
 
     override suspend fun delete(previous: LedgerAssistantConversation): Boolean = transactionWithResult {
-        if (!hasRevision(previous)) return@transactionWithResult readText(previous.id) == null
+        if (!hasRevision(previous)) return@transactionWithResult readRow(previous.id) == null
         driver.execute(null, "DELETE FROM local_ledger_assistant_conversations WHERE id = ? AND revision = ?", 2) {
             bindString(0, previous.id)
             bindLong(1, previous.revision)
         }.await()
-        if (readText(previous.id) != null) rollback(false)
+        if (readRow(previous.id) != null) rollback(false)
         driver.execute(null, "DELETE FROM local_ledger_assistant_files WHERE conversation_id = ?", 1) {
             bindString(0, previous.id)
         }.await()
@@ -273,10 +286,10 @@ internal class SqlLedgerAssistantConversations private constructor(
         bindLong(1, item.revision)
     }.await()
 
-    private suspend fun readText(id: String): String? = driver.executeQuery(
+    private suspend fun readRow(id: String): Pair<String, String?>? = driver.executeQuery(
         null,
-        "SELECT data FROM local_ledger_assistant_conversations WHERE id = ?",
-        { cursor -> QueryResult.Value(if (cursor.next().value) cursor.getString(0) else null) },
+        "SELECT data, context_projection FROM local_ledger_assistant_conversations WHERE id = ?",
+        { cursor -> QueryResult.Value(if (cursor.next().value) checkNotNull(cursor.getString(0)) to cursor.getString(1) else null) },
         1,
     ) { bindString(0, id) }.await()
 
@@ -290,9 +303,17 @@ internal class SqlLedgerAssistantConversations private constructor(
                     id TEXT PRIMARY KEY NOT NULL,
                     updated_at TEXT NOT NULL,
                     revision INTEGER NOT NULL,
-                    data TEXT NOT NULL
+                    data TEXT NOT NULL,
+                    context_projection TEXT
                 )
             """.trimIndent(), 0).await()
+            if (!hasContextProjection(driver)) {
+                try {
+                    driver.execute(null, "ALTER TABLE local_ledger_assistant_conversations ADD COLUMN context_projection TEXT", 0).await()
+                } catch (failure: Exception) {
+                    if (failure is CancellationException || !hasContextProjection(driver)) throw failure
+                }
+            }
             driver.execute(null, """
                 CREATE TABLE IF NOT EXISTS local_ledger_assistant_files (
                     conversation_id TEXT NOT NULL, id TEXT NOT NULL, path TEXT NOT NULL,
@@ -327,6 +348,15 @@ internal class SqlLedgerAssistantConversations private constructor(
             """.trimIndent(), 0).await()
             return SqlLedgerAssistantConversations(driver, readLedgerVersion)
         }
+
+        private suspend fun hasContextProjection(driver: SqlDriver): Boolean = driver.executeQuery(
+            null, "PRAGMA table_info(local_ledger_assistant_conversations)",
+            { cursor ->
+                var found = false
+                while (cursor.next().value) if (cursor.getString(1) == "context_projection") found = true
+                QueryResult.Value(found)
+            }, 0,
+        ).await()
     }
 }
 
