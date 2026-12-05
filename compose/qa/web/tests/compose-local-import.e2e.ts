@@ -351,13 +351,18 @@ async function holdImportTable(table: "cash_transactions" | "cash_import_confirm
   }
 }
 
-for (const scenario of ["normal", "conflict", "completion", "size-refusal", "cancel-confirmation", "commit-during-dialog", "archive-worker", "snapshot-worker"]) {
+for (const scenario of ["normal", "conflict", "completion", "size-refusal", "cancel-confirmation", "commit-during-dialog", "result-mixed", "result-duplicate", "archive-worker", "snapshot-worker"]) {
 const recheckAfterConflict = scenario === "conflict";
 const unchangedAfterConflict = scenario === "rebase" || scenario === "rebase-worker";
 const interruptCompletion = scenario === "completion";
 const interruptArchive = scenario === "archive-worker";
 const interruptSnapshot = scenario === "snapshot-worker";
-test(scenario === "commit-during-dialog" ? "打开取消弹窗时已入账会自动显示导入结果" : scenario === "cancel-confirmation" ? "异步现金导入确认取消后可重开查看结果" : scenario === "size-refusal" ? "确认明确超限后回到原批次调整文件" : `新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突后重新核对" : unchangedAfterConflict ? (scenario === "rebase-worker" ? "，重算 Worker 崩溃后继续保存" : "，无关账本变更后后台重算") : interruptCompletion ? "，已保存后恢复结果整理" : interruptArchive ? "，归档 Worker 崩溃后恢复结果" : interruptSnapshot ? "，快照 Worker 崩溃后重新打开继续整理" : scenario === "pack-fence" ? "，封装写集时会话代次变化停止写入" : ""}，联网保存原写集并离线冷启动账本与结果`, async ({ baseURL }, info) => {
+const resultFixture = scenario === "result-mixed"
+  ? { created_posted: 18, updated_posted: 0, duplicate: 42, saved_draft: 2, finalized_draft: 1, skipped: 3 }
+  : scenario === "result-duplicate"
+    ? { created_posted: 0, updated_posted: 0, duplicate: 1170, saved_draft: 0, finalized_draft: 0, skipped: 0 }
+    : null;
+test(scenario === "result-mixed" ? "导入结果显示非零提示卡" : scenario === "result-duplicate" ? "纯重复导入结果显示数量和短横线" : scenario === "commit-during-dialog" ? "打开取消弹窗时已入账会自动显示导入结果" : scenario === "cancel-confirmation" ? "异步现金导入确认取消后可重开查看结果" : scenario === "size-refusal" ? "确认明确超限后回到原批次调整文件" : `新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突后重新核对" : unchangedAfterConflict ? (scenario === "rebase-worker" ? "，重算 Worker 崩溃后继续保存" : "，无关账本变更后后台重算") : interruptCompletion ? "，已保存后恢复结果整理" : interruptArchive ? "，归档 Worker 崩溃后恢复结果" : interruptSnapshot ? "，快照 Worker 崩溃后重新打开继续整理" : scenario === "pack-fence" ? "，封装写集时会话代次变化停止写入" : ""}，联网保存原写集并离线冷启动账本与结果`, async ({ baseURL }, info) => {
   test.skip(!!process.env.CI, "Canvas import account-picker timing differs on CI runners; covered by local runs and shared import tests");
   test.setTimeout(180_000);
   if (!baseURL) throw new Error("A real Kotlin backend preview is required");
@@ -752,7 +757,7 @@ test(scenario === "commit-during-dialog" ? "打开取消弹窗时已入账会自
     expect(writeKeys).toEqual([]);
     return;
   }
-  if (scenario === "cancel-confirmation" || scenario === "commit-during-dialog") {
+  if (scenario === "cancel-confirmation" || scenario === "commit-during-dialog" || resultFixture) {
     const transactions = await holdImportTable("cash_transactions");
     try {
       const running = page.waitForResponse(async (response) => new URL(response.url()).pathname === "/api/v1/cash-import/write-set/status"
@@ -762,7 +767,7 @@ test(scenario === "commit-during-dialog" ? "打开取消弹窗时已入账会自
       const cancel = page.locator('[id="cash.import.cancel-confirmation"]:visible').last();
       await expect(cancel).toBeEnabled();
       const close = page.locator('[id="cash.import.close"]:visible').last();
-      if (scenario === "commit-during-dialog") {
+      if (scenario === "commit-during-dialog" || resultFixture) {
         await page.emulateMedia({ colorScheme: "dark" });
         await page.setViewportSize({ width: 390, height: 844 });
         await stableComposeBounds(page, cancel);
@@ -775,13 +780,41 @@ test(scenario === "commit-during-dialog" ? "打开取消弹窗时已入账会自
       const keepImporting = page.getByRole("button", { name: "继续导入", exact: true }).last();
       await expect(keepImporting).toBeVisible();
       await page.screenshot({ path: info.outputPath("cash-import-cancel-dialog.png") });
-      if (scenario === "commit-during-dialog") {
+      if (scenario === "commit-during-dialog" || resultFixture) {
         const cancellations: string[] = [];
         page.on("request", request => {
           if (new URL(request.url()).pathname.endsWith("/write-set/cancel")) cancellations.push(request.method());
         });
+        if (resultFixture) {
+          // Present representative aggregate counts on a synthetic QA ledger.
+          await page.route(url => url.pathname.endsWith("/write-set/receipt/pages"), async route => {
+            const response = await route.fetch();
+            if (!response.ok()) return route.fulfill({ response });
+            const body = await response.json();
+            const head = body.chunk?.items?.[0]?.receipt;
+            if (head) {
+              Object.assign(head.summary, resultFixture);
+              if (scenario === "result-duplicate") head.status = "no_changes";
+            }
+            return route.fulfill({ response, json: body });
+          });
+        }
         await transactions.release();
         await expect(page.getByText("导入结果", { exact: true }).last()).toBeVisible({ timeout: 30_000 });
+        const result = page.locator('[id="cash.import.result"]:visible').last();
+        const counts = resultFixture ?? { created_posted: 1, updated_posted: 0, duplicate: 0 };
+        for (const [field, count] of Object.entries(counts)) {
+          if (["created_posted", "updated_posted", "duplicate"].includes(field)) {
+            const metric = result.locator(`[id="cash.import.result.metric.${field}"]`);
+            await expect(metric).toContainText(count === 0 ? "-" : String(count));
+          } else {
+            const notice = result.locator(`[id="cash.import.result.notice.${field}"]`);
+            if (count === 0) await expect(notice).toHaveCount(0);
+            else await expect(notice).toContainText(String(count));
+          }
+        }
+        await expect(result.locator('[id^="cash.import.result.notice."]')).toHaveCount(scenario === "result-mixed" ? 3 : 0);
+        await page.screenshot({ path: info.outputPath("cash-import-result-compact.png") });
         await expect(keepImporting).toHaveCount(0);
         await expect(page.locator('[id="cash.import.cancel-confirmation"]:visible')).toHaveCount(0);
         expect(cancellations).toEqual([]);

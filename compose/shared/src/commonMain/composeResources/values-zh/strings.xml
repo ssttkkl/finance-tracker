@@ -834,6 +834,9 @@
     <string name="cash_import_result_finalized">补全并保存草稿</string>
     <string name="cash_import_result_duplicate">已存在，未重复导入</string>
     <string name="cash_import_result_skipped">未导入的账单记录</string>
+    <string name="cash_import_result_drafts_detail">共 %1$s 笔，可在账本中补充信息。</string>
+    <string name="cash_import_result_finalized_detail">共 %1$s 笔，已保存到收支账本。</string>
+    <string name="cash_import_result_skipped_detail">共 %1$s 条。</string>
     <string name="cash_import_expected_items">预计收支</string>
     <string name="cash_import_draft">草稿</string>
     <string name="cash_draft_needs_details">草稿待补充</string>

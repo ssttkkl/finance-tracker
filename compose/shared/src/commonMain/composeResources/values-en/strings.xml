@@ -834,6 +834,9 @@
     <string name="cash_import_result_finalized">Finalized drafts</string>
     <string name="cash_import_result_duplicate">Duplicate source records</string>
     <string name="cash_import_result_skipped">Skipped source records</string>
+    <string name="cash_import_result_drafts_detail">Draft count: %1$s. Add details in the ledger.</string>
+    <string name="cash_import_result_finalized_detail">Finalized count: %1$s.</string>
+    <string name="cash_import_result_skipped_detail">Skipped count: %1$s.</string>
     <string name="cash_import_expected_items">Expected items</string>
     <string name="cash_import_draft">Drafts</string>
     <string name="cash_draft_needs_details">Draft needs details</string>

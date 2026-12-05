@@ -384,7 +384,7 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
             restoreFocus = cancelButtonFocus
             requestExit(onBack)
         })
-        else if (result) key(state.receipt?.receiptId, state.submission) { CashImportTaskResult(state, sizeClass, canWrite,
+        else if (result) key(state.receipt?.receiptId, state.submission) { CashImportTaskResult(state, canWrite,
             onContinue = { task.continueSubmission { canContinueWrite } },
             onReturn = { requestExit(onBack) },
             onReviewPending = { importTransactionIds -> requestExit { onReviewPending(importTransactionIds) } }, enabled = !busy) }
@@ -700,7 +700,7 @@ private fun CashImportWaiting(state: ImportTaskUiState, canCancel: Boolean, focu
 }
 
 @Composable
-private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSizeClass, canWrite: Boolean,
+private fun CashImportTaskResult(state: ImportTaskUiState, canWrite: Boolean,
     onContinue: () -> Unit, onReturn: () -> Unit,
     onReviewPending: (List<String>?) -> Unit, enabled: Boolean) {
     val connection = LocalSessionConnection.current
@@ -732,19 +732,7 @@ private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSize
                 } else if (receipt != null) {
                     Text(localizedText(if (receipt.status == "no_changes") "cash_import_no_changes" else "cash_import_processing",
                         importTaskProcessedRows(receipt).toString()), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    HorizontalDivider()
-                    val metrics = listOf("created_posted" to "cash_import_result_created", "updated_posted" to "cash_import_result_updated",
-                        "saved_draft" to "cash_import_result_drafts", "finalized_draft" to "cash_import_result_finalized",
-                        "duplicate" to "cash_import_result_duplicate", "skipped" to "cash_import_result_skipped")
-                    metrics.chunked(if (sizeClass == WindowSizeClass.COMPACT) 2 else 3).forEach { row ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            row.forEach { (field, label) -> Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text((receipt.summary[field] ?: 0L).toString(), style = MaterialTheme.typography.headlineMedium)
-                                Text(localizedText(label), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            } }
-                        }
-                    }
-                    HorizontalDivider()
+                    CashImportResultCounts(receipt.summary)
                     receipt.pendingItemCount?.takeIf { it > 0 }?.let { Text(localizedText("cash_pending_count", it.toString())) }
                 } else {
                     state.errorCode?.let { Text(cashImportTaskErrorText(it), color = MaterialTheme.colorScheme.error) }
@@ -797,6 +785,46 @@ private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSize
                     Spacer(Modifier.width(ButtonDefaults.IconSpacing))
                     Text(ledgerLabel)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CashImportResultCounts(summary: Map<String, Long>) {
+    val primary = listOf(
+        "created_posted" to "cash_import_result_created",
+        "updated_posted" to "cash_import_result_updated",
+        "duplicate" to "cash_import_result_duplicate",
+    )
+    HorizontalDivider()
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        primary.forEach { (field, label) ->
+            Column(
+                Modifier.weight(1f).testTag("cash.import.result.metric.$field"),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val count = summary[field] ?: 0L
+                Text(if (count == 0L) "-" else count.toString(), style = MaterialTheme.typography.headlineMedium)
+                Text(localizedText(label), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+    HorizontalDivider()
+
+    val other = listOf(
+        Triple("saved_draft", "cash_import_result_drafts", "cash_import_result_drafts_detail"),
+        Triple("finalized_draft", "cash_import_result_finalized", "cash_import_result_finalized_detail"),
+        Triple("skipped", "cash_import_result_skipped", "cash_import_result_skipped_detail"),
+    ).filter { (field) -> (summary[field] ?: 0L) > 0 }
+    if (other.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            other.forEach { (field, label, detail) ->
+                CashRecordStatusBanner(
+                    title = localizedText(label),
+                    message = localizedText(detail, summary.getValue(field).toString()),
+                    modifier = Modifier.testTag("cash.import.result.notice.$field"),
+                )
             }
         }
     }
