@@ -5,6 +5,17 @@ import com.finance.tracker.presentation.*
 import kotlin.test.*
 
 class ImportTaskStateTest {
+    @Test fun cancellationRequiresAnActivelyObservedCancellableOperation() {
+        val operation = com.finance.tracker.business.contracts.CashImportConfirmation("batch",
+            com.finance.tracker.business.contracts.CashImportConfirmationStatus.RUNNING)
+        val state = ImportTaskUiState(recoveryBatchId = "batch", observedConfirmation = operation,
+            activeRequest = ImportTaskRequest(1, 1), busy = true, submission = ImportSubmissionState.SAVING)
+        assertTrue(state.canCancelConfirmation)
+        assertFalse(state.copy(busy = false, submission = ImportSubmissionState.UNKNOWN).canCancelConfirmation)
+        assertFalse(state.copy(requestingCancellation = true).canCancelConfirmation)
+        assertFalse(state.copy(receipt = taskWriteSetReceipt()).canCancelConfirmation)
+    }
+
     @Test fun retryableRequestsKeepTheirConfirmationActionWithoutOfferingCancellation() {
         val remote = ImportTaskUiState(frozenCommand = ImportFrozenCommand("plan", 1, "key"),
             submission = ImportSubmissionState.RETRY_ORIGINAL, errorCode = "commit_failed")

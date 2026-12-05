@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { captureBrowserDiagnostics, clickStableComposeTarget, installComposeApiFixtures, typeIntoComposeInput } from "./compose-fixtures";
+import { captureBrowserDiagnostics, clickStableComposeTarget, installComposeApiFixtures, stableComposeBounds, typeIntoComposeInput } from "./compose-fixtures";
 
 // Each persistent context belongs to a separate browser process and has its own trace.
 test.use({ trace: "off" });
@@ -351,13 +351,13 @@ async function holdImportTable(table: "cash_transactions" | "cash_import_confirm
   }
 }
 
-for (const scenario of ["normal", "conflict", "completion", "size-refusal", "cancel-confirmation", "archive-worker", "snapshot-worker"]) {
+for (const scenario of ["normal", "conflict", "completion", "size-refusal", "cancel-confirmation", "commit-during-dialog", "archive-worker", "snapshot-worker"]) {
 const recheckAfterConflict = scenario === "conflict";
 const unchangedAfterConflict = scenario === "rebase" || scenario === "rebase-worker";
 const interruptCompletion = scenario === "completion";
 const interruptArchive = scenario === "archive-worker";
 const interruptSnapshot = scenario === "snapshot-worker";
-test(scenario === "cancel-confirmation" ? "异步现金导入可停止等待并恢复已取消的结果" : scenario === "size-refusal" ? "确认明确超限后回到原批次调整文件" : `新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突后重新核对" : unchangedAfterConflict ? (scenario === "rebase-worker" ? "，重算 Worker 崩溃后继续保存" : "，无关账本变更后后台重算") : interruptCompletion ? "，已保存后恢复结果整理" : interruptArchive ? "，归档 Worker 崩溃后恢复结果" : interruptSnapshot ? "，快照 Worker 崩溃后重新打开继续整理" : scenario === "pack-fence" ? "，封装写集时会话代次变化停止写入" : ""}，联网保存原写集并离线冷启动账本与结果`, async ({ baseURL }, info) => {
+test(scenario === "commit-during-dialog" ? "打开取消弹窗时已入账会自动显示导入结果" : scenario === "cancel-confirmation" ? "异步现金导入确认取消后可重开查看结果" : scenario === "size-refusal" ? "确认明确超限后回到原批次调整文件" : `新登录后离线解析和核对 CSV${recheckAfterConflict ? "，冲突后重新核对" : unchangedAfterConflict ? (scenario === "rebase-worker" ? "，重算 Worker 崩溃后继续保存" : "，无关账本变更后后台重算") : interruptCompletion ? "，已保存后恢复结果整理" : interruptArchive ? "，归档 Worker 崩溃后恢复结果" : interruptSnapshot ? "，快照 Worker 崩溃后重新打开继续整理" : scenario === "pack-fence" ? "，封装写集时会话代次变化停止写入" : ""}，联网保存原写集并离线冷启动账本与结果`, async ({ baseURL }, info) => {
   test.skip(!!process.env.CI, "Canvas import account-picker timing differs on CI runners; covered by local runs and shared import tests");
   test.setTimeout(180_000);
   if (!baseURL) throw new Error("A real Kotlin backend preview is required");
@@ -752,7 +752,7 @@ test(scenario === "cancel-confirmation" ? "异步现金导入可停止等待并�
     expect(writeKeys).toEqual([]);
     return;
   }
-  if (scenario === "cancel-confirmation") {
+  if (scenario === "cancel-confirmation" || scenario === "commit-during-dialog") {
     const transactions = await holdImportTable("cash_transactions");
     try {
       const running = page.waitForResponse(async (response) => new URL(response.url()).pathname === "/api/v1/cash-import/write-set/status"
@@ -761,21 +761,79 @@ test(scenario === "cancel-confirmation" ? "异步现金导入可停止等待并�
       await running;
       const cancel = page.locator('[id="cash.import.cancel-confirmation"]:visible').last();
       await expect(cancel).toBeEnabled();
+      const close = page.locator('[id="cash.import.close"]:visible').last();
+      if (scenario === "commit-during-dialog") {
+        await page.emulateMedia({ colorScheme: "dark" });
+        await page.setViewportSize({ width: 390, height: 844 });
+        await stableComposeBounds(page, cancel);
+      }
+      await expect(page.getByText("正在导入", { exact: true }).last()).toBeVisible();
+      await expect(page.getByText("正在保存收支记录", { exact: true }).last()).toBeVisible();
+      await expect(page.getByText("停止等待", { exact: true })).toHaveCount(0);
+      await page.screenshot({ path: info.outputPath("cash-import-running.png") });
+      await clickStableComposeTarget(page, close);
+      const keepImporting = page.getByRole("button", { name: "继续导入", exact: true }).last();
+      await expect(keepImporting).toBeVisible();
+      await page.screenshot({ path: info.outputPath("cash-import-cancel-dialog.png") });
+      if (scenario === "commit-during-dialog") {
+        const cancellations: string[] = [];
+        page.on("request", request => {
+          if (new URL(request.url()).pathname.endsWith("/write-set/cancel")) cancellations.push(request.method());
+        });
+        await transactions.release();
+        await expect(page.getByText("导入结果", { exact: true }).last()).toBeVisible({ timeout: 30_000 });
+        await expect(keepImporting).toHaveCount(0);
+        await expect(page.locator('[id="cash.import.cancel-confirmation"]:visible')).toHaveCount(0);
+        expect(cancellations).toEqual([]);
+        expect(writeKeys).toHaveLength(1);
+        return;
+      }
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Enter");
+      await expect(keepImporting).toHaveCount(0);
+      await clickStableComposeTarget(page, close);
+      await expect(keepImporting).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(keepImporting).toHaveCount(0);
+      await expect(cancel).toBeEnabled();
+      const confirmCancel = page.locator('[id="cash.import.confirm-cancel"]:visible').last();
+      // Lose a cancel request before delivery. The next RUNNING poll must restore both controls.
+      await page.route(url => url.pathname.endsWith("/write-set/cancel"), route => route.abort("connectionreset"), { times: 1 });
+      const disconnected = page.waitForEvent("requestfailed", { predicate: request => new URL(request.url()).pathname.endsWith("/write-set/cancel"), timeout: 10_000 });
+      await clickStableComposeTarget(page, cancel);
+      await clickStableComposeTarget(page, confirmCancel);
+      await disconnected;
+      await expect(cancel).toBeEnabled();
+      await expect(close).toBeEnabled();
       const journal = await holdImportTable("cash_import_confirmations");
       try {
         const unrecorded = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/cash-import/write-set/cancel");
         await clickStableComposeTarget(page, cancel);
+        await clickStableComposeTarget(page, confirmCancel);
         expect((await unrecorded).status()).toBe(409);
         await expect(page.getByText("这次取消尚未记录，请再次取消。", { exact: true }).last()).toBeVisible();
         await expect(page.getByText("正在取消导入", { exact: true })).toHaveCount(0);
       } finally { await journal.release(); }
-      const recorded = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/cash-import/write-set/cancel");
+      // The server records this cancellation, but the browser loses its reply.
+      let recordedOperation: string | undefined;
+      await page.route(url => url.pathname.endsWith("/write-set/cancel"), async route => {
+        const response = await route.fetch();
+        const acknowledgement = await response.json();
+        if (response.ok() && acknowledgement.status === "cancel_requested") recordedOperation = acknowledgement.operation_id;
+        await route.abort("connectionreset");
+      }, { times: 1 });
+      const observed = page.waitForResponse(async response => new URL(response.url()).pathname.endsWith("/write-set/status")
+        && response.ok() && (await response.json()).status === "cancel_requested");
       await clickStableComposeTarget(page, cancel);
-      expect((await (await recorded).json()).status).toBe("cancel_requested");
+      await clickStableComposeTarget(page, confirmCancel);
+      await observed;
+      expect(recordedOperation).toBe(writeKeys[0]);
       await expect(page.getByText("正在取消导入", { exact: true }).last()).toBeVisible();
       await page.screenshot({ path: info.outputPath("cash-import-cancellation-requested.png") });
-      await clickStableComposeTarget(page, page.locator('[id="cash.import.stop-confirmation-wait"]:visible').last());
-      await expect(page.locator('[id="cash.import.dialog"]:visible')).toHaveCount(0);
+      await expect(close).toBeDisabled();
+      await expect(cancel).toBeDisabled();
+      await page.reload();
     } finally { await transactions.release(); }
     await page.goto(`${baseURL}/w/${workspace}/cash-import`);
     await expect(page.getByText("导入已取消", { exact: true }).last()).toBeVisible({ timeout: 30_000 });

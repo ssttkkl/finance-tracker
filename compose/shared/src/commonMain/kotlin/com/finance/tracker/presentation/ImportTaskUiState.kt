@@ -48,15 +48,17 @@ data class ImportTaskUiState(
     val errorDiagnostic: ImportDiagnostic? = null,
     val internalFailure: Throwable? = null,
     val completionRetryExhausted: Boolean = false,
+    val workStage: ImportWorkStage? = null,
     val observedConfirmation: CashImportConfirmation? = null,
     val cancellationError: String? = null,
     val requestingCancellation: Boolean = false,
 ) {
-    val canStopWaiting: Boolean get() = recoveryBatchId != null && receipt == null && busy &&
-        submission in setOf(ImportSubmissionState.SAVING, ImportSubmissionState.CHECKING)
+    val activelyImporting: Boolean get() = busy && activeRequest != null && !confirmationCancelled && internalFailure == null &&
+        (hasSubmission || workStage != null)
     val confirmationStatus: CashImportConfirmationStatus? get() = observedConfirmation?.status
     val confirmationCancelled: Boolean get() = confirmationStatus == CashImportConfirmationStatus.CANCELLED
-    val canCancelConfirmation: Boolean get() = recoveryBatchId != null && receipt == null && internalFailure == null &&
+    val canCancelConfirmation: Boolean get() = !requestingCancellation && hasCancellableOperation
+    val hasCancellableOperation: Boolean get() = activelyImporting && recoveryBatchId != null && receipt == null &&
         confirmationStatus in setOf(CashImportConfirmationStatus.ACCEPTED, CashImportConfirmationStatus.RUNNING)
     val hasSubmission: Boolean get() = frozenCommand != null || recoveryBatchId != null
     val showRecoveryAction: Boolean get() = if (confirmationCancelled) false else if (receipt != null) recoveryBatchId != null && internalFailure == null &&
@@ -86,7 +88,7 @@ data class ImportTaskUiState(
         else requestStarted().copy(needsContextRefresh = true)
 
     fun beginRequest(): ImportTaskUiState = if (busy || hasSubmission) this else requestStarted()
-    fun finishRequest(request: ImportTaskRequest): ImportTaskUiState = if (activeRequest != request) this else copy(activeRequest = null, busy = activeUploads > 0)
+    fun finishRequest(request: ImportTaskRequest): ImportTaskUiState = if (activeRequest != request) this else copy(activeRequest = null, busy = activeUploads > 0, workStage = null)
 
     fun uploadStarted(): ImportTaskUiState = if (hasSubmission || receipt != null) this
         else copy(activeUploads = activeUploads + 1, busy = true)
@@ -235,7 +237,7 @@ data class ImportTaskUiState(
         return requestStarted().copy(frozenCommand = ImportFrozenCommand(current.planId, current.sessionRevision, key),
             recoveryBatchId = context?.takeIf { it.origin == ImportContextOrigin.LOCAL }?.sessionId,
             submission = ImportSubmissionState.SAVING, busy = true, errorCode = null, errorDiagnostic = null,
-            completionRetryExhausted = false, observedConfirmation = null, cancellationError = null)
+            completionRetryExhausted = false, observedConfirmation = null, cancellationError = null, workStage = ImportWorkStage.PREPARING)
     }
 
     fun confirmationFailed(request: ImportTaskRequest, failure: DomainFailure): ImportTaskUiState {
@@ -250,12 +252,14 @@ data class ImportTaskUiState(
 
     fun beginResolution(): ImportTaskUiState {
         if (!hasSubmission || busy || receipt != null && (recoveryBatchId == null || internalFailure != null)) return this
-        return requestStarted().copy(submission = ImportSubmissionState.CHECKING, busy = true, errorCode = null, errorDiagnostic = null)
+        return requestStarted().copy(submission = ImportSubmissionState.CHECKING, busy = true, errorCode = null, errorDiagnostic = null,
+            observedConfirmation = null, workStage = ImportWorkStage.VERIFYING)
     }
 
     fun retryOriginal(): ImportTaskUiState {
         if (submission != ImportSubmissionState.RETRY_ORIGINAL || !hasSubmission || busy || internalFailure != null) return this
-        return requestStarted().copy(submission = ImportSubmissionState.SAVING, busy = true, errorCode = null, errorDiagnostic = null)
+        return requestStarted().copy(submission = ImportSubmissionState.SAVING, busy = true, errorCode = null, errorDiagnostic = null,
+            observedConfirmation = null, workStage = ImportWorkStage.VERIFYING)
     }
 
     fun acceptResolution(request: ImportTaskRequest, value: ImportResolveResult, originalCommand: ImportFrozenCommand? = null): ImportTaskUiState {
