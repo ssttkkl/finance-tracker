@@ -8,6 +8,7 @@ import com.finance.tracker.business.contracts.withoutRetiredLedgerAssistantToolC
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_ROUND_HEADER
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_SKILLS_V1
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_SKILLS_V2
+import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_SKILLS_V3
 import com.finance.tracker.business.contracts.ledgerAssistantSkillsForCapability
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
@@ -74,7 +75,7 @@ internal fun Route.ledgerAssistantInferenceRoute(
         if (inference == null) {
             call.respondText(assistantError("assistant_unavailable"), ContentType.Application.Json, HttpStatusCode.ServiceUnavailable)
         } else {
-            call.respondText(assistantPolicyJson.encodeToString(inference.contextPolicy), ContentType.Application.Json)
+            call.respondText(assistantPolicyJson.encodeToString(inference.contextPolicy.copy(skillCapability = LEDGER_ASSISTANT_SKILLS_V3)), ContentType.Application.Json)
         }
     }
     post(LEDGER_ASSISTANT_INFERENCE_PATH) {
@@ -393,10 +394,10 @@ private fun assistantClientRequest(value: JsonElement): AssistantClientRequest {
                 ?.takeIf { it.isString }?.content
             val contextAvailable = value["context_version"] == JsonPrimitive(LEDGER_ASSISTANT_CONTEXT_VERSION)
             val compaction = value["purpose"] == JsonPrimitive("compaction")
-            if (capability != LEDGER_ASSISTANT_SKILLS_V1 && capability != LEDGER_ASSISTANT_SKILLS_V2) throw InvalidAssistantInference()
+            if (ledgerAssistantSkillsForCapability(capability).isEmpty()) throw InvalidAssistantInference()
             val allowed = buildSet {
                 addAll(listOf("messages", "capabilities"))
-                if (capability == LEDGER_ASSISTANT_SKILLS_V2) {
+                if (capability == LEDGER_ASSISTANT_SKILLS_V2 || capability == LEDGER_ASSISTANT_SKILLS_V3) {
                     if (!compaction) add("context")
                     if (contextAvailable) add("context_version")
                     if (contextAvailable && compaction) add("purpose")
@@ -413,7 +414,8 @@ private fun assistantClientRequest(value: JsonElement): AssistantClientRequest {
         else -> throw InvalidAssistantInference()
     }
     if (input.history.isEmpty()) throw InvalidAssistantInference()
-    val history = input.history.map { assistantMessage(it, input.tools, allowRetiredTool = true) }
+    val historicalTools = if (input.capability == LEDGER_ASSISTANT_SKILLS_V3) input.tools + assistantTools else input.tools
+    val history = input.history.map { assistantMessage(it, historicalTools, allowRetiredTool = true) }
     val retained = withoutRetiredLedgerAssistantToolCalls(history)
     val latestUser = if (input.compaction) -1 else retained.indexOfLast { it["role"] == JsonPrimitive("user") }
     return input.copy(history = JsonArray(retained.mapIndexed { index, item ->
@@ -569,7 +571,10 @@ private fun assistantSkillInstructions(capability: String?): String {
         append(" Use a listed skill when its description applies. If its instructions are missing from the visible history, ")
         append("call read_skill with that skill_id before using it, even if a conversation summary mentions the skill. ")
         append("Read additional resources only as needed.")
-        if (capability == LEDGER_ASSISTANT_SKILLS_V2) append(" Its default response includes a resource manifest. You may run listed executable resources directly.")
+        if (capability != LEDGER_ASSISTANT_SKILLS_V1) append(" Its default response includes a resource manifest. You may run listed executable resources directly.")
+        if (capability == LEDGER_ASSISTANT_SKILLS_V3) {
+            append(" Use a registered workflow script for common ledger tasks. Use ft-api before writing custom ledger code.")
+        }
         append(" Attach files only through send_file with a reference returned by a completed script.")
         append("\nAvailable skills:\n")
         directory.forEach { append("- ").append(it.id).append(": ").append(it.description).append('\n') }
@@ -600,31 +605,33 @@ private val assistantTools = listOf(
             "counterparty", "note", "category_id").associateWith { "string" },
         listOf("account_id", "amount", "currency", "occurred_at", "record_type")),
 )
-private val assistantSkillTools = assistantTools + listOf(
+private val assistantSkillTools = listOf(
     AssistantTool("read_skill", "Read a built-in skill or one of its registered resources.",
         mapOf("skill_id" to "string", "resource" to "string"), listOf("skill_id")),
-    AssistantTool("run_script", "Run a JavaScript function body on this device using only the selected workspace's read-only ledger and conversation files.",
+    AssistantTool("run_script", "Run a JavaScript function body on this device using the selected workspace's read-only ledger and conversation files.",
         mapOf("code" to "string", "input" to "object"), listOf("code")),
     AssistantTool("send_file", "Attach a successful script's versioned file reference to this conversation.",
         mapOf("file_ref" to "string"), listOf("file_ref")),
 )
 
-private fun assistantToolsFor(capability: String?): List<AssistantTool> =
-    when (capability) {
-        LEDGER_ASSISTANT_SKILLS_V1 -> assistantSkillTools
-        LEDGER_ASSISTANT_SKILLS_V2 -> assistantSkillTools.map { tool ->
-            when (tool.name) {
-                "read_skill" -> tool.copy(description = tool.description + " The default resource includes the resource manifest.")
-                "run_script" -> tool.copy(
-                    description = tool.description + " Supply code or a registered executable skill resource. Discover APIs and executable paths with read_skill when needed.",
-                    fields = tool.fields + mapOf("skill_id" to "string", "resource" to "string"),
-                    required = emptyList(), sourceAlternatives = listOf(listOf("code"), listOf("skill_id", "resource")),
-                )
-                else -> tool
-            }
-        }
-        else -> assistantTools
+private val registeredAssistantSkillTools = assistantSkillTools.map { tool ->
+    when (tool.name) {
+        "read_skill" -> tool.copy(description = tool.description + " The default resource includes the resource manifest.")
+        "run_script" -> tool.copy(
+            description = tool.description + " Supply code or a registered executable skill resource. Discover APIs and executable paths with read_skill when needed.",
+            fields = tool.fields + mapOf("skill_id" to "string", "resource" to "string"),
+            required = emptyList(), sourceAlternatives = listOf(listOf("code"), listOf("skill_id", "resource")),
+        )
+        else -> tool
     }
+}
+
+private fun assistantToolsFor(capability: String?): List<AssistantTool> = when (capability) {
+    LEDGER_ASSISTANT_SKILLS_V1 -> assistantTools + assistantSkillTools
+    LEDGER_ASSISTANT_SKILLS_V2 -> assistantTools + registeredAssistantSkillTools
+    LEDGER_ASSISTANT_SKILLS_V3 -> registeredAssistantSkillTools
+    else -> assistantTools
+}
 
 private fun validAssistantArguments(tools: List<AssistantTool>, name: String, arguments: String): Boolean {
     val tool = tools.firstOrNull { it.name == name } ?: return false

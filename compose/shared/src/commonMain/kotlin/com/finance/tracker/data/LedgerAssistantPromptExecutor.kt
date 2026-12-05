@@ -6,6 +6,7 @@ import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_HISTORY_BYTES
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_PROVIDER_OVERFLOW
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_ROUND_HEADER
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_SKILLS_V2
+import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_SKILLS_V3
 import com.finance.tracker.business.contracts.LedgerAssistantContextPolicy
 import com.finance.tracker.business.contracts.withoutRetiredLedgerAssistantToolCalls
 import ai.koog.prompt.Prompt
@@ -51,6 +52,8 @@ internal class LedgerAssistantPromptExecutor(
 ) : PromptExecutor() {
     private var policyLoaded = false
     private var policy: LedgerAssistantContextPolicy? = null
+    val skillCapability: String
+        get() = if (policy?.skillCapability == LEDGER_ASSISTANT_SKILLS_V3) LEDGER_ASSISTANT_SKILLS_V3 else LEDGER_ASSISTANT_SKILLS_V2
 
     override suspend fun execute(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): Message.Assistant {
         val contextHistory = conversationContext
@@ -88,7 +91,7 @@ internal class LedgerAssistantPromptExecutor(
     private suspend fun summarize(history: JsonArray): String {
         val body = buildJsonObject {
             put("messages", history)
-            put("capabilities", JsonArray(listOf(JsonPrimitive(LEDGER_ASSISTANT_SKILLS_V2))))
+            put("capabilities", JsonArray(listOf(JsonPrimitive(skillCapability))))
             put("context_version", LEDGER_ASSISTANT_CONTEXT_VERSION)
             put("purpose", "compaction")
         }
@@ -105,7 +108,7 @@ internal class LedgerAssistantPromptExecutor(
     private suspend fun infer(history: JsonArray, hasContext: Boolean): Message.Assistant {
         val body = if (!skillsAvailable) history else buildJsonObject {
             put("messages", history)
-            put("capabilities", JsonArray(listOf(JsonPrimitive(LEDGER_ASSISTANT_SKILLS_V2))))
+            put("capabilities", JsonArray(listOf(JsonPrimitive(skillCapability))))
             if (hasContext) put("context_version", LEDGER_ASSISTANT_CONTEXT_VERSION)
             context()?.let { device ->
                 put("context", buildJsonObject {

@@ -18,6 +18,7 @@ data class LedgerAssistantContextPolicy(
     val triggerTokens: Int? = null,
     val retainTokens: Int? = null,
     val version: Int = LEDGER_ASSISTANT_CONTEXT_VERSION,
+    val skillCapability: String? = null,
 )
 
 fun withoutRetiredLedgerAssistantToolCalls(wire: List<JsonObject>): List<JsonObject> = buildList {

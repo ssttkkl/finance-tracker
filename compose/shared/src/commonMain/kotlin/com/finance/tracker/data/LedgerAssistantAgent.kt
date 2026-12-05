@@ -24,6 +24,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal const val CREATE_ASSISTANT_TRANSACTION = "create_transaction"
+internal const val RUN_ASSISTANT_SCRIPT = "run_script"
 internal val ledgerAssistantReadTools = listOf(
     "list_accounts", "list_categories", "list_transactions", "summarize_transactions", "get_transaction",
 )
@@ -92,7 +93,7 @@ internal suspend fun runLedgerAssistantAgent(
                     appendPrompt {
                         if (toolId != null) {
                             val call = calls.single()
-                            check(call.id == toolId && call.tool == CREATE_ASSISTANT_TRANSACTION)
+                            check(call.id == toolId && call.tool in setOf(CREATE_ASSISTANT_TRANSACTION, RUN_ASSISTANT_SCRIPT))
                             toolResult(tool = call.tool, id = toolId, output = checkNotNull(continuation.previousToolResult).toString())
                         } else {
                             check(calls.isEmpty())
@@ -139,12 +140,25 @@ internal suspend fun runLedgerAssistantAgent(
             } catch (_: DomainFailure) {
                 buildJsonObject { put("error", "ledger_read_unavailable") }
             }
+            val proposedDraft = skill?.proposedDraft
+            if (proposedDraft != null) {
+                val pending = LedgerAssistantDraft(newAssistantId(), id, proposedDraft)
+                draft = pending
+                messages[messages.lastIndex] = LedgerAssistantMessage(
+                    toolTrace = readTrace.copy(
+                        status = LedgerAssistantToolStatus.WAITING,
+                        draftId = pending.localId,
+                        parameters = JsonObject(parameters + ledgerAssistantTraceParameters(CREATE_ASSISTANT_TRANSACTION, proposedDraft)),
+                    ),
+                )
+                return@node false
+            }
             fun observeTool() {
                 val failed = "error" in output
                 val result = ledgerAssistantTraceResult(call.tool, output)
                 val trace = skill?.trace
                 messages[messages.lastIndex] = LedgerAssistantMessage(
-                    result = if (failed || skill != null) null else LedgerAssistantToolResult(call.tool, output),
+                    result = if (failed) null else if (skill != null) skill?.ledgerResult else LedgerAssistantToolResult(call.tool, output),
                     toolTrace = readTrace.copy(
                         status = if (failed) LedgerAssistantToolStatus.FAILED else LedgerAssistantToolStatus.COMPLETED,
                         result = if (trace == null) result else JsonObject(result.orEmpty() + trace),

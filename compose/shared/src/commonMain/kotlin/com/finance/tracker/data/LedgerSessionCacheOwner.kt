@@ -622,8 +622,8 @@ internal class LedgerSessionCacheOwner(
         override suspend fun purgeExpiredSkillFiles(now: Long) =
             withLedgerStorage { storage -> checkNotNull(storage.assistantConversations()).purgeExpiredSkillFiles(now) }
 
-        override suspend fun skillFiles(conversationId: String, now: Long) =
-            withLedgerStorage { storage -> checkNotNull(storage.assistantConversations()).skillFiles(conversationId, now) }
+        override suspend fun skillFiles(conversationId: String, now: Long, renewTemporaryFiles: Boolean) =
+            withLedgerStorage { storage -> checkNotNull(storage.assistantConversations()).skillFiles(conversationId, now, renewTemporaryFiles) }
 
         override suspend fun readSkillFile(conversationId: String, fileId: String, now: Long) =
             withLedgerStorage { storage -> checkNotNull(storage.assistantConversations()).readSkillFile(conversationId, fileId, now) }
@@ -634,9 +634,9 @@ internal class LedgerSessionCacheOwner(
         override suspend fun commitSkillRun(
             previous: LedgerAssistantConversation, next: LedgerAssistantConversation, removed: Set<String>,
             files: List<LedgerAssistantFileContent>, receipt: LedgerAssistantFileReceipt, now: Long, requiredSource: String?,
-            expectedLedgerVersion: Long?,
+            expectedLedgerVersion: Long?, renewTemporaryFiles: Boolean,
         ) = withLedgerStorage { storage ->
-            checkNotNull(storage.assistantConversations()).commitSkillRun(previous, next, removed, files, receipt, now, requiredSource, expectedLedgerVersion)
+            checkNotNull(storage.assistantConversations()).commitSkillRun(previous, next, removed, files, receipt, now, requiredSource, expectedLedgerVersion, renewTemporaryFiles)
         }
     }
 

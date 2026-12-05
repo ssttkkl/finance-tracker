@@ -88,7 +88,7 @@ internal class LedgerAssistantContext(
     ): Int? {
         val activeStart = (lastUser downTo 0).firstOrNull { assistantStartsRound(history, it) } ?: 0
         val lastStep = if (history.lastOrNull()?.get("role") == toolRole) history.lastIndex - 1 else history.lastIndex
-        val write = (activeStart..lastStep).firstOrNull { toolName(history[it]) == CREATE_ASSISTANT_TRANSACTION }
+        val write = (activeStart..lastStep).firstOrNull(::startsWriteExchange)
         // Keep the current write exchange and the newest model input intact.
         val lastSafe = minOf(lastStep, write ?: lastStep)
         val boundaries = (state.coveredMessages + 1..lastSafe).filter { index ->
@@ -127,6 +127,19 @@ internal class LedgerAssistantContext(
 
     private fun projectedItem(index: Int, state: LedgerAssistantContextProjection) =
         if (index in state.prunedResults) prunedResult(index) else history[index]
+
+    private fun startsWriteExchange(index: Int): Boolean {
+        val tool = toolName(history[index])
+        if (tool == CREATE_ASSISTANT_TRANSACTION) return true
+        if (tool != RUN_ASSISTANT_SCRIPT) return false
+        val result = history.getOrNull(index + 1)?.let(::toolText) ?: return false
+        val output = try {
+            kotlinx.serialization.json.Json.parseToJsonElement(result) as? JsonObject
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        return output?.get("status") in setOf(JsonPrimitive("saved"), JsonPrimitive("cancelled"))
+    }
 
     private fun prunedResult(index: Int): JsonObject {
         val original = history[index]

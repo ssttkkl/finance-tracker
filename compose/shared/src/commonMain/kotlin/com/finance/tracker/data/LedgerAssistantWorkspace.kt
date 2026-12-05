@@ -351,7 +351,10 @@ internal class LedgerAssistantWorkspace(
             val round = useApi(write = false) { api, _ ->
                 val messageId = delivery?.messageId ?: initial.messages.lastOrNull { it.delivery != null }?.delivery?.messageId
                 val skills = messageId?.let {
-                    LedgerAssistantSkills(reader, store, workspaceId, initial.id, it, api.requireCurrentRequest, attachments::get, device.timeZoneId)
+                    LedgerAssistantSkills(
+                        reader, store, workspaceId, initial.id, it, api.requireCurrentRequest,
+                        attachments::get, device.timeZoneId, canProposeDraft = canWrite,
+                    )
                 }
                 val executor = LedgerAssistantPromptExecutor(
                     api, checkNotNull(api.boundCredentials), api.requireCurrentRequest, skillsAvailable = skills != null,
@@ -375,7 +378,7 @@ internal class LedgerAssistantWorkspace(
                             copy(messages = initial.messages + withAttachmentDeadlines(observed), incompleteReply = null).withRoundProgress()
                         }.also(onUpdate)
                     },
-                    executeSkill = skills?.let { it::execute },
+                    executeSkill = skills?.let { host -> { id, name, fields -> host.execute(id, name, fields, executor.skillCapability) } },
                     persistSkill = { work, observed ->
                         work.checkBeforeCommit()
                         markReplyVisible(observed.any { !it.reply.isNullOrBlank() })
@@ -394,7 +397,7 @@ internal class LedgerAssistantWorkspace(
                         ).withRoundProgress()
                         val committed = try {
                             store.commitSkillRun(saved, next, work.removed, work.files, work.receipt,
-                                committedAt.toEpochMilliseconds(), work.requiredSource, work.expectedLedgerVersion)
+                                committedAt.toEpochMilliseconds(), work.requiredSource, work.expectedLedgerVersion, work.renewTemporaryFiles)
                         } catch (failure: LedgerAssistantScriptFailure) {
                             throw failure
                         } catch (cancelled: CancellationException) {
@@ -513,7 +516,7 @@ private fun LedgerAssistantConversation.replaceDelivery(delivery: LedgerAssistan
 
 private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
-private fun draftInput(fields: JsonObject): NewCashRecord {
+internal fun draftInput(fields: JsonObject): NewCashRecord {
     fun required(key: String) = requireNotNull(fields.text(key)?.takeIf { it.isNotBlank() }) { "assistant_required_field" }
     val kind = required("record_type")
     require(kind in setOf("consumption", "income")) { "assistant_invalid_record_type" }

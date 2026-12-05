@@ -145,3 +145,25 @@ internal val ledgerAssistantFtApi = """
     return { id: detail.entry.projection_id, sourceCount: detail.records.length };
     ```
 """.trimIndent()
+
+internal val ledgerAssistantFtApiDraft = """
+    ## ft.transactions.proposeCreate
+
+    Prepare one editable draft for the signed-in user. Signature:
+    ft.transactions.proposeCreate(fields: DraftFields): Promise<true>.
+    DraftFields is an object with string account_id, amount, currency, occurred_at and record_type.
+    amount is exact nonnegative decimal text; occurred_at is an ISO-8601 timestamp with an offset.
+    record_type is consumption or income. Optional string fields are record_subtype, counterparty,
+    note and category_id. Use existing IDs and a currency supported by the active account.
+
+    Success only stages a draft when the entire script finishes successfully. The host then shows
+    the existing confirmation card and reports the actual saved or cancelled outcome for this tool call.
+    The script itself changes no ledger records. A draft script cannot change conversation files.
+    For draft_not_allowed, ask a workspace member with write access. For invalid_arguments or
+    draft_account_unavailable/draft_currency_unavailable, correct the supplied fields. Propose only one
+    draft per script. For the usual flow, read the ledger-record skill and use its draft.js resource.
+
+    ```js
+    return await ft.transactions.proposeCreate(input);
+    ```
+""".trimIndent()

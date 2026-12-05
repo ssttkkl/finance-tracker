@@ -14166,7 +14166,8 @@
                     "version": { "type": "integer", "enum": [1] },
                     "maxHistoryBytes": { "type": "integer", "minimum": 1024 },
                     "triggerTokens": { "type": ["integer", "null"] },
-                    "retainTokens": { "type": ["integer", "null"] }
+                    "retainTokens": { "type": ["integer", "null"] },
+                    "skillCapability": { "enum": ["assistant-skills-v3", null] }
                   }
                 }
               }
@@ -14198,7 +14199,7 @@
                     "allOf": [
                       {
                         "if": { "anyOf": [{ "required": ["context"] }, { "required": ["context_version"] }] },
-                        "then": { "properties": { "capabilities": { "items": { "const": "assistant-skills-v2" } } } }
+                        "then": { "properties": { "capabilities": { "items": { "enum": ["assistant-skills-v2", "assistant-skills-v3"] } } } }
                       },
                       {
                         "if": { "required": ["purpose"] },
@@ -14207,11 +14208,11 @@
                     ],
                     "properties": {
                       "messages": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["role"] } },
-                      "capabilities": { "type": "array", "minItems": 1, "maxItems": 1, "items": { "enum": ["assistant-skills-v1", "assistant-skills-v2"] } },
-                      "context_version": { "description": "Context protocol advertised by GET. Only accepted with assistant-skills-v2.", "type": "integer", "enum": [1] },
+                      "capabilities": { "type": "array", "minItems": 1, "maxItems": 1, "items": { "enum": ["assistant-skills-v1", "assistant-skills-v2", "assistant-skills-v3"] } },
+                      "context_version": { "description": "Context protocol advertised by GET. Accepted with assistant-skills-v2 and assistant-skills-v3.", "type": "integer", "enum": [1] },
                       "purpose": { "description": "Optional with context_version 1. Compaction summarizes a closed history region and excludes device context.", "type": "string", "enum": ["compaction"] },
                       "context": {
-                        "description": "Optional device context for assistant-skills-v2. Copy the server-issued round token only within the same turn.",
+                        "description": "Optional device context for assistant-skills-v2 or assistant-skills-v3. Copy the server-issued round token only within the same turn.",
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {

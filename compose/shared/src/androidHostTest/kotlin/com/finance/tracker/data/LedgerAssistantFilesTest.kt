@@ -113,6 +113,35 @@ class LedgerAssistantFilesTest {
     }
 
     @Test
+    fun readingDirectoryWithoutRenewalLeavesExpiryUntilACommittedRun() = runTest {
+        JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
+            val store = SqlLedgerAssistantConversations.open(driver)
+            val initial = LedgerAssistantConversation("report", "2026-11-28T00:00:00Z")
+            assertTrue(store.swap(null, initial))
+            val file = newLedgerAssistantTemporaryFile("report.txt", "content")
+            val attachment = LedgerAssistantFileContent(file.metadata.copy(id = "attachment", attached = true), file.text)
+            val saved = initial.copy(revision = 1)
+            val receipt = LedgerAssistantFileReceipt("create", "fingerprint", JsonObject(emptyMap()))
+            val createdAt = 100L
+            val temporaryDeadline = createdAt + LEDGER_ASSISTANT_FILE_TTL_MS
+            val attachmentDeadline = createdAt + LEDGER_ASSISTANT_ATTACHMENT_TTL_MS
+            assertTrue(store.commitSkillRun(initial, saved, emptySet(), listOf(file, attachment), receipt, createdAt))
+            val snapshot = store.skillFiles(initial.id, temporaryDeadline - 1, renewTemporaryFiles = false)
+            assertEquals(file.metadata.id, snapshot.single { !it.attached }.id)
+            assertNull(store.readSkillFile(initial.id, file.metadata.id, temporaryDeadline))
+            val next = saved.copy(revision = 2)
+            assertTrue(store.commitSkillRun(saved, next, emptySet(), emptyList(),
+                receipt.copy(callId = "renew"), temporaryDeadline - 1, renewTemporaryFiles = true))
+            val renewed = store.skillFiles(initial.id, temporaryDeadline, renewTemporaryFiles = false)
+            assertEquals(file.metadata.id, renewed.single { !it.attached }.id)
+            val renewedDeadline = temporaryDeadline - 1 + LEDGER_ASSISTANT_FILE_TTL_MS
+            assertEquals(file.text, store.readSkillFile(initial.id, file.metadata.id, renewedDeadline - 1)?.text)
+            assertNull(store.readSkillFile(initial.id, file.metadata.id, renewedDeadline))
+            assertEquals(attachmentDeadline, renewed.single { it.attached }.expiresAtMs)
+        }
+    }
+
+    @Test
     fun transactionRejectsExpiredOrChangedSourceAndRollsBackAfterSwap() = runTest {
         JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).use { driver ->
             var ledgerVersion = 1L

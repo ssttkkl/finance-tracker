@@ -30,6 +30,39 @@ import kotlin.test.assertFailsWith
 
 class LedgerAssistantInferenceTest {
     @Test
+    fun workflowClientsGetOnlyGenericToolsAndCanContinueFromOldLedgerHistory() {
+        val request = assistantModelRequest("fixture", Json.parseToJsonElement("""
+            {
+              "messages":[
+                {"role":"user","content":"查账"},
+                {"role":"assistant","tool_calls":[{"id":"old","type":"function","function":{"name":"list_accounts","arguments":"{}"}}]},
+                {"role":"tool","tool_call_id":"old","content":"{\"accounts\":[]}"},
+                {"role":"user","content":"继续"}
+              ],
+              "capabilities":["assistant-skills-v3"],
+              "context_version":1
+            }
+        """.trimIndent()))
+        val names = request.getValue("tools").jsonArray.map {
+            it.jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content
+        }
+        assertEquals(listOf("read_skill", "run_script", "send_file"), names)
+        assertTrue("list_accounts" in request.getValue("messages").toString())
+        val system = request.getValue("messages").jsonArray.first().jsonObject.getValue("content").jsonPrimitive.content
+        assertTrue(listOf("ft-api", "ledger-record", "ledger-transactions", "ledger-summary", "ledger-analysis-export").all { it in system })
+    }
+
+    @Test
+    fun workflowResponsesCannotInvokeTheOldLedgerTools(): Unit = runBlocking {
+        val call = """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"old","type":"function","function":{"name":"list_accounts","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"""
+        assertFailsWith<LedgerAssistantUnavailable> {
+            relayAssistantStream("data: $call\n\ndata: [DONE]\n\n".byteInputStream(), capability = "assistant-skills-v3") {
+                error("An old ledger tool reached a workflow client")
+            }
+        }
+    }
+
+    @Test
     fun contextPolicyAndCompactionRequireWorkspaceAndDoNotIssueRoundTokens() {
         val file = Files.createTempFile("ledger-assistant-compaction-", ".sqlite")
         try {
@@ -247,9 +280,10 @@ class LedgerAssistantInferenceTest {
         assertTrue("ledger-analysis-export" in system(legacy))
         assertFalse("ft-api" in system(legacy))
         assertFalse("manifest" in tool(legacy, "read_skill").getValue("description").jsonPrimitive.content)
-        LedgerAssistantBuiltinSkill.entries.forEach {
+        listOf(LedgerAssistantBuiltinSkill.EXPORT, LedgerAssistantBuiltinSkill.FT_API).forEach {
             assertTrue("- ${it.id}: ${it.description}" in system(current))
         }
+        assertFalse("ledger-record" in system(current))
         assertFalse("Promise<" in system(current))
         assertTrue("call read_skill with that skill_id before using it" in system(current))
         val parameters = tool(current, "run_script").getValue("parameters").jsonObject

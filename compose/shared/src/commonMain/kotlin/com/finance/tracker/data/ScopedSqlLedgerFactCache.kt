@@ -111,8 +111,8 @@ internal class ScopedSqlLedgerFactCache private constructor(
         override suspend fun purgeExpiredSkillFiles(now: Long) =
             withAssistantStore { it.purgeExpiredSkillFiles(now) }
 
-        override suspend fun skillFiles(conversationId: String, now: Long) =
-            withAssistantStore { it.skillFiles(conversationId, now) }
+        override suspend fun skillFiles(conversationId: String, now: Long, renewTemporaryFiles: Boolean) =
+            withAssistantStore { it.skillFiles(conversationId, now, renewTemporaryFiles) }
 
         override suspend fun readSkillFile(conversationId: String, fileId: String, now: Long) =
             withAssistantStore { it.readSkillFile(conversationId, fileId, now) }
@@ -123,8 +123,8 @@ internal class ScopedSqlLedgerFactCache private constructor(
         override suspend fun commitSkillRun(
             previous: LedgerAssistantConversation, next: LedgerAssistantConversation, removed: Set<String>,
             files: List<LedgerAssistantFileContent>, receipt: LedgerAssistantFileReceipt, now: Long, requiredSource: String?,
-            expectedLedgerVersion: Long?,
-        ) = withAssistantStore { it.commitSkillRun(previous, next, removed, files, receipt, now, requiredSource, expectedLedgerVersion) }
+            expectedLedgerVersion: Long?, renewTemporaryFiles: Boolean,
+        ) = withAssistantStore { it.commitSkillRun(previous, next, removed, files, receipt, now, requiredSource, expectedLedgerVersion, renewTemporaryFiles) }
     }
 
     private suspend fun <T> withAssistantStore(action: suspend (SqlLedgerAssistantConversations) -> T): T = mutex.withLock {

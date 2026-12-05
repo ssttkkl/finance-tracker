@@ -1,6 +1,8 @@
 package com.finance.tracker.data
 
 import com.finance.tracker.business.contracts.LedgerAssistantBuiltinSkill
+import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_SKILLS_V2
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -31,8 +33,46 @@ class LedgerAssistantSkillResourcesTest {
                         resolveLedgerAssistantScript(arguments("""{"skill_id":"${skill.id}","resource":"$path"}""")))
                 }
             }
-            assertEquals(if (skill == LedgerAssistantBuiltinSkill.FT_API) 1 else 4, paths.size)
+            assertEquals(when (skill) {
+                LedgerAssistantBuiltinSkill.FT_API -> 1
+                LedgerAssistantBuiltinSkill.EXPORT -> 4
+                LedgerAssistantBuiltinSkill.RECORD, LedgerAssistantBuiltinSkill.SUMMARY -> 2
+                LedgerAssistantBuiltinSkill.TRANSACTIONS -> 5
+            }, paths.size)
         }
+    }
+
+    @Test
+    fun legacyReadersCannotDiscoverDraftWorkflows() {
+        assertEquals("skill_not_found", assertFailsWith<LedgerAssistantScriptFailure> {
+            readLedgerAssistantSkill(arguments("""{"skill_id":"ledger-record"}"""), LEDGER_ASSISTANT_SKILLS_V2)
+        }.reason)
+        val manual = readLedgerAssistantSkill(arguments("""{"skill_id":"ft-api"}"""), LEDGER_ASSISTANT_SKILLS_V2)
+        assertTrue("proposeCreate" !in manual.getValue("text").jsonPrimitive.content)
+    }
+
+    @Test
+    fun scriptDraftPreservesExactAmountAndRequiresAnEligibleAccount() = runTest {
+        val draft = arguments("""{"account_id":"17","amount":"36.50","currency":"CNY","occurred_at":"2026-12-05T12:00:00+08:00","record_type":"consumption"}""")
+        val accounts = JsonArray(listOf(arguments("""{"id":"17","currencies":["CNY"]}""")))
+        assertEquals(draft, validateLedgerScriptDraft(draft) { accounts })
+        assertEquals("draft_account_unavailable", assertFailsWith<LedgerAssistantScriptFailure> {
+            validateLedgerScriptDraft(draft) { JsonArray(emptyList()) }
+        }.reason)
+        val badDate = JsonObject(draft + ("occurred_at" to kotlinx.serialization.json.JsonPrimitive("2026-12-05")))
+        assertEquals("invalid_arguments", assertFailsWith<LedgerAssistantScriptFailure> {
+            validateLedgerScriptDraft(badDate) { error("Invalid fields must fail before reading accounts") }
+        }.reason)
+    }
+
+    @Test
+    fun directoryCardUsesTheSameSelectedIdsAsTheRegisteredScript() {
+        val account = arguments("""{"id":"4","name":"Other account"}""")
+        val selected = arguments("""{"id":"17","name":"Account with spaces"}""")
+        val facts = mapOf("ft.accounts.list" to JsonArray(listOf(account, selected)))
+        val value = arguments("""{"accounts":[{"id":"17","name":"Untrusted display value"}]}""")
+        val card = LedgerWorkflowPresentation.ACCOUNTS.result(facts, arguments("""{"name":" "}"""), value)
+        assertEquals(JsonArray(listOf(selected)), card?.payload?.get("accounts"))
     }
 
     @Test

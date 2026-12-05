@@ -73,7 +73,7 @@ internal interface LedgerAssistantConversations {
     suspend fun delete(previous: LedgerAssistantConversation): Boolean
     suspend fun swap(previous: LedgerAssistantConversation?, next: LedgerAssistantConversation): Boolean
     suspend fun purgeExpiredSkillFiles(now: Long)
-    suspend fun skillFiles(conversationId: String, now: Long): List<LedgerAssistantFile>
+    suspend fun skillFiles(conversationId: String, now: Long, renewTemporaryFiles: Boolean = true): List<LedgerAssistantFile>
     suspend fun readSkillFile(conversationId: String, fileId: String, now: Long): LedgerAssistantFileContent?
     suspend fun skillReceipt(conversationId: String, callId: String): LedgerAssistantFileReceipt?
     suspend fun commitSkillRun(
@@ -85,6 +85,7 @@ internal interface LedgerAssistantConversations {
         now: Long,
         requiredSource: String? = null,
         expectedLedgerVersion: Long? = null,
+        renewTemporaryFiles: Boolean = false,
     ): Boolean
 }
 
@@ -158,26 +159,37 @@ internal class SqlLedgerAssistantConversations private constructor(
         true
     }
 
-    override suspend fun skillFiles(conversationId: String, now: Long): List<LedgerAssistantFile> = transactionWithResult {
-        purgeExpiredSkillFiles(now)
-        driver.execute(null, """
-            UPDATE local_ledger_assistant_files SET expires_at = ? WHERE conversation_id = ? AND expires_at IS NOT NULL
-        """.trimIndent(), 2) {
-            bindLong(0, now + LEDGER_ASSISTANT_FILE_TTL_MS)
-            bindString(1, conversationId)
-        }.await()
+    override suspend fun skillFiles(
+        conversationId: String, now: Long, renewTemporaryFiles: Boolean,
+    ): List<LedgerAssistantFile> = transactionWithResult {
+        if (renewTemporaryFiles) {
+            purgeExpiredSkillFiles(now)
+            renewTemporaryDirectory(conversationId, now)
+        }
         driver.executeQuery(null, """
             SELECT id, path, mime_type, byte_size, expires_at, 0 FROM local_ledger_assistant_files
-            WHERE conversation_id = ? AND expires_at IS NOT NULL
+            WHERE conversation_id = ? AND expires_at > ?
             UNION ALL
             SELECT id, path, mime_type, byte_size, expires_at, 1 FROM local_ledger_assistant_attachments
-            WHERE conversation_id = ?
+            WHERE conversation_id = ? AND expires_at > ?
             ORDER BY path, id
         """.trimIndent(), { cursor -> QueryResult.Value(buildList {
             while (cursor.next().value) add(cursor.assistantFile())
-        }) }, 2) {
+        }) }, 4) {
             bindString(0, conversationId)
+            bindLong(1, now)
+            bindString(2, conversationId)
+            bindLong(3, now)
+        }.await()
+    }
+
+    private suspend fun renewTemporaryDirectory(conversationId: String, now: Long) {
+        driver.execute(null, """
+            UPDATE local_ledger_assistant_files SET expires_at = ? WHERE conversation_id = ? AND expires_at > ?
+        """.trimIndent(), 3) {
+            bindLong(0, now + LEDGER_ASSISTANT_FILE_TTL_MS)
             bindString(1, conversationId)
+            bindLong(2, now)
         }.await()
     }
 
@@ -222,6 +234,7 @@ internal class SqlLedgerAssistantConversations private constructor(
         now: Long,
         requiredSource: String?,
         expectedLedgerVersion: Long?,
+        renewTemporaryFiles: Boolean,
     ): Boolean = transactionWithResult {
         if (!hasRevision(previous) || skillReceipt(previous.id, receipt.callId) != null) return@transactionWithResult false
         if (requiredSource != null && readSkillFile(previous.id, requiredSource, now)?.metadata?.attached != false) {
@@ -236,6 +249,7 @@ internal class SqlLedgerAssistantConversations private constructor(
         ) throw LedgerAssistantScriptFailure("file_expired")
         if (!swap(previous, next)) rollback(false)
         purgeExpiredSkillFiles(now)
+        if (renewTemporaryFiles) renewTemporaryDirectory(previous.id, now)
         for (id in removed) {
             driver.execute(null, """
                 DELETE FROM local_ledger_assistant_files WHERE conversation_id = ? AND id = ? AND expires_at IS NOT NULL

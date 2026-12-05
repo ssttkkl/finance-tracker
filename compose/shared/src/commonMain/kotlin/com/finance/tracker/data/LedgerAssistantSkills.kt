@@ -1,15 +1,19 @@
 package com.finance.tracker.data
 
 import com.finance.tracker.business.contracts.LedgerAssistantBuiltinSkill
+import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_SKILLS_V3
+import com.finance.tracker.business.contracts.ledgerAssistantSkillsForCapability
 import com.finance.tracker.business.domain.sha256Hex
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.time.Clock
+import kotlin.time.Instant
 import kotlin.time.TimeSource
 
 internal val ledgerAssistantSkillToolNames = setOf("read_skill", "run_script", "send_file")
@@ -19,6 +23,8 @@ internal class LedgerAssistantSkillOutcome(
     val attachment: LedgerAssistantFile? = null,
     val commit: LedgerAssistantSkillCommit? = null,
     val trace: JsonObject? = null,
+    val proposedDraft: JsonObject? = null,
+    val ledgerResult: LedgerAssistantToolResult? = null,
 )
 
 internal class LedgerAssistantSkillCommit(
@@ -28,6 +34,7 @@ internal class LedgerAssistantSkillCommit(
     val checkBeforeCommit: suspend () -> Unit,
     val requiredSource: String? = null,
     val expectedLedgerVersion: Long? = null,
+    val renewTemporaryFiles: Boolean = false,
 )
 
 internal class LedgerAssistantSkills(
@@ -39,12 +46,13 @@ internal class LedgerAssistantSkills(
     private val checkScope: suspend () -> Unit,
     private val findAttachment: (String) -> LedgerAssistantFile?,
     private val defaultTimeZoneId: String? = null,
+    private val canProposeDraft: Boolean = false,
 ) {
-    suspend fun execute(callId: String, name: String, fields: JsonObject): LedgerAssistantSkillOutcome = try {
+    suspend fun execute(callId: String, name: String, fields: JsonObject, capability: String): LedgerAssistantSkillOutcome = try {
         checkScope()
         if (callId.isBlank() || callId.length > 512) throw LedgerAssistantScriptFailure("invalid_tool_input")
         if (name == "read_skill") {
-            LedgerAssistantSkillOutcome(readLedgerAssistantSkill(fields))
+            LedgerAssistantSkillOutcome(readLedgerAssistantSkill(fields, capability))
         } else {
             val fingerprint = sha256Hex("$messageId\u0000$name\u0000${fields.canonicalSkillArguments()}")
             val existing = store.skillReceipt(conversationId, callId)
@@ -55,7 +63,7 @@ internal class LedgerAssistantSkills(
                 }
                 LedgerAssistantSkillOutcome(existing.result)
             } else when (name) {
-                "run_script" -> runScript(callId, fingerprint, fields)
+                "run_script" -> runScript(callId, fingerprint, fields, capability)
                 "send_file" -> sendFile(callId, fingerprint, fields)
                 else -> throw LedgerAssistantScriptFailure("invalid_tool_input")
             }
@@ -64,36 +72,61 @@ internal class LedgerAssistantSkills(
         LedgerAssistantSkillOutcome(buildJsonObject { put("error", failure.reason) })
     }
 
-    private suspend fun runScript(callId: String, fingerprint: String, fields: JsonObject): LedgerAssistantSkillOutcome {
-        val code = resolveLedgerAssistantScript(fields)
+    private suspend fun runScript(
+        callId: String, fingerprint: String, fields: JsonObject, capability: String,
+    ): LedgerAssistantSkillOutcome {
+        val script = resolveLedgerAssistantScriptResource(fields, capability)
         val input = when (val value = fields["input"]) {
             null -> JsonObject(emptyMap())
             is JsonObject -> value
             else -> throw LedgerAssistantScriptFailure("invalid_tool_input")
         }
-        val directory = store.skillFiles(conversationId, now())
-        val files = LedgerAssistantScriptFiles(directory, messageId) { id ->
-            checkScope()
-            store.readSkillFile(conversationId, id, now())?.text ?: throw LedgerAssistantScriptFailure("file_expired")
+        val usesWorkflowContract = capability == LEDGER_ASSISTANT_SKILLS_V3
+        suspend fun openFiles(renewTemporaryFiles: Boolean): LedgerAssistantScriptFiles {
+            val directory = store.skillFiles(conversationId, now(), renewTemporaryFiles)
+            return LedgerAssistantScriptFiles(directory, messageId) { id ->
+                checkScope()
+                store.readSkillFile(conversationId, id, now())?.text ?: throw LedgerAssistantScriptFailure("file_expired")
+            }
         }
+        var files = if (usesWorkflowContract) null else openFiles(renewTemporaryFiles = true)
+        var accessedFiles = false
         val ledger = LedgerAssistantScriptLedger(reader, workspaceId, defaultTimeZoneId, checkScope)
         val reads = mutableMapOf<String, Int>()
+        val cardFacts = mutableMapOf<String, JsonElement>()
+        var proposedDraft: JsonObject? = null
         val started = TimeSource.Monotonic.markNow()
-        val value = runLedgerAssistantScript(code, input) { method, args ->
+        val value = runLedgerAssistantScript(script.text, input) { method, args ->
             checkScope()
             when (method) {
-                "fs.list", "fs.readText", "fs.writeText", "fs.remove" -> files.call(method, args)
+                "fs.list", "fs.readText", "fs.writeText", "fs.remove" -> {
+                    val directory = files ?: openFiles(renewTemporaryFiles = false).also { files = it }
+                    directory.call(method, args).also { accessedFiles = true }
+                }
                 "csv.stringify" -> JsonPrimitive(stringifyLedgerAssistantCsv(
                     args.singleOrNull() as? JsonArray ?: throw LedgerAssistantScriptFailure("invalid_arguments"),
                 ))
                 "csv.parse" -> parseLedgerAssistantCsv(args.singleOrNull().skillText())
+                "ft.transactions.proposeCreate" -> {
+                    if (capability != LEDGER_ASSISTANT_SKILLS_V3 || !canProposeDraft) {
+                        throw LedgerAssistantScriptFailure("draft_not_allowed")
+                    }
+                    if (proposedDraft != null) throw LedgerAssistantScriptFailure("draft_already_proposed")
+                    val proposal = args.singleOrNull() as? JsonObject ?: throw LedgerAssistantScriptFailure("invalid_arguments")
+                    proposedDraft = validateLedgerScriptDraft(proposal) {
+                        ledger.read("ft.accounts.list", JsonArray(emptyList())) as JsonArray
+                    }
+                    JsonPrimitive(true)
+                }
                 else -> ledger.read(method, args).also {
                     reads[method] = reads.getOrElse(method) { 0 } + 1
+                    if (script.presentation?.capture(method) == true && method !in cardFacts) cardFacts[method] = it
                 }
             }
         }
         ledger.checkVersion()
-        val writes = files.writes()
+        val writes = files?.writes().orEmpty()
+        val removed = files?.removed().orEmpty()
         val output = buildJsonObject {
             put("value", value)
             put("files", JsonArray(writes.map { it.metadata.toolMetadata() }))
@@ -102,11 +135,17 @@ internal class LedgerAssistantSkills(
             put("elapsed_ms", started.elapsedNow().inWholeMilliseconds)
             put("reads", buildJsonObject { reads.forEach { (method, count) -> put(method, count) } })
         }
+        val draft = proposedDraft
+        if (draft != null) {
+            if (writes.isNotEmpty() || removed.isNotEmpty()) throw LedgerAssistantScriptFailure("draft_with_file_changes")
+            return LedgerAssistantSkillOutcome(output, trace = trace, proposedDraft = draft)
+        }
         return LedgerAssistantSkillOutcome(
             output, trace = trace, commit = LedgerAssistantSkillCommit(
-                LedgerAssistantFileReceipt(callId, fingerprint, output), files.removed(), writes, ledger::checkVersion,
-                expectedLedgerVersion = ledger.version,
+                LedgerAssistantFileReceipt(callId, fingerprint, output), removed, writes, ledger::checkVersion,
+                expectedLedgerVersion = ledger.version, renewTemporaryFiles = usesWorkflowContract && accessedFiles,
             ),
+            ledgerResult = script.presentation?.result(cardFacts, input, value),
         )
     }
 
@@ -202,11 +241,15 @@ private fun JsonElement.canonicalSkillArguments(): JsonElement = when (this) {
 private fun JsonElement?.skillText(): String =
     (this as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw LedgerAssistantScriptFailure("invalid_arguments")
 
-private data class BuiltinSkillResource(val text: String, val executable: Boolean = false)
+internal data class BuiltinSkillResource(
+    val text: String,
+    val executable: Boolean = false,
+    val presentation: LedgerWorkflowPresentation? = null,
+)
 
-internal fun readLedgerAssistantSkill(fields: JsonObject): JsonObject {
+internal fun readLedgerAssistantSkill(fields: JsonObject, capability: String = LEDGER_ASSISTANT_SKILLS_V3): JsonObject {
     if (fields.keys.any { it != "skill_id" && it != "resource" }) throw LedgerAssistantScriptFailure("skill_not_found")
-    val skill = builtinSkill(fields["skill_id"].skillText())
+    val skill = builtinSkill(fields["skill_id"].skillText(), capability)
     val path = fields["resource"]?.skillText() ?: "SKILL.md"
     val resources = builtinSkillResources.getValue(skill)
     val resource = resources[path] ?: throw LedgerAssistantScriptFailure("skill_resource_not_found")
@@ -214,7 +257,10 @@ internal fun readLedgerAssistantSkill(fields: JsonObject): JsonObject {
         put("skill_id", skill.id)
         put("version", "1")
         put("resource", path)
-        put("text", if (path == "SKILL.md") "---\nname: ${skill.id}\ndescription: ${skill.description}\n---\n${resource.text}" else resource.text)
+        val text = if (skill == LedgerAssistantBuiltinSkill.FT_API && capability == LEDGER_ASSISTANT_SKILLS_V3) {
+            resource.text + "\n\n" + ledgerAssistantFtApiDraft
+        } else resource.text
+        put("text", if (path == "SKILL.md") "---\nname: ${skill.id}\ndescription: ${skill.description}\n---\n$text" else text)
         if (path == "SKILL.md") {
             put("resources", JsonArray(resources.keys.map(::JsonPrimitive)))
             put("executable_resources", JsonArray(resources.filterValues { it.executable }.keys.map(::JsonPrimitive)))
@@ -222,19 +268,22 @@ internal fun readLedgerAssistantSkill(fields: JsonObject): JsonObject {
     }
 }
 
-internal fun resolveLedgerAssistantScript(fields: JsonObject): String = when (fields.keys - "input") {
-    setOf("code") -> fields["code"].skillText()
+internal fun resolveLedgerAssistantScript(fields: JsonObject): String =
+    resolveLedgerAssistantScriptResource(fields, LEDGER_ASSISTANT_SKILLS_V3).text
+
+private fun resolveLedgerAssistantScriptResource(fields: JsonObject, capability: String): BuiltinSkillResource = when (fields.keys - "input") {
+    setOf("code") -> BuiltinSkillResource(fields["code"].skillText(), executable = true)
     setOf("skill_id", "resource") -> {
-        val skill = builtinSkill(fields["skill_id"].skillText())
+        val skill = builtinSkill(fields["skill_id"].skillText(), capability)
         val resource = builtinSkillResources.getValue(skill)[fields["resource"].skillText()]
             ?: throw LedgerAssistantScriptFailure("skill_resource_not_found")
         if (!resource.executable) throw LedgerAssistantScriptFailure("skill_resource_not_executable")
-        resource.text
+        resource
     }
     else -> throw LedgerAssistantScriptFailure("invalid_tool_input")
 }
 
-private fun builtinSkill(id: String): LedgerAssistantBuiltinSkill = LedgerAssistantBuiltinSkill.entries
+private fun builtinSkill(id: String, capability: String): LedgerAssistantBuiltinSkill = ledgerAssistantSkillsForCapability(capability)
     .firstOrNull { it.id == id } ?: throw LedgerAssistantScriptFailure("skill_not_found")
 
 private val builtinSkillResources = mapOf(
@@ -289,4 +338,25 @@ private val builtinSkillResources = mapOf(
             return { dataRowCount: count };
         """.trimIndent(), executable = true),
     ),
-)
+) + ledgerAssistantWorkflowResources
+
+internal suspend fun validateLedgerScriptDraft(fields: JsonObject, loadAccounts: suspend () -> JsonArray): JsonObject {
+    val sanitized = ledgerAssistantTraceParameters(CREATE_ASSISTANT_TRANSACTION, fields)
+    if (sanitized != fields || fields.values.any { (it as? JsonPrimitive)?.isString != true }) {
+        throw LedgerAssistantScriptFailure("invalid_arguments")
+    }
+    val input = try {
+        draftInput(fields).also {
+            if (fields.getValue("amount").skillText().startsWith('-')) throw IllegalArgumentException("negative draft amount")
+            Instant.parse(it.occurredAt)
+        }
+    } catch (_: IllegalArgumentException) {
+        throw LedgerAssistantScriptFailure("invalid_arguments")
+    }
+    val account = loadAccounts().filterIsInstance<JsonObject>().singleOrNull {
+        (it["id"] as? JsonPrimitive)?.content == input.accountId && (it["active"] as? JsonPrimitive)?.booleanOrNull != false
+    } ?: throw LedgerAssistantScriptFailure("draft_account_unavailable")
+    val currencies = account["currencies"] as? JsonArray
+    if (JsonPrimitive(input.currency) !in currencies.orEmpty()) throw LedgerAssistantScriptFailure("draft_currency_unavailable")
+    return sanitized
+}

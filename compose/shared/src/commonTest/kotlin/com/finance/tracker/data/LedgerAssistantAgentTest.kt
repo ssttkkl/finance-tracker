@@ -20,6 +20,39 @@ import kotlin.time.Clock
 
 class LedgerAssistantAgentTest {
     @Test
+    fun resumesScriptDraftWithOriginalCallWithoutReplayingScript() = runTest {
+        for (status in listOf("saved", "cancelled")) {
+            val question = "记一笔 36 元午饭"
+            val proposed = buildJsonObject { put("amount", "36.00") }
+            val first = ScriptedPromptExecutor {
+                MessagePart.Tool.Call("script-draft", "run_script", """{"skill_id":"ledger-record","resource":"draft.js"}""")
+            }
+            val prepared = runLedgerAssistantAgent(
+                first, "script-chat", null, LedgerAssistantContinuation(question),
+                executeSkill = { _, _, _ -> LedgerAssistantSkillOutcome(JsonObject(emptyMap()), proposedDraft = proposed) },
+            ) { _, _ -> error("Unexpected ledger read") }
+            assertEquals("script-draft", prepared.draft?.toolCallId)
+            assertEquals(proposed, prepared.draft?.fields)
+            assertEquals(LedgerAssistantToolStatus.WAITING, prepared.messages.single().toolTrace?.status)
+            val input = "  改成 35 元\n".takeIf { status == "cancelled" }
+            val resumed = ScriptedPromptExecutor { messages ->
+                val sent = assistantInferenceHistory(messages).filterIsInstance<JsonObject>()
+                assertEquals(JsonPrimitive("script-draft"), sent[2]["tool_call_id"])
+                assertEquals(JsonPrimitive("""{"status":"$status"}"""), sent[2]["content"])
+                if (input != null) assertEquals(JsonPrimitive(input), sent[3]["content"])
+                MessagePart.Text("已收到处理结果")
+            }
+            val done = runLedgerAssistantAgent(
+                resumed, "script-chat", prepared.checkpoint,
+                LedgerAssistantContinuation(input, "script-draft", buildJsonObject { put("status", status) }),
+                executeSkill = { _, _, _ -> error("A resolved draft must never replay its script") },
+            ) { _, _ -> error("Unexpected ledger read") }
+            assertEquals(1, resumed.calls)
+            assertNull(done.draft)
+        }
+    }
+
+    @Test
     fun restoresCancelledCallBeforeOriginalInputInOneRequest() = runTest {
         val original = ScriptedPromptExecutor { messages ->
             assertEquals(listOf("午饭 38 元"), messages.textParts())

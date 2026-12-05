@@ -79,6 +79,7 @@ internal fun ledgerAssistantScriptProgram(code: String, input: JsonObject): Stri
                 transactions: Object.freeze({
                     summarize: filter => call("ft.transactions.summarize", filter ?? {}),
                     get: id => call("ft.transactions.get", id),
+                    proposeCreate: fields => call("ft.transactions.proposeCreate", fields),
                     list: async function* (filter) {
                         let cursor = null;
                         do {
