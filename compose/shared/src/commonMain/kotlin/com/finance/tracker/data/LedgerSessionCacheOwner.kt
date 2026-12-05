@@ -440,6 +440,8 @@ internal class LedgerSessionCacheOwner(
                 override suspend fun complete(attempt: StoredCashImportSubmission, receipt: CashMutationReceiptDto) =
                     finishImportSubmission(batchId, original(attempt), receipt, beforeCompletion, onStage)
 
+                override suspend fun awaitStatusPoll() = delay(1_000L)
+
                 override suspend fun awaitNextAttempt(attempt: Int) = delay(250L shl attempt)
 
                 override fun retriesExhausted(reason: ClientOperationFailure): Nothing =

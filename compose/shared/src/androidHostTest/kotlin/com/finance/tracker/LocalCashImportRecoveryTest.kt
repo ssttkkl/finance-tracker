@@ -615,6 +615,34 @@ class LocalCashImportRecoveryTest {
         } finally { f.close() }
     }
 
+    @Test fun pollingWaitsOneSecondBetweenStatusReadsUntilTheReceiptIsAvailable() = runTest {
+        val statusReadTimes = mutableListOf<Long>()
+        var posts = 0
+        val fixture = openFixture { request ->
+            assertEquals("batch", request.headers["Idempotency-Key"])
+            if (request.method == HttpMethod.Post) {
+                posts++
+                respond("""{"operation_id":"batch","status":"accepted"}""", HttpStatusCode.Accepted, jsonHeaders)
+            } else {
+                statusReadTimes += testScheduler.currentTime
+                when (statusReadTimes.size) {
+                    1 -> missing()
+                    2 -> respond("""{"operation_id":"batch","status":"running"}""", headers = jsonHeaders)
+                    3 -> receipt()
+                    else -> error("Unexpected status request after the receipt was available")
+                }
+            }
+        }
+        try {
+            fixture.owner.prepareImportSubmission("batch", localCashWriteSetFixture())
+            val started = testScheduler.currentTime
+            val result = fixture.owner.resumeImportSubmission("batch")
+            assertEquals(listOf(0L, 1_000L, 2_000L), statusReadTimes.map { it - started })
+            assertEquals(1, posts)
+            assertEquals(localCashWriteSetReceiptFixture(), result.receipt)
+        } finally { fixture.close() }
+    }
+
     @Test fun responseLossReopensTheOriginalOperationAndRecoversWithoutAnotherPost() = runTest {
         var committed = false; var posts = 0; var gets = 0
         lateinit var fixture: Fixture
