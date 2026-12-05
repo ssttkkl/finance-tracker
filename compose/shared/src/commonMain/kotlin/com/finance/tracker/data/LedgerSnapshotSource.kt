@@ -6,7 +6,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 class KtorLedgerSnapshotSource internal constructor(private val apiClient: FinanceApiClient,
-    credentials: ApiCredentialSnapshot?) : LedgerSnapshotSource {
+    credentials: ApiCredentialSnapshot?, private val checkOwner: suspend () -> Unit = {}) : LedgerSnapshotSource {
     constructor(apiClient: FinanceApiClient) : this(apiClient, null)
 
     private val mutex = Mutex()
@@ -21,12 +21,18 @@ class KtorLedgerSnapshotSource internal constructor(private val apiClient: Finan
     }
     override suspend fun snapshot(workspaceId: String) = guarded {
         require(workspaceId.isNotEmpty())
-        apiClient.fetchLedgerSnapshot(workspaceId, credentials())
+        apiClient.fetchLedgerSnapshot(workspaceId, credentials(), checkOwner)
     }
     internal suspend fun snapshotText(workspaceId: String) = guarded {
         require(workspaceId.isNotEmpty())
         apiClient.fetchLedgerSnapshotText(workspaceId, credentials())
     }
+    internal suspend fun supportsReadPages() = apiClient.supportsReadPages(credentials())
+
+    internal suspend fun snapshotPage(workspaceId: String, query: String) = guarded {
+        apiClient.fetchSnapshotPage(workspaceId, credentials(), query, checkOwner)
+    }
+
     private suspend fun <T> guarded(action: suspend () -> T): T = try { action() }
     catch (cancelled: CancellationException) { throw cancelled }
     catch (failure: Throwable) { throw failure.toDomainFailure() }

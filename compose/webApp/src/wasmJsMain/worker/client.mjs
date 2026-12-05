@@ -122,8 +122,13 @@ export function assembleArchive(batchId, key, receipt, input, items) {
   return start("assembleArchive", { batchId, key, receipt, input, items });
 }
 
-export function assembleArchivePages(batchId, key, receipt, input, pages) {
-  return start("assembleArchive", { batchId, key, receipt, input, pages });
+export function createArchiveReader() {
+  const slot = createWorker({ name: "cash-import-results" });
+  return {
+    append: (text, kind, after, remaining) => slot.start("appendArchivePage", { text, kind, after, remaining }),
+    finish: (batchId, key, receipt, input) => slot.start("finishArchivePages", { batchId, key, receipt, input }),
+    close: slot.close,
+  };
 }
 
 export function inspectArchive(resultBody) {
@@ -188,6 +193,14 @@ export function inspectSnapshot(workspace, text) {
 
 export function prepareSnapshot(workspace, text) {
   return start("prepareSnapshot", { workspace, text });
+}
+
+export function createSnapshotReader() {
+  const slot = createWorker({ name: "ledger-snapshot" });
+  return {
+    append: (workspace, text) => slot.start("appendSnapshotPage", { workspace, text }),
+    close: slot.close,
+  };
 }
 
 export function createCashLedgerClient() {

@@ -968,7 +968,7 @@ class ClientSessionOperations(
         while (true) {
             val position = assembly.position ?: break
             requireCurrent(binding)
-            val query = pagePositionQuery(position, "ledger_seq", assembly.ledgerSeq)
+            val query = pagePositionQuery(position, "ledger_seq", assembly.ledgerSeq, encodeComponent)
             if (directRows) {
                 val append = authenticated(binding) {
                     withWorkspaceRead(binding, workspace) {
@@ -995,7 +995,7 @@ class ClientSessionOperations(
         while (true) {
             val position = assembly.position ?: break
             requireCurrent(binding)
-            val query = pagePositionQuery(position, "receipt_id", assembly.receiptId)
+            val query = pagePositionQuery(position, "receipt_id", assembly.receiptId, encodeComponent)
             val page = try {
                 withWorkspaceRead(binding, workspace) {
                     request<CashImportReceiptReadPage>("GET", path + query, binding.token, headers = headers)
@@ -1008,12 +1008,6 @@ class ClientSessionOperations(
             assembly.append(page)
         }
         return assembly.complete()
-    }
-
-    private fun pagePositionQuery(position: ReadPagePosition, pinName: String, pin: String?): String {
-        if (pin == null) return ""
-        return "&$pinName=${encodeComponent(pin)}&section=${encodeComponent(position.section)}&offset=${position.offset}" +
-            if (position.fragmentOffset == 0) "" else "&fragment_offset=${position.fragmentOffset}"
     }
 
     internal suspend fun requireCurrent(binding: ClientStoredSession) {

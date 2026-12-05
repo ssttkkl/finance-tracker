@@ -2,6 +2,7 @@ package com.finance.tracker.business.domain
 
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.contracts.CashMutationResultDto
+import com.finance.tracker.business.contracts.CashMutationResultPageDto
 import kotlinx.serialization.SerializationException
 
 /** The permanent service defines item_ref as an explicit original array position, never an opaque preview ref. */
@@ -33,3 +34,21 @@ fun importResultId(text: String, allowZero: Boolean = false): Long = text.toLong
 } ?: invalidImportResultItems()
 
 fun invalidImportResultItems(): Nothing = throw SerializationException("cash_import_result_items_invalid")
+
+/** Check the continuation before any request can use it. */
+fun validateImportResultPage(page: CashMutationResultPageDto, kind: String, after: String, remaining: Int) {
+    val size = page.items.size
+    if (size > 200 || size > remaining) invalidImportResultItems()
+    var previous = importResultId(after, allowZero = true)
+    val expectedKind = if (kind == "rows") "row" else "relation"
+    for (item in page.items) {
+        val id = importResultId(item.resultId)
+        if (id <= previous || item.resultKind != expectedKind) invalidImportResultItems()
+        previous = id
+    }
+    if (page.nextAfter == null) {
+        if (size != remaining) invalidImportResultItems()
+    } else if (size == remaining || size == 0 || page.nextAfter != page.items.last().resultId) {
+        invalidImportResultItems()
+    }
+}

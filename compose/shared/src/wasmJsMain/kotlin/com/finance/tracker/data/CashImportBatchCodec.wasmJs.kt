@@ -71,9 +71,9 @@ private fun EncodedImportResponse.requireBody(): String {
 internal actual fun importSnapshotPreparation(source: LedgerSnapshotSource, workspaceId: String): (suspend () -> PreparedLedgerSnapshot)? {
     if (source !is KtorLedgerSnapshotSource) return null
     return {
-        val text = source.snapshotText(workspaceId)
-        val response = importComputeWorkerCall {
-            loadCashComputeWorkerClient().await().prepareSnapshot(workspaceId, text).awaitResult()
+        val response = if (source.supportsReadPages()) readSnapshotPages(source, workspaceId) else {
+            val text = source.snapshotText(workspaceId)
+            importComputeWorkerCall { loadCashComputeWorkerClient().await().prepareSnapshot(workspaceId, text).awaitResult() }
         }
         response.checkHandler()
         PreparedLedgerSnapshot(checkNotNull(response.body) { "cash_import_worker_snapshot_invalid" },
@@ -82,7 +82,21 @@ internal actual fun importSnapshotPreparation(source: LedgerSnapshotSource, work
     }
 }
 
+private suspend fun readSnapshotPages(source: KtorLedgerSnapshotSource, workspace: String): PreparedSnapshotResponse {
+    val reader = importComputeWorkerCall { loadCashComputeWorkerClient().await().createSnapshotReader() }
+    try {
+        var query = ""
+        while (true) {
+            val text = source.snapshotPage(workspace, query)
+            val result = importComputeWorkerCall { reader.append(workspace, text).awaitResult() }
+            result.checkHandler()
+            query = result.query ?: return result
+        }
+    } finally { reader.close() }
+}
+
 internal external interface PreparedSnapshotResponse : ImportComputeResponse {
+    val query: String?
     val body: String?
     val workspaceId: String?
     val version: String?

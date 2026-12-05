@@ -258,28 +258,29 @@ internal class SqlLedgerImportBatchStore private constructor(private val driver:
     suspend fun recordReceipt(scope: LedgerCacheScope, batchId: String, receipt: String) =
         recordReceipt(scope, batchId, cashWriteSetJson.decodeFromString<CashMutationReceiptDto>(receipt))
 
-    suspend fun recordReceipt(scope: LedgerCacheScope, batchId: String, receipt: CashMutationReceiptDto) {
+    suspend fun recordReceipt(scope: LedgerCacheScope, batchId: String, receipt: CashMutationReceiptDto): LocalCashImportSubmission {
         validateId(batchId)
         val previous = checkNotNull(readText(scope, batchId)) { "cash_import_files_missing" }
-        suspend fun prepare(inWorker: Boolean): String? {
+        suspend fun prepare(inWorker: Boolean): Pair<LocalCashImportSubmission, String?> {
             val batch = if (inWorker) readStoredImportBatch(previous) else decodeStoredImportBatch(previous)
             val original = checkNotNull(command(batchId, batch) { body ->
                 if (inWorker) readStoredCashImportSubmission(body) else LocalCashImportSubmission.decode(body)
             }) { "cash_import_submission_missing" }
             val committed = original.withReceipt(receipt)
-            if (original.receiptBody != null) return null
+            if (original.receiptBody != null) return committed to null
             val next = batch.copy(submission = if (inWorker) encodeStoredImportSubmission(committed) else committed.encode())
-            return if (inWorker) encodeStoredImportBatch(next) else Json.encodeToString(next)
+            return committed to if (inWorker) encodeStoredImportBatch(next) else Json.encodeToString(next)
         }
-        val text = try { prepare(true) }
+        val (committed, text) = try { prepare(true) }
         catch (failure: DomainFailure) {
             if (failure.code != "cash_import_worker_failed") throw failure
             // Persist known success even when the compute Worker cannot prepare the encrypted batch.
             try { prepare(false) }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (writeFailure: Exception) { writeFailure.addSuppressed(failure); throw writeFailure }
-        } ?: return
-        updateText(scope, batchId, previous, text)
+        }
+        if (text != null) updateText(scope, batchId, previous, text)
+        return committed
     }
 
     suspend fun completeSubmission(scope: LedgerCacheScope, batchId: String, fullSnapshotLedgerSeq: String?,
@@ -301,8 +302,8 @@ internal class SqlLedgerImportBatchStore private constructor(private val driver:
     suspend fun archiveResult(scope: LedgerCacheScope, batchId: String, serverItems: List<CashMutationResultDto>? = null): LocalCashImportResult? =
         archiveResult(scope, batchId, serverItems != null) { assembleCashImportArchive(batchId, it, serverItems) }
 
-    suspend fun archiveResultPages(scope: LedgerCacheScope, batchId: String, pages: List<String>): LocalCashImportResult? =
-        archiveResult(scope, batchId, true) { assembleCashImportArchivePages(batchId, it, pages) }
+    suspend fun archivePreparedResult(scope: LedgerCacheScope, batchId: String, result: LocalCashImportResult): LocalCashImportResult? =
+        archiveResult(scope, batchId, true) { result }
 
     private suspend fun archiveResult(scope: LedgerCacheScope, batchId: String, hasServerItems: Boolean,
         assemble: suspend (LocalCashImportSubmission) -> LocalCashImportResult?): LocalCashImportResult? {

@@ -81,7 +81,7 @@ test("compute requests correlate replies and keep pooled and ledger workers isol
     workers[1].complete({ header: "{}" });
     assert.deepEqual(await preview.result, { header: "{}" });
 
-    const material = new SharedArrayBuffer(8);
+    const material = { metadata: new SharedArrayBuffer(8), body: new SharedArrayBuffer(32) };
     const confirmation = freezeConfirmation(material);
     assert.equal(workers[1].message.operation, "freezeConfirmation");
     assert.equal(workers[1].message.payload, material);

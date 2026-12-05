@@ -38,7 +38,7 @@ internal fun readCapturedCashImportFiles(files: JsAny): List<ParsedImportFile> {
 private fun storedFileCount(files: JsAny): Int = js("files.length")
 private fun storedFileAt(files: JsAny, index: Int): String = js("files[index]")
 
-private fun openPreviewView(input: JsonObject, value: WorkerCashImportPreview): JsAny {
+private fun openPreviewView(input: JsonObject, value: com.finance.tracker.client.CashImportCalculation): JsAny {
     val plan = identifyCashImportPreview(value.plan, input.text("planId"), input.text("batchId"),
         input.getValue("revision").jsonPrimitive.long)
     val reader = workerReader(plan)
@@ -47,7 +47,7 @@ private fun openPreviewView(input: JsonObject, value: WorkerCashImportPreview): 
     val confirmation = buildJsonObject {
         put("batchId", input.text("batchId"))
         put("canCommit", plan.getValue("can_commit"))
-        put("writeSet", value.writeSet)
+        put("base", value.request.baseLedgerSeq)
         put("resultPlan", buildJsonObject {
             put("operations", JsonArray(value.plan.getValue("operations").jsonArray.map { operation ->
                 JsonObject(operation.jsonObject.filterKeys { it == "operation_ref" || it == "preview_transaction_id" })
@@ -55,10 +55,10 @@ private fun openPreviewView(input: JsonObject, value: WorkerCashImportPreview): 
             for (key in listOf("row_decisions", "file_results", "relation_failures")) put(key, value.plan.getValue(key))
         })
     }
-    return makePreview(view.toString(), value.review, value.reviewContext.toString(), plan.toString(),
+    return makePreview(view.toString(), value.review.encode(), checkNotNull(value.previewContext).toString(), plan.toString(),
         JsonObject(plan.filterKeys { it == "plan_id" || it == "items" }).toString(),
         JsonObject(plan.filterKeys { it == "plan_id" || it == "processing_details" }).toString(),
-        confirmation.toString())
+        confirmation.toString(), value.requestBody)
 }
 
 @JsExport
@@ -90,7 +90,7 @@ private fun workerReader(plan: JsonObject) = LocalCashImportPlanReader(plan) { r
 }
 
 private fun makePreview(header: String, review: String, context: String, detail: String, items: String,
-    processing: String, confirmation: String): JsAny = js("""{
+    processing: String, confirmation: String, body: String?): JsAny = js("""{
         // Preserve legacy UTF-16 units before UTF-8 encoding.
         const encoder = new TextEncoder();
         const section = text => {
@@ -102,7 +102,7 @@ private fun makePreview(header: String, review: String, context: String, detail:
         };
         return {
             header, review, context: section(context), detail: section(detail),
-            items: section(items), processing: section(processing), confirmation: section(confirmation)
+            items: section(items), processing: section(processing), confirmation: { metadata: section(confirmation), body: section(JSON.stringify(body)) }
         };
     }""")
 

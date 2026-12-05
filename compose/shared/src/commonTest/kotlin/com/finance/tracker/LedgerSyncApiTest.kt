@@ -19,7 +19,89 @@ class LedgerSyncApiTest {
             override suspend fun get() = "token"
             override suspend fun set(value: String) = Unit
             override suspend fun clear() = Unit
-        }, MockEngine(handler))
+        }, cashImportMockEngine(handler))
+    @Test fun advertisedSnapshotPagesAreUsedByTheSharedSource() = runTest {
+        val workspace = "workspace"
+        val positions = LedgerSnapshotSection.entries.map { ReadPagePosition(it.wireName, 0) }
+        val chunks = positions.mapIndexed { index, position ->
+            ReadPageChunk(position, 0, emptyList(), null, positions.getOrNull(index + 1))
+        }
+        val client = api { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/auth/session" -> respond("""{"user":{"email":"user@example.test"},"active_workspace_id":null,"workspaces":[]}""",
+                    headers = headersOf(COMPATIBLE_READ_PAGES_HEADER, COMPATIBLE_READ_PAGES_VERSION))
+                LEDGER_SNAPSHOT_PAGE_PATH -> {
+                    assertEquals(READ_PAGE_BUNDLE_VERSION, request.headers[READ_PAGE_BUNDLE_HEADER])
+                    val continuation = request.url.parameters["ledger_seq"]
+                    val part = if (continuation == null) chunks.take(2) else {
+                        assertEquals("2", continuation)
+                        assertEquals(positions[2].section, request.url.parameters["section"])
+                        chunks.drop(2)
+                    }
+                    respond(Json.encodeToString(LedgerSnapshotReadPage(workspace, "2", "rules", "0", part.first(), part.drop(1))))
+                }
+                else -> error("Unexpected read " + request.url.encodedPath)
+            }
+        }
+        try {
+            client.session()
+            assertEquals("2", KtorLedgerSnapshotSource(client).snapshot(workspace).ledgerSeq)
+        } finally { client.close() }
+    }
+
+    @Test fun oldOwnerCannotContinueAfterAnInFlightPageEvenWithTheSameToken() = runTest {
+        var ownerCurrent = true
+        var pages = 0
+        val client = api { request ->
+            if (request.url.encodedPath == "/api/v1/auth/session")
+                respond("""{"user":{"email":"user@example.test"},"active_workspace_id":null,"workspaces":[]}""",
+                    headers = headersOf(COMPATIBLE_READ_PAGES_HEADER, COMPATIBLE_READ_PAGES_VERSION))
+            else {
+                assertEquals(LEDGER_SNAPSHOT_PAGE_PATH, request.url.encodedPath)
+                pages++
+                ownerCurrent = false
+                respond("{}", HttpStatusCode.Forbidden)
+            }
+        }
+        try {
+            client.session()
+            val source = KtorLedgerSnapshotSource(client, client.captureCredentials()) {
+                if (!ownerCurrent) throw kotlinx.coroutines.CancellationException("superseded")
+            }
+            assertFailsWith<kotlinx.coroutines.CancellationException> { source.snapshot("workspace") }
+            assertEquals(1, pages)
+        } finally { client.close() }
+    }
+
+    @Test fun missingReceiptContinuationCannotBeReportedAsAMissingOriginalKey() = runTest {
+        var calls = 0
+        val client = api { request ->
+            if (request.url.encodedPath == "/api/v1/auth/session")
+                respond("""{"user":{"email":"user@example.test"},"active_workspace_id":null,"workspaces":[]}""",
+                    headers = headersOf(COMPATIBLE_READ_PAGES_HEADER, COMPATIBLE_READ_PAGES_VERSION))
+            else {
+                assertEquals(CASH_IMPORT_RECEIPT_PAGE_PATH, request.url.encodedPath)
+                assertEquals("original", request.headers["Idempotency-Key"])
+                if (++calls == 1) {
+                    val chunk = ReadPageChunk(ReadPagePosition("header", 0), 0, emptyList(), null,
+                        ReadPagePosition("transactions", 0))
+                    respond(Json.encodeToString(CashImportReceiptReadPage("workspace", "receipt", "2", chunk)))
+                } else {
+                    assertEquals("receipt", request.url.parameters["receipt_id"])
+                    respond("""{"error":{"code":"receipt_not_found"}}""", HttpStatusCode.NotFound)
+                }
+            }
+        }
+        try {
+            client.session()
+            val error = assertFailsWith<ApiFailure> {
+                client.readCashImportWriteSetReceiptByKey("workspace", "original", client.captureCredentials())
+            }
+            assertEquals("request_failed", error.code)
+            assertEquals(2, calls)
+        } finally { client.close() }
+    }
+
     @Test fun readsAlwaysCarryTheirCacheWorkspaceAndKeepExactVersions() = runTest {
         val workspace = "work space/账本?"
         val seen = mutableListOf<String>()

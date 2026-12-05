@@ -132,7 +132,7 @@ private class ReadPageRows<T>(
     }
 }
 
-internal class LedgerSnapshotAssembly(
+class LedgerSnapshotAssembly(
     private val workspace: String,
     private val minimumSeq: Long,
     private val packCoverage: Boolean = false,
@@ -216,7 +216,7 @@ internal class LedgerSnapshotAssembly(
     private data class SnapshotPageMetadata(val ledgerSeq: String, val rulesVersion: String, val categoryDirectoryRevision: String)
 }
 
-internal class CashImportReceiptAssembly(private val workspace: String) {
+class CashImportReceiptAssembly(private val workspace: String) {
     private var header: CashMutationReceiptDto? = null
     private var hasPendingIds = false
     private val transactions = ReadPageRows(CashWriteSetTransactionResultDto.serializer())
@@ -296,3 +296,9 @@ private fun readPageText(value: JsonElement): String =
 
 private fun positiveReadPageId(value: JsonElement): String =
     readPageText(value).also { if (readPageSequence(it) == 0L) invalidReadPage() }
+
+fun pagePositionQuery(position: ReadPagePosition, pinName: String, pin: String?, encodeComponent: (String) -> String): String {
+    if (pin == null) return ""
+    return "&$pinName=${encodeComponent(pin)}&section=${encodeComponent(position.section)}&offset=${position.offset}" +
+        if (position.fragmentOffset == 0) "" else "&fragment_offset=${position.fragmentOffset}"
+}

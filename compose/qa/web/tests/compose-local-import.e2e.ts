@@ -58,7 +58,8 @@ test("现金导入 Worker 在浏览器断网后可取消并重建", async ({ pag
       exactAmount: writeSet.changes.transactions.every((row: { values: { amount: string } }) => row.values.amount === "-10.0001"),
       headerChars: response.header.length, firstPage: header.items.length, secondPage: page.items.length, total: page.total_count,
       detailMatches: detail.preview_item_id === header.items[0].preview_item_id,
-      shared: response.confirmation instanceof SharedArrayBuffer && response.items instanceof SharedArrayBuffer };
+      shared: response.confirmation.metadata instanceof SharedArrayBuffer && response.confirmation.body instanceof SharedArrayBuffer
+        && JSON.parse(new TextDecoder().decode(new Uint8Array(response.confirmation.body).slice())) === frozen.body && response.items instanceof SharedArrayBuffer };
   }, { clientUrl, payload });
   expect(await restarting).not.toBe(original);
   expect(result).toMatchObject({ ledgerSeq, rows: count, clicks: 1, exactAmount: true, firstPage: 50, secondPage: 50,
@@ -350,7 +351,7 @@ async function holdImportTable(table: "cash_transactions" | "cash_import_confirm
   }
 }
 
-for (const scenario of ["normal", "conflict", "completion", "size-refusal", "cancel-confirmation"] as const) {
+for (const scenario of ["normal", "conflict", "completion", "size-refusal", "cancel-confirmation", "archive-worker", "snapshot-worker"]) {
 const recheckAfterConflict = scenario === "conflict";
 const unchangedAfterConflict = scenario === "rebase" || scenario === "rebase-worker";
 const interruptCompletion = scenario === "completion";
@@ -409,7 +410,7 @@ test(scenario === "cancel-confirmation" ? "异步现金导入可停止等待并�
   const observeRequests = (target: Page) => target.on("request", (request) => {
     const path = new URL(request.url()).pathname;
     if (/\/cash-import\/(sessions|plans)(?:\/|$)/.test(path)) oldImportRequests.push(path);
-    if (path === "/api/v1/cash-import/write-set/receipt") receiptLookupKeys.push(request.headers()["idempotency-key"] ?? "");
+    if (path === "/api/v1/cash-import/write-set/receipt/pages") receiptLookupKeys.push(request.headers()["idempotency-key"] ?? "");
     if (path === "/api/v1/cash-import/write-set/status") statusLookupKeys.push(request.headers()["idempotency-key"] ?? "");
     if (request.method() === "POST" && path === "/api/v1/cash-import/write-set") {
       writeKeys.push(request.headers()["idempotency-key"] ?? "");
@@ -611,31 +612,35 @@ test(scenario === "cancel-confirmation" ? "异步现金导入可停止等待并�
     await page.screenshot({ path: info.outputPath("local-csv-size-refusal.png") });
     return;
   }
-  const crashConfirmation = scenario === "normal" || interruptArchive;
-  let archiveCrash: Promise<void> | undefined;
+  const crashConfirmation = scenario === "normal";
   if (crashConfirmation) {
     await expect.poll(() => previewWorker()?.evaluate(() => typeof self.onmessage)).toBe("function");
     const worker = previewWorker()!;
-    if (interruptArchive) archiveCrash = new Promise(resolve => worker.once("close", () => resolve()));
     await worker.evaluate((failOn) => {
       const handle = self.onmessage!;
       self.onmessage = function (event) {
         if (event.data?.operation === failOn) throw new Error("synthetic confirmation Worker crash");
         return handle.call(this, event);
       };
-    }, interruptArchive ? "assembleArchive" : "freezeConfirmation");
+    }, "freezeConfirmation");
   }
-  if (interruptSnapshot) await page.evaluate(() => {
-    let interruptedReceipt = false;
-    const postMessage = Worker.prototype.postMessage;
+  if (interruptArchive) await page.evaluate(() => {
+    const send = Worker.prototype.postMessage;
+    let intercepted = false;
     Worker.prototype.postMessage = function (message, transfer) {
-      if (message?.operation === "encodeSubmission" && message.payload.receipt && !interruptedReceipt) {
-        interruptedReceipt = true;
-        Object.assign(window, { interruptedReceipt });
-        queueMicrotask(() => this.dispatchEvent(new ErrorEvent("error", { message: "synthetic receipt Worker crash" })));
+      if (!intercepted && message?.operation === "appendArchivePage") {
+        intercepted = true;
+        queueMicrotask(() => this.dispatchEvent(new ErrorEvent("error", { message: "synthetic result worker crash" })));
         return;
       }
-      if (message?.operation === "prepareSnapshot") {
+      return send.call(this, message, transfer ?? []);
+    };
+  });
+  if (interruptSnapshot) await page.evaluate(() => {
+    const postMessage = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      if (message?.operation === "appendSnapshotPage") {
+        Object.assign(window, { interruptedSnapshot: true });
         queueMicrotask(() => this.dispatchEvent(new ErrorEvent("error", { message: "synthetic snapshot Worker crash" })));
         return;
       }
@@ -645,12 +650,12 @@ test(scenario === "cancel-confirmation" ? "异步现金导入可停止等待并�
   if (interruptCompletion) await page.route("**/api/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
-    if (request.method() === "GET" && path === "/api/v1/cash-import/write-set/receipt") {
+    if (request.method() === "GET" && path === "/api/v1/cash-import/write-set/receipt/pages") {
       const response = await route.fetch();
       if (response.status() === 200) blockCompletionRefresh = true;
       return route.fulfill({ response });
     }
-    if (blockCompletionRefresh && request.method() === "GET" && path === "/api/v1/ledger/snapshot") {
+    if (blockCompletionRefresh && request.method() === "GET" && path === "/api/v1/ledger/snapshot/pages") {
       completionFailures.push(path);
       return route.fulfill({ status: 503, contentType: "application/json",
         body: JSON.stringify({ error: { code: "snapshot_unavailable", retryable: true } }) });
@@ -788,7 +793,7 @@ test(scenario === "cancel-confirmation" ? "异步现金导入可停止等待并�
     return;
   }
   const readReceipt = page.waitForResponse((response) => response.request().method() === "GET"
-    && new URL(response.url()).pathname === "/api/v1/cash-import/write-set/receipt" && response.status() === 200,
+    && new URL(response.url()).pathname === "/api/v1/cash-import/write-set/receipt/pages" && response.status() === 200,
     { timeout: 30_000 });
   const saved = page.waitForResponse((response) => response.request().method() === "POST"
     && new URL(response.url()).pathname === "/api/v1/cash-import/write-set"
@@ -809,7 +814,10 @@ test(scenario === "cancel-confirmation" ? "异步现金导入可停止等待并�
   expect(response.status()).toBe(202);
   const accepted = await response.json();
   expect(accepted).toMatchObject({ operation_id: writeKeys.at(-1), status: "accepted" });
-  const receipt = await (await readReceipt).json();
+  const firstPage = await (await readReceipt).json();
+  const fullReceipt = await page.request.get(`${baseURL}/api/v1/cash-mutations/receipts/${firstPage.receipt_id}?workspace_id=${workspace}`, { headers: setupHeaders });
+  expect(fullReceipt.status()).toBe(200);
+  const receipt = await fullReceipt.json();
   expect(receipt.committed).toBe(true);
   expect(receipt.summary.created_posted).toBe(1);
   if (unchangedAfterConflict) {
@@ -820,23 +828,13 @@ test(scenario === "cancel-confirmation" ? "异步现金导入可停止等待并�
   }
   if (interruptSnapshot) {
     const result = page.locator('[id="cash.import.result"]:visible').last();
-    await expect(result.getByText("账本已保存，结果整理尚未完成。", { exact: true })).toBeVisible({ timeout: 30_000 });
-    expect(await page.evaluate(() => (window as Window & { interruptedReceipt?: boolean }).interruptedReceipt)).toBe(true);
+    const refreshWarning = result.getByText("暂时无法显示最新流水。", { exact: true });
+    await expect(refreshWarning).toBeVisible({ timeout: 30_000 });
+    expect(await page.evaluate(() => (window as Window & { interruptedSnapshot?: boolean }).interruptedSnapshot)).toBe(true);
     await page.screenshot({ path: info.outputPath("local-csv-snapshot-worker-interrupted.png") });
-    await page.addInitScript(() => {
-      const operations: string[] = [];
-      Object.assign(window, { recoveryWorkerOps: operations });
-      const postMessage = Worker.prototype.postMessage;
-      Worker.prototype.postMessage = function (message, transfer) {
-        operations.push(message?.operation);
-        return postMessage.call(this, message, transfer ?? []);
-      };
-    });
     await page.reload();
-    await expect(result).toBeVisible({ timeout: 30_000 });
-    await expect(result.getByText("账本已保存，结果整理尚未完成。", { exact: true })).toHaveCount(0);
-    await expect.poll(() => page.evaluate(() =>
-      (window as Window & { recoveryWorkerOps: string[] }).recoveryWorkerOps.includes("inspectSubmission"))).toBe(true);
+    await expect(result.getByRole("button", { name: "查看账本" })).toBeEnabled({ timeout: 30_000 });
+    await expect(refreshWarning).toHaveCount(0);
     expect(writeKeys).toHaveLength(1);
     expect(receiptLookupKeys).toHaveLength(1);
   }
@@ -850,7 +848,7 @@ test(scenario === "cancel-confirmation" ? "异步现金导入可停止等待并�
     await page.screenshot({ path: info.outputPath("local-csv-completion-interrupted.png") });
   }
   if (interruptArchive) {
-    await archiveCrash;
+
     const result = page.locator('[id="cash.import.result"]:visible').last();
     await expect(result).toBeVisible({ timeout: 30_000 });
     const pending = result.getByText("账本已保存，结果整理尚未完成。", { exact: true });
@@ -886,8 +884,8 @@ test(scenario === "cancel-confirmation" ? "异步现金导入可停止等待并�
   expect(diagnostics.staticHttpErrors).toEqual([]);
   const expectedApiErrors = recheckAfterConflict || unchangedAfterConflict ? [
     "404 /api/v1/cash-import/write-set/status",
-    "404 /api/v1/cash-import/write-set/receipt", "404 /api/v1/cash-import/write-set/status",
-    ...(scenario === "rebase-worker" ? ["404 /api/v1/cash-import/write-set/receipt", "404 /api/v1/cash-import/write-set/receipt"] : []),
+    "404 /api/v1/cash-import/write-set/receipt/pages", "404 /api/v1/cash-import/write-set/status",
+    ...(scenario === "rebase-worker" ? ["404 /api/v1/cash-import/write-set/receipt/pages", "404 /api/v1/cash-import/write-set/receipt/pages"] : []),
   ] : ["404 /api/v1/cash-import/write-set/status",
     ...completionFailures.map((path) => "503 " + path)];
   expect(diagnostics.expectedApiErrors).toEqual(expectedApiErrors);
