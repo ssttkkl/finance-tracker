@@ -36,9 +36,10 @@ class LedgerAssistantAgentTest {
         assertEquals(JsonPrimitive("38"), trace?.parameters?.get("amount"))
         val correction = "  改成 36 元\n"
         val continuation = ScriptedPromptExecutor { messages ->
-            val ordered = messages.flatMap(::assistantWireMessages)
+            val ordered = assistantInferenceHistory(messages).filterIsInstance<JsonObject>()
             assertEquals(JsonPrimitive("tool"), ordered[2]["role"])
             assertEquals(JsonPrimitive("call-1"), ordered[2]["tool_call_id"])
+            assertEquals(JsonPrimitive("""{"status":"cancelled"}"""), ordered[2]["content"])
             assertEquals(JsonPrimitive(correction), ordered[3]["content"])
             MessagePart.Text("请继续核对")
         }

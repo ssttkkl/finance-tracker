@@ -130,6 +130,7 @@ class LedgerAssistantInferenceTest {
             assertTrue("- ${it.id}: ${it.description}" in system(current))
         }
         assertFalse("Promise<" in system(current))
+        assertTrue("call read_skill with that skill_id before using it" in system(current))
         val parameters = tool(current, "run_script").getValue("parameters").jsonObject
         assertEquals(setOf("code", "input", "skill_id", "resource"), parameters.getValue("properties").jsonObject.keys)
         assertEquals(2, parameters.getValue("oneOf").jsonArray.size)

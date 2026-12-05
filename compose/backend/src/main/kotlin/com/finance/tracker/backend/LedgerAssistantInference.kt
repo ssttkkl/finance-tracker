@@ -401,7 +401,9 @@ private fun assistantSkillInstructions(capability: String?): String {
     val directory = ledgerAssistantSkillsForCapability(capability)
     if (directory.isEmpty()) return ""
     return buildString {
-        append(" Use read_skill with a listed skill_id when its description applies; read resources only as needed.")
+        append(" Use a listed skill when its description applies. If its instructions are missing from the visible history, ")
+        append("call read_skill with that skill_id before using it, even if a conversation summary mentions the skill. ")
+        append("Read additional resources only as needed.")
         if (capability == LEDGER_ASSISTANT_SKILLS_V2) append(" Its default response includes a resource manifest. You may run listed executable resources directly.")
         append(" Attach files only through send_file with a reference returned by a completed script.")
         append("\nAvailable skills:\n")

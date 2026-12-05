@@ -136,24 +136,35 @@ private fun unavailableAssistantResponse() = ApiFailure("assistant_unavailable",
 private fun parseAssistantObject(source: String): JsonObject =
     runCatching { Json.parseToJsonElement(source) as? JsonObject }.getOrNull() ?: throw unavailableAssistantResponse()
 
-internal fun assistantInferenceHistory(messages: List<Message>): JsonArray {
-    val wire = messages.flatMap(::assistantWireMessages)
-    val lastInput = wire.indexOfLast { it["role"] == JsonPrimitive("user") }.coerceAtLeast(0)
-    val followsToolResult = wire.getOrNull(lastInput - 1)?.get("role") == JsonPrimitive("tool")
-    val activeStart = if (followsToolResult) (lastInput - 2).coerceAtLeast(0) else lastInput
-    val active = wire.drop(activeStart)
-    var remaining = 480 * 1024 - active.sumOf { it.toString().encodeToByteArray().size + 1 }
-    val previous = wire.take(activeStart).asReversed().mapNotNull { item ->
-        val content = (item["content"] as? JsonPrimitive)?.takeIf { it.isString } ?: return@mapNotNull null
-        val role = item["role"]
-        if (role != JsonPrimitive("assistant") && role != JsonPrimitive("user")) return@mapNotNull null
-        buildJsonObject { put("role", role); put("content", content) }
-    }.takeWhile { item ->
-        remaining -= item.toString().encodeToByteArray().size + 1
-        remaining >= 0
-    }.asReversed()
-    return JsonArray(previous + active)
+internal fun assistantInferenceHistory(messages: List<Message>): JsonArray =
+    JsonArray(assistantHistoryWindow(messages.flatMap(::assistantWireMessages), 480 * 1024))
+
+internal fun assistantHistoryWindow(wire: List<JsonObject>, budgetBytes: Int): List<JsonObject> {
+    val user = JsonPrimitive("user")
+    val tool = JsonPrimitive("tool")
+    // A correction can immediately follow the result that cancelled the previous draft.
+    fun startsRound(index: Int) = wire[index]["role"] == user && wire.getOrNull(index - 1)?.get("role") != tool
+    val activeStart = wire.indices.lastOrNull(::startsRound) ?: 0
+
+    var start = activeStart
+    // One byte per comma and one extra byte account for the array delimiters.
+    var remaining = budgetBytes - 1 - wire.drop(activeStart).sumOf(::assistantHistoryItemBytes)
+    var turnBytes = 0
+    for (index in activeStart - 1 downTo 0) {
+        val item = wire[index]
+        turnBytes += assistantHistoryItemBytes(item)
+        if (turnBytes > remaining) break
+        if (startsRound(index)) {
+            start = index
+            remaining -= turnBytes
+            turnBytes = 0
+        }
+    }
+    return wire.drop(start)
 }
+
+private fun assistantHistoryItemBytes(item: JsonObject): Int =
+    item.toString().encodeToByteArray().size + 1
 
 internal fun assistantWireMessages(message: Message): List<JsonObject> = when (message) {
     is Message.User -> message.parts.map { part ->
