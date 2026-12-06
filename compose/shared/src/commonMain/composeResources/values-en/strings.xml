@@ -991,6 +991,15 @@
     <string name="assistant_date">Date and time</string>
     <string name="assistant_type">Transaction type</string>
     <string name="assistant_note">Note</string>
+    <string name="cash_optional_field_label">%1$s (optional)</string>
+    <string name="cash_creation_time_now">Now</string>
+    <string name="cash_create_internal_transfer">Internal transfer</string>
+    <string name="assistant_account_record_type">Account number format</string>
+    <string name="assistant_record_submitting">Submitting</string>
+    <string name="assistant_record_written">Recorded</string>
+    <string name="assistant_record_expired">Expired</string>
+    <string name="assistant_review_income">Review this income</string>
+    <string name="assistant_review_transfer">Review this transfer</string>
     <string name="assistant_confirm">Save transaction</string>
     <string name="assistant_check_fields">Check this field</string>
     <string name="assistant_summary">Transaction summary</string>

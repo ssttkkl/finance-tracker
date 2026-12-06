@@ -9,3 +9,7 @@ actual fun instantForLocalDateTime(value: String, timeZoneId: String): String? =
     val offsets = ZoneId.of(timeZoneId).rules.getValidOffsets(local)
     if (offsets.size != 1) null else local.toInstant(offsets.single()).toString()
 }.getOrNull()
+
+internal actual fun localMinuteForInstant(value: String, timeZoneId: String): String? = runCatching {
+    java.time.Instant.parse(value).atZone(ZoneId.of(timeZoneId)).toLocalDateTime().toString().take(16)
+}.getOrNull()

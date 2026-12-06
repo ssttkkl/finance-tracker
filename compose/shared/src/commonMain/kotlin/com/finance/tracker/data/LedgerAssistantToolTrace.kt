@@ -25,10 +25,8 @@ private val ledgerQueryParameters = setOf(
     "date_from", "date_to", "account_id", "counterparty", "category_id", "currency",
     "amount_min", "amount_max", "economic_type", "time_zone_id",
 )
-private val ledgerDraftParameters = setOf(
-    "account_id", "amount", "currency", "occurred_at", "record_type", "record_subtype",
-    "counterparty", "note", "category_id",
-)
+private val ledgerDraftParameters = assistantOrdinaryFields + assistantTransferFields +
+    setOf("amount", "occurred_at", "record_type", "note")
 
 internal fun ledgerAssistantTraceParameters(tool: String, fields: JsonObject?): JsonObject {
     val allowed = when (tool) {

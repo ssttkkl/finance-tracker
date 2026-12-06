@@ -991,6 +991,15 @@
     <string name="assistant_date">日期和时间</string>
     <string name="assistant_type">收支类型</string>
     <string name="assistant_note">备注</string>
+    <string name="cash_optional_field_label">%1$s（可选）</string>
+    <string name="cash_creation_time_now">现在</string>
+    <string name="cash_create_internal_transfer">内部转账</string>
+    <string name="assistant_account_record_type">账号记录类型</string>
+    <string name="assistant_record_submitting">正在提交</string>
+    <string name="assistant_record_written">已写入</string>
+    <string name="assistant_record_expired">已过期</string>
+    <string name="assistant_review_income">核对这笔收入</string>
+    <string name="assistant_review_transfer">核对内部转账</string>
     <string name="assistant_confirm">确认记账</string>
     <string name="assistant_check_fields">请检查这项填写内容</string>
     <string name="assistant_summary">收支汇总</string>

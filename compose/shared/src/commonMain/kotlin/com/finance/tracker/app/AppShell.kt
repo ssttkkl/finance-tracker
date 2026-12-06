@@ -1210,7 +1210,7 @@ private fun LedgerAssistantDestination(state: DestinationState, modifier: Modifi
                 SessionLoadingScreen()
             } else {
                 LedgerAssistantScreen(
-                    state.ledgerAssistant, state.cashMaintenanceRepository, state.cashMaintenanceRecovery, state.sizeClass,
+                    state.ledgerAssistant, state.sizeClass,
                 )
             }
         }

@@ -9,7 +9,7 @@ internal actual fun PlatformControlAccessibility(tag: String, state: ControlAcce
     DisposableEffect(tag, state) {
         val unregister = when (state) {
             is ControlAccessibilityState.Button -> registerControlAccessibility(tag, "button", !state.enabled, "")
-            is ControlAccessibilityState.Radio -> registerControlAccessibility(tag, "radio", false, state.selected.toString())
+            is ControlAccessibilityState.Radio -> registerControlAccessibility(tag, "radio", !state.enabled, state.selected.toString())
         }
         onDispose(unregister)
     }

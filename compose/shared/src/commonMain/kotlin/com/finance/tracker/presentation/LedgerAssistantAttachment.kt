@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -85,13 +86,7 @@ internal fun AssistantAttachmentCard(
             }
         }
     }
-    LedgerAssistantCard(
-        LedgerAssistantCardKind.ATTACHMENT,
-        Modifier.testTag("assistant.attachment"),
-        onClick = saveAction.takeUnless { expired },
-        enabled = !loading,
-        actionModifier = actionModifier,
-    ) {
+    val content: @Composable () -> Unit = {
         Row(
             Modifier.fillMaxWidth().padding(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -119,6 +114,10 @@ internal fun AssistantAttachmentCard(
             if (!expired) Icon(painterResource(Res.drawable.ic_file_download), contentDescription = null)
         }
     }
+    val modifier = Modifier.fillMaxWidth().testTag("assistant.attachment")
+    if (expired) OutlinedCard(modifier) { content() }
+    else OutlinedCard(onClick = saveAction, modifier = modifier.then(actionModifier), enabled = !loading) { content() }
+
 }
 
 @Composable

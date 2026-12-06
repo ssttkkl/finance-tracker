@@ -158,7 +158,7 @@ internal suspend fun runLedgerAssistantAgent(
                 val result = ledgerAssistantTraceResult(call.tool, output)
                 val trace = skill?.trace
                 messages[messages.lastIndex] = LedgerAssistantMessage(
-                    result = if (failed) null else if (skill != null) skill?.ledgerResult else LedgerAssistantToolResult(call.tool, output),
+                    result = if (failed || skill != null) null else LedgerAssistantToolResult(call.tool, output),
                     toolTrace = readTrace.copy(
                         status = if (failed) LedgerAssistantToolStatus.FAILED else LedgerAssistantToolStatus.COMPLETED,
                         result = if (trace == null) result else JsonObject(result.orEmpty() + trace),

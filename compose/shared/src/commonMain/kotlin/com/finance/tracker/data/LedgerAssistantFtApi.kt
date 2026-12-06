@@ -151,10 +151,13 @@ internal val ledgerAssistantFtApiDraft = """
 
     Prepare one editable draft for the signed-in user. Signature:
     ft.transactions.proposeCreate(fields: DraftFields): Promise<true>.
-    DraftFields is an object with string account_id, amount, currency, occurred_at and record_type.
-    amount is exact nonnegative decimal text; occurred_at is an ISO-8601 timestamp with an offset.
-    record_type is consumption or income. Optional string fields are record_subtype, counterparty,
-    note and category_id. Use existing IDs and a currency supported by the active account.
+    DraftFields contains string amount and record_type (consumption, income or transfer). Use exact
+    nonnegative decimal text, positive for transfers. Optional occurred_at is an ISO-8601 timestamp
+    with offset; omit it to use the device's current time. For income and expenses, supply known
+    account_id, currency, category_id, counterparty, counterparty_account and counterpart account
+    format (counterparty_account_attrs: full, tail or masked). For transfers supply known
+    from_account_id, to_account_id, from_currency, to_currency and to_amount; the last is for currency
+    exchanges. Note is optional. The confirmation form can collect unknown account or currency.
 
     Success only stages a draft when the entire script finishes successfully. The host then shows
     the existing confirmation card and reports the actual saved or cancelled outcome for this tool call.

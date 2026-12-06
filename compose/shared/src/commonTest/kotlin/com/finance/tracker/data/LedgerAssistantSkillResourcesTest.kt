@@ -35,8 +35,9 @@ class LedgerAssistantSkillResourcesTest {
             }
             assertEquals(when (skill) {
                 LedgerAssistantBuiltinSkill.FT_API -> 1
-                LedgerAssistantBuiltinSkill.EXPORT -> 4
-                LedgerAssistantBuiltinSkill.RECORD, LedgerAssistantBuiltinSkill.SUMMARY -> 2
+                LedgerAssistantBuiltinSkill.EXPORT -> 5
+                LedgerAssistantBuiltinSkill.RECORD -> 2
+                LedgerAssistantBuiltinSkill.SUMMARY -> 3
                 LedgerAssistantBuiltinSkill.TRANSACTIONS -> 5
             }, paths.size)
         }
@@ -66,13 +67,21 @@ class LedgerAssistantSkillResourcesTest {
     }
 
     @Test
-    fun directoryCardUsesTheSameSelectedIdsAsTheRegisteredScript() {
-        val account = arguments("""{"id":"4","name":"Other account"}""")
-        val selected = arguments("""{"id":"17","name":"Account with spaces"}""")
-        val facts = mapOf("ft.accounts.list" to JsonArray(listOf(account, selected)))
-        val value = arguments("""{"accounts":[{"id":"17","name":"Untrusted display value"}]}""")
-        val card = LedgerWorkflowPresentation.ACCOUNTS.result(facts, arguments("""{"name":" "}"""), value)
-        assertEquals(JsonArray(listOf(selected)), card?.payload?.get("accounts"))
+    fun readWorkflowsAskForOrdinaryMarkdownReplies() {
+        for (id in listOf("ledger-transactions", "ledger-summary", "ledger-analysis-export")) {
+            val manual = readLedgerAssistantSkill(arguments("""{"skill_id":"$id"}"""))
+            assertTrue("Markdown" in manual.getValue("text").jsonPrimitive.content, id)
+        }
+    }
+
+    @Test
+    fun ordinaryProposalCanPreFillAmountWithoutAnAccountOrTime() = runTest {
+        val draft = arguments("""{"amount":"10","currency":"CNY","record_type":"consumption"}""")
+        val proposed = validateLedgerScriptDraft(draft) { error("There is no selected account to resolve") }
+        assertEquals("10", proposed.getValue("amount").jsonPrimitive.content)
+        assertEquals("CNY", proposed.getValue("currency").jsonPrimitive.content)
+        assertTrue(kotlin.time.Instant.parse(proposed.getValue("occurred_at").jsonPrimitive.content) <= kotlin.time.Clock.System.now())
+        assertNull(proposed["account_id"])
     }
 
     @Test

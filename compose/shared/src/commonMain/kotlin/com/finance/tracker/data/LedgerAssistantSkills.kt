@@ -13,7 +13,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.time.Clock
-import kotlin.time.Instant
 import kotlin.time.TimeSource
 
 internal val ledgerAssistantSkillToolNames = setOf("read_skill", "run_script", "send_file")
@@ -24,7 +23,6 @@ internal class LedgerAssistantSkillOutcome(
     val commit: LedgerAssistantSkillCommit? = null,
     val trace: JsonObject? = null,
     val proposedDraft: JsonObject? = null,
-    val ledgerResult: LedgerAssistantToolResult? = null,
 )
 
 internal class LedgerAssistantSkillCommit(
@@ -93,7 +91,6 @@ internal class LedgerAssistantSkills(
         var accessedFiles = false
         val ledger = LedgerAssistantScriptLedger(reader, workspaceId, defaultTimeZoneId, checkScope)
         val reads = mutableMapOf<String, Int>()
-        val cardFacts = mutableMapOf<String, JsonElement>()
         var proposedDraft: JsonObject? = null
         val started = TimeSource.Monotonic.markNow()
         val value = runLedgerAssistantScript(script.text, input) { method, args ->
@@ -120,7 +117,6 @@ internal class LedgerAssistantSkills(
                 }
                 else -> ledger.read(method, args).also {
                     reads[method] = reads.getOrElse(method) { 0 } + 1
-                    if (script.presentation?.capture(method) == true && method !in cardFacts) cardFacts[method] = it
                 }
             }
         }
@@ -145,7 +141,6 @@ internal class LedgerAssistantSkills(
                 LedgerAssistantFileReceipt(callId, fingerprint, output), removed, writes, ledger::checkVersion,
                 expectedLedgerVersion = ledger.version, renewTemporaryFiles = usesWorkflowContract && accessedFiles,
             ),
-            ledgerResult = script.presentation?.result(cardFacts, input, value),
         )
     }
 
@@ -244,7 +239,6 @@ private fun JsonElement?.skillText(): String =
 internal data class BuiltinSkillResource(
     val text: String,
     val executable: Boolean = false,
-    val presentation: LedgerWorkflowPresentation? = null,
 )
 
 internal fun readLedgerAssistantSkill(fields: JsonObject, capability: String = LEDGER_ASSISTANT_SKILLS_V3): JsonObject {
@@ -295,6 +289,10 @@ private val builtinSkillResources = mapOf(
             Use monthly totals or stream matching rows, keep currencies separate, and keep private rows on
             the device. After the script returns files, call send_file with the chosen files[].file_ref.
 
+            For an analysis in the conversation, call analyze.js with optional input.filter, then sample
+            relevant records with ft.transactions.list as needed. Explain findings in Markdown with exact
+            amounts and currencies. Use a report script and send_file for requested files.
+
             Run a registered script by reference. The examples below are report templates; set names
             and text to match the request and the user's language.
 
@@ -320,6 +318,7 @@ private val builtinSkillResources = mapOf(
             Await every call. Files commit only when the script and ledger version check succeed.
             After success, use send_file with a file_ref returned by run_script.
         """.trimIndent()),
+        "analyze.js" to ledgerAssistantSummaryScript,
         "monthly.csv.js" to BuiltinSkillResource("""
             const { months } = await ft.transactions.summarize(input.filter);
             const rows = [input.columns ?? ["Month", "Currency", "Expense"]];
@@ -341,22 +340,21 @@ private val builtinSkillResources = mapOf(
 ) + ledgerAssistantWorkflowResources
 
 internal suspend fun validateLedgerScriptDraft(fields: JsonObject, loadAccounts: suspend () -> JsonArray): JsonObject {
-    val sanitized = ledgerAssistantTraceParameters(CREATE_ASSISTANT_TRANSACTION, fields)
-    if (sanitized != fields || fields.values.any { (it as? JsonPrimitive)?.isString != true }) {
-        throw LedgerAssistantScriptFailure("invalid_arguments")
-    }
-    val input = try {
-        draftInput(fields).also {
-            if (fields.getValue("amount").skillText().startsWith('-')) throw IllegalArgumentException("negative draft amount")
-            Instant.parse(it.occurredAt)
-        }
+    val required = try {
+        assistantProposalAccounts(fields)
     } catch (_: IllegalArgumentException) {
         throw LedgerAssistantScriptFailure("invalid_arguments")
     }
-    val account = loadAccounts().filterIsInstance<JsonObject>().singleOrNull {
-        (it["id"] as? JsonPrimitive)?.content == input.accountId && (it["active"] as? JsonPrimitive)?.booleanOrNull != false
-    } ?: throw LedgerAssistantScriptFailure("draft_account_unavailable")
-    val currencies = account["currencies"] as? JsonArray
-    if (JsonPrimitive(input.currency) !in currencies.orEmpty()) throw LedgerAssistantScriptFailure("draft_currency_unavailable")
-    return sanitized
+    if (required.isNotEmpty()) {
+        val accounts = loadAccounts().filterIsInstance<JsonObject>()
+        for ((id, currency) in required) {
+            val account = accounts.singleOrNull {
+                (it["id"] as? JsonPrimitive)?.content == id && (it["active"] as? JsonPrimitive)?.booleanOrNull != false
+            } ?: throw LedgerAssistantScriptFailure("draft_account_unavailable")
+            if (currency != null && JsonPrimitive(currency) !in (account["currencies"] as? JsonArray).orEmpty()) {
+                throw LedgerAssistantScriptFailure("draft_currency_unavailable")
+            }
+        }
+    }
+    return if ("occurred_at" in fields) fields else JsonObject(fields + ("occurred_at" to JsonPrimitive(Clock.System.now().toString())))
 }

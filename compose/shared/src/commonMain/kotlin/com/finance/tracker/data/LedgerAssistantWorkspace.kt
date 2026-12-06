@@ -7,7 +7,6 @@ import com.finance.tracker.client.ClientOperationFailure
 import com.finance.tracker.client.LedgerAssistantDelivery
 import com.finance.tracker.client.LedgerAssistantDeliveryStatus
 import com.finance.tracker.client.NewCashRecord
-import com.finance.tracker.client.freezeCashRecord
 import com.finance.tracker.client.validateCashCommandReceipt
 import com.finance.tracker.domain.DomainFailure
 import kotlinx.coroutines.CancellationException
@@ -43,7 +42,10 @@ internal class LedgerAssistantWorkspace(
             val restoredMessages = old.messages.interruptActiveReads().map { message ->
                 message.copy(delivery = message.delivery?.interrupted())
             }
-            val conversation = if (restoredMessages == old.messages) old else update(old) { copy(messages = restoredMessages) }
+            val conversation = if (restoredMessages == old.messages && old.legacyDraft == null) old
+            else update(old, touchesActivity = false) {
+                copy(messages = restoredMessages).restoreLegacyConfirmation()
+            }
             val command = conversation.draft?.command
             if (command == null || command.receipt != null || reader.offline.value) conversation
             else {
@@ -121,15 +123,11 @@ internal class LedgerAssistantWorkspace(
         val delivery = LedgerAssistantDelivery(
             newAssistantId(), input, draft?.toolCallId?.takeIf { command == null && (cancelled || draft.cancelled) },
         ).retry()
-        val cancelledMessage = draft?.takeIf { cancelled }?.let { cancelledCard(it) }
         val sending = update(old) {
             copy(
-                messages = (if (cancelled) messages.withDraftTrace(checkNotNull(draft), LedgerAssistantToolStatus.CANCELLED) else messages) + listOfNotNull(
-                    cancelledMessage,
+                messages = (if (cancelled) messages.withDraftTrace(checkNotNull(draft), LedgerAssistantToolStatus.CANCELLED) else messages) +
                     LedgerAssistantMessage(delivery = delivery),
-                ),
-                draft = draft?.let { if (cancelled) it.copy(cancelled = true) else it },
-            )
+            ).withConfirmation(draft?.let { if (cancelled) it.copy(cancelled = true, supersededByInput = true) else it })
         }
         infer(sending.also(onUpdate), delivery, onUpdate)
     }
@@ -150,22 +148,22 @@ internal class LedgerAssistantWorkspace(
         id: String,
         callId: String,
         fields: JsonObject,
+        editRevision: Long,
+        isCurrent: () -> Boolean,
         onPrepared: (LedgerAssistantConversation) -> Unit,
     ): LedgerAssistantConversation {
         val submitting = mutex.withLock {
             val old = current(id)
             val draft = old.draft ?: return old
-            if (!canWrite || draft.cancelled || draft.localId != callId || draft.command != null) return old
-            val input = draftInput(fields)
-            val account = draftAccounts().singleOrNull { it.id.toString() == input.accountId }
-                ?: throw IllegalArgumentException("assistant_account_unavailable")
-            require(input.currency in account.currencies.orEmpty()) { "assistant_currency_unavailable" }
-            val command = freezeCashRecord(input, account.name, newAssistantId())
+            if (!canWrite || reader.offline.value || draft.cancelled || draft.localId != callId ||
+                draft.command != null || editRevision < draft.editRevision || !isCurrent()) return old
+            val accounts = draftAccounts()
+            if (!isCurrent()) return old
+            val command = freezeAssistantRecord(fields, accounts, newAssistantId())
             update(old) {
                 copy(
-                    draft = draft.copy(fields = fields, command = command),
                     messages = messages.withDraftTrace(draft, LedgerAssistantToolStatus.SUBMITTING),
-                )
+                ).withConfirmation(draft.copy(fields = fields, command = command, editRevision = editRevision))
             }
                 .also { check(activeWrites.add(id)) }
         }
@@ -173,21 +171,28 @@ internal class LedgerAssistantWorkspace(
         return completeWrite(submitting, lookupFirst = false, onPrepared)
     }
 
-    suspend fun cancelDraft(id: String, callId: String): LedgerAssistantConversation = mutex.withLock {
+    suspend fun cancelDraft(id: String, callId: String, isCurrent: () -> Boolean): LedgerAssistantConversation = mutex.withLock {
         val old = current(id)
         val draft = old.draft ?: return@withLock old
-        if (draft.localId != callId || draft.cancelled || draft.command != null) return@withLock old
-        val card = cancelledCard(draft)
+        if (!canWrite || !isCurrent() || draft.localId != callId || draft.cancelled || draft.command != null) return@withLock old
         update(old) {
-            copy(draft = draft.copy(cancelled = true), messages = messages.withDraftTrace(draft, LedgerAssistantToolStatus.CANCELLED) + card)
+            copy(messages = messages.withDraftTrace(draft, LedgerAssistantToolStatus.CANCELLED))
+                .withConfirmation(draft.copy(cancelled = true))
         }
     }
 
-    suspend fun edit(id: String, callId: String, fields: JsonObject): LedgerAssistantConversation = mutex.withLock {
+    suspend fun edit(
+        id: String,
+        callId: String,
+        fields: JsonObject,
+        editRevision: Long,
+        isCurrent: () -> Boolean,
+    ): LedgerAssistantConversation = mutex.withLock {
         val conversation = current(id)
         val draft = conversation.draft ?: return@withLock conversation
-        if (draft.localId != callId || draft.cancelled || draft.command != null || draft.fields == fields) conversation
-        else update(conversation) { copy(draft = draft.copy(fields = fields)) }
+        if (!canWrite || !isCurrent() || draft.localId != callId || draft.cancelled || draft.command != null ||
+            editRevision <= draft.editRevision) conversation
+        else update(conversation) { withConfirmation(draft.copy(fields = fields, editRevision = editRevision)) }
     }
 
     suspend fun recoverWrite(id: String, onUpdate: (LedgerAssistantConversation) -> Unit = {}): LedgerAssistantConversation {
@@ -251,10 +256,8 @@ internal class LedgerAssistantWorkspace(
     private suspend fun markRejected(conversation: LedgerAssistantConversation): LedgerAssistantConversation {
         val draft = checkNotNull(conversation.draft)
         val queued = conversation.messages.any { it.delivery?.status == LedgerAssistantDeliveryStatus.WAITING_FOR_RECORD }
-        val cancelled = if (queued) listOf(cancelledCard(draft)) else emptyList()
         return update(conversation) {
             copy(
-                draft = draft.copy(command = null, cancelled = queued),
                 messages = messages.withDraftTrace(
                     draft, if (queued) LedgerAssistantToolStatus.CANCELLED else LedgerAssistantToolStatus.FAILED,
                 ).map { message ->
@@ -265,15 +268,9 @@ internal class LedgerAssistantWorkspace(
                             cancelledToolCallId = draft.toolCallId,
                         ))
                     } else message
-                } + cancelled,
-            )
+                },
+            ).withConfirmation(draft.copy(command = null, cancelled = queued, supersededByInput = queued))
         }
-    }
-
-    private suspend fun cancelledCard(draft: LedgerAssistantDraft): LedgerAssistantMessage {
-        val account = reader.accounts()?.firstOrNull { it.id.toString() == draft.fields.text("account_id") }
-        val fields = if (account == null) draft.fields else JsonObject(draft.fields + ("account_name" to JsonPrimitive(account.name)))
-        return LedgerAssistantMessage(result = LedgerAssistantToolResult("cancelled_transaction", fields))
     }
 
     private suspend fun recordReceipt(conversation: LedgerAssistantConversation, receipt: CashMutationReceiptDto): LedgerAssistantConversation {
@@ -281,14 +278,9 @@ internal class LedgerAssistantWorkspace(
         val command = checkNotNull(draft.command)
         val frozen = Json.parseToJsonElement(command.body).jsonObject
         val caption = frozen.filterKeys { it in setOf("amount", "currency", "account_name") }
-        val displayedReceipt = JsonObject(Json.encodeToJsonElement(receipt).jsonObject + caption)
         return update(conversation) {
-            copy(
-                draft = draft.copy(command = command.copy(receipt = receipt, body = "")),
-                messages = messages.withDraftTrace(draft, LedgerAssistantToolStatus.SAVED, JsonObject(caption)) + LedgerAssistantMessage(
-                    result = LedgerAssistantToolResult("saved_transaction", displayedReceipt),
-                ),
-            )
+            copy(messages = messages.withDraftTrace(draft, LedgerAssistantToolStatus.SAVED, JsonObject(caption)))
+                .withConfirmation(draft.copy(command = command.copy(receipt = receipt, body = "")))
         }
     }
 
@@ -415,9 +407,9 @@ internal class LedgerAssistantWorkspace(
             markReplyVisible(round.messages.any { !it.reply.isNullOrBlank() })
             update(saved) {
                 val completed = copy(messages = initial.messages + withAttachmentDeadlines(round.messages),
-                    checkpoint = round.checkpoint, draft = round.draft, incompleteReply = null,
+                    checkpoint = round.checkpoint, incompleteReply = null,
                     contextProjection = conversationContext.projection.takeUnless { it == LedgerAssistantContextProjection() },
-                ).withRoundProgress()
+                ).withConfirmation(round.draft?.copy(timeZoneId = device.timeZoneId)).withRoundProgress()
                 if (delivery == null) completed else completed.replaceDelivery(checkNotNull(delivery.delivered(delivery.attempt)))
             }
         } catch (failure: ApiFailure) {
@@ -528,7 +520,10 @@ internal fun draftInput(fields: JsonObject): NewCashRecord {
     return NewCashRecord(
         required("account_id"), amount, required("currency"), required("occurred_at"), kind,
         fields.text("record_subtype")?.takeIf(String::isNotBlank),
-        fields.text("counterparty"), fields.text("note"), fields.text("category_id")?.takeIf(String::isNotBlank),
+        fields.text("counterparty"), fields.text("note"), fields.assistantRecordField("category_id"),
+        includeCategory = "category_id" in fields,
+        counterpartyAccount = fields.assistantRecordField("counterparty_account"),
+        counterpartyAccountAttributes = assistantAccountAttributes(fields),
     )
 }
 

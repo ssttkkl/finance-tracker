@@ -76,6 +76,7 @@ internal fun CashRecordModalPanel(
     footer: (@Composable () -> Unit)? = null,
     canAnimateDismiss: Boolean = true,
     webPopup: Boolean = false,
+    contentHorizontalPadding: androidx.compose.ui.unit.Dp = 24.dp,
     content: @Composable () -> Unit,
 ) {
     val compact = sizeClass == WindowSizeClass.COMPACT
@@ -92,6 +93,7 @@ internal fun CashRecordModalPanel(
                     compactFullScreen = fullScreen,
                     canAnimateDismiss = canAnimateDismiss,
                     footer = footer,
+                    contentHorizontalPadding = contentHorizontalPadding,
                     content = content,
                 )
             }
@@ -112,6 +114,7 @@ internal fun CashRecordModalPanel(
                         compactFullScreen = fullScreen,
                         canAnimateDismiss = canAnimateDismiss,
                         footer = footer,
+                    contentHorizontalPadding = contentHorizontalPadding,
                         content = content,
                     )
                 }
@@ -135,6 +138,7 @@ internal fun CashRecordModalPanel(
                     compactFullScreen = fullScreen,
                     canAnimateDismiss = canAnimateDismiss,
                     footer = footer,
+                    contentHorizontalPadding = contentHorizontalPadding,
                     content = content,
                 )
             }
@@ -151,6 +155,7 @@ private fun CashRecordModalOverlay(
     compactFullScreen: Boolean,
     canAnimateDismiss: Boolean,
     footer: (@Composable () -> Unit)?,
+    contentHorizontalPadding: androidx.compose.ui.unit.Dp,
     content: @Composable () -> Unit,
 ) {
     val compact = sizeClass == WindowSizeClass.COMPACT
@@ -228,7 +233,7 @@ private fun CashRecordModalOverlay(
                         .then(if (fullScreen || !compact) Modifier.fillMaxHeight() else Modifier)
                         .then(if (fullScreen || !compact) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier),
                     contentFill = fullScreen || !compact,
-                    contentModifier = Modifier.padding(horizontal = 24.dp)
+                    contentModifier = Modifier.padding(horizontal = contentHorizontalPadding)
                         .then(if (fullScreen) Modifier.padding(top = 24.dp) else Modifier)
                         .testTag("ledger.record-panel.content"),
                     header = {

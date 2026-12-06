@@ -26,3 +26,15 @@ actual fun instantForLocalDateTime(value: String, timeZoneId: String): String? {
         dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
     }.stringFromDate(candidates.single())
 }
+
+internal actual fun localMinuteForInstant(value: String, timeZoneId: String): String? {
+    val zone = NSTimeZone.timeZoneWithName(timeZoneId) ?: return null
+    val instant = try { kotlin.time.Instant.parse(value) } catch (_: IllegalArgumentException) { return null }
+    val local = NSDateFormatter().apply {
+        locale = NSLocale("en_US_POSIX")
+        calendar = NSCalendar(NSCalendarIdentifierGregorian)
+        timeZone = zone
+        dateFormat = "yyyy-MM-dd'T'HH:mm"
+    }
+    return local.stringFromDate(NSDate.dateWithTimeIntervalSince1970(instant.epochSeconds.toDouble()))
+}
