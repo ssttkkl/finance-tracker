@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -20,6 +21,7 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
     categories: List<CashCategory>, options: LedgerOptions, sizeClass: WindowSizeClass, busy: Boolean,
     semanticPrefix: String, bookingContent: (@Composable () -> Unit)? = null,
     fieldErrors: Map<String, String> = emptyMap(), errorRevision: Int = 0,
+    forCreation: Boolean = false,
     onChange: (String, String) -> Unit) {
     val split = values["cash_granularity"] == "aggregate"
     val firstErrorField = fieldErrors.keys.firstOrNull()
@@ -40,7 +42,9 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
     val visible = editableFields.filter { it in values && it in cashDraftScalarFields && !(it == "account_id" && split) }.toSet()
     @Composable
     fun Field(field: String, modifier: Modifier = Modifier) {
-        val label = cashFieldLabel(field)?.let { localizedText(it) } ?: return
+        val fieldLabel = cashFieldLabel(field)?.let { localizedText(it) } ?: return
+        val optional = forCreation && field in setOf("category_id", "note", "counterparty", "counterparty_account")
+        val label = if (optional) localizedText("cash_optional_field_label", fieldLabel) else fieldLabel
         val value = values[field].orEmpty()
         val fieldError = fieldErrors[field]
         val first = field == firstErrorField
@@ -52,14 +56,20 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
             when (field) {
                 "cash_granularity" -> ChoicePicker(label, value, listOf("atomic" to localizedText("cash_allocation_single"), "aggregate" to localizedText("cash_allocation_split")),
                     { onChange(field, it) }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.cash_granularity", errorMessage = fieldError)
-                "occurred_at" -> DateTimePickerInput(value, { onChange(field, it) }, label, sizeClass,
-                    enabled = !busy, allowEmpty = true, modifier = Modifier.fillMaxWidth(), semanticId = "$semanticPrefix.occurred_at", errorMessage = fieldError)
+                "occurred_at" -> if (forCreation) {
+                    CashCreationDateTimeField(value, { onChange(field, it) }, sizeClass, enabled = !busy,
+                        semanticId = "$semanticPrefix.occurred_at", errorMessage = fieldError)
+                } else {
+                    DateTimePickerInput(value, { onChange(field, it) }, label, sizeClass,
+                        enabled = !busy, allowEmpty = true, modifier = Modifier.fillMaxWidth(), semanticId = "$semanticPrefix.occurred_at", errorMessage = fieldError)
+                }
                 "account_id" -> ChoicePicker(label, value, optionsWithCurrent(value, listOf("" to localizedText("display_not_provided")) + accounts.filter { it.active || it.id.toString() == value }.map { it.id.toString() to it.name }),
                     { onChange(field, it) }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.account_id", errorMessage = fieldError)
                 "currency" -> ChoicePicker(label, value, (listOf("") + selectedAccount?.currencies.orEmpty().ifEmpty { accounts.flatMap { it.currencies.orEmpty() } } + value).distinct()
                     .map { it to it.ifEmpty { localizedText("display_not_provided") } }, { onChange(field, it) }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.currency", errorMessage = fieldError)
                 "category_id" -> ChoicePicker(label, value, optionsWithCurrent(value, listOf("" to localizedText("copy_f11956caf6")) + categories.map { it.id to cashCategoryDisplayPath(it) }),
-                    { onChange(field, it) }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.category_id", errorMessage = fieldError)
+                    { onChange(field, it) }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.category_id",
+                    accessibleLabel = label.takeIf { optional }, errorMessage = fieldError)
                 "record_type" -> ChoicePicker(label, value, optionsWithCurrent(value, listOf("" to localizedText("display_not_provided")) + options.recordTypes.map { it.value to cashRecordTypeLabel(it.value, options) }),
                     { next -> onChange(field, next); if (next != value && "record_subtype" in values) onChange("record_subtype", "") }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.record_type", errorMessage = fieldError)
                 "record_subtype" -> ChoicePicker(label, value, optionsWithCurrent(value, listOf("" to localizedText("display_not_provided")) + selectedType?.subtypes.orEmpty().map { it.value to it.label }),
@@ -72,10 +82,12 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
                         value.split(',').mapNotNull(::cashAccountAttributeLabelKey).forEach { labels += localizedText(it) }
                         choices += value to labels.joinToString("、").ifEmpty { localizedText("display_not_provided") }
                     }
-                    ChoicePicker(label, value, choices, { onChange(field, it) }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.counterparty_account_attrs", errorMessage = fieldError)
+                    ChoicePicker(label, value, choices, { onChange(field, it) }, modifier = Modifier.fillMaxWidth(), enabled = !busy,
+                        semanticId = "$semanticPrefix.counterparty_account_attrs", accessibleLabel = label, errorMessage = fieldError)
                 }
                 else -> {
                     val localAmountInvalid = field == "amount" && value.isNotEmpty() && !isExactDecimalString(value)
+                    val labelModifier = if (optional) Modifier.semantics { contentDescription = label } else Modifier
                     OutlinedTextField(value, { onChange(field, it) }, label = { Text(label) }, enabled = !busy,
                         singleLine = field != "note",
                         isError = fieldError != null || localAmountInvalid,
@@ -84,7 +96,7 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
                             localAmountInvalid -> ({ Text(localizedText("copy_d9ea7affdf"), modifier = Modifier.testTag("$semanticPrefix.$field.error-text")) })
                             else -> null
                         },
-                        modifier = Modifier.fillMaxWidth().then(focusModifier).testTag("$semanticPrefix.$field").then(errorModifier))
+                        modifier = Modifier.fillMaxWidth().then(focusModifier).testTag("$semanticPrefix.$field").then(labelModifier).then(errorModifier))
                 }
             }
             if (fieldError != null && field == "components") {
@@ -107,8 +119,8 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
                 if (groups.size > 1) Text(localizedText(title), style = MaterialTheme.typography.titleSmall)
                 val moneyPair = "amount" in fields && "currency" in fields
                 if (moneyPair) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Field("amount", Modifier.weight(if (sizeClass == WindowSizeClass.COMPACT) 2f else 1f))
-                    Field("currency", Modifier.weight(1f))
+                    Field("amount", Modifier.weight(if (!forCreation && sizeClass == WindowSizeClass.COMPACT) 2f else 1f))
+                    Field("currency", if (forCreation) Modifier.width(cashCreationCurrencyWidth) else Modifier.weight(1f))
                 }
                 fields.filterNot { moneyPair && it in setOf("amount", "currency") }.forEach { Field(it) }
                 if (title == "cash_booking_information") {

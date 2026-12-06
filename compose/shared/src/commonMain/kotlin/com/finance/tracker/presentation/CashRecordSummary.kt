@@ -113,15 +113,18 @@ internal fun CashCurrentRecordSummary(record: CashCurrentRecord, projection: Cas
     val fields = record.fields.fields + record.entry?.fields?.fields.orEmpty()
     val amount = projection?.amount ?: fields["amount"].cashText()
     val facts = buildList {
-        for (field in listOf("account_id", "category_id", "record_subtype", "counterparty_account", "counterparty_account_attrs", "note")) {
+        for (field in listOf("account_id", "category_id", "record_subtype", "counterparty_account", "note")) {
             if (field in editingFields) continue
             val raw = fields[field]
-            if (field in setOf("record_subtype", "counterparty_account", "note") &&
+            if (field in setOf("record_subtype", "note") &&
                 (raw.cashText().isNullOrBlank() || raw.cashText() == "not_applicable")) continue
-            if (field == "counterparty_account_attrs" && (raw as? StructuredArray)?.values.orEmpty().isEmpty()) continue
             val value = when (field) {
                 "account_id" -> if (projection != null) cashProjectionAccountLabel(projection) else cashBusinessFieldValue(field, raw, accounts, categories, options)
                 "category_id" -> if (projection?.category != null) cashCategoryDisplayPath(projection.category) else cashBusinessFieldValue(field, raw, accounts, categories, options)
+                "counterparty_account" -> cashCounterpartyAccountDisplay(
+                    raw.cashText(),
+                    fields["counterparty_account_attrs"].takeUnless { "counterparty_account_attrs" in editingFields },
+                ) ?: continue
                 else -> cashBusinessFieldValue(field, raw, accounts, categories, options)
             }
             cashFieldLabel(field)?.let { add(it to value) }

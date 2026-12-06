@@ -636,7 +636,7 @@
     <string name="cash_keep_existing">Keep current details</string>
     <string name="cash_create_independent">Save as a separate record</string>
     <string name="cash_merge_existing">Merge into selected record</string>
-    <string name="cash_account_attributes">Account details</string>
+    <string name="cash_account_attributes">Account record type</string>
     <string name="cash_confirm_changes">Confirm changes</string>
     <string name="cash_effect_fields">Some details will change with this update.</string>
     <string name="cash_effect_relations">Links and combined records will change.</string>
@@ -644,9 +644,10 @@
     <string name="cash_effect_choices">Review the existing choices again.</string>
     <string name="cash_effect_attention">New items will need attention.</string>
     <string name="cash_preview_needs_refresh">Details have changed. Review them again.</string>
+    <string name="cash_counterparty_account_with_type">%1$s (%2$s)</string>
     <string name="cash_account_full">Full account number</string>
     <string name="cash_account_tail">Account ending</string>
-    <string name="cash_account_masked">Partially hidden number</string>
+    <string name="cash_account_masked">Some information hidden</string>
     <string name="cash_account_reconstructed">Reconstructed number</string>
     <string name="cash_statement_content">Statement content</string>
     <string name="cash_account_allocations">Account allocation</string>
@@ -673,7 +674,9 @@
     <string name="cash_allocation_add">Add allocation</string>
     <string name="cash_allocation_remove">Remove allocation</string>
     <string name="cash_edit_entry">Edit entry</string>
-    <string name="cash_ordinary_booking">Record</string>
+    <string name="cash_optional_field_label">%1$s (optional)</string>
+    <string name="cash_creation_time_now">Now</string>
+    <string name="cash_create_internal_transfer">Internal transfer</string>
     <string name="cash_from_account">From account</string>
     <string name="cash_to_account">To account</string>
     <string name="cash_from_amount">Amount sent</string>
