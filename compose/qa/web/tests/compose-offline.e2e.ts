@@ -75,14 +75,23 @@ test("保存后刷新完整缓存，断网重启仍能看到新增收支", async
   await press("ledger.add");
   await expect(page.locator('[id="cash.create.form"]')).toBeVisible();
   await typeIntoComposeInput(page, '[id="cash.create.amount"]', "12.50");
-  const refreshed = page.waitForResponse((response) => response.url().includes("/api/v1/ledger/snapshot") && response.status() === 200);
+  const refreshed = page.waitForResponse(async (response) => {
+    const path = new URL(response.url()).pathname;
+    const paged = path === "/api/v1/ledger/snapshot/pages";
+    if (response.status() !== 200 || (!paged && path !== "/api/v1/ledger/snapshot")) return false;
+    const snapshot = await response.json();
+    if (BigInt(snapshot.ledger_seq) <= BigInt(before)) return false;
+    if (!paged) return true;
+    const lastChunk = snapshot.more_chunks?.at(-1) ?? snapshot.chunk;
+    return lastChunk.next === null;
+  });
   await press("cash.create.save");
-  const snapshot = await (await refreshed).json();
-  expect(BigInt(snapshot.ledger_seq)).toBeGreaterThan(BigInt(before));
-  expect(snapshot.facts.cash_transactions).toHaveLength(1);
-  expect(snapshot.facts.cash_transactions[0].amount).toMatch(/^-12\.50*$/);
-  // Closing a Compose dialog can leave its exported DOM mirror stale. Check the rendered
-  // result here and assert the actual saved row on the new offline page instance below.
+  await refreshed;
+
+  const row = page.locator('[id^="ledger.record-cash-entry:"]:visible');
+  await expect(row).toHaveCount(1);
+  await expect(row.last()).toContainText(/-12\.50*(?![\d.])/);
+  await expect(row.last()).toContainText("CNY");
   await diagnostics.settle();
   expect(diagnostics.consoleErrors).toEqual([]);
   expect(diagnostics.failedRequests).toEqual([]);
@@ -91,8 +100,7 @@ test("保存后刷新完整缓存，断网重启仍能看到新增收支", async
   await page.route("**/api/**", (route) => route.abort("failed"));
   await page.reload();
   await expect(page.locator('[id="ledger.screen"]')).toBeVisible({ timeout: 30_000 });
-  const row = page.locator('[id^="ledger.record-cash-entry:"]:visible');
-  await expect(row.last()).toContainText("-12.5");
+  await expect(row.last()).toContainText(/-12\.50*(?![\d.])/);
   await expect(row.last()).toContainText("CNY");
   await expect(row).toHaveCount(1);
   await page.screenshot({ path: info.outputPath("saved-record-offline.png") });
