@@ -171,9 +171,7 @@ test("cash creation opens one picker for the date and time", async ({ page }, in
   await page.screenshot({ path: info.outputPath("cash-creation-date-time-picker.png") });
   const selectDateAndTime = async () => {
     await clickStableComposeTarget(page, datePicker.getByRole("button", { name: new RegExp(`月${day}日`) }));
-    await clickStableComposeTarget(page, timePicker.getByRole("textbox", { name: "输入小时" }));
-    await page.keyboard.press("ControlOrMeta+A");
-    await page.keyboard.insertText("16");
+    await typeIntoComposeInput(page, '[id="cash.create.occurred_at-time"] [aria-label="输入小时"]', "16", { replace: true });
   };
   await selectDateAndTime();
   await click("cash.create.occurred_at-cancel");
