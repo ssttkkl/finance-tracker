@@ -245,6 +245,8 @@ type SnapshotEntry = {
   currency: string | null;
   accountId?: string;
   counterparty: string;
+  counterpartyAccount?: string;
+  counterpartyAccountAttrs?: string[];
   note: string;
   categoryId?: string | null;
   state?: string;
@@ -285,7 +287,8 @@ export function buildLedgerSnapshot(workspaceId: string, entries: SnapshotEntry[
           record_origin: "legacy", manual_transfer_id: null, row_revision: "1", cash_granularity: (entry.members?.length ?? 0) > 1 ? "split" : "atomic",
           source_type: null, record_id: member.transactionId, source_payload: null, relation_metadata: null, source_fingerprint: null,
           manual_overrides: [], occurred_at: entry.occurredAt, amount: member.amount ?? entry.amount, currency: member.currency ?? entry.currency,
-          counterparty: member.counterparty ?? entry.counterparty, counterparty_account: "", counterparty_account_attrs: [],
+          counterparty: member.counterparty ?? entry.counterparty, counterparty_account: entry.counterpartyAccount ?? "",
+          counterparty_account_attrs: entry.counterpartyAccountAttrs ?? [],
           note: member.note ?? entry.note, category_id: member.categoryId ?? entry.categoryId ?? null,
           record_type: entry.recordType ?? "consumption", record_subtype: entry.recordSubtype ?? "not_applicable",
           created_at: now, deleted_at: null, deleted_by: "", delete_reason: "",
@@ -312,7 +315,8 @@ export function buildLedgerSnapshot(workspaceId: string, entries: SnapshotEntry[
       cash_entries: entries.map((entry) => ({
         id: entry.entryId, root_transaction_id: entry.transactionId, identity_transaction_id: entry.transactionId,
         revision: "1", category_id: entry.categoryId ?? null, note: entry.note, counterparty: entry.counterparty,
-        counterparty_account: "", counterparty_account_attrs: [], manual_fields: [], split_inherit: null,
+        counterparty_account: entry.counterpartyAccount ?? "", counterparty_account_attrs: entry.counterpartyAccountAttrs ?? [],
+        manual_fields: [], split_inherit: null,
       })),
       cash_entry_members: entries.flatMap((entry) => {
         const members = entry.members?.length ? entry.members : [{ transactionId: entry.transactionId }];

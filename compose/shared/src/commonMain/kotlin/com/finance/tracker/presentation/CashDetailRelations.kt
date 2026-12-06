@@ -122,15 +122,18 @@ private fun RelatedRecordInformation(
         val accountName = member?.accountName?.takeIf { it.isNotBlank() } ?: values["account_name"].cashText()?.takeIf { it.isNotBlank() }
             ?: cashBusinessFieldValue("account_id", values["account_id"], accounts, categories, options)
         DetailValue(localizedText("cash_detail_account_id"), accountName)
-        listOf("record_subtype", "category_id", "source_type", "counterparty_account", "counterparty_account_attrs").forEach { field ->
-            val value = values[field] ?: if (field == "counterparty_account") member?.counterpartyAccount?.let(::StructuredText) else null
+        listOf("record_subtype", "category_id", "source_type").forEach { field ->
+            val value = values[field]
             val present = if (field == "category_id") value != null
-                else if (field == "counterparty_account_attrs") (value as? StructuredArray)?.values.orEmpty().isNotEmpty()
                 else !value.cashText().isNullOrBlank() && value.cashText() != "not_applicable"
             if (present) {
                 if (field == "source_type") DetailValue(localizedText("cash_detail_source"), cashEvidenceSourceTypeLabel(value.cashText().orEmpty()))
                 else cashFieldLabel(field)?.let { label -> DetailValue(localizedText(label), cashBusinessFieldValue(field, value, accounts, categories, options)) }
             }
+        }
+        val counterpartyAccount = values["counterparty_account"] ?: member?.counterpartyAccount?.let(::StructuredText)
+        cashCounterpartyAccountDisplay(counterpartyAccount.cashText(), values["counterparty_account_attrs"])?.let {
+            DetailValue(localizedText("copy_27a7edc87c"), it)
         }
         val note = member?.note ?: values["note"].cashText().orEmpty()
         if (note.isNotBlank()) DetailValue(localizedText("copy_e0361480e3"), note)

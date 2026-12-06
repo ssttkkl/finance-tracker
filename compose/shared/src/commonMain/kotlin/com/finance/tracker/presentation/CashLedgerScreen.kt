@@ -130,6 +130,11 @@ import com.finance.tracker.core.design.GeneratedTokens
 import org.jetbrains.compose.resources.painterResource
 import kotlinx.coroutines.launch
 
+@Composable
+internal fun CashLedgerTaskOverlay(content: @Composable () -> Unit) {
+    if (isWebPlatform) WebRootOverlay(content) else content()
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun CashLedgerScreen(
@@ -665,7 +670,7 @@ internal fun CashLedgerScreen(
         )
     }
 
-    if (showCurrentDetail) {
+    if (showCurrentDetail) CashLedgerTaskOverlay {
         CashCurrentRecordPanel(currentState, currentProjection, sizeClass, currentEvidence, sourceError,
             onLoadSources = {
                 val ref = currentState.record?.projectionRef?.projectionId ?: currentProjection?.projectionId
@@ -813,13 +818,15 @@ internal fun CashLedgerScreen(
             onConfirm = { closeAccountForm() },
             onDismiss = { discardAccountForm = false },
         )
-    } else if (creationState.visible) CashCreationPanel(creationState, state.accounts, state.categories, state.options, sizeClass, canWrite,
-        onChange = creationTask::update, onClose = { if (creationTask.close() && creationState.unknown) viewModel.reload() },
-        onSave = { if (canWrite && connection.canSubmit) creationTask.save(state.accounts, getLocalTimeZoneId()) },
-        onCreateAccount = if (accountState.pendingKeys.isNotEmpty() || state.accountsReady &&
-            state.accounts.count { it.active } < (if (creationState.draft?.mode == CashCreationMode.TRANSFER) 2 else 1)) {
-            { accountFormOpen = true }
-        } else null)
+    } else if (creationState.visible) CashLedgerTaskOverlay {
+        CashCreationPanel(creationState, state.accounts, state.categories, state.options, sizeClass, canWrite,
+            onChange = creationTask::update, onClose = { if (creationTask.close() && creationState.unknown) viewModel.reload() },
+            onSave = { if (canWrite && connection.canSubmit) creationTask.save(state.accounts, getLocalTimeZoneId()) },
+            onCreateAccount = if (accountState.pendingKeys.isNotEmpty() || state.accountsReady &&
+                state.accounts.count { it.active } < (if (creationState.draft?.mode == CashCreationMode.TRANSFER) 2 else 1)) {
+                { accountFormOpen = true }
+            } else null)
+    }
 
     state.deleteProjectionImpact?.let { impact ->
         ConfirmationDialog(
