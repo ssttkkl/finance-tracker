@@ -475,16 +475,26 @@ test("assistant conversations sit below the existing business navigation", async
 
 test("assistant tool sheet dismisses without moving the conversation or issuing commands", async ({ page }) => {
   await installComposeApiFixtures(page);
+  let capabilityRequests = 0;
   let inferenceRequests = 0;
   let writeRequests = 0;
   page.on("request", request => {
     if (request.method() === "POST" && request.url().endsWith("/cash-records/commands")) writeRequests += 1;
   });
   await page.route("**/api/v1/ledger-assistant/inference", async route => {
+    if (route.request().method() === "GET") {
+      capabilityRequests += 1;
+      await route.fulfill({ json: { version: 1, skillCapability: "assistant-skills-v3" } });
+      return;
+    }
+    expect(route.request().method()).toBe("POST");
     inferenceRequests += 1;
     const { messages, capabilities } = route.request().postDataJSON();
-    expect(capabilities).toEqual(["assistant-skills-v2"]);
+    expect(capabilities).toEqual(["assistant-skills-v3"]);
     const last = messages[messages.length - 1];
+    if (last.role === "tool") expect(JSON.parse(last.content).value).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "日常账户" })]),
+    );
     await route.fulfill({
       json: last.role === "tool"
         ? { role: "assistant", content: "账户已查到。" }
@@ -492,7 +502,7 @@ test("assistant tool sheet dismisses without moving the conversation or issuing 
             role: "assistant", content: null,
             tool_calls: [{
               id: "read-accounts", type: "function",
-              function: { name: "list_accounts", arguments: "{}" },
+              function: { name: "run_script", arguments: JSON.stringify({ code: "return await ft.accounts.list();" }) },
             }],
           },
     });
@@ -507,7 +517,7 @@ test("assistant tool sheet dismisses without moving the conversation or issuing 
   const original = await trigger.boundingBox();
   await clickStableComposeTarget(page, trigger);
   await expect(sheet).toBeVisible();
-  await expect(page.getByText("list_accounts", { exact: true })).toBeVisible();
+  await expect(page.getByText("run_script", { exact: true })).toBeVisible();
   await clickStableComposeTarget(page, page.locator('[id="assistant.tool.close"]'));
   await expect(sheet).toHaveCount(0);
   await expect.poll(async () => (await trigger.boundingBox())?.y).toBe(original?.y);
@@ -515,6 +525,7 @@ test("assistant tool sheet dismisses without moving the conversation or issuing 
   await expect(sheet).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
+  expect(capabilityRequests).toBe(1);
   expect(inferenceRequests).toBe(2);
   expect(writeRequests).toBe(0);
 });
