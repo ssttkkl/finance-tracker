@@ -210,12 +210,12 @@ test("Compose 注册成功并且请求不包含确认密码", async ({ page }) =
   const fixtures = await installComposeApiFixtures(page, { seedToken: false, initialSession: null });
   await page.setViewportSize({ width: 390, height: 900 });
   await page.goto("/");
-  await page.locator('[id="auth.toggle-mode"]').last().click({ force: true });
+  await clickStableComposeTarget(page, page.locator('[id="auth.toggle-mode"]:visible').last());
   await typeIntoComposeInput(page, '[id="auth.email"]', "qa@example.com", { replace: true });
   await typeIntoComposeInput(page, '[id="auth.password"]', "Sample-password-123", { replace: true });
   await typeIntoComposeInput(page, '[id="auth.confirm-password"]', "Sample-password-123", { replace: true });
   await expect(page.locator('[id="auth.confirm-password.validation"]').last()).toHaveAttribute("aria-label", "✓ 两次密码一致");
-  await page.getByRole("button", { name: "注册" }).click({ force: true });
+  await clickStableComposeTarget(page, page.getByRole("button", { name: "注册", exact: true }));
   await expect(page.locator('[id="ledger.screen"]')).toBeVisible();
   const registrationRequest = fixtures.calls.find((call) => call.method === "POST" && call.path === "/api/v1/auth/register");
   expect(registrationRequest).toBeDefined();
