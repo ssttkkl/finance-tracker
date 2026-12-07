@@ -53,8 +53,20 @@ jobs:
           cache: gradle
 
       - name: Run Compose shared tests
+        id: wasm_tests
         working-directory: compose
         run: ./gradlew :shared:wasmJsTest --no-configuration-cache
+
+      - name: Upload Wasm shared test diagnostics
+        if: ${{ failure() && steps.wasm_tests.conclusion == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-shared-test-diagnostics-${{ github.run_attempt }}
+          path: |
+            compose/shared/build/test-results/wasmJsBrowserTest/
+            compose/shared/build/reports/tests/wasmJsBrowserTest/
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Build Compose Web distribution
         working-directory: compose

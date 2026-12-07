@@ -1,5 +1,6 @@
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import com.codingfeline.buildkonfig.compiler.FieldSpec.Type.BOOLEAN
 import com.codingfeline.buildkonfig.compiler.FieldSpec.Type.STRING
 
@@ -210,6 +211,7 @@ tasks.named<org.jetbrains.kotlin.gradle.targets.js.testing.KotlinJsTest>("wasmJs
     dependsOn(":webApp:stageCashImportWorker")
     inputs.dir(cashImportWorkerBundle).withPathSensitivity(PathSensitivity.RELATIVE)
     environment("FT_CASH_IMPORT_WORKER_ROOT", cashImportWorkerBundle.get().asFile.absolutePath)
+    testLogging.exceptionFormat = TestExceptionFormat.FULL
 }
 
 // Package dependency notices on all application targets, including JS/Wasm bundles.

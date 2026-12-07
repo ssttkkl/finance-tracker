@@ -7,3 +7,6 @@ if (!cashImportWorkerRoot || !fs.existsSync(path.join(cashImportWorkerRoot, 'cli
 }
 config.files.push({ pattern: cashImportWorkerRoot + '/**/*', included: false, watched: false });
 config.proxies['/cash-import-worker/'] = '/absolute' + cashImportWorkerRoot + '/';
+
+// Cold Worker startup and the subsequent storage operations can exceed Mocha's 2-second default.
+config.client.mocha = { ...config.client.mocha, timeout: 15_000 };
