@@ -54,12 +54,12 @@ internal fun Route.cashImportWriteSetRoutes(service: CashImportConfirmationServi
                 call.diagnosticRequestId, (parsed - requestStart) / 1_000_000, (elapsed - parsed) / 1_000_000)
         } catch (failure: CashImportProtocolError) {
             if (failure.code != "payload_too_large") throw failure
-            call.writeSetError(413, failure.code, "本次导入内容超过容量上限，请减少文件后重新核对。", "not_committed")
+            call.writeSetError(413, failure.code, "本次导入内容超过容量上限，请减少文件后重新生成预览。", "not_committed")
         } catch (failure: CashWriteSetSubmissionFailure) {
             val conflict = failure.code == "rules_version_changed"
             val message = when (failure.code) {
-                "write_set_replay_mismatch" -> "导入内容与当前账本不一致，请重新核对。"
-                else -> if (conflict) "导入规则已变化，请重新核对。" else try { cashImportIssue(failure.code).message }
+                "write_set_replay_mismatch" -> "导入内容有误，请重新生成预览。"
+                else -> if (conflict) "导入规则已变化，请重新生成预览。" else try { cashImportIssue(failure.code).message }
                     catch (_: IllegalArgumentException) { "导入信息有误，请检查后重试。" }
             }
             call.writeSetError(if (conflict) 409 else 422, failure.code, message, failure.commitState, fields = failure.fields)

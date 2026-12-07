@@ -594,6 +594,7 @@ test(scenario === "cancel-confirmation" ? "异步现金导入可停止等待并�
   await clickStableComposeTarget(page, page.locator('[id="cash.import.to-accounts"]:visible').last());
   await clickStableComposeTarget(page, page.locator('[id="cash.import.review"]:visible').last());
   await expect(page.locator('[id="cash.import.confirm"]:visible').last()).toBeEnabled();
+  await expect(page.getByText(/^3\s+预览$/).last()).toBeVisible();
   expect(writeKeys).toEqual([]);
   if (scenario === "size-refusal") {
     diagnostics = captureBrowserDiagnostics(page, { expectedErrorStatuses: [404, 413] });
@@ -672,7 +673,7 @@ test(scenario === "cancel-confirmation" ? "异步现金导入可停止等待并�
     const updatedReview = page.locator('[id="cash.import.review"]:visible').last();
     await expect(updatedReview).toBeEnabled({ timeout: 30_000 });
     await expect(page.locator('[id^="cash.import.account-group-"]:visible')).toHaveCount(1);
-    await expect(page.getByText("数据已变化，请返回后重新核对。", { exact: true }).last()).toBeVisible();
+    await expect(page.getByText("数据已变化，请重新生成预览。", { exact: true }).last()).toBeVisible();
     expect(writeKeys).toHaveLength(1);
     await page.screenshot({ path: info.outputPath("local-csv-conflict-recheck.png") });
     const updatedBounds = await updatedReview.boundingBox();
