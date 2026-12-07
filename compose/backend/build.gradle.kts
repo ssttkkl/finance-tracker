@@ -27,23 +27,39 @@ val xlsWorkerRuntime by configurations.creating {
     shouldResolveConsistentlyWith(configurations.runtimeClasspath.get())
 }
 
-val xlsWorkerResources = tasks.register("generateXlsWorkerRuntimeManifest") {
-    val resources = layout.buildDirectory.dir("generated/xls-worker")
-    val serviceRuntime = configurations.runtimeClasspath.get()
-    inputs.files(xlsWorkerRuntime, serviceRuntime)
-    outputs.dir(resources)
-    doLast {
-        fun writeRuntimeManifest(name: String, runtime: Configuration) {
-            val manifest = resources.get().file("META-INF/$name").asFile
-            manifest.parentFile.mkdirs()
-            val jarNames = runtime.files.map(File::getName)
-            check(jarNames.isNotEmpty() && jarNames.all { it.endsWith(".jar") } && jarNames.distinct().size == jarNames.size)
-            manifest.writeText(jarNames.sorted().joinToString(separator = "\n", postfix = "\n"))
-        }
+/** Writes the runtime jar-name manifests consumed by the installed XLS worker. */
+abstract class GenerateXlsWorkerRuntimeManifest : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val workerRuntime: ConfigurableFileCollection
 
-        writeRuntimeManifest("ft-xls-worker-runtime.txt", xlsWorkerRuntime)
-        writeRuntimeManifest("ft-xls-parent-runtime.txt", serviceRuntime)
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val serviceRuntime: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun writeManifests() {
+        val resources = outputDirectory.get().asFile
+        writeRuntimeManifest(resources, "ft-xls-worker-runtime.txt", workerRuntime.files)
+        writeRuntimeManifest(resources, "ft-xls-parent-runtime.txt", serviceRuntime.files)
     }
+
+    private fun writeRuntimeManifest(resources: File, name: String, runtime: Set<File>) {
+        val manifest = File(resources, "META-INF/$name")
+        manifest.parentFile.mkdirs()
+        val jarNames = runtime.map(File::getName)
+        check(jarNames.isNotEmpty() && jarNames.all { it.endsWith(".jar") } && jarNames.distinct().size == jarNames.size)
+        manifest.writeText(jarNames.sorted().joinToString(separator = "\n", postfix = "\n"))
+    }
+}
+
+val xlsWorkerResources = tasks.register<GenerateXlsWorkerRuntimeManifest>("generateXlsWorkerRuntimeManifest") {
+    workerRuntime.from(xlsWorkerRuntime)
+    serviceRuntime.from(configurations.runtimeClasspath)
+    outputDirectory.set(layout.buildDirectory.dir("generated/xls-worker"))
 }
 tasks.processResources { from(xlsWorkerResources) }
 

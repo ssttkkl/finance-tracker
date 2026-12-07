@@ -2,7 +2,7 @@
 
 [返回产品总览](../feature-map.md) · [后端运行与测试](../../compose/backend/README.md) · [当前行为规格](../../openspec/specs/README.md)
 
-Kotlin/Ktor 是仓库唯一后端实现，已接入 86 个业务操作。Python 后端、Alembic 历史迁移、原后端测试和契约导出器已退役；Python 仅用于 UI token、Web 构建和其他独立工具。schema 由 Kotlin 在空库初始化到 `20261030_53`，已有库只验证当前完整表集合和版本。运行、配置与部署入口统一见 [后端说明](../../compose/backend/README.md)，不使用迁移期的预览命令。
+Kotlin/Ktor 是仓库唯一后端实现，已接入 86 个业务操作。Python 后端、Alembic 历史迁移、原后端测试和契约导出器已退役；Python 仅用于 UI token、Web 构建和其他独立工具。Kotlin 初始化空库并校验已有数据库。Render 上的 PostgreSQL 启动时应用已登记的迁移。运行、配置与部署入口统一见 [后端说明](../../compose/backend/README.md)，不使用迁移期的预览命令。
 
 原 Python 测试定义的盘点结果为 2,352 migrated、374 retained、0 pending；这些数量记录迁移对应关系。逐项源定义、保留理由和当时验证命令位于已归档的正式 artifact：
 

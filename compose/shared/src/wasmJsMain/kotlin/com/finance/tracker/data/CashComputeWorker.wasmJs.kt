@@ -12,11 +12,12 @@ internal external interface CashComputeWorkerClient : JsAny {
     fun startPreview(payload: String): ComputeWorkerRequest<JsString>
     fun startFile(metadata: String, file: JsAny, limit: Int): ComputeWorkerRequest<BrowserFileWorkerResult>
     fun openCachedPreview(payload: String, files: JsAny, snapshot: String): ComputeWorkerRequest<PreviewHandleResponse>
+    fun createSnapshotReader(): SnapshotReader
     fun createCashLedgerClient(): CashLedgerWorkerClient
     fun readPreview(query: String, section: JsAny): ComputeWorkerRequest<PreviewSectionResponse>
     fun freezeConfirmation(section: JsAny): ComputeWorkerRequest<ConfirmationWorkerResponse>
     fun assembleArchive(batchId: String, key: String, receipt: String, input: String, serverItems: String?): ComputeWorkerRequest<ImportArchiveResponse>
-    fun assembleArchivePages(batchId: String, key: String, receipt: String, input: String, pages: JsAny): ComputeWorkerRequest<ImportArchiveResponse>
+    fun createArchiveReader(): ArchiveReader
     fun inspectArchive(body: String): ComputeWorkerRequest<ImportArchiveResponse>
     fun inspectBatch(body: String): ComputeWorkerRequest<StoredBatchResponse>
     fun encodeBatch(files: JsAny, review: String?, submission: String?, attempt: Int): ComputeWorkerRequest<EncodedImportResponse>
@@ -34,6 +35,22 @@ internal external interface CashComputeWorkerClient : JsAny {
     fun inspectSnapshot(workspace: String, text: String): ComputeWorkerRequest<PreparedSnapshotResponse>
     fun prepareSnapshot(workspace: String, text: String): ComputeWorkerRequest<PreparedSnapshotResponse>
     fun inspectSubmission(body: String): ComputeWorkerRequest<SubmissionWorkerResponse>
+}
+
+internal external interface ArchiveReader : JsAny {
+    fun append(text: String, kind: String, after: String, remaining: Int): ComputeWorkerRequest<ArchiveContinuation>
+    fun finish(batchId: String, key: String, receipt: String, input: String): ComputeWorkerRequest<ImportArchiveResponse>
+    fun close()
+}
+
+internal external interface ArchiveContinuation : ImportComputeResponse {
+    val count: Int
+    val next: String?
+}
+
+internal external interface SnapshotReader : JsAny {
+    fun append(workspace: String, text: String): ComputeWorkerRequest<PreparedSnapshotResponse>
+    fun close()
 }
 
 internal fun loadCashComputeWorkerClient(): Promise<CashComputeWorkerClient> =

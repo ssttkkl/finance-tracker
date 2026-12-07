@@ -1764,6 +1764,7 @@ internal class TaskRepository : CashImportLifecycleRepository {
     var resumeStatus: CashImportConfirmation? = null
     var finishCancelledFailure: Exception? = null
     override suspend fun resumeBatchWithStatus(batchId: String, onStatus: suspend (CashImportConfirmation) -> Unit,
+        onStage: suspend (ImportWorkStage) -> Unit,
         onCommitted: suspend (ImportReceipt) -> Unit): ImportContext {
         resumeStatus?.let { onStatus(it) }
         return resumeBatch(batchId, onCommitted)

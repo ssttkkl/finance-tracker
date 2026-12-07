@@ -75,9 +75,9 @@ internal fun ModalHeader(
     headerTestTag: String? = null,
     closeTestTag: String? = null,
     closeEnabled: Boolean = true,
+    closeLabel: String = localizedText("copy_6c14bd7f6f"),
     title: @Composable () -> Unit,
 ) {
-    val closeLabel = localizedText("copy_6c14bd7f6f")
     val spacing = titleSpacing ?: when (variant) {
         ModalHeaderVariant.BasicDialog -> 16.dp
         ModalHeaderVariant.FullScreenDialog -> 8.dp

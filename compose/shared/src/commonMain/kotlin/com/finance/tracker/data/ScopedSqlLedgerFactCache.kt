@@ -78,7 +78,7 @@ internal class ScopedSqlLedgerFactCache private constructor(
         override suspend fun recordReceipt(batchId: String, receipt: com.finance.tracker.business.contracts.CashMutationReceiptDto) =
             withImports { it.recordReceipt(scope, batchId, receipt) }
         override suspend fun archiveResult(batchId: String, serverItems: List<com.finance.tracker.business.contracts.CashMutationResultDto>?) = withImports { it.archiveResult(scope, batchId, serverItems) }
-        override suspend fun archiveResultPages(batchId: String, pages: List<String>) = withImports { it.archiveResultPages(scope, batchId, pages) }
+        override suspend fun archivePreparedResult(batchId: String, result: LocalCashImportResult) = withImports { it.archivePreparedResult(scope, batchId, result) }
         override suspend fun readResult(receiptId: String) = withImports { it.readResult(scope, receiptId) }
         override suspend fun readResultByBatchId(batchId: String) = withImports { it.readResultByBatchId(scope, batchId) }
         override suspend fun readResultByKey(key: String) = withImports { it.readResultByKey(scope, key) }

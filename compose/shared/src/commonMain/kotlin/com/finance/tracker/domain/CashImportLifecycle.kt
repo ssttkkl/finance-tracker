@@ -155,6 +155,8 @@ data class ImportResolveResult(val status: String, val receipt: ImportReceipt?)
 data class ImportCurrencyRequirement(val idempotencyKey: String, val accountId: String, val revision: Long, val currencies: List<String>)
 data class ImportCurrencyRequirementResult(val accountId: String, val account: ImportAccount?, val failure: DomainFailure?)
 
+enum class ImportWorkStage { PREPARING, SUBMITTING, RECHECKING, ARCHIVING, REFRESHING, VERIFYING }
+
 interface CashImportLifecycleRepository {
     /** Bind an application's task instance to the authenticated identity and workspace. */
     fun forSession(session: Session): CashImportLifecycleRepository = this
@@ -162,6 +164,7 @@ interface CashImportLifecycleRepository {
     suspend fun resumeBatch(batchId: String, onCommitted: suspend (ImportReceipt) -> Unit): ImportContext =
         throw DomainFailure("import_recovery_invalid", 0, FailureCategory.RECOVERABLE)
     suspend fun resumeBatchWithStatus(batchId: String, onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit,
+        onStage: suspend (ImportWorkStage) -> Unit = {},
         onCommitted: suspend (ImportReceipt) -> Unit): ImportContext = resumeBatch(batchId, onCommitted)
     /**
      * Create an empty import session before any file is read. Implementations that
@@ -177,7 +180,7 @@ interface CashImportLifecycleRepository {
     suspend fun context(sessionId: String): ImportContext
     suspend fun removeFile(sessionId: String, fileRef: String, revision: Long): ImportContext
     suspend fun cancel(sessionId: String): ImportContext
-    suspend fun cancelConfirmation(batchId: String): com.finance.tracker.business.contracts.CashImportConfirmation =
+    suspend fun cancelConfirmation(batchId: String, operationId: String): com.finance.tracker.business.contracts.CashImportConfirmation =
         throw DomainFailure("import_cancel_not_recorded", 409, FailureCategory.RECOVERABLE)
     suspend fun finishCancelledConfirmation(batchId: String, key: String) = Unit
     suspend fun preview(sessionId: String, revision: Long, previousPlanId: String?, choices: ImportChoiceSet): ImportPlan
@@ -190,6 +193,7 @@ interface CashImportLifecycleRepository {
     suspend fun confirm(command: ImportFrozenCommand, onCommitted: suspend (ImportReceipt) -> Unit): ImportReceipt =
         confirm(command.planId, command.revision, command.idempotencyKey).also { onCommitted(it) }
     suspend fun confirmWithStatus(command: ImportFrozenCommand, onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit,
+        onStage: suspend (ImportWorkStage) -> Unit = {},
         onCommitted: suspend (ImportReceipt) -> Unit): ImportReceipt = confirm(command, onCommitted)
     suspend fun receipt(receiptId: String): ImportReceipt
     suspend fun restoreReceipt(receiptId: String, onCommitted: suspend (ImportReceipt) -> Unit) {

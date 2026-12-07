@@ -1,8 +1,8 @@
 import {
-  assembleCashImportResult, assembleCashImportResultPages, calculatePreview, calculatePortfolioDisplay, captureStatement, captureRemoteStatement, freezeCashImportConfirmation,
+  assembleCashImportResult, appendCashImportResultPage, finishCashImportResultPages, calculatePreview, calculatePortfolioDisplay, captureStatement, captureRemoteStatement, freezeCashImportConfirmation,
   encodeCashImportBatch, encodeCashImportSubmission, inspectCashImportBatch, inspectCashImportResult,
   encodeInitialCashImportFiles, summarizeCapturedCashImportFiles, inspectCapturedCashImportFiles, cashImportArchivePage, inspectCashImportSubmission, openPreview, openStoredPreview, prepareCashImportSnapshot, rebaseCashImport,
-  prepareCashImportAccounts, readCashLedgerPage, readPreviewSection, inspectCachedLedgerVersion,
+  appendSnapshotPage, prepareCashImportAccounts, readCashLedgerPage, readPreviewSection, inspectCachedLedgerVersion,
 } from "./FinanceTracker-cashImportWorker.mjs";
 
 const internalError = { code: "internal_error" };
@@ -21,13 +21,19 @@ const operations = new Map([
     failure: { payload: JSON.stringify(internalError) },
   }],
   ["freezeConfirmation", {
-    run: (section) => freezeCashImportConfirmation(readSection(section)),
+    run: ({ metadata, body }) => freezeCashImportConfirmation(readSection(metadata), JSON.parse(readSection(body))),
     failure: internalError,
   }],
   ["assembleArchive", {
-    run: ({ batchId, key, receipt, input, items, pages }) => pages == null
-      ? assembleCashImportResult(batchId, key, receipt, input, items ?? null)
-      : assembleCashImportResultPages(batchId, key, receipt, input, pages),
+    run: ({ batchId, key, receipt, input, items }) => assembleCashImportResult(batchId, key, receipt, input, items ?? null),
+    failure: internalError,
+  }],
+  ["appendArchivePage", {
+    run: ({ text, kind, after, remaining }) => appendCashImportResultPage(text, kind, after, remaining),
+    failure: internalError,
+  }],
+  ["finishArchivePages", {
+    run: ({ batchId, key, receipt, input }) => finishCashImportResultPages(batchId, key, receipt, input),
     failure: internalError,
   }],
   ["inspectArchive", { run: inspectCashImportResult, failure: internalError }],
@@ -71,6 +77,10 @@ const operations = new Map([
     failure: internalError,
   }],
   ["inspectSnapshot", { run: ({ workspace, text }) => ({ version: inspectCachedLedgerVersion(workspace, text) }), failure: internalError }],
+  ["appendSnapshotPage", {
+    run: ({ workspace, text }) => appendSnapshotPage(workspace, text),
+    failure: internalError,
+  }],
   ["prepareSnapshot", { run: ({ workspace, text }) => prepareCashImportSnapshot(workspace, text), failure: internalError }],
   ["readLedgerPage", {
     run: ({ query, snapshot }) => ({ payload: readCashLedgerPage(query, snapshot ?? null) }),

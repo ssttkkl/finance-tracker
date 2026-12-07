@@ -1,5 +1,6 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.domain.ImportWorkStage
 import com.finance.tracker.business.contracts.CashWriteSetRequestDto
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.domain.LocalCashImportReview
@@ -77,7 +78,7 @@ internal class LedgerSessionImports(
         return use { readProjectionRefs { owner.importProjectionRefs(frozen) } }
     }
     suspend fun importSubmission(batchId: String) = use { owner.importSubmission(batchId) }
-    suspend fun cancelConfirmation(batchId: String) = use { checkWrite(); owner.cancelConfirmation(batchId) }
+    suspend fun cancelConfirmation(batchId: String, operationId: String) = use { checkWrite(); owner.cancelConfirmation(batchId, operationId) }
     suspend fun finishCancelledConfirmation(batchId: String, key: String) = use { owner.finishCancelledConfirmation(batchId, key) }
     suspend fun importFiles(batchId: String) = use { owner.importFiles(batchId) }
     suspend fun saveImportFiles(batchId: String, files: List<LocalCashImportFile>) {
@@ -120,11 +121,12 @@ internal class LedgerSessionImports(
     suspend fun recordImportTransport(batchId: String, expected: LocalCashImportSubmission, transport: String) =
         use { checkWrite(); owner.recordImportTransport(batchId, expected, transport) }
     suspend fun resumeLocalCashImport(batchId: String, onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit = {},
+        onStage: suspend (ImportWorkStage) -> Unit = {},
         beforeCompletion: suspend (CashMutationReceiptDto) -> Unit = {}) = use {
         val original = owner.importSubmission(batchId)
         if (original != null && original.receipt() == null) checkWrite()
         recover {
-            owner.resumeLocalCashImport(batchId, onStatus = onStatus) { receipt ->
+            owner.resumeLocalCashImport(batchId, onStatus = onStatus, onStage = onStage) { receipt ->
                 checkCurrent(false)
                 beforeCompletion(receipt)
                 checkCurrent(false)

@@ -2284,7 +2284,7 @@ class LedgerSessionImportsTest {
             override suspend fun saveReview(batchId: String, input: com.finance.tracker.business.domain.LocalCashImportReview) { reviews[batchId] = input; afterReviewSave?.invoke() }
             override suspend fun readSubmission(batchId: String) = submission
             override suspend fun prepareSubmission(batchId: String, input: LocalCashImportSubmission) { submission = input }
-            override suspend fun recordReceipt(batchId: String, receipt: CashMutationReceiptDto) { submission = checkNotNull(submission).withReceipt(receipt) }
+            override suspend fun recordReceipt(batchId: String, receipt: CashMutationReceiptDto) = checkNotNull(submission).withReceipt(receipt).also { submission = it }
             override suspend fun archiveResult(batchId: String, serverItems: List<com.finance.tracker.business.contracts.CashMutationResultDto>?): LocalCashImportResult? {
                 beforeArchiveFailure?.let { throw it }
                 val result = LocalCashImportResult.from(batchId, checkNotNull(submission), serverItems) ?: return null
@@ -2293,8 +2293,14 @@ class LedgerSessionImportsTest {
                 results[result.authoritativeReceipt().receiptId] = result
                 return result
             }
-            override suspend fun archiveResultPages(batchId: String, pages: List<String>): LocalCashImportResult? =
-                archiveResult(batchId, pages.flatMap { apiJson.decodeFromString<CashMutationResultPageDto>(it).items })
+            override suspend fun archivePreparedResult(batchId: String, result: LocalCashImportResult): LocalCashImportResult {
+                beforeArchiveFailure?.let { throw it }
+                check(result.batchId == batchId && result.matchesSubmission(checkNotNull(submission)))
+                val previous = results[result.receiptId]
+                check(previous == null || previous.encode() == result.encode())
+                results[result.receiptId] = result
+                return result
+            }
             override suspend fun readResult(receiptId: String) = results[receiptId]
             override suspend fun readResultByBatchId(batchId: String) = results.values.singleOrNull { it.batchId == batchId }
             override suspend fun readResultByKey(key: String) = results.values.singleOrNull { it.submissionKey == key }

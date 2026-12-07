@@ -8,6 +8,7 @@ import com.finance.tracker.business.domain.CashImportPlanError
 import com.finance.tracker.business.domain.LocalCashImportReview
 import com.finance.tracker.business.domain.ParsedImportFile
 import com.finance.tracker.business.domain.localNormalizedCashDocument
+import com.finance.tracker.client.CashImportCalculation
 import com.finance.tracker.client.calculateCashImportReview
 import kotlinx.serialization.json.*
 import kotlin.js.ExperimentalJsExport
@@ -20,25 +21,21 @@ fun calculatePreview(payload: String): String = try {
     val value = computePreview(Json.parseToJsonElement(payload).jsonObject)
     buildJsonObject {
         put("plan", value.plan)
-        put("review", value.review)
-        put("reviewContext", value.reviewContext)
-        put("writeSet", value.writeSet)
+        put("review", value.review.encode())
+        put("reviewContext", checkNotNull(value.previewContext))
+        put("writeSet", Json.encodeToJsonElement(value.request))
     }.toString()
 } catch (failure: CashImportPlanError) {
     previewPlanError(failure).toString()
 }
 
-internal class WorkerCashImportPreview(val plan: JsonObject, val review: String, val reviewContext: JsonElement, val writeSet: JsonElement)
-
 internal fun computePreview(request: JsonObject,
     files: List<ParsedImportFile> = request.getValue("files").jsonArray.map { readFile(it.jsonObject) },
     snapshot: LedgerSnapshotDto = Json.decodeFromJsonElement(request.getValue("snapshot")),
-): WorkerCashImportPreview {
+): CashImportCalculation {
     val input = request.getValue("choices").jsonObject
     val previous = request["previous"]?.jsonPrimitive?.content?.let(LocalCashImportReview::decode)
-    val calculation = calculateCashImportReview(files, snapshot, input, previous, includePreviewContext = true) {}
-    return WorkerCashImportPreview(calculation.plan, calculation.review.encode(), checkNotNull(calculation.previewContext),
-        Json.encodeToJsonElement(calculation.request))
+    return calculateCashImportReview(files, snapshot, input, previous, includePreviewContext = true) {}
 }
 
 internal fun previewPlanError(failure: CashImportPlanError): JsonObject = buildJsonObject {

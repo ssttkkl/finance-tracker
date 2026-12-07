@@ -155,8 +155,8 @@ internal class LocalCashImportLifecycleRepository(
         localImportJson.decodeFromJsonElement<CashPlanProcessingPageDto>(binding.planTask(planId).coordinator.processing(planId, cursor, limit)).toDomain()
     }
 
-    override suspend fun cancelConfirmation(batchId: String) = guarded {
-        binding().imports.cancelConfirmation(batchId)
+    override suspend fun cancelConfirmation(batchId: String, operationId: String) = guarded {
+        binding().imports.cancelConfirmation(batchId, operationId)
     }
 
     override suspend fun finishCancelledConfirmation(batchId: String, key: String) = guarded {
@@ -166,9 +166,10 @@ internal class LocalCashImportLifecycleRepository(
     override suspend fun confirm(planId: String, revision: Long, idempotencyKey: String): ImportReceipt =
         confirm(ImportFrozenCommand(planId, revision, idempotencyKey)) {}
     override suspend fun confirm(command: ImportFrozenCommand, onCommitted: suspend (ImportReceipt) -> Unit): ImportReceipt =
-        confirmWithStatus(command, {}, onCommitted)
+        confirmWithStatus(command, {}, {}, onCommitted)
 
     override suspend fun confirmWithStatus(command: ImportFrozenCommand, onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit,
+        onStage: suspend (ImportWorkStage) -> Unit,
         onCommitted: suspend (ImportReceipt) -> Unit): ImportReceipt = guarded {
         val binding = binding()
         val task = binding.planTask(command.planId)
@@ -180,17 +181,18 @@ internal class LocalCashImportLifecycleRepository(
                 task.command = command
             }
         }
-        finish(binding, task, onCommitted, onStatus)
+        finish(binding, task, onCommitted, onStatus, onStage)
     }
     override suspend fun resumeBatch(batchId: String, onCommitted: suspend (ImportReceipt) -> Unit): ImportContext =
-        resumeBatchWithStatus(batchId, {}, onCommitted)
+        resumeBatchWithStatus(batchId, {}, {}, onCommitted)
 
     override suspend fun resumeBatchWithStatus(batchId: String, onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit,
+        onStage: suspend (ImportWorkStage) -> Unit,
         onCommitted: suspend (ImportReceipt) -> Unit): ImportContext = guarded {
         val binding = binding()
         val task = binding.task(batchId)
         if (binding.imports.importSubmission(batchId) != null) {
-            val receipt = finish(binding, task, onCommitted, onStatus)
+            val receipt = finish(binding, task, onCommitted, onStatus, onStage)
             committedContext(batchId, receipt)
         } else {
             val archived = binding.imports.importResultByBatchId(batchId)
@@ -204,12 +206,13 @@ internal class LocalCashImportLifecycleRepository(
 
     /** The owner already propagated caller cancellation and genuine rejected-token 401 before returning a secondary fault. */
     private suspend fun finish(binding: Binding, task: Task, onCommitted: suspend (ImportReceipt) -> Unit,
-        onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit = {}): ImportReceipt {
+        onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit = {},
+        onStage: suspend (ImportWorkStage) -> Unit = {}): ImportReceipt {
         val batchId = task.coordinator.batchId
         var delivered: ImportReceipt? = null
         val original = binding.imports.importSubmission(batchId)
         val command = task.mutex.withLock { task.command }
-        val result = try { task.coordinator.resume(onStatus = onStatus) { displayedReceipt ->
+        val result = try { task.coordinator.resume(onStatus = onStatus, onStage = onStage) { displayedReceipt ->
             check(original?.resultInput != null) { "cash_import_result_missing" }
             val displayed = displayedReceipt.toDomain()
             delivered = displayed

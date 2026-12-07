@@ -1,5 +1,6 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.domain.ImportWorkStage
 import com.finance.tracker.business.domain.CashImportPlanError
 import com.finance.tracker.client.CashImportFileEdit
 import com.finance.tracker.client.cancelPreparedCashImport
@@ -172,6 +173,7 @@ internal class LocalCashImportTask(
      * Delivery precedes refresh/cleanup and can repeat after either fails; save the same scoped receipt idempotently.
      */
     suspend fun resume(onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit = {},
+        onStage: suspend (ImportWorkStage) -> Unit = {},
         beforeCompletion: suspend (CashMutationReceiptDto) -> Unit = {}): LocalCashImportSubmissionResult = recoveryMutex.withLock {
         val previous = mutex.withLock {
             imports.checkActive()
@@ -181,7 +183,7 @@ internal class LocalCashImportTask(
         }
         if (previous != null) return@withLock previous
         try {
-            val result = imports.resumeLocalCashImport(batchId, onStatus, beforeCompletion)
+            val result = imports.resumeLocalCashImport(batchId, onStatus, onStage, beforeCompletion)
             mutex.withLock {
                 imports.checkActive()
                 completed = result

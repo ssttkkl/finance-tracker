@@ -123,6 +123,21 @@ internal fun cashAccountAttributeLabelKey(value: String): String? = when (value)
 }
 
 @Composable
+private fun cashAccountAttributeLabels(value: StructuredValue?): String = buildList {
+    for (attribute in (value as? StructuredArray)?.values.orEmpty()) {
+        val key = attribute.cashText()?.let(::cashAccountAttributeLabelKey) ?: continue
+        add(localizedText(key))
+    }
+}.joinToString("、")
+
+@Composable
+internal fun cashCounterpartyAccountDisplay(account: String?, attributes: StructuredValue?): String? {
+    if (account.isNullOrBlank() || account == "not_applicable") return null
+    val labels = cashAccountAttributeLabels(attributes)
+    return if (labels.isEmpty()) account else localizedText("cash_counterparty_account_with_type", account, labels)
+}
+
+@Composable
 internal fun cashBusinessFieldValue(field: String, value: StructuredValue?, accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions): String {
     val text = value.cashText()
     return when (field) {
@@ -132,9 +147,7 @@ internal fun cashBusinessFieldValue(field: String, value: StructuredValue?, acco
         "record_type" -> text?.let { cashRecordTypeLabel(it, options) } ?: "—"
         "record_subtype" -> options.recordTypes.flatMap { it.subtypes }.firstOrNull { it.value == text }?.label ?: "—"
         "cash_granularity" -> when (text) { "atomic" -> localizedText("cash_allocation_single"); "aggregate" -> localizedText("cash_allocation_split"); else -> "—" }
-        "counterparty_account_attrs" -> (value as? StructuredArray)?.values.orEmpty()
-            .mapNotNull { (it as? StructuredText)?.value?.let(::cashAccountAttributeLabelKey) }
-            .let { keys -> val labels = mutableListOf<String>(); keys.forEach { labels += localizedText(it) }; labels.joinToString("、").ifEmpty { "—" } }
+        "counterparty_account_attrs" -> cashAccountAttributeLabels(value).ifEmpty { "—" }
         else -> cashReadableValue(value)
     }
 }

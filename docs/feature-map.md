@@ -18,7 +18,7 @@
 | 导入 | F-05 现金账单导入 | 准备文件和账户、预览、一次确认、查看结果 | [导入模块](import/feature-map.md) |
 | 投资 | F-08 投资持仓；F-09 投资流水 | 查看估值与表现、浏览事件与来源证据 | [投资模块](investment/feature-map.md) |
 | 账户 | 无独立页面 | 在记账／导入中选择账户，在导入中创建账户和补齐币种 | [账户模块](accounts/feature-map.md) |
-| 共享规则 | 无独立页面 | 支撑 Web 启动与浏览器兼容提示、导航、响应式、展示、时间、演示模式和部署诊断等共同规则 | [共享规则与工程证据](shared/feature-map.md) |
+| 共享规则 | 无独立页面 | 支撑 Web 启动与浏览器兼容提示、导航、响应式、展示、时间、演示模式、部署诊断与 Render 启动迁移等共同规则 | [共享规则与工程证据](shared/feature-map.md) |
 
 ```mermaid
 flowchart TD
@@ -43,7 +43,7 @@ flowchart TD
 
 旧综合财务报表 `/api/v1/reports/finance` 已退役；账户余额和独立投资事件、持仓与估值读取保持。该接口不对应页面，现金汇总沿本机完整事实派生，边界见[投资模块](investment/feature-map.md)。
 
-`ft` 提供登录、工作区、账户、现金收支、分类及整批现金导入的终端入口。整批确认可使用上次核对的内容，按原批次查询受理、取消或入账结果。CLI 通过本地 npm 包安装，入口与验证见 [账本 CLI](../compose/README.md#账本-cli)。应用页面统计沿用上述 11 项。新版 CLI 在服务宣告分页时读取并保存完整账本快照和原键收据，旧服务沿用原读取入口。
+`ft` 提供登录、工作区、账户、现金收支、分类及整批现金导入的终端入口。整批确认可使用上次预览的内容，按原批次查询受理、取消或入账结果。CLI 通过本地 npm 包安装，入口与验证见 [账本 CLI](../compose/README.md#账本-cli)。应用页面统计沿用上述 11 项。Compose 三端和 CLI 在服务声明支持分页时逐页读取完整账本快照和原键收据。Compose 的首次同步、普通刷新和导入后刷新共用这一入口，旧服务沿用原读取方式。
 
 ## 页面入口索引
 
@@ -54,7 +54,7 @@ flowchart TD
 | F-01 | [登录与注册](authentication/feature-map.md#f-01-登录与注册) | 无有效会话时的应用入口，登录／注册共用页面 |
 | F-02 | [工作区选择与创建](workspace/feature-map.md#f-02-工作区选择与创建) | 认证后的入口。首次创建预填可编辑的名称 |
 | F-03 | [收支账本](cash-ledger/feature-map.md#f-03-收支账本) | `/w/<workspaceId>/` |
-| F-04 | [收支详情与记账](cash-ledger/feature-map.md#f-04-收支详情与记账) | F-03 的详情面板或新增表单，无独立路由 |
+| F-04 | [收支详情与记账](cash-ledger/feature-map.md#f-04-收支详情与记账) | 从 F-03 查看含账号记录类型括注的详情，或在新增表单选择支出、收入、内部转账 |
 | F-05 | [现金账单导入](import/feature-map.md#f-05-现金账单导入) | `/w/<workspaceId>/cash-import`，全屏任务 |
 | F-06 | [邀请预览与接受](workspace/feature-map.md#f-06-邀请预览与接受) | `?invite=<token>`；Native 内部 URI 为 `finance-tracker://invite/<token>` |
 | F-07 | [收支分类管理](cash-ledger/feature-map.md#f-07-收支分类管理) | F-10 内嵌分组；`/w/<workspaceId>/cash-categories` 深链接定位该分组 |

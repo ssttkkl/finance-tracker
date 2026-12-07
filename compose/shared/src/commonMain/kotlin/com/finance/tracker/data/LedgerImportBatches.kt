@@ -30,9 +30,9 @@ internal interface LedgerImportBatches {
     }
     suspend fun recordBaseRejection(batchId: String, expected: LocalCashImportSubmission)
     suspend fun retireRejectedSubmission(batchId: String, expected: LocalCashImportSubmission, newerBase: String, replacement: LocalCashImportSubmission?)
-    suspend fun recordReceipt(batchId: String, receipt: CashMutationReceiptDto)
+    suspend fun recordReceipt(batchId: String, receipt: CashMutationReceiptDto): LocalCashImportSubmission
     suspend fun archiveResult(batchId: String, serverItems: List<CashMutationResultDto>? = null): LocalCashImportResult?
-    suspend fun archiveResultPages(batchId: String, pages: List<String>): LocalCashImportResult? =
+    suspend fun archivePreparedResult(batchId: String, result: LocalCashImportResult): LocalCashImportResult? =
         error("cash_import_result_pages_unsupported")
     suspend fun readResult(receiptId: String): LocalCashImportResult?
     suspend fun readResultByBatchId(batchId: String): LocalCashImportResult?

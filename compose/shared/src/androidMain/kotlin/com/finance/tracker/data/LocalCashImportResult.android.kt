@@ -1,5 +1,7 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.business.contracts.CashMutationReceiptDto
+
 import com.finance.tracker.business.contracts.CashMutationResultDto
 
 internal actual suspend fun assembleCashImportArchive(batchId: String, submission: LocalCashImportSubmission,
@@ -12,8 +14,7 @@ internal actual suspend fun readStoredCashImportSubmission(body: String): LocalC
 internal actual val archiveCashImportPagesInWorker = false
 
 internal actual suspend fun assembleCashImportArchivePages(batchId: String, submission: LocalCashImportSubmission,
-    pages: List<String>): LocalCashImportResult? =
-    LocalCashImportResult.from(batchId, submission, pages.flatMap { apiJson.decodeFromString<com.finance.tracker.business.contracts.CashMutationResultPageDto>(it).items })
+    receipt: CashMutationReceiptDto, readPage: suspend (String, String) -> String): LocalCashImportResult = error("cash_import_worker_unavailable")
 
 internal actual suspend fun readCashImportArchivePage(archive: LocalCashImportResult, kind: String, offset: Int, limit: Int):
     com.finance.tracker.business.contracts.CashImportArchivePage = archive.page(kind, offset, limit)

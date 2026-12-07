@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -76,7 +77,7 @@ internal fun CashRecordModalPanel(
     footer: (@Composable () -> Unit)? = null,
     canAnimateDismiss: Boolean = true,
     webPopup: Boolean = false,
-    contentHorizontalPadding: androidx.compose.ui.unit.Dp = 24.dp,
+    contentHorizontalPadding: Dp = 24.dp,
     content: @Composable () -> Unit,
 ) {
     val compact = sizeClass == WindowSizeClass.COMPACT
@@ -92,8 +93,8 @@ internal fun CashRecordModalPanel(
                     onBack = onBack,
                     compactFullScreen = fullScreen,
                     canAnimateDismiss = canAnimateDismiss,
-                    footer = footer,
                     contentHorizontalPadding = contentHorizontalPadding,
+                    footer = footer,
                     content = content,
                 )
             }
@@ -113,8 +114,8 @@ internal fun CashRecordModalPanel(
                         onBack = onBack,
                         compactFullScreen = fullScreen,
                         canAnimateDismiss = canAnimateDismiss,
+                        contentHorizontalPadding = contentHorizontalPadding,
                         footer = footer,
-                    contentHorizontalPadding = contentHorizontalPadding,
                         content = content,
                     )
                 }
@@ -137,8 +138,8 @@ internal fun CashRecordModalPanel(
                     onBack = onBack,
                     compactFullScreen = fullScreen,
                     canAnimateDismiss = canAnimateDismiss,
-                    footer = footer,
                     contentHorizontalPadding = contentHorizontalPadding,
+                    footer = footer,
                     content = content,
                 )
             }
@@ -154,8 +155,8 @@ private fun CashRecordModalOverlay(
     onBack: () -> Unit,
     compactFullScreen: Boolean,
     canAnimateDismiss: Boolean,
+    contentHorizontalPadding: Dp,
     footer: (@Composable () -> Unit)?,
-    contentHorizontalPadding: androidx.compose.ui.unit.Dp,
     content: @Composable () -> Unit,
 ) {
     val compact = sizeClass == WindowSizeClass.COMPACT

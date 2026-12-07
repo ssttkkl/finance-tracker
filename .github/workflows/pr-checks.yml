@@ -218,6 +218,12 @@ jobs:
           java-version: "21"
           cache: gradle
 
+      # The image build runs :backend:installDist with the configuration cache enabled. Keep this
+      # check first so a cold build exposes both store-time and execution-time cache problems.
+      - name: Verify the backend builds with the deployment configuration cache
+        working-directory: compose
+        run: ./gradlew :backend:installDist --configuration-cache
+
       - name: Build and test the Kotlin backend
         working-directory: compose
         run: >-

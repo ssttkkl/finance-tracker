@@ -33,7 +33,7 @@ class ClientAccessOperations(
 
     suspend fun session(token: String?): SessionDto = sessionCapabilities(token).first
 
-    internal suspend fun sessionCapabilities(token: String?): Pair<SessionDto, Boolean> {
+    suspend fun sessionCapabilities(token: String?): Pair<SessionDto, Boolean> {
         val response = http.request(ClientHttpRequest("GET", "/api/v1/auth/session", token, null, emptyMap()))
         return validateClientSession(readClientResponse(SessionDto.serializer(), response)) to response.supportsCompatibleReadPages
     }

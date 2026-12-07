@@ -1,5 +1,8 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_HEADER
+import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_VERSION
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.finance.tracker.client.ClientHttp
 import com.finance.tracker.client.ClientHttpBody
 import com.finance.tracker.client.ClientHttpResponse
@@ -12,6 +15,9 @@ import io.ktor.client.request.header
 import io.ktor.client.request.prepareRequest
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.utils.io.readRemaining
+import kotlinx.io.readByteArray
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.HttpResponse
 import io.ktor.http.ContentType
@@ -69,6 +75,17 @@ class FinanceApiClient private constructor(
     }
 
     internal val allowsBrowserJsonTransport: Boolean = shared?.allowsBrowserJsonTransport ?: (engine == null)
+    internal val pagedReadIdentity: MutableStateFlow<ApiCredentialSnapshot?> = shared?.pagedReadIdentity ?: MutableStateFlow(null)
+
+    internal fun supportsReadPages(credentials: ApiCredentialSnapshot): Boolean =
+        pagedReadIdentity.value?.let { it.token == credentials.token && it.apiOrigin == credentials.apiOrigin } == true
+
+    internal suspend fun checkPageCredentials(credentials: ApiCredentialSnapshot) {
+        requireCurrentRequest()
+        if (readToken() != credentials.token || normalizeApiOrigin((shared ?: this).baseUrl(), allowInsecureHttp) != credentials.apiOrigin)
+            throw CancellationException("ledger_session_operation_superseded")
+    }
+
     internal val credentialMutex: Mutex = shared?.credentialMutex ?: Mutex()
     private val transportFailures: PlatformTransportFailureTracker = shared?.transportFailures ?: PlatformTransportFailureTracker()
     internal fun isTrackedTransportFailure(failure: Throwable): Boolean = transportFailures.matches(failure)
@@ -99,6 +116,7 @@ internal suspend inline fun <reified T> FinanceApiClient.request(
     preserveHttpRejectionOnBodyFailure: Boolean = false,
     requireResponseBody: Boolean = false,
     browserJson: Boolean = false,
+    maxResponseBytes: Int? = null,
     noinline beforeSend: suspend () -> Unit = {},
     noinline decodeResponse: ((String) -> T)? = null,
 ): T {
@@ -122,7 +140,7 @@ internal suspend inline fun <reified T> FinanceApiClient.request(
         }
     }
     return exchange(method, path, origin, token, body, extraHeaders, bodyContentType, clearUnauthorizedToken,
-        preserveHttpRejectionOnBodyFailure, browserJson, beforeSend, readPayload)
+        preserveHttpRejectionOnBodyFailure, browserJson, maxResponseBytes, beforeSend, readPayload = readPayload)
 }
 
 internal fun FinanceApiClient.clientHttp(
@@ -136,11 +154,13 @@ internal fun FinanceApiClient.clientHttp(
         is ClientHttpBody.AuthenticatedJson -> error("Unsupported authenticated request body")
         is ClientHttpBody.Statement -> error("Statement requests use the platform statement transport")
     }
+    var supportsPages = false
     exchange(HttpMethod.parse(request.method), request.path,
         normalizeApiOrigin(credentials.apiOrigin, allowInsecureHttp), request.token, body, request.headers,
-        clearUnauthorizedToken = clearUnauthorizedToken, preserveHttpRejectionOnBodyFailure = preserveHttpRejectionOnBodyFailure) { status, response ->
+        clearUnauthorizedToken = clearUnauthorizedToken, preserveHttpRejectionOnBodyFailure = preserveHttpRejectionOnBodyFailure,
+        onHeaders = { supportsPages = it[COMPATIBLE_READ_PAGES_HEADER] == COMPATIBLE_READ_PAGES_VERSION }) { status, response ->
         if (status !in 200..299) rejectApiPayload(status, response, request.token, clearUnauthorizedToken)
-        ClientHttpResponse(status, response)
+        ClientHttpResponse(status, response, supportsPages)
     }
 }
 
@@ -173,7 +193,9 @@ internal suspend fun <T> FinanceApiClient.exchange(
     clearUnauthorizedToken: Boolean = true,
     preserveHttpRejectionOnBodyFailure: Boolean = false,
     browserJson: Boolean = false,
+    maxResponseBytes: Int? = null,
     beforeSend: suspend () -> Unit = {},
+    onHeaders: (io.ktor.http.Headers) -> Unit = {},
     readPayload: suspend (Int, String) -> T,
 ): T {
     check(extraHeaders.keys.none { it.equals("X-FT-Workspace-ID", ignoreCase = true) }) { "workspace_header_override" }
@@ -190,7 +212,7 @@ internal suspend fun <T> FinanceApiClient.exchange(
             val jsonBody = if (body === NoRequestBody) null else (body as FrozenJsonBody).text
             val browserBody = body as? FrozenJsonBody
             val response = fetchLargeBrowserJson(origin + path, method.value, headers, jsonBody,
-                browserBody?.compressInBrowser == true, checkBeforeSend) { status ->
+                browserBody?.compressInBrowser == true, maxResponseBytes, checkBeforeSend) { status ->
                 if (preserveHttpRejectionOnBodyFailure && status !in 200..299) rejectedStatus = status
             }
             if (response != null) return readPayload(response.status, response.text)
@@ -216,12 +238,21 @@ internal suspend fun <T> FinanceApiClient.exchange(
             }
         }
         val readResponse: suspend (HttpResponse) -> T = { response ->
+            onHeaders(response.headers)
             val status = response.status.value
             if (preserveHttpRejectionOnBodyFailure && status !in 200..299) rejectedStatus = status
-            readPayload(status, response.bodyAsText())
+            val text = if (maxResponseBytes == null) response.bodyAsText() else {
+                val bytes = response.bodyAsChannel().readRemaining(maxResponseBytes.toLong() + 1).readByteArray()
+                if (bytes.size > maxResponseBytes) {
+                    if (status !in 200..299) rejectApiPayload(status, "", token, clearUnauthorizedToken)
+                    throw ApiFailure("request_failed", status)
+                }
+                bytes.decodeToString()
+            }
+            readPayload(status, text)
         }
         checkBeforeSend()
-        if (preserveHttpRejectionOnBodyFailure) statement.execute(readResponse)
+        if (preserveHttpRejectionOnBodyFailure || maxResponseBytes != null) statement.execute(readResponse)
         else readResponse(statement.execute())
     } catch (cancelled: CancellationException) {
         throw cancelled
@@ -274,7 +305,7 @@ internal suspend fun FinanceApiClient.writeToken(value: String) = credentialMute
 
 /** Only called while holding this client's credentialMutex. */
 internal suspend fun FinanceApiClient.writeTokenLocked(value: String) {
-    try { tokenStore.set(value) }
+    try { tokenStore.set(value); pagedReadIdentity.value = null }
     catch (cancelled: CancellationException) { throw cancelled }
     catch (failure: Throwable) { throw ApiFailure("token_store_unavailable", 0, cause = failure) }
 }
@@ -282,7 +313,7 @@ internal suspend fun FinanceApiClient.writeTokenLocked(value: String) {
 internal suspend fun FinanceApiClient.clearTokenIfCurrent(expected: String?) {
     if (expected == null) return
     credentialMutex.withLock {
-        try { if (tokenStore.get() == expected) tokenStore.clear() }
+        try { if (tokenStore.get() == expected) { tokenStore.clear(); pagedReadIdentity.value = null } }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Throwable) { throw ApiFailure("token_store_unavailable", 0, cause = failure) }
     }

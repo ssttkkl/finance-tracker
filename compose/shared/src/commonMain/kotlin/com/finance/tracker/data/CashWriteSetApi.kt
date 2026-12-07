@@ -1,6 +1,11 @@
 package com.finance.tracker.data
 
 import com.finance.tracker.business.contracts.CashImportConfirmation
+import com.finance.tracker.business.contracts.CASH_IMPORT_RECEIPT_PAGE_MAX_BYTES
+import com.finance.tracker.business.contracts.CASH_IMPORT_RECEIPT_PAGE_PATH
+import com.finance.tracker.business.contracts.CashImportReceiptReadPage
+import com.finance.tracker.client.CashImportReceiptAssembly
+import com.finance.tracker.client.pagePositionQuery
 import com.finance.tracker.client.requireCashImportConfirmation
 import kotlinx.coroutines.withTimeoutOrNull
 import io.ktor.http.HttpMethod
@@ -63,7 +68,28 @@ internal suspend fun FinanceApiClient.readCashImportWriteSetReceipt(workspaceId:
 }
 
 internal suspend fun FinanceApiClient.readCashImportWriteSetReceiptByKey(workspaceId: String, key: String,
-    credentials: ApiCredentialSnapshot): CashMutationReceiptDto {
+    credentials: ApiCredentialSnapshot, checkOwner: suspend () -> Unit = {}): CashMutationReceiptDto {
+    if (supportsReadPages(credentials)) return validatePageResponse {
+        val assembly = CashImportReceiptAssembly(workspaceId)
+        val path = scopedWriteSetPath(workspaceId, CASH_IMPORT_RECEIPT_PAGE_PATH)
+        val headers = cashKeyHeaders(key) + pageBundleHeaders
+        while (true) {
+            val position = assembly.position ?: break
+            val query = pagePositionQuery(position, "receipt_id", assembly.receiptId, ::encodePathSegment)
+            val page = try {
+                boundedCashImportRequest {
+                    request<CashImportReceiptReadPage>(HttpMethod.Get, path + query, extraHeaders = headers,
+                        maxResponseBytes = CASH_IMPORT_RECEIPT_PAGE_MAX_BYTES, credentials = credentials, clearUnauthorizedToken = false, preserveHttpRejectionOnBodyFailure = true,
+                        requireResponseBody = true, browserJson = true, beforeSend = { checkOwner(); checkPageCredentials(credentials) })
+                }
+            } catch (failure: ApiFailure) {
+                if (assembly.receiptId != null && failure.status == 404) invalidWriteSetReceipt(failure)
+                throw failure
+            } finally { checkOwner(); checkPageCredentials(credentials) }
+            assembly.append(page)
+        }
+        assembly.complete().also(::validateCashWriteSetReceipt)
+    }
     return boundedCashImportRequest {
         writeSetReceiptRequest(HttpMethod.Get, scopedWriteSetPath(workspaceId, "/api/v1/cash-import/write-set/receipt"),
             credentials, headers = cashKeyHeaders(key))

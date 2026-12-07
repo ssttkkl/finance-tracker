@@ -2,7 +2,6 @@
 
 package com.finance.tracker.importworker
 
-import com.finance.tracker.business.contracts.CashWriteSetRequestDto
 import com.finance.tracker.business.contracts.CashMutationResultDto
 import com.finance.tracker.business.contracts.CashMutationResultPageDto
 import com.finance.tracker.business.domain.CashImportResultContent
@@ -18,19 +17,18 @@ import com.finance.tracker.business.domain.LocalCashImportReview
 import com.finance.tracker.business.domain.prepareLocalCashImportView
 import com.finance.tracker.business.domain.page
 import com.finance.tracker.client.rebaseCashImportReview
-import com.finance.tracker.client.freezeCashImportConfirmation
+import com.finance.tracker.client.freezeReviewedCashImport
 import com.finance.tracker.client.encodeCashImportRequest
 import kotlinx.serialization.json.*
 import kotlin.js.JsAny
 import kotlin.js.JsExport
 
 @JsExport
-fun freezeCashImportConfirmation(material: String): JsAny {
+fun freezeCashImportConfirmation(material: String, body: String?): JsAny {
     val confirmation = Json.parseToJsonElement(material).jsonObject
-    val writeSet = Json.decodeFromJsonElement<CashWriteSetRequestDto>(confirmation.getValue("writeSet"))
-    val frozen = freezeCashImportConfirmation(confirmation.getValue("batchId").jsonPrimitive.content,
-        confirmation.getValue("canCommit").jsonPrimitive.boolean, writeSet, confirmation.getValue("resultPlan").jsonObject)
-    return confirmationResponse(frozen.request, checkNotNull(frozen.resultInput), writeSet.baseLedgerSeq)
+    val frozen = freezeReviewedCashImport(confirmation.getValue("batchId").jsonPrimitive.content, body,
+        confirmation.getValue("resultPlan").jsonObject)
+    return confirmationResponse(frozen.request, checkNotNull(frozen.resultInput), confirmation.getValue("base").jsonPrimitive.content)
 }
 
 private fun confirmationResponse(body: String, resultInput: String, base: String): JsAny = js("({ body, resultInput, base })")
@@ -41,14 +39,20 @@ fun assembleCashImportResult(batchId: String, key: String, receipt: String, inpu
         items?.let { Json.decodeFromString<List<CashMutationResultDto>>(it) }))
 
 @JsExport
-fun assembleCashImportResultPages(batchId: String, key: String, receipt: String, input: String, pages: JsAny): JsAny {
-    val items = buildList {
-        repeat(stringArraySize(pages)) { index ->
-            addAll(apiResponseJson.decodeFromString<CashMutationResultPageDto>(stringArrayValue(pages, index)).items)
-        }
-    }
-    return describeArchive(CashImportResultContent.assemble(batchId, key, receipt, LocalCashImportResultInput.decode(input), items))
+fun appendCashImportResultPage(text: String, kind: String, after: String, remaining: Int): JsAny {
+    val page = apiResponseJson.decodeFromString<CashMutationResultPageDto>(text)
+    com.finance.tracker.business.domain.validateImportResultPage(page, kind, after, remaining)
+    archiveItems += page.items
+    return archiveContinuation(page.items.size, page.nextAfter)
 }
+
+// Each result reader owns a dedicated worker, released immediately after assembly or failure.
+private val archiveItems = mutableListOf<CashMutationResultDto>()
+private fun archiveContinuation(count: Int, next: String?): JsAny = js("({ count, next })")
+
+@JsExport
+fun finishCashImportResultPages(batchId: String, key: String, receipt: String, input: String): JsAny =
+    describeArchive(CashImportResultContent.assemble(batchId, key, receipt, LocalCashImportResultInput.decode(input), archiveItems))
 
 @JsExport
 fun inspectCashImportResult(body: String): JsAny = describeArchive(CashImportResultContent.decode(body))
@@ -117,6 +121,32 @@ fun prepareCashImportSnapshot(workspace: String, apiBody: String): JsAny {
     check(snapshot.ledgerSeq.toLongOrNull()?.let { it >= 0 } == true) { "ledger_version_invalid" }
     return snapshotResponse(Json.encodeToString(snapshot), snapshot.workspaceId, snapshot.ledgerSeq)
 }
+
+private class SnapshotPageReader(workspace: String) {
+    private val assembly = com.finance.tracker.client.LedgerSnapshotAssembly(workspace, 0)
+
+    fun append(text: String): JsAny {
+        assembly.decodeDirect(com.finance.tracker.client.ClientHttpResponse(200, text), null).invoke()
+        val position = assembly.position
+        if (position != null) {
+            // Snapshot pins are canonical decimal sequences and section names are protocol constants.
+            val query = com.finance.tracker.client.pagePositionQuery(position, "ledger_seq", assembly.ledgerSeq) { it }
+            return snapshotContinuation(query)
+        }
+        val snapshot = assembly.complete()
+        return snapshotResponse(Json.encodeToString(snapshot), snapshot.workspaceId, snapshot.ledgerSeq)
+    }
+}
+
+private var snapshotPageReader: SnapshotPageReader? = null
+
+@JsExport
+fun appendSnapshotPage(workspace: String, text: String): JsAny {
+    val reader = snapshotPageReader ?: SnapshotPageReader(workspace).also { snapshotPageReader = it }
+    return reader.append(text)
+}
+
+private fun snapshotContinuation(query: String): JsAny = js("({ query })")
 
 private fun snapshotResponse(body: String, workspaceId: String, version: String): JsAny =
     js("({ body, workspaceId, version })")

@@ -4,11 +4,27 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.finance.tracker.core.*
 import com.finance.tracker.domain.*
@@ -84,11 +100,64 @@ internal fun CashCreationPanel(state: CashCreationState, accounts: List<Account>
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(formScroll).padding(top = if (sizeClass == WindowSizeClass.COMPACT) 0.dp else 24.dp, bottom = 16.dp).testTag("cash.create.form"),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SessionConnectionNotice()
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for ((mode, label) in listOf(CashCreationMode.ORDINARY to "cash_ordinary_booking", CashCreationMode.TRANSFER to "ledger_quick_transfer")) {
-                        FilterChip(selected = draft.mode == mode, onClick = { onChange(draft.copy(mode = mode)) }, enabled = !locked,
-                            border = financeInteractiveBorder(enabled = !locked, selected = draft.mode == mode),
-                            label = { Text(localizedText(label)) }, modifier = Modifier.testTag("cash.create.mode-${mode.name.lowercase()}"))
+                val ordinaryType = draft.ordinary.values["record_type"]
+                val selectedType = if (draft.mode == CashCreationMode.TRANSFER) "transfer" else ordinaryType
+                val choices = listOf(
+                    "consumption" to "ledger_quick_expense",
+                    "income" to "ledger_quick_income",
+                    "transfer" to "cash_create_internal_transfer",
+                )
+                val choiceFocus = remember(choices.size) { List(choices.size) { FocusRequester() } }
+                val rightStep = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)
+                        .selectableGroup().testTag("cash.create.type-group"),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                ) {
+                    choices.forEachIndexed { index, (value, label) ->
+                        val transfer = value == "transfer"
+                        val selected = selectedType == value
+                        val tag = if (transfer) "cash.create.mode-transfer" else "cash.create.direction-$value"
+                        PlatformControlAccessibility(tag, ControlAccessibilityState.Radio(selected, enabled = !locked))
+                        TonalToggleButton(
+                            checked = selected,
+                            onCheckedChange = { checked ->
+                                if (checked && transfer) {
+                                    onChange(draft.copy(mode = CashCreationMode.TRANSFER))
+                                } else if (checked) {
+                                    dismissedErrorFields = dismissedErrorFields + "record_type"
+                                    val ordinary = if (ordinaryType == value) draft.ordinary else CashOrdinaryInput(
+                                        draft.ordinary.values + ("record_type" to value) + ("record_subtype" to ""),
+                                    )
+                                    onChange(draft.copy(mode = CashCreationMode.ORDINARY, ordinary = ordinary))
+                                }
+                            },
+                            enabled = !locked,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .testTag(tag)
+                                .semantics { role = Role.RadioButton }
+                                .focusRequester(choiceFocus[index])
+                                .onPreviewKeyEvent { event ->
+                                    if (locked || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    val step = when (event.key) {
+                                        Key.DirectionRight -> rightStep
+                                        Key.DirectionLeft -> -rightStep
+                                        Key.DirectionDown -> 1
+                                        Key.DirectionUp -> -1
+                                        else -> return@onPreviewKeyEvent false
+                                    }
+                                    val target = (index + step + choices.size) % choices.size
+                                    choiceFocus[target].requestFocus()
+                                    true
+                                },
+                            shapes = when (index) {
+                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                choices.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                            },
+                        ) { Text(localizedText(label), textAlign = TextAlign.Center) }
                     }
                 }
                 if (!state.busy && state.unknown) StateMessage(localizedText(if (state.canResumeSave) "cash_continue_pending_save" else "cash_create_unknown"),
@@ -111,16 +180,6 @@ internal fun CashCreationPanel(state: CashCreationState, accounts: List<Account>
                     }
                 }
                 if (draft.mode == CashCreationMode.ORDINARY) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((value, label) in listOf("consumption" to "ledger_quick_expense", "income" to "ledger_quick_income")) {
-                            FilterChip(selected = draft.ordinary.values["record_type"] == value, onClick = {
-                                dismissedErrorFields = dismissedErrorFields + "record_type"
-                                onChange(draft.copy(ordinary = CashOrdinaryInput(draft.ordinary.values + ("record_type" to value) + ("record_subtype" to ""))))
-                            }, enabled = !locked, border = financeInteractiveBorder(enabled = !locked,
-                                selected = draft.ordinary.values["record_type"] == value),
-                            label = { Text(localizedText(label)) }, modifier = Modifier.testTag("cash.create.direction-$value"))
-                        }
-                    }
                     fieldErrors["record_type"]?.let { error ->
                         Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.testTag("cash.create.record-type.error"))
@@ -132,7 +191,8 @@ internal fun CashCreationPanel(state: CashCreationState, accounts: List<Account>
                             modifier = Modifier.testTag("cash.create.field-errors"))
                     }
                     CashRecordFieldInputs(draft.ordinary.values, cashOrdinaryFields.filter { it !in setOf("record_type", "record_subtype") }, accounts, categories, options, sizeClass,
-                        locked, "cash.create", fieldErrors = fieldErrors, errorRevision = saveAttempt) { field, value ->
+                        locked, "cash.create", fieldErrors = fieldErrors, errorRevision = saveAttempt,
+                        forCreation = true) { field, value ->
                         if (allFieldErrors.any { it.field == field || it.field == "components" && field == "cash_granularity" }) {
                             dismissedErrorFields = dismissedErrorFields + field
                         }
@@ -176,8 +236,8 @@ internal fun CashTransferCreationFields(input: CashTransferInput, accounts: List
     }, enabled = !busy, semanticId = "$semanticPrefix.from-account")
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(input.amount, { onChange(input.copy(amount = it)) }, label = { Text(localizedText("cash_from_amount")) },
-            enabled = !busy, singleLine = true, modifier = Modifier.weight(if (sizeClass == WindowSizeClass.COMPACT && !assistantForm) 2f else 1f).testTag("$semanticPrefix.from-amount"))
-        CashTransferCurrency(input.fromCurrency, input.fromAccountId, accounts, busy, "$semanticPrefix.from-currency", if (assistantForm) Modifier.width(cashCreationCurrencyWidth) else Modifier.weight(1f)) { onChange(input.copy(fromCurrency = it)) }
+            enabled = !busy, singleLine = true, modifier = Modifier.weight(1f).testTag("$semanticPrefix.from-amount"))
+        CashTransferCurrency(input.fromCurrency, input.fromAccountId, accounts, busy, "$semanticPrefix.from-currency") { onChange(input.copy(fromCurrency = it)) }
     }
     Spacer(Modifier.height(8.dp))
     Text(localizedText("cash_transfer_in"), style = MaterialTheme.typography.titleSmall)
@@ -186,24 +246,21 @@ internal fun CashTransferCreationFields(input: CashTransferInput, accounts: List
             else accounts.firstOrNull { it.id.toString() == value }?.currencies?.firstOrNull().orEmpty()
         onChange(input.copy(toAccountId = value, toCurrency = currency))
     }, enabled = !busy, semanticId = "$semanticPrefix.to-account")
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
         if (input.fromCurrency != input.toCurrency) OutlinedTextField(input.toAmount, { onChange(input.copy(toAmount = it)) },
             label = { Text(localizedText("cash_to_amount")) }, enabled = !busy, singleLine = true,
-            modifier = Modifier.weight(if (sizeClass == WindowSizeClass.COMPACT && !assistantForm) 2f else 1f).testTag("$semanticPrefix.to-amount"))
-        CashTransferCurrency(input.toCurrency, input.toAccountId, accounts, busy, "$semanticPrefix.to-currency", if (assistantForm) Modifier.width(cashCreationCurrencyWidth) else Modifier.weight(1f)) { onChange(input.copy(toCurrency = it)) }
+            modifier = Modifier.weight(1f).testTag("$semanticPrefix.to-amount"))
+        CashTransferCurrency(input.toCurrency, input.toAccountId, accounts, busy, "$semanticPrefix.to-currency") { onChange(input.copy(toCurrency = it)) }
     }
     Spacer(Modifier.height(8.dp))
     Text(localizedText("cash_booking_information"), style = MaterialTheme.typography.titleSmall)
-    if (assistantTimeZone != null) {
-        CashCreationDateTimeField(input.occurredAt, { onChange(input.copy(occurredAt = it)) }, sizeClass, !busy, "$semanticPrefix.occurred_at", assistantTimeZone)
-    } else {
-        DateTimePickerInput(input.occurredAt, { onChange(input.copy(occurredAt = it)) }, localizedText("copy_51f85a78ca"), sizeClass,
-            enabled = !busy, modifier = Modifier.testTag("$semanticPrefix.transfer-time"))
-    }
-    val noteLabel = localizedText("copy_e0361480e3")
-    OutlinedTextField(input.note, { onChange(input.copy(note = it)) },
-        label = { Text(if (assistantForm) localizedText("cash_optional_field_label", noteLabel) else noteLabel) },
-        enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("$semanticPrefix.transfer-note"))
+    val timeTag = if (assistantForm) "$semanticPrefix.occurred_at" else "$semanticPrefix.transfer-time"
+    CashCreationDateTimeField(input.occurredAt, { onChange(input.copy(occurredAt = it)) }, sizeClass,
+        enabled = !busy, semanticId = timeTag, zone = assistantTimeZone)
+    val noteLabel = localizedText("cash_optional_field_label", localizedText("copy_e0361480e3"))
+    OutlinedTextField(input.note, { onChange(input.copy(note = it)) }, label = { Text(noteLabel) },
+        enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("$semanticPrefix.transfer-note")
+            .semantics { contentDescription = noteLabel })
     transferError?.let {
         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.testTag("$semanticPrefix.transfer.error"))
@@ -211,7 +268,8 @@ internal fun CashTransferCreationFields(input: CashTransferInput, accounts: List
 }
 
 @Composable
-private fun CashTransferCurrency(value: String, accountId: String, accounts: List<Account>, busy: Boolean, id: String, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
+private fun CashTransferCurrency(value: String, accountId: String, accounts: List<Account>, busy: Boolean, id: String, onChange: (String) -> Unit) {
     val currencies = (accounts.firstOrNull { it.id.toString() == accountId }?.currencies.orEmpty() + value).distinct()
-    ChoicePicker(localizedText("copy_a81ab5e100"), value, currencies.map { it to it }, onChange, modifier = modifier, enabled = !busy, semanticId = id)
+    ChoicePicker(localizedText("copy_a81ab5e100"), value, currencies.map { it to it }, onChange,
+        modifier = Modifier.width(cashCreationCurrencyWidth), enabled = !busy, semanticId = id)
 }

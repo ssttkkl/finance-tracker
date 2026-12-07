@@ -1,5 +1,6 @@
 package com.finance.tracker.backend
 
+import com.finance.tracker.business.contracts.READ_PAGE_BUNDLE_HEADER
 import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_HEADER
 import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_VERSION
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_ROUND_HEADER
@@ -552,7 +553,7 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
     }
     val services = ReadServices(database, clock)
     val methods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-    val allowedHeaders = "Accept, Accept-Language, Authorization, Content-Encoding, Content-Language, Content-Type, Idempotency-Key, If-Match, X-FT-Statement-Password, X-FT-Workspace-ID, X-FT-Account-IDs"
+    val allowedHeaders = "Accept, Accept-Language, Authorization, Content-Encoding, Content-Language, Content-Type, Idempotency-Key, If-Match, X-FT-Statement-Password, X-FT-Workspace-ID, X-FT-Account-IDs, $READ_PAGE_BUNDLE_HEADER"
     val localOrigin = Regex("^http://(?:127\\.0\\.0\\.1|localhost):[0-9]+$")
     intercept(ApplicationCallPipeline.Plugins) {
         val origin = call.request.headers[HttpHeaders.Origin]
@@ -577,9 +578,12 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
             if (acceptedOrigin) {
                 call.response.headers.append(HttpHeaders.AccessControlAllowOrigin, origin)
                 call.response.headers.append(HttpHeaders.Vary, "Origin")
-                call.response.headers.append(HttpHeaders.AccessControlExposeHeaders,
-                    if (call.request.path() == LEDGER_ASSISTANT_INFERENCE_PATH) "$REQUEST_ID_HEADER, $LEDGER_ASSISTANT_ROUND_HEADER"
-                    else REQUEST_ID_HEADER)
+                val exposedHeaders = when (call.request.path()) {
+                    LEDGER_ASSISTANT_INFERENCE_PATH -> "$REQUEST_ID_HEADER, $LEDGER_ASSISTANT_ROUND_HEADER"
+                    "/api/v1/auth/session" -> "$REQUEST_ID_HEADER, $COMPATIBLE_READ_PAGES_HEADER"
+                    else -> REQUEST_ID_HEADER
+                }
+                call.response.headers.append(HttpHeaders.AccessControlExposeHeaders, exposedHeaders)
             }
             val path = call.request.path()
             if (path.startsWith("/api/v1") && !path.startsWith("/api/v1/auth")) {

@@ -15,8 +15,8 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.finance.tracker.core.WindowSizeClass
+import com.finance.tracker.core.formatLocalDateTime
 import com.finance.tracker.core.localMinuteForInstant
-import com.finance.tracker.core.isWebPlatform
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -28,7 +28,7 @@ internal fun CashCreationDateTimeField(
     sizeClass: WindowSizeClass,
     enabled: Boolean,
     semanticId: String,
-    zone: String,
+    zone: String? = null,
     errorMessage: String? = null,
 ) {
     val label = localizedText("copy_51f85a78ca")
@@ -86,7 +86,7 @@ internal fun CashCreationDateTimeField(
                 is24Hour = true,
             )
         }
-        val panel: @Composable () -> Unit = {
+        CashLedgerTaskOverlay {
             CashRecordModalPanel(
                 sizeClass, label, compactFullScreen = true, semanticStateKey = "$semanticId-picker",
                 onDismiss = close, onBack = close, contentHorizontalPadding = 0.dp,
@@ -95,7 +95,8 @@ internal fun CashCreationDateTimeField(
                         TextButton(
                             onClick = {
                                 val now = Instant.fromEpochSeconds(Clock.System.now().epochSeconds)
-                                localSelection = localMinuteForInstant(now.toString(), zone)?.replace('T', ' ') ?: localSelection
+                                localSelection = if (zone == null) formatLocalDateTime(now.toString())
+                                    else localMinuteForInstant(now.toString(), zone)?.replace('T', ' ') ?: localSelection
                                 pickerRevision++
                             },
                             modifier = Modifier.testTag("$semanticId-now"),
@@ -131,6 +132,5 @@ internal fun CashCreationDateTimeField(
                 }
             }
         }
-        if (isWebPlatform) WebRootOverlay(panel) else panel()
     }
 }

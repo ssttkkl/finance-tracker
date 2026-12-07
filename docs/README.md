@@ -2,7 +2,7 @@
 
 当前行为以 [`openspec/project-context.md`](../openspec/project-context.md)、`openspec/specs/` 和实现为准；尚未同步的变更另查 active change。本目录保留流程概览、业务规则说明、接口与数据参考、运行配置及 UI 约束，不再维护已退役实现的架构分析或逐步开发日志。现金导入后端与 Compose 共享导入入口已接通；页面覆盖、已执行验证和未覆盖 QA 见[功能地图](feature-map.md)及对应归档任务记录，代码接通不代表已部署。
 
-运行时通过 `FT_DATABASE_URL`（或渲染平台的 `DATABASE_URL`）显式选择 PostgreSQL 或文件型 SQLite。两者共享应用服务和数据合同；不得回退、不双写、不隐式迁移。空库由 Kotlin 后端建到当前基线 `20261030_53`，已有库只校验版本；旧 revision 不再提供升级路径。SQLite 写入繁忙时应重试，目录或文件权限错误须先修正，不能改用另一数据库掩盖失败。
+运行时通过 `FT_DATABASE_URL`（或渲染平台的 `DATABASE_URL`）显式选择 PostgreSQL 或文件型 SQLite。两者共享应用服务和数据合同。Kotlin 后端负责空库初始化和版本校验。Render 的 PostgreSQL 实例启动时应用已登记的向前迁移，版本和恢复说明见[后端部署文档](../compose/backend/README.md#render-部署)。SQLite 写入繁忙时应重试，目录或文件权限错误须先修正，不能改用另一数据库掩盖失败。
 
 ## 当前能力基线
 
