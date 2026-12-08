@@ -9,6 +9,7 @@ import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
+import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.util.AttributeKey
 import kotlinx.coroutines.Dispatchers
@@ -18,9 +19,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal const val ADMIN_SYSTEM_SETTINGS_PATH = "/api/v1/admin/system-settings"
+internal const val ADMIN_ASSISTANT_TEST_PATH = "/api/v1/admin/assistant/test"
+internal const val ADMIN_ASSISTANT_MODELS_PATH = "/api/v1/admin/assistant/models"
 
 /** 实例级系统配置的运维入口；鉴权已在拦截器按系统管理员完成。 */
-internal fun Route.adminSystemConfigRoutes(service: SystemConfigService, principalKey: AttributeKey<Principal>) {
+internal fun Route.adminSystemConfigRoutes(
+    service: SystemConfigService,
+    selfCheck: AssistantSelfCheck,
+    principalKey: AttributeKey<Principal>,
+) {
     get(ADMIN_SYSTEM_SETTINGS_PATH) {
         val group = call.request.queryParameters["group"]
         if (group != null && group != AssistantSetting.GROUP) {
@@ -50,6 +57,26 @@ internal fun Route.adminSystemConfigRoutes(service: SystemConfigService, princip
         } catch (invalid: SystemSettingInvalid) {
             call.respondText(adminError(invalid.message ?: "system_setting_invalid"), ContentType.Application.Json, HttpStatusCode.BadRequest)
         }
+    }
+    post(ADMIN_ASSISTANT_TEST_PATH) {
+        val principal = call.attributes[principalKey]
+        requireSystemAdmin(principal)
+        val connection = runInterruptible(Dispatchers.IO) { service.assistantConnection() }
+        if (connection == null) {
+            call.respondText(adminError("system_setting_assistant_unavailable"), ContentType.Application.Json, HttpStatusCode.BadRequest)
+            return@post
+        }
+        call.respond(runInterruptible(Dispatchers.IO) { selfCheck.test(connection) })
+    }
+    get(ADMIN_ASSISTANT_MODELS_PATH) {
+        val principal = call.attributes[principalKey]
+        requireSystemAdmin(principal)
+        val connection = runInterruptible(Dispatchers.IO) { service.assistantConnection() }
+        if (connection == null) {
+            call.respondText(adminError("system_setting_assistant_unavailable"), ContentType.Application.Json, HttpStatusCode.BadRequest)
+            return@get
+        }
+        call.respond(runInterruptible(Dispatchers.IO) { selfCheck.models(connection) })
     }
 }
 

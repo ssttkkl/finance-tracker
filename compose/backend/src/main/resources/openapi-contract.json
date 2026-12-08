@@ -7366,6 +7366,36 @@
         }
       }
     },
+    "/api/v1/admin/assistant/test": {
+      "post": {
+        "operationId": "test_admin_assistant_connection",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/assistant/models": {
+      "get": {
+        "operationId": "list_admin_assistant_models",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
     "/api/v1/accounts": {
       "get": {
         "operationId": "accounts_api_v1_accounts_get",

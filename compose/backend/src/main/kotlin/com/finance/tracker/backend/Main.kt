@@ -58,13 +58,14 @@ private fun runServer() {
         database.validateSchema()
     }
     if (!migratePostgres) prepareSchema()
-    val assistant = ledgerAssistantInference(environment)
+    val systemConfig = SystemConfigService(database)
+    val assistant = ConfiguredLedgerAssistantInference(systemConfig)
     BackendSentry.create(environment["FT_SENTRY_DSN"], environment["FT_RELEASE"] ?: environment["RENDER_GIT_COMMIT"]).use { sentry ->
         ParsedImportSettings.load(environment).build().use { parsedImports ->
             if (migratePostgres) prepareSchema()
             embeddedServer(Netty,environment=applicationEnvironment {},configure={connector {host=bindHost;this.port=port};configureFinanceHttp()}) {
                 installParsedImportRuntime(parsedImports)
-                financeModule(database, origin, mutationPlans = MutationPlanService(database, staging = parsedImports.store), sentry = sentry, assistantInference = assistant)
+                financeModule(database, origin, mutationPlans = MutationPlanService(database, staging = parsedImports.store), sentry = sentry, assistantInference = assistant, systemConfig = systemConfig)
             }.start(wait = true)
         }
     }

@@ -87,6 +87,7 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
     runCashImportWorker: Boolean = true,
     assistantInference: LedgerAssistantInference? = null,
     systemConfig: SystemConfigService = SystemConfigService(database, now = clock),
+    assistantSelfCheck: AssistantSelfCheck = AssistantSelfCheck(),
     systemAdmins: Set<String> = deploymentSystemAdmins,
 ) {
     if (runCashImportWorker) installCashImportConfirmationWorker(cashImportConfirmations)
@@ -619,7 +620,7 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
         cashImportWriteSetRoutes(cashImportConfirmations, receipts, requestPrincipalKey)
         ledgerReadRoutes(ledgerReads, requestPrincipalKey)
         ledgerAssistantInferenceRoute(requestPrincipalKey, assistantInference, clock)
-        adminSystemConfigRoutes(systemConfig, requestPrincipalKey)
+        adminSystemConfigRoutes(systemConfig, assistantSelfCheck, requestPrincipalKey)
         cashPdfParseRoutes(pdfParses, services, requestPrincipalKey)
         cashXlsParseRoutes(xlsParses, services, requestPrincipalKey)
         get("/health") { call.respondText("ok") }

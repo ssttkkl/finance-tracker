@@ -24,10 +24,10 @@
 3. [x] PostgreSQL 迁移链推进到 `20261208_57` 并用真实 PostgreSQL 18 迁移校验；`generateJooq` 重新生成（顺带修正 `ledger_change_keys` 既有生成代码与 schema 的漂移）。
 4. [x] 管理员身份：`FT_ADMIN_EMAILS` 解析、`Principal.systemAdmin`、`SessionDto.system_admin`、`/api/v1/admin/**` 走 `requireAdminContext` 并跳过工作区头校验。
 5. [x] 管理员路由：`GET/PUT /api/v1/admin/system-settings`、`SystemConfigService`（目录校验、密钥加密、版本冲突），`openapi-contract.json` 同步并更新操作数断言。
-6. 协议适配层：三个 transport 的请求构造与响应解析单测（含工具调用与流式）。
-7. `LedgerAssistantInference` 改为读取系统配置，删除 `FT_ASSISTANT_*`，保持既有错误映射与重试。
-8. 自检与模型候选接口。
-9. 前端：`/admin` 路由、`ManagementGroup`/`ManagementSection`、设置页与 ViewModel、`SessionDto.systemAdmin`。
+6. [x] 协议适配层：三个 transport 的请求构造与响应解析单测（含工具调用与流式）。
+7. [x] `LedgerAssistantInference` 改为读取系统配置，删除 `FT_ASSISTANT_*`，保持既有错误映射与重试。
+8. [x] 自检与模型候选接口。
+9. [x] 前端：`/admin` 独立路由、账本助手 / LLM 模型配置两级目录、逐字段回写 ViewModel、`Session.systemAdmin`。
 10. 文档：`compose/README.md`、`docs/feature-map.md` 与模块文档、`DOMAIN_GLOSSARY.md`、`.hallmark/log.json`。
 
 ## 4. 构建
@@ -37,8 +37,10 @@
 - [x] 管理员身份：`SystemAdminAccessTest` 5 项（白名单解析、白名单内外、无工作区管理员、会话标志、工作区 admin 不获运维权）通过。
 - [x] 配置接口：`AdminSystemConfigHttpTest` 6 项（鉴权、快照掩码、逐项写入与 409、非法值与未知键、密钥存取不回显、缺加密密钥时明文字段仍可写）通过。
 - [x] `:backend:ktlintCheck`、`:backend:detektMain`、`:backend:detektTest` 通过；`OpenApiContractTest` 随契约同步更新并通过。
-- [ ] 其余后端各步按测试先行实施，每步通过后提交。
-- [ ] 前端在 `compose/` 内完成 `:shared` 定向编译与受影响单元测试。
+- [x] 协议与推理链路：`AssistantProtocolsTest` 12 项、`AssistantStreamRelaysTest` 6 项、`AssistantTransportTest` 5 项（协议切换即时生效、Gemini 流式端点、换钥不可解降级、上游错误映射、未配置维持 503）通过。
+- [x] 自检接口：`AdminAssistantSelfCheckHttpTest` 6 项（鉴权、未配置、探测请求体、失败保留上游原文、模型列表、完整地址模式）通过。
+- [x] 前端：`AdminSystemConfigViewModelTest` 7 项、`AdminSystemRoutingTest` 3 项在 `:shared:wasmJsBrowserTest` 通过；`:shared:compileKotlinWasmJs` 通过。
+- [x] 既有 schema 断言随修订号推进（`StorageContractTest`、`SchemaBootstrapPostgresTest` 的修订号与表数 33）；`OpenApiContractTest` 操作数 87 → 89。
 
 ## 5. 审查
 

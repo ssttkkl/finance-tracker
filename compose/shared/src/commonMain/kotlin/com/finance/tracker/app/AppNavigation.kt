@@ -29,5 +29,6 @@ fun titleKeyFor(page: AppPage): String = when (page) {
     AppPage.NOT_FOUND -> "navigation_not_found"
     AppPage.CASH_IMPORT -> "cash_import_title"
     AppPage.CASH_CATEGORIES -> "navigation_workspace_management"
+    AppPage.SYSTEM_ADMIN -> "navigation_system_admin"
     else -> appDestinations.first { it.page == page }.titleKey
 }

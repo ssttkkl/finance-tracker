@@ -104,6 +104,18 @@ internal fun isoDateFromUtcMillis(value: Long): String {
     return year.toString().padStart(4, '0') + "-" + month.toString().padStart(2, '0') + "-" + day.toString().padStart(2, '0')
 }
 
+/** 把 UTC 毫秒转成 ISO 瞬时字符串，交给平台按本地时区显示。 */
+internal fun isoInstantFromUtcMillis(value: Long): String {
+    val dayMillis = value - floorDivide(value, MILLIS_PER_DAY) * MILLIS_PER_DAY
+    val hour = (dayMillis / 3_600_000).toString().padStart(2, '0')
+    val minute = (dayMillis % 3_600_000 / 60_000).toString().padStart(2, '0')
+    return isoDateFromUtcMillis(value) + "T" + hour + ":" + minute + ":00Z"
+}
+
+@Composable
+internal fun localDateTimeLabelFromMillis(value: Long): String =
+    localDateTimeDisplayLabel(isoInstantFromUtcMillis(value))
+
 internal fun isValidLocalDateTime(value: String): Boolean {
     if (value.length != 16 || value[10] != 'T' || !isValidIsoDate(value.take(10))) return false
     val time = value.substring(11)

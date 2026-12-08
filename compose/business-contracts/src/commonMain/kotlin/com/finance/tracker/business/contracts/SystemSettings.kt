@@ -31,3 +31,24 @@ data class SystemSettingUpdateDto(
     @SerialName("secret_action") val secretAction: String? = null,
     @SerialName("expected_revision") val expectedRevision: Long,
 )
+
+/** 「测试连接」结果：失败时保留上游原文，便于管理员判断是密钥、模型还是地址问题。 */
+@Serializable
+data class AssistantConnectionTestDto(
+    val ok: Boolean,
+    val protocol: String,
+    val model: String,
+    val endpoint: String,
+    @SerialName("latency_ms") val latencyMs: Long = 0,
+    /** 上游 HTTP 状态；未发出请求时为 null。 */
+    val status: Int? = null,
+    /** 成功时是助手回复，失败时是上游错误原文（已截断）。 */
+    val message: String = "",
+)
+
+/** 「获取模型列表」结果；auxiliary 按钮失败不影响手填模型名。 */
+@Serializable
+data class AssistantModelsDto(
+    val models: List<String> = emptyList(),
+    val message: String = "",
+)

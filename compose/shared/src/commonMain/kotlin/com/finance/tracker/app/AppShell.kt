@@ -1153,6 +1153,18 @@ internal fun DestinationScaffold(
                     },
                     diagnostics = state.diagnosticLogger,
                 )
+                AppPage.SYSTEM_ADMIN -> if (state.session.systemAdmin) {
+                    AdminSystemConfigScreen(
+                        repository = state.systemConfigRepository,
+                        sizeClass = state.sizeClass,
+                        directoryOpen = directoryOpen,
+                        onCloseDirectory = closeDirectory,
+                    )
+                } else {
+                    FeaturePage(localizedText("copy_55c9e10608"), "page.not-found", Modifier.fillMaxSize().padding(24.dp), showTitle = false) {
+                        StateMessage(localizedText("copy_c2bed2ec5b"))
+                    }
+                }
                 AppPage.NOT_FOUND -> FeaturePage(localizedText("copy_55c9e10608"), "page.not-found", Modifier.fillMaxSize().padding(24.dp), showTitle = false) {
                     StateMessage(localizedText("copy_c2bed2ec5b"))
                 }
