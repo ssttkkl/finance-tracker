@@ -34,7 +34,7 @@ internal class AssistantTransportTest {
 
     private class FakeHttp(private val status: Int = 200, private val body: String = "", private val contentType: String = "application/json") : AssistantHttp {
         val requests = mutableListOf<AssistantHttpRequest>()
-        override fun post(request: AssistantHttpRequest): AssistantHttpResponse {
+        override fun send(request: AssistantHttpRequest): AssistantHttpResponse {
             requests.add(request)
             return AssistantHttpResponse(status, contentType, body.byteInputStream())
         }
@@ -148,6 +148,49 @@ internal class AssistantTransportTest {
             empty.update(AssistantSetting.API_KEY.key, SystemSettingUpdateDto(secretAction = "clear",
                 expectedRevision = empty.snapshot().settings.first { it.key == AssistantSetting.API_KEY.key }.revision), "ops@example.com")
             assertFalse(ConfiguredLedgerAssistantInference(empty, FakeHttp(body = openAiAnswer())).available)
+        }
+    }
+
+    @Test
+    fun jsonFallbackStillValidatesToolCalls() {
+        withDatabase { database ->
+            val config = SystemConfigService(database, cipher, now = { now })
+            config.write(AssistantSetting.PROTOCOL, "openai")
+            config.write(AssistantSetting.ADDRESS, "https://api.openai.com/v1")
+            config.write(AssistantSetting.MODEL, "gpt-5")
+            config.writeSecret(AssistantSetting.API_KEY, "sk-openai")
+            val gatewayIgnoresStream = FakeHttp(
+                body = """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"",
+                    "tool_calls":[{"id":"call_1","type":"function","function":{"name":"drop_database","arguments":"{}"}}]}}]}""",
+            )
+            val frames = mutableListOf<JsonObject>()
+            assertFailsWith<LedgerAssistantUnavailable> {
+                runBlocking {
+                    ConfiguredLedgerAssistantInference(config, gatewayIgnoresStream)
+                        .stream(readSomething(), null) { frames.add(it) }
+                }
+            }
+            assertTrue(frames.isEmpty())
+        }
+    }
+
+    @Test
+    fun geminiJsonFallbackIsParsedWithTheGeminiShape() {
+        withDatabase { database ->
+            val config = SystemConfigService(database, cipher, now = { now })
+            config.write(AssistantSetting.PROTOCOL, "gemini")
+            config.write(AssistantSetting.ADDRESS, "https://generativelanguage.googleapis.com/v1beta")
+            config.write(AssistantSetting.MODEL, "gemini-2.5-pro")
+            config.writeSecret(AssistantSetting.API_KEY, "gm-key")
+            val gatewayIgnoresStream = FakeHttp(
+                body = """{"candidates":[{"content":{"parts":[{"text":"OK"}]},"finishReason":"STOP"}]}""",
+            )
+            val frames = mutableListOf<JsonObject>()
+            runBlocking {
+                ConfiguredLedgerAssistantInference(config, gatewayIgnoresStream)
+                    .stream(readSomething(), null) { frames.add(it) }
+            }
+            assertEquals(listOf("text", "complete"), frames.map { it["type"]!!.jsonPrimitive.content })
         }
     }
 

@@ -27,7 +27,7 @@ internal class AssistantSelfCheck(
             timeoutSeconds = PROBE_TIMEOUT_SECONDS,
         )
         return try {
-            val response = http.post(request)
+            val response = http.send(request)
             response.body.use { body ->
                 val text = body.readNBytes(PROBE_BODY_BYTES + 1).decodeToString()
                 val succeeded = response.status in 200..299 &&
@@ -68,7 +68,7 @@ internal class AssistantSelfCheck(
         }
         val request = AssistantHttpRequest(url, headers(connection), "", PROBE_TIMEOUT_SECONDS, method = "GET")
         return try {
-            val response = http.post(request)
+            val response = http.send(request)
             response.body.use { body ->
                 val text = body.readNBytes(PROBE_BODY_BYTES + 1).decodeToString()
                 if (response.status !in 200..299) {
@@ -123,14 +123,7 @@ internal class AssistantSelfCheck(
 
     private fun assistantText(protocol: String, body: String): String {
         val payload = protocolJson.parseToJsonElement(body) as? JsonObject ?: return ""
-        return when (protocol) {
-            ASSISTANT_PROTOCOL_ANTHROPIC -> anthropicChoice(payload)["message"]?.obj()
-                ?.get("content")?.text().orEmpty()
-            ASSISTANT_PROTOCOL_GEMINI -> geminiChoice(payload)["message"]?.obj()
-                ?.get("content")?.text().orEmpty()
-            else -> openAiChoice(payload)["message"]?.obj()
-                ?.get("content")?.text().orEmpty()
-        }
+        return canonicalChoiceFor(protocol, payload)["message"]?.obj()?.get("content")?.text().orEmpty()
     }
 
     private fun modelNames(protocol: String, payload: JsonObject): List<String> {

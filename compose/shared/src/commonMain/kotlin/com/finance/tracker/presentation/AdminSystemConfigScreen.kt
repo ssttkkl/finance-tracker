@@ -2,8 +2,6 @@ package com.finance.tracker.presentation
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,19 +10,19 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -37,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
@@ -60,8 +59,6 @@ import com.finance.tracker.domain.SystemConfigRepository
 internal fun AdminSystemConfigScreen(
     repository: SystemConfigRepository,
     sizeClass: WindowSizeClass,
-    directoryOpen: Boolean,
-    onCloseDirectory: (restoreFocus: Boolean) -> Unit,
 ) {
     val viewModel: AdminSystemConfigViewModel = viewModel(
         factory = viewModelFactory { initializer { AdminSystemConfigViewModel(repository) } },
@@ -74,100 +71,85 @@ internal fun AdminSystemConfigScreen(
     LaunchedEffect(conflict) {
         if (conflict != null) snackbar.showSnackbar(conflictMessage)
     }
-    val scroll = rememberScrollState()
+    var clearTarget by remember { mutableStateOf<String?>(null) }
 
     Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
-            .testTag("admin-config.screen"),
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).testTag("admin-config.screen"),
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
             if (state.loading) {
                 StateMessage(localizedText("admin_loading"))
             } else if (state.errorCode != null) {
                 StateMessage(adminErrorText(state.errorCode.orEmpty()), isError = true) {
-                    TextButton(onClick = viewModel::load, modifier = Modifier.testTag("admin-config.retry")) {
+                    TextButton(onClick = { viewModel.load() }, modifier = Modifier.testTag("admin-config.retry")) {
                         Text(localizedText("admin_retry"))
                     }
                 }
+            } else if (state.hasUndecryptableSecret) {
+                InlineError(localizedText("admin_secret_unreadable"))
             }
         }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(
-                    Modifier.weight(1f).fillMaxHeight().verticalScroll(scroll).padding(24.dp)
-                        .testTag("admin-config.content"),
-                    verticalArrangement = Arrangement.spacedBy(24.dp),
-                ) {
-                    Text(
-                        localizedText("admin_assistant_group"),
-                        Modifier.semantics { heading() }.testTag("admin-config.group.assistant"),
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    Text(
-                        localizedText("admin_llm_section"),
-                        Modifier.semantics { heading() }.testTag("admin-config.section.llm"),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    AdminBlock(localizedText("admin_connection_block"), "admin-config.block.connection") {
-                        AdminProtocolField(state, viewModel, sizeClass)
-                        AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.ADDRESS, "admin_field_address", singleLine = true)
-                        AdminFullAddressSwitch(state, viewModel, sizeClass)
-                        AdminModelField(state, viewModel, sizeClass)
-                        AdminSecretField(state, viewModel, sizeClass)
-                        AdminTestRow(state, viewModel)
+        Column(Modifier.weight(1f).fillMaxWidth()) {
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(24.dp)
+                    .testTag("admin-config.content"),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+            ) {
+                Text(
+                    localizedText("admin_assistant_group"),
+                    Modifier.semantics { heading() }.testTag("admin-config.group.assistant"),
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Text(
+                    localizedText("admin_llm_section"),
+                    Modifier.semantics { heading() }.testTag("admin-config.section.llm"),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                AdminBlock(localizedText("admin_connection_block"), "admin-config.block.connection") {
+                    AdminProtocolField(state, viewModel, sizeClass)
+                    AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.ADDRESS, "admin_field_address")
+                    AdminFullAddressSwitch(state, viewModel, sizeClass)
+                    AdminModelField(state, viewModel, sizeClass)
+                    AdminSecretField(state, viewModel, sizeClass, AssistantSettingKeys.API_KEY, "admin_field_api_key") {
+                        clearTarget = AssistantSettingKeys.API_KEY
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    AdminBlock(localizedText("admin_advanced_block"), "admin-config.block.advanced") {
-                        AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.CONTEXT_WINDOW, "admin_field_context_window")
-                        AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.MAX_OUTPUT, "admin_field_max_output")
-                        AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.HEADROOM, "admin_field_headroom")
-                        AdminSecretField(state, viewModel, sizeClass, AssistantSettingKeys.ROUND_SIGNING_KEY, "admin_field_round_key")
-                    }
-                    Spacer(Modifier.height(24.dp))
+                    AdminTestRow(state, viewModel)
                 }
-                if (sizeClass != WindowSizeClass.COMPACT) {
-                    AdminDirectory(
-                        Modifier.width(if (sizeClass == WindowSizeClass.REGULAR) 184.dp else 208.dp)
-                            .fillMaxHeight().padding(top = 24.dp, end = 16.dp)
-                            .testTag("admin-config.directory"),
-                    )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                AdminBlock(localizedText("admin_advanced_block"), "admin-config.block.advanced") {
+                    AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.CONTEXT_WINDOW, "admin_field_context_window")
+                    AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.MAX_OUTPUT, "admin_field_max_output")
+                    AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.HEADROOM, "admin_field_headroom")
+                    AdminSecretField(
+                        state, viewModel, sizeClass, AssistantSettingKeys.ROUND_SIGNING_KEY, "admin_field_round_key",
+                    ) { clearTarget = AssistantSettingKeys.ROUND_SIGNING_KEY }
                 }
+                Spacer(Modifier.height(24.dp))
             }
-            if (!directoryOpen) SnackbarHost(
+            SnackbarHost(
                 snackbar,
-                Modifier.align(androidx.compose.ui.Alignment.BottomCenter).testTag("admin-config.snackbar"),
+                Modifier.imePadding().testTag("admin-config.snackbar"),
             )
         }
     }
-    if (directoryOpen && sizeClass == WindowSizeClass.COMPACT) {
-        SecondaryPageContainer(
-            title = localizedText("management_directory"),
-            sizeClass = sizeClass,
-            onClose = { onCloseDirectory(true) },
-            modifier = Modifier.testTag("admin-config.directory.dialog"),
-            showFooter = false,
-            footer = {},
-        ) {
-            AdminDirectory(Modifier.fillMaxWidth())
-        }
-    }
-}
-
-@Composable
-private fun AdminDirectory(modifier: Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            localizedText("admin_assistant_group"),
-            Modifier.padding(horizontal = 8.dp, vertical = 12.dp).semantics { heading() }
-                .testTag("admin-config.directory.group"),
-            style = MaterialTheme.typography.titleSmall,
-        )
-        Text(
-            localizedText("admin_llm_section"),
-            Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-                .testTag("admin-config.directory.item"),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.primary,
+    clearTarget?.let { key ->
+        AlertDialog(
+            onDismissRequest = { clearTarget = null },
+            title = { Text(localizedText("admin_secret_clear")) },
+            text = { Text(localizedText("admin_secret_clear_confirm")) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearSecret(key)
+                        clearTarget = null
+                    },
+                    modifier = Modifier.testTag("admin-config.secret.clear.confirm"),
+                ) { Text(localizedText("admin_secret_clear"), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearTarget = null }) { Text(localizedText("copy_4d0b4688c7")) }
+            },
+            modifier = Modifier.testTag("admin-config.secret.clear.dialog"),
         )
     }
 }
@@ -175,29 +157,28 @@ private fun AdminDirectory(modifier: Modifier) {
 @Composable
 private fun AdminBlock(title: String, tag: String, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth().testTag(tag), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         content()
     }
 }
 
+/** 只在有内容时渲染状态行：保存中、失败，或“最后修改者”。 */
 @Composable
 private fun AdminStatusLine(field: SystemConfigField?) {
+    if (field == null) return
     val line = when {
-        field == null -> null
         field.errorCode != null -> adminErrorText(field.errorCode)
         field.saving -> localizedText("admin_saving")
         field.updatedBy.isNotEmpty() -> localizedText(
             "admin_updated_by", field.updatedBy, localDateTimeLabelFromMillis(field.updatedAtMs),
         )
-        else -> localizedText("admin_never_updated")
-    }
-    if (line != null) {
-        Text(
-            line,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (field?.errorCode != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+        else -> null
+    } ?: return
+    Text(
+        line,
+        style = MaterialTheme.typography.bodySmall,
+        color = if (field.errorCode != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable
@@ -208,7 +189,7 @@ private fun AdminProtocolField(state: AdminSystemConfigUiState, viewModel: Admin
             value = state.protocol,
             options = assistantProtocols.map { it to localizedText("admin_protocol_$it") },
             onSelected = { viewModel.onChoiceChanged(AssistantSettingKeys.PROTOCOL, it) },
-            semanticId = "admin.config.protocol",
+            semanticId = "admin-config.protocol",
         )
         AdminStatusLine(state.field(AssistantSettingKeys.PROTOCOL))
     }
@@ -221,7 +202,6 @@ private fun AdminTextField(
     sizeClass: WindowSizeClass,
     key: String,
     labelKey: String,
-    singleLine: Boolean = true,
 ) {
     val field = state.field(key) ?: return
     ManagementSettingRow(localizedText(labelKey), sizeClass) {
@@ -234,7 +214,7 @@ private fun AdminTextField(
                     if (focused && !focus.isFocused) viewModel.onTextChanged(key, field.value, immediate = true)
                     focused = focus.isFocused
                 },
-            singleLine = singleLine,
+            singleLine = true,
             enabled = !state.loading,
             isError = field.errorCode != null,
         )
@@ -254,7 +234,7 @@ private fun AdminFullAddressSwitch(state: AdminSystemConfigUiState, viewModel: A
             )
             Text(
                 localizedText("admin_address_full_hint"),
-                Modifier.align(androidx.compose.ui.Alignment.CenterVertically),
+                Modifier.align(Alignment.CenterVertically),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -263,8 +243,8 @@ private fun AdminFullAddressSwitch(state: AdminSystemConfigUiState, viewModel: A
     }
 }
 
-/** 可编辑下拉：手填即可，展开时才读取候选；候选失败不阻止手填。 */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+/** 可编辑下拉：手填即可，展开时才读取候选；候选失败不影响手填。 */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AdminModelField(state: AdminSystemConfigUiState, viewModel: AdminSystemConfigViewModel, sizeClass: WindowSizeClass) {
     val field = state.field(AssistantSettingKeys.MODEL) ?: return
@@ -293,7 +273,7 @@ private fun AdminModelField(state: AdminSystemConfigUiState, viewModel: AdminSys
                     DropdownMenuItem(text = { Text(localizedText("admin_models_loading")) }, onClick = {}, enabled = false)
                 } else if (state.modelOptions.isEmpty()) {
                     DropdownMenuItem(
-                        text = { Text(localizedText("admin_models_failed")) },
+                        text = { Text(adminModelsErrorText(state.modelOptionsError)) },
                         onClick = { expanded = false },
                         enabled = false,
                     )
@@ -320,48 +300,46 @@ private fun AdminSecretField(
     state: AdminSystemConfigUiState,
     viewModel: AdminSystemConfigViewModel,
     sizeClass: WindowSizeClass,
-    key: String = AssistantSettingKeys.API_KEY,
-    labelKey: String = "admin_field_api_key",
+    key: String,
+    labelKey: String,
+    onClear: () -> Unit,
 ) {
     val field = state.field(key) ?: return
+    if (!field.secret) return
     ManagementSettingRow(localizedText(labelKey), sizeClass) {
-        val status = if (field.secretConfigured) localizedText("admin_secret_configured") else localizedText("admin_secret_missing")
-        if (key == AssistantSettingKeys.API_KEY) {
-            var focused by remember { mutableStateOf(false) }
-            var draft by remember { mutableStateOf("") }
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it; viewModel.onSecretChanged(it) },
-                modifier = Modifier.fillMaxWidth().testTag("admin-config.field.$key")
-                    .onFocusChanged { focus ->
-                        if (focused && !focus.isFocused) {
-                            viewModel.commitSecret()
-                            draft = ""
-                        }
-                        focused = focus.isFocused
-                    },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                enabled = state.secretWritable && !state.loading,
-                placeholder = { Text(status) },
-                keyboardActions = KeyboardActions(onDone = { viewModel.commitSecret(); draft = "" }),
+        val status = when {
+            field.secretConfigured && !field.secretDecryptable -> localizedText("admin_secret_unreadable")
+            field.secretConfigured -> localizedText("admin_secret_configured")
+            else -> localizedText("admin_secret_missing")
+        }
+        var focused by remember(key) { mutableStateOf(false) }
+        OutlinedTextField(
+            value = state.secretDraft(key),
+            onValueChange = { viewModel.onSecretChanged(key, it) },
+            modifier = Modifier.fillMaxWidth().testTag("admin-config.field.$key")
+                .onFocusChanged { focus ->
+                    if (focused && !focus.isFocused) viewModel.commitSecret(key)
+                    focused = focus.isFocused
+                },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            enabled = state.secretWritable && !state.loading,
+            placeholder = { Text(status) },
+            keyboardActions = KeyboardActions(onDone = { viewModel.commitSecret(key) }),
+        )
+        if (!state.secretWritable) {
+            Text(
+                localizedText("admin_secret_disabled"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (!state.secretWritable) {
-                Text(
-                    localizedText("admin_secret_disabled"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-        } else {
-            Text(status, style = MaterialTheme.typography.bodyMedium)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { viewModel.clearSecret(key) },
+            TextButton(
+                onClick = onClear,
                 enabled = field.secretConfigured && state.secretWritable && !state.loading,
                 modifier = Modifier.testTag("admin-config.secret.clear.$key"),
-            ) { Text(localizedText("admin_secret_clear")) }
+            ) { Text(localizedText("admin_secret_clear"), color = MaterialTheme.colorScheme.error) }
         }
         AdminStatusLine(field)
     }
@@ -372,22 +350,36 @@ private fun AdminTestRow(state: AdminSystemConfigUiState, viewModel: AdminSystem
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(
             onClick = viewModel::testConnection,
-            enabled = !state.testing && !state.loading,
+            enabled = !state.testing && !state.loading && !state.hasUndecryptableSecret,
             modifier = Modifier.testTag("admin-config.test"),
         ) {
             Text(if (state.testing) localizedText("admin_testing") else localizedText("admin_test"))
         }
         val result = state.testResult
-        if (result != null) Text(connectionTestText(result), color = if (result.ok)
-            MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        if (result != null) {
+            Text(
+                connectionTestText(result),
+                color = if (result.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
     }
 }
 
 @Composable
-private fun connectionTestText(result: AssistantConnectionTest): String = if (result.ok) {
-    localizedText("admin_test_ok", result.model, result.latencyMs, result.message.take(200))
-} else {
-    localizedText("admin_test_failed", result.status ?: 0, result.message.take(300))
+private fun connectionTestText(result: AssistantConnectionTest): String = when {
+    result.ok -> localizedText("admin_test_ok", result.model, result.latencyMs, result.message.take(200))
+    result.status != null -> localizedText("admin_test_failed", result.status, result.message.take(300))
+    else -> localizedText("admin_test_unreachable", result.message.take(300))
+}
+
+/** 候选读取失败的原因可能来自上游原文，也可能是内部原因码。 */
+@Composable
+private fun adminModelsErrorText(code: String?): String = when (code) {
+    null -> localizedText("admin_models_failed")
+    "assistant_models_requires_base_address" -> localizedText("admin_error_models_full_address")
+    "assistant_models_invalid" -> localizedText("admin_models_failed")
+    else -> code
 }
 
 @Composable

@@ -10,6 +10,8 @@ data class SystemSettingDto(
     val type: String,
     val value: String? = null,
     @SerialName("secret_configured") val secretConfigured: Boolean = false,
+    /** 已存密文能否用当前加密密钥解开；false 时应要求重新填写。 */
+    @SerialName("secret_decryptable") val secretDecryptable: Boolean = false,
     val revision: Long,
     @SerialName("updated_by") val updatedBy: String,
     @SerialName("updated_at_ms") val updatedAtMs: Long,

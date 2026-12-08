@@ -54,6 +54,9 @@ internal fun interface LedgerAssistantInference {
 
     /** 连接是否可用；false 时对外维持 `assistant_unavailable`。 */
     val available: Boolean get() = true
+
+    /** 一次请求只读一次策略；null 表示连接不可用。 */
+    suspend fun policySnapshot(): LedgerAssistantContextPolicy? = if (available) contextPolicy else null
     suspend fun compact(messages: JsonElement): String = throw LedgerAssistantUnavailable()
     suspend fun stream(messages: JsonElement, localDate: LocalDate?, emit: suspend (JsonObject) -> Unit) {
         emit(assistantStreamFrame("complete", complete(messages, localDate)))
@@ -68,10 +71,11 @@ internal fun Route.ledgerAssistantInferenceRoute(
     get(LEDGER_ASSISTANT_INFERENCE_PATH) {
         val principal = call.attributes[principalKey]
         if (call.request.headers.getAll("X-FT-Workspace-ID")?.singleOrNull() != principal.workspaceId) throw AccessFailure(true)
-        if (inference == null || !inference.available) {
+        val policy = inference?.policySnapshot()
+        if (policy == null) {
             call.respondText(assistantError("assistant_unavailable"), ContentType.Application.Json, HttpStatusCode.ServiceUnavailable)
         } else {
-            call.respondText(assistantPolicyJson.encodeToString(inference.contextPolicy.copy(skillCapability = LEDGER_ASSISTANT_SKILLS_V3)), ContentType.Application.Json)
+            call.respondText(assistantPolicyJson.encodeToString(policy.copy(skillCapability = LEDGER_ASSISTANT_SKILLS_V3)), ContentType.Application.Json)
         }
     }
     post(LEDGER_ASSISTANT_INFERENCE_PATH) {

@@ -124,18 +124,22 @@ The Kotlin backend and the pure business modules (`business-contracts`, `busines
 
 `shared` is intentionally outside this gate because it contains Compose UI; Compose rules and Android Lint are not enabled. ktlint formatting rules are limited to unused imports, trailing spaces and final newline until the migrated code is reformatted.
 
-## 账本助手
+## 账本助手与系统配置
 
-服务端通过以下三个环境变量启用推理。三项都省略时，推理接口返回暂不可用。
+账本助手的模型连接不再来自环境变量，而在实例级后台面板 `/admin` 配置。仅当登录邮箱出现在 `FT_ADMIN_EMAILS` 白名单内才能打开该页面；它不是工作区角色，管理员也不必属于任何工作区。非管理员访问页面看到 404，访问接口得到 403。
 
 | 变量 | 用途 |
 |---|---|
-| `FT_ASSISTANT_COMPLETIONS_URL` | 支持工具调用的 HTTPS Chat Completions 完整地址 |
-| `FT_ASSISTANT_MODEL` | 该地址所用的模型名称 |
-| `FT_ASSISTANT_API_KEY` | 由服务端保管的供应商凭据 |
-| `FT_ASSISTANT_CONTEXT_WINDOW_TOKENS` | 可选。所配模型实际支持的上下文容量，至少 8192。设置后须同时设置回复上限 |
-| `FT_ASSISTANT_MAX_OUTPUT_TOKENS` | 可选。正常回复的模型输出上限；不设置时使用供应商默认值 |
-| `FT_ASSISTANT_CONTEXT_HEADROOM_TOKENS` | 可选。配置上下文容量时使用的额外余量，默认 65536；小容量模型应配置较小的值 |
+| `FT_ADMIN_EMAILS` | 逗号分隔的系统管理员邮箱白名单；缺失时无人能修改系统配置 |
+| `FT_CONFIG_SECRET` | 至少 32 字符的加密密钥，用于落库保存上游凭据；缺失时服务照常启动，但面板的密钥字段只读并提示需配置该变量 |
+
+面板按「账本助手 → LLM 模型配置」组织，分「连接」与「高级」两块：接口形式（OpenAI Chat Completions、Anthropic Messages、Gemini）、接口地址与「完整请求地址」开关、模型名、密钥、上下文窗口、回复上限、额外余量、回合签名密钥。每项改动即时回写，同一时刻只有一套配置生效，下一次推理请求即使用新值。
+
+接口地址填 base URL，服务端按所选协议拼接路径；打开「完整请求地址」后按填写的地址原样请求。模型名可手动填写；展开候选列表才会读取上游模型目录，读取失败不影响手填。「测试连接」发送一次最小真实请求（`Reply OK`），失败时保留上游原文；清除密钥是需要单独点击的显式动作。
+
+`FT_ASSISTANT_*` 系列环境变量已删除，不做自动迁移。升级后需在 `/admin` 重新配置连接；未配置时推理接口继续返回 `assistant_unavailable`，客户端文案不变。
+
+`GET /api/v1/ledger-assistant/inference` 的取值随之变化：旧版本始终返回 200 与预算，现在未配置时返回 503 `assistant_unavailable`，客户端据同一文案提示暂不可用。
 
 `POST /api/v1/ledger-assistant/inference` 使用当前登录会话和工作区，允许仅查看成员查询。它只代理推理，普通记账仍通过原命令及收据接口。服务端日志记录请求路径、状态和耗时。客户端保留设备上的对话，供应商是否留存请求由所选服务和配置决定。
 
@@ -143,7 +147,7 @@ The Kotlin backend and the pure business modules (`business-contracts`, `busines
 
 报告支持 CSV、Markdown 和纯文本，发出的附件正文随本机对话固定保存 30 天，卡片可直接保存，过期后保留消息及文件名。完整文件、逐行读取和工具详情留在本机，显式返回的有界脚本结果可进入下一次模型请求。Web 构建的 QuickJS Worker 和 Wasm 由锁定的 npm 依赖生成，并在首次运行脚本时加载。
 
-v2 和 v3 请求可提供应用语言和设备 IANA 时区。服务端从可信当前时间计算当地日期，并在当前回合的工具续跑中沿用。默认使用进程内随机签名密钥。多实例或需要跨重启保持既有回合日期时，在各实例设置同一个独立的高熵 `FT_ASSISTANT_ROUND_SIGNING_KEY`（32 至 256 字符）。密钥变更后，旧凭据无法验证时客户端会清除它，并等待用户手动继续。先部署支持 v3 的服务端，再更新客户端。
+v2 和 v3 请求可提供应用语言和设备 IANA 时区。服务端从可信当前时间计算当地日期，并在当前回合的工具续跑中沿用。默认使用进程内随机签名密钥。多实例或需要跨重启保持既有回合日期时，在面板「高级」里设置同一个独立的高熵回合签名密钥（32 至 256 字符）。密钥变更后，旧凭据无法验证时客户端会清除它，并等待用户手动继续。先部署支持 v3 的服务端，再更新客户端。
 
 支持会话压缩的客户端先用同一工作区请求 `GET /api/v1/ledger-assistant/inference` 获取预算，再在模型调用前检查历史。未配置模型容量时仍执行 HTTP 字节预算。压力触发后先缩短过大的工具结果，再摘要较旧的已闭合历史。原始消息和结果保存在本机。模型使用仍在窗口内的历史、裁剪后保留的片段及摘要。明确超长且未收到正文或工具片段时，该模型调用最多自动重试一次。摘要请求没有可执行工具，服务器也不保存摘要或对话正文。
 

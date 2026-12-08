@@ -88,7 +88,7 @@ class DemoSystemConfigRepository : SystemConfigRepository {
     override suspend fun settings(): SystemSettings = SystemSettings(
         group = "assistant",
         settings = assistantSettingKeys.map { (key, type) ->
-            stored[key] ?: SystemSetting(key, type, defaultFor(key), type == "secret" && key in stored, 0, "", 0)
+            stored[key] ?: SystemSetting(key, type, defaultFor(key), type == "secret" && key in stored, type == "secret" && key in stored, 0, "", 0)
         },
         secretWritable = true,
     )
@@ -110,7 +110,10 @@ class DemoSystemConfigRepository : SystemConfigRepository {
     override suspend fun modelCandidates(): AssistantModelCandidates = AssistantModelCandidates(emptyList(), "demo_mode")
 
     private fun store(key: String, value: String?, secretConfigured: Boolean): SystemSetting {
-        val next = SystemSetting(key, assistantSettingKeys.toMap()[key] ?: "text", value, secretConfigured, 1, "demo@example.invalid", 0)
+        val next = SystemSetting(
+            key, assistantSettingKeys.toMap()[key] ?: "text", value, secretConfigured, secretConfigured,
+            1, "demo@example.invalid", 0,
+        )
         stored[key] = next
         return next
     }
@@ -147,6 +150,7 @@ internal fun SystemSettingDto.toDomain(): SystemSetting = SystemSetting(
     type = type,
     value = value,
     secretConfigured = secretConfigured,
+    secretDecryptable = secretDecryptable,
     revision = revision,
     updatedBy = updatedBy,
     updatedAtMs = updatedAtMs,

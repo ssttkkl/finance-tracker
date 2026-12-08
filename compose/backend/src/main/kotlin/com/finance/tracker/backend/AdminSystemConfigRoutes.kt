@@ -35,9 +35,8 @@ internal fun Route.adminSystemConfigRoutes(
             return@get
         }
         val principal = call.attributes[principalKey]
-        val snapshot = runInterruptible(Dispatchers.IO) { service.snapshot() }
         requireSystemAdmin(principal)
-        call.respond(snapshot)
+        call.respond(runInterruptible(Dispatchers.IO) { service.snapshot() })
     }
     put("$ADMIN_SYSTEM_SETTINGS_PATH/{key}") {
         val principal = call.attributes[principalKey]

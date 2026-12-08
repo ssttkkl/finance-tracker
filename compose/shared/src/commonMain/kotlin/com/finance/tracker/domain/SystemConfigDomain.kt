@@ -6,6 +6,8 @@ data class SystemSetting(
     val type: String,
     val value: String?,
     val secretConfigured: Boolean,
+    /** 密文能否用当前加密密钥解开；false 时要求重新填写。 */
+    val secretDecryptable: Boolean,
     val revision: Long,
     val updatedBy: String,
     val updatedAtMs: Long,

@@ -27,7 +27,7 @@ internal class AdminAssistantSelfCheckHttpTest {
 
     private class FakeHttp(private val status: Int, private val body: String) : AssistantHttp {
         val requests = mutableListOf<AssistantHttpRequest>()
-        override fun post(request: AssistantHttpRequest): AssistantHttpResponse {
+        override fun send(request: AssistantHttpRequest): AssistantHttpResponse {
             requests.add(request)
             return AssistantHttpResponse(status, "application/json", body.byteInputStream())
         }

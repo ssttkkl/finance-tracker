@@ -168,6 +168,38 @@ internal class SystemSettingsRepositoryTest {
         }
     }
 
+    @Test
+    fun rotatedEncryptionKeyMarksTheStoredSecretUndecryptable() {
+        withDatabase { database ->
+            val first = SystemConfigService(database, cipher, now = { now })
+            // 共享的 `_test` 库可能留有上一轮的行，因此按当前版本写入并在结束时清除。
+            val existing = first.snapshot().settings.first { it.key == AssistantSetting.API_KEY.key }
+            first.update(
+                AssistantSetting.API_KEY.key,
+                com.finance.tracker.business.contracts.SystemSettingUpdateDto(
+                    secret = "sk-live", expectedRevision = existing.revision,
+                ),
+                "ops@example.com",
+            )
+            val rotated = SystemConfigService(
+                database,
+                requireNotNull(SecretCipher.create("rotated-deployment-secret-0123456789")),
+                now = { now },
+            )
+            val stored = rotated.snapshot().settings.first { it.key == AssistantSetting.API_KEY.key }
+            assertTrue(stored.secretConfigured)
+            assertTrue(!stored.secretDecryptable)
+            assertNull(rotated.assistantConnection())
+            rotated.update(
+                AssistantSetting.API_KEY.key,
+                com.finance.tracker.business.contracts.SystemSettingUpdateDto(
+                    secretAction = "clear", expectedRevision = stored.revision,
+                ),
+                "ops@example.com",
+            )
+        }
+    }
+
     private fun withDatabase(block: (Database) -> Unit) {
         val url = System.getenv("FT_TEST_POSTGRES_URL")
         val database = if (url.isNullOrBlank()) {

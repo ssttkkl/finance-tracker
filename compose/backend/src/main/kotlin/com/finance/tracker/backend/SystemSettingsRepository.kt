@@ -2,7 +2,7 @@ package com.finance.tracker.backend
 
 import com.finance.tracker.backend.persistence.generated.tables.references.SYSTEM_SETTINGS
 import java.sql.Connection
-import java.sql.SQLException
+import org.jooq.exception.DataAccessException
 import java.time.Instant
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -95,9 +95,9 @@ internal class SystemSettingsRepository(private val connection: Connection, priv
                     .set(table.UPDATED_AT_MS, now.toEpochMilli())
                     .set(table.UPDATED_BY, updatedBy)
                     .execute()
-            } catch (_: SQLException) {
+            } catch (failure: DataAccessException) {
                 // 并发首次创建：另一路径已插入，按冲突交给调用方重新读取。
-                throw SystemSettingConflict()
+                throw SystemSettingConflict().apply { addSuppressed(failure) }
             }
         } else {
             val updated = sql.update(table)

@@ -119,6 +119,53 @@ internal class AdminSystemConfigHttpTest {
     }
 
     @Test
+    fun rejectsUnusableAddressModelAndSecretsAtWriteTime() {
+        withServer { client, _, adminToken, _ ->
+            val spacedAddress = client.put("/api/v1/admin/system-settings/assistant.address") {
+                bearerAuth(adminToken)
+                contentType(ContentType.Application.Json)
+                setBody("""{"value":"https://exa mple.com","expected_revision":0}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, spacedAddress.status)
+
+            val badModel = client.put("/api/v1/admin/system-settings/assistant.model") {
+                bearerAuth(adminToken)
+                contentType(ContentType.Application.Json)
+                setBody("""{"value":"bad model!","expected_revision":0}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, badModel.status)
+
+            val newlineSecret = client.put("/api/v1/admin/system-settings/assistant.api_key") {
+                bearerAuth(adminToken)
+                contentType(ContentType.Application.Json)
+                setBody("""{"secret":"sk-live\nInjected: 1","expected_revision":0}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, newlineSecret.status)
+
+            val shortRoundKey = client.put("/api/v1/admin/system-settings/assistant.round_signing_key") {
+                bearerAuth(adminToken)
+                contentType(ContentType.Application.Json)
+                setBody("""{"secret":"too-short","expected_revision":0}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, shortRoundKey.status)
+
+            val window = client.put("/api/v1/admin/system-settings/assistant.context_window_tokens") {
+                bearerAuth(adminToken)
+                contentType(ContentType.Application.Json)
+                setBody("""{"value":"8192","expected_revision":0}""")
+            }
+            assertEquals(HttpStatusCode.OK, window.status)
+
+            val badOutput = client.put("/api/v1/admin/system-settings/assistant.max_output_tokens") {
+                bearerAuth(adminToken)
+                contentType(ContentType.Application.Json)
+                setBody("""{"value":"999999","expected_revision":0}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, badOutput.status)
+        }
+    }
+
+    @Test
     fun storesAndClearsSecretWithoutEchoingIt() {
         withServer { client, _, adminToken, _ ->
             val stored = client.put("/api/v1/admin/system-settings/assistant.api_key") {

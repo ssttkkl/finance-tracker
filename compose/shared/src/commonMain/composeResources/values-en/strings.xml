@@ -1121,4 +1121,7 @@
     <string name="admin_field_max_output">Max output tokens</string>
     <string name="admin_field_headroom">Extra headroom</string>
     <string name="admin_field_round_key">Round signing key</string>
+    <string name="admin_secret_unreadable">The encryption key changed, so the stored secret cannot be read. Enter it again.</string>
+    <string name="admin_secret_clear_confirm">Clearing the key disables the assistant until a new key is entered.</string>
+    <string name="admin_test_unreachable">Could not reach the upstream: %1$s</string>
 </resources>

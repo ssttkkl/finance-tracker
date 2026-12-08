@@ -76,7 +76,13 @@ internal fun anthropicRequest(canonical: JsonObject, stream: Boolean): JsonObjec
         put("max_tokens", canonical["max_tokens"]?.intOrNull() ?: DEFAULT_MAX_TOKENS)
         if (system != null) put("system", system)
         put("messages", anthropicMessages(messages))
-        if (tools != null) put("tools", JsonArray(tools))
+        if (tools != null) {
+            put("tools", JsonArray(tools))
+            put("tool_choice", buildJsonObject {
+                put("type", JsonPrimitive("auto"))
+                put("disable_parallel_tool_use", JsonPrimitive(true))
+            })
+        }
         if (stream) put("stream", JsonPrimitive(true))
     }
 }
@@ -277,6 +283,13 @@ internal fun geminiChoice(response: JsonObject): JsonObject {
 }
 
 // -------------------------------------------------------------------- 共用
+
+/** 按协议把上游响应翻译成 canonical choice；三条出口共用这一处映射。 */
+internal fun canonicalChoiceFor(protocol: String, response: JsonObject): JsonObject = when (protocol) {
+    ASSISTANT_PROTOCOL_ANTHROPIC -> anthropicChoice(response)
+    ASSISTANT_PROTOCOL_GEMINI -> geminiChoice(response)
+    else -> openAiChoice(response)
+}
 
 /** OpenAI chat 响应 → canonical choice；其他协议先翻译再走这里。 */
 internal fun openAiChoice(response: JsonObject): JsonObject =

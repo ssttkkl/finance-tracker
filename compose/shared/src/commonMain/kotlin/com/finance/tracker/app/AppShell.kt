@@ -990,6 +990,11 @@ private fun com.finance.tracker.core.design.FinanceColorRoles.mutedForShell(): C
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+/** 非管理员的 /admin 按不存在处理，标题也回到 404 文案。 */
+internal fun shellTitlePage(page: AppPage, systemAdmin: Boolean): AppPage =
+    if (page == AppPage.SYSTEM_ADMIN && !systemAdmin) AppPage.NOT_FOUND else page
+
+@Composable
 internal fun DestinationTopBarTitle(page: AppPage) {
     Text(
         localizedText(titleKeyFor(page)),
@@ -1065,7 +1070,7 @@ internal fun DestinationScaffold(
         containerColor = shellColors.background,
         topBar = {
             TopAppBar(
-                title = { DestinationTopBarTitle(primaryPageFor(state.route.page)) },
+                title = { DestinationTopBarTitle(shellTitlePage(state.route.page, state.session.systemAdmin)) },
                 navigationIcon = state.navigationIcon,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = shellColors.surface,
@@ -1157,8 +1162,6 @@ internal fun DestinationScaffold(
                     AdminSystemConfigScreen(
                         repository = state.systemConfigRepository,
                         sizeClass = state.sizeClass,
-                        directoryOpen = directoryOpen,
-                        onCloseDirectory = closeDirectory,
                     )
                 } else {
                     FeaturePage(localizedText("copy_55c9e10608"), "page.not-found", Modifier.fillMaxSize().padding(24.dp), showTitle = false) {

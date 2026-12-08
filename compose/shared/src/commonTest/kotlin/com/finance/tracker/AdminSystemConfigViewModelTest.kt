@@ -46,7 +46,12 @@ class AdminSystemConfigViewModelTest {
                     setting(AssistantSettingKeys.ADDRESS_FULL, "boolean", "false"),
                     setting(AssistantSettingKeys.MODEL, "text", "gpt-5"),
                     setting(AssistantSettingKeys.API_KEY, "secret", null, secretConfigured = secrets.any { it.first == AssistantSettingKeys.API_KEY }),
-                    setting(AssistantSettingKeys.CONTEXT_WINDOW, "integer", ""),
+                    setting(AssistantSettingKeys.CONTEXT_WINDOW, "integer", "8192"),
+                    setting(AssistantSettingKeys.MAX_OUTPUT, "integer", "4096"),
+                    setting(
+                        AssistantSettingKeys.ROUND_SIGNING_KEY, "secret", null,
+                        secretConfigured = secrets.any { it.first == AssistantSettingKeys.ROUND_SIGNING_KEY },
+                    ),
                 ),
                 secretWritable = true,
             )
@@ -57,6 +62,7 @@ class AdminSystemConfigViewModelTest {
             type = type,
             value = value,
             secretConfigured = secretConfigured,
+            secretDecryptable = secretConfigured,
             revision = revisions[key] ?: 0,
             updatedBy = if (revisions.containsKey(key)) "ops@example.com" else "",
             updatedAtMs = if (revisions.containsKey(key)) 1_766_000_000_000 else 0,
@@ -100,7 +106,7 @@ class AdminSystemConfigViewModelTest {
             assertEquals("openai", state.protocol)
             assertEquals("https://api.openai.com/v1", state.value(AssistantSettingKeys.ADDRESS))
             assertEquals("gpt-5", state.value(AssistantSettingKeys.MODEL))
-            assertFalse(state.apiKeyConfigured)
+            assertFalse(state.field(AssistantSettingKeys.API_KEY)!!.secretConfigured)
             assertFalse(state.fullAddress)
         } finally {
             Dispatchers.resetMain()
@@ -165,16 +171,16 @@ class AdminSystemConfigViewModelTest {
             assertEquals(listOf(Triple(AssistantSettingKeys.ADDRESS_FULL, "true", 0L)), repository.updates)
             assertTrue(viewModel.state.value.fullAddress)
 
-            viewModel.onSecretChanged("sk-live")
+            viewModel.onSecretChanged(AssistantSettingKeys.API_KEY, "sk-live")
             advanceUntilIdle()
             assertTrue(repository.secrets.isEmpty())
-            assertEquals("sk-live", viewModel.state.value.secretDraft)
+            assertEquals("sk-live", viewModel.state.value.secretDraft(AssistantSettingKeys.API_KEY))
 
             viewModel.commitSecret()
             advanceUntilIdle()
             assertEquals(listOf(AssistantSettingKeys.API_KEY to 0L), repository.secrets)
-            assertEquals("", viewModel.state.value.secretDraft)
-            assertTrue(viewModel.state.value.apiKeyConfigured)
+            assertEquals("", viewModel.state.value.secretDraft(AssistantSettingKeys.API_KEY))
+            assertTrue(viewModel.state.value.field(AssistantSettingKeys.API_KEY)!!.secretConfigured)
         } finally {
             Dispatchers.resetMain()
         }
@@ -188,7 +194,7 @@ class AdminSystemConfigViewModelTest {
             val viewModel = AdminSystemConfigViewModel(repository)
             viewModel.load()
             advanceUntilIdle()
-            viewModel.onSecretChanged("sk-live")
+            viewModel.onSecretChanged(AssistantSettingKeys.API_KEY, "sk-live")
             viewModel.commitSecret()
             advanceUntilIdle()
 
@@ -196,7 +202,7 @@ class AdminSystemConfigViewModelTest {
             advanceUntilIdle()
 
             assertEquals(listOf(AssistantSettingKeys.API_KEY), repository.cleared)
-            assertFalse(viewModel.state.value.apiKeyConfigured)
+            assertFalse(viewModel.state.value.field(AssistantSettingKeys.API_KEY)!!.secretConfigured)
         } finally {
             Dispatchers.resetMain()
         }
@@ -217,6 +223,51 @@ class AdminSystemConfigViewModelTest {
 
             assertEquals(AssistantSettingKeys.MODEL, viewModel.state.value.conflictKey)
             assertEquals(2, repository.loadCount)
+            // 冲突后保留用户刚输入的值，只刷新版本与最后修改人。
+            assertEquals("gpt-5-mini", viewModel.state.value.value(AssistantSettingKeys.MODEL))
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun invalidValuesNeverReachTheRepository() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val repository = FakeSystemConfigRepository()
+            val viewModel = AdminSystemConfigViewModel(repository)
+            viewModel.load()
+            advanceUntilIdle()
+
+            viewModel.onTextChanged(AssistantSettingKeys.ADDRESS, "http://insecure.example", immediate = true)
+            advanceUntilIdle()
+            viewModel.onTextChanged(AssistantSettingKeys.MAX_OUTPUT, "999999", immediate = true)
+            advanceUntilIdle()
+
+            assertTrue(repository.updates.isEmpty())
+            assertEquals("system_setting_value_invalid", viewModel.state.value.field(AssistantSettingKeys.ADDRESS)!!.errorCode)
+            assertEquals("system_setting_value_invalid", viewModel.state.value.field(AssistantSettingKeys.MAX_OUTPUT)!!.errorCode)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun roundSigningKeyUsesTheSameSecretPathAsTheApiKey() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val repository = FakeSystemConfigRepository()
+            val viewModel = AdminSystemConfigViewModel(repository)
+            viewModel.load()
+            advanceUntilIdle()
+
+            viewModel.onSecretChanged(AssistantSettingKeys.ROUND_SIGNING_KEY, "a-round-signing-key-of-32-characters")
+            advanceUntilIdle()
+            assertTrue(repository.secrets.isEmpty())
+
+            viewModel.commitSecret(AssistantSettingKeys.ROUND_SIGNING_KEY)
+            advanceUntilIdle()
+            assertEquals(listOf(AssistantSettingKeys.ROUND_SIGNING_KEY to 0L), repository.secrets)
         } finally {
             Dispatchers.resetMain()
         }

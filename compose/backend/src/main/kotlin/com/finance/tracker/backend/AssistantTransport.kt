@@ -9,6 +9,7 @@ import java.net.http.HttpResponse
 import java.time.Duration
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.IOException
@@ -31,13 +32,13 @@ internal class AssistantHttpResponse(val status: Int, val contentType: String?, 
 
 /** 可替换的上游 HTTP 通道；推理链路与「测试连接」共用同一实现。 */
 internal fun interface AssistantHttp {
-    fun post(request: AssistantHttpRequest): AssistantHttpResponse
+    fun send(request: AssistantHttpRequest): AssistantHttpResponse
 }
 
 internal class JavaAssistantHttp : AssistantHttp {
     private val client: HttpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
 
-    override fun post(request: AssistantHttpRequest): AssistantHttpResponse {
+    override fun send(request: AssistantHttpRequest): AssistantHttpResponse {
         val publisher = if (request.method == "GET") {
             HttpRequest.BodyPublishers.noBody()
         } else {
@@ -57,26 +58,30 @@ internal class JavaAssistantHttp : AssistantHttp {
     }
 }
 
-/** 把 canonical 请求按当前协议翻译并解析回来；调用方看不到协议差异。 */
+/**
+ * 把 canonical 请求按当前协议翻译并解析回来；调用方看不到协议差异。
+ * 三条出口（缓冲、SSE、网关忽略 stream 的整包 JSON）都经过同一个 [validate]，
+ * 非法工具名或参数不会绕到客户端。
+ */
 internal class HttpAssistantTransport(
     private val connection: AssistantConnection,
     private val http: AssistantHttp = JavaAssistantHttp(),
 ) {
-    suspend fun complete(canonical: JsonObject): JsonObject = bounded(COMPLETE_TIMEOUT_MS) {
-        val response = post(buildRequest(canonical, stream = false))
-        response.body.use { body ->
-            if (response.status !in 200..299) rejectAssistantProvider(response.status, body)
-            val payload = parseAssistantJson(body.readNBytes(MAX_INFERENCE_BYTES + 1)) as? JsonObject
-                ?: throw LedgerAssistantUnavailable()
-            when (connection.protocol) {
-                ASSISTANT_PROTOCOL_ANTHROPIC -> anthropicChoice(payload)
-                ASSISTANT_PROTOCOL_GEMINI -> geminiChoice(payload)
-                else -> openAiChoice(payload)
+    suspend fun complete(canonical: JsonObject, validate: (JsonObject) -> JsonObject): JsonObject =
+        bounded(COMPLETE_TIMEOUT_MS) {
+            val response = post(buildRequest(canonical, stream = false))
+            response.body.use { body ->
+                if (response.status !in 200..299) rejectAssistantProvider(response.status, body)
+                validate(canonicalChoiceFor(connection.protocol, readJson(body)))
             }
         }
-    }
 
-    suspend fun stream(canonical: JsonObject, capability: String?, emit: suspend (JsonObject) -> Unit) {
+    suspend fun stream(
+        canonical: JsonObject,
+        capability: String?,
+        validate: (JsonObject) -> JsonObject,
+        emit: suspend (JsonObject) -> Unit,
+    ) {
         val request = buildRequest(canonical, stream = true)
         bounded(STREAM_TIMEOUT_MS) {
             val response = post(request)
@@ -89,10 +94,8 @@ internal class HttpAssistantTransport(
                         else -> relayAssistantStream(body, capability = capability, emit = emit)
                     }
                 } else {
-                    // 少数网关忽略 stream 参数返回整包 JSON，按单块完成处理。
-                    val payload = parseAssistantJson(body.readNBytes(MAX_INFERENCE_BYTES + 1)) as? JsonObject
-                        ?: throw LedgerAssistantUnavailable()
-                    val choice = if (connection.protocol == ASSISTANT_PROTOCOL_GEMINI) geminiChoice(payload) else openAiChoice(payload)
+                    // 少数网关忽略 stream 参数返回整包 JSON；仍按单块完成处理并走同一校验。
+                    val choice = validate(canonicalChoiceFor(connection.protocol, readJson(body)))
                     val message = choice["message"] as? JsonObject ?: throw LedgerAssistantUnavailable()
                     (message["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                         ?.takeIf { it.isNotEmpty() }?.let { emit(assistantStreamFrame("text", JsonPrimitive(it))) }
@@ -133,11 +136,19 @@ internal class HttpAssistantTransport(
         }
     }
 
-    /** 阻塞调用挪到 IO 线程，并把网络异常统一折叠成暂不可用。 */
-    private fun post(request: AssistantHttpRequest): AssistantHttpResponse = try {
-        http.post(request)
+    /** 阻塞调用放在可中断的 IO 上，并把网络与地址错误统一折叠成暂不可用。 */
+    private suspend fun post(request: AssistantHttpRequest): AssistantHttpResponse = try {
+        runInterruptible(Dispatchers.IO) { http.send(request) }
     } catch (failure: IOException) {
         throw LedgerAssistantUnavailable(failure)
+    } catch (failure: IllegalArgumentException) {
+        throw LedgerAssistantUnavailable(failure)
+    }
+
+    private suspend fun readJson(body: InputStream): JsonObject = runInterruptible(Dispatchers.IO) {
+        val bytes = body.readNBytes(MAX_INFERENCE_BYTES + 1)
+        if (bytes.size > MAX_INFERENCE_BYTES) throw LedgerAssistantUnavailable()
+        parseAssistantJson(bytes) as? JsonObject ?: throw LedgerAssistantUnavailable()
     }
 
     private suspend fun <T> bounded(timeoutMillis: Long, block: suspend () -> T): T =
@@ -179,21 +190,58 @@ internal class ConfiguredLedgerAssistantInference(
     private val http: AssistantHttp = JavaAssistantHttp(),
 ) : LedgerAssistantInference {
     override val roundTokens: AssistantRoundTokens
-        get() = config.assistantConnection()?.roundSigningKey
+        get() = currentConnection()?.roundSigningKey
             ?.takeIf { it.length in 32..256 }
             ?.let { AssistantRoundTokens(it.encodeToByteArray()) }
             ?: localAssistantRoundTokens
 
-    override val available: Boolean get() = config.assistantConnection() != null
+    override val available: Boolean get() = currentConnection() != null
 
     override val contextPolicy: LedgerAssistantContextPolicy
-        get() = config.assistantConnection()?.let { assistantBudget(it).policy } ?: LedgerAssistantContextPolicy()
+        get() = currentConnection()?.let { assistantBudget(it).policy } ?: LedgerAssistantContextPolicy()
+
+    /** 一次请求只读一次配置：读库与解密都在 IO 派发里完成，避免逐属性开新连接。 */
+    override suspend fun policySnapshot(): LedgerAssistantContextPolicy? = runInterruptible(Dispatchers.IO) {
+        currentConnection()?.let { assistantBudget(it).policy }
+    }
 
     override suspend fun complete(messages: JsonElement, localDate: LocalDate?): JsonObject {
         val connection = connection()
-        val budget = assistantBudget(connection)
         val choice = HttpAssistantTransport(connection, http)
-            .complete(assistantModelRequest(connection.model, messages, localDate, budget.maxOutput))
+            .complete(assistantModelRequest(connection.model, messages, localDate, assistantBudget(connection).maxOutput)) {
+                validateMessage(it, messages)
+            }
+        return choice["message"] as? JsonObject ?: throw LedgerAssistantUnavailable()
+    }
+
+    override suspend fun compact(messages: JsonElement): String {
+        val connection = connection()
+        val choice = HttpAssistantTransport(connection, http)
+            .complete(assistantCompactionRequest(connection.model, messages, assistantBudget(connection).maxOutput)) {
+                it
+            }
+        val message = choice["message"] as? JsonObject ?: throw LedgerAssistantUnavailable()
+        val text = (message["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (choice["finish_reason"] != JsonPrimitive("stop") || message["role"] != JsonPrimitive("assistant") ||
+            message["tool_calls"]?.let { it != JsonNull && it != JsonArray(emptyList()) } == true ||
+            text.isNullOrBlank() || text.encodeToByteArray().size > 24 * 1024
+        ) throw LedgerAssistantUnavailable()
+        return text
+    }
+
+    override suspend fun stream(messages: JsonElement, localDate: LocalDate?, emit: suspend (JsonObject) -> Unit) {
+        val connection = connection()
+        val input = assistantClientRequest(messages)
+        HttpAssistantTransport(connection, http).stream(
+            assistantModelRequest(connection.model, messages, localDate, assistantBudget(connection).maxOutput),
+            input.capability,
+            { validateMessage(it, messages) },
+            emit,
+        )
+    }
+
+    /** canonical 消息的唯一校验出口：字段白名单、形状与工具参数都在这里收口。 */
+    private fun validateMessage(choice: JsonObject, messages: JsonElement): JsonObject {
         val message = choice["message"] as? JsonObject ?: throw LedgerAssistantUnavailable()
         val allowed = message.filterKeys { it in setOf("role", "content", "tool_calls") }
         val input = assistantClientRequest(messages)
@@ -214,33 +262,11 @@ internal class ConfiguredLedgerAssistantInference(
         if (safeMessage["role"] != JsonPrimitive("assistant") ||
             (content?.content.orEmpty().isBlank() && "tool_calls" !in safeMessage)
         ) throw LedgerAssistantUnavailable()
-        return safeMessage
+        return choice.let { JsonObject(it + ("message" to safeMessage)) }
     }
 
-    override suspend fun compact(messages: JsonElement): String {
-        val connection = connection()
-        val budget = assistantBudget(connection)
-        val choice = HttpAssistantTransport(connection, http)
-            .complete(assistantCompactionRequest(connection.model, messages, budget.maxOutput))
-        val message = choice["message"] as? JsonObject ?: throw LedgerAssistantUnavailable()
-        val text = (message["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        if (choice["finish_reason"] != JsonPrimitive("stop") || message["role"] != JsonPrimitive("assistant") ||
-            message["tool_calls"]?.let { it != JsonNull && it != JsonArray(emptyList()) } == true ||
-            text.isNullOrBlank() || text.encodeToByteArray().size > 24 * 1024
-        ) throw LedgerAssistantUnavailable()
-        return text
-    }
+    private fun currentConnection(): AssistantConnection? = config.assistantConnection()
 
-    override suspend fun stream(messages: JsonElement, localDate: LocalDate?, emit: suspend (JsonObject) -> Unit) {
-        val connection = connection()
-        val budget = assistantBudget(connection)
-        val input = assistantClientRequest(messages)
-        HttpAssistantTransport(connection, http).stream(
-            assistantModelRequest(connection.model, messages, localDate, budget.maxOutput),
-            input.capability,
-            emit,
-        )
-    }
-
-    private fun connection(): AssistantConnection = config.assistantConnection() ?: throw LedgerAssistantUnavailable()
+    private suspend fun connection(): AssistantConnection =
+        runInterruptible(Dispatchers.IO) { currentConnection() } ?: throw LedgerAssistantUnavailable()
 }

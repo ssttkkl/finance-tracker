@@ -1121,4 +1121,7 @@
     <string name="admin_field_max_output">回复上限</string>
     <string name="admin_field_headroom">额外余量</string>
     <string name="admin_field_round_key">回合签名密钥</string>
+    <string name="admin_secret_unreadable">加密密钥已更换，已存密文无法解开，请重新填写</string>
+    <string name="admin_secret_clear_confirm">清除后助手连接会立即失效，需要重新填写密钥才能恢复。</string>
+    <string name="admin_test_unreachable">未能连接上游：%1$s</string>
 </resources>

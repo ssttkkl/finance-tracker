@@ -108,6 +108,37 @@ internal class AssistantStreamRelaysTest {
     }
 
     @Test
+    fun parallelAnthropicToolBlocksStaySeparateAndOnlyOneCallSurvives() {
+        val body = sse(
+            """{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"list_accounts"}}""",
+            """{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}""",
+            """{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_2","name":"list_categories"}}""",
+            """{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}""",
+            """{"type":"message_delta","delta":{"stop_reason":"tool_use"}}""",
+        )
+        // canonical 合同只接受一条工具调用，并行块必须被拒绝，不能拼成坏调用透传。
+        assertFailsWith<LedgerAssistantUnavailable> {
+            runBlocking { relayAnthropicStream(body.byteInputStream()) { } }
+        }
+    }
+
+    @Test
+    fun geminiTruncatedOrBlockedResponsesAreRejected() {
+        val truncated = sse("""{"candidates":[{"content":{"parts":[{"text":"半句"}]},"finishReason":"MAX_TOKENS"}]}""")
+        assertFailsWith<LedgerAssistantUnavailable> {
+            runBlocking { relayGeminiStream(truncated.byteInputStream()) { } }
+        }
+        val parallel = sse(
+            """{"candidates":[{"content":{"parts":[
+                {"functionCall":{"name":"list_accounts","args":{}}},
+                {"functionCall":{"name":"list_categories","args":{}}}]},"finishReason":"STOP"}]}""",
+        )
+        assertFailsWith<LedgerAssistantUnavailable> {
+            runBlocking { relayGeminiStream(parallel.byteInputStream()) { } }
+        }
+    }
+
+    @Test
     fun multimodalTextBlocksAreIgnoredWithoutBreakingTheStream() {
         val body = sse(
             """{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}""",
