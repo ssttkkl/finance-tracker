@@ -8,6 +8,7 @@
 |--------|-------------|
 | [账本记录](ledger-records/spec.md) | `shared/ledger-records` |
 | [共享客户端操作层](client-operations/spec.md) | `shared/client-operations` |
+| [账本助手](ledger-assistant/spec.md) | `shared/ledger-assistant` |
 | [账本 CLI](ledger-cli/spec.md) | `shared/ledger-cli` |
 | [时间语义](time-semantics/spec.md) | `shared/time-semantics` |
 | [运行时数据库](runtime-database/spec.md) | `shared/runtime-database` |

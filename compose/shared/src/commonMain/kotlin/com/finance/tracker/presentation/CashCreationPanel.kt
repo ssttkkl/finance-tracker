@@ -220,43 +220,50 @@ internal fun CashCreationPanel(state: CashCreationState, accounts: List<Account>
 }
 
 @Composable
-private fun CashTransferCreationFields(input: CashTransferInput, accounts: List<Account>, sizeClass: WindowSizeClass,
-    busy: Boolean, transferError: String? = null, onChange: (CashTransferInput) -> Unit) {
+internal fun CashTransferCreationFields(input: CashTransferInput, accounts: List<Account>, sizeClass: WindowSizeClass,
+    busy: Boolean, transferError: String? = null, assistantTimeZone: String? = null, onChange: (CashTransferInput) -> Unit) {
+    val assistantForm = assistantTimeZone != null
+    val semanticPrefix = if (assistantForm) "assistant.draft" else "cash.create"
     val choices = listOf("" to localizedText("display_not_provided")) + accounts.filter { it.active }.map { it.id.toString() to it.name }
     val transferRequester = remember { BringIntoViewRequester() }
     LaunchedEffect(transferError) { if (transferError != null) transferRequester.bringIntoView() }
     Text(localizedText("cash_transfer_out"), style = MaterialTheme.typography.titleSmall,
         modifier = Modifier.bringIntoViewRequester(transferRequester))
     ChoicePicker(localizedText("cash_from_account"), input.fromAccountId, choices, { value ->
-        onChange(input.copy(fromAccountId = value, fromCurrency = accounts.firstOrNull { it.id.toString() == value }?.currencies?.firstOrNull().orEmpty()))
-    }, enabled = !busy, semanticId = "cash.create.from-account")
+        val currency = if (assistantForm && input.fromCurrency.isNotBlank()) input.fromCurrency
+            else accounts.firstOrNull { it.id.toString() == value }?.currencies?.firstOrNull().orEmpty()
+        onChange(input.copy(fromAccountId = value, fromCurrency = currency))
+    }, enabled = !busy, semanticId = "$semanticPrefix.from-account")
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(input.amount, { onChange(input.copy(amount = it)) }, label = { Text(localizedText("cash_from_amount")) },
-            enabled = !busy, singleLine = true, modifier = Modifier.weight(1f).testTag("cash.create.from-amount"))
-        CashTransferCurrency(input.fromCurrency, input.fromAccountId, accounts, busy, "cash.create.from-currency") { onChange(input.copy(fromCurrency = it)) }
+            enabled = !busy, singleLine = true, modifier = Modifier.weight(1f).testTag("$semanticPrefix.from-amount"))
+        CashTransferCurrency(input.fromCurrency, input.fromAccountId, accounts, busy, "$semanticPrefix.from-currency") { onChange(input.copy(fromCurrency = it)) }
     }
     Spacer(Modifier.height(8.dp))
     Text(localizedText("cash_transfer_in"), style = MaterialTheme.typography.titleSmall)
     ChoicePicker(localizedText("cash_to_account"), input.toAccountId, choices, { value ->
-        onChange(input.copy(toAccountId = value, toCurrency = accounts.firstOrNull { it.id.toString() == value }?.currencies?.firstOrNull().orEmpty()))
-    }, enabled = !busy, semanticId = "cash.create.to-account")
+        val currency = if (assistantForm && input.toCurrency.isNotBlank()) input.toCurrency
+            else accounts.firstOrNull { it.id.toString() == value }?.currencies?.firstOrNull().orEmpty()
+        onChange(input.copy(toAccountId = value, toCurrency = currency))
+    }, enabled = !busy, semanticId = "$semanticPrefix.to-account")
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
         if (input.fromCurrency != input.toCurrency) OutlinedTextField(input.toAmount, { onChange(input.copy(toAmount = it)) },
             label = { Text(localizedText("cash_to_amount")) }, enabled = !busy, singleLine = true,
-            modifier = Modifier.weight(1f).testTag("cash.create.to-amount"))
-        CashTransferCurrency(input.toCurrency, input.toAccountId, accounts, busy, "cash.create.to-currency") { onChange(input.copy(toCurrency = it)) }
+            modifier = Modifier.weight(1f).testTag("$semanticPrefix.to-amount"))
+        CashTransferCurrency(input.toCurrency, input.toAccountId, accounts, busy, "$semanticPrefix.to-currency") { onChange(input.copy(toCurrency = it)) }
     }
     Spacer(Modifier.height(8.dp))
     Text(localizedText("cash_booking_information"), style = MaterialTheme.typography.titleSmall)
+    val timeTag = if (assistantForm) "$semanticPrefix.occurred_at" else "$semanticPrefix.transfer-time"
     CashCreationDateTimeField(input.occurredAt, { onChange(input.copy(occurredAt = it)) }, sizeClass,
-        enabled = !busy, semanticId = "cash.create.transfer-time")
+        enabled = !busy, semanticId = timeTag, zone = assistantTimeZone)
     val noteLabel = localizedText("cash_optional_field_label", localizedText("copy_e0361480e3"))
     OutlinedTextField(input.note, { onChange(input.copy(note = it)) }, label = { Text(noteLabel) },
-        enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("cash.create.transfer-note")
+        enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("$semanticPrefix.transfer-note")
             .semantics { contentDescription = noteLabel })
     transferError?.let {
         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.testTag("cash.create.transfer.error"))
+            modifier = Modifier.testTag("$semanticPrefix.transfer.error"))
     }
 }
 

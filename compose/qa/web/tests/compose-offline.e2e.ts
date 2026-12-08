@@ -75,14 +75,23 @@ test("保存后刷新完整缓存，断网重启仍能看到新增收支", async
   await press("ledger.add");
   await expect(page.locator('[id="cash.create.form"]')).toBeVisible();
   await typeIntoComposeInput(page, '[id="cash.create.amount"]', "12.50");
-  const refreshed = page.waitForResponse((response) => response.url().includes("/api/v1/ledger/snapshot") && response.status() === 200);
+  const refreshed = page.waitForResponse(async response => {
+    const path = new URL(response.url()).pathname;
+    if (response.status() !== 200 || path !== "/api/v1/ledger/snapshot/pages") return false;
+    const snapshot = await response.json();
+    return BigInt(snapshot.ledger_seq) > BigInt(before) && [snapshot.chunk, ...(snapshot.more_chunks ?? [])]
+      .some(chunk => chunk.position.section === "cash_transactions");
+  });
   await press("cash.create.save");
   const snapshot = await (await refreshed).json();
-  expect(BigInt(snapshot.ledger_seq)).toBeGreaterThan(BigInt(before));
-  expect(snapshot.facts.cash_transactions).toHaveLength(1);
-  expect(snapshot.facts.cash_transactions[0].amount).toMatch(/^-12\.50*$/);
+  const transactions = [snapshot.chunk, ...(snapshot.more_chunks ?? [])].find(chunk => chunk.position.section === "cash_transactions");
+  expect(transactions.total).toBe(1);
+  expect(transactions.items).toHaveLength(1);
+  expect(transactions.items[0].amount).toMatch(/^-12\.50*$/);
   // Closing a Compose dialog can leave its exported DOM mirror stale. Check the rendered
   // result here and assert the actual saved row on the new offline page instance below.
+  const row = page.locator('[id^="ledger.record-cash-entry:"]:visible');
+  await expect(row.last()).toContainText("-12.5");
   await diagnostics.settle();
   expect(diagnostics.consoleErrors).toEqual([]);
   expect(diagnostics.failedRequests).toEqual([]);
@@ -91,7 +100,6 @@ test("保存后刷新完整缓存，断网重启仍能看到新增收支", async
   await page.route("**/api/**", (route) => route.abort("failed"));
   await page.reload();
   await expect(page.locator('[id="ledger.screen"]')).toBeVisible({ timeout: 30_000 });
-  const row = page.locator('[id^="ledger.record-cash-entry:"]:visible');
   await expect(row.last()).toContainText("-12.5");
   await expect(row.last()).toContainText("CNY");
   await expect(row).toHaveCount(1);

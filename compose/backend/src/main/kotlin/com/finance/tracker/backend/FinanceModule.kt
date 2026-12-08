@@ -3,6 +3,7 @@ package com.finance.tracker.backend
 import com.finance.tracker.business.contracts.READ_PAGE_BUNDLE_HEADER
 import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_HEADER
 import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_VERSION
+import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_ROUND_HEADER
 import io.ktor.server.application.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
@@ -83,7 +84,8 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
     writeSetSubmissions: CashImportWriteSetSubmissionService = CashImportWriteSetSubmissionService(database, now = clock),
     cashImportConfirmations: CashImportConfirmationService = CashImportConfirmationService(database, writeSetSubmissions, clock),
     sentry: BackendSentry? = null,
-    runCashImportWorker: Boolean = true) {
+    runCashImportWorker: Boolean = true,
+    assistantInference: LedgerAssistantInference? = null) {
     if (runCashImportWorker) installCashImportConfirmationWorker(cashImportConfirmations)
     install(RequestDiagnostics)
     installPortfolioRuntime(portfolio)
@@ -227,20 +229,20 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
         }
         exception<MutationPlanFailure> { call, failure ->
             val (status, message) = when (failure.code) {
-                "plan_not_found" -> 404 to "未找到这次核对内容。"
+                "plan_not_found" -> 404 to "未找到本次预览。"
                 "plan_item_not_found" -> 404 to "未找到这条记录。"
                 "plan_changed", "record_changed" -> 409 to "流水已变化，请刷新后重试。"
                 "issue_changed" -> 409 to "待处理内容已变化，请刷新后重试。"
                 "relation_context_changed" -> 409 to "相关流水已变化，请刷新后重试。"
-                "plan_expired" -> 410 to "本次核对已过期，请重新打开。"
+                "plan_expired" -> 410 to "本次预览已过期，请重新打开。"
                 "plan_page_invalid" -> 422 to "列表页码无效，请刷新后重试。"
                 "plan_cursor_invalid" -> 422 to "列表位置已失效，请刷新后重试。"
                 "category_unavailable" -> 422 to "分类已不可用，请重新选择。"
                 "draft_required" -> 409 to "这条流水已确认，请刷新后修改。"
                 "posted_required" -> 409 to "请先补充并确认这条流水。"
                 "record_not_found" -> 404 to "未找到这条流水。"
-                "plan_build_failed" -> 503 to "暂时无法准备核对内容，请稍后重试。"
-                else -> 422 to "核对选择有误，请重新核对。"
+                "plan_build_failed" -> 503 to "暂时无法生成预览，请稍后重试。"
+                else -> 422 to "所选内容无效，请重新选择。"
             }
             call.respond(HttpStatusCode.fromValue(status), kotlinx.serialization.json.buildJsonObject {
                 put("error", kotlinx.serialization.json.buildJsonObject {
@@ -298,15 +300,15 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
         }
         exception<CashImportPlanError> { call, failure ->
             val (status, message) = when (failure.code) {
-                "plan_not_found" -> 404 to "未找到这次核对内容。"
+                "plan_not_found" -> 404 to "未找到本次预览。"
                 "plan_item_not_found" -> 404 to "未找到这条记录。"
-                "plan_changed" -> 409 to "核对内容已变化，请刷新后重试。"
-                "plan_expired" -> 410 to "本次核对已过期，请重新打开。"
+                "plan_changed" -> 409 to "预览内容已变化，请刷新后重试。"
+                "plan_expired" -> 410 to "本次预览已过期，请重新打开。"
                 "plan_page_invalid" -> 422 to "列表页码无效，请刷新后重试。"
                 "plan_cursor_invalid" -> 422 to "列表位置已失效，请刷新后重试。"
-                "plan_build_failed" -> 503 to "暂时无法准备核对内容，请稍后重试。"
+                "plan_build_failed" -> 503 to "暂时无法生成预览，请稍后重试。"
                     "category_unavailable" -> 422 to "分类已不可用，请重新选择。"
-                else -> 422 to "核对选择有误，请重新核对。"
+                else -> 422 to "所选内容无效，请重新选择。"
             }
             call.respond(HttpStatusCode.fromValue(status), buildJsonObject {
                 put("error", buildJsonObject {
@@ -576,8 +578,11 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
             if (acceptedOrigin) {
                 call.response.headers.append(HttpHeaders.AccessControlAllowOrigin, origin)
                 call.response.headers.append(HttpHeaders.Vary, "Origin")
-                val exposedHeaders = if (call.request.path() == "/api/v1/auth/session")
-                    "$REQUEST_ID_HEADER, $COMPATIBLE_READ_PAGES_HEADER" else REQUEST_ID_HEADER
+                val exposedHeaders = when (call.request.path()) {
+                    LEDGER_ASSISTANT_INFERENCE_PATH -> "$REQUEST_ID_HEADER, $LEDGER_ASSISTANT_ROUND_HEADER"
+                    "/api/v1/auth/session" -> "$REQUEST_ID_HEADER, $COMPATIBLE_READ_PAGES_HEADER"
+                    else -> REQUEST_ID_HEADER
+                }
                 call.response.headers.append(HttpHeaders.AccessControlExposeHeaders, exposedHeaders)
             }
             val path = call.request.path()
@@ -594,7 +599,7 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
                     if(path=="/api/v1/cash-mutations/receipts/by-key") receiptKeyQuery(query)
                     else if(path.startsWith("/api/v1/cash-mutations/receipts/") && (path.endsWith("/rows") || path.endsWith("/relations"))) receiptPageQuery(query)
                 }
-                if (write && principal.role?.canWrite == false) {
+                if (write && path != LEDGER_ASSISTANT_INFERENCE_PATH && principal.role?.canWrite == false) {
                     if(path.startsWith("/api/v1/cash-import") || path.startsWith("/api/v1/cash-mutations") || path.startsWith("/api/v1/cash-projections/") || path.startsWith("/api/v1/cash-records/") && path.endsWith("/draft")) call.respond(HttpStatusCode.Forbidden,kotlinx.serialization.json.buildJsonObject {
                         put("error",kotlinx.serialization.json.buildJsonObject {put("code",JsonPrimitive("workspace_forbidden"));put("message",JsonPrimitive("当前角色仅可查看账本。"));put("field_errors",JsonArray(emptyList()));put("retryable",JsonPrimitive(false))})
                     }) else call.respond(HttpStatusCode.Forbidden, ErrorBody(ErrorDetail("workspace_forbidden", "当前角色仅可查看账本。")))
@@ -606,6 +611,7 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
     val router = routing {
         cashImportWriteSetRoutes(cashImportConfirmations, receipts, requestPrincipalKey)
         ledgerReadRoutes(ledgerReads, requestPrincipalKey)
+        ledgerAssistantInferenceRoute(requestPrincipalKey, assistantInference, clock)
         cashPdfParseRoutes(pdfParses, services, requestPrincipalKey)
         cashXlsParseRoutes(xlsParses, services, requestPrincipalKey)
         get("/health") { call.respondText("ok") }
@@ -1112,7 +1118,7 @@ private suspend fun <T> accountOperation(write: Boolean, block: () -> T): T = tr
 private suspend fun planStoreExpired(call: io.ktor.server.application.ApplicationCall) {
     call.respond(HttpStatusCode.Gone, kotlinx.serialization.json.buildJsonObject {
         put("error", kotlinx.serialization.json.buildJsonObject {
-            put("code", JsonPrimitive("plan_expired")); put("message", JsonPrimitive("本次核对已过期，请重新打开。"))
+            put("code", JsonPrimitive("plan_expired")); put("message", JsonPrimitive("本次预览已过期，请重新打开。"))
             put("field_errors", JsonArray(emptyList())); put("retryable", JsonPrimitive(false))
         })
     })
@@ -1121,7 +1127,7 @@ private suspend fun planStoreExpired(call: io.ktor.server.application.Applicatio
 private suspend fun planStoreChanged(call: io.ktor.server.application.ApplicationCall) {
     call.respond(HttpStatusCode.Conflict, kotlinx.serialization.json.buildJsonObject {
         put("error", kotlinx.serialization.json.buildJsonObject {
-            put("code", JsonPrimitive("plan_changed")); put("message", JsonPrimitive("核对内容已变化，请刷新后重试。"))
+            put("code", JsonPrimitive("plan_changed")); put("message", JsonPrimitive("预览内容已变化，请刷新后重试。"))
             put("field_errors", JsonArray(emptyList())); put("retryable", JsonPrimitive(false))
         })
     })

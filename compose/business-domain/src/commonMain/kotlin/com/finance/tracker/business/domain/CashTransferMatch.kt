@@ -13,29 +13,31 @@ private const val TARGETED_TRANSFER_DAY_PAD = 7
 private val standardSubtypes = setOf("ordinary_transfer", "withdraw_to_bank", "credit_repayment")
 private val targetedSubtypes = setOf("ordinary_transfer", "cross_border_remittance", "internal_account_transfer")
 
+fun validateCashCounterpartyAccount(value: Any?, attrs: List<Any?>): Boolean {
+    val account = value?.toString().orEmpty().trim()
+    val normalized = attrs.map { it.toString() }
+    val allowed = setOf("full", "tail", "masked", "reconstructed")
+    val combinations = setOf(emptyList(), listOf("full"), listOf("tail"), listOf("masked"), listOf("masked", "reconstructed"))
+    if (normalized.any { it !in allowed } || normalized !in combinations) return false
+    if (account.isEmpty()) return normalized.isEmpty()
+    if (normalized.isEmpty()) return false
+    if (normalized == listOf("tail") && !Regex("[0-9]{4}").matches(account)) return false
+    if (normalized == listOf("full")) {
+        if ("*" in account || "＊" in account || account.all { it in '0'..'9' } && account.length <= 4) return false
+    }
+    if (normalized == listOf("masked") && listOf("*", "＊").none { it in account }) return false
+    if (normalized == listOf("masked", "reconstructed")) {
+        if (account.any { it !in '0'..'9' } || account.length <= 4) return false
+    }
+    return true
+}
+
 /** 标准化资金移动的转账/购汇配对；不读文本或来源快照。 */
 class CashTransferMatchRules<A>(private val core:CashRelationCoreRules<A>,
     private val sameMagnitude:(A,A)->Boolean, private val amountDeltaText:(A,A)->String,
     private val timeDelta:(Any?,Any?)->Long,
     private val createIndex:(List<RelationFact<A>>)->CashFactCandidateIndex<A>) {
-    fun validateCounterpartyAccount(value: Any?, attrs: List<Any?>): Boolean {
-        val account = value?.toString().orEmpty().trim()
-        val normalized = attrs.map { it.toString() }
-        val allowed = setOf("full", "tail", "masked", "reconstructed")
-        val combinations = setOf(emptyList(), listOf("full"), listOf("tail"), listOf("masked"), listOf("masked", "reconstructed"))
-        if (normalized.any { it !in allowed } || normalized !in combinations) return false
-        if (account.isEmpty()) return normalized.isEmpty()
-        if (normalized.isEmpty()) return false
-        if (normalized == listOf("tail") && !Regex("[0-9]{4}").matches(account)) return false
-        if (normalized == listOf("full")) {
-            if ("*" in account || "＊" in account || account.all { it in '0'..'9' } && account.length <= 4) return false
-        }
-        if (normalized == listOf("masked") && listOf("*", "＊").none { it in account }) return false
-        if (normalized == listOf("masked", "reconstructed")) {
-            if (account.any { it !in '0'..'9' } || account.length <= 4) return false
-        }
-        return true
-    }
+    fun validateCounterpartyAccount(value: Any?, attrs: List<Any?>): Boolean = validateCashCounterpartyAccount(value, attrs)
     private fun fullAccountIdentifier(value: String?): String {
         val text = value.orEmpty().trim()
         if (text.isEmpty() || "*" in text || "＊" in text) return ""

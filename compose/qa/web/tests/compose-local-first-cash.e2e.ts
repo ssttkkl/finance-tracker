@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { installComposeApiFixtures, captureBrowserDiagnostics, clickStableComposeTarget, buildLedgerSnapshot, typeIntoComposeInput } from "./compose-fixtures";
+import { installComposeApiFixtures, captureBrowserDiagnostics, clickStableComposeTarget, buildLedgerSnapshot, stableComposeBounds, typeIntoComposeInput } from "./compose-fixtures";
 
 test("cash detail shows the record type next to the counterparty account", async ({ page }, info) => {
   const diagnostics = captureBrowserDiagnostics(page);
@@ -50,12 +50,21 @@ test("cash creation uses one group and keeps both forms when switching", async (
   const expense = group.getByRole("radio", { name: "支出" });
   const income = group.getByRole("radio", { name: "收入" });
   const internalTransfer = group.getByRole("radio", { name: "内部转账" });
-  await expect(group.getByRole("radio")).toHaveCount(3);
+  const choices = group.getByRole("radio");
+  await expect(choices).toHaveCount(3);
   await expect(expense).toBeChecked();
-  const buttons = await Promise.all([expense.boundingBox(), income.boundingBox(), internalTransfer.boundingBox()]);
+  await stableComposeBounds(page, group);
+  const buttons = await choices.evaluateAll(elements => elements.map(element => {
+    const { x, y, width } = element.getBoundingClientRect();
+    return { id: element.id, x, y, width };
+  }));
   const formBounds = (await form.boundingBox())!;
-  expect(buttons.every(button => button !== null)).toBe(true);
-  const [first, middle, last] = buttons.map(button => button!);
+  expect(buttons.map(button => button.id)).toEqual([
+    "cash.create.direction-consumption",
+    "cash.create.direction-income",
+    "cash.create.mode-transfer",
+  ]);
+  const [first, middle, last] = buttons;
   expect(first.x).toBeCloseTo(formBounds.x, 0);
   expect(last.x + last.width).toBeCloseTo(formBounds.x + formBounds.width, 0);
   expect(Math.abs(first.width - middle.width)).toBeLessThanOrEqual(1);

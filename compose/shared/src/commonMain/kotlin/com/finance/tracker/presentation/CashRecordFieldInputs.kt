@@ -21,8 +21,9 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
     categories: List<CashCategory>, options: LedgerOptions, sizeClass: WindowSizeClass, busy: Boolean,
     semanticPrefix: String, bookingContent: (@Composable () -> Unit)? = null,
     fieldErrors: Map<String, String> = emptyMap(), errorRevision: Int = 0,
-    forCreation: Boolean = false,
+    forCreation: Boolean = false, creationTimeZone: String? = null,
     onChange: (String, String) -> Unit) {
+    val creationForm = forCreation || creationTimeZone != null
     val split = values["cash_granularity"] == "aggregate"
     val firstErrorField = fieldErrors.keys.firstOrNull()
     val firstErrorRequester = remember { BringIntoViewRequester() }
@@ -43,8 +44,10 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
     @Composable
     fun Field(field: String, modifier: Modifier = Modifier) {
         val fieldLabel = cashFieldLabel(field)?.let { localizedText(it) } ?: return
-        val optional = forCreation && field in setOf("category_id", "note", "counterparty", "counterparty_account")
-        val label = if (optional) localizedText("cash_optional_field_label", fieldLabel) else fieldLabel
+        val assistantAccountType = creationTimeZone != null && field == "counterparty_account_attrs"
+        val optional = assistantAccountType || (creationForm && field in setOf("category_id", "note", "counterparty", "counterparty_account"))
+        val baseLabel = if (assistantAccountType) localizedText("assistant_account_record_type") else fieldLabel
+        val label = if (optional) localizedText("cash_optional_field_label", baseLabel) else baseLabel
         val value = values[field].orEmpty()
         val fieldError = fieldErrors[field]
         val first = field == firstErrorField
@@ -56,9 +59,9 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
             when (field) {
                 "cash_granularity" -> ChoicePicker(label, value, listOf("atomic" to localizedText("cash_allocation_single"), "aggregate" to localizedText("cash_allocation_split")),
                     { onChange(field, it) }, modifier = Modifier.fillMaxWidth(), enabled = !busy, semanticId = "$semanticPrefix.cash_granularity", errorMessage = fieldError)
-                "occurred_at" -> if (forCreation) {
+                "occurred_at" -> if (creationForm) {
                     CashCreationDateTimeField(value, { onChange(field, it) }, sizeClass, enabled = !busy,
-                        semanticId = "$semanticPrefix.occurred_at", errorMessage = fieldError)
+                        semanticId = "$semanticPrefix.occurred_at", zone = creationTimeZone, errorMessage = fieldError)
                 } else {
                     DateTimePickerInput(value, { onChange(field, it) }, label, sizeClass,
                         enabled = !busy, allowEmpty = true, modifier = Modifier.fillMaxWidth(), semanticId = "$semanticPrefix.occurred_at", errorMessage = fieldError)
@@ -119,8 +122,8 @@ internal fun CashRecordFieldInputs(values: Map<String, String>, editableFields: 
                 if (groups.size > 1) Text(localizedText(title), style = MaterialTheme.typography.titleSmall)
                 val moneyPair = "amount" in fields && "currency" in fields
                 if (moneyPair) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Field("amount", Modifier.weight(if (!forCreation && sizeClass == WindowSizeClass.COMPACT) 2f else 1f))
-                    Field("currency", if (forCreation) Modifier.width(cashCreationCurrencyWidth) else Modifier.weight(1f))
+                    Field("amount", Modifier.weight(if (!creationForm && sizeClass == WindowSizeClass.COMPACT) 2f else 1f))
+                    Field("currency", if (creationForm) Modifier.width(cashCreationCurrencyWidth) else Modifier.weight(1f))
                 }
                 fields.filterNot { moneyPair && it in setOf("amount", "currency") }.forEach { Field(it) }
                 if (title == "cash_booking_information") {

@@ -8,12 +8,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.finance.tracker.core.WindowSizeClass
 import com.finance.tracker.core.formatLocalDateTime
+import com.finance.tracker.core.localMinuteForInstant
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -25,6 +28,7 @@ internal fun CashCreationDateTimeField(
     sizeClass: WindowSizeClass,
     enabled: Boolean,
     semanticId: String,
+    zone: String? = null,
     errorMessage: String? = null,
 ) {
     val label = localizedText("copy_51f85a78ca")
@@ -34,7 +38,16 @@ internal fun CashCreationDateTimeField(
         localizedText("display_date_time_full", it.year, it.month, it.day, time)
     } ?: value
     var pickerOpen by remember { mutableStateOf(false) }
+    val trigger = remember { FocusRequester() }
+    var restoreFocus by remember { mutableStateOf(false) }
     val openPicker = { pickerOpen = true }
+    LaunchedEffect(pickerOpen, restoreFocus, enabled) {
+        if (!pickerOpen && restoreFocus && enabled) {
+            withFrameNanos { }
+            trigger.requestFocus()
+            restoreFocus = false
+        }
+    }
     OutlinedTextField(
         value = displayValue,
         onValueChange = {},
@@ -47,13 +60,13 @@ internal fun CashCreationDateTimeField(
         isError = errorMessage != null,
         supportingText = errorMessage?.let { { Text(it) } },
         trailingIcon = {
-            TextButton(onClick = openPicker, enabled = enabled, modifier = Modifier.testTag("$semanticId-open")) {
+            TextButton(onClick = openPicker, enabled = enabled, modifier = Modifier.focusRequester(trigger).testTag("$semanticId-open")) {
                 Text(localizedText("copy_70b208202c"))
             }
         },
     )
     if (pickerOpen && enabled) {
-        val close = { pickerOpen = false }
+        val close = { restoreFocus = true; pickerOpen = false }
         val windowWidth = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
         val calendarFits = windowWidth >= 360.dp
         var localSelection by remember { mutableStateOf(value.replace('T', ' ')) }
@@ -82,7 +95,8 @@ internal fun CashCreationDateTimeField(
                         TextButton(
                             onClick = {
                                 val now = Instant.fromEpochSeconds(Clock.System.now().epochSeconds)
-                                localSelection = formatLocalDateTime(now.toString())
+                                localSelection = if (zone == null) formatLocalDateTime(now.toString())
+                                    else localMinuteForInstant(now.toString(), zone)?.replace('T', ' ') ?: localSelection
                                 pickerRevision++
                             },
                             modifier = Modifier.testTag("$semanticId-now"),
