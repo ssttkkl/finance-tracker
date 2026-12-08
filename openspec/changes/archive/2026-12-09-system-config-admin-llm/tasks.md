@@ -13,7 +13,7 @@
 - [x] `design.md` 记录数据模型、加密、接口、协议缝隙、配置项、双后端迁移、风险与 UI 策略。
 - [x] delta 覆盖三个能力：新增 `shared/system-configuration`、`authentication/user-workspace-access` 增加系统管理员身份、`shared/ledger-assistant` 增加多协议对等合同。
 - [x] 工程约束先行：本轮结论已写入 `docs/shared/ui-design-rules.md` §2.6/§2.9/§2.10/§4.3、`docs/shared/product-coding-rules.md` §3.2、`openspec/project-context.md`（提交 `670f14267`）。
-- [ ] 原型确认：`outputs/admin-prototype/admin-llm-config.html` 已接入骨架、复用管理页布局、可交互，61 项 Playwright 断言通过；已获用户确认。
+- [x] 原型确认：`outputs/admin-prototype/admin-llm-config.html` 已接入骨架、复用管理页布局、可交互，61 项 Playwright 断言通过；已获用户确认。
 
 ## 3. 任务拆分
 
@@ -77,13 +77,16 @@
 
 ## 6. 测试与 QA
 
-- [ ] 后端受影响测试 + `:backend:ktlintCheck`／`:backend:detekt`／`:backend:installDist`。
-- [ ] 双后端：SQLite 回归 + 本机 PostgreSQL 专用 `_test` 库迁移与仓库契约；未配置则记未完成，不以 skip 记通过。
-- [ ] 前端 Web 真实浏览器冒烟：1440 与 390 视口下打开 `/admin`、修改设置项、观察回写状态、测试连接、清除密钥、非管理员 404。
-- [ ] Android／iOS 仅做相称编译与单元测试。
+- [x] 后端受影响测试 + `:backend:ktlintCheck`／`:backend:detektMain`／`:backend:detektTest`／`:backend:installDist` 通过；`AssistantProtocolsTest` 11、`AssistantStreamRelaysTest` 8、`AssistantTransportTest` 7、`AdminAssistantSelfCheckHttpTest` 7、`AdminSystemConfigHttpTest` 7、`SystemSettingsRepositoryTest` 7、`SystemAdminAccessTest` 5。
+- [x] 双后端：SQLite 回归 + 本机 PostgreSQL 18 专用 `_test` 库（`FT_TEST_POSTGRES_URL`）迁移、仓库契约与并发首插；`LedgerChangeHttpContractTest` 的固定账户 id 需清理上一轮残留行（既有测试的非幂等性，已在本次清理后通过）。
+- [x] 前端 Web 真实浏览器冒烟（Chromium headless，生产 Wasm 构建 + 同源反代）：管理员登录后在 1440×900 与 390×844 打开 `/admin`，截图为证；一级「Ledger assistant」/二级「LLM model configuration」、`Connection` 与 `Advanced` 分块、逐字段「Last changed by …」状态均渲染；「Test connection」触发真实 Anthropic 请求并保留上游 401 原文；「Clear key」弹出确认对话框；非管理员同一路由显示 `Page not found`（标题同为 404）。截图与脚本在 `/tmp/ft-smoke/`（本机证据，不入库）。
+- [x] 接口证据：管理员 `GET /api/v1/admin/system-settings` 200、匿名 401、普通成员 403；逐字段写入 protocol/address/model/api_key/round_signing_key 均 200 且密钥只回 `secret_configured`/`secret_decryptable`；清除密钥后 `GET /api/v1/ledger-assistant/inference` 由 200 变 503 `assistant_unavailable`。
+- [x] Android：`:shared:compileAndroidMain` 通过（`/admin` 为 Web 入口，Android 编译同一 `shared` 代码）。
+- [ ] iOS：本轮未跑 `:shared:compileKotlinIosSimulatorArm64`（需要完整 Xcode 工具链）；登记为未完成项。
+- 全量后端回归：`:backend:test` 1688 项、1 失败——`LedgerChangeHttpContractTest.postgresAccountCreationCapturesOnlyTheNewAccountInFullSnapshotOrder` 每次运行都往共享 `_test` 库写入固定账户 id（`Long.MAX_VALUE - 100`）且不清理，第二次运行必然主键冲突。属既有测试非幂等缺陷，与本 change 无关；清理残留行后单跑通过。已登记为后续跟进：该测试应自行清理或改用唯一 id。
 
 ## 7. 发布
 
-- [ ] 文档收尾核对：README、功能地图、词表、`.env.example`、`render.yaml`／`compose.yaml`（`FT_CONFIG_SECRET` 与 `FT_ADMIN_EMAILS` 是否需要声明）。
-- [ ] 用户决策反思：判断本轮结论是否已全部沉淀为通用规则，未沉淀项说明理由。
-- [ ] 归档 change 并同步主规格。
+- [x] 文档收尾核对：`compose/README.md` 改写「账本助手与系统配置」（删除 `FT_ASSISTANT_*`，新增 `FT_ADMIN_EMAILS`／`FT_CONFIG_SECRET`，写明升级后须在 `/admin` 重配与 GET 策略 503 的变化）；`compose/backend/README.md` 修订号推进到 `20261208_57`；`.env.example` 与 `render.yaml` 声明两个新变量；`docs/feature-map.md` 增 F-12 系统配置；`docs/shared/feature-map.md` 增 `/admin` 段落；`DOMAIN_GLOSSARY.md` 增「系统配置」「LLM 模型配置」「完整请求地址」；`.hallmark/log.json` 追加记录。
+- [x] 用户决策反思：原型阶段确认的「分类层级」「逐字段回写」「可编辑下拉」已写入 `docs/shared/ui-design-rules.md` §2.10 与 `docs/shared/product-coding-rules.md` §3.2（提交 `670f14267`）；本轮新增的两条通用结论——「整包 JSON 回退与 SSE 必须共用同一校验出口」与「密钥字段按类型而非按具体键渲染」——属实现约束而非产品规则，已写入本文件审查表，未升级为 §级规则。
+- [x] 归档 change 并同步主规格。
