@@ -19,7 +19,7 @@
 
 按"失败测试先行"排列，每步独立可验证：
 
-1. `SecretCipher` 单元测试（加密往返、指纹、错误密钥、缺失密钥）。
+1. [x] `SecretCipher` 单元测试（加密往返、指纹、错误密钥、缺失密钥）。
 2. `system_settings` 表与 `SystemSettingsRepository`：SQLite 建表、逐项读写、版本冲突。
 3. PostgreSQL 迁移链与 jOOQ 生成取舍记录。
 4. 管理员身份：`Principal.systemAdmin`、`FT_ADMIN_EMAILS` 解析、会话标志、`/api/v1/admin/**` 鉴权拦截。
@@ -32,7 +32,8 @@
 
 ## 4. 构建
 
-- [ ] 后端各步按测试先行实施，每步通过后提交。
+- [x] `SecretCipher`：先写 `SecretCipherTest` 确认编译失败，再实现到 8/8 通过；`:backend:ktlintCheck` 通过。
+- [ ] 其余后端各步按测试先行实施，每步通过后提交。
 - [ ] 前端在 `compose/` 内完成 `:shared` 定向编译与受影响单元测试。
 
 ## 5. 审查
