@@ -85,7 +85,10 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
     cashImportConfirmations: CashImportConfirmationService = CashImportConfirmationService(database, writeSetSubmissions, clock),
     sentry: BackendSentry? = null,
     runCashImportWorker: Boolean = true,
-    assistantInference: LedgerAssistantInference? = null) {
+    assistantInference: LedgerAssistantInference? = null,
+    systemConfig: SystemConfigService = SystemConfigService(database, now = clock),
+    systemAdmins: Set<String> = deploymentSystemAdmins,
+) {
     if (runCashImportWorker) installCashImportConfirmationWorker(cashImportConfirmations)
     install(RequestDiagnostics)
     installPortfolioRuntime(portfolio)
@@ -551,7 +554,7 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
             call.respond(HttpStatusCode.ServiceUnavailable, ErrorBody(ErrorDetail(failure.code, message)))
         }
     }
-    val services = ReadServices(database, clock)
+    val services = ReadServices(database, clock, systemAdmins)
     val methods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
     val allowedHeaders = "Accept, Accept-Language, Authorization, Content-Encoding, Content-Language, Content-Type, Idempotency-Key, If-Match, X-FT-Statement-Password, X-FT-Workspace-ID, X-FT-Account-IDs, $READ_PAGE_BUNDLE_HEADER"
     val localOrigin = Regex("^http://(?:127\\.0\\.0\\.1|localhost):[0-9]+$")
@@ -588,9 +591,13 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
             val path = call.request.path()
             if (path.startsWith("/api/v1") && !path.startsWith("/api/v1/auth")) {
                 val write = call.request.httpMethod !in listOf(HttpMethod.Get, HttpMethod.Head, HttpMethod.Options)
-                val principal = withContext(Dispatchers.IO) { services.requireContext(bearerToken(call.request.headers[HttpHeaders.Authorization])) }
+                val admin = path.startsWith("/api/v1/admin")
+                val token = bearerToken(call.request.headers[HttpHeaders.Authorization])
+                val principal = withContext(Dispatchers.IO) {
+                    if (admin) services.requireAdminContext(token) else services.requireContext(token)
+                }
                 val expectedWorkspace = call.request.headers.getAll("X-FT-Workspace-ID")
-                if (expectedWorkspace != null && (expectedWorkspace.size != 1 || expectedWorkspace.single().isEmpty() ||
+                if (!admin && expectedWorkspace != null && (expectedWorkspace.size != 1 || expectedWorkspace.single().isEmpty() ||
                         expectedWorkspace.single() != principal.workspaceId)) throw AccessFailure(true)
                 call.attributes.put(requestPrincipalKey,principal)
                 if(call.request.httpMethod==HttpMethod.Get) {
@@ -612,6 +619,7 @@ internal fun Application.financeModule(database: Database, allowedOrigin: String
         cashImportWriteSetRoutes(cashImportConfirmations, receipts, requestPrincipalKey)
         ledgerReadRoutes(ledgerReads, requestPrincipalKey)
         ledgerAssistantInferenceRoute(requestPrincipalKey, assistantInference, clock)
+        adminSystemConfigRoutes(systemConfig, requestPrincipalKey)
         cashPdfParseRoutes(pdfParses, services, requestPrincipalKey)
         cashXlsParseRoutes(xlsParses, services, requestPrincipalKey)
         get("/health") { call.respondText("ok") }

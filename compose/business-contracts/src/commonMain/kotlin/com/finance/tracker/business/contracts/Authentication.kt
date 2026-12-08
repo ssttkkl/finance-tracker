@@ -21,6 +21,7 @@ data class SessionDto(
     val user: UserDto,
     @SerialName("active_workspace_id") val activeWorkspaceId: String? = null,
     val workspaces: List<WorkspaceDto> = emptyList(),
+    @SerialName("system_admin") val systemAdmin: Boolean = false,
 )
 
 @Serializable
