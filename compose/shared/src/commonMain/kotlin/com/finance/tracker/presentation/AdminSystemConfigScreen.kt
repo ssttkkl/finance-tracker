@@ -379,6 +379,7 @@ private fun adminModelsErrorText(code: String?): String = when (code) {
     null -> localizedText("admin_models_failed")
     "assistant_models_requires_base_address" -> localizedText("admin_error_models_full_address")
     "assistant_models_invalid" -> localizedText("admin_models_failed")
+    "system_setting_assistant_unavailable" -> localizedText("admin_error_incomplete")
     else -> code
 }
 
