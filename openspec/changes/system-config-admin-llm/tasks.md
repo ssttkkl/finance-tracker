@@ -20,8 +20,8 @@
 按"失败测试先行"排列，每步独立可验证：
 
 1. [x] `SecretCipher` 单元测试（加密往返、指纹、错误密钥、缺失密钥）。
-2. `system_settings` 表与 `SystemSettingsRepository`：SQLite 建表、逐项读写、版本冲突。
-3. PostgreSQL 迁移链与 jOOQ 生成取舍记录。
+2. [x] `system_settings` 表与 `SystemSettingsRepository`：SQLite 追加 `system-settings.sql`，逐项读写、版本冲突、密钥只存密文、换钥不可解、清除即删除。
+3. [x] PostgreSQL 迁移链推进到 `20261208_57` 并用真实 PostgreSQL 18 迁移校验；`generateJooq` 重新生成（顺带修正 `ledger_change_keys` 既有生成代码与 schema 的漂移）。
 4. 管理员身份：`Principal.systemAdmin`、`FT_ADMIN_EMAILS` 解析、会话标志、`/api/v1/admin/**` 鉴权拦截。
 5. 管理员路由：`GET/PUT /api/v1/admin/system-settings`，`openapi-contract.json` 同步。
 6. 协议适配层：三个 transport 的请求构造与响应解析单测（含工具调用与流式）。
@@ -33,6 +33,7 @@
 ## 4. 构建
 
 - [x] `SecretCipher`：先写 `SecretCipherTest` 确认编译失败，再实现到 8/8 通过；`:backend:ktlintCheck` 通过。
+- [x] 存储层：`SystemSettingsRepositoryTest` 6 项在 SQLite 与 PostgreSQL 18 均通过（未跳过，PG 中可见写入行）；`:backend:ktlintCheck` 通过。
 - [ ] 其余后端各步按测试先行实施，每步通过后提交。
 - [ ] 前端在 `compose/` 内完成 `:shared` 定向编译与受影响单元测试。
 

@@ -5,7 +5,9 @@ import java.io.InputStream
 internal object SchemaSql {
     const val cashImportRevision = "20261127_55"
     const val ledgerChangeRevision = "20261129_56"
+    const val systemSettingsRevision = "20261208_57"
     const val cashImportConfirmationTable = "cash_import_confirmations"
+    const val systemSettingsTable = "system_settings"
 
     val ledgerChangeTables = setOf("ledger_change_heads", "ledger_change_versions", "ledger_change_keys")
 
@@ -21,13 +23,21 @@ internal object SchemaSql {
             addedTables = ledgerChangeTables,
             validationChecks = listOf({ read("validate-ledger-change-journal.sql") }),
         ),
+        PostgresMigration(
+            from = ledgerChangeRevision, to = systemSettingsRevision,
+            statements = ::systemSettings,
+            addedTables = setOf(systemSettingsTable),
+        ),
     ))
 
-    fun sqlite(): List<String> = load("sqlite-baseline.sql") + cashImportConfirmation()
+    fun sqlite(): List<String> =
+        load("sqlite-baseline.sql") + cashImportConfirmation() + systemSettings()
 
     fun postgresqlBaseline(): List<String> = load("postgresql-baseline.sql")
 
     private fun cashImportConfirmation(): List<String> = load("cash-import-confirmation.sql")
+
+    private fun systemSettings(): List<String> = load("system-settings.sql")
 
     private fun read(name: String): String =
         resource(name).bufferedReader(Charsets.UTF_8).use { it.readText() }

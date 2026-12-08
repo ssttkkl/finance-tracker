@@ -30,6 +30,7 @@ import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeVers
 import com.finance.tracker.backend.persistence.generated.tables.LedgerSnapshots
 import com.finance.tracker.backend.persistence.generated.tables.StatementAccountMappings
 import com.finance.tracker.backend.persistence.generated.tables.SyncCursors
+import com.finance.tracker.backend.persistence.generated.tables.SystemSettings
 import com.finance.tracker.backend.persistence.generated.tables.TransactionRelations
 import com.finance.tracker.backend.persistence.generated.tables.UserSessions
 import com.finance.tracker.backend.persistence.generated.tables.Users
@@ -88,6 +89,8 @@ internal val LEDGER_SNAPSHOTS: LedgerSnapshots = LedgerSnapshots.LEDGER_SNAPSHOT
 internal val STATEMENT_ACCOUNT_MAPPINGS: StatementAccountMappings = StatementAccountMappings.STATEMENT_ACCOUNT_MAPPINGS
 
 internal val SYNC_CURSORS: SyncCursors = SyncCursors.SYNC_CURSORS
+
+internal val SYSTEM_SETTINGS: SystemSettings = SystemSettings.SYSTEM_SETTINGS
 
 internal val TRANSACTION_RELATIONS: TransactionRelations = TransactionRelations.TRANSACTION_RELATIONS
 
