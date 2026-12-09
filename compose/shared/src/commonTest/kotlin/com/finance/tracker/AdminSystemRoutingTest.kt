@@ -4,6 +4,8 @@ import com.finance.tracker.app.appDestinations
 import com.finance.tracker.app.titleKeyFor
 import com.finance.tracker.core.AppPage
 import com.finance.tracker.core.AppRoute
+import com.finance.tracker.core.adminPanelRedirect
+import com.finance.tracker.core.adminPanelRedirectRoute
 import com.finance.tracker.core.appPathForRoute
 import com.finance.tracker.core.parseAppRoute
 import kotlin.test.Test
@@ -31,5 +33,53 @@ class AdminSystemRoutingTest {
     fun adminDoesNotAppearInTheMainNavigation() {
         assertTrue(appDestinations.none { it.page == AppPage.SYSTEM_ADMIN })
         assertEquals("navigation_system_admin", titleKeyFor(AppPage.SYSTEM_ADMIN))
+    }
+
+    @Test
+    fun nonAdminOpeningThePanelIsSentBackToTheMainPage() {
+        assertEquals(AppPage.CASH_LEDGER, adminPanelRedirect(AppPage.SYSTEM_ADMIN, systemAdmin = false))
+    }
+
+    @Test
+    fun adminAndOtherPagesAreNotRedirected() {
+        assertNull(adminPanelRedirect(AppPage.SYSTEM_ADMIN, systemAdmin = true))
+        assertNull(adminPanelRedirect(AppPage.CASH_LEDGER, systemAdmin = false))
+        assertNull(adminPanelRedirect(AppPage.WORKSPACE_MANAGEMENT, systemAdmin = true))
+    }
+
+    @Test
+    fun theRedirectTargetIsTheWorkspaceMainPage() {
+        val redirected = adminPanelRedirectRoute(
+            route = AppRoute(AppPage.SYSTEM_ADMIN),
+            systemAdmin = false,
+            activeWorkspaceId = "w1",
+        )
+        assertEquals(AppRoute(AppPage.CASH_LEDGER, workspaceId = "w1"), redirected)
+        assertEquals("/w/w1/", appPathForRoute(redirected!!))
+    }
+
+    @Test
+    fun theRedirectTargetWithoutAWorkspaceIsTheAccountMainPage() {
+        val redirected = adminPanelRedirectRoute(
+            route = AppRoute(AppPage.SYSTEM_ADMIN),
+            systemAdmin = false,
+            activeWorkspaceId = null,
+        )
+        assertEquals("/", appPathForRoute(redirected!!))
+    }
+
+    @Test
+    fun theRedirectDropsFieldsThatBelongToThePanelRoute() {
+        val redirected = adminPanelRedirectRoute(
+            route = AppRoute(
+                page = AppPage.SYSTEM_ADMIN,
+                invitationToken = "token",
+                unmatchedPath = "/elsewhere",
+                assistantConversationId = "c1",
+            ),
+            systemAdmin = false,
+            activeWorkspaceId = "w1",
+        )
+        assertEquals(AppRoute(AppPage.CASH_LEDGER, workspaceId = "w1"), redirected)
     }
 }

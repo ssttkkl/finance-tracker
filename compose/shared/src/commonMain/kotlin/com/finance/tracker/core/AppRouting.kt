@@ -70,6 +70,29 @@ fun parseAppRoute(pathname: String, search: String = ""): AppRoute {
     )
 }
 
+/**
+ * 运维面板对非系统管理员不是目的地：回到主页面。
+ * 返回 `null` 表示当前页面与身份不触发重定向。
+ */
+fun adminPanelRedirect(page: AppPage, systemAdmin: Boolean): AppPage? =
+    AppPage.CASH_LEDGER.takeIf { page == AppPage.SYSTEM_ADMIN && !systemAdmin }
+
+/** 回主页面的完整路由：带上当前工作区，并清掉运维面板之外的路由字段。 */
+fun adminPanelRedirectRoute(
+    route: AppRoute,
+    systemAdmin: Boolean,
+    activeWorkspaceId: String?,
+): AppRoute? {
+    val target = adminPanelRedirect(route.page, systemAdmin) ?: return null
+    return route.copy(
+        page = target,
+        workspaceId = activeWorkspaceId ?: route.workspaceId,
+        invitationToken = null,
+        unmatchedPath = null,
+        assistantConversationId = null,
+    )
+}
+
 internal fun invitationReturnPage(pathname: String?): AppPage {
     val page = pathname?.let { parseAppRoute(it).page } ?: return AppPage.CASH_LEDGER
     return page.takeUnless { it == AppPage.INVITATION || it == AppPage.NOT_FOUND } ?: AppPage.CASH_LEDGER

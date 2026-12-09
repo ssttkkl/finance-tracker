@@ -988,12 +988,6 @@ private fun RailGlyph(kind: NavigationGlyphKind, color: Color, modifier: Modifie
 
 private fun com.finance.tracker.core.design.FinanceColorRoles.mutedForShell(): Color = foreground.copy(alpha = 0.68f)
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-/** 非管理员的 /admin 按不存在处理，标题也回到 404 文案。 */
-internal fun shellTitlePage(page: AppPage, systemAdmin: Boolean): AppPage =
-    if (page == AppPage.SYSTEM_ADMIN && !systemAdmin) AppPage.NOT_FOUND else page
-
 @Composable
 internal fun DestinationTopBarTitle(page: AppPage) {
     Text(
@@ -1048,6 +1042,7 @@ internal fun DestinationScaffold(
         LedgerAssistantDestination(state, modifier)
         return
     }
+    val page = adminPanelRedirect(state.route.page, state.session.systemAdmin) ?: state.route.page
     val directoryFocus = remember { FocusRequester() }
     var directoryOpen by remember(state.session.activeWorkspaceId) { mutableStateOf(false) }
     var restoreDirectoryFocus by remember(state.session.activeWorkspaceId) { mutableStateOf(false) }
@@ -1070,7 +1065,7 @@ internal fun DestinationScaffold(
         containerColor = shellColors.background,
         topBar = {
             TopAppBar(
-                title = { DestinationTopBarTitle(shellTitlePage(state.route.page, state.session.systemAdmin)) },
+                title = { DestinationTopBarTitle(page) },
                 navigationIcon = state.navigationIcon,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = shellColors.surface,
@@ -1097,7 +1092,7 @@ internal fun DestinationScaffold(
         Column(Modifier.fillMaxSize().padding(contentPadding)) {
             if (state.route.page != AppPage.CASH_IMPORT) SessionConnectionNotice(Modifier.padding(horizontal = 24.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (primaryPageFor(state.route.page)) {
+            when (primaryPageFor(page)) {
                 AppPage.CASH_LEDGER -> CashLedgerScreen(
                     state.financeRepository,
                     state.session,
@@ -1158,16 +1153,10 @@ internal fun DestinationScaffold(
                     },
                     diagnostics = state.diagnosticLogger,
                 )
-                AppPage.SYSTEM_ADMIN -> if (state.session.systemAdmin) {
-                    AdminSystemConfigScreen(
-                        repository = state.systemConfigRepository,
-                        sizeClass = state.sizeClass,
-                    )
-                } else {
-                    FeaturePage(localizedText("copy_55c9e10608"), "page.not-found", Modifier.fillMaxSize().padding(24.dp), showTitle = false) {
-                        StateMessage(localizedText("copy_c2bed2ec5b"))
-                    }
-                }
+                AppPage.SYSTEM_ADMIN -> AdminSystemConfigScreen(
+                    repository = state.systemConfigRepository,
+                    sizeClass = state.sizeClass,
+                )
                 AppPage.NOT_FOUND -> FeaturePage(localizedText("copy_55c9e10608"), "page.not-found", Modifier.fillMaxSize().padding(24.dp), showTitle = false) {
                     StateMessage(localizedText("copy_c2bed2ec5b"))
                 }
