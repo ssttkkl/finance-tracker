@@ -1,6 +1,7 @@
 package com.finance.tracker
 
 import com.finance.tracker.app.appDestinations
+import com.finance.tracker.app.navigationDestinations
 import com.finance.tracker.app.titleKeyFor
 import com.finance.tracker.core.AppPage
 import com.finance.tracker.core.AppRoute
@@ -30,8 +31,14 @@ class AdminSystemRoutingTest {
     }
 
     @Test
-    fun adminDoesNotAppearInTheMainNavigation() {
+    fun adminAppearsInTheNavigationOnlyForSystemAdminsOnTheWeb() {
         assertTrue(appDestinations.none { it.page == AppPage.SYSTEM_ADMIN })
+        assertTrue(navigationDestinations(systemAdmin = false, hasBrowserLocation = true).none { it.page == AppPage.SYSTEM_ADMIN })
+        assertTrue(navigationDestinations(systemAdmin = true, hasBrowserLocation = false).none { it.page == AppPage.SYSTEM_ADMIN })
+        val adminNavigation = navigationDestinations(systemAdmin = true, hasBrowserLocation = true)
+        assertEquals(AppPage.SYSTEM_ADMIN, adminNavigation.last().page)
+        assertEquals("navigation-item-system-admin", adminNavigation.last().semanticId)
+        assertEquals(appDestinations, adminNavigation.dropLast(1))
         assertEquals("navigation_system_admin", titleKeyFor(AppPage.SYSTEM_ADMIN))
     }
 

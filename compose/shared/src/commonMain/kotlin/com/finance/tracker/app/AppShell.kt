@@ -7,6 +7,7 @@ import com.finance.tracker.resources.Res
 import com.finance.tracker.resources.ic_edit_square
 import com.finance.tracker.resources.ic_add
 import com.finance.tracker.resources.ic_account_balance_wallet
+import com.finance.tracker.resources.ic_build
 import com.finance.tracker.resources.ic_check
 import com.finance.tracker.resources.ic_left_panel_close
 import com.finance.tracker.resources.ic_left_panel_open
@@ -146,6 +147,9 @@ internal fun CompactAppShell(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         NavigationDestinations(
+                            destinations = navigationDestinations(
+                                state.session.systemAdmin, getBrowserLocation() != null,
+                            ),
                             selectedPage = primaryPageFor(state.route.page),
                             expanded = true,
                             onNavigate = { page ->
@@ -360,6 +364,9 @@ private fun PersistentNavigationShell(state: DestinationState, content: @Composa
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     NavigationDestinations(
+                        destinations = navigationDestinations(
+                            state.session.systemAdmin, getBrowserLocation() != null,
+                        ),
                         selectedPage = primaryPageFor(state.route.page),
                         expanded = expanded,
                         showFocusRing = keyboardNavigationActive,
@@ -388,12 +395,13 @@ private fun PersistentNavigationShell(state: DestinationState, content: @Composa
 
 @Composable
 private fun NavigationDestinations(
+    destinations: List<AppDestination>,
     selectedPage: AppPage,
     expanded: Boolean,
     showFocusRing: Boolean = true,
     onNavigate: (AppPage) -> Unit,
 ) {
-    appDestinations.forEach { destination ->
+    destinations.forEach { destination ->
         NavigationDestinationItem(
             glyph = navigationGlyphFor(destination.page),
             label = localizedText(destination.titleKey),
@@ -947,6 +955,7 @@ private enum class NavigationGlyphKind {
     HOLDINGS,
     EVENTS,
     SETTINGS,
+    ADMIN,
     SIGN_OUT,
     CHECK,
 }
@@ -958,6 +967,7 @@ private fun navigationGlyphFor(page: AppPage): NavigationGlyphKind = when (page)
     AppPage.INVESTMENT_HOLDINGS -> NavigationGlyphKind.HOLDINGS
     AppPage.INVESTMENT_EVENTS -> NavigationGlyphKind.EVENTS
     AppPage.WORKSPACE_MANAGEMENT -> NavigationGlyphKind.SETTINGS
+    AppPage.SYSTEM_ADMIN -> NavigationGlyphKind.ADMIN
     else -> NavigationGlyphKind.WALLET
 }
 
@@ -975,6 +985,7 @@ private fun RailGlyph(kind: NavigationGlyphKind, color: Color, modifier: Modifie
         NavigationGlyphKind.HOLDINGS -> painterResource(Res.drawable.ic_pie_chart)
         NavigationGlyphKind.EVENTS -> painterResource(Res.drawable.ic_event)
         NavigationGlyphKind.SETTINGS -> painterResource(Res.drawable.ic_settings)
+        NavigationGlyphKind.ADMIN -> painterResource(Res.drawable.ic_build)
         NavigationGlyphKind.SIGN_OUT -> painterResource(Res.drawable.ic_logout)
         NavigationGlyphKind.CHECK -> painterResource(Res.drawable.ic_check)
     }
