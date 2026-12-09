@@ -66,5 +66,6 @@
 ## 7. 发布
 
 - [x] 文档：`docs/shared/feature-map.md`、`compose/README.md`、`DOMAIN_GLOSSARY.md` 与两级结构同步。
-- [ ] 归档与 `openspec validate --all --strict`。
+- [x] `openspec archive admin-panel-section-directory --yes` → `openspec/changes/archive/2026-12-09-admin-panel-section-directory`；主规格 `shared/system-configuration` 同步新增该要求（+1 新增，其余不变）。
+- [x] 归档后 `openspec validate --all --strict` 通过：`Totals: 42 passed, 0 failed (42 items)`。
 - [x] 复用既有 token、字号与目录样式，未新增视觉体系；删除一条不再使用的字符串资源。
