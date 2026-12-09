@@ -45,5 +45,6 @@
 ## 7. 发布
 
 - [x] 文档：`docs/shared/feature-map.md`、`compose/README.md`。
-- [ ] 归档与 `openspec validate --all --strict`。
+- [x] `openspec archive admin-panel-nav-entry --yes` → `openspec/changes/archive/2026-12-09-admin-panel-nav-entry`；主规格 `shared/system-configuration` 同步：新增 1 条要求、修改 1 条要求（去掉「不出现在主导航」）。
+- [x] 归档后 `openspec validate --all --strict` 通过：`Totals: 42 passed, 0 failed (42 items)`。
 - [x] 未新增文案与视觉体系，沿用既有导航条目样式。
