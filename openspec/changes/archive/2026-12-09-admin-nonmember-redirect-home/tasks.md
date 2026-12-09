@@ -66,6 +66,6 @@
 ## 7. 发布
 
 - [x] 文档收尾：`docs/shared/feature-map.md`、`compose/README.md` 与本 change delta 同步。
-- [ ] 归档：`openspec archive admin-nonmember-redirect-home`（本文件随归档移入 `openspec/changes/archive/`），主规格 `shared/system-configuration` 同步新增要求。
-- [ ] 归档后 `openspec validate --all --strict` 通过。
+- [x] 归档：`openspec archive admin-nonmember-redirect-home --yes` → `openspec/changes/archive/2026-12-09-admin-nonmember-redirect-home`；主规格 `shared/system-configuration` 同步新增该要求（+1 新增，其余不变）。
+- [x] 归档后 `openspec validate --all --strict` 通过：`Totals: 42 passed, 0 failed (42 items)`。
 - [x] 视觉无变化（仅跳转目标），未触发 Hallmark 预检与设计复核。
