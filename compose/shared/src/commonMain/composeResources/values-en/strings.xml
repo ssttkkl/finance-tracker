@@ -1086,7 +1086,6 @@
     <string name="admin_loading">Loading configuration…</string>
     <string name="admin_retry">Reload</string>
     <string name="admin_assistant_group">Ledger assistant</string>
-    <string name="admin_llm_section">LLM model configuration</string>
     <string name="admin_connection_block">Connection</string>
     <string name="admin_advanced_block">Advanced</string>
     <string name="admin_field_protocol">API protocol</string>

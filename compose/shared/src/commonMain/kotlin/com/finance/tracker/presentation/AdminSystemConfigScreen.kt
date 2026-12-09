@@ -1,30 +1,18 @@
 package com.finance.tracker.presentation
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -51,9 +39,20 @@ import com.finance.tracker.core.WindowSizeClass
 import com.finance.tracker.domain.AssistantConnectionTest
 import com.finance.tracker.domain.SystemConfigRepository
 
+/** 面板的二级分类：一级「账本助手」下的两个配置主题。 */
+internal enum class AdminConfigSection(val key: String, val titleKey: String) {
+    CONNECTION("connection", "admin_connection_block"),
+    ADVANCED("advanced", "admin_advanced_block"),
+}
+
+/** 面板目录：一级「账本助手」，二级「连接」「高级」。 */
+internal val adminConfigEntries: List<SettingsEntry<AdminConfigSection>> = AdminConfigSection.entries.map {
+    SettingsEntry(it.key, it.titleKey, "assistant", "admin_assistant_group", it)
+}
+
 /**
- * 实例级系统配置面板：一级「账本助手」→ 二级「LLM 模型配置」，
- * 页内分块「连接」与「高级」；逐字段回写，无整页保存。
+ * 实例级系统配置面板：一级「账本助手」，二级「连接」与「高级」；
+ * 逐字段回写，无整页保存。
  */
 @Composable
 internal fun AdminSystemConfigScreen(
@@ -73,10 +72,19 @@ internal fun AdminSystemConfigScreen(
     }
     var clearTarget by remember { mutableStateOf<String?>(null) }
 
-    Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).testTag("admin-config.screen"),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+    SettingsDirectoryLayout(
+        entries = adminConfigEntries,
+        initialKey = AdminConfigSection.CONNECTION.key,
+        ready = !state.loading && state.errorCode == null,
+        directoryOpen = false,
+        onCloseDirectory = {},
+        snackbar = snackbar,
+        sizeClass = sizeClass,
+        tagPrefix = "admin-config",
+        screenTag = "admin-config.screen",
+        snackbarTag = "admin-config.snackbar",
+        tailAlignment = false,
+        status = {
             if (state.loading) {
                 StateMessage(localizedText("admin_loading"))
             } else if (state.errorCode != null) {
@@ -88,24 +96,12 @@ internal fun AdminSystemConfigScreen(
             } else if (state.hasUndecryptableSecret) {
                 InlineError(localizedText("admin_secret_unreadable"))
             }
-        }
-        Column(Modifier.weight(1f).fillMaxWidth()) {
-            Column(
-                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(24.dp)
-                    .testTag("admin-config.content"),
-                verticalArrangement = Arrangement.spacedBy(24.dp),
+        },
+    ) { section ->
+        when (section) {
+            AdminConfigSection.CONNECTION -> AdminBlock(
+                localizedText(section.titleKey), "admin-config.block.connection",
             ) {
-                Text(
-                    localizedText("admin_assistant_group"),
-                    Modifier.semantics { heading() }.testTag("admin-config.group.assistant"),
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                Text(
-                    localizedText("admin_llm_section"),
-                    Modifier.semantics { heading() }.testTag("admin-config.section.llm"),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                AdminBlock(localizedText("admin_connection_block"), "admin-config.block.connection") {
                     AdminProtocolField(state, viewModel, sizeClass)
                     AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.ADDRESS, "admin_field_address")
                     AdminFullAddressSwitch(state, viewModel, sizeClass)
@@ -113,23 +109,18 @@ internal fun AdminSystemConfigScreen(
                     AdminSecretField(state, viewModel, sizeClass, AssistantSettingKeys.API_KEY, "admin_field_api_key") {
                         clearTarget = AssistantSettingKeys.API_KEY
                     }
-                    AdminTestRow(state, viewModel)
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                AdminBlock(localizedText("admin_advanced_block"), "admin-config.block.advanced") {
-                    AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.CONTEXT_WINDOW, "admin_field_context_window")
-                    AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.MAX_OUTPUT, "admin_field_max_output")
-                    AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.HEADROOM, "admin_field_headroom")
-                    AdminSecretField(
-                        state, viewModel, sizeClass, AssistantSettingKeys.ROUND_SIGNING_KEY, "admin_field_round_key",
-                    ) { clearTarget = AssistantSettingKeys.ROUND_SIGNING_KEY }
-                }
-                Spacer(Modifier.height(24.dp))
+                AdminTestRow(state, viewModel)
             }
-            SnackbarHost(
-                snackbar,
-                Modifier.imePadding().testTag("admin-config.snackbar"),
-            )
+            AdminConfigSection.ADVANCED -> AdminBlock(
+                localizedText(section.titleKey), "admin-config.block.advanced",
+            ) {
+                AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.CONTEXT_WINDOW, "admin_field_context_window")
+                AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.MAX_OUTPUT, "admin_field_max_output")
+                AdminTextField(state, viewModel, sizeClass, AssistantSettingKeys.HEADROOM, "admin_field_headroom")
+                AdminSecretField(
+                    state, viewModel, sizeClass, AssistantSettingKeys.ROUND_SIGNING_KEY, "admin_field_round_key",
+                ) { clearTarget = AssistantSettingKeys.ROUND_SIGNING_KEY }
+            }
         }
     }
     clearTarget?.let { key ->
@@ -157,7 +148,7 @@ internal fun AdminSystemConfigScreen(
 @Composable
 private fun AdminBlock(title: String, tag: String, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth().testTag(tag), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         content()
     }
 }

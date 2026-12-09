@@ -1086,7 +1086,6 @@
     <string name="admin_loading">正在读取配置…</string>
     <string name="admin_retry">重新读取</string>
     <string name="admin_assistant_group">账本助手</string>
-    <string name="admin_llm_section">LLM 模型配置</string>
     <string name="admin_connection_block">连接</string>
     <string name="admin_advanced_block">高级</string>
     <string name="admin_field_protocol">接口形式</string>
