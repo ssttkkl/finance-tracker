@@ -7336,6 +7336,66 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/admin/system-settings": {
+      "get": {
+        "operationId": "list_admin_system_settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/system-settings/{key}": {
+      "put": {
+        "operationId": "update_admin_system_setting",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/assistant/test": {
+      "post": {
+        "operationId": "test_admin_assistant_connection",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/assistant/models": {
+      "get": {
+        "operationId": "list_admin_assistant_models",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
     "/api/v1/accounts": {
       "get": {
         "operationId": "accounts_api_v1_accounts_get",

@@ -30,6 +30,7 @@ import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeVers
 import com.finance.tracker.backend.persistence.generated.tables.LedgerSnapshots
 import com.finance.tracker.backend.persistence.generated.tables.StatementAccountMappings
 import com.finance.tracker.backend.persistence.generated.tables.SyncCursors
+import com.finance.tracker.backend.persistence.generated.tables.SystemSettings
 import com.finance.tracker.backend.persistence.generated.tables.TransactionRelations
 import com.finance.tracker.backend.persistence.generated.tables.UserSessions
 import com.finance.tracker.backend.persistence.generated.tables.Users
@@ -61,6 +62,7 @@ import com.finance.tracker.backend.persistence.generated.tables.records.LedgerCh
 import com.finance.tracker.backend.persistence.generated.tables.records.LedgerSnapshotsRecord
 import com.finance.tracker.backend.persistence.generated.tables.records.StatementAccountMappingsRecord
 import com.finance.tracker.backend.persistence.generated.tables.records.SyncCursorsRecord
+import com.finance.tracker.backend.persistence.generated.tables.records.SystemSettingsRecord
 import com.finance.tracker.backend.persistence.generated.tables.records.TransactionRelationsRecord
 import com.finance.tracker.backend.persistence.generated.tables.records.UserSessionsRecord
 import com.finance.tracker.backend.persistence.generated.tables.records.UsersRecord
@@ -129,6 +131,7 @@ internal val UQ_STATEMENT_ACCOUNT_MAPPINGS_SOURCE_IDENTITY: UniqueKey<StatementA
 internal val UQ_STATEMENT_ACCOUNT_MAPPINGS_WORKSPACE_ID: UniqueKey<StatementAccountMappingsRecord> = Internal.createUniqueKey(StatementAccountMappings.STATEMENT_ACCOUNT_MAPPINGS, DSL.name("uq_statement_account_mappings_workspace_id"), arrayOf(StatementAccountMappings.STATEMENT_ACCOUNT_MAPPINGS.WORKSPACE_ID, StatementAccountMappings.STATEMENT_ACCOUNT_MAPPINGS.ID), true)
 internal val SYNC_CURSORS_PKEY: UniqueKey<SyncCursorsRecord> = Internal.createUniqueKey(SyncCursors.SYNC_CURSORS, DSL.name("sync_cursors_pkey"), arrayOf(SyncCursors.SYNC_CURSORS.ID), true)
 internal val UQ_SYNC_CURSORS_WORKSPACE_ACCOUNT_SOURCE: UniqueKey<SyncCursorsRecord> = Internal.createUniqueKey(SyncCursors.SYNC_CURSORS, DSL.name("uq_sync_cursors_workspace_account_source"), arrayOf(SyncCursors.SYNC_CURSORS.WORKSPACE_ID, SyncCursors.SYNC_CURSORS.ACCOUNT_ID, SyncCursors.SYNC_CURSORS.SOURCE_TYPE), true)
+internal val SYSTEM_SETTINGS_PKEY: UniqueKey<SystemSettingsRecord> = Internal.createUniqueKey(SystemSettings.SYSTEM_SETTINGS, DSL.name("system_settings_pkey"), arrayOf(SystemSettings.SYSTEM_SETTINGS.SETTING_KEY), true)
 internal val TRANSACTION_RELATIONS_PKEY: UniqueKey<TransactionRelationsRecord> = Internal.createUniqueKey(TransactionRelations.TRANSACTION_RELATIONS, DSL.name("transaction_relations_pkey"), arrayOf(TransactionRelations.TRANSACTION_RELATIONS.ID), true)
 internal val UQ_TRANSACTION_RELATIONS_WORKSPACE_ID: UniqueKey<TransactionRelationsRecord> = Internal.createUniqueKey(TransactionRelations.TRANSACTION_RELATIONS, DSL.name("uq_transaction_relations_workspace_id"), arrayOf(TransactionRelations.TRANSACTION_RELATIONS.WORKSPACE_ID, TransactionRelations.TRANSACTION_RELATIONS.ID), true)
 internal val USER_SESSIONS_PKEY: UniqueKey<UserSessionsRecord> = Internal.createUniqueKey(UserSessions.USER_SESSIONS, DSL.name("user_sessions_pkey"), arrayOf(UserSessions.USER_SESSIONS.ID), true)

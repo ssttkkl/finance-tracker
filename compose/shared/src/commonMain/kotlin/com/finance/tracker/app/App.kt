@@ -90,6 +90,7 @@ internal data class DestinationState(
     val onImportPendingFiltersApplied: () -> Unit = {},
     val cashMaintenanceRecovery: CashMaintenanceRecoveryStore,
     val sessionRepository: SessionRepository,
+    val systemConfigRepository: com.finance.tracker.domain.SystemConfigRepository,
     val diagnosticLogger: DiagnosticLogger,
     val session: Session,
     val accessBusy: Boolean,
@@ -274,6 +275,19 @@ private fun FinanceTrackerAppContent(
             }
             navigationState = navigationState.copy(currentRoute = routed)
         }
+    }
+
+    // 运维面板不是非管理员的页面：替换地址回主页面，不留在不存在的目的地上。
+    // 会话按执行时的最新值读取，避免组合期快照导致判定滞后。
+    LaunchedEffect(accessPhase, session?.systemAdmin, currentRoute.page) {
+        val current = accessViewModel.state.value.session
+        if (accessPhase != AccessStatus.AUTHENTICATED || current == null) return@LaunchedEffect
+        val routed = navigationState.currentRoute
+        val next = adminPanelRedirectRoute(routed, current.systemAdmin, current.activeWorkspaceId)
+            ?: return@LaunchedEffect
+        navigationState = navigationState.copy(currentRoute = next)
+        appPathForRoute(next)?.let(::replaceBrowserPath)
+        onNavigate(next)
     }
 
     val selectPage: (AppPage) -> Unit = { page ->
@@ -568,6 +582,7 @@ private fun FinanceTrackerAppContent(
                         onImportPendingFiltersApplied = { importPendingFilters = null },
                         cashMaintenanceRecovery = maintenanceRecovery,
                         sessionRepository = graph.sessionRepository,
+                        systemConfigRepository = graph.systemConfigRepository,
                         diagnosticLogger = graph.diagnosticLogger,
                         demoStatement = graph.demoStatement,
                         session = currentSession,

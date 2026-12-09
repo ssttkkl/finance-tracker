@@ -86,7 +86,7 @@ internal open class LedgerChangeKeys(
     override fun getPrimaryKey(): UniqueKey<LedgerChangeKeysRecord> = LEDGER_CHANGE_KEYS_PKEY
     override fun getReferences(): List<ForeignKey<LedgerChangeKeysRecord, *>> = listOf(LEDGER_CHANGE_KEYS__LEDGER_CHANGE_KEYS_WORKSPACE_ID_LEDGER_SEQ_FKEY)
     override fun getChecks(): List<Check<LedgerChangeKeysRecord>> = listOf(
-        Internal.createCheck(this, DSL.name("ledger_change_keys_section_check"), "((section = ANY (ARRAY['cash_transactions'::text, 'cash_transaction_components'::text, 'cash_entries'::text, 'cash_entry_members'::text])))", true)
+        Internal.createCheck(this, DSL.name("ledger_change_keys_section_check"), "((section = ANY (ARRAY['accounts'::text, 'cash_transactions'::text, 'cash_transaction_components'::text, 'cash_entries'::text, 'cash_entry_members'::text])))", true)
     )
     override fun `as`(alias: String): LedgerChangeKeys = LedgerChangeKeys(DSL.name(alias), this)
     override fun `as`(alias: Name): LedgerChangeKeys = LedgerChangeKeys(alias, this)

@@ -8,6 +8,7 @@ enum class AppPage {
     INVESTMENT_HOLDINGS,
     INVESTMENT_EVENTS,
     WORKSPACE_MANAGEMENT,
+    SYSTEM_ADMIN,
     INVITATION,
     NOT_FOUND,
 }
@@ -57,6 +58,7 @@ fun parseAppRoute(pathname: String, search: String = ""): AppRoute {
             "/investment-holdings" -> AppPage.INVESTMENT_HOLDINGS
             "/investment-events" -> AppPage.INVESTMENT_EVENTS
             "/workspace-management" -> AppPage.WORKSPACE_MANAGEMENT
+            "/admin" -> AppPage.SYSTEM_ADMIN
             else -> AppPage.NOT_FOUND
         }
     }
@@ -65,6 +67,29 @@ fun parseAppRoute(pathname: String, search: String = ""): AppRoute {
         workspaceId = workspace?.workspaceId,
         unmatchedPath = path.takeIf { page == AppPage.NOT_FOUND },
         assistantConversationId = conversationId,
+    )
+}
+
+/**
+ * 运维面板对非系统管理员不是目的地：回到主页面。
+ * 返回 `null` 表示当前页面与身份不触发重定向。
+ */
+fun adminPanelRedirect(page: AppPage, systemAdmin: Boolean): AppPage? =
+    AppPage.CASH_LEDGER.takeIf { page == AppPage.SYSTEM_ADMIN && !systemAdmin }
+
+/** 回主页面的完整路由：带上当前工作区，并清掉运维面板之外的路由字段。 */
+fun adminPanelRedirectRoute(
+    route: AppRoute,
+    systemAdmin: Boolean,
+    activeWorkspaceId: String?,
+): AppRoute? {
+    val target = adminPanelRedirect(route.page, systemAdmin) ?: return null
+    return route.copy(
+        page = target,
+        workspaceId = activeWorkspaceId ?: route.workspaceId,
+        invitationToken = null,
+        unmatchedPath = null,
+        assistantConversationId = null,
     )
 }
 
@@ -115,6 +140,7 @@ fun appPathForRoute(route: AppRoute): String? {
         AppPage.INVESTMENT_HOLDINGS -> "/investment-holdings"
         AppPage.INVESTMENT_EVENTS -> "/investment-events"
         AppPage.WORKSPACE_MANAGEMENT -> "/workspace-management"
+        AppPage.SYSTEM_ADMIN -> "/admin"
         AppPage.INVITATION -> {
             val token = route.invitationToken?.takeIf(String::isNotEmpty) ?: return null
             return "/?invite=${encodePathSegment(token)}"

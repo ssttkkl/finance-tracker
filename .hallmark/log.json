@@ -1,5 +1,12 @@
 [
   {
+    "date": "2026-12-09",
+    "macrostructure": "Workbench / Instance System Configuration",
+    "theme": "Cobalt (FinanceTheme tokens)",
+    "enrichment": "none",
+    "brief": "Instance-level admin panel at /admin reusing the management page workbench: two-level directory (ledger assistant > LLM model configuration), in-page blocks for connection and advanced settings, per-field write-back without a page-level save, editable model combobox, and a single test-connection action under the key field"
+  },
+  {
     "date": "2026-10-17",
     "macrostructure": "Workbench / Pinned Cash Ledger and Monthly Containers",
     "theme": "Cobalt (FinanceTheme tokens)",
