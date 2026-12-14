@@ -1,0 +1,119 @@
+{
+ "note": "Rust CLI 冷进程预算。每个场景起一个新进程，warmup 后取 30 个样本的 p95；RSS 取 /usr/bin/time 的高水位。",
+ "scenarios": [
+  {
+   "id": "cli.help",
+   "argv": [
+    "--help"
+   ],
+   "budgetMs": 25,
+   "maxRssBytes": 25165824,
+   "replaces": [
+    "help"
+   ]
+  },
+  {
+   "id": "cli.ledger-version",
+   "argv": [
+    "ledger",
+    "version"
+   ],
+   "budgetMs": 30,
+   "maxRssBytes": 25165824,
+   "replaces": [
+    "version"
+   ]
+  },
+  {
+   "id": "cli.auth-session",
+   "argv": [
+    "auth",
+    "session"
+   ],
+   "budgetMs": 30,
+   "maxRssBytes": 25165824,
+   "replaces": [
+    "auth.session"
+   ]
+  },
+  {
+   "id": "cli.workspace-list",
+   "argv": [
+    "workspace",
+    "list"
+   ],
+   "budgetMs": 30,
+   "maxRssBytes": 25165824,
+   "replaces": [
+    "workspace.list"
+   ]
+  },
+  {
+   "id": "cli.account-list",
+   "argv": [
+    "account",
+    "list",
+    "--limit",
+    "20"
+   ],
+   "budgetMs": 30,
+   "maxRssBytes": 25165824,
+   "replaces": [
+    "account.list"
+   ]
+  },
+  {
+   "id": "cli.ledger-pages",
+   "argv": [
+    "ledger",
+    "pages",
+    "--section",
+    "cash_transactions",
+    "--limit",
+    "20"
+   ],
+   "budgetMs": 30,
+   "maxRssBytes": 25165824,
+   "replaces": [
+    "cli.cash-list"
+   ]
+  },
+  {
+   "id": "cli.import-status",
+   "argv": [
+    "import",
+    "status",
+    "${batch}"
+   ],
+   "budgetMs": 30,
+   "maxRssBytes": 25165824,
+   "replaces": []
+  },
+  {
+   "id": "cli.import-mapping",
+   "argv": [
+    "import",
+    "mapping",
+    "${batch}"
+   ],
+   "budgetMs": 80,
+   "maxRssBytes": 25165824,
+   "replaces": []
+  },
+  {
+   "id": "cli.import-review",
+   "argv": [
+    "import",
+    "review",
+    "${batch}",
+    "--limit",
+    "20"
+   ],
+   "budgetMs": 45,
+   "maxRssBytes": 25165824,
+   "replaces": [
+    "cli.import-items"
+   ]
+  }
+ ]
+}

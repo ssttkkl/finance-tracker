@@ -1,0 +1,713 @@
+{
+  "bootstrap": [
+    {
+      "name": "corpus.bootstrap.register-primary",
+      "method": "POST",
+      "path": "/api/v1/auth/register",
+      "body": {
+        "email": "corpus-primary@example.com",
+        "password": "password-123456"
+      },
+      "expect": {
+        "status": 200,
+        "present": [
+          "token"
+        ]
+      },
+      "capture": {
+        "primary_token": "token"
+      }
+    },
+    {
+      "name": "corpus.bootstrap.workspace",
+      "method": "POST",
+      "path": "/api/v1/auth/workspaces",
+      "auth": "primary",
+      "body": {
+        "name": "Corpus"
+      },
+      "expect": {
+        "status": 200,
+        "present": [
+          "id"
+        ]
+      },
+      "capture": {
+        "workspace_id": "id"
+      }
+    },
+    {
+      "name": "corpus.bootstrap.select",
+      "method": "POST",
+      "path": "/api/v1/auth/workspaces/${workspace_id}/select",
+      "auth": "primary",
+      "expect": {
+        "status": 200
+      }
+    },
+    {
+      "name": "corpus.bootstrap.account",
+      "method": "POST",
+      "path": "/api/v1/accounts",
+      "auth": "primary",
+      "body": {
+        "name": "零钱"
+      },
+      "expect": {
+        "status": 200,
+        "present": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "corpus.bootstrap.register-secondary",
+      "method": "POST",
+      "path": "/api/v1/auth/register",
+      "body": {
+        "email": "corpus-secondary@example.com",
+        "password": "password-123456"
+      },
+      "expect": {
+        "status": 200,
+        "present": [
+          "token"
+        ]
+      },
+      "capture": {
+        "secondary_token": "token"
+      }
+    },
+    {
+      "name": "corpus.bootstrap.invite",
+      "method": "POST",
+      "path": "/api/v1/auth/invitations",
+      "auth": "primary",
+      "body": {
+        "role": "viewer",
+        "ttl_seconds": 3600
+      },
+      "expect": {
+        "status": 200,
+        "present": [
+          "token"
+        ]
+      },
+      "capture": {
+        "invite_token": "token"
+      }
+    },
+    {
+      "name": "corpus.bootstrap.accept",
+      "method": "POST",
+      "path": "/api/v1/auth/invitations/${invite_token}/accept",
+      "auth": "secondary",
+      "expect": {
+        "status": 200
+      }
+    },
+    {
+      "name": "corpus.bootstrap.select-secondary",
+      "method": "POST",
+      "path": "/api/v1/auth/workspaces/${workspace_id}/select",
+      "auth": "secondary",
+      "expect": {
+        "status": 200
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "ledger.version.initial",
+      "auth": "primary",
+      "path": "/api/v1/ledger/version",
+      "expect": {
+        "status": 200,
+        "equals": {
+          "ledger_seq": 0,
+          "rules_version": 1
+        }
+      }
+    },
+    {
+      "name": "ledger.pages.accounts",
+      "auth": "primary",
+      "path": "/api/v1/ledger/pages?section=accounts&limit=5",
+      "expect": {
+        "status": 200,
+        "min_items": 1,
+        "null": [
+          "next"
+        ],
+        "equals": {
+          "section": "accounts"
+        }
+      }
+    },
+    {
+      "name": "ledger.pages.bad-section",
+      "auth": "primary",
+      "path": "/api/v1/ledger/pages?section=nope",
+      "expect": {
+        "status": 400,
+        "error_code": "ledger_section_unknown"
+      }
+    },
+    {
+      "name": "ledger.pages.stale-version",
+      "auth": "primary",
+      "path": "/api/v1/ledger/pages?section=accounts&ledger_seq=99",
+      "expect": {
+        "status": 409,
+        "error_code": "ledger_version_mismatch"
+      }
+    },
+    {
+      "name": "ledger.pages.bad-cursor",
+      "auth": "primary",
+      "path": "/api/v1/ledger/pages?section=accounts&cursor=bogus",
+      "expect": {
+        "status": 400,
+        "error_code": "ledger_cursor_invalid"
+      }
+    },
+    {
+      "name": "cash-record.missing-idempotency-key",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-records",
+      "body": {
+        "account_id": 1,
+        "amount": "-12.30",
+        "currency": "CNY",
+        "occurred_at": "2023-06-12T08:00:00Z",
+        "record_type": "consumption"
+      },
+      "expect": {
+        "status": 400,
+        "error_code": "mutation_idempotency_key_required"
+      }
+    },
+    {
+      "name": "cash-record.create",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-records",
+      "headers": {
+        "idempotency-key": "corpus-cash-1"
+      },
+      "body": {
+        "account_id": 1,
+        "amount": "-12.30",
+        "currency": "CNY",
+        "occurred_at": "2023-06-12T08:00:00Z",
+        "record_type": "consumption"
+      },
+      "expect": {
+        "status": 200,
+        "present": [
+          "receipt_id",
+          "transaction_id"
+        ],
+        "equals": {
+          "ledger_seq": 1
+        },
+        "absent": [
+          "replayed"
+        ]
+      },
+      "capture": {
+        "receipt_id": "receipt_id",
+        "transaction_id": "transaction_id"
+      }
+    },
+    {
+      "name": "cash-record.replay",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-records",
+      "headers": {
+        "idempotency-key": "corpus-cash-1"
+      },
+      "body": {
+        "account_id": 1,
+        "amount": "-12.30",
+        "currency": "CNY",
+        "occurred_at": "2023-06-12T08:00:00Z",
+        "record_type": "consumption"
+      },
+      "expect": {
+        "status": 200,
+        "equals": {
+          "replayed": true,
+          "receipt_id": "${receipt_id}"
+        }
+      }
+    },
+    {
+      "name": "cash-record.conflict-digest",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-records",
+      "headers": {
+        "idempotency-key": "corpus-cash-1"
+      },
+      "body": {
+        "account_id": 1,
+        "amount": "-99.00",
+        "currency": "CNY",
+        "occurred_at": "2023-06-12T08:00:00Z",
+        "record_type": "consumption"
+      },
+      "expect": {
+        "status": 409,
+        "error_code": "mutation_idempotency_conflict"
+      }
+    },
+    {
+      "name": "receipt.by-id",
+      "auth": "primary",
+      "path": "/api/v1/cash-mutations/receipts/${receipt_id}",
+      "expect": {
+        "status": 200,
+        "present": [
+          "request_digest",
+          "result_summary"
+        ],
+        "equals": {
+          "receipt_id": "${receipt_id}"
+        }
+      }
+    },
+    {
+      "name": "receipt.same-workspace-other-member",
+      "auth": "secondary",
+      "path": "/api/v1/cash-mutations/receipts/${receipt_id}",
+      "expect": {
+        "status": 403,
+        "error_code": "receipt_access_denied"
+      }
+    },
+    {
+      "name": "receipt.not-found",
+      "auth": "primary",
+      "path": "/api/v1/cash-mutations/receipts/00000000-0000-4000-8000-000000000000",
+      "expect": {
+        "status": 404,
+        "error_code": "receipt_not_found"
+      }
+    },
+    {
+      "name": "import.batch.create",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/batches",
+      "expect": {
+        "status": 200,
+        "present": [
+          "batch_id"
+        ],
+        "equals": {
+          "status": "created"
+        }
+      },
+      "capture": {
+        "batch_id": "batch_id"
+      }
+    },
+    {
+      "name": "import.batch.upload",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/batches/${batch_id}/files?filename=wechat.csv",
+      "body_file": "wechat.csv",
+      "expect": {
+        "status": 200,
+        "equals": {
+          "source_type": "wechat",
+          "row_count": 2,
+          "status": "uploaded"
+        },
+        "present": [
+          "expires_at",
+          "staged_key"
+        ]
+      }
+    },
+    {
+      "name": "import.batch.fetch",
+      "auth": "primary",
+      "path": "/api/v1/cash-import/batches/${batch_id}",
+      "expect": {
+        "status": 200,
+        "equals": {
+          "source_type": "wechat",
+          "row_count": 2
+        }
+      }
+    },
+    {
+      "name": "import.mapping",
+      "auth": "primary",
+      "path": "/api/v1/cash-import/batches/${batch_id}/mapping",
+      "expect": {
+        "status": 200,
+        "present": [
+          "account_id",
+          "pending",
+          "items"
+        ],
+        "equals": {
+          "row_count": 2
+        }
+      }
+    },
+    {
+      "name": "import.review.page",
+      "auth": "primary",
+      "path": "/api/v1/cash-import/batches/${batch_id}/review?limit=1",
+      "expect": {
+        "status": 200,
+        "equals": {
+          "total": 2
+        },
+        "min_items": 1
+      }
+    },
+    {
+      "name": "import.confirm",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/batches/${batch_id}/confirm",
+      "headers": {
+        "idempotency-key": "corpus-import-1"
+      },
+      "body": {
+        "account_id": 1
+      },
+      "expect": {
+        "status": 200,
+        "equals": {
+          "inserted": 2,
+          "ledger_seq": 2
+        }
+      },
+      "capture": {
+        "import_receipt": "receipt_id"
+      }
+    },
+    {
+      "name": "import.confirm.replay",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/batches/${batch_id}/confirm",
+      "headers": {
+        "idempotency-key": "corpus-import-1"
+      },
+      "body": {
+        "account_id": 1
+      },
+      "expect": {
+        "status": 200,
+        "equals": {
+          "replayed": true,
+          "receipt_id": "${import_receipt}"
+        }
+      }
+    },
+    {
+      "name": "ledger.pages.after-import",
+      "auth": "primary",
+      "path": "/api/v1/ledger/pages?section=cash_transactions&limit=1",
+      "expect": {
+        "status": 200,
+        "min_items": 1,
+        "equals": {
+          "ledger_seq": 2
+        },
+        "next_cursor": true
+      },
+      "capture": {
+        "ledger_seq": "ledger_seq"
+      }
+    },
+    {
+      "name": "ledger.pages.relations-written",
+      "auth": "primary",
+      "path": "/api/v1/ledger/pages?section=transaction_relations&limit=5",
+      "expect": {
+        "status": 200,
+        "min_items": 1
+      }
+    },
+    {
+      "name": "write-set.unknown-field",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/write-set",
+      "headers": {
+        "idempotency-key": "corpus-ws-bad-field"
+      },
+      "body": {
+        "base_ledger_seq": "2",
+        "rules_version": "1",
+        "changes": {
+          "transactions": [],
+          "unexpected": []
+        }
+      },
+      "expect": {
+        "status": 422,
+        "error_code": "write_set_field_unsupported"
+      }
+    },
+    {
+      "name": "write-set.unsupported-collection",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/write-set",
+      "headers": {
+        "idempotency-key": "corpus-ws-issues"
+      },
+      "body": {
+        "base_ledger_seq": "2",
+        "rules_version": "1",
+        "changes": {
+          "transactions": [],
+          "issues": [
+            {
+              "code": "conflict"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "status": 422,
+        "error_code": "write_set_scope_unsupported"
+      }
+    },
+    {
+      "name": "write-set.stale-base",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/write-set",
+      "headers": {
+        "idempotency-key": "corpus-ws-stale"
+      },
+      "expect": {
+        "status": 409,
+        "error_code": "write_set_base_ledger_stale"
+      },
+      "body_text": "{\"base_ledger_seq\":\"999\",\"rules_version\":\"1\",\"changes\":{\"transactions\":[]}}"
+    },
+    {
+      "name": "write-set.submit",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/write-set",
+      "headers": {
+        "idempotency-key": "corpus-ws-1"
+      },
+      "debug": true,
+      "expect": {
+        "status": 200,
+        "equals": {
+          "status": "succeeded",
+          "inserted": 1
+        }
+      },
+      "capture": {
+        "ws_receipt": "receipt_id"
+      },
+      "body_text": "{\"base_ledger_seq\":\"${ledger_seq}\",\"rules_version\":\"1\",\"changes\":{\"transactions\":[{\"target\":{\"new\":{\"ref\":\"t1\"}},\"values\":{\"account_id\":\"1\",\"state\":\"posted\",\"record_origin\":\"import\",\"cash_granularity\":\"atomic\",\"source_type\":\"wechat\",\"record_id\":\"corpus-ws-1\",\"occurred_at\":\"2023-06-20T08:00:00Z\",\"amount\":\"-9.90\",\"currency\":\"CNY\",\"counterparty\":\"测试\",\"note\":\"\",\"record_type\":\"consumption\",\"record_subtype\":\"not_applicable\"},\"components\":[]}]}}"
+    },
+    {
+      "name": "write-set.replay",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/write-set",
+      "headers": {
+        "idempotency-key": "corpus-ws-1"
+      },
+      "expect": {
+        "status": 200,
+        "equals": {
+          "replayed": true,
+          "receipt_id": "${ws_receipt}"
+        }
+      },
+      "body_text": "{\"base_ledger_seq\":\"${ledger_seq}\",\"rules_version\":\"1\",\"changes\":{\"transactions\":[{\"target\":{\"new\":{\"ref\":\"t1\"}},\"values\":{\"account_id\":\"1\",\"state\":\"posted\",\"record_origin\":\"import\",\"cash_granularity\":\"atomic\",\"source_type\":\"wechat\",\"record_id\":\"corpus-ws-1\",\"occurred_at\":\"2023-06-20T08:00:00Z\",\"amount\":\"-9.90\",\"currency\":\"CNY\",\"counterparty\":\"测试\",\"note\":\"\",\"record_type\":\"consumption\",\"record_subtype\":\"not_applicable\"},\"components\":[]}]}}"
+    },
+    {
+      "name": "deprecated-usage.readout",
+      "auth": "primary",
+      "path": "/api/v1/diagnostics/deprecated-usage",
+      "expect": {
+        "status": 200,
+        "min_items": 1
+      }
+    },
+    {
+      "name": "investment-event.create",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/investment-events",
+      "body": {
+        "account_id": 1,
+        "record_type": "trade",
+        "record_subtype": "security",
+        "occurred_at": "2023-08-01T02:00:00Z",
+        "currency": "CNY",
+        "from_ticker": "CNY",
+        "from_amount": "100",
+        "to_ticker": "600519",
+        "to_amount": "1",
+        "payload": {
+          "venue": "corpus"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "equals": {
+          "record_type": "trade",
+          "record_subtype": "security"
+        }
+      },
+      "capture": {
+        "event_id": "id"
+      }
+    },
+    {
+      "name": "investment-event.bad-type",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/investment-events",
+      "body": {
+        "account_id": 1,
+        "record_type": "dividend",
+        "occurred_at": "2023-08-01T02:00:00Z"
+      },
+      "expect": {
+        "status": 400,
+        "error_code": "investment_record_type_invalid"
+      }
+    },
+    {
+      "name": "funding-relation.revision-mismatch",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/investment-funding-relations",
+      "expect": {
+        "status": 409,
+        "error_code": "funding_revision_mismatch"
+      },
+      "body_text": "{\"cash_transaction_component_id\":1,\"investment_event_id\":${event_id},\"direction\":\"cash_to_investment\",\"expected_revision\":42}"
+    },
+    {
+      "name": "funding-relation.create",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/investment-funding-relations",
+      "debug": true,
+      "expect": {
+        "status": 200,
+        "equals": {
+          "status": "pending_review"
+        }
+      },
+      "body_text": "{\"cash_transaction_component_id\":1,\"investment_event_id\":${event_id},\"direction\":\"cash_to_investment\",\"rule_id\":\"corpus\"}"
+    },
+    {
+      "name": "portfolio.summary",
+      "auth": "primary",
+      "path": "/api/v1/portfolio/summary?from=2023-01-01T00:00:00Z&to=2023-12-31T00:00:00Z",
+      "expect": {
+        "status": 200,
+        "present": [
+          "buckets"
+        ],
+        "min_items": 1,
+        "items_path": "buckets"
+      }
+    },
+    {
+      "name": "assistant.unavailable",
+      "auth": "primary",
+      "path": "/api/v1/ledger-assistant/inference",
+      "expect": {
+        "status": 503,
+        "error_code": "assistant_unavailable"
+      }
+    },
+    {
+      "name": "members.list",
+      "auth": "primary",
+      "path": "/api/v1/auth/workspaces/${workspace_id}/members",
+      "expect": {
+        "status": 200,
+        "min_items": 1
+      }
+    },
+    {
+      "name": "relation.decision.invalid",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-relations/1/decision",
+      "body": {
+        "decision": "maybe"
+      },
+      "expect": {
+        "status": 400,
+        "error_code": "relation_decision_invalid"
+      }
+    },
+    {
+      "name": "unknown-route.falls-back",
+      "auth": "primary",
+      "path": "/api/v1/not-a-route",
+      "expect": {
+        "status": 501,
+        "error_code": "not_migrated"
+      }
+    },
+    {
+      "name": "ledger.version.before-relation-shape",
+      "auth": "primary",
+      "path": "/api/v1/ledger/version",
+      "expect": {
+        "status": 200,
+        "present": [
+          "ledger_seq"
+        ]
+      },
+      "capture": {
+        "ledger_seq": "ledger_seq"
+      }
+    },
+    {
+      "name": "write-set.relation-invalid-shape",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/write-set",
+      "headers": {
+        "idempotency-key": "corpus-ws-relation-shape-2"
+      },
+      "body": {
+        "base_ledger_seq": "${ledger_seq}",
+        "rules_version": "1",
+        "changes": {
+          "transactions": [],
+          "relations": [
+            {
+              "kind": "transfer_pair"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "status": 422,
+        "error_code": "write_set_payload_invalid"
+      }
+    }
+  ]
+}

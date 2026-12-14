@@ -1,0 +1,350 @@
+{
+ "note": "旧 Kotlin 后端（已在 rust-server-migration 中删除）声明过的 HTTP 入口，冻结后作为未移植清单的基线；来源为删除前的 HEAD 快照。",
+ "entries": [
+  {
+   "method": "DELETE",
+   "path": "/api/v1/accounts/by-id/{account_id}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/auth/members/{user_id}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/auth/workspace",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/cash-categories/{category_id}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/cash-records/{fact_id}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/accounts",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/accounts/by-id/{account_id}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/auth/invitations/{invitation_token}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/auth/members",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/auth/session",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/auth/workspace",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/cash-categories",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/cash-categories/{category_id}/deletion-impact",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/cash-ledger/options",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/cash-mutations/plans/{plan_id}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/cash-mutations/plans/{plan_id}/items",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/cash-mutations/plans/{plan_id}/items/{preview_item_id}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/cash-mutations/receipts/by-key",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/cash-mutations/receipts/by-key/{key}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/cash-mutations/receipts/{receipt_id}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/cash-mutations/receipts/{receipt_id}/$path",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/cash-records",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/cash-records/{transaction_id}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/cash-records/{transaction_id}/association-targets",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/evidence/investment-events/{event_id...}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/funding-relations/pending",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/investment-events",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/investment-portfolio",
+   "source": "PortfolioHttpRoutes.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/investment-portfolio/stream",
+   "source": "PortfolioHttpRoutes.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/ledger/snapshot",
+   "source": "LedgerReadRoutes.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/ledger/version",
+   "source": "LedgerReadRoutes.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/queries/accounts",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/queries/transactions",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "GET",
+   "path": "/openapi.json",
+   "source": "LegacyOpenApi.kt"
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/accounts/by-id/{account_id}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/cash-categories/{category_id}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/cash-records/{transaction_id}/draft",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/accounts",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/auth/invitations",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/auth/invitations/{invitation_token}/accept",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/auth/login",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/auth/logout",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/auth/register",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/auth/workspaces",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/auth/workspaces/{workspace_id}/select",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/cash-categories",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/cash-categories/{category_id}/reorder",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/cash-import/accounts/currency-requirements",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/cash-import/pdf/parse",
+   "source": "CashPdfParseRoutes.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/cash-import/xls/parse",
+   "source": "CashXlsParseRoutes.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/cash-mutations/plans",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/cash-mutations/plans/{plan_id}/commit",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/cash-mutations/resolve",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/cash-records",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/cash-records/commands",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/cashflow/transfer",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/cashflow/transfer/commands",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/funding-relations/scan",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/funding-relations/{relation_id}/",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/investment-events",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/investment-import",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/investment-portfolio/refresh",
+   "source": "PortfolioHttpRoutes.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/operations/sync",
+   "source": "SyncRoutes.kt"
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/relations/aliases",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/auth/members/{user_id}",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/auth/workspace",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/cash-projections/categories",
+   "source": "FinanceModule.kt"
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/cash-projections/{projection_id}/category",
+   "source": "FinanceModule.kt"
+  }
+ ]
+}

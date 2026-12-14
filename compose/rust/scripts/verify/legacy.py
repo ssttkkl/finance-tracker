@@ -1,0 +1,509 @@
+#!/usr/bin/env python3
+"""旧形状入口的实测：批次 1（读路径）、批次 2（写路径）、批次 3（解析与同步）。
+
+用法：legacy.py <base_url>
+"""
+
+import io
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+import zipfile
+
+BASE = sys.argv[1].rstrip("/")
+FAILURES = []
+CHECKS = 0
+TOKEN = None
+WORKSPACE = None
+
+
+def call(method, path, body=None, headers=None):
+    request = urllib.request.Request(BASE + path, data=body, method=method)
+    request.add_header("accept", "application/json")
+    if TOKEN:
+        request.add_header("authorization", "Bearer " + TOKEN)
+    for name, value in (headers or {}).items():
+        request.add_header(name, value)
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            raw = response.read()
+            try:
+                return response.status, json.loads(raw or b"null"), dict(response.headers)
+            except json.JSONDecodeError:
+                return response.status, raw.decode("utf-8", "replace"), dict(response.headers)
+    except urllib.error.HTTPError as err:
+        raw = err.read()
+        try:
+            payload = json.loads(raw or b"null")
+        except json.JSONDecodeError:
+            payload = raw.decode("utf-8", "replace")
+        return err.code, payload, dict(err.headers)
+
+
+def json_call(method, path, payload=None, headers=None):
+    body = None if payload is None else json.dumps(payload).encode()
+    merged = dict(headers or {})
+    if payload is not None:
+        merged["content-type"] = "application/json"
+    return call(method, path, body, merged)
+
+
+def check(name, actual, expected):
+    global CHECKS
+    CHECKS += 1
+    if actual != expected:
+        FAILURES.append("%s：期望 %r 实际 %r" % (name, expected, actual))
+
+
+def error_code(payload):
+    return payload.get("error", {}).get("code") if isinstance(payload, dict) else None
+
+
+def bootstrap():
+    global TOKEN, WORKSPACE
+    email = "legacy-%d@example.com" % os.getpid()
+    status, payload, _ = json_call("POST", "/api/v1/auth/register", {"email": email, "password": "password-123456"})
+    assert status == 200, payload
+    TOKEN = payload["token"]
+    status, workspace, _ = json_call("POST", "/api/v1/auth/workspaces", {"name": "Legacy"})
+    assert status == 200, workspace
+    WORKSPACE = workspace["id"]
+    json_call("POST", "/api/v1/auth/workspaces/%s/select" % WORKSPACE)
+    status, account, _ = json_call("POST", "/api/v1/accounts", {"name": "零钱"})
+    assert status == 200, account
+    return account["id"]
+
+
+def batch_one(account_id):
+    # 账户
+    status, payload, _ = call("GET", "/api/v1/accounts")
+    check("accounts 列表", status, 200)
+    check("accounts 条目", isinstance(payload.get("items"), list) and len(payload["items"]) >= 1, True)
+    check("accounts 字段", sorted(payload["items"][0].keys()), sorted(["id", "name", "type", "active", "currencies", "revision", "created_at", "updated_at"]))
+    status, payload, _ = call("GET", "/api/v1/accounts/by-id/%d" % account_id)
+    check("account 单条", (status, payload.get("id")), (200, account_id))
+    status, payload, _ = call("GET", "/api/v1/accounts/by-id/999999")
+    check("account 不存在", (status, error_code(payload)), (404, "account_not_found"))
+
+    # 流水
+    status, record, _ = json_call(
+        "POST",
+        "/api/v1/cash-records",
+        {
+            "account_id": account_id,
+            "amount": "-12.30",
+            "currency": "CNY",
+            "occurred_at": "2023-06-12T08:00:00Z",
+            "record_type": "consumption",
+            "note": "batch1",
+        },
+        {"idempotency-key": "legacy-b1-1"},
+    )
+    check("记一笔", status, 200)
+    transaction_id = record["transaction_id"]
+    globals()["transaction_id_global"] = transaction_id
+    status, payload, _ = call("GET", "/api/v1/cash-records")
+    check("流水列表", status, 200)
+    check("流水条目", any(item["id"] == transaction_id for item in payload["items"]), True)
+    status, payload, _ = call("GET", "/api/v1/cash-records/%d" % transaction_id)
+    check("流水单条", (status, payload.get("id")), (200, transaction_id))
+    check("流水含分录与组成项", (isinstance(payload.get("entries"), list), isinstance(payload.get("components"), list)), (True, True))
+    check("流水金额规范化", payload.get("amount"), "-12.3")
+    status, payload, _ = call("GET", "/api/v1/cash-records/%d/association-targets" % transaction_id)
+    check("关联候选", (status, isinstance(payload.get("items"), list)), (200, True))
+    status, payload, _ = call("GET", "/api/v1/cash-records/999999")
+    check("流水不存在", (status, error_code(payload)), (404, "cash_record_not_found"))
+
+    # 分类
+    status, payload, _ = json_call("POST", "/api/v1/cash-categories", {"name": "餐饮"})
+    check("建分类", status, 200)
+    category_id = payload["id"]
+    status, payload, _ = call("GET", "/api/v1/cash-categories")
+    check("分类列表", (status, any(item["id"] == category_id for item in payload["items"])), (200, True))
+    status, payload, _ = call("GET", "/api/v1/cash-categories/%s/deletion-impact" % category_id)
+    check("删除影响", (status, payload.get("deletable")), (200, True))
+    status, payload, _ = call("GET", "/api/v1/cash-categories/nope/deletion-impact")
+    check("删除影响不存在", (status, error_code(payload)), (404, "category_not_found"))
+
+    # 选项与快照
+    status, payload, _ = call("GET", "/api/v1/cash-ledger/options")
+    check("账本选项", (status, sorted(payload.keys())), (200, ["accounts", "categories", "currencies"]))
+    check("选项币种", payload["currencies"], ["CNY"])
+    status, payload, _ = call("GET", "/api/v1/ledger/snapshot")
+    check("整份快照", (status, payload.get("ledger_seq")), (200, 1))
+    check("快照含账户与流水", (len(payload["accounts"]), len(payload["cash_transactions"])), (1, 1))
+    status, payload, _ = call("GET", "/api/v1/queries/accounts")
+    check("queries/accounts", (status, len(payload["items"])), (200, 1))
+    status, payload, _ = call("GET", "/api/v1/queries/transactions")
+    check("queries/transactions", (status, len(payload["items"])), (200, 1))
+
+    # 投资与融资
+    status, payload, _ = call("GET", "/api/v1/investment-events")
+    check("投资事件列表", (status, payload.get("items")), (200, []))
+    status, payload, _ = call("GET", "/api/v1/investment-portfolio")
+    check("组合视图", (status, payload.get("items")), (200, []))
+    status, payload, headers = call("GET", "/api/v1/investment-portfolio/stream")
+    check("组合流", status, 200)
+    check("组合流内容类型", headers.get("content-type", "").startswith("text/event-stream"), True)
+    status, payload, _ = call("GET", "/api/v1/funding-relations/pending")
+    check("待确认融资关系", (status, payload.get("items")), (200, []))
+
+    # 收据
+    receipt_id = record["receipt_id"]
+    status, payload, _ = call("GET", "/api/v1/cash-mutations/receipts/%s" % receipt_id)
+    check("收据按 id", (status, payload.get("receipt_id")), (200, receipt_id))
+    status, payload, _ = call("GET", "/api/v1/cash-mutations/receipts/%s/row" % receipt_id)
+    check("收据子路径 row", (status, payload.get("kind")), (200, "row"))
+    status, payload, _ = call("GET", "/api/v1/cash-mutations/receipts/by-key?key=legacy-b1-1")
+    check("收据按 key（查询参数）", (status, payload.get("receipt_id")), (200, receipt_id))
+    status, payload, _ = call("GET", "/api/v1/cash-mutations/receipts/by-key/legacy-b1-1")
+    check("收据按 key（路径）", (status, payload.get("receipt_id")), (200, receipt_id))
+    status, payload, _ = call("GET", "/api/v1/cash-mutations/receipts/by-key/missing")
+    check("收据按 key 不存在", (status, error_code(payload)), (404, "receipt_not_found"))
+
+    # 计划（批次 2 之前只有 404 与编辑上下文）
+    status, payload, _ = call("GET", "/api/v1/cash-mutations/plans/missing-plan")
+    check("计划不存在", (status, error_code(payload)), (404, "mutation_plan_not_found"))
+    status, payload, _ = call("GET", "/api/v1/cash-mutations/edit-contexts/%d/plan" % transaction_id)
+    check("编辑上下文计划", (status, payload.get("kind")), (200, "edit"))
+    check("编辑计划带目标", payload["items"][0]["transaction_id"], transaction_id)
+
+    # 工作区与成员
+    status, payload, _ = call("GET", "/api/v1/auth/workspace")
+    check("当前工作区", (status, payload.get("id")), (200, WORKSPACE))
+    check("工作区成员数", payload.get("members"), 1)
+    status, payload, _ = call("GET", "/api/v1/auth/members")
+    check("成员列表", (status, len(payload["items"])), (200, 1))
+    status, payload, _ = json_call("POST", "/api/v1/auth/workspaces/%s/invitations" % WORKSPACE, {"role": "editor", "ttl_seconds": 600})
+    check("建邀请", status, 200)
+    token = payload["token"]
+    status, payload, _ = call("GET", "/api/v1/auth/invitations/%s" % token)
+    check("邀请预览", (status, payload.get("role")), (200, "editor"))
+    status, payload, _ = call("GET", "/api/v1/auth/invitations/missing")
+    check("邀请不存在", (status, error_code(payload)), (404, "invitation_not_found"))
+
+    # OpenAPI
+    status, payload, _ = call("GET", "/openapi.json")
+    check("openapi 状态", status, 200)
+    check("openapi 含账户路径", "/api/v1/accounts" in payload.get("paths", {}), True)
+    check("openapi 方法", sorted(payload["paths"]["/api/v1/accounts"].keys()), ["get", "post"])
+
+
+def batch_two():
+    # 账户：改名、删除（有流水时拒绝）
+    status, spare, _ = json_call("POST", "/api/v1/accounts", {"name": "备用"})
+    check("准备备用账户", status, 200)
+    spare_id = spare["id"]
+    status, payload, _ = json_call("PATCH", "/api/v1/accounts/by-id/%d" % spare_id, {"name": "备用-改"})
+    check("账户改名", (status, payload.get("name")), (200, "备用-改"))
+    status, payload, _ = call("DELETE", "/api/v1/accounts/by-id/%d" % spare_id)
+    check("账户删除", (status, payload.get("deleted")), (200, spare_id))
+    status, payload, _ = call("DELETE", "/api/v1/accounts/by-id/1")
+    check("在用账户拒删", (status, error_code(payload)), (409, "account_in_use"))
+
+    # 分类：排序与删除
+    status, payload, _ = json_call("POST", "/api/v1/cash-categories", {"name": "交通"})
+    check("准备分类", status, 200)
+    category_id = payload["id"]
+    status, payload, _ = json_call("POST", "/api/v1/cash-categories/%s/reorder" % category_id, {"sort_order": 7})
+    check("分类排序", (status, payload.get("sort_order")), (200, 7))
+    status, payload, _ = call("DELETE", "/api/v1/cash-categories/%s" % category_id)
+    check("分类删除", (status, payload.get("deleted")), (200, category_id))
+
+    # 草稿补丁与批量命令
+    status, record, _ = json_call(
+        "POST",
+        "/api/v1/cash-records",
+        {"account_id": 1, "amount": "-5.00", "currency": "CNY", "occurred_at": "2023-07-01T08:00:00Z", "record_type": "consumption"},
+        {"idempotency-key": "legacy-b2-draft"},
+    )
+    check("准备草稿", status, 200)
+    draft_id = record["transaction_id"]
+    status, payload, _ = json_call("PATCH", "/api/v1/cash-records/%d/draft" % draft_id, {"state": "draft", "note": "草稿"}, {"idempotency-key": "legacy-b2-patch"})
+    check("草稿补丁", (status, payload.get("result_summary", {}).get("state")), (200, "draft"))
+    status, payload, _ = call("GET", "/api/v1/cash-records/%d" % draft_id)
+    check("草稿已生效", (status, payload.get("state"), payload.get("note")), (200, "draft", "草稿"))
+    status, payload, _ = json_call(
+        "POST",
+        "/api/v1/cash-records/commands",
+        {"commands": [{"type": "patch", "transaction_id": draft_id, "state": "posted"}]},
+        {"idempotency-key": "legacy-b2-commands"},
+    )
+    check("批量命令", status, 200)
+    check("批量命令推进版本", payload.get("result_summary", {}).get("ledger_seq", 0) > 0, True)
+
+    # 流水软删
+    status, payload, _ = call("DELETE", "/api/v1/cash-records/%d" % draft_id, headers={"idempotency-key": "legacy-b2-del"})
+    check("流水软删", status, 200)
+    status, payload, _ = call("GET", "/api/v1/cash-records/%d" % draft_id)
+    check("软删后不可见", (status, error_code(payload)), (404, "cash_record_not_found"))
+
+    # 转账
+    status, target, _ = json_call("POST", "/api/v1/accounts", {"name": "储蓄"})
+    check("准备转入账户", status, 200)
+    status, payload, _ = json_call(
+        "POST",
+        "/api/v1/cashflow/transfer",
+        {"from_account_id": 1, "to_account_id": target["id"], "amount": "100.00", "currency": "CNY", "occurred_at": "2023-07-02T08:00:00Z"},
+        {"idempotency-key": "legacy-b2-transfer"},
+    )
+    check("转账", status, 200)
+    out_id = payload.get("result_summary", {}).get("transfer_out_id")
+    in_id = payload.get("result_summary", {}).get("transfer_in_id")
+    check("转账两条流水", (isinstance(out_id, int), isinstance(in_id, int)), (True, True))
+    status, out_row, _ = call("GET", "/api/v1/cash-records/%d" % out_id)
+    check("转出金额为负", (status, out_row.get("amount"), out_row.get("record_type")), (200, "-100", "transfer_out"))
+    status, payload, _ = json_call(
+        "POST",
+        "/api/v1/cashflow/transfer/commands",
+        {"commands": [{"from_account_id": target["id"], "to_account_id": 1, "amount": "10.00", "currency": "CNY", "occurred_at": "2023-07-03T08:00:00Z"}]},
+        {"idempotency-key": "legacy-b2-transfer-cmd"},
+    )
+    check("转账批量命令", status, 200)
+
+    # 计划
+    status, payload, _ = json_call(
+        "POST",
+        "/api/v1/cash-mutations/plans",
+        {"kind": "cash", "items": [{"id": "item-1", "action": "create", "amount": "-1.00"}]},
+        {"idempotency-key": "legacy-b2-plan"},
+    )
+    check("建计划", status, 200)
+    plan_id = payload.get("result_summary", {}).get("plan_id")
+    check("计划 id", isinstance(plan_id, str), True)
+    status, payload, _ = call("GET", "/api/v1/cash-mutations/plans/%s" % plan_id)
+    check("读计划", (status, payload.get("status"), payload.get("kind")), (200, "open", "cash"))
+    status, payload, _ = call("GET", "/api/v1/cash-mutations/plans/%s/items" % plan_id)
+    check("计划条目", (status, payload.get("count")), (200, 1))
+    status, payload, _ = call("GET", "/api/v1/cash-mutations/plans/%s/items/item-1" % plan_id)
+    check("计划单条", (status, payload.get("id")), (200, "item-1"))
+    status, payload, _ = json_call("POST", "/api/v1/cash-mutations/plans/%s/commit" % plan_id, {}, {"idempotency-key": "legacy-b2-commit"})
+    check("提交计划", status, 200)
+    status, payload, _ = call("GET", "/api/v1/cash-mutations/plans/%s" % plan_id)
+    check("计划已提交", (status, payload.get("status")), (200, "committed"))
+    status, payload, _ = json_call("POST", "/api/v1/cash-mutations/plans/%s/commit" % plan_id, {}, {"idempotency-key": "legacy-b2-commit-2"})
+    check("重复提交拒绝", (status, error_code(payload)), (409, "mutation_plan_already_committed"))
+
+    # 结算
+    status, payload, _ = json_call("POST", "/api/v1/cash-mutations/resolve", {"plan_id": plan_id})
+    check("结算按计划", (status, payload.get("status")), (200, "committed"))
+    status, payload, _ = json_call("POST", "/api/v1/cash-mutations/resolve", {"idempotency_key": "legacy-b2-transfer"})
+    check("结算按幂等键", (status, bool(payload.get("receipt_id"))), (200, True))
+    status, payload, _ = json_call("POST", "/api/v1/cash-mutations/resolve", {"idempotency_key": "missing"})
+    check("结算不存在", (status, error_code(payload)), (404, "receipt_not_found"))
+
+    # 别名与投影
+    status, payload, _ = json_call("POST", "/api/v1/relations/aliases", {"account_id": 1, "alias_type": "counterparty", "alias_value": "星巴克"})
+    check("账户别名新建", (status, payload.get("created")), (200, True))
+    status, payload, _ = json_call("POST", "/api/v1/relations/aliases", {"account_id": 1, "alias_type": "counterparty", "alias_value": "星巴克"})
+    check("账户别名幂等", (status, payload.get("created")), (200, False))
+    status, payload, _ = call("GET", "/api/v1/cash-records/%d" % transaction_id_global)
+    category_for_projection = payload.get("category_id")
+    status, payload, _ = json_call("PUT", "/api/v1/cash-projections/%d/category" % transaction_id_global, {"category_id": None})
+    check("投影分类单条", (status, payload.get("projection_id")), (200, transaction_id_global))
+    status, payload, _ = json_call("PUT", "/api/v1/cash-projections/categories", {"assignments": [{"projection_id": transaction_id_global, "category_id": None}]})
+    check("投影分类批量", (status, payload.get("updated")), (200, 1))
+
+    # 成员与工作区
+    status, session, _ = call("GET", "/api/v1/auth/session")
+    own_id = session["user"]["id"]
+    status, payload, _ = json_call("PUT", "/api/v1/auth/members/%s" % own_id, {"role": "admin"})
+    check("成员角色", (status, payload.get("role")), (200, "admin"))
+    status, payload, _ = call("DELETE", "/api/v1/auth/members/%s" % own_id)
+    check("移除自己拒绝", (status, error_code(payload)), (409, "workspace_self_removal"))
+    status, payload, _ = json_call("POST", "/api/v1/auth/invitations", {"role": "viewer", "ttl_seconds": 600})
+    check("旧路径邀请", (status, payload.get("role")), (200, "viewer"))
+    status, payload, _ = json_call("PUT", "/api/v1/auth/workspace", {"name": "Legacy-改"})
+    check("工作区改名", (status, payload.get("name")), (200, "Legacy-改"))
+    status, payload, _ = call("GET", "/api/v1/auth/workspace")
+    check("工作区改名生效", (status, payload.get("name")), (200, "Legacy-改"))
+    status, payload, _ = call("DELETE", "/api/v1/auth/workspace")
+    check("工作区删除", (status, payload.get("deleted")), (200, WORKSPACE))
+    status, payload, _ = call("GET", "/api/v1/auth/workspace")
+    check("删除后不可见", (status, error_code(payload)), (409, "workspace_not_selected"))
+
+
+# ---- 批次 3：解析入口、投资导入、同步与融资扫描 ----
+
+WECHAT_HEADER = [
+    "交易时间", "交易类型", "交易对方", "商品", "收/支", "金额(元)",
+    "支付方式", "当前状态", "交易单号", "商户单号", "备注",
+]
+
+
+def _column(index):
+    name = ""
+    index += 1
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        name = chr(65 + remainder) + name
+    return name
+
+
+def _row(number, cells):
+    joined = "".join(
+        '<c r="%s%d" t="inlineStr"><is><t>%s</t></is></c>' % (_column(index), number, text)
+        for index, text in cells.items()
+    )
+    return '<row r="%d">%s</row>' % (number, joined)
+
+
+def wechat_xlsx():
+    """最小微信 xlsx（inlineStr，无 styles），表头与真实导出一致。"""
+    sheet = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+        + _row(1, {0: "微信支付账单明细"})
+        + _row(2, dict(enumerate(WECHAT_HEADER)))
+        + _row(3, {
+            0: "2023-06-12 08:00:00", 1: "商户消费", 2: "星巴克", 3: "咖啡",
+            4: "支出", 5: "¥28.00", 6: "零钱", 7: "已支付", 8: "W1", 9: "M1",
+        })
+        + "</sheetData></worksheet>"
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            "</Types>")
+        archive.writestr("_rels/.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+            "</Relationships>")
+        archive.writestr("xl/workbook.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>')
+        archive.writestr("xl/_rels/workbook.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+            "</Relationships>")
+        archive.writestr("xl/worksheets/sheet1.xml", sheet)
+    return buffer.getvalue()
+
+
+WECHAT_CSV = (
+    "微信支付账单明细\n"
+    "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+    "2023-06-12 08:00:00,商户消费,星巴克,咖啡,支出,28.00,零钱,已支付,W1,M1,\n"
+    "2023-06-14 09:00:00,退款,星巴克,退款,收入,28.00,零钱,已退款,W2,M2,\n"
+).encode()
+
+
+def batch_three():
+    # 批次与暂存
+    status, payload, _ = json_call("POST", "/api/v1/cash-import/batches")
+    check("建批次", (status, payload.get("status"), payload.get("row_count")), (200, "created", 0))
+    batch_id = payload["batch_id"]
+    status, payload, _ = call("POST", "/api/v1/cash-import/batches/%s/files?filename=w.csv" % batch_id, WECHAT_CSV)
+    check("上传暂存", (status, payload.get("status"), payload.get("row_count"), payload.get("source_type")),
+          (200, "uploaded", 2, "wechat"))
+    status, payload, _ = call("GET", "/api/v1/cash-import/batches/%s" % batch_id)
+    check("读回批次", (status, payload.get("row_count"), payload.get("source_type"), payload.get("staged_rows")),
+          (200, 2, "wechat", 2))
+    check("批次有有效期", payload.get("expires_at") is not None, True)
+
+    status, payload, _ = json_call("POST", "/api/v1/cash-import/accounts/currency-requirements", {"batch_id": batch_id})
+    check("币种需求", (status, payload.get("required")), (200, ["CNY"]))
+    status, payload, _ = json_call("POST", "/api/v1/cash-import/accounts/currency-requirements", {"batch_id": "missing"})
+    check("未知批次币种", (status, error_code(payload)), (404, "import_batch_not_found"))
+
+    # 解析入口
+    status, payload, _ = call("POST", "/api/v1/cash-import/xls/parse?kind=xlsx", wechat_xlsx(),
+                              {"content-type": "application/octet-stream"})
+    row = (payload.get("rows") or [{}])[0]
+    check("xlsx 解析来源", (status, payload.get("source_type"), payload.get("row_count")), (200, "wechat", 1))
+    check("xlsx 列对位", row.get("counterparty"), "星巴克")
+    check("xlsx 金额规范化", row.get("amount"), "-28")
+    check("xlsx 发生时间", row.get("occurred_at"), "2023-06-12 08:00:00")
+    status, payload, _ = call("POST", "/api/v1/cash-import/xls/parse?kind=docx", wechat_xlsx())
+    check("xls 类型拒绝", (status, error_code(payload)), (400, "import_file_type_unsupported"))
+    status, payload, _ = call("POST", "/api/v1/cash-import/pdf/parse", b"%PDF-1.4 stub")
+    check("pdf 明确不支持", (status, error_code(payload)), (422, "import_pdf_parser_unavailable"))
+
+    # 投资导入与组合
+    status, session, _ = call("GET", "/api/v1/auth/session")
+    check("会话可用", status, 200)
+    status, accounts, _ = call("GET", "/api/v1/accounts")
+    broker = accounts["items"][0]["id"]
+    event = {
+        "account_id": broker, "record_type": "funding", "record_subtype": "external",
+        "occurred_at": "2023-06-12T08:00:00Z", "currency": "CNY", "from_amount": "-1000.00", "note": "入金",
+    }
+    status, payload, _ = json_call("POST", "/api/v1/investment-import", {"events": [event]},
+                                   {"idempotency-key": "legacy-inv-import"})
+    check("投资导入", (status, payload.get("result_summary", {}).get("inserted"), payload.get("replayed")), (200, 1, False))
+    event_id = payload["result_summary"]["event_ids"][0]
+    status, payload, _ = json_call("POST", "/api/v1/investment-import", {"events": [event]},
+                                   {"idempotency-key": "legacy-inv-import"})
+    check("投资导入重放", (status, payload.get("replayed")), (200, True))
+    status, payload, _ = json_call("POST", "/api/v1/investment-import", {"events": [{"record_type": "funding"}]},
+                                   {"idempotency-key": "legacy-inv-import"})
+    check("投资导入同键异摘要", status, 409)
+    status, payload, _ = json_call("POST", "/api/v1/investment-portfolio/refresh")
+    check("组合刷新", (status, payload.get("count", 0) >= 1, payload.get("refreshed_at") is not None), (200, True, True))
+
+    # 融资关系：现金 investment_out + 同额事件 → 扫描 → 决策 → 证据
+    status, payload, _ = json_call("POST", "/api/v1/cash-records", {
+        "account_id": broker, "amount": "-1000.00", "currency": "CNY",
+        "occurred_at": "2023-06-12T08:00:00Z", "record_type": "investment_out",
+    }, {"idempotency-key": "legacy-funding-cash"})
+    check("投资现金记录", status, 200)
+    status, payload, _ = json_call("POST", "/api/v1/funding-relations/scan", {},
+                                   {"idempotency-key": "legacy-funding-scan"})
+    check("融资扫描", (status, payload.get("result_summary", {}).get("created")), (200, 1))
+    relations = payload["result_summary"]["relations"]
+    relation_id = relations[0]["cash_transaction_component_id"]
+    status, payload, _ = call("GET", "/api/v1/funding-relations/pending")
+    check("待确认融资关系", (status, payload.get("count")), (200, 1))
+    pending_id = payload["items"][0]["id"]
+    status, payload, _ = json_call("POST", "/api/v1/funding-relations/%d/" % pending_id, {"decision": "accept"})
+    check("融资关系决策（尾斜杠）", (status, payload.get("status")), (200, "accepted"))
+    status, payload, _ = call("GET", "/api/v1/evidence/investment-events/%d" % event_id)
+    check("投资证据", (status, payload.get("event", {}).get("from_amount")), (200, "-1000"))
+    check("证据含关系", payload.get("funding_relations", [{}])[0].get("status"), "accepted")
+
+    # 运营同步：逐条应用 + 未知类型跳过 + 重放
+    sync_body = {"operations": [
+        {"type": "investment_import", "events": [{
+            "account_id": broker, "record_type": "funding", "occurred_at": "2023-07-01T00:00:00Z",
+            "currency": "CNY", "from_amount": "-500.00",
+        }]},
+        {"type": "unknown_op"},
+    ]}
+    status, payload, _ = json_call("POST", "/api/v1/operations/sync", sync_body,
+                                   {"idempotency-key": "legacy-ops-sync"})
+    summary = payload.get("result_summary", {})
+    check("运营同步应用条数", (status, summary.get("applied")), (200, 2))
+    check("运营同步未知类型跳过", summary.get("results", [{}])[1].get("skipped"), "unknown_op")
+    check("运营同步推进版本", summary.get("ledger_seq", 0) > 0, True)
+    status, payload, _ = json_call("POST", "/api/v1/operations/sync", sync_body,
+                                   {"idempotency-key": "legacy-ops-sync"})
+    check("运营同步重放", (status, payload.get("replayed")), (200, True))
+    del relation_id
+
+
+def main():
+    global transaction_id_global
+    account_id = bootstrap()
+    batch_one(account_id)
+    batch_three()
+    batch_two()
+    print("断言 %d 条，失败 %d 条" % (CHECKS, len(FAILURES)))
+    for message in FAILURES:
+        print("  ! " + message)
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

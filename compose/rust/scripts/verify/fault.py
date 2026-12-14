@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""幂等与故障门禁：重复提交、响应丢失、事务中断、TTL 过期、并发修订冲突。
+
+服务端需以 `FT_IMPORT_STAGING_TTL_SECONDS=1` 启动（批次会很快过期）。
+
+用法：fault.py <base_url>
+"""
+
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+BASE = sys.argv[1].rstrip("/")
+FAILURES = []
+CHECKS = 0
+
+WECHAT = (
+    "微信支付账单明细\n"
+    "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+    "2023-06-12 08:00:00,商户消费,星巴克,咖啡,支出,28.00,零钱,已支付,F1,M1,故障演练\n"
+    "2023-06-13 09:00:00,转账,张三,转账,收入,100.00,零钱,已收钱,F2,M2,\n"
+)
+
+
+def call(method, path, body=None, headers=None):
+    request = urllib.request.Request(BASE + path, data=body, method=method)
+    request.add_header("accept", "application/json")
+    for name, value in (headers or {}).items():
+        request.add_header(name, value)
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            return response.status, json.loads(response.read() or b"null")
+    except urllib.error.HTTPError as err:
+        raw = err.read()
+        try:
+            return err.code, json.loads(raw or b"null")
+        except json.JSONDecodeError:
+            return err.code, raw.decode("utf-8", "replace")
+
+
+def code(payload):
+    return payload.get("error", {}).get("code") if isinstance(payload, dict) else None
+
+
+def check(name, actual, expected):
+    global CHECKS
+    CHECKS += 1
+    if actual != expected:
+        FAILURES.append("%s：期望 %r 实际 %r" % (name, expected, actual))
+
+
+def main():
+    email = "fault-%d@example.com" % os.getpid()
+    status, payload = call(
+        "POST", "/api/v1/auth/register",
+        json.dumps({"email": email, "password": "password-123456"}).encode(),
+        {"content-type": "application/json"},
+    )
+    assert status == 200, payload
+    token = payload["token"]
+    auth = {"authorization": "Bearer " + token}
+    json_auth = dict(auth, **{"content-type": "application/json"})
+    status, workspace = call("POST", "/api/v1/auth/workspaces", json.dumps({"name": "Fault"}).encode(), json_auth)
+    assert status == 200, workspace
+    call("POST", "/api/v1/auth/workspaces/%s/select" % workspace["id"], None, auth)
+    status, account = call("POST", "/api/v1/accounts", json.dumps({"name": "零钱"}).encode(), json_auth)
+    assert status == 200, account
+    account_id = account["id"]
+
+    def new_batch():
+        status, batch = call("POST", "/api/v1/cash-import/batches", None, auth)
+        assert status == 200, batch
+        return batch["batch_id"]
+
+    def upload(batch_id):
+        return call(
+            "POST",
+            "/api/v1/cash-import/batches/%s/files?filename=wechat.csv" % batch_id,
+            WECHAT.encode(),
+            dict(auth, **{"content-type": "application/octet-stream"}),
+        )
+
+    # 1. 批次过期后拒绝上传
+    stale = new_batch()
+    time.sleep(2.5)
+    status, payload = upload(stale)
+    check("过期批次上传", (status, code(payload)), (410, "import_batch_expired"))
+    status, payload = call("GET", "/api/v1/cash-import/batches/%s" % stale, None, auth)
+    check("过期批次状态", payload.get("status") if isinstance(payload, dict) else None, "expired")
+
+    # 2. 上传后暂存过期 → 确认被拒
+    expiring = new_batch()
+    status, _ = upload(expiring)
+    check("暂存前上传成功", status, 200)
+    time.sleep(2.5)
+    status, payload = call(
+        "POST",
+        "/api/v1/cash-import/batches/%s/confirm" % expiring,
+        json.dumps({"account_id": account_id}).encode(),
+        dict(auth, **{"idempotency-key": "fault-expired", "content-type": "application/json"}),
+    )
+    check("暂存过期确认", (status, code(payload)), (410, "import_batch_expired"))
+
+    # 3. 并发修订冲突：核对页版本不一致
+    fresh = new_batch()
+    status, _ = upload(fresh)
+    check("新批次上传成功", status, 200)
+    status, payload = call("GET", "/api/v1/cash-import/batches/%s/review?ledger_seq=999" % fresh, None, auth)
+    check("核对页版本冲突", (status, code(payload)), (409, "ledger_version_mismatch"))
+
+    # 4. 响应丢失后的重放：同键同摘要重放，同键异摘要冲突
+    record = {"account_id": account_id, "amount": "-9.90", "currency": "CNY",
+              "occurred_at": "2023-06-20T08:00:00Z", "record_type": "consumption"}
+    status, first = call("POST", "/api/v1/cash-records", json.dumps(record).encode(),
+                         dict(auth, **{"idempotency-key": "fault-rec-1", "content-type": "application/json"}))
+    check("首次提交", status, 200)
+    status, replay = call("POST", "/api/v1/cash-records", json.dumps(record).encode(),
+                          dict(auth, **{"idempotency-key": "fault-rec-1", "content-type": "application/json"}))
+    check("同键同摘要重放", (status, replay.get("replayed") if isinstance(replay, dict) else None), (200, True))
+    check("重放收据一致", replay.get("receipt_id"), first.get("receipt_id"))
+    changed = dict(record, amount="-19.90")
+    status, payload = call("POST", "/api/v1/cash-records", json.dumps(changed).encode(),
+                           dict(auth, **{"idempotency-key": "fault-rec-1", "content-type": "application/json"}))
+    check("同键异摘要", (status, code(payload)), (409, "mutation_idempotency_conflict"))
+
+    # 5. 事务中断：写集基线过期不得留下半笔
+    status, version = call("GET", "/api/v1/ledger/version", None, auth)
+    before_seq = version["ledger_seq"]
+    body = {
+        "base_ledger_seq": str(before_seq - 1),
+        "rules_version": str(version.get("rules_version", 1)),
+        "changes": {
+            "transactions": [
+                {
+                    "target": {"new": {"ref": "t1"}},
+                    "values": {
+                        "account_id": str(account_id), "state": "posted", "record_origin": "import",
+                        "cash_granularity": "atomic", "source_type": "wechat", "record_id": "fault-ws-1",
+                        "occurred_at": "2023-06-21T08:00:00Z", "amount": "-5.00", "currency": "CNY",
+                        "counterparty": "中断", "note": "", "record_type": "consumption",
+                        "record_subtype": "not_applicable",
+                    },
+                    "components": [],
+                }
+            ]
+        },
+    }
+    status, payload = call("POST", "/api/v1/cash-import/write-set", json.dumps(body).encode(),
+                           dict(auth, **{"idempotency-key": "fault-ws-stale", "content-type": "application/json"}))
+    check("写集基线过期", (status, code(payload)), (409, "write_set_base_ledger_stale"))
+    status, after = call("GET", "/api/v1/ledger/version", None, auth)
+    check("中断后版本未推进", after["ledger_seq"], before_seq)
+    status, page = call("GET", "/api/v1/ledger/pages?section=cash_transactions&limit=200", None, auth)
+    records = [item.get("record_id") for item in (page.get("items") or [])] if isinstance(page, dict) else []
+    check("中断后无残留交易", "fault-ws-1" in records, False)
+
+    print("断言 %d 条，失败 %d 条" % (CHECKS, len(FAILURES)))
+    for message in FAILURES:
+        print("  ! " + message)
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,3 +1,6 @@
 # Official generated assets stay byte-for-byte intact; verify with provenance.json.
 compose/webApp/src/webMain/resources/ledger-storage/sqlite3.js binary
 compose/webApp/src/webMain/resources/ledger-storage/sqlite3-opfs-async-proxy.js binary
+# 门禁账单切片必须字节级保真：CSV 是 GBK + CRLF，xls/xlsx/pdf 是二进制原始格式。
+compose/rust/scripts/gate/fixtures-full/** binary
+compose/rust/scripts/gate/fixtures-real/** binary

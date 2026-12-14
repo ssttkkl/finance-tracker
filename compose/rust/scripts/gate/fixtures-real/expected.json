@@ -1,0 +1,5593 @@
+{
+  "note": "oracle 由 make-fixtures-real.py 用 Decimal 独立算出（不经过 Rust 实现）。数据取自已做身份匿名化的真实切片：交易对方/备注/金额/日期保持原值，只把同一笔交易在多份文件里不一致的对方假名按订单号对齐，因此关系配对按真实语义触发。",
+  "timezone": "Asia/Shanghai",
+  "total_rows": 759,
+  "aliases_unified": [
+    {
+      "file": "wechat-02.xlsx",
+      "order": "fixture-order-000328",
+      "from": "测试对象000175",
+      "to": "测试对象000120"
+    },
+    {
+      "file": "wechat-02.xlsx",
+      "order": "fixture-order-000330",
+      "from": "测试对象000176",
+      "to": "测试对象000122"
+    },
+    {
+      "file": "wechat-02.xlsx",
+      "order": "fixture-order-000325",
+      "from": "测试对象000177",
+      "to": "测试对象000130"
+    },
+    {
+      "file": "wechat-02.xlsx",
+      "order": "fixture-order-000324",
+      "from": "测试对象000178",
+      "to": "测试对象000140"
+    },
+    {
+      "file": "wechat-02.xlsx",
+      "order": "fixture-order-000327",
+      "from": "测试对象000175",
+      "to": "测试对象000120"
+    },
+    {
+      "file": "wechat-02.xlsx",
+      "order": "fixture-order-000326",
+      "from": "测试对象000179",
+      "to": "测试对象000144"
+    },
+    {
+      "file": "wechat-02.xlsx",
+      "order": "fixture-order-000300",
+      "from": "测试对象000180",
+      "to": "测试对象000147"
+    },
+    {
+      "file": "wechat-03.xlsx",
+      "order": "fixture-order-000328",
+      "from": "测试对象000175",
+      "to": "测试对象000120"
+    },
+    {
+      "file": "wechat-03.xlsx",
+      "order": "fixture-order-000330",
+      "from": "测试对象000176",
+      "to": "测试对象000122"
+    },
+    {
+      "file": "wechat-03.xlsx",
+      "order": "fixture-order-000325",
+      "from": "测试对象000177",
+      "to": "测试对象000130"
+    },
+    {
+      "file": "wechat-03.xlsx",
+      "order": "fixture-order-000324",
+      "from": "测试对象000178",
+      "to": "测试对象000140"
+    }
+  ],
+  "documents": [
+    {
+      "file": "alipay-01.csv",
+      "source": "alipay",
+      "rows": 75,
+      "entries": [
+        {
+          "occurred_at": "2026-05-29T13:41:54Z",
+          "amount": "0",
+          "currency": "CNY",
+          "counterparty": "测试对象000181",
+          "note": "测试说明000064"
+        },
+        {
+          "occurred_at": "2026-05-29T13:41:39Z",
+          "amount": "-5.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000181",
+          "note": "测试说明000065 缴费"
+        },
+        {
+          "occurred_at": "2026-05-29T05:16:18Z",
+          "amount": "-13",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000066"
+        },
+        {
+          "occurred_at": "2026-05-28T04:25:09Z",
+          "amount": "-26.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000183",
+          "note": "测试说明000067"
+        },
+        {
+          "occurred_at": "2026-05-27T13:16:41Z",
+          "amount": "-49.62",
+          "currency": "CNY",
+          "counterparty": "测试对象000012",
+          "note": "测试说明000068"
+        },
+        {
+          "occurred_at": "2026-05-27T07:23:12Z",
+          "amount": "-29.71",
+          "currency": "CNY",
+          "counterparty": "测试对象000184",
+          "note": "测试说明000069"
+        },
+        {
+          "occurred_at": "2026-05-27T01:06:20Z",
+          "amount": "-55.46",
+          "currency": "CNY",
+          "counterparty": "测试对象000185",
+          "note": "测试说明000070"
+        },
+        {
+          "occurred_at": "2026-05-26T04:29:18Z",
+          "amount": "-198.7",
+          "currency": "CNY",
+          "counterparty": "测试对象000082",
+          "note": "测试说明000071"
+        },
+        {
+          "occurred_at": "2026-05-25T13:00:19Z",
+          "amount": "-15.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000072"
+        },
+        {
+          "occurred_at": "2026-05-25T11:05:19Z",
+          "amount": "-16.52",
+          "currency": "CNY",
+          "counterparty": "测试对象000012",
+          "note": "测试说明000068"
+        },
+        {
+          "occurred_at": "2026-05-24T11:07:57Z",
+          "amount": "-2.95",
+          "currency": "CNY",
+          "counterparty": "测试对象000186",
+          "note": "测试说明000073"
+        },
+        {
+          "occurred_at": "2026-05-24T07:21:47Z",
+          "amount": "-21.11",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000074"
+        },
+        {
+          "occurred_at": "2026-05-24T06:46:39Z",
+          "amount": "-26.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000075"
+        },
+        {
+          "occurred_at": "2026-05-23T12:46:52Z",
+          "amount": "-136.64",
+          "currency": "CNY",
+          "counterparty": "测试对象000065",
+          "note": "测试说明000076"
+        },
+        {
+          "occurred_at": "2026-05-20T15:28:52Z",
+          "amount": "0",
+          "currency": "CNY",
+          "counterparty": "测试对象000187",
+          "note": "测试说明000064"
+        },
+        {
+          "occurred_at": "2026-05-20T15:28:37Z",
+          "amount": "-1.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000187",
+          "note": "测试说明000077 缴费"
+        },
+        {
+          "occurred_at": "2026-05-20T14:32:24Z",
+          "amount": "-17.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000188",
+          "note": "测试说明000078"
+        },
+        {
+          "occurred_at": "2026-05-20T12:23:11Z",
+          "amount": "-15.37",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000079"
+        },
+        {
+          "occurred_at": "2026-05-20T05:16:18Z",
+          "amount": "-14",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000080"
+        },
+        {
+          "occurred_at": "2026-05-19T12:52:33Z",
+          "amount": "-11.39",
+          "currency": "CNY",
+          "counterparty": "测试对象000012",
+          "note": "测试说明000068"
+        },
+        {
+          "occurred_at": "2026-05-19T10:14:21Z",
+          "amount": "51.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000189",
+          "note": "测试说明000081 退款"
+        },
+        {
+          "occurred_at": "2026-05-19T07:20:11Z",
+          "amount": "-10000",
+          "currency": "CNY",
+          "counterparty": "测试对象000190",
+          "note": "测试说明000082"
+        },
+        {
+          "occurred_at": "2026-05-19T05:14:38Z",
+          "amount": "-15",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000083"
+        },
+        {
+          "occurred_at": "2026-05-19T04:48:19Z",
+          "amount": "-49.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000191 中国",
+          "note": "测试说明000084 充值"
+        },
+        {
+          "occurred_at": "2026-05-18T11:01:13Z",
+          "amount": "-6",
+          "currency": "CNY",
+          "counterparty": "测试对象000054",
+          "note": "测试说明000085"
+        },
+        {
+          "occurred_at": "2026-05-16T11:55:04Z",
+          "amount": "-52.7",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000086"
+        },
+        {
+          "occurred_at": "2026-05-16T11:36:22Z",
+          "amount": "47.27",
+          "currency": "CNY",
+          "counterparty": "测试对象000192",
+          "note": "测试说明000087 退款"
+        },
+        {
+          "occurred_at": "2026-05-16T11:35:49Z",
+          "amount": "-47.27",
+          "currency": "CNY",
+          "counterparty": "测试对象000192",
+          "note": "测试说明000088"
+        },
+        {
+          "occurred_at": "2026-05-16T11:35:49Z",
+          "amount": "-20.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000193",
+          "note": "测试说明000089"
+        },
+        {
+          "occurred_at": "2026-05-16T11:35:49Z",
+          "amount": "-51.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000189",
+          "note": "测试说明000090"
+        },
+        {
+          "occurred_at": "2026-05-16T11:35:49Z",
+          "amount": "0",
+          "currency": "CNY",
+          "counterparty": "测试对象000185",
+          "note": "测试说明000070"
+        },
+        {
+          "occurred_at": "2026-05-16T05:09:29Z",
+          "amount": "-12.82",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000091"
+        },
+        {
+          "occurred_at": "2026-05-15T12:19:49Z",
+          "amount": "-13.78",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000092"
+        },
+        {
+          "occurred_at": "2026-05-15T02:20:30Z",
+          "amount": "-12.81",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000093"
+        },
+        {
+          "occurred_at": "2026-05-13T02:04:20Z",
+          "amount": "-1.58",
+          "currency": "CNY",
+          "counterparty": "测试对象000194",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-12T05:42:23Z",
+          "amount": "-3.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000194",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-09T11:54:22Z",
+          "amount": "-13.72",
+          "currency": "CNY",
+          "counterparty": "测试对象000012",
+          "note": "测试说明000068"
+        },
+        {
+          "occurred_at": "2026-05-09T02:28:17Z",
+          "amount": "-14.41",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000094"
+        },
+        {
+          "occurred_at": "2026-05-08T02:02:44Z",
+          "amount": "-7.45",
+          "currency": "CNY",
+          "counterparty": "测试对象000194",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-07T02:36:38Z",
+          "amount": "-30",
+          "currency": "CNY",
+          "counterparty": "测试对象000195",
+          "note": "测试说明000095 缴费"
+        },
+        {
+          "occurred_at": "2026-05-07T02:02:14Z",
+          "amount": "-9.53",
+          "currency": "CNY",
+          "counterparty": "测试对象000194",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-06T09:24:57Z",
+          "amount": "-46.7",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000096"
+        },
+        {
+          "occurred_at": "2026-05-06T08:19:42Z",
+          "amount": "-22",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000097"
+        },
+        {
+          "occurred_at": "2026-05-06T06:45:18Z",
+          "amount": "-13.44",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000098"
+        },
+        {
+          "occurred_at": "2026-05-06T05:34:00Z",
+          "amount": "-8.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000099"
+        },
+        {
+          "occurred_at": "2026-05-05T16:36:11Z",
+          "amount": "-14.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000100"
+        },
+        {
+          "occurred_at": "2026-05-05T14:32:34Z",
+          "amount": "-14.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000101"
+        },
+        {
+          "occurred_at": "2026-05-05T10:48:53Z",
+          "amount": "-10",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000102"
+        },
+        {
+          "occurred_at": "2026-05-05T05:59:55Z",
+          "amount": "-30.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000103"
+        },
+        {
+          "occurred_at": "2026-05-05T04:22:37Z",
+          "amount": "-13.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000104"
+        },
+        {
+          "occurred_at": "2026-05-05T03:10:02Z",
+          "amount": "-11.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000105"
+        },
+        {
+          "occurred_at": "2026-05-04T12:54:27Z",
+          "amount": "-16.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000106"
+        },
+        {
+          "occurred_at": "2026-05-04T12:29:30Z",
+          "amount": "0",
+          "currency": "CNY",
+          "counterparty": "测试对象000196",
+          "note": "测试说明000107 解冻"
+        },
+        {
+          "occurred_at": "2026-05-04T10:24:40Z",
+          "amount": "-32.2",
+          "currency": "CNY",
+          "counterparty": "测试对象000196",
+          "note": "测试说明000108"
+        },
+        {
+          "occurred_at": "2026-05-04T10:24:32Z",
+          "amount": "0",
+          "currency": "CNY",
+          "counterparty": "测试对象000197",
+          "note": "测试说明000109"
+        },
+        {
+          "occurred_at": "2026-05-04T06:48:25Z",
+          "amount": "-21.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000110"
+        },
+        {
+          "occurred_at": "2026-05-04T05:56:07Z",
+          "amount": "-18.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000111"
+        },
+        {
+          "occurred_at": "2026-05-04T05:55:23Z",
+          "amount": "-19.84",
+          "currency": "CNY",
+          "counterparty": "测试对象000198",
+          "note": "测试说明000112"
+        },
+        {
+          "occurred_at": "2026-05-03T13:44:42Z",
+          "amount": "-11.81",
+          "currency": "CNY",
+          "counterparty": "测试对象000012",
+          "note": "测试说明000068"
+        },
+        {
+          "occurred_at": "2026-05-03T08:38:35Z",
+          "amount": "-22.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000113"
+        },
+        {
+          "occurred_at": "2026-05-03T07:06:05Z",
+          "amount": "1.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000196",
+          "note": "测试说明000114 退款"
+        },
+        {
+          "occurred_at": "2026-05-03T07:04:23Z",
+          "amount": "12",
+          "currency": "CNY",
+          "counterparty": "测试对象000196",
+          "note": "测试说明000114 退款"
+        },
+        {
+          "occurred_at": "2026-05-03T07:04:18Z",
+          "amount": "0",
+          "currency": "CNY",
+          "counterparty": "测试对象000196",
+          "note": "测试说明000107 解冻"
+        },
+        {
+          "occurred_at": "2026-05-03T07:01:16Z",
+          "amount": "-13.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000196",
+          "note": "测试说明000108"
+        },
+        {
+          "occurred_at": "2026-05-03T07:01:10Z",
+          "amount": "0",
+          "currency": "CNY",
+          "counterparty": "测试对象000197",
+          "note": "测试说明000109"
+        },
+        {
+          "occurred_at": "2026-05-03T06:57:43Z",
+          "amount": "-3",
+          "currency": "CNY",
+          "counterparty": "测试对象000199",
+          "note": "测试说明000115"
+        },
+        {
+          "occurred_at": "2026-05-03T04:41:00Z",
+          "amount": "-14.56",
+          "currency": "CNY",
+          "counterparty": "测试对象000012",
+          "note": "测试说明000068"
+        },
+        {
+          "occurred_at": "2026-05-02T10:55:51Z",
+          "amount": "-17.4",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000116"
+        },
+        {
+          "occurred_at": "2026-05-01T22:56:06Z",
+          "amount": "-7.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000200",
+          "note": "测试说明000117"
+        },
+        {
+          "occurred_at": "2026-05-01T15:38:26Z",
+          "amount": "-15.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000188",
+          "note": "测试说明000118"
+        },
+        {
+          "occurred_at": "2026-05-01T14:50:09Z",
+          "amount": "-23.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000119"
+        },
+        {
+          "occurred_at": "2026-05-01T13:28:31Z",
+          "amount": "-21.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000120"
+        },
+        {
+          "occurred_at": "2026-05-01T10:50:30Z",
+          "amount": "-18",
+          "currency": "CNY",
+          "counterparty": "测试对象000201",
+          "note": "测试说明000121"
+        },
+        {
+          "occurred_at": "2026-05-01T05:37:56Z",
+          "amount": "-54",
+          "currency": "CNY",
+          "counterparty": "测试对象000202",
+          "note": "测试说明000122"
+        },
+        {
+          "occurred_at": "2026-05-01T01:41:03Z",
+          "amount": "-13",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000123"
+        }
+      ]
+    },
+    {
+      "file": "alipay-02.csv",
+      "source": "alipay",
+      "rows": 39,
+      "entries": [
+        {
+          "occurred_at": "2026-05-29T13:41:54Z",
+          "amount": "0",
+          "currency": "CNY",
+          "counterparty": "测试对象000181",
+          "note": "测试说明000064"
+        },
+        {
+          "occurred_at": "2026-05-29T13:41:39Z",
+          "amount": "-5.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000181",
+          "note": "测试说明000065 缴费"
+        },
+        {
+          "occurred_at": "2026-05-29T05:16:18Z",
+          "amount": "-13",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000066"
+        },
+        {
+          "occurred_at": "2026-05-28T04:25:09Z",
+          "amount": "-26.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000183",
+          "note": "测试说明000067"
+        },
+        {
+          "occurred_at": "2026-05-27T13:16:41Z",
+          "amount": "-49.62",
+          "currency": "CNY",
+          "counterparty": "测试对象000012",
+          "note": "测试说明000068"
+        },
+        {
+          "occurred_at": "2026-05-27T07:23:12Z",
+          "amount": "-29.71",
+          "currency": "CNY",
+          "counterparty": "测试对象000184",
+          "note": "测试说明000069"
+        },
+        {
+          "occurred_at": "2026-05-27T01:06:20Z",
+          "amount": "-55.46",
+          "currency": "CNY",
+          "counterparty": "测试对象000185",
+          "note": "测试说明000070"
+        },
+        {
+          "occurred_at": "2026-05-26T04:29:18Z",
+          "amount": "-198.7",
+          "currency": "CNY",
+          "counterparty": "测试对象000082",
+          "note": "测试说明000071"
+        },
+        {
+          "occurred_at": "2026-05-25T13:00:19Z",
+          "amount": "-15.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000072"
+        },
+        {
+          "occurred_at": "2026-05-25T11:05:19Z",
+          "amount": "-16.52",
+          "currency": "CNY",
+          "counterparty": "测试对象000012",
+          "note": "测试说明000068"
+        },
+        {
+          "occurred_at": "2026-05-24T11:07:57Z",
+          "amount": "-2.95",
+          "currency": "CNY",
+          "counterparty": "测试对象000186",
+          "note": "测试说明000073"
+        },
+        {
+          "occurred_at": "2026-05-24T07:21:47Z",
+          "amount": "-21.11",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000074"
+        },
+        {
+          "occurred_at": "2026-05-24T06:46:39Z",
+          "amount": "-26.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000075"
+        },
+        {
+          "occurred_at": "2026-05-23T12:46:52Z",
+          "amount": "-136.64",
+          "currency": "CNY",
+          "counterparty": "测试对象000065",
+          "note": "测试说明000076"
+        },
+        {
+          "occurred_at": "2026-05-20T15:28:52Z",
+          "amount": "0",
+          "currency": "CNY",
+          "counterparty": "测试对象000187",
+          "note": "测试说明000064"
+        },
+        {
+          "occurred_at": "2026-05-20T15:28:37Z",
+          "amount": "-1.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000187",
+          "note": "测试说明000077 缴费"
+        },
+        {
+          "occurred_at": "2026-05-20T14:32:24Z",
+          "amount": "-17.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000188",
+          "note": "测试说明000078"
+        },
+        {
+          "occurred_at": "2026-05-20T12:23:11Z",
+          "amount": "-15.37",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000079"
+        },
+        {
+          "occurred_at": "2026-05-20T05:16:18Z",
+          "amount": "-14",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000080"
+        },
+        {
+          "occurred_at": "2026-05-19T12:52:33Z",
+          "amount": "-11.39",
+          "currency": "CNY",
+          "counterparty": "测试对象000012",
+          "note": "测试说明000068"
+        },
+        {
+          "occurred_at": "2026-05-19T10:14:21Z",
+          "amount": "51.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000189",
+          "note": "测试说明000081 退款"
+        },
+        {
+          "occurred_at": "2026-05-19T07:20:11Z",
+          "amount": "-10000",
+          "currency": "CNY",
+          "counterparty": "测试对象000190",
+          "note": "测试说明000082"
+        },
+        {
+          "occurred_at": "2026-05-19T05:14:38Z",
+          "amount": "-15",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000083"
+        },
+        {
+          "occurred_at": "2026-05-19T04:48:19Z",
+          "amount": "-49.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000191 中国",
+          "note": "测试说明000084 充值"
+        },
+        {
+          "occurred_at": "2026-05-18T11:01:13Z",
+          "amount": "-6",
+          "currency": "CNY",
+          "counterparty": "测试对象000054",
+          "note": "测试说明000085"
+        },
+        {
+          "occurred_at": "2026-05-16T11:55:04Z",
+          "amount": "-52.7",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000086"
+        },
+        {
+          "occurred_at": "2026-05-16T11:36:22Z",
+          "amount": "47.27",
+          "currency": "CNY",
+          "counterparty": "测试对象000192",
+          "note": "测试说明000087 退款"
+        },
+        {
+          "occurred_at": "2026-05-16T11:35:49Z",
+          "amount": "-47.27",
+          "currency": "CNY",
+          "counterparty": "测试对象000192",
+          "note": "测试说明000088"
+        },
+        {
+          "occurred_at": "2026-05-16T11:35:49Z",
+          "amount": "-20.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000193",
+          "note": "测试说明000089"
+        },
+        {
+          "occurred_at": "2026-05-16T11:35:49Z",
+          "amount": "-51.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000189",
+          "note": "测试说明000090"
+        },
+        {
+          "occurred_at": "2026-05-16T11:35:49Z",
+          "amount": "0",
+          "currency": "CNY",
+          "counterparty": "测试对象000185",
+          "note": "测试说明000070"
+        },
+        {
+          "occurred_at": "2026-05-16T05:09:29Z",
+          "amount": "-12.82",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000091"
+        },
+        {
+          "occurred_at": "2026-05-15T12:19:49Z",
+          "amount": "-13.78",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000092"
+        },
+        {
+          "occurred_at": "2026-05-15T02:20:30Z",
+          "amount": "-12.81",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000093"
+        },
+        {
+          "occurred_at": "2026-05-13T02:04:20Z",
+          "amount": "-1.58",
+          "currency": "CNY",
+          "counterparty": "测试对象000194",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-12T05:42:23Z",
+          "amount": "-3.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000194",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-09T11:54:22Z",
+          "amount": "-13.72",
+          "currency": "CNY",
+          "counterparty": "测试对象000012",
+          "note": "测试说明000068"
+        },
+        {
+          "occurred_at": "2026-05-09T02:28:17Z",
+          "amount": "-14.41",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000094"
+        },
+        {
+          "occurred_at": "2026-05-08T02:02:44Z",
+          "amount": "-7.45",
+          "currency": "CNY",
+          "counterparty": "测试对象000194",
+          "note": "测试说明000006"
+        }
+      ]
+    },
+    {
+      "file": "alipay-03.csv",
+      "source": "alipay",
+      "rows": 36,
+      "entries": [
+        {
+          "occurred_at": "2026-05-29T13:41:54Z",
+          "amount": "0",
+          "currency": "CNY",
+          "counterparty": "测试对象000181",
+          "note": "测试说明000064"
+        },
+        {
+          "occurred_at": "2026-05-29T13:41:39Z",
+          "amount": "-5.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000181",
+          "note": "测试说明000065 缴费"
+        },
+        {
+          "occurred_at": "2026-05-29T05:16:18Z",
+          "amount": "-13",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000066"
+        },
+        {
+          "occurred_at": "2026-05-28T04:25:09Z",
+          "amount": "-26.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000183",
+          "note": "测试说明000067"
+        },
+        {
+          "occurred_at": "2026-05-27T13:16:41Z",
+          "amount": "-49.62",
+          "currency": "CNY",
+          "counterparty": "测试对象000012",
+          "note": "测试说明000068"
+        },
+        {
+          "occurred_at": "2026-05-27T07:23:12Z",
+          "amount": "-29.71",
+          "currency": "CNY",
+          "counterparty": "测试对象000184",
+          "note": "测试说明000069"
+        },
+        {
+          "occurred_at": "2026-05-27T01:06:20Z",
+          "amount": "-55.46",
+          "currency": "CNY",
+          "counterparty": "测试对象000185",
+          "note": "测试说明000070"
+        },
+        {
+          "occurred_at": "2026-05-26T04:29:18Z",
+          "amount": "-198.7",
+          "currency": "CNY",
+          "counterparty": "测试对象000082",
+          "note": "测试说明000071"
+        },
+        {
+          "occurred_at": "2026-05-25T13:00:19Z",
+          "amount": "-15.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000072"
+        },
+        {
+          "occurred_at": "2026-05-25T11:05:19Z",
+          "amount": "-16.52",
+          "currency": "CNY",
+          "counterparty": "测试对象000012",
+          "note": "测试说明000068"
+        },
+        {
+          "occurred_at": "2026-05-24T11:07:57Z",
+          "amount": "-2.95",
+          "currency": "CNY",
+          "counterparty": "测试对象000186",
+          "note": "测试说明000073"
+        },
+        {
+          "occurred_at": "2026-05-24T07:21:47Z",
+          "amount": "-21.11",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000074"
+        },
+        {
+          "occurred_at": "2026-05-24T06:46:39Z",
+          "amount": "-26.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000075"
+        },
+        {
+          "occurred_at": "2026-05-23T12:46:52Z",
+          "amount": "-136.64",
+          "currency": "CNY",
+          "counterparty": "测试对象000065",
+          "note": "测试说明000076"
+        },
+        {
+          "occurred_at": "2026-05-20T15:28:52Z",
+          "amount": "0",
+          "currency": "CNY",
+          "counterparty": "测试对象000187",
+          "note": "测试说明000064"
+        },
+        {
+          "occurred_at": "2026-05-20T15:28:37Z",
+          "amount": "-1.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000187",
+          "note": "测试说明000077 缴费"
+        },
+        {
+          "occurred_at": "2026-05-20T14:32:24Z",
+          "amount": "-17.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000188",
+          "note": "测试说明000078"
+        },
+        {
+          "occurred_at": "2026-05-20T12:23:11Z",
+          "amount": "-15.37",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000079"
+        },
+        {
+          "occurred_at": "2026-05-20T05:16:18Z",
+          "amount": "-14",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000080"
+        },
+        {
+          "occurred_at": "2026-05-19T12:52:33Z",
+          "amount": "-11.39",
+          "currency": "CNY",
+          "counterparty": "测试对象000012",
+          "note": "测试说明000068"
+        },
+        {
+          "occurred_at": "2026-05-19T10:14:21Z",
+          "amount": "51.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000189",
+          "note": "测试说明000081 退款"
+        },
+        {
+          "occurred_at": "2026-05-19T07:20:11Z",
+          "amount": "-10000",
+          "currency": "CNY",
+          "counterparty": "测试对象000190",
+          "note": "测试说明000082"
+        },
+        {
+          "occurred_at": "2026-05-19T05:14:38Z",
+          "amount": "-15",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000083"
+        },
+        {
+          "occurred_at": "2026-05-19T04:48:19Z",
+          "amount": "-49.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000191 中国",
+          "note": "测试说明000084 充值"
+        },
+        {
+          "occurred_at": "2026-05-18T11:01:13Z",
+          "amount": "-6",
+          "currency": "CNY",
+          "counterparty": "测试对象000054",
+          "note": "测试说明000085"
+        },
+        {
+          "occurred_at": "2026-05-16T11:55:04Z",
+          "amount": "-52.7",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000086"
+        },
+        {
+          "occurred_at": "2026-05-16T11:36:22Z",
+          "amount": "47.27",
+          "currency": "CNY",
+          "counterparty": "测试对象000192",
+          "note": "测试说明000087 退款"
+        },
+        {
+          "occurred_at": "2026-05-16T11:35:49Z",
+          "amount": "-47.27",
+          "currency": "CNY",
+          "counterparty": "测试对象000192",
+          "note": "测试说明000088"
+        },
+        {
+          "occurred_at": "2026-05-16T11:35:49Z",
+          "amount": "-20.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000193",
+          "note": "测试说明000089"
+        },
+        {
+          "occurred_at": "2026-05-16T11:35:49Z",
+          "amount": "-51.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000189",
+          "note": "测试说明000090"
+        },
+        {
+          "occurred_at": "2026-05-16T11:35:49Z",
+          "amount": "0",
+          "currency": "CNY",
+          "counterparty": "测试对象000185",
+          "note": "测试说明000070"
+        },
+        {
+          "occurred_at": "2026-05-16T05:09:29Z",
+          "amount": "-12.82",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000091"
+        },
+        {
+          "occurred_at": "2026-05-15T12:19:49Z",
+          "amount": "-13.78",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000092"
+        },
+        {
+          "occurred_at": "2026-05-15T02:20:30Z",
+          "amount": "-12.81",
+          "currency": "CNY",
+          "counterparty": "测试对象000182",
+          "note": "测试说明000093"
+        },
+        {
+          "occurred_at": "2026-05-13T02:04:20Z",
+          "amount": "-1.58",
+          "currency": "CNY",
+          "counterparty": "测试对象000194",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-12T05:42:23Z",
+          "amount": "-3.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000194",
+          "note": "测试说明000006"
+        }
+      ]
+    },
+    {
+      "file": "wechat-01.xlsx",
+      "source": "wechat",
+      "rows": 102,
+      "entries": [
+        {
+          "occurred_at": "2026-05-29T13:37:48Z",
+          "amount": "128.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000120",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-29T12:43:02Z",
+          "amount": "128.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000121",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-29T12:22:44Z",
+          "amount": "128.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000122",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-29T11:30:53Z",
+          "amount": "-226",
+          "currency": "CNY",
+          "counterparty": "测试对象000092",
+          "note": "测试说明000004"
+        },
+        {
+          "occurred_at": "2026-05-29T05:18:03Z",
+          "amount": "-300",
+          "currency": "CNY",
+          "counterparty": "测试对象000123",
+          "note": "测试说明000005"
+        },
+        {
+          "occurred_at": "2026-05-29T04:19:07Z",
+          "amount": "-6.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000124",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-29T04:17:48Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-29T01:38:48Z",
+          "amount": "-29",
+          "currency": "CNY",
+          "counterparty": "测试对象000089",
+          "note": "测试说明000008"
+        },
+        {
+          "occurred_at": "2026-05-28T01:44:28Z",
+          "amount": "-12.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000125",
+          "note": "测试说明000009"
+        },
+        {
+          "occurred_at": "2026-05-27T11:32:02Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-27T11:09:30Z",
+          "amount": "-27.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000125",
+          "note": "测试说明000009"
+        },
+        {
+          "occurred_at": "2026-05-27T10:28:55Z",
+          "amount": "-6.16",
+          "currency": "CNY",
+          "counterparty": "测试对象000124",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-27T10:27:24Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-27T05:33:54Z",
+          "amount": "-37.76",
+          "currency": "CNY",
+          "counterparty": "测试对象000089",
+          "note": "测试说明000011"
+        },
+        {
+          "occurred_at": "2026-05-26T10:20:53Z",
+          "amount": "-23.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000126",
+          "note": "测试说明000013 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-26T05:50:16Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-26T04:29:00Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-26T01:30:22Z",
+          "amount": "-30.05",
+          "currency": "CNY",
+          "counterparty": "测试对象000125",
+          "note": "测试说明000009"
+        },
+        {
+          "occurred_at": "2026-05-25T12:37:16Z",
+          "amount": "-86",
+          "currency": "CNY",
+          "counterparty": "测试对象000080",
+          "note": "测试说明000015"
+        },
+        {
+          "occurred_at": "2026-05-24T12:46:20Z",
+          "amount": "-6",
+          "currency": "CNY",
+          "counterparty": "测试对象000127",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-24T11:46:25Z",
+          "amount": "-50",
+          "currency": "CNY",
+          "counterparty": "测试对象000128",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-24T11:44:54Z",
+          "amount": "-204",
+          "currency": "CNY",
+          "counterparty": "测试对象000129",
+          "note": "测试说明000017"
+        },
+        {
+          "occurred_at": "2026-05-23T10:10:54Z",
+          "amount": "-8",
+          "currency": "CNY",
+          "counterparty": "测试对象000129",
+          "note": "测试说明000018"
+        },
+        {
+          "occurred_at": "2026-05-23T10:09:05Z",
+          "amount": "-254",
+          "currency": "CNY",
+          "counterparty": "测试对象000129",
+          "note": "测试说明000017"
+        },
+        {
+          "occurred_at": "2026-05-23T05:36:53Z",
+          "amount": "-56",
+          "currency": "CNY",
+          "counterparty": "测试对象000130",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-22T02:01:40Z",
+          "amount": "-5",
+          "currency": "CNY",
+          "counterparty": "测试对象000131",
+          "note": "测试说明000019"
+        },
+        {
+          "occurred_at": "2026-05-22T02:01:29Z",
+          "amount": "-4.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000132",
+          "note": "测试说明000020"
+        },
+        {
+          "occurred_at": "2026-05-21T04:18:30Z",
+          "amount": "-3.65",
+          "currency": "CNY",
+          "counterparty": "测试对象000124",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-21T01:59:05Z",
+          "amount": "-29",
+          "currency": "CNY",
+          "counterparty": "测试对象000089",
+          "note": "测试说明000021"
+        },
+        {
+          "occurred_at": "2026-05-20T10:14:18Z",
+          "amount": "-23.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000133",
+          "note": "测试说明000022 消费"
+        },
+        {
+          "occurred_at": "2026-05-20T04:12:21Z",
+          "amount": "-23.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000028",
+          "note": "测试说明000023 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-19T04:50:21Z",
+          "amount": "-24.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000089",
+          "note": "测试说明000024"
+        },
+        {
+          "occurred_at": "2026-05-19T04:04:59Z",
+          "amount": "-20",
+          "currency": "CNY",
+          "counterparty": "测试对象000028",
+          "note": "测试说明000023 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-19T02:18:56Z",
+          "amount": "-4.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000132",
+          "note": "测试说明000020"
+        },
+        {
+          "occurred_at": "2026-05-18T06:14:47Z",
+          "amount": "-5",
+          "currency": "CNY",
+          "counterparty": "测试对象000131",
+          "note": "测试说明000019"
+        },
+        {
+          "occurred_at": "2026-05-17T05:33:07Z",
+          "amount": "50",
+          "currency": "CNY",
+          "counterparty": "测试对象000134",
+          "note": "测试说明000025 微信转账 微信 转账"
+        },
+        {
+          "occurred_at": "2026-05-16T10:03:01Z",
+          "amount": "65",
+          "currency": "CNY",
+          "counterparty": "测试对象000134",
+          "note": "测试说明000025 微信转账 微信 转账"
+        },
+        {
+          "occurred_at": "2026-05-16T09:04:48Z",
+          "amount": "-43.95",
+          "currency": "CNY",
+          "counterparty": "测试对象000135",
+          "note": "测试说明000026"
+        },
+        {
+          "occurred_at": "2026-05-16T08:06:11Z",
+          "amount": "-34.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000136",
+          "note": "测试说明000027"
+        },
+        {
+          "occurred_at": "2026-05-15T11:48:15Z",
+          "amount": "-1.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000047",
+          "note": "测试说明000028"
+        },
+        {
+          "occurred_at": "2026-05-15T04:12:25Z",
+          "amount": "-33.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000126",
+          "note": "测试说明000013 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-15T03:25:25Z",
+          "amount": "700",
+          "currency": "CNY",
+          "counterparty": "测试对象000134",
+          "note": "测试说明000025 微信转账 微信 转账"
+        },
+        {
+          "occurred_at": "2026-05-14T10:18:53Z",
+          "amount": "10.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000137",
+          "note": "测试说明000029"
+        },
+        {
+          "occurred_at": "2026-05-14T10:10:32Z",
+          "amount": "-47.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000138",
+          "note": "测试说明000030"
+        },
+        {
+          "occurred_at": "2026-05-14T04:27:49Z",
+          "amount": "-13.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000139",
+          "note": "测试说明000031"
+        },
+        {
+          "occurred_at": "2026-05-13T10:55:51Z",
+          "amount": "-31",
+          "currency": "CNY",
+          "counterparty": "测试对象000140",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-13T10:11:18Z",
+          "amount": "-31",
+          "currency": "CNY",
+          "counterparty": "测试对象000141",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-13T10:10:55Z",
+          "amount": "-13.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000142",
+          "note": "测试说明000032"
+        },
+        {
+          "occurred_at": "2026-05-13T04:09:14Z",
+          "amount": "-32",
+          "currency": "CNY",
+          "counterparty": "测试对象000125",
+          "note": "测试说明000009"
+        },
+        {
+          "occurred_at": "2026-05-12T10:11:22Z",
+          "amount": "-26",
+          "currency": "CNY",
+          "counterparty": "测试对象000028",
+          "note": "测试说明000033 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-12T02:14:52Z",
+          "amount": "-19.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000139",
+          "note": "测试说明000031"
+        },
+        {
+          "occurred_at": "2026-05-11T11:53:42Z",
+          "amount": "-1.42",
+          "currency": "CNY",
+          "counterparty": "测试对象000143",
+          "note": "测试说明000034"
+        },
+        {
+          "occurred_at": "2026-05-11T10:01:28Z",
+          "amount": "-31",
+          "currency": "CNY",
+          "counterparty": "测试对象000028",
+          "note": "测试说明000035 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-11T03:29:27Z",
+          "amount": "-5",
+          "currency": "CNY",
+          "counterparty": "测试对象000131",
+          "note": "测试说明000019"
+        },
+        {
+          "occurred_at": "2026-05-11T03:29:11Z",
+          "amount": "-4.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000132",
+          "note": "测试说明000020"
+        },
+        {
+          "occurred_at": "2026-05-10T11:05:48Z",
+          "amount": "196.67",
+          "currency": "CNY",
+          "counterparty": "测试对象000120",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-10T11:04:24Z",
+          "amount": "196.67",
+          "currency": "CNY",
+          "counterparty": "测试对象000144",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-10T10:58:09Z",
+          "amount": "-590",
+          "currency": "CNY",
+          "counterparty": "测试对象000145",
+          "note": "测试说明000036"
+        },
+        {
+          "occurred_at": "2026-05-10T07:38:54Z",
+          "amount": "-11",
+          "currency": "CNY",
+          "counterparty": "测试对象000124",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-10T07:21:45Z",
+          "amount": "-16",
+          "currency": "CNY",
+          "counterparty": "测试对象000146",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-10T03:28:21Z",
+          "amount": "-520",
+          "currency": "CNY",
+          "counterparty": "测试对象000147",
+          "note": "测试说明000025 微信转账 微信 转账"
+        },
+        {
+          "occurred_at": "2026-05-09T12:02:31Z",
+          "amount": "-28",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000037 微信"
+        },
+        {
+          "occurred_at": "2026-05-09T12:01:28Z",
+          "amount": "-144",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000038 微信"
+        },
+        {
+          "occurred_at": "2026-05-09T05:14:53Z",
+          "amount": "-13.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000148",
+          "note": "测试说明000039"
+        },
+        {
+          "occurred_at": "2026-05-09T03:51:51Z",
+          "amount": "-20",
+          "currency": "CNY",
+          "counterparty": "测试对象000028",
+          "note": "测试说明000023 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-08T14:22:33Z",
+          "amount": "-19",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000040"
+        },
+        {
+          "occurred_at": "2026-05-08T05:11:29Z",
+          "amount": "-13.92",
+          "currency": "CNY",
+          "counterparty": "测试对象000148",
+          "note": "测试说明000039"
+        },
+        {
+          "occurred_at": "2026-05-07T10:15:09Z",
+          "amount": "-27",
+          "currency": "CNY",
+          "counterparty": "测试对象000028",
+          "note": "测试说明000023 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-07T05:14:55Z",
+          "amount": "-32",
+          "currency": "CNY",
+          "counterparty": "测试对象000149",
+          "note": "测试说明000041"
+        },
+        {
+          "occurred_at": "2026-05-07T05:08:18Z",
+          "amount": "-9.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000125",
+          "note": "测试说明000009"
+        },
+        {
+          "occurred_at": "2026-05-06T15:51:24Z",
+          "amount": "-103",
+          "currency": "CNY",
+          "counterparty": "测试对象000150",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-06T10:23:04Z",
+          "amount": "-90",
+          "currency": "CNY",
+          "counterparty": "测试对象000151",
+          "note": "测试说明000042"
+        },
+        {
+          "occurred_at": "2026-05-06T08:20:59Z",
+          "amount": "-13.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000152",
+          "note": "测试说明000043"
+        },
+        {
+          "occurred_at": "2026-05-06T06:10:25Z",
+          "amount": "-45",
+          "currency": "CNY",
+          "counterparty": "测试对象000153",
+          "note": "测试说明000044 消费"
+        },
+        {
+          "occurred_at": "2026-05-05T16:08:59Z",
+          "amount": "-80",
+          "currency": "CNY",
+          "counterparty": "测试对象000154",
+          "note": "测试说明000045"
+        },
+        {
+          "occurred_at": "2026-05-05T11:44:01Z",
+          "amount": "-13",
+          "currency": "CNY",
+          "counterparty": "测试对象000155",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-05T11:41:31Z",
+          "amount": "-38",
+          "currency": "CNY",
+          "counterparty": "测试对象000156",
+          "note": "测试说明000046 商品"
+        },
+        {
+          "occurred_at": "2026-05-05T11:38:07Z",
+          "amount": "-12.7",
+          "currency": "CNY",
+          "counterparty": "测试对象000157",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-05T11:20:11Z",
+          "amount": "-14",
+          "currency": "CNY",
+          "counterparty": "测试对象000158",
+          "note": "测试说明000047"
+        },
+        {
+          "occurred_at": "2026-05-05T10:57:50Z",
+          "amount": "-12",
+          "currency": "CNY",
+          "counterparty": "测试对象000159",
+          "note": "测试说明000048"
+        },
+        {
+          "occurred_at": "2026-05-05T10:50:55Z",
+          "amount": "-10",
+          "currency": "CNY",
+          "counterparty": "测试对象000160",
+          "note": "测试说明000049"
+        },
+        {
+          "occurred_at": "2026-05-05T04:28:55Z",
+          "amount": "-15",
+          "currency": "CNY",
+          "counterparty": "测试对象000161",
+          "note": "测试说明000050"
+        },
+        {
+          "occurred_at": "2026-05-05T04:00:17Z",
+          "amount": "-152.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000020",
+          "note": "测试说明000051 消费"
+        },
+        {
+          "occurred_at": "2026-05-04T14:45:36Z",
+          "amount": "-136",
+          "currency": "CNY",
+          "counterparty": "测试对象000018",
+          "note": "测试说明000052 微信"
+        },
+        {
+          "occurred_at": "2026-05-04T14:00:45Z",
+          "amount": "-102",
+          "currency": "CNY",
+          "counterparty": "测试对象000162",
+          "note": "测试说明000053"
+        },
+        {
+          "occurred_at": "2026-05-04T12:59:26Z",
+          "amount": "-18",
+          "currency": "CNY",
+          "counterparty": "测试对象000163",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-04T12:58:24Z",
+          "amount": "20",
+          "currency": "CNY",
+          "counterparty": "测试对象000134",
+          "note": "测试说明000025 微信转账 微信 转账"
+        },
+        {
+          "occurred_at": "2026-05-04T12:54:18Z",
+          "amount": "-59",
+          "currency": "CNY",
+          "counterparty": "测试对象000164",
+          "note": "测试说明000054 消费"
+        },
+        {
+          "occurred_at": "2026-05-04T11:08:30Z",
+          "amount": "-108",
+          "currency": "CNY",
+          "counterparty": "测试对象000165",
+          "note": "测试说明000055"
+        },
+        {
+          "occurred_at": "2026-05-04T08:38:51Z",
+          "amount": "-360",
+          "currency": "CNY",
+          "counterparty": "测试对象000166",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-03T14:45:30Z",
+          "amount": "-218",
+          "currency": "CNY",
+          "counterparty": "测试对象000013",
+          "note": "测试说明000056"
+        },
+        {
+          "occurred_at": "2026-05-03T07:39:00Z",
+          "amount": "-28",
+          "currency": "CNY",
+          "counterparty": "测试对象000167 工商",
+          "note": "测试说明000057"
+        },
+        {
+          "occurred_at": "2026-05-03T06:09:43Z",
+          "amount": "-70",
+          "currency": "CNY",
+          "counterparty": "测试对象000168",
+          "note": "测试说明000058 消费"
+        },
+        {
+          "occurred_at": "2026-05-03T05:49:55Z",
+          "amount": "-202",
+          "currency": "CNY",
+          "counterparty": "测试对象000169",
+          "note": "测试说明000059"
+        },
+        {
+          "occurred_at": "2026-05-02T18:06:36Z",
+          "amount": "-520",
+          "currency": "CNY",
+          "counterparty": "测试对象000134",
+          "note": "测试说明000025 微信转账 微信 转账"
+        },
+        {
+          "occurred_at": "2026-05-02T12:37:10Z",
+          "amount": "-16",
+          "currency": "CNY",
+          "counterparty": "测试对象000170",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-02T12:19:47Z",
+          "amount": "-35",
+          "currency": "CNY",
+          "counterparty": "测试对象000171",
+          "note": "测试说明000060"
+        },
+        {
+          "occurred_at": "2026-05-02T11:51:39Z",
+          "amount": "-6",
+          "currency": "CNY",
+          "counterparty": "测试对象000172",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-02T11:47:04Z",
+          "amount": "-14",
+          "currency": "CNY",
+          "counterparty": "测试对象000172",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-02T04:25:16Z",
+          "amount": "-231",
+          "currency": "CNY",
+          "counterparty": "测试对象000173",
+          "note": "测试说明000061"
+        },
+        {
+          "occurred_at": "2026-05-01T13:38:22Z",
+          "amount": "-22",
+          "currency": "CNY",
+          "counterparty": "测试对象000174",
+          "note": "测试说明000062"
+        },
+        {
+          "occurred_at": "2026-05-01T13:32:18Z",
+          "amount": "-14",
+          "currency": "CNY",
+          "counterparty": "测试对象000005",
+          "note": "测试说明000063"
+        }
+      ]
+    },
+    {
+      "file": "wechat-02.xlsx",
+      "source": "wechat",
+      "rows": 67,
+      "entries": [
+        {
+          "occurred_at": "2026-05-29T13:37:48Z",
+          "amount": "128.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000120",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-29T12:43:02Z",
+          "amount": "128.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000121",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-29T12:22:44Z",
+          "amount": "128.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000122",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-29T11:30:53Z",
+          "amount": "-226",
+          "currency": "CNY",
+          "counterparty": "测试对象000092",
+          "note": "测试说明000004"
+        },
+        {
+          "occurred_at": "2026-05-29T05:18:03Z",
+          "amount": "-300",
+          "currency": "CNY",
+          "counterparty": "测试对象000123",
+          "note": "测试说明000005"
+        },
+        {
+          "occurred_at": "2026-05-29T04:19:07Z",
+          "amount": "-6.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000124",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-29T04:17:48Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-29T01:38:48Z",
+          "amount": "-29",
+          "currency": "CNY",
+          "counterparty": "测试对象000089",
+          "note": "测试说明000008"
+        },
+        {
+          "occurred_at": "2026-05-28T01:44:28Z",
+          "amount": "-12.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000125",
+          "note": "测试说明000009"
+        },
+        {
+          "occurred_at": "2026-05-27T11:32:02Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-27T11:09:30Z",
+          "amount": "-27.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000125",
+          "note": "测试说明000009"
+        },
+        {
+          "occurred_at": "2026-05-27T10:28:55Z",
+          "amount": "-6.16",
+          "currency": "CNY",
+          "counterparty": "测试对象000124",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-27T10:27:24Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-27T05:33:54Z",
+          "amount": "-37.76",
+          "currency": "CNY",
+          "counterparty": "测试对象000089",
+          "note": "测试说明000011"
+        },
+        {
+          "occurred_at": "2026-05-26T10:20:53Z",
+          "amount": "-23.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000126",
+          "note": "测试说明000013 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-26T05:50:16Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-26T04:29:00Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-26T01:30:22Z",
+          "amount": "-30.05",
+          "currency": "CNY",
+          "counterparty": "测试对象000125",
+          "note": "测试说明000009"
+        },
+        {
+          "occurred_at": "2026-05-25T12:37:16Z",
+          "amount": "-86",
+          "currency": "CNY",
+          "counterparty": "测试对象000080",
+          "note": "测试说明000015"
+        },
+        {
+          "occurred_at": "2026-05-24T12:46:20Z",
+          "amount": "-6",
+          "currency": "CNY",
+          "counterparty": "测试对象000127",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-24T11:46:25Z",
+          "amount": "-50",
+          "currency": "CNY",
+          "counterparty": "测试对象000128",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-24T11:44:54Z",
+          "amount": "-204",
+          "currency": "CNY",
+          "counterparty": "测试对象000129",
+          "note": "测试说明000017"
+        },
+        {
+          "occurred_at": "2026-05-23T10:10:54Z",
+          "amount": "-8",
+          "currency": "CNY",
+          "counterparty": "测试对象000129",
+          "note": "测试说明000018"
+        },
+        {
+          "occurred_at": "2026-05-23T10:09:05Z",
+          "amount": "-254",
+          "currency": "CNY",
+          "counterparty": "测试对象000129",
+          "note": "测试说明000017"
+        },
+        {
+          "occurred_at": "2026-05-23T05:36:53Z",
+          "amount": "-56",
+          "currency": "CNY",
+          "counterparty": "测试对象000130",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-22T02:01:40Z",
+          "amount": "-5",
+          "currency": "CNY",
+          "counterparty": "测试对象000131",
+          "note": "测试说明000019"
+        },
+        {
+          "occurred_at": "2026-05-22T02:01:29Z",
+          "amount": "-4.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000132",
+          "note": "测试说明000020"
+        },
+        {
+          "occurred_at": "2026-05-21T04:18:30Z",
+          "amount": "-3.65",
+          "currency": "CNY",
+          "counterparty": "测试对象000124",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-21T01:59:05Z",
+          "amount": "-29",
+          "currency": "CNY",
+          "counterparty": "测试对象000089",
+          "note": "测试说明000021"
+        },
+        {
+          "occurred_at": "2026-05-20T10:14:18Z",
+          "amount": "-23.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000133",
+          "note": "测试说明000022 消费"
+        },
+        {
+          "occurred_at": "2026-05-20T04:12:21Z",
+          "amount": "-23.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000028",
+          "note": "测试说明000023 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-19T04:50:21Z",
+          "amount": "-24.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000089",
+          "note": "测试说明000024"
+        },
+        {
+          "occurred_at": "2026-05-19T04:04:59Z",
+          "amount": "-20",
+          "currency": "CNY",
+          "counterparty": "测试对象000028",
+          "note": "测试说明000023 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-19T02:18:56Z",
+          "amount": "-4.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000132",
+          "note": "测试说明000020"
+        },
+        {
+          "occurred_at": "2026-05-18T06:14:47Z",
+          "amount": "-5",
+          "currency": "CNY",
+          "counterparty": "测试对象000131",
+          "note": "测试说明000019"
+        },
+        {
+          "occurred_at": "2026-05-17T05:33:07Z",
+          "amount": "50",
+          "currency": "CNY",
+          "counterparty": "测试对象000134",
+          "note": "测试说明000025 微信转账 微信 转账"
+        },
+        {
+          "occurred_at": "2026-05-16T10:03:01Z",
+          "amount": "65",
+          "currency": "CNY",
+          "counterparty": "测试对象000134",
+          "note": "测试说明000025 微信转账 微信 转账"
+        },
+        {
+          "occurred_at": "2026-05-16T09:04:48Z",
+          "amount": "-43.95",
+          "currency": "CNY",
+          "counterparty": "测试对象000135",
+          "note": "测试说明000026"
+        },
+        {
+          "occurred_at": "2026-05-16T08:06:11Z",
+          "amount": "-34.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000136",
+          "note": "测试说明000027"
+        },
+        {
+          "occurred_at": "2026-05-15T11:48:15Z",
+          "amount": "-1.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000047",
+          "note": "测试说明000028"
+        },
+        {
+          "occurred_at": "2026-05-15T04:12:25Z",
+          "amount": "-33.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000126",
+          "note": "测试说明000013 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-15T03:25:25Z",
+          "amount": "700",
+          "currency": "CNY",
+          "counterparty": "测试对象000134",
+          "note": "测试说明000025 微信转账 微信 转账"
+        },
+        {
+          "occurred_at": "2026-05-14T10:18:53Z",
+          "amount": "10.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000137",
+          "note": "测试说明000029"
+        },
+        {
+          "occurred_at": "2026-05-14T10:10:32Z",
+          "amount": "-47.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000138",
+          "note": "测试说明000030"
+        },
+        {
+          "occurred_at": "2026-05-14T04:27:49Z",
+          "amount": "-13.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000139",
+          "note": "测试说明000031"
+        },
+        {
+          "occurred_at": "2026-05-13T10:55:51Z",
+          "amount": "-31",
+          "currency": "CNY",
+          "counterparty": "测试对象000140",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-13T10:11:18Z",
+          "amount": "-31",
+          "currency": "CNY",
+          "counterparty": "测试对象000141",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-13T10:10:55Z",
+          "amount": "-13.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000142",
+          "note": "测试说明000032"
+        },
+        {
+          "occurred_at": "2026-05-13T04:09:14Z",
+          "amount": "-32",
+          "currency": "CNY",
+          "counterparty": "测试对象000125",
+          "note": "测试说明000009"
+        },
+        {
+          "occurred_at": "2026-05-12T10:11:22Z",
+          "amount": "-26",
+          "currency": "CNY",
+          "counterparty": "测试对象000028",
+          "note": "测试说明000033 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-12T02:14:52Z",
+          "amount": "-19.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000139",
+          "note": "测试说明000031"
+        },
+        {
+          "occurred_at": "2026-05-11T11:53:42Z",
+          "amount": "-1.42",
+          "currency": "CNY",
+          "counterparty": "测试对象000143",
+          "note": "测试说明000034"
+        },
+        {
+          "occurred_at": "2026-05-11T10:01:28Z",
+          "amount": "-31",
+          "currency": "CNY",
+          "counterparty": "测试对象000028",
+          "note": "测试说明000035 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-11T03:29:27Z",
+          "amount": "-5",
+          "currency": "CNY",
+          "counterparty": "测试对象000131",
+          "note": "测试说明000019"
+        },
+        {
+          "occurred_at": "2026-05-11T03:29:11Z",
+          "amount": "-4.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000132",
+          "note": "测试说明000020"
+        },
+        {
+          "occurred_at": "2026-05-10T11:05:48Z",
+          "amount": "196.67",
+          "currency": "CNY",
+          "counterparty": "测试对象000120",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-10T11:04:24Z",
+          "amount": "196.67",
+          "currency": "CNY",
+          "counterparty": "测试对象000144",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-10T10:58:09Z",
+          "amount": "-590",
+          "currency": "CNY",
+          "counterparty": "测试对象000145",
+          "note": "测试说明000036"
+        },
+        {
+          "occurred_at": "2026-05-10T07:38:54Z",
+          "amount": "-11",
+          "currency": "CNY",
+          "counterparty": "测试对象000124",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-10T07:21:45Z",
+          "amount": "-16",
+          "currency": "CNY",
+          "counterparty": "测试对象000146",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-10T03:28:21Z",
+          "amount": "-520",
+          "currency": "CNY",
+          "counterparty": "测试对象000147",
+          "note": "测试说明000025 微信转账 微信 转账"
+        },
+        {
+          "occurred_at": "2026-05-09T12:02:31Z",
+          "amount": "-28",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000037 微信"
+        },
+        {
+          "occurred_at": "2026-05-09T12:01:28Z",
+          "amount": "-144",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000038 微信"
+        },
+        {
+          "occurred_at": "2026-05-09T05:14:53Z",
+          "amount": "-13.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000148",
+          "note": "测试说明000039"
+        },
+        {
+          "occurred_at": "2026-05-09T03:51:51Z",
+          "amount": "-20",
+          "currency": "CNY",
+          "counterparty": "测试对象000028",
+          "note": "测试说明000023 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-08T14:22:33Z",
+          "amount": "-19",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000040"
+        },
+        {
+          "occurred_at": "2026-05-08T05:11:29Z",
+          "amount": "-13.92",
+          "currency": "CNY",
+          "counterparty": "测试对象000148",
+          "note": "测试说明000039"
+        }
+      ]
+    },
+    {
+      "file": "wechat-03.xlsx",
+      "source": "wechat",
+      "rows": 51,
+      "entries": [
+        {
+          "occurred_at": "2026-05-29T13:37:48Z",
+          "amount": "128.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000120",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-29T12:43:02Z",
+          "amount": "128.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000121",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-29T12:22:44Z",
+          "amount": "128.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000122",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-29T11:30:53Z",
+          "amount": "-226",
+          "currency": "CNY",
+          "counterparty": "测试对象000092",
+          "note": "测试说明000004"
+        },
+        {
+          "occurred_at": "2026-05-29T05:18:03Z",
+          "amount": "-300",
+          "currency": "CNY",
+          "counterparty": "测试对象000123",
+          "note": "测试说明000005"
+        },
+        {
+          "occurred_at": "2026-05-29T04:19:07Z",
+          "amount": "-6.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000124",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-29T04:17:48Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-29T01:38:48Z",
+          "amount": "-29",
+          "currency": "CNY",
+          "counterparty": "测试对象000089",
+          "note": "测试说明000008"
+        },
+        {
+          "occurred_at": "2026-05-28T01:44:28Z",
+          "amount": "-12.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000125",
+          "note": "测试说明000009"
+        },
+        {
+          "occurred_at": "2026-05-27T11:32:02Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-27T11:09:30Z",
+          "amount": "-27.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000125",
+          "note": "测试说明000009"
+        },
+        {
+          "occurred_at": "2026-05-27T10:28:55Z",
+          "amount": "-6.16",
+          "currency": "CNY",
+          "counterparty": "测试对象000124",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-27T10:27:24Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-27T05:33:54Z",
+          "amount": "-37.76",
+          "currency": "CNY",
+          "counterparty": "测试对象000089",
+          "note": "测试说明000011"
+        },
+        {
+          "occurred_at": "2026-05-26T10:20:53Z",
+          "amount": "-23.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000126",
+          "note": "测试说明000013 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-26T05:50:16Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-26T04:29:00Z",
+          "amount": "-0.75",
+          "currency": "CNY",
+          "counterparty": "测试对象000034",
+          "note": "测试说明000007"
+        },
+        {
+          "occurred_at": "2026-05-26T01:30:22Z",
+          "amount": "-30.05",
+          "currency": "CNY",
+          "counterparty": "测试对象000125",
+          "note": "测试说明000009"
+        },
+        {
+          "occurred_at": "2026-05-25T12:37:16Z",
+          "amount": "-86",
+          "currency": "CNY",
+          "counterparty": "测试对象000080",
+          "note": "测试说明000015"
+        },
+        {
+          "occurred_at": "2026-05-24T12:46:20Z",
+          "amount": "-6",
+          "currency": "CNY",
+          "counterparty": "测试对象000127",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-24T11:46:25Z",
+          "amount": "-50",
+          "currency": "CNY",
+          "counterparty": "测试对象000128",
+          "note": "测试说明000016 二维码收款"
+        },
+        {
+          "occurred_at": "2026-05-24T11:44:54Z",
+          "amount": "-204",
+          "currency": "CNY",
+          "counterparty": "测试对象000129",
+          "note": "测试说明000017"
+        },
+        {
+          "occurred_at": "2026-05-23T10:10:54Z",
+          "amount": "-8",
+          "currency": "CNY",
+          "counterparty": "测试对象000129",
+          "note": "测试说明000018"
+        },
+        {
+          "occurred_at": "2026-05-23T10:09:05Z",
+          "amount": "-254",
+          "currency": "CNY",
+          "counterparty": "测试对象000129",
+          "note": "测试说明000017"
+        },
+        {
+          "occurred_at": "2026-05-23T05:36:53Z",
+          "amount": "-56",
+          "currency": "CNY",
+          "counterparty": "测试对象000130",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-22T02:01:40Z",
+          "amount": "-5",
+          "currency": "CNY",
+          "counterparty": "测试对象000131",
+          "note": "测试说明000019"
+        },
+        {
+          "occurred_at": "2026-05-22T02:01:29Z",
+          "amount": "-4.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000132",
+          "note": "测试说明000020"
+        },
+        {
+          "occurred_at": "2026-05-21T04:18:30Z",
+          "amount": "-3.65",
+          "currency": "CNY",
+          "counterparty": "测试对象000124",
+          "note": "测试说明000006"
+        },
+        {
+          "occurred_at": "2026-05-21T01:59:05Z",
+          "amount": "-29",
+          "currency": "CNY",
+          "counterparty": "测试对象000089",
+          "note": "测试说明000021"
+        },
+        {
+          "occurred_at": "2026-05-20T10:14:18Z",
+          "amount": "-23.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000133",
+          "note": "测试说明000022 消费"
+        },
+        {
+          "occurred_at": "2026-05-20T04:12:21Z",
+          "amount": "-23.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000028",
+          "note": "测试说明000023 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-19T04:50:21Z",
+          "amount": "-24.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000089",
+          "note": "测试说明000024"
+        },
+        {
+          "occurred_at": "2026-05-19T04:04:59Z",
+          "amount": "-20",
+          "currency": "CNY",
+          "counterparty": "测试对象000028",
+          "note": "测试说明000023 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-19T02:18:56Z",
+          "amount": "-4.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000132",
+          "note": "测试说明000020"
+        },
+        {
+          "occurred_at": "2026-05-18T06:14:47Z",
+          "amount": "-5",
+          "currency": "CNY",
+          "counterparty": "测试对象000131",
+          "note": "测试说明000019"
+        },
+        {
+          "occurred_at": "2026-05-17T05:33:07Z",
+          "amount": "50",
+          "currency": "CNY",
+          "counterparty": "测试对象000134",
+          "note": "测试说明000025 微信转账 微信 转账"
+        },
+        {
+          "occurred_at": "2026-05-16T10:03:01Z",
+          "amount": "65",
+          "currency": "CNY",
+          "counterparty": "测试对象000134",
+          "note": "测试说明000025 微信转账 微信 转账"
+        },
+        {
+          "occurred_at": "2026-05-16T09:04:48Z",
+          "amount": "-43.95",
+          "currency": "CNY",
+          "counterparty": "测试对象000135",
+          "note": "测试说明000026"
+        },
+        {
+          "occurred_at": "2026-05-16T08:06:11Z",
+          "amount": "-34.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000136",
+          "note": "测试说明000027"
+        },
+        {
+          "occurred_at": "2026-05-15T11:48:15Z",
+          "amount": "-1.5",
+          "currency": "CNY",
+          "counterparty": "测试对象000047",
+          "note": "测试说明000028"
+        },
+        {
+          "occurred_at": "2026-05-15T04:12:25Z",
+          "amount": "-33.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000126",
+          "note": "测试说明000013 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-15T03:25:25Z",
+          "amount": "700",
+          "currency": "CNY",
+          "counterparty": "测试对象000134",
+          "note": "测试说明000025 微信转账 微信 转账"
+        },
+        {
+          "occurred_at": "2026-05-14T10:18:53Z",
+          "amount": "10.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000137",
+          "note": "测试说明000029"
+        },
+        {
+          "occurred_at": "2026-05-14T10:10:32Z",
+          "amount": "-47.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000138",
+          "note": "测试说明000030"
+        },
+        {
+          "occurred_at": "2026-05-14T04:27:49Z",
+          "amount": "-13.9",
+          "currency": "CNY",
+          "counterparty": "测试对象000139",
+          "note": "测试说明000031"
+        },
+        {
+          "occurred_at": "2026-05-13T10:55:51Z",
+          "amount": "-31",
+          "currency": "CNY",
+          "counterparty": "测试对象000140",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-13T10:11:18Z",
+          "amount": "-31",
+          "currency": "CNY",
+          "counterparty": "测试对象000141",
+          "note": "/"
+        },
+        {
+          "occurred_at": "2026-05-13T10:10:55Z",
+          "amount": "-13.6",
+          "currency": "CNY",
+          "counterparty": "测试对象000142",
+          "note": "测试说明000032"
+        },
+        {
+          "occurred_at": "2026-05-13T04:09:14Z",
+          "amount": "-32",
+          "currency": "CNY",
+          "counterparty": "测试对象000125",
+          "note": "测试说明000009"
+        },
+        {
+          "occurred_at": "2026-05-12T10:11:22Z",
+          "amount": "-26",
+          "currency": "CNY",
+          "counterparty": "测试对象000028",
+          "note": "测试说明000033 消费- 消费"
+        },
+        {
+          "occurred_at": "2026-05-12T02:14:52Z",
+          "amount": "-19.3",
+          "currency": "CNY",
+          "counterparty": "测试对象000139",
+          "note": "测试说明000031"
+        }
+      ]
+    },
+    {
+      "file": "ccb-debit-01.xls",
+      "source": "ccb_debit",
+      "rows": 11,
+      "entries": [
+        {
+          "occurred_at": "2026-04-30T16:00:00Z",
+          "amount": "-13.71",
+          "currency": "CNY",
+          "counterparty": "测试对象000099 PAYPAL",
+          "note": "无卡自助交易"
+        },
+        {
+          "occurred_at": "2026-05-15T16:00:00Z",
+          "amount": "-20",
+          "currency": "CNY",
+          "counterparty": "测试对象000100",
+          "note": "有卡自助消费"
+        },
+        {
+          "occurred_at": "2026-05-18T16:00:00Z",
+          "amount": "5000",
+          "currency": "CNY",
+          "counterparty": "测试对象000041",
+          "note": "银联入账"
+        },
+        {
+          "occurred_at": "2026-05-18T16:00:00Z",
+          "amount": "-10000",
+          "currency": "CNY",
+          "counterparty": "测试对象000103",
+          "note": "充值"
+        },
+        {
+          "occurred_at": "2026-05-25T16:00:00Z",
+          "amount": "-30.05",
+          "currency": "CNY",
+          "counterparty": "测试对象000105",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-26T16:00:00Z",
+          "amount": "-50",
+          "currency": "CNY",
+          "counterparty": "测试对象000100",
+          "note": "有卡自助消费"
+        },
+        {
+          "occurred_at": "2026-05-26T16:00:00Z",
+          "amount": "-37.76",
+          "currency": "CNY",
+          "counterparty": "测试对象000107",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-26T16:00:00Z",
+          "amount": "-50",
+          "currency": "CNY",
+          "counterparty": "测试对象000105",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-26T16:00:00Z",
+          "amount": "-6.16",
+          "currency": "CNY",
+          "counterparty": "测试对象000105",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-26T16:00:00Z",
+          "amount": "-27.8",
+          "currency": "CNY",
+          "counterparty": "测试对象000105",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-27T16:00:00Z",
+          "amount": "22.23",
+          "currency": "CNY",
+          "counterparty": "测试对象000110",
+          "note": "消费退货"
+        }
+      ]
+    },
+    {
+      "file": "icbc-credit-01.xlsx",
+      "source": "icbc_credit",
+      "rows": 171,
+      "entries": [
+        {
+          "occurred_at": "2026-05-01T00:41:59Z",
+          "amount": "-22.7",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T01:41:04Z",
+          "amount": "-13",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T05:37:57Z",
+          "amount": "-54",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T10:50:31Z",
+          "amount": "-18",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T13:28:34Z",
+          "amount": "-21.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T13:32:18Z",
+          "amount": "-14",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T14:50:10Z",
+          "amount": "-23.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T15:18:33Z",
+          "amount": "-696",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T15:38:28Z",
+          "amount": "-15.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-02T10:55:54Z",
+          "amount": "-17.4",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T04:41:04Z",
+          "amount": "-14.56",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T05:49:56Z",
+          "amount": "-202",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T06:57:44Z",
+          "amount": "-3",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T07:01:19Z",
+          "amount": "-13.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T07:04:24Z",
+          "amount": "12",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-03T07:06:06Z",
+          "amount": "1.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-03T08:38:38Z",
+          "amount": "-22.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T13:44:46Z",
+          "amount": "-11.81",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T14:45:30Z",
+          "amount": "-218",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T15:43:16Z",
+          "amount": "-37.79",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T05:55:25Z",
+          "amount": "-19.84",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T05:56:10Z",
+          "amount": "-18.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T06:45:24Z",
+          "amount": "-18.1",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T06:48:28Z",
+          "amount": "-21.5",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T10:24:44Z",
+          "amount": "-32.2",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T12:54:30Z",
+          "amount": "-16.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T14:00:45Z",
+          "amount": "-102",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T14:45:36Z",
+          "amount": "-136",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T02:14:24Z",
+          "amount": "-64.92",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T02:17:37Z",
+          "amount": "-163",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T03:10:06Z",
+          "amount": "-11.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T04:00:17Z",
+          "amount": "-152.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T04:22:40Z",
+          "amount": "-13.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T05:59:58Z",
+          "amount": "-30.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T06:04:52Z",
+          "amount": "64.92",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-05T06:04:52Z",
+          "amount": "112",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-05T10:48:54Z",
+          "amount": "-10",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T11:41:31Z",
+          "amount": "-38",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T14:32:36Z",
+          "amount": "-14.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T16:09:00Z",
+          "amount": "-80",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T16:15:17Z",
+          "amount": "-16.95",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T16:36:12Z",
+          "amount": "-14.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T23:36:07Z",
+          "amount": "163",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-06T05:34:04Z",
+          "amount": "-8.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-06T06:09:57Z",
+          "amount": "-177",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-06T06:45:22Z",
+          "amount": "-13.44",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-06T08:19:46Z",
+          "amount": "-22",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-06T09:25:00Z",
+          "amount": "-46.7",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-06T10:23:04Z",
+          "amount": "-90",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-07T02:02:18Z",
+          "amount": "-9.53",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-07T02:36:40Z",
+          "amount": "-30",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-07T10:15:10Z",
+          "amount": "-27",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-07T15:56:03Z",
+          "amount": "-19",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-08T02:02:48Z",
+          "amount": "-7.45",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-08T04:29:17Z",
+          "amount": "-25.7",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-08T14:22:33Z",
+          "amount": "-19",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-08T22:26:45Z",
+          "amount": "-7.45",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-09T02:28:20Z",
+          "amount": "-14.41",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-09T03:51:52Z",
+          "amount": "-20",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-09T05:14:53Z",
+          "amount": "-13.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-09T11:54:26Z",
+          "amount": "-13.72",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-09T12:01:28Z",
+          "amount": "-144",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-09T12:02:32Z",
+          "amount": "-28",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-10T04:08:27Z",
+          "amount": "-30.7",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-10T07:38:54Z",
+          "amount": "-11",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-10T10:58:09Z",
+          "amount": "-590",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-11T10:01:28Z",
+          "amount": "-31",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-12T04:58:36Z",
+          "amount": "-38.2",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-12T05:42:26Z",
+          "amount": "-3.5",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-12T10:11:22Z",
+          "amount": "-26",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-12T15:35:22Z",
+          "amount": "-114.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-12T22:41:13Z",
+          "amount": "-31.13",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-13T02:04:25Z",
+          "amount": "-1.58",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-13T12:29:47Z",
+          "amount": "-44.4",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-14T02:14:05Z",
+          "amount": "12302.04",
+          "currency": "CNY",
+          "counterparty": "测试对象000041",
+          "note": "转帐"
+        },
+        {
+          "occurred_at": "2026-05-14T04:28:13Z",
+          "amount": "-25.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-15T02:20:32Z",
+          "amount": "-12.81",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-15T04:12:26Z",
+          "amount": "-33.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-15T04:39:00Z",
+          "amount": "-18",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-15T10:52:59Z",
+          "amount": "-50.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-15T11:48:16Z",
+          "amount": "-1.5",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-15T12:19:52Z",
+          "amount": "-13.78",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-16T03:56:05Z",
+          "amount": "-23.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-16T03:57:43Z",
+          "amount": "-24",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-16T05:09:32Z",
+          "amount": "-12.82",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-16T11:35:55Z",
+          "amount": "-118.87",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-16T11:36:23Z",
+          "amount": "47.27",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-16T11:55:06Z",
+          "amount": "-52.7",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-16T15:13:43Z",
+          "amount": "-18.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-17T05:43:32Z",
+          "amount": "-17.98",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-17T11:52:14Z",
+          "amount": "-30.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-17T11:56:24Z",
+          "amount": "-22",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-17T12:05:04Z",
+          "amount": "-48.3",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-17T12:38:09Z",
+          "amount": "0.19",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-18T11:01:15Z",
+          "amount": "-6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-18T15:44:23Z",
+          "amount": "-25.4",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-18T22:42:37Z",
+          "amount": "-54.59",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-19T04:05:00Z",
+          "amount": "-20",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-19T04:48:23Z",
+          "amount": "-49.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-19T05:14:39Z",
+          "amount": "-15",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-19T10:06:52Z",
+          "amount": "-29.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-19T10:14:22Z",
+          "amount": "51.3",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-19T12:52:36Z",
+          "amount": "-11.39",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-19T14:48:58Z",
+          "amount": "-139",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-19T16:05:13Z",
+          "amount": "139",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-20T04:12:21Z",
+          "amount": "-23.5",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-20T05:16:19Z",
+          "amount": "-14",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-20T10:06:11Z",
+          "amount": "33.94",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-20T12:23:14Z",
+          "amount": "-15.37",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-20T13:06:14Z",
+          "amount": "-124",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-20T14:00:32Z",
+          "amount": "12.58",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-20T14:32:26Z",
+          "amount": "-17.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-20T15:28:43Z",
+          "amount": "-1.5",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-21T04:48:53Z",
+          "amount": "-32.1",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-22T13:29:47Z",
+          "amount": "-32.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-23T04:24:24Z",
+          "amount": "-22.1",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-23T11:30:36Z",
+          "amount": "-217",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-23T12:46:54Z",
+          "amount": "-136.64",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-23T13:50:01Z",
+          "amount": "-156.54",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-23T13:50:34Z",
+          "amount": "57.78",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-24T04:41:52Z",
+          "amount": "-32.4",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-24T05:03:08Z",
+          "amount": "-49.99",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-24T05:03:19Z",
+          "amount": "49.99",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-24T05:04:51Z",
+          "amount": "-48",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-24T06:46:41Z",
+          "amount": "-26.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-24T07:21:50Z",
+          "amount": "-21.11",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-24T11:25:08Z",
+          "amount": "-50",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-24T12:07:56Z",
+          "amount": "-28.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-24T12:19:35Z",
+          "amount": "-29.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T02:48:00Z",
+          "amount": "-31.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T02:48:17Z",
+          "amount": "31.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-25T02:48:34Z",
+          "amount": "-15.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T03:23:57Z",
+          "amount": "-15.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T04:26:47Z",
+          "amount": "-59",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T04:31:26Z",
+          "amount": "-50",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T04:50:41Z",
+          "amount": "1.84",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-25T09:51:59Z",
+          "amount": "-51.36",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T10:53:26Z",
+          "amount": "-49.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T11:05:20Z",
+          "amount": "-16.52",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T11:11:37Z",
+          "amount": "-272",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T11:13:04Z",
+          "amount": "272",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-25T11:16:39Z",
+          "amount": "-222",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T12:37:16Z",
+          "amount": "-86",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T13:00:22Z",
+          "amount": "-15.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T13:16:13Z",
+          "amount": "-14.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-26T04:29:18Z",
+          "amount": "-198.7",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-26T05:06:13Z",
+          "amount": "-32.3",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-26T10:20:54Z",
+          "amount": "-23.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-26T14:04:48Z",
+          "amount": "-72.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-26T15:06:48Z",
+          "amount": "-58.49",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-27T01:06:20Z",
+          "amount": "-55.46",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-27T07:23:13Z",
+          "amount": "-29.71",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-27T13:16:44Z",
+          "amount": "-49.62",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-28T01:44:28Z",
+          "amount": "-12.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-28T04:25:10Z",
+          "amount": "-26.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-28T10:41:39Z",
+          "amount": "-21.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T01:38:48Z",
+          "amount": "-29",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T04:19:08Z",
+          "amount": "-6.3",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T05:16:19Z",
+          "amount": "-13",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T05:18:03Z",
+          "amount": "-300",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T10:26:41Z",
+          "amount": "-288",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T11:30:53Z",
+          "amount": "-226",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T13:41:45Z",
+          "amount": "-5.5",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T14:54:07Z",
+          "amount": "-157",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T15:52:39Z",
+          "amount": "5.34",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-30T09:48:08Z",
+          "amount": "-29.99",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-30T09:49:08Z",
+          "amount": "-20",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-30T12:20:01Z",
+          "amount": "-38.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-30T18:11:29Z",
+          "amount": "-29",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-31T05:41:03Z",
+          "amount": "-29.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-31T12:00:57Z",
+          "amount": "-25.7",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        }
+      ]
+    },
+    {
+      "file": "icbc-credit-02.xlsx",
+      "source": "icbc_credit",
+      "rows": 171,
+      "entries": [
+        {
+          "occurred_at": "2026-05-01T00:41:59Z",
+          "amount": "-22.7",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T01:41:04Z",
+          "amount": "-13",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T05:37:57Z",
+          "amount": "-54",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T10:50:31Z",
+          "amount": "-18",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T13:28:34Z",
+          "amount": "-21.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T13:32:18Z",
+          "amount": "-14",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T14:50:10Z",
+          "amount": "-23.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T15:18:33Z",
+          "amount": "-696",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-01T15:38:28Z",
+          "amount": "-15.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-02T10:55:54Z",
+          "amount": "-17.4",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T04:41:04Z",
+          "amount": "-14.56",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T05:49:56Z",
+          "amount": "-202",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T06:57:44Z",
+          "amount": "-3",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T07:01:19Z",
+          "amount": "-13.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T07:04:24Z",
+          "amount": "12",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-03T07:06:06Z",
+          "amount": "1.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-03T08:38:38Z",
+          "amount": "-22.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T13:44:46Z",
+          "amount": "-11.81",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T14:45:30Z",
+          "amount": "-218",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-03T15:43:16Z",
+          "amount": "-37.79",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T05:55:25Z",
+          "amount": "-19.84",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T05:56:10Z",
+          "amount": "-18.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T06:45:24Z",
+          "amount": "-18.1",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T06:48:28Z",
+          "amount": "-21.5",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T10:24:44Z",
+          "amount": "-32.2",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T12:54:30Z",
+          "amount": "-16.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T14:00:45Z",
+          "amount": "-102",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-04T14:45:36Z",
+          "amount": "-136",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T02:14:24Z",
+          "amount": "-64.92",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T02:17:37Z",
+          "amount": "-163",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T03:10:06Z",
+          "amount": "-11.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T04:00:17Z",
+          "amount": "-152.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T04:22:40Z",
+          "amount": "-13.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T05:59:58Z",
+          "amount": "-30.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T06:04:52Z",
+          "amount": "64.92",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-05T06:04:52Z",
+          "amount": "112",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-05T10:48:54Z",
+          "amount": "-10",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T11:41:31Z",
+          "amount": "-38",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T14:32:36Z",
+          "amount": "-14.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T16:09:00Z",
+          "amount": "-80",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T16:15:17Z",
+          "amount": "-16.95",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T16:36:12Z",
+          "amount": "-14.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-05T23:36:07Z",
+          "amount": "163",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-06T05:34:04Z",
+          "amount": "-8.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-06T06:09:57Z",
+          "amount": "-177",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-06T06:45:22Z",
+          "amount": "-13.44",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-06T08:19:46Z",
+          "amount": "-22",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-06T09:25:00Z",
+          "amount": "-46.7",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-06T10:23:04Z",
+          "amount": "-90",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-07T02:02:18Z",
+          "amount": "-9.53",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-07T02:36:40Z",
+          "amount": "-30",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-07T10:15:10Z",
+          "amount": "-27",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-07T15:56:03Z",
+          "amount": "-19",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-08T02:02:48Z",
+          "amount": "-7.45",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-08T04:29:17Z",
+          "amount": "-25.7",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-08T14:22:33Z",
+          "amount": "-19",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-08T22:26:45Z",
+          "amount": "-7.45",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-09T02:28:20Z",
+          "amount": "-14.41",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-09T03:51:52Z",
+          "amount": "-20",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-09T05:14:53Z",
+          "amount": "-13.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-09T11:54:26Z",
+          "amount": "-13.72",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-09T12:01:28Z",
+          "amount": "-144",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-09T12:02:32Z",
+          "amount": "-28",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-10T04:08:27Z",
+          "amount": "-30.7",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-10T07:38:54Z",
+          "amount": "-11",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-10T10:58:09Z",
+          "amount": "-590",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-11T10:01:28Z",
+          "amount": "-31",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-12T04:58:36Z",
+          "amount": "-38.2",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-12T05:42:26Z",
+          "amount": "-3.5",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-12T10:11:22Z",
+          "amount": "-26",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-12T15:35:22Z",
+          "amount": "-114.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-12T22:41:13Z",
+          "amount": "-31.13",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-13T02:04:25Z",
+          "amount": "-1.58",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-13T12:29:47Z",
+          "amount": "-44.4",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-14T02:14:05Z",
+          "amount": "12302.04",
+          "currency": "CNY",
+          "counterparty": "测试对象000041",
+          "note": "转帐"
+        },
+        {
+          "occurred_at": "2026-05-14T04:28:13Z",
+          "amount": "-25.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-15T02:20:32Z",
+          "amount": "-12.81",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-15T04:12:26Z",
+          "amount": "-33.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-15T04:39:00Z",
+          "amount": "-18",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-15T10:52:59Z",
+          "amount": "-50.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-15T11:48:16Z",
+          "amount": "-1.5",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-15T12:19:52Z",
+          "amount": "-13.78",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-16T03:56:05Z",
+          "amount": "-23.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-16T03:57:43Z",
+          "amount": "-24",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-16T05:09:32Z",
+          "amount": "-12.82",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-16T11:35:55Z",
+          "amount": "-118.87",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-16T11:36:23Z",
+          "amount": "47.27",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-16T11:55:06Z",
+          "amount": "-52.7",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-16T15:13:43Z",
+          "amount": "-18.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-17T05:43:32Z",
+          "amount": "-17.98",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-17T11:52:14Z",
+          "amount": "-30.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-17T11:56:24Z",
+          "amount": "-22",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-17T12:05:04Z",
+          "amount": "-48.3",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-17T12:38:09Z",
+          "amount": "0.19",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-18T11:01:15Z",
+          "amount": "-6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-18T15:44:23Z",
+          "amount": "-25.4",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-18T22:42:37Z",
+          "amount": "-54.59",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-19T04:05:00Z",
+          "amount": "-20",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-19T04:48:23Z",
+          "amount": "-49.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-19T05:14:39Z",
+          "amount": "-15",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-19T10:06:52Z",
+          "amount": "-29.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-19T10:14:22Z",
+          "amount": "51.3",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-19T12:52:36Z",
+          "amount": "-11.39",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-19T14:48:58Z",
+          "amount": "-139",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-19T16:05:13Z",
+          "amount": "139",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-20T04:12:21Z",
+          "amount": "-23.5",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-20T05:16:19Z",
+          "amount": "-14",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-20T10:06:11Z",
+          "amount": "33.94",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-20T12:23:14Z",
+          "amount": "-15.37",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-20T13:06:14Z",
+          "amount": "-124",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-20T14:00:32Z",
+          "amount": "12.58",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-20T14:32:26Z",
+          "amount": "-17.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-20T15:28:43Z",
+          "amount": "-1.5",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-21T04:48:53Z",
+          "amount": "-32.1",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-22T13:29:47Z",
+          "amount": "-32.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-23T04:24:24Z",
+          "amount": "-22.1",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-23T11:30:36Z",
+          "amount": "-217",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-23T12:46:54Z",
+          "amount": "-136.64",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-23T13:50:01Z",
+          "amount": "-156.54",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-23T13:50:34Z",
+          "amount": "57.78",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-24T04:41:52Z",
+          "amount": "-32.4",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-24T05:03:08Z",
+          "amount": "-49.99",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-24T05:03:19Z",
+          "amount": "49.99",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-24T05:04:51Z",
+          "amount": "-48",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-24T06:46:41Z",
+          "amount": "-26.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-24T07:21:50Z",
+          "amount": "-21.11",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-24T11:25:08Z",
+          "amount": "-50",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-24T12:07:56Z",
+          "amount": "-28.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-24T12:19:35Z",
+          "amount": "-29.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T02:48:00Z",
+          "amount": "-31.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T02:48:17Z",
+          "amount": "31.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-25T02:48:34Z",
+          "amount": "-15.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T03:23:57Z",
+          "amount": "-15.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T04:26:47Z",
+          "amount": "-59",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T04:31:26Z",
+          "amount": "-50",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T04:50:41Z",
+          "amount": "1.84",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-25T09:51:59Z",
+          "amount": "-51.36",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T10:53:26Z",
+          "amount": "-49.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T11:05:20Z",
+          "amount": "-16.52",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T11:11:37Z",
+          "amount": "-272",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T11:13:04Z",
+          "amount": "272",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-25T11:16:39Z",
+          "amount": "-222",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T12:37:16Z",
+          "amount": "-86",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T13:00:22Z",
+          "amount": "-15.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-25T13:16:13Z",
+          "amount": "-14.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-26T04:29:18Z",
+          "amount": "-198.7",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-26T05:06:13Z",
+          "amount": "-32.3",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-26T10:20:54Z",
+          "amount": "-23.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-26T14:04:48Z",
+          "amount": "-72.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-26T15:06:48Z",
+          "amount": "-58.49",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-27T01:06:20Z",
+          "amount": "-55.46",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-27T07:23:13Z",
+          "amount": "-29.71",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-27T13:16:44Z",
+          "amount": "-49.62",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-28T01:44:28Z",
+          "amount": "-12.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-28T04:25:10Z",
+          "amount": "-26.6",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-28T10:41:39Z",
+          "amount": "-21.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T01:38:48Z",
+          "amount": "-29",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T04:19:08Z",
+          "amount": "-6.3",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T05:16:19Z",
+          "amount": "-13",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T05:18:03Z",
+          "amount": "-300",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T10:26:41Z",
+          "amount": "-288",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T11:30:53Z",
+          "amount": "-226",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T13:41:45Z",
+          "amount": "-5.5",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T14:54:07Z",
+          "amount": "-157",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-29T15:52:39Z",
+          "amount": "5.34",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "退货"
+        },
+        {
+          "occurred_at": "2026-05-30T09:48:08Z",
+          "amount": "-29.99",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-30T09:49:08Z",
+          "amount": "-20",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-30T12:20:01Z",
+          "amount": "-38.9",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-30T18:11:29Z",
+          "amount": "-29",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-31T05:41:03Z",
+          "amount": "-29.8",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        },
+        {
+          "occurred_at": "2026-05-31T12:00:57Z",
+          "amount": "-25.7",
+          "currency": "CNY",
+          "counterparty": "",
+          "note": "消费"
+        }
+      ]
+    },
+    {
+      "file": "icbc-debit-01.xlsx",
+      "source": "icbc_debit",
+      "rows": 18,
+      "entries": [
+        {
+          "occurred_at": "2026-05-02T09:34:49Z",
+          "amount": "10000",
+          "currency": "CNY",
+          "counterparty": "测试对象000111 基金快速赎回 中国 工商 赎回",
+          "note": "基金赎回"
+        },
+        {
+          "occurred_at": "2026-05-02T09:35:06Z",
+          "amount": "10000",
+          "currency": "CNY",
+          "counterparty": "测试对象000111 基金快速赎回 中国 工商 赎回",
+          "note": "基金赎回"
+        },
+        {
+          "occurred_at": "2026-05-02T09:35:20Z",
+          "amount": "10000",
+          "currency": "CNY",
+          "counterparty": "测试对象000111 基金快速赎回 中国 工商 赎回",
+          "note": "基金赎回"
+        },
+        {
+          "occurred_at": "2026-05-02T09:36:56Z",
+          "amount": "-47952.1",
+          "currency": "CNY",
+          "counterparty": "测试对象000041",
+          "note": "个人购汇"
+        },
+        {
+          "occurred_at": "2026-05-02T09:36:56Z",
+          "amount": "7000",
+          "currency": "CNY",
+          "counterparty": "测试对象000041",
+          "note": "个人购汇"
+        },
+        {
+          "occurred_at": "2026-05-02T09:39:56Z",
+          "amount": "-7000",
+          "currency": "CNY",
+          "counterparty": "测试对象000112",
+          "note": "跨境汇款"
+        },
+        {
+          "occurred_at": "2026-05-10T02:00:12Z",
+          "amount": "-2000",
+          "currency": "CNY",
+          "counterparty": "测试对象000113",
+          "note": "无卡支付"
+        },
+        {
+          "occurred_at": "2026-05-10T02:00:26Z",
+          "amount": "-1000",
+          "currency": "CNY",
+          "counterparty": "测试对象000114",
+          "note": "无卡支付"
+        },
+        {
+          "occurred_at": "2026-05-13T06:11:05Z",
+          "amount": "24003.43",
+          "currency": "CNY",
+          "counterparty": "测试对象000115",
+          "note": "测试说明000003 工资"
+        },
+        {
+          "occurred_at": "2026-05-14T02:14:05Z",
+          "amount": "-12302.04",
+          "currency": "CNY",
+          "counterparty": "测试对象000041",
+          "note": "转账"
+        },
+        {
+          "occurred_at": "2026-05-15T07:45:45Z",
+          "amount": "3500",
+          "currency": "CNY",
+          "counterparty": "测试对象000116",
+          "note": "他行汇入"
+        },
+        {
+          "occurred_at": "2026-05-16T08:28:21Z",
+          "amount": "10000",
+          "currency": "CNY",
+          "counterparty": "测试对象000111 基金快速赎回 中国 工商 赎回",
+          "note": "基金赎回"
+        },
+        {
+          "occurred_at": "2026-05-16T08:56:34Z",
+          "amount": "-4300",
+          "currency": "CNY",
+          "counterparty": "测试对象000117",
+          "note": "跨行汇款"
+        },
+        {
+          "occurred_at": "2026-05-16T08:57:37Z",
+          "amount": "-15824",
+          "currency": "CNY",
+          "counterparty": "测试对象000117",
+          "note": "跨行汇款"
+        },
+        {
+          "occurred_at": "2026-05-19T07:19:16Z",
+          "amount": "10000",
+          "currency": "CNY",
+          "counterparty": "测试对象000111 基金快速赎回 中国 工商 赎回",
+          "note": "基金赎回"
+        },
+        {
+          "occurred_at": "2026-05-19T07:20:48Z",
+          "amount": "-5000",
+          "currency": "CNY",
+          "counterparty": "测试对象000041",
+          "note": "无卡支付"
+        },
+        {
+          "occurred_at": "2026-05-24T05:44:06Z",
+          "amount": "-100",
+          "currency": "CNY",
+          "counterparty": "测试对象000118",
+          "note": "跨境汇款"
+        },
+        {
+          "occurred_at": "2026-05-24T06:05:11Z",
+          "amount": "-100",
+          "currency": "CNY",
+          "counterparty": "测试对象000119",
+          "note": "跨境汇款"
+        }
+      ]
+    },
+    {
+      "file": "icbc-debit-02.xlsx",
+      "source": "icbc_debit",
+      "rows": 18,
+      "entries": [
+        {
+          "occurred_at": "2026-05-02T09:34:49Z",
+          "amount": "10000",
+          "currency": "CNY",
+          "counterparty": "测试对象000111 基金快速赎回 中国 工商 赎回",
+          "note": "基金赎回"
+        },
+        {
+          "occurred_at": "2026-05-02T09:35:06Z",
+          "amount": "10000",
+          "currency": "CNY",
+          "counterparty": "测试对象000111 基金快速赎回 中国 工商 赎回",
+          "note": "基金赎回"
+        },
+        {
+          "occurred_at": "2026-05-02T09:35:20Z",
+          "amount": "10000",
+          "currency": "CNY",
+          "counterparty": "测试对象000111 基金快速赎回 中国 工商 赎回",
+          "note": "基金赎回"
+        },
+        {
+          "occurred_at": "2026-05-02T09:36:56Z",
+          "amount": "-47952.1",
+          "currency": "CNY",
+          "counterparty": "测试对象000041",
+          "note": "个人购汇"
+        },
+        {
+          "occurred_at": "2026-05-02T09:36:56Z",
+          "amount": "7000",
+          "currency": "CNY",
+          "counterparty": "测试对象000041",
+          "note": "个人购汇"
+        },
+        {
+          "occurred_at": "2026-05-02T09:39:56Z",
+          "amount": "-7000",
+          "currency": "CNY",
+          "counterparty": "测试对象000112",
+          "note": "跨境汇款"
+        },
+        {
+          "occurred_at": "2026-05-10T02:00:12Z",
+          "amount": "-2000",
+          "currency": "CNY",
+          "counterparty": "测试对象000113",
+          "note": "无卡支付"
+        },
+        {
+          "occurred_at": "2026-05-10T02:00:26Z",
+          "amount": "-1000",
+          "currency": "CNY",
+          "counterparty": "测试对象000114",
+          "note": "无卡支付"
+        },
+        {
+          "occurred_at": "2026-05-13T06:11:05Z",
+          "amount": "24003.43",
+          "currency": "CNY",
+          "counterparty": "测试对象000115",
+          "note": "测试说明000003 工资"
+        },
+        {
+          "occurred_at": "2026-05-14T02:14:05Z",
+          "amount": "-12302.04",
+          "currency": "CNY",
+          "counterparty": "测试对象000041",
+          "note": "转账"
+        },
+        {
+          "occurred_at": "2026-05-15T07:45:45Z",
+          "amount": "3500",
+          "currency": "CNY",
+          "counterparty": "测试对象000116",
+          "note": "他行汇入"
+        },
+        {
+          "occurred_at": "2026-05-16T08:28:21Z",
+          "amount": "10000",
+          "currency": "CNY",
+          "counterparty": "测试对象000111 基金快速赎回 中国 工商 赎回",
+          "note": "基金赎回"
+        },
+        {
+          "occurred_at": "2026-05-16T08:56:34Z",
+          "amount": "-4300",
+          "currency": "CNY",
+          "counterparty": "测试对象000117",
+          "note": "跨行汇款"
+        },
+        {
+          "occurred_at": "2026-05-16T08:57:37Z",
+          "amount": "-15824",
+          "currency": "CNY",
+          "counterparty": "测试对象000117",
+          "note": "跨行汇款"
+        },
+        {
+          "occurred_at": "2026-05-19T07:19:16Z",
+          "amount": "10000",
+          "currency": "CNY",
+          "counterparty": "测试对象000111 基金快速赎回 中国 工商 赎回",
+          "note": "基金赎回"
+        },
+        {
+          "occurred_at": "2026-05-19T07:20:48Z",
+          "amount": "-5000",
+          "currency": "CNY",
+          "counterparty": "测试对象000041",
+          "note": "无卡支付"
+        },
+        {
+          "occurred_at": "2026-05-24T05:44:06Z",
+          "amount": "-100",
+          "currency": "CNY",
+          "counterparty": "测试对象000118",
+          "note": "跨境汇款"
+        },
+        {
+          "occurred_at": "2026-05-24T06:05:11Z",
+          "amount": "-100",
+          "currency": "CNY",
+          "counterparty": "测试对象000119",
+          "note": "跨境汇款"
+        }
+      ]
+    },
+    {
+      "file": "icbc-credit-01.pdf",
+      "source": "pdf",
+      "rows": 0,
+      "entries": [],
+      "pdf_unsupported": true
+    },
+    {
+      "file": "icbc-credit-02.pdf",
+      "source": "pdf",
+      "rows": 0,
+      "entries": [],
+      "pdf_unsupported": true
+    },
+    {
+      "file": "icbc-debit-01.pdf",
+      "source": "pdf",
+      "rows": 0,
+      "entries": [],
+      "pdf_unsupported": true
+    },
+    {
+      "file": "icbc-debit-02.pdf",
+      "source": "pdf",
+      "rows": 0,
+      "entries": [],
+      "pdf_unsupported": true
+    }
+  ],
+  "relation_pairs": [
+    {
+      "counterparty": "测试对象000189",
+      "amount": "51.3",
+      "gap_days": 3,
+      "expected_kind": "refund_offset",
+      "negative_at": "2026-05-16T11:35:49Z",
+      "positive_at": "2026-05-19T10:14:21Z"
+    },
+    {
+      "counterparty": "测试对象000192",
+      "amount": "47.27",
+      "gap_days": 1,
+      "expected_kind": "refund_offset",
+      "negative_at": "2026-05-16T11:35:49Z",
+      "positive_at": "2026-05-16T11:36:22Z"
+    },
+    {
+      "counterparty": "测试对象000041",
+      "amount": "12302.04",
+      "gap_days": 0,
+      "expected_kind": "transfer_pair",
+      "negative_at": "2026-05-14T02:14:05Z",
+      "positive_at": "2026-05-14T02:14:05Z"
+    }
+  ],
+  "relation_candidates": [
+    {
+      "counterparty": "测试对象000189",
+      "amount": "51.3",
+      "gap_days": 3,
+      "expected_kind": "refund_offset",
+      "negative_at": "2026-05-16T11:35:49Z",
+      "positive_at": "2026-05-19T10:14:21Z"
+    },
+    {
+      "counterparty": "测试对象000192",
+      "amount": "47.27",
+      "gap_days": 1,
+      "expected_kind": "refund_offset",
+      "negative_at": "2026-05-16T11:35:49Z",
+      "positive_at": "2026-05-16T11:36:22Z"
+    },
+    {
+      "counterparty": "",
+      "amount": "64.92",
+      "gap_days": 1,
+      "expected_kind": "refund_offset",
+      "negative_at": "2026-05-05T02:14:24Z",
+      "positive_at": "2026-05-05T06:04:52Z"
+    },
+    {
+      "counterparty": "",
+      "amount": "163",
+      "gap_days": 1,
+      "expected_kind": "refund_offset",
+      "negative_at": "2026-05-05T02:17:37Z",
+      "positive_at": "2026-05-05T23:36:07Z"
+    },
+    {
+      "counterparty": "测试对象000041",
+      "amount": "12302.04",
+      "gap_days": 0,
+      "expected_kind": "transfer_pair",
+      "negative_at": "2026-05-14T02:14:05Z",
+      "positive_at": "2026-05-14T02:14:05Z"
+    },
+    {
+      "counterparty": "",
+      "amount": "139",
+      "gap_days": 1,
+      "expected_kind": "refund_offset",
+      "negative_at": "2026-05-19T14:48:58Z",
+      "positive_at": "2026-05-19T16:05:13Z"
+    },
+    {
+      "counterparty": "",
+      "amount": "49.99",
+      "gap_days": 1,
+      "expected_kind": "refund_offset",
+      "negative_at": "2026-05-24T05:03:08Z",
+      "positive_at": "2026-05-24T05:03:19Z"
+    },
+    {
+      "counterparty": "",
+      "amount": "31.8",
+      "gap_days": 1,
+      "expected_kind": "refund_offset",
+      "negative_at": "2026-05-25T02:48:00Z",
+      "positive_at": "2026-05-25T02:48:17Z"
+    },
+    {
+      "counterparty": "",
+      "amount": "272",
+      "gap_days": 1,
+      "expected_kind": "refund_offset",
+      "negative_at": "2026-05-25T11:11:37Z",
+      "positive_at": "2026-05-25T11:13:04Z"
+    }
+  ]
+}

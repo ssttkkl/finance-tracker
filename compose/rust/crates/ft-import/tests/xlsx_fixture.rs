@@ -1,0 +1,42 @@
+//! 用真实表头的 xlsx 走完整解析：表头定位 + 列对位 + 金额规范化 + occurred_at。
+
+use ft_import::{ParsedDocument, SourceType};
+
+fn build_fixture() -> Vec<u8> {
+    use rust_xlsxwriter::{ExcelDateTime, Format, Workbook};
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_worksheet();
+    sheet.write_string(0, 0, "微信支付账单明细").unwrap();
+    // 真实微信导出表头
+    let header = [
+        "交易时间", "交易类型", "交易对方", "商品", "收/支", "金额(元)", "支付方式", "当前状态", "交易单号", "商户单号", "备注",
+    ];
+    for (index, cell) in header.iter().enumerate() {
+        sheet.write_string(1, index as u16, *cell).unwrap();
+    }
+    let stamp = ExcelDateTime::from_ymd(2023, 6, 12).unwrap().and_hms(8, 0, 0).unwrap();
+    // 必须带日期数字格式，calamine 才会认成日期单元格而不是浮点数
+    let date_format = Format::new().set_num_format("yyyy-mm-dd hh:mm:ss");
+    sheet.write_datetime_with_format(2, 0, &stamp, &date_format).unwrap();
+    sheet.write_string(2, 1, "商户消费").unwrap();
+    sheet.write_string(2, 2, "星巴克").unwrap();
+    sheet.write_string(2, 3, "咖啡").unwrap();
+    sheet.write_string(2, 4, "支出").unwrap();
+    sheet.write_string(2, 5, "¥28.00").unwrap();
+    sheet.write_string(2, 7, "已支付").unwrap();
+    sheet.write_string(2, 8, "W1").unwrap();
+    workbook.save_to_buffer().unwrap()
+}
+
+#[test]
+fn parses_wechat_xlsx_fixture() {
+    let bytes = build_fixture();
+    let document: ParsedDocument = ft_import::xlsx_source::parse(0, &bytes).unwrap();
+    assert_eq!(document.source_type, Some(SourceType::Wechat));
+    assert_eq!(document.row_count(), 1);
+    let row = &document.rows[0];
+    assert_eq!(row.amount, "-28", "金额规范化");
+    assert_eq!(row.counterparty, "星巴克", "列对位（交易对方）");
+    assert_eq!(row.occurred_at, "2023-06-12 08:00:00", "日期单元格转真实时间");
+    assert!(document.warnings.is_empty(), "{:?}", document.warnings);
+}
