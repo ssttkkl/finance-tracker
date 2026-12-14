@@ -2,12 +2,12 @@ services:
   - type: web
     name: finance-tracker-api
     runtime: docker
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
-    healthCheckPath: /health
+    dockerfilePath: ./compose/rust/Dockerfile
+    dockerContext: ./compose/rust
+    healthCheckPath: /healthz
     envVars:
-      - key: FT_HOST
-        value: 0.0.0.0
+      - key: FT_BIND
+        value: 0.0.0.0:8080
       - key: FT_DATABASE_URL
         sync: false
       - key: FT_WEB_ORIGIN

@@ -22,11 +22,10 @@ services:
 
   api:
     build:
-      context: .
+      context: ./compose/rust
       dockerfile: Dockerfile
     environment:
-      FT_HOST: 0.0.0.0
-      PORT: "8080"
+      FT_BIND: 0.0.0.0:8080
       FT_DATABASE_URL: postgresql://${FT_POSTGRES_USER:-finance_tracker}:${FT_POSTGRES_PASSWORD:?set FT_POSTGRES_PASSWORD in .env}@db:5432/${FT_POSTGRES_DB:-finance_tracker}
       FT_WEB_ORIGIN: *web-origin
       FT_IMPORT_STAGING_BACKEND: memory
@@ -35,7 +34,7 @@ services:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080'"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
       interval: 5s
       timeout: 5s
       retries: 30

@@ -102,8 +102,7 @@ jobs:
     env:
       FT_COMPOSE_PREVIEW_PORT: "5187"
       FT_API_PROXY_ORIGIN: http://127.0.0.1:19261
-      FT_HOST: 127.0.0.1
-      FT_KOTLIN_PORT: "19261"
+      FT_BIND: 127.0.0.1:19261
       FT_WEB_ORIGIN: http://127.0.0.1:5187
       FT_IMPORT_STAGING_BACKEND: memory
       FT_IMPORT_STAGING_ALLOW_MEMORY: "1"
@@ -117,12 +116,8 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Set up Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "21"
-          cache: gradle
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Install Compose QA dependencies
         working-directory: compose/qa/web
@@ -132,12 +127,12 @@ jobs:
         working-directory: compose/qa/web
         run: npx playwright install chromium
 
-      - name: Build the backend and verified Web preview
+      - name: Build the Rust server and verified Web preview
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/finance-web-e2e"
-          ./compose/gradlew -p compose :backend:installDist --no-configuration-cache 2>&1 | tee "$RUNNER_TEMP/finance-web-e2e/backend-build.log"
+          cargo build --locked --manifest-path compose/rust/Cargo.toml -p ft-server 2>&1 | tee "$RUNNER_TEMP/finance-web-e2e/backend-build.log"
           node compose/qa/web/scripts/start-compose-demo.mjs --build-only 2>&1 | tee "$RUNNER_TEMP/finance-web-e2e/web-build.log"
 
       - name: Run the complete browser suite against the local backend
@@ -145,9 +140,9 @@ jobs:
         run: |
           set -euo pipefail
           qa_runtime="$RUNNER_TEMP/finance-web-e2e"
-          export FT_DATABASE_URL="sqlite+pysqlite:///$qa_runtime/web-e2e_test.db"
+          export FT_DATABASE_URL="sqlite://$qa_runtime/web-e2e_test.db"
           export PLAYWRIGHT_HTML_OUTPUT_DIR="$qa_runtime/report"
-          ./compose/backend/build/install/backend/bin/backend > "$qa_runtime/backend.log" 2>&1 &
+          ./compose/rust/target/debug/ft-server > "$qa_runtime/backend.log" 2>&1 &
           backend_pid=$!
           cleanup() {
             kill "$backend_pid" 2>/dev/null || true
@@ -168,7 +163,7 @@ jobs:
           done
           if [ "$backend_ready" != true ]; then
             cat "$qa_runtime/backend.log"
-            echo "Kotlin backend did not become healthy" >&2
+            echo "Rust backend did not become healthy" >&2
             exit 1
           fi
           npm --prefix compose/qa/web run test:e2e -- --reporter=list,html --output "$qa_runtime/results" 2>&1 | tee "$qa_runtime/playwright.log"
@@ -186,13 +181,13 @@ jobs:
             ${{ runner.temp }}/finance-web-e2e/results
             compose/qa/web/test-results/evidence
 
-  backend-kotlin:
-    name: Backend (Kotlin)
+  backend-rust:
+    name: Backend (Rust)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_DB: finance_tracker_test
           POSTGRES_PASSWORD: postgres
@@ -204,55 +199,63 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-      postgres-source-batches:
-        image: postgres:18.6
-        env:
-          POSTGRES_DB: finance_tracker_source_batches_test
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_USER: postgres
-        ports:
-          - 5433:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d finance_tracker_source_batches_test"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     env:
       FT_TEST_POSTGRES_URL: postgresql://postgres:postgres@127.0.0.1:5432/finance_tracker_test
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
 
-      - name: Set up Java
-        uses: actions/setup-java@v5
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
-          distribution: temurin
-          java-version: "21"
-          cache: gradle
+          components: clippy, rustfmt
 
-      # The image build runs :backend:installDist with the configuration cache enabled. Keep this
-      # check first so a cold build exposes both store-time and execution-time cache problems.
-      - name: Verify the backend builds with the deployment configuration cache
-        working-directory: compose
-        run: ./gradlew :backend:installDist --configuration-cache
+      - name: Cache cargo registry and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            compose/rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('compose/rust/Cargo.lock') }}
 
-      - name: Build and test the Kotlin backend
-        working-directory: compose
-        run: >-
-          ./gradlew :backend:test :backend:codegenTest
-          :business-contracts:jvmTest :business-domain:jvmTest
-          :backend:ktlintCheck :backend:detekt :backend:installDist --no-configuration-cache
+      - name: Check formatting and lints
+        working-directory: compose/rust
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Verify modern PostgreSQL source batch and rollback
-        working-directory: compose
+      - name: Run the workspace test suite
+        working-directory: compose/rust
+        run: cargo test --workspace --locked
+
+      - name: Build the server and CLI
+        working-directory: compose/rust
+        run: cargo build --locked -p ft-server -p ft-cli
+
+      - name: Verify the route inventory matches the source
+        working-directory: compose/rust
+        run: python3 scripts/gen-routes.py --check
+
+      - name: Run the SQLite verification scripts
+        working-directory: compose/rust
+        run: scripts/verify/run-all.sh
+
+      - name: Run the PostgreSQL verification scripts
+        working-directory: compose/rust
         env:
-          FT_TEST_POSTGRES_URL: postgresql://postgres:postgres@127.0.0.1:5433/finance_tracker_source_batches_test
-        run: >-
-          ./gradlew :backend:test --no-configuration-cache
-          --tests '*CashImportWriteSetHttpTest.postgresSecondParentGroupRollsBackAndRetainsOriginalKey*'
-          --tests '*CashImportWriteSetHttpTest.postgresSecondComponentGroupRollsBackAndRetainsOriginalKey*'
-          --tests '*CashImportWriteSetSourcesTest.postgresFreshSourceGroupsUseRequestOrderAndFallBackForWideRowsAndEarlierVersions*'
+          VERIFY_PG_URL: postgresql://postgres:postgres@127.0.0.1:5432/finance_tracker_test
+        run: |
+          for script in ws cat inv rel mb fin chain deprecated upload-limits fault; do
+            echo "=== postgres: $script ==="
+            scripts/verify/$script.sh "/tmp/ft-verify-pg-$script" "$VERIFY_PG_URL" "$((18300 + RANDOM % 300))"
+          done
 
-      - name: Check the production server entrypoint
-        working-directory: compose
-        run: test -x backend/build/install/backend/bin/backend
+      - name: Run the corpus replay on PostgreSQL
+        working-directory: compose/rust
+        run: |
+          scripts/corpus/run-corpus.sh /tmp/ft-corpus-pg \
+            "postgresql://postgres:postgres@127.0.0.1:5432/finance_tracker_test" 18999
+
+      - name: Build the deployment image
+        run: docker build -f compose/rust/Dockerfile -t finance-tracker-api:ci compose/rust
