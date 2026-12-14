@@ -21,6 +21,10 @@ PORT=18200
 FAILED=0
 
 # 语料审计先跑：脱敏口径（「城市是地板」+ 逐格双射）不成立时，后面所有导入结论都没有意义。
+# 先跑负例自检，证明审计本身会失败——否则「0 命中」只是没人检查。
+echo "=== audit: 负例自检 ==="
+python3 "$ROOT/scripts/gate/audit-selftest.py" "$WORK/audit-selftest" || FAILED=$((FAILED + 1))
+
 for corpus in "$ROOT/scripts/gate/fixtures-full" "$ROOT/scripts/gate/fixtures-real"; do
     [ -d "$corpus" ] || continue
     echo "=== audit: $(basename "$corpus") ==="
@@ -70,6 +74,10 @@ done
 if [ "$PG_MODE" = "1" ]; then
     docker rm -f ft-verify-pg >/dev/null 2>&1
 fi
+
+# 审计的负例自检：脏版必须失败、干净版必须通过，否则「0 命中」无法证伪。
+echo "=== audit-selftest ==="
+python3 "$ROOT/scripts/gate/audit-selftest.py" "$WORK/audit-selftest" || FAILED=$((FAILED + 1))
 
 if [ "$FAILED" -gt 0 ]; then
     echo "失败 $FAILED 组" >&2

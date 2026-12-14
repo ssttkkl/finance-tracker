@@ -41,8 +41,12 @@ except ImportError:  # pragma: no cover
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+# 主门禁语料就是入库切片本身：这里只做身份对齐与 oracle，绝不复制第二份进仓库。
 DEFAULT_SRC = os.path.abspath(os.path.join(
     ROOT, "..", "client-operations", "src", "jvmTest", "resources", "cash-import-slice"))
+# 派生语料写到仓库之外（run-all / CI 用工作目录覆盖这个默认值）。
+DEFAULT_OUT = os.path.expanduser("~/.ft/gate-corpus/fixtures-real")
+REPO = os.path.abspath(os.path.join(ROOT, "..", ".."))
 SHANGHAI = timezone(timedelta(hours=8))
 
 DOCUMENTS = [
@@ -475,7 +479,7 @@ def relation_pairs(entries):
 
 
 def main():
-    out = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(HERE, "fixtures-real")
+    out = os.path.abspath(os.path.expanduser(sys.argv[1])) if len(sys.argv) > 1 else DEFAULT_OUT
     src = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_SRC
     os.makedirs(out, exist_ok=True)
 

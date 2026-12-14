@@ -65,9 +65,12 @@ FOREIGN_CITIES = ("贵阳", "上海", "广州", "深圳", "天津", "杭州", "�
                   "重庆", "苏州", "郑州", "长沙", "青岛", "大连", "厦门", "昆明", "合肥", "福州",
                   "济南", "沈阳", "哈尔滨", "石家庄", "太原", "南昌", "南宁", "兰州", "银川",
                   "西宁", "乌鲁木齐", "呼和浩特", "拉萨", "海口", "长春")
-MEDICAL = ("医院", "诊所", "门诊", "药房", "药店", "口腔", "眼科", "牙科", "儿科", "妇产",
-           "精神", "肿瘤", "皮肤", "中医", "体检", "挂号", "处方", "科室")
-MEDICAL_ALLOWED_PREFIX = ("样例医院", "样例门诊", "样例药房")
+# 医疗机构：用户定稿「医院这个不管了，不脱敏了」——整类保留原名（含分店/区县后缀）。
+# 这里只把词表当作「识别医疗单元格」的开关，不再断言它们必须被占位；
+# 医疗单元格连带跳过门店/区县/异地城市断言（机构名自带定位，只剥药房分店是自相矛盾的）。
+# 代价：就医地点可定位重新存在（医院名 = 区县 + 专科方向），已写进数据边界文档。
+MEDICAL_WORDS = ("医院", "门诊", "药房", "药店", "诊所", "口腔", "眼科", "牙科", "儿科", "妇产",
+                 "精神", "肿瘤", "皮肤", "中医", "体检", "挂号", "处方", "科室", "卫生院", "保健院")
 # 门店/分店/门牌/商圈片段。括号本身不算地址（`（云闪付APP）`、`（北京）` 是品牌括注），
 # 只有括号里也含地址/门店词时才算。
 STORE = re.compile(r"(?:\d+号院|\d+号楼|小区|商圈|\d+弄|\d+巷|(?:路|街|道|胡同)\d+|路店|街店|门店|分店|连锁店|店$)")
@@ -83,6 +86,33 @@ DESCRIPTION_COLUMNS = ("商品", "商品说明", "备注", "交易地点/附言"
 ACCOUNT_COLUMNS = ("对方账号",)
 ORDER_COLUMNS = ("交易订单号", "商家订单号", "交易单号", "商户单号")
 PLACEHOLDERS = ("", "/", "-", "--")
+# 金额/余额/序号列不跑数字类检查（大额金额的长数字串不是卡号）。
+NUMERIC_COLUMNS = ("序号", "交易金额", "金额", "金额(元)", "收入/支出金额", "账户余额", "余额")
+
+VOCABULARY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "semantic-vocabulary.txt")
+WHITELIST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "merchant-whitelist.txt")
+
+
+def load_list(path):
+    if not os.path.exists(path):
+        return set()
+    return {line.strip() for line in open(path, encoding="utf-8")
+            if line.strip() and not line.strip().startswith("#")}
+
+
+VOCABULARY = load_list(VOCABULARY_PATH)
+WHITELIST = load_list(WHITELIST_PATH)
+PLACEHOLDER_PREFIXES = ("测试说明", "测试对象", "样例商户", "样例医院", "样例门诊", "样例药房")
+# 订单号必须换成稳定的 fixture 形态；空值形态除外。
+# 既有形态都放行：全量语料是 16 位摘要素，入库切片是 6 位序号，切片里还带退款关联后缀
+# （`fixture-order-000123_fixture-refund-0003`）。共同点是必须以 fixture 形态开头。
+ORDER_FIXTURE = re.compile(r"^fixture-order-[0-9a-z_-]+$")
+
+
+def allowed_placeholder(value):
+    """占位、白名单主体（含同名不同店序号）或医疗机构原名；与生成器的输出形态一致。"""
+    return (value.startswith(PLACEHOLDER_PREFIXES) or is_medical(value)
+            or any(value.startswith(entry) for entry in WHITELIST))
 
 # 列 → map.json 的列组，用于「漏改」断言。
 GROUP_OF_COLUMN = {
@@ -146,30 +176,47 @@ def is_p2p(header, row):
     return any(hint in text for text in described for hint in P2P_DESC_HINTS)
 
 
-def scan_cell(label, text, findings):
+def is_medical(text):
+    return any(word in str(text) for word in MEDICAL_WORDS)
+
+
+def scan_cell(label, text, findings, digits=True, masks=True):
+    """独立违规扫描：不依赖 map.json，任何文本列的任一单元格都能被扫。
+
+    医疗单元格只跑个人身份类断言（邮箱/手机/证件/卡号），定位类（门店/区县/异地城市/机构）
+    整类放行——这是用户明确选择。
+    """
     text = str(text or "")
     if not text.strip():
         return
-    for match in EMAIL.findall(text):
-        if "example.invalid" not in match:
-            findings.append("%s 真实邮箱: %s" % (label, match))
-    if PHONE.search(text):
-        findings.append("%s 疑似手机号: %s" % (label, text[:40]))
-    if PERSON_ID.search(text):
-        findings.append("%s 疑似证件号: %s" % (label, text[:40]))
-    for match in LONG_DIGITS.findall(text):
-        if match.startswith("9900") or DATE_DIGITS.match(match):
-            continue
-        findings.append("%s 疑似完整卡号/账号: %s" % (label, match))
+    if is_medical(text):
+        if digits:
+            for match in EMAIL.findall(text):
+                if "example.invalid" not in match:
+                    findings.append("%s 真实邮箱: %s" % (label, match))
+            if PHONE.search(text):
+                findings.append("%s 疑似手机号: %s" % (label, text[:40]))
+            if PERSON_ID.search(text):
+                findings.append("%s 疑似证件号: %s" % (label, text[:40]))
+            for match in LONG_DIGITS.findall(text):
+                if match.startswith("9900") or DATE_DIGITS.match(match):
+                    continue
+                findings.append("%s 疑似完整卡号/账号: %s" % (label, match))
+        return
+    if digits:
+        for match in EMAIL.findall(text):
+            if "example.invalid" not in match:
+                findings.append("%s 真实邮箱: %s" % (label, match))
+        if PHONE.search(text):
+            findings.append("%s 疑似手机号: %s" % (label, text[:40]))
+        if PERSON_ID.search(text):
+            findings.append("%s 疑似证件号: %s" % (label, text[:40]))
+        for match in LONG_DIGITS.findall(text):
+            if match.startswith("9900") or DATE_DIGITS.match(match):
+                continue
+            findings.append("%s 疑似完整卡号/账号: %s" % (label, match))
     if BARE_NAME.search(text):
         findings.append("%s 疑似裸人称: %s" % (label, text[:40]))
-    stripped = text
-    for prefix in MEDICAL_ALLOWED_PREFIX:
-        stripped = stripped.replace(prefix, "")
-    for word in MEDICAL:
-        if word in stripped:
-            findings.append("%s 疑似具体医疗机构/科室: %s" % (label, text[:40]))
-            break
     for word in DISTRICTS:
         if word in text:
             findings.append("%s 含区县/片区线索（%s）: %s" % (label, word, text[:40]))
@@ -180,7 +227,7 @@ def scan_cell(label, text, findings):
         if not any(tail in text for tail in COMPANY_TAIL):
             findings.append("%s 含异地城市（%s）: %s" % (label, city, text[:40]))
         break
-    if MASKED_STORE.search(text):
+    if masks and MASKED_STORE.search(text):
         findings.append("%s 疑似账号型商户: %s" % (label, text[:40]))
     match = STORE.search(text)
     if match:
@@ -247,10 +294,10 @@ def main():
         tokens = [line.strip() for line in open(tokens_path, encoding="utf-8") if line.strip()]
 
     findings = []
-    bijection = None
+    consistency = []
     documents = 0
     p2p_rows = 0
-    bijection = check_bijection(corpus, findings)
+    bijection = check_bijection(corpus, consistency)
 
     for name in sorted(os.listdir(corpus)):
         path = os.path.join(corpus, name)
@@ -261,29 +308,53 @@ def main():
             continue
         documents += 1
         header, rows, preamble = loaded
+        # 抬头每一格都要独立扫。
         for line in preamble:
             for cell in line:
                 scan_cell("%s 抬头" % name, cell, findings)
-        counterparty_indexes = [header.index(column) for column in COUNTERPARTY_COLUMNS if column in header]
-        description_indexes = [header.index(column) for column in DESCRIPTION_COLUMNS if column in header]
         for number, row in enumerate(rows, start=1):
             if not any(str(cell).strip() for cell in row):
                 continue
             p2p = is_p2p(header, row)
             if p2p:
                 p2p_rows += 1
-            for index in counterparty_indexes:
+            # 独立违规扫描：**所有列的每一行**，不按 P2P 过滤，也不依赖 map.json。
+            for index, cell in enumerate(row):
+                value = str(cell or "").strip()
+                if value in PLACEHOLDERS:
+                    continue
+                column = header[index] if index < len(header) else ""
+                if column in ORDER_COLUMNS:
+                    # 订单号列按 fixture 形态断言（比「数字串长度」更硬，也不会被摘要里的数字误伤）。
+                    # 商户单号/商家订单号 与「商品/商品说明」同值时按商品说明占位（这两列不参与
+                    # 身份派生：身份只看交易单号/交易订单号），所以两种形态都放行，其余一律失败。
+                    if not ORDER_FIXTURE.match(value) and not DESCRIPTION.match(value):
+                        findings.append("%s 第 %d 行 %s 未按 fixture 形态脱敏: %s" % (
+                            name, number, column, value[:40]))
+                    continue
+                if column == "对方账号与户名" and "/" in value:
+                    account, holder = value.rsplit("/", 1)
+                    scan_cell("%s 第 %d 行 %s（账号段）" % (name, number, column), account,
+                              findings, masks=False)
+                    scan_cell("%s 第 %d 行 %s" % (name, number, column), holder, findings,
+                              digits=False)
+                    continue
+                scan_cell("%s 第 %d 行 %s" % (name, number, column or "未知列"), value,
+                          findings, digits=(column not in NUMERIC_COLUMNS),
+                          # 账号列允许保留银行/平台已遮挡的尾号形态（定论⑥）。
+                          masks=(column not in ACCOUNT_COLUMNS))
+            # P2P 专项断言：只用于「必须带占位前缀」，不决定扫不扫。
+            for index in [header.index(column) for column in COUNTERPARTY_COLUMNS if column in header]:
                 if index >= len(row):
                     continue
                 value = str(row[index] or "").strip()
                 if value in PLACEHOLDERS:
                     continue
-                if "对方账号与户名" == header[index] and "/" in value:
+                if header[index] == "对方账号与户名" and "/" in value:
                     value = value.rsplit("/", 1)[-1].strip()
                 if p2p and not PSEUDONYM.match(value):
                     findings.append("%s 第 %d 行 P2P 对方未脱敏: %s" % (name, number, value[:40]))
-                scan_cell("%s 第 %d 行 对方" % (name, number), value, findings)
-            for index in description_indexes:
+            for index in [header.index(column) for column in DESCRIPTION_COLUMNS if column in header]:
                 if index >= len(row):
                     continue
                 value = str(row[index] or "").strip()
@@ -291,10 +362,18 @@ def main():
                     continue
                 if p2p and not DESCRIPTION.match(value):
                     findings.append("%s 第 %d 行 P2P 自由描述无脱敏前缀: %s" % (name, number, value[:40]))
-                scan_cell("%s 第 %d 行 描述" % (name, number), value, findings)
+            # 交易类型闭词表：只能是通用类型词、白名单主体或占位（与生成器共用同一份表）。
+            if "交易类型" in header:
+                index = header.index("交易类型")
+                if index < len(row):
+                    value = str(row[index] or "").strip()
+                    if value and value not in PLACEHOLDERS and value not in VOCABULARY \
+                            and not allowed_placeholder(value):
+                        findings.append("%s 第 %d 行 交易类型 不是通用类型词也不是占位: %s" % (
+                            name, number, value[:40]))
         if bijection:
-            placeholders, _originals, _placeholders = bijection
-            check_unmapped(header, rows, placeholders, findings, name)
+            placeholders = bijection[0]
+            check_unmapped(header, rows, placeholders, consistency, name)
 
     for token in tokens:
         for name in sorted(os.listdir(corpus)):
@@ -310,14 +389,19 @@ def main():
             if token in blob:
                 findings.append("%s 仍出现 P2P 对方原件: %s" % (name, token[:40]))
 
-    if findings:
-        print("语料隐私自检失败：%d 处" % len(findings))
-        for item in findings[:20]:
-            print("  " + item)
+    if findings or consistency:
+        if findings:
+            print("语料隐私自检失败：%d 处" % len(findings))
+            for item in findings[:20]:
+                print("  " + item)
+        if consistency:
+            print("语料与 map.json 自洽性检查失败：%d 处（自洽不等于脱敏正确）" % len(consistency))
+            for item in consistency[:10]:
+                print("  " + item)
         return 1
-    summary = "语料隐私自检通过：%d 份文件 / %d 行 P2P / 原件 0 命中" % (documents, p2p_rows)
+    summary = "语料隐私自检通过：%d 份文件 / %d 行 P2P / 全部文本列 0 命中" % (documents, p2p_rows)
     if bijection:
-        summary += " / 双射 %d 个原值 → %d 个占位（无撞值、无漏改）" % (bijection[1], bijection[2])
+        summary += " / 自洽性：%d 个原值 → %d 个占位（无撞值、无漏改）" % (bijection[1], bijection[2])
     print(summary)
     return 0
 
