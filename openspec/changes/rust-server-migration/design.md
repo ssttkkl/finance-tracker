@@ -1,0 +1,171 @@
+# 设计：Rust 服务端（前端不改）
+
+实现级设计（crate 选型与版本、模块树、数据层逐表判定、落地阶段）见 `design-backend.md`。本文件负责范围、边界与取舍。
+
+## 1. 目标结构
+
+```
+crates/ft-contracts   DTO、canonical JSON、契约导出（197 个现有 @Serializable 的等价物）
+crates/ft-core        领域：金额/时间/python 兼容原语、行规范化、身份派生、关系匹配、
+                      计划构造、写集组装、结论哈希、账本投影与分页
+crates/ft-store       26 表 DDL（由 32 精简，见 design-backend.md §5）、sqlx 双后端、仓储与事务边界
+crates/ft-server      axum 路由，覆盖现有 68 个入口
+crates/ft-cli         clap 入口，在线优先，仅保留只读缓存
+（Compose 客户端不改动代码：shared/presentation 与 cashImportWorker 保留但冻结，后续变更接入在线优先）
+```
+
+现有 Kotlin 模块与目标模块的对应关系：
+
+| 现有 | 行数（生产） | 目标 |
+|---|---|---|
+| `business-domain` | 29,629 | `ft-core` |
+| `business-contracts` | 1,994 | `ft-contracts` + 生成 TS |
+| `client-operations` | 6,939 | Compose 侧保留原实现并冻结（过渡到在线优先）；Rust CLI 侧只保留传输与校验 |
+| `shared/data` | 12,984 | 解析与规则进 `ft-core` 供新链路使用；Compose 侧原实现保留 |
+| `shared/presentation` | 18,736 | **不变**（本变更不改前端） |
+| `backend` | 28,809 | `ft-server` + `ft-store` |
+| `cli` + `cli/npm` | 4,305 | `ft-cli` |
+| `cashImportWorker` | 521 | **保留且冻结**（Compose 端侧预览；不得新增能力，随 Compose 迁移退役） |
+
+## 2. 共享领域的边界
+
+只允许会决定财务结果的逻辑进入 `ft-core`：Decimal 文本与四则、时区与本地日期、python 兼容语义（casefold/NFC/GB18030、时间戳与浮点文本）、行规范化、来源身份派生（`provider-v1:`/`binding:`/`occurrence`/`virtual id`）、关系判定、计划与写集、结论规范文本与 SHA-256、账本投影与分页。
+
+不允许进入：HTTP、鉴权、会话、遥测、对象存储、UI 文案与格式化展示。
+
+Kotlin 侧的 `business-domain` 实现**保留**，作为 Compose 客户端在迁移窗口内的过渡路径与语料/参考实现，但**冻结**：不新增来源格式、不新增或修改导入规则、不放宽校验。两条实现的等价性由同一份语料与字节级门禁一次性验收（D10），不是长期并存承诺；`ft-core` 是唯一演进方向。本变更不得为压缩代码量而先删 Kotlin 实现，也不得让 Kotlin 侧继续接收新规则。
+
+## 3. 导入链路：目标单链路 + 弃用窗口
+
+目标链路（Rust CLI，以及后续迁移过去的 Compose 与其他客户端）：
+
+```
+CLI                            ft-server                         存储
+  │  POST batches                 │ 建批次（TTL）                    │ staging
+  │  POST batches/{id}/files ────►│ 解析+规范化+身份派生（ft-core）   │ 原文与解析结果
+  │  GET  batches/{id}           │ 源账户汇总                        │
+  │  POST map / review ─────────►│ 账户映射 → 关系匹配 → 计划        │ 选择集与版本
+  │  GET  items?cursor= ────────►│ 分页读取（不下发整份显示块）       │
+  │  POST confirm ──────────────►│ 冻结 → 应用写集 → 收据（幂等键）   │ 26 表事实
+  │  GET  receipt ──────────────►│ 收据与原键重放                     │
+```
+
+弃用窗口内的过渡链路（Compose 现状，本变更不改其代码）：
+
+```
+Compose ── 端侧解析/映射/匹配/计划/写集（现有 Kotlin 实现，冻结） ──► POST /cash-import/write-set ──► 服务端校验并应用
+```
+
+要点：
+
+- 两条路径的**出口相同**：都落到同一次「校验 → 单事务应用 → 收据」，因此弃用窗口内不需要第二套写入逻辑。
+- 过渡链路 MUST 保持语义不变（状态码、错误码、幂等收据），MUST NOT 新增字段或能力，调用量按调用方与时间窗计数（D12）。
+- 同一份账单经两条路径 MUST 产出一致的写集与结论（已验证：1,000 行 4,787,623 字节逐字节相同）；该比对是一次性迁移验收，不是并存承诺。
+- 目标链路的分页读取消除了现状 2.3 MB 显示块的生成与传输（占现状核对耗时 15.6%）。
+- 移除条件：观测窗口内过渡链路调用量为零且 Compose 已迁移到批次链路，移除由后续变更执行。
+
+## 3.1 导入暂存介质与保留期
+
+沿用现网既有配置（D11），不新增开关、不改默认值：
+
+| 项 | 取值 | Rust 侧要求 |
+|---|---|---|
+| 介质 | `FT_IMPORT_STAGING_BACKEND` = `memory` \| `r2`（无默认值；`memory` 需 `FT_IMPORT_STAGING_ALLOW_MEMORY=1`） | 同名校验、同样报错 `import_session_storage_config_invalid`；本地 compose 用 memory，生产用 r2 |
+| 保留期 | `FT_IMPORT_STAGING_TTL_SECONDS` 默认 1800 s，合法区间 1–1800 s | 同上限，拒绝越界值 |
+| 清理 | `FT_IMPORT_STAGING_SWEEP_SECONDS` 默认 30、`FT_IMPORT_STAGING_SWEEP_PAGE_SIZE` 默认 100 | 同一后台清理循环语义 |
+| 对象键 | `{FT_R2_PREFIX:-cash-import}/parsed/{tokenDigest(id)}/session` | 键位与 `tokenDigest` 定义不变 |
+| 并发 | 条件写 `If-None-Match: *` / `If-Match: <etag>` | 保留 CAS，禁止无条件覆盖 |
+| 体积 | 暂存对象 ≤ 128 MB，单份解析结果 ≤ 25 MB | 超限 `import_session_draft_too_large` / 存储不可用 |
+| 端点 | `FT_R2_ENDPOINT` 必须 https、无 path/query/fragment | 同样启动期校验并拒绝 |
+
+新链路新增的原始上传文件与新批次元数据放在同一前缀下的新键位，与解析结果共用同一 TTL；不引入第二套过期语义。
+
+## 4. 备选方案与取舍
+
+| 方案 | 结论 |
+|---|---|
+| 保留端侧计算 + wasm 领域核心 | 拒绝：在线优先后客户端只剩上传与渲染，wasm 层无剩余价值，且浏览器侧仍需一份加密本地库 |
+| Rust 只做 CLI、后端继续 Kotlin | 拒绝：后端已重复实现导入计划构造器，规则仍在两处漂移 |
+| 后端沿用 jOOQ 风格的强类型查询（如 diesel/sqlx 宏） | 拒绝：两套方言的编译期校验成本高于收益，改为运行期查询 + 双后端集成矩阵 |
+| 导入预览继续返回整份显示块 | 拒绝：显示生成占现状核对耗时 15.6%，分页读取可整体消除 |
+| 旧写集入口与批次链路长期同级并存 | 拒绝（D5/D12）：两条链路要各自保持等价就是第二条规则口径；改为弃用表面 + 可观测移除门禁 |
+| 双跑迁移期（新旧实现并行对流量） | 拒绝（D6）：验收改用录制语料重放 + 语义不变量（字节级对照仅作 oracle），避免长期双份维护 |
+
+## 5. 接口要点
+
+沿用既有路径与方法；新增的批次入口与既有 `cash-mutations/plans` 协议同构（TTL、revision、幂等键、按页读取），不新造状态机：
+
+- 新链路：`POST /api/v1/cash-import/batches`、`POST .../files`、`GET .../{id}`、`POST .../map`、`POST .../review`、`GET .../items?cursor=`、`POST .../confirm`、`GET .../receipt`
+- 旧链路（**弃用**，D12）：`POST /api/v1/cash-import/write-set` 及其状态/收据读取在迁移窗口内保持可用，不返回弃用错误、不降级校验、不新增字段或能力；每次调用计入按调用方与时间窗的用量计数，`MAY` 通过响应头标注弃用但 `MUST NOT` 改变状态码与正文。**Compose 迁移完成即删除该路由及其校验入口、DTO、语料与测试**，删除前只需确认观测为零。
+
+### 5.1 接口偏离清单（D10）
+
+字节级等价不再是契约，允许的偏离必须逐条登记在此，未登记即视为缺陷：
+
+| 项 | 处理 |
+|---|---|
+| 错误码文本与消息 | 允许改写为一致的英文 code；不改语义分类 |
+| 字段命名 | 允许统一为 snake_case；同一响应内不得混用风格 |
+| 分页游标形态 | 允许改为不透明游标；不得改变分页语义 |
+| 写集/结论的 JSON 键顺序 | MUST 保持稳定（结论哈希依赖它），不属于可偏离项 |
+| 弃用写集入口的关系集合 | `relations` / `relation_groups` / `statement_account_mappings` / `source_empty_pages` / `deleted_transactions` 已落地：引用（`existing.id` / 本次 `new.ref`）必须可达（否则 410 `write_set_reference_missing`）、`expected_revision` 与 `row_revision` 不符 409 `write_set_revision_mismatch`、锚点与已确认形状按 DDL 约束预校验（422 `invalid_field`）。**服务端不再重算关系图**：`applied_amount`、角色、锚点按客户端声明落库，不再校验金额一致性（旧实现的 `relation_amount_invalid` / `relation_role_unproven` 不再触发）。`relation_groups.common_fields` 只覆盖 `applied_amount` / `rule_id` / `decision_reason`，`decision_group_id` 形态为 `<receipt_id>:<组序号>`（不透明）。`entry_split_choices`、`entry_dependencies` 只做字段校验、不落表（端侧合成提示）；`issues` / `resolved_issues` / `issue_resolutions` 仍未移植，非空即 422 `write_set_scope_unsupported`  **判定：接受**（5a）。理由：`applied_amount` 在服务端只被 `sections.rs` 按文本读出用于呈现，不参与余额、聚合或投影计算，写错的金额不会造成财务错误；关系结构性约束仍由 DDL CHECK 与写入前预校验覆盖（锚点归属、已确认形状、引用可达、修订一致）；而该入口本身是弃用路径，Compose 迁移完成后整块删除，重算关系图的移植成本与即将删除的代码不匹配。若后续需要把关系决策迁移到在线主链路，必须先补「金额与角色重算」再迁移。 |
+| 弃用写集入口的移植范围 | 只接受「新建交易 + 组成项」一种写法：`changes` 里出现 `relations`/`entries`/`source_bindings` 等未移植集合时返回 422 `write_set_scope_unsupported`，出现集合外的键返回 422 `write_set_field_unsupported`；`target` 只支持 `new`，`values.state` 只支持 `posted`，`cash_granularity` 只支持 `atomic`。入口同步返回最终收据（不模拟 `accepted → running` 的异步状态机），压缩请求体（`Content-Encoding: gzip`）未移植 |
+| 组合聚合的求和精度 | **已修**：SQL 只取 `月份 × 币种 × 记录类型 × 金额`，求和在 Rust 侧用 `Money`（`Decimal`）相加，两端都不做浮点求和；`fin.sh` 的 `portfolio precision` 断言钉住 `-0.1 + -0.2 = -0.3`（双端一致） |
+| 助手入口 | 没有移植推理客户端：未配置 `FT_ASSISTANT_BASE_URL` 时两个入口都返回 503 `assistant_unavailable`（与 Kotlin 未配置时一致），配置后 GET 返回上下文策略、POST 仍显式返回不可用。`assistant.rs` 的 `skill_capability` 固定 `ledger-assistant-v3` |
+| 弃用写集入口的幂等上下文 | 收据 `context_kind` 取 `write_set`（DDL 的 CHECK 同步加了该取值，`SCHEMA_VERSION` 升到 3） |
+| 账单编码与时间口径 | 解析入口先按 UTF-8 解码，失败回退 GB18030 并在文档 `warnings` 里带 `encoding_fallback:gb18030`（不静默）；墙钟文本规范化为 `YYYY-MM-DD HH:MM:SS`（无秒补 `:00`、纯日期补零点、`YYYYMMDD` 展开）；入库统一转 UTC（Asia/Shanghai → UTC），PostgreSQL 连接显式 `SET TIME ZONE 'UTC'`，两端绝对时刻一致；读接口返回带 `Z` 的 UTC 线格式，本地时区渲染交给客户端（CLI 输出保持 UTC 以便对账）。上传 `.pdf` 走 `ft_import::pdf_source`（工行信用卡/借记，支持 RC4 与 AES-128 打开密码；密码取 `?password=` 或文件名里的「密码NNN」），`POST /cash-import/pdf/parse` 复用同一解析器 |
+| PDF 解析入口 | `POST /api/v1/cash-import/pdf/parse` 与上传 `.pdf` 共用 `ft_import::pdf_source`：未加密账单走纯 Rust（`lopdf` 解密 + `pdf-extract` 抽文本，`catch_unwind` 兜住上游 panic），加密账单（工行把对象放在加密对象流里，`lopdf` 只能看到 1 个对象、0 页）回落到外部抽取器 `mutool draw -F txt`（`FT_PDF_EXTRACTOR` 可覆盖，缺失时报 `import_pdf_password_extractor_unavailable`）；错误码 `import_pdf_password_required` / `import_pdf_password_invalid` / `import_pdf_unreadable` / `import_pdf_source_unsupported` / `import_pdf_header_invalid` / `import_pdf_rows_empty`；XLSX/XLS/CSV 走同一套 `tabular` 表头定位 |
+
+初始为空；每次新增偏离在同一变更内补一行，评审时对照。
+
+错误码分类、`null` 与省略、分页语义、SSE、停用入口的处理按 `shared/kotlin-backend-parity` 的不变量执行；具体文本与形态由 Rust 侧定义，偏离记入 §5.1。
+
+## 6. 事务边界与数据库差异
+
+- 写集应用必须在单事务内完成：事实表（transactions/components/entries/members/relations/bindings/mappings）→ `workspaces.ledger_seq` 递增 → 快照缓存失效 → 收据写入。任一步失败整笔回滚，不留半成品。
+- 幂等：`cash_mutation_receipts.idempotency_key` 唯一约束为准；重复提交返回原收据，不重复写入。
+- 双后端差异：金额以文本绑定并在 PostgreSQL 侧 `::numeric` 转换；时间戳 PostgreSQL 用 `timestamptz`，SQLite 存 ISO 文本；JSON 列 PostgreSQL 用 `::json`；标识符序列在 SQLite 用 `MAX(id)+1` 事务内分配。所有差异集中在 `ft-store` 的方言层，领域层不得感知。
+- 隔离级别：SQLite 使用单写事务；PostgreSQL 使用默认隔离 + 行级 `SELECT ... FOR UPDATE`。
+- Schema 演进（D7/D16）：现有 32 表结构作为建模起点，按 `design-backend.md` §5 精简为 26 表；允许调整字段命名、补外键与索引；不写旧库迁移脚本，不保留 `alembic_version` 序号连续性；初始化路径 MUST 幂等，重复执行不报错。
+
+## 7. 性能预算（重写后重跑，不沿用旧数值）
+
+| 指标 | 目标 | 依据 |
+|---|---|---|
+| 服务端 review 重算（1,000 行） | ≤ 150 ms p95 | Rust 实测 63 ms |
+| 服务端 review 重算（14,424 行） | ≤ 800 ms p95 | 线性外推 + 余量 |
+| 单批次峰值内存（14,424 行） | ≤ 256 MB | 现状 1,000 行为 55.8 MiB，需紧凑化行结构 |
+| 预览分页（50 项） | ≤ 60 ms p95 | 服务端分页替代 2.3 MB 显示块（新链路） |
+| 上传 5 MB + 解析 3 文件 1,000 行 | ≤ 1.2 s p95 | 解析本身 21 ms，瓶颈在上传 |
+| confirm（4.8 MB 写集） | ≤ 400 ms p95 | 现状 207 ms |
+| CLI 冷启动（`ft version`） | ≤ 30 ms | Rust 静态二进制约 1 ms |
+
+## 8. 风险
+
+| 风险 | 缓解 |
+|---|---|
+| 单批内存随行数线性增长（1,000 行 55.8 MiB ≈ 55 KB/行） | 行结构紧凑化（字符串驻留）、写集流式写盘而非常驻内存；14,424 行场景作为验收硬指标 |
+| 解析与规则语义偏移（casefold/NFC/GB18030/Decimal 文本） | 7,521 行字符表由脚本从现有 Kotlin 源码生成；边界向量逐条重跑；写集字节级比对 |
+| 现有 1,000 行以外规模的行为未验证 | 语料重放覆盖 3 文件/1,000 行与 19 文件/14,424 行两档 |
+| 上传面扩大（CSV/XLSX 首次上云） | 行数上限、解压比上限、单文件字节上限、解析 CPU 配额与超时；zip/xls bomb 单测 |
+| 服务端算力集中 | 重算并发准入（4 个在跑，其余排队）+ 每用户配额 + 暂存 TTL |
+| 断网可用性退化 | 规格明确拒绝而非静默降级；CLI/Web 均给出明确错误 |
+| 弃用入口在观测为零前被误删，或长期无人用却无法证明 | 用量计数按调用方与时间窗落地并纳入门禁；移除执行前必须出示观测为零的证据 |
+| 端侧被继续加规则导致两套口径回流 | 端侧冻结写进规格与代码审查清单：新来源格式与规则只在 `ft-core` 实现 |
+| 密码/会话 | argon2id 重新定参并可配置，不保留旧 PHC 串校验分支（D8）；令牌摘要仍用 SHA-256 |
+| 兼容性蔓延（顺手留旧分支“以防万一”） | D13 写明不承担兼容负担；代码审查把“保留旧行为”视为需要显式决策的动作 |
+| 门禁失效（ABI 清单、Compose CI、旧预算） | Rust 入口盘点替代 Kotlin ABI 清单；字节级门禁降级为语义 oracle 并配 §5.1 偏离清单；CLI 场景按 Rust 重新标定预算 |
+
+## 9. 回滚
+
+回滚以进程为单位：保留旧镜像与二进制，切回即恢复旧实现。由于没有已发布数据（D13），数据库按空库重建即可，不做反向迁移；导入暂存（批次、解析结果、显示页）在新旧实现间不通用，切换前清空未完成批次。
+
+若 schema 在迁移中被调整（D7 允许），回滚到 Kotlin 实现时需要按旧 DDL 重建库。既有数据已确认按丢弃处理，因此回滚不涉及任何数据抢救，重建即回滚。
+
+## 10. 证据基线
+
+本变更立项时的实测数据（Darwin arm64，M4/10 核/16 GB，Node 26.8.1，JDK 21，PostgreSQL 18.7）：
+
+- 现状 `ft import review`（3 文件 / 1,000 行）：2,781 ms / 662 MB；阶段热点为结论 SHA-256 647 ms、显示与工作区写入 484 ms、写集组装 327 ms、预览冻结 289 ms、关系匹配 188 ms，另有 GC 236 ms、fsync 276 ms。
+- Rust 重建同一链路：63 ms / 55.8 MiB；写集 4,787,623 字节与现状逐字节一致（仅 100 条 ccb 行的随机 `import-v1:` UUID 不同），交易/分录/关系/绑定/映射计数 1,000/998/2/2,900/2 全部一致。
+- 同一段 demo 两语言对照：手写同一 SHA-256 吞吐 66 MB/s（Kotlin/JS）对 420 MB/s（Rust）；规范文本流式哈希 202 ms 对 67 ms；JSON 体编码 151 ms 对 7.7 ms；进程峰值 RSS 1.47 GB 对 74.6 MB。语言差距 3–7 倍，端到端 44 倍中的其余部分来自“同一份数据编码三趟”的架构问题。
