@@ -426,11 +426,18 @@ def ensure_postgres():
         capture_output=True, text=True)
     if started.returncode != 0:
         raise SystemExit("起 PostgreSQL 容器失败: %s" % started.stderr[-400:])
-    for _ in range(60):
-        ready = subprocess.run(["docker", "exec", PG_CONTAINER, "pg_isready", "-U", PG_USER,
-                                "-d", "postgres"], capture_output=True, text=True)
-        if ready.returncode == 0:
-            return
+    # `pg_isready` 会在 entrypoint 的临时实例上就先返回 OK，随后临时实例关停重启，
+    # 首批连接会被 reset（实测过一次 503 storage_unavailable）。这里要求「连续两次真查询成功」。
+    ready_streak = 0
+    for _ in range(120):
+        probe = subprocess.run(["docker", "exec", PG_CONTAINER, "psql", "-XqAt", "-U", PG_USER,
+                                "-d", "postgres", "-c", "SELECT 1"], capture_output=True, text=True)
+        if probe.returncode == 0 and probe.stdout.strip() == "1":
+            ready_streak += 1
+            if ready_streak >= 2:
+                return
+        else:
+            ready_streak = 0
         time.sleep(1)
     raise SystemExit("PostgreSQL 容器未就绪")
 
