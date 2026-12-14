@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""语料审计：证明「比城市更细的定位」与个人身份 0 命中。
+"""语料审计：证明「比城市更细的定位」与个人身份 0 命中，并守住脱敏的双射。
 
 口径（用户定稿：**城市是允许的地板，比城市更细的一律不许出现**）：
 - 保留：城市级线索（`北京`、`国网北京市电力公司`）、全国性品牌与连锁主体（`便利蜂`、`京客隆超市`、
@@ -7,7 +7,7 @@
 - 剥离：门店/分店片段、区县街道小区门牌商圈、医疗与药房机构、异地城市、账号型商户、
   P2P 对方与个人形态户名、自由文本里的姓名/称谓/地址/电话/邮箱/邮编、完整卡号与「前后四位都露出」的账号。
 
-检查项（任一命中即失败，退出码 1）：
+隐私检查项（任一命中即失败，退出码 1）：
 1. P2P 行（转账/红包/群收款/还款/收款/信用借还）的对方必须是 `测试对象NNNNNN`；
 2. P2P 行的自由描述必须是 `测试说明NNNNNN`（整格替换，不允许残留昵称）；
 3. 任何单元格不得出现真实邮箱、手机号、18 位证件号，或长度 ≥8 且不以 `9900` 开头的数字串；
@@ -15,10 +15,19 @@
 5. 语料目录里若有 `p2p_tokens.txt`（生成器写出的 P2P 对方原件），则这些原件在整个语料里
    必须 0 命中——这是「提交前可证明」的那一条。
 
-用法：check-corpus-privacy.py <语料目录>
+双射检查项（语料目录里有 `map.json` 时生效，退出码 1 表示失败）：
+6. `map.json` 必须是函数：同一原始值只登记一次、只对应一个占位；
+7. 占位必须单射：不同原始值不得共用同一占位；
+8. 被映射列的每个非空单元格都必须出现在对应列组的占位集合里（漏改即失败）。
+
+P2P 判据与生成器 `make-fixtures-full.py` 的 `is_p2p` 完全一致：类型/分类/摘要列认
+转账/转帐/红包/群收款四类词，描述列只认转账类（商户行里的「感谢红包」是营销语，不是人对人转账）。
+
+用法：audit-corpus.py <语料目录>
 覆盖：合成语料、本机真实语料、入库切片都适用（自动按表头识别来源）。
 """
 
+import json
 import os
 import re
 import sys
@@ -27,7 +36,7 @@ try:
     import openpyxl
     import xlrd
 except ImportError:  # pragma: no cover
-    print("需要 openpyxl + xlrd 才能自检语料（pip install openpyxl xlrd）", file=sys.stderr)
+    print("需要 openpyxl + xlrd 才能自检语料（pip install openpyxl xlrd xlwt）", file=sys.stderr)
     sys.exit(2)
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+")
@@ -36,14 +45,16 @@ PERSON_ID = re.compile(r"(?<![\dA-Za-z])\d{17}[\dXx](?![\dA-Za-z])")
 LONG_DIGITS = re.compile(r"(?<!\d)\d{8,}(?!\d)")
 BARE_NAME = re.compile(r"(?:[\u4e00-\u9fa5A-Za-z]{1,4}师傅|发给[^\s,，;；]{1,20}|转账备注[:：]\s*[^\s,，;；]{1,20})")
 PSEUDONYM = re.compile(r"^测试对象\d{6}$")
-# 自由描述允许「测试说明NNNNNN + 语义后缀」：库里已批准的切片就是这种形态
-# （`测试说明000025 微信转账 微信 转账`、`测试说明000107 解冻`），后缀是交易语义不是身份。
+# 自由描述允许「测试说明NNNNNN + 语义后缀」：后缀是交易语义不是身份
+# （`测试说明000025 微信转账 微信 转账`、`测试说明000107 解冻`）。
 DESCRIPTION = re.compile(r"^(?:测试说明|测试对象)\d{6}(\s.*)?$")
 # 抬头里的 `起始日期：20260501` 是 8 位日期，不是卡号。
 DATE_DIGITS = re.compile(r"^(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$")
 
 # 只把「人对人」的四类当 P2P：还款/收款对银行与平台也会出现，按 P2P 处理会误伤机构行。
-P2P_HINTS = ("转账", "转帐", "红包", "群收款")
+P2P_TYPE_HINTS = ("转账", "转帐", "红包", "群收款")
+# 描述列不认「红包」：商户行里的「感谢红包」是营销语，不是人对人转账。
+P2P_DESC_HINTS = ("转账", "转帐", "群收款")
 
 # 北京各区县与片区别名：比城市更细，命中即失败。
 DISTRICTS = ("朝阳", "海淀", "东城", "西城", "丰台", "石景山", "通州", "昌平", "大兴", "顺义",
@@ -69,7 +80,19 @@ COMPANY_TAIL = ("公司", "有限", "集团", "科技", "信息", "技术", "网
 MASKED_STORE = re.compile(r"[A-Za-z]{1,4}\*")
 COUNTERPARTY_COLUMNS = ("交易对方", "对方户名", "对方", "对方账号与户名")
 DESCRIPTION_COLUMNS = ("商品", "商品说明", "备注", "交易地点/附言", "交易场所", "地区", "附言")
+ACCOUNT_COLUMNS = ("对方账号",)
+ORDER_COLUMNS = ("交易订单号", "商家订单号", "交易单号", "商户单号")
 PLACEHOLDERS = ("", "/", "-", "--")
+
+# 列 → map.json 的列组，用于「漏改」断言。
+GROUP_OF_COLUMN = {
+    "交易对方": "对方", "对方户名": "对方", "对方": "对方", "对方账号与户名": "对方",
+    "商品": "商品说明", "商品说明": "商品说明", "交易地点/附言": "商品说明",
+    "交易场所": "商品说明", "地区": "商品说明", "附言": "商品说明",
+    "备注": "备注",
+    "对方账号": "账号",
+    "交易订单号": "订单号", "商家订单号": "订单号", "交易单号": "订单号", "商户单号": "订单号",
+}
 
 
 def normalized(row):
@@ -77,11 +100,11 @@ def normalized(row):
 
 
 def load_rows(path):
-    """读出一份账单的 (表头, 行)；CSV 按 GB18030，XLSX/XLS 直接读第一张表。"""
+    """读出一份账单的 (表头, 行, 抬头)；CSV 按 GB18030，XLSX/XLS 直接读第一张表。"""
     extension = os.path.splitext(path)[1].lower()
     if extension == ".csv":
         text = open(path, "rb").read().decode("gb18030", "replace")
-        lines = [line for line in text.splitlines()]
+        lines = text.splitlines()
         rows = [[cell.strip() for cell in line.split(",")] for line in lines]
     elif extension == ".xlsx":
         sheet = openpyxl.load_workbook(path, data_only=True).worksheets[0]
@@ -107,14 +130,20 @@ def load_rows(path):
 
 
 def is_p2p(header, row):
-    texts = []
-    for name in ("交易类型", "交易分类", "商品", "商品说明", "备注", "摘要"):
+    typed, described = [], []
+    for name in ("交易类型", "交易分类", "摘要"):
         if name in header:
             index = header.index(name)
             if index < len(row):
-                texts.append(str(row[index] or ""))
-    text = " ".join(texts)
-    return any(hint in text for hint in P2P_HINTS)
+                typed.append(str(row[index] or ""))
+    for name in ("商品", "商品说明", "备注"):
+        if name in header:
+            index = header.index(name)
+            if index < len(row):
+                described.append(str(row[index] or ""))
+    if any(hint in text for text in typed for hint in P2P_TYPE_HINTS):
+        return True
+    return any(hint in text for text in described for hint in P2P_DESC_HINTS)
 
 
 def scan_cell(label, text, findings):
@@ -161,9 +190,56 @@ def scan_cell(label, text, findings):
             findings.append("%s 括号内含门牌/门店（%s）: %s" % (label, inner, text[:40]))
 
 
+def check_bijection(corpus, findings):
+    """map.json 的双射断言：同一原值同一占位、不同原值不同占位、被映射列不漏改。"""
+    path = os.path.join(corpus, "map.json")
+    if not os.path.exists(path):
+        return None
+    try:
+        document = json.load(open(path, encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        findings.append("map.json 无法解析: %s" % error)
+        return None
+    seen = {}
+    originals = 0
+    for group, block in document.get("columns", {}).items():
+        for item in block.get("entries", []):
+            original = item.get("original")
+            placeholder = item.get("placeholder")
+            originals += 1
+            if original in seen and seen[original] != placeholder:
+                findings.append("map.json 同一原值出现两个占位（%s）: %s" % (group, original))
+            seen[original] = placeholder
+    by_placeholder = {}
+    for original, placeholder in seen.items():
+        owner = by_placeholder.get(placeholder)
+        if owner is not None and owner != original:
+            findings.append("map.json 占位被两个原值共用: %s ← %s / %s" % (placeholder, owner, original))
+        by_placeholder[placeholder] = original
+    return {group: {item["placeholder"] for item in block.get("entries", [])}
+            for group, block in document.get("columns", {}).items()}, originals, len(by_placeholder)
+
+
+def check_unmapped(header, rows, placeholders, findings, name):
+    """被映射列的非空单元格必须落在对应列组的占位集合里：漏改即失败。"""
+    for column, group in GROUP_OF_COLUMN.items():
+        if column not in header or group not in placeholders:
+            continue
+        index = header.index(column)
+        allowed = placeholders[group]
+        for number, row in enumerate(rows, start=1):
+            if index >= len(row):
+                continue
+            value = str(row[index] or "").strip()
+            if value in PLACEHOLDERS or value in allowed:
+                continue
+            findings.append("%s 第 %d 行 %s 未脱敏（不在 map.json 的『%s』占位里）: %s" % (
+                name, number, column, group, value[:40]))
+
+
 def main():
     if len(sys.argv) < 2:
-        sys.exit("用法: check-corpus-privacy.py <语料目录>")
+        sys.exit("用法: audit-corpus.py <语料目录>")
     corpus = os.path.abspath(sys.argv[1])
     tokens_path = os.path.join(corpus, "p2p_tokens.txt")
     tokens = []
@@ -171,8 +247,11 @@ def main():
         tokens = [line.strip() for line in open(tokens_path, encoding="utf-8") if line.strip()]
 
     findings = []
+    bijection = None
     documents = 0
     p2p_rows = 0
+    bijection = check_bijection(corpus, findings)
+
     for name in sorted(os.listdir(corpus)):
         path = os.path.join(corpus, name)
         if not os.path.isfile(path):
@@ -213,6 +292,9 @@ def main():
                 if p2p and not DESCRIPTION.match(value):
                     findings.append("%s 第 %d 行 P2P 自由描述无脱敏前缀: %s" % (name, number, value[:40]))
                 scan_cell("%s 第 %d 行 描述" % (name, number), value, findings)
+        if bijection:
+            placeholders, _originals, _placeholders = bijection
+            check_unmapped(header, rows, placeholders, findings, name)
 
     for token in tokens:
         for name in sorted(os.listdir(corpus)):
@@ -233,7 +315,10 @@ def main():
         for item in findings[:20]:
             print("  " + item)
         return 1
-    print("语料隐私自检通过：%d 份文件 / %d 行 P2P / 原件 0 命中" % (documents, p2p_rows))
+    summary = "语料隐私自检通过：%d 份文件 / %d 行 P2P / 原件 0 命中" % (documents, p2p_rows)
+    if bijection:
+        summary += " / 双射 %d 个原值 → %d 个占位（无撞值、无漏改）" % (bijection[1], bijection[2])
+    print(summary)
     return 0
 
 

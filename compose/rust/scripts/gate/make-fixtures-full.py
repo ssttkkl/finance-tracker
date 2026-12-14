@@ -1,32 +1,41 @@
 #!/usr/bin/env python3
-"""**本机私产工具**：把本机多年全量账单脱敏成可跑的门禁语料，输出到仓库之外。
+"""把本机全量账单按「逐格双射」脱敏成入库门禁语料，并独立重算 oracle。
 
-产物不入库：多年全量语料远超仓库已批准的语料边界（见
-`docs/import/cash-import-fixtures.md`：入库的是**一个代表性自然月**的身份脱敏切片，
-`compose/client-operations/src/jvmTest/resources/cash-import-slice/`）。扩大规模需要先与用户
-对齐，本脚本只用于本机验证，默认输出到 `~/.ft/gate-corpus/fixtures-full`，并拒绝写进仓库。
+口径（用户定稿，见 `docs/import/cash-import-fixtures.md`）：**城市是地板，比城市更细的一律不许出现**。
 
-脱敏口径与 `cash-import-slice` 完全一致（只保留货币单元与语义列）：
+脱敏只做一件事：**逐格双射替换**。
+- 同一个原始字符串 → 永远同一个占位（跨文件、跨轮次确定）；
+- 不同的原始字符串 → 必须得到不同占位（单射）；
+- 不做任何跨写法归并：`麦当劳` 与 `北京麦当劳食品有限公司`、`Zelophre` 与
+  `美团 林智帆 (Zelophre)` 在原始语料里是两个值，脱敏后仍是两个值。它们「是不是同一个
+  对象」由导入链路自己判断（两侧跑同一套代码，判断自然一致）；脱敏替它归并会让两侧永远对不上。
 
-- `交易对方` / `对方户名` → 稳定假名 `测试对象NNNNNN`（同一原值永远同一假名，所以「同一笔
-  交易在多份导出里仍是同一对方」与关系配对语义都不变）；
-- `商品` / `商品说明` / `备注` / `交易地点附言` / `交易场所` / `地区` → `测试说明NNNNNN`；
-- 订单号 / 商户单号 / 账号 / 卡号 / 邮箱 / 手机号 → 稳定的 fixture 值；卡尾号统一 `7001`；
-- 账单抬头里的账户主体名、账号 → `账户主体` / `9900…`；
-- **保留**：金额、交易日期时间、币种、收付款方式组成、交易状态、交易分类，以及
-  `交易类型` / `摘要` 这类决定流水类型的语义列（换成假值会让类型判定失去意义）。
+双射之外必须保住「结构特征」，因为导入链路按文字特征分支：
+- 决策词原样保留（`退款`、`转账`、`还款`、`提现`、`汇入`、`汇款`、`利息`、`手续费`、
+  `购汇`、`结息`、`冲正`、`红包`…）：`crates/ft-import/src/record_type.rs` 的 `classify`
+  与 `tabular.rs` 的 `apply_account_transfer` 都按子串判分支，占位丢词就会分叉；
+- 平台前缀词保留（`支付宝-`、`微信支付-`、`财付通-`、`云闪付`、`美团 `…）；
+- 形态特征保留：是否非空、是否纯数字/纯遮挡（`*`）、是否以 `/` 或 `-` 开头结尾——例如建行
+  「对方账号与户名」的户名全是数字/`*` 时 `split_ccb_counterparty` 会保留整格，占位必须
+  同样是纯数字/遮挡形态，否则两侧落库的对方不同。
 
-来源里 4 份 PDF（工行信用卡）不进门禁：同一批事实已有 xls/xlsx 表格覆盖，PDF 抽取由
-`crates/ft-import/src/pdf_source.rs` 的单测与本机真实 PDF 覆盖。
+白名单 `merchant-whitelist.txt` 是**单值**语义：一行一个原始值，命中即保留主体名
+（门店/路名/号院/铺号剥离后按同名不同店编号：`便利蜂`、`便利蜂2`、`便利蜂3`）。
+未命中的落 `样例商户NNN`，医疗机构落 `样例医院/样例门诊/样例药房 + 序号`，P2P 与个人形态
+落 `测试对象NNNNNN`。
+
+产物：
+- 14 份脱敏账单（文件名保留原样，便于与本机原件对照）；
+- `expected.json`：oracle 由本脚本用 Decimal 独立算出（不经过 Rust 实现，也不回填实测输出）；
+- `map.json`：原始值 → 占位，按列分开（对方/商品说明/备注/账号/订单号），供差分验收折算。
+  它**含原始值**（原名/账号/订单号），只在本机生成、已被 `.gitignore` 排除，绝不入库。
 
 用法：python3 make-fixtures-full.py [输出目录] [真实账单目录]
 """
 
-import csv
 import glob
 import hashlib
 import importlib.util
-import io
 import json
 import os
 import re
@@ -41,8 +50,7 @@ mfr = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(mfr)
 
 DEFAULT_SRC = os.path.expanduser("~/.ft/bills/账单流水")
-# 语料入库：按「城市是地板」的脱敏口径重新生成并保留在仓库里，
-# 写出后由 audit-corpus.py 断言 0 命中。
+# 语料入库：按「城市是地板」的口径重新生成并保留在仓库里，写出后由 audit-corpus.py 断言 0 命中。
 DEFAULT_OUT = os.path.join(HERE, "fixtures-full")
 # 旧系统（Kotlin 后端）对同一批文件的结果，取自本机 `~/.ft/finance-tracker.sqlite3`。
 # 它不是导入语义的正确性依据（旧实现按 provider_id 去重、且不含建行表格），
@@ -58,18 +66,187 @@ LEGACY = {
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+")
 PHONE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
 LONG_DIGITS = re.compile(r"(?<!\d)\d{8,}(?!\d)")
-# 身份证/证件号：15 位或 18 位（末位可能是 X），必须先于长数字串处理。
 VALUE_ID = re.compile(r"(?<![\dA-Za-z])\d{17}[\dXx](?![\dA-Za-z])")
-
 
 HOLDER_PLACEHOLDER = "账户主体"
 
+# 空值形态：保持原样，不进映射表的改写逻辑。
+EMPTY_VALUES = ("", "/", "-", "--")
+
+# 决策词：`classify` / `apply_account_transfer` / 关系匹配按子串判分支，占位必须原样保住。
+SEMANTIC_TOKENS = (
+    "已全额退款", "退款成功", "零钱通取出", "零钱通转出", "购买理财通", "信用卡还款",
+    "零钱通存取", "银证转账", "账户存取", "信用借还", "投资理财", "购买理财",
+    "零钱提现", "零钱充值", "退款", "退货", "冲正", "转账", "转帐", "转出", "转入",
+    "取出", "赎回", "到账", "充值", "提现", "还款", "红包", "基金", "余额宝", "余利宝",
+    "理财通", "利息", "结息", "手续费", "年费", "工本费", "购汇", "结汇", "外币",
+    "银转证", "证转银", "汇入", "汇款", "入账", "跨行",
+)
+
+# 平台前缀词：原值里有就保留，否则来源线索会丢。
+PLATFORM_WORDS = (
+    "微信支付", "财付通", "支付宝", "云闪付", "京东支付", "网联", "银联", "抖音支付",
+    "美团", "京东", "拼多多", "淘宝", "饿了么", "高德", "滴滴", "快手", "抖音",
+)
+PLATFORM_SEPARATORS = ("-", "—", "－", "　", " ")
+
+MEDICAL_KINDS = (
+    (("药房", "药店", "大药房"), "样例药房"),
+    (("门诊", "诊所", "口腔", "眼科", "牙科", "儿科", "妇产", "中医", "体检", "科室", "卫生院"), "样例门诊"),
+    (("医院", "保健院", "医疗"), "样例医院"),
+)
+
+# 判断遮挡/长尾值是不是商户：命中即 样例商户NNN，否则按个人落 测试对象NNNNNN。
+MERCHANT_INDICATORS = (
+    "公司", "有限", "集团", "银行", "证券", "基金", "保险", "商城", "平台", "商户", "业务",
+    "中心", "超市", "便利店", "便利", "餐厅", "饭店", "餐饮", "咖啡", "茶", "馆", "店",
+    "厂", "行", "铺", "商行", "商社", "市场", "生鲜", "药房", "医院", "门诊", "诊所",
+    "科技", "网络", "信息", "供应链", "商贸", "贸易", "实业", "投资", "服务", "工作室",
+    "铁路", "电信", "电力", "自来水", "交通", "金融", "会员", "卡券", "项目", "理处",
+)
+
+# 门店/分店/门牌/商圈片段：只做「单个值内部」的剥离，不产生跨值归并。
+STORE_TAIL = (
+    r"（[^）]*）", r"\([^)]*\)",
+    r"(?:路|街|道|胡同)\d+.*$",
+    r"\d+号院.*$", r"\d+号楼.*$", r"\d+号.*$",
+    r"小区.*$", r"商圈.*$", r"中心.*$",
+    r"\d+层.*$", r"\d+楼.*$",
+    r"门店$", r"分店$", r"连锁店$", r"店$",
+    r"北京$", r"北京市$",
+)
+DISTRICT_TAIL = ("亦庄", "劲松", "南磨房", "小营", "惠新", "关庄", "鼎成", "亚运村", "望京",
+                 "和平里", "中关村", "世纪村", "时代", "南锣鼓巷", "双井", "国贸")
+
+WHITELIST_PATH = os.path.join(HERE, "merchant-whitelist.txt")
+# 「人名 + 平台后缀」：`聂龙羽 美团` 这类，人占位、平台保留。
+PERSON_PLATFORM = re.compile(
+    r"^(?P<name>[\u4e00-\u9fa5A-Za-z]{2,4})\s*(?P<platform>美团|支付宝|微信|财付通|抖音|云闪付|拼多多|京东|淘宝|饿了么|大众点评|12306)$")
+# `商户苏广锋` 这类显式前缀：只有带前缀才按人处理，避免误伤 `便利蜂` 这种 2–4 字品牌。
+MERCHANT_PREFIX = re.compile(r"^(?:商户|收款人|付款人)[\s:：]*(?P<name>[^\s]{1,20})$")
+
+# 只把「人对人」的四类当 P2P：还款/收款对银行与平台也会出现，按 P2P 处理会误伤机构行。
+P2P_TYPE_HINTS = ("转账", "转帐", "红包", "群收款")
+# 描述列不认「红包」：商户行里的「感谢红包」是营销语，不是人对人转账。
+P2P_DESC_HINTS = ("转账", "转帐", "群收款")
+
+COUNTERPARTY_COLUMNS = ("交易对方", "对方户名", "对方")
+DESCRIPTION_COLUMNS = ("商品", "商品说明", "交易地点/附言", "交易场所", "地区", "附言")
+REMARK_COLUMNS = ("备注",)
+ACCOUNT_COLUMNS = ("对方账号",)
+ORDER_COLUMNS = ("交易订单号", "商家订单号", "交易单号", "商户单号")
+CCB_CELL = "对方账号与户名"
+
+GROUP_OF_DESCRIPTION = {
+    "商品": "商品说明", "商品说明": "商品说明", "交易地点/附言": "商品说明",
+    "交易场所": "商品说明", "地区": "商品说明", "附言": "商品说明",
+}
+
+
+def sanitize(text: str) -> str:
+    """统一全角/半角空白并去掉表情装饰符；`**` 等可见字符一律保留。"""
+    value = str(text).replace("\u3000", " ").replace("\xa0", " ")
+    value = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]", "", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def split_semantic_suffix(text: str):
+    """`中日友好医院-退款` → (`中日友好医院`, `退款`)：语义后缀不参与身份，但要保留。"""
+    for marker in SEMANTIC_TOKENS:
+        for separator in ("-", "—", " ", ""):
+            tail = separator + marker
+            if text.endswith(tail) and len(text) > len(tail):
+                return text[: -len(tail)].strip(" -—　"), marker
+    return text, ""
+
+
+def split_platform_prefixes(text: str):
+    """剥掉开头的平台词（必须跟分隔符），返回 (前缀片段, 余下内容)。"""
+    prefixes = []
+    value = text
+    changed = True
+    while changed:
+        changed = False
+        for word in PLATFORM_WORDS:
+            if not value.startswith(word) or len(value) <= len(word):
+                continue
+            rest = value[len(word):]
+            separator = ""
+            for candidate in PLATFORM_SEPARATORS:
+                if rest.startswith(candidate):
+                    separator = candidate
+                    break
+            if not separator:
+                continue
+            remainder = rest[len(separator):].strip()
+            if not remainder:
+                continue
+            prefixes.append(word + separator)
+            value = remainder
+            changed = True
+            break
+    return prefixes, value
+
+
+def strip_store_tail(text: str) -> str:
+    """剥离门店/门牌/商圈/区县片段：单个值内部的改写，不做跨值归并。"""
+    value = text
+    previous = None
+    while previous != value:
+        previous = value
+        for pattern in STORE_TAIL:
+            value = re.sub(pattern, "", value).strip(" -—·　")
+        for token in DISTRICT_TAIL:
+            index = value.find(token)
+            if index >= 2:
+                value = value[:index].strip(" -—·　")
+    return value or text
+
+
+def load_whitelist(path=WHITELIST_PATH):
+    """白名单是单值语义：一行一个原始值，`#` 注释。缺文件时返回空集。"""
+    if not os.path.exists(path):
+        return set()
+    return {line.strip() for line in open(path, encoding="utf-8")
+            if line.strip() and not line.strip().startswith("#")}
+
+
+def match_brand(text: str, whitelist):
+    """剥离门店片段后按白名单取主体名；返回命中的白名单条目或 None。"""
+    stripped = strip_store_tail(text)
+    for candidate in (text, stripped):
+        if candidate in whitelist:
+            return candidate
+    matches = [
+        entry for entry in whitelist
+        if entry and (
+            stripped.startswith(entry) or stripped.endswith(entry)
+            or (len(entry) >= 3 and entry in stripped)
+        )
+    ]
+    return max(matches, key=len) if matches else None
+
+
+def tokens_of(text: str):
+    """原值里出现的决策词，按 SEMANTIC_TOKENS 的固定顺序保留。"""
+    return tuple(token for token in SEMANTIC_TOKENS if token in text)
+
+
+def merchant_like(text: str) -> bool:
+    return any(word in text for word in MERCHANT_INDICATORS)
+
+
+def is_person_name(text: str) -> bool:
+    """2–4 个汉字的裸名（无公司/店类标志）——银行户名里的真实人名就是这种形态。"""
+    return bool(re.fullmatch(r"[\u4e00-\u9fa5]{2,4}", text)) and not merchant_like(text)
+
+
+def digits_or_mask_only(text: str) -> bool:
+    return bool(text) and all(ch.isdigit() or ch == "*" for ch in text)
+
 
 def fake_digits(raw: str) -> str:
-    """同长度假数字：保留长度，用摘要填充，避免出现真实卡号/账号。
-
-    前缀统一用 `9900…`（与仓库既有 fixture 约定一致，身份体检按此前缀放行）。
-    """
+    """同长度假数字：保留长度，用摘要填充，避免出现真实卡号/账号。"""
     digest = hashlib.sha256(("digits:" + raw).encode("utf-8")).hexdigest()
     digits = "".join(ch for ch in reversed(digest) if ch.isdigit())
     prefix = "99000000" if len(raw) >= 8 else "9900"
@@ -79,33 +256,218 @@ def fake_digits(raw: str) -> str:
     return prefix + body
 
 
-def pseudonym(raw: str) -> str:
-    """人名 → 稳定假名（同一原名永远得到同一个 `测试对象NNNNNN`）。"""
-    text = raw.strip()
-    if not text:
-        return text
-    number = int(hashlib.sha256(("name:" + text).encode("utf-8")).hexdigest()[:12], 16) % 1_000_000
-    return "测试对象%06d" % number
-
-
 def fake_account(raw: str) -> str:
-    """账号/邮箱/手机号一类的身份值 → 稳定假值。"""
     text = raw.strip()
     if not text:
         return text
     if "@" in text:
-        return "user%s@example.invalid" % (hashlib.sha256(text.encode()).hexdigest()[:8])
+        return "user%s@example.invalid" % hashlib.sha256(text.encode()).hexdigest()[:8]
     digits = re.sub(r"\D", "", text)
     if len(digits) >= 6:
         return fake_digits(digits)
+    if "*" in text or (digits and len(digits) <= 4 and digits == text):
+        # 已遮挡的账号、单独 4 位卡尾号：按定论⑥原样保留。
+        return text
     return "fixture-account-%s" % hashlib.sha256(text.encode()).hexdigest()[:8]
 
 
 def fake_order(raw: str) -> str:
     text = raw.strip()
-    if not text:
+    if not text or text in EMPTY_VALUES:
         return text
     return "fixture-order-%s" % hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+class Bijection:
+    """逐格双射：原始值 → 占位。先登记规格，再按原值字典序确定性分配编号，最后断言单射。"""
+
+    def __init__(self, whitelist):
+        self.whitelist = whitelist
+        self.specs = {}       # 原始值 → 规格
+        self.columns = {}     # 列组 → {原始值: 占位}
+        self.mapping = {}     # 原始值 → 占位（全局）
+        self.stats = {}
+        self.pending = set()  # 未进白名单、按 样例商户 落地的原值
+
+    # ---------- 登记 ----------
+    def _record(self, value, group):
+        self.columns.setdefault(group, {})
+        self.columns[group].setdefault(value, None)
+
+    def plan_counterparty(self, value, p2p, group="对方", from_holder=False):
+        value = str(value)
+        self._record(value, group)
+        if value in self.specs or not value or value in EMPTY_VALUES:
+            return
+        self.specs[value] = self._classify(value, p2p, from_holder)
+
+    def plan_ccb_cell(self, cell, p2p):
+        cell = str(cell)
+        self._record(cell, "对方")
+        if cell in self.specs or not cell:
+            return
+        if "/" in cell:
+            account, name = cell.rsplit("/", 1)
+            account, name = account.strip(), name.strip()
+            self.plan_counterparty(name, p2p, from_holder=True)
+            self.specs[cell] = ("cell", account, name)
+        else:
+            # 没有账号段：整格就是户名，直接按对方值分类（同一原值得同一占位）。
+            self.plan_counterparty(cell, p2p, from_holder=True)
+
+    def plan_description(self, value, group):
+        value = str(value)
+        self._record(value, group)
+        if value in self.specs or not value or value in EMPTY_VALUES:
+            return
+        self.specs[value] = ("desc",)
+
+    def plan_remark(self, value, holder_names, person_tokens):
+        value = str(value)
+        self._record(value, "备注")
+        if value in self.specs or not value or value in EMPTY_VALUES:
+            return
+        # 备注列不参与事实推导（导入取「商品」/「商品说明」/「摘要」）；只有含身份片段时才整格占位。
+        self.specs[value] = ("desc",) if has_identity(value, holder_names, person_tokens) else ("identity",)
+
+    def plan_account(self, value):
+        value = str(value)
+        self._record(value, "账号")
+        if value in self.specs or not value or value in EMPTY_VALUES:
+            return
+        self.specs[value] = ("account",)
+
+    def plan_order(self, value):
+        value = str(value)
+        self._record(value, "订单号")
+        if value in self.specs or not value or value in EMPTY_VALUES:
+            return
+        self.specs[value] = ("order",)
+
+    def _classify(self, value, p2p, from_holder=False):
+        if from_holder and digits_or_mask_only(value):
+            # 银行户名全是数字/遮挡时 `split_ccb_counterparty` 会保留整格，占位必须同形态；
+            # 其它列没有这个分支，纯数字对方仍按 P2P/商户规则处理。
+            return ("masked_digits", value)
+        core, suffix = split_semantic_suffix(value)
+        prefixes, core = split_platform_prefixes(core)
+        prefix = "".join(prefixes)
+        if not core:
+            return ("identity",)
+        for keywords, base in MEDICAL_KINDS:
+            if any(word in core for word in keywords):
+                return ("numbered", base, prefix, suffix)
+        if p2p:
+            return ("person", prefix, suffix)
+        if MERCHANT_PREFIX.match(core) or PERSON_PLATFORM.match(core):
+            return ("person", prefix, suffix)
+        if "*" in core:
+            # 定论⑤：账号型商户（`ve**店`）与遮挡人形一律落 测试对象。
+            return ("person", prefix, suffix)
+        brand = match_brand(core, self.whitelist)
+        if brand:
+            return ("numbered", brand, prefix, suffix)
+        if from_holder and is_person_name(core):
+            # 银行户名里的真实人名（无公司/店类标志的 2–4 字）落 测试对象。
+            return ("person", prefix, suffix)
+        return ("numbered", "样例商户", prefix, suffix)
+
+    # ---------- 分配 ----------
+    def build(self):
+        descriptions, people, masked, by_base = [], [], [], {}
+        for original, spec in self.specs.items():
+            family = spec[0]
+            if family == "desc":
+                descriptions.append(original)
+            elif family == "person":
+                people.append(original)
+            elif family == "masked_digits":
+                masked.append(original)
+            elif family == "numbered":
+                by_base.setdefault(spec[1], []).append(original)
+
+        descriptions.sort()
+        for index, original in enumerate(descriptions, start=1):
+            tokens = tokens_of(original)
+            placeholder = "测试说明%06d" % index
+            if tokens:
+                placeholder += " " + " ".join(tokens)
+            self._set(original, placeholder, "desc")
+
+        people.sort()
+        for index, original in enumerate(people, start=1):
+            # 定论⑤：P2P/个人形态落 测试对象NNNNNN——不带平台前缀与语义后缀，
+            # 这样同一原值落进描述列时也满足「描述必须是 测试说明/测试对象 + 序号」的断言。
+            self._set(original, "测试对象%06d" % index, "person")
+
+        masked.sort()
+        for index, original in enumerate(masked, start=1):
+            self._set_masked(original, index)
+
+        for base, originals in by_base.items():
+            originals.sort()
+            bare = base in originals
+            next_index = 2 if bare else 1
+            for original in originals:
+                _, _, prefix, suffix = self.specs[original]
+                if bare and original == base:
+                    numbered = base
+                else:
+                    numbered = "%s%d" % (base, next_index)
+                    next_index += 1
+                placeholder = prefix + numbered + (("-" + suffix) if suffix else "")
+                self._set(original, placeholder, "brand" if base != "样例商户" else "merchant")
+                if base == "样例商户":
+                    self.pending.add(original)
+
+        for original, spec in self.specs.items():
+            if spec[0] == "account":
+                self._set(original, fake_account(original), "account")
+            elif spec[0] == "order":
+                self._set(original, fake_order(original), "order")
+            elif spec[0] == "identity":
+                self._set(original, original, "identity")
+        for original, spec in self.specs.items():
+            if spec[0] != "cell":
+                continue
+            _, account, name = spec
+            if account:
+                account_text = fake_account(account) if account else ""
+                self._set(original, "%s/%s" % (account_text, self.mapping.get(name, name)), "cell")
+            else:
+                self._set(original, self.mapping.get(name, name), "cell")
+
+        self.assert_injective()
+        for group, entries in self.columns.items():
+            for original in list(entries):
+                entries[original] = self.mapping.get(original, original)
+
+    def _set_masked(self, original, index):
+        """纯数字/遮挡形态：保留遮挡位，数字位用序号填充，保证不同原值不撞占位。"""
+        masked = "".join("*" for ch in original if ch == "*")
+        width = max(1, len([ch for ch in original if ch.isdigit()]))
+        value = index
+        while True:
+            placeholder = masked + str(value).zfill(width)
+            if placeholder not in self.mapping.values() and placeholder not in self.specs:
+                break
+            value += 1
+        self._set(original, placeholder, "masked_digits")
+
+    def _set(self, original, placeholder, family):
+        self.mapping[original] = placeholder
+        self.stats[family] = self.stats.get(family, 0) + 1
+
+    def assert_injective(self):
+        seen = {}
+        for original, placeholder in self.mapping.items():
+            other = seen.get(placeholder)
+            if other is not None and other != original:
+                raise SystemExit("双射失败：占位 %r 被 %r 与 %r 共用" % (placeholder, other, original))
+            seen[placeholder] = original
+
+    def placeholder(self, value):
+        return self.mapping.get(value, value)
 
 
 def scrub_free_text(text: str, holder_names, person_tokens) -> str:
@@ -118,12 +480,20 @@ def scrub_free_text(text: str, holder_names, person_tokens) -> str:
             value = value.replace(name, HOLDER_PLACEHOLDER)
     for token in sorted(person_tokens, key=len, reverse=True):
         if token and token in value:
-            value = value.replace(token, pseudonym(token))
+            value = value.replace(token, "测试对象")
     value = EMAIL.sub(lambda m: fake_account(m.group(0)), value)
     value = PHONE.sub(lambda m: fake_digits(m.group(0)), value)
     value = VALUE_ID.sub(lambda m: fake_digits(m.group(0)), value)
     value = LONG_DIGITS.sub(lambda m: fake_digits(m.group(0)), value)
-    return PERSON_SUFFIX.sub("司机", value)
+    return value
+
+
+def has_identity(text: str, holder_names, person_tokens) -> bool:
+    if EMAIL.search(text) or PHONE.search(text) or VALUE_ID.search(text) or LONG_DIGITS.search(text):
+        return True
+    if any(name and name in text for name in holder_names):
+        return True
+    return any(token and token in text for token in person_tokens)
 
 
 def holder_names_of(preamble_rows) -> set:
@@ -157,263 +527,7 @@ def rewrite_preamble_value(text: str, holder_names, person_tokens) -> str:
     return scrub_free_text(value, holder_names, person_tokens) if value.strip() else value
 
 
-def fake_description(raw: str) -> str:
-    """自由描述 → 稳定 `测试说明NNNNNN`，并保留结构性语义后缀。"""
-    text = str(raw).strip()
-    if text in ("", "/", "-", "--"):
-        return text
-    number = int(hashlib.sha256(("desc:" + text).encode("utf-8")).hexdigest()[:12], 16) % 1_000_000
-    placeholders = "测试说明%06d" % number
-    suffix = [marker for marker in SEMANTIC_MARKERS if marker in text]
-    return placeholders + (" " + " ".join(suffix) if suffix else "")
-
-
-IDENTITY_COLUMNS = {
-    "alipay": {"交易订单号": fake_order, "商家订单号": fake_order, "对方账号": fake_account},
-    "wechat": {"交易单号": fake_order, "商户单号": fake_order},
-    "ccb_debit": {},
-}
-
-# 只改身份与定位；语义列（交易类型/摘要/交易分类/交易状态/币种/收付款方式组成）保留原值，
-# 否则流水类型判定与关系配对会失去意义。
-COUNTERPARTY_COLUMNS = ("交易对方", "对方户名", "对方")
-DESCRIPTION_COLUMNS = ("商品", "商品说明", "备注", "交易地点/附言", "交易场所", "地区", "附言")
-# 只把「人对人」的四类当 P2P：还款/收款对银行与平台也会出现，按 P2P 处理会误伤机构行。
-P2P_HINTS = ("转账", "转帐", "红包", "群收款")
-# 门禁断言依赖的结构性语义：落盘后仍要能看出这是退款/转账/还款/提现/汇入/利息/手续费。
-SEMANTIC_MARKERS = ("退款", "转账", "还款", "提现", "汇入", "汇款", "利息", "手续费", "购汇", "结息")
-
-# 「王师傅」「李某」这类明确的人在自由描述里的位置：只替换人，保留机构前缀。
-PERSON_SUFFIX = re.compile(r"[\u4e00-\u9fa5A-Za-z]{1,3}师傅")
-
-# 城市是允许的地板：区县/片区/门店片段一律剥离（只改文本值，不改行数与金额）。
-STORE_TAIL = (
-    r"(?:路|街|道|胡同)\d+.*$",
-    r"\d+号院.*$",
-    r"\d+号楼.*$",
-    r"\d+号.*$",
-    r"小区.*$",
-    r"商圈.*$",
-    r"中心.*$",
-    r"门店$",
-    r"分店$",
-    r"连锁店$",
-    r"店$",
-    r"北京$",
-    r"北京市$",
-)
-DISTRICT_TAIL = ("亦庄", "劲松", "南磨房", "小营", "惠新", "关庄", "鼎成", "亚运村", "望京", "和平里", "中关村")
-INSTITUTION_KINDS = (
-    (("药房", "药店"), "样例药房"),
-    (("门诊", "诊所", "口腔", "眼科", "牙科", "儿科", "妇产", "精神", "肿瘤", "皮肤", "中医", "体检"), "样例门诊"),
-    (("医院",), "样例医院"),
-)
-MASKED_STORE = re.compile(r"[A-Za-z]{1,4}\*")
-
-
-WHITELIST_PATH = os.path.join(HERE, "merchant-whitelist.txt")
-# 长尾：出现 ≤2 行的对方直接自动占位，不逐条人工核。
-LONG_TAIL_MAX_ROWS = 2
-# 「人名 + 平台后缀」：`聂龙羽 美团`、`美团 林智帆 (Zelophre)` 这类，人占位、平台保留。
-PERSON_PLATFORM = re.compile(
-    r"^(?P<name>[\u4e00-\u9fa5A-Za-z]{2,4})\s*(?P<platform>美团|支付宝|微信|财付通|抖音|云闪付|拼多多|京东|淘宝|饿了么|大众点评|12306)")
-# `商户苏广锋` 这类显式前缀：只有带前缀才按人处理，避免误伤 `便利蜂` 这种 2–4 字品牌。
-MERCHANT_PREFIX = re.compile(r"^(?:商户|收款人|付款人)[\s:：]*(?P<name>[^\s]{1,20})$")
-
-
-def load_whitelist(path=WHITELIST_PATH):
-    """白名单：品牌/机构原件一行一条，`#` 注释。缺文件时返回空集（全部走规则与占位）。"""
-    if not os.path.exists(path):
-        return set()
-    entries = set()
-    for line in open(path, encoding="utf-8"):
-        text = line.strip()
-        if text and not text.startswith("#"):
-            entries.add(text)
-    return entries
-
-
-class PartyClassifier:
-    """对方名分类器：白名单 → 规则剥离 → 长尾自动占位。
-
-    分工（按用户口径：城市是地板）：
-    - 白名单里的品牌/机构：保留名字，剥离门店/门牌/区县片段，同名不同店按稳定序号编号；
-    - P2P 行、个人形态（`商户X`、人名+平台后缀、账号型商户 `ve**店`）：占位 `测试对象NNNNNN`；
-    - 医疗机构与科室病种：`样例医院/样例门诊/样例药房NNN`；
-    - 长尾（≤2 行）：`样例商户NNN` 自动占位；
-    - 其余（区域连锁、单店等尚未定论）：先按 `样例商户NNN` 占位并在报告里列为 pending，
-      等用户确认后进白名单即可还原。
-    """
-
-    def __init__(self, counts, whitelist):
-        self.counts = counts
-        self.whitelist = whitelist
-        self.by_original = {}
-        self.used = {}
-        self.pending = []
-
-    def map(self, text: str, p2p: bool) -> str:
-        raw = str(text or "").strip()
-        if not raw or raw in ("/", "-", "--"):
-            return raw
-        if raw in self.by_original:
-            return self.by_original[raw]
-        placeholders, reason = self._placeholder(raw, p2p)
-        if reason == "pending":
-            self.pending.append({"original_rows": self.counts.get(raw, 0), "reason": reason})
-        self.by_original[raw] = placeholders
-        return placeholders
-
-    def _placeholder(self, raw: str, p2p: bool):
-        core, suffix = self._split_suffix(raw)
-        self._current = core
-        if p2p:
-            return self._apply_suffix(pseudonym(core), suffix), "p2p"
-        for keywords, prefix in INSTITUTION_KINDS:
-            if any(keyword in core for keyword in keywords):
-                return self._apply_suffix(self._numbered(prefix), suffix), "institution"
-        if MASKED_STORE.search(core):
-            return self._apply_suffix(self._numbered("样例商户"), suffix), "masked_store"
-        match = PERSON_PLATFORM.match(core)
-        if match:
-            return self._apply_suffix("%s %s" % (pseudonym(match.group("name")), match.group("platform")), suffix), \
-                "person_platform"
-        match = MERCHANT_PREFIX.match(core)
-        if match:
-            return self._apply_suffix(pseudonym(match.group("name")), suffix), "merchant_prefix"
-        # 白名单列的是品牌名：先把门店/门牌/区县片段剥掉，再看剥离结果是否命中白名单。
-        base = self._brand_base(core)
-        if base in self.whitelist:
-            return self._apply_suffix(self._numbered(base), suffix), "whitelist"
-        if self.counts.get(raw, 0) <= LONG_TAIL_MAX_ROWS:
-            return self._apply_suffix(self._numbered("样例商户"), suffix), "long_tail"
-        # 未定论（区域连锁/单店）：先占位，白名单确认后可还原。
-        return self._apply_suffix(self._numbered("样例商户"), suffix), "pending"
-
-    def _split_suffix(self, raw: str):
-        """`中日友好医院-退款` → (`中日友好医院`, `退款`)：语义后缀不参与身份，但要保留。"""
-        for marker in SEMANTIC_MARKERS:
-            for separator in ("-", "\u2014", " "):
-                tail = separator + marker if separator.strip() else marker
-                if raw.endswith(tail) and len(raw) > len(tail):
-                    return raw[: -len(tail)].strip(), marker
-        return raw, ""
-
-    def _apply_suffix(self, placeholders: str, suffix: str) -> str:
-        return "%s-%s" % (placeholders, suffix) if suffix else placeholders
-
-    def _brand_base(self, raw: str) -> str:
-        value = re.sub(r"[（(][^）)]*[）)]", "", raw).strip()
-        previous = None
-        while previous != value:
-            previous = value
-            for pattern in STORE_TAIL:
-                value = re.sub(pattern, "", value).strip(" -·　")
-            for token in DISTRICT_TAIL:
-                index = value.find(token)
-                if index >= 2:
-                    value = value[:index].strip(" -·　")
-        return value or raw
-
-    _current = ""
-
-    def _numbered(self, base: str) -> str:
-        """同一原件稳定同一个序号；同名不同店依次 `base2`、`base3`，绝不合并。"""
-        cores = self.used.setdefault(base, [])
-        core = self._current
-        if core in cores:
-            index = cores.index(core)
-        else:
-            cores.append(core)
-            index = len(cores) - 1
-        return base if index == 0 else "%s%d" % (base, index + 1)
-
-
-def is_p2p(table, row) -> bool:
-    """人对人交易：按交易类型/分类/说明判定，不看名字长相、不白名单具体品牌。"""
-    texts = []
-    for name in ("交易类型", "交易分类", "商品", "商品说明", "备注", "摘要"):
-        try:
-            index = table.column(name)
-        except KeyError:
-            continue
-        if index < len(row):
-            texts.append(str(row[index] or ""))
-    text = " ".join(texts)
-    return any(hint in text for hint in P2P_HINTS)
-
-
-def scrub_account_and_name(raw: str, is_p2p_row: bool) -> str:
-    """建行「对方账号与户名」：完整账号换假值；户名按 P2P 判定决定是否假名。"""
-    text = str(raw)
-    if "/" in text:
-        account, name = text.split("/", 1)
-        digits = re.sub(r"\D", "", account)
-        account_text = fake_digits(digits) if len(digits) >= 6 else account
-        name_text = pseudonym(name) if is_p2p_row or len(re.sub(r"\D", "", name)) < 6 else name
-        return "%s/%s" % (account_text, name_text)
-    digits = re.sub(r"\D", "", text)
-    if len(digits) >= 6:
-        return fake_digits(digits)
-    return pseudonym(text)
-
-
-def desensitize(table, holder_names, person_tokens, classifier):
-    """就地改写身份列、自由描述与抬头；返回抬头的（原文, 新值) 记录。
-
-    判定（用户口径：城市是地板）：P2P 对方与个人形态户名 → `测试对象NNNNNN`；
-    医疗机构 → `样例医院/样例门诊/样例药房NNN`；账号型商户 → `样例商户NNN`；
-    连锁品牌去掉门店/分店/门牌片段并按同名不同店编号；自由描述 → `测试说明NNNNNN` + 语义后缀。
-    """
-    rewrites = []
-    mapping = IDENTITY_COLUMNS.get(table.source, {})
-    header = ["".join(str(cell).split()) for cell in table.header]
-    for name, convert in mapping.items():
-        if name not in header:
-            continue
-        index = header.index(name)
-        for row in table.rows:
-            if index < len(row) and row[index] not in (None, ""):
-                row[index] = convert(str(row[index]))
-    for name in COUNTERPARTY_COLUMNS:
-        if name not in header or name in mapping:
-            continue
-        index = header.index(name)
-        for row in table.rows:
-            if index < len(row) and row[index] not in (None, ""):
-                row[index] = classifier.map(str(row[index]), is_p2p(table, row))
-    for name in DESCRIPTION_COLUMNS:
-        if name not in header or name in mapping:
-            continue
-        index = header.index(name)
-        for row in table.rows:
-            if index < len(row) and row[index] not in (None, ""):
-                row[index] = fake_description(str(row[index]))
-    if "对方账号与户名" in header:
-        index = header.index("对方账号与户名")
-        for row in table.rows:
-            if index < len(row) and row[index] not in (None, ""):
-                row[index] = scrub_account_and_name(str(row[index]), is_p2p(table, row))
-    preamble = []
-    for row in table.preamble:
-        # 支付宝抬头的每行是单个字符串，微信/建行是整行单元格列表：保持原形状。
-        if isinstance(row, str):
-            rewritten = rewrite_preamble_value(row, holder_names, person_tokens)
-            if rewritten != row:
-                rewrites.append({"from": row, "to": rewritten})
-            preamble.append(rewritten)
-            continue
-        cells = list(row)
-        rewritten = [rewrite_preamble_value(cell, holder_names, person_tokens) for cell in cells]
-        if cells != rewritten:
-            rewrites.append({"from": [str(c) for c in cells], "to": rewritten})
-        preamble.append(rewritten)
-    table.preamble = preamble
-    return rewrites
-
-
 def raw_field(table, row, *names) -> str:
-    """按列名取单元格原文；该来源没有这一列时返回空串。"""
     for name in names:
         try:
             index = table.column(name)
@@ -447,6 +561,28 @@ def provider_id_of(table, row) -> str:
     return ""
 
 
+def is_p2p(table, row) -> bool:
+    """人对人交易：类型/分类/摘要认四类词，描述列只认转账类（商户「感谢红包」不算）。"""
+    typed, described = [], []
+    for name in ("交易类型", "交易分类", "摘要"):
+        try:
+            index = table.column(name)
+        except KeyError:
+            continue
+        if index < len(row):
+            typed.append(str(row[index] or ""))
+    for name in ("商品", "商品说明", "备注"):
+        try:
+            index = table.column(name)
+        except KeyError:
+            continue
+        if index < len(row):
+            described.append(str(row[index] or ""))
+    if any(hint in text for text in typed for hint in P2P_TYPE_HINTS):
+        return True
+    return any(hint in text for text in described for hint in P2P_DESC_HINTS)
+
+
 def identity_key(source, entry):
     if entry["provider_id"]:
         return (source, "provider", entry["provider_id"])
@@ -464,9 +600,8 @@ def main():
 
     plans = []
     for path in sorted(glob.glob(os.path.join(src, "*"))):
-        name = os.path.basename(path)
-        extension = os.path.splitext(name)[1].lower()
-        if extension in (".csv",):
+        extension = os.path.splitext(path)[1].lower()
+        if extension == ".csv":
             plans.append((path, "alipay"))
         elif extension == ".xlsx":
             plans.append((path, "wechat"))
@@ -484,47 +619,131 @@ def main():
         table.source = source
         tables.append(table)
 
-    all_preamble_cells = []
-    for table in tables:
-        all_preamble_cells.extend(table.preamble)
-    holder_names = holder_names_of(all_preamble_cells)
+    holder_names = holder_names_of([cell for table in tables for cell in table.preamble])
 
     # P2P 行的对方原件：这些名字/昵称出现在任何自由描述里也要一并替换。
     person_tokens = set()
+    p2p_values = set()
     for table in tables:
         header = ["".join(str(cell).split()) for cell in table.header]
         indexes = [header.index(name) for name in COUNTERPARTY_COLUMNS if name in header]
-        if not indexes:
-            continue
         for row in table.rows:
             if not is_p2p(table, row):
                 continue
             for index in indexes:
                 if index < len(row) and row[index] not in (None, ""):
                     value = str(row[index]).strip()
+                    p2p_values.add(value)
                     person_tokens.add(value)
                     for token in re.split(r"[\s()（）/、,，]+", value):
                         if len(token) >= 2:
                             person_tokens.add(token)
+            if CCB_CELL in header:
+                index = header.index(CCB_CELL)
+                if index < len(row) and row[index] not in (None, ""):
+                    cell = str(row[index]).strip()
+                    p2p_values.add(cell.rsplit("/", 1)[-1].strip())
 
-    counts = {}
+    mapping = Bijection(load_whitelist())
+
+    # 第一遍：登记规格。优先级 对方 > 建行整格 > 描述 > 备注 > 账号 > 订单号。
     for table in tables:
         header = ["".join(str(cell).split()) for cell in table.header]
-        indexes = [header.index(name) for name in COUNTERPARTY_COLUMNS if name in header]
-        for row in table.rows:
-            for index in indexes:
+        for name in COUNTERPARTY_COLUMNS:
+            if name not in header:
+                continue
+            index = header.index(name)
+            for row in table.rows:
                 if index < len(row) and row[index] not in (None, ""):
                     value = str(row[index]).strip()
-                    counts[value] = counts.get(value, 0) + 1
-    classifier = PartyClassifier(counts, load_whitelist())
+                    mapping.plan_counterparty(value, value in p2p_values, from_holder=(name == "对方户名"))
+        if CCB_CELL in header:
+            index = header.index(CCB_CELL)
+            for row in table.rows:
+                if index < len(row) and row[index] not in (None, ""):
+                    mapping.plan_ccb_cell(str(row[index]).strip(), str(row[index]).rsplit("/", 1)[-1].strip() in p2p_values)
+    for table in tables:
+        header = ["".join(str(cell).split()) for cell in table.header]
+        for name in DESCRIPTION_COLUMNS:
+            if name not in header:
+                continue
+            index = header.index(name)
+            for row in table.rows:
+                if index < len(row) and row[index] not in (None, ""):
+                    mapping.plan_description(str(row[index]).strip(), GROUP_OF_DESCRIPTION[name])
+        for name in REMARK_COLUMNS:
+            if name not in header:
+                continue
+            index = header.index(name)
+            for row in table.rows:
+                if index < len(row) and row[index] not in (None, ""):
+                    mapping.plan_remark(str(row[index]).strip(), holder_names, person_tokens)
+        for name in ACCOUNT_COLUMNS:
+            if name not in header:
+                continue
+            index = header.index(name)
+            for row in table.rows:
+                if index < len(row) and row[index] not in (None, ""):
+                    mapping.plan_account(str(row[index]).strip())
+        for name in ORDER_COLUMNS:
+            if name not in header:
+                continue
+            index = header.index(name)
+            for row in table.rows:
+                if index < len(row) and row[index] not in (None, ""):
+                    mapping.plan_order(str(row[index]).strip())
+
+    for value, spec in list(mapping.specs.items()):
+        if spec[0] == "account":
+            mapping.mapping[value] = fake_account(value)
+        elif spec[0] == "order":
+            mapping.mapping[value] = fake_order(value)
+    mapping.build()
+
     rewrites = []
     documents = []
     imported_keys = set()
     raw_entries = []
     per_source = {}
     inserted_by_file = {}
+
     for table in tables:
-        rewrites.extend(desensitize(table, holder_names, person_tokens, classifier))
+        header = ["".join(str(cell).split()) for cell in table.header]
+        for name in COUNTERPARTY_COLUMNS:
+            if name not in header:
+                continue
+            index = header.index(name)
+            for row in table.rows:
+                if index < len(row) and row[index] not in (None, ""):
+                    row[index] = mapping.placeholder(str(row[index]).strip())
+        if CCB_CELL in header:
+            index = header.index(CCB_CELL)
+            for row in table.rows:
+                if index < len(row) and row[index] not in (None, ""):
+                    row[index] = mapping.placeholder(str(row[index]).strip())
+        for name in DESCRIPTION_COLUMNS + REMARK_COLUMNS + ACCOUNT_COLUMNS + ORDER_COLUMNS:
+            if name not in header:
+                continue
+            index = header.index(name)
+            for row in table.rows:
+                if index < len(row) and row[index] not in (None, ""):
+                    row[index] = mapping.placeholder(str(row[index]).strip())
+
+        preamble = []
+        for row in table.preamble:
+            if isinstance(row, str):
+                rewritten = rewrite_preamble_value(row, holder_names, person_tokens)
+                if rewritten != row:
+                    rewrites.append({"from": row, "to": rewritten})
+                preamble.append(rewritten)
+                continue
+            cells = list(row)
+            rewritten = [rewrite_preamble_value(cell, holder_names, person_tokens) for cell in cells]
+            if cells != rewritten:
+                rewrites.append({"from": [str(c) for c in cells], "to": rewritten})
+            preamble.append(rewritten)
+        table.preamble = preamble
+
         target = os.path.join(out, table.filename)
         mfr.WRITERS[os.path.splitext(table.filename)[1].lower()](table, target)
         rows_by_order = {}
@@ -536,8 +755,8 @@ def main():
             raw = rows_by_order.get(entry["order"], [])
             if skip_unpaid(table, raw):
                 continue
-            entry["provider_id"] = provider_id_of(table, rows_by_order.get(entry["order"], []))
-            entry["balance"] = raw_field(table, rows_by_order.get(entry["order"], []), "账户余额", "余额")
+            entry["provider_id"] = provider_id_of(table, raw)
+            entry["balance"] = raw_field(table, raw, "账户余额", "余额")
             entries.append(entry)
             raw_entries.append(entry)
             key = identity_key(table.source, {
@@ -572,11 +791,36 @@ def main():
     for source, _kind, *_rest in imported_keys:
         unique_by_source[source] = unique_by_source.get(source, 0) + 1
 
+    # map.json：原始值 → 占位，按列分开；差分验收按它折算。
+    columns = {}
+    for group in ("对方", "商品说明", "备注", "账号", "订单号"):
+        entries = mapping.columns.get(group, {})
+        items = sorted(({"original": original, "placeholder": placeholder}
+                        for original, placeholder in entries.items()),
+                       key=lambda item: (item["placeholder"], item["original"]))
+        columns[group] = {"count": len(items), "entries": items}
+    changed = sum(1 for original, placeholder in mapping.mapping.items() if original != placeholder)
+    corpus_map = {
+        "note": "原始值 → 占位（逐格双射）。同一原始值恒等同一占位；不同原始值不得共用占位。"
+                "差分验收按本表把脱敏侧折算回原始侧再逐字段比较。",
+        "generator": "make-fixtures-full.py",
+        "bijection": {
+            "originals": len(mapping.mapping),
+            "placeholders": len(set(mapping.mapping.values())),
+            "changed": changed,
+            "kept_verbatim": len(mapping.mapping) - changed,
+            "families": mapping.stats,
+        },
+        "columns": columns,
+    }
+    with open(os.path.join(out, "map.json"), "w", encoding="utf-8") as handle:
+        json.dump(corpus_map, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+
     oracle = {
-        "note": "oracle 由 make-fixtures-full.py 用 Decimal 独立算出（不经过 Rust 实现）。"
-                "数据是本机账单按用户口径脱敏后的版本：P2P 对方换成 测试对象NNNNNN、P2P 自由描述"
-                "换成 测试说明NNNNNN、完整卡号/账号换成 9900…、订单号换成 fixture-order-*；"
-                "品牌商户名、单独 4 位卡尾号、金额、日期时间、币种、状态、交易分类保留原值。",
+        "note": "oracle 由 make-fixtures-full.py 用 Decimal 独立算出（不经过 Rust 实现，也不回填实测输出）。"
+                "语料是本机账单按「城市是地板」口径逐格双射脱敏后的版本：对方/商品说明/备注/账号/订单号"
+                "换成占位，金额、日期时间、币种、收/支、交易分类、交易状态、付款方式组成保持原值。",
         "timezone": "Asia/Shanghai",
         "total_rows": sum(doc["rows"] for doc in documents),
         "unique_rows": len(imported_keys),
@@ -595,10 +839,13 @@ def main():
     print("wrote %s：%d 份文件 / 原始 %d 行 / 去重后 %d 行 / %d 组配对期望" % (
         out, len(documents), oracle["total_rows"], oracle["unique_rows"], len(oracle["relation_pairs"])))
     print("按来源：%s" % json.dumps(unique_by_source, ensure_ascii=False, sort_keys=True))
-    print("旧系统对照：%s" % json.dumps(LEGACY, ensure_ascii=False, sort_keys=True))
-    if classifier.pending:
-        rows = sum(item["original_rows"] for item in classifier.pending)
-        print("待用户定论（暂按 样例商户NNN 占位）：%d 个值 / %d 行" % (len(classifier.pending), rows))
+    print("双射：%d 个原值 → %d 个占位（改写 %d / 原样 %d），分组 %s" % (
+        corpus_map["bijection"]["originals"], corpus_map["bijection"]["placeholders"],
+        changed, len(mapping.mapping) - changed,
+        json.dumps(mapping.stats, ensure_ascii=False, sort_keys=True)))
+    if mapping.pending:
+        sample = sorted(mapping.pending)[:15]
+        print("未进白名单、按 样例商户 落地：%d 个值，例如 %s" % (len(mapping.pending), ", ".join(sample)))
 
     # 写出后立刻跑隐私自检：脱敏口径靠断言守住，不靠自觉。
     checker = os.path.join(HERE, "audit-corpus.py")
