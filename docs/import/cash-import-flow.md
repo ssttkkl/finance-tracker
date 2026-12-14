@@ -399,7 +399,7 @@ CSV／XLSX 在客户端读取并解析，不上传到服务端。PDF／旧 XLS �
 
 ### 6.1 存储边界与类型约定
 
-以下 13 张表覆盖导入直接维护的来源、流水、关系、公共属性、待处理项和结果。表中类型是业务与存储记法；准确 DDL、空值、默认值和约束分别以 [PostgreSQL 基线](../../compose/backend/src/main/resources/schema/postgresql-baseline.sql)、[SQLite 基线](../../compose/backend/src/main/resources/schema/sqlite-baseline.sql)及生成结构为准。
+以下 13 张表覆盖导入直接维护的来源、流水、关系、公共属性、待处理项和结果。表中类型是业务与存储记法；准确 DDL、空值、默认值和约束分别以 [PostgreSQL 基线](../../compose/rust/schema/postgresql.sql)、[SQLite 基线](../../compose/rust/schema/sqlite.sql)及生成结构为准。
 
 | 本章类型记法 | PostgreSQL／SQLite 实际表达 |
 |---|---|

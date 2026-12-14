@@ -321,7 +321,7 @@ HTTP 提交及解析的错误沿当前错误合同提供安全原因和适用的
 
 ### 4.1 通用类型、关系与权威数据
 
-下文概括持久化的业务约束，不复制完整 DDL。准确结构以 Kotlin 的 [PostgreSQL](../../compose/backend/src/main/resources/schema/postgresql-baseline.sql)／[SQLite](../../compose/backend/src/main/resources/schema/sqlite-baseline.sql) 基线、jOOQ 生成结果和严格 schema 校验为准。PostgreSQL 发布迁移遵循[后端部署说明](../../compose/backend/README.md#render-部署)。旧关系状态和原文件会话不作为当前导入合同，历史事实不能通过默认值伪造成已核验内容。
+下文概括持久化的业务约束，不复制完整 DDL。准确结构以 Rust 服务端的 [PostgreSQL](../../compose/rust/schema/postgresql.sql)／[SQLite](../../compose/rust/schema/sqlite.sql) 基线、`ft-store` 的 schema 版本校验为准。PostgreSQL 发布迁移遵循[服务端部署说明](../../compose/README.md#render-部署)。旧关系状态和原文件会话不作为当前导入合同，历史事实不能通过默认值伪造成已核验内容。
 
 所有业务表带 `workspace_id`；内部主键继续使用现有代理键，新独立标识可用 UUID。被引用实体提供 `(workspace_id,id)` 唯一键，关联表用复合外键防跨工作区。前端字符串标识在适配层转换。金额沿用精确十进制适配器：PostgreSQL `NUMERIC(38,18)`、SQLite 无损十进制文本；两端写入前统一拒绝超过 20 位整数或 18 位小数的值，不允许数据库静默舍入。时间按 UTC 保存并保留明确解析时区语义。
 
@@ -606,7 +606,7 @@ erDiagram
 
 一次文件导入先在本地完成文件读取、账户选择和统一核对；CSV／XLSX 没有服务端上传请求。PDF／旧 XLS 分别调用自己的 parse-only 方法，随后也进入同一本地计算。
 
-确认时，客户端固定工作区与凭据，将完整 `CashWriteSetRequest` 保存在原批次，再发送 `POST /api/v1/cash-import/write-set?workspace_id=<原工作区>`，请求头携带原 `Idempotency-Key`。正文中的基线和规则版本来自这次完整计算，不在发送前改成另一个工作区或当前页面的后来状态。实际完整请求和断言示例见[双库 HTTP 合同测试](../../compose/backend/src/test/kotlin/com/finance/tracker/backend/CashImportWriteSetHttpTest.kt)，字段定义见运行 OpenAPI；不手写缺少依赖的部分写集当作可执行示例。
+确认时，客户端固定工作区与凭据，将完整 `CashWriteSetRequest` 保存在原批次，再发送 `POST /api/v1/cash-import/write-set?workspace_id=<原工作区>`，请求头携带原 `Idempotency-Key`。正文中的基线和规则版本来自这次完整计算，不在发送前改成另一个工作区或当前页面的后来状态。实际完整请求和断言示例见[双库 HTTP 实测](../../compose/rust/scripts/verify/deprecated.py)，字段定义见运行 OpenAPI；不手写缺少依赖的部分写集当作可执行示例。
 
 例如，第一次 POST 响应丢失后，仍以同一凭据、工作区和原键读取 `GET /api/v1/cash-mutations/receipts/by-key?key=<原键>&workspace_id=<原工作区>`。读到收据便恢复同一批次的结果；未找到时保留未知状态及原材料，不生成第二份请求。若 POST 明确返回基线拒绝且证明未提交，才进入原批次刷新及结论比对；结论变化时请用户重新核对。
 

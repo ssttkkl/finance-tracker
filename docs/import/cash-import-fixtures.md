@@ -1,6 +1,6 @@
 # 现金账单导入回归夹具
 
-当前默认后端用同一批[实际格式切片](../../compose/backend/src/test/resources/cash-import-slice/)验证文件字节、完整本地业务计算、新写集提交及原独立事实期望。旧上传／计划全流程已退役；当前浏览器覆盖与尚待迁移的四格式用例见运行回归，不把旧接口测试当作当前证据。
+当前默认后端用同一批[实际格式切片](../../compose/client-operations/src/jvmTest/resources/cash-import-slice/)验证文件字节、完整本地业务计算、新写集提交及原独立事实期望。旧上传／计划全流程已退役；当前浏览器覆盖与尚待迁移的四格式用例见运行回归，不把旧接口测试当作当前证据。
 
 ```mermaid
 flowchart LR
@@ -38,7 +38,7 @@ flowchart LR
 ```bash
 ./compose/gradlew -p compose :backend:installDist --no-configuration-cache
 python3 scripts/generate_cash_import_fixtures.py \
-  --source compose/backend/src/test/resources/cash-import-slice/source.json \
+  --source compose/client-operations/src/jvmTest/resources/cash-import-slice/source.json \
   --output /tmp/finance-cash-fixtures
 ```
 
@@ -74,4 +74,4 @@ FT_COMPOSE_PREVIEW_PORT=5186 FT_API_PROXY_ORIGIN=http://127.0.0.1:18240 \
 
 三份月度 XLSX 的无来源提示读取另与原 native 完整文档差分；原有效共同向量同样不要求来源提示。自动识别复用现有唯一表头规则，显式不支持来源和格式预检保持。
 
-月度汇总另有[独立期望](../../compose/backend/src/test/resources/cash-import-monthly-oracle.json)，覆盖跨月、待确认统计资格、退款净抵减、空月份、多币种和 80 位有效精度；本地汇总读取完整冻结输入，不由首页估算。显示时区不改事实时间、金额或业务选择。
+月度汇总另有[独立期望](../../compose/business-domain/src/commonTest/resources/oracles/cash-import-monthly-oracle.json)，覆盖跨月、待确认统计资格、退款净抵减、空月份、多币种和 80 位有效精度；本地汇总读取完整冻结输入，不由首页估算。显示时区不改事实时间、金额或业务选择。

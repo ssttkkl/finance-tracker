@@ -6,7 +6,7 @@
 flowchart LR
   Browser["浏览器<br/>https://192.168.1.111:8443"] --> Caddy["caddy<br/>内部 CA + TLS"]
   Caddy --> Web["web<br/>nginx :80"]
-  Web -->|"/api/*、/health"| Api["api<br/>Kotlin :8080"]
+  Web -->|"/api/*、/health"| Api["api<br/>Rust :8080"]
   Api --> Db[("db<br/>PostgreSQL 17")]
 ```
 
@@ -160,4 +160,4 @@ docker compose up -d --build
 3. 证书错误时重新安装根证书；`curl --cacert` 失败时检查地址、端口和系统时间。
 4. `curl -I --cacert certs/finance-tracker-local-ca.crt https://192.168.1.111:8443/` 的响应头应包含 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: require-corp`。
 5. 登录返回 CORS 或 origin 错误时，核对 `.env` 的 `FT_WEB_HOST`/`FT_WEB_PORT` 与浏览器地址是否完全一致（协议、主机、端口）。
-6. schema 版本不匹配时，后端会失败关闭；空库由后端建立当前 PostgreSQL 基线。已有库先核对版本和备份，再按[后端升级说明](../../compose/backend/README.md#render-部署)迁移。
+6. schema 版本不匹配时，后端会失败关闭；空库由 `ft-server` 启动时按 `compose/rust/schema/postgresql.sql` 建立基线。历史库按丢弃处理：清空后重建，不写迁移脚本（见 `openspec/changes/rust-server-migration/tasks.md` D7）。

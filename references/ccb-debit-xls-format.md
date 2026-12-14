@@ -1,6 +1,6 @@
 # 建行借记卡 XLS 格式
 
-建行个人活期账户明细由 Kotlin 后端的[银行账单读取器](../compose/backend/src/main/kotlin/com/finance/tracker/backend/BankStatementDocument.kt)读取，使用 Apache POI 处理 XLS。快速探测检查受控表头区中的建设银行交易明细标题，以及序号、交易日期、交易金额和账户余额字段；唯一匹配后完整读取。
+建行个人活期账户明细由 Rust 服务端的[银行账单读取器](../compose/rust/crates/ft-import/src/tabular.rs)读取，使用 Apache POI 处理 XLS。快速探测检查受控表头区中的建设银行交易明细标题，以及序号、交易日期、交易金额和账户余额字段；唯一匹配后完整读取。
 
 ## 当前字段读取
 
@@ -29,4 +29,4 @@
 
 - 表头缺失、重复或不完整会报错，因为无法构造可靠的原始来源行。
 - 不可解析的金额保留 `amount_unreadable`，不能概括为静默跳过；坏行结构与无法识别的字段分开处理，见[来源行处理](statement-row-handling.md)。
-- 行归一由[现金来源行归一](../compose/backend/src/main/kotlin/com/finance/tracker/backend/CashStatementRowNormalization.kt)定义，文档回归见[银行账单 golden](../compose/backend/src/test/kotlin/com/finance/tracker/backend/BankStatementDocumentGoldenTest.kt)；关系仍遵守当前统一导入规格。
+- 行归一由[现金来源行归一](../compose/rust/crates/ft-import/src/tabular.rs)定义，文档回归见[银行账单 golden](../compose/rust/scripts/verify/run-all.sh)；关系仍遵守当前统一导入规格。

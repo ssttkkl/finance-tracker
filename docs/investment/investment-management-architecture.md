@@ -1,4 +1,4 @@
-> **历史架构记录**：本文描述 Python 后端时期的实现路径，相关 Python 模块已随后端退役删除。API、DTO 和业务合同仍以当前规格与 Kotlin 后端为准；实现入口见 [Kotlin 后端](../../compose/backend/README.md)。
+> **历史架构记录**：本文描述 Python 后端时期的实现路径，相关 Python 模块已随后端退役删除。API、DTO 和业务合同仍以当前规格与 Rust 服务端为准；实现入口见 [ft-server 与服务端说明](../../compose/README.md)。
 
 # 投资管理架构：当前模块、数据结构与 API 契约
 
@@ -75,7 +75,7 @@ flowchart TD
 | adapters/relational/repositories.py、imports.py | `RelationalInvestmentRepository`、`RelationalSnapshotRepository`、`RelationalImportRepository` | ORM 字段转换、正式事件读取与新增、工作区快照和来源身份/游标访问 |
 | application/investment_web_queries.py、adapters/relational/investment_web_queries.py | `InvestmentLedgerQueryService`、`RelationalInvestmentLedgerQueryRepository` | 事件筛选、稳定分页、证据白名单、资金关系摘要 |
 | adapters/relational/queries.py | `RelationalPortfolioRepository` | 组合查询输入：账户币种、快照、事件历史及标的展示名称 |
-| compose/backend/src/main/kotlin/com/finance/tracker/backend/FinanceQueryService.kt | `FinanceQueryService` | 通用账户余额查询；投资账户余额另有行情失败回退成本的口径，不等同于组合 DTO |
+| （已删除）compose/backend/src/main/kotlin/com/finance/tracker/backend/FinanceQueryService.kt | `FinanceQueryService` | 通用账户余额查询；投资账户余额另有行情失败回退成本的口径，不等同于组合 DTO |
 | application/valuation.py、adapters/market_data.py、adapters/fx_rates.py | `ValuationService`、`CompositeQuoteProvider`、`FxRateProvider` | 标的识别、当前/历史行情、估值状态和汇率 |
 | application/portfolio_refresh.py | `PortfolioRefreshCoordinator` | 进程内后台刷新、展示口径缓存和 SSE，不拥有财务事实 |
 | application/cash_investment_funding_relations.py | `CashInvestmentFundingRelationService` | 直接使用关系型 Session 扫描和决定关系，同事务维护现金投影 |

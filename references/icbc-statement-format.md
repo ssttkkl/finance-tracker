@@ -1,6 +1,6 @@
 # 工行银行卡 PDF 解析
 
-工行信用卡和借记卡都由 Kotlin 后端通过隔离 JVM 中的 PDFBox 读取表格，按各自表头映射原始字段。自动识别共用一次有界首页探测，唯一匹配后才读取全部页面；缺少或错误密码保留对应文件错误，不尝试其他渠道。
+工行信用卡和借记卡的表格抽取原本由 Kotlin 后端在隔离 JVM 里用 PDFBox 完成；迁移后 PDF 文本抽取尚未移植，服务端对 PDF 直接返回 422 `import_pdf_parser_unavailable`，格式说明先作为导出 CSV 时的对照保留。自动识别共用一次有界首页探测，唯一匹配后才读取全部页面；缺少或错误密码保留对应文件错误，不尝试其他渠道。
 
 ## 表头与字段
 
@@ -17,4 +17,4 @@
 
 格式或表头错误与行内缺失字段分开处理。金额、时间、币种或方向无法识别时保留对应问题；行结构无法读取时记录未导入原因。草稿、业务跳过和最终可保存性以[来源行处理](statement-row-handling.md)及[导入流程](../docs/import/cash-import-flow.md)为准，不能把字段缺失统称为整份文件解析失败。
 
-实现见 [PDF 读取器](../compose/backend/src/main/kotlin/com/finance/tracker/backend/IcbcPdfDocument.kt)和[行归一](../compose/backend/src/main/kotlin/com/finance/tracker/backend/CashStatementRowNormalization.kt)；回归见[文档 golden](../compose/backend/src/test/kotlin/com/finance/tracker/backend/IcbcPdfDocumentGoldenTest.kt)、[坐标回归](../compose/backend/src/test/kotlin/com/finance/tracker/backend/IcbcPdfCoordinatesTest.kt)与[进程安全边界](../compose/backend/src/test/kotlin/com/finance/tracker/backend/PdfProcessTest.kt)。密码、完整卡号、真实文件名及交易明细不进入仓库或日志。
+实现见 PDF 文本抽取尚未移植（`POST /api/v1/cash-import/pdf/parse` 返回 422 `import_pdf_parser_unavailable`）和[行归一](../compose/rust/crates/ft-import/src/tabular.rs)；回归见[文档 golden](../compose/rust/scripts/verify/run-all.sh)、[坐标回归](../compose/rust/scripts/verify/README.md)与[进程安全边界](../compose/rust/scripts/verify/README.md)。密码、完整卡号、真实文件名及交易明细不进入仓库或日志。

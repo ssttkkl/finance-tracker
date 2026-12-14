@@ -19,4 +19,4 @@
 - 为预期跳过定义可识别原因和可验证的计数；不要把无条件 `continue` 描述为安全白名单。
 - 错误消息提供足够的来源和字段上下文，但不回显密码、完整卡号或不必要的个人数据。
 - 验证导入预览中的事实数、跳过数和失败状态，并检查来源行 `source_payload` 是否完整。
-- 行归一见 [CashStatementRowNormalization.kt](../compose/backend/src/main/kotlin/com/finance/tracker/backend/CashStatementRowNormalization.kt)，金额／方向回归见[平台](../compose/backend/src/test/kotlin/com/finance/tracker/backend/PlatformRowNormalizationGoldenTest.kt)、[银行](../compose/backend/src/test/kotlin/com/finance/tracker/backend/BankRowNormalizationGoldenTest.kt)和[工行 PDF](../compose/backend/src/test/kotlin/com/finance/tracker/backend/IcbcPdfRowNormalizationGoldenTest.kt)；来源身份与绑定另见 [CashSourceRowsGoldenTest.kt](../compose/backend/src/test/kotlin/com/finance/tracker/backend/CashSourceRowsGoldenTest.kt)。读取及几何边界回归由各格式参考链接提供。
+- 行归一见 [tabular.rs](../compose/rust/crates/ft-import/src/tabular.rs)，金额／方向回归见[平台](../compose/rust/scripts/verify/README.md)、[银行](../compose/rust/scripts/verify/README.md)和[工行 PDF](../compose/rust/scripts/verify/README.md)；来源身份与绑定另见 [CashSourceRowsGoldenTest.kt](../compose/rust/scripts/verify/README.md)。读取及几何边界回归由各格式参考链接提供。

@@ -16,9 +16,9 @@ Implement tasks from an OpenSpec change.
 
 验证 Render PostgreSQL 启动迁移时，通过实际安装包以平台注入的 `RENDER=true` 运行专用测试库，检查版本和 `/health`。覆盖普通启动、两个已登记旧版本、并发重试和整链回滚。新增迁移时把前后版本、SQL 和校验追加到统一登记，由已有库及空库的启动入口共同执行。迁移事务通过不表示真实 Render 流量已切换，生产发布另按项目授权执行。
 
-账本 CLI 的生产入口位于 `compose/cli`，有类型的共享操作与宿主接口位于 `compose/client-operations`。改动收支查询或现金导入核对、恢复时，同时验证 Kotlin 调用方和实际 npm 安装后的 `ft`；命令、夹具和验证结果见对应 OpenSpec 任务。后端账本增量查询使用真实 PostgreSQL，安装包的离线状态使用本机加密 SQLite。
+账本 CLI 的生产入口是 `compose/rust` 的 `ft-cli`（Kotlin `compose/cli` 已删除），有类型的共享操作与宿主接口位于 `compose/client-operations`。改动收支查询或现金导入核对、恢复时，验证 Rust CLI 与 Compose 侧调用方，以及实际安装后的 `ft`；命令、夹具和验证结果见对应 OpenSpec 任务。后端账本增量查询使用真实 PostgreSQL，安装包的离线状态使用本机加密 SQLite。
 
-日常正式性能从 `compose/client-operations/perf/run-daily-cli.mjs` 执行实际 npm 安装的 `ft`。按已登记场景预热 5 次、采样 30 次，保留命令从启动到退出的墙钟 p95、绝对峰值 RSS、实际业务断言和原始样本。共享层及原 19 文件／逐 HTTP 资源可从 `run-gate.mjs` 独立诊断。保留同一产品提交和各自观测窗口，证据回写对应 change。生产异步取消、恢复及收据须以实际提交服务端和安装包验证。
+日常正式性能从 GitHub `client-operations-performance.yml` 的 `rust-cli` 作业执行 `compose/rust/scripts/perf/cli-bench.py`（场景在 `cli-scenarios.json`，预算写回 `compose/client-operations/perf/budgets.json`）。按已登记场景预热 5 次、采样 30 次，保留命令从启动到退出的墙钟 p95、绝对峰值 RSS、实际业务断言和原始样本。原 Kotlin 侧的 `run-gate.mjs` 采集器随 `compose/client-operations/perf` 的 Node 工具一并删除，历史数值留在 `budgets.json` 的 `history`。保留同一产品提交和各自观测窗口，证据回写对应 change。生产异步取消、恢复及收据须以实际提交服务端和安装包验证。
 
 验证 CLI 确认直接发送核对信封中的原文时，使用同一份加密初态核实际请求字节、原键、完整账务与离线归档。完整认证及会话检查先于发送；遇旧或非规范表示保留原类型解码。分别记录整命令绝对峰、耗时、首次 202 和原收据可见时点。确认时间与内存均须达到原预算。
 
@@ -841,7 +841,7 @@ Multipart 迁移必须累计实际原始请求流，不能只加文件正文或�
 
 关系与候选修订、资金对应 store、分类直写及逻辑删除沿各仓储显式标记。资金同值 store 比较原字段，分类仅物化修正不推进；显式关系命令原有 row_revision 语义仍保留。`LedgerRelationVersionContractTest` 覆盖无关系删除、bind／kind、类型解除与资金重扫，原 current-role 黄金及分类回归另验，不以合成用例代称原资金全矩阵通过。
 
-版本读取入口为 `LedgerReadService`／`LedgerReadRoutes`，共享 `LedgerVersionDto` 用十进制字符串保留完整版本。新增 API 须维护 `compose/backend/openapi-additions.json` 并用原 OpenAPI 导出器生成／check；运行时注册仍要求每个路由具备合同。`LedgerReadContractTest` 用完全限定类名运行，避免通配匹配旧 CashLedgerReadContractTest；该接口通过不代表快照或端侧缓存已接通。
+版本读取入口为 `LedgerReadService`／`LedgerReadRoutes`，共享 `LedgerVersionDto` 用十进制字符串保留完整版本。新增 API 须先在 `compose/rust/scripts/declared-routes.json` 登记，再跑 `scripts/gen-routes.py`（`--check` 保证清单与 `main.rs` 的 `.route()` 一致）；`GET /api/v1/openapi.json` 由这份清单生成，运行时注册仍要求每个路由具备合同。`LedgerReadContractTest` 用完全限定类名运行，避免通配匹配旧 CashLedgerReadContractTest；该接口通过不代表快照或端侧缓存已接通。
 
 快照读取复用 `LedgerReadService`／`LedgerSnapshotRepository` 与共享 `LedgerSnapshotDto`；15 类事实使用显式字段和工作区过滤，精确标识／修订／金额为字符串。PG 在首查询前使用可重复读，SQLite 同连接读取；版本与事实不得拆成独立事务。`LedgerSnapshotContractTest` 覆盖并发写入、草稿／墓碑、非空来源／候选／资金集合及返回前重鉴权；当前为单响应，客户端缓存尚未接入。
 
@@ -1055,7 +1055,7 @@ readLocalCashRelationContext 只读取已隔离的完整快照：确认且生效
 
 ## Python 后端退役后的验证入口
 
-生产数据库 URL 的支持范围与连接安全语义见[后端部署参考](../../../compose/backend/README.md#render-部署)。`DatabaseConnectionConfigTest` 覆盖启动配置到 JDBC 的参数映射；`DatabaseConnectionRuntimeTest` 使用显式 `_test` PostgreSQL 和临时 SQLite 验证同一配置入口，不自动准备数据库。真实 TLS 证据使用操作者准备的服务及独立证书目录，不能把纯字符串断言当作连接成功。
+生产数据库 URL 的支持范围与连接安全语义见[服务端部署参考](../../../compose/README.md#render-部署)。`DatabaseConnectionConfigTest` 覆盖启动配置到 JDBC 的参数映射；`DatabaseConnectionRuntimeTest` 使用显式 `_test` PostgreSQL 和临时 SQLite 验证同一配置入口，不自动准备数据库。真实 TLS 证据使用操作者准备的服务及独立证书目录，不能把纯字符串断言当作连接成功。
 
 现金账单自动识别先完成全部既有候选的有界探测，只有唯一匹配后完整解析一次；探测窗口中的多套表头必须累积为歧义，不能按首个匹配选择。工作簿预检计量实际解压内容并完整校验 XML，PDF 文字与边线使用相同显示坐标；合成回归保留原文、金额、时间及错误边界，真实文件留在仓库外。暂存容量变更须同时核对编码后的实际大小、计划发布拒绝原子性、内存总量和三端错误映射；序列化预算不等同 JVM 峰值内存，不能用浏览器夹具代替原始文件的预览、提交和完整收据核对。
 
