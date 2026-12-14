@@ -210,6 +210,16 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      # 语料审计（scripts/gate/audit-corpus.py）要读 xlsx/xls 才能断言「比城市更细的定位」0 命中，
+      # 生成器 scripts/gate/make-fixtures-full.py 另需 xlwt 写 BIFF8；CI 只跑审计，不重生成语料。
+      - name: Install fixture audit dependencies
+        run: python3 -m pip install --disable-pip-version-check openpyxl xlrd xlwt
+
       - name: Cache cargo registry and build
         uses: actions/cache@v4
         with:

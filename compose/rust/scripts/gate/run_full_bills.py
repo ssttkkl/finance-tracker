@@ -2,7 +2,8 @@
 """全量账单门禁：把本机**全量**真实账单的脱敏版走一遍「上传 → 解析 → 映射 → 核对 → 确认」。
 
 数据：`scripts/gate/fixtures-full/`（由 `make-fixtures-full.py` 生成，14 份表格账单：
-微信 6 份 xlsx、支付宝 6 份 csv、建行 2 份 xls，原始 8740 行）。
+微信 6 份 xlsx、支付宝 6 份 csv、建行 2 份 xls，原始 8,690 行、去重 7,897 行）。
+语料按「逐格双射」脱敏（`map.json` 记录原值→占位，不入库）。
 
 断言口径（以 `expected.json` 的独立 oracle 为准）：
 1. 每份文件的原始行数与 oracle 一致（解析层）；
@@ -124,7 +125,7 @@ def main():
         check("导入 %s 新增行数（跨文件去重）" % document["file"], fresh == document["inserted"],
               "inserted=%s oracle=%s" % (fresh, document["inserted"]))
 
-    check("解析行数与 oracle 一致（8740）",
+    check("解析行数与 oracle 一致（8,690）",
           dict(uploaded) == oracle["raw_rows_by_source"],
           "uploaded=%s oracle=%s" % (dict(uploaded), oracle["raw_rows_by_source"]))
 

@@ -19,6 +19,13 @@ fi
 mkdir -p "$WORK"
 PORT=18200
 FAILED=0
+
+# 语料审计先跑：脱敏口径（「城市是地板」+ 逐格双射）不成立时，后面所有导入结论都没有意义。
+for corpus in "$ROOT/scripts/gate/fixtures-full" "$ROOT/scripts/gate/fixtures-real"; do
+    [ -d "$corpus" ] || continue
+    echo "=== audit: $(basename "$corpus") ==="
+    python3 "$ROOT/scripts/gate/audit-corpus.py" "$corpus" || FAILED=$((FAILED + 1))
+done
 for script in ws cat inv rel mb fin chain legacy deprecated upload-limits fault real-slice full-bills cli-e2e; do
     PORT=$((PORT + 1))
     echo "=== sqlite: $script ==="
