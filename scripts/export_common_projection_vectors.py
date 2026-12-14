@@ -88,7 +88,7 @@ def main():
     args = parser.parse_args()
     selected = VECTORS if args.kind == 'all' else {args.kind: VECTORS[args.kind]}
     for kind, (fixture, name) in selected.items():
-        source = ROOT / 'compose/backend/src/test/resources' / fixture
+        source = ROOT / 'compose/business-domain/src/commonTest/resources/oracles' / fixture
         target = ROOT / 'compose/business-domain/src/commonTest/kotlin/com/finance/tracker/business/domain' / f'{name}.kt'
         expected = render(source, name)
         if args.check:
