@@ -1,6 +1,6 @@
 package com.finance.tracker.business.domain
 
-// Frozen verbatim from backend/src/test/resources/python-ledger-options.json.
+// Frozen verbatim from the original Python oracle export (see scripts/export_common_projection_vectors.py).
 internal val originalLedgerOptionsJson = """{
   "record_types": [
     {

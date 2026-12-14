@@ -27,7 +27,7 @@ kotlin {
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:${libs.versions.kotlinxCoroutines.get()}")
         }
         commonTest.dependencies { implementation(libs.kotlin.test) }
-        jvmTest { resources.srcDir(rootProject.file("backend/src/test/resources/cash-import-slice")) }
+        jvmTest { resources.srcDir("src/jvmTest/resources/cash-import-slice") }
     }
 }
 
