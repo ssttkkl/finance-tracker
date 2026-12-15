@@ -65,7 +65,7 @@ pub fn parse(text: &str) -> FtResult<ParsedDocument> {
     let columns = Columns::locate(&header)
         .ok_or_else(|| FtError::bad_request("import_parse_failed"))?;
 
-    let mut document = ParsedDocument { source_type: Some(source_type), ..Default::default() };
+    let mut document = ParsedDocument { source_type: Some(source_type), owner: crate::funding::header_owner(source_type, &lines[..offset]), ..Default::default() };
     for (index, record) in reader.records().enumerate() {
         let record = record.map_err(|_| FtError::bad_request("import_parse_failed"))?;
         let cells: Vec<String> = record.iter().map(str::to_string).collect();

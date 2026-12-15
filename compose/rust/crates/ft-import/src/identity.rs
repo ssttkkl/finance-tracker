@@ -61,6 +61,7 @@ mod tests {
             provider_id: String::new(),
             direction: String::new(),
             status: String::new(),
+            card: None,
             payment_method: String::new(),
             balance: String::new(),
         }

@@ -192,6 +192,7 @@ pub fn parse_pdf(bytes: &[u8], password: Option<&str>) -> FtResult<ParsedDocumen
     }
     let mut document = ParsedDocument {
         source_type: Some(source),
+        owner: crate::funding::pdf_owner(source, &raw),
         rows,
         warnings: Vec::new(),
     };
@@ -252,6 +253,7 @@ fn parse_credit(text: &str) -> Vec<ParsedRow> {
             direction: direction.to_string(),
             balance: balance.clone(),
             status: String::new(),
+            card: caps.get(3).map(|m| m.as_str().to_string()),
             payment_method: String::new(),
         });
     }
@@ -299,6 +301,7 @@ fn parse_debit(text: &str) -> Vec<ParsedRow> {
             direction: if amount.trim_start().starts_with('-') { "支出".to_string() } else { "收入".to_string() },
             balance: balance.clone(),
             status: String::new(),
+            card: None,
             payment_method: String::new(),
         });
     }
@@ -394,6 +397,7 @@ mod tests {
             provider_id: String::new(),
             direction: String::new(),
             status: String::new(),
+            card: None,
             payment_method: String::new(),
             balance: String::new(),
         }];

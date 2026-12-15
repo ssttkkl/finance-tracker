@@ -81,7 +81,8 @@
 - [x] 已提交批次保护。临时库复现再次上传返回 200，状态从 committed 回退到 uploaded。按 import/cash-import-session 的关闭规则，先测拒绝上传、重复确认和原键重放，再修复双库并发保护。未提交批次的多文件合并另行验证。
 
 - [x] 单文件不可变预览。CLI 在预览前选择账户，preview 只读、review 翻页、confirm 按 ID 确认，run 一步导入。批次内容变更后旧 ID 被拒绝，不做旧数据兼容。
-- [ ] 账户预选。Rust ParsedDocument 目前只保留渠道，没有来源账户身份。旧实现按首个启用账户选择，违反 import/statement-import 的预选限制。已删除按最小 ID 选择的逻辑。缺少账户时 preview 和 run 均停止，提示 --account-id。可靠自动预选和按来源组分配账户尚未实现。Compose 的微信按昵称或文件隔离，再按付款方式分组，支付宝还支持一行组合支付。CLI 多组映射输入和部分缺失处理待决定。
+- [x] 来源分组库。保留表头本方来源与交易卡号，按作用域和资金账户分组，区分银行卡、钱包和非资金优惠。微信未知支付方式标记 funding_unrecognized，工行借记卡只取交易表之前的本方卡号。尚未接入服务端批次。
+- [ ] 接入服务端准备、账户建议、CLI 和按组入账。用户决定 prepare 接受多个文件，按来源引用重复传 --map。缺一组整批停止，禁止生成预览、草稿和账务写入。待明确准备 ID 传法、多组输出契约和缺分摊金额的处理。当前命令仍仅支持单账户。
 
 ### 4.3 客户端
 
@@ -94,12 +95,16 @@
 
 ## 5. 审查
 
+来源分组库的独立 5a 工程与 5b 契约复审通过。测试覆盖中文银行名称与三种尾号写法、微信未识别付款方式标记、借记卡顶部卡号校验、展示脱敏、跨文件作用域。旧规格对未分摊组合支付同时要求草稿和跳过，已提交用户裁决，不擅自改变该行为。没有页面改动。
+
 5a 工程与 5b 契约独立复审通过。并发替换旧 ID 曾误报找不到批次或存储错误，现按 plan_changed 拒绝，锁内区分无记录和空暂存键，PostgreSQL 在确认时锁定启用账户。未改 Compose 页面，不触发 UI 复用评审。账户缺失提示与重新预览命令已通过复审。来源分组缺口见 4.2。
 
 - [x] 5a 范围与工程审查（四条自查，证据为脚本 + 断言数）：**① 财务语义等价**——`ft-core::money` 用 `rust_decimal`（28 位有效数字）统一解析/规范化，`ft-import` 的 9 条单测断言金额规范化（`¥28.00` → `-28`）与列对位，`legacy.py` 113 条断言里覆盖账户余额、`ledger_seq`、收据摘要、金额文本（`-12.3`、`-1000`），`corpus` 116 条断言固定字段集合与空值语义；金额求和在 `finance::portfolio_summary` 改到 Rust 侧用 `Decimal` 相加（见偏离 5 修正），SQL 不再做浮点求和。**② 事务与幂等**——`cash.rs`/`import.rs`/`write_set.rs` 的写路径都是单事务内「事实表 → `ledger_seq` 递增 → 收据」；`fault.py` 13 条断言双端覆盖 TTL 过期 410、核对页版本 409、同键同摘要重放、同键异摘要 409、基线过期 409 且版本未推进；`deprecated.py` 26 条断言覆盖写集重放与关系集合的幂等；`corpus` 断言 `mutation_idempotency_conflict`/`mutation_idempotency_key_required`。**③ 错误码**——服务端共 106 个稳定 code，`corpus` 15 条断言直接钉住错误码（如 `ledger_section_unknown`、`ledger_version_mismatch`、`receipt_access_denied`、`write_set_field_unsupported`），`legacy.py`/`deprecated.py`/`fault.py` 另有 30 余条错误码断言；未移植入口统一 501 `not_migrated`。**④ 双后端差异集中度**——服务端 257 处 SQL 字面量中 33 条是同一语句的双端写法，62 处 `Db::Sqlite`/`Db::Postgres` 分支、13 对 `*_sqlite`/`*_postgres` 辅助函数；差异点集中在三处已知坑（`RETURNING id::bigint`、boolean 绑定/应用层过滤、文本写 timestamptz/json/numeric 的显式 cast），均由双端门禁覆盖（22 组全绿）。
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+来源分组库（2026-12-15 19:27 CST，HEAD 与基线 fb289bb1a）。compose/rust 下 `cargo build --locked`、`cargo test --workspace --locked`（45 项，含 9 项分组测试）、`scripts/verify/run-all.sh` SQLite 回归均通过。主规格与 change 严格校验通过，git diff --check 通过。本步没有改动存储路径。新分组尚未进入在线链路，接入时须以同一多来源输入在两个数据库验证账户、金额、草稿、重放及事务回滚。
 
 单文件预览（2026-12-15 19:07 CST，HEAD 与比较基线 290bb0e04，工作树差异）。旧 CLI 无 preview 命令，旧 HTTP 返回 501。compose/rust 下 `cargo build --locked`、`cargo test --workspace --locked`（36 项）、SQLite `scripts/verify/run-all.sh` 通过。PostgreSQL 18 独立容器显式设置 FT_TEST_POSTGRES_URL，corpus_test、fault_test、cli_test 分别运行 scripts/corpus/run-corpus.sh、scripts/verify/fault.sh、scripts/verify/cli-e2e.sh，通过 131、27、52 条断言。覆盖更换文件及账户、账本变化、并发替换、同键确认、旧参数拒绝和无账户时停止。提示调整后两库各重跑 52 项 CLI 断言。版本 4 临时库被 storage_schema_mismatch 拒绝。gen-routes.py 与 gen-entrypoints.py 的 --check 通过。cli-bench.py --warmups 0 --samples 1 仅验证 9 个场景可运行，未做正式性能验收。未重跑真实账单差分，须在具备原始语料的环境单独复验。
 
@@ -120,6 +125,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+多来源分组仅为 Rust 内部能力。本步同步 import/statement-import 主规格及完整 delta，缺映射时整批停止仅适用于 CLI。页面、README、CLI 技能及功能地图不提前声明多来源命令可用。未修改数据库、接口或配置。回退只需撤回本步源码。跨端通用规则未变化。
 
 本步涉及 Rust CLI、HTTP 和双库版本 5，已更新 compose/README.md、CLI 技能和功能地图。用户决定先选账户、按预览 ID 确认、无需兼容，保留在导入业务规格。CLI 输入输出须经用户决定，沿用现有契约评审机制，不新增通用规则。回退需配套恢复二进制与相应版本的空库，不自动清库。Compose Web、Android、iOS 及共享数据层尚未接入，另见 compose-online-client。多文件与账户匹配仍未完成，不归档。
 

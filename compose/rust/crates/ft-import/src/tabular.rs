@@ -31,6 +31,7 @@ pub struct Columns {
     status: Option<usize>,
     balance: Option<usize>,
     payment_method: Option<usize>,
+    card: Option<usize>,
     amount: usize,
     counterparty: Option<usize>,
     note: Option<usize>,
@@ -58,6 +59,7 @@ impl Columns {
             direction: column(header, &["收/支", "收/付", "收支"]),
             status: column(header, &["交易状态", "当前状态"]),
             balance: column(header, &["账户余额", "余额"]),
+            card: header.iter().position(|cell| cell.trim() == "交易卡号"),
             payment_method: column(header, &["收/付款方式", "支付方式"]),
             category: column(header, &["交易分类", "分类"]),
         })
@@ -97,6 +99,7 @@ impl Columns {
             direction: get(self.direction),
             status: get(self.status),
             balance: get(self.balance),
+            card: self.card.map(|_| get(self.card)).filter(|v| !v.is_empty()),
             payment_method: get(self.payment_method),
         })
     }

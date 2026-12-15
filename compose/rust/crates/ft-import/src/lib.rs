@@ -1,6 +1,7 @@
 //! 导入链路的解析与规范化：只产出结构化的 `ParsedDocument`，不产出写集。
 
 pub mod csv_source;
+pub mod funding;
 pub mod identity;
 pub mod pdf_source;
 pub mod record_type;
@@ -54,12 +55,16 @@ pub struct ParsedRow {
     pub status: String,
     /// 收付款方式文本：为空是「关闭/失败流水」的判据之一。
     pub payment_method: String,
+    /// 本方交易卡号，仅供服务端分组。
+    #[serde(skip)]
+    pub card: Option<String>,
     /// 行内余额（银行流水才有）：同一秒同额的两行只能靠它区分。
     pub balance: String,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ParsedDocument {
+    pub owner: Option<String>,
     pub source_type: Option<SourceType>,
     pub rows: Vec<ParsedRow>,
     pub warnings: Vec<String>,
@@ -227,6 +232,7 @@ mod counterparty_tests {
             provider_id: String::new(),
             direction: String::new(),
             status: String::new(),
+            card: None,
             payment_method: String::new(),
             balance: String::new(),
         }
@@ -238,6 +244,7 @@ mod counterparty_tests {
             source_type: Some(SourceType::CcbDebit),
             rows: vec![row("6222021001099998888/张三"), row("7399/***知非"), row("仅账号 6222")],
             warnings: Vec::new(),
+            owner: None,
         };
         split_ccb_counterparty(SourceType::CcbDebit, &mut document);
         assert_eq!(document.rows[0].counterparty, "张三");

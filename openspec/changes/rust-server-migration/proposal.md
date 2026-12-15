@@ -65,6 +65,7 @@
 
 ### Modified Capabilities
 
+- `import/statement-import`：CLI 按来源分组选择账户，缺失任何一组时整批停止。
 - `import/local-import-pipeline`：服务端导入链路成为唯一目标链路；端侧计算冻结、旧写集入口弃用。
 - `import/cash-import-session`：新链路的批次、选择集、预览与分页由服务端持有并有 TTL。
 - `shared/client-operations`：客户端操作契约从「有类型 Kotlin 接口」泛化为「按客户端运行时生成的类型化调用」；客户端不再承担导入计算。

@@ -91,7 +91,7 @@ pub fn parse(kind: u8, bytes: &[u8]) -> FtResult<ParsedDocument> {
         let header = sheet[offset].clone();
         let Some(source_type) = csv_source::detect(&header) else { continue };
         let Some(columns) = Columns::locate(&header) else { continue };
-        let mut document = ParsedDocument { source_type: Some(source_type), ..Default::default() };
+        let mut document = ParsedDocument { source_type: Some(source_type), owner: crate::funding::header_owner(source_type, &sheet[..offset]), ..Default::default() };
         for (index, row) in sheet.iter().enumerate().skip(offset + 1) {
             match columns.row(index + 1, row) {
                 Ok(parsed) => document.rows.push(parsed),

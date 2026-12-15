@@ -145,6 +145,7 @@ mod tests {
             provider_id: String::new(),
             direction: String::new(),
             status: String::new(),
+            card: None,
             payment_method: String::new(),
             balance: String::new(),
         }
@@ -160,6 +161,7 @@ mod tests {
                 row("信用卡还款", "", "300"),
             ],
             warnings: Vec::new(),
+            owner: None,
         };
         classify_document(SourceType::Wechat, &mut document);
         assert_eq!(document.rows[0].amount, "-1000");
