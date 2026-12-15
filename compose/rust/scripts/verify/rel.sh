@@ -20,7 +20,7 @@ send() { curl -s -X "$1" "$B$2" -H "authorization: Bearer $T" -H 'content-type: 
 
 # 退款配对：同一对方、同额、一出一进（走导入链路）
 printf '微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n2023-06-12 08:00:00,商户消费,星巴克,咖啡,支出,¥28.00,零钱,已支付,R1,M1,\n2023-06-14 09:00:00,退款,星巴克,退款,收入,28.00,零钱,已退款,R2,M2,\n' > $D/refund.csv
-echo "import confirm: $($CLI import run $D/refund.csv | python3 -c 'import json,sys;print(json.load(sys.stdin)["confirm"])')"
+echo "import confirm: $($CLI import run $D/refund.csv --account-id 1 | python3 -c 'import json,sys;print(json.load(sys.stdin)["confirm"])')"
 echo "relations after import: $(curl -s "$B/ledger/pages?section=transaction_relations&limit=5" -H "authorization: Bearer $T")"
 
 # 转账配对：同额一出一进、对方相同、间隔 1 天、类型是转账

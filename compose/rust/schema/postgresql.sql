@@ -610,6 +610,8 @@ CREATE INDEX ix_cash_source_bindings_workspace_id ON cash_source_bindings (works
 
 
 CREATE TABLE cash_import_batches (
+    preview_account_id BIGINT,
+    preview_ledger_seq BIGINT,
 	id VARCHAR(36) NOT NULL,
 	workspace_id VARCHAR(64) NOT NULL,
 	user_id VARCHAR(36) NOT NULL,

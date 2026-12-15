@@ -16,7 +16,6 @@ import statistics
 import subprocess
 import sys
 import time
-import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCENARIOS = os.path.join(HERE, "cli-scenarios.json")
@@ -62,18 +61,6 @@ def timed(cli, argv, state, server):
     return elapsed, rss
 
 
-def http(method, url, body=None, headers=None):
-    request = urllib.request.Request(url, data=body, method=method)
-    request.add_header("accept", "application/json")
-    for name, value in (headers or {}).items():
-        request.add_header(name, value)
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            return response.status, json.loads(response.read() or b"null")
-    except urllib.error.HTTPError as err:
-        return err.code, err.read().decode("utf-8", "replace")
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--server", required=True)
@@ -106,21 +93,8 @@ def main():
     for path in files[:3]:
         run(cli, ["import", "run", path, "--account-id", str(account_id)], state, server)
 
-    token = json.load(open(state))["token"]
-    auth = {"authorization": "Bearer " + token}
-    status, batch = http("POST", server + "/api/v1/cash-import/batches", None, auth)
-    if status != 200:
-        raise SystemExit("建批次失败 %s %s" % (status, batch))
-    with open(files[0], "rb") as handle:
-        payload = handle.read()
-    status, uploaded = http(
-        "POST",
-        server + "/api/v1/cash-import/batches/%s/files?filename=%s" % (batch["batch_id"], os.path.basename(files[0])),
-        payload,
-        dict(auth, **{"content-type": "application/octet-stream"}),
-    )
-    if status != 200:
-        raise SystemExit("上传失败 %s %s" % (status, uploaded))
+    batch = json.loads(run(cli, ["import", "preview", files[0], "--account-id", str(account_id)],
+                           state, server).stdout)
 
     scenarios = json.load(open(SCENARIOS, encoding="utf-8"))["scenarios"]
     report = {"server": server, "cli": cli, "warmups": args.warmups, "samples": args.samples, "rows": []}

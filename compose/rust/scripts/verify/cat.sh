@@ -43,7 +43,7 @@ echo "empty patch: $(send PATCH /cash-categories/$CHILD $D/c5.json)"
 printf '{"parent_id":null}' > $D/c6.json
 echo "no name create: $(send POST /cash-categories $D/c6.json)"
 
-$CLI import run $D/w.csv | python3 -c 'import json,sys;print("confirm:",json.load(sys.stdin)["confirm"])'
+$CLI import run $D/w.csv --account-id 1 | python3 -c 'import json,sys;print("confirm:",json.load(sys.stdin)["confirm"])'
 if [ -n "$PG" ]; then
   echo "mapping: $($PGB -c "select source_type||'|'||identity_kind||'|'||source_account_key||'|'||account_id||'|'||revision from statement_account_mappings")"
   echo "categories: $($PGB -c "select name||'|'||category_path||'|'||depth from cash_categories order by depth, name" | tr '\n' ' ')"

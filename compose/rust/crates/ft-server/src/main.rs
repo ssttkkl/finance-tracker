@@ -305,18 +305,34 @@ async fn import_mapping(
     Ok(Json(import::mapping(&state, &workspace, &principal.user_id, &batch_id).await?))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportPaging {
+    after: Option<usize>,
+    limit: Option<usize>,
+}
+
+async fn import_preview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(batch_id): Path<String>,
+    Json(body): Json<ft_contracts::ImportPreview>,
+) -> ApiResult<ft_contracts::ImportPage> {
+    let (_, principal) = principal(&state, &headers).await?;
+    let workspace = require_workspace(&principal, None)?;
+    Ok(Json(import::preview(&state, &workspace, &principal.user_id, &batch_id, body.account_id, 200).await?))
+}
+
 async fn import_review(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(batch_id): Path<String>,
-    Query(query): Query<std::collections::HashMap<String, String>>,
-) -> ApiResult<Value> {
+    Query(query): Query<ImportPaging>,
+) -> ApiResult<ft_contracts::ImportPage> {
     let (_, principal) = principal(&state, &headers).await?;
     let workspace = require_workspace(&principal, None)?;
-    let after = query.get("after").and_then(|value| value.parse().ok()).unwrap_or(0usize);
-    let limit = query.get("limit").and_then(|value| value.parse().ok()).unwrap_or(200usize);
-    let ledger_seq = query.get("ledger_seq").and_then(|value| value.parse().ok());
-    Ok(Json(import::review(&state, &workspace, &principal.user_id, &batch_id, after, limit, ledger_seq).await?))
+    Ok(Json(import::review(&state, &workspace, &principal.user_id, &batch_id,
+        query.after.unwrap_or(0), query.limit.unwrap_or(200)).await?))
 }
 
 async fn import_confirm(
@@ -333,11 +349,8 @@ async fn import_confirm(
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty() && value.len() <= 255)
         .ok_or_else(|| ApiError(FtError::bad_request("mutation_idempotency_key_required")))?;
-    let Json(body) = body.map_err(|_| ApiError(FtError::bad_request("import_confirm_invalid")))?;
-    if body.ledger_seq < 0 {
-        return Err(ApiError(FtError::bad_request("import_confirm_invalid")));
-    }
-    Ok(Json(import::confirm(&state, &workspace, &principal.user_id, &batch_id, body, &key).await?))
+    let Json(_) = body.map_err(|_| ApiError(FtError::bad_request("import_confirm_invalid")))?;
+    Ok(Json(import::confirm(&state, &workspace, &principal.user_id, &batch_id, &key).await?))
 }
 
 async fn write_set_submit(
@@ -1390,6 +1403,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-import/batches/{batch_id}", get(get_batch))
         .route("/api/v1/cash-import/batches/{batch_id}/files", post(upload_file))
         .route("/api/v1/cash-import/batches/{batch_id}/mapping", get(import_mapping))
+        .route("/api/v1/cash-import/batches/{batch_id}/preview", post(import_preview))
         .route("/api/v1/cash-import/batches/{batch_id}/review", get(import_review))
         .route("/api/v1/cash-import/batches/{batch_id}/confirm", post(import_confirm))
         .route("/api/v1/cash-import/write-set", post(write_set_submit))

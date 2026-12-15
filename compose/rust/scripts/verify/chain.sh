@@ -32,7 +32,7 @@ RID=$(curl -s -X POST "$B/cash-records" -H "authorization: Bearer $T" -H 'idempo
 echo "receipt: $(curl -s "$B/cash-mutations/receipts/$RID" -H "authorization: Bearer $T")"
 
 printf '微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n2023-06-12 08:00:00,商户消费,星巴克,咖啡,支出,¥28.00,零钱,已支付,W1,M1,\n2023-06-14 09:00:00,退款,星巴克,退款,收入,28.00,零钱,已退款,W2,M2,\n' > "$D/w.csv"
-echo "import: $($CLI import run "$D/w.csv" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["confirm"])')"
+echo "import: $($CLI import run "$D/w.csv" --account-id 1 | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["confirm"])')"
 echo "version: $($CLI ledger version | tr -d '\n ')"
 echo "pages: $($CLI ledger pages --section cash_transactions --limit 2 | python3 -c 'import json,sys;d=json.load(sys.stdin);print(len(d["items"]),"items, next=",d["next"])')"
 echo "relations: $($CLI ledger pages --section transaction_relations --limit 5 | python3 -c 'import json,sys;d=json.load(sys.stdin);print([(i["kind"],i["state"]) for i in d["items"]])')"

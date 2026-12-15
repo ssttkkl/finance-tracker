@@ -1357,6 +1357,12 @@
   },
   {
    "kind": "http",
+   "method": "POST",
+   "path": "/api/v1/cash-import/batches/{batch_id}/preview",
+   "handler": "import_preview"
+  },
+  {
+   "kind": "http",
    "method": "GET",
    "path": "/api/v1/cash-import/batches/{batch_id}/review",
    "handler": "import_review"
@@ -1752,6 +1758,10 @@
   {
    "kind": "cli",
    "command": "ft import mapping"
+  },
+  {
+   "kind": "cli",
+   "command": "ft import preview"
   },
   {
    "kind": "cli",
@@ -4185,6 +4195,11 @@
     "handler": "import_mapping"
    },
    {
+    "method": "POST",
+    "path": "/api/v1/cash-import/batches/{batch_id}/preview",
+    "handler": "import_preview"
+   },
+   {
     "method": "GET",
     "path": "/api/v1/cash-import/batches/{batch_id}/review",
     "handler": "import_review"
@@ -4601,6 +4616,10 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-import/batches/{batch_id}/files"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/batches/{batch_id}/preview"
    },
    {
     "method": "POST",

@@ -11,9 +11,23 @@ pub mod workspace;
 pub use error::WireError;
 pub use page::{Page, PageCursor, Section};
 
-/// 确认导入时沿用预览返回的账本版本。
+/// 生成预览前先选择账户。没有可靠匹配时须显式指定。
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub struct ImportConfirm {
-    pub account_id: i64,
-    pub ledger_seq: i64,
+#[serde(deny_unknown_fields)]
+pub struct ImportPreview {
+    pub account_id: Option<i64>,
 }
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct ImportPage {
+    pub batch_id: String,
+    pub account_id: i64,
+    pub total: usize,
+    pub items: Vec<serde_json::Value>,
+    pub next: Option<usize>,
+}
+
+/// 确认只使用路径中的预览 ID，拒绝覆盖账户或版本。
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportConfirm {}

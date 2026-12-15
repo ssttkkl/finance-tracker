@@ -110,7 +110,7 @@ pub async fn upload(
     password: Option<&str>,
     bytes: &[u8],
 ) -> FtResult<Value> {
-    let batch = fetch_batch(state, workspace, user_id, batch_id).await?;
+    let batch = batch_for_write(state, workspace, user_id, batch_id).await?;
     let status = batch.get("status").and_then(Value::as_str).unwrap_or("");
     if status == "expired" {
         return Err(FtError::new(410, "import_batch_expired"));
@@ -148,7 +148,12 @@ pub async fn upload(
     let row_count = document.row_count();
     let rows_json = serde_json::to_string(&document.rows)
         .map_err(|_| FtError::new(500, "import_staging_failed"))?;
-    let key = staged_key(batch_id);
+    let upload_id = if status == "reviewed" {
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        batch_id.to_owned()
+    };
+    let key = staged_key(&upload_id);
     let ttl = Duration::from_secs(state.config.staging_ttl_seconds as u64);
 
     let expires = LedgerTime::parse_stored_text(
@@ -161,13 +166,15 @@ pub async fn upload(
             let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
             let previous: Option<String> = sqlx::query_scalar(
                 "SELECT staged_key FROM cash_import_batches WHERE id = ?1 AND workspace_id = ?2",
-            ).bind(batch_id).bind(workspace).fetch_one(&mut *tx).await.map_err(storage)?;
-            let updated = sqlx::query("UPDATE cash_import_batches SET source_type = ?1, row_count = ?2, status = 'uploaded', staged_key = ?3 WHERE id = ?4 AND workspace_id = ?5 AND status IN ('created', 'uploaded', 'mapped', 'reviewed')")
+            ).bind(batch_id).bind(workspace).fetch_optional(&mut *tx).await.map_err(storage)?
+                .ok_or_else(|| FtError::conflict("plan_changed"))?;
+            let updated = sqlx::query("UPDATE cash_import_batches SET source_type = ?1, row_count = ?2, status = 'uploaded', staged_key = ?3, id = ?6, preview_account_id = NULL, preview_ledger_seq = NULL WHERE id = ?4 AND workspace_id = ?5 AND status IN ('created', 'uploaded', 'mapped', 'reviewed')")
                 .bind(&source_type)
                 .bind(row_count as i64)
                 .bind(&key)
                 .bind(batch_id)
                 .bind(workspace)
+                .bind(&upload_id)
                 .execute(&mut *tx)
                 .await
                 .map_err(storage)?;
@@ -182,13 +189,15 @@ pub async fn upload(
             let mut tx = pool.begin().await.map_err(storage)?;
             let previous: Option<String> = sqlx::query_scalar(
                 "SELECT staged_key FROM cash_import_batches WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
-            ).bind(batch_id).bind(workspace).fetch_one(&mut *tx).await.map_err(storage)?;
-            let updated = sqlx::query("UPDATE cash_import_batches SET source_type = $1, row_count = $2, status = 'uploaded', staged_key = $3 WHERE id = $4 AND workspace_id = $5 AND status IN ('created', 'uploaded', 'mapped', 'reviewed')")
+            ).bind(batch_id).bind(workspace).fetch_optional(&mut *tx).await.map_err(storage)?
+                .ok_or_else(|| FtError::conflict("plan_changed"))?;
+            let updated = sqlx::query("UPDATE cash_import_batches SET source_type = $1, row_count = $2, status = 'uploaded', staged_key = $3, id = $6, preview_account_id = NULL, preview_ledger_seq = NULL WHERE id = $4 AND workspace_id = $5 AND status IN ('created', 'uploaded', 'mapped', 'reviewed')")
                 .bind(&source_type)
                 .bind(row_count as i64)
                 .bind(&key)
                 .bind(batch_id)
                 .bind(workspace)
+                .bind(&upload_id)
                 .execute(&mut *tx)
                 .await
                 .map_err(storage)?;
@@ -204,7 +213,7 @@ pub async fn upload(
         state.staging.inner.lock().expect("staging mutex").remove(&previous);
     }
     Ok(json!({
-        "batch_id": batch_id,
+        "batch_id": upload_id,
         "status": "uploaded",
         "source_type": source_type,
         "row_count": row_count,
@@ -214,19 +223,27 @@ pub async fn upload(
     }))
 }
 
+async fn batch_for_write(
+    state: &AppState, workspace: &str, user_id: &str, batch_id: &str,
+) -> FtResult<Value> {
+    fetch_batch(state, workspace, user_id, batch_id).await.map_err(|err| {
+        if err.code == "import_batch_not_found" { FtError::conflict("plan_changed") } else { err }
+    })
+}
+
 pub async fn fetch_batch(
     state: &AppState,
     workspace: &str,
     user_id: &str,
     batch_id: &str,
 ) -> FtResult<Value> {
-    const SQL: &str = "SELECT id, source_type, row_count, status, staged_key, expires_at FROM cash_import_batches WHERE id = ?1 AND workspace_id = ?2 AND user_id = ?3";
-    const SQL_PG: &str = "SELECT id, source_type, row_count, status, staged_key, expires_at::text AS expires_at FROM cash_import_batches WHERE id = $1 AND workspace_id = $2 AND user_id = $3";
+    const SQL: &str = "SELECT id, source_type, row_count, status, staged_key, preview_account_id, preview_ledger_seq, expires_at FROM cash_import_batches WHERE id = ?1 AND workspace_id = ?2 AND user_id = ?3";
+    const SQL_PG: &str = "SELECT id, source_type, row_count, status, staged_key, preview_account_id, preview_ledger_seq, expires_at::text AS expires_at FROM cash_import_batches WHERE id = $1 AND workspace_id = $2 AND user_id = $3";
     let found = match &state.db {
         Db::Sqlite(pool) => sqlx::query(SQL).bind(batch_id).bind(workspace).bind(user_id).fetch_optional(pool).await.map_err(storage)?.map(decode_batch).transpose()?,
         Db::Postgres(pool) => sqlx::query(SQL_PG).bind(batch_id).bind(workspace).bind(user_id).fetch_optional(pool).await.map_err(storage)?.map(decode_batch).transpose()?,
     };
-    let Some((id, source_type, row_count, status, staged_key, expires_at)) = found else {
+    let Some((id, source_type, row_count, status, staged_key, expires_at, account_id, ledger_seq)) = found else {
         return Err(FtError::not_found("import_batch_not_found"));
     };
     let expired = LedgerTime::parse_stored_text(&expires_at)
@@ -234,6 +251,8 @@ pub async fn fetch_batch(
         .unwrap_or(false);
     Ok(json!({
         "batch_id": id,
+        "account_id": account_id,
+        "preview_ledger_seq": ledger_seq,
         "status": if expired { "expired".to_string() } else { status },
         "source_type": source_type,
         "row_count": row_count,
@@ -243,11 +262,12 @@ pub async fn fetch_batch(
     }))
 }
 
-fn decode_batch<R>(row: R) -> FtResult<(String, Option<String>, i64, String, Option<String>, String)>
+fn decode_batch<R>(row: R) -> FtResult<(String, Option<String>, i64, String, Option<String>, String, Option<i64>, Option<i64>)>
 where
     R: sqlx::Row,
     for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
     for<'a> Option<String>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
+    for<'a> Option<i64>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
     for<'a> i64: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
     for<'a> i32: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
     for<'a> &'a str: sqlx::ColumnIndex<R>,
@@ -259,16 +279,18 @@ where
         ft_store::rows::get_str(&row, "status")?,
         ft_store::rows::get_opt_str(&row, "staged_key")?,
         ft_store::rows::get_str(&row, "expires_at")?,
+        row.try_get("preview_account_id").map_err(storage)?,
+        row.try_get("preview_ledger_seq").map_err(storage)?,
     ))
 }
 
-/// 建议映射：账户取该工作区第一个可用账户，分类/对方取行内既有值，未决项按缺失计数。
+/// 显示当前批次已选账户。只有渠道、没有来源账户身份时不能据此推断账户。
 pub async fn mapping(state: &AppState, workspace: &str, user_id: &str, batch_id: &str) -> FtResult<Value> {
     let batch = fetch_batch(state, workspace, user_id, batch_id).await?;
     let key = batch.get("staged_key").and_then(Value::as_str).ok_or_else(|| FtError::new(409, "import_batch_not_uploaded"))?.to_string();
     let rows = state.staging.rows(&key).ok_or_else(|| FtError::new(410, "import_batch_expired"))?;
     let source_type = batch.get("source_type").and_then(Value::as_str).unwrap_or("wechat").to_string();
-    let account = default_account(state, workspace).await?;
+    let account = batch["account_id"].as_i64();
 
     let mut items = Vec::with_capacity(rows.len());
     let mut pending_category = 0;
@@ -300,42 +322,72 @@ pub async fn mapping(state: &AppState, workspace: &str, user_id: &str, batch_id:
     }))
 }
 
-async fn default_account(state: &AppState, workspace: &str) -> FtResult<Option<i64>> {
-    const SQL: &str = "SELECT id FROM accounts WHERE workspace_id = ?1 AND active = 1 ORDER BY id LIMIT 1";
-    const SQL_PG: &str = "SELECT id::bigint FROM accounts WHERE workspace_id = $1 AND active = true ORDER BY id LIMIT 1";
+async fn active_account(state: &AppState, workspace: &str, selected: i64) -> FtResult<Option<i64>> {
+    const SQL: &str = "SELECT id FROM accounts WHERE workspace_id = ?1 AND active = 1 AND id = ?2";
+    const SQL_PG: &str = "SELECT id::bigint FROM accounts WHERE workspace_id = $1 AND active = true AND id = $2::bigint";
     let id = match &state.db {
-        Db::Sqlite(pool) => sqlx::query_scalar::<_, i64>(SQL).bind(workspace).fetch_optional(pool).await.map_err(storage)?,
-        Db::Postgres(pool) => sqlx::query_scalar::<_, i64>(SQL_PG).bind(workspace).fetch_optional(pool).await.map_err(storage)?,
+        Db::Sqlite(pool) => sqlx::query_scalar::<_, i64>(SQL).bind(workspace).bind(selected).fetch_optional(pool).await.map_err(storage)?,
+        Db::Postgres(pool) => sqlx::query_scalar::<_, i64>(SQL_PG).bind(workspace).bind(selected).fetch_optional(pool).await.map_err(storage)?,
     };
     Ok(id)
 }
 
-/// 核对页：按 index 分页，携带 `ledger_seq` 供写入前校验。
-pub async fn review(
-    state: &AppState,
-    workspace: &str,
-    user_id: &str,
-    batch_id: &str,
-    after_index: usize,
-    limit: usize,
-    ledger_seq: Option<i64>,
-) -> FtResult<Value> {
-    let current = crate::ledger::version(state, workspace).await?.ledger_seq;
-    if let Some(expected) = ledger_seq {
-        if expected != current {
-            return Err(FtError::conflict("ledger_version_mismatch"));
-        }
+/// 发布预览时更换 ID。只有同一份暂存文件仍然有效时才能发布。
+pub async fn preview(
+    state: &AppState, workspace: &str, user_id: &str, batch_id: &str,
+    selected: Option<i64>, limit: usize,
+) -> FtResult<ft_contracts::ImportPage> {
+    let batch = batch_for_write(state, workspace, user_id, batch_id).await?;
+    match batch["status"].as_str() {
+        Some("expired") => return Err(FtError::new(410, "import_batch_expired")),
+        Some("committed") => return Err(FtError::conflict("import_batch_already_committed")),
+        _ => {}
     }
+    let key = batch["staged_key"].as_str().ok_or_else(|| FtError::conflict("import_batch_not_uploaded"))?;
+    let seq = crate::ledger::version(state, workspace).await?.ledger_seq;
+    let selected = selected.ok_or_else(|| FtError::new(422, "import_account_required"))?;
+    let account = active_account(state, workspace, selected).await?
+        .ok_or_else(|| FtError::new(422, "import_account_unavailable"))?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let page = page(state, &batch, &id, account, 0, limit)?;
+    let updated = match &state.db {
+        Db::Sqlite(pool) => sqlx::query(
+            "UPDATE cash_import_batches SET id = ?1, preview_account_id = ?2, preview_ledger_seq = ?3, status = 'reviewed'
+             WHERE id = ?4 AND workspace_id = ?5 AND user_id = ?6 AND staged_key = ?7 AND status IN ('uploaded','reviewed')"
+        ).bind(&id).bind(account).bind(seq).bind(batch_id).bind(workspace).bind(user_id).bind(key)
+            .execute(pool).await.map_err(storage)?.rows_affected(),
+        Db::Postgres(pool) => sqlx::query(
+            "UPDATE cash_import_batches SET id = $1, preview_account_id = $2, preview_ledger_seq = $3, status = 'reviewed'
+             WHERE id = $4 AND workspace_id = $5 AND user_id = $6 AND staged_key = $7 AND status IN ('uploaded','reviewed')"
+        ).bind(&id).bind(account).bind(seq).bind(batch_id).bind(workspace).bind(user_id).bind(key)
+            .execute(pool).await.map_err(storage)?.rows_affected(),
+    };
+    if updated != 1 {
+        return Err(FtError::conflict("plan_changed"));
+    }
+    Ok(page)
+}
+
+pub async fn review(
+    state: &AppState, workspace: &str, user_id: &str, batch_id: &str,
+    after_index: usize, limit: usize,
+) -> FtResult<ft_contracts::ImportPage> {
     let batch = fetch_batch(state, workspace, user_id, batch_id).await?;
     let status = batch.get("status").and_then(Value::as_str).unwrap_or("");
     if status == "expired" {
         return Err(FtError::new(410, "import_batch_expired"));
     }
+    let account = batch["account_id"].as_i64().ok_or_else(|| FtError::conflict("plan_changed"))?;
+    page(state, &batch, batch_id, account, after_index, limit)
+}
+
+fn page(state: &AppState, batch: &Value, batch_id: &str, account_id: i64,
+        after_index: usize, limit: usize) -> FtResult<ft_contracts::ImportPage> {
     let key = batch.get("staged_key").and_then(Value::as_str).ok_or_else(|| FtError::new(409, "import_batch_not_uploaded"))?.to_string();
     let rows = state.staging.rows(&key).ok_or_else(|| FtError::new(410, "import_batch_expired"))?;
     let source_type = batch.get("source_type").and_then(Value::as_str).unwrap_or("wechat").to_string();
     let limit = limit.clamp(1, 500);
-    let end = (after_index + limit).min(rows.len());
+    let end = after_index.saturating_add(limit).min(rows.len());
     let items: Vec<Value> = rows[after_index.min(rows.len())..end]
         .iter()
         .enumerate()
@@ -351,14 +403,10 @@ pub async fn review(
             })
         })
         .collect();
-    let next = if end < rows.len() { Value::from(end) } else { Value::Null };
-    Ok(json!({
-        "batch_id": batch_id,
-        "ledger_seq": current,
-        "total": rows.len(),
-        "items": items,
-        "next": next,
-    }))
+    Ok(ft_contracts::ImportPage {
+        batch_id: batch_id.to_owned(), account_id, total: rows.len(), items,
+        next: (end < rows.len()).then_some(end),
+    })
 }
 
 fn confirm_digest(batch_id: &str, account_id: i64, ledger_seq: i64, rows: &[ft_import::ParsedRow]) -> String {
@@ -381,18 +429,18 @@ pub async fn confirm(
     workspace: &str,
     user_id: &str,
     batch_id: &str,
-    request: ft_contracts::ImportConfirm,
     idempotency_key: &str,
 ) -> FtResult<Value> {
-    let batch = fetch_batch(state, workspace, user_id, batch_id).await?;
+    let batch = batch_for_write(state, workspace, user_id, batch_id).await?;
     if batch.get("status").and_then(Value::as_str) == Some("expired") {
         return Err(FtError::new(410, "import_batch_expired"));
     }
     let key = batch.get("staged_key").and_then(Value::as_str).ok_or_else(|| FtError::new(409, "import_batch_not_uploaded"))?.to_string();
     let rows = state.staging.rows(&key).ok_or_else(|| FtError::new(410, "import_batch_expired"))?;
     let source_type = batch.get("source_type").and_then(Value::as_str).unwrap_or("wechat").to_string();
-    let account_id = request.account_id;
-    let digest = confirm_digest(batch_id, account_id, request.ledger_seq, &rows);
+    let account_id = batch["account_id"].as_i64().ok_or_else(|| FtError::conflict("plan_changed"))?;
+    let baseline = batch["preview_ledger_seq"].as_i64().ok_or_else(|| FtError::conflict("plan_changed"))?;
+    let digest = confirm_digest(batch_id, account_id, baseline, &rows);
     // `context_digest` 必须是 64 位摘要（DDL CHECK）；批次本身放 `plan_id`。
     let context_digest = {
         use sha2::Digest;
@@ -408,24 +456,24 @@ pub async fn confirm(
         return Ok(existing);
     }
 
+    if batch["status"] == "committed" {
+        return Err(FtError::conflict("import_batch_already_committed"));
+    }
     let receipt_id = uuid::Uuid::new_v4().to_string();
     let now = LedgerTime::now();
     let (inserted, ledger_seq) = match &state.db {
         Db::Sqlite(pool) => {
             let mut tx = pool.begin().await.map_err(storage)?;
             let seq: Option<i64> = sqlx::query_scalar("UPDATE workspaces SET ledger_seq = ledger_seq + 1 WHERE id = ?1 AND ledger_seq = ?2 RETURNING ledger_seq")
-                .bind(workspace).bind(request.ledger_seq)
+                .bind(workspace).bind(baseline)
                 .fetch_optional(&mut *tx).await.map_err(storage)?;
             let Some(seq) = seq else {
                 // 等待工作区写锁时，同键请求可能已经提交。
                 tx.rollback().await.map_err(storage)?;
                 return replay().await?.ok_or_else(|| FtError::conflict("ledger_version_mismatch"));
             };
-            if batch.get("status").and_then(Value::as_str) == Some("committed") {
-                return Err(FtError::conflict("import_batch_already_committed"));
-            }
-            let claimed = sqlx::query("UPDATE cash_import_batches SET status = 'committed' WHERE id = ?1 AND workspace_id = ?2 AND staged_key = ?3 AND status IN ('uploaded', 'mapped', 'reviewed')")
-                .bind(batch_id).bind(workspace).bind(&key).execute(&mut *tx).await.map_err(storage)?;
+            let claimed = sqlx::query("UPDATE cash_import_batches SET status = 'committed' WHERE id = ?1 AND workspace_id = ?2 AND staged_key = ?3 AND status = 'reviewed' AND EXISTS (SELECT 1 FROM accounts WHERE id = ?4 AND workspace_id = ?2 AND active = 1)")
+                .bind(batch_id).bind(workspace).bind(&key).bind(account_id).execute(&mut *tx).await.map_err(storage)?;
             if claimed.rows_affected() != 1 {
                 return Err(FtError::conflict("plan_changed"));
             }
@@ -469,18 +517,15 @@ pub async fn confirm(
         Db::Postgres(pool) => {
             let mut tx = pool.begin().await.map_err(storage)?;
             let seq: Option<i64> = sqlx::query_scalar("UPDATE workspaces SET ledger_seq = ledger_seq + 1 WHERE id = $1 AND ledger_seq = $2 RETURNING ledger_seq")
-                .bind(workspace).bind(request.ledger_seq)
+                .bind(workspace).bind(baseline)
                 .fetch_optional(&mut *tx).await.map_err(storage)?;
             let Some(seq) = seq else {
                 // 等待工作区写锁时，同键请求可能已经提交。
                 tx.rollback().await.map_err(storage)?;
                 return replay().await?.ok_or_else(|| FtError::conflict("ledger_version_mismatch"));
             };
-            if batch.get("status").and_then(Value::as_str) == Some("committed") {
-                return Err(FtError::conflict("import_batch_already_committed"));
-            }
-            let claimed = sqlx::query("UPDATE cash_import_batches SET status = 'committed' WHERE id = $1 AND workspace_id = $2 AND staged_key = $3 AND status IN ('uploaded', 'mapped', 'reviewed')")
-                .bind(batch_id).bind(workspace).bind(&key).execute(&mut *tx).await.map_err(storage)?;
+            let claimed = sqlx::query("UPDATE cash_import_batches SET status = 'committed' WHERE id = $1 AND workspace_id = $2 AND staged_key = $3 AND status = 'reviewed' AND EXISTS (SELECT 1 FROM accounts WHERE id = $4 AND workspace_id = $2 AND active = true FOR SHARE)")
+                .bind(batch_id).bind(workspace).bind(&key).bind(account_id).execute(&mut *tx).await.map_err(storage)?;
             if claimed.rows_affected() != 1 {
                 return Err(FtError::conflict("plan_changed"));
             }

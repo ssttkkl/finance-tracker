@@ -45,7 +45,7 @@ run_scale() {
         started=$(date +%s)
         for file in "$dir"/fixtures/*.csv; do
             FT_CLI_STATE="$run_dir/cli.json" FT_SERVER_URL="http://127.0.0.1:$port" \
-                "$ROOT/target/debug/ft-cli" import run "$file" --idempotency-key "gate-$(basename "$file" .csv)" > /dev/null \
+                "$ROOT/target/debug/ft-cli" import run "$file" --account-id 1 --idempotency-key "gate-$(basename "$file" .csv)" > /dev/null \
                     || echo "导入失败: $file" >&2
         done
         local elapsed=$(( $(date +%s) - started ))
@@ -92,7 +92,7 @@ run_scale() {
         pg_workspace=$(python3 -c "import json;print(json.load(open('$pg_dir/cli.json'))['active_workspace_id'])")
         for file in "$dir"/fixtures/*.csv; do
             FT_CLI_STATE="$pg_dir/cli.json" FT_SERVER_URL="http://127.0.0.1:$((port + 100))" \
-                "$ROOT/target/debug/ft-cli" import run "$file" --idempotency-key "gate-$(basename "$file" .csv)" > /dev/null \
+                "$ROOT/target/debug/ft-cli" import run "$file" --account-id 1 --idempotency-key "gate-$(basename "$file" .csv)" > /dev/null \
                     || echo "PG 导入失败: $file" >&2
         done
         local pg_digest

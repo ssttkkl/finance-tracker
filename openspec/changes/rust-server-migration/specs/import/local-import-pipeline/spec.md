@@ -26,6 +26,17 @@
 - **THEN** 新预览 MUST 返回不同的 `batch_id`，使用旧 ID 确认 MUST 返回 409 `plan_changed`，不得写入任何流水或收据
 - **AND** 更改目标账户或影响入账结果的选择 MUST 同样使原 ID 失效，翻页 MUST 保持同一预览 ID
 
+#### Scenario: 单来源没有可靠的预选账户
+
+- **WHEN** 未指定账户且来源身份不能可靠匹配唯一可用账户
+- **THEN** CLI 的 preview 和 run MUST 停止并提示使用 `--account-id`，不得生成预览、写入流水或收据，不得按 ID 顺序选账户
+
+#### Scenario: CLI 先选账户再预览
+
+- **WHEN** 用户执行 `ft import preview FILE [--account-id ID]`
+- **THEN** 服务端 MUST 在生成预览前确定工作区内的有效账户，返回 `batch_id`、`account_id`、`total`、`items`、`next`，不得修改账本或生成入账收据
+- **AND** `ft import confirm BATCH_ID` MUST 只使用预览中已选的账户，不接受账户或版本参数。`ft import run` MUST 保留一步导入
+
 #### Scenario: Rust CLI 发起整批导入
 
 - **WHEN** CLI 创建批次并上传原文

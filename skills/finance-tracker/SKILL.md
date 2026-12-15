@@ -69,18 +69,21 @@ ft cash add --workspace "$WORKSPACE_ID" --account "$ACCOUNT_ID" \
 
 ## 导入现金账单
 
-`ft import run "$FILE" --account-id "$ACCOUNT_ID"` 上传单个文件，由服务端解析。命令自动使用预览返回的账本版本确认导入，**会直接写入账本**。返回的 `review_ledger_seq` 是预览版本，`confirm.ledger_seq` 是提交后的版本。
-
-已有待确认批次时，先查看预览和账户，再使用预览返回的 `ledger_seq`。下列确认命令仅用于用户同意导入的批次。
+仅处理可确认整份账单属于同一目标账户的文件。涉及多个资金账户时，不要用一个账户代替所有映射。先选账户再预览。来源无法可靠匹配时，命令停止并提示使用 `--account-id`。预览不入账。
 
 ```sh
-ft import mapping "$BATCH_ID"
-ft import review "$BATCH_ID"
-ft import confirm "$BATCH_ID" --account-id "$ACCOUNT_ID" --ledger-seq "$LEDGER_SEQ" --idempotency-key "$KEY"
+ft import preview "$FILE" --account-id "$ACCOUNT_ID"
+ft import review "$BATCH_ID" --limit 50 --after 0
 ```
 
-若提示“账本已发生变化，请重新预览后再导入”，重新查看预览，确认内容后再提交。不得只查询最新版本替换原参数。
+从返回的 `batch_id` 取预览 ID，查看 `account_id`、总行数 `total` 和明细 `items`。`next` 非空时用它作为下一页的 `--after`。用户确认内容后执行以下命令，保留本次操作的幂等键。
+
+```sh
+ft import confirm "$BATCH_ID" --idempotency-key "$KEY"
+```
+
+确认不能改变账户或传入版本。账本变化或预览失效时，重新上传文件并预览。明确要求一步导入时，可执行 `ft import run "$FILE" --account-id "$ACCOUNT_ID"`，该命令会直接入账。
 
 ## 中断后继续
 
-用 `ft import status "$BATCH_ID"` 查看批次。分步确认的结果未知时，在批次有效期内使用原批次、账户、版本和幂等键重试。不要重新执行 `import run` 创建新批次。批次过期或缺少原参数时，先查证入账结果。
+用 `ft import status "$BATCH_ID"` 查看批次。确认结果未知时，在批次有效期内使用原 ID 和原幂等键重试。不要重新执行 `import run` 创建新批次。批次过期或缺少原参数时，先查证入账结果。

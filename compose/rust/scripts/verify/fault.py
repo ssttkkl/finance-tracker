@@ -85,6 +85,14 @@ def main():
             dict(auth, **{"content-type": "application/octet-stream"}),
         )
 
+    def preview(batch_id, selected=account_id):
+        return call("POST", "/api/v1/cash-import/batches/%s/preview" % batch_id,
+                    json.dumps({"account_id": selected}).encode(), json_auth)
+
+    def confirm(batch_id, key):
+        return call("POST", "/api/v1/cash-import/batches/%s/confirm" % batch_id, b"{}",
+                    dict(json_auth, **{"idempotency-key": key}))
+
     # 1. 批次过期后拒绝上传
     stale = new_batch()
     time.sleep(2.5)
@@ -101,17 +109,46 @@ def main():
     status, payload = call(
         "POST",
         "/api/v1/cash-import/batches/%s/confirm" % expiring,
-        json.dumps({"account_id": account_id, "ledger_seq": 0}).encode(),
+        b"{}",
         dict(auth, **{"idempotency-key": "fault-expired", "content-type": "application/json"}),
     )
     check("暂存过期确认", (status, code(payload)), (410, "import_batch_expired"))
 
-    # 3. 并发修订冲突：核对页版本不一致
+    # 3. 原批次不允许确认另一份文件或账户。
     fresh = new_batch()
-    status, _ = upload(fresh)
-    check("新批次上传成功", status, 200)
-    status, payload = call("GET", "/api/v1/cash-import/batches/%s/review?ledger_seq=999" % fresh, None, auth)
-    check("核对页版本冲突", (status, code(payload)), (409, "ledger_version_mismatch"))
+    assert upload(fresh)[0] == 200
+    status, payload = preview(fresh, -1)
+    check("不可用账户", (status, code(payload)), (422, "import_account_unavailable"))
+    status, old = preview(fresh)
+    assert status == 200, old
+    check("原金额", old["items"][0]["amount"], "-28")
+    status, updated = call("POST", "/api/v1/cash-import/batches/%s/files?filename=other.csv" % old["batch_id"],
+                           WECHAT.replace("28.00", "55.00").encode(),
+                           dict(auth, **{"content-type": "application/octet-stream"}))
+    assert status == 200, updated
+    status, current = preview(updated["batch_id"])
+    assert status == 200, current
+    check("新金额", current["items"][0]["amount"], "-55")
+    check("更换文件生成新 ID", old["batch_id"] != current["batch_id"], True)
+    status, payload = confirm(old["batch_id"], "old-file")
+    check("旧预览失效", (status, code(payload)), (409, "plan_changed"))
+    status, other = call("POST", "/api/v1/accounts", json.dumps({"name": "现金"}).encode(), json_auth)
+    assert status == 200, other
+    status, selected = preview(current["batch_id"], other["id"])
+    assert status == 200, selected
+    check("使用明确选择的账户", selected["account_id"], other["id"])
+    status, payload = confirm(current["batch_id"], "old-account")
+    check("换账户后旧预览失效", (status, code(payload)), (409, "plan_changed"))
+
+    concurrent = new_batch()
+    assert upload(concurrent)[0] == 200
+    status, prepared = preview(concurrent)
+    assert status == 200, prepared
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        replacements = list(pool.map(upload, [prepared["batch_id"]] * 4))
+    check("并发替换只发布一次", sorted(status for status, _ in replacements), [200, 409, 409, 409])
+    check("旧 ID 被替换后返回冲突", [code(body) for status, body in replacements if status != 200],
+          ["plan_changed"] * 3)
 
     # 4. 响应丢失后的重放：同键同摘要重放，同键异摘要冲突
     record = {"account_id": account_id, "amount": "-9.90", "currency": "CNY",
@@ -119,6 +156,10 @@ def main():
     status, first = call("POST", "/api/v1/cash-records", json.dumps(record).encode(),
                          dict(auth, **{"idempotency-key": "fault-rec-1", "content-type": "application/json"}))
     check("首次提交", status, 200)
+    status, payload = confirm(selected["batch_id"], "old-ledger")
+    check("预览后账本变化", (status, code(payload)), (409, "ledger_version_mismatch"))
+    _, version = call("GET", "/api/v1/ledger/version", None, auth)
+    check("过期确认不推进版本", version["ledger_seq"], first["ledger_seq"])
     status, replay = call("POST", "/api/v1/cash-records", json.dumps(record).encode(),
                           dict(auth, **{"idempotency-key": "fault-rec-1", "content-type": "application/json"}))
     check("同键同摘要重放", (status, replay.get("replayed") if isinstance(replay, dict) else None), (200, True))
@@ -165,17 +206,14 @@ def main():
     check("并发上传返回成功", [status for status, _ in uploads], [200] * 3)
     _, current = call("GET", "/api/v1/cash-import/batches/" + batch, None, auth)
     check("批次当前文件可读取", current["staged_rows"], 2)
-    path = "/api/v1/cash-import/batches/%s" % batch
-    status, preview = call("GET", path + "/review", None, auth)
-    assert status == 200, preview
-    baseline = preview["ledger_seq"]
+    status, page = preview(batch)
+    assert status == 200, page
+    baseline = version["ledger_seq"]
     barrier = Barrier(6)
 
     def submit(_):
         barrier.wait(timeout=5)
-        return call("POST", path + "/confirm",
-                    json.dumps({"account_id": account_id, "ledger_seq": baseline}).encode(),
-                    dict(json_auth, **{"idempotency-key": "fault-concurrent"}))
+        return confirm(page["batch_id"], "fault-concurrent")
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         results = list(pool.map(submit, range(6)))

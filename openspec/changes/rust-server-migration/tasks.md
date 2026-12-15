@@ -80,7 +80,8 @@
 
 - [x] 已提交批次保护。临时库复现再次上传返回 200，状态从 committed 回退到 uploaded。按 import/cash-import-session 的关闭规则，先测拒绝上传、重复确认和原键重放，再修复双库并发保护。未提交批次的多文件合并另行验证。
 
-- [ ] 不可变预览。已复现同一 ID 预览 28 元后换文件，确认写入 55 元。先覆盖旧 ID 拒绝、两端并发修改、账本变化、分页、账户和收据重放，再切换服务端与 CLI。CLI 入参和输出由用户决定。
+- [x] 单文件不可变预览。CLI 在预览前选择账户，preview 只读、review 翻页、confirm 按 ID 确认，run 一步导入。批次内容变更后旧 ID 被拒绝，不做旧数据兼容。
+- [ ] 账户预选。Rust ParsedDocument 目前只保留渠道，没有来源账户身份。旧实现按首个启用账户选择，违反 import/statement-import 的预选限制。已删除按最小 ID 选择的逻辑。缺少账户时 preview 和 run 均停止，提示 --account-id。可靠自动预选和按来源组分配账户尚未实现。Compose 的微信按昵称或文件隔离，再按付款方式分组，支付宝还支持一行组合支付。CLI 多组映射输入和部分缺失处理待决定。
 
 ### 4.3 客户端
 
@@ -93,14 +94,14 @@
 
 ## 5. 审查
 
-5a 工程与 5b 契约独立复审通过。已提交批次保护的复核发现并发上传可能遗漏旧暂存键，已改为在写锁内读取前一个键，提交后清理。未提交批次预览后再次上传仍可能改变待写内容，不能视为迁移验收通过。发现并发同键可能误报版本冲突，已在条件更新失败后回滚并重查原收据。CLI 提示附原批次预览命令。未改 Compose，无 UI 复用检查。
+5a 工程与 5b 契约独立复审通过。并发替换旧 ID 曾误报找不到批次或存储错误，现按 plan_changed 拒绝，锁内区分无记录和空暂存键，PostgreSQL 在确认时锁定启用账户。未改 Compose 页面，不触发 UI 复用评审。账户缺失提示与重新预览命令已通过复审。来源分组缺口见 4.2。
 
 - [x] 5a 范围与工程审查（四条自查，证据为脚本 + 断言数）：**① 财务语义等价**——`ft-core::money` 用 `rust_decimal`（28 位有效数字）统一解析/规范化，`ft-import` 的 9 条单测断言金额规范化（`¥28.00` → `-28`）与列对位，`legacy.py` 113 条断言里覆盖账户余额、`ledger_seq`、收据摘要、金额文本（`-12.3`、`-1000`），`corpus` 116 条断言固定字段集合与空值语义；金额求和在 `finance::portfolio_summary` 改到 Rust 侧用 `Decimal` 相加（见偏离 5 修正），SQL 不再做浮点求和。**② 事务与幂等**——`cash.rs`/`import.rs`/`write_set.rs` 的写路径都是单事务内「事实表 → `ledger_seq` 递增 → 收据」；`fault.py` 13 条断言双端覆盖 TTL 过期 410、核对页版本 409、同键同摘要重放、同键异摘要 409、基线过期 409 且版本未推进；`deprecated.py` 26 条断言覆盖写集重放与关系集合的幂等；`corpus` 断言 `mutation_idempotency_conflict`/`mutation_idempotency_key_required`。**③ 错误码**——服务端共 106 个稳定 code，`corpus` 15 条断言直接钉住错误码（如 `ledger_section_unknown`、`ledger_version_mismatch`、`receipt_access_denied`、`write_set_field_unsupported`），`legacy.py`/`deprecated.py`/`fault.py` 另有 30 余条错误码断言；未移植入口统一 501 `not_migrated`。**④ 双后端差异集中度**——服务端 257 处 SQL 字面量中 33 条是同一语句的双端写法，62 处 `Db::Sqlite`/`Db::Postgres` 分支、13 对 `*_sqlite`/`*_postgres` 辅助函数；差异点集中在三处已知坑（`RETURNING id::bigint`、boolean 绑定/应用层过滤、文本写 timestamptz/json/numeric 的显式 cast），均由双端门禁覆盖（22 组全绿）。
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
 
-导入版本与已提交批次保护（2026-12-15 18:22 CST，HEAD 与本步比较基线 9fcc091c6，工作树差异）。旧服务对缺失、负数、过期版本均返回 200。修复后 compose/rust 下 `cargo build --locked`、`cargo test --workspace --locked`、SQLite `scripts/verify/run-all.sh` 通过。PostgreSQL 18 独立容器显式设置 FT_TEST_POSTGRES_URL，corpus_test、fault_test、cli_test 分别运行 scripts/corpus/run-corpus.sh、scripts/verify/fault.sh、scripts/verify/cli-e2e.sh，通过 130、18、44 条断言，含三请求并发上传、六请求同键确认、已提交批次拒绝重开和原收据重放。未重跑真实账单差分，重放脚本已同步原预览版本，需在具备原始语料的环境单独复验。
+单文件预览（2026-12-15 19:07 CST，HEAD 与比较基线 290bb0e04，工作树差异）。旧 CLI 无 preview 命令，旧 HTTP 返回 501。compose/rust 下 `cargo build --locked`、`cargo test --workspace --locked`（36 项）、SQLite `scripts/verify/run-all.sh` 通过。PostgreSQL 18 独立容器显式设置 FT_TEST_POSTGRES_URL，corpus_test、fault_test、cli_test 分别运行 scripts/corpus/run-corpus.sh、scripts/verify/fault.sh、scripts/verify/cli-e2e.sh，通过 131、27、52 条断言。覆盖更换文件及账户、账本变化、并发替换、同键确认、旧参数拒绝和无账户时停止。提示调整后两库各重跑 52 项 CLI 断言。版本 4 临时库被 storage_schema_mismatch 拒绝。gen-routes.py 与 gen-entrypoints.py 的 --check 通过。cli-bench.py --warmups 0 --samples 1 仅验证 9 个场景可运行，未做正式性能验收。未重跑真实账单差分，须在具备原始语料的环境单独复验。
 
 - [x] 语义语料重放：新实现对固定语料的响应满足语义不变量（字段、空值、分页、错误分类、幂等），覆盖认证、账本读取、导入全流程、收据；与旧实现的差异逐条对照 `design.md` §5.1 偏离清单。实现：`compose/rust/scripts/corpus/{cases.json,run.py,run-corpus.sh}`（14 个 bootstrap + 36 个 case、154 条断言），SQLite 与 PostgreSQL 各跑一遍失败 0 条。
 - [x] 写集语义门禁：同一输入必须产出相同写集内容与结论哈希（键顺序稳定），覆盖 3 文件/1,000 行与 19 文件/14,424 行；与 Kotlin 侧的字节对比作为语义 oracle 运行，不通过时先判定是缺陷还是已登记偏离。实现：`compose/rust/scripts/gate/write-set-gate.sh`（两规模各跑两次确定性导入 + 双端摘要比对）。实测 small digest `abc964f7…` / large `67bc336a…`，SQLite 与 PostgreSQL 完全相同。已登记偏离：Kotlin 字节 oracle 因写集收口到服务端且客户端产物含随机 batch_id 不可重放，改由事实摘要 + 语料重放取证，理由见 `scripts/gate/README.md`。
@@ -120,7 +121,7 @@
 
 ## 7. 发布
 
-本步仅 Rust CLI 和 HTTP 版本合同，已更新 compose/README.md 与 CLI 技能。无页面、配置、表结构或新术语变化。方案 A 和“预览”用词留在导入业务，未新增通用规则。回退需配套恢复 CLI 与服务端。未提交批次文件追加和预览版本保护仍待解决，整体变更保持开放。
+本步涉及 Rust CLI、HTTP 和双库版本 5，已更新 compose/README.md、CLI 技能和功能地图。用户决定先选账户、按预览 ID 确认、无需兼容，保留在导入业务规格。CLI 输入输出须经用户决定，沿用现有契约评审机制，不新增通用规则。回退需配套恢复二进制与相应版本的空库，不自动清库。Compose Web、Android、iOS 及共享数据层尚未接入，另见 compose-online-client。多文件与账户匹配仍未完成，不归档。
 
 - [x] 归档本变更前同步 delta 到主规格：5 个 delta 已合入主规格（`import/cash-import-session`、`import/local-import-pipeline`、`shared/client-operations`、`shared/kotlin-backend-parity`、`shared/ledger-cli`），其中 12 条要求新增/替换，4 条被取代的旧要求在 delta 里以 `## REMOVED Requirements` 登记后从主规格删除（CLI 端侧解析与端侧核对计算、`--no-wait` 持久受理、Kotlin 接口承载客户端操作）；新增「入口清单替代旧 ABI 清单并登记旧入口下线计划」一条。`openspec validate --all` 42 项全通过。
 - [x] 部署更新：Rust 二进制替换 API 进程（静态站与前端产物不变）；`Dockerfile`、`render.yaml`、`compose.yaml`、Caddy 路由同步。实现：`compose/rust/Dockerfile`（多阶段：`rust:1-bookworm` 构建 `ft-server` + `ft-cli`，运行时 `debian:bookworm-slim`、非 root、`/healthz` 健康检查）与 `.dockerignore`；`compose.yaml` 的 `api` 改为 `context: ./compose/rust`、`FT_BIND`、curl 探 `/healthz`；`render.yaml` 指同一 Dockerfile、`healthCheckPath: /healthz`；根 `Dockerfile`（Kotlin 构建）删除。实测：`docker build` 3m11s 通过；单容器 `/healthz` `/readyz` 200（schema_version 3）；`docker compose -p ft-rust-check up -d db api` 后 api healthy，POST register → workspace → account → cash record 出收据、`ledger_seq=1`；新增 `FT_WEB_ORIGIN` CORS 与 `/health` 别名。

@@ -363,6 +363,29 @@
       }
     },
     {
+      "name": "import.preview",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/batches/${batch_id}/preview",
+      "body": {
+        "account_id": 1
+      },
+      "expect": {
+        "status": 200,
+        "equals": {
+          "account_id": 1,
+          "total": 2
+        },
+        "present": [
+          "batch_id",
+          "items"
+        ]
+      },
+      "capture": {
+        "batch_id": "batch_id"
+      }
+    },
+    {
       "name": "import.review.page",
       "auth": "primary",
       "path": "/api/v1/cash-import/batches/${batch_id}/review?limit=1",
@@ -375,7 +398,7 @@
       }
     },
     {
-      "name": "import.confirm.stale",
+      "name": "import.confirm.reject-version",
       "auth": "primary",
       "method": "POST",
       "path": "/api/v1/cash-import/batches/${batch_id}/confirm",
@@ -383,16 +406,15 @@
         "idempotency-key": "corpus-import-1"
       },
       "body": {
-        "account_id": 1,
-        "ledger_seq": 0
+        "ledger_seq": 1
       },
       "expect": {
-        "status": 409,
-        "error_code": "ledger_version_mismatch"
+        "status": 400,
+        "error_code": "import_confirm_invalid"
       }
     },
     {
-      "name": "import.confirm.missing",
+      "name": "import.confirm.reject-account",
       "auth": "primary",
       "method": "POST",
       "path": "/api/v1/cash-import/batches/${batch_id}/confirm",
@@ -408,23 +430,6 @@
       }
     },
     {
-      "name": "import.confirm.negative",
-      "auth": "primary",
-      "method": "POST",
-      "path": "/api/v1/cash-import/batches/${batch_id}/confirm",
-      "headers": {
-        "idempotency-key": "corpus-import-1"
-      },
-      "body": {
-        "account_id": 1,
-        "ledger_seq": -1
-      },
-      "expect": {
-        "status": 400,
-        "error_code": "import_confirm_invalid"
-      }
-    },
-    {
       "name": "import.confirm",
       "auth": "primary",
       "method": "POST",
@@ -432,10 +437,7 @@
       "headers": {
         "idempotency-key": "corpus-import-1"
       },
-      "body": {
-        "account_id": 1,
-        "ledger_seq": 1
-      },
+      "body": {},
       "expect": {
         "status": 200,
         "equals": {
@@ -464,7 +466,9 @@
       "path": "/api/v1/cash-import/batches/${batch_id}",
       "expect": {
         "status": 200,
-        "equals": {"status": "committed"}
+        "equals": {
+          "status": "committed"
+        }
       }
     },
     {
@@ -472,8 +476,10 @@
       "auth": "primary",
       "method": "POST",
       "path": "/api/v1/cash-import/batches/${batch_id}/confirm",
-      "headers": {"idempotency-key": "corpus-import-2"},
-      "body": {"account_id": 1, "ledger_seq": 2},
+      "headers": {
+        "idempotency-key": "corpus-import-2"
+      },
+      "body": {},
       "expect": {
         "status": 409,
         "error_code": "import_batch_already_committed"
@@ -487,33 +493,13 @@
       "headers": {
         "idempotency-key": "corpus-import-1"
       },
-      "body": {
-        "account_id": 1,
-        "ledger_seq": 1
-      },
+      "body": {},
       "expect": {
         "status": 200,
         "equals": {
           "replayed": true,
           "receipt_id": "${import_receipt}"
         }
-      }
-    },
-    {
-      "name": "import.confirm.changed-version",
-      "auth": "primary",
-      "method": "POST",
-      "path": "/api/v1/cash-import/batches/${batch_id}/confirm",
-      "headers": {
-        "idempotency-key": "corpus-import-1"
-      },
-      "body": {
-        "account_id": 1,
-        "ledger_seq": 2
-      },
-      "expect": {
-        "status": 409,
-        "error_code": "mutation_idempotency_conflict"
       }
     },
     {

@@ -168,6 +168,12 @@ Compose ── 端侧解析/映射/匹配/计划/写集（现有 Kotlin 实现�
 
 账本版本仍参与请求摘要和事务内的条件更新，版本由服务端从原预览取得。版本变化返回 409 `ledger_version_mismatch`，其余输入变化返回 409 `plan_changed`。成功请求按原身份重放时优先返回原收据。并发修改与确认只能有一方成功，失败不得留下部分写入。
 
+### CLI 预览与确认
+
+`ft import preview FILE [--account-id ID]` 先上传和选择有效账户，再 POST 到批次的 `/preview`。服务端绑定账户、文件暂存键和当时的账本版本，返回 `batch_id`、`account_id`、`total`、`items`、`next`。仅当来源身份能可靠匹配唯一有效账户时才自动预选。单来源无可靠映射时，preview 和 run 都停止并提示先用 --account-id 选择账户，不得按账户 ID 顺序猜测。多来源映射分别处理，命令形式待确认。GET `/review` 仅翻页。确认只使用预览 ID 和幂等键，拒绝旧版本或账户参数。`import run` 共用此流程并直接确认。
+
+SQLite 和 PostgreSQL 在 cash_import_batches 保存预览账户及账本版本。发布预览时原子更换批次 UUID，上传替换已预览文件时同步使原 ID 失效。账本变化后重新执行 preview，不兼容旧 ID 和旧数据。空库初始化版本升至 5，旧库明确拒绝启动，不自动清库。回退需使用配套二进制和对应版本的空库。
+
 ### 已提交批次保护
 
 上传为每次解析结果分配独立暂存位置，按批次状态有条件发布。SQLite 用 BEGIN IMMEDIATE，PostgreSQL 用 SELECT FOR UPDATE，在写锁内读取前一个暂存键，提交后清理旧内容。确认写入在同一事务内检查状态和暂存位置，防止并发上传覆盖已采用的内容。已提交批次拒绝继续上传和新键再次入账，允许原请求重放。

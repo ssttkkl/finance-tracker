@@ -2,7 +2,7 @@
 
 `cli-e2e.sh <工作目录> <数据库URL> <端口> [pg]`（`scripts/verify/cli-e2e.sh` 是 `run-all.sh` 入口）
 
-起一个全新库，**只用 `ft-cli`** 打后端（`/healthz` 仅用于等就绪），41 条断言覆盖：
+起一个全新库，**只用 `ft-cli`** 打后端（`/healthz` 仅用于等就绪），断言覆盖：
 
 | 面 | 断言 |
 |---|---|
@@ -11,7 +11,7 @@
 | 账户 | 创建 3 个、列表 |
 | 手工现金命令 | 创建并拿收据、同键重放 `replayed:true`、同键异摘要 409、未给键时自动生成 |
 | 导入（真实格式） | 支付宝 GB18030 CSV 75 行、微信 XLSX 102 行、建行 BIFF8 XLS 11 行，跨文件重复导入应 0 新增 |
-| 导入分步命令 | `status` / `mapping` / `review` |
+| 导入分步命令 | `preview` 先选账户、不入账，`review` 翻页，`confirm` 按 ID 确认和重放，`status` / `mapping` 查看批次及账户 |
 | 账本读路径 | `version` + 8 个分区可翻页、未知分区 400 `ledger_section_unknown` |
 | 投资 | `import` / `events` / `portfolio` / `refresh` |
 | 同步 | `sync run` |

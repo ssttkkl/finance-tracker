@@ -184,17 +184,34 @@ def main():
     review = cli_json("import", "review", batch_id)
     record("import.review", "items" in review, str(review)[:120])
 
-    confirm_args = ["import", "confirm", batch_id, "--account-id", str(accounts["微信"])]
-    missing = cli(*confirm_args, expect_ok=False)
-    record("import.confirm.requires_version", missing.returncode != 0 and "--ledger-seq" in missing.stderr)
-    confirm_args.extend(["--ledger-seq", str(staged["review_ledger_seq"])])
-    replay = cli_json(*confirm_args, "--idempotency-key", "e2e-step")
+    replay = cli_json("import", "confirm", batch_id, "--idempotency-key", "e2e-step")
     record("import.confirm.replay", replay.get("replayed") and
            replay.get("receipt_id") == staged["confirm"]["receipt_id"])
-    stale = cli(*confirm_args, "--idempotency-key", "e2e-stale", expect_ok=False)
+    baseline = cli_json("ledger", "version")["ledger_seq"]
+    preview = cli_json("import", "preview", os.path.join(FIXTURES, "wechat-02.xlsx"),
+                       "--account-id", str(accounts["微信"]))
+    record("import.preview", set(preview) == {"batch_id", "account_id", "total", "items", "next"}
+           and preview["account_id"] == accounts["微信"] and bool(preview["items"]))
+    page = cli_json("import", "review", preview["batch_id"], "--limit", "1")
+    record("import.preview.page", page["batch_id"] == preview["batch_id"] and len(page["items"]) == 1)
+    for arg in ["--ledger-seq", "--account-id"]:
+        invalid = cli("import", "confirm", preview["batch_id"], arg, "1", expect_ok=False)
+        record("import.confirm.reject." + arg, invalid.returncode != 0 and arg in invalid.stderr)
+    record("import.preview.read-only", cli_json("ledger", "version")["ledger_seq"] == baseline)
+    for action in ("preview", "run"):
+        missing = cli("import", action, os.path.join(FIXTURES, "wechat-02.xlsx"), expect_ok=False)
+        record("import." + action + ".requires-account",
+               missing.returncode != 0 and "--account-id" in missing.stderr, missing.stderr[:160])
+    record("import.unmapped.no-write", cli_json("ledger", "version")["ledger_seq"] == baseline)
+    second = cli_json("import", "preview", os.path.join(FIXTURES, "wechat-02.xlsx"),
+                      "--account-id", str(accounts["微信"]))
+    confirmed = cli_json("import", "confirm", preview["batch_id"])
+    record("import.confirm.by-id", confirmed["ledger_seq"] == baseline + 1)
+
+    stale = cli("import", "confirm", second["batch_id"], expect_ok=False)
     record("import.confirm.stale", stale.returncode != 0 and
            "账本已发生变化，请重新预览后再导入" in stale.stderr and
-           "ft import review " + batch_id in stale.stderr, stale.stderr[:160])
+           "ft import preview FILE --account-id ID" in stale.stderr, stale.stderr[:160])
 
     # 6. 账本读路径：版本 + 全部分区
     version = cli_json("ledger", "version")

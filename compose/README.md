@@ -167,10 +167,19 @@ ft-cli ledger version
 ft-cli ledger pages --section cash_transactions --limit 20
 ft-cli cash record --account-id 1 --amount -12.30 --currency CNY \
   --occurred-at 2023-06-12T08:00:00Z --type consumption --idempotency-key demo-1
-ft-cli import run ~/账单/微信.xlsx --account-id 1
+ft-cli import preview ~/账单/微信.xlsx --account-id 1
 ```
 
-`import run` 上传文件后自动使用预览版本确认导入，成功后返回 `review_ledger_seq` 和收据。已有待确认批次时，用 `ft-cli import review "$BATCH_ID"` 查看预览，再执行 `ft-cli import confirm "$BATCH_ID" --account-id "$ACCOUNT_ID" --ledger-seq "$LEDGER_SEQ" --idempotency-key "$KEY"`。其中 `LEDGER_SEQ` 取自预览的 `ledger_seq`。账本变化时重新预览，确认内容后再提交。
+先选账户再预览。无法可靠匹配时，命令提示用 `--account-id` 选择账户并停止。预览返回 `batch_id`、`account_id`、`total`、`items`、`next`，不会入账。用返回的 ID 查看预览或确认。
+
+```bash
+ft-cli import review "$BATCH_ID" --limit 50 --after 0
+ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
+```
+
+下一页的 `--after` 使用上一页的 `next`。确认时不能换账户或传入账本版本。文件、账户或账本发生变化时，重新执行 `import preview` 并检查新结果。原请求结果不确定时，保留原 ID 和幂等键查询或重试。
+
+`ft-cli import run ~/账单/微信.xlsx --account-id 1` 会直接确认入账。Rust 服务端使用版本 5 的空库结构，拒绝旧库，不自动删除或迁移数据。
 
 Compose 正式页面读自己的 Kotlin 模块 `:client-operations`：账本按页从 `/api/v1/ledger/pages` 取，写入用原请求和幂等键核实收据。Rust CLI（`ft-cli`）走同一套 HTTP 接口，令牌与工作区信息存在本机状态文件里。
 
