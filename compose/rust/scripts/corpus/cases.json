@@ -375,7 +375,24 @@
       }
     },
     {
-      "name": "import.confirm",
+      "name": "import.confirm.stale",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/batches/${batch_id}/confirm",
+      "headers": {
+        "idempotency-key": "corpus-import-1"
+      },
+      "body": {
+        "account_id": 1,
+        "ledger_seq": 0
+      },
+      "expect": {
+        "status": 409,
+        "error_code": "ledger_version_mismatch"
+      }
+    },
+    {
+      "name": "import.confirm.missing",
       "auth": "primary",
       "method": "POST",
       "path": "/api/v1/cash-import/batches/${batch_id}/confirm",
@@ -384,6 +401,40 @@
       },
       "body": {
         "account_id": 1
+      },
+      "expect": {
+        "status": 400,
+        "error_code": "import_confirm_invalid"
+      }
+    },
+    {
+      "name": "import.confirm.negative",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/batches/${batch_id}/confirm",
+      "headers": {
+        "idempotency-key": "corpus-import-1"
+      },
+      "body": {
+        "account_id": 1,
+        "ledger_seq": -1
+      },
+      "expect": {
+        "status": 400,
+        "error_code": "import_confirm_invalid"
+      }
+    },
+    {
+      "name": "import.confirm",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/batches/${batch_id}/confirm",
+      "headers": {
+        "idempotency-key": "corpus-import-1"
+      },
+      "body": {
+        "account_id": 1,
+        "ledger_seq": 1
       },
       "expect": {
         "status": 200,
@@ -405,7 +456,8 @@
         "idempotency-key": "corpus-import-1"
       },
       "body": {
-        "account_id": 1
+        "account_id": 1,
+        "ledger_seq": 1
       },
       "expect": {
         "status": 200,
@@ -413,6 +465,23 @@
           "replayed": true,
           "receipt_id": "${import_receipt}"
         }
+      }
+    },
+    {
+      "name": "import.confirm.changed-version",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/batches/${batch_id}/confirm",
+      "headers": {
+        "idempotency-key": "corpus-import-1"
+      },
+      "body": {
+        "account_id": 1,
+        "ledger_seq": 2
+      },
+      "expect": {
+        "status": 409,
+        "error_code": "mutation_idempotency_conflict"
       }
     },
     {

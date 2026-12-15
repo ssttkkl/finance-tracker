@@ -248,6 +248,7 @@ def run_side(label, corpus, files, order, database, workdir, restore):
         per_file = {}
         trajectory = []
         first_batch = None
+        first_seq = None
         first_key = None
         for index, filename in enumerate(order):
             # 幂等键进 HTTP 头，必须是 ASCII：用序号，不用文件名。
@@ -262,10 +263,12 @@ def run_side(label, corpus, files, order, database, workdir, restore):
             }
             trajectory.append(result.get("confirm", {}).get("ledger_seq"))
             if first_batch is None:
+                first_seq = result["review_ledger_seq"]
                 first_batch = result.get("batch_id")
 
         # 同键同批次重放：必须返回同一张收据（replayed=true，result_summary 与首次一致）。
         replay_same_key = server.cli_json("import", "confirm", str(first_batch),
+                                         "--ledger-seq", str(first_seq),
                                          "--account-id", str(accounts[files[order[0]]]),
                                          "--idempotency-key", str(first_key))
         # 新键再导同一份文件：身份去重生效，必须 0 新增。

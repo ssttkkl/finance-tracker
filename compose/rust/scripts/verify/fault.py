@@ -6,6 +6,8 @@
 用法：fault.py <base_url>
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import json
 import os
 import sys
@@ -99,7 +101,7 @@ def main():
     status, payload = call(
         "POST",
         "/api/v1/cash-import/batches/%s/confirm" % expiring,
-        json.dumps({"account_id": account_id}).encode(),
+        json.dumps({"account_id": account_id, "ledger_seq": 0}).encode(),
         dict(auth, **{"idempotency-key": "fault-expired", "content-type": "application/json"}),
     )
     check("暂存过期确认", (status, code(payload)), (410, "import_batch_expired"))
@@ -156,6 +158,28 @@ def main():
     status, page = call("GET", "/api/v1/ledger/pages?section=cash_transactions&limit=200", None, auth)
     records = [item.get("record_id") for item in (page.get("items") or [])] if isinstance(page, dict) else []
     check("中断后无残留交易", "fault-ws-1" in records, False)
+
+    batch = new_batch()
+    assert upload(batch)[0] == 200
+    path = "/api/v1/cash-import/batches/%s" % batch
+    status, preview = call("GET", path + "/review", None, auth)
+    assert status == 200, preview
+    baseline = preview["ledger_seq"]
+    barrier = Barrier(6)
+
+    def submit(_):
+        barrier.wait(timeout=5)
+        return call("POST", path + "/confirm",
+                    json.dumps({"account_id": account_id, "ledger_seq": baseline}).encode(),
+                    dict(json_auth, **{"idempotency-key": "fault-concurrent"}))
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(submit, range(6)))
+    check("同键并发确认", [status for status, _ in results], [200] * 6)
+    receipts = {result.get("receipt_id") for _, result in results}
+    check("只返回同一张收据", len(receipts) == 1 and None not in receipts, True)
+    _, version = call("GET", "/api/v1/ledger/version", None, auth)
+    check("并发确认只推进一次版本", version["ledger_seq"], baseline + 1)
 
     print("断言 %d 条，失败 %d 条" % (CHECKS, len(FAILURES)))
     for message in FAILURES:

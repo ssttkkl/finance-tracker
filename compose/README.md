@@ -170,7 +170,7 @@ ft-cli cash record --account-id 1 --amount -12.30 --currency CNY \
 ft-cli import run ~/账单/微信.xlsx --account-id 1
 ```
 
-`import run` 一次走完建批次 → 上传 → 映射 → 核对 → 确认；需要分步时用 `import status` / `import mapping` / `import review` / `import confirm`。解析、匹配与确认都在服务端完成，客户端只负责取文件与显示。
+`import run` 上传文件后自动使用预览版本确认导入，成功后返回 `review_ledger_seq` 和收据。已有待确认批次时，用 `ft-cli import review "$BATCH_ID"` 查看预览，再执行 `ft-cli import confirm "$BATCH_ID" --account-id "$ACCOUNT_ID" --ledger-seq "$LEDGER_SEQ" --idempotency-key "$KEY"`。其中 `LEDGER_SEQ` 取自预览的 `ledger_seq`。账本变化时重新预览，确认内容后再提交。
 
 Compose 正式页面读自己的 Kotlin 模块 `:client-operations`：账本按页从 `/api/v1/ledger/pages` 取，写入用原请求和幂等键核实收据。Rust CLI（`ft-cli`）走同一套 HTTP 接口，令牌与工作区信息存在本机状态文件里。
 

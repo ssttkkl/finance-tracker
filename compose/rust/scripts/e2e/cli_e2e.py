@@ -184,6 +184,18 @@ def main():
     review = cli_json("import", "review", batch_id)
     record("import.review", "items" in review, str(review)[:120])
 
+    confirm_args = ["import", "confirm", batch_id, "--account-id", str(accounts["微信"])]
+    missing = cli(*confirm_args, expect_ok=False)
+    record("import.confirm.requires_version", missing.returncode != 0 and "--ledger-seq" in missing.stderr)
+    confirm_args.extend(["--ledger-seq", str(staged["review_ledger_seq"])])
+    replay = cli_json(*confirm_args, "--idempotency-key", "e2e-step")
+    record("import.confirm.replay", replay.get("replayed") and
+           replay.get("receipt_id") == staged["confirm"]["receipt_id"])
+    stale = cli(*confirm_args, "--idempotency-key", "e2e-stale", expect_ok=False)
+    record("import.confirm.stale", stale.returncode != 0 and
+           "账本已发生变化，请重新预览后再导入" in stale.stderr and
+           "ft import review " + batch_id in stale.stderr, stale.stderr[:160])
+
     # 6. 账本读路径：版本 + 全部分区
     version = cli_json("ledger", "version")
     record("ledger.version", "ledger_seq" in version, str(version)[:120])

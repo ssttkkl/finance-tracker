@@ -10,3 +10,10 @@ pub mod workspace;
 
 pub use error::WireError;
 pub use page::{Page, PageCursor, Section};
+
+/// 确认导入时沿用预览返回的账本版本。
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct ImportConfirm {
+    pub account_id: i64,
+    pub ledger_seq: i64,
+}

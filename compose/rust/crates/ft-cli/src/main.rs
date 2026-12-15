@@ -127,7 +127,7 @@ enum AccountCommand {
 
 #[derive(Subcommand, Debug)]
 enum ImportCommand {
-    /// 整条链：建批次 → 上传 → 映射 → 核对 → 确认
+    /// 上传账单、预览并确认导入
     Run {
         path: PathBuf,
         /// 不指定则用映射给出的建议账户
@@ -153,6 +153,9 @@ enum ImportCommand {
     },
     Confirm {
         batch_id: String,
+        /// 预览返回的 ledger_seq
+        #[arg(long, value_parser = clap::value_parser!(i64).range(0..))]
+        ledger_seq: i64,
         #[arg(long)]
         account_id: Option<i64>,
         #[arg(long)]
@@ -415,11 +418,13 @@ async fn run() -> Result<(), String> {
             )
             .await?;
             let key = idempotency_key.unwrap_or_else(new_idempotency_key);
+            let ledger_seq = review.get("ledger_seq").and_then(Value::as_i64)
+                .filter(|seq| *seq >= 0).ok_or("预览缺少有效的账本版本")?;
             let receipt = send(
                 client
                     .post(format!("{base}/api/v1/cash-import/batches/{batch_id}/confirm"))
                     .header("idempotency-key", &key)
-                    .json(&serde_json::json!({ "account_id": resolved_account })),
+                    .json(&ft_contracts::ImportConfirm { account_id: resolved_account, ledger_seq }),
                 Some(&token),
             )
             .await?;
@@ -432,6 +437,7 @@ async fn run() -> Result<(), String> {
                         "account_id": mapping.get("account_id").cloned(),
                         "pending": mapping.get("pending").cloned(),
                     },
+                    "review_ledger_seq": ledger_seq,
                     "review_total": review.get("total").cloned(),
                     "confirm": receipt,
                 }))
@@ -536,7 +542,7 @@ async fn run() -> Result<(), String> {
             let value = send(request, Some(&token)).await?;
             print_value(&value)?;
         }
-        Command::Import(ImportCommand::Confirm { batch_id, account_id, idempotency_key }) => {
+        Command::Import(ImportCommand::Confirm { batch_id, account_id, ledger_seq, idempotency_key }) => {
             let token = require_token(&state)?;
             let resolved = match account_id {
                 Some(id) => id,
@@ -557,7 +563,7 @@ async fn run() -> Result<(), String> {
                 client
                     .post(format!("{base}/api/v1/cash-import/batches/{batch_id}/confirm"))
                     .header("idempotency-key", key)
-                    .json(&serde_json::json!({ "account_id": resolved })),
+                    .json(&ft_contracts::ImportConfirm { account_id: resolved, ledger_seq }),
                 Some(&token),
             )
             .await?;
@@ -580,6 +586,8 @@ async fn send(request: reqwest::RequestBuilder, token: Option<&str>) -> Result<V
         None => request,
     };
     let response = request.send().await.map_err(|error| error.to_string())?;
+    let batch = response.url().path().strip_prefix("/api/v1/cash-import/batches/")
+        .and_then(|path| path.strip_suffix("/confirm")).map(str::to_owned);
     let status = response.status();
     let text = response.text().await.map_err(|error| error.to_string())?;
     let value: Value = serde_json::from_str(&text).unwrap_or_else(|_| Value::String(text.clone()));
@@ -589,6 +597,9 @@ async fn send(request: reqwest::RequestBuilder, token: Option<&str>) -> Result<V
             .and_then(|error| error.get("code"))
             .and_then(Value::as_str)
             .unwrap_or("request_failed");
+        if let Some(batch_id) = batch.filter(|_| code == "ledger_version_mismatch") {
+            return Err(format!("账本已发生变化，请重新预览后再导入（{code}，HTTP 409）\nft import review {batch_id}"));
+        }
         return Err(format!("{code} (HTTP {})", status.as_u16()));
     }
     Ok(value)

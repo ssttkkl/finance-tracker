@@ -319,16 +319,11 @@ async fn import_review(
     Ok(Json(import::review(&state, &workspace, &principal.user_id, &batch_id, after, limit, ledger_seq).await?))
 }
 
-#[derive(serde::Deserialize)]
-struct ConfirmBody {
-    account_id: i64,
-}
-
 async fn import_confirm(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(batch_id): Path<String>,
-    Json(body): Json<ConfirmBody>,
+    body: Result<Json<ft_contracts::ImportConfirm>, axum::extract::rejection::JsonRejection>,
 ) -> ApiResult<Value> {
     let (_, principal) = principal(&state, &headers).await?;
     let workspace = require_workspace(&principal, None)?;
@@ -338,7 +333,11 @@ async fn import_confirm(
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty() && value.len() <= 255)
         .ok_or_else(|| ApiError(FtError::bad_request("mutation_idempotency_key_required")))?;
-    Ok(Json(import::confirm(&state, &workspace, &principal.user_id, &batch_id, body.account_id, &key).await?))
+    let Json(body) = body.map_err(|_| ApiError(FtError::bad_request("import_confirm_invalid")))?;
+    if body.ledger_seq < 0 {
+        return Err(ApiError(FtError::bad_request("import_confirm_invalid")));
+    }
+    Ok(Json(import::confirm(&state, &workspace, &principal.user_id, &batch_id, body, &key).await?))
 }
 
 async fn write_set_submit(

@@ -69,29 +69,18 @@ ft cash add --workspace "$WORKSPACE_ID" --account "$ACCOUNT_ID" \
 
 ## 导入现金账单
 
-支持多文件一起核对。CSV、XLSX 在本地解析，PDF、旧 XLS 需要联网解析。有密码的 PDF 单文件传入，并用 `--password-stdin` 提供密码。
+`ft import run "$FILE" --account-id "$ACCOUNT_ID"` 上传单个文件，由服务端解析。命令自动使用预览返回的账本版本确认导入，**会直接写入账本**。返回的 `review_ledger_seq` 是预览版本，`confirm.ledger_seq` 是提交后的版本。
 
-1. **准备文件。** `ft import prepare "$FILE" --workspace "$WORKSPACE_ID" --json` 返回 `batch_id`、批次 `revision` 和 `source_accounts`。保留批次 ID，检查每个文件的结果。
-2. **选择对应账户。** 从 `source_accounts[].source_account_ref` 取来源引用，从 `ft account show` 取目标账户的 `account.account_id` 和 `account.account_revision`。逐项映射。第一项用准备结果的 `revision`，下一项使用上一次映射返回的 `review_revision`。
-3. **核对整批。** 查看 `review` 的 `can_commit`、`review_revision`，用 `items --status pending` 查看待处理项。只要求预览时在此返回预计结果。用户要求入账且本次核对可以提交时，用当前版本确认整批，随后读取实际结果。修改选择后重新核对。
+已有待确认批次时，先查看预览和账户，再使用预览返回的 `ledger_seq`。下列确认命令仅用于用户同意导入的批次。
 
 ```sh
-ft import map "$BATCH_ID" --workspace "$WORKSPACE_ID" --revision "$BATCH_REV" \
-  --source-account "$SOURCE_REF" --account "$ACCOUNT_ID" --account-revision "$ACCOUNT_REV" --json
-ft import review "$BATCH_ID" --workspace "$WORKSPACE_ID" --json
-ft import items "$BATCH_ID" --workspace "$WORKSPACE_ID" --status pending --json
-ft import confirm "$BATCH_ID" --workspace "$WORKSPACE_ID" --review "$REVIEW_REV" --json
-ft import status "$BATCH_ID" --workspace "$WORKSPACE_ID" --json
-ft import result "$BATCH_ID" --workspace "$WORKSPACE_ID" --kind row --json
+ft import mapping "$BATCH_ID"
+ft import review "$BATCH_ID"
+ft import confirm "$BATCH_ID" --account-id "$ACCOUNT_ID" --ledger-seq "$LEDGER_SEQ" --idempotency-key "$KEY"
 ```
 
-用 `items`、`item` 和 `processing` 查看已核对修订。批次文件、选择、账本和规则版本不变时，上次核对的条目标识和游标可在重开或断网后继续使用。需要更新结论时运行 `ft import review`。核对分页仅影响显示范围。导入期间新建账户或补币种会单独生效，需要撤回时查看 `ft import --help` 中的 `account undo` 和 `cancel`。结束时根据实际结果报告已保存、草稿和未导入原因。投资账单不在此命令的支持范围内。
-
-核对和确认的进展写入标准错误。`--json` 的标准输出仍只返回单个结果。若返回 `payload_too_large` 和 `error.commit_state = "not_committed"`，使用原批次调整文件并重新核对。结果未知时继续下节的原批次核实流程。
+若提示“账本已发生变化，请重新预览后再导入”，重新查看预览，确认内容后再提交。不得只查询最新版本替换原参数。
 
 ## 中断后继续
 
-写入期间断线、进程退出，或错误返回 `error.commit_state = "unknown"` 时，沿原操作核实，再判断是否入账。
-
-- **记账、转账或维护。** 用 `ft cash pending --json` 找回原操作，或使用错误返回的 `error.operation_id`，再执行 `ft cash resume "$OPERATION_ID" --workspace "$WORKSPACE_ID" --json`。
-- **现金导入。** 确认默认等待实际收据。明确需要提前退出时在确认命令添加 `--no-wait`，已受理仍须用 `ft import status` 查询原批次状态。用 `ft import resume "$BATCH_ID" --workspace "$WORKSPACE_ID" --json` 接续同一操作。退出等待保留原批次。只有明确要求撤销已受理的导入时，才调用 `ft import cancel-confirmation "$BATCH_ID" --json`。区分取消未记录、正在取消、已取消和已入账。
+用 `ft import status "$BATCH_ID"` 查看批次。分步确认的结果未知时，在批次有效期内使用原批次、账户、版本和幂等键重试。不要重新执行 `import run` 创建新批次。批次过期或缺少原参数时，先查证入账结果。

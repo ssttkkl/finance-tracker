@@ -334,11 +334,12 @@ pub async fn review(
     }))
 }
 
-fn confirm_digest(batch_id: &str, account_id: i64, rows: &[ft_import::ParsedRow]) -> String {
+fn confirm_digest(batch_id: &str, account_id: i64, ledger_seq: i64, rows: &[ft_import::ParsedRow]) -> String {
     let mut hasher = sha2::Sha256::new();
     use sha2::Digest;
     hasher.update(batch_id.as_bytes());
-    hasher.update(account_id.to_string().as_bytes());
+    hasher.update(account_id.to_be_bytes());
+    hasher.update(ledger_seq.to_be_bytes());
     for row in rows {
         hasher.update(row.occurred_at.as_bytes());
         hasher.update(row.amount.as_bytes());
@@ -353,7 +354,7 @@ pub async fn confirm(
     workspace: &str,
     user_id: &str,
     batch_id: &str,
-    account_id: i64,
+    request: ft_contracts::ImportConfirm,
     idempotency_key: &str,
 ) -> FtResult<Value> {
     let batch = fetch_batch(state, workspace, user_id, batch_id).await?;
@@ -363,7 +364,8 @@ pub async fn confirm(
     let key = batch.get("staged_key").and_then(Value::as_str).ok_or_else(|| FtError::new(409, "import_batch_not_uploaded"))?.to_string();
     let rows = state.staging.rows(&key).ok_or_else(|| FtError::new(410, "import_batch_expired"))?;
     let source_type = batch.get("source_type").and_then(Value::as_str).unwrap_or("wechat").to_string();
-    let digest = confirm_digest(batch_id, account_id, &rows);
+    let account_id = request.account_id;
+    let digest = confirm_digest(batch_id, account_id, request.ledger_seq, &rows);
     // `context_digest` 必须是 64 位摘要（DDL CHECK）；批次本身放 `plan_id`。
     let context_digest = {
         use sha2::Digest;
@@ -372,7 +374,10 @@ pub async fn confirm(
         format!("{:x}", hasher.finalize())
     };
 
-    if let Some(existing) = crate::cash::replay_by_context(state, workspace, user_id, "import_batch", idempotency_key, &digest).await? {
+    let replay = || crate::cash::replay_by_context(
+        state, workspace, user_id, "import_batch", idempotency_key, &digest,
+    );
+    if let Some(existing) = replay().await? {
         return Ok(existing);
     }
 
@@ -381,6 +386,14 @@ pub async fn confirm(
     let (inserted, ledger_seq) = match &state.db {
         Db::Sqlite(pool) => {
             let mut tx = pool.begin().await.map_err(storage)?;
+            let seq: Option<i64> = sqlx::query_scalar("UPDATE workspaces SET ledger_seq = ledger_seq + 1 WHERE id = ?1 AND ledger_seq = ?2 RETURNING ledger_seq")
+                .bind(workspace).bind(request.ledger_seq)
+                .fetch_optional(&mut *tx).await.map_err(storage)?;
+            let Some(seq) = seq else {
+                // 等待工作区写锁时，同键请求可能已经提交。
+                tx.rollback().await.map_err(storage)?;
+                return replay().await?.ok_or_else(|| FtError::conflict("ledger_version_mismatch"));
+            };
             let mut inserted = 0i64;
             let mut touched: Vec<i64> = Vec::new();
             for row in &rows {
@@ -410,8 +423,6 @@ pub async fn confirm(
                 inserted += 1;
             }
             upsert_mapping_sqlite(&mut tx, workspace, &source_type, account_id, user_id, now).await?;
-            let seq: i64 = sqlx::query_scalar("UPDATE workspaces SET ledger_seq = ledger_seq + 1 WHERE id = ?1 RETURNING ledger_seq")
-                .bind(workspace).fetch_one(&mut *tx).await.map_err(storage)?;
             let summary = json!({ "batch_id": batch_id, "inserted": inserted, "entries": inserted, "ledger_seq": seq }).to_string();
             sqlx::query("INSERT INTO cash_mutation_receipts (id, workspace_id, user_id, idempotency_key, request_digest, operation_kind, context_kind, context_digest, result_summary, created_at, plan_id) VALUES (?1, ?2, ?3, ?4, ?5, 'import_confirm', 'import_batch', ?6, ?7, ?8, ?9)")
                 .bind(&receipt_id).bind(workspace).bind(user_id).bind(idempotency_key).bind(&digest).bind(&context_digest).bind(summary).bind(now.sqlite_text()).bind(batch_id)
@@ -424,6 +435,14 @@ pub async fn confirm(
         }
         Db::Postgres(pool) => {
             let mut tx = pool.begin().await.map_err(storage)?;
+            let seq: Option<i64> = sqlx::query_scalar("UPDATE workspaces SET ledger_seq = ledger_seq + 1 WHERE id = $1 AND ledger_seq = $2 RETURNING ledger_seq")
+                .bind(workspace).bind(request.ledger_seq)
+                .fetch_optional(&mut *tx).await.map_err(storage)?;
+            let Some(seq) = seq else {
+                // 等待工作区写锁时，同键请求可能已经提交。
+                tx.rollback().await.map_err(storage)?;
+                return replay().await?.ok_or_else(|| FtError::conflict("ledger_version_mismatch"));
+            };
             let mut inserted = 0i64;
             let mut touched: Vec<i64> = Vec::new();
             for row in &rows {
@@ -452,8 +471,6 @@ pub async fn confirm(
                 inserted += 1;
             }
             upsert_mapping_postgres(&mut tx, workspace, &source_type, account_id, user_id, now).await?;
-            let seq: i64 = sqlx::query_scalar("UPDATE workspaces SET ledger_seq = ledger_seq + 1 WHERE id = $1 RETURNING ledger_seq")
-                .bind(workspace).fetch_one(&mut *tx).await.map_err(storage)?;
             let summary = json!({ "batch_id": batch_id, "inserted": inserted, "entries": inserted, "ledger_seq": seq }).to_string();
             sqlx::query("INSERT INTO cash_mutation_receipts (id, workspace_id, user_id, idempotency_key, request_digest, operation_kind, context_kind, context_digest, result_summary, created_at, plan_id) VALUES ($1, $2, $3, $4, $5, 'import_confirm', 'import_batch', $6, $7::json, $8::timestamptz, $9)")
                 .bind(&receipt_id).bind(workspace).bind(user_id).bind(idempotency_key).bind(&digest).bind(&context_digest).bind(summary).bind(now.sqlite_text()).bind(batch_id)
