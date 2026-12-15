@@ -80,6 +80,8 @@
 
 - [x] 已提交批次保护。临时库复现再次上传返回 200，状态从 committed 回退到 uploaded。按 import/cash-import-session 的关闭规则，先测拒绝上传、重复确认和原键重放，再修复双库并发保护。未提交批次的多文件合并另行验证。
 
+- [ ] 不可变预览。已复现同一 ID 预览 28 元后换文件，确认写入 55 元。先覆盖旧 ID 拒绝、两端并发修改、账本变化、分页、账户和收据重放，再切换服务端与 CLI。CLI 入参和输出由用户决定。
+
 ### 4.3 客户端
 
 - [x] `ft-cli`：clap + reqwest + tokio；`auth login/logout/session`、`workspace list/use`、`ledger version/pages --section`、`cash record`（自动/指定幂等键）。令牌落 `~/.config/ft/cli.json`（`FT_CLI_STATE` 覆盖，0600）。实测对着真实服务端：login→session→workspace use→version→pages→record→同键重放 `replayed:true`→`ledger_seq` 1。
