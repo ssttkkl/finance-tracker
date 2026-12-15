@@ -24,14 +24,13 @@ pub struct Staging {
 }
 
 impl Staging {
-    pub fn put(&self, key: &str, document: &ft_import::ParsedDocument, ttl: Duration) {
-        let rows_json = serde_json::to_string(&document.rows).unwrap_or_else(|_| "[]".to_string());
+    fn put(&self, key: &str, rows_json: String, row_count: usize, ttl: Duration) {
         let mut guard = self.inner.lock().expect("staging mutex");
         guard.insert(
             key.to_string(),
             Entry {
                 rows_json,
-                row_count: document.row_count(),
+                row_count,
                 expires_at: Instant::now() + ttl,
             },
         );
@@ -66,7 +65,7 @@ impl Staging {
 }
 
 fn staged_key(batch_id: &str) -> String {
-    format!("cash-import/parsed/{batch_id}/session")
+    format!("cash-import/parsed/{batch_id}/{}", uuid::Uuid::new_v4())
 }
 
 pub async fn create_batch(state: &AppState, workspace: &str, user_id: &str) -> FtResult<Value> {
@@ -116,6 +115,9 @@ pub async fn upload(
     if status == "expired" {
         return Err(FtError::new(410, "import_batch_expired"));
     }
+    if status == "committed" {
+        return Err(FtError::conflict("import_batch_already_committed"));
+    }
     if bytes.len() as u64 > state.config.max_upload_bytes {
         return Err(FtError::new(413, "import_file_too_large"));
     }
@@ -144,37 +146,62 @@ pub async fn upload(
         return Err(FtError::new(422, "import_rows_too_large"));
     }
     let row_count = document.row_count();
+    let rows_json = serde_json::to_string(&document.rows)
+        .map_err(|_| FtError::new(500, "import_staging_failed"))?;
     let key = staged_key(batch_id);
-    state.staging.put(&key, &document, Duration::from_secs(state.config.staging_ttl_seconds as u64));
+    let ttl = Duration::from_secs(state.config.staging_ttl_seconds as u64);
 
     let expires = LedgerTime::parse_stored_text(
         batch.get("expires_at").and_then(Value::as_str).unwrap_or(""),
     )
     .map(|time| time.wire_text())
     .unwrap_or_default();
-    match &state.db {
+    let previous = match &state.db {
         Db::Sqlite(pool) => {
-            sqlx::query("UPDATE cash_import_batches SET source_type = ?1, row_count = ?2, status = 'uploaded', staged_key = ?3 WHERE id = ?4 AND workspace_id = ?5")
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
+            let previous: Option<String> = sqlx::query_scalar(
+                "SELECT staged_key FROM cash_import_batches WHERE id = ?1 AND workspace_id = ?2",
+            ).bind(batch_id).bind(workspace).fetch_one(&mut *tx).await.map_err(storage)?;
+            let updated = sqlx::query("UPDATE cash_import_batches SET source_type = ?1, row_count = ?2, status = 'uploaded', staged_key = ?3 WHERE id = ?4 AND workspace_id = ?5 AND status IN ('created', 'uploaded', 'mapped', 'reviewed')")
                 .bind(&source_type)
                 .bind(row_count as i64)
                 .bind(&key)
                 .bind(batch_id)
                 .bind(workspace)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(storage)?;
+            if updated.rows_affected() != 1 {
+                return Err(FtError::conflict("import_batch_already_committed"));
+            }
+            state.staging.put(&key, rows_json, row_count, ttl);
+            tx.commit().await.map_err(storage)?;
+            previous
         }
         Db::Postgres(pool) => {
-            sqlx::query("UPDATE cash_import_batches SET source_type = $1, row_count = $2, status = 'uploaded', staged_key = $3 WHERE id = $4 AND workspace_id = $5")
+            let mut tx = pool.begin().await.map_err(storage)?;
+            let previous: Option<String> = sqlx::query_scalar(
+                "SELECT staged_key FROM cash_import_batches WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+            ).bind(batch_id).bind(workspace).fetch_one(&mut *tx).await.map_err(storage)?;
+            let updated = sqlx::query("UPDATE cash_import_batches SET source_type = $1, row_count = $2, status = 'uploaded', staged_key = $3 WHERE id = $4 AND workspace_id = $5 AND status IN ('created', 'uploaded', 'mapped', 'reviewed')")
                 .bind(&source_type)
                 .bind(row_count as i64)
                 .bind(&key)
                 .bind(batch_id)
                 .bind(workspace)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(storage)?;
+            if updated.rows_affected() != 1 {
+                return Err(FtError::conflict("import_batch_already_committed"));
+            }
+            state.staging.put(&key, rows_json, row_count, ttl);
+            tx.commit().await.map_err(storage)?;
+            previous
         }
+    };
+    if let Some(previous) = previous {
+        state.staging.inner.lock().expect("staging mutex").remove(&previous);
     }
     Ok(json!({
         "batch_id": batch_id,
@@ -394,6 +421,14 @@ pub async fn confirm(
                 tx.rollback().await.map_err(storage)?;
                 return replay().await?.ok_or_else(|| FtError::conflict("ledger_version_mismatch"));
             };
+            if batch.get("status").and_then(Value::as_str) == Some("committed") {
+                return Err(FtError::conflict("import_batch_already_committed"));
+            }
+            let claimed = sqlx::query("UPDATE cash_import_batches SET status = 'committed' WHERE id = ?1 AND workspace_id = ?2 AND staged_key = ?3 AND status IN ('uploaded', 'mapped', 'reviewed')")
+                .bind(batch_id).bind(workspace).bind(&key).execute(&mut *tx).await.map_err(storage)?;
+            if claimed.rows_affected() != 1 {
+                return Err(FtError::conflict("plan_changed"));
+            }
             let mut inserted = 0i64;
             let mut touched: Vec<i64> = Vec::new();
             for row in &rows {
@@ -427,8 +462,6 @@ pub async fn confirm(
             sqlx::query("INSERT INTO cash_mutation_receipts (id, workspace_id, user_id, idempotency_key, request_digest, operation_kind, context_kind, context_digest, result_summary, created_at, plan_id) VALUES (?1, ?2, ?3, ?4, ?5, 'import_confirm', 'import_batch', ?6, ?7, ?8, ?9)")
                 .bind(&receipt_id).bind(workspace).bind(user_id).bind(idempotency_key).bind(&digest).bind(&context_digest).bind(summary).bind(now.sqlite_text()).bind(batch_id)
                 .execute(&mut *tx).await.map_err(receipt_error)?;
-            sqlx::query("UPDATE cash_import_batches SET status = 'committed' WHERE id = ?1 AND workspace_id = ?2")
-                .bind(batch_id).bind(workspace).execute(&mut *tx).await.map_err(storage)?;
             tx.commit().await.map_err(storage)?;
             crate::relation::match_transactions(state, workspace, &touched).await?;
             (inserted, seq)
@@ -443,6 +476,14 @@ pub async fn confirm(
                 tx.rollback().await.map_err(storage)?;
                 return replay().await?.ok_or_else(|| FtError::conflict("ledger_version_mismatch"));
             };
+            if batch.get("status").and_then(Value::as_str) == Some("committed") {
+                return Err(FtError::conflict("import_batch_already_committed"));
+            }
+            let claimed = sqlx::query("UPDATE cash_import_batches SET status = 'committed' WHERE id = $1 AND workspace_id = $2 AND staged_key = $3 AND status IN ('uploaded', 'mapped', 'reviewed')")
+                .bind(batch_id).bind(workspace).bind(&key).execute(&mut *tx).await.map_err(storage)?;
+            if claimed.rows_affected() != 1 {
+                return Err(FtError::conflict("plan_changed"));
+            }
             let mut inserted = 0i64;
             let mut touched: Vec<i64> = Vec::new();
             for row in &rows {
@@ -475,8 +516,6 @@ pub async fn confirm(
             sqlx::query("INSERT INTO cash_mutation_receipts (id, workspace_id, user_id, idempotency_key, request_digest, operation_kind, context_kind, context_digest, result_summary, created_at, plan_id) VALUES ($1, $2, $3, $4, $5, 'import_confirm', 'import_batch', $6, $7::json, $8::timestamptz, $9)")
                 .bind(&receipt_id).bind(workspace).bind(user_id).bind(idempotency_key).bind(&digest).bind(&context_digest).bind(summary).bind(now.sqlite_text()).bind(batch_id)
                 .execute(&mut *tx).await.map_err(receipt_error)?;
-            sqlx::query("UPDATE cash_import_batches SET status = 'committed' WHERE id = $1 AND workspace_id = $2")
-                .bind(batch_id).bind(workspace).execute(&mut *tx).await.map_err(storage)?;
             tx.commit().await.map_err(storage)?;
             crate::relation::match_transactions(state, workspace, &touched).await?;
             (inserted, seq)

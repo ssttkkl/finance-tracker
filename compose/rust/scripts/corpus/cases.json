@@ -448,6 +448,38 @@
       }
     },
     {
+      "name": "import.committed.upload",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/batches/${batch_id}/files?filename=wechat.csv",
+      "body_file": "wechat.csv",
+      "expect": {
+        "status": 409,
+        "error_code": "import_batch_already_committed"
+      }
+    },
+    {
+      "name": "import.committed.status",
+      "auth": "primary",
+      "path": "/api/v1/cash-import/batches/${batch_id}",
+      "expect": {
+        "status": 200,
+        "equals": {"status": "committed"}
+      }
+    },
+    {
+      "name": "import.committed.new-key",
+      "auth": "primary",
+      "method": "POST",
+      "path": "/api/v1/cash-import/batches/${batch_id}/confirm",
+      "headers": {"idempotency-key": "corpus-import-2"},
+      "body": {"account_id": 1, "ledger_seq": 2},
+      "expect": {
+        "status": 409,
+        "error_code": "import_batch_already_committed"
+      }
+    },
+    {
       "name": "import.confirm.replay",
       "auth": "primary",
       "method": "POST",

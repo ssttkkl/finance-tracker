@@ -166,6 +166,10 @@ Compose ── 端侧解析/映射/匹配/计划/写集（现有 Kotlin 实现�
 
 HTTP 确认请求必须包含非负整数 `ledger_seq`。Rust CLI 的 `import run` 传递预览结果，`import confirm` 必须指定 `--ledger-seq`。版本纳入请求摘要，原请求重放优先返回收据。新写入在事务内按工作区和版本条件递增，未命中返回 409 `ledger_version_mismatch`，后续失败整体回滚。批次自身的修订保护仍须独立验证。
 
+### 已提交批次保护
+
+上传为每次解析结果分配独立暂存位置，按批次状态有条件发布。SQLite 用 BEGIN IMMEDIATE，PostgreSQL 用 SELECT FOR UPDATE，在写锁内读取前一个暂存键，提交后清理旧内容。确认写入在同一事务内检查状态和暂存位置，防止并发上传覆盖已采用的内容。已提交批次拒绝继续上传和新键再次入账，允许原请求重放。
+
 ## 10. 证据基线
 
 本变更立项时的实测数据（Darwin arm64，M4/10 核/16 GB，Node 26.8.1，JDK 21，PostgreSQL 18.7）：

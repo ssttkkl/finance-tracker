@@ -160,7 +160,11 @@ def main():
     check("中断后无残留交易", "fault-ws-1" in records, False)
 
     batch = new_batch()
-    assert upload(batch)[0] == 200
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        uploads = list(pool.map(upload, [batch] * 3))
+    check("并发上传返回成功", [status for status, _ in uploads], [200] * 3)
+    _, current = call("GET", "/api/v1/cash-import/batches/" + batch, None, auth)
+    check("批次当前文件可读取", current["staged_rows"], 2)
     path = "/api/v1/cash-import/batches/%s" % batch
     status, preview = call("GET", path + "/review", None, auth)
     assert status == 200, preview
