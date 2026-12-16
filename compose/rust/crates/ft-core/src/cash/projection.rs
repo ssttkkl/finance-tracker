@@ -46,7 +46,7 @@ impl std::str::FromStr for Kind {
 
 #[derive(Debug, Clone)]
 pub struct Relation {
-    pub id: i64,
+    pub id: i128,
     pub kind: Kind,
     pub primary: i64,
     pub secondary: i64,
@@ -65,7 +65,7 @@ pub struct Projection {
     pub members: Vec<i64>,
     pub roles: BTreeMap<i64, BTreeSet<&'static str>>,
     pub compositions: BTreeSet<Kind>,
-    pub relations: Vec<i64>,
+    pub relations: Vec<i128>,
     pub funding: Option<i64>,
     pub state: &'static str,
     pub eligible: bool,
@@ -170,7 +170,7 @@ impl Projection {
 }
 
 /// 每个节点只遍历一次。使用显式栈，长关联链不占用调用栈。
-fn components(
+pub(super) fn components(
     ids: impl Iterator<Item = i64>,
     relations: impl Iterator<Item = (i64, i64)>,
 ) -> Vec<Vec<i64>> {

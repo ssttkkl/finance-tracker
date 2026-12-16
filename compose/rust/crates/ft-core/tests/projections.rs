@@ -44,7 +44,7 @@ fn fact(v: &Value) -> ft_core::FtResult<Fact> {
 }
 fn relation(v: &Value) -> Relation {
     Relation {
-        id: v["id"].as_i64().unwrap(),
+        id: v["id"].to_string().parse().unwrap(),
         kind: text(v, "kind").parse().unwrap(),
         primary: v["primary_fact_id"].as_i64().unwrap(),
         secondary: v["secondary_fact_id"].as_i64().unwrap(),
@@ -77,60 +77,68 @@ fn original_projection_oracle() {
             .map(relation)
             .collect();
         let result = facts.and_then(|facts| build(&facts, &relations));
-        assert_eq!(
-            result.as_ref().err().map(|e| e.code),
-            case["error"].as_str(),
-            "case {i}"
-        );
-        let Ok(rows) = result else {
-            continue;
-        };
-        let expected = case["result"]["projections"].as_array().unwrap();
-        assert_eq!(rows.len(), expected.len(), "case {i}");
-        for (row, p) in rows.iter().zip(expected) {
-            let value = &p["net_amount"];
-            let amount = value["coefficient"].as_str().map(|digits| {
-                Amount::from_fact(&format!(
-                    "{}{}e{}",
-                    if value["negative"] == true { "-" } else { "" },
-                    digits,
-                    value["exponent"]
-                ))
-                .unwrap()
-            });
-            assert_eq!(row.amount, amount, "case {i}");
-            for (name, actual) in [
-                ("projection_id", json!(format!("cash:{}", row.root))),
-                ("economic_type", json!(row.economic)),
-                ("visible", json!(row.visible)),
-                ("hidden_reason", json!(row.hidden)),
-                ("business_label", json!(row.label)),
-                ("member_ids", json!(row.members)),
-                ("compositions", json!(row.compositions)),
-                ("funding_relation_id", json!(row.funding)),
-                ("state", json!(row.state)),
-                ("statistics_eligible", json!(row.eligible)),
-                ("attention_count", json!(row.attention)),
-                ("economic_root_ids", json!(row.roots)),
-                ("occurred_at", json!(row.occurred.map(|t| t.micros()))),
-                ("sort_at", json!(row.sort_at.micros())),
-                ("confirmation_status", json!(row.confirmation())),
-            ] {
-                assert_eq!(actual, p[name], "case {i} {name}");
-            }
-            for (id, m) in row.members.iter().zip(p["members"].as_array().unwrap()) {
-                assert_eq!(json!(row.roles[id]), m[1], "case {i} roles");
-            }
-            assert_eq!(
-                row.relations,
-                p["relations"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|r| r["id"].as_i64().unwrap())
-                    .collect::<Vec<_>>()
-            );
+        check(i, case, result);
+    }
+}
+
+fn check(
+    i: usize,
+    case: &Value,
+    result: ft_core::FtResult<Vec<ft_core::cash::projection::Projection>>,
+) {
+    assert_eq!(
+        result.as_ref().err().map(|e| e.code),
+        case["error"].as_str(),
+        "case {i}"
+    );
+    let Ok(rows) = result else {
+        return;
+    };
+    let expected = case["result"]["projections"].as_array().unwrap();
+    assert_eq!(rows.len(), expected.len(), "case {i}");
+    for (row, p) in rows.iter().zip(expected) {
+        let value = &p["net_amount"];
+        let amount = value["coefficient"].as_str().map(|digits| {
+            Amount::from_fact(&format!(
+                "{}{}e{}",
+                if value["negative"] == true { "-" } else { "" },
+                digits,
+                value["exponent"]
+            ))
+            .unwrap()
+        });
+        assert_eq!(row.amount, amount, "case {i}");
+        for (name, actual) in [
+            ("projection_id", json!(format!("cash:{}", row.root))),
+            ("economic_type", json!(row.economic)),
+            ("visible", json!(row.visible)),
+            ("hidden_reason", json!(row.hidden)),
+            ("business_label", json!(row.label)),
+            ("member_ids", json!(row.members)),
+            ("compositions", json!(row.compositions)),
+            ("funding_relation_id", json!(row.funding)),
+            ("state", json!(row.state)),
+            ("statistics_eligible", json!(row.eligible)),
+            ("attention_count", json!(row.attention)),
+            ("economic_root_ids", json!(row.roots)),
+            ("occurred_at", json!(row.occurred.map(|t| t.micros()))),
+            ("sort_at", json!(row.sort_at.micros())),
+            ("confirmation_status", json!(row.confirmation())),
+        ] {
+            assert_eq!(actual, p[name], "case {i} {name}");
         }
+        for (id, m) in row.members.iter().zip(p["members"].as_array().unwrap()) {
+            assert_eq!(json!(row.roles[id]), m[1], "case {i} roles");
+        }
+        assert_eq!(
+            row.relations,
+            p["relations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["id"].to_string().parse::<i128>().unwrap())
+                .collect::<Vec<_>>()
+        );
     }
 }
 
@@ -255,4 +263,231 @@ fn representative_uses_instant_then_utf16_source_order() {
         assert_eq!(root(&facts), 2);
         facts.reverse();
     }
+}
+
+use ft_core::cash::graph::{self, Edge, Part};
+use ft_core::{FtError, FtResult};
+
+fn graph_case(case: &Value) -> FtResult<Vec<ft_core::cash::projection::Projection>> {
+    let invalid = || FtError::internal("relation_data_invalid");
+    let rows = |k: &str| case[k].as_array().ok_or_else(invalid);
+    let mut facts = vec![];
+    for row in rows("facts")? {
+        let mut f = row["fields"].clone();
+        for k in ["occurred_at", "created_at"] {
+            f[k] = f[k]["datetime"].clone();
+        }
+        f["amount"] = f["amount"]["decimal"].clone();
+        facts.push(fact(&f)?);
+    }
+    let parts = rows("components")?
+        .iter()
+        .map(|item| {
+            let p = &item["fields"];
+            Part {
+                id: text(p, "component_id").parse().unwrap(),
+                parent: text(p, "transaction_id").parse().unwrap(),
+                account: text(p, "account_id").parse().unwrap(),
+                currency: text(p, "currency").into(),
+                amount: Amount::from_fact(text(&p["amount"], "decimal")).unwrap(),
+                record_type: text(p, "record_type").into(),
+                subtype: text(p, "record_subtype").into(),
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut edges = vec![];
+    for row in rows("relations")? {
+        let e = &row["fields"];
+        let id = |k: &str| text(e, k).parse::<i64>().map_err(|_| invalid());
+        let amount = if e["applied_amount"].is_null() {
+            None
+        } else {
+            Some(
+                Amount::from_fact(text(&e["applied_amount"], "decimal"))
+                    .map_err(|_| FtError::internal("relation_amount_invalid"))?,
+            )
+        };
+        edges.push(Edge {
+            id: e["id"].to_string().parse().map_err(|_| invalid())?,
+            kind: text(e, "kind").parse().map_err(|_| invalid())?,
+            primary: id("primary_transaction_id")?,
+            secondary: id("secondary_transaction_id")?,
+            from: id("primary_component_id")?,
+            to: id("secondary_component_id")?,
+            roles: (
+                text(e, "primary_role").into(),
+                text(e, "secondary_role").into(),
+            ),
+            applied: amount,
+            active: e["active"].as_bool().ok_or_else(invalid)?,
+            state: e["state"].as_str().ok_or_else(invalid)?.into(),
+        });
+    }
+    let funding = rows("funding")?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(|s| s.parse().unwrap_or(-1))
+                .ok_or_else(invalid)
+        })
+        .collect::<FtResult<Vec<_>>>()?;
+    graph::derive(&facts, &parts, &edges, &funding)
+}
+
+#[test]
+fn original_component_graphs() {
+    let bytes=std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),"/../../../business-domain/src/commonTest/resources/oracles/python-cash-relation-graphs.json")).unwrap();
+    let cases: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(cases.len(), 1766);
+    for (i, case) in cases.iter().enumerate() {
+        check(i, case, graph_case(case));
+    }
+}
+
+fn debit(id: i64, parent: i64, account: i64, amount: &str) -> Part {
+    Part {
+        id,
+        parent,
+        account,
+        currency: "CNY".into(),
+        amount: Amount::from_fact(amount).unwrap(),
+        record_type: "consumption".into(),
+        subtype: "not_applicable".into(),
+    }
+}
+
+fn mirror(id: i128, from: i64, to: i64) -> Edge {
+    Edge {
+        id,
+        primary: 1,
+        secondary: 2,
+        kind: "payment_mirror".parse().unwrap(),
+        from,
+        to,
+        roles: ("expense".into(), "expense".into()),
+        applied: None,
+        active: true,
+        state: "confirmed".into(),
+    }
+}
+
+#[test]
+fn display_source_cannot_drop_the_unmirrored_part() {
+    let mut facts = [sample(1, "bank", "-30"), sample(2, "other", "-100")];
+    facts[0].account = Some(1);
+    facts[1].account = None;
+    facts[1].aggregate = true;
+    let parts = [
+        debit(11, 1, 1, "-30"),
+        debit(21, 2, 1, "-30"),
+        debit(22, 2, 2, "-70"),
+    ];
+    for (source, expected_root) in [("other", 1), ("alipay", 2)] {
+        facts[1].source = source.into();
+        let projection = graph::derive(&facts, &parts, &[mirror(1, 11, 21)], &[])
+            .unwrap()
+            .remove(0);
+        assert_eq!(projection.root, expected_root);
+        assert_eq!(projection.amount.unwrap().to_string(), "-100");
+        assert_eq!(facts[0].amount.as_ref().unwrap().to_string(), "-30");
+    }
+}
+
+#[test]
+fn reject_crossed_aggregates_and_duplicate_coverage() {
+    let mut facts = [sample(1, "bank", "-60"), sample(2, "other", "-100")];
+    for f in &mut facts {
+        f.aggregate = true;
+        f.account = None;
+    }
+    let parts = [
+        debit(11, 1, 1, "-30"),
+        debit(12, 1, 1, "-30"),
+        debit(21, 2, 1, "-30"),
+        debit(22, 2, 2, "-70"),
+    ];
+    for edges in [
+        vec![mirror(1, 11, 21)],
+        vec![mirror(1, 11, 21), mirror(2, 12, 21)],
+    ] {
+        assert_eq!(
+            graph::derive(&facts, &parts, &edges, &[]).unwrap_err().code,
+            "relation_endpoint_incompatible"
+        );
+    }
+}
+
+#[test]
+fn part_cannot_reclassify_parent() {
+    let mut facts = [sample(1, "wechat", "-30"), sample(2, "bank", "-30")];
+    for f in &mut facts {
+        f.account = Some(1);
+    }
+    let parts = [debit(11, 1, 1, "-30"), debit(21, 2, 1, "-30")];
+    for (kind, subtype) in [
+        ("investment_out", "not_applicable"),
+        ("consumption", "credit_repayment"),
+    ] {
+        facts[0].record_type = kind.into();
+        facts[0].subtype = subtype.into();
+        assert_eq!(
+            graph::derive(&facts, &parts, &[mirror(1, 11, 21)], &[])
+                .unwrap_err()
+                .code,
+            "relation_endpoint_incompatible"
+        );
+    }
+}
+
+fn refund(id: i128, parent: i64, from: i64, to: i64) -> Edge {
+    Edge {
+        kind: "refund_offset".parse().unwrap(),
+        primary: parent,
+        secondary: 3,
+        roles: ("expense".into(), "refund".into()),
+        ..mirror(id, from, to)
+    }
+}
+
+#[test]
+fn refund_uses_the_complete_payment_and_cannot_cross_economic_roots() {
+    let mut facts = [
+        sample(1, "bank", "-30"),
+        sample(2, "other", "-100"),
+        sample(3, "bank", "40"),
+    ];
+    facts[0].account = Some(1);
+    for f in &mut facts[1..] {
+        f.account = None;
+        f.aggregate = true;
+    }
+    let parts = [
+        debit(11, 1, 1, "-30"),
+        debit(21, 2, 1, "-30"),
+        debit(22, 2, 2, "-70"),
+        Part {
+            record_type: "refund".into(),
+            ..debit(31, 3, 1, "20")
+        },
+        Part {
+            record_type: "refund".into(),
+            ..debit(32, 3, 2, "20")
+        },
+    ];
+    let edges = [
+        mirror(1, 11, 21),
+        refund(2, 1, 11, 31),
+        refund(3, 2, 22, 32),
+    ];
+    let row = graph::derive(&facts, &parts, &edges, &[])
+        .unwrap()
+        .remove(0);
+    assert_eq!(row.root, 1);
+    assert_eq!(row.amount.unwrap().to_string(), "-60");
+    assert_eq!(
+        graph::derive(&facts, &parts, &edges[1..], &[])
+            .unwrap_err()
+            .code,
+        "relation_endpoint_occupied"
+    );
 }
