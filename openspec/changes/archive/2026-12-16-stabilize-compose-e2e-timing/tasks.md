@@ -29,3 +29,7 @@
 - [x] 全量浏览器套件本地跑一遍：82 项通过；2 项需要 `FT_TEST_POSTGRES_URL` 的用例因本地未配置该环境变量报 `Invalid URL`（CI 提供 PostgreSQL 服务，之前也是在这些 job 里运行）。单独补跑 `compose-local-import.e2e.ts` 带 PG 环境后 4 项通过、8 项按用例自身条件跳过。
 - [x] 改动只涉及测试工具与用例写法，未改产品代码；`git diff --stat` 为 7 文件 +101/−53。
 - [x] 已知边界：语义节点的替换机制在框架侧，辅助函数是「等稳定后再操作」的收敛做法；若将来出现新类型的稳定性问题（例如滚动惯性），仍需要在辅助函数里补充等待条件，而不是在用例里加 `waitForTimeout`。
+
+## 6. 收尾
+
+- [x] 归档为 `openspec/changes/archive/2026-12-16-stabilize-compose-e2e-timing`，按纯测试工具改动标 `skip_specs: true`；`openspec validate --all --strict` 42 项通过。
