@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { captureBrowserDiagnostics, clickStableComposeTarget, installComposeApiFixtures, stableComposeBounds, typeIntoComposeInput } from "./compose-fixtures";
+import { captureBrowserDiagnostics, clickStableComposeTarget, composeTargetBounds, installComposeApiFixtures, stableComposeBounds, typeIntoComposeInput } from "./compose-fixtures";
 
 // Each persistent context belongs to a separate browser process and has its own trace.
 test.use({ trace: "off" });
@@ -176,8 +176,8 @@ test("导入补币种后按原修订撤销账户改动", async ({ page, baseURL 
   const review = await openImportAccountStep(page, tagged("cash.import.to-accounts"));
   const group = page.locator('[id^="cash.import.account-group-"]:visible').last();
   await expect(review).toBeEnabled();
-  const bounds = (await review.boundingBox())!;
-  const closeBounds = (await tagged("cash.import.close").boundingBox())!;
+  const bounds = (await composeTargetBounds(page, review));
+  const closeBounds = (await composeTargetBounds(page, tagged("cash.import.close")));
   await clickStableComposeTarget(page, group.locator('[id^="cash.import.account-"]:visible').last());
   const menu = page.locator('[id="choice-overlay-menu"]:visible').last();
   await clickStableComposeTarget(page, menu.getByText("本地外币账户", { exact: true }).last());
@@ -282,11 +282,11 @@ test("新建账户重试沿用原保存，返回时刷新账户列表", async ({
     await expect(group).toBeVisible();
     const picker = group.locator('[id^="cash.import.account-"]:visible').first();
     await expect(picker).toBeVisible();
-    const pickerBounds = (await picker.boundingBox())!;
+    const pickerBounds = (await composeTargetBounds(page, picker));
     await clickStableComposeTarget(page, picker);
     const create = page.getByText("＋新建账户", { exact: true }).last();
     await expect(create).toBeVisible();
-    const createBounds = (await create.boundingBox())!;
+    const createBounds = (await composeTargetBounds(page, create));
     await clickStableComposeTarget(page, create);
     await clickStableComposeTarget(page, tagged("cash.import.account-form.save"));
     await expect.poll(() => writes.length).toBe(1);

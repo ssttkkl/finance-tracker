@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { captureBrowserDiagnostics, clickStableComposeTarget, installComposeApiFixtures, typeIntoComposeInput } from "./compose-fixtures";
+import { captureBrowserDiagnostics, clickComposeTarget, clickStableComposeTarget, installComposeApiFixtures, typeIntoComposeInput } from "./compose-fixtures";
 
 async function countNavigationFocusRingPixels(page: Page, target: Locator): Promise<number> {
   const bounds = await target.boundingBox();
@@ -158,7 +158,7 @@ test("desktop hover-expanded rail control collapses then resumes hover after exi
     await page.mouse.move(32, 500);
     await expect(collapseControl).toBeVisible();
 
-    await collapseControl.click({ force: true });
+    await clickComposeTarget(page, collapseControl);
     await expect(expandControl).toBeVisible();
     await page.screenshot({ path: `/tmp/compose-app-shell-toggle-collapsed-${width}.png` });
     await page.mouse.move(width - 40, 500);
@@ -243,7 +243,7 @@ test("desktop navigation focus ring follows keyboard focus, not pointer clicks",
     await page.keyboard.press("Space");
     await expect(page).toHaveURL(/\/investment-events$/);
 
-    await eventsItem.click({ force: true });
+    await clickComposeTarget(page, eventsItem);
     await expect.poll(async () => countNavigationFocusRingPixels(page, eventsItem)).toBe(0);
     await page.mouse.move(32, 500);
     await expect(page.getByRole("button", { name: "收起导航" })).toBeVisible();
@@ -269,7 +269,7 @@ test("compact shell keeps drawer and account sheet click-driven", async ({ page 
     await page.setViewportSize({ width, height: 844 });
     await page.goto("/");
 
-    await page.locator('[id="navigation-open"]').click({ force: true });
+    await clickComposeTarget(page, page.locator('[id="navigation-open"]'));
     await expect(page.locator('[id="navigation-item-workspace-management"]')).toContainText("管理");
     const drawerScreenshot = await page.screenshot();
     await page.mouse.click(152, 804);
@@ -364,12 +364,12 @@ test("account panel switches workspace, opens management, and signs out", async 
   await expect(page.getByRole("button", { name: /家庭账本.*管理员.*当前/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /共享账本.*可编辑/ })).toBeVisible();
 
-  await page.getByRole("button", { name: /共享账本.*可编辑/ }).click({ force: true });
+  await clickComposeTarget(page, page.getByRole("button", { name: /共享账本.*可编辑/ }));
   await expect(page.getByText("工作区已切换")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /共享账本.*可编辑.*当前/ })).toBeVisible();
 
   const beforeManagementScreenshot = await page.screenshot();
-  await page.locator('[id="account.workspace.manage"]').click({ force: true });
+  await clickComposeTarget(page, page.locator('[id="account.workspace.manage"]'));
   await expect(page).toHaveURL(/\/w\/workspace-2\/workspace-management$/);
   await page.waitForTimeout(600);
   const managementScreenshot = await page.screenshot();

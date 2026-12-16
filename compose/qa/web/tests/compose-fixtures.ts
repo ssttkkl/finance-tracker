@@ -166,6 +166,41 @@ export async function clickStableComposeTarget(page: Page, target: Locator): Pro
   await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
 }
 
+/**
+ * Read a Compose target's box without racing the canvas: the semantics DOM node can be
+ * replaced between two Playwright calls, so wait until three consecutive samples agree.
+ * Unlike [stableComposeBounds] this tolerates partially off-screen targets, matching what a
+ * forced click used to allow.
+ */
+export async function composeTargetBounds(
+  page: Page,
+  target: Locator,
+): Promise<{ x: number; y: number; width: number; height: number }> {
+  await expect(target).toBeVisible();
+  await settleComposeLayout(page);
+  let bounds = await target.boundingBox();
+  let stableSamples = 0;
+  await expect.poll(async () => {
+    const next = await target.boundingBox();
+    const unchanged = next && bounds && (["x", "y", "width", "height"] as const)
+      .every(key => Math.abs(next[key] - bounds![key]) <= 1);
+    stableSamples = next && next.width > 0 && next.height > 0 && (bounds === null || unchanged)
+      ? stableSamples + 1
+      : 0;
+    bounds = next;
+    return stableSamples >= 3;
+  }, { intervals: [100], message: "Compose target box did not settle" }).toBe(true);
+  if (!bounds) throw new Error("Missing Compose target bounds");
+  return bounds;
+}
+
+/** Click a Compose target through its settled bounds instead of a force click on the node. */
+export async function clickComposeTarget(page: Page, target: Locator): Promise<void> {
+  await target.scrollIntoViewIfNeeded().catch(() => {});
+  const bounds = await composeTargetBounds(page, target);
+  await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+}
+
 export async function typeIntoComposeInput(
   page: Page,
   selector: string,
@@ -206,6 +241,19 @@ export async function typeIntoComposeInput(
     await page.keyboard.press("Backspace");
   }
   if (value) await page.keyboard.insertText(value);
+  // A keystroke can be dropped when Compose rebuilds the backing field mid-typing; verify the
+  // value, and on mismatch refocus and write the whole expected value once before asserting.
+  const matches = () => expect.poll(async () => (await backing())?.value ?? null, { intervals: [100], timeout: 3_000 })
+    .toBe(expectedValue)
+    .then(() => true, () => false);
+  if (!(await matches())) {
+    const retryBox = await composeTargetBounds(page, input);
+    await page.mouse.click(retryBox.x + retryBox.width / 2, retryBox.y + retryBox.height / 2);
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.press("Backspace");
+    if (expectedValue) await page.keyboard.insertText(expectedValue);
+    await matches();
+  }
   const nativeValue = await backing();
   if (!nativeValue) throw new Error(`Compose input lost focus while typing: ${selector}`);
   expect(nativeValue.value).toBe(expectedValue);

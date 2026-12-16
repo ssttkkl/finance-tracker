@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { captureBrowserDiagnostics, clickStableComposeTarget, installComposeApiFixtures, typeIntoComposeInput, type BrowserDiagnostics } from "./compose-fixtures";
+import { captureBrowserDiagnostics, clickComposeTarget, clickStableComposeTarget, installComposeApiFixtures, type BrowserDiagnostics, typeIntoComposeInput } from "./compose-fixtures";
 
 const browserDiagnostics = new WeakMap<import("@playwright/test").Page, BrowserDiagnostics>();
 
@@ -120,7 +120,7 @@ test("Compose 认证页面匹配确认稿的布局、标题与校验", async ({ 
   await expect(page.locator('[id="auth.card"]')).toHaveCount(1);
   await expect(modeToggle).toBeInViewport();
   await modeToggle.scrollIntoViewIfNeeded();
-  await modeToggle.click({ force: true });
+  await clickComposeTarget(page, modeToggle);
   await expect(page.locator('[id="auth.title"]').last()).toHaveText("创建账户");
   await expect(page.getByRole("button", { name: "返回登录" })).toBeVisible();
   await expect(page.getByRole("button", { name: "注册" })).toBeVisible();
@@ -183,7 +183,7 @@ test("Compose 认证页面匹配确认稿的布局、标题与校验", async ({ 
   await expect(page.locator('[id="auth.confirm-password.validation"]').last()).toHaveAttribute("aria-label", "✕ 两次密码不一致");
   await typeIntoComposeInput(page, '[id="auth.email"]', "qa@example.com", { replace: true });
   await typeIntoComposeInput(page, '[id="auth.password"]', "Sample-password-123", { replace: true });
-  await page.getByRole("button", { name: "注册" }).click({ force: true });
+  await clickComposeTarget(page, page.getByRole("button", { name: "注册" }));
   await expect(page.locator('[id="auth.error"]')).toContainText("请确认两次输入的密码一致。");
   await page.screenshot({ path: testInfo.outputPath("register-submit-error-390.png") });
   expect(fixtures.calls.some((call) => call.method === "POST" && call.path === "/api/v1/auth/register")).toBe(false);
@@ -202,7 +202,7 @@ test("Compose 认证页面匹配确认稿的布局、标题与校验", async ({ 
   await expectCenteredAuthCard(page, 390);
   await expect(page.locator('[id="auth.card"]')).toHaveCount(1);
   await backButton.scrollIntoViewIfNeeded();
-  await backButton.click({ force: true });
+  await clickComposeTarget(page, backButton);
   await expect(page.locator('[id="auth.title"]').last()).toHaveText("登录");
 });
 
@@ -259,7 +259,7 @@ test("Compose 登录显示提交错误并可切换注册", async ({ page }, test
 
   await typeIntoComposeInput(page, '[id="auth.email"]', "owner@example.com");
   await typeIntoComposeInput(page, '[id="auth.password"]', "Sample-password-123");
-  await page.locator('[id="auth.submit"]').last().click({ force: true });
+  await clickComposeTarget(page, page.locator('[id="auth.submit"]').last());
   await expect(page.locator('[id="auth.error"]')).toContainText("邮箱或密码不正确。请检查后重试。", { timeout: 10_000 });
   await expect.poll(() => page.evaluate(() => window.localStorage.getItem("finance-tracker:diagnostics") ?? ""))
     .toContain("AUTHENTICATION\tAUTHENTICATE\tinvalid_credentials\t401\tDomainFailure");
@@ -269,7 +269,7 @@ test("Compose 登录显示提交错误并可切换注册", async ({ page }, test
   expect(diagnosticLog).not.toContain("access-token");
   expect(browserDiagnostics.get(page)?.diagnosticLogs.join("\n")).toContain("AUTHENTICATION\tAUTHENTICATE\tinvalid_credentials\t401\tDomainFailure");
   await page.screenshot({ path: testInfo.outputPath("login-request-error-390.png") });
-  await page.locator('[id="auth.toggle-mode"]').last().click({ force: true });
+  await clickComposeTarget(page, page.locator('[id="auth.toggle-mode"]').last());
   await expect(page.locator('[id="auth.title"]').last()).toHaveText("创建账户");
   await expect(page.getByRole("button", { name: "返回登录" })).toBeVisible();
   await expect(page.locator('[id="auth.toggle-mode"]')).toHaveCount(0);
@@ -281,7 +281,7 @@ test("Compose 登录请求错误适配三类宽度", async ({ page }, testInfo) 
   await page.goto("/");
   await typeIntoComposeInput(page, '[id="auth.email"]', "owner@example.com");
   await typeIntoComposeInput(page, '[id="auth.password"]', "Sample-password-123");
-  await page.locator('[id="auth.submit"]').last().click({ force: true });
+  await clickComposeTarget(page, page.locator('[id="auth.submit"]').last());
   await expect(page.locator('[id="auth.error"]')).toContainText("邮箱或密码不正确。请检查后重试。", { timeout: 10_000 });
   for (const width of [390, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
@@ -366,7 +366,7 @@ test("Compose 认证必填校验写入不含输入值的诊断日志", async ({ 
   const submitButton = page.locator('[id="auth.submit"]').last();
   await expect(submitButton).toBeVisible();
   await expect(submitButton).toBeEnabled();
-  await submitButton.click({ force: true });
+  await clickComposeTarget(page, submitButton);
   await expect.poll(() => page.evaluate(() => window.localStorage.getItem("finance-tracker:diagnostics") ?? ""))
     .toContain("AUTHENTICATION\tVALIDATE_INPUT\tauth_input_invalid_emailrequired\t\tInputValidationFailure");
   await expect(page.locator('[id="auth.email.validation"]')).toHaveAttribute("aria-label", /请输入邮箱/);
@@ -391,11 +391,11 @@ for (const [locale, suggestedName] of [
       await page.goto("/");
       const toggle = page.locator('[id="auth.toggle-mode"]').last();
       await expect(toggle).toBeVisible();
-      await toggle.click({ force: true });
+      await clickComposeTarget(page, toggle);
       await typeIntoComposeInput(page, '[id="auth.email"]', "qa@example.com");
       await typeIntoComposeInput(page, '[id="auth.password"]', "Sample-password-123", { masked: true });
       await typeIntoComposeInput(page, '[id="auth.confirm-password"]', "Sample-password-123", { masked: true });
-      await page.locator('[id="auth.submit"]').last().click({ force: true });
+      await clickComposeTarget(page, page.locator('[id="auth.submit"]').last());
       const name = page.locator('[id="workspace.create-name"]:visible').last();
       await expect(name).toHaveText(suggestedName);
       await page.screenshot({ path: info.outputPath("suggested-workspace-name.png") });
@@ -419,10 +419,10 @@ test("Compose 工作区名称校验写入固定字段的诊断日志", async ({ 
   await page.goto("/");
   await typeIntoComposeInput(page, '[id="auth.email"]', "qa@example.com");
   await typeIntoComposeInput(page, '[id="auth.password"]', "Sample-password-123");
-  await page.locator('[id="auth.submit"]').last().click({ force: true });
+  await clickComposeTarget(page, page.locator('[id="auth.submit"]').last());
   await expect(page.locator('[id="workspace.screen"]')).toBeVisible();
   await typeIntoComposeInput(page, '[id="workspace.create-name"]', "", { replace: true });
-  await page.locator('[id="workspace.create"]').last().click({ force: true });
+  await clickComposeTarget(page, page.locator('[id="workspace.create"]').last());
 
   await expect(page.getByText("请输入不超过 255 个字符的名称。", { exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.localStorage.getItem("finance-tracker:diagnostics") ?? ""))
@@ -447,11 +447,11 @@ test("viewer 登录遇到不可访问的 URL 工作区后仍可选择有权限�
   await page.goto("/w/workspace-created/");
   await typeIntoComposeInput(page, '[id="auth.email"]', "viewer@example.com");
   await typeIntoComposeInput(page, '[id="auth.password"]', "Sample-password-123");
-  await page.locator('[id="auth.submit"]').last().click({ force: true });
+  await clickComposeTarget(page, page.locator('[id="auth.submit"]').last());
 
   await expect(page.locator('[id="workspace.screen"]').last()).toBeVisible();
   await expect(page.getByText("无法打开该工作区，请检查权限后重试。", { exact: true }).first()).toBeVisible();
-  await page.getByRole("button", { name: /家庭账本/ }).last().click({ force: true });
+  await clickComposeTarget(page, page.getByRole("button", { name: /家庭账本/ }).last());
 
   await expect(page.locator('[id="ledger.screen"]').last()).toBeVisible();
   await expect(page).toHaveURL(/\/w\/workspace-1\/$/);
