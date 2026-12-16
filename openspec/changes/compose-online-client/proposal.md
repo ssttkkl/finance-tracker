@@ -14,6 +14,8 @@ Rust 已接管服务端与 CLI，Compose 仍从本地账本计算核对结果、
 
 - `shared/client-operations` 规定 Compose 在线请求、计算归属及失败边界。
 
+- `cash-ledger/cash-ledger-browser` 由 Rust 在同一版本上计算收支列表、筛选、月度汇总和详情。
+
 ## Impact
 
 涉及 compose/shared、client-operations、business-domain、cashImportWorker 与 Rust HTTP 接口。服务端既有合同缺陷在 rust-server-migration 修复。切换前逐项核对主规格，按实际变动补齐对应业务 delta。显式演示环境不接触真实账本。
