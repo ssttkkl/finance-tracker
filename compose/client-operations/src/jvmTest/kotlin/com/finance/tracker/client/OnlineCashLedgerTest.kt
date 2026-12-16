@@ -16,6 +16,32 @@ class OnlineCashLedgerTest {
     )
 
     @Test
+    fun previewPagesRejectMismatchedRowsAndIncompleteWindows() = runBlocking {
+        val items = com.finance.tracker.business.contracts.OnlineItemsRequestDto("s","p",1,null,0,"confirmed")
+        val skipped = com.finance.tracker.business.contracts.OnlineProcessingRequestDto("s","p",1,null)
+        val prefix = """{"session_id":"s","plan_id":"p","start_index":0,"total_count":1,"next_cursor":null,"items":["""
+        val body = prefix + """{"preview_item_id":"i","row_ref":"r","file_ref":"f","confirmation_status":"confirmed",
+            "anticipated_state":"posted","statistics_eligible":true,"occurred_at":"2025-01-01T08:00:00Z",
+            "record_type":"expense","record_subtype":"ordinary","amount":"-28","currency":"CNY",
+            "counterparty":"商店","note":"咖啡","accounts":["零钱"],"issue_codes":[]}]}"""
+        suspend fun page(json:String) = CashLedgerCalls { ClientHttpResponse(200,json) }.onlinePlanItems("t","w",items)
+        assertEquals("-28",page(body).items.single().amount)
+        for (bad in listOf(body.replace("\"p\"", "\"q\""),body.replace("confirmed","pending"),
+            body.replace("count\":1","count\":2"),body.replace("posted","draft"),body.replace("index\":0","index\":1"))) {
+            assertEquals("protocol_error",assertFailsWith<ClientOperationFailure> {page(bad)}.code)
+        }
+        val tail = prefix.replace("index\":0", "index\":1") + "]}"
+        assertFailsWith<ClientOperationFailure> {
+            CashLedgerCalls { ClientHttpResponse(200,tail) }.onlinePlanItems("t","w",items.copy(cursor = "next", startIndex = null))
+        }
+        val detail = prefix + """{"row_ref":"r","file_ref":"f","planned_action":"skip","code":"conflict","message":"订单不一致"}]}"""
+        suspend fun processing(json:String) = CashLedgerCalls { ClientHttpResponse(200,json) }.onlinePlanProcessing("t","w",skipped)
+        assertEquals("skip",processing(detail).items.single().plannedAction)
+        assertFailsWith<ClientOperationFailure> { processing(detail.replace("skip","create_posted")) }
+        Unit
+    }
+
+    @Test
     fun onlinePlanMustAdvanceOnlyTheRequestedSession() = runBlocking {
         val input = com.finance.tracker.business.contracts.CreateOnlinePlanDto("session",3,"old",emptyList())
         val body = """{"session_id":"session","session_revision":4,"plan_id":"new","expires_at":"expiry",

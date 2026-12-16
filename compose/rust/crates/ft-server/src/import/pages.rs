@@ -1,0 +1,290 @@
+use super::{context::snapshot, files::request_body, Entry, Outcome, PlannedRow};
+use crate::{
+    workspace_access::{ReadWorkspace, WorkspaceAccess},
+    ApiResult, AppState,
+};
+use axum::{
+    extract::{Request, State},
+    Json,
+};
+use ft_contracts::cash_ledger::{
+    OnlineItemsPage, OnlineItemsRequest, OnlinePlanRow, OnlineProcessingPage,
+    OnlineProcessingRequest, OnlineSkippedRow,
+};
+use ft_core::{json::canonical_digest, FtError, FtResult, LedgerTime};
+use serde_json::json;
+use std::collections::BTreeMap;
+
+#[derive(serde::Serialize)]
+pub(super) struct Index {
+    names: BTreeMap<i64, String>,
+    all: Vec<usize>,
+    confirmed: Vec<usize>,
+    pending: Vec<usize>,
+    skipped: Vec<usize>,
+}
+impl Index {
+    pub(super) fn new(entry: &Entry, names: BTreeMap<i64, String>) -> FtResult<Self> {
+        let mut ordered = Vec::with_capacity(entry.plan.rows.len());
+        for (i, row) in entry.plan.rows.iter().enumerate() {
+            let time = LedgerTime::parse_stored_text(&row.occurred_at_utc)?;
+            ordered.push((time.micros(), row.index, i));
+        }
+        ordered.sort_unstable_by(|a, b| b.cmp(a));
+        let all: Vec<_> = ordered.into_iter().map(|(_, _, i)| i).collect();
+        let (pending, confirmed) = all
+            .iter()
+            .copied()
+            .partition(|i| entry.plan.rows[*i].assigned.draft);
+        let skipped = entry
+            .plan
+            .outcomes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, outcome)| skip_reason(*outcome).map(|_| i))
+            .collect();
+        Ok(Self {
+            names,
+            all,
+            confirmed,
+            pending,
+            skipped,
+        })
+    }
+
+    fn items(&self, filter: &str) -> FtResult<&[usize]> {
+        match filter {
+            "all" => Ok(&self.all),
+            "pending" => Ok(&self.pending),
+            "confirmed" => Ok(&self.confirmed),
+            _ => Err(invalid()),
+        }
+    }
+}
+
+fn skip_reason(outcome: Outcome) -> Option<(&'static str, &'static str, &'static str)> {
+    match outcome {
+        Outcome::Repeated => Some(("duplicate_in_batch", "same_batch", "本次导入中已有相同订单")),
+        Outcome::Existing => Some(("duplicate", "already_imported", "账本中已有这笔流水")),
+        Outcome::Conflict => Some((
+            "skip",
+            "batch_identity_conflict",
+            "同一订单在本次账单中的信息不一致",
+        )),
+        Outcome::ExistingConflict => Some((
+            "skip",
+            "existing_identity_conflict",
+            "订单信息与账本中已有的流水不一致",
+        )),
+        _ => None,
+    }
+}
+
+fn invalid() -> FtError {
+    FtError::bad_request("plan_page_invalid")
+}
+fn changed() -> FtError {
+    FtError::conflict("plan_changed")
+}
+
+pub(super) async fn load(
+    state: &AppState,
+    access: &WorkspaceAccess,
+    session: &str,
+    plan: &str,
+) -> FtResult<Entry> {
+    let current = snapshot(state, access, session).await?;
+    if current.id != plan || current.status != "reviewed" {
+        return Err(changed());
+    }
+    let entry = current
+        .entry
+        .filter(|e| e.online.is_some())
+        .ok_or_else(changed)?;
+    current.tx.commit().await?;
+    Ok(entry)
+}
+
+struct Window {
+    start: usize,
+    end: usize,
+    next: Option<String>,
+}
+fn window(
+    plan: &str,
+    filter: &str,
+    limit: i32,
+    offset: Option<i32>,
+    cursor: Option<&str>,
+    count: usize,
+) -> FtResult<Window> {
+    if !(1..=200).contains(&limit) || cursor.is_some() && offset.is_some() {
+        return Err(invalid());
+    }
+    let encode = |start: usize| {
+        format!(
+            "{}.{}",
+            start,
+            canonical_digest(&json!([plan, filter, start]))
+        )
+    };
+    let start = if let Some(raw) = cursor {
+        let next = raw
+            .split_once('.')
+            .and_then(|(n, _)| n.parse::<usize>().ok())
+            .filter(|n| *n < count && encode(*n) == raw)
+            .ok_or_else(|| FtError::bad_request("plan_cursor_invalid"))?;
+        next
+    } else {
+        usize::try_from(offset.unwrap_or(0))
+            .ok()
+            .filter(|n| *n <= count)
+            .ok_or_else(invalid)?
+    };
+    let end = (start + limit as usize).min(count);
+    Ok(Window {
+        start,
+        end,
+        next: (end < count).then(|| encode(end)),
+    })
+}
+
+fn refs(entry: &Entry, session: &str, index: usize) -> (String, String) {
+    let line = &entry.data.scan.lines[index];
+    let file = entry.data.files[line.file].handle(session);
+    (canonical_digest(&json!([file, line.row])), file)
+}
+
+fn row(
+    entry: &Entry,
+    index: &Index,
+    session: &str,
+    plan: &str,
+    planned: &PlannedRow,
+) -> FtResult<OnlinePlanRow> {
+    let (row_ref, file_ref) = refs(entry, session, planned.index);
+    let line = &entry.data.scan.lines[planned.index];
+    let (_, raw) = entry.row(line);
+    let assigned = &planned.assigned;
+    let mut accounts = Vec::new();
+    let mut issues = Vec::new();
+    if let Some(code) = line.issue {
+        issues.push(code.to_string());
+    }
+    for part in &assigned.parts {
+        if let Some(id) = part.account {
+            let name = index.names.get(&id).ok_or_else(changed)?;
+            if !accounts.contains(name) {
+                accounts.push(name.clone());
+            }
+        }
+    }
+    if assigned.parts.iter().any(|part| part.account.is_none()) {
+        issues.push("account_missing".into());
+    }
+    if assigned.parts.iter().any(|part| part.amount.is_none()) {
+        issues.push("allocation_amount_missing".into());
+    }
+    if assigned.draft && issues.is_empty() {
+        issues.push("allocation_amount_mismatch".into());
+    }
+    Ok(OnlinePlanRow {
+        preview_item_id: canonical_digest(&json!([plan, row_ref])),
+        row_ref,
+        file_ref,
+        confirmation_status: if assigned.draft {
+            "pending"
+        } else {
+            "confirmed"
+        }
+        .into(),
+        anticipated_state: assigned.state().into(),
+        statistics_eligible: !assigned.draft,
+        occurred_at: LedgerTime::parse_stored_text(&planned.occurred_at_utc)?.wire_text(),
+        record_type: raw.record_type.clone(),
+        record_subtype: raw.record_subtype.clone(),
+        amount: raw.amount.clone(),
+        currency: raw.currency.clone(),
+        counterparty: raw.counterparty.clone(),
+        note: raw.note.clone(),
+        accounts,
+        issue_codes: issues,
+    })
+}
+
+pub(crate) async fn online_plan_items(
+    State(state): State<AppState>,
+    ReadWorkspace(access): ReadWorkspace,
+    request: Request,
+) -> ApiResult<OnlineItemsPage> {
+    let input: OnlineItemsRequest = request_body(request).await?;
+    let entry = load(&state, &access, &input.session_id, &input.plan_id).await?;
+    let index = entry.online.as_ref().ok_or_else(changed)?;
+    let indices = index.items(&input.confirmation_status)?;
+    let range = window(
+        &input.plan_id,
+        &input.confirmation_status,
+        input.limit,
+        input.start_index,
+        input.cursor.as_deref(),
+        indices.len(),
+    )?;
+    let items = indices[range.start..range.end]
+        .iter()
+        .map(|&i| {
+            row(
+                &entry,
+                index,
+                &input.session_id,
+                &input.plan_id,
+                &entry.plan.rows[i],
+            )
+        })
+        .collect::<FtResult<Vec<_>>>()?;
+    Ok(Json(OnlineItemsPage {
+        session_id: input.session_id,
+        plan_id: input.plan_id,
+        start_index: range.start as i32,
+        total_count: indices.len() as i32,
+        next_cursor: range.next,
+        items,
+    }))
+}
+
+pub(crate) async fn online_plan_processing(
+    State(state): State<AppState>,
+    ReadWorkspace(access): ReadWorkspace,
+    request: Request,
+) -> ApiResult<OnlineProcessingPage> {
+    let input: OnlineProcessingRequest = request_body(request).await?;
+    let entry = load(&state, &access, &input.session_id, &input.plan_id).await?;
+    let indices = &entry.online.as_ref().ok_or_else(changed)?.skipped;
+    let range = window(
+        &input.plan_id,
+        "processing",
+        input.limit,
+        None,
+        input.cursor.as_deref(),
+        indices.len(),
+    )?;
+    let mut items = Vec::new();
+    for &i in &indices[range.start..range.end] {
+        let (row_ref, file_ref) = refs(&entry, &input.session_id, i);
+        let (action, code, message) = skip_reason(entry.plan.outcomes[i]).ok_or_else(changed)?;
+        items.push(OnlineSkippedRow {
+            row_ref,
+            file_ref,
+            planned_action: action.into(),
+            code: code.into(),
+            message: message.into(),
+        });
+    }
+    Ok(Json(OnlineProcessingPage {
+        session_id: input.session_id,
+        plan_id: input.plan_id,
+        start_index: range.start as i32,
+        total_count: indices.len() as i32,
+        next_cursor: range.next,
+        items,
+    }))
+}

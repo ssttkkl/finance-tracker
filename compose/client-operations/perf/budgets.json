@@ -1418,6 +1418,18 @@
   {
    "kind": "http",
    "method": "POST",
+   "path": "/api/v1/cash-import/plans/items",
+   "handler": "online_plan_items"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
+   "path": "/api/v1/cash-import/plans/processing",
+   "handler": "online_plan_processing"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
    "path": "/api/v1/cash-import/write-set",
    "handler": "write_set_submit"
   },
@@ -4324,6 +4336,16 @@
    },
    {
     "method": "POST",
+    "path": "/api/v1/cash-import/plans/items",
+    "handler": "online_plan_items"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/plans/processing",
+    "handler": "online_plan_processing"
+   },
+   {
+    "method": "POST",
     "path": "/api/v1/cash-import/write-set",
     "handler": "write_set_submit"
    },
@@ -4790,6 +4812,14 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-import/plans"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/plans/items"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/plans/processing"
    },
    {
     "method": "POST",

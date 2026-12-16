@@ -250,7 +250,7 @@ pub(crate) async fn upload_import_file(
     })?))
 }
 
-async fn request_body<T: serde::de::DeserializeOwned>(request: Request) -> FtResult<T> {
+pub(super) async fn request_body<T: serde::de::DeserializeOwned>(request: Request) -> FtResult<T> {
     scope(request.headers())?;
     let body = axum::body::to_bytes(request.into_body(), 16384)
         .await
@@ -618,7 +618,7 @@ async fn modify(
     let next = key.as_ref().map(|_| Entry {
         data: Arc::new(data),
         accounts: Vec::new(),
-        online: false,
+        online: None,
         plan: Arc::default(),
         expires_at: started + Duration::from_micros(ttl as u64),
         expires_micros: session.expires.micros(),

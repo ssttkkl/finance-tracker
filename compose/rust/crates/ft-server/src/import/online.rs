@@ -52,7 +52,11 @@ fn select(input: &CreateOnlinePlan, entry: &Entry) -> FtResult<Vec<Option<i64>>>
     Ok(ids)
 }
 
-pub(super) async fn check_accounts(tx: &mut WorkspaceTx, w: &str, entry: &Entry) -> FtResult<()> {
+pub(super) async fn check_accounts(
+    tx: &mut WorkspaceTx,
+    w: &str,
+    entry: &Entry,
+) -> FtResult<BTreeMap<i64, String>> {
     let mut required = BTreeMap::<i64, BTreeSet<&str>>::new();
     for line in &entry.data.scan.lines {
         let currency = entry.row(line).1.currency.as_str();
@@ -62,14 +66,15 @@ pub(super) async fn check_accounts(tx: &mut WorkspaceTx, w: &str, entry: &Entry)
             }
         }
     }
+    let mut names = BTreeMap::new();
     if required.is_empty() {
-        return Ok(());
+        return Ok(names);
     }
-    const SQL: &str = "SELECT CAST(id AS BIGINT),CAST(currencies AS TEXT) FROM accounts
+    const SQL: &str = "SELECT CAST(id AS BIGINT),CAST(currencies AS TEXT),name FROM accounts
         WHERE workspace_id=$1 AND active AND type IN ('cash','loan','lend')";
     macro_rules! load {
         ($db:expr) => {
-            sqlx::query_as::<_, (i64, Option<String>)>(SQL)
+            sqlx::query_as::<_, (i64, Option<String>, String)>(SQL)
                 .bind(w)
                 .fetch_all(&mut **$db)
                 .await
@@ -80,8 +85,9 @@ pub(super) async fn check_accounts(tx: &mut WorkspaceTx, w: &str, entry: &Entry)
         WorkspaceTx::Sqlite(db) => load!(db),
         WorkspaceTx::Postgres(db) => load!(db),
     };
-    for (id, raw) in accounts {
+    for (id, raw, name) in accounts {
         if let Some(codes) = required.remove(&id) {
+            names.insert(id, name);
             let available: BTreeSet<String> = serde_json::from_str(raw.as_deref().unwrap_or("[]"))
                 .map_err(|_| FtError::internal("storage_decode_failed"))?;
             if codes.iter().any(|code| !available.contains(*code)) {
@@ -92,7 +98,7 @@ pub(super) async fn check_accounts(tx: &mut WorkspaceTx, w: &str, entry: &Entry)
     if !required.is_empty() {
         return Err(FtError::new(422, "import_account_unavailable"));
     }
-    Ok(())
+    Ok(names)
 }
 
 pub(crate) async fn create_online_plan(
@@ -129,10 +135,12 @@ pub(crate) async fn create_online_plan(
         return Err(invalid().into());
     }
     entry.accounts = select(&input, &entry)?;
-    entry.online = true;
-    check_accounts(&mut tx, &access.workspace, &entry).await?;
+    let names = check_accounts(&mut tx, &access.workspace, &entry).await?;
     tx.commit().await?;
     entry.plan = build_plan(&state, &access.workspace, &entry).await?;
+    entry.online = Some(std::sync::Arc::new(super::pages::Index::new(
+        &entry, names,
+    )?));
     let draft_count = entry.plan.rows.iter().filter(|p| p.assigned.draft).count() as i32;
     let result = OnlinePlanRef {
         session_id: input.session_id,

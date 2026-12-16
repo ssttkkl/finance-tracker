@@ -5,6 +5,72 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class OnlineItemsRequestDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("plan_id") val planId: String,
+    val limit: Int,
+    val cursor: String?,
+    @SerialName("start_index") val startIndex: Int?,
+    @SerialName("confirmation_status") val confirmationStatus: String,
+)
+
+@Serializable
+data class OnlineProcessingRequestDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("plan_id") val planId: String,
+    val limit: Int,
+    val cursor: String?,
+)
+
+@Serializable
+data class OnlineItemsPageDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("plan_id") val planId: String,
+    @SerialName("start_index") val startIndex: Int,
+    @SerialName("total_count") val totalCount: Int,
+    @SerialName("next_cursor") val nextCursor: String?,
+    val items: List<OnlinePlanRowDto>,
+)
+
+@Serializable
+data class OnlineProcessingPageDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("plan_id") val planId: String,
+    @SerialName("start_index") val startIndex: Int,
+    @SerialName("total_count") val totalCount: Int,
+    @SerialName("next_cursor") val nextCursor: String?,
+    val items: List<OnlineSkippedRowDto>,
+)
+
+@Serializable
+data class OnlinePlanRowDto(
+    @SerialName("preview_item_id") val previewItemId: String,
+    @SerialName("row_ref") val rowRef: String,
+    @SerialName("file_ref") val fileRef: String,
+    @SerialName("confirmation_status") val confirmationStatus: String,
+    @SerialName("anticipated_state") val anticipatedState: String,
+    @SerialName("statistics_eligible") val statisticsEligible: Boolean,
+    @SerialName("occurred_at") val occurredAt: String,
+    @SerialName("record_type") val recordType: String,
+    @SerialName("record_subtype") val recordSubtype: String,
+    val amount: String,
+    val currency: String,
+    val counterparty: String,
+    val note: String,
+    val accounts: List<String>,
+    @SerialName("issue_codes") val issueCodes: List<String>,
+)
+
+@Serializable
+data class OnlineSkippedRowDto(
+    @SerialName("row_ref") val rowRef: String,
+    @SerialName("file_ref") val fileRef: String,
+    @SerialName("planned_action") val plannedAction: String,
+    val code: String,
+    val message: String,
+)
+
+@Serializable
 data class CreateOnlinePlanDto(
     @SerialName("session_id") val sessionId: String,
     @SerialName("expected_session_revision") val expectedSessionRevision: Long,

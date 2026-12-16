@@ -289,3 +289,9 @@ Compose 用 POST /api/v1/cash-import/cancel 提交 session_id，服务端在工�
 POST /api/v1/cash-import/plans 以当前身份、工作区、session_id、expected_session_revision、previous_plan_id 和 account_selections 生成新预览。Compose 使用会话返回的 source_account_ref，不能按顺序代替来源。支付方式不可识别的行不创建虚构来源组，保留 funding_unrecognized 并按草稿预览，即使金额为零也一样。缺少选择及显式空选择均保留未分配的组成项，相关行显示为草稿，不回退到建议。会话按来源返回 selection_recorded 以区分未做过选择与主动清空，改动其他文件后保留原选择。正常账户按当前工作区、启用状态、允许类型和来源币种重新判断，名称或修订本身变化不阻止有效选择。账户补币种通过独立操作完成，预览不修改账户。CLI 保持必须全部映射的契约，未选择账户的在线预览不能通过 CLI 确认。
 
 共享 Rust 的逐行处理和去重，同一事务检查账本版本和旧计划后发布新 ID，返回会话修订、新计划 ID、到期时间、预计正式数、草稿数和原始处理行数。文件修改或重新选择后只允许当前版本确认。此步建立计划和计数，后续分页、处理明细、选择调整、汇总和确认恢复均依附同一计划。正式页面不切换。
+
+### 在线预览与处理明细分页
+
+沿用 Compose 的两份列表。POST /api/v1/cash-import/plans/items 只返回预计保存的正式流水和草稿，按交易时间倒序，时间相同时按原始行序倒序。按 all、confirmed、pending 筛选，允许按起点或不透明游标加载。POST /api/v1/cash-import/plans/processing 按原始顺序列出已经导入、同批重复、单号冲突等未导入行。两者都只接受原会话和当前预览 ID，页大小 1 至 200，游标绑定预览、列表和筛选条件。
+
+processing_count 表示原始待处理总行数。处理明细的 total_count 只含重复和跳过项。预览固定当时的账户名称，读取不重新匹配或计算去重。不返回来源身份、账单原文和暂存键。账户和文件引用仅在当前会话下有效。沿用旧入口直到月度汇总、编辑、详情与确认恢复完成。

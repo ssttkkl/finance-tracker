@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) mod context;
 mod staging;
 pub(crate) mod online;
+pub(crate) mod pages;
 pub(crate) mod files;
 
 struct Prepared {
@@ -33,7 +34,7 @@ struct Entry {
     data: Arc<Prepared>,
     plan: Arc<Plan>,
     accounts: Vec<Option<i64>>,
-    online: bool,
+    online: Option<Arc<pages::Index>>,
     expires_at: Instant,
     expires_micros: i64,
 }
@@ -57,7 +58,7 @@ impl Entry {
     }
 
     fn check_preview(&self) -> FtResult<()> {
-        if self.online || self.accounts.is_empty() || self.accounts.len() != self.data.scan.groups.len() {
+        if self.online.is_some() || self.accounts.is_empty() || self.accounts.len() != self.data.scan.groups.len() {
             return Err(FtError::conflict("plan_changed"));
         }
         Ok(())
@@ -260,7 +261,7 @@ fn staged<'a>(state: &AppState, batch: &'a Value) -> FtResult<(&'a str, Entry)> 
         .as_str()
         .ok_or_else(|| FtError::conflict("import_batch_not_uploaded"))?;
     let entry = state.staging.get(key)?;
-    if entry.online { return Err(FtError::conflict("plan_changed")); }
+    if entry.online.is_some() { return Err(FtError::conflict("plan_changed")); }
     Ok((key, entry))
 }
 
@@ -742,7 +743,7 @@ async fn publish_plan(
     let account = entry.single();
     let frozen = staged_key(id);
     let mut tx = access.begin_write(state).await?;
-    if entry.online {
+    if entry.online.is_some() {
         online::check_accounts(&mut tx, workspace, &entry).await?;
     }
     const SQL: &str = "UPDATE cash_import_batches SET session_revision=session_revision+1, id=$1,

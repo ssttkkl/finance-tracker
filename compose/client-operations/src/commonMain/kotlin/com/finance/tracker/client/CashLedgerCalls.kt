@@ -13,11 +13,31 @@ import com.finance.tracker.business.contracts.CreateOnlinePlanDto
 import com.finance.tracker.business.contracts.ImportContextRequestDto
 import com.finance.tracker.business.contracts.OnlineCashSourcesDto
 import com.finance.tracker.business.contracts.OnlineImportContextDto
+import com.finance.tracker.business.contracts.OnlineItemsPageDto
+import com.finance.tracker.business.contracts.OnlineItemsRequestDto
 import com.finance.tracker.business.contracts.OnlineLedgerVersionDto
 import com.finance.tracker.business.contracts.OnlinePlanRefDto
+import com.finance.tracker.business.contracts.OnlineProcessingPageDto
+import com.finance.tracker.business.contracts.OnlineProcessingRequestDto
 import com.finance.tracker.business.contracts.RemoveImportFileDto
 
 class CashLedgerCalls(private val http: ClientHttp) {
+    suspend fun onlinePlanItems(token: String, workspaceId: String, body: OnlineItemsRequestDto): OnlineItemsPageDto {
+        val response = http.request(
+            ClientHttpRequest("POST", "/api/v1/cash-import/plans/items", token,
+                ClientHttpBody.Json(clientJson.encodeToString(OnlineItemsRequestDto.serializer(), body)), mapOf("x-ft-workspace-id" to workspaceId)),
+        )
+        return readOnlineItems(body, response)
+    }
+
+    suspend fun onlinePlanProcessing(token: String, workspaceId: String, body: OnlineProcessingRequestDto): OnlineProcessingPageDto {
+        val response = http.request(
+            ClientHttpRequest("POST", "/api/v1/cash-import/plans/processing", token,
+                ClientHttpBody.Json(clientJson.encodeToString(OnlineProcessingRequestDto.serializer(), body)), mapOf("x-ft-workspace-id" to workspaceId)),
+        )
+        return readOnlineProcessing(body, response)
+    }
+
     suspend fun createOnlinePlan(token: String, workspaceId: String, body: CreateOnlinePlanDto): OnlinePlanRefDto {
         val response = http.request(
             ClientHttpRequest("POST", "/api/v1/cash-import/plans", token,

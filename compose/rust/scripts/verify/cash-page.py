@@ -739,8 +739,29 @@ with tempfile.TemporaryDirectory() as temp:
     assert plan["session_id"] == online and plan["session_revision"] == 4 and plan["expires_at"] == base_context["expires_at"]
     assert plan["posted_count"] == 0 and plan["draft_count"] == 1 and plan["processing_count"] == 2
     assert [s["selected_account_id"] for s in online_context()["source_accounts"]] == [account,credit]
+    def online_page(preview, kind="items", status=200, scoped=True, **options):
+        data = dict(session_id=preview["session_id"], plan_id=preview["plan_id"], limit=1)
+        if kind == "items":
+            data["confirmation_status"] = "all"
+        return import_call("plans/"+kind,dict(data,**options),status,scoped)
+    preview_page = online_page(plan)
+    assert preview_page["total_count"] == 1 and preview_page["next_cursor"] is None
+    item = preview_page["items"][0]
+    assert item["anticipated_state"] == "draft" and item["issue_codes"] == ["allocation_amount_missing"]
+    assert item["accounts"] == ["零钱","花呗"] and item["amount"] == "-100" and not item["statistics_eligible"]
+    assert not any(field in json.dumps(preview_page) for field in ["online-1","staged_key","source_payload","example.invalid"])
+    assert not online_page(plan,confirmation_status="confirmed")["items"]
+    assert online_page(plan,confirmation_status="pending")["items"] == [item]
+    assert online_page(plan,"processing")["items"][0]["planned_action"] == "duplicate_in_batch"
+    online_page(plan,limit=201,status=400)
+    online_page(plan,start_index=2,status=400)
+    online_page(plan,confirmation_status="unknown",status=400)
+    online_page(plan,scoped=False,status=403)
+    online_page(plan,session_id="other",status=404)
     make_plan([],4,status=409)
     revised = make_plan([target(source1)],4,plan["plan_id"])
+    online_page(plan,status=409)
+    online_page(plan,"processing",status=409)
     assert revised["draft_count"] == 1 and revised["plan_id"] != plan["plan_id"]
     assert all(s["selected_account_id"] is None for s in online_context()["source_accounts"])
     import_call("batches/"+revised["plan_id"]+"/confirm", {},409)
@@ -773,13 +794,19 @@ with tempfile.TemporaryDirectory() as temp:
     collision = import_call("plans",dict(session_id=conflict,expected_session_revision=3,
         previous_plan_id=None,account_selections=[target(conflict_sources[0],account),target(conflict_sources[1],credit)]))
     assert (collision["posted_count"],collision["draft_count"],collision["processing_count"]) == (0,0,2)
+    assert online_page(collision)["total_count"] == 0
+    dropped = online_page(collision,"processing")
+    assert dropped["total_count"] == 2 and dropped["items"][0]["planned_action"] == "skip"
+    dropped2 = online_page(collision,"processing",cursor=dropped["next_cursor"])
+    assert dropped2["next_cursor"] is None and dropped2["items"][0]["row_ref"] != dropped["items"][0]["row_ref"]
+    online_page(collision,cursor=dropped["next_cursor"],status=400)
     unknown = """微信支付账单明细
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
 2023-06-12 08:00:00,商户消费,商户,咖啡,支出,0.00,,已支付,N01,M01,
 """
     for mixed in (False, True):
         session_unknown = import_call("batches", {})["batch_id"]
-        csv = unknown + ("2023-06-12 09:00:00,商户消费,商户,午餐,支出,28.00,零钱,已支付,N02,M02,\n" if mixed else "")
+        csv = unknown + ("2023-06-12 08:00:00,商户消费,商户,午餐,支出,28.00,零钱,已支付,N02,M02,\n" if mixed else "")
         import_call("batches/"+session_unknown+"/files?filename=unknown.csv",csv.encode())
         prepared_context = import_call("context",dict(session_id=session_unknown))
         assert prepared_context["can_preview"] and len(prepared_context["source_accounts"]) == int(mixed)
@@ -787,6 +814,26 @@ with tempfile.TemporaryDirectory() as temp:
         partial = import_call("plans",dict(session_id=session_unknown,expected_session_revision=2,
             previous_plan_id=None,account_selections=[target(s,account) for s in prepared_context["source_accounts"]]))
         assert (partial["posted_count"],partial["draft_count"],partial["processing_count"]) == (int(mixed),1,1+int(mixed))
+        draft_page = online_page(partial,confirmation_status="pending")
+        assert draft_page["items"][0]["issue_codes"] == ["funding_unrecognized"]
+        assert not online_page(partial,"processing")["items"]
+        if mixed:
+            first_page = online_page(partial)
+            assert first_page["total_count"] == 2 and first_page["items"][0]["note"] == "午餐"
+            cursor = first_page["next_cursor"]
+            assert cursor and first_page["items"][0]["accounts"] == ["零钱"]
+            assert online_page(partial,cursor=cursor) == online_page(partial,start_index=1)
+            online_page(partial,confirmation_status="pending",cursor=cursor,status=400)
+            online_page(partial,start_index=1,cursor=cursor,status=400)
+            online_page(partial,cursor=cursor+"x",status=400)
+            online_page(revised,cursor=cursor,status=400)
+    already = import_call("batches", {})["batch_id"]
+    import_call("batches/"+already+"/files?filename=online.csv",bill.read_bytes())
+    a,b = import_call("context",{"session_id":already})["source_accounts"]
+    known = import_call("plans",dict(session_id=already,expected_session_revision=2,
+            account_selections=[target(a,account),target(b,credit)]))
+    assert online_page(known)["items"] == []
+    assert online_page(known,"processing")["items"][0]["planned_action"] == "duplicate"
     suggested = import_call("context", request)
     if os.environ.get("FT_PAGE_FIXTURES"):
         (dest / "context.json").write_text(json.dumps(suggested))

@@ -1,5 +1,59 @@
 {
   "models": {
+    "OnlineItemsRequest": {
+      "session_id": "String",
+      "plan_id": "String",
+      "limit": "i32",
+      "cursor": "String?",
+      "start_index": "i32?",
+      "confirmation_status": "String"
+    },
+    "OnlineProcessingRequest": {
+      "session_id": "String",
+      "plan_id": "String",
+      "limit": "i32",
+      "cursor": "String?"
+    },
+    "OnlineItemsPage": {
+      "session_id": "String",
+      "plan_id": "String",
+      "start_index": "i32",
+      "total_count": "i32",
+      "next_cursor": "String?",
+      "items": "OnlinePlanRow[]"
+    },
+    "OnlineProcessingPage": {
+      "session_id": "String",
+      "plan_id": "String",
+      "start_index": "i32",
+      "total_count": "i32",
+      "next_cursor": "String?",
+      "items": "OnlineSkippedRow[]"
+    },
+    "OnlinePlanRow": {
+      "preview_item_id": "String",
+      "row_ref": "String",
+      "file_ref": "String",
+      "confirmation_status": "String",
+      "anticipated_state": "String",
+      "statistics_eligible": "bool",
+      "occurred_at": "String",
+      "record_type": "String",
+      "record_subtype": "String",
+      "amount": "String",
+      "currency": "String",
+      "counterparty": "String",
+      "note": "String",
+      "accounts": "String[]",
+      "issue_codes": "String[]"
+    },
+    "OnlineSkippedRow": {
+      "row_ref": "String",
+      "file_ref": "String",
+      "planned_action": "String",
+      "code": "String",
+      "message": "String"
+    },
     "CreateOnlinePlan": {
       "session_id": "String",
       "expected_session_revision": "i64",
@@ -534,6 +588,8 @@
     }
   },
   "inputs": [
+    "OnlineItemsRequest",
+    "OnlineProcessingRequest",
     "CreateOnlinePlan",
     "OnlineAccountSelection",
     "RemoveImportFile",
@@ -552,6 +608,18 @@
     "CashRecordRequest"
   ],
   "operations": {
+    "online_plan_items": [
+      "POST",
+      "/api/v1/cash-import/plans/items",
+      "OnlineItemsRequest",
+      "OnlineItemsPage"
+    ],
+    "online_plan_processing": [
+      "POST",
+      "/api/v1/cash-import/plans/processing",
+      "OnlineProcessingRequest",
+      "OnlineProcessingPage"
+    ],
     "create_online_plan": [
       "POST",
       "/api/v1/cash-import/plans",
