@@ -204,3 +204,9 @@ data class CatalogCategoriesDto(
     val revision: Long,
     val items: List<CatalogCategoryDto>,
 )
+
+@Serializable
+data class OnlineLedgerVersionDto(
+    @SerialName("ledger_seq") val ledgerSeq: Long,
+    @SerialName("rules_version") val rulesVersion: Int,
+)

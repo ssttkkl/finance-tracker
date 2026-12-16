@@ -27,6 +27,28 @@ class LedgerSessionRestorationTest {
     private val scope = LedgerCacheScope(origin, ledgerOfflinePrincipal(session.user.email), "workspace")
     private val headers = headersOf(HttpHeaders.ContentType, "application/json")
 
+    @Test fun onlineEntryDoesNotOpenOrRefreshLedger() = runTest {
+        val f = fixture(disconnected = false, online = true)
+        try {
+            assertEquals(session, f.operation.restore())
+            f.operation.refreshFacts(null)
+            assertEquals(1, f.requests)
+            assertTrue(f.modes.isEmpty())
+            f.operation.markOffline()
+            assertFalse(f.operation.offline.value)
+        } finally { f.operation.close(); f.api.close() }
+    }
+
+    @Test fun onlineEntryRejectsNetworkFailureWithoutReadingSavedSession() = runTest {
+        val f = fixture(disconnected = true, online = true)
+        try {
+            assertFailsWith<IOException> { f.operation.restore() }
+            assertEquals(1, f.requests)
+            assertTrue(f.modes.isEmpty())
+            assertFalse(f.operation.offline.value)
+        } finally { f.operation.close(); f.api.close() }
+    }
+
     @Test fun aVerifiedSessionWithNoAccessibleWorkspaceRemovesItsHistoricalCacheReferences() = runTest {
         val f = fixture(disconnected = false)
         val other = scope.copy(principal = ledgerOfflinePrincipal("other@example.test"))
@@ -372,13 +394,13 @@ class LedgerSessionRestorationTest {
         }
     }
 
-    private suspend fun fixture(disconnected: Boolean, published: Boolean = true): Fixture {
+    private suspend fun fixture(disconnected: Boolean, published: Boolean = true, online: Boolean = false): Fixture {
         val f = Fixture(disconnected)
         val old = f.directory.begin(origin)
         if (published) { f.directory.register(old, scope); f.directory.publish(old, scope) }
         f.ticket = f.directory.begin(origin)
         f.operation = LedgerSessionRestoration(f.api, ApiCredentialSnapshot("original-token", origin),
-            f.directory, f.ticket, createErasure = { selected, directory, ticket ->
+            f.directory, f.ticket, online = online, createErasure = { selected, directory, ticket ->
                 f.createdErasures += selected
                 LedgerCacheErasureOwner(acquire = { f.beforeEraseAcquire?.invoke(); Any() },
                     beforeErasure = ledgerCacheErasureCheck(selected, directory, ticket), erase = {

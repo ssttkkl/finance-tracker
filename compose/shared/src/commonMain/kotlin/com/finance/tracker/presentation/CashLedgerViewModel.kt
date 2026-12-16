@@ -69,7 +69,7 @@ class CashLedgerViewModel(
                             val current = mutableState.value
                             if (current.filters == filters && current.listRevision == revision) {
                                 val code = cause.safeErrorCode()
-                                val retain = code == CASH_LEDGER_WORKER_FAILED
+                                val retain = code == CASH_LEDGER_WORKER_FAILED || code == "network_unavailable"
                                 mutableState.value = current.copy(
                                     selectedIds = emptySet(),
                                     page = current.page.takeIf { retain },
@@ -83,6 +83,7 @@ class CashLedgerViewModel(
             ).flow
         }
         .cachedIn(viewModelScope)
+    private val retainWhileLoading = repository is CashCatalogRepository || cashLedgerUsesBackgroundQueries
     private var initialized = false
     fun initialize() {
         if (initialized) return
@@ -152,8 +153,8 @@ class CashLedgerViewModel(
         if (filters == current.filters) return
         mutableState.value = current.copy(
             filters = filters,
-            page = current.page.takeIf { cashLedgerUsesBackgroundQueries },
-            projectionVersion = if (cashLedgerUsesBackgroundQueries) current.projectionVersion else 0,
+            page = current.page.takeIf { retainWhileLoading },
+            projectionVersion = if (retainWhileLoading) current.projectionVersion else 0,
             listLoadErrorCode = null,
             selectedIds = emptySet(),
             listRevision = mutableState.value.listRevision + 1,
@@ -190,6 +191,15 @@ class CashLedgerViewModel(
 
     /** One cheap version check; reloads the listing only when the committed version changed. */
     internal suspend fun pollOnce() {
+        if (repository is CashCatalogRepository) {
+            val page = state.value.page ?: return
+            val current = repository.ledgerVersion()
+            if (current != null && state.value.page === page && current != page.projectionVersion) {
+                refreshListing(clearSelection = false)
+                loadReferences()
+            }
+            return
+        }
         val before = repository.ledgerVersion()
         repository.refreshCashLedger()
         val after = repository.ledgerVersion()
@@ -381,8 +391,8 @@ class CashLedgerViewModel(
     private fun refreshListing(clearSelection: Boolean) {
         val current = mutableState.value
         mutableState.value = current.copy(
-            page = current.page.takeIf { cashLedgerUsesBackgroundQueries },
-            projectionVersion = if (cashLedgerUsesBackgroundQueries) current.projectionVersion else 0,
+            page = current.page.takeIf { retainWhileLoading },
+            projectionVersion = if (retainWhileLoading) current.projectionVersion else 0,
             listLoadErrorCode = null,
             selectedIds = if (clearSelection) emptySet() else current.selectedIds,
             listRevision = current.listRevision + 1,

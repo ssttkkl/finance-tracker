@@ -1005,10 +1005,10 @@ internal fun DestinationScaffold(
     state: DestinationState,
     modifier: Modifier = Modifier,
 ) {
-    val managementOwner = remember(state.session.activeWorkspaceId) {
+    val sessionOwner = remember(SessionInstance(state.session)) {
         object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
     }
-    DisposableEffect(managementOwner) { onDispose { managementOwner.viewModelStore.clear() } }
+    DisposableEffect(sessionOwner) { onDispose { sessionOwner.viewModelStore.clear() } }
     val importAccountOwner = remember(state.cashImportRepository, state.importAccountRecovery) {
         object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
     }
@@ -1093,21 +1093,25 @@ internal fun DestinationScaffold(
             if (state.route.page != AppPage.CASH_IMPORT) SessionConnectionNotice(Modifier.padding(horizontal = 24.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) {
             when (primaryPageFor(state.route.page)) {
-                AppPage.CASH_LEDGER -> CashLedgerScreen(
-                    state.financeRepository,
-                    state.session,
-                    state.sizeClass,
-                    state.onNavigate,
-                    state.diagnosticLogger,
-                    state.cashLedgerReloadRevision,
-                    maintenanceRepository = state.cashMaintenanceRepository,
-                    creationRepository = state.cashCreationRepository,
-                    maintenanceRecovery = state.cashMaintenanceRecovery,
-                    accountRepository = state.cashImportRepository,
-                    accountRecovery = state.bookingAccountRecovery,
-                    importPendingFilters = state.importPendingFilters,
-                    onImportPendingFiltersApplied = state.onImportPendingFiltersApplied,
-                )
+                AppPage.CASH_LEDGER -> androidx.compose.runtime.key(sessionOwner) {
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides sessionOwner) {
+                        CashLedgerScreen(
+                            state.financeRepository,
+                            state.session,
+                            state.sizeClass,
+                            state.onNavigate,
+                            state.diagnosticLogger,
+                            state.cashLedgerReloadRevision,
+                            maintenanceRepository = state.cashMaintenanceRepository,
+                            creationRepository = state.cashCreationRepository,
+                            maintenanceRecovery = state.cashMaintenanceRecovery,
+                            accountRepository = state.cashImportRepository,
+                            accountRecovery = state.bookingAccountRecovery,
+                            importPendingFilters = state.importPendingFilters,
+                            onImportPendingFiltersApplied = state.onImportPendingFiltersApplied,
+                        )
+                    }
+                }
                 AppPage.LEDGER_ASSISTANT -> Unit
                 AppPage.CASH_IMPORT -> Unit
                 AppPage.CASH_CATEGORIES -> Unit
@@ -1123,8 +1127,8 @@ internal fun DestinationScaffold(
                     state.sizeClass,
                     state.diagnosticLogger,
                 )
-                AppPage.WORKSPACE_MANAGEMENT -> androidx.compose.runtime.key(state.session.activeWorkspaceId) {
-                  CompositionLocalProvider(LocalViewModelStoreOwner provides managementOwner) {
+                AppPage.WORKSPACE_MANAGEMENT -> androidx.compose.runtime.key(sessionOwner) {
+                  CompositionLocalProvider(LocalViewModelStoreOwner provides sessionOwner) {
                     WorkspaceManagementScreen(
                     repository = state.sessionRepository,
                     categoryRepository = state.financeRepository,

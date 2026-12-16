@@ -4,6 +4,7 @@ package com.finance.tracker.client
 import com.finance.tracker.business.contracts.CashCatalogDto
 import com.finance.tracker.business.contracts.CashPageDto
 import com.finance.tracker.business.contracts.CashPageRequestDto
+import com.finance.tracker.business.contracts.OnlineLedgerVersionDto
 
 class CashLedgerCalls(private val http: ClientHttp) {
     suspend fun cashPage(token: String, workspaceId: String, body: CashPageRequestDto): CashPageDto {
@@ -20,5 +21,13 @@ class CashLedgerCalls(private val http: ClientHttp) {
                 null, mapOf("x-ft-workspace-id" to workspaceId)),
         )
         return readOnlineCashCatalog(response)
+    }
+
+    suspend fun ledgerVersion(token: String, workspaceId: String): OnlineLedgerVersionDto {
+        val response = http.request(
+            ClientHttpRequest("GET", "/api/v1/ledger/version", token,
+                null, mapOf("x-ft-workspace-id" to workspaceId)),
+        )
+        return readClientResponse(OnlineLedgerVersionDto.serializer(), response)
     }
 }

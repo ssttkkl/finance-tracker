@@ -251,7 +251,7 @@ internal fun CashLedgerScreen(
 
     val connection = LocalSessionConnection.current
     val foreground = rememberPageVisible()
-    LaunchedEffect(foreground, connection.offline, connection.checking) {
+    LaunchedEffect(viewModel, foreground, connection.offline, connection.checking) {
         viewModel.setPolling(foreground && !connection.offline && !connection.checking)
     }
     DisposableEffect(viewModel) { onDispose { viewModel.setPolling(false) } }
@@ -262,8 +262,8 @@ internal fun CashLedgerScreen(
     val referencesError = state.referencesErrorCode?.let { ledgerErrorText(it) }
     val appendError = (pagedRows.loadState.append as? LoadState.Error)?.error?.let { ledgerErrorText(ledgerPagingErrorCode(it)) }
     val prependError = (pagedRows.loadState.prepend as? LoadState.Error)?.error?.let { ledgerErrorText(ledgerPagingErrorCode(it)) }
-    val backgroundReadFailed = state.listLoadErrorCode == CASH_LEDGER_WORKER_FAILED
-    val retainList = backgroundReadFailed && state.page != null && pagedRows.itemCount > 0
+    val retryableReadFailure = state.listLoadErrorCode == CASH_LEDGER_WORKER_FAILED || state.listLoadErrorCode == "network_unavailable"
+    val retainList = retryableReadFailure && state.page != null && pagedRows.itemCount > 0
     val refreshError = state.listLoadErrorCode?.let { ledgerErrorText(it) }
     val fullRefreshError = refreshError.takeUnless { retainList }
     val reviewError = state.actionReviewErrorCode?.let { ledgerErrorText(it) }
@@ -431,7 +431,7 @@ internal fun CashLedgerScreen(
                         StateMessage(fullRefreshError, isError = true) {
                             TextButton(
                                 onClick = {
-                                    if (backgroundReadFailed) pagedRows.retry() else viewModel.refresh()
+                                    if (retryableReadFailure) pagedRows.retry() else viewModel.refresh()
                                 },
                                 modifier = Modifier.testTag(SemanticIds.ledgerRetry),
                             ) {

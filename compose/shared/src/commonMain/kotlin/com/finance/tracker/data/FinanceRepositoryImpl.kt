@@ -17,6 +17,12 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
         }
     }
 
+    override suspend fun ledgerVersion(): Long = cash { it.onlineLedgerVersion() }
+
+    override suspend fun refreshCashLedgerForReview() {
+        ledgerVersion()
+    }
+
     override suspend fun fetchCashCatalog(): CashCatalog = cash { api ->
         val result = api.onlineCashCatalog()
         val categories = result.categories.items.map { item ->
@@ -50,9 +56,9 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
         page.toDomain()
     }
 
-    override suspend fun fetchCashAccounts(): List<Account> = cash { api -> api.fetchCashAccounts().map { it.toDomain() } }
+    override suspend fun fetchCashAccounts(): List<Account> = fetchCashCatalog().accounts
 
-    override suspend fun fetchLedgerOptions(): LedgerOptions = cash { api -> api.fetchLedgerOptions().toDomain() }
+    override suspend fun fetchLedgerOptions(): LedgerOptions = fetchCashCatalog().options
 
     override suspend fun classifyCashProjections(ids: List<String>, projectionVersion: Long, categoryId: String?): CashClassificationResult {
         val frozen = ids.toList()
@@ -75,7 +81,7 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
         }
     }
 
-    override suspend fun fetchCashCategories(): CashCategoryDirectory = cash { api -> api.fetchCashCategories().toDomain() }
+    override suspend fun fetchCashCategories(): CashCategoryDirectory = fetchCashCatalog().categories
 
     override suspend fun createCashCategory(name: String, parentId: String?, description: String, expectedRevision: Long): CashCategoryWriteResult = cash(write = true) { api ->
         api.createCashCategory(name, parentId, description, expectedRevision).toWriteResult()

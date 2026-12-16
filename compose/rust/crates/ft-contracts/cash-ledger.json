@@ -160,6 +160,10 @@
     "CatalogCategories": {
       "revision": "i64",
       "items": "CatalogCategory[]"
+    },
+    "OnlineLedgerVersion": {
+      "ledger_seq": "i64",
+      "rules_version": "i32"
     }
   },
   "kotlin_defaults": {
@@ -275,6 +279,12 @@
       "/api/v1/cash-ledger/catalog",
       null,
       "CashCatalog"
+    ],
+    "ledger_version": [
+      "GET",
+      "/api/v1/ledger/version",
+      null,
+      "OnlineLedgerVersion"
     ]
   }
 }

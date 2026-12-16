@@ -24,6 +24,8 @@ enum class AccessStatus {
 data class AccessUiState(
     val status: AccessStatus = AccessStatus.LOADING,
     val session: Session? = null,
+    // 同一用户重新登录时，新旧会话的可见字段可能完全相同。
+    val sessionRevision: Long = 0,
     val busy: Boolean = false,
     val errorCode: String? = null,
 )
@@ -38,6 +40,28 @@ class AccessViewModel(
     val state: StateFlow<AccessUiState> = mutableState.asStateFlow()
     private var initialized = false
     private var actionRevision = 0L
+
+    internal fun rejectAccess(rejection: SessionRejection) {
+        if (mutableState.value.session !== rejection.session) return
+        val request = ++actionRevision
+        if (rejection.authenticationRequired) {
+            mutableState.value = AccessUiState(status = AccessStatus.SIGNED_OUT, errorCode = "authentication_required")
+            return
+        }
+        mutableState.value = AccessUiState(status = AccessStatus.LOADING, busy = true)
+        viewModelScope.launch {
+            try {
+                val session = repository.session()
+                if (request == actionRevision) showWorkspaceSelection(session, "workspace_access_denied")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (cause: Throwable) {
+                if (request == actionRevision) mutableState.value = AccessUiState(
+                    status = AccessStatus.SIGNED_OUT, errorCode = cause.toDomainFailure().safeErrorCode(),
+                )
+            }
+        }
+    }
 
     fun initialize(requestedWorkspaceId: String? = null) {
         if (initialized) return
@@ -121,6 +145,7 @@ class AccessViewModel(
         mutableState.value = AccessUiState(
             status = if (session.activeWorkspaceId == null) AccessStatus.WORKSPACE else AccessStatus.AUTHENTICATED,
             session = session,
+            sessionRevision = actionRevision,
         )
     }
 
@@ -129,6 +154,7 @@ class AccessViewModel(
         mutableState.value = AccessUiState(
             status = AccessStatus.WORKSPACE,
             session = session,
+            sessionRevision = actionRevision,
             errorCode = errorCode,
         )
     }
@@ -153,6 +179,7 @@ class AccessViewModel(
         mutableState.value = AccessUiState(
             status = if (authenticated) AccessStatus.AUTHENTICATED else AccessStatus.WORKSPACE,
             session = selected,
+            sessionRevision = request,
             errorCode = errorCode,
         )
     }

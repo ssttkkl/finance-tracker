@@ -32,6 +32,18 @@ class FinanceApiClientTest {
         "monthly_summaries":[],"pending_item_count":0,"month_positions":[],"start_index":0,
         "items_before":0,"items_after":0,"total_count":0,"snapshot":"first"}"""
 
+    @Test fun onlineVersionIsAnExactIntegerAndUsesTheBoundWorkspace() = runTest {
+        val api = FinanceApiClient({ "https://test.invalid" }, MemoryTokenStore("token"), MockEngine { request ->
+            assertEquals("/api/v1/ledger/version", request.url.encodedPath)
+            assertEquals(listOf("w"), request.headers.getAll("X-FT-Workspace-ID"))
+            respondJson("""{"ledger_seq":9007199254740993,"rules_version":1}""")
+        })
+        try {
+            val finance = KtorFinanceRepository(api.boundTo(ApiCredentialSnapshot("token", "https://test.invalid"), "w"))
+            assertEquals(9007199254740993L, finance.ledgerVersion())
+        } finally { api.close() }
+    }
+
     @Test fun indexedReadsBindWorkspaceAndReuseOnlyThisPagingSourceSnapshot() = runTest {
         val requests = mutableListOf<CashPageRequestDto>()
         val engine = MockEngine { request ->

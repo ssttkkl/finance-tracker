@@ -15,6 +15,49 @@ import kotlin.test.*
 import io.ktor.client.engine.mock.respond
 
 class SessionCacheRepositoryTest {
+    @Test fun rejectedWorkspaceDetailsRetireTheSamePublicationAsLedgerReads() = runTest {
+        val f = Fixture()
+        val repository = f.repository {
+            object : SessionRepository by f.delegate {
+                override suspend fun workspaceDetails(): WorkspaceMembers =
+                    throw ApiFailure("workspace_access_denied", 403).toDomainFailure()
+            }
+        }
+        val session = repository.restoreSession()
+        val management = repository.forWorkspace("first", "first@example.test")
+        assertEquals(403, assertFailsWith<DomainFailure> { management.members() }.status)
+        assertFalse(repository.ledgerSessionReady.first())
+        assertSame(session, repository.rejection.first()?.session)
+    }
+
+    @Test fun onlineVersionRejectionInvalidatesOnlyTheLostSession() = runTest {
+        for ((status, code) in listOf(401 to "authentication_required", 403 to "workspace_access_denied",
+            409 to "workspace_not_selected", 403 to "workspace_role_insufficient")) {
+            val f = Fixture()
+            val repository = f.repository()
+            val session = repository.restoreSession()
+            val api = FinanceApiClient({ origin }, MemoryTokenStore("first-token"), io.ktor.client.engine.mock.MockEngine {
+                respond("""{"error":{"code":"$code"}}""", io.ktor.http.HttpStatusCode.fromValue(status),
+                    io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"))
+            })
+            try {
+                val finance = KtorFinanceRepository(api, repository.businessOperations(api))
+                assertEquals(status, assertFailsWith<DomainFailure> { finance.ledgerVersion() }.status)
+                val remains = code == "workspace_role_insufficient"
+                assertEquals(remains, repository.ledgerSessionReady.first())
+                if (remains) {
+                    assertNotNull(repository.localReader())
+                    assertNull(repository.rejection.first())
+                } else {
+                    assertNull(repository.localReader())
+                    val rejection = assertNotNull(repository.rejection.first())
+                    assertSame(session, rejection.session)
+                    assertEquals(status == 401, rejection.authenticationRequired)
+                }
+            } finally { api.close() }
+        }
+    }
+
     @Test fun queuedWorkspaceWritesCannotAdoptAReplacementSession() = runTest {
         val operations: List<suspend (SessionRepository) -> Any?> = listOf(
             { it.createWorkspace("Another") }, { it.acceptInvitation("invite") },

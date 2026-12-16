@@ -25,6 +25,12 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CashLedgerViewModelTest {
+    @Test fun failedNetworkRefreshDisablesActionsOnPreviousRows() = runTest {
+        val page = FakeCashLedgerRepository().fetchCashPage(CashFilters(), startIndex = 0)
+        val state = CashLedgerUiState(page = page, listLoadErrorCode = "network_unavailable")
+        assertTrue(state.displayingPreviousRows)
+    }
+
     @Test fun olderCatalogCannotReplaceNewDataOrReportLateErrors() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {

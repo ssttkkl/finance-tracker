@@ -1,9 +1,14 @@
 import { expect, test } from "@playwright/test";
 import { captureBrowserDiagnostics, clickStableComposeTarget, typeIntoComposeInput } from "./compose-fixtures";
 
-test("Compose 注册、刷新会话、退出和登录通过同源代理访问 Rust 服务", async ({ page, baseURL }) => {
+test("Compose 登录、创建工作区、恢复收支页与请求失败重试直接访问 Rust", async ({ page, baseURL }) => {
   if (!baseURL) throw new Error("Playwright baseURL is required for the live demo check");
   const diagnostics = captureBrowserDiagnostics(page);
+  const rawLedgerRequests: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/v1/ledger/snapshot" || path === "/api/v1/ledger/pages") rawLedgerRequests.push(path);
+  });
   const email = `compose-kmp-qa-${Date.now()}@example.com`;
   const password = `Compose-QA-${Date.now()}-Password`;
   await page.goto(new URL("/", baseURL).toString());
@@ -39,10 +44,33 @@ test("Compose 注册、刷新会话、退出和登录通过同源代理访问 Ru
   await clickStableComposeTarget(page, page.locator('[id="auth.submit"]').last());
   expect((await login).status()).toBe(200);
   await expect(page.locator('[id="workspace.screen"]').last()).toBeVisible();
+  const online = (name: string) => page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/v1/cash-ledger/" + name);
+  const directory = online("catalog");
+  const listing = online("page");
+  await clickStableComposeTarget(page, page.locator('[id="workspace.create"]:visible').last());
+  await expect(page.locator('[id="ledger.screen"]:visible').last()).toBeVisible({ timeout: 20_000 });
+  expect((await directory).status()).toBe(200);
+  expect((await listing).status()).toBe(200);
+  const restored = online("page");
+  await page.reload();
+  await expect(page.locator('[id="ledger.screen"]:visible').last()).toBeVisible({ timeout: 20_000 });
+  expect((await restored).status()).toBe(200);
   await diagnostics.settle();
+  expect(rawLedgerRequests).toEqual([]);
   expect(diagnostics.consoleErrors).toEqual([]);
   expect(diagnostics.failedRequests).toEqual([]);
   expect(diagnostics.staticHttpErrors).toEqual([]);
   expect(diagnostics.wasmContentTypes.length).toBeGreaterThan(0);
   expect(diagnostics.wasmContentTypes.every((value) => value.startsWith("application/wasm"))).toBe(true);
+
+  await page.route("**/api/v1/cash-ledger/page", route => route.abort("internetdisconnected"), { times: 1 });
+  await page.reload();
+  const retry = page.locator('[id="ledger.retry"]:visible').last();
+  await expect(retry).toBeVisible();
+  const retried = online("page");
+  await clickStableComposeTarget(page, retry);
+  expect((await retried).status()).toBe(200);
+  await expect(retry).toBeHidden();
+  expect(rawLedgerRequests).toEqual([]);
 });

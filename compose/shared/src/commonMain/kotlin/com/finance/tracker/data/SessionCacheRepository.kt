@@ -51,13 +51,18 @@ internal class SessionCacheRepository(
     private val restoreMutex = Mutex()
     private var generation = 0L
     private var identity: Identity? = null
+    private val rejected = MutableStateFlow<SessionRejection?>(null)
+    override val rejection = rejected.map { it }
     private val publishedLocal = MutableStateFlow<ActiveLocal?>(null)
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     override val offline = publishedLocal.flatMapLatest { it?.local?.offline ?: flowOf(false) }.distinctUntilChanged()
     override val ledgerSessionReady = publishedLocal.map { it != null }.distinctUntilChanged()
     private var local: ActiveLocal?
         get() = publishedLocal.value
-        set(value) { publishedLocal.value = value }
+        set(value) {
+            if (value != null) rejected.value = null
+            publishedLocal.value = value
+        }
     private class PendingRestoration(val token: String?) { var owner: LedgerSessionLocal? = null }
     private var restoring: PendingRestoration? = null
     private val pending = mutableMapOf<String, LedgerSessionSignOut>()
@@ -101,7 +106,7 @@ internal class SessionCacheRepository(
                 }
             }
             checkCurrent()
-            return withRejectionCleanup(original) { action(bound, refresh) }.also { checkCurrent() }
+            return withRejectionCleanup(original, workspaceRead = !write) { action(bound, refresh) }.also { checkCurrent() }
         }
     }
 
@@ -397,7 +402,7 @@ internal class SessionCacheRepository(
             else throw DomainFailure("workspace_conflict", 409, FailureCategory.RECOVERABLE)
         checkWorkspace(original, managementScope)
         mutex.withLock { requireCurrentPublication(original) }
-        return withRejectionCleanup(original) {
+        return withRejectionCleanup(original, workspaceRead = true) {
             bindSession(ApiCredentialSnapshot(original.local.token, origin, original.session.activeWorkspaceId)).workspaceDetails()
         }.also {
             currentCoroutineContext().ensureActive()
@@ -627,12 +632,29 @@ internal class SessionCacheRepository(
      * selected. Synthetic local 401s carry no token and delete nothing. Cleanup failures are
      * retained for the next rejection or sign-out and never replace the authentication failure.
      */
-    private suspend fun <T> withRejectionCleanup(original: ActiveLocal? = publishedLocal.value, operation: suspend () -> T): T = try {
+    private suspend fun <T> withRejectionCleanup(original: ActiveLocal? = publishedLocal.value, workspaceRead: Boolean = false, operation: suspend () -> T): T = try {
         operation()
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (failure: Throwable) {
         recordTransportFailure(original, failure)
+        val apiFailure = (failure as? ApiFailure) ?: (failure.cause as? ApiFailure)
+        val lostWorkspace = apiFailure != null && (
+            apiFailure.status == 403 && apiFailure.code == "workspace_access_denied" ||
+            apiFailure.status == 409 && apiFailure.code == "workspace_not_selected"
+        )
+        if (workspaceRead && original != null && lostWorkspace) {
+            val detached = mutex.withLock {
+                if (local !== original || generation != original.generation) return@withLock false
+                generation++
+                local = null
+                rejected.value = SessionRejection(original.session, authenticationRequired = false)
+                true
+            }
+            if (detached) withContext(NonCancellable) {
+                closeRetained(original.local)?.let { retainCleanupDiagnostic(failure, it) }
+            }
+        }
         rejectedToken(failure)?.let { token ->
             val resources = mutex.withLock {
                 if (pendingEvictions.none { it.token == token })
@@ -640,7 +662,10 @@ internal class SessionCacheRepository(
                 val published = local?.local?.takeIf { it.token == token }
                 val pending = restoring?.takeIf { it.token == token }
                 if (published != null || pending != null) generation++
-                if (published != null) local = null
+                if (published != null) {
+                    rejected.value = SessionRejection(checkNotNull(local).session, authenticationRequired = true)
+                    local = null
+                }
                 if (pending != null) restoring = null
                 listOfNotNull(published, pending?.owner).distinct()
             }

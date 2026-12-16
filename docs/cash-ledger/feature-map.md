@@ -4,9 +4,9 @@
 
 已有离线账本时，普通新增流水、修改备注或删除流水后，再打开默认 `ft cash list`，客户端可按 PostgreSQL 提供的目标版本替换变化行，并复用已验真的本地数据。首次读取、变更记录过期或涉及其他账本事实时，自动读取完整快照。成功刷新后的详情及离线查询均可读取完整账本。
 
-离线时保留缓存账本、详情和本地表单，保存、分类、删除及维护确认受连接资格限制，原角色不变；刷新保留在 FAB 菜单。连接说明与显式核验见[共享规则](../shared/feature-map.md)。
+收支页直接请求当前工作区的流水。刷新入口位于右下角菜单，发送失败时显示“网络异常”并提供重试。
 
-Compose Wasm 在后台从当前账本缓存生成流水列表、筛选和月度汇总，翻页复用同一版本。后台处理失败时保留当前已显示的流水，可通过现有按钮重试。当筛选或版本已变化，上一批流水仅供查看，当前查询成功后恢复选择和批量操作。
+同一工作区内重新筛选时，已有流水保留至新结果可用。期间不能选择流水或执行批量操作。切换工作区、退出或失去访问权限后清除原列表。
 
 [返回产品总览](../feature-map.md) · [跨端覆盖与待办](../feature-map.md#跨端覆盖与待办)
 
@@ -28,15 +28,15 @@ Compose Wasm 在后台从当前账本缓存生成流水列表、筛选和月度�
 
 共享规则覆盖来源核心判断、候选召回、稳定提案引用、关系硬约束、镜像／退款／转账配对及端侧完整导入计算，后端复用同一规则。退款商户文本由两端共同调用 [normalizeCashMerchant](../../compose/business-domain/src/commonMain/kotlin/com/finance/tracker/business/domain/LocalCashMerchant.kt)，保留原 Java word／ROOT 语义；原 Kotlin 侧的独立对照测试随 `compose/backend` 一并删除，现由 Rust `ft-import` 的单测覆盖同一批向量。全历史规范事实由已鉴权快照提供，三端 [浏览 owner](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/core/LocalCashLedgerOwner.kt)按固定登录范围持有加密缓存，统一筛选、游标、全局选项、显式时区日期和完整月份统计。关键词按普通文字包含及忽略大小写处理，不改变导入商户匹配。启动、写入及已提交收据恢复刷新原会话，保存失败保留材料；离线状态呈现与重新联网完整流程及整个离线导入验收仍待完成。
 
-生产[应用接线](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)已将在线／离线列表及完整详情统一为原会话的本地完整事实读取。原发表、关闭与刷新围栏覆盖列表、完整成员、原文、公共条目、问题／候选和来源证据；证据与全部记录在一次捕获中生成，按原绑定角色生成能力提示，实际写入仍由服务端鉴权。
+正式[应用入口](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)使用 Ktor 请求收支分页和目录。详情、来源、导入、记账恢复及助手仍依赖原账本快照，尚未打通 Rust 端到端流程。
 
 [分类](../../compose/rust/crates/ft-server/src/legacy_write.rs)、[删除](../../compose/rust/crates/ft-server/src/cash.rs)及[维护提交](../../compose/rust/crates/ft-server/src/legacy_write.rs)的实际 HTTP 路径已使用稳定规范条目及账本版本。分类不改来源值，删除按完整组清理引用／逻辑删除并退休条目；维护保留完整成员拆分、公共值、余额和永久收据的原事务边界。过期基线或工作区漂移拒绝，不换算旧物化版本。
 
-用户刷新先同步版本与完整事实，再重载原筛选；保存后和筛选／分页只读缓存。明确断网时保留原已可读事实，已知写入后未同步的事实继续封闭；关闭或换代取消旧结果，缺少事实返回可重试错误，不请求旧投影读取。实现与受影响验证见[应用切换任务](../../openspec/changes/offline-first-ledger-import/tasks.md#应用账本与规范维护整体切换7273)。旧读取和暂存导入 HTTP 方法已退役，物化表及内部旧编排仍待清理，离线状态呈现与重新联网完整流程仍待完成，不代表整个离线导入已验收。
+刷新和筛选重新请求当前页，前台按已显示页的账本版本检查变更。翻页遇到版本变化时重新加载列表。
 
 ## F-03 收支账本
 
-[服务端收支查询](../../compose/rust/crates/ft-server/src/cash_page/mod.rs) 从一次读取返回当前页、全范围统计、筛选选项和月份位置。[收支目录](../../compose/rust/crates/ft-server/src/cash_page/catalog.rs) 返回含停用账户的收支账户列表、按树序排列的分类及交易和关联选项。Web、Android 和 iOS 的页面仍沿用本地查询。Rust 单条配对建议支持采纳和拒绝，决定后重新读取账本。独立手工记录不参与外部配对。联合决定、账户和分类变更后的重新读取仍须验证。
+[服务端收支查询](../../compose/rust/crates/ft-server/src/cash_page/mod.rs) 从一次读取返回当前页、全范围统计、筛选选项和月份位置。[收支目录](../../compose/rust/crates/ft-server/src/cash_page/catalog.rs) 返回含停用账户的收支账户列表、按树序排列的分类及交易和关联选项。Web、Android 和 iOS 共用同一份在线读取合同。Rust 单条配对建议支持采纳和拒绝，决定后重新读取账本。独立手工记录不参与外部配对。联合决定、账户和分类变更后的重新读取仍须验证。
 
 **入口：** `/w/<workspaceId>/`，当前工作区默认账本。
 

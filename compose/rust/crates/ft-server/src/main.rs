@@ -1281,7 +1281,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/investment-funding-relations/{relation_id}/decision", post(decide_funding_relation))
         .route("/api/v1/portfolio/summary", get(portfolio_summary))
         .route("/api/v1/ledger-assistant/inference", get(assistant_policy).post(assistant_inference))
-        .route("/api/v1/ledger/version", get(ledger_version))
         .route("/api/v1/ledger/pages", get(ledger_pages))
         .route("/api/v1/accounts", get(legacy_accounts))
         .route("/api/v1/cash-records", get(legacy_cash_records))

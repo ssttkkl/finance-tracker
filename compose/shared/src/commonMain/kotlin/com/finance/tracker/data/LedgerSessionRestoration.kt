@@ -25,6 +25,7 @@ internal class LedgerSessionRestoration(
     private val credentials: ApiCredentialSnapshot,
     private val directory: LedgerSessionDirectory,
     private val ticket: LedgerSessionTicket,
+    private val online: Boolean = false,
     private val createErasure: (LedgerCacheScope, LedgerSessionDirectory, LedgerSessionTicket) -> LedgerCacheErasure =
         ::createPlatformLedgerCacheErasure,
     private val openCache: suspend (LedgerCacheScope, Boolean, LedgerSessionRegistration) -> LedgerStorage = ::createPlatformLedgerFactCache,
@@ -37,10 +38,12 @@ internal class LedgerSessionRestoration(
     }
     private val offlineState = MutableStateFlow(false)
     override val offline = offlineState.asStateFlow()
-    override fun markOffline() { offlineState.value = true }
+    override fun markOffline() { if (!online) offlineState.value = true }
     override val token: String? get() = credentials.token
     private val phase = MutableStateFlow<Phase>(Phase.Initial)
     private val resourceMutex = Mutex()
+    private val legacyMutex = Mutex()
+    private var pendingLegacy: Pair<LedgerCacheScope, SessionDto>? = null
     private class Bound(val scope: LedgerCacheScope, val owner: LedgerSessionCacheOwner)
     private var owned: Bound? = null // Only under resourceMutex; failed close retains the exact owner.
     private val cleanup = MutableStateFlow<LedgerSessionCacheCleanup?>(null) // Publishes ownership to immediate close fencing.
@@ -53,7 +56,8 @@ internal class LedgerSessionRestoration(
         if (credentials.token == null) throw ApiFailure("authentication_required", 401)
         requireCurrent()
         var recoveredOffline = false
-        val session = api.restoreSessionWithOfflineFallback(credentials) {
+        val session = if (online) api.session(credentials, preserveHttpRejectionOnBodyFailure = true)
+        else api.restoreSessionWithOfflineFallback(credentials) {
             requireCurrent()
             val scope = directory.current(ticket) ?: return@restoreSessionWithOfflineFallback null
             owner(scope).readOfflineSession()?.also { recoveredOffline = true }
@@ -72,7 +76,8 @@ internal class LedgerSessionRestoration(
             val activeScope = verifiedScopes.singleOrNull { it.workspaceId == workspaceId }
             clearInaccessible(session)
             if (activeScope != null) {
-                owner(activeScope).refresh(session)
+                if (online) pendingLegacy = activeScope to session
+                else owner(activeScope).refresh(session)
             }
         }
         requireCurrent()
@@ -85,6 +90,7 @@ internal class LedgerSessionRestoration(
         requireOpen()
         if (phase.value != Phase.Ready) return
         requireCurrent()
+        if (online && legacyMutex.withLock { pendingLegacy != null }) return
         val resource = resourceMutex.withLock { requireOpen(); owned } ?: return
         resource.owner.refreshFacts(committedLedgerSeq)
         requireCurrent()
@@ -121,6 +127,12 @@ internal class LedgerSessionRestoration(
         requireOpen()
         if (phase.value != Phase.Ready) return null
         requireCurrent()
+        if (online) legacyMutex.withLock {
+            pendingLegacy?.let { (scope, session) ->
+                owner(scope).refresh(session)
+                pendingLegacy = null
+            }
+        }
         val resource = resourceMutex.withLock { requireOpen(); owned }
         val result = resource?.owner?.let { read(it) }
         requireCurrent()

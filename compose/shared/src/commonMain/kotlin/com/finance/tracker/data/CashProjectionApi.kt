@@ -9,6 +9,10 @@ import kotlinx.coroutines.CancellationException
 internal suspend fun FinanceApiClient.onlineCashPage(request: CashPageRequestDto): CashPageDto =
     onlineRead { token, workspace -> cashPage(token, workspace, request) }
 
+internal suspend fun FinanceApiClient.onlineLedgerVersion(): Long =
+    onlineRead { token, workspace -> ledgerVersion(token, workspace).ledgerSeq }
+        .takeIf { it >= 0 } ?: throw ApiFailure("protocol_error", 200)
+
 internal suspend fun FinanceApiClient.onlineCashCatalog(): CashCatalogDto =
     onlineRead { token, workspace -> cashCatalog(token, workspace) }
 

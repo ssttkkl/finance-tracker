@@ -23,6 +23,28 @@ import kotlin.test.assertSame
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class AccessViewModelTest {
+    @Test fun expiredAndRevokedSessionsLoseTheirDestinationWithoutAffectingNewLogins() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val repo = FakeSessionRepository()
+            val model = AccessViewModel(repo)
+            val old = repo.restoreSession()
+            val current = old.copy()
+            model.replaceSession(old)
+            model.replaceSession(current)
+            model.rejectAccess(SessionRejection(old, true))
+            assertSame(current, model.state.value.session)
+            model.rejectAccess(SessionRejection(current, false))
+            assertNull(model.state.value.session)
+            runCurrent()
+            assertEquals(AccessStatus.WORKSPACE, model.state.value.status)
+            assertEquals(1, repo.sessionCalls)
+            model.rejectAccess(SessionRejection(old, true))
+            assertNull(model.state.value.session)
+            assertEquals(AccessStatus.SIGNED_OUT, model.state.value.status)
+        } finally { Dispatchers.resetMain() }
+    }
+
     @Test fun reconnectIsSingleFlightAndKeepsTheOriginalSessionUntilVerified() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()

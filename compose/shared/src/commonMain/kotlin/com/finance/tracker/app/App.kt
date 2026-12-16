@@ -146,7 +146,7 @@ private class FinanceTrackerViewModelStoreOwner : ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
 }
 
-private class SessionInstance(private val session: Session) {
+internal class SessionInstance(private val session: Session) {
     override fun equals(other: Any?): Boolean = other is SessionInstance && session === other.session
     override fun hashCode(): Int = 0
 }
@@ -172,24 +172,16 @@ private fun FinanceTrackerAppContent(
             initializer { AccessViewModel(graph.sessionRepository, diagnostics = graph.diagnosticLogger) }
         },
     )
+    LaunchedEffect(graph.sessionRepository, accessViewModel) {
+        graph.sessionRepository.rejection.collect { it?.let(accessViewModel::rejectAccess) }
+    }
     val accessState by accessViewModel.state.collectAsStateWithLifecycle()
-    val offline by graph.sessionRepository.offline.collectAsStateWithLifecycle(initialValue = false)
     val ledgerSessionReady by graph.sessionRepository.ledgerSessionReady.collectAsStateWithLifecycle(initialValue = false)
     val accessPhase = accessState.status
     val session = accessState.session
     val accessBusy = accessState.busy
     val accessError = accessState.errorCode?.let { accessErrorText(it) }
     val foreground = rememberPageVisible()
-    val manualRetry = accessState.errorCode != null && accessState.errorCode != "network_unavailable"
-    LaunchedEffect(offline, foreground, manualRetry, session?.activeWorkspaceId) {
-        if (!offline || !foreground || manualRetry) return@LaunchedEffect
-        var wait = 2_000L
-        while (true) {
-            delay(wait)
-            accessViewModel.retrySession(session?.activeWorkspaceId)
-            wait = (wait * 2).coerceAtMost(10_000L)
-        }
-    }
     var invitationSignInRequested by remember(apiClient, demoMode) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     DisposableEffect(apiClient) {
@@ -419,10 +411,10 @@ private fun FinanceTrackerAppContent(
 
     FinanceTheme {
         CompositionLocalProvider(LocalSessionConnection provides SessionConnection(
-            offline = offline, checking = accessBusy,
+            offline = false, checking = accessBusy,
             ready = session?.activeWorkspaceId == null || ledgerSessionReady,
-            error = accessError.takeIf { accessState.errorCode != "network_unavailable" },
-            manualRetry = manualRetry,
+            error = accessError,
+            manualRetry = accessError != null,
             reconnect = { accessViewModel.retrySession(session?.activeWorkspaceId) },
         )) {
         BoxWithConstraints(
@@ -519,7 +511,11 @@ private fun FinanceTrackerAppContent(
                             ) { open(currentSession) }
                         }
                     }
-                    LaunchedEffect(assistant) { assistant?.load() }
+                    LaunchedEffect(assistant, currentRoute.page) {
+                        if (currentRoute.page == AppPage.LEDGER_ASSISTANT && assistant != null && !assistant.ready) {
+                            assistant.load()
+                        }
+                    }
 
                     val assistantReady = assistant?.ready == true
                     LaunchedEffect(assistant, assistantReady, foreground) {

@@ -23,7 +23,6 @@ import com.finance.tracker.data.DemoCashCreationRepository
 import com.finance.tracker.data.KtorFinanceRepository
 import com.finance.tracker.data.KtorSessionRepository
 import com.finance.tracker.data.LedgerSessionRestoration
-import com.finance.tracker.data.LocalFirstFinanceRepository
 import com.finance.tracker.data.LocalCashMaintenanceRepository
 import com.finance.tracker.data.captureCredentials
 import com.finance.tracker.data.clearTokenIfCurrent
@@ -61,7 +60,7 @@ fun createFinanceTrackerGraph(apiOrigin: String, tokenStore: TokenStore): Financ
         apiOrigin = apiOrigin,
         captureCredentials = { apiClient.captureCredentials() },
         clearRejectedToken = { apiClient.clearTokenIfCurrent(it) },
-        createRestoration = { owner, ticket, credentials -> LedgerSessionRestoration(apiClient, credentials, owner, ticket) },
+        createRestoration = { owner, ticket, credentials -> LedgerSessionRestoration(apiClient, credentials, owner, ticket, online = true) },
         authenticate = { email, password, registering, owner, ticket ->
             if (registering) apiClient.registerWithCredentials(email, password, owner, ticket)
             else apiClient.loginWithCredentials(email, password, owner, ticket)
@@ -72,11 +71,7 @@ fun createFinanceTrackerGraph(apiOrigin: String, tokenStore: TokenStore): Financ
     return FinanceTrackerGraph(
         apiClient = apiClient,
         sessionRepository = sessionRepository,
-        financeRepository = LocalFirstFinanceRepository(
-            KtorFinanceRepository(apiClient, cashOperations),
-            { sessionRepository.localReader() },
-            refreshBrowsing = sessionRepository::refreshBrowsingFacts,
-        ),
+        financeRepository = KtorFinanceRepository(apiClient, cashOperations),
         cashMaintenanceRepository = LocalCashMaintenanceRepository(KtorCashMaintenanceRepository(apiClient, cashOperations), sessionRepository::localReader),
         cashCreationRepository = KtorCashCreationRepository(apiClient, cashOperations, sessionRepository::captureCashCreationJournal),
         cashImportRepository = LocalCashImportLifecycleRepository(sessionRepository::captureImports,

@@ -406,7 +406,7 @@
     <string name="copy_e0329985a9">No transactions to review.</string>
     <string name="copy_e0361480e3">Note</string>
     <string name="copy_e0617c59d4">Workspace settings</string>
-    <string name="copy_e0a1c9fd69">Connection failed. Check your network and try again.</string>
+    <string name="copy_e0a1c9fd69">Network error</string>
     <string name="copy_e17cb4ec33">Confirm changes</string>
     <string name="copy_e20007e4ea">Euro</string>
     <string name="copy_e2d53a6d3a">Retry</string>

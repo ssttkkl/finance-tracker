@@ -30,5 +30,5 @@ data class CashLedgerUiState(
 
     internal val displayingPreviousRows: Boolean
         get() = page != null && (displayedListRevision != listRevision ||
-            listLoadErrorCode == com.finance.tracker.core.CASH_LEDGER_WORKER_FAILED)
+            listLoadErrorCode == com.finance.tracker.core.CASH_LEDGER_WORKER_FAILED || listLoadErrorCode == "network_unavailable")
 }
