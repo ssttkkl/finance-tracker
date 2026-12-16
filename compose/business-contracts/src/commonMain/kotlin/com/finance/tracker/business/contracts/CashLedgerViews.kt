@@ -5,6 +5,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class ClosedImportDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("session_revision") val sessionRevision: Long,
+    val state: String,
+)
+
+@Serializable
 data class RemoveImportFileDto(
     @SerialName("session_id") val sessionId: String,
     @SerialName("expected_session_revision") val expectedSessionRevision: Long,

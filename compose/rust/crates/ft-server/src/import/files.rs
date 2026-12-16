@@ -8,7 +8,9 @@ use axum::{
     extract::{FromRequest, Multipart, Request, State},
     Json,
 };
-use ft_contracts::cash_ledger::{OnlineImportContext, RemoveImportFile};
+use ft_contracts::cash_ledger::{
+    ClosedImport, ImportContextRequest, OnlineImportContext, RemoveImportFile,
+};
 use ft_core::{FtError, FtResult, LedgerTime};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -247,16 +249,71 @@ pub(crate) async fn upload_import_file(
     })?))
 }
 
+async fn request_body<T: serde::de::DeserializeOwned>(request: Request) -> FtResult<T> {
+    scope(request.headers())?;
+    let body = axum::body::to_bytes(request.into_body(), 16384)
+        .await
+        .map_err(|_| too_large())?;
+    serde_json::from_slice(&body).map_err(|_| invalid())
+}
+
+pub(crate) async fn cancel_import(
+    State(state): State<AppState>,
+    access: WorkspaceAccess,
+    request: Request,
+) -> ApiResult<ClosedImport> {
+    let input: ImportContextRequest = request_body(request).await?;
+    let mut tx = access.begin_write(&state).await?;
+    let session = lock_uncommitted(&mut tx, &access, &input.session_id, true).await?;
+    let mut revision = session.revision;
+    if session.status != "expired" {
+        const SQL: &str = "UPDATE cash_import_batches SET status='expired',session_revision=session_revision+1,
+            staged_key=NULL,source_type=NULL,row_count=0,preview_account_id=NULL,preview_ledger_seq=NULL
+            WHERE session_id=$1 AND workspace_id=$2 AND user_id=$3 AND session_revision=$4 AND status!='committed'";
+        macro_rules! close {
+            ($db:expr) => {
+                sqlx::query(SQL)
+                    .bind(&session.session)
+                    .bind(&access.workspace)
+                    .bind(&access.user_id)
+                    .bind(revision)
+                    .execute(&mut **$db)
+                    .await
+                    .map_err(storage)?
+                    .rows_affected()
+            };
+        }
+        let changed = match &mut tx {
+            WorkspaceTx::Sqlite(db) => close!(db),
+            WorkspaceTx::Postgres(db) => close!(db),
+        };
+        if changed != 1 {
+            return Err(FtError::conflict("session_changed").into());
+        }
+        revision += 1;
+    }
+    tx.commit().await?;
+    if let Some(key) = session.key {
+        state
+            .staging
+            .inner
+            .lock()
+            .expect("staging mutex")
+            .remove(&key);
+    }
+    Ok(Json(ClosedImport {
+        session_id: session.session,
+        session_revision: revision,
+        state: "closed".to_string(),
+    }))
+}
+
 pub(crate) async fn remove_import_file(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     request: Request,
 ) -> ApiResult<OnlineImportContext> {
-    scope(request.headers())?;
-    let body = axum::body::to_bytes(request.into_body(), 16384)
-        .await
-        .map_err(|_| too_large())?;
-    let input: RemoveImportFile = serde_json::from_slice(&body).map_err(|_| invalid())?;
+    let input: RemoveImportFile = request_body(request).await?;
     let (_, view) = modify(
         &state,
         &access,
@@ -305,6 +362,19 @@ async fn lock(
     id: &str,
     by_session: bool,
 ) -> FtResult<Session> {
+    let session = lock_uncommitted(tx, access, id, by_session).await?;
+    if session.status == "expired" || session.expires <= LedgerTime::now() {
+        return Err(expired());
+    }
+    Ok(session)
+}
+
+async fn lock_uncommitted(
+    tx: &mut WorkspaceTx,
+    access: &WorkspaceAccess,
+    id: &str,
+    by_session: bool,
+) -> FtResult<Session> {
     macro_rules! select {
         ($lock:literal) => {
             if by_session {
@@ -340,9 +410,6 @@ async fn lock(
         }
     })?;
     let expires = LedgerTime::parse_stored_text(&expires)?;
-    if status == "expired" || expires <= LedgerTime::now() {
-        return Err(expired());
-    }
     if status == "committed" {
         return Err(FtError::conflict("import_batch_already_committed"));
     }

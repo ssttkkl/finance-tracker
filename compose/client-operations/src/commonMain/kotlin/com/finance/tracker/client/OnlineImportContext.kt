@@ -1,6 +1,14 @@
 package com.finance.tracker.client
 
+import com.finance.tracker.business.contracts.ClosedImportDto
 import com.finance.tracker.business.contracts.OnlineImportContextDto
+
+internal fun readClosedImport(sessionId: String, response: ClientHttpResponse): ClosedImportDto {
+    val closed = readClientResponse(ClosedImportDto.serializer(), response)
+    if (sessionId.isBlank() || closed.sessionId != sessionId || closed.sessionRevision < 2 || closed.state != "closed")
+        throw ClientOperationFailure("protocol_error")
+    return closed
+}
 
 internal fun readOnlineImportContext(sessionId: String, response: ClientHttpResponse): OnlineImportContextDto {
     return validateOnlineImportContext(sessionId, readClientResponse(OnlineImportContextDto.serializer(), response))

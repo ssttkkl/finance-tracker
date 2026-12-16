@@ -1382,6 +1382,12 @@
   {
    "kind": "http",
    "method": "POST",
+   "path": "/api/v1/cash-import/cancel",
+   "handler": "cancel_import"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
    "path": "/api/v1/cash-import/context",
    "handler": "import_context"
   },
@@ -4282,6 +4288,11 @@
    },
    {
     "method": "POST",
+    "path": "/api/v1/cash-import/cancel",
+    "handler": "cancel_import"
+   },
+   {
+    "method": "POST",
     "path": "/api/v1/cash-import/context",
     "handler": "import_context"
    },
@@ -4748,6 +4759,10 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-import/batches/{batch_id}/preview"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/cancel"
    },
    {
     "method": "POST",

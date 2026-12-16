@@ -904,7 +904,7 @@ pub async fn confirm(
     };
     let (status, expires, key, baseline) = batch.ok_or_else(|| FtError::conflict("plan_changed"))?;
     let expires = LedgerTime::parse_stored_text(&expires)?;
-    if expires <= LedgerTime::now() {
+    if status == "expired" || expires <= LedgerTime::now() {
         return Err(FtError::new(410, "import_batch_expired"));
     }
     if status == "committed" {

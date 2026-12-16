@@ -8,6 +8,7 @@ import com.finance.tracker.business.contracts.CashMembersRequestDto
 import com.finance.tracker.business.contracts.CashPageDto
 import com.finance.tracker.business.contracts.CashPageRequestDto
 import com.finance.tracker.business.contracts.CashRecordRequestDto
+import com.finance.tracker.business.contracts.ClosedImportDto
 import com.finance.tracker.business.contracts.ImportContextRequestDto
 import com.finance.tracker.business.contracts.OnlineCashSourcesDto
 import com.finance.tracker.business.contracts.OnlineImportContextDto
@@ -15,6 +16,14 @@ import com.finance.tracker.business.contracts.OnlineLedgerVersionDto
 import com.finance.tracker.business.contracts.RemoveImportFileDto
 
 class CashLedgerCalls(private val http: ClientHttp) {
+    suspend fun cancelImport(token: String, workspaceId: String, body: ImportContextRequestDto): ClosedImportDto {
+        val response = http.request(
+            ClientHttpRequest("POST", "/api/v1/cash-import/cancel", token,
+                ClientHttpBody.Json(clientJson.encodeToString(ImportContextRequestDto.serializer(), body)), mapOf("x-ft-workspace-id" to workspaceId)),
+        )
+        return readClosedImport(body.sessionId, response)
+    }
+
     suspend fun removeImportFile(token: String, workspaceId: String, body: RemoveImportFileDto): OnlineImportContextDto {
         val response = http.request(
             ClientHttpRequest("POST", "/api/v1/cash-import/files/remove", token,

@@ -1,5 +1,10 @@
 {
   "models": {
+    "ClosedImport": {
+      "session_id": "String",
+      "session_revision": "i64",
+      "state": "String"
+    },
     "RemoveImportFile": {
       "session_id": "String",
       "expected_session_revision": "i64",
@@ -524,6 +529,12 @@
     "CashRecordRequest"
   ],
   "operations": {
+    "cancel_import": [
+      "POST",
+      "/api/v1/cash-import/cancel",
+      "ImportContextRequest",
+      "ClosedImport"
+    ],
     "remove_import_file": [
       "POST",
       "/api/v1/cash-import/files/remove",

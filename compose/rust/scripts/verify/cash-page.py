@@ -527,6 +527,8 @@ with tempfile.TemporaryDirectory() as temp:
         headers = {"Authorization":"Bearer "+token}
         if scoped:
             headers["x-ft-workspace-id"] = workspace
+        if path.endswith("/confirm"):
+            headers["idempotency-key"] = "cancel-" + path.split("/")[1]
         if isinstance(body, bytes):
             headers["Content-Type"] = "multipart/form-data; boundary=ftBoundary" if multipart else "application/octet-stream"
         else:
@@ -536,7 +538,7 @@ with tempfile.TemporaryDirectory() as temp:
         res = conn.getresponse()
         data = res.read()
         conn.close()
-        assert res.status == status, (path, res.status, data[:140])
+        assert res.status in (status if isinstance(status, tuple) else (status,)), (path, res.status, data[:140])
         if path == "context":
             assert not any(word in data for word in [b"staged_key", b"example.invalid", b"mixed01", b"private.csv"])
         return json.loads(data)
@@ -638,10 +640,59 @@ with tempfile.TemporaryDirectory() as temp:
     sql("UPDATE workspace_memberships SET role='viewer'")
     add_file("again", status=403)
     remove_file(full["files"][0]["file_ref"], full["session_revision"],403)
+    close = {"session_id": editable}
+    import_call("cancel", close, 403)
     sql("UPDATE workspace_memberships SET role='admin'")
     assert current_files() == full
+    own_state, owner_token = os.environ["FT_CLI_STATE"], token
+    os.environ["FT_CLI_STATE"] = temp + "/other-state.json"
+    cli("auth", "register", "--email", "editor@example.invalid", "--password", "password-123456")
+    token = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())["token"]
+    editor = sql("SELECT id FROM users WHERE email='editor@example.invalid'")
+    sql(f"INSERT INTO workspace_memberships (workspace_id,user_id,role,created_at) VALUES ('{workspace}','{editor}','editor',CURRENT_TIMESTAMP)")
+    sql(f"UPDATE user_sessions SET active_workspace_id='{workspace}' WHERE user_id='{editor}'")
+    import_call("cancel", close, 404)
+    import_call("context", close, 404)
+    blank = dict(session_id=import_call("batches", {})["batch_id"])
+    assert import_call("cancel", blank) == import_call("cancel", blank) == dict(**blank, state="closed", session_revision=2)
+    os.environ["FT_CLI_STATE"], token = own_state, owner_token
+    assert current_files() == full
+    import_call("cancel", close, 403, False)
+    import_call("cancel", {**close, "expected_session_revision":1}, 400)
+    import_call("cancel", {"session_id":"other"}, 404)
+    seq = sql("SELECT ledger_seq FROM workspaces")
+    closed = import_call("cancel", close)
+    assert closed == dict(session_id=editable, session_revision=full["session_revision"]+1, state="closed")
+    assert import_call("cancel", close) == closed
+    import_call("context", close, 410)
+    add_file("after", status=410)
+    assert sql("SELECT count(*) FROM cash_import_batches WHERE staged_key IS NULL AND status='expired' AND row_count=0 AND session_id='"+editable+"'") == "1"
+    assert sql("SELECT ledger_seq FROM workspaces") == seq
     prepared = cli("import", "prepare", str(bill))
     cli("import", "run", "--preparation-id", prepared["preparation_id"], "--map", f"s1={account}", "--map", f"s2={credit}")
+    committed = sql("SELECT session_id FROM cash_import_batches WHERE status='committed' ORDER BY created_at DESC LIMIT 1")
+    sql("UPDATE cash_import_batches SET expires_at='2000-01-01T00:00:00' WHERE session_id='"+committed+"'")
+    assert import_call("cancel", {"session_id":committed}, 409)["error"]["code"] == "import_batch_already_committed"
+    disposable = import_call("batches", {})["batch_id"]
+    upload = import_call("batches/"+disposable+"/files?filename=test.csv", bill.read_bytes())
+    plan = import_call("batches/"+upload["batch_id"]+"/preview", {})["batch_id"]
+    assert import_call("cancel", {"session_id":disposable})["state"] == "closed"
+    import_call("batches/"+plan+"/confirm", {}, 410)
+    contender = import_call("batches", {})["batch_id"]
+    uploaded = import_call("batches/"+contender+"/files?filename=test.csv", bill.read_bytes().replace(b"mixed01",b"race03"))
+    race_plan = import_call("batches/"+uploaded["batch_id"]+"/preview", {})["batch_id"]
+    before = int(sql("SELECT ledger_seq FROM workspaces"))
+    with ThreadPoolExecutor(2) as executor:
+        cancel = executor.submit(import_call, "cancel", {"session_id":contender}, (200,409))
+        confirm = executor.submit(import_call, "batches/"+race_plan+"/confirm", {}, (200,410))
+    if "error" in cancel.result():
+        assert cancel.result()["error"]["code"] == "import_batch_already_committed"
+        assert "error" not in confirm.result()
+        assert int(sql("SELECT ledger_seq FROM workspaces")) == before + 1
+    else:
+        assert cancel.result()["state"] == "closed"
+        assert confirm.result()["error"]["code"] == "import_batch_expired"
+        assert int(sql("SELECT ledger_seq FROM workspaces")) == before
     suggested = import_call("context", request)
     if os.environ.get("FT_PAGE_FIXTURES"):
         (dest / "context.json").write_text(json.dumps(suggested))
@@ -662,7 +713,8 @@ with tempfile.TemporaryDirectory() as temp:
     import_call("context", request, 410)
     sql("UPDATE cash_import_batches SET expires_at='2000-01-01T00:00:00' WHERE session_id='"+session+"'")
     import_call("context", request, 410)
-    draft_id = sql("SELECT id FROM cash_transactions WHERE state='draft'")
+    assert import_call("cancel", request)["state"] == "closed"
+    draft_id = sql("SELECT id FROM cash_transactions WHERE state='draft' ORDER BY id LIMIT 1")
     sql("UPDATE workspace_memberships SET role='editor'")
     draft = record(draft_id)
     assert draft["state"] == "draft" and draft["confirmation_status"] == "pending"

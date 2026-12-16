@@ -85,6 +85,7 @@ pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("POST", "/api/v1/cash-import/batches/{batch_id}/confirm"),
     ("POST", "/api/v1/cash-import/batches/{batch_id}/files"),
     ("POST", "/api/v1/cash-import/batches/{batch_id}/preview"),
+    ("POST", "/api/v1/cash-import/cancel"),
     ("POST", "/api/v1/cash-import/context"),
     ("POST", "/api/v1/cash-import/files"),
     ("POST", "/api/v1/cash-import/files/remove"),

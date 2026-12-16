@@ -269,3 +269,7 @@ POST /api/v1/cash-import/context 以 session_id 和显式工作区读取当前�
 Compose 沿用现有逐文件上传。POST /api/v1/cash-import/files 在 multipart 正文携带 metadata 和一份 file，元数据限定会话、期望修订、客户端文件引用、扩展名、可选替换目标和密码，不使用真实路径或密码查询参数。启用已有 Axum 的 multipart 支持，限制请求体、字段及文件大小。POST /api/v1/cash-import/files/remove 只接收会话、当前修订和文件引用。返回最新准备信息。沿用并发追加合同，追加允许不领先的修订，同引用同摘要幂等，内容不同拒绝。替换、移除严格匹配修订，最后一份移除后会话保持可编辑。旧批次不可确认。CLI 不改命令或输出。
 
 文件解析后重新验证会话及权限，SQLite 写事务及 PostgreSQL 行锁内合并最新文件。按会话原过期时间发布，提交前不移除旧暂存；失败不更改修订、文件或预览。只有未变来源可以沿用上一次选择。文件引用不依赖顺序。密码错误与单文件失败的呈现、取消、暂存容量与生产存储另行验证，正式页面未切换。
+
+### 取消在线导入
+
+Compose 用 POST /api/v1/cash-import/cancel 提交 session_id，服务端在工作区写事务内读取本人会话的最新修订并有条件关闭。复用 expired 表示已结束，清空文件和预览索引，修订加一。事务提交后释放暂存。同一会话再次取消返回相同的 session_id、session_revision 和 state=closed，已过期的会话也允许清理。已提交的会话即使已到暂存期限也必须返回 import_batch_already_committed，由客户端恢复收据。关闭不改账本，不代为删除账户。沿用主规格的取消流程，无 CLI 变更。

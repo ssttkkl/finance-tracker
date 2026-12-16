@@ -16,6 +16,22 @@ class OnlineCashLedgerTest {
     )
 
     @Test
+    fun cancelImportVerifiesClosedSession() = runBlocking {
+        val body = """{"session_id":"original","session_revision":4,"state":"closed"}"""
+        suspend fun cancel(json: String) = CashLedgerCalls { request ->
+            assertEquals("/api/v1/cash-import/cancel", request.path)
+            assertEquals("POST", request.method)
+            assertEquals("w", request.headers["x-ft-workspace-id"])
+            assertEquals("""{"session_id":"original"}""", (request.body as ClientHttpBody.Json).text)
+            ClientHttpResponse(200, json)
+        }.cancelImport("token", "w", com.finance.tracker.business.contracts.ImportContextRequestDto("original"))
+        assertEquals(4L, cancel(body).sessionRevision)
+        for (bad in listOf(body.replace("original", "other"), body.replace("4", "0"), body.replace("closed", "open"))) {
+            assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> { cancel(bad) }.code)
+        }
+    }
+
+    @Test
     fun importContextRejectsAnotherSessionAndBrokenAccountReferences() = runBlocking {
         val body = """{"session_id":"session","session_revision":2,"expires_at":"2026-12-17T01:00:00Z","state":"open",
             "files":[{"file_ref":"a","client_file_ref":"local","source_type":"alipay","recognized_row_count":1}],
