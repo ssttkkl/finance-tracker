@@ -1034,11 +1034,15 @@ async fn legacy_transfer(
 
 async fn legacy_transfer_commands(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     let key = idempotency_key(&headers)?;
+    if headers.contains_key("x-ft-account-ids") || body.get("from_account").is_some() {
+        return Ok(Json(cash::transfer(&state, &access, &headers, &key, body).await?));
+    }
+    let WorkspaceAccess { workspace, user_id: actor, .. } = access;
     let command = body
         .get("commands")
         .and_then(Value::as_array)

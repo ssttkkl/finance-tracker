@@ -540,7 +540,7 @@ with tempfile.TemporaryDirectory() as temp:
     record(transaction, 404)
 
     # 与 Compose 单笔记账保持相同的账户头、请求和永久收据。
-    def manual(data, key="mobile", status=200, selected=None, lookup=False):
+    def manual(data, key="mobile", status=200, selected=None, lookup=False, transfer=False):
         headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
                    "x-ft-workspace-id": workspace, "Idempotency-Key": key,
                    "X-FT-Account-IDs": str(mobile_account if selected is None else selected)}
@@ -548,7 +548,8 @@ with tempfile.TemporaryDirectory() as temp:
         if lookup:
             conn.request("GET", "/api/v1/cash-mutations/receipts/by-key?key=" + key, headers=headers)
         else:
-            conn.request("POST", "/api/v1/cash-records/commands", json.dumps(data), headers)
+            path = "cashflow/transfer" if transfer else "cash-records"
+            conn.request("POST", "/api/v1/" + path + "/commands", json.dumps(data), headers)
         response = conn.getresponse()
         payload = response.read()
         conn.close()
@@ -626,3 +627,66 @@ COMMIT;
     sql("UPDATE workspace_memberships SET role='viewer'")
     manual(data, key="denied", status=403)
     assert page(start_index=0)["projection_version"] == initial + 2
+
+    sql("UPDATE workspace_memberships SET role='admin'")
+    savings = write("accounts", {"name":"储蓄", "currencies":["CNY", "USD"]})["id"]
+    def move(key, data, to=savings, status=200):
+        return manual(data, key, status, f"{mobile_account},{to}", transfer=True)
+
+    transfer = dict(from_account="工资卡", to_account="储蓄", from_currency="CNY", to_currency="CNY",
+                    amount="12.345678901234567891", date="2026-11-18", time="11:12:13", note="备用")
+    before = page(start_index=0, limit=10, filters={"hide_zero_amount": "false"})
+    for index, patch in enumerate([dict(amount="0"), dict(amount="-2"), dict(to_amount="1"),
+                                    dict(to_currency="USD"), dict(to_currency="USD", to_amount="0"),
+                                    dict(date="0000-01-01"), dict(time="24:00:00")]):
+        move(f"wrong-{index}", {**transfer, **patch}, status=400)
+    move("same", dict(transfer, to_account="工资卡"), mobile_account, 400)
+    move("mobile", transfer, status=409)
+    declined = move("wrong-to", dict(transfer, to_account="前名"))
+    assert declined["status"] == "failed" and declined == manual(None, "wrong-to", lookup=True)
+    def transfer_counts():
+        return [sql(f"SELECT count(*) FROM {table}") for table in
+                ["cash_transactions", "cash_entries", "cash_entry_members", "cash_transaction_components",
+                 "transaction_relations", "cash_mutation_receipts"]]
+    prior = transfer_counts()
+    sql("""CREATE FUNCTION abort_transfer() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'transfer failed'; END; $$;
+           CREATE TRIGGER abort_transfer BEFORE INSERT ON transaction_relations
+           FOR EACH ROW EXECUTE FUNCTION abort_transfer();""" if pg else
+        """CREATE TRIGGER abort_transfer BEFORE INSERT ON transaction_relations
+           BEGIN SELECT RAISE(ABORT,'transfer failed'); END;""")
+    try:
+        move("transfer", transfer, status=503)
+        assert transfer_counts() == prior
+        manual(None, "transfer", lookup=True, status=404)
+    finally:
+        sql("DROP TRIGGER abort_transfer ON transaction_relations; DROP FUNCTION abort_transfer();" if pg
+            else "DROP TRIGGER abort_transfer;")
+    assert page(start_index=0)["projection_version"] == before["projection_version"]
+    with ThreadPoolExecutor(4) as pool:
+        saved = list(pool.map(lambda _: move("transfer", transfer), range(4)))
+    assert all(r == saved[0] for r in saved)
+    assert saved[0]["operation_kind"] == "cash_create_transfer"
+    assert saved[0] == manual(None, "transfer", lookup=True)
+    assert int(saved[0]["ledger_seq"]) == before["projection_version"] + 1
+    move("transfer", dict(transfer, amount="5"), status=409)
+    exchange = dict(transfer, to_account="工资卡", to_currency="USD", amount="700", to_amount="100")
+    move("exchange", exchange, mobile_account)
+    after = page(start_index=0, limit=10, filters={"hide_zero_amount": "false"})
+    assert after["total_count"] == before["total_count"] + 2
+    assert after["monthly_summaries"][0]["currencies"] == before["monthly_summaries"][0]["currencies"]
+    assert [int(n)-int(old) for n, old in zip(transfer_counts(), prior)] == [4, 2, 4, 4, 2, 2]
+    rows = [r for r in after["items"] if r["composition"] == ["transfer_pair"]]
+    assert len(rows) == 2
+    for row in rows:
+        assert row["economic_type"] == "internal_transfer"
+        pair = row["transfer"]
+        if pair["to_currency"] == "USD":
+            assert pair["from_amount"] == "-700" and pair["to_amount"] == "100"
+            assert pair["from_account"]["id"] == pair["to_account"]["id"]
+        else:
+            assert pair["from_amount"] == "-" + transfer["amount"] and pair["to_amount"] == transfer["amount"]
+        assert len(members(row["projection_id"])["members"]) == 2
+        current = record(row["transaction_id"])
+        assert current["record_origin"] == "manual_transfer" and current["entry"]["supports_transfer_edit"]
+        assert current["entry"]["fields"]["note"] == "备用"

@@ -1,5 +1,16 @@
 {
   "models": {
+    "ManualTransferCommand": {
+      "from_account": "String",
+      "to_account": "String",
+      "amount": "String",
+      "from_currency": "String",
+      "to_currency": "String",
+      "date": "String",
+      "time": "String",
+      "to_amount": "String?",
+      "note": "String?"
+    },
     "ManualCashCommand": {
       "account_name": "String",
       "amount": "String",
@@ -307,6 +318,7 @@
     }
   },
   "kotlin_defaults": {
+    "ManualTransferCommand": {"to_amount": "null", "note": "null"},
     "ManualCashCommand": {
       "record_subtype": "null",
       "counterparty": "null",
@@ -435,6 +447,7 @@
     }
   },
   "inputs": [
+    "ManualTransferCommand",
     "ManualCashCommand",
     "CashPageRequest",
     "CashFilters",

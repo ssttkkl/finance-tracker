@@ -85,6 +85,8 @@ Use the run configurations provided by the run widget in your IDE's toolbar. You
 
 普通记账用 `POST /api/v1/cash-records/commands`。工作区、账户和操作分别由 `x-ft-workspace-id`、`X-FT-Account-IDs` 和 `Idempotency-Key` 指定。账户需已启用并支持所选币种，建账户时可用 `currencies` 指定币种列表。响应中断后，按原键查询 `GET /api/v1/cash-mutations/receipts/by-key?key=...`。收据的 `status` 为 `failed` 时没有入账，账户恢复后仍需重新发起保存。
 
+内部转账使用 `POST /api/v1/cashflow/transfer/commands`，账户头按转出、转入顺序列出两个 ID，以逗号分隔。同币种只填转出金额，换汇同时填写两端金额。列表将双端合成一笔，净额为零。查看时关闭“隐藏 0 元流水”。
+
 ### Running tests
 
 Use the run button in your IDE's editor gutter, or run tests using Gradle tasks:

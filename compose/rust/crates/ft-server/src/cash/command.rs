@@ -6,6 +6,9 @@ use ft_contracts::cash_ledger::{CashCreationOutcome, CashCreationReceipt, Manual
 use ft_core::{cash::Amount, json::canonical_digest, FtError, FtResult, LedgerTime};
 use serde_json::{json, Value};
 
+mod transfer;
+pub use transfer::transfer;
+
 fn invalid(code: &'static str) -> FtError {
     FtError::bad_request(code).with_details(json!({"commit_state":"not_committed"}))
 }
@@ -17,16 +20,7 @@ pub async fn command(
     key: &str,
     body: Value,
 ) -> FtResult<Value> {
-    if !headers.contains_key("x-ft-workspace-id") {
-        return Err(FtError::forbidden("workspace_access_denied"));
-    }
-    let mut ids = headers.get_all("x-ft-account-ids").iter();
-    let id = ids
-        .next()
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<i64>().ok())
-        .filter(|id| *id > 0 && ids.next().is_none())
-        .ok_or_else(|| invalid("invalid_account"))?;
+    let [id] = accounts(headers)?;
     let digest = canonical_digest(&json!({"account_id":id,"body":body}));
     let manual = [
         "category_id",
@@ -44,7 +38,15 @@ pub async fn command(
     let w = &access.workspace;
     let user = &access.user_id;
     let mut tx = access.begin_write(state).await?;
-    if let Some(saved) = replay(&mut tx, w, user, key, Replay::Creation(&digest)).await? {
+    if let Some(saved) = replay(
+        &mut tx,
+        w,
+        user,
+        key,
+        Replay::Creation("cash_create_manual", &digest),
+    )
+    .await?
+    {
         return Ok(saved);
     }
     let row = Row::validate(&input)?;
@@ -57,79 +59,159 @@ pub async fn command(
     let now = LedgerTime::now()
         .utc()
         .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-    macro_rules! save {
-        ($db:expr, $insert:literal, $component:literal, $entry:literal, $member:literal) => {{
-            let db = &mut **$db;
-            let transaction: i64 = sqlx::query_scalar($insert)
-                .bind(w)
-                .bind(id)
-                .bind(&row.occurred)
-                .bind(&row.amount)
-                .bind(&input.currency)
-                .bind(row.party)
-                .bind(row.note)
-                .bind(&now)
-                .bind(&input.record_type)
-                .bind(row.party_account)
-                .bind(&row.attrs)
-                .bind(&input.category_id)
-                .fetch_one(&mut *db)
-                .await
-                .map_err(storage)?;
-            sqlx::query($component)
-                .bind(w)
-                .bind(transaction)
-                .bind(id)
-                .bind(&row.amount)
-                .bind(&input.currency)
-                .execute(&mut *db)
-                .await
-                .map_err(storage)?;
-            let entry = uuid::Uuid::new_v4().to_string();
-            sqlx::query($entry)
-                .bind(&entry)
-                .bind(w)
-                .bind(transaction)
-                .bind(&input.category_id)
-                .bind(row.note)
-                .bind(row.party)
-                .bind(row.party_account)
-                .bind(&row.attrs)
-                .bind(&manual)
-                .execute(&mut *db)
-                .await
-                .map_err(storage)?;
-            sqlx::query($member)
-                .bind(w)
-                .bind(transaction)
-                .bind(&entry)
-                .bind(&row.standalone)
-                .bind(&manual)
-                .execute(&mut *db)
-                .await
-                .map_err(storage)?;
-            transaction
-        }};
-    }
     let transaction = if valid {
-        Some(match &mut tx {
-        WorkspaceTx::Sqlite(db)=>save!(db,
-            "INSERT INTO cash_transactions (workspace_id, account_id, occurred_at, amount, currency, counterparty, note, created_at, deleted_by, delete_reason, record_type, counterparty_account, record_subtype, counterparty_account_attrs, category_id, cash_granularity, state, row_revision, record_origin) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'','',$9,$10,'not_applicable',$11,$12,'atomic','posted',1,'manual') RETURNING id",
-            "INSERT INTO cash_transaction_components (workspace_id,cash_transaction_id,account_id,amount,currency,ordinal,label,source_key,metadata_json) VALUES ($1,$2,$3,$4,$5,0,'','','{}')",
-            "INSERT INTO cash_entries (id,workspace_id,root_transaction_id,revision,category_id,note,counterparty,counterparty_account,counterparty_account_attrs,manual_fields,split_inherit,identity_transaction_id) VALUES ($1,$2,$3,1,$4,$5,$6,$7,$8,$9,1,$3)",
-            "INSERT INTO cash_entry_members (workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields) VALUES ($1,$2,$3,$4,$5)"),
-        WorkspaceTx::Postgres(db)=>save!(db,
-            "INSERT INTO cash_transactions (workspace_id, account_id, occurred_at, amount, currency, counterparty, note, created_at, deleted_by, delete_reason, record_type, counterparty_account, record_subtype, counterparty_account_attrs, category_id, cash_granularity, state, row_revision, record_origin) VALUES ($1,$2,$3::timestamptz,$4::numeric,$5,$6,$7,$8::timestamptz,'','',$9,$10,'not_applicable',$11::json,$12,'atomic','posted',1,'manual') RETURNING id::bigint",
-            "INSERT INTO cash_transaction_components (workspace_id,cash_transaction_id,account_id,amount,currency,ordinal,label,source_key,metadata_json) VALUES ($1,$2,$3,$4::numeric,$5,0,'','','{}'::json)",
-            "INSERT INTO cash_entries (id,workspace_id,root_transaction_id,revision,category_id,note,counterparty,counterparty_account,counterparty_account_attrs,manual_fields,split_inherit,identity_transaction_id) VALUES ($1,$2,$3,1,$4,$5,$6,$7,$8::json,$9::json,true,$3)",
-            "INSERT INTO cash_entry_members (workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields) VALUES ($1,$2,$3,$4::json,$5::json)"),
-    })
+        let entry = uuid::Uuid::new_v4().to_string();
+        let write = EntryWrite {
+            workspace: w,
+            now: &now,
+            entry: &entry,
+            manual: &manual,
+            pair: None,
+        };
+        Some(write.insert(&mut tx, &input, id, &row, true).await?.0)
     } else {
         None
     };
-    let receipt = finish(&mut tx, access, key, &digest, &now, transaction).await?;
+    let receipt = finish(
+        &mut tx,
+        access,
+        key,
+        &digest,
+        &now,
+        transaction,
+        "cash_create_manual",
+    )
+    .await?;
     tx.commit().await?;
     Ok(receipt)
+}
+
+fn accounts<const N: usize>(headers: &HeaderMap) -> FtResult<[i64; N]> {
+    if !headers.contains_key("x-ft-workspace-id") {
+        return Err(FtError::forbidden("workspace_access_denied"));
+    }
+    let mut header = headers.get_all("x-ft-account-ids").iter();
+    let raw = header
+        .next()
+        .and_then(|h| h.to_str().ok())
+        .filter(|_| header.next().is_none())
+        .ok_or_else(|| invalid("invalid_account"))?;
+    let mut parts = raw.split(',');
+    let mut ids = [0; N];
+    for id in &mut ids {
+        *id = parts
+            .next()
+            .and_then(|s| s.parse().ok())
+            .filter(|x| *x > 0)
+            .ok_or_else(|| invalid("invalid_account"))?;
+    }
+    if parts.next().is_some() {
+        return Err(invalid("invalid_account"));
+    }
+    Ok(ids)
+}
+
+struct EntryWrite<'a> {
+    workspace: &'a str,
+    now: &'a str,
+    entry: &'a str,
+    manual: &'a str,
+    pair: Option<&'a str>,
+}
+
+impl EntryWrite<'_> {
+    async fn insert(
+        &self,
+        tx: &mut WorkspaceTx,
+        input: &ManualCashCommand,
+        id: i64,
+        row: &Row<'_>,
+        root: bool,
+    ) -> FtResult<(i64, i64)> {
+        let Self {
+            workspace: w,
+            now,
+            entry,
+            manual,
+            pair,
+        } = *self;
+        let origin = if pair.is_some() {
+            "manual_transfer"
+        } else {
+            "manual"
+        };
+        let subtype = input.record_subtype.as_deref().unwrap_or("not_applicable");
+        macro_rules! save {
+            ($db:expr, $insert:literal, $component:literal, $entry:literal, $member:literal) => {{
+                let db = &mut **$db;
+                let transaction: i64 = sqlx::query_scalar($insert)
+                    .bind(w)
+                    .bind(id)
+                    .bind(&row.occurred)
+                    .bind(&row.amount)
+                    .bind(&input.currency)
+                    .bind(row.party)
+                    .bind(row.note)
+                    .bind(now)
+                    .bind(&input.record_type)
+                    .bind(row.party_account)
+                    .bind(&row.attrs)
+                    .bind(&input.category_id)
+                    .bind(origin)
+                    .bind(pair)
+                    .bind(subtype)
+                    .fetch_one(&mut *db)
+                    .await
+                    .map_err(storage)?;
+                let component: i64 = sqlx::query_scalar($component)
+                    .bind(w)
+                    .bind(transaction)
+                    .bind(id)
+                    .bind(&row.amount)
+                    .bind(&input.currency)
+                    .fetch_one(&mut *db)
+                    .await
+                    .map_err(storage)?;
+                if root {
+                    sqlx::query($entry)
+                        .bind(entry)
+                        .bind(w)
+                        .bind(transaction)
+                        .bind(&input.category_id)
+                        .bind(row.note)
+                        .bind(row.party)
+                        .bind(row.party_account)
+                        .bind(&row.attrs)
+                        .bind(manual)
+                        .execute(&mut *db)
+                        .await
+                        .map_err(storage)?;
+                }
+                sqlx::query($member)
+                    .bind(w)
+                    .bind(transaction)
+                    .bind(entry)
+                    .bind(&row.standalone)
+                    .bind(manual)
+                    .execute(&mut *db)
+                    .await
+                    .map_err(storage)?;
+                (transaction, component)
+            }};
+        }
+        Ok(match tx {
+        WorkspaceTx::Sqlite(db)=>save!(db,
+            "INSERT INTO cash_transactions (workspace_id, account_id, occurred_at, amount, currency, counterparty, note, created_at, deleted_by, delete_reason, record_type, counterparty_account, record_subtype, counterparty_account_attrs, category_id, cash_granularity, state, row_revision, record_origin,manual_transfer_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'','',?9,?10,?15,?11,?12,'atomic','posted',1,?13,?14) RETURNING id",
+            "INSERT INTO cash_transaction_components (workspace_id,cash_transaction_id,account_id,amount,currency,ordinal,label,source_key,metadata_json) VALUES (?1,?2,?3,?4,?5,0,'','','{}') RETURNING id",
+            "INSERT INTO cash_entries (id,workspace_id,root_transaction_id,revision,category_id,note,counterparty,counterparty_account,counterparty_account_attrs,manual_fields,split_inherit,identity_transaction_id) VALUES (?1,?2,?3,1,?4,?5,?6,?7,?8,?9,1,?3)",
+            "INSERT INTO cash_entry_members (workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields) VALUES (?1,?2,?3,?4,?5)"),
+        WorkspaceTx::Postgres(db)=>save!(db,
+            "INSERT INTO cash_transactions (workspace_id, account_id, occurred_at, amount, currency, counterparty, note, created_at, deleted_by, delete_reason, record_type, counterparty_account, record_subtype, counterparty_account_attrs, category_id, cash_granularity, state, row_revision, record_origin,manual_transfer_id) VALUES ($1,$2,$3::timestamptz,$4::numeric,$5,$6,$7,$8::timestamptz,'','',$9,$10,$15,$11::json,$12,'atomic','posted',1,$13,$14) RETURNING id::bigint",
+            "INSERT INTO cash_transaction_components (workspace_id,cash_transaction_id,account_id,amount,currency,ordinal,label,source_key,metadata_json) VALUES ($1,$2,$3,$4::numeric,$5,0,'','','{}'::json) RETURNING id::bigint",
+            "INSERT INTO cash_entries (id,workspace_id,root_transaction_id,revision,category_id,note,counterparty,counterparty_account,counterparty_account_attrs,manual_fields,split_inherit,identity_transaction_id) VALUES ($1,$2,$3,1,$4,$5,$6,$7,$8::json,$9::json,true,$3)",
+            "INSERT INTO cash_entry_members (workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields) VALUES ($1,$2,$3,$4::json,$5::json)"),
+    })
+    }
 }
 
 async fn valid_account(
@@ -199,6 +281,7 @@ async fn finish(
     digest: &str,
     now: &str,
     transaction: Option<i64>,
+    kind: &str,
 ) -> FtResult<Value> {
     let version = if transaction.is_some() {
         "UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id=$1 RETURNING ledger_seq"
@@ -221,7 +304,7 @@ async fn finish(
     let receipt_id = uuid::Uuid::new_v4().to_string();
     let receipt = json!(CashCreationReceipt {
         receipt_id: receipt_id.clone(),
-        operation_kind: "cash_create_manual".into(),
+        operation_kind: kind.into(),
         committed: true,
         created_at: now.into(),
         ledger_seq: seq.to_string(),
@@ -248,6 +331,7 @@ async fn finish(
                 .bind(digest)
                 .bind(receipt.to_string())
                 .bind(now)
+                .bind(kind)
                 .execute(&mut **$db)
                 .await
                 .map_err(storage)?
@@ -255,10 +339,10 @@ async fn finish(
     }
     match tx {
         WorkspaceTx::Sqlite(db) => {
-            store!(db,"INSERT INTO cash_mutation_receipts (id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,result_summary,created_at) VALUES ($1,$2,$3,$4,$5,'cash_create_manual',$6,$7)");
+            store!(db,"INSERT INTO cash_mutation_receipts (id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,result_summary,created_at) VALUES (?1,?2,?3,?4,?5,?8,?6,?7)");
         }
         WorkspaceTx::Postgres(db) => {
-            store!(db,"INSERT INTO cash_mutation_receipts (id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,result_summary,created_at) VALUES ($1,$2,$3,$4,$5,'cash_create_manual',$6::json,$7::timestamptz)");
+            store!(db,"INSERT INTO cash_mutation_receipts (id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,result_summary,created_at) VALUES ($1,$2,$3,$4,$5,$8,$6::json,$7::timestamptz)");
         }
     }
     Ok(receipt)
@@ -287,6 +371,9 @@ impl<'a> Row<'a> {
         if !amount.is_zero() && amount.negative() != (input.record_type == "consumption") {
             return Err(invalid("invalid_amount"));
         }
+        Self::from_amount(input, amount)
+    }
+    fn from_amount(input: &'a ManualCashCommand, amount: Amount) -> FtResult<Self> {
         if input.currency.len() != 3 || !input.currency.bytes().all(|c| c.is_ascii_uppercase()) {
             return Err(invalid("invalid_currency"));
         }

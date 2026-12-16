@@ -3,6 +3,7 @@ package com.finance.tracker.client
 import com.finance.tracker.business.contracts.LedgerAccountFactDto
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.contracts.ManualCashCommandDto
+import com.finance.tracker.business.contracts.ManualTransferCommandDto
 import com.finance.tracker.business.contracts.AccountCommandViewDto
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementDto
 import com.finance.tracker.business.domain.CashAmount
@@ -297,17 +298,10 @@ fun freezeCashRecord(input: NewCashRecord, accountName: String, key: String): Cl
 fun freezeCashTransfer(input: NewCashTransfer, from: String, to: String, key: String): ClientPendingCommand {
     if (CashAmount.parseOrNull(input.amount) == null || input.toAmount?.let { CashAmount.parseOrNull(it) == null } == true)
         throw ClientOperationFailure("invalid_amount")
-    val body = buildJsonObject {
-        put("from_account", from)
-        put("to_account", to)
-        put("amount", input.amount)
-        put("from_currency", input.fromCurrency)
-        put("to_currency", input.toCurrency)
-        put("date", input.date)
-        put("time", input.time)
-        input.toAmount?.let { put("to_amount", it) }
-        input.note?.let { put("note", it) }
-    }
+    val command = ManualTransferCommandDto(from, to, input.amount, input.fromCurrency, input.toCurrency,
+        input.date, input.time, input.toAmount, input.note)
+    val encoded = clientJson.encodeToJsonElement(ManualTransferCommandDto.serializer(), command) as JsonObject
+    val body = JsonObject(encoded.filterValues { it != JsonNull })
     return ClientPendingCommand(key, "cash_create_transfer", "/api/v1/cashflow/transfer/commands", body.toString(),
         listOf(input.fromAccountId, input.toAccountId))
 }

@@ -15,7 +15,7 @@ internal suspend fun FinanceApiClient.executeFixedCashCommand(
     findReceipt = { originalKey ->
         commandRequest {
             try {
-                if (command.kind == "cash_create_manual") {
+                if (command.kind in setOf("cash_create_manual", "cash_create_transfer")) {
                     request<CashCreationReceiptDto>(HttpMethod.Get, receiptLookupPath(originalKey),
                         preserveHttpRejectionOnBodyFailure = true, requireResponseBody = true).checkedReceipt()
                 } else readCashMutationReceiptByKey(originalKey)
@@ -33,7 +33,7 @@ internal suspend fun FinanceApiClient.executeFixedCashCommand(
                 put("Idempotency-Key", original.id)
                 if (original.accountIds.isNotEmpty()) put("X-FT-Account-IDs", original.accountIds.joinToString(","))
             }
-            if (original.kind == "cash_create_manual") {
+            if (original.kind in setOf("cash_create_manual", "cash_create_transfer")) {
                 request<CashCreationReceiptDto>(HttpMethod.parse(original.method), original.path, FrozenJsonBody(original.body),
                     extraHeaders = headers, preserveHttpRejectionOnBodyFailure = true, requireResponseBody = true).checkedReceipt()
             } else request<CashMutationReceiptDto>(HttpMethod.parse(original.method), original.path, FrozenJsonBody(original.body),
