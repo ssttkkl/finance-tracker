@@ -128,7 +128,6 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.finance.tracker.core.design.GeneratedTokens
 import org.jetbrains.compose.resources.painterResource
-import kotlinx.coroutines.launch
 
 @Composable
 internal fun CashLedgerTaskOverlay(content: @Composable () -> Unit) {
@@ -196,16 +195,19 @@ internal fun CashLedgerScreen(
     )
     val currentState by currentTask.state.collectAsStateWithLifecycle()
     var showCurrentDetail by remember(currentTask) { mutableStateOf(false) }
-    var currentProjection by remember(currentTask) { mutableStateOf<CashProjection?>(null) }
-    var currentEvidence by remember(currentTask) { mutableStateOf<CashSourceEvidence?>(null) }
-    var sourceError by remember(currentTask) { mutableStateOf<String?>(null) }
-    val currentScope = androidx.compose.runtime.rememberCoroutineScope()
+    val ref = currentState.record?.projectionRef
+    var openedProjection by remember(currentTask) { mutableStateOf<CashProjection?>(null) }
+    var currentEvidence by remember(currentTask, ref, currentState.savedRevision, currentState.readRevision) { mutableStateOf<CashSourceEvidence?>(null) }
+    var sourceError by remember(currentTask, ref, currentState.savedRevision, currentState.readRevision) { mutableStateOf<String?>(null) }
+    var sourceRetry by remember(currentTask) { mutableStateOf(0) }
+    val currentProjection = currentEvidence?.projection ?: openedProjection?.takeIf {
+        ref != null && it.projectionId == ref.projectionId && it.projectionVersion == ref.projectionVersion
+    }
     LaunchedEffect(currentTask) { currentTask.restore() }
     LaunchedEffect(currentState.recoveryReady) { if (currentState.unresolved) showCurrentDetail = true }
     LaunchedEffect(currentState.savedRevision) {
         if (currentState.savedRevision > 0) {
             viewModel.reload()
-            currentEvidence = null
         }
     }
     LaunchedEffect(currentState.transactionId, currentState.record?.rowRevision, currentState.busy, currentState.plan?.planId) {
@@ -216,20 +218,22 @@ internal fun CashLedgerScreen(
             currentTask.beginRelations()
         }
     }
-    LaunchedEffect(currentState.record?.projectionRef) {
-        currentState.record?.projectionRef?.let { ref ->
-            if (currentEvidence?.projectionVersion != ref.projectionVersion || currentEvidence?.projection?.projectionId != ref.projectionId) {
-                sourceError = null
-                try {
-                    val evidence = maintenanceRepository.sources(ref.projectionId)
-                    if (evidence.projectionVersion != ref.projectionVersion) throw DomainFailure("record_changed", 409, FailureCategory.RECOVERABLE)
-                    currentProjection = evidence.projection
-                    currentEvidence = evidence
-                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                catch (failure: Exception) {
-                    currentEvidence = null
-                    sourceError = (failure as? DomainFailure)?.code ?: "request_failed"
-                }
+    LaunchedEffect(currentTask, ref, currentState.savedRevision, currentState.readRevision, sourceRetry) {
+        if (ref == null) return@LaunchedEffect
+        sourceError = null
+        try {
+            val evidence = maintenanceRepository.sources(ref.projectionId)
+            if (evidence.projectionVersion != ref.projectionVersion || evidence.projection.projectionId != ref.projectionId) {
+                throw DomainFailure("record_changed", 409, FailureCategory.RECOVERABLE)
+            }
+            currentEvidence = evidence
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            sourceError = when (val code = (failure as? DomainFailure)?.code) {
+                "projection_not_found" -> "record_changed"
+                null -> "request_failed"
+                else -> code
             }
         }
     }
@@ -518,7 +522,7 @@ internal fun CashLedgerScreen(
                                 onChecked = { viewModel.toggleSelection(row.projectionId, it) },
                                 onOpen = {
                                     if (!currentState.unresolved) {
-                                        currentProjection = row; currentEvidence = null; sourceError = null
+                                        openedProjection = row
                                         currentTask.open(row.transactionId)
                                     }
                                     showCurrentDetail = true
@@ -673,22 +677,10 @@ internal fun CashLedgerScreen(
     if (showCurrentDetail) CashLedgerTaskOverlay {
         CashCurrentRecordPanel(currentState, currentProjection, sizeClass, currentEvidence, sourceError,
             onLoadSources = {
-                val ref = currentState.record?.projectionRef?.projectionId ?: currentProjection?.projectionId
-                val target = currentState.transactionId
-                val version = currentState.record?.projectionRef?.projectionVersion
-                if (sourceError == "record_changed" && target != null) {
-                    sourceError = null; currentEvidence = null; currentTask.open(target)
-                } else if (ref != null) currentScope.launch {
-                    sourceError = null
-                    try {
-                        val evidence = maintenanceRepository.sources(ref)
-                        if (evidence.projectionVersion != version) throw DomainFailure("record_changed", 409, FailureCategory.RECOVERABLE)
-                        if (currentTask.state.value.transactionId == target && currentTask.state.value.record?.projectionRef?.projectionVersion == version) {
-                            currentProjection = evidence.projection
-                            currentEvidence = evidence
-                        }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (failure: Exception) { if (currentTask.state.value.transactionId == target) sourceError = (failure as? DomainFailure)?.code ?: "request_failed" }
+                if (sourceError == "record_changed") {
+                    currentState.transactionId?.let(currentTask::open)
+                } else {
+                    sourceRetry++
                 }
             },
             onRetry = { currentState.transactionId?.let(currentTask::open) },

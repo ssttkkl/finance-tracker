@@ -28,7 +28,7 @@
 
 共享规则覆盖来源核心判断、候选召回、稳定提案引用、关系硬约束、镜像／退款／转账配对及端侧完整导入计算，后端复用同一规则。退款商户文本由两端共同调用 [normalizeCashMerchant](../../compose/business-domain/src/commonMain/kotlin/com/finance/tracker/business/domain/LocalCashMerchant.kt)，保留原 Java word／ROOT 语义；原 Kotlin 侧的独立对照测试随 `compose/backend` 一并删除，现由 Rust `ft-import` 的单测覆盖同一批向量。全历史规范事实由已鉴权快照提供，三端 [浏览 owner](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/core/LocalCashLedgerOwner.kt)按固定登录范围持有加密缓存，统一筛选、游标、全局选项、显式时区日期和完整月份统计。关键词按普通文字包含及忽略大小写处理，不改变导入商户匹配。启动、写入及已提交收据恢复刷新原会话，保存失败保留材料；离线状态呈现与重新联网完整流程及整个离线导入验收仍待完成。
 
-正式[应用入口](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)使用 Ktor 请求收支分页和目录。详情、来源、导入、记账恢复及助手仍依赖原账本快照，尚未打通 Rust 端到端流程。
+正式[应用入口](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)使用 Ktor 请求收支分页、目录、流水详情、成员和账单原文。条目发生变化时隐藏过期的金额，点击重试重新读取详情。导入、记账及恢复、编辑、关联建议与助手尚未打通 Rust 端到端流程。
 
 [分类](../../compose/rust/crates/ft-server/src/legacy_write.rs)、[删除](../../compose/rust/crates/ft-server/src/cash.rs)及[维护提交](../../compose/rust/crates/ft-server/src/legacy_write.rs)的实际 HTTP 路径已使用稳定规范条目及账本版本。分类不改来源值，删除按完整组清理引用／逻辑删除并退休条目；维护保留完整成员拆分、公共值、余额和永久收据的原事务边界。过期基线或工作区漂移拒绝，不换算旧物化版本。
 
@@ -36,7 +36,7 @@
 
 ## F-03 收支账本
 
-[服务端收支查询](../../compose/rust/crates/ft-server/src/cash_page/mod.rs) 从一次读取返回当前页、全范围统计、筛选选项和月份位置。[收支目录](../../compose/rust/crates/ft-server/src/cash_page/catalog.rs) 返回含停用账户的收支账户列表、按树序排列的分类及交易和关联选项。Web、Android 和 iOS 共用同一份在线读取合同。Rust 还可按流水标识[读取详情](../../compose/rust/crates/ft-server/src/cash_page/record.rs)，按条目标识查询详情成员与[来源流水](../../compose/rust/crates/ft-server/src/cash_page/sources.rs)，详情页尚未切换。单条配对建议支持采纳和拒绝，决定后重新读取账本。独立手工记录不参与外部配对。联合决定、账户和分类变更后的重新读取仍须验证。
+[服务端收支查询](../../compose/rust/crates/ft-server/src/cash_page/mod.rs) 从一次读取返回当前页、全范围统计、筛选选项和月份位置。[收支目录](../../compose/rust/crates/ft-server/src/cash_page/catalog.rs) 返回含停用账户的收支账户列表、按树序排列的分类及交易和关联选项。Web、Android 和 iOS 共用同一份在线读取合同。Rust 还可按流水标识[读取详情](../../compose/rust/crates/ft-server/src/cash_page/record.rs)，按条目标识查询详情成员与[来源流水](../../compose/rust/crates/ft-server/src/cash_page/sources.rs)。单条配对建议支持采纳和拒绝，决定后重新读取账本。独立手工记录不参与外部配对。联合决定、账户和分类变更后的重新读取仍须验证。
 
 **入口：** `/w/<workspaceId>/`，当前工作区默认账本。
 

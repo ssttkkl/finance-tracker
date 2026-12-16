@@ -20,6 +20,7 @@ data class CashRecordTaskState(
     val receipt: ImportReceipt? = null, val frozenCommand: ImportFrozenCommand? = null,
     val previewDirty: Boolean = false, val retryOriginalAllowed: Boolean = false, val errorCode: String? = null, val currentRecordStatus: String = "available",
     val savedRevision: Int = 0,
+    val readRevision: Long = 0,
     val affectedRecords: Map<String, CashCurrentRecord> = emptyMap(),
     val selectionPlan: Boolean = false,
     val relationGroups: List<ImportPairOption> = emptyList(),
@@ -28,6 +29,7 @@ data class CashRecordTaskState(
     val transferMembers: List<CashCurrentRecord> = emptyList(),
 ) {
     val unresolved: Boolean get() = frozenCommand != null
+    val canReloadRecord: Boolean get() = !unresolved && !busy
     val canLeaveTask: Boolean get() = !unresolved && !(busy && record != null)
 }
 
@@ -57,7 +59,7 @@ class CashRecordTaskViewModel(
         return true
     }
     fun open(transactionId: String) {
-        if (state.value.unresolved || state.value.busy) return
+        if (!state.value.canReloadRecord) return
         job?.cancel(); sequence++
         inspectedRelation = null
         execute {
@@ -72,7 +74,7 @@ class CashRecordTaskViewModel(
                 catch (failure: Exception) { if (savedReceipt == null) throw failure else return@execute }
             currentCoroutineContext().ensureActive()
             if (record.transactionId != transactionId) invalid("request_failed")
-            mutableState.value = state.value.copy(record = record, pendingMembers = members.filter { it.confirmationStatus == "pending" },
+            mutableState.value = state.value.copy(record = record, readRevision = sequence, pendingMembers = members.filter { it.confirmationStatus == "pending" },
                 transferMembers = if (record.recordOrigin == "manual_transfer" && record.entry?.supportsTransferEdit == true) listOf(record) + members else emptyList(),
                 currentRecordStatus = "available")
         }

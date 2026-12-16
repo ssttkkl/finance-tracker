@@ -37,6 +37,22 @@ class CashRecordTaskViewModelTest {
         assertTrue(vm.state.value.details.isEmpty()); assertTrue(vm.state.value.affectedRecords.isEmpty())
         vm.confirmPlan(); advanceUntilIdle(); assertTrue(repo.commits.isEmpty())
     } }
+    @Test fun busyPreviewBlocksReloadAndReopeningSameVersionRefreshesSources() = runTest { task { vm, repo, _ ->
+        vm.open("11"); advanceUntilIdle()
+        val initial = vm.state.value
+        assertTrue(initial.canReloadRecord)
+        repo.delayPreview = CompletableDeferred()
+        vm.prepare(CashMaintenanceRequest("edit_entry", "11", 3)); runCurrent()
+        assertFalse(vm.state.value.canReloadRecord)
+        vm.open("11"); runCurrent()
+        assertEquals(initial.readRevision, vm.state.value.readRevision)
+        repo.delayPreview!!.complete(Unit); advanceUntilIdle()
+        assertTrue(vm.state.value.canReloadRecord)
+        vm.open("11"); advanceUntilIdle()
+        assertEquals(initial.record?.projectionRef, vm.state.value.record?.projectionRef)
+        assertTrue(vm.state.value.readRevision > initial.readRevision)
+    } }
+
     @Test fun suspendedPreviewCannotBeReportedAsDiscarded() = runTest { task { vm, repo, _ ->
         vm.open("11"); advanceUntilIdle(); repo.delayPreview = CompletableDeferred()
         vm.prepare(CashMaintenanceRequest("edit_entry", "11", 3)); runCurrent()

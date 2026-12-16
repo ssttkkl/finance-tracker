@@ -81,7 +81,7 @@ Use the run configurations provided by the run widget in your IDE's toolbar. You
 
 注册、登录、读取会话和退出使用 [Rust 身份合同](rust/crates/ft-contracts/identity.json)。Cargo 构建时生成 Rust 类型、服务端路由和 CLI 操作。修改合同后在 `compose/` 执行 `python3 rust/scripts/gen-identity.py`，同时提交生成的 Kotlin 类型与调用文件。Gradle 会在编译前执行 `--check`，缺少或过期的文件会阻止编译。
 
-登录与注册返回 `token`、用户和工作区列表。会话读取不返回令牌。Web、Android 和 iOS 共用同一套身份请求。[收支分页合同](rust/crates/ft-contracts/cash-ledger.json) 使用同一生成命令。Rust 的 `POST /api/v1/cash-ledger/page` 按 `x-ft-workspace-id` 读取当前工作区。首次按序号定位返回 `snapshot`，后续定位用 `expected_snapshot` 传回。账本版本变化时重新请求首屏。同一工作区的 `GET /api/v1/cash-ledger/catalog` 返回收支账户、分类目录和交易及关联选项。正式 Compose 收支页使用这两个接口。`POST /api/v1/cash-ledger/members` 按 `projection_id` 返回当前条目的流水、行版本与确认状态。`POST /api/v1/cash-ledger/sources` 用相同参数读取这些流水已保存的来源字段、组成项和关联。`POST /api/v1/cash-ledger/record` 用 `transaction_id` 读取单笔流水、公共条目、问题和编辑权限。详情页仍使用旧数据层。前台通过 `GET /api/v1/ledger/version` 读取整数版本，变更时刷新列表和目录。
+登录与注册返回 `token`、用户和工作区列表。会话读取不返回令牌。Web、Android 和 iOS 共用同一套身份请求。[收支分页合同](rust/crates/ft-contracts/cash-ledger.json) 使用同一生成命令。Rust 的 `POST /api/v1/cash-ledger/page` 按 `x-ft-workspace-id` 读取当前工作区。首次按序号定位返回 `snapshot`，后续定位用 `expected_snapshot` 传回。账本版本变化时重新请求首屏。同一工作区的 `GET /api/v1/cash-ledger/catalog` 返回收支账户、分类目录和交易及关联选项。正式 Compose 收支页使用这两个接口。`POST /api/v1/cash-ledger/members` 按 `projection_id` 返回当前条目的流水、行版本与确认状态。`POST /api/v1/cash-ledger/sources` 用相同参数读取这些流水已保存的来源字段、组成项和关联。`POST /api/v1/cash-ledger/record` 用 `transaction_id` 读取单笔流水、公共条目、问题和编辑权限。详情页通过这三个请求显示当前流水和账单原文。条目有变化时，点击重试会重新获取整笔详情。前台通过 `GET /api/v1/ledger/version` 读取整数版本，变更时刷新列表和目录。
 
 ### Running tests
 
@@ -109,7 +109,7 @@ Android 内部缓存工厂已组合范围租约、Keystore、SQLCipher 和完整
 
 内部 `LedgerSessionDirectory` 只保存范围引用、current 与发布代次，原生限定当前单应用进程，Web 通过同源短锁执行 CAS。登录结果固定同次响应身份及凭据；内部绑定操作 ticket 的登录／注册入口在请求前核服务地址和代次，响应后在原凭据互斥内重验代次及请求令牌，再保存响应令牌，避免旧响应覆盖后来已成功的登录。身份发布在原凭据互斥内保存绑定记录，再发布 current 并读回核对。工厂在真实范围租约内登记／移除引用；独立 `LedgerCacheErasure` 处理无需成功开库的坏材料清理，失败须保留同一资源所有者重试。应用默认清理入口强制原操作 ticket，在取得真实租约后核对代次；过期操作只释放原租约，已完成擦除的旧对象只重试释放。内部 `LedgerSessionCacheCleanup` 按原操作、使用者及仍可访问的工作区选取固定目标，失败保留原擦除对象；不会清理其他使用者，也不会在重试时加入新登记范围。具体协议及平台边界见[缓存设计](../openspec/changes/offline-first-ledger-import/design.md#d10-缓存加密与登出清理)。
 
-正式客户端启动时通过服务端恢复身份，校验工作区并清理已失去权限的本地范围。发送失败时显示“网络异常”。进入收支列表不下载完整账本，只有尚未迁移的导入、详情、记账恢复和助手在实际访问时初始化旧资源。这些流程的旧快照合同与 Rust 不一致，尚不能据此版本完成全部记账流程。
+正式客户端启动时通过服务端恢复身份，校验工作区并清理已失去权限的本地范围。发送失败时显示“网络异常”。进入收支列表不下载完整账本，只有尚未迁移的导入、记账恢复和助手在实际访问时初始化旧资源。这些流程的旧快照合同与 Rust 不一致，尚不能据此版本完成全部记账流程。
 
 `createFinanceTrackerGraph` 的真实会话仓库记录最近一次经服务端核验的使用者摘要。退出时先按发起时的令牌快照撤销会话，再推进原服务地址的目录代次以封闭迟到恢复、关闭当前恢复对象释放租约，最后按空保留集合清除该使用者的全部本地范围；未核验过身份时不删除任何范围。令牌撤销与缓存清理分别执行，缓存失败保留原擦除对象供同一使用者再次退出重试，并以带原令牌错误的退出失败保留诊断。会话类请求（启动恢复、刷新、工作区选择与创建等）返回 401 时，按该请求实际使用的令牌清除恢复记录绑定一致的全部本地范围；摘要匹配不猜测使用者，冷启动也可清除，新登录范围不会被旧拒绝选中。在线收支读取遇到令牌失效时退出旧会话，失去工作区权限时清空原列表并刷新可访问工作区。
 

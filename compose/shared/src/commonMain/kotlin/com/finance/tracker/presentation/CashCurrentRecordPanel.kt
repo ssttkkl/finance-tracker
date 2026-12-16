@@ -64,7 +64,8 @@ internal fun CashCurrentRecordPanel(
     var entryDirty by remember(state.transactionId, state.savedRevision) { mutableStateOf(false) }
     var discardAction by remember(state.transactionId) { mutableStateOf<(() -> Unit)?>(null) }
     val connection = LocalSessionConnection.current
-    val record = state.record
+    val waitingForProjection = state.record?.projectionRef != null && projection == null
+    val record = state.record.takeUnless { waitingForProjection }
     val canEditEntry = record != null && cashEntryEditableFields(record).isNotEmpty() && onSaveEntry != null
     // 问题处理、草稿保存等非编辑态也会生成待确认计划；编辑与关联流程各自渲染确认，其余在此统一承接。
     val planReady = state.plan != null && !state.unresolved
@@ -131,6 +132,7 @@ internal fun CashCurrentRecordPanel(
                 Text(localizedText("cash_saved_read_unavailable"), Modifier.testTag("cash.current.saved-unavailable"))
                 TextButton(onClick = onRetry, enabled = !state.busy) { Text(localizedText("copy_e2d53a6d3a")) }
             }
+            if (waitingForProjection) CashSourceReadStatus(sourceError, state.canReloadRecord, onLoadSources)
             if (record != null) {
                 val editingFields = if (entryEditing) cashEntryEditableFields(record).toSet() +
                     (if (cashTransferEntryMembers(record, state.transferMembers) != null) cashTransferFinancialFields else emptyList()) else emptySet()

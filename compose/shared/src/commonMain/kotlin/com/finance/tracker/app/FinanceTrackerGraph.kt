@@ -23,7 +23,6 @@ import com.finance.tracker.data.DemoCashCreationRepository
 import com.finance.tracker.data.KtorFinanceRepository
 import com.finance.tracker.data.KtorSessionRepository
 import com.finance.tracker.data.LedgerSessionRestoration
-import com.finance.tracker.data.LocalCashMaintenanceRepository
 import com.finance.tracker.data.captureCredentials
 import com.finance.tracker.data.clearTokenIfCurrent
 import com.finance.tracker.data.SessionCacheRepository
@@ -72,7 +71,7 @@ fun createFinanceTrackerGraph(apiOrigin: String, tokenStore: TokenStore): Financ
         apiClient = apiClient,
         sessionRepository = sessionRepository,
         financeRepository = KtorFinanceRepository(apiClient, cashOperations),
-        cashMaintenanceRepository = LocalCashMaintenanceRepository(KtorCashMaintenanceRepository(apiClient, cashOperations), sessionRepository::localReader),
+        cashMaintenanceRepository = KtorCashMaintenanceRepository(apiClient, cashOperations),
         cashCreationRepository = KtorCashCreationRepository(apiClient, cashOperations, sessionRepository::captureCashCreationJournal),
         cashImportRepository = LocalCashImportLifecycleRepository(sessionRepository::captureImports,
             captureSessionImports = sessionRepository::captureImportsFor),

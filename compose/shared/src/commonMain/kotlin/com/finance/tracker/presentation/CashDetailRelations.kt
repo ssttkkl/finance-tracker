@@ -197,9 +197,6 @@ internal fun CashDetailRelations(
     var targetRelationIds by remember(record.transactionId) { mutableStateOf<List<String>>(emptyList()) }
     var suggestionId by remember(record.transactionId) { mutableStateOf<String?>(null) }
     val groups = state.relationGroups.ifEmpty { state.details.flatMap { it.relationChoices }.distinctBy { it.suggestionId } }
-    LaunchedEffect(record.transactionId, record.rowRevision, state.savedRevision) {
-        if (record.projectionRef != null && evidence == null && sourceError == null) onLoadSources()
-    }
     val suggestions = groups.filter { "ignore" in it.allowedActions }
     val members = evidence?.members.orEmpty()
     val canAssociate = onBegin != null && record.recordOrigin in setOf("import", "legacy") && record.state == "posted"
@@ -271,11 +268,7 @@ internal fun CashDetailRelations(
     }
     HorizontalDivider()
     Text(localizedText("cash_statement_content"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("cash.current.sources-title"))
-    if (sourceError != null) StateMessage(if (sourceError == "record_changed") ledgerErrorText(sourceError) else localizedText("cash_sources_unavailable"), isError = true) {
-        TextButton(onClick = onLoadSources, modifier = Modifier.testTag("cash.current.sources-retry")) { Text(localizedText("copy_e2d53a6d3a")) }
-    }
-    val sourcesProgressLabel = localizedText("copy_fcabadb2a7")
-    if (evidence == null && record.projectionRef != null && sourceError == null) CircularProgressIndicator(Modifier.semantics { contentDescription = sourcesProgressLabel })
+    if (evidence == null && record.projectionRef != null) CashSourceReadStatus(sourceError, state.canReloadRecord, onLoadSources)
     else if (members.isEmpty()) {
         val payload = record.fields.fields["source_payload"] as? StructuredObject
         Card(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) { Column(Modifier.padding(16.dp)) { StatementValues(payload) } }
@@ -297,6 +290,23 @@ internal fun CashDetailRelations(
             onSearch, onSave, onAdd, onConfirm, onCommonFields, onResolve,
             onRestart = { onBegin?.invoke() }, onRefresh = { dialog = null; onCancel(); onRefresh() },
             onDismiss = { if (!state.busy) { dialog = null; if (!state.unresolved) onCancel() } })
+    }
+}
+
+@Composable
+internal fun CashSourceReadStatus(error: String?, canReloadRecord: Boolean, onRetry: () -> Unit) {
+    if (error == null) {
+        val label = localizedText("copy_fcabadb2a7")
+        CircularProgressIndicator(Modifier.semantics { contentDescription = label })
+    } else {
+        val message = if (error == "record_changed" || error == "network_unavailable") ledgerErrorText(error)
+            else localizedText("cash_sources_unavailable")
+        StateMessage(message, isError = true) {
+            TextButton(onClick = onRetry, enabled = error != "record_changed" || canReloadRecord,
+                modifier = Modifier.testTag("cash.current.sources-retry")) {
+                Text(localizedText("copy_e2d53a6d3a"))
+            }
+        }
     }
 }
 

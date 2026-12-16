@@ -42,7 +42,9 @@ test("Compose 登录、创建工作区、恢复收支页与请求失败重试直
   await typeIntoComposeInput(page, '[id="auth.password"]', password);
   const login = page.waitForResponse((result) => new URL(result.url()).pathname === "/api/v1/auth/login");
   await clickStableComposeTarget(page, page.locator('[id="auth.submit"]').last());
-  expect((await login).status()).toBe(200);
+  const signedIn = await login;
+  expect(signedIn.status()).toBe(200);
+  const { token } = await signedIn.json();
   await expect(page.locator('[id="workspace.screen"]').last()).toBeVisible();
   const online = (name: string) => page.waitForResponse(response =>
     new URL(response.url()).pathname === "/api/v1/cash-ledger/" + name);
@@ -51,7 +53,8 @@ test("Compose 登录、创建工作区、恢复收支页与请求失败重试直
   await clickStableComposeTarget(page, page.locator('[id="workspace.create"]:visible').last());
   await expect(page.locator('[id="ledger.screen"]:visible').last()).toBeVisible({ timeout: 20_000 });
   expect((await directory).status()).toBe(200);
-  expect((await listing).status()).toBe(200);
+  const firstPage = await listing;
+  expect(firstPage.status()).toBe(200);
   const restored = online("page");
   await page.reload();
   await expect(page.locator('[id="ledger.screen"]:visible').last()).toBeVisible({ timeout: 20_000 });
@@ -72,5 +75,41 @@ test("Compose 登录、创建工作区、恢复收支页与请求失败重试直
   await clickStableComposeTarget(page, retry);
   expect((await retried).status()).toBe(200);
   await expect(retry).toBeHidden();
+
+  // 从同一临时工作区写入一笔收支，再验证正式页面使用在线详情。
+  const headers = {
+    authorization: "Bearer " + token,
+    "x-ft-workspace-id": firstPage.request().headers()["x-ft-workspace-id"],
+  };
+  const account = await page.request.post("/api/v1/accounts", { headers, data: { name: "零钱" } });
+  expect(account.status()).toBe(200);
+  const created = await page.request.post("/api/v1/cash-records", {
+    headers: { ...headers, "idempotency-key": "online-detail" },
+    data: { account_id: (await account.json()).id, amount: "-28", currency: "CNY",
+      occurred_at: "2026-12-10T10:45:00Z", record_type: "consumption", note: "早餐" },
+  });
+  expect(created.status()).toBe(200);
+  await page.reload();
+  const row = page.locator('[id^="ledger.record-"]:visible').first();
+  await expect(row).toContainText("早餐");
+  let requestedSources = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/v1/cash-ledger/sources") requestedSources++;
+  });
+  await page.route("**/api/v1/cash-ledger/sources", route => route.abort("internetdisconnected"), { times: 1 });
+  const current = online("record");
+  const members = online("members");
+  await clickStableComposeTarget(page, row);
+  expect((await current).status()).toBe(200);
+  expect((await members).status()).toBe(200);
+  const detail = page.locator('[id="cash.current.detail"]:visible').last();
+  await expect(detail).toContainText("网络异常");
+  expect(requestedSources).toBe(1);
+  const sources = online("sources");
+  await clickStableComposeTarget(page, detail.locator('[id="cash.current.sources-retry"]'));
+  expect((await sources).status()).toBe(200);
+  await expect(detail).not.toContainText("网络异常");
+  expect(requestedSources).toBe(2);
+  await expect(detail).toContainText("早餐");
   expect(rawLedgerRequests).toEqual([]);
 });
