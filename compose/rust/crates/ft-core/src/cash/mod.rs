@@ -2,7 +2,7 @@
 mod amount;
 use crate::{FtError, FtResult, LedgerTime};
 pub use amount::Amount;
-use chrono_tz::Tz;
+use jiff::tz::TimeZone as Tz;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -72,15 +72,11 @@ impl Monthly {
     }
 
     pub fn add(&mut self, row: &Row<'_>) -> FtResult<()> {
-        let month = row
-            .occurred
-            .map(|at| {
-                at.utc()
-                    .with_timezone(&self.zone)
-                    .format("%Y-%m")
-                    .to_string()
-            })
-            .unwrap_or_else(|| "unknown".to_owned());
+        let month = if let Some(at) = row.occurred {
+            calendar::month_at(at, &self.zone)?
+        } else {
+            "unknown".to_owned()
+        };
         if row.eligible && row.occurred.is_some() {
             if let (Some(kind @ ("income" | "expense")), Some(currency)) =
                 (row.economic, row.currency.filter(|c| !c.is_empty()))
@@ -92,7 +88,7 @@ impl Monthly {
                     .balances
                     .entry(month.clone())
                     .or_default()
-                    .entry(trim(currency).to_uppercase())
+                    .entry(mapped(trim(currency), tables::UPPER))
                     .or_default();
                 if kind == "income" {
                     balance.income += amount;
@@ -144,3 +140,20 @@ impl Monthly {
 
 mod page;
 pub use page::{Entry, PageRequest, Scope, Selection};
+
+mod calendar;
+mod filters;
+mod tables;
+pub use filters::{Fields, Filters, Query};
+
+fn mapped(text: &str, table: &[(u32, &str)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if let Ok(i) = table.binary_search_by_key(&(c as u32), |p| p.0) {
+            out.push_str(table[i].1);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}

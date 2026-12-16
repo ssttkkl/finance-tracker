@@ -12,7 +12,7 @@ const ZEROS: &[u32] = &[
     0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e950, 0x1fbf0,
 ];
 
-fn normalize(c: char) -> char {
+pub(super) fn normalize(c: char) -> char {
     if c.is_ascii() {
         return c;
     }
@@ -27,6 +27,26 @@ pub struct Amount(BigInt);
 
 impl Amount {
     pub fn parse(raw: &str) -> FtResult<Self> {
+        Self::parts(raw).map(|(amount, _, _)| amount)
+    }
+
+    pub(super) fn filter(raw: &str) -> FtResult<(Self, String)> {
+        let (amount, scale, negative) = Self::parts(raw)?;
+        let mut text = amount.to_string();
+        if amount.is_zero() && negative {
+            text.insert(0, '-');
+        }
+        if scale > 0 {
+            if !text.contains('.') {
+                text.push('.');
+            }
+            let length = text.split_once('.').unwrap().1.len();
+            text.push_str(&"0".repeat(scale - length));
+        }
+        Ok((amount, text))
+    }
+
+    fn parts(raw: &str) -> FtResult<(Self, usize, bool)> {
         let invalid = || FtError::bad_request("invalid_filter");
         let text: String = super::trim(raw)
             .chars()
@@ -53,19 +73,21 @@ impl Amount {
         }
         let digits = format!("{whole}{frac}");
         let digits = digits.trim_start_matches('0');
+        let scale = (-exp).max(0) as usize;
+        let negative = text.starts_with('-');
         if digits.is_empty() {
-            return Ok(Self::default());
+            return Ok((Self::default(), scale, negative));
         }
         if exp > 20 - digits.len() as i64 {
             return Err(invalid());
         }
         // 先验证位数，再展开。此时最多补 37 个零。
         let scaled = digits.parse::<i128>().map_err(|_| invalid())? * 10i128.pow((18 + exp) as u32);
-        Ok(Self(BigInt::from(if text.starts_with('-') {
-            -scaled
-        } else {
-            scaled
-        })))
+        Ok((
+            Self(BigInt::from(if negative { -scaled } else { scaled })),
+            scale,
+            negative,
+        ))
     }
 
     pub fn is_zero(&self) -> bool {

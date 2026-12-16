@@ -6,7 +6,7 @@ fn scope() -> Scope {
     Scope::new(
         "w",
         9007199254740993,
-        chrono_tz::UTC,
+        jiff::tz::TimeZone::UTC,
         &BTreeMap::from([("counterparty".into(), Some("茶".into()))]),
     )
 }
@@ -49,14 +49,19 @@ fn cursor_round_trip_and_changes() {
         (
             "w",
             9007199254740994,
-            chrono_tz::UTC,
+            jiff::tz::TimeZone::UTC,
             "read_snapshot_changed",
         ),
-        ("x", 9007199254740993, chrono_tz::UTC, "invalid_cursor"),
+        (
+            "x",
+            9007199254740993,
+            jiff::tz::TimeZone::UTC,
+            "invalid_cursor",
+        ),
         (
             "w",
             9007199254740993,
-            chrono_tz::Asia::Shanghai,
+            jiff::tz::TimeZone::get("Asia/Shanghai").unwrap(),
             "invalid_cursor",
         ),
     ] {
@@ -70,11 +75,16 @@ fn cursor_round_trip_and_changes() {
         );
     }
     assert_eq!(
-        Scope::new("w", 9007199254740993, chrono_tz::UTC, &BTreeMap::new())
-            .select(&entries, &req)
-            .err()
-            .unwrap()
-            .code,
+        Scope::new(
+            "w",
+            9007199254740993,
+            jiff::tz::TimeZone::UTC,
+            &BTreeMap::new()
+        )
+        .select(&entries, &req)
+        .err()
+        .unwrap()
+        .code,
         "invalid_cursor"
     );
 }
@@ -101,10 +111,20 @@ fn offsets_keep_counts_and_reject_stale_or_mixed_input() {
     req.expected_snapshot = Some(page.snapshot.unwrap());
     let filters = BTreeMap::from([("counterparty".into(), Some("茶".into()))]);
     for changed in [
-        Scope::new("x", 9007199254740993, chrono_tz::UTC, &filters),
-        Scope::new("w", 9007199254740993, chrono_tz::UTC, &BTreeMap::new()),
-        Scope::new("w", 9007199254740993, chrono_tz::Asia::Shanghai, &filters),
-        Scope::new("w", 9007199254740994, chrono_tz::UTC, &filters),
+        Scope::new("x", 9007199254740993, jiff::tz::TimeZone::UTC, &filters),
+        Scope::new(
+            "w",
+            9007199254740993,
+            jiff::tz::TimeZone::UTC,
+            &BTreeMap::new(),
+        ),
+        Scope::new(
+            "w",
+            9007199254740993,
+            jiff::tz::TimeZone::get("Asia/Shanghai").unwrap(),
+            &filters,
+        ),
+        Scope::new("w", 9007199254740994, jiff::tz::TimeZone::UTC, &filters),
     ] {
         assert_eq!(
             changed.select(&entries, &req).err().unwrap().code,

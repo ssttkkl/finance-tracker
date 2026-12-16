@@ -1,7 +1,7 @@
 use super::{Monthly, Row, Totals};
 use crate::{json::canonical_digest, FtError, FtResult, LedgerTime};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use chrono_tz::Tz;
+use jiff::tz::TimeZone as Tz;
 use serde::{Deserialize, Serialize};
 use std::{cmp::Reverse, collections::BTreeMap};
 
@@ -83,8 +83,12 @@ impl Scope {
         Self {
             workspace: workspace.to_owned(),
             version,
+            filters: canonical_digest(&serde_json::json!([
+                zone.iana_name(),
+                zone.to_fixed_offset().ok().map(|v| v.seconds()),
+                filters
+            ])),
             zone,
-            filters: canonical_digest(&serde_json::json!([zone.name(), filters])),
         }
     }
 
@@ -162,7 +166,7 @@ impl Scope {
         let mut order: Vec<_> = (0..entries.len()).collect();
         order.sort_unstable_by_key(|&i| Reverse(entries[i].key()));
         let totals = if req.expected_snapshot.is_none() {
-            let mut monthly = Monthly::new(self.zone);
+            let mut monthly = Monthly::new(self.zone.clone());
             for &i in &order {
                 monthly.add(&entries[i].row)?;
             }
@@ -206,7 +210,7 @@ mod tests {
     use super::*;
     #[test]
     fn offset_rejects_rule_changes_without_writes() {
-        let scope = Scope::new("w", 1, chrono_tz::UTC, &BTreeMap::new());
+        let scope = Scope::new("w", 1, jiff::tz::TimeZone::UTC, &BTreeMap::new());
         for previous in [
             scope.snapshot("old", PROJECTION_RULES),
             scope.snapshot(RULES, "old"),

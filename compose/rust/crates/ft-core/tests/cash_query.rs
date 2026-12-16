@@ -46,7 +46,7 @@ fn expanded_precision_before_padding() {
 fn totals_cover_all_rows_in_local_months() {
     let max = Amount::parse("99999999999999999999.999999999999999999").unwrap();
     let small = Amount::parse("-0.000000000000000001").unwrap();
-    let mut stats = Monthly::new(chrono_tz::Asia::Shanghai);
+    let mut stats = Monthly::new(jiff::tz::TimeZone::get("Asia/Shanghai").unwrap());
     let mut row = Row {
         occurred: Some(ft_core::LedgerTime::from_micros(1706716800000000).unwrap()),
         economic: Some("income"),
@@ -93,7 +93,7 @@ fn totals_cover_all_rows_in_local_months() {
 
 #[test]
 fn currency_whitespace_drafts_and_interrupted_months() {
-    let mut stats = Monthly::new(chrono_tz::UTC);
+    let mut stats = Monthly::new(jiff::tz::TimeZone::UTC);
     let one = Amount::parse("1.000").unwrap();
     let minus = Amount::parse("-1.0").unwrap();
     let at = Some(ft_core::LedgerTime::from_micros(0).unwrap());
@@ -121,7 +121,7 @@ fn currency_whitespace_drafts_and_interrupted_months() {
     assert_eq!(result.summaries[0].currencies.len(), 1);
     assert_eq!(result.summaries[0].currencies[0].income, "0");
     row.amount = None;
-    let mut stats = Monthly::new(chrono_tz::UTC);
+    let mut stats = Monthly::new(jiff::tz::TimeZone::UTC);
     assert_eq!(stats.add(&row).unwrap_err().code, "cash_amount_missing");
     assert!(stats.finish().summaries.is_empty());
 }
