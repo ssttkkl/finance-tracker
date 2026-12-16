@@ -90,16 +90,6 @@ pub async fn decide(
     }
     if tx.execute("UPDATE cash_relation_candidates SET validity='stale'
         WHERE workspace_id=$1 AND relation_id=CAST(CAST($2 AS TEXT) AS BIGINT) AND validity='valid'",&[w,&id]).await?!=2{return Err(stale())}
-    if tx
-        .execute(
-            "UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id=$1",
-            &[w],
-        )
-        .await?
-        != 1
-    {
-        return Err(stale());
-    }
-    tx.commit().await?;
+    tx.publish(w).await?;
     Ok(json!({"id":relation,"state":target,"decided_by":access.user_id}))
 }

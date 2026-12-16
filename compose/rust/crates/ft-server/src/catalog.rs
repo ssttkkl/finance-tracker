@@ -2,7 +2,7 @@
 
 use ft_core::error::{FtError, FtResult};
 use ft_core::time::LedgerTime;
-use ft_store::Db;
+use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 use serde_json::{json, Value};
 
 use crate::state::AppState;
@@ -16,11 +16,12 @@ struct AccountView {
 
 pub async fn update_account(
     state: &AppState,
-    workspace: &str,
+    access: &WorkspaceAccess,
     account_id: i64,
     name: Option<&str>,
     active: Option<bool>,
 ) -> FtResult<Value> {
+    let workspace = access.workspace.as_str();
     if name.is_none() && active.is_none() {
         return Err(FtError::bad_request("account_patch_empty"));
     }
@@ -33,15 +34,16 @@ pub async fn update_account(
     let now = LedgerTime::now();
     let mut map = serde_json::Map::new();
     map.insert("id".to_string(), json!(account_id));
-    match &state.db {
-        Db::Sqlite(pool) => {
+    let mut tx = access.begin_write(state).await?;
+    match &mut tx {
+        WorkspaceTx::Sqlite(pool) => {
             if let Some(name) = trimmed {
                 sqlx::query("UPDATE accounts SET name = ?1, updated_at = ?2, revision = revision + 1 WHERE workspace_id = ?3 AND id = ?4")
                     .bind(name)
                     .bind(now.sqlite_text())
                     .bind(workspace)
                     .bind(account_id)
-                    .execute(pool)
+                    .execute(&mut **pool)
                     .await
                     .map_err(storage)?;
             }
@@ -51,19 +53,19 @@ pub async fn update_account(
                     .bind(now.sqlite_text())
                     .bind(workspace)
                     .bind(account_id)
-                    .execute(pool)
+                    .execute(&mut **pool)
                     .await
                     .map_err(storage)?;
             }
         }
-        Db::Postgres(pool) => {
+        WorkspaceTx::Postgres(pool) => {
             if let Some(name) = trimmed {
                 sqlx::query("UPDATE accounts SET name = $1, updated_at = $2::timestamptz, revision = revision + 1 WHERE workspace_id = $3 AND id = $4")
                     .bind(name)
                     .bind(now.sqlite_text())
                     .bind(workspace)
                     .bind(account_id)
-                    .execute(pool)
+                    .execute(&mut **pool)
                     .await
                     .map_err(storage)?;
             }
@@ -73,18 +75,18 @@ pub async fn update_account(
                     .bind(now.sqlite_text())
                     .bind(workspace)
                     .bind(account_id)
-                    .execute(pool)
+                    .execute(&mut **pool)
                     .await
                     .map_err(storage)?;
             }
         }
     }
-    let view = match &state.db {
-        Db::Sqlite(pool) => {
+    let view = match &mut tx {
+        WorkspaceTx::Sqlite(pool) => {
             let row = sqlx::query("SELECT name, type, active, revision FROM accounts WHERE workspace_id = ?1 AND id = ?2")
                 .bind(workspace)
                 .bind(account_id)
-                .fetch_optional(pool)
+                .fetch_optional(&mut **pool)
                 .await
                 .map_err(storage)?;
             row.map(|row| AccountView {
@@ -94,11 +96,11 @@ pub async fn update_account(
                 revision: ft_store::rows::get_i64(&row, "revision"),
             })
         }
-        Db::Postgres(pool) => {
+        WorkspaceTx::Postgres(pool) => {
             let row = sqlx::query("SELECT name, type, active, revision::bigint AS revision FROM accounts WHERE workspace_id = $1 AND id = $2")
                 .bind(workspace)
                 .bind(account_id)
-                .fetch_optional(pool)
+                .fetch_optional(&mut **pool)
                 .await
                 .map_err(storage)?;
             row.map(|row| AccountView {
@@ -116,6 +118,7 @@ pub async fn update_account(
     map.insert("type".to_string(), json!(view.kind?));
     map.insert("active".to_string(), json!(view.active?));
     map.insert("revision".to_string(), json!(view.revision?));
+    tx.publish(workspace).await?;
     Ok(Value::Object(map))
 }
 
@@ -126,25 +129,27 @@ fn normalized(name: &str) -> String {
 
 pub async fn create_category(
     state: &AppState,
-    workspace: &str,
+    access: &WorkspaceAccess,
     name: &str,
     parent_id: Option<&str>,
     description: Option<&str>,
     sort_order: i64,
 ) -> FtResult<Value> {
+    let workspace = access.workspace.as_str();
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 40 {
         return Err(FtError::bad_request("category_name_invalid"));
     }
+    let mut tx = access.begin_write(state).await?;
     let (parent_path, parent_scope, depth) = match parent_id {
         None => (String::new(), String::new(), 1i64),
         Some(parent) => {
-            let found = match &state.db {
-                Db::Sqlite(pool) => {
+            let found = match &mut tx {
+                WorkspaceTx::Sqlite(pool) => {
                     let row = sqlx::query("SELECT category_path, depth FROM cash_categories WHERE workspace_id = ?1 AND id = ?2")
                         .bind(workspace)
                         .bind(parent)
-                        .fetch_optional(pool)
+                        .fetch_optional(&mut **pool)
                         .await
                         .map_err(storage)?;
                     match row {
@@ -155,11 +160,11 @@ pub async fn create_category(
                         None => None,
                     }
                 }
-                Db::Postgres(pool) => {
+                WorkspaceTx::Postgres(pool) => {
                     let row = sqlx::query("SELECT category_path, depth::bigint AS depth FROM cash_categories WHERE workspace_id = $1 AND id = $2")
                         .bind(workspace)
                         .bind(parent)
-                        .fetch_optional(pool)
+                        .fetch_optional(&mut **pool)
                         .await
                         .map_err(storage)?;
                     match row {
@@ -186,8 +191,8 @@ pub async fn create_category(
     let now = LedgerTime::now();
     let sqlite = "INSERT INTO cash_categories (id, workspace_id, parent_id, parent_scope_key, name, normalized_name, description, category_path, depth, sort_order, revision, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?11)";
     let postgres = "INSERT INTO cash_categories (id, workspace_id, parent_id, parent_scope_key, name, normalized_name, description, category_path, depth, sort_order, revision, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11::timestamptz, $11::timestamptz)";
-    match &state.db {
-        Db::Sqlite(pool) => {
+    match &mut tx {
+        WorkspaceTx::Sqlite(pool) => {
             sqlx::query(sqlite)
                 .bind(&id)
                 .bind(workspace)
@@ -200,11 +205,11 @@ pub async fn create_category(
                 .bind(depth)
                 .bind(sort_order)
                 .bind(now.sqlite_text())
-                .execute(pool)
+                .execute(&mut **pool)
                 .await
                 .map_err(storage)?;
         }
-        Db::Postgres(pool) => {
+        WorkspaceTx::Postgres(pool) => {
             sqlx::query(postgres)
                 .bind(&id)
                 .bind(workspace)
@@ -217,11 +222,12 @@ pub async fn create_category(
                 .bind(depth)
                 .bind(sort_order)
                 .bind(now.sqlite_text())
-                .execute(pool)
+                .execute(&mut **pool)
                 .await
                 .map_err(storage)?;
         }
     }
+    tx.publish(workspace).await?;
     Ok(json!({
         "id": id,
         "name": name,
@@ -234,12 +240,14 @@ pub async fn create_category(
 
 pub async fn update_category(
     state: &AppState,
-    workspace: &str,
+    access: &WorkspaceAccess,
     category_id: &str,
     name: Option<&str>,
     description: Option<&str>,
     sort_order: Option<i64>,
 ) -> FtResult<Value> {
+    let workspace = access.workspace.as_str();
+    let mut tx = access.begin_write(state).await?;
     if name.is_none() && description.is_none() && sort_order.is_none() {
         return Err(FtError::bad_request("category_patch_empty"));
     }
@@ -248,21 +256,21 @@ pub async fn update_category(
         if name.is_empty() || name.chars().count() > 40 {
             return Err(FtError::bad_request("category_name_invalid"));
         }
-        let children = match &state.db {
-            Db::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
+        let children = match &mut tx {
+            WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
                 "SELECT count(*) FROM cash_categories WHERE workspace_id = ?1 AND parent_id = ?2",
             )
             .bind(workspace)
             .bind(category_id)
-            .fetch_one(pool)
+            .fetch_one(&mut **pool)
             .await
             .map_err(storage)?,
-            Db::Postgres(pool) => sqlx::query_scalar::<_, i64>(
+            WorkspaceTx::Postgres(pool) => sqlx::query_scalar::<_, i64>(
                 "SELECT count(*) FROM cash_categories WHERE workspace_id = $1 AND parent_id = $2",
             )
             .bind(workspace)
             .bind(category_id)
-            .fetch_one(pool)
+            .fetch_one(&mut **pool)
             .await
             .map_err(storage)?,
         };
@@ -273,22 +281,22 @@ pub async fn update_category(
     let now = LedgerTime::now();
     let new_path = match trimmed {
         Some(name) => {
-            let parent_scope = match &state.db {
-                Db::Sqlite(pool) => sqlx::query_scalar::<_, Option<String>>(
+            let parent_scope = match &mut tx {
+                WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, Option<String>>(
                     "SELECT (SELECT parent.category_path FROM cash_categories parent WHERE parent.workspace_id = cash_categories.workspace_id AND parent.id = cash_categories.parent_id) FROM cash_categories WHERE workspace_id = ?1 AND id = ?2",
                 )
                 .bind(workspace)
                 .bind(category_id)
-                .fetch_optional(pool)
+                .fetch_optional(&mut **pool)
                 .await
                 .map_err(storage)?
                 .flatten(),
-                Db::Postgres(pool) => sqlx::query_scalar::<_, Option<String>>(
+                WorkspaceTx::Postgres(pool) => sqlx::query_scalar::<_, Option<String>>(
                     "SELECT (SELECT parent.category_path FROM cash_categories parent WHERE parent.workspace_id = cash_categories.workspace_id AND parent.id = cash_categories.parent_id) FROM cash_categories WHERE workspace_id = $1 AND id = $2",
                 )
                 .bind(workspace)
                 .bind(category_id)
-                .fetch_optional(pool)
+                .fetch_optional(&mut **pool)
                 .await
                 .map_err(storage)?
                 .flatten(),
@@ -297,8 +305,8 @@ pub async fn update_category(
         }
         None => String::new(),
     };
-    match &state.db {
-        Db::Sqlite(pool) => {
+    match &mut tx {
+        WorkspaceTx::Sqlite(pool) => {
             if let Some(name) = trimmed {
                 sqlx::query("UPDATE cash_categories SET name = ?1, normalized_name = ?2, category_path = ?3, updated_at = ?4, revision = revision + 1 WHERE workspace_id = ?5 AND id = ?6")
                     .bind(name)
@@ -307,7 +315,7 @@ pub async fn update_category(
                     .bind(now.sqlite_text())
                     .bind(workspace)
                     .bind(category_id)
-                    .execute(pool)
+                    .execute(&mut **pool)
                     .await
                     .map_err(storage)?;
             }
@@ -317,7 +325,7 @@ pub async fn update_category(
                     .bind(now.sqlite_text())
                     .bind(workspace)
                     .bind(category_id)
-                    .execute(pool)
+                    .execute(&mut **pool)
                     .await
                     .map_err(storage)?;
             }
@@ -327,12 +335,12 @@ pub async fn update_category(
                     .bind(now.sqlite_text())
                     .bind(workspace)
                     .bind(category_id)
-                    .execute(pool)
+                    .execute(&mut **pool)
                     .await
                     .map_err(storage)?;
             }
         }
-        Db::Postgres(pool) => {
+        WorkspaceTx::Postgres(pool) => {
             if let Some(name) = trimmed {
                 sqlx::query("UPDATE cash_categories SET name = $1, normalized_name = $2, category_path = $3, updated_at = $4::timestamptz, revision = revision + 1 WHERE workspace_id = $5 AND id = $6")
                     .bind(name)
@@ -341,7 +349,7 @@ pub async fn update_category(
                     .bind(now.sqlite_text())
                     .bind(workspace)
                     .bind(category_id)
-                    .execute(pool)
+                    .execute(&mut **pool)
                     .await
                     .map_err(storage)?;
             }
@@ -351,7 +359,7 @@ pub async fn update_category(
                     .bind(now.sqlite_text())
                     .bind(workspace)
                     .bind(category_id)
-                    .execute(pool)
+                    .execute(&mut **pool)
                     .await
                     .map_err(storage)?;
             }
@@ -361,27 +369,27 @@ pub async fn update_category(
                     .bind(now.sqlite_text())
                     .bind(workspace)
                     .bind(category_id)
-                    .execute(pool)
+                    .execute(&mut **pool)
                     .await
                     .map_err(storage)?;
             }
         }
     }
-    let view = match &state.db {
-        Db::Sqlite(pool) => {
+    let view = match &mut tx {
+        WorkspaceTx::Sqlite(pool) => {
             let row = sqlx::query("SELECT id, parent_id, name, category_path, depth, sort_order, revision, description FROM cash_categories WHERE workspace_id = ?1 AND id = ?2")
                 .bind(workspace)
                 .bind(category_id)
-                .fetch_optional(pool)
+                .fetch_optional(&mut **pool)
                 .await
                 .map_err(storage)?;
             decode_category(row)?
         }
-        Db::Postgres(pool) => {
+        WorkspaceTx::Postgres(pool) => {
             let row = sqlx::query("SELECT id, parent_id, name, category_path, depth::bigint AS depth, sort_order::bigint AS sort_order, revision::bigint AS revision, description FROM cash_categories WHERE workspace_id = $1 AND id = $2")
                 .bind(workspace)
                 .bind(category_id)
-                .fetch_optional(pool)
+                .fetch_optional(&mut **pool)
                 .await
                 .map_err(storage)?;
             decode_category(row)?
@@ -390,6 +398,7 @@ pub async fn update_category(
     let Some(view) = view else {
         return Err(FtError::not_found("category_not_found"));
     };
+    tx.publish(workspace).await?;
     Ok(view)
 }
 

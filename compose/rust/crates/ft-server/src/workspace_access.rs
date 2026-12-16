@@ -420,6 +420,20 @@ impl WorkspaceTx {
         )
     }
 
+    pub async fn publish(mut self, workspace: &str) -> FtResult<()> {
+        if self
+            .execute(
+                "UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id=$1",
+                &[workspace],
+            )
+            .await?
+            != 1
+        {
+            return Err(FtError::conflict("workspace_not_selected"));
+        }
+        self.commit().await
+    }
+
     pub async fn commit(self) -> FtResult<()> {
         match self {
             Self::Sqlite(tx) => tx.commit().await.map_err(storage),

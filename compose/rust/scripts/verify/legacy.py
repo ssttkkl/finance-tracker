@@ -132,7 +132,7 @@ def batch_one(account_id):
     check("账本选项", (status, sorted(payload.keys())), (200, ["accounts", "categories", "currencies"]))
     check("选项币种", payload["currencies"], ["CNY"])
     status, payload, _ = call("GET", "/api/v1/ledger/snapshot")
-    check("整份快照", (status, payload.get("ledger_seq")), (200, 1))
+    check("整份快照含账户、流水和分类三次提交", (status, payload.get("ledger_seq")), (200, 3))
     check("快照含账户与流水", (len(payload["accounts"]), len(payload["cash_transactions"])), (1, 1))
     status, payload, _ = call("GET", "/api/v1/queries/accounts")
     check("queries/accounts", (status, len(payload["items"])), (200, 1))

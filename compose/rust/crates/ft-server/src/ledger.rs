@@ -8,6 +8,7 @@ use serde_json::{json, Map, Value};
 
 use crate::sections::{self, Kind, SectionSpec};
 use crate::state::AppState;
+use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 
 pub const RULES_VERSION: i32 = 1;
 
@@ -103,10 +104,11 @@ fn push(map: &mut Map<String, Value>, key: &str, value: Value) {
 /// 建账户：CLI 与导入都需要一个可选的现金账户，服务端不预设币种或分类树。
 pub async fn create_account(
     state: &AppState,
-    workspace: &str,
+    access: &WorkspaceAccess,
     name: &str,
     account_type: &str,
 ) -> FtResult<Value> {
+    let workspace = access.workspace.as_str();
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 255 {
         return Err(FtError::bad_request("account_name_invalid"));
@@ -116,28 +118,30 @@ pub async fn create_account(
         return Err(FtError::bad_request("account_type_invalid"));
     }
     let now = ft_core::time::LedgerTime::now();
-    let id = match &state.db {
-        Db::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
+    let mut tx = access.begin_write(state).await?;
+    let id = match &mut tx {
+        WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
             "INSERT INTO accounts (workspace_id, name, type, active, metadata_json, created_at, updated_at, currencies, revision) VALUES (?1, ?2, ?3, 1, '{}', ?4, ?4, '[]', 1) RETURNING id",
         )
         .bind(workspace)
         .bind(name)
         .bind(account_type)
         .bind(now.sqlite_text())
-        .fetch_one(pool)
+        .fetch_one(&mut **pool)
         .await
         .map_err(storage)?,
-        Db::Postgres(pool) => sqlx::query_scalar::<_, i64>(
+        WorkspaceTx::Postgres(pool) => sqlx::query_scalar::<_, i64>(
             "INSERT INTO accounts (workspace_id, name, type, active, metadata_json, created_at, updated_at, currencies, revision) VALUES ($1, $2, $3, true, '{}'::json, $4::timestamptz, $4::timestamptz, '[]'::json, 1) RETURNING id::bigint",
         )
         .bind(workspace)
         .bind(name)
         .bind(account_type)
         .bind(now.sqlite_text())
-        .fetch_one(pool)
+        .fetch_one(&mut **pool)
         .await
         .map_err(storage)?,
     };
+    tx.publish(workspace).await?;
     Ok(serde_json::json!({ "id": id, "name": name, "type": account_type, "active": true }))
 }
 

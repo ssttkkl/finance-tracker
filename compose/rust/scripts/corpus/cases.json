@@ -124,7 +124,7 @@
       "expect": {
         "status": 200,
         "equals": {
-          "ledger_seq": 0,
+          "ledger_seq": 1,
           "rules_version": 1
         }
       }
@@ -210,7 +210,7 @@
           "transaction_id"
         ],
         "equals": {
-          "ledger_seq": 1
+          "ledger_seq": 2
         },
         "absent": [
           "replayed"
@@ -442,7 +442,7 @@
         "status": 200,
         "equals": {
           "inserted": 2,
-          "ledger_seq": 2
+          "ledger_seq": 3
         }
       },
       "capture": {
@@ -510,7 +510,7 @@
         "status": 200,
         "min_items": 1,
         "equals": {
-          "ledger_seq": 2
+          "ledger_seq": 3
         },
         "next_cursor": true
       },
@@ -536,7 +536,7 @@
         "idempotency-key": "corpus-ws-bad-field"
       },
       "body": {
-        "base_ledger_seq": "2",
+        "base_ledger_seq": "3",
         "rules_version": "1",
         "changes": {
           "transactions": [],
@@ -557,7 +557,7 @@
         "idempotency-key": "corpus-ws-issues"
       },
       "body": {
-        "base_ledger_seq": "2",
+        "base_ledger_seq": "3",
         "rules_version": "1",
         "changes": {
           "transactions": [],

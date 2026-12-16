@@ -29,6 +29,7 @@
 - [x] 消费者顺序确认：先 Rust CLI 全量切换，Compose 在其迁移变更中接入批次链路；两者都消费同一服务端链路，故本项不阻塞服务端实现。
 
 ## 3. 任务拆分（进行中）
+- [x] 账户、分类、投资事件和资金关联发布。验证版本变化、旧定位、跨表读取、失败回滚与复用同一服务的旧路径。
 - [x] 关联决定。先用导入和手工转账复现采纳后查询失败、拒绝后旧页有效，再验证双库角色、版本、候选过期、重放、公共字段及回滚。
 
 - [x] 后端设计（`design-backend.md`）：crate 选型与版本、架构（进程/并发/事务/错误/配置/观测/worker）、模块树、数据层逐表判定。结论见 D14–D17。
@@ -39,6 +40,7 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+- [x] 账户、分类新建和更新、投资事件新增与备注、资金关联创建与决定均采用工作区写事务并发布一次。
 - [x] 关联决定在写事务检查角色、两端、修订和组范围。采纳使用确认后的投影合并条目，保留独立值；拒绝不改条目。两种决定都推进账本版本。仅支持单条决定。
 - [x] 手工记账与导入确认在锁内复查权限、重放、保存条目和完整独立值、生成关联候选、提交版本与收据。仅覆盖两条创建路径，关联决策和收支投影读取仍需后续验证。
 
@@ -107,6 +109,7 @@
 - [x] 收尾动作登记：Compose 迁移到在线优先后**删除旧写集入口代码**（路由、校验入口、DTO、语料、测试）并同步主规格；Compose 迁移本身另立变更，本变更只交付其依赖的云端链路。登记位置：本节第 5 阶段本条 + 第 7 阶段归档条目，`deprecated.py` 的 (d) 断言守住这条登记不丢失。
 
 ## 5. 审查
+- [x] 上述事务及版本独立 5a、5b 未见新增阻断。后续须补账户归属、旧路径删除与排序、资金决定的状态和输入检查。
 - [x] 关联决定独立 5a、5b 复审通过。修正手工外部配对、固定修订 1 和拆开联合组的问题。旧手工候选不允许通过单条接口决定，按无旧数据前提不做存量清理。真实导入确认与手工回滚分别在候选和条目成员处注入失败。
 - [x] 手工记账和导入确认独立 5a、5b 复审通过。解决锁外过期检查、成功后依赖暂存、PG 账户停用竞态、独立值缺字段和数组类型错误。失败分支断言具体错误码。无 CLI 参数、UI、数据库结构变化。
 
@@ -120,6 +123,7 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+- [x] 2026-12-17 03:44 CST，基线和 HEAD 3c4632cf0。双库 cash-page.py 先失败于账户写入未推进版本。原 corpus 4 项和 legacy 1 项假定建账户或分类不发版本，按事实事务计数更新后通过。SQLite、PostgreSQL 18 独立 _test 库 cash-page.py、cash-atomic.py 覆盖失败回滚、两字段一次发布、旧标识、投资备注和银证两端。1010 行各十次最大 40.76/33.5 ms。cargo build --locked、cargo test --workspace --locked 74 项、SQLite run-all.sh、双库 corpus/fault/cli/legacy 131/118/89/114 项、会话过期及跨域预检、OpenSpec、生成路由和差异检查通过。未改客户端。
 - [x] 2026-12-17 03:40 CST，基线和 HEAD f0724a1b9。拒绝后旧分页仍成功、采纳后 500、过期和必要组误采纳均先失败。SQLite 与 PostgreSQL 18 独立 page_test、atomic_test 上 cash-page.py 和 cash-atomic.py 验证真实 CLI 导入、查询、HTTP 决定、手工排除、修订 3 候选、六次并发同决定仅推进一次、反向拒绝、备注冲突与保留、合并故障回滚、转账金额、旧页失效。1010 行查询各 10 次最大 50.52、57.61 ms。Rust build 和 test --workspace --locked 74 项、SQLite run-all.sh、双库 corpus/fault/cli/legacy 各 131/118/89/114 断言、会话过期及跨域预检通过。两项变更严格校验、入口生成及差异检查通过。无客户端代码或界面变化。
 - [x] 2026-12-17 03:06 CST，验证基线与 HEAD 为 `8d10f6317`。独立 SQLite 及 PostgreSQL 18 atomic_test，`python3 scripts/verify/cash-atomic.py <本地服务> <SQLite 文件或 pg>`，显式 FT_TEST_POSTGRES_URL。初次故障后两库流水和收据各从 1 到 2，版本误增且没有条目。修复后，候选写入异常全部回滚，手工和导入各 6 路同键并发只有一次提交，原收据可在暂存过期后重放。双库独立值、跨操作冲突、100-continue 后撤销权限通过。PG 等待账户锁时预览过期或账户停用均拒绝且零写入。工作区矩阵鉴权和删除各 20 组通过，删除 p95 17.48 / 86.73 ms。
 - [x] Rust `cargo build --locked`、`cargo test --workspace --locked` 61 项和 SQLite `scripts/verify/run-all.sh` 通过。显式独立 PG 18 各 _test 库与 SQLite corpus、fault、cli-e2e、legacy 分别通过 131、118、89、114 条断言。两库会话到期、跨源预检、日志检查、OpenSpec 严格校验和差异检查通过。
@@ -149,6 +153,7 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+- [x] 目录及资金版本更新恢复 ledger-snapshot-sync 一次事务推进一次的约定。无入口、字段、术语、页面或通用规则变化，README 和功能地图沿用。回退后须禁止复用分页结果。
 - [x] 关联决定更新功能地图。恢复既有业务规则，无新增 CLI 参数、术语或通用规则。回退时一并回退写入与读取，不能让旧决定逻辑继续写入已合并条目。联合建议仍需完整流程。
 
 - [x] 工作区鉴权已同步 CLI 用法、功能地图和验证说明。无新增通用规则，沿用工作区规格。旧错误期限令牌需重新登录；未部署，回退二进制不能恢复已删除数据，不应重新开放旧版越权入口。

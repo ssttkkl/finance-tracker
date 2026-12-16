@@ -68,6 +68,43 @@ with tempfile.TemporaryDirectory() as temp:
     account = sql("SELECT id FROM accounts")
     token = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())["token"]
     assert page(start_index=0)["total_count"] == 0
+    assert int(sql("SELECT ledger_seq FROM workspaces")) == 1
+    def write(path, data, method="POST", status=200):
+        before = page(start_index=0)
+        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+        conn.request(method, "/api/v1/" + path, json.dumps(data),
+                     {"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                      "x-ft-workspace-id": workspace})
+        res = conn.getresponse()
+        payload = res.read()
+        conn.close()
+        assert res.status == status, (path, res.status, payload)
+        current = page(start_index=0)
+        assert current["projection_version"] == before["projection_version"] + (status == 200), path
+        page(409 if status == 200 else 200, start_index=0, expected_snapshot=before["snapshot"])
+        return json.loads(payload)
+
+    write("accounts/" + account, {"name": "零钱账户", "active": True}, "PATCH")
+    write("accounts/by-id/" + account, {"name": "零钱"}, "PATCH")
+    write("accounts/99999", {"name": "不存在"}, "PATCH", 404)
+    category = write("cash-categories", {"name": "餐饮"})["id"]
+    write("cash-categories/" + category, {"name": "吃饭", "sort_order": 2}, "PATCH")
+    option = next(c for c in page()["filter_options"]["categories"] if c["id"] == category)
+    assert option["name"] == "吃饭" and option["sort_order"] == 2
+    sql("""CREATE FUNCTION abort_publish() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'publish failed'; END; $$;
+           CREATE TRIGGER abort_publish BEFORE UPDATE OF ledger_seq ON workspaces
+           FOR EACH ROW EXECUTE FUNCTION abort_publish();""" if pg else
+        """CREATE TRIGGER abort_publish BEFORE UPDATE OF ledger_seq ON workspaces
+           BEGIN SELECT RAISE(ABORT,'publish failed'); END;""")
+    try:
+        write("accounts/" + account, {"name": "未提交", "active": False}, "PATCH", 503)
+        assert sql("SELECT name FROM accounts") == "零钱"
+        write("cash-categories/" + category, {"name": "未提交"}, "PATCH", 503)
+        assert sql("SELECT count(*) FROM cash_categories WHERE name='未提交'") == "0"
+    finally:
+        sql("DROP TRIGGER abort_publish ON workspaces; DROP FUNCTION abort_publish();" if pg
+            else "DROP TRIGGER abort_publish;")
     page(403, scope=False)
     page(403, scope="wrong")
     page(400, limit=0)
@@ -249,3 +286,20 @@ with tempfile.TemporaryDirectory() as temp:
     assert large["monthly_summaries"][0]["currencies"][0]["expense"] == "-28000"
     assert large["filter_options"]["currencies"] == ["CNY", "USD"]
     print("pg" if pg else "sqlite", "cash page OK, 1010 records, max ms", round(max(durations)*1000, 2))
+    cli("cash", "record", "--account-id", account, "--currency", "CNY", "--amount=-1000",
+        "--occurred-at", "2023-08-01T02:00:00Z", "--type", "investment_out", "--idempotency-key", "fund")
+    component = int(sql("SELECT max(id) FROM cash_transaction_components"))
+    broker = write("accounts", {"name": "证券", "account_type": "investment"})["id"]
+    event = write("investment-events", {"account_id": broker, "record_type": "funding",
+                  "record_subtype": "external", "occurred_at": "2023-08-01T02:00:00Z",
+                  "currency": "CNY", "to_ticker": "CNY", "to_amount": "1000"})["id"]
+    write(f"investment-events/{event}", {"note": "转入"}, "PATCH")
+    link = write("investment-funding-relations", {"cash_transaction_component_id": component,
+                 "investment_event_id": event, "direction": "cash_to_investment", "expected_revision": 1})["id"]
+    path = f"investment-funding-relations/{link}/decision"
+    write(path, {"decision": "accept", "expected_revision": 2}, status=409)
+    write(path, {"decision": "accept", "expected_revision": 1})
+    funding = page(start_index=0, filters={"hide_zero_amount": "false", "business_label": "bank_security_transfer"})
+    assert funding["total_count"] == 1
+    assert funding["items"][0]["transfer"]["to_account"]["id"] == broker
+    assert funding["items"][0]["transfer"]["to_amount"] == "1000"

@@ -149,10 +149,10 @@ async fn ledger_pages(
 
 async fn create_account(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Json(body): Json<CreateAccountBody>,
 ) -> ApiResult<Value> {
-    Ok(Json(ledger::create_account(&state, &workspace, &body.name, &body.account_type).await?))
+    Ok(Json(ledger::create_account(&state, &access, &body.name, &body.account_type).await?))
 }
 
 #[derive(serde::Deserialize)]
@@ -168,12 +168,12 @@ fn default_account_type() -> String {
 
 async fn update_account(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(account_id): Path<i64>,
     Json(body): Json<UpdateAccountBody>,
 ) -> ApiResult<Value> {
     Ok(Json(
-        catalog::update_account(&state, &workspace, account_id, body.name.as_deref(), body.active).await?,
+        catalog::update_account(&state, &access, account_id, body.name.as_deref(), body.active).await?,
     ))
 }
 
@@ -185,13 +185,13 @@ struct UpdateAccountBody {
 
 async fn create_category(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Json(body): Json<CategoryBody>,
 ) -> ApiResult<Value> {
     Ok(Json(
         catalog::create_category(
             &state,
-            &workspace,
+            &access,
             body.name.as_deref().unwrap_or(""),
             body.parent_id.as_deref(),
             body.description.as_deref(),
@@ -203,14 +203,14 @@ async fn create_category(
 
 async fn update_category(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(category_id): Path<String>,
     Json(body): Json<CategoryBody>,
 ) -> ApiResult<Value> {
     Ok(Json(
         catalog::update_category(
             &state,
-            &workspace,
+            &access,
             &category_id,
             body.name.as_deref().filter(|name| !name.trim().is_empty()),
             body.description.as_deref(),
@@ -422,7 +422,7 @@ fn idempotency_key(headers: &HeaderMap) -> Result<String, ApiError> {
 
 async fn create_investment_event(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Json(body): Json<InvestmentBody>,
 ) -> ApiResult<Value> {
     let input = invest::InvestmentInput {
@@ -440,7 +440,7 @@ async fn create_investment_event(
         commission_asset: &body.commission_asset,
         payload: body.payload,
     };
-    Ok(Json(invest::create_event(&state, &workspace, &input).await?))
+    Ok(Json(invest::create_event(&state, &access, &input).await?))
 }
 
 #[derive(serde::Deserialize)]
@@ -477,7 +477,7 @@ fn empty_object() -> Value {
 
 async fn update_investment_event(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(event_id): Path<i64>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
@@ -485,7 +485,7 @@ async fn update_investment_event(
         .get("note")
         .and_then(Value::as_str)
         .ok_or_else(|| ApiError(FtError::bad_request("investment_patch_empty")))?;
-    Ok(Json(invest::update_event_note(&state, &workspace, event_id, note).await?))
+    Ok(Json(invest::update_event_note(&state, &access, event_id, note).await?))
 }
 
 async fn list_sync_cursors(
@@ -598,7 +598,7 @@ async fn accept_invitation(
 
 async fn create_funding_relation(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Json(body): Json<FundingBody>,
 ) -> ApiResult<Value> {
     let input = finance::FundingInput {
@@ -610,7 +610,7 @@ async fn create_funding_relation(
         expected_revision: body.expected_revision,
     };
     Ok(Json(
-        finance::create_funding_relation(&state, &workspace, &actor, &input).await?,
+        finance::create_funding_relation(&state, &access, &input).await?,
     ))
 }
 
@@ -628,7 +628,7 @@ struct FundingBody {
 
 async fn decide_funding_relation(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(relation_id): Path<i64>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
@@ -638,7 +638,7 @@ async fn decide_funding_relation(
         .ok_or_else(|| ApiError(FtError::bad_request("funding_decision_invalid")))?;
     let expected = body.get("expected_revision").and_then(Value::as_i64);
     Ok(Json(
-        finance::decide_funding_relation(&state, &workspace, &actor, relation_id, decision, expected).await?,
+        finance::decide_funding_relation(&state, &access, relation_id, decision, expected).await?,
     ))
 }
 
@@ -949,14 +949,14 @@ async fn legacy_delete_account(
 
 async fn legacy_patch_account(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(account_id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     let id: i64 = account_id.parse().map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
     let name = body.get("name").and_then(Value::as_str);
     let active = body.get("active").and_then(Value::as_bool);
-    Ok(Json(catalog::update_account(&state, &workspace, id, name, active).await?))
+    Ok(Json(catalog::update_account(&state, &access, id, name, active).await?))
 }
 
 async fn legacy_delete_category(
@@ -1214,7 +1214,7 @@ async fn legacy_funding_scan(
 
 async fn legacy_funding_decide(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(relation_id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
@@ -1224,7 +1224,7 @@ async fn legacy_funding_decide(
     let decision = body.get("decision").and_then(Value::as_str).unwrap_or("accept");
     let expected = body.get("expected_revision").and_then(Value::as_i64);
     Ok(Json(
-        finance::decide_funding_relation(&state, &workspace, &actor, id, decision, expected).await?,
+        finance::decide_funding_relation(&state, &access, id, decision, expected).await?,
     ))
 }
 

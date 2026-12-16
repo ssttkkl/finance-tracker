@@ -3,6 +3,7 @@
 use ft_core::error::{FtError, FtResult};
 use ft_core::time::LedgerTime;
 use ft_store::Db;
+use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 use serde_json::{json, Value};
 
 use crate::state::AppState;
@@ -34,14 +35,16 @@ const RECORD_TYPES: &[&str] = &[
     "snapshot",
 ];
 
-pub async fn create_event(state: &AppState, workspace: &str, input: &InvestmentInput<'_>) -> FtResult<Value> {
+pub async fn create_event(state: &AppState, access: &WorkspaceAccess, input: &InvestmentInput<'_>) -> FtResult<Value> {
+    let workspace = access.workspace.as_str();
     if !RECORD_TYPES.contains(&input.record_type) {
         return Err(FtError::bad_request("investment_record_type_invalid"));
     }
     let occurred_at = LedgerTime::parse_stored_text(input.occurred_at)?.wire_text();
     let now = LedgerTime::now();
-    let id = match &state.db {
-        Db::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
+    let mut tx = access.begin_write(state).await?;
+    let id = match &mut tx {
+        WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
             "INSERT INTO investment_events (workspace_id, account_id, occurred_at, record_type, record_subtype, currency, note, from_ticker, from_amount, to_ticker, to_amount, commission, commission_asset, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) RETURNING id",
         )
         .bind(workspace)
@@ -59,10 +62,10 @@ pub async fn create_event(state: &AppState, workspace: &str, input: &InvestmentI
         .bind(input.commission_asset)
         .bind(input.payload.to_string())
         .bind(now.sqlite_text())
-        .fetch_one(pool)
+        .fetch_one(&mut **pool)
         .await
         .map_err(storage)?,
-        Db::Postgres(pool) => sqlx::query_scalar::<_, i64>(
+        WorkspaceTx::Postgres(pool) => sqlx::query_scalar::<_, i64>(
             "INSERT INTO investment_events (workspace_id, account_id, occurred_at, record_type, record_subtype, currency, note, from_ticker, from_amount, to_ticker, to_amount, commission, commission_asset, payload, created_at) VALUES ($1, $2, $3::timestamptz, $4, $5, $6, $7, $8, $9::numeric, $10, $11::numeric, $12::numeric, $13, $14::json, $15::timestamptz) RETURNING id::bigint",
         )
         .bind(workspace)
@@ -80,10 +83,11 @@ pub async fn create_event(state: &AppState, workspace: &str, input: &InvestmentI
         .bind(input.commission_asset)
         .bind(input.payload.to_string())
         .bind(now.sqlite_text())
-        .fetch_one(pool)
+        .fetch_one(&mut **pool)
         .await
         .map_err(storage)?,
     };
+    tx.publish(workspace).await?;
     Ok(json!({
         "id": id,
         "account_id": input.account_id,
@@ -96,24 +100,26 @@ pub async fn create_event(state: &AppState, workspace: &str, input: &InvestmentI
 
 pub async fn update_event_note(
     state: &AppState,
-    workspace: &str,
+    access: &WorkspaceAccess,
     event_id: i64,
     note: &str,
 ) -> FtResult<Value> {
-    let affected = match &state.db {
-        Db::Sqlite(pool) => sqlx::query("UPDATE investment_events SET note = ?1 WHERE workspace_id = ?2 AND id = ?3")
+    let workspace = access.workspace.as_str();
+    let mut tx = access.begin_write(state).await?;
+    let affected = match &mut tx {
+        WorkspaceTx::Sqlite(pool) => sqlx::query("UPDATE investment_events SET note = ?1 WHERE workspace_id = ?2 AND id = ?3")
             .bind(note)
             .bind(workspace)
             .bind(event_id)
-            .execute(pool)
+            .execute(&mut **pool)
             .await
             .map_err(storage)?
             .rows_affected(),
-        Db::Postgres(pool) => sqlx::query("UPDATE investment_events SET note = $1 WHERE workspace_id = $2 AND id = $3")
+        WorkspaceTx::Postgres(pool) => sqlx::query("UPDATE investment_events SET note = $1 WHERE workspace_id = $2 AND id = $3")
             .bind(note)
             .bind(workspace)
             .bind(event_id)
-            .execute(pool)
+            .execute(&mut **pool)
             .await
             .map_err(storage)?
             .rows_affected(),
@@ -121,6 +127,7 @@ pub async fn update_event_note(
     if affected == 0 {
         return Err(FtError::not_found("investment_event_not_found"));
     }
+    tx.publish(workspace).await?;
     Ok(json!({ "id": event_id, "note": note }))
 }
 

@@ -4,6 +4,7 @@ use ft_core::error::{FtError, FtResult};
 use ft_core::money::Money;
 use ft_core::time::LedgerTime;
 use ft_store::Db;
+use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 use serde_json::{json, Value};
 
 use crate::state::AppState;
@@ -22,29 +23,31 @@ pub struct FundingInput<'a> {
 /// 现金组成项与投资事件的资金来源关联。`expected_revision` 校验的是现金流水行版本。
 pub async fn create_funding_relation(
     state: &AppState,
-    workspace: &str,
-    user_id: &str,
+    access: &WorkspaceAccess,
     input: &FundingInput<'_>,
 ) -> FtResult<Value> {
+    let workspace = access.workspace.as_str();
+    let user_id = access.user_id.as_str();
     if !DIRECTIONS.contains(&input.direction) {
         return Err(FtError::bad_request("funding_direction_invalid"));
     }
     let now = LedgerTime::now();
-    let revision = match &state.db {
-        Db::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
+    let mut tx = access.begin_write(state).await?;
+    let revision = match &mut tx {
+        WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
             "SELECT t.row_revision FROM cash_transaction_components c JOIN cash_transactions t ON t.workspace_id = c.workspace_id AND t.id = c.cash_transaction_id WHERE c.workspace_id = ?1 AND c.id = ?2",
         )
         .bind(workspace)
         .bind(input.cash_transaction_component_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut **pool)
         .await
         .map_err(storage)?,
-        Db::Postgres(pool) => sqlx::query_scalar::<_, i64>(
+        WorkspaceTx::Postgres(pool) => sqlx::query_scalar::<_, i64>(
             "SELECT t.row_revision::bigint AS row_revision FROM cash_transaction_components c JOIN cash_transactions t ON t.workspace_id = c.workspace_id AND t.id = c.cash_transaction_id WHERE c.workspace_id = $1 AND c.id = $2",
         )
         .bind(workspace)
         .bind(input.cash_transaction_component_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut **pool)
         .await
         .map_err(storage)?,
     };
@@ -58,8 +61,8 @@ pub async fn create_funding_relation(
         }
     }
     let evidence = input.evidence.to_string();
-    let id = match &state.db {
-        Db::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
+    let id = match &mut tx {
+        WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
             "INSERT INTO cash_investment_funding_relations (workspace_id, cash_transaction_component_id, investment_event_id, direction, status, rule_id, evidence, active_slot, created_by, created_at) VALUES (?1, ?2, ?3, ?4, 'pending_review', ?5, ?6, 'active', ?7, ?8) RETURNING id",
         )
         .bind(workspace)
@@ -70,10 +73,10 @@ pub async fn create_funding_relation(
         .bind(&evidence)
         .bind(user_id)
         .bind(now.sqlite_text())
-        .fetch_one(pool)
+        .fetch_one(&mut **pool)
         .await
         .map_err(conflict_or_storage)?,
-        Db::Postgres(pool) => sqlx::query_scalar::<_, i64>(
+        WorkspaceTx::Postgres(pool) => sqlx::query_scalar::<_, i64>(
             "INSERT INTO cash_investment_funding_relations (workspace_id, cash_transaction_component_id, investment_event_id, direction, status, rule_id, evidence, active_slot, created_by, created_at) VALUES ($1, $2, $3, $4, 'pending_review', $5, $6::json, 'active', $7, $8::timestamptz) RETURNING id::bigint",
         )
         .bind(workspace)
@@ -84,10 +87,11 @@ pub async fn create_funding_relation(
         .bind(&evidence)
         .bind(user_id)
         .bind(now.sqlite_text())
-        .fetch_one(pool)
+        .fetch_one(&mut **pool)
         .await
         .map_err(conflict_or_storage)?,
     };
+    tx.publish(workspace).await?;
     Ok(json!({
         "id": id,
         "cash_transaction_component_id": input.cash_transaction_component_id,
@@ -100,12 +104,13 @@ pub async fn create_funding_relation(
 
 pub async fn decide_funding_relation(
     state: &AppState,
-    workspace: &str,
-    user_id: &str,
+    access: &WorkspaceAccess,
     relation_id: i64,
     decision: &str,
     expected_revision: Option<i64>,
 ) -> FtResult<Value> {
+    let workspace = access.workspace.as_str();
+    let user_id = access.user_id.as_str();
     let status = match decision {
         "accept" => "accepted",
         "reject" => "rejected",
@@ -114,22 +119,23 @@ pub async fn decide_funding_relation(
                 .with_details(json!({ "decision": other })))
         }
     };
+    let mut tx = access.begin_write(state).await?;
     if let Some(expected) = expected_revision {
-        let current = match &state.db {
-            Db::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
+        let current = match &mut tx {
+            WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
                 "SELECT t.row_revision FROM cash_investment_funding_relations r JOIN cash_transaction_components c ON c.workspace_id = r.workspace_id AND c.id = r.cash_transaction_component_id JOIN cash_transactions t ON t.workspace_id = c.workspace_id AND t.id = c.cash_transaction_id WHERE r.workspace_id = ?1 AND r.id = ?2",
             )
             .bind(workspace)
             .bind(relation_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut **pool)
             .await
             .map_err(storage)?,
-            Db::Postgres(pool) => sqlx::query_scalar::<_, i64>(
+            WorkspaceTx::Postgres(pool) => sqlx::query_scalar::<_, i64>(
                 "SELECT t.row_revision::bigint AS row_revision FROM cash_investment_funding_relations r JOIN cash_transaction_components c ON c.workspace_id = r.workspace_id AND c.id = r.cash_transaction_component_id JOIN cash_transactions t ON t.workspace_id = c.workspace_id AND t.id = c.cash_transaction_id WHERE r.workspace_id = $1 AND r.id = $2",
             )
             .bind(workspace)
             .bind(relation_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut **pool)
             .await
             .map_err(storage)?,
         };
@@ -143,8 +149,8 @@ pub async fn decide_funding_relation(
         }
     }
     let now = LedgerTime::now();
-    let affected = match &state.db {
-        Db::Sqlite(pool) => sqlx::query(
+    let affected = match &mut tx {
+        WorkspaceTx::Sqlite(pool) => sqlx::query(
             "UPDATE cash_investment_funding_relations SET status = ?1, decided_by = ?2, decided_at = ?3, decision_reason = ?1 WHERE workspace_id = ?4 AND id = ?5",
         )
         .bind(status)
@@ -152,11 +158,11 @@ pub async fn decide_funding_relation(
         .bind(now.sqlite_text())
         .bind(workspace)
         .bind(relation_id)
-        .execute(pool)
+        .execute(&mut **pool)
         .await
         .map_err(storage)?
         .rows_affected(),
-        Db::Postgres(pool) => sqlx::query(
+        WorkspaceTx::Postgres(pool) => sqlx::query(
             "UPDATE cash_investment_funding_relations SET status = $1, decided_by = $2, decided_at = $3::timestamptz, decision_reason = $1 WHERE workspace_id = $4 AND id = $5",
         )
         .bind(status)
@@ -164,7 +170,7 @@ pub async fn decide_funding_relation(
         .bind(now.sqlite_text())
         .bind(workspace)
         .bind(relation_id)
-        .execute(pool)
+        .execute(&mut **pool)
         .await
         .map_err(storage)?
         .rows_affected(),
@@ -172,6 +178,7 @@ pub async fn decide_funding_relation(
     if affected == 0 {
         return Err(FtError::not_found("funding_relation_not_found"));
     }
+    tx.publish(workspace).await?;
     Ok(json!({ "id": relation_id, "status": status, "decided_by": user_id }))
 }
 
