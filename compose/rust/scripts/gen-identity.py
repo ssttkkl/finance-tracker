@@ -6,6 +6,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS = ROOT.parent / "business-contracts/src/commonMain/kotlin/com/finance/tracker/business/contracts"
+DOMAIN = ROOT.parent / "business-domain/src/commonMain/kotlin/com/finance/tracker/business/domain"
 CLIENT = ROOT.parent / "client-operations/src/commonMain/kotlin/com/finance/tracker/client"
 SCHEMA = json.loads((ROOT / "crates/ft-contracts/identity.json").read_text())
 CASH = json.loads((ROOT / "crates/ft-contracts/cash-ledger.json").read_text())
@@ -81,6 +82,15 @@ def camel(key):
     return first + "".join(word.title() for word in rest)
 
 
+def issue_reasons():
+    lines = [HEADER.replace("identity.json", "cash-ledger.json"), "package com.finance.tracker.business.domain", "",
+             "internal val cashIssueReasons = mapOf("]
+    for code, (message, action) in CASH["issue_reasons"].items():
+        label = json.dumps(message, ensure_ascii=False).replace("$", "\\$")
+        lines.append(f'    "{code}" to ({label} to "{action}"),')
+    return "\n".join(lines + [")", ""])
+
+
 def cash_models():
     lines = [HEADER.replace("identity.json", "cash-ledger.json"), "package com.finance.tracker.business.contracts", "",
              "import kotlinx.serialization.SerialName", "import kotlinx.serialization.Serializable"]
@@ -127,6 +137,8 @@ def calls(schema=SCHEMA):
         read = "readOnlineCashPage(body, response)" if name == "cash_page" else f"readClientResponse({result}.serializer(), response){extra}"
         if name == "cash_catalog":
             read = "readOnlineCashCatalog(response)"
+        elif name == "cash_record":
+            read = "readOnlineCashRecord(body.transactionId, response)"
         elif name == "cash_sources":
             read = "readOnlineCashSources(body.projectionId, response)"
         elif name == "cash_members":
@@ -141,7 +153,8 @@ if __name__ == "__main__":
     parser.add_argument("--check", action="store_true")
     check = parser.parse_args().check
     stale = []
-    for path, content in [(CONTRACTS / "IdentityDtos.kt", models()), (CLIENT / "IdentityCalls.kt", calls()),
+    for path, content in [(DOMAIN / "CashIssueReasons.kt", issue_reasons()),
+                          (CONTRACTS / "IdentityDtos.kt", models()), (CLIENT / "IdentityCalls.kt", calls()),
                           (CONTRACTS / "CashLedgerViews.kt", cash_models()), (CLIENT / "CashLedgerCalls.kt", calls(CASH))]:
         if check:
             if not path.exists() or path.read_text() != content:

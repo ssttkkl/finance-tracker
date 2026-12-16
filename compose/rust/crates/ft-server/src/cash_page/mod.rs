@@ -1,5 +1,7 @@
 mod catalog;
 pub(crate) use catalog::cash_catalog;
+mod record;
+pub(super) use record::cash_record;
 mod sources;
 pub(super) use sources::cash_sources;
 mod snapshot;

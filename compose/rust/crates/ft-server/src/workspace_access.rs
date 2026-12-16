@@ -152,7 +152,12 @@ impl AdminWorkspace {
 
 impl WorkspaceAccess {
     pub async fn begin_read(&self, state: &AppState) -> FtResult<(WorkspaceTx, i64)> {
-        const SCOPE: &str = "SELECT CAST(w.ledger_seq AS BIGINT), CAST(s.expires_at AS TEXT)
+        let (tx,version,_) = self.begin_read_with_role(state).await?;
+        Ok((tx, version))
+    }
+
+    pub async fn begin_read_with_role(&self, state: &AppState) -> FtResult<(WorkspaceTx,i64,bool)> {
+        const SCOPE: &str = "SELECT CAST(w.ledger_seq AS BIGINT), CAST(s.expires_at AS TEXT), m.role
             FROM user_sessions s JOIN workspaces w ON w.id=s.active_workspace_id
             JOIN workspace_memberships m ON m.user_id=s.user_id AND m.workspace_id=w.id
             WHERE s.token_digest=$1 AND s.user_id=$2 AND w.id=$3 AND m.role IN ('viewer','editor','admin')";
@@ -169,7 +174,7 @@ impl WorkspaceAccess {
         };
         macro_rules! scope {
             ($db:expr) => {
-                sqlx::query_as::<_, (i64, String)>(SCOPE)
+                sqlx::query_as::<_, (i64, String, String)>(SCOPE)
                     .bind(&self.digest)
                     .bind(&self.user_id)
                     .bind(&self.workspace)
@@ -178,7 +183,7 @@ impl WorkspaceAccess {
                     .map_err(storage)?
             };
         }
-        let (version, expiry) = match &mut tx {
+        let (version, expiry, role) = match &mut tx {
             WorkspaceTx::Sqlite(db) => scope!(db),
             WorkspaceTx::Postgres(db) => scope!(db),
         }
@@ -186,7 +191,7 @@ impl WorkspaceAccess {
         if LedgerTime::parse_stored_text(&expiry)?.micros() <= LedgerTime::now().micros() {
             return Err(FtError::unauthorized("auth_session_invalid"));
         }
-        Ok((tx, version))
+        Ok((tx, version, matches!(role.as_str(), "admin" | "editor")))
     }
 
     pub async fn begin_write(&self, state: &AppState) -> FtResult<WorkspaceTx> {

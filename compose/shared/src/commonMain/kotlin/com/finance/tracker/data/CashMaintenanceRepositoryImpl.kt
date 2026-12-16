@@ -35,7 +35,7 @@ class KtorCashMaintenanceRepository(private val api: FinanceApiClient,
                 member.relations.map { CashSavedRelation(it.relationId, it.kind, it.state, it.active, it.rowRevision, it.decisionGroupId) })
         })
     }
-    override suspend fun record(transactionId: String) = guarded { api, refresh -> api.readCurrentCashRecord(transactionId).toDomain() }
+    override suspend fun record(transactionId: String) = guarded { api, _ -> api.onlineCashRecord(transactionId).toDomain() }
     override suspend fun saveDraft(transactionId: String, revision: Long, patch: StructuredObject, key: String): CashDraftSaveResult {
         val frozen = patch.toJsonObject()
         return guarded(write = true) { api, refresh ->

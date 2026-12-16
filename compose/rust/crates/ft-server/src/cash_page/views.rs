@@ -20,7 +20,7 @@ fn name(kind: Kind) -> &'static str {
 }
 
 pub(super) struct View<'a> {
-    id: String,
+    pub(super) id: String,
     entry: &'a Entry,
     root: &'a Record,
     pub(super) projection: Projection,

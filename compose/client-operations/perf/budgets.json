@@ -1436,6 +1436,12 @@
   {
    "kind": "http",
    "method": "POST",
+   "path": "/api/v1/cash-ledger/record",
+   "handler": "cash_record"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
    "path": "/api/v1/cash-ledger/sources",
    "handler": "cash_sources"
   },
@@ -4303,6 +4309,11 @@
    },
    {
     "method": "POST",
+    "path": "/api/v1/cash-ledger/record",
+    "handler": "cash_record"
+   },
+   {
+    "method": "POST",
     "path": "/api/v1/cash-ledger/sources",
     "handler": "cash_sources"
    },
@@ -4716,6 +4727,10 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-ledger/page"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-ledger/record"
    },
    {
     "method": "POST",

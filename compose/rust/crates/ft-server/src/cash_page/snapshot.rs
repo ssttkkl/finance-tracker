@@ -267,7 +267,7 @@ impl Snapshot {
         self.members=rows!(tx,w,(i64,String),"SELECT CAST(transaction_id AS BIGINT),entry_id FROM cash_entry_members WHERE workspace_id=$1").into_iter().collect();
         for (id,parent,account,currency,raw) in rows!(tx,w,(i64,i64,Option<i64>,Text,Text),
             "SELECT CAST(id AS BIGINT),CAST(cash_transaction_id AS BIGINT),CAST(account_id AS BIGINT),currency,CAST(amount AS TEXT)
-             FROM cash_transaction_components WHERE workspace_id=$1"){
+             FROM cash_transaction_components WHERE workspace_id=$1 ORDER BY cash_transaction_id,ordinal,id"){
             if let Some(r)=self.records.get_mut(&parent){
                 r.components.push(id);
                 self.components.insert(id,Component{parent,account,currency,amount:amount(raw)?});

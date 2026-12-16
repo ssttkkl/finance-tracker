@@ -49,6 +49,21 @@ fn main() {
 
 fn generate(schema: &Value, module: &str) {
     let mut out = String::new();
+    if let Some(reasons) = schema["issue_reasons"].as_object() {
+        out.push_str(
+            "pub fn cash_issue_reason(code:&str) -> (&'static str, &'static str) { match code {",
+        );
+        for (code, pair) in reasons {
+            writeln!(
+                out,
+                "{code:?} => ({:?},{:?}),",
+                pair[0].as_str().unwrap(),
+                pair[1].as_str().unwrap()
+            )
+            .unwrap();
+        }
+        out.push_str(r#"_ => ("这条记录暂时无法处理，可稍后重试", "retry") }}"#);
+    }
     if let Some(roles) = schema["roles"].as_object() {
         out.push_str("#[derive(Debug,Clone,serde::Serialize,serde::Deserialize)] #[serde(rename_all=\"lowercase\")] pub enum Role {");
         for role in roles.keys() {

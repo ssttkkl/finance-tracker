@@ -46,7 +46,8 @@ def members(projection, status=200, scope=True, path="members"):
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     if scope:
         headers["x-ft-workspace-id"] = workspace
-    conn.request("POST", "/api/v1/cash-ledger/" + path, json.dumps({"projection_id": projection}), headers)
+    key = "transaction_id" if path == "record" else "projection_id"
+    conn.request("POST", "/api/v1/cash-ledger/" + path, json.dumps({key: projection}), headers)
     response = conn.getresponse()
     body = response.read()
     conn.close()
@@ -57,9 +58,13 @@ def members(projection, status=200, scope=True, path="members"):
             dest = Path(os.environ["FT_PAGE_FIXTURES"]) / ("pg" if pg else "sqlite")
             dest.mkdir(parents=True, exist_ok=True)
             (dest / "sources.json").write_bytes(body)
-    if path != 'sources' or status != 200:
+    if path not in ("sources", "record") or status != 200:
         assert b'source_payload' not in body
     return json.loads(body)
+
+
+def record(transaction, status=200, scope=True):
+    return members(transaction, status, scope, "record")
 
 
 def sources(projection, status=200, scope=True):
@@ -177,6 +182,16 @@ with tempfile.TemporaryDirectory() as temp:
     members("cash-entry:unknown", 404)
     assert members(entry["projection_id"]) == {"projection_version": seq, "members": [
         {"transaction_id": entry["transaction_id"], "row_revision": 1, "confirmation_status": "confirmed"}]}
+    transaction = entry["transaction_id"]
+    record(transaction, 403, False)
+    for invalid in ["", "0", "-1", "abc", "9223372036854775808"]:
+        record(invalid, 404)
+    detail = record(transaction)
+    assert detail["entry"]["editable_fields"] == detail["editable_fields"] == []
+    assert detail["entry"]["fields"]["note"] == "门店" and detail["record_origin"] == "manual"
+    assert detail["projection_ref"] == {"transaction_id": transaction, "projection_version": seq,
+            "projection_id": entry["projection_id"], "attention_count": 0}
+    assert detail["fields"]["amount"] == "-28" and detail["confirmation_status"] == "confirmed"
     sources(entry["projection_id"], 403, False)
     sources("cash-entry:unknown", 404)
     sql("""UPDATE cash_transactions SET source_payload=CASE WHEN amount LIKE '-%' THEN '{"商品":"咖啡","订单":98765432101234567890123456789,"汇率":0.123456789012345678901}' ELSE '{"商品":"其他条目"}' END""" +
@@ -232,6 +247,9 @@ with tempfile.TemporaryDirectory() as temp:
     conn.close()
     sql("UPDATE user_sessions SET active_workspace_id=(SELECT id FROM workspaces)")
     sql("UPDATE workspace_memberships SET role='admin'")
+    manual = record(transaction)
+    assert "amount" in manual["editable_fields"] and "amount" in manual["entry"]["editable_fields"]
+    assert "source_payload" not in manual["editable_fields"]
     bill = Path(temp) / "refund.csv"
     bill.write_text("""微信支付账单明细
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
@@ -243,6 +261,9 @@ with tempfile.TemporaryDirectory() as temp:
 
     pending = page(start_index=0, limit=20, filters={"confirmation_status": "pending"})
     for item in pending["items"]:
+        current = record(item["transaction_id"])
+        assert current["confirmation_status"] == "pending" and current["relations"][0]["state"] == "draft"
+        assert current["entry"]["original_note"] == current["fields"]["source_payload"]["商品"]
         assert members(item["projection_id"])["members"][0]["confirmation_status"] == "pending"
     assert pending["total_count"] == pending["pending_item_count"] == 2
     assert all(row["attention_codes"] == ["relation_pending"] for row in pending["items"])
@@ -317,7 +338,18 @@ with tempfile.TemporaryDirectory() as temp:
     evidence = sources(refund["projection_id"])
     assert evidence["projection"] == refund
     assert [m["id"] for m in evidence["members"]] == [m["transaction_id"] for m in group["members"]]
+    import hashlib
+    original = record(root)
+    note = original["fields"]["source_payload"]["商品"]
+    expected = f'[{root}, {original["row_revision"]}, {json.dumps(note, ensure_ascii=False)}]'
     for m in evidence["members"]:
+        detail = record(m["id"])
+        assert detail["entry"]["fields"]["note"] == "手工备注"
+        assert detail["fields"] == m["fields"] and detail["relations"] == m["relations"]
+        assert detail["entry"]["original_note"] == note
+        assert detail["entry"]["original_note_token"] == hashlib.sha256(expected.encode()).hexdigest()
+        assert not detail["editable_fields"] and "amount" not in detail["entry"]["editable_fields"]
+        assert detail["confirmation_status"] == "confirmed"
         assert m["fields"]["note"] != "手工备注"
         payload = m["fields"]["source_payload"]
         if m["fields"]["amount"] == "-28":
@@ -444,6 +476,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert [a["id"] for a in extra] == sorted(a["id"] for a in extra)
 
     sql("UPDATE cash_transactions SET amount='0' WHERE record_id='perf-3'")
+    record(sql("SELECT id FROM cash_transactions WHERE record_id='perf-2'"), 404)
     sources("cash-entry:perf-2", 404)
     sources("cash-entry:perf-3", 404)
     members("cash-entry:perf-2", 404)
@@ -460,7 +493,48 @@ with tempfile.TemporaryDirectory() as temp:
         assert len(sources("cash-entry:perf-1")["members"]) == 1
         durations.append(time.monotonic() - start)
     print("pg" if pg else "sqlite", "cash sources OK, max ms", round(max(durations)*1000, 2))
+    sql("""INSERT INTO cash_transaction_components(workspace_id,cash_transaction_id,account_id,amount,currency,ordinal)
+        SELECT t.workspace_id,t.id,a.id,'-14','USD',CASE WHEN a.name='fixture-2' THEN 0 ELSE 1 END
+        FROM cash_transactions t JOIN accounts a ON t.workspace_id=a.workspace_id
+        WHERE t.record_id='perf-4' AND a.name IN ('fixture-2','fixture-3') ORDER BY a.name DESC;
+        INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,origin,pending_fields,created_at,updated_at)
+        SELECT workspace_id,id,'fixture','source_identity_ambiguous','{}',
+        '{"_source_payload_present":true,"_source_explanation":{},"note":"修改"}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
+        FROM cash_transactions WHERE record_id='perf-1';
+        INSERT INTO cash_issue_candidates(workspace_id,issue_id,candidate_transaction_id,expected_row_revision)
+        SELECT t.workspace_id,i.id,t.id,t.row_revision FROM cash_transactions t JOIN cash_transaction_issues i
+        ON i.workspace_id=t.workspace_id WHERE t.record_id IN ('perf-2','perf-4') AND i.issue_key='fixture';
+        UPDATE workspaces SET ledger_seq=ledger_seq+1""")
+    detail = record(sql("SELECT id FROM cash_transactions WHERE record_id='perf-1'"))
+    assert detail["confirmation_status"] == "pending"
+    issue, = detail["issues"]
+    assert issue["pending_fields"] == {"note": "修改"}
+    assert issue["pending_source_payload_present"] is True and issue["pending_source_payload"] is None
+    assert issue["next_action"] == "open_record"
+    candidate, = issue["candidates"]
+    assert candidate["display"]["accounts"] == ["fixture-2", "fixture-3"]
+    assert candidate["transaction_id"] == sql("SELECT id FROM cash_transactions WHERE record_id='perf-4'")
+    if os.environ.get("FT_PAGE_FIXTURES"):
+        (dest / "record.json").write_text(json.dumps(detail))
+    cli("account", "create", "--name", "花呗")
+    credit = sql("SELECT id FROM accounts WHERE name='花呗'")
+    bill.write_text("""支付宝账号：test@example.invalid
+交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
+2025-01-01 12:00:00,购物,商户,组合,支出,100,余额&花呗,交易成功,mixed01,,
+""", encoding="utf-8")
+    prepared = cli("import", "prepare", str(bill))
+    cli("import", "run", "--preparation-id", prepared["preparation_id"], "--map", f"s1={account}", "--map", f"s2={credit}")
+    draft_id = sql("SELECT id FROM cash_transactions WHERE state='draft'")
+    sql("UPDATE workspace_memberships SET role='editor'")
+    draft = record(draft_id)
+    assert draft["state"] == "draft" and draft["confirmation_status"] == "pending"
+    assert "components" in draft["editable_fields"] and len(draft["fields"]["components"]) == 2
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    readonly = record(draft_id)
+    assert not readonly["entry"]["editable_fields"] and not readonly["editable_fields"]
+    sql("UPDATE workspace_memberships SET role='admin'")
     cli("workspace", "create", "--name", "independent")
     workspace = sql("SELECT id FROM workspaces WHERE name='independent'")
     members("cash-entry:perf-1", 404)
     sources("cash-entry:perf-1", 404)
+    record(transaction, 404)

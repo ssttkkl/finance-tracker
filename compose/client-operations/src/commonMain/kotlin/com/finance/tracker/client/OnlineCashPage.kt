@@ -1,5 +1,6 @@
 package com.finance.tracker.client
 
+import com.finance.tracker.business.contracts.CashCurrentRecordDto
 import com.finance.tracker.business.contracts.OnlineCashSourcesDto
 import com.finance.tracker.business.contracts.CashCatalogDto
 import com.finance.tracker.business.contracts.CashCurrentMembersDto
@@ -110,4 +111,26 @@ private fun validSourceFields(fields: JsonObject): Boolean {
     return (payload is JsonObject || payload === JsonNull) &&
         text("note") && text("counterparty") && text("counterparty_account") &&
         listOf("occurred_at", "amount", "currency").all { fields[it] === JsonNull || text(it) }
+}
+
+internal fun readOnlineCashRecord(id: String, response: ClientHttpResponse): CashCurrentRecordDto {
+    val row = readClientResponse(OnlineSerializer(CashCurrentRecordDto.serializer()), response)
+    val entry = row.entry ?: throw ClientOperationFailure("protocol_error")
+    val ref = row.projectionRef
+    if (row.transactionId != id || row.rowRevision < 1 || !validSourceFields(row.fields) ||
+        row.state !in setOf("posted", "draft") || row.confirmationStatus !in setOf("pending", "confirmed") ||
+        row.state == "draft" && row.confirmationStatus != "pending" ||
+        entry.revision < 1 || entry.entryId.isBlank() || !validPublicFields(entry.fields) ||
+        ref != null && (ref.transactionId != id || ref.projectionVersion < 0 || ref.projectionId.isBlank() ||
+            ref.attentionCount < 0 || ref.projectionId != "cash-entry:" + entry.entryId)
+    ) throw ClientOperationFailure("protocol_error")
+    return row
+}
+
+private fun validPublicFields(fields: JsonObject): Boolean {
+    fun text(key: String) = (fields[key] as? JsonPrimitive)?.isString == true
+    val attributes = fields["counterparty_account_attrs"] as? JsonArray ?: return false
+    return text("note") && text("counterparty") && text("counterparty_account") &&
+        (fields["category_id"] === JsonNull || text("category_id")) &&
+        attributes.all { it is JsonPrimitive && it.isString }
 }

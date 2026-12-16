@@ -32,6 +32,44 @@ class FinanceApiClientTest {
         "monthly_summaries":[],"pending_item_count":0,"month_positions":[],"start_index":0,
         "items_before":0,"items_after":0,"total_count":0,"snapshot":"first"}"""
 
+    @Test fun onlineRecordRequiresConsistentTransactionAndRevision() = runTest {
+        val id = "9007199254740993"
+        var version = 3
+        var state = "posted"
+        val valid = """{"entry_id":"1","revision":2,"fields":{"note":"","category_id":null,"counterparty":"手工",
+            "counterparty_account":"","counterparty_account_attrs":[]},"manual_fields":["note","counterparty"],
+            "editable_fields":[],"supports_transfer_edit":false,"original_note":"原文","original_note_token":"token"}"""
+        var entry = valid
+        val api = FinanceApiClient({ "https://test.invalid" }, MemoryTokenStore("token"), MockEngine { request ->
+            assertEquals("/api/v1/cash-ledger/record", request.url.encodedPath)
+            assertEquals(listOf("w"), request.headers.getAll("X-FT-Workspace-ID"))
+            respondJson("""{"entry":$entry,"transaction_id":"$id","row_revision":$version,"record_origin":"manual",
+                "state":"$state","confirmation_status":"confirmed","fields":{"note":"原文","counterparty":"",
+                "counterparty_account":"","source_payload":null,"occurred_at":null,"amount":"-5","currency":"CNY"},
+                "editable_fields":[],"issues":[],"relations":[],"component_choices":[],"projection_ref":{
+                "transaction_id":"$id","projection_version":3,"projection_id":"cash-entry:1","attention_count":0}}""")
+        })
+        try {
+            val maintenance = KtorCashMaintenanceRepository(api.boundTo(ApiCredentialSnapshot("token", "https://test.invalid"), "w"))
+            val record = maintenance.record(id)
+            assertEquals(id, record.transactionId)
+            assertEquals(StructuredText(""), record.entry?.fields?.fields?.get("note"))
+            assertEquals(StructuredText("手工"), record.entry?.fields?.fields?.get("counterparty"))
+            for (bad in listOf("null", valid.replace("note", "missing"), valid.replace("category_id", "typo"),
+                valid.replaceFirst("[]", "[2]"), valid.replace("\"手工\"", "true"))) {
+                entry = bad
+                assertEquals("protocol_error", assertFailsWith<DomainFailure> { maintenance.record(id) }.code)
+            }
+            entry = valid
+            assertEquals("protocol_error", assertFailsWith<DomainFailure> { maintenance.record("7") }.code)
+            state = "draft"
+            assertEquals("protocol_error", assertFailsWith<DomainFailure> { maintenance.record(id) }.code)
+            state = "posted"
+            version = 0
+            assertEquals("protocol_error", assertFailsWith<DomainFailure> { maintenance.record(id) }.code)
+        } finally { api.close() }
+    }
+
     @Test fun onlineSourcesPreserveOriginalValuesAndRejectMixedVersions() = runTest {
         val projection = """{"projection_id":"cash-entry:test","occurred_at":"2023-06-30T16:00:00+00:00","account":{"id":1,"name":"零钱","type":"cash","active":true,"currencies":null},"counterparty":"","category":null,"note":"门店","amount":"-28","currency":"CNY","economic_type":"expense","business_label":null,"composition":[],"member_count":1,"accepted_relation_summary":[],"source_type":null,"source_types":[],"record_id":"","visible":true,"hidden_reason":null,"transfer":null,"state":"posted","statistics_eligible":true,"attention_count":0,"confirmation_status":"confirmed","projection_version":9,"entry_id":"bf1c6c25-5784-49ba-84fd-6ada751d0ed3","transaction_id":"1","record_type":"consumption","record_subtype":"not_applicable","attention_codes":[]}"""
         val original = """{"note":"原始","counterparty":"","counterparty_account":"","occurred_at":null,

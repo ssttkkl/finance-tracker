@@ -1,6 +1,7 @@
+// 由 compose/rust/scripts/gen-identity.py 生成，请修改 ft-contracts/cash-ledger.json。
 package com.finance.tracker.business.domain
 
-internal val cashIssueReasons=mapOf(
+internal val cashIssueReasons = mapOf(
     "entry_changed" to ("这笔收支已变化，请刷新后重试" to "open_record"),
     "common_field_conflict" to ("合并信息存在不同的人工修改，请确认" to "review_relation"),
     "inheritance_required" to ("请选择是否保留整笔修改" to "review_relation"),
