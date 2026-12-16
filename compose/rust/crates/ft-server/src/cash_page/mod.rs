@@ -1,3 +1,5 @@
+mod catalog;
+pub(crate) use catalog::cash_catalog;
 mod snapshot;
 mod views;
 

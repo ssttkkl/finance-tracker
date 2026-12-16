@@ -1,5 +1,7 @@
 package com.finance.tracker.client
 
+import com.finance.tracker.business.contracts.CashCatalogDto
+import kotlinx.serialization.KSerializer
 import com.finance.tracker.business.contracts.CashPageDto
 import com.finance.tracker.business.contracts.CashPageRequestDto
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -12,9 +14,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonTransformingSerializer
 
 // 本地构造默认值不能代替服务端返回的流水状态、统计资格或汇总。
-private object OnlinePageSerializer : JsonTransformingSerializer<CashPageDto>(CashPageDto.serializer()) {
+private class OnlineSerializer<T : Any>(private val model: KSerializer<T>) : JsonTransformingSerializer<T>(model) {
     override fun transformDeserialize(element: JsonElement): JsonElement {
-        checkRequired(CashPageDto.serializer().descriptor, element)
+        checkRequired(model.descriptor, element)
         return element
     }
 
@@ -39,6 +41,18 @@ private object OnlinePageSerializer : JsonTransformingSerializer<CashPageDto>(Ca
             }
         }
     }
+}
+
+private val OnlinePageSerializer = OnlineSerializer(CashPageDto.serializer())
+private val OnlineCatalogSerializer = OnlineSerializer(CashCatalogDto.serializer())
+
+internal fun readOnlineCashCatalog(response: ClientHttpResponse): CashCatalogDto {
+    val result = readClientResponse(OnlineCatalogSerializer, response)
+    val directory = result.categories
+    if (directory.revision < 0 || directory.items.any { it.revision != directory.revision } ||
+        result.accounts.any { it.currencies == null }
+    ) throw ClientOperationFailure("protocol_error")
+    return result
 }
 
 internal fun readOnlineCashPage(request: CashPageRequestDto, response: ClientHttpResponse): CashPageDto {

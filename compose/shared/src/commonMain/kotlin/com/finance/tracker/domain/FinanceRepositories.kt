@@ -9,6 +9,12 @@ interface FileSource {
     suspend fun read(): ByteArray
 }
 
+data class CashCatalog(val accounts: List<Account>, val options: LedgerOptions, val categories: CashCategoryDirectory)
+
+interface CashCatalogRepository {
+    suspend fun fetchCashCatalog(): CashCatalog
+}
+
 interface CashLedgerRepository {
     /** Explicit user synchronization; remote and demo readers already fetch current pages. */
     suspend fun refreshCashLedger() = Unit

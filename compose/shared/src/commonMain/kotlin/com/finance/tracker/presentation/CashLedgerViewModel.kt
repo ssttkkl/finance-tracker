@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.finance.tracker.domain.Account
 import com.finance.tracker.domain.CashFilters
+import com.finance.tracker.domain.CashCatalogRepository
 import com.finance.tracker.domain.CashCategoryRepository
 import com.finance.tracker.domain.CashLedgerRepository
 import com.finance.tracker.domain.FailureCategory
@@ -89,9 +90,30 @@ class CashLedgerViewModel(
         loadReferences()
     }
 
+    private var referenceRequest = 0L
+
     fun loadReferences() {
+        val request = ++referenceRequest
         viewModelScope.launch {
+            if (request != referenceRequest) return@launch
             mutableState.value = mutableState.value.copy(referencesErrorCode = null)
+            if (repository is CashCatalogRepository && repository === categoryRepository) {
+                try {
+                    val catalog = repository.fetchCashCatalog()
+                    if (request != referenceRequest) return@launch
+                    mutableState.value = mutableState.value.copy(
+                        accounts = catalog.accounts, accountsReady = true,
+                        options = catalog.options, categories = catalog.categories.items,
+                    )
+                } catch (cause: CancellationException) {
+                    throw cause
+                } catch (cause: Throwable) {
+                    if (request != referenceRequest) return@launch
+                    cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.CASH_LEDGER, DiagnosticAction.LOAD)
+                    mutableState.value = mutableState.value.copy(accountsReady = false, referencesErrorCode = cause.safeErrorCode())
+                }
+                return@launch
+            }
             var firstError: String? = null
             try {
                 val accounts = repository.fetchCashAccounts()

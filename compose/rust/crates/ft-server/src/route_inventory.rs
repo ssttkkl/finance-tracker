@@ -30,6 +30,7 @@ pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("GET", "/api/v1/cash-import/batches/{batch_id}/sources"),
     ("GET", "/api/v1/cash-import/write-set/receipt"),
     ("GET", "/api/v1/cash-import/write-set/status"),
+    ("GET", "/api/v1/cash-ledger/catalog"),
     ("GET", "/api/v1/cash-ledger/options"),
     ("GET", "/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan"),
     ("GET", "/api/v1/cash-mutations/plans/{plan_id}"),

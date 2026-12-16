@@ -36,7 +36,7 @@ Compose Wasm 在后台从当前账本缓存生成流水列表、筛选和月度�
 
 ## F-03 收支账本
 
-[服务端收支查询](../../compose/rust/crates/ft-server/src/cash_page/mod.rs) 从一次读取返回当前页、全范围统计、筛选选项和月份位置。Web、Android 和 iOS 的页面仍沿用本地查询。Rust 单条配对建议支持采纳和拒绝，决定后重新读取账本。独立手工记录不参与外部配对。联合决定、账户和分类变更后的重新读取仍须验证。
+[服务端收支查询](../../compose/rust/crates/ft-server/src/cash_page/mod.rs) 从一次读取返回当前页、全范围统计、筛选选项和月份位置。[收支目录](../../compose/rust/crates/ft-server/src/cash_page/catalog.rs) 返回含停用账户的收支账户列表、按树序排列的分类及交易和关联选项。Web、Android 和 iOS 的页面仍沿用本地查询。Rust 单条配对建议支持采纳和拒绝，决定后重新读取账本。独立手工记录不参与外部配对。联合决定、账户和分类变更后的重新读取仍须验证。
 
 **入口：** `/w/<workspaceId>/`，当前工作区默认账本。
 

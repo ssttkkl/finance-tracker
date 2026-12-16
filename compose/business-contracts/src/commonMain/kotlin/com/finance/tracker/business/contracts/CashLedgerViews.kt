@@ -160,3 +160,47 @@ data class CashPageRequestDto(
     @SerialName("start_index") val startIndex: Int? = null,
     @SerialName("expected_snapshot") val expectedSnapshot: String? = null,
 )
+
+@Serializable
+data class SimpleOptionDto(
+    val value: String,
+    val label: String,
+)
+
+@Serializable
+data class RecordTypeOptionDto(
+    val value: String,
+    val label: String,
+    val subtypes: List<SimpleOptionDto> = emptyList(),
+)
+
+@Serializable
+data class LedgerOptionsDto(
+    @SerialName("record_types") val recordTypes: List<RecordTypeOptionDto> = emptyList(),
+    @SerialName("relation_types") val relationTypes: List<SimpleOptionDto> = emptyList(),
+)
+
+@Serializable
+data class CashCatalogDto(
+    val accounts: List<AccountReferenceDto>,
+    val options: LedgerOptionsDto,
+    val categories: CatalogCategoriesDto,
+)
+
+@Serializable
+data class CatalogCategoryDto(
+    val id: String,
+    @SerialName("parent_id") val parentId: String?,
+    val name: String,
+    val description: String?,
+    val ancestors: List<CashCategoryPathItemDto>,
+    val depth: Int,
+    @SerialName("sort_order") val sortOrder: Int,
+    val revision: Long,
+)
+
+@Serializable
+data class CatalogCategoriesDto(
+    val revision: Long,
+    val items: List<CatalogCategoryDto>,
+)

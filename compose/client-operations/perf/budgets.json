@@ -1412,6 +1412,12 @@
   {
    "kind": "http",
    "method": "GET",
+   "path": "/api/v1/cash-ledger/catalog",
+   "handler": "cash_catalog"
+  },
+  {
+   "kind": "http",
+   "method": "GET",
    "path": "/api/v1/cash-ledger/options",
    "handler": "legacy_ledger_options"
   },
@@ -4265,6 +4271,11 @@
    },
    {
     "method": "GET",
+    "path": "/api/v1/cash-ledger/catalog",
+    "handler": "cash_catalog"
+   },
+   {
+    "method": "GET",
     "path": "/api/v1/cash-ledger/options",
     "handler": "legacy_ledger_options"
    },
@@ -4595,6 +4606,10 @@
    {
     "method": "GET",
     "path": "/api/v1/cash-import/write-set/status"
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/cash-ledger/catalog"
    },
    {
     "method": "GET",

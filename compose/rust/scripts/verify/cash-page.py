@@ -41,6 +41,19 @@ def cli(*args):
     return json.loads(result.stdout)
 
 
+def catalog(status=200, scoped=True):
+    conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+    headers = {"Authorization": "Bearer " + token}
+    if scoped:
+        headers["x-ft-workspace-id"] = workspace
+    conn.request("GET", "/api/v1/cash-ledger/catalog", headers=headers)
+    response = conn.getresponse()
+    body = response.read()
+    conn.close()
+    assert response.status == status, (response.status, body[:150])
+    return json.loads(body)
+
+
 def page(status=200, scope=True, **kwargs):
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     if scope:
@@ -67,6 +80,15 @@ with tempfile.TemporaryDirectory() as temp:
     workspace = sql("SELECT id FROM workspaces")
     account = sql("SELECT id FROM accounts")
     token = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())["token"]
+    catalog(403, False)
+    first_catalog = catalog()
+    assert first_catalog["categories"] == {"revision": 0, "items": []}
+    assert [a["id"] for a in first_catalog["accounts"]] == [int(account)]
+    options = first_catalog["options"]
+    types = {t["value"]: [s["value"] for s in t["subtypes"]] for t in options["record_types"]}
+    assert len(types) == 17 and types["transfer_in"] == [
+        "ordinary_transfer", "cross_border_remittance", "internal_account_transfer"]
+    assert len(options["relation_types"]) == 3
     assert page(start_index=0)["total_count"] == 0
     assert int(sql("SELECT ledger_seq FROM workspaces")) == 1
     def write(path, data, method="POST", status=200):
@@ -89,6 +111,13 @@ with tempfile.TemporaryDirectory() as temp:
     write("accounts/99999", {"name": "不存在"}, "PATCH", 404)
     category = write("cash-categories", {"name": "餐饮"})["id"]
     write("cash-categories/" + category, {"name": "吃饭", "sort_order": 2}, "PATCH")
+    child = write("cash-categories", {"name":"早餐", "parent_id":category})["id"]
+    other_category = write("cash-categories", {"name":"交通", "sort_order":1})["id"]
+    directory = catalog()["categories"]
+    assert directory["revision"] == 4 and all(c["revision"] == 4 for c in directory["items"])
+    assert [c["id"] for c in directory["items"]] == [other_category, category, child]
+    assert directory["items"][-1]["ancestors"] == [{"id": category, "name": "吃饭"}]
+    assert directory["items"][1]["ancestors"] == []
     option = next(c for c in page()["filter_options"]["categories"] if c["id"] == category)
     assert option["name"] == "吃饭" and option["sort_order"] == 2
     sql("""CREATE FUNCTION abort_publish() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -100,8 +129,9 @@ with tempfile.TemporaryDirectory() as temp:
     try:
         write("accounts/" + account, {"name": "未提交", "active": False}, "PATCH", 503)
         assert sql("SELECT name FROM accounts") == "零钱"
-        write("cash-categories/" + category, {"name": "未提交"}, "PATCH", 503)
-        assert sql("SELECT count(*) FROM cash_categories WHERE name='未提交'") == "0"
+        write("cash-categories/" + category, {"sort_order": 6}, "PATCH", 503)
+        assert catalog()["categories"] == directory
+        assert sql("SELECT sort_order FROM cash_categories WHERE name='吃饭'") == "2"
     finally:
         sql("DROP TRIGGER abort_publish ON workspaces; DROP FUNCTION abort_publish();" if pg
             else "DROP TRIGGER abort_publish;")
@@ -115,6 +145,7 @@ with tempfile.TemporaryDirectory() as temp:
             "--note", "门店" if i == 0 else "入账", "--idempotency-key", str(i))
     seq = int(sql("SELECT ledger_seq FROM workspaces"))
     sql("UPDATE workspace_memberships SET role='viewer'")
+    assert catalog()["categories"] == directory
     first = page(start_index=0)
     assert first["total_count"] == 2 and first["items_after"] == 1
     assert first["projection_version"] == seq == first["items"][0]["projection_version"]
@@ -171,7 +202,7 @@ with tempfile.TemporaryDirectory() as temp:
     if os.environ.get("FT_PAGE_FIXTURES"):
         dest = Path(os.environ["FT_PAGE_FIXTURES"]) / ("pg" if pg else "sqlite")
         dest.mkdir(parents=True, exist_ok=True)
-        for name, response in [("first", first), ("beyond", beyond), ("pending", pending)]:
+        for name, response in [("catalog", catalog()), ("first", first), ("beyond", beyond), ("pending", pending)]:
             (dest / (name + ".json")).write_text(json.dumps(response))
     # 现有 CLI 不提供关联决定，按真实 HTTP 调用验证写入，再从新查询读取。
     def decide(relation, decision, status=200):
@@ -305,7 +336,9 @@ with tempfile.TemporaryDirectory() as temp:
     assert funding["items"][0]["transfer"]["to_amount"] == "1000"
     write("cash-categories/" + category + "/reorder", {"sort_order": 7})
     assert next(c for c in page()["filter_options"]["categories"] if c["id"] == category)["sort_order"] == 7
+    write("cash-categories/" + child, {}, "DELETE")
     write("cash-categories/" + category, {}, "DELETE")
+    assert catalog()["categories"]["revision"] == 7
     write("cash-categories/" + category, {}, "DELETE", 404)
     write("investment-events", {"account_id": 99999, "record_type": "funding", "record_subtype": "external",
           "occurred_at": "2023-08-01T02:00:00Z", "currency": "CNY", "to_amount": "1000"}, status=404)
@@ -332,3 +365,13 @@ with tempfile.TemporaryDirectory() as temp:
         write("cash-categories", {"name": "越界", "sort_order": n}, status=400)
         write(path, {"sort_order": n}, "PATCH", 400)
         write(path + "/reorder", {"sort_order": n}, status=400)
+
+    sql('''WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1003)
+           INSERT INTO accounts (workspace_id,name,type,active,metadata_json,created_at,updated_at,currencies)
+           SELECT w.id,'fixture-' || i, CASE WHEN i=1 THEN 'security' WHEN i=2 THEN 'lend' ELSE 'loan' END,
+               false,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'["hkd","usd"]'
+           FROM workspaces w CROSS JOIN n WHERE w.name='page';''')
+    extra = [a for a in catalog()["accounts"] if a["name"].startswith("fixture-")]
+    assert len(extra) == 1002 and all(a["type"] in ("loan", "lend") for a in extra)
+    assert all(not a["active"] and a["currencies"] == ["HKD", "USD"] for a in extra)
+    assert [a["id"] for a in extra] == sorted(a["id"] for a in extra)

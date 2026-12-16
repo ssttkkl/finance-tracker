@@ -128,6 +128,38 @@
       "cursor": "String?",
       "start_index": "i32?",
       "expected_snapshot": "String?"
+    },
+    "SimpleOption": {
+      "value": "String",
+      "label": "String"
+    },
+    "RecordTypeOption": {
+      "value": "String",
+      "label": "String",
+      "subtypes": "SimpleOption[]"
+    },
+    "LedgerOptions": {
+      "record_types": "RecordTypeOption[]",
+      "relation_types": "SimpleOption[]"
+    },
+    "CashCatalog": {
+      "accounts": "AccountReference[]",
+      "options": "LedgerOptions",
+      "categories": "CatalogCategories"
+    },
+    "CatalogCategory": {
+      "id": "String",
+      "parent_id": "String?",
+      "name": "String",
+      "description": "String?",
+      "ancestors": "CashCategoryPathItem[]",
+      "depth": "i32",
+      "sort_order": "i32",
+      "revision": "i64"
+    },
+    "CatalogCategories": {
+      "revision": "i64",
+      "items": "CatalogCategory[]"
     }
   },
   "kotlin_defaults": {
@@ -218,6 +250,13 @@
       "cursor": "null",
       "start_index": "null",
       "expected_snapshot": "null"
+    },
+    "RecordTypeOption": {
+      "subtypes": "emptyList()"
+    },
+    "LedgerOptions": {
+      "record_types": "emptyList()",
+      "relation_types": "emptyList()"
     }
   },
   "inputs": [
@@ -230,6 +269,12 @@
       "/api/v1/cash-ledger/page",
       "CashPageRequest",
       "CashPage"
+    ],
+    "cash_catalog": [
+      "GET",
+      "/api/v1/cash-ledger/catalog",
+      null,
+      "CashCatalog"
     ]
   }
 }

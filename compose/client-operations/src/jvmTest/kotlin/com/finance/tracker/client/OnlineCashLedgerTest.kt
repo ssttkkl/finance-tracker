@@ -16,6 +16,24 @@ class OnlineCashLedgerTest {
     )
 
     @Test
+    fun catalogRequiresCompleteOptionsAndConsistentRevisions() = runBlocking {
+        val item = """{"id":"a","parent_id":null,"description":null,"name":"餐饮","ancestors":[],"depth":1,"sort_order":0,"revision":3}"""
+        val body = """{"accounts":[],"options":{"record_types":[],"relation_types":[]},
+            "categories":{"revision":3,"items":[$item]}}"""
+        suspend fun load(json: String) = CashLedgerCalls { request ->
+            assertEquals("/api/v1/cash-ledger/catalog", request.path)
+            assertEquals("GET", request.method)
+            assertEquals("w", request.headers["x-ft-workspace-id"])
+            assertEquals(null, request.body)
+            ClientHttpResponse(200, json)
+        }.cashCatalog("token", "w")
+        assertEquals("餐饮", load(body).categories.items.single().name)
+        for (bad in listOf(body.replace("record_types", "typo"), body.replaceFirst("revision\":3", "revision\":2"))) {
+            assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> { load(bad) }.code)
+        }
+    }
+
+    @Test
     fun requestAndExactResponse() = runBlocking {
         val api = CashLedgerCalls { request ->
             assertEquals("/api/v1/cash-ledger/page", request.path)

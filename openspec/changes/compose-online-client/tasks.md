@@ -12,6 +12,8 @@
 - [x] 收支浏览 delta 及金额精度、分页和时区规则见 design.md。
 
 ## 3. 任务拆分
+- [ ] 主规格要求允许父分类改名，rust-server-migration 的阶段记录要求有子分类时拒绝，双库均返回 409。等用户决定后独立处理，目录读取阶段保留现有写入限制。
+- [x] 验证在线目录的完整性、树序、类型组合、读取权限及双库事务回滚，接入共享客户端。
 - [ ] 用共享 Ktor 模拟传输验证工作区头、精确金额、分页标识、过期失效、迟到响应和发送失败，再切换实际会话装配。
 - [x] 单条关联的采纳、拒绝和旧页失效已由双库验证，见 rust-server-migration。
 - [ ] 补齐目录、资金和其他影响结果的写入版本。
@@ -26,6 +28,7 @@
 - [ ] 生成收支查询合同，覆盖两端字段、分页标识、权限、错误和生成过期检查，再接入真实读事务与三端页面。
 
 ## 4. 构建
+- [x] 新增生成式 GET /api/v1/cash-ledger/catalog，按分页的同一读权限列出账户、分类和选项。共享 ViewModel 一次加载并丢弃过期请求的成功和失败。原生产装配未切换。
 - [x] 共享 Ktor 仓库支持在线收支分页，分页源传递首次响应的 snapshot。真实入口仍走原会话装配。
 - [x] Rust 的收支分页路由检查工作区与成员角色，事务读取两库的活跃事实，返回分页、选项和汇总。三端尚未接入。
 - [x] 从 cash-ledger.json 生成两端类型和 Compose 请求。服务端读事务和三端页面接线待完成。
@@ -41,6 +44,7 @@
 - [ ] 迁移投资及其余计算。核实三端调用清零后删除端侧引擎及旧写集入口。
 
 ## 5. 审查
+- [x] 阶段 5a、5b 独立复审均通过。已修复同一工作区连续加载覆盖最新数据的问题。服务端直接返回祖先 ID 和名称，复用三端既有组件，未更改界面、交互或 CLI。
 - [x] 独立 5a、5b 复审通过。已修复迟到的错误响应影响新会话的问题。三端共享数据层变化，无页面、视觉、CLI 或存储改动。
 - [x] 收支读事务独立 5a、5b 复审通过。已修正越界时回显请求位置、实际前置数量单独截断，分类读真实修订。读端无剩余独立阻断。单条关联决定的条目合并、稳定来源和账本版本已修正。账户、分类、资金写入未同步发布版本，见阶段 3，阻断切换。
 - [x] 收支查询合同独立 5a、5b 复审通过。嵌套状态和月汇总漏字段曾沿用本地默认值，改在在线解码时逐层验证，保留旧页面解码。另验证定位范围、标识和行版本。未改 UI、CLI 或存储。
@@ -54,6 +58,8 @@
 - [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
 
 ## 6. 测试与 QA
+- [x] 目录漏字段、版本不符、请求次数与迟到结果回归先失败后通过。Gradle shared:compileKotlinWasmJs、shared:testAndroidHostTest 476 项、business-domain、business-contracts、client-operations 的 jvmTest（965、35、42 项）以及后两模块 compileKotlinIosArm64、iosSimulatorArm64Test（35、3 项）通过。shared 的 iOS 构建仍缺 iOS 26.2 SDK，生产入口切换后做浏览器验证。
+- [x] 2026-12-17 04:04 CST，HEAD 与基线 15a4d0acb。scripts/verify/cash-page.py 双库先报 501，最终 SQLite 与 PostgreSQL 18 独立 page_test 通过。覆盖超过千个账户、停用和投资账户、树序、祖先路径、分类版本与回滚、读权限及 1010 行分页。外部 CashLiveTest 读取双库实际响应通过。cargo test --workspace --locked 74 项、构建、ft-core clippy（排除既有 needless-question-mark）、三项生成器 --check、OpenSpec 严格校验与 git diff --check 通过。SQLite run-all.sh、PostgreSQL 专用测试库 corpus、fault、cli、legacy（131、118、89、116）、过期和 CORS 通过，最终祖先字段调整后补跑受影响的双库脚本和合同测试。
 - [x] 2026-12-17 03:54 CST，比较基线 60c7ba780，验证内容对应 7b51af06d。FinanceApiClientTest 在线分页和迟到错误负例先失败后通过。Gradle shared:compileKotlinWasmJs、shared:testAndroidHostTest（身份、工作区、映射、收支、分页及本地仓库等 474 项）、business-domain、business-contracts、client-operations 的 jvmTest（965、35、40 项）通过。后两模块 compileKotlinIosArm64 和 iosSimulatorArm64Test 通过。shared:compileKotlinIosArm64 与 shared:iosSimulatorArm64Test 因缺少 iOS 26.2 SDK 在 dumpXcodebuildArgs 失败。openspec validate compose-online-client --strict 和 git diff --check 通过。
 - [x] 2026-12-17 03:33 CST，HEAD 和基线 5672c4ab1。scripts/verify/cash-page.py 从 SQLite 与 PostgreSQL 18 独立 page_test 的 501 开始，越界回显先失败后通过。覆盖 CLI 写入、导入待处理、只读成员、读取中切换工作区、筛选、跨月、过期、游标、越界与 1004 行，筛选后汇总 1000 条仅返回一条。调试构建本机各 10 次最大 32.37、33.06 ms。外部 Gradle 测试通过 CashLedgerCalls 解码两库真实首页、越界及待处理响应。关联决定另测，SQLite 拒绝仍返回旧版本 4，PostgreSQL 采纳后报 500，阻断页面接入，见阶段 3。
 - [x] Rust cargo test --workspace --locked 74 项，build、ft-core Clippy（沿用原 time.rs 例外）、三项生成检查、OpenSpec 严格验证与差异检查通过。SQLite run-all.sh 及 PostgreSQL 18 各独立 _test 库 corpus、fault、cli、legacy 各 131、118、89、114 断言和双库会话过期、跨域预检通过。沿用合同阶段 Gradle 范围，新增越界反例，三模块 JVM、两个 iOS 模块、shared Android 主机筛选通过。未改 UI，页面烟测待切换。
@@ -75,6 +81,7 @@
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+- [x] 已同步收支模块、总览与 Compose README。沿用现有账户与分类术语，无通用规则新增。生成源、路由及客户端可成组回退。未部署。
 - [x] 复查 README、功能地图与合同，生产入口未切换，对外操作、术语和示例不变。无新增通用规则，分页适配和测试可一起回退。
 - [x] README、功能地图及入口清单说明服务端可查询、页面仍未切换。未改变界面或 CLI，无通用规则新增。该路由不写数据，可连同生成清单回退。
 - [x] Compose README 说明收支合同的生成和未接入状态。实际功能及术语未改，无新增通用规则。可成组回退生成源、生成器、类型、客户端和构建检查。

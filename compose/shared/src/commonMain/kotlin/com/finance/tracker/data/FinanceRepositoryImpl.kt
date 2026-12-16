@@ -6,7 +6,7 @@ import com.finance.tracker.core.getLocalTimeZoneId
 import com.finance.tracker.data.mapping.toStructuredObject
 import kotlinx.coroutines.CancellationException
 
-class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRepository {
+class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRepository, CashCatalogRepository {
     private var operations: CashBusinessOperations? = null
     internal constructor(apiClient: FinanceApiClient, operations: CashBusinessOperations) : this(apiClient) { this.operations = operations }
 
@@ -15,6 +15,16 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
         if (bound == null) action(apiClient) else bound.run(write) { api, refresh ->
             action(api).also { if (write) refresh(committedVersion(it)) }
         }
+    }
+
+    override suspend fun fetchCashCatalog(): CashCatalog = cash { api ->
+        val result = api.onlineCashCatalog()
+        val categories = result.categories.items.map { item ->
+            CashCategory(item.id, item.parentId, item.name, item.description,
+                item.ancestors.map { CashCategoryPathItem(it.id, it.name) }, item.depth, item.sortOrder, item.revision)
+        }
+        CashCatalog(result.accounts.map { it.toDomain() }, result.options.toDomain(),
+            CashCategoryDirectory(result.categories.revision, categories))
     }
 
     override suspend fun fetchCashPage(

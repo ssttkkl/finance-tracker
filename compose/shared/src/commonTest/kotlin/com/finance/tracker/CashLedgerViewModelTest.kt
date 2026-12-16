@@ -6,7 +6,9 @@ import com.finance.tracker.data.*
 import com.finance.tracker.domain.*
 import com.finance.tracker.presentation.*
 import androidx.paging.PagingSource
+import io.ktor.client.engine.mock.respond
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -23,6 +25,61 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CashLedgerViewModelTest {
+    @Test fun olderCatalogCannotReplaceNewDataOrReportLateErrors() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            for (fail in listOf(true, false)) {
+                val base = FakeCashLedgerRepository()
+                val first = CompletableDeferred<CashCatalog>()
+                val latest = CashCatalog(listOf(Account(2, "新账户", "cash")), LedgerOptions(), CashCategoryDirectory(2, emptyList()))
+                var calls = 0
+                val repository = object : CashLedgerRepository by base, CashCategoryRepository by base, CashCatalogRepository {
+                    override suspend fun fetchCashCatalog() = if (++calls == 1) first.await() else latest
+                }
+                val vm = CashLedgerViewModel(repository, repository)
+                vm.initialize()
+                runCurrent()
+                vm.loadReferences()
+                runCurrent()
+                if (fail) first.completeExceptionally(DomainFailure("network_error", 0, FailureCategory.RECOVERABLE))
+                else first.complete(latest.copy(accounts = emptyList()))
+                runCurrent()
+                assertTrue(vm.state.value.accountsReady)
+                assertNull(vm.state.value.referencesErrorCode)
+                assertEquals(latest.accounts, vm.state.value.accounts)
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun onlineReferencesUseOneWorkspaceRequest() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val calls = mutableListOf<String>()
+        val engine = io.ktor.client.engine.mock.MockEngine { request ->
+            calls.add(request.url.encodedPath)
+            assertEquals(listOf("w"), request.headers.getAll("x-ft-workspace-id"))
+            respond("""{"accounts":[{"id":3,"name":"零钱","type":"cash","active":true,"currencies":["CNY"]}],
+                "categories":{"revision":2,"items":[{"id":"a","parent_id":null,"description":null,"name":"早餐","ancestors":[],"depth":1,"sort_order":0,"revision":2}]},
+                "options":{"record_types":[],"relation_types":[{"value":"transfer_pair","label":"个人转账"}]}}""")
+        }
+        val api = FinanceApiClient({ "https://test.invalid" }, MemoryTokenStore("token"), engine)
+        try {
+            val repository = KtorFinanceRepository(api.boundTo(ApiCredentialSnapshot("token", "https://test.invalid"), "w"))
+            val vm = CashLedgerViewModel(repository, repository)
+            vm.initialize()
+            vm.state.first { it.accountsReady || it.referencesErrorCode != null }
+            assertEquals(listOf("/api/v1/cash-ledger/catalog"), calls)
+            assertEquals("零钱", vm.state.value.accounts.single().name)
+            assertEquals("早餐", vm.state.value.categories.single().name)
+            assertEquals("个人转账", vm.state.value.options.relationTypes.single().label)
+            assertTrue(vm.state.value.accountsReady)
+        } finally {
+            api.close()
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun explicitRefreshWaitsForFactsAndPreventsDuplicateRefreshWhileReloadOnlyInvalidates() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {

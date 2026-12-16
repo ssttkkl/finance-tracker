@@ -350,7 +350,7 @@ class FinanceApiClientTest {
     )
 }
 
-private class MemoryTokenStore(initial: String? = null) : TokenStore {
+internal class MemoryTokenStore(initial: String? = null) : TokenStore {
     var value: String? = initial
         private set
     var failReads = false

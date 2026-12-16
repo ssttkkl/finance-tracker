@@ -234,7 +234,7 @@ pub async fn create_category(
                 .map_err(storage)?;
         }
     }
-    tx.publish(workspace).await?;
+    publish_categories(tx, workspace).await?;
     Ok(json!({
         "id": id,
         "name": name,
@@ -406,7 +406,7 @@ pub async fn update_category(
     let Some(view) = view else {
         return Err(FtError::not_found("category_not_found"));
     };
-    tx.publish(workspace).await?;
+    publish_categories(tx, workspace).await?;
     Ok(view)
 }
 
@@ -554,7 +554,7 @@ pub async fn delete_category(
     {
         return Err(FtError::not_found("category_not_found"));
     }
-    tx.publish(workspace).await?;
+    publish_categories(tx, workspace).await?;
     Ok(json!({"deleted":id}))
 }
 
@@ -572,4 +572,15 @@ pub async fn reorder_category(
         })?;
     update_category(state, access, id, None, None, Some(order)).await?;
     Ok(json!({"id":id,"sort_order":order}))
+}
+
+async fn publish_categories(mut tx: WorkspaceTx, workspace: &str) -> FtResult<()> {
+    tx.execute(
+        "INSERT INTO cash_category_states (workspace_id, revision, updated_at)
+         VALUES ($1, 1, CURRENT_TIMESTAMP)
+         ON CONFLICT (workspace_id) DO UPDATE SET
+         revision=cash_category_states.revision+1, updated_at=CURRENT_TIMESTAMP",
+        &[workspace],
+    ).await?;
+    tx.publish(workspace).await
 }

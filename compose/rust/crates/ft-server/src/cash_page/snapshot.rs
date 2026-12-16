@@ -106,7 +106,7 @@ impl Snapshot {
         Ok(data)
     }
 
-    async fn catalog(&mut self, tx: &mut WorkspaceTx, w: &str) -> FtResult<()> {
+    pub(super) async fn catalog(&mut self, tx: &mut WorkspaceTx, w: &str) -> FtResult<()> {
         for (id, name, kind, active) in rows!(
             tx,
             w,
@@ -124,18 +124,24 @@ impl Snapshot {
                 },
             );
         }
+        self.load_categories(tx, w).await
+    }
+
+    pub(super) async fn load_categories(&mut self, tx: &mut WorkspaceTx, w: &str) -> FtResult<()> {
         let mut order = Vec::new();
-        for (id,name,parent_id,path,sort_order,description,depth,revision) in rows!(tx,w,(String,String,Option<String>,String,i32,Option<String>,i32,i64),
-            "SELECT id,name,parent_id,category_path,sort_order,description,depth,CAST(revision AS BIGINT) FROM cash_categories WHERE workspace_id=$1"){
-            order.push((path,sort_order,id.clone()));
+        for (id,name,parent_id,sort_order,description,depth,revision) in rows!(tx,w,(String,String,Option<String>,i32,Option<String>,i32,i64),
+            "SELECT id,name,parent_id,sort_order,description,depth,CAST(revision AS BIGINT) FROM cash_categories WHERE workspace_id=$1"){
+
             self.categories.insert(id.clone(),CashCategory{id,name,parent_id,path:vec![],description,depth,sort_order,revision});
         }
-        order.sort();
-        for (_, _, id) in order {
+        for id in self.categories.keys().cloned().collect::<Vec<_>>() {
+            let mut key = Vec::new();
             let mut seen = Set::new();
             let mut path = Vec::new();
             let mut next = Some(&id);
-            while let Some(item) = next.and_then(|key| self.categories.get(key)) {
+            while let Some(parent) = next {
+                let item = self.categories.get(parent).ok_or_else(incomplete)?;
+                key.push((item.sort_order, item.id.clone()));
                 if !seen.insert(&item.id) {
                     return Err(incomplete());
                 }
@@ -147,9 +153,47 @@ impl Snapshot {
             }
             path.reverse();
             self.categories.get_mut(&id).ok_or_else(incomplete)?.path = path;
-            self.catalog.push(id);
+            key.reverse();
+            order.push((key, id));
         }
+        order.sort();
+        self.catalog = order.into_iter().map(|(_, id)| id).collect();
         Ok(())
+    }
+
+    pub(super) async fn directory_rows(
+        tx: &mut WorkspaceTx,
+        w: &str,
+    ) -> FtResult<(i64, Vec<AccountReference>)> {
+        let revision = rows!(
+            tx,
+            w,
+            (i64,),
+            "SELECT CAST(revision AS BIGINT) FROM cash_category_states WHERE workspace_id=$1"
+        )
+        .first()
+        .map_or(0, |r| r.0);
+        let mut accounts = Vec::new();
+        for (id, name, kind, active, raw) in rows!(
+            tx,
+            w,
+            (i64, String, String, bool, Option<String>),
+            "SELECT CAST(id AS BIGINT),name,type,active,CAST(currencies AS TEXT) FROM accounts
+             WHERE workspace_id=$1 AND type IN ('cash','loan','lend') ORDER BY id"
+        ) {
+            let values =
+                serde_json::from_str::<Option<Vec<String>>>(raw.as_deref().unwrap_or("null"))
+                    .map_err(|_| incomplete())?
+                    .unwrap_or_default();
+            accounts.push(AccountReference {
+                id,
+                name,
+                r#type: kind,
+                active,
+                currencies: Some(values.iter().map(|v| v.to_uppercase()).collect()),
+            });
+        }
+        Ok((revision, accounts))
     }
 
     async fn transactions(&mut self, tx: &mut WorkspaceTx, w: &str) -> FtResult<()> {
