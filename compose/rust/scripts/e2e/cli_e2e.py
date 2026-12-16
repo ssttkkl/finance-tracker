@@ -116,11 +116,33 @@ def main():
     record("auth.register", register.get("user", {}).get("email") == "e2e@example.invalid", str(register)[:120])
     session = cli_json("auth", "session")
     record("auth.session", session.get("user", {}).get("email") == "e2e@example.invalid", "")
+    original = ENV["FT_CLI_STATE"]
+    with open(original, encoding="utf-8") as source:
+        unselected = source.read()
     created = cli_json("workspace", "create", "--name", "e2e")
+    ENV["FT_CLI_STATE"] = os.path.join(WORK, "unselected.json")
+    with open(ENV["FT_CLI_STATE"], "w", encoding="utf-8") as target:
+        target.write(unselected)
+    empty = cli("account", "create", "--name", "未选择", expect_ok=False)
+    record("workspace.unselected", empty.returncode != 0 and "workspace_not_selected" in empty.stderr)
+    ENV["FT_CLI_STATE"] = original
+    record("workspace.unselected.no-write", not as_list(cli_json("account", "list"), "items"))
     workspace_id = created.get("active_workspace_id")
     record("workspace.create", bool(workspace_id), str(created)[:120])
     listed = cli_json("workspace", "list")
     record("workspace.list", any(w.get("id") == workspace_id for w in as_list(listed, "workspaces")), str(listed)[:160])
+    # 两个进程共享原令牌，其中一个切换工作区后，另一个不能误写。
+    original = ENV["FT_CLI_STATE"]
+    with open(original, encoding="utf-8") as source:
+        snapshot = source.read()
+    cli_json("workspace", "create", "--name", "other")
+    ENV["FT_CLI_STATE"] = os.path.join(WORK, "previous.json")
+    with open(ENV["FT_CLI_STATE"], "w", encoding="utf-8") as target:
+        target.write(snapshot)
+    stale = cli("account", "create", "--name", "旧工作区", expect_ok=False)
+    record("workspace.stale", stale.returncode != 0 and "workspace_access_denied" in stale.stderr)
+    ENV["FT_CLI_STATE"] = original
+    record("workspace.no-wrong-write", not as_list(cli_json("account", "list"), "items"))
     used = cli_json("workspace", "use", workspace_id)
     record("workspace.use", used.get("active_workspace_id") == workspace_id, str(used)[:120])
 

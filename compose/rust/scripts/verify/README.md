@@ -10,6 +10,18 @@ scripts/verify/run-all.sh --pg    # SQLite + PostgreSQL 18（每支脚本重建�
 
 单支脚本可以单独跑：`scripts/verify/rel.sh <工作目录> <数据库URL> <端口> [pg]`。
 
+会话到期与跨域预检使用独立空库。先设置 `FT_DATABASE_URL`，SQLite 使用临时文件，PostgreSQL 使用显式指定的 `FT_TEST_POSTGRES_URL`，数据库名称以 `_test` 结尾。每次测试启动一个新的服务。
+
+```bash
+FT_BIND=127.0.0.1:29724 FT_SESSION_TTL_SECONDS=60 FT_WEB_ORIGIN=http://localhost:8081 \
+FT_IMPORT_STAGING_BACKEND=memory FT_IMPORT_STAGING_ALLOW_MEMORY=1 \
+FT_DATABASE_URL="$FT_DATABASE_URL" target/debug/ft-server
+# 另一终端执行，等待 61 秒
+python3 scripts/verify/session-expiry.py http://127.0.0.1:29724
+```
+
+工作区性能测试使用另一个空库，按上面的启动命令运行服务并去掉 `FT_SESSION_TTL_SECONDS=60`。SQLite 执行 `python3 scripts/verify/workspace-matrix.py http://127.0.0.1:29724 /绝对路径/测试.db`，PostgreSQL 执行 `python3 scripts/verify/workspace-matrix.py http://127.0.0.1:29724 pg`，两端必须指向同一个测试库。脚本在测试库中验证删除失败回滚，预热两次后采集 20 组耗时。注册与登录 p95 预算为 1.5 秒，工作区删除为 1 秒，其他接口为 250 毫秒。
+
 | 脚本 | 覆盖 |
 |---|---|
 | `ws.sh` | 弃用写集入口：提交、重放、status/receipt、未知字段、未移植集合、base_ledger_seq、usage 计数、entries/source_bindings 落表 |

@@ -274,7 +274,17 @@ async fn run() -> Result<(), String> {
         .or_else(|| state.server.clone())
         .unwrap_or_else(|| "http://127.0.0.1:8080".to_string());
     let base = server.trim_end_matches('/').to_string();
+    let mut headers = reqwest::header::HeaderMap::new();
+    if !matches!(&cli.command, Command::Auth(_) | Command::Workspace(_)) {
+        if let Some(workspace) = &state.active_workspace_id {
+            headers.insert(ft_contracts::workspace::WORKSPACE_HEADER,
+                workspace.parse().map_err(|_| "工作区 ID 无效")?);
+        } else if state.token.is_some() {
+            return Err("workspace_not_selected 请先用 ft workspace use 选择工作区".into());
+        }
+    }
     let client = reqwest::Client::builder()
+        .default_headers(headers)
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|error| error.to_string())?;

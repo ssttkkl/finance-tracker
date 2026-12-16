@@ -86,6 +86,9 @@
 
 - [x] CLI 返回改选账户和处理明细。覆盖改选失败保留原计划、部分改选、旧 ID 失效、确认后拒绝、两种 ID 交叉使用零写入、重复与冲突明细独立分页。
 
+- [x] A 类工作区鉴权。先复现旧会话越权、跨工作区误写和到期后仍可读取。补齐 CLI 本地选择、业务入口和管理写事务的范围校验，精确匹配删除名称，失败时回滚清理，成功后返回会话。Web、Android、iOS 共享的服务端受影响，无页面改动。
+- [ ] 补齐 Compose 身份与工作区响应、匿名邀请预览和接受流程。处理管理员自降、邀请覆盖现有角色、并发接受和删除期间切换工作区的风险。
+
 ### 4.3 客户端
 
 - [x] `ft-cli`：clap + reqwest + tokio；`auth login/logout/session`、`workspace list/use`、`ledger version/pages --section`、`cash record`（自动/指定幂等键）。令牌落 `~/.config/ft/cli.json`（`FT_CLI_STATE` 覆盖，0600）。实测对着真实服务端：login→session→workspace use→version→pages→record→同键重放 `replayed:true`→`ledger_seq` 1。
@@ -98,6 +101,8 @@
 
 ## 5. 审查
 
+- [x] 工作区 5a 独立工程、安全、产品与差异复审。请求体读取后缺少事务内验证、解析文件绕过角色、空选择 CLI 状态误写均已修正。5b 独立契约复审确认路径成员写入、未选工作区、跨源组合头三个阻断已解除。客户端响应及既有角色风险见第 4 阶段，未改 UI。
+
 5a 独立产品、工程、财务和最终差异复核，以及 5b 的 codebase-degradation-review 和 contract-design-review 已覆盖多文件、账户映射、命令、预览和确认。高风险项包括替换文件后原准备 ID 失效、无卡号银行文件隔离、组合支付误关联、预计流水与实际保存不一致。服务端在锁内校验暂存键，替换时轮换 ID，按文件摘要隔离缺少稳定标识的银行来源，关系匹配双向限定正式单账户流水，翻页与双库确认共用完整预览计划。中风险项包括按组成账户筛选、明细缺少账户、同值映射推进修订，均已修复。无效 append 拒绝，冲突恢复提示覆盖多来源。独立复审未发现上述范围内剩余阻断。
 
 5a 和 5b 复审确认已解决两种 ID 混用、处理明细忽略币种及性能场景引用旧命令的问题。首次预览要求 uploaded，返回改选要求 reviewed，组成项比较币种与十进制金额。本步未实现已有流水的来源字段更新。Web、Android、iOS 及 Compose 共享层本步无代码或界面改动，未触发 UI 专项、浏览器、Gradle 和设备验证。
@@ -106,6 +111,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 工作区验证基线与测试时 HEAD 为 `758590937`，2026-12-17 02:20 CST。compose/rust 执行 `cargo build --locked`、`cargo test --workspace --locked`（46 项）、`scripts/verify/run-all.sh` 通过。SQLite 与 PostgreSQL 18 独立 `_test` 库显式设置 FT_TEST_POSTGRES_URL，分别运行 corpus、fault、cli-e2e、legacy，131、70、89、114 条断言均通过。新增故障场景修复前失败 8 条，旧名称删除与 CLI 空状态各失败 2 条。session-expiry.py 两库实等 61 秒后均拒绝会话，浏览器组合头预检通过。workspace-matrix.py 两库末步外键失败后 1000 会话、50 账户、1000 流水与邀请全部保留，两次预热后 20 组删除 p95 分别 16.63、79.87 ms。登录 p95 236.03、238.06 ms，其他非注册操作均低于 10 ms（不含删除）。两项生成脚本 --check、OpenSpec 严格校验及 git diff --check 通过。命令见 compose/rust/scripts/verify/README.md。
 
 多文件预览（2026-12-16 17:02 CST，HEAD 与比较基线 d26b4b639，工作树差异）。失败用例先复现旧命令无法准备、替换文件仍可使用原 ID、跨文件重复与账本已有流水出现在预览。compose/rust 下 `cargo build --locked`、`cargo test --workspace --locked`（46 项）、SQLite `bash scripts/verify/run-all.sh` 通过。独立 PostgreSQL 18 容器显式设置 FT_TEST_POSTGRES_URL，分别使用 corpus_test、fault_test、cli_test、slice_test、full_test 运行 `scripts/corpus/run-corpus.sh` 与 `scripts/verify/{fault,cli-e2e,real-slice,full-bills}.sh`，与 SQLite 分别通过 131、48、85、39、36 条断言。两库同一来源不同订单重复保存后两条 funding_group_v1 映射修订仍为 1，日志载荷检查无泄漏。`scripts/gen-routes.py --check`、`scripts/gen-entrypoints.py --check`、主规格与 change 严格校验、`git diff --check` 通过。
 
@@ -130,6 +137,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 工作区鉴权已同步 CLI 用法、功能地图和验证说明。无新增通用规则，沿用工作区规格。旧错误期限令牌需重新登录；未部署，回退二进制不能恢复已删除数据，不应重新开放旧版越权入口。
 
 已同步主规格与 delta、compose/README.md、CLI 技能、功能地图和测试文档。根 README 无本步导入示例，版本 5 空库配置无变化。用户选择按来源先选账户、缺映射整批停止、已映射未分摊只存该笔草稿、预览只列即将保存的流水。多来源准备 ID、改选预览 ID 和处理明细命令是本次委托决定的接口。以上约束适用于现金导入，保留在业务规格，未扩展为通用规则。回退需配套恢复 CLI 和服务端，重新准备暂存文件，不自动清库。观察重复、冲突和草稿数。Compose 在线切换和旧写集退役仍待完成，不归档、不发布。
 

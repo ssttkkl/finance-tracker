@@ -1,0 +1,114 @@
+"""在独立空库运行会话、成员和工作区删除测试。服务由调用方启动。"""
+import collections
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+if not __debug__:
+    raise RuntimeError("测试需要启用断言")
+base, database = sys.argv[1:]
+assert urllib.parse.urlsplit(base).hostname == "127.0.0.1"
+pg = database == "pg"
+if pg:
+    if not os.environ.get("FT_TEST_POSTGRES_URL"):
+        print("跳过 PostgreSQL，未设置 FT_TEST_POSTGRES_URL")
+        sys.exit(0)
+    url = os.environ["FT_TEST_POSTGRES_URL"]
+    assert urllib.parse.urlsplit(url).path.endswith("_test")
+else:
+    db = sqlite3.connect("file:" + database + "?mode=rw", uri=True)
+    db.execute("PRAGMA foreign_keys=ON")
+samples = collections.defaultdict(list)
+
+
+def sql(statement):
+    if pg:
+        return subprocess.run(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", url],
+                              input=statement, text=True, check=True, capture_output=True).stdout.strip()
+    if statement.startswith("SELECT"):
+        return str(db.execute(statement).fetchone()[0])
+    db.executescript(statement)
+
+
+def call(label, method, path, token=None, body=None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(base + "/api/v1/auth/" + path,
+                                     json.dumps(body).encode() if body else None, headers, method=method)
+    start = time.monotonic()
+    with urllib.request.urlopen(request, timeout=10) as response:
+        result = json.load(response)
+    samples[label].append((time.monotonic() - start) * 1000)
+    return result
+
+
+def count(table, column, wid):
+    return int(sql(f"SELECT count(*) FROM {table} WHERE {column}='{wid}'"))
+
+
+if pg and not sql("SELECT current_database()").endswith("_test"):
+    raise RuntimeError("PostgreSQL 必须使用专用 _test 库")
+assert sql("SELECT count(*) FROM users") == "0", "仅使用专用空库"
+guest = call("register", "POST", "register", body={"email": "guest@example.invalid", "password": "password-123456"})
+for i in range(22):
+    if i == 2:
+        samples.clear()
+    body = {"email": f"admin{i}@example.invalid", "password": "password-123456"}
+    user = call("register", "POST", "register", body=body)
+    uid = str(uuid.UUID(user["user"]["id"]))
+    token = call("login", "POST", "login", body=body)["token"]
+    call("session", "GET", "session", token)
+    workspace = call("create", "POST", "workspaces", token, {"name": "test"})
+    wid = str(uuid.UUID(workspace["id"]))
+    call("select", "POST", f"workspaces/{wid}/select", token)
+    invitation = call("invite", "POST", "invitations", token, {"role": "viewer"})
+    path = "invitations/" + invitation["token"]
+    call("preview", "GET", path, token)
+    call("accept", "POST", path + "/accept", guest["token"])
+    call("members", "GET", "members", token)
+    path = "members/" + guest["user"]["id"]
+    call("role", "PUT", path, token, {"role": "editor"})
+    call("remove", "DELETE", path, token)
+    sql(f"""BEGIN;
+    WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<999)
+    INSERT INTO user_sessions(id,user_id,token_digest,active_workspace_id,created_at,expires_at)
+    SELECT 's{i}-'||n,'{uid}','digest{i}-'||n,'{wid}',CURRENT_TIMESTAMP,'2099-01-01' FROM ids;
+    WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<50)
+    INSERT INTO accounts(workspace_id,name,type,metadata_json,created_at,updated_at)
+    SELECT '{wid}','a'||n,'cash','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM ids;
+    WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<20)
+    INSERT INTO cash_transactions(workspace_id,account_id,record_id,amount,currency,occurred_at,created_at)
+    SELECT '{wid}',a.id,'r'||a.id||'-'||n,'10','CNY',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
+    FROM accounts a CROSS JOIN ids WHERE a.workspace_id='{wid}';
+    COMMIT;""")
+    tables = [("user_sessions", "active_workspace_id"), ("accounts", "workspace_id"),
+              ("cash_transactions", "workspace_id"), ("workspace_invitations", "workspace_id")]
+    if i == 0:
+        # 让最后的工作区删除违反外键，前面的清理也必须回滚。
+        sql(f"""CREATE TABLE deletion_guard (id varchar(64) REFERENCES workspaces(id) ON DELETE RESTRICT);
+                INSERT INTO deletion_guard VALUES ('{wid}');""")
+        try:
+            call("blocked", "DELETE", "workspace", token, {"name": "test"})
+        except urllib.error.HTTPError as error:
+            assert error.code in (500, 503)
+        else:
+            raise AssertionError("外键限制未生效")
+        assert [count(t, c, wid) for t, c in tables] == [1000, 50, 1000, 1]
+        sql("DROP TABLE deletion_guard;")
+    result = call("delete", "DELETE", "workspace", token, {"name": "test"})
+    assert result["active_workspace_id"] is None and result["workspaces"] == []
+    assert all(count(t, c, wid) == 0 for t, c in tables)
+
+for name, values in samples.items():
+    p95 = sorted(values)[(len(values) * 95 + 99) // 100 - 1]
+    print(f"{name} n={len(values)} p95={p95:.2f} ms")
+    budget = {"register": 1500, "login": 1500, "delete": 1000}.get(name, 250)
+    assert len(values) == 20 and p95 <= budget, (name, p95, budget)

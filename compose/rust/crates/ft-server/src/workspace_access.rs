@@ -1,0 +1,234 @@
+//! 业务请求只能使用当前会话仍有权访问的工作区。
+use axum::extract::{FromRequestParts, Query};
+use axum::http::{request::Parts, Method};
+use ft_core::error::FtError;
+use serde::Deserialize;
+
+use crate::{auth, principal, ApiError, AppState};
+use ft_core::{error::FtResult, time::LedgerTime};
+use ft_store::Db;
+
+pub(crate) struct WorkspaceAccess {
+    pub workspace: String,
+    pub user_id: String,
+    role: String,
+    email: String,
+}
+
+#[derive(Deserialize)]
+struct RequestedScope {
+    workspace_id: Option<String>,
+}
+
+impl FromRequestParts<AppState> for WorkspaceAccess {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let (_, actor) = principal(state, &parts.headers).await?;
+        let workspace = actor
+            .workspace_id
+            .ok_or_else(|| FtError::conflict("workspace_not_selected"))?;
+        let role = actor
+            .role
+            .ok_or_else(|| FtError::forbidden("workspace_access_denied"))?;
+        let Query(requested) = Query::<RequestedScope>::try_from_uri(&parts.uri)
+            .map_err(|_| FtError::bad_request("workspace_scope_invalid"))?;
+        let mut values = parts
+            .headers
+            .get_all(ft_contracts::workspace::WORKSPACE_HEADER)
+            .iter();
+        if values
+            .next()
+            .is_some_and(|v| v.as_bytes() != workspace.as_bytes())
+            || values.next().is_some()
+            || requested
+                .workspace_id
+                .as_ref()
+                .is_some_and(|id| id != &workspace)
+        {
+            return Err(FtError::forbidden("workspace_access_denied").into());
+        }
+        match role.as_str() {
+            "admin" | "editor" => {}
+            "viewer" if matches!(parts.method, Method::GET | Method::HEAD) => {}
+            _ => return Err(FtError::forbidden("workspace_role_insufficient").into()),
+        }
+        Ok(Self {
+            workspace,
+            user_id: actor.user_id,
+            email: actor.email,
+            role,
+        })
+    }
+}
+
+pub(crate) struct AdminWorkspace {
+    pub workspace: String,
+    pub user_id: String,
+    pub email: String,
+    pub digest: String,
+}
+
+impl FromRequestParts<AppState> for AdminWorkspace {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let access = WorkspaceAccess::from_request_parts(parts, state).await?;
+        if access.role != "admin" {
+            return Err(FtError::forbidden("workspace_role_insufficient").into());
+        }
+        let axum::extract::Path(params) = axum::extract::Path::<
+            std::collections::HashMap<String, String>,
+        >::from_request_parts(parts, state)
+        .await
+        .map_err(|_| FtError::bad_request("workspace_scope_invalid"))?;
+        if params
+            .get("workspace_id")
+            .is_some_and(|id| id != &access.workspace)
+        {
+            return Err(FtError::forbidden("workspace_access_denied").into());
+        }
+        let token = auth::bearer_token(&parts.headers)
+            .ok_or_else(|| FtError::unauthorized("auth_token_missing"))?;
+        Ok(Self {
+            workspace: access.workspace,
+            user_id: access.user_id,
+            email: access.email,
+            digest: auth::token_digest(&token),
+        })
+    }
+}
+
+pub(crate) enum AdminTx {
+    Sqlite(sqlx::Transaction<'static, sqlx::Sqlite>),
+    Postgres(sqlx::Transaction<'static, sqlx::Postgres>),
+}
+
+fn storage(_: sqlx::Error) -> FtError {
+    FtError::new(503, "storage_unavailable")
+}
+
+impl AdminWorkspace {
+    /// 请求体读取期间会话可能变化。取得写锁后检查原会话，直到管理操作提交。
+    pub async fn begin(&self, state: &AppState) -> FtResult<(AdminTx, String)> {
+        let (tx, row) = match &state.db {
+            Db::Sqlite(pool) => {
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
+                let row = sqlx::query_as::<_, (String,String)>(
+                    "SELECT w.name, s.expires_at FROM user_sessions s
+                     JOIN workspaces w ON w.id = s.active_workspace_id
+                     JOIN workspace_memberships m ON m.workspace_id = w.id AND m.user_id = s.user_id
+                     WHERE s.token_digest = $1 AND s.user_id = $2 AND w.id = $3 AND m.role = 'admin'")
+                    .bind(&self.digest).bind(&self.user_id).bind(&self.workspace)
+                    .fetch_optional(&mut *tx).await.map_err(storage)?;
+                (AdminTx::Sqlite(tx), row)
+            }
+            Db::Postgres(pool) => {
+                let mut tx = pool.begin().await.map_err(storage)?;
+                let row = sqlx::query_as::<_, (String, String)>(
+                    "SELECT w.name, s.expires_at::text FROM user_sessions s
+                     JOIN workspaces w ON w.id = s.active_workspace_id
+                     JOIN workspace_memberships m ON m.workspace_id = w.id AND m.user_id = s.user_id
+                     WHERE s.token_digest = $1 AND s.user_id = $2 AND w.id = $3 AND m.role = 'admin'
+                     FOR UPDATE OF w, s, m",
+                )
+                .bind(&self.digest)
+                .bind(&self.user_id)
+                .bind(&self.workspace)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(storage)?;
+                (AdminTx::Postgres(tx), row)
+            }
+        };
+        let (name, expiry) = row.ok_or_else(|| FtError::forbidden("workspace_access_denied"))?;
+        if LedgerTime::parse_stored_text(&expiry)?.micros() <= LedgerTime::now().micros() {
+            return Err(FtError::unauthorized("auth_session_invalid"));
+        }
+        Ok((tx, name))
+    }
+}
+
+impl AdminTx {
+    pub async fn execute(&mut self, sql: &'static str, values: &[&str]) -> FtResult<u64> {
+        match self {
+            Self::Sqlite(tx) => {
+                let mut query = sqlx::query(sql);
+                for value in values {
+                    query = query.bind(*value);
+                }
+                Ok(query
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(storage)?
+                    .rows_affected())
+            }
+            Self::Postgres(tx) => {
+                let mut query = sqlx::query(sql);
+                for value in values {
+                    query = query.bind(*value);
+                }
+                Ok(query
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(storage)?
+                    .rows_affected())
+            }
+        }
+    }
+
+    pub async fn session(
+        &mut self,
+        admin: &AdminWorkspace,
+        deleted: bool,
+    ) -> FtResult<serde_json::Value> {
+        const SQL: &str = "SELECT w.id, w.name, m.role FROM workspace_memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = $1 ORDER BY m.created_at, w.id";
+        let workspaces = match self {
+            Self::Sqlite(tx) => sqlx::query(SQL)
+                .bind(&admin.user_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(storage)?
+                .iter()
+                .map(auth::map_workspace)
+                .collect::<FtResult<Vec<_>>>()?,
+            Self::Postgres(tx) => sqlx::query(SQL)
+                .bind(&admin.user_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(storage)?
+                .iter()
+                .map(auth::map_workspace)
+                .collect::<FtResult<Vec<_>>>()?,
+        };
+        let active = if deleted {
+            let next = workspaces.first().map(|w| &w.id);
+            if let Some(id) = next {
+                self.execute(
+                    "UPDATE user_sessions SET active_workspace_id = $1 WHERE token_digest = $2",
+                    &[id, &admin.digest],
+                )
+                .await?;
+            }
+            next
+        } else {
+            Some(&admin.workspace)
+        };
+        Ok(
+            serde_json::json!({"user":{"id":admin.user_id, "email":admin.email},"active_workspace_id":active,"workspaces":workspaces}),
+        )
+    }
+
+    pub async fn commit(self) -> FtResult<()> {
+        match self {
+            Self::Sqlite(tx) => tx.commit().await.map_err(storage),
+            Self::Postgres(tx) => tx.commit().await.map_err(storage),
+        }
+    }
+}

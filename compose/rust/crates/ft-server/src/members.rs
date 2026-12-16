@@ -8,38 +8,10 @@ use serde_json::{json, Value};
 use sha2::Digest;
 
 use crate::state::AppState;
+use crate::workspace_access::{AdminTx, AdminWorkspace};
 
 const ROLES: &[&str] = &["admin", "editor", "viewer"];
 const INVITE_ROLES: &[&str] = &["editor", "viewer"];
-
-async fn role_of(state: &AppState, workspace: &str, user_id: &str) -> FtResult<Option<String>> {
-    match &state.db {
-        Db::Sqlite(pool) => Ok(sqlx::query_scalar::<_, String>(
-            "SELECT role FROM workspace_memberships WHERE workspace_id = ?1 AND user_id = ?2",
-        )
-        .bind(workspace)
-        .bind(user_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(storage)?),
-        Db::Postgres(pool) => Ok(sqlx::query_scalar::<_, String>(
-            "SELECT role FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2",
-        )
-        .bind(workspace)
-        .bind(user_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(storage)?),
-    }
-}
-
-async fn require_admin(state: &AppState, workspace: &str, user_id: &str) -> FtResult<()> {
-    match role_of(state, workspace, user_id).await? {
-        Some(role) if role == "admin" => Ok(()),
-        Some(_) => Err(FtError::forbidden("workspace_role_insufficient")),
-        None => Err(FtError::not_found("workspace_not_found")),
-    }
-}
 
 pub async fn list_members(state: &AppState, workspace: &str) -> FtResult<Value> {
     let items = match &state.db {
@@ -83,12 +55,11 @@ where
 
 pub async fn add_member(
     state: &AppState,
-    workspace: &str,
-    actor: &str,
+    admin: &AdminWorkspace,
     email: &str,
     role: &str,
 ) -> FtResult<Value> {
-    require_admin(state, workspace, actor).await?;
+    let workspace = &admin.workspace;
     if !ROLES.contains(&role) {
         return Err(FtError::bad_request("workspace_role_invalid"));
     }
@@ -109,72 +80,59 @@ pub async fn add_member(
         return Err(FtError::not_found("user_not_found"));
     };
     let now = LedgerTime::now();
-    match &state.db {
-        Db::Sqlite(pool) => {
+    let (mut tx, _) = admin.begin(state).await?;
+    match &mut tx {
+        AdminTx::Sqlite(conn) => {
             sqlx::query("INSERT INTO workspace_memberships (workspace_id, user_id, role, created_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = excluded.role")
                 .bind(workspace)
                 .bind(&user_id)
                 .bind(role)
                 .bind(now.sqlite_text())
-                .execute(pool)
+                .execute(&mut **conn)
                 .await
                 .map_err(storage)?;
         }
-        Db::Postgres(pool) => {
+        AdminTx::Postgres(conn) => {
             sqlx::query("INSERT INTO workspace_memberships (workspace_id, user_id, role, created_at) VALUES ($1, $2, $3, $4::timestamptz) ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = excluded.role")
                 .bind(workspace)
                 .bind(&user_id)
                 .bind(role)
                 .bind(now.sqlite_text())
-                .execute(pool)
+                .execute(&mut **conn)
                 .await
                 .map_err(storage)?;
         }
     }
+    tx.commit().await?;
     Ok(json!({ "user_id": user_id, "email": email, "role": role }))
 }
 
 pub async fn remove_member(
     state: &AppState,
-    workspace: &str,
-    actor: &str,
+    admin: &AdminWorkspace,
     user_id: &str,
 ) -> FtResult<Value> {
-    require_admin(state, workspace, actor).await?;
-    if actor == user_id {
+    let workspace = &admin.workspace;
+    if admin.user_id == user_id {
         return Err(FtError::conflict("workspace_self_removal"));
     }
-    let affected = match &state.db {
-        Db::Sqlite(pool) => sqlx::query("DELETE FROM workspace_memberships WHERE workspace_id = ?1 AND user_id = ?2")
-            .bind(workspace)
-            .bind(user_id)
-            .execute(pool)
-            .await
-            .map_err(storage)?
-            .rows_affected(),
-        Db::Postgres(pool) => sqlx::query("DELETE FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2")
-            .bind(workspace)
-            .bind(user_id)
-            .execute(pool)
-            .await
-            .map_err(storage)?
-            .rows_affected(),
-    };
+    let (mut tx, _) = admin.begin(state).await?;
+    let affected = tx.execute("DELETE FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2", &[workspace, user_id]).await?;
     if affected == 0 {
         return Err(FtError::not_found("workspace_member_not_found"));
     }
+    tx.commit().await?;
     Ok(json!({ "removed": user_id }))
 }
 
 /// 邀请只回一次明文 token，库里存的是它的 SHA-256。
 pub async fn create_invitation(
     state: &AppState,
-    workspace: &str,
-    actor: &str,
+    admin: &AdminWorkspace,
     role: &str,
     ttl_seconds: i64,
 ) -> FtResult<Value> {
-    require_admin(state, workspace, actor).await?;
+    let workspace = &admin.workspace;
     if !INVITE_ROLES.contains(&role) {
         return Err(FtError::bad_request("workspace_invite_role_invalid"));
     }
@@ -186,34 +144,36 @@ pub async fn create_invitation(
     let expires = LedgerTime::from_micros(now.micros() + ttl * 1_000_000)?;
     let sqlite = "INSERT INTO workspace_invitations (id, workspace_id, role, token_digest, expires_at, created_by_user_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
     let postgres = "INSERT INTO workspace_invitations (id, workspace_id, role, token_digest, expires_at, created_by_user_id, created_at) VALUES ($1, $2, $3, $4, $5::timestamptz, $6, $7::timestamptz)";
-    match &state.db {
-        Db::Sqlite(pool) => {
+    let (mut tx, _) = admin.begin(state).await?;
+    match &mut tx {
+        AdminTx::Sqlite(conn) => {
             sqlx::query(sqlite)
                 .bind(&id)
                 .bind(workspace)
                 .bind(role)
                 .bind(&digest)
                 .bind(expires.sqlite_text())
-                .bind(actor)
+                .bind(&admin.user_id)
                 .bind(now.sqlite_text())
-                .execute(pool)
+                .execute(&mut **conn)
                 .await
                 .map_err(storage)?;
         }
-        Db::Postgres(pool) => {
+        AdminTx::Postgres(conn) => {
             sqlx::query(postgres)
                 .bind(&id)
                 .bind(workspace)
                 .bind(role)
                 .bind(&digest)
                 .bind(expires.sqlite_text())
-                .bind(actor)
+                .bind(&admin.user_id)
                 .bind(now.sqlite_text())
-                .execute(pool)
+                .execute(&mut **conn)
                 .await
                 .map_err(storage)?;
         }
     }
+    tx.commit().await?;
     Ok(json!({
         "id": id,
         "role": role,

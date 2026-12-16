@@ -9,6 +9,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 import json
+import socket
+import urllib.parse
 import os
 import sys
 import time
@@ -267,6 +269,74 @@ def main():
             check("组成项账户", [c["account_id"] for c in detail["components"]], [account_id, other["id"]])
             check("组成项金额", [c["amount"] for c in detail["components"]],
                   [None, None] if item["state"] == "draft" else ["-30", "-70"])
+
+    # 成员权限以当前工作区为准，旧登录凭据不能保留之前的写权限。
+    member_email = "member-%d@example.invalid" % os.getpid()
+    status, member = call("POST", "/api/v1/auth/register",
+                          json.dumps({"email": member_email, "password": "password-123456"}).encode(), json_auth)
+    assert status == 200
+    guest = {"authorization": "Bearer " + member["token"], "content-type": "application/json"}
+    wid = workspace["id"]
+    base = "/api/v1/auth/workspaces/" + wid
+    version_path = "/api/v1/ledger/version"
+    check("未选择工作区不能通过查询指定账本", call("GET", version_path + "?workspace_id=" + wid, None, guest)[0], 409)
+    def grant(role):
+        status, result = call("POST", base + "/members", json.dumps({"email":member_email, "role":role}).encode(), json_auth)
+        assert status == 200, result
+        return result["user_id"]
+    uid = grant("editor")
+    assert call("POST", base + "/select", None, guest)[0] == 200
+    bound = dict(guest, **{"X-FT-Workspace-ID":wid})
+    check("编辑者可准备导入", call("POST", "/api/v1/cash-import/batches", None, bound)[0], 200)
+    check("编辑者不能改工作区名", call("PUT", "/api/v1/auth/workspace", b'{"name":"blocked"}', bound)[0], 403)
+    check("拒绝其他工作区请求头", call("GET", version_path, None, dict(guest, **{"X-FT-Workspace-ID":"other"}))[0], 403)
+    check("请求头与查询范围冲突", call("GET", "/api/v1/accounts?workspace_id=other", None, bound)[0], 403)
+    _, other = call("POST", "/api/v1/auth/workspaces", b'{"name":"Other"}', json_auth)
+    other_base = "/api/v1/auth/workspaces/" + other["id"]
+    assert call("POST", base + "/select", None, auth)[0] == 200
+    check("不能跨工作区签发邀请", call("POST", other_base + "/invitations", b'{"role":"editor"}', json_auth)[0], 403)
+    check("成员路径与查询不符", call("DELETE", base + "/members/" + uid + "?workspace_id=other", None, auth)[0], 403)
+    check("成员路径与头不符", call("POST", base + "/members", b'{}', dict(json_auth, **{"X-FT-Workspace-ID":"other"}))[0], 403)
+
+    def delayed_rename(headers, change):
+        # 服务端开始读取请求体时，首轮授权已经完成。
+        url = urllib.parse.urlsplit(BASE)
+        body = b'{"name":"changed"}'
+        with socket.create_connection((url.hostname, url.port), timeout=5) as conn:
+            request = ("PUT /api/v1/auth/workspace HTTP/1.1\r\nHost: localhost\r\n"
+                       "Content-Type: application/json\r\nExpect: 100-continue\r\n"
+                       "Authorization: %s\r\nX-FT-Workspace-ID: %s\r\nContent-Length: %d\r\n\r\n"
+                       % (headers["authorization"], wid, len(body)))
+            conn.sendall(request.encode())
+            with conn.makefile("rb") as stream:
+                assert stream.readline().split()[1] == b"100"
+                while stream.readline().strip():
+                    pass
+                change()
+                conn.sendall(body)
+                return int(stream.readline().split()[1])
+    check("提交前切换工作区", delayed_rename(auth, lambda: call("POST", other_base + "/select", None, auth)), 403)
+    assert call("POST", base + "/select", None, auth)[0] == 200
+    grant("admin")
+    check("提交前管理员降权", delayed_rename(guest, lambda: grant("viewer")), 403)
+    check("拒绝后名称不变", call("GET", "/api/v1/auth/workspace", None, auth)[1]["name"], "Fault")
+    for kind in ("xls", "pdf"):
+        check("查看者不能解析 " + kind, call("POST", "/api/v1/cash-import/" + kind + "/parse", b"invalid", bound)[0], 403)
+    check("只读成员可以看账本", call("GET", version_path, None, bound)[0], 200)
+    _, before = call("GET", version_path, None, auth)
+    for path, body in [("/api/v1/accounts", b'{"name":"blocked"}'), ("/api/v1/cash-import/batches", None)]:
+        status, error = call("POST", path, body, bound)
+        check("只读成员不能写入 " + path, (status, code(error)), (403, "workspace_role_insufficient"))
+    check("拒绝写入后账本不变", call("GET", version_path, None, auth)[1], before)
+    assert call("DELETE", base + "/members/" + uid, None, auth)[0] == 200
+    check("移除成员后旧会话不能读账本", call("GET", version_path, None, bound)[0], 403)
+    check("移除成员后仍可列工作区", call("GET", "/api/v1/auth/workspaces", None, guest)[0], 200)
+
+    grant("viewer")
+    status, deleted = call("DELETE", "/api/v1/auth/workspace", b'{"name":"Fault"}', json_auth)
+    check("删除后选择剩余工作区", (status, deleted.get("active_workspace_id")), (200, other["id"]))
+    check("原成员不再有活动工作区", call("GET", version_path, None, bound)[0], 409)
+    check("发起人会话已切换", call("GET", "/api/v1/auth/session", None, auth)[1].get("active_workspace_id"), other["id"])
 
     print("断言 %d 条，失败 %d 条" % (CHECKS, len(FAILURES)))
     for message in FAILURES:

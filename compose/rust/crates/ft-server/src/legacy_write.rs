@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use crate::legacy::{exec, scalar_i64, select, Bind};
 use crate::state::AppState;
+use crate::workspace_access::{AdminTx, AdminWorkspace};
 
 fn storage(error: sqlx::Error) -> FtError {
     tracing::error!(error = %error, "storage error");
@@ -157,23 +158,19 @@ pub async fn delete_account(state: &AppState, workspace: &str, account_id: i64) 
     Ok(json!({ "deleted": account_id }))
 }
 
-pub async fn rename_workspace(state: &AppState, workspace: &str, body: &Value) -> FtResult<Value> {
+pub async fn rename_workspace(state: &AppState, admin: &AdminWorkspace, body: &Value) -> FtResult<Value> {
     let name = required_str(body, "name")?.trim();
     if name.is_empty() {
         return Err(FtError::bad_request("workspace_name_invalid"));
     }
-    let affected = exec(
-        state,
-        "UPDATE workspaces SET name = ? WHERE id = ?",
-        &[Bind::Text(name.to_string()), Bind::Text(workspace.to_string())],
-    )
-    .await?;
-    if affected == 0 {
-        return Err(FtError::not_found("workspace_not_found"));
-    }
-    Ok(json!({ "id": workspace, "name": name }))
+    let (mut tx, _) = admin.begin(state).await?;
+    tx.execute("UPDATE workspaces SET name = $1 WHERE id = $2", &[name, &admin.workspace]).await?;
+    let mut result = tx.session(admin, false).await?;
+    result["id"] = json!(admin.workspace);
+    result["name"] = json!(name);
+    tx.commit().await?;
+    Ok(result)
 }
-
 
 /// 删除工作区前的显式清理顺序：子表在前、父表在后。
 ///
@@ -209,14 +206,13 @@ const WORKSPACE_PURGE_ORDER: &[&str] = &[
 const CATEGORY_LEAVES: &str = "DELETE FROM cash_categories WHERE workspace_id = ?1 AND id NOT IN (SELECT parent_id FROM cash_categories WHERE workspace_id = ?2 AND parent_id IS NOT NULL)";
 const CATEGORY_LEAVES_PG: &str = "DELETE FROM cash_categories WHERE workspace_id = $1 AND id NOT IN (SELECT parent_id FROM cash_categories WHERE workspace_id = $2 AND parent_id IS NOT NULL)";
 
-async fn purge_workspace(state: &AppState, workspace: &str) -> FtResult<()> {
-    match &state.db {
-        Db::Sqlite(pool) => {
-            let mut tx = pool.begin().await.map_err(storage)?;
+async fn purge_workspace(tx: &mut AdminTx, workspace: &str) -> FtResult<()> {
+    match tx {
+        AdminTx::Sqlite(tx) => {
             for table in WORKSPACE_PURGE_ORDER {
                 sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table} WHERE workspace_id = ?1")))
                     .bind(workspace)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await
                     .map_err(storage)?;
             }
@@ -224,7 +220,7 @@ async fn purge_workspace(state: &AppState, workspace: &str) -> FtResult<()> {
                 let affected = sqlx::query(CATEGORY_LEAVES)
                     .bind(workspace)
                     .bind(workspace)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await
                     .map_err(storage)?
                     .rows_affected();
@@ -232,14 +228,12 @@ async fn purge_workspace(state: &AppState, workspace: &str) -> FtResult<()> {
                     break;
                 }
             }
-            tx.commit().await.map_err(storage)?;
         }
-        Db::Postgres(pool) => {
-            let mut tx = pool.begin().await.map_err(storage)?;
+        AdminTx::Postgres(tx) => {
             for table in WORKSPACE_PURGE_ORDER {
                 sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table} WHERE workspace_id = $1")))
                     .bind(workspace)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await
                     .map_err(storage)?;
             }
@@ -247,7 +241,7 @@ async fn purge_workspace(state: &AppState, workspace: &str) -> FtResult<()> {
                 let affected = sqlx::query(CATEGORY_LEAVES_PG)
                     .bind(workspace)
                     .bind(workspace)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await
                     .map_err(storage)?
                     .rows_affected();
@@ -255,42 +249,24 @@ async fn purge_workspace(state: &AppState, workspace: &str) -> FtResult<()> {
                     break;
                 }
             }
-            tx.commit().await.map_err(storage)?;
         }
     }
     Ok(())
 }
 
-pub async fn delete_workspace(state: &AppState, workspace: &str, user_id: &str) -> FtResult<Value> {
-    let admins = scalar_i64(
-        state,
-        "SELECT cast(count(*) AS BIGINT) AS value FROM workspace_memberships WHERE workspace_id = ? AND role = 'admin'",
-        &[Bind::Text(workspace.to_string())],
-    )
-    .await?
-    .unwrap_or(0);
-    let others = scalar_i64(
-        state,
-        "SELECT cast(count(*) AS BIGINT) AS value FROM workspace_memberships WHERE workspace_id = ? AND user_id <> ?",
-        &[Bind::Text(workspace.to_string()), Bind::Text(user_id.to_string())],
-    )
-    .await?
-    .unwrap_or(0);
-    if admins == 0 {
-        return Err(FtError::forbidden("workspace_admin_required"));
+pub async fn delete_workspace(state: &AppState, admin: &AdminWorkspace, confirmation: &str) -> FtResult<Value> {
+    let (mut tx, name) = admin.begin(state).await?;
+    if name != confirmation {
+        return Err(FtError::conflict("workspace_name_mismatch"));
     }
-    if others > 0 {
-        return Err(FtError::conflict("workspace_has_members").with_details(json!({ "members": others })));
-    }
-    purge_workspace(state, workspace).await?;
-    exec(state, "DELETE FROM workspaces WHERE id = ?", &[Bind::Text(workspace.to_string())]).await?;
-    exec(
-        state,
-        "UPDATE user_sessions SET active_workspace_id = NULL WHERE active_workspace_id = ?",
-        &[Bind::Text(workspace.to_string())],
-    )
-    .await?;
-    Ok(json!({ "deleted": workspace }))
+    let workspace = &admin.workspace;
+    tx.execute("UPDATE user_sessions SET active_workspace_id = NULL WHERE active_workspace_id = $1", &[workspace]).await?;
+    purge_workspace(&mut tx, workspace).await?;
+    tx.execute("DELETE FROM workspaces WHERE id = $1", &[workspace]).await?;
+    let mut result = tx.session(admin, true).await?;
+    result["deleted"] = json!(workspace);
+    tx.commit().await?;
+    Ok(result)
 }
 
 pub async fn delete_category(state: &AppState, workspace: &str, category_id: &str) -> FtResult<Value> {
@@ -822,57 +798,19 @@ pub async fn put_account_alias(state: &AppState, workspace: &str, body: &Value) 
 
 // ---- 成员 ----
 
-pub async fn set_member_role(state: &AppState, workspace: &str, user_id: &str, target: &str, body: &Value) -> FtResult<Value> {
+pub async fn set_member_role(state: &AppState, admin: &AdminWorkspace, target: &str, body: &Value) -> FtResult<Value> {
     let role = required_str(body, "role")?;
     if !["editor", "viewer", "admin"].contains(&role) {
         return Err(FtError::bad_request("workspace_member_role_invalid"));
     }
-    let requester_admin = scalar_i64(
-        state,
-        "SELECT cast(count(*) AS BIGINT) AS value FROM workspace_memberships WHERE workspace_id = ? AND user_id = ? AND role = 'admin'",
-        &[Bind::Text(workspace.to_string()), Bind::Text(user_id.to_string())],
-    )
-    .await?
-    .unwrap_or(0);
-    if requester_admin == 0 {
-        return Err(FtError::forbidden("workspace_admin_required"));
-    }
-    let affected = exec(
-        state,
-        "UPDATE workspace_memberships SET role = ? WHERE workspace_id = ? AND user_id = ?",
-        &[Bind::Text(role.to_string()), Bind::Text(workspace.to_string()), Bind::Text(target.to_string())],
-    )
-    .await?;
+    let (mut tx, _) = admin.begin(state).await?;
+    let affected = tx.execute("UPDATE workspace_memberships SET role = $1 WHERE workspace_id = $2 AND user_id = $3",
+        &[role, &admin.workspace, target]).await?;
     if affected == 0 {
         return Err(FtError::not_found("workspace_member_not_found"));
     }
+    tx.commit().await?;
     Ok(json!({ "user_id": target, "role": role }))
-}
-
-pub async fn remove_member(state: &AppState, workspace: &str, user_id: &str, target: &str) -> FtResult<Value> {
-    if user_id == target {
-        return Err(FtError::conflict("workspace_self_removal"));
-    }
-    let requester_admin = scalar_i64(
-        state,
-        "SELECT cast(count(*) AS BIGINT) AS value FROM workspace_memberships WHERE workspace_id = ? AND user_id = ? AND role = 'admin'",
-        &[Bind::Text(workspace.to_string()), Bind::Text(user_id.to_string())],
-    )
-    .await?
-    .unwrap_or(0);
-    if requester_admin == 0 {
-        return Err(FtError::forbidden("workspace_admin_required"));
-    }
-    let affected = exec(
-        state,
-        "DELETE FROM workspace_memberships WHERE workspace_id = ? AND user_id = ?",
-        &[Bind::Text(workspace.to_string()), Bind::Text(target.to_string())],
-    )
-    .await?;
-    if affected == 0 {
-        return Err(FtError::not_found("workspace_member_not_found"));
-    }
-    Ok(json!({ "removed": target }))
 }
 
 // ---- 批次 3：投资导入、同步、融资扫描 ----

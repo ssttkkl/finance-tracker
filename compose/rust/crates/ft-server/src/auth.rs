@@ -21,6 +21,7 @@ pub struct Principal {
     pub user_id: String,
     pub email: String,
     pub workspace_id: Option<String>,
+    pub role: Option<String>,
 }
 
 pub fn normalize_email(value: &str) -> FtResult<String> {
@@ -81,7 +82,7 @@ pub fn bearer_token(headers: &axum::http::HeaderMap) -> Option<String> {
     Some(token.to_string())
 }
 
-fn map_workspace<R: Row>(row: &R) -> FtResult<WorkspaceSummary>
+pub(crate) fn map_workspace<R: Row>(row: &R) -> FtResult<WorkspaceSummary>
 where
     for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
     for<'a> &'a str: sqlx::ColumnIndex<R>,
@@ -114,22 +115,22 @@ fn storage(_: sqlx::Error) -> FtError {
 
 pub async fn resolve_principal(db: &Db, token: &str) -> FtResult<Principal> {
     let digest = token_digest(token);
-    const SQL: &str = "SELECT s.user_id AS user_id, u.email AS email, s.active_workspace_id AS active_workspace_id FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_digest = ?1";
-    const SQL_PG: &str = "SELECT s.user_id AS user_id, u.email AS email, s.active_workspace_id AS active_workspace_id FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_digest = $1";
-    let (user_id, email, active) = match db {
+    const SQL: &str = "SELECT s.user_id AS user_id, u.email AS email, s.active_workspace_id, m.role FROM user_sessions s JOIN users u ON u.id = s.user_id LEFT JOIN workspace_memberships m ON m.user_id = s.user_id AND m.workspace_id = s.active_workspace_id WHERE s.token_digest = ?1 AND s.expires_at > ?2";
+    const SQL_PG: &str = "SELECT s.user_id AS user_id, u.email AS email, s.active_workspace_id, m.role FROM user_sessions s JOIN users u ON u.id = s.user_id LEFT JOIN workspace_memberships m ON m.user_id = s.user_id AND m.workspace_id = s.active_workspace_id WHERE s.token_digest = $1 AND s.expires_at > $2::timestamptz";
+    let (user_id, email, active, role) = match db {
         Db::Sqlite(pool) => {
-            let row = sqlx::query(SQL).bind(&digest).fetch_optional(pool).await.map_err(storage)?;
+            let row = sqlx::query(SQL).bind(&digest).bind(LedgerTime::now().sqlite_text()).fetch_optional(pool).await.map_err(storage)?;
             decode_session_row(row.as_ref())?
         }
         Db::Postgres(pool) => {
-            let row = sqlx::query(SQL_PG).bind(&digest).fetch_optional(pool).await.map_err(storage)?;
+            let row = sqlx::query(SQL_PG).bind(&digest).bind(LedgerTime::now().sqlite_text()).fetch_optional(pool).await.map_err(storage)?;
             decode_session_row(row.as_ref())?
         }
     };
-    Ok(Principal { user_id, email, workspace_id: active })
+    Ok(Principal { user_id, email, workspace_id: active, role })
 }
 
-fn decode_session_row<R: Row>(row: Option<&R>) -> FtResult<(String, String, Option<String>)>
+fn decode_session_row<R: Row>(row: Option<&R>) -> FtResult<(String, String, Option<String>, Option<String>)>
 where
     for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
     for<'a> Option<String>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
@@ -142,6 +143,7 @@ where
         ft_store::rows::get_str(row, "user_id")?,
         ft_store::rows::get_str(row, "email")?,
         ft_store::rows::get_opt_str(row, "active_workspace_id")?,
+        ft_store::rows::get_opt_str(row, "role")?,
     ))
 }
 
@@ -156,7 +158,7 @@ async fn insert_session(
     let id = uuid::Uuid::new_v4().to_string();
     match &state.db {
         Db::Sqlite(pool) => {
-            sqlx::query("INSERT INTO user_sessions (id, user_id, token_digest, active_workspace_id, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+            sqlx::query("INSERT INTO user_sessions (id, user_id, token_digest, active_workspace_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
                 .bind(&id)
                 .bind(user_id)
                 .bind(token_digest(&token))
@@ -168,7 +170,7 @@ async fn insert_session(
                 .map_err(storage)?;
         }
         Db::Postgres(pool) => {
-            sqlx::query("INSERT INTO user_sessions (id, user_id, token_digest, active_workspace_id, expires_at, created_at) VALUES ($1, $2, $3, $4, $5::timestamptz, $6::timestamptz)")
+            sqlx::query("INSERT INTO user_sessions (id, user_id, token_digest, active_workspace_id, created_at, expires_at) VALUES ($1, $2, $3, $4, $5::timestamptz, $6::timestamptz)")
                 .bind(&id)
                 .bind(user_id)
                 .bind(token_digest(&token))

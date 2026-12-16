@@ -157,7 +157,7 @@ cargo build --release -p ft-cli
 ./target/release/ft-cli --help
 ```
 
-全局 `--server URL`（或 `FT_SERVER_URL`）指定服务端地址；令牌与当前工作区存在状态文件里，路径由 `FT_CLI_STATE` 覆盖，默认 `~/.config/ft/cli.json`。每条命令输出单个 JSON 结果，错误带 `error.code`。
+全局 `--server URL`（或 `FT_SERVER_URL`）指定服务端地址；令牌与当前工作区存在状态文件里，路径由 `FT_CLI_STATE` 覆盖，默认 `~/.config/ft/cli.json`。如果尚未选择工作区，运行 `ft-cli workspace list` 查看 ID，再运行 `ft-cli workspace use ID`。账本请求会携带本地选择。另一个进程切换了同一会话的工作区时，旧选择会被拒绝。会话到期后请重新登录。
 
 ```bash
 ft-cli auth register --email me@example.com --password password-123456

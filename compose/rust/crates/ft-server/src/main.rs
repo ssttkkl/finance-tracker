@@ -18,6 +18,7 @@ mod sections;
 mod route_inventory;
 mod write_set;
 mod state;
+mod workspace_access;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -39,6 +40,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::auth::Principal;
+use workspace_access::{AdminWorkspace, WorkspaceAccess};
 use crate::config::Config;
 use crate::state::AppState;
 
@@ -65,16 +67,6 @@ async fn principal(state: &AppState, headers: &HeaderMap) -> FtResult<(String, P
     let token = auth::bearer_token(headers).ok_or_else(|| FtError::unauthorized("auth_token_missing"))?;
     let principal = auth::resolve_principal(&state.db, &token).await?;
     Ok((token, principal))
-}
-
-fn require_workspace(principal: &Principal, requested: Option<String>) -> FtResult<String> {
-    match (principal.workspace_id.clone(), requested) {
-        (Some(active), None) => Ok(active),
-        (Some(active), Some(requested)) if requested == active => Ok(active),
-        (Some(_), Some(_)) => Err(FtError::forbidden("workspace_access_denied")),
-        (None, Some(requested)) => Ok(requested),
-        (None, None) => Err(FtError::conflict("workspace_not_selected")),
-    }
 }
 
 async fn register(State(state): State<AppState>, Json(body): Json<RegisterRequest>) -> ApiResult<SessionResponse> {
@@ -122,23 +114,18 @@ async fn select_workspace(
 
 async fn ledger_version(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(query): Query<std::collections::HashMap<String, String>>,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
 ) -> ApiResult<LedgerVersion> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, query.get("workspace_id").cloned())?;
     Ok(Json(ledger::version(&state, &workspace).await?))
 }
 
 async fn ledger_pages(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Query(query): Query<PageQuery>,
 ) -> ApiResult<Page<Value>> {
-    let (_, principal) = principal(&state, &headers).await?;
     let section = Section::parse(&query.section)
         .ok_or_else(|| FtError::bad_request("ledger_section_unknown"))?;
-    let workspace = require_workspace(&principal, None)?;
     let cursor = match &query.cursor {
         Some(raw) => Some(PageCursor::decode(raw).ok_or_else(|| FtError::bad_request("ledger_cursor_invalid"))?),
         None => None,
@@ -149,11 +136,9 @@ async fn ledger_pages(
 
 async fn create_account(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Json(body): Json<CreateAccountBody>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     Ok(Json(ledger::create_account(&state, &workspace, &body.name, &body.account_type).await?))
 }
 
@@ -170,12 +155,10 @@ fn default_account_type() -> String {
 
 async fn update_account(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(account_id): Path<i64>,
     Json(body): Json<UpdateAccountBody>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     Ok(Json(
         catalog::update_account(&state, &workspace, account_id, body.name.as_deref(), body.active).await?,
     ))
@@ -189,11 +172,9 @@ struct UpdateAccountBody {
 
 async fn create_category(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Json(body): Json<CategoryBody>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     Ok(Json(
         catalog::create_category(
             &state,
@@ -209,12 +190,10 @@ async fn create_category(
 
 async fn update_category(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(category_id): Path<String>,
     Json(body): Json<CategoryBody>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     Ok(Json(
         catalog::update_category(
             &state,
@@ -238,45 +217,38 @@ struct CategoryBody {
 
 async fn create_cash_record(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<cash::CreateCashRecord>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let key = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty() && value.len() <= 255)
         .ok_or_else(|| ApiError(FtError::bad_request("mutation_idempotency_key_required")))?;
-    Ok(Json(cash::create(&state, &workspace, &principal.user_id, &key, &body).await?))
+    Ok(Json(cash::create(&state, &workspace, &actor, &key, &body).await?))
 }
 
 async fn receipt_by_id(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path(receipt_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(cash::receipt_by_id(&state, &workspace, &principal.user_id, &receipt_id).await?))
+    Ok(Json(cash::receipt_by_id(&state, &workspace, &actor, &receipt_id).await?))
 }
 
-async fn create_batch(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(import::create_batch(&state, &workspace, &principal.user_id).await?))
+async fn create_batch(State(state): State<AppState>, WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess) -> ApiResult<Value> {
+    Ok(Json(import::create_batch(&state, &workspace, &actor).await?))
 }
 
 async fn upload_file(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path(batch_id): Path<String>,
     Query(query): Query<std::collections::HashMap<String, String>>,
     body: axum::body::Bytes,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let filename = query.get("filename").cloned().unwrap_or_else(|| "upload.csv".to_string());
     let password = query
         .get("password")
@@ -287,35 +259,29 @@ async fn upload_file(
         Some("true") => true,
         _ => return Err(FtError::bad_request("import_append_invalid").into()),
     };
-    Ok(Json(import::upload(&state, &workspace, &principal.user_id, &batch_id, &filename, password.as_deref(), &body, append).await?))
+    Ok(Json(import::upload(&state, &workspace, &actor, &batch_id, &filename, password.as_deref(), &body, append).await?))
 }
 
 async fn get_batch(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path(batch_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(import::fetch_batch(&state, &workspace, &principal.user_id, &batch_id).await?))
+    Ok(Json(import::fetch_batch(&state, &workspace, &actor, &batch_id).await?))
 }
 
 async fn import_sources(
-    State(state): State<AppState>, headers: HeaderMap, Path(batch_id): Path<String>,
+    State(state): State<AppState>, WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess, Path(batch_id): Path<String>,
 ) -> ApiResult<ft_contracts::ImportPreparation> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(import::preparation(&state, &workspace, &principal.user_id, &batch_id).await?))
+    Ok(Json(import::preparation(&state, &workspace, &actor, &batch_id).await?))
 }
 
 async fn import_mapping(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path(batch_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(import::mapping(&state, &workspace, &principal.user_id, &batch_id).await?))
+    Ok(Json(import::mapping(&state, &workspace, &actor, &batch_id).await?))
 }
 
 #[derive(serde::Deserialize)]
@@ -327,47 +293,40 @@ struct ImportPaging {
 
 async fn import_preview(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path(batch_id): Path<String>,
     Json(body): Json<ft_contracts::ImportPreview>,
 ) -> ApiResult<ft_contracts::ImportPage> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(import::preview(&state, &workspace, &principal.user_id, &batch_id, body, 200).await?))
+    Ok(Json(import::preview(&state, &workspace, &actor, &batch_id, body, 200).await?))
 }
 
 async fn import_processing(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path(batch_id): Path<String>,
     Query(query): Query<ImportPaging>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(import::processing(&state, &workspace, &principal.user_id, &batch_id,
+    Ok(Json(import::processing(&state, &workspace, &actor, &batch_id,
         query.after.unwrap_or(0), query.limit.unwrap_or(200)).await?))
 }
 
 async fn import_review(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path(batch_id): Path<String>,
     Query(query): Query<ImportPaging>,
 ) -> ApiResult<ft_contracts::ImportPage> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(import::review(&state, &workspace, &principal.user_id, &batch_id,
+    Ok(Json(import::review(&state, &workspace, &actor, &batch_id,
         query.after.unwrap_or(0), query.limit.unwrap_or(200)).await?))
 }
 
 async fn import_confirm(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
     Path(batch_id): Path<String>,
     body: Result<Json<ft_contracts::ImportConfirm>, axum::extract::rejection::JsonRejection>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let key = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
@@ -375,41 +334,35 @@ async fn import_confirm(
         .filter(|value| !value.is_empty() && value.len() <= 255)
         .ok_or_else(|| ApiError(FtError::bad_request("mutation_idempotency_key_required")))?;
     let Json(_) = body.map_err(|_| ApiError(FtError::bad_request("import_confirm_invalid")))?;
-    Ok(Json(import::confirm(&state, &workspace, &principal.user_id, &batch_id, &key).await?))
+    Ok(Json(import::confirm(&state, &workspace, &actor, &batch_id, &key).await?))
 }
 
 async fn write_set_submit(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
-    Query(query): Query<std::collections::HashMap<String, String>>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, query.get("workspace_id").cloned())?;
     let key = idempotency_key(&headers)?;
-    Ok(Json(write_set::submit(&state, &workspace, &principal.user_id, &key, &body).await?))
+    Ok(Json(write_set::submit(&state, &workspace, &actor, &key, &body).await?))
 }
 
 async fn write_set_status(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
-    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, query.get("workspace_id").cloned())?;
     let key = idempotency_key(&headers)?;
-    Ok(Json(write_set::status(&state, &workspace, &principal.user_id, &key).await?))
+    Ok(Json(write_set::status(&state, &workspace, &actor, &key).await?))
 }
 
 async fn write_set_receipt(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
-    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, query.get("workspace_id").cloned())?;
     let key = idempotency_key(&headers)?;
-    let receipt = cash::receipt_by_key(&state, &workspace, &principal.user_id, &key)
+    let receipt = cash::receipt_by_key(&state, &workspace, &actor, &key)
         .await?
         .ok_or_else(|| ApiError(FtError::not_found("receipt_not_found")))?;
     Ok(Json(receipt))
@@ -456,11 +409,9 @@ fn idempotency_key(headers: &HeaderMap) -> Result<String, ApiError> {
 
 async fn create_investment_event(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Json(body): Json<InvestmentBody>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let input = invest::InvestmentInput {
         account_id: body.account_id,
         record_type: &body.record_type,
@@ -513,12 +464,10 @@ fn empty_object() -> Value {
 
 async fn update_investment_event(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(event_id): Path<i64>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let note = body
         .get("note")
         .and_then(Value::as_str)
@@ -528,22 +477,18 @@ async fn update_investment_event(
 
 async fn list_sync_cursors(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let account_id = query.get("account_id").and_then(|value| value.parse::<i64>().ok());
     Ok(Json(invest::list_cursors(&state, &workspace, account_id).await?))
 }
 
 async fn put_sync_cursor(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Json(body): Json<SyncCursorBody>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     Ok(Json(
         invest::put_cursor(&state, &workspace, body.account_id, &body.source_type, &body.cursor_value).await?,
     ))
@@ -558,28 +503,25 @@ struct SyncCursorBody {
 
 async fn decide_relation(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path(relation_id): Path<i64>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let decision = body
         .get("decision")
         .and_then(Value::as_str)
         .ok_or_else(|| ApiError(FtError::bad_request("relation_decision_invalid")))?;
     Ok(Json(
-        relation::decide(&state, &workspace, &principal.user_id, relation_id, decision).await?,
+        relation::decide(&state, &workspace, &actor, relation_id, decision).await?,
     ))
 }
 
 async fn list_members_record(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(workspace_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    if principal.workspace_id.as_deref() != Some(workspace_id.as_str()) {
+    if workspace != workspace_id {
         return Err(ApiError(FtError::not_found("workspace_not_found")));
     }
     Ok(Json(members::list_members(&state, &workspace_id).await?))
@@ -587,13 +529,11 @@ async fn list_members_record(
 
 async fn add_member(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(workspace_id): Path<String>,
+    admin: AdminWorkspace,
     Json(body): Json<MemberBody>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
     Ok(Json(
-        members::add_member(&state, &workspace_id, &principal.user_id, &body.email, &body.role).await?,
+        members::add_member(&state, &admin, &body.email, &body.role).await?,
     ))
 }
 
@@ -610,24 +550,21 @@ fn editor_role() -> String {
 
 async fn remove_member(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((workspace_id, user_id)): Path<(String, String)>,
+    admin: AdminWorkspace,
+    Path((_, user_id)): Path<(String, String)>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
     Ok(Json(
-        members::remove_member(&state, &workspace_id, &principal.user_id, &user_id).await?,
+        members::remove_member(&state, &admin, &user_id).await?,
     ))
 }
 
 async fn create_invitation(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(workspace_id): Path<String>,
+    admin: AdminWorkspace,
     Json(body): Json<InvitationBody>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
     Ok(Json(
-        members::create_invitation(&state, &workspace_id, &principal.user_id, &body.role, body.ttl_seconds).await?,
+        members::create_invitation(&state, &admin, &body.role, body.ttl_seconds).await?,
     ))
 }
 
@@ -654,11 +591,9 @@ async fn accept_invitation(
 
 async fn create_funding_relation(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Json(body): Json<FundingBody>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let input = finance::FundingInput {
         cash_transaction_component_id: body.cash_transaction_component_id,
         investment_event_id: body.investment_event_id,
@@ -668,7 +603,7 @@ async fn create_funding_relation(
         expected_revision: body.expected_revision,
     };
     Ok(Json(
-        finance::create_funding_relation(&state, &workspace, &principal.user_id, &input).await?,
+        finance::create_funding_relation(&state, &workspace, &actor, &input).await?,
     ))
 }
 
@@ -686,38 +621,32 @@ struct FundingBody {
 
 async fn decide_funding_relation(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path(relation_id): Path<i64>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let decision = body
         .get("decision")
         .and_then(Value::as_str)
         .ok_or_else(|| ApiError(FtError::bad_request("funding_decision_invalid")))?;
     let expected = body.get("expected_revision").and_then(Value::as_i64);
     Ok(Json(
-        finance::decide_funding_relation(&state, &workspace, &principal.user_id, relation_id, decision, expected).await?,
+        finance::decide_funding_relation(&state, &workspace, &actor, relation_id, decision, expected).await?,
     ))
 }
 
 async fn list_funding_relations(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     Ok(Json(finance::list_funding_relations(&state, &workspace).await?))
 }
 
 async fn portfolio_summary(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     Ok(Json(
         finance::portfolio_summary(
             &state,
@@ -770,7 +699,11 @@ fn cors(origins: &[String]) -> CorsLayer {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([AUTHORIZATION, CONTENT_TYPE, axum::http::HeaderName::from_static("idempotency-key")])
+        .allow_headers([AUTHORIZATION, CONTENT_TYPE, axum::http::HeaderName::from_static("idempotency-key"),
+            axum::http::header::CONTENT_ENCODING,
+            axum::http::HeaderName::from_static("x-ft-account-ids"),
+            axum::http::HeaderName::from_static("x-ft-read-page-bundle"),
+            axum::http::HeaderName::from_static(ft_contracts::workspace::WORKSPACE_HEADER)])
         .allow_credentials(true);
     if origins.is_empty() {
         return layer;
@@ -787,33 +720,27 @@ fn cors(origins: &[String]) -> CorsLayer {
 
 async fn legacy_accounts(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let active_only = query.get("active").map(|value| value == "true" || value == "1").unwrap_or(false);
     Ok(Json(legacy::list_accounts(&state, &workspace, active_only).await?))
 }
 
 async fn legacy_account(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(account_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let id = account_id.parse().map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
     Ok(Json(legacy::get_account(&state, &workspace, id).await?))
 }
 
 async fn legacy_cash_records(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let after = query.get("after").and_then(|value| value.parse().ok()).unwrap_or(0);
     let limit = query
         .get("limit")
@@ -826,11 +753,9 @@ async fn legacy_cash_records(
 
 async fn legacy_cash_record(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(transaction_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let id = transaction_id
         .parse()
         .map_err(|_| ApiError(FtError::not_found("cash_record_not_found")))?;
@@ -839,70 +764,54 @@ async fn legacy_cash_record(
 
 async fn legacy_association_targets(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(transaction_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let id = transaction_id
         .parse()
         .map_err(|_| ApiError(FtError::not_found("cash_record_not_found")))?;
     Ok(Json(legacy::association_targets(&state, &workspace, id).await?))
 }
 
-async fn legacy_cash_categories(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
+async fn legacy_cash_categories(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
     Ok(Json(legacy::list_categories(&state, &workspace).await?))
 }
 
 async fn legacy_category_impact(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(category_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     Ok(Json(legacy::category_deletion_impact(&state, &workspace, &category_id).await?))
 }
 
-async fn legacy_ledger_options(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
+async fn legacy_ledger_options(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
     Ok(Json(legacy::ledger_options(&state, &workspace).await?))
 }
 
-async fn legacy_ledger_snapshot(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
+async fn legacy_ledger_snapshot(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
     Ok(Json(legacy::ledger_snapshot(&state, &workspace).await?))
 }
 
 async fn legacy_investment_events(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let after = query.get("after").and_then(|value| value.parse().ok()).unwrap_or(0);
     let limit = query.get("limit").and_then(|value| value.parse().ok()).unwrap_or(200usize).min(1000);
     Ok(Json(legacy::list_investment_events(&state, &workspace, after, limit).await?))
 }
 
-async fn legacy_investment_portfolio(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
+async fn legacy_investment_portfolio(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
     Ok(Json(legacy::investment_portfolio(&state, &workspace).await?))
 }
 
 /// 组合流：旧客户端按 SSE 订阅，这里推一次当前聚合并立即收尾。
 async fn legacy_investment_portfolio_stream(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
 ) -> Result<Response, ApiError> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let payload = legacy::investment_portfolio(&state, &workspace).await?;
     let body = format!("event: portfolio\ndata: {}\n\n", serde_json::to_string(&payload).unwrap_or_default());
     Response::builder()
@@ -913,49 +822,39 @@ async fn legacy_investment_portfolio_stream(
         .map_err(|_| ApiError(FtError::internal("stream_failed")))
 }
 
-async fn legacy_pending_funding(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
+async fn legacy_pending_funding(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
     Ok(Json(legacy::pending_funding_relations(&state, &workspace).await?))
 }
 
 async fn legacy_plan(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path(plan_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(legacy::get_plan(&state, &workspace, &principal.user_id, &plan_id).await?))
+    Ok(Json(legacy::get_plan(&state, &workspace, &actor, &plan_id).await?))
 }
 
 async fn legacy_plan_items(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path(plan_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(legacy::plan_items(&state, &workspace, &principal.user_id, &plan_id).await?))
+    Ok(Json(legacy::plan_items(&state, &workspace, &actor, &plan_id).await?))
 }
 
 async fn legacy_plan_item(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path((plan_id, item_id)): Path<(String, String)>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(legacy::plan_item(&state, &workspace, &principal.user_id, &plan_id, &item_id).await?))
+    Ok(Json(legacy::plan_item(&state, &workspace, &actor, &plan_id, &item_id).await?))
 }
 
 async fn legacy_edit_context_plan(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(edit_context_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let id = edit_context_id
         .parse()
         .map_err(|_| ApiError(FtError::not_found("cash_record_not_found")))?;
@@ -964,47 +863,37 @@ async fn legacy_edit_context_plan(
 
 async fn legacy_receipt_by_key(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let key = query
         .get("key")
         .or_else(|| query.get("idempotency_key"))
         .ok_or_else(|| ApiError(FtError::bad_request("receipt_key_required")))?;
-    Ok(Json(legacy::receipt_by_key_path(&state, &workspace, &principal.user_id, key).await?))
+    Ok(Json(legacy::receipt_by_key_path(&state, &workspace, &actor, key).await?))
 }
 
 async fn legacy_receipt_by_key_path(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path(key): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(legacy::receipt_by_key_path(&state, &workspace, &principal.user_id, &key).await?))
+    Ok(Json(legacy::receipt_by_key_path(&state, &workspace, &actor, &key).await?))
 }
 
 async fn legacy_receipt_path(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path((receipt_id, path)): Path<(String, String)>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(legacy::receipt_path(&state, &workspace, &principal.user_id, &receipt_id, &path).await?))
+    Ok(Json(legacy::receipt_path(&state, &workspace, &actor, &receipt_id, &path).await?))
 }
 
-async fn legacy_current_workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
+async fn legacy_current_workspace(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
     Ok(Json(legacy::current_workspace(&state, &workspace).await?))
 }
 
-async fn legacy_members(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
+async fn legacy_members(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
     Ok(Json(members::list_members(&state, &workspace).await?))
 }
 
@@ -1046,23 +935,19 @@ async fn openapi_document(State(state): State<AppState>) -> Json<Value> {
 
 async fn legacy_delete_account(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(account_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let id: i64 = account_id.parse().map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
     Ok(Json(legacy_write::delete_account(&state, &workspace, id).await?))
 }
 
 async fn legacy_patch_account(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(account_id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let id: i64 = account_id.parse().map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
     let name = body.get("name").and_then(Value::as_str);
     let active = body.get("active").and_then(Value::as_bool);
@@ -1071,83 +956,74 @@ async fn legacy_patch_account(
 
 async fn legacy_delete_category(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(category_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     Ok(Json(legacy_write::delete_category(&state, &workspace, &category_id).await?))
 }
 
 async fn legacy_reorder_category(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(category_id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     Ok(Json(legacy_write::reorder_category(&state, &workspace, &category_id, &body).await?))
 }
 
 async fn legacy_delete_cash_record(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
     Path(transaction_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let key = idempotency_key(&headers)?;
     let id: i64 = transaction_id
         .parse()
         .map_err(|_| ApiError(FtError::not_found("cash_record_not_found")))?;
-    Ok(Json(legacy_write::delete_cash_record(&state, &workspace, &principal.user_id, id, &key).await?))
+    Ok(Json(legacy_write::delete_cash_record(&state, &workspace, &actor, id, &key).await?))
 }
 
 async fn legacy_patch_draft(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
     Path(transaction_id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let key = idempotency_key(&headers)?;
     let id: i64 = transaction_id
         .parse()
         .map_err(|_| ApiError(FtError::not_found("cash_record_not_found")))?;
-    Ok(Json(legacy_write::patch_draft(&state, &workspace, &principal.user_id, id, &body, &key).await?))
+    Ok(Json(legacy_write::patch_draft(&state, &workspace, &actor, id, &body, &key).await?))
 }
 
 async fn legacy_cash_commands(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let key = idempotency_key(&headers)?;
-    Ok(Json(legacy_write::cash_commands(&state, &workspace, &principal.user_id, &body, &key).await?))
+    Ok(Json(legacy_write::cash_commands(&state, &workspace, &actor, &body, &key).await?))
 }
 
 async fn legacy_transfer(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let key = idempotency_key(&headers)?;
-    Ok(Json(legacy_write::transfer(&state, &workspace, &principal.user_id, &body, &key).await?))
+    Ok(Json(legacy_write::transfer(&state, &workspace, &actor, &body, &key).await?))
 }
 
 async fn legacy_transfer_commands(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let key = idempotency_key(&headers)?;
     let command = body
         .get("commands")
@@ -1155,60 +1031,52 @@ async fn legacy_transfer_commands(
         .and_then(|commands| commands.first())
         .cloned()
         .unwrap_or_else(|| body.clone());
-    Ok(Json(legacy_write::transfer(&state, &workspace, &principal.user_id, &command, &key).await?))
+    Ok(Json(legacy_write::transfer(&state, &workspace, &actor, &command, &key).await?))
 }
 
 async fn legacy_create_plan(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let key = idempotency_key(&headers)?;
-    Ok(Json(legacy_write::create_plan(&state, &workspace, &principal.user_id, &body, &key).await?))
+    Ok(Json(legacy_write::create_plan(&state, &workspace, &actor, &body, &key).await?))
 }
 
 async fn legacy_commit_plan(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
     Path(plan_id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let key = idempotency_key(&headers)?;
-    Ok(Json(legacy_write::commit_plan(&state, &workspace, &principal.user_id, &plan_id, &body, &key).await?))
+    Ok(Json(legacy_write::commit_plan(&state, &workspace, &actor, &plan_id, &body, &key).await?))
 }
 
 async fn legacy_resolve(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(legacy_write::resolve(&state, &workspace, &principal.user_id, &body).await?))
+    Ok(Json(legacy_write::resolve(&state, &workspace, &actor, &body).await?))
 }
 
 async fn legacy_put_alias(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     Ok(Json(legacy_write::put_account_alias(&state, &workspace, &body).await?))
 }
 
 async fn legacy_put_projection_category(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(projection_id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let id: i64 = projection_id
         .parse()
         .map_err(|_| ApiError(FtError::not_found("cash_record_not_found")))?;
@@ -1217,61 +1085,49 @@ async fn legacy_put_projection_category(
 
 async fn legacy_put_projection_categories(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     Ok(Json(legacy_write::set_categories(&state, &workspace, &body).await?))
 }
 
 async fn legacy_create_invitation(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    admin: AdminWorkspace,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let role = body.get("role").and_then(Value::as_str).unwrap_or("editor");
     let ttl = body.get("ttl_seconds").and_then(Value::as_i64).unwrap_or(600);
-    Ok(Json(members::create_invitation(&state, &workspace, &principal.user_id, role, ttl).await?))
+    Ok(Json(members::create_invitation(&state, &admin, role, ttl).await?))
 }
 
 async fn legacy_put_member_role(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    admin: AdminWorkspace,
     Path(user_id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(legacy_write::set_member_role(&state, &workspace, &principal.user_id, &user_id, &body).await?))
+    Ok(Json(legacy_write::set_member_role(&state, &admin, &user_id, &body).await?))
 }
 
 async fn legacy_delete_member(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    admin: AdminWorkspace,
     Path(user_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(legacy_write::remove_member(&state, &workspace, &principal.user_id, &user_id).await?))
+    Ok(Json(members::remove_member(&state, &admin, &user_id).await?))
 }
 
 async fn legacy_put_workspace(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    admin: AdminWorkspace,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(legacy_write::rename_workspace(&state, &workspace, &body).await?))
+    Ok(Json(legacy_write::rename_workspace(&state, &admin, &body).await?))
 }
 
-async fn legacy_delete_workspace(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
-    Ok(Json(legacy_write::delete_workspace(&state, &workspace, &principal.user_id).await?))
+async fn legacy_delete_workspace(State(state): State<AppState>, admin: AdminWorkspace, Json(body): Json<ft_contracts::workspace::RenameWorkspaceRequest>) -> ApiResult<Value> {
+    Ok(Json(legacy_write::delete_workspace(&state, &admin, &body.name).await?))
 }
 
 
@@ -1279,11 +1135,10 @@ async fn legacy_delete_workspace(State(state): State<AppState>, headers: HeaderM
 
 async fn legacy_parse_xls(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    _access: WorkspaceAccess,
     Query(query): Query<HashMap<String, String>>,
     body: axum::body::Bytes,
 ) -> ApiResult<Value> {
-    principal(&state, &headers).await?;
     if body.len() as u64 > state.config.max_upload_bytes {
         return Err(ApiError(FtError::new(413, "import_file_too_large")));
     }
@@ -1296,11 +1151,9 @@ async fn legacy_parse_xls(
 }
 
 async fn legacy_pdf_parse(
-    State(state): State<AppState>,
-    headers: HeaderMap,
+    _access: WorkspaceAccess,
     body: axum::body::Bytes,
 ) -> ApiResult<Value> {
-    principal(&state, &headers).await?;
     if body.len() >= 5 && &body[..5] == b"%PDF-" {
         // PDF 文本抽取尚未移植（design.md §7 的 pdfium 对齐门禁未落地），明确报不支持而不是假装解析。
         return Err(ApiError(FtError::new(422, "import_pdf_parser_unavailable").with_details(json!({
@@ -1313,12 +1166,10 @@ async fn legacy_pdf_parse(
 
 async fn legacy_currency_requirements(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Query(query): Query<HashMap<String, String>>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let batch_id = body
         .get("batch_id")
         .and_then(Value::as_str)
@@ -1330,18 +1181,15 @@ async fn legacy_currency_requirements(
 
 async fn legacy_investment_import(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let key = idempotency_key(&headers)?;
-    Ok(Json(legacy_write::investment_import(&state, &workspace, &principal.user_id, &body, &key).await?))
+    Ok(Json(legacy_write::investment_import(&state, &workspace, &actor, &body, &key).await?))
 }
 
-async fn legacy_portfolio_refresh(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
+async fn legacy_portfolio_refresh(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
     let mut payload = legacy::investment_portfolio(&state, &workspace).await?;
     if let Some(object) = payload.as_object_mut() {
         object.insert("refreshed_at".to_string(), json!(ft_core::time::LedgerTime::now().wire_text()));
@@ -1351,51 +1199,45 @@ async fn legacy_portfolio_refresh(State(state): State<AppState>, headers: Header
 
 async fn legacy_operations_sync(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let key = idempotency_key(&headers)?;
-    Ok(Json(legacy_write::operations_sync(&state, &workspace, &principal.user_id, &body, &key).await?))
+    Ok(Json(legacy_write::operations_sync(&state, &workspace, &actor, &body, &key).await?))
 }
 
 async fn legacy_funding_scan(
     State(state): State<AppState>,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let key = idempotency_key(&headers)?;
-    Ok(Json(legacy_write::funding_scan(&state, &workspace, &principal.user_id, &body, &key).await?))
+    Ok(Json(legacy_write::funding_scan(&state, &workspace, &actor, &body, &key).await?))
 }
 
 async fn legacy_funding_decide(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
     Path(relation_id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let id: i64 = relation_id
         .parse()
         .map_err(|_| ApiError(FtError::not_found("funding_relation_not_found")))?;
     let decision = body.get("decision").and_then(Value::as_str).unwrap_or("accept");
     let expected = body.get("expected_revision").and_then(Value::as_i64);
     Ok(Json(
-        finance::decide_funding_relation(&state, &workspace, &principal.user_id, id, decision, expected).await?,
+        finance::decide_funding_relation(&state, &workspace, &actor, id, decision, expected).await?,
     ))
 }
 
 async fn legacy_investment_evidence(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
     Path(event_id): Path<String>,
 ) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    let workspace = require_workspace(&principal, None)?;
     let id: i64 = event_id
         .parse()
         .map_err(|_| ApiError(FtError::not_found("investment_event_not_found")))?;
