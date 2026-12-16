@@ -215,6 +215,7 @@ async fn insert_receipt_postgres(
 /// 手工记账绑定请求摘要，导入确认绑定唯一的预览批次。
 pub(crate) enum Replay<'a> {
     Lookup,
+    Account(&'a str, &'a str),
     Creation(&'a str, &'a str),
     Manual(&'a str),
     Import(&'a str),
@@ -246,6 +247,15 @@ pub(crate) async fn replay(
     let summary: Value = serde_json::from_str(&summary)
         .map_err(|_| FtError::internal("storage_decode_failed"))?;
     match request {
+        Replay::Account(kind, expected) if operation != kind || digest != expected =>
+            Err(FtError::conflict("mutation_idempotency_conflict")),
+        Replay::Lookup | Replay::Account(_, _) if operation == "account_create" => {
+            if summary["receipt_id"] != id || summary["operation_kind"] != operation ||
+               summary["account"]["receipt_id"] != id || summary["committed"] != true {
+                return Err(FtError::internal("storage_decode_failed"));
+            }
+            Ok(Some(summary))
+        }
         Replay::Lookup if !matches!(operation.as_str(), "cash_create_manual" | "cash_create_transfer") => Ok(Some(json!({
             "receipt_id": id, "request_digest": digest, "result_summary": summary
         }))),

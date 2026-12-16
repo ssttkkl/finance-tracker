@@ -109,9 +109,21 @@ pub async fn create_account(
     account_type: &str,
     currencies: &[String],
 ) -> FtResult<Value> {
-    let workspace = access.workspace.as_str();
+    let mut tx = access.begin_write(state).await?;
+    let id = insert_account(&mut tx,&access.workspace,name,account_type,currencies).await?;
+    tx.publish(&access.workspace).await?;
+    Ok(json!({"id":id,"name":name.trim(),"type":account_type.trim(),"active":true}))
+}
+
+fn account_error(error:sqlx::Error)->FtError{
+    if crate::cash::is_unique_violation(&error) {
+        FtError::conflict("account_name_conflict").with_details(json!({"commit_state":"not_committed"}))
+    } else {storage(error)}
+}
+
+pub(crate) async fn insert_account(tx:&mut WorkspaceTx,workspace:&str,name:&str,account_type:&str,currencies:&[String])->FtResult<i64>{
     let name = name.trim();
-    if name.is_empty() || name.chars().count() > 255 {
+    if name.is_empty() || name.contains('\0') || name.chars().count() > 255 {
         return Err(FtError::bad_request("account_name_invalid"));
     }
     let account_type = account_type.trim();
@@ -124,8 +136,7 @@ pub async fn create_account(
     }
     let currencies = serde_json::json!(currencies).to_string();
     let now = ft_core::time::LedgerTime::now();
-    let mut tx = access.begin_write(state).await?;
-    let id = match &mut tx {
+    let id = match tx {
         WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
             "INSERT INTO accounts (workspace_id, name, type, active, metadata_json, created_at, updated_at, currencies, revision) VALUES (?1, ?2, ?3, 1, '{}', ?4, ?4, ?5, 1) RETURNING id",
         )
@@ -136,7 +147,7 @@ pub async fn create_account(
         .bind(&currencies)
         .fetch_one(&mut **pool)
         .await
-        .map_err(storage)?,
+        .map_err(account_error)?,
         WorkspaceTx::Postgres(pool) => sqlx::query_scalar::<_, i64>(
             "INSERT INTO accounts (workspace_id, name, type, active, metadata_json, created_at, updated_at, currencies, revision) VALUES ($1, $2, $3, true, '{}'::json, $4::timestamptz, $4::timestamptz, $5::json, 1) RETURNING id::bigint",
         )
@@ -147,10 +158,9 @@ pub async fn create_account(
         .bind(&currencies)
         .fetch_one(&mut **pool)
         .await
-        .map_err(storage)?,
+        .map_err(account_error)?,
     };
-    tx.publish(workspace).await?;
-    Ok(serde_json::json!({ "id": id, "name": name, "type": account_type, "active": true }))
+    Ok(id)
 }
 
 async fn fetch_accounts(state: &AppState, workspace: &str, after_id: i64, limit: usize) -> FtResult<Vec<Value>> {

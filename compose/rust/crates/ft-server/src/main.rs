@@ -1,6 +1,7 @@
 //! ft-server：在线优先账本服务。当前覆盖认证、工作区、账本读取；其余入口以
 //! `501 not_migrated` 明确返回并登记（不做静默 404，也不代理旧实现）。
 
+mod account;
 mod assistant;
 mod finance;
 mod auth;
@@ -154,8 +155,17 @@ async fn ledger_pages(
 async fn create_account(
     State(state): State<AppState>,
     access: WorkspaceAccess,
-    Json(body): Json<CreateAccountBody>,
+    headers: HeaderMap,
+    Json(raw): Json<Value>,
 ) -> ApiResult<Value> {
+    if headers.contains_key("idempotency-key") || raw.get("type").is_some() {
+        let key = idempotency_key(&headers)?;
+        if !headers.contains_key("x-ft-workspace-id") {
+            return Err(FtError::forbidden("workspace_access_denied").into());
+        }
+        return Ok(Json(account::create(&state, &access, &key, raw).await?));
+    }
+    let body: CreateAccountBody = serde_json::from_value(raw).map_err(|_| FtError::bad_request("account_payload_invalid"))?;
     Ok(Json(ledger::create_account(&state, &access, &body.name, &body.account_type, &body.currencies).await?))
 }
 
@@ -742,11 +752,15 @@ async fn legacy_accounts(
 
 async fn legacy_account(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(account_id): Path<String>,
+    Query(query): Query<HashMap<String,String>>,
 ) -> ApiResult<Value> {
     let id = account_id.parse().map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
-    Ok(Json(legacy::get_account(&state, &workspace, id).await?))
+    if query.get("view").is_some_and(|v| v == "cash") {
+        return Ok(Json(account::read(&state, &access, id).await?));
+    }
+    Ok(Json(legacy::get_account(&state, &access.workspace, id).await?))
 }
 
 async fn legacy_cash_records(

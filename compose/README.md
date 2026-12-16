@@ -83,6 +83,8 @@ Use the run configurations provided by the run widget in your IDE's toolbar. You
 
 登录与注册返回 `token`、用户和工作区列表。会话读取不返回令牌。Web、Android 和 iOS 共用同一套身份请求。[收支分页合同](rust/crates/ft-contracts/cash-ledger.json) 使用同一生成命令。Rust 的 `POST /api/v1/cash-ledger/page` 按 `x-ft-workspace-id` 读取当前工作区。首次按序号定位返回 `snapshot`，后续定位用 `expected_snapshot` 传回。账本版本变化时重新请求首屏。同一工作区的 `GET /api/v1/cash-ledger/catalog` 返回收支账户、分类目录和交易及关联选项。正式 Compose 收支页使用这两个接口。`POST /api/v1/cash-ledger/members` 按 `projection_id` 返回当前条目的流水、行版本与确认状态。`POST /api/v1/cash-ledger/sources` 用相同参数读取这些流水已保存的来源字段、组成项和关联。`POST /api/v1/cash-ledger/record` 用 `transaction_id` 读取单笔流水、公共条目、问题和编辑权限。详情页通过这三个请求显示当前流水和账单原文。条目有变化时，点击重试会重新获取整笔详情。前台通过 `GET /api/v1/ledger/version` 读取整数版本，变更时刷新列表和目录。
 
+记账时可先新建账户。Compose 使用 `POST /api/v1/accounts`，携带 `x-ft-workspace-id`、`Idempotency-Key` 和正文 `{"name":"零钱","type":"cash","currencies":["CNY"]}`。按原键重试只返回创建时的结果，当前账户从 `GET /api/v1/accounts/by-id/{id}?view=cash` 读取。重名时可改名后重新提交。
+
 普通记账用 `POST /api/v1/cash-records/commands`。工作区、账户和操作分别由 `x-ft-workspace-id`、`X-FT-Account-IDs` 和 `Idempotency-Key` 指定。账户需已启用并支持所选币种，建账户时可用 `currencies` 指定币种列表。响应中断后，按原键查询 `GET /api/v1/cash-mutations/receipts/by-key?key=...`。收据的 `status` 为 `failed` 时没有入账，账户恢复后仍需重新发起保存。
 
 内部转账使用 `POST /api/v1/cashflow/transfer/commands`，账户头按转出、转入顺序列出两个 ID，以逗号分隔。同币种只填转出金额，换汇同时填写两端金额。列表将双端合成一笔，净额为零。查看时关闭“隐藏 0 元流水”。

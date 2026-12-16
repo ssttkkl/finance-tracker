@@ -5,6 +5,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class CreateCashAccountDto(
+    val name: String,
+    val type: String,
+    val currencies: List<String>,
+)
+
+@Serializable
 data class ManualTransferCommandDto(
     @SerialName("from_account") val fromAccount: String,
     @SerialName("to_account") val toAccount: String,

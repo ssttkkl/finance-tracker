@@ -690,3 +690,49 @@ COMMIT;
         current = record(row["transaction_id"])
         assert current["record_origin"] == "manual_transfer" and current["entry"]["supports_transfer_edit"]
         assert current["entry"]["fields"]["note"] == "备用"
+
+    def account_call(data=None, key="loan", account_id=None, status=200):
+        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+        headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                   "x-ft-workspace-id": workspace, "Idempotency-Key": key}
+        if account_id:
+            conn.request("GET", f"/api/v1/accounts/by-id/{account_id}?view=cash", headers=headers)
+        else:
+            conn.request("POST", "/api/v1/accounts", json.dumps(data), headers)
+        response = conn.getresponse()
+        payload = response.read()
+        conn.close()
+        assert response.status == status, (response.status, payload[:120])
+        return json.loads(payload)
+
+    loan = dict(name="借入", type="loan", currencies=["USD","CNY"])
+    previous = page(start_index=0)["projection_version"]
+    with ThreadPoolExecutor(4) as pool:
+        saved = list(pool.map(lambda _: account_call(loan), range(4)))
+    original = saved[0]
+    assert original["type"] == "loan" and original["currencies"] == loan["currencies"]
+    assert all(item == original for item in saved)
+    assert original["account_revision"] == 1 and original["committed"] and original["receipt_id"]
+    new_id = original["account_id"]
+    assert new_id.isdigit() and original["active"] and not original["deleted"]
+    assert page(start_index=0)["projection_version"] == previous + 1
+    proof = manual(None, key="loan", lookup=True)
+    assert proof["account"] == original and proof["operation_kind"] == "account_create"
+    assert proof["account_revision"] == 1 and proof["account_id"] == new_id
+    assert proof["ledger_seq"] == str(previous + 1)
+    account_call(dict(loan, type="cash"), status=409)
+    conflict = account_call(loan, key="another", status=409)
+    assert conflict["error"]["code"] == "account_name_unavailable" and conflict["commit_state"] == "not_committed"
+    for invalid in [dict(loan, name=" "), dict(loan, currencies=["12"])]:
+        failure = account_call(invalid, key="invalid-account", status=400)
+        assert failure["error"]["code"] == "account_payload_invalid" and failure["commit_state"] == "not_committed"
+    account_call(dict(loan, name="证券账户", type="investment"), key="wrong-type", status=400)
+    account_call(loan, key="transfer", status=409)
+    account_call(account_id=account, status=404)
+    write("accounts/" + new_id, {"name": "新名称"}, "PATCH")
+    fresh = account_call(account_id=new_id)
+    assert fresh["name"] == "新名称" and fresh["account_revision"] == 2
+    assert account_call(loan) == original and manual(None, key="loan", lookup=True) == proof
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    assert not account_call(account_id=new_id)["capabilities"]["can_update"]
+    account_call(dict(loan, name="无权限"), key="viewer", status=403)

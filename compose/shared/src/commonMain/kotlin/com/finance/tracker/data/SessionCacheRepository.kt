@@ -79,10 +79,15 @@ internal class SessionCacheRepository(
 
     internal fun businessOperations(api: FinanceApiClient): CashBusinessOperations = businessOperations(api, expected = null)
 
-    private fun businessOperations(api: FinanceApiClient, expected: ActiveLocal?): CashBusinessOperations = object : CashBusinessOperations {
+    internal fun accountOperations(api: FinanceApiClient, session: Session): CashBusinessOperations =
+        businessOperations(api, expected = null, expectedSession = session)
+
+    private fun businessOperations(api: FinanceApiClient, expected: ActiveLocal?, expectedSession: Session? = null): CashBusinessOperations = object : CashBusinessOperations {
         override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T {
             val original = expected ?: publishedLocal.value ?: throw DomainFailure("projection.unavailable", 503, FailureCategory.RECOVERABLE)
             val (workspace, refresh, generation) = mutex.withLock {
+                if (expectedSession != null && original.session !== expectedSession)
+                    throw CancellationException("ledger_session_operation_superseded")
                 if (local !== original || this@SessionCacheRepository.generation != original.generation) throw CancellationException("ledger_session_operation_superseded")
                 if (write && original.local.offline.value) throw DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
                 val workspace = checkNotNull(original.session.activeWorkspaceId)

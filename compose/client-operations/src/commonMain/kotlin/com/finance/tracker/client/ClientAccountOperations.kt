@@ -2,6 +2,7 @@ package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.AccountCommandViewDto
 import com.finance.tracker.business.contracts.AccountReferenceDto
+import com.finance.tracker.business.contracts.CreateCashAccountDto
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementDto
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementResultDto
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementsViewDto
@@ -11,9 +12,7 @@ import com.finance.tracker.business.domain.buildLocalCashAccountReferences
 import com.finance.tracker.business.domain.isCashWriteSetKey
 import com.finance.tracker.business.domain.pythonWhitespace
 import kotlinx.serialization.DeserializationStrategy
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -53,11 +52,9 @@ class ClientAccountOperations(
     companion object {
         fun create(name: String, type: String, currencies: List<String>, key: String): ClientAccountRequest {
             requireKey(key)
-            return ClientAccountRequest("POST", "/api/v1/accounts", buildJsonObject {
-                put("name", name)
-                put("type", type)
-                put("currencies", JsonArray(currencies.map(::JsonPrimitive)))
-            }.toString(), key)
+            val input = CreateCashAccountDto(name, type, currencies)
+            return ClientAccountRequest("POST", "/api/v1/accounts",
+                clientJson.encodeToString(CreateCashAccountDto.serializer(), input), key)
         }
 
         fun update(id: String, revision: Long, patch: JsonObject, key: String, encode: (String) -> String): ClientAccountRequest {

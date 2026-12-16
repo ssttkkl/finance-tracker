@@ -449,7 +449,7 @@ class ImportAccountViewModel(
     private fun Command?.expectation() = AccountWriteExpectation(this?.kind, this?.accountId, this?.revision)
 
     private suspend fun lookupAccountWrite(key: String): AccountWriteEvidence<Unit>? {
-        val receipt = try { clientAccountCall { repository.receiptByKey(key) } }
+        val receipt = try { clientAccountCall { repository.accountReceiptByKey(key) } }
         catch (failure: ClientOperationFailure) {
             if (failure.status == 404 && failure.code == "receipt_not_found") return null
             throw failure

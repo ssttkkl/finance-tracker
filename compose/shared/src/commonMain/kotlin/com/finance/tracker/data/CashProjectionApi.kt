@@ -29,13 +29,19 @@ internal suspend fun FinanceApiClient.onlineCashCatalog(): CashCatalogDto =
 
 private suspend fun <T> FinanceApiClient.onlineRead(
     read: suspend CashLedgerCalls.(String, String) -> T,
+): T = withOnlineCredentials { credentials, token, workspace ->
+    CashLedgerCalls(clientHttp(credentials, clearUnauthorizedToken = false)).read(token, workspace)
+}
+
+internal suspend fun <T> FinanceApiClient.withOnlineCredentials(
+    call: suspend (ApiCredentialSnapshot, String, String) -> T,
 ): T {
     val credentials = boundCredentials ?: throw ApiFailure("workspace_not_selected", 409)
     val workspace = expectedWorkspace ?: throw ApiFailure("workspace_not_selected", 409)
     val token = credentials.token ?: throw ApiFailure("authentication_required", 401)
     checkPageCredentials(credentials)
     val result = try {
-        CashLedgerCalls(clientHttp(credentials, clearUnauthorizedToken = false)).read(token, workspace)
+        call(credentials, token, workspace)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (failure: Throwable) {

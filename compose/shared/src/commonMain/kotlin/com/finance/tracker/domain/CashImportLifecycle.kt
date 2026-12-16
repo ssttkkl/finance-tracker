@@ -202,6 +202,7 @@ interface CashImportLifecycleRepository {
     /** Continue local cleanup only when this batch already has a durable positive receipt. */
     suspend fun restoreCommittedBatch(batchId: String, onCommitted: suspend (ImportReceipt) -> Unit) {}
     suspend fun receiptByKey(key: String): ImportReceipt
+    suspend fun accountReceiptByKey(key: String): ImportReceipt = receiptByKey(key)
     suspend fun results(receiptId: String, kind: ImportResultKind, after: String = "0", limit: Int = 50): ImportResultPage
     suspend fun resolve(planId: String, idempotencyKey: String): ImportResolveResult
     suspend fun resolve(command: ImportFrozenCommand, onCommitted: suspend (ImportReceipt) -> Unit): ImportResolveResult =

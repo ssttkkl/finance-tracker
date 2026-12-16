@@ -1106,6 +1106,44 @@ class SessionCacheRepositoryTest {
         }
     }
 
+    @Test fun lateAccountRejectionCannotClearAReissuedSessionWithTheSameToken() = runTest {
+        for (late in listOf(true, false)) {
+            val f = Fixture()
+            f.seedScopes()
+            val repository = f.repository()
+            val session = checkNotNull(repository.restoreSession())
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var cleared = false
+            val api = FinanceApiClient({ origin }, object : com.finance.tracker.core.TokenStore {
+                override suspend fun get() = "first-token"
+                override suspend fun set(value: String) = Unit
+                override suspend fun clear() { cleared = true }
+            }, io.ktor.client.engine.mock.MockEngine {
+                entered.complete(Unit)
+                release.await()
+                respond("""{"error":{"code":"authentication_required"}}""", io.ktor.http.HttpStatusCode.Unauthorized)
+            })
+            try {
+                val accounts = com.finance.tracker.data.OnlineAccountRepository(TaskRepository(), repository.accountOperations(api, session))
+                val action = async { runCatching { accounts.account("1") }.exceptionOrNull() }
+                entered.await()
+                if (late) repository.restoreSession()
+                release.complete(Unit)
+                val failure = action.await()
+                if (late) {
+                    assertTrue(failure is CancellationException)
+                    assertFalse(cleared)
+                    assertNotNull(repository.localReader())
+                    assertTrue(f.erasures.erased.isEmpty())
+                } else {
+                    assertNull(repository.localReader())
+                    assertEquals(listOf(firstScope, secondScope), f.erasures.erased)
+                }
+            } finally { api.close() }
+        }
+    }
+
     @Test fun businessRejectionsReuseExactTokenCleanupAndSyntheticRejectionsDoNotErase() = runTest {
         for (token in listOf("first-token", null)) {
             val f = Fixture(); f.seedScopes()

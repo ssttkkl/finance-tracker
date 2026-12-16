@@ -82,7 +82,7 @@
 
 **入口：** 从 F-03 打开详情面板或新增表单，不是独立路由。
 
-[Rust 单笔记账](../../compose/rust/crates/ft-server/src/cash/command.rs)按账户 ID 和指定币种保存收入或支出。成功和账户失效都有固定收据，使用相同操作 ID 重试不会重复入账。[内部转账](../../compose/rust/crates/ft-server/src/cash/command/transfer.rs)在同一事务保存双方金额、转账关系、公共条目与收据。关闭隐藏零金额后可查看双端金额。Compose 的记账恢复存储仍在迁移。
+[Rust 单笔记账](../../compose/rust/crates/ft-server/src/cash/command.rs)按账户 ID 和指定币种保存收入或支出。成功和账户失效都有固定收据，使用相同操作 ID 重试不会重复入账。[内部转账](../../compose/rust/crates/ft-server/src/cash/command/transfer.rs)在同一事务保存双方金额、转账关系、公共条目与收据。关闭隐藏零金额后可查看双端金额。记账时可直接[新建账户](../accounts/feature-map.md)，保存成功后保留原表单金额并选中新账户。Compose 的记账恢复存储仍在迁移。
 
 **查看主线：** 打开一笔收支 → 查看摘要、关联流水、账单原文和待处理事项 → 关闭返回账本。关联流水和账单原文直接展示；详情摘要与导入预览共用平面字段。
 

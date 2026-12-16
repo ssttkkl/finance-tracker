@@ -693,7 +693,7 @@ private class AccountRepository : CashImportLifecycleRepository by TaskRepositor
         }
     }
     var accountReceiptFailure: DomainFailure? = null
-    override suspend fun receiptByKey(key: String): ImportReceipt {
+    override suspend fun accountReceiptByKey(key: String): ImportReceipt {
         accountReceiptFailure?.let { throw it }
         return receipts[key] ?: throw DomainFailure("receipt_not_found", 404, FailureCategory.RECOVERABLE)
     }

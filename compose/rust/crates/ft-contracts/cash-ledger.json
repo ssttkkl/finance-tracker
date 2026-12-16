@@ -1,5 +1,10 @@
 {
   "models": {
+    "CreateCashAccount": {
+      "name": "String",
+      "type": "String",
+      "currencies": "String[]"
+    },
     "ManualTransferCommand": {
       "from_account": "String",
       "to_account": "String",
@@ -447,6 +452,7 @@
     }
   },
   "inputs": [
+    "CreateCashAccount",
     "ManualTransferCommand",
     "ManualCashCommand",
     "CashPageRequest",

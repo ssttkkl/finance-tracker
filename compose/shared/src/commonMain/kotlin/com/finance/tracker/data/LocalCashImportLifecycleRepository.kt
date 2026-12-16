@@ -14,14 +14,16 @@ internal class LocalCashImportLifecycleRepository(
     private val captureImports: suspend () -> LedgerSessionImports?,
     private val nextBatchId: () -> String = ::newLocalImportId,
     private val nextPlanId: () -> String = ::newLocalImportId,
+    private val accountOperations: ((Session) -> CashBusinessOperations)? = null,
     private val expectedIdentity: Pair<String, String>? = null,
     private val captureSessionImports: (suspend (Session) -> LedgerSessionImports?)? = null,
 ) : CashImportLifecycleRepository {
     override fun forSession(session: Session): CashImportLifecycleRepository {
         val workspaceId = session.activeWorkspaceId?.takeIf { it.isNotBlank() } ?: invalidLocalImportInput()
         val captured = captureSessionImports?.let { capture -> suspend { capture(session) } } ?: captureImports
-        return LocalCashImportLifecycleRepository(captured, nextBatchId, nextPlanId,
-            ledgerOfflinePrincipal(session.user.email) to workspaceId, captureSessionImports)
+        val local = LocalCashImportLifecycleRepository(captured, nextBatchId, nextPlanId,
+            accountOperations, ledgerOfflinePrincipal(session.user.email) to workspaceId, captureSessionImports)
+        return accountOperations?.let { OnlineAccountRepository(local, it(session)) } ?: local
     }
 
     private val mutex = Mutex()
