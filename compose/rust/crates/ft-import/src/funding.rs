@@ -180,9 +180,13 @@ fn method_parts(row: &ParsedRow) -> FtResult<Vec<(String, Option<String>)>> {
 }
 
 pub fn scan(files: &[ParsedDocument]) -> FtResult<Scan> {
+    scan_files(files.iter().enumerate().map(|(index,file)|(index.to_string(),file)),files.len())
+}
+
+pub fn scan_files<'a>(files: impl Iterator<Item=(String,&'a ParsedDocument)>, count:usize) -> FtResult<Scan> {
     let mut scan = Scan::default();
     let mut groups = HashMap::new();
-    for (file, doc) in files.iter().enumerate() {
+    for (file, (reference,doc)) in files.enumerate() {
         let source = doc
             .source_type
             .ok_or_else(|| FtError::bad_request("import_source_unknown"))?;
@@ -218,7 +222,7 @@ pub fn scan(files: &[ParsedDocument]) -> FtResult<Scan> {
                 let bank = !matches!(source, SourceType::Alipay | SourceType::Wechat);
                 let scope = match owner {
                     Some(value) => format!("owner:{value}"),
-                    None => format!("file:{file}"),
+                    None => format!("file:{reference}"),
                 };
                 let identity = serde_json::to_vec(&(source, scope, &method))
                     .map_err(|_| FtError::new(500, "import_identity_failed"))?;
@@ -232,7 +236,7 @@ pub fn scan(files: &[ParsedDocument]) -> FtResult<Scan> {
                     } else {
                         method.clone()
                     };
-                    let name = if owner.is_none() && (files.len() > 1 || bank) {
+                    let name = if owner.is_none() && (count > 1 || bank) {
                         format!("文件 {} · {}", file + 1, display)
                     } else {
                         display

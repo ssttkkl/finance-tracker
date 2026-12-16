@@ -1388,6 +1388,18 @@
   {
    "kind": "http",
    "method": "POST",
+   "path": "/api/v1/cash-import/files",
+   "handler": "upload_import_file"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
+   "path": "/api/v1/cash-import/files/remove",
+   "handler": "remove_import_file"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
    "path": "/api/v1/cash-import/pdf/parse",
    "handler": "legacy_pdf_parse"
   },
@@ -4275,6 +4287,16 @@
    },
    {
     "method": "POST",
+    "path": "/api/v1/cash-import/files",
+    "handler": "upload_import_file"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/files/remove",
+    "handler": "remove_import_file"
+   },
+   {
+    "method": "POST",
     "path": "/api/v1/cash-import/pdf/parse",
     "handler": "legacy_pdf_parse"
    },
@@ -4730,6 +4752,14 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-import/context"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/files"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/files/remove"
    },
    {
     "method": "POST",

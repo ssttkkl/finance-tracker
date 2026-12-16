@@ -1,5 +1,10 @@
 {
   "models": {
+    "RemoveImportFile": {
+      "session_id": "String",
+      "expected_session_revision": "i64",
+      "file_ref": "String"
+    },
     "ImportContextRequest": {
       "session_id": "String"
     },
@@ -503,6 +508,7 @@
     }
   },
   "inputs": [
+    "RemoveImportFile",
     "ImportContextRequest",
     "CreateCashAccount",
     "CashAccountPatch",
@@ -518,6 +524,12 @@
     "CashRecordRequest"
   ],
   "operations": {
+    "remove_import_file": [
+      "POST",
+      "/api/v1/cash-import/files/remove",
+      "RemoveImportFile",
+      "OnlineImportContext"
+    ],
     "import_context": [
       "POST",
       "/api/v1/cash-import/context",

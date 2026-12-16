@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分（进行中）
 
+- [x] 在线文件操作用两库真实请求验证并发追加、同引用重试、修订前后界、替换与移除、上限拒绝、预览失效、空会话和工作区权限，检查 multipart 新依赖。
+
 - [x] Rust 导入准备信息与共享请求。验证稳定会话、新旧批次隔离、多份文件、币种、无可靠匹配、建议修订、失效与权限、空库版本和 CLI 不变。
 
 - [x] 批量补齐币种保留原币种，按项校验、提交、返回收据及重试，覆盖部分成功、修订过期与字段越界。
@@ -51,6 +53,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 在线导入文件变更按工作区和批次加锁，解析前比较已有摘要，提交前检查当前修订及有效期，并在同一事务准备文件结果。移除最后文件后保留原会话。
 
 - [x] Rust 导入准备信息使用结构 6 的稳定会话及修订号，CLI 和三端共用账户建议。共享操作已生成，界面未切换。
 
@@ -129,6 +133,8 @@
 
 ## 5. 审查
 
+- [x] 文件操作独立 5a、5b 复审通过。重复的加密文件先按摘要判断，无需再次解析。CLI 替换请求在读正文前捕获原暂存键，写锁内复查。移除及原上传限制请求体。Axum 0.8.9 启用 multipart，cargo tree --locked -i multer 确认仅经 Axum 引入锁定的 multer 3.1.0。共享请求只新增移除，正式页面和本地存储未改变。
+
 - [x] Rust 导入准备信息独立 5a、5b 复审通过。并发上传替换暂存后重新鉴权读取，避免仍有效的会话误报已过期。上次选择不作为当前建议。
 
 - [x] 账户修改独立 5a、5b 复审通过。已补 PostgreSQL 行锁、别名、账单映射与同步游标删除保护。批量请求先检查原始字节、项数、字段、账户与键唯一性，逐项独立提交。
@@ -152,6 +158,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 2026-12-17 06:29 CST 在线文件操作（HEAD 与比较基线 41ec5a37c）。`cargo build --locked`、`cargo test --workspace --locked`、SQLite `scripts/verify/run-all.sh` 和 PostgreSQL 18 专用测试库 corpus、fault、cli-e2e、legacy（131、118、89、116 条）通过。双库会话过期、CORS、`cash-page.py`、1024 字节限制下 `cash-atomic.py` 通过。覆盖并发追加和覆盖、重复内容、过期版本、权限、超限、保留映射及旧预览失效。生成器 gen-identity、gen-routes、gen-entrypoints 的 --check 通过。Gradle 共享 Wasm 编译、Android 相关测试、领域及契约与客户端操作 JVM 测试、契约和客户端操作 iOS 编译与模拟器测试通过。已检查 multer 依赖树，环境缺 cargo-audit，未做依赖漏洞扫描。尚未用真实加密 PDF 验证免密码重试，页面未切换。
 
 - [x] 2026-12-17 06:15 CST，基线与 HEAD e464f0632。Rust 导入准备信息最初双库 501，客户端错误会话测试先失败。cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用测试库语料 131、故障 118、CLI 89、旧入口 116、双库会话过期与跨域预检通过。两库版本 5 均拒绝启动且无版本变化。并发修正后双库重跑 cash-page.py 通过，覆盖两文件、历史映射、上次选择、并发读、缺失与过期，不保证连续两次换版的时序。Gradle shared:compileKotlinWasmJs、相关 Android 测试、业务域与操作及契约 JVM 测试、契约与操作 iOS 编译及模拟器测试、临时 CashLiveTest 解码双库响应通过。界面未切换，未计入 Web 完整导入验收。
 

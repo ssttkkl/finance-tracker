@@ -215,6 +215,8 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 Compose 通过 `:client-operations` 读取在线收支目录、列表和详情。Rust 的 `POST /api/v1/cash-import/context` 接受创建批次时的 `session_id` 和工作区请求头，返回当前文件、来源和建议账户。文件或预览变化后仍使用同一会话，但确认只能使用最新预览的批次 ID。`selected_account_id` 表示上次选择，`suggested_account_id` 表示当前建议。正式导入页面尚未切换到该接口。
 
+追加或替换单个文件使用 `POST /api/v1/cash-import/files`，以 multipart 提交 `metadata` 和 `file`。元数据包含 `session_id`、`expected_session_revision`、`client_file_ref` 和 `extension`。密码放在正文的 `password` 字段，替换时增加 `replacing_file_ref`。移除用 `POST /api/v1/cash-import/files/remove`，传会话、当前修订和 `file_ref`。最多保留 20 份文件。追加可并发，替换和移除要使用最新修订。
+
 服务端与命令行位于 `compose/rust/`。Rust CLI 使用本机状态文件保存令牌和工作区信息。Kotlin 侧保留 Compose 客户端和尚在迁移的业务计算。
 
 ---

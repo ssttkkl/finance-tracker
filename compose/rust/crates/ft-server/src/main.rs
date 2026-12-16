@@ -7,7 +7,7 @@ mod finance;
 mod auth;
 mod cash;
 mod cash_page;
-use import::context::import_context;
+use import::{context::import_context,files::{remove_import_file,upload_import_file}};
 use cash_page::{cash_catalog, cash_members, cash_page, cash_record, cash_sources};
 mod catalog;
 mod config;
@@ -279,10 +279,10 @@ async fn create_batch(State(state): State<AppState>, WorkspaceAccess { workspace
 
 async fn upload_file(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(batch_id): Path<String>,
     Query(query): Query<std::collections::HashMap<String, String>>,
-    body: axum::body::Bytes,
+    body: axum::body::Body,
 ) -> ApiResult<Value> {
     let filename = query.get("filename").cloned().unwrap_or_else(|| "upload.csv".to_string());
     let password = query
@@ -294,7 +294,7 @@ async fn upload_file(
         Some("true") => true,
         _ => return Err(FtError::bad_request("import_append_invalid").into()),
     };
-    Ok(Json(import::upload(&state, &workspace, &actor, &batch_id, &filename, password.as_deref(), &body, append, query.get("client_file_ref").map(String::as_str)).await?))
+    Ok(Json(import::files::upload(&state, &access, &batch_id, filename, password, body, append, query.get("client_file_ref").cloned()).await?))
 }
 
 async fn get_batch(
@@ -1316,6 +1316,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-categories/{category_id}", patch(update_category).delete(legacy_delete_category))
         .route("/api/v1/cash-records", post(create_cash_record))
         .route("/api/v1/cash-mutations/receipts/{receipt_id}", get(receipt_by_id))
+        .route("/api/v1/cash-import/files", post(upload_import_file))
         .route("/api/v1/cash-import/batches", post(create_batch))
         .route("/api/v1/cash-import/batches/{batch_id}", get(get_batch))
         .route("/api/v1/cash-import/batches/{batch_id}/files", post(upload_file))

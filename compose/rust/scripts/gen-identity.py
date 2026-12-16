@@ -135,7 +135,7 @@ def calls(schema=SCHEMA):
                       "        )"])
         extra = " to response.supportsCompatibleReadPages" if session else ""
         read = "readOnlineCashPage(body, response)" if name == "cash_page" else f"readClientResponse({result}.serializer(), response){extra}"
-        if name == "import_context":
+        if name in ("import_context", "remove_import_file"):
             read = "readOnlineImportContext(body.sessionId, response)"
         elif name == "cash_catalog":
             read = "readOnlineCashCatalog(response)"

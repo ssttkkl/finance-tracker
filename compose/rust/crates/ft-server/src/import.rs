@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use ft_core::error::{FtError, FtResult};
 use ft_core::time::LedgerTime;
@@ -18,11 +18,11 @@ use ft_import::funding::{Group, Line, Scan};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod context;
+pub(crate) mod files;
 
 struct Prepared {
-    file_refs: Vec<String>,
-    file_digests: Vec<String>,
-    files: Vec<ft_import::ParsedDocument>,
+    files: Vec<Arc<files::File>>,
+    selections: HashMap<String,i64>,
     scan: Scan,
 }
 
@@ -36,7 +36,7 @@ struct Entry {
 
 impl Entry {
     fn row(&self, line: &Line) -> (&'static str, &ft_import::ParsedRow) {
-        let file = &self.data.files[line.file];
+        let file = &self.data.files[line.file].document;
         (
             file.source_type
                 .expect("validated by funding scan")
@@ -90,7 +90,7 @@ impl Staging {
                 .data
                 .files
                 .iter()
-                .flat_map(|file| file.rows.iter().cloned())
+                .flat_map(|file| file.document.rows.iter().cloned())
                 .collect(),
         )
     }
@@ -146,201 +146,6 @@ pub async fn create_batch(state: &AppState, workspace: &str, user_id: &str) -> F
     Ok(
         json!({ "batch_id": id, "status": "created", "row_count": 0, "expires_at": expires.wire_text() }),
     )
-}
-
-pub async fn upload(
-    state: &AppState,
-    workspace: &str,
-    user_id: &str,
-    batch_id: &str,
-    filename: &str,
-    password: Option<&str>,
-    bytes: &[u8],
-    append: bool,
-    client_file_ref: Option<&str>,
-) -> FtResult<Value> {
-    let batch = batch_for_write(state, workspace, user_id, batch_id).await?;
-    let status = batch.get("status").and_then(Value::as_str).unwrap_or("");
-    if status == "expired" {
-        return Err(FtError::new(410, "import_batch_expired"));
-    }
-    if status == "committed" {
-        return Err(FtError::conflict("import_batch_already_committed"));
-    }
-    if bytes.len() as u64 > state.config.max_upload_bytes {
-        return Err(FtError::new(413, "import_file_too_large"));
-    }
-    let lower = filename.to_lowercase();
-    let document = if lower.ends_with(".csv") {
-        // 真实导出常见 GB18030；按字节入口解码后再解析，回退编码会带 warning。
-        ft_import::csv_source::parse_bytes(bytes)?
-    } else if lower.ends_with(".pdf") {
-        // 工行信用卡/借记 PDF：加密账单需要打开密码（查询参数或文件名里的「密码NNN」）。
-        ft_import::pdf_source::parse_pdf(bytes, password)?
-    } else if lower.ends_with(".xlsx") {
-        // xlsx 是 zip 容器：先按中央目录声明的体积判炸弹，再解压。
-        ft_import::xlsx_source::guard_archive(bytes)?;
-        ft_import::xlsx_source::parse(0, bytes)?
-    } else if lower.ends_with(".xls") {
-        ft_import::xlsx_source::parse(1, bytes)?
-    } else {
-        return Err(FtError::bad_request("import_file_type_unsupported"));
-    };
-
-    let source_type = document
-        .source_type
-        .map(|value| value.as_str().to_string())
-        .ok_or_else(|| FtError::bad_request("import_source_unknown"))?;
-    let warnings = document.warnings.clone();
-    use sha2::{Digest, Sha256};
-    let (mut files, mut file_digests, mut file_refs) = if append {
-        let (_, old) = staged(state, &batch)?;
-        (old.data.files.clone(), old.data.file_digests.clone(), old.data.file_refs.clone())
-    } else {
-        (Vec::new(), Vec::new(), Vec::new())
-    };
-    let reference=client_file_ref.map(str::to_owned).unwrap_or_else(||uuid::Uuid::new_v4().to_string());
-    if reference.is_empty() || reference.len()>128 || !reference.bytes().all(|c|c.is_ascii_alphanumeric() || b"_-.:".contains(&c)) {
-        return Err(FtError::bad_request("import_file_ref_invalid"));
-    }
-    if file_refs.contains(&reference) {return Err(FtError::conflict("import_file_ref_duplicate"));}
-    file_refs.push(reference);
-    file_digests.push(format!("{:x}", Sha256::digest(bytes)));
-    if files.len() >= 20 {
-        return Err(FtError::new(422, "import_files_too_many"));
-    }
-    files.push(document);
-    let row_count: usize = files.iter().map(|file| file.row_count()).sum();
-    if row_count > state.config.max_rows {
-        return Err(FtError::new(422, "import_rows_too_large"));
-    }
-    let source_type = if files.len() > 1 {
-        "mixed".to_string()
-    } else {
-        source_type
-    };
-    // 多份文件和长表头会放大暂存体积。在替换原批次之前检查所有来源。
-    let mut remaining = state.config.max_upload_bytes;
-    for row in files.iter().flat_map(|file| &file.rows) {
-        remaining = remaining
-            .checked_sub(row.original.json()?.len() as u64)
-            .ok_or_else(|| FtError::new(413, "import_file_too_large"))?;
-    }
-    let scan = ft_import::funding::scan(&files)?;
-    let data = Arc::new(Prepared {
-        file_refs,
-        files,
-        scan,
-        file_digests,
-    });
-    let upload_id = if status != "created" {
-        uuid::Uuid::new_v4().to_string()
-    } else {
-        batch_id.to_owned()
-    };
-    let key = staged_key(&upload_id);
-    let ttl = Duration::from_secs(state.config.staging_ttl_seconds as u64);
-
-    let expires = LedgerTime::parse_stored_text(
-        batch
-            .get("expires_at")
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-    )
-    .map(|time| time.wire_text())
-    .unwrap_or_default();
-    let previous = match &state.db {
-        Db::Sqlite(pool) => {
-            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
-            let previous: Option<String> = sqlx::query_scalar(
-                "SELECT staged_key FROM cash_import_batches WHERE id = ?1 AND workspace_id = ?2",
-            )
-            .bind(batch_id)
-            .bind(workspace)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(storage)?
-            .ok_or_else(|| FtError::conflict("plan_changed"))?;
-            if previous.as_deref() != batch["staged_key"].as_str() {
-                return Err(FtError::conflict("plan_changed"));
-            }
-            let updated = sqlx::query("UPDATE cash_import_batches SET session_revision=session_revision+1, source_type = ?1, row_count = ?2, status = 'uploaded', staged_key = ?3, id = ?6, preview_account_id = NULL, preview_ledger_seq = NULL WHERE id = ?4 AND workspace_id = ?5 AND status IN ('created', 'uploaded', 'mapped', 'reviewed')")
-                .bind(&source_type)
-                .bind(row_count as i64)
-                .bind(&key)
-                .bind(batch_id)
-                .bind(workspace)
-                .bind(&upload_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-            if updated.rows_affected() != 1 {
-                return Err(FtError::conflict("import_batch_already_committed"));
-            }
-            state.staging.put(
-                &key,
-                Entry {
-                    data,
-                    accounts: Vec::new(),
-                    plan: Arc::default(),
-                    expires_at: Instant::now() + ttl,
-                },
-            );
-            tx.commit().await.map_err(storage)?;
-            previous
-        }
-        Db::Postgres(pool) => {
-            let mut tx = pool.begin().await.map_err(storage)?;
-            let previous: Option<String> = sqlx::query_scalar(
-                "SELECT staged_key FROM cash_import_batches WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
-            ).bind(batch_id).bind(workspace).fetch_optional(&mut *tx).await.map_err(storage)?
-                .ok_or_else(|| FtError::conflict("plan_changed"))?;
-            if previous.as_deref() != batch["staged_key"].as_str() {
-                return Err(FtError::conflict("plan_changed"));
-            }
-            let updated = sqlx::query("UPDATE cash_import_batches SET session_revision=session_revision+1, source_type = $1, row_count = $2, status = 'uploaded', staged_key = $3, id = $6, preview_account_id = NULL, preview_ledger_seq = NULL WHERE id = $4 AND workspace_id = $5 AND status IN ('created', 'uploaded', 'mapped', 'reviewed')")
-                .bind(&source_type)
-                .bind(row_count as i64)
-                .bind(&key)
-                .bind(batch_id)
-                .bind(workspace)
-                .bind(&upload_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-            if updated.rows_affected() != 1 {
-                return Err(FtError::conflict("import_batch_already_committed"));
-            }
-            state.staging.put(
-                &key,
-                Entry {
-                    data,
-                    accounts: Vec::new(),
-                    plan: Arc::default(),
-                    expires_at: Instant::now() + ttl,
-                },
-            );
-            tx.commit().await.map_err(storage)?;
-            previous
-        }
-    };
-    if let Some(previous) = previous {
-        state
-            .staging
-            .inner
-            .lock()
-            .expect("staging mutex")
-            .remove(&previous);
-    }
-    Ok(json!({
-        "batch_id": upload_id,
-        "status": "uploaded",
-        "source_type": source_type,
-        "row_count": row_count,
-        "staged_key": key,
-        "expires_at": expires,
-        "warnings": warnings,
-    }))
 }
 
 async fn batch_for_write(
@@ -713,7 +518,7 @@ fn identity(entry: &Entry, line: &Line) -> String {
             let scope = if group.identifier.is_some() {
                 &group.key
             } else {
-                &entry.data.file_digests[line.file]
+                &entry.data.files[line.file].digest
             };
             return ft_import::identity::derive(&format!("{source}:{scope}"), row);
         }

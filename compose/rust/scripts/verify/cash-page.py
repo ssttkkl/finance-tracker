@@ -522,13 +522,13 @@ with tempfile.TemporaryDirectory() as temp:
 交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
 2025-01-01 12:00:00,购物,商户,组合,支出,100,余额&花呗,交易成功,mixed01,,
 """, encoding="utf-8")
-    def import_call(path, body, status=200, scoped=True):
+    def import_call(path, body, status=200, scoped=True, multipart=False):
         conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
         headers = {"Authorization":"Bearer "+token}
         if scoped:
             headers["x-ft-workspace-id"] = workspace
         if isinstance(body, bytes):
-            headers["Content-Type"] = "application/octet-stream"
+            headers["Content-Type"] = "multipart/form-data; boundary=ftBoundary" if multipart else "application/octet-stream"
         else:
             headers["Content-Type"] = "application/json"
             body = json.dumps(body)
@@ -569,6 +569,77 @@ with tempfile.TemporaryDirectory() as temp:
     assert all(group["currencies"] == ["CNY"] and group["row_count"] == 2 for group in both["source_accounts"])
     assert first["source_accounts"][0]["source_account_ref"] == both["source_accounts"][0]["source_account_ref"]
     import_call("context", {"session_id":more["batch_id"]},404)
+    race_id = import_call("batches", {})["batch_id"]
+    race_path = "batches/"+race_id+"/files?filename=race.csv"
+    paused = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+    paused.putrequest("POST", "/api/v1/cash-import/" + race_path)
+    for header, value in {"Authorization":"Bearer "+token,"x-ft-workspace-id":workspace,
+                          "Content-Length":str(bill.stat().st_size),"Expect":"100-continue"}.items():
+        paused.putheader(header,value)
+    paused.endheaders()
+    with paused.sock.makefile("rb", buffering=0) as interim:
+        assert b"100 Continue" in interim.readline()
+        while interim.readline().strip():
+            pass
+    winner = import_call(race_path+"&client_file_ref=winner",bill.read_bytes())
+    paused.send(bill.read_bytes())
+    assert paused.getresponse().status == 409
+    paused.close()
+    assert import_call("context",dict(session_id=race_id))["files"][0]["client_file_ref"] == "winner"
+    editable = import_call("batches", {})["batch_id"]
+    def add_file(ref, revision=1, replace=None, payload=None, status=200, scoped=True, extension="csv"):
+        meta = dict(session_id=editable, client_file_ref=ref, expected_session_revision=revision, extension=extension,
+                    replacing_file_ref=replace)
+        content = bill.read_bytes().replace(b"mixed01", ref.encode()) if payload is None else payload
+        body = (b'--ftBoundary\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n' + json.dumps(meta).encode()
+                + b'\r\n--ftBoundary\r\nContent-Disposition: form-data; name="file"; filename="statement.csv"\r\n'
+                  b'Content-Type: text/csv\r\n\r\n' + content + b'\r\n--ftBoundary--\r\n')
+        return import_call("files", body, status, scoped, True)
+
+    def remove_file(ref, revision, status=200):
+        return import_call("files/remove", dict(session_id=editable, expected_session_revision=revision, file_ref=ref), status)
+
+    def current_files():
+        return import_call("context", dict(session_id=editable))
+
+    add_file("one", scoped=False, status=403)
+    add_file("future", revision=2, status=409)
+    with ThreadPoolExecutor(4) as pool:
+        additions = list(pool.map(add_file, ["one","two","three","four"]))
+    combined = current_files()
+    assert combined["session_revision"] == 5 and max(v["session_revision"] for v in additions) == 5
+    refs = {f["client_file_ref"]:f["file_ref"] for f in combined["files"]}
+    assert set(refs) == {"one","two","three","four"}
+    assert add_file("one") == combined
+    assert add_file("one", extension="pdf") == combined
+    assert add_file("one", payload=b"broken", status=400)["error"]["code"] == "import_files_invalid"
+    import_call("files/remove", {"file_ref":"x"*20000},413)
+    add_file("one", payload=bill.read_bytes(), status=400)
+    add_file("new", revision=4, replace=refs["one"], status=409)
+    remove_file(refs["one"], 4, 409)
+    assert current_files() == combined
+    replaced = add_file("new", revision=5, replace=refs["one"])
+    assert replaced["session_revision"] == 6
+    assert {f["client_file_ref"] for f in replaced["files"]} == {"new","two","three","four"}
+    remove_file(refs["one"], 6, 404)
+    revision = 6
+    for row in replaced["files"]:
+        updated = remove_file(row["file_ref"], revision)
+        revision += 1
+        assert updated["session_revision"] == revision
+    assert not updated["files"] and not updated["can_preview"] and not updated["source_accounts"]
+    assert add_file("again", revision)["session_revision"] == revision + 1
+    for i in range(19):
+        add_file("extra"+str(i))
+    full = current_files()
+    assert len(full["files"]) == 20 and full["expires_at"] == combined["expires_at"]
+    assert add_file("over", status=422)["error"]["code"] == "import_files_too_many"
+    assert current_files() == full
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    add_file("again", status=403)
+    remove_file(full["files"][0]["file_ref"], full["session_revision"],403)
+    sql("UPDATE workspace_memberships SET role='admin'")
+    assert current_files() == full
     prepared = cli("import", "prepare", str(bill))
     cli("import", "run", "--preparation-id", prepared["preparation_id"], "--map", f"s1={account}", "--map", f"s2={credit}")
     suggested = import_call("context", request)
@@ -580,6 +651,13 @@ with tempfile.TemporaryDirectory() as temp:
     reviewed = import_call("context",request)
     assert reviewed["last_plan_id"] == preview["batch_id"] and reviewed["session_revision"] == 4
     assert [item["selected_account_id"] for item in reviewed["source_accounts"]] == [str(account),str(credit)]
+    editable = session
+    assert add_file("back",payload=bill.read_bytes().replace(b"mixed01",b"mixed02")) == reviewed
+    assert current_files() == reviewed
+    edited = remove_file(reviewed["files"][0]["file_ref"],4)
+    assert edited["last_plan_id"] is None and edited["session_revision"] == 5
+    assert [item["selected_account_id"] for item in edited["source_accounts"]] == [str(account),str(credit)]
+    import_call("batches/"+preview["batch_id"]+"/preview",{"reselect":True,"mappings":[["s1",int(credit)]]},409)
     sql("UPDATE cash_import_batches SET staged_key='missing' WHERE session_id='"+session+"'")
     import_call("context", request, 410)
     sql("UPDATE cash_import_batches SET expires_at='2000-01-01T00:00:00' WHERE session_id='"+session+"'")

@@ -124,6 +124,29 @@ pub(crate) async fn import_context(
         };
         break (tx, id, session_revision, expires, status, entry);
     };
+    let view = render(
+        &mut tx,
+        &access.workspace,
+        session_id,
+        session_revision,
+        expires,
+        (status == "reviewed").then_some(id),
+        entry.as_ref(),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(view))
+}
+
+pub(super) async fn render(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    session_id: String,
+    session_revision: i64,
+    expires: LedgerTime,
+    last_plan_id: Option<String>,
+    entry: Option<&super::Entry>,
+) -> FtResult<OnlineImportContext> {
     let mut view = OnlineImportContext {
         session_id,
         session_revision,
@@ -132,17 +155,15 @@ pub(crate) async fn import_context(
         files: Vec::new(),
         source_accounts: Vec::new(),
         can_preview: false,
-        last_plan_id: (status == "reviewed").then_some(id),
+        last_plan_id,
     };
     if let Some(entry) = entry {
         let data = &entry.data;
-        for (file, reference) in data.files.iter().zip(&data.file_refs) {
+        for stored in &data.files {
+            let file = &stored.document;
             view.files.push(OnlineImportFile {
-                file_ref: ft_core::json::canonical_digest(&serde_json::json!([
-                    view.session_id,
-                    reference
-                ])),
-                client_file_ref: reference.clone(),
+                file_ref: stored.handle(&view.session_id),
+                client_file_ref: stored.reference.clone(),
                 source_type: file
                     .source_type
                     .ok_or_else(|| FtError::internal("storage_decode_failed"))?
@@ -158,7 +179,7 @@ pub(crate) async fn import_context(
             }
         }
         for (index, (group, codes)) in data.scan.groups.iter().zip(currencies).enumerate() {
-            let choice = suggestion(&mut tx, &access.workspace, group).await?;
+            let choice = suggestion(tx, workspace, group).await?;
             view.source_accounts.push(OnlineImportSource {
                 source_account_ref: ft_core::json::canonical_digest(&serde_json::json!([
                     view.session_id,
@@ -171,12 +192,15 @@ pub(crate) async fn import_context(
                 suggested_account_id: choice.as_ref().map(|s| s.id.to_string()),
                 expected_account_revision: choice.as_ref().map(|s| s.revision),
                 basis: choice.map_or("none", |s| s.basis).into(),
-                selected_account_id: entry.accounts.get(index).map(i64::to_string),
+                selected_account_id: entry
+                    .accounts
+                    .get(index)
+                    .or_else(|| data.selections.get(&group.key))
+                    .map(i64::to_string),
             });
         }
         view.can_preview = !view.source_accounts.is_empty()
             && data.scan.lines.iter().all(|line| line.issue.is_none());
     }
-    tx.commit().await?;
-    Ok(Json(view))
+    Ok(view)
 }
