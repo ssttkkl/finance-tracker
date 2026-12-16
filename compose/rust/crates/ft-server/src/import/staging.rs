@@ -1,0 +1,411 @@
+use super::{Entry, WorkspaceTx};
+use ft_core::{money::Money, FtError, FtResult};
+use serde::{ser::SerializeSeq, Serialize, Serializer};
+use std::{
+    collections::HashMap,
+    io,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+const DOCUMENT_LIMIT: usize = 25 * 1024 * 1024;
+const SESSION_LIMIT: usize = 128 * 1024 * 1024;
+const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
+
+struct Counter {
+    used: usize,
+    limit: usize,
+}
+
+impl io::Write for Counter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.limit - self.used {
+            return Err(io::Error::other("import_session_draft_too_large"));
+        }
+        self.used += bytes.len();
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encoded_size(value: &impl Serialize, limit: usize) -> FtResult<usize> {
+    let mut writer = Counter { used: 0, limit };
+    serde_json::to_writer(&mut writer, value).map_err(|err| {
+        if err.is_io() {
+            FtError::new(422, "import_session_draft_too_large")
+        } else {
+            FtError::internal("import_staging_encode_failed")
+        }
+    })?;
+    Ok(writer.used)
+}
+
+pub(super) fn amount<S: Serializer>(
+    value: &Option<Money>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    value.map(|m| m.canonical_text()).serialize(serializer)
+}
+
+// 暂存需要原始行和分组信息，不能让这些字段进入公开的 ParsedRow 序列化。
+struct Rows<'a>(&'a [ft_import::ParsedRow]);
+impl Serialize for Rows<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for row in self.0 {
+            let original = row
+                .original
+                .json()
+                .map_err(|_| serde::ser::Error::custom("missing original"))?;
+            seq.serialize_element(&(row, original, &row.card))?;
+        }
+        seq.end()
+    }
+}
+
+fn document(doc: &ft_import::ParsedDocument) -> impl Serialize + '_ {
+    (doc.source_type, &doc.owner, &doc.warnings, Rows(&doc.rows))
+}
+
+pub(super) fn check_document(doc: &ft_import::ParsedDocument) -> FtResult<()> {
+    encoded_size(&document(doc), DOCUMENT_LIMIT).map(|_| ())
+}
+
+struct Lines<'a>(&'a [ft_import::funding::Line]);
+impl Serialize for Lines<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for line in self.0 {
+            let parts = line
+                .parts
+                .iter()
+                .map(|p| (p.group, &p.amount))
+                .collect::<Vec<_>>();
+            seq.serialize_element(&(line.file, line.row, line.issue, parts))?;
+        }
+        seq.end()
+    }
+}
+
+impl Serialize for Entry {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let files = self
+            .data
+            .files
+            .iter()
+            .map(|file| (&file.reference, &file.digest, document(&file.document)))
+            .collect::<Vec<_>>();
+        let groups = self
+            .data
+            .scan
+            .groups
+            .iter()
+            .map(|g| {
+                (
+                    g.source,
+                    &g.key,
+                    &g.name,
+                    g.count,
+                    g.reusable,
+                    &g.identifier,
+                )
+            })
+            .collect::<Vec<_>>();
+        (
+            self.expires_micros,
+            files,
+            groups,
+            Lines(&self.data.scan.lines),
+            &self.data.selections,
+            &self.accounts,
+            &*self.plan,
+        )
+            .serialize(serializer)
+    }
+}
+
+fn rejected_commit(code: &str) -> bool {
+    // PostgreSQL 约束、回滚与触发器拒绝，SQLite 扩展错误码的低八位为 BUSY、LOCKED 或 CONSTRAINT。
+    code.starts_with("23") && code.len() == 5
+        || matches!(code, "40001" | "40P01" | "P0001")
+        || code.len() < 5
+            && code
+                .parse::<u32>()
+                .is_ok_and(|n| matches!(n & 255, 5 | 6 | 19))
+}
+
+#[derive(Clone, Default)]
+pub struct Staging {
+    inner: Arc<Mutex<HashMap<String, (Entry, usize)>>>,
+}
+
+impl Staging {
+    pub(super) async fn publish(
+        &self,
+        tx: WorkspaceTx,
+        next: Option<(&str, Entry)>,
+        previous: Option<&str>,
+    ) -> FtResult<()> {
+        let mut staged = None;
+        if let Some((key, entry)) = next {
+            self.put(key, entry).await?;
+            staged = Some(key);
+        }
+        let committed = match tx {
+            WorkspaceTx::Sqlite(db) => db.commit().await,
+            WorkspaceTx::Postgres(db) => db.commit().await,
+        };
+        if let Err(error) = committed {
+            // 连接断开时可能已提交，不能移除数据库仍在引用的版本。
+            if let (Some(key), Some(db)) = (staged, error.as_database_error()) {
+                if db.code().is_some_and(|code| rejected_commit(&code)) {
+                    self.remove(key);
+                }
+            }
+            return Err(FtError::new(503, "storage_unavailable"));
+        }
+        if let Some(key) = previous {
+            self.remove(key);
+        }
+        Ok(())
+    }
+
+    async fn put(&self, key: &str, entry: Entry) -> FtResult<()> {
+        let (entry, bytes) = tokio::task::spawn_blocking(move || {
+            encoded_size(&entry, SESSION_LIMIT).map(|bytes| (entry, bytes))
+        })
+        .await
+        .map_err(|_| FtError::internal("import_staging_encode_failed"))??;
+        self.reserve(key, entry, bytes, MEMORY_LIMIT)
+    }
+
+    #[cfg(test)]
+    fn put_with_limit(&self, key: &str, entry: Entry, limit: usize) -> FtResult<()> {
+        let bytes = encoded_size(&entry, SESSION_LIMIT)?;
+        self.reserve(key, entry, bytes, limit)
+    }
+
+    fn reserve(&self, key: &str, entry: Entry, bytes: usize, limit: usize) -> FtResult<()> {
+        let mut entries = self.inner.lock().expect("staging mutex");
+        let now = Instant::now();
+        if entry.expires_at <= now {
+            return Err(FtError::new(410, "import_batch_expired"));
+        }
+        entries.retain(|_, (entry, _)| entry.expires_at > now);
+        if entries.contains_key(key) {
+            return Err(FtError::conflict("session_changed"));
+        }
+        if entries.values().map(|(_, size)| size).sum::<usize>() + bytes > limit {
+            return Err(FtError::new(503, "import_session_capacity_exceeded"));
+        }
+        entries.insert(key.to_owned(), (entry, bytes));
+        Ok(())
+    }
+
+    pub(super) fn get(&self, key: &str) -> FtResult<Entry> {
+        self.inner
+            .lock()
+            .expect("staging mutex")
+            .get(key)
+            .filter(|(entry, _)| entry.expires_at > Instant::now())
+            .map(|(entry, _)| entry.clone())
+            .ok_or_else(|| FtError::new(410, "import_batch_expired"))
+    }
+
+    pub(super) fn remove(&self, key: &str) {
+        self.inner.lock().expect("staging mutex").remove(key);
+    }
+
+    pub(super) fn sweep(&self) {
+        let now = Instant::now();
+        self.inner
+            .lock()
+            .expect("staging mutex")
+            .retain(|_, (entry, _)| entry.expires_at > now);
+    }
+
+    pub fn rows(&self, key: &str) -> Option<Vec<ft_import::ParsedRow>> {
+        let entry = self.get(key).ok()?;
+        Some(
+            entry
+                .data
+                .files
+                .iter()
+                .flat_map(|file| file.document.rows.iter().cloned())
+                .collect(),
+        )
+    }
+
+    pub fn row_count(&self, key: &str) -> Option<usize> {
+        self.get(key).ok().map(|entry| entry.data.scan.lines.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import::{Plan, Prepared};
+    use std::time::Duration;
+
+    fn entry() -> Entry {
+        Entry {
+            data: Arc::new(Prepared {
+                files: vec![],
+                selections: Default::default(),
+                scan: Default::default(),
+            }),
+            plan: Arc::new(Plan::default()),
+            accounts: vec![],
+            expires_at: Instant::now() + Duration::from_secs(60),
+            expires_micros: 123456,
+        }
+    }
+
+    #[test]
+    fn actual_encoded_bytes_include_escaping_and_preview() {
+        let payload = "换行\n".repeat(40);
+        let size = serde_json::to_vec(&payload).unwrap().len();
+        assert_eq!(encoded_size(&payload, size).unwrap(), size);
+        let err = encoded_size(&payload, size - 1).unwrap_err();
+        assert_eq!(
+            (err.status, err.code),
+            (422, "import_session_draft_too_large")
+        );
+        let mut item = entry();
+        let empty = encoded_size(&item, SESSION_LIMIT).unwrap();
+        item.plan = Arc::new(Plan {
+            rows: vec![],
+            outcomes: vec![super::super::Outcome::Repeated],
+        });
+        assert!(encoded_size(&item, empty).is_err());
+    }
+
+    #[test]
+    fn ambiguous_commit_cannot_discard_either_version() {
+        for code in ["08007", "40003", "57P01", "10"] {
+            assert!(!rejected_commit(code));
+        }
+        for code in ["23503", "40001", "P0001", "787", "5", "6", "517"] {
+            assert!(rejected_commit(code));
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_commit_releases_new_key_and_retains_old() {
+        let store = Staging::default();
+        let budget = encoded_size(&entry(), SESSION_LIMIT).unwrap() * 2;
+        store.put_with_limit("old", entry(), budget).unwrap();
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY);
+            CREATE TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+            INSERT INTO child VALUES (1);",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert!(store
+            .publish(
+                super::super::WorkspaceTx::Sqlite(tx),
+                Some(("new", entry())),
+                Some("old")
+            )
+            .await
+            .is_err());
+        assert!(store.get("old").is_ok());
+        assert!(store.get("new").is_err());
+        store.put_with_limit("retry", entry(), budget).unwrap();
+    }
+
+    #[tokio::test]
+    async fn busy_sqlite_commit_does_not_consume_capacity() {
+        let path = std::env::temp_dir().join(format!("ft-{}.db", uuid::Uuid::new_v4()));
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Delete)
+            .busy_timeout(Duration::from_millis(25));
+        let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+        sqlx::query("CREATE TABLE sample (value INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut reader = pool.begin().await.unwrap();
+        sqlx::query("SELECT * FROM sample")
+            .fetch_all(&mut *reader)
+            .await
+            .unwrap();
+        let mut writer = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        sqlx::query("INSERT INTO sample VALUES (1)")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        let store = Staging::default();
+        let result = store
+            .publish(
+                WorkspaceTx::Sqlite(writer),
+                Some(("blocked", entry())),
+                None,
+            )
+            .await;
+        reader.rollback().await.unwrap();
+        pool.close().await;
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(result.unwrap_err().status, 503);
+        assert!(store.get("blocked").is_err());
+    }
+
+    #[test]
+    fn concurrent_publications_share_one_budget() {
+        let store = Staging::default();
+        let budget = encoded_size(&entry(), SESSION_LIMIT).unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let jobs: Vec<_> = (0..4)
+            .map(|i| {
+                let store = store.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    store.put_with_limit(&i.to_string(), entry(), budget)
+                })
+            })
+            .collect();
+        let results: Vec<_> = jobs.into_iter().map(|j| j.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(results
+            .into_iter()
+            .filter_map(Result::err)
+            .all(|e| e.status == 503));
+    }
+
+    #[test]
+    fn rejected_publication_keeps_the_previous_version() {
+        let store = Staging::default();
+        let original = entry();
+        let budget = encoded_size(&original, SESSION_LIMIT).unwrap();
+        store
+            .put_with_limit("one", original.clone(), budget)
+            .unwrap();
+        assert_eq!(
+            store
+                .put_with_limit("one", original.clone(), budget)
+                .unwrap_err()
+                .status,
+            409
+        );
+        let error = store
+            .put_with_limit("two", original.clone(), budget)
+            .unwrap_err();
+        assert_eq!(
+            (error.status, error.code),
+            (503, "import_session_capacity_exceeded")
+        );
+        assert!(store.get("one").is_ok());
+        assert!(store.get("two").is_err());
+        store.remove("one");
+        store.put_with_limit("two", original, budget).unwrap();
+    }
+}

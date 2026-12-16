@@ -1,7 +1,7 @@
 //! 导入批次：批次行落库、原文解析后进 memory 暂存（D11 语义：默认 1800s，上限 1800s）。
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 use ft_core::error::{FtError, FtResult};
@@ -18,6 +18,7 @@ use ft_import::funding::{Group, Line, Scan};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod context;
+mod staging;
 pub(crate) mod files;
 
 struct Prepared {
@@ -32,6 +33,7 @@ struct Entry {
     plan: Arc<Plan>,
     accounts: Vec<i64>,
     expires_at: Instant,
+    expires_micros: i64,
 }
 
 impl Entry {
@@ -60,53 +62,7 @@ impl Entry {
     }
 }
 
-#[derive(Clone, Default)]
-pub struct Staging {
-    inner: Arc<Mutex<HashMap<String, Entry>>>,
-}
-
-impl Staging {
-    fn put(&self, key: &str, entry: Entry) {
-        self.inner
-            .lock()
-            .expect("staging mutex")
-            .insert(key.to_owned(), entry);
-    }
-
-    fn get(&self, key: &str) -> FtResult<Entry> {
-        self.inner
-            .lock()
-            .expect("staging mutex")
-            .get(key)
-            .filter(|entry| entry.expires_at > Instant::now())
-            .cloned()
-            .ok_or_else(|| FtError::new(410, "import_batch_expired"))
-    }
-
-    pub fn rows(&self, key: &str) -> Option<Vec<ft_import::ParsedRow>> {
-        let entry = self.get(key).ok()?;
-        Some(
-            entry
-                .data
-                .files
-                .iter()
-                .flat_map(|file| file.document.rows.iter().cloned())
-                .collect(),
-        )
-    }
-
-    pub fn row_count(&self, key: &str) -> Option<usize> {
-        self.get(key).ok().map(|entry| entry.data.scan.lines.len())
-    }
-
-    pub fn sweep(&self) {
-        let now = Instant::now();
-        self.inner
-            .lock()
-            .expect("staging mutex")
-            .retain(|_, entry| entry.expires_at > now);
-    }
-}
+pub use staging::Staging;
 
 fn staged_key(batch_id: &str) -> String {
     format!("cash-import/parsed/{batch_id}/{}", uuid::Uuid::new_v4())
@@ -402,12 +358,15 @@ async fn resolve(
     Ok(accounts)
 }
 
+#[derive(serde::Serialize)]
 struct Component {
     group: usize,
     account: i64,
+    #[serde(serialize_with = "staging::amount")]
     amount: Option<Money>,
 }
 
+#[derive(serde::Serialize)]
 struct Allocation {
     parts: Vec<Component>,
     draft: bool,
@@ -544,13 +503,13 @@ async fn active_account(state: &AppState, workspace: &str, selected: i64) -> FtR
     Ok(id)
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 struct Plan {
     rows: Vec<PlannedRow>,
     outcomes: Vec<Outcome>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 enum Outcome {
     Posted,
     Draft,
@@ -573,6 +532,7 @@ impl Outcome {
     }
 }
 
+#[derive(serde::Serialize)]
 struct PlannedRow {
     index: usize,
     identity: String,
@@ -736,12 +696,13 @@ pub async fn processing(
 /// 发布预览时更换 ID。只有同一份暂存文件仍然有效时才能发布。
 pub async fn preview(
     state: &AppState,
-    workspace: &str,
-    user_id: &str,
+    access: &WorkspaceAccess,
     batch_id: &str,
     input: ImportPreview,
     limit: usize,
 ) -> FtResult<ft_contracts::ImportPage> {
+    let workspace = access.workspace.as_str();
+    let user_id = access.user_id.as_str();
     let batch = batch_for_write(state, workspace, user_id, batch_id).await?;
     match batch["status"].as_str() {
         Some("expired") => return Err(FtError::new(410, "import_batch_expired")),
@@ -755,42 +716,34 @@ pub async fn preview(
     let seq = crate::ledger::version(state, workspace).await?.ledger_seq;
     entry.accounts = resolve(state, workspace, batch_id, &entry, input).await?;
     entry.plan = build_plan(state, workspace, &entry).await?;
-    if crate::ledger::version(state, workspace).await?.ledger_seq != seq {
-        return Err(FtError::conflict("ledger_version_mismatch"));
-    }
     let account = entry.single();
     let id = uuid::Uuid::new_v4().to_string();
     let page = page(&entry, &id, 0, limit)?;
     let frozen = staged_key(&id);
-    state.staging.put(&frozen, entry);
-    let updated = match &state.db {
-        Db::Sqlite(pool) => sqlx::query(
-            "UPDATE cash_import_batches SET session_revision=session_revision+1, id = ?1, preview_account_id = ?2, preview_ledger_seq = ?3, status = 'reviewed', staged_key = ?8
-             WHERE id = ?4 AND workspace_id = ?5 AND user_id = ?6 AND staged_key = ?7 AND status IN ('uploaded','reviewed')"
-        ).bind(&id).bind(account).bind(seq).bind(batch_id).bind(workspace).bind(user_id).bind(key).bind(&frozen)
-            .execute(pool).await.map(|r| r.rows_affected()),
-        Db::Postgres(pool) => sqlx::query(
-            "UPDATE cash_import_batches SET session_revision=session_revision+1, id = $1, preview_account_id = $2, preview_ledger_seq = $3, status = 'reviewed', staged_key = $8
-             WHERE id = $4 AND workspace_id = $5 AND user_id = $6 AND staged_key = $7 AND status IN ('uploaded','reviewed')"
-        ).bind(&id).bind(account).bind(seq).bind(batch_id).bind(workspace).bind(user_id).bind(key).bind(&frozen)
-            .execute(pool).await.map(|r| r.rows_affected()),
+    let mut tx = access.begin_write(state).await?;
+    const SQL: &str = "UPDATE cash_import_batches SET session_revision=session_revision+1, id=$1,
+        preview_account_id=$2, preview_ledger_seq=$3, status='reviewed', staged_key=$8
+        WHERE id=$4 AND workspace_id=$5 AND user_id=$6 AND staged_key=$7 AND status IN ('uploaded','reviewed')";
+    macro_rules! update {
+        ($db:expr) => {{
+            let current: i64 = sqlx::query_scalar("SELECT ledger_seq FROM workspaces WHERE id=$1")
+                .bind(workspace).fetch_one(&mut **$db).await.map_err(storage)?;
+            if current != seq {
+                return Err(FtError::conflict("ledger_version_mismatch"));
+            }
+            sqlx::query(SQL).bind(&id).bind(account).bind(seq).bind(batch_id)
+                .bind(workspace).bind(user_id).bind(key).bind(&frozen)
+                .execute(&mut **$db).await.map_err(storage)?.rows_affected()
+        }};
+    }
+    let updated = match &mut tx {
+        WorkspaceTx::Sqlite(db) => update!(db),
+        WorkspaceTx::Postgres(db) => update!(db),
     };
-    if !matches!(updated, Ok(1)) {
-        state
-            .staging
-            .inner
-            .lock()
-            .expect("staging mutex")
-            .remove(&frozen);
-        updated.map_err(storage)?;
+    if updated != 1 {
         return Err(FtError::conflict("plan_changed"));
     }
-    state
-        .staging
-        .inner
-        .lock()
-        .expect("staging mutex")
-        .remove(key);
+    state.staging.publish(tx, Some((&frozen, entry)), Some(key)).await?;
     Ok(page)
 }
 

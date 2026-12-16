@@ -328,11 +328,11 @@ struct ImportPaging {
 
 async fn import_preview(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(batch_id): Path<String>,
     Json(body): Json<ft_contracts::ImportPreview>,
 ) -> ApiResult<ft_contracts::ImportPage> {
-    Ok(Json(import::preview(&state, &workspace, &actor, &batch_id, body, 200).await?))
+    Ok(Json(import::preview(&state, &access, &batch_id, body, 200).await?))
 }
 
 async fn import_processing(

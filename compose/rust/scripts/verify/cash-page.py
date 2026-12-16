@@ -523,7 +523,7 @@ with tempfile.TemporaryDirectory() as temp:
 2025-01-01 12:00:00,购物,商户,组合,支出,100,余额&花呗,交易成功,mixed01,,
 """, encoding="utf-8")
     def import_call(path, body, status=200, scoped=True, multipart=False):
-        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=60)
         headers = {"Authorization":"Bearer "+token}
         if scoped:
             headers["x-ft-workspace-id"] = workspace
@@ -714,6 +714,10 @@ with tempfile.TemporaryDirectory() as temp:
     assert [item["selected_account_id"] for item in reviewed["source_accounts"]] == [str(account),str(credit)]
     editable = session
     assert add_file("back",payload=bill.read_bytes().replace(b"mixed01",b"mixed02")) == reviewed
+    assert current_files() == reviewed
+    # One parsed row retains both normalized fields and the original document.
+    oversized = bill.read_bytes().replace("组合".encode(), b"x" * (13 * 1024 * 1024))
+    assert add_file("oversized", 4, payload=oversized, status=422)["error"]["code"] == "import_session_draft_too_large"
     assert current_files() == reviewed
     edited = remove_file(reviewed["files"][0]["file_ref"],4)
     assert edited["last_plan_id"] is None and edited["session_revision"] == 5

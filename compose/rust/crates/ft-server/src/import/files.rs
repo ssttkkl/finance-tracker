@@ -106,6 +106,7 @@ async fn decode(
     }
     tokio::task::spawn_blocking(move || {
         let document = parse(&name, password.as_deref(), &bytes)?;
+        super::staging::check_document(&document)?;
         Ok(Arc::new(File {
             reference,
             document,
@@ -294,12 +295,7 @@ pub(crate) async fn cancel_import(
     }
     tx.commit().await?;
     if let Some(key) = session.key {
-        state
-            .staging
-            .inner
-            .lock()
-            .expect("staging mutex")
-            .remove(&key);
+        state.staging.remove(&key);
     }
     Ok(Json(ClosedImport {
         session_id: session.session,
@@ -586,6 +582,7 @@ async fn modify(
         return Ok((response, view));
     }
     let data = prepare(state, files, old.as_ref())?;
+    let started = Instant::now();
     let ttl = session.expires.micros() - LedgerTime::now().micros();
     if ttl <= 0 {
         return Err(expired());
@@ -622,7 +619,8 @@ async fn modify(
         data: Arc::new(data),
         accounts: Vec::new(),
         plan: Arc::default(),
-        expires_at: Instant::now() + Duration::from_micros(ttl as u64),
+        expires_at: started + Duration::from_micros(ttl as u64),
+        expires_micros: session.expires.micros(),
     });
     let view = if expected.is_some() {
         Some(
@@ -640,17 +638,9 @@ async fn modify(
     } else {
         None
     };
-    if let (Some(key), Some(entry)) = (&key, next) {
-        state.staging.put(key, entry);
-    }
-    tx.commit().await?;
-    if let Some(key) = session.key {
-        state
-            .staging
-            .inner
-            .lock()
-            .expect("staging mutex")
-            .remove(&key);
-    }
+    state
+        .staging
+        .publish(tx, key.as_deref().zip(next), session.key.as_deref())
+        .await?;
     Ok((response, view))
 }
