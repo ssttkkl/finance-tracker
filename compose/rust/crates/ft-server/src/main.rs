@@ -7,6 +7,7 @@ mod finance;
 mod auth;
 mod cash;
 mod cash_page;
+use import::context::import_context;
 use cash_page::{cash_catalog, cash_members, cash_page, cash_record, cash_sources};
 mod catalog;
 mod config;
@@ -293,7 +294,7 @@ async fn upload_file(
         Some("true") => true,
         _ => return Err(FtError::bad_request("import_append_invalid").into()),
     };
-    Ok(Json(import::upload(&state, &workspace, &actor, &batch_id, &filename, password.as_deref(), &body, append).await?))
+    Ok(Json(import::upload(&state, &workspace, &actor, &batch_id, &filename, password.as_deref(), &body, append, query.get("client_file_ref").map(String::as_str)).await?))
 }
 
 async fn get_batch(

@@ -8,10 +8,20 @@ import com.finance.tracker.business.contracts.CashMembersRequestDto
 import com.finance.tracker.business.contracts.CashPageDto
 import com.finance.tracker.business.contracts.CashPageRequestDto
 import com.finance.tracker.business.contracts.CashRecordRequestDto
+import com.finance.tracker.business.contracts.ImportContextRequestDto
 import com.finance.tracker.business.contracts.OnlineCashSourcesDto
+import com.finance.tracker.business.contracts.OnlineImportContextDto
 import com.finance.tracker.business.contracts.OnlineLedgerVersionDto
 
 class CashLedgerCalls(private val http: ClientHttp) {
+    suspend fun importContext(token: String, workspaceId: String, body: ImportContextRequestDto): OnlineImportContextDto {
+        val response = http.request(
+            ClientHttpRequest("POST", "/api/v1/cash-import/context", token,
+                ClientHttpBody.Json(clientJson.encodeToString(ImportContextRequestDto.serializer(), body)), mapOf("x-ft-workspace-id" to workspaceId)),
+        )
+        return readOnlineImportContext(body.sessionId, response)
+    }
+
     suspend fun cashPage(token: String, workspaceId: String, body: CashPageRequestDto): CashPageDto {
         val response = http.request(
             ClientHttpRequest("POST", "/api/v1/cash-ledger/page", token,

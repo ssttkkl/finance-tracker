@@ -8,7 +8,7 @@ use ft_core::time::LedgerTime;
 
 use crate::{Db, Row};
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA_SQLITE: &str = include_str!("../../../schema/sqlite.sql");
 const SCHEMA_POSTGRES: &str = include_str!("../../../schema/postgresql.sql");

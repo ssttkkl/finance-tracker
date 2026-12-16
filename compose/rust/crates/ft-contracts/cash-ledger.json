@@ -1,5 +1,35 @@
 {
   "models": {
+    "ImportContextRequest": {
+      "session_id": "String"
+    },
+    "OnlineImportContext": {
+      "session_id": "String",
+      "session_revision": "i64",
+      "expires_at": "String",
+      "state": "String",
+      "files": "OnlineImportFile[]",
+      "source_accounts": "OnlineImportSource[]",
+      "can_preview": "bool",
+      "last_plan_id": "String?"
+    },
+    "OnlineImportFile": {
+      "file_ref": "String",
+      "client_file_ref": "String",
+      "source_type": "String",
+      "recognized_row_count": "i32"
+    },
+    "OnlineImportSource": {
+      "source_account_ref": "String",
+      "source_type": "String",
+      "display_name": "String",
+      "currencies": "String[]",
+      "row_count": "i32",
+      "suggested_account_id": "String?",
+      "expected_account_revision": "i64?",
+      "basis": "String",
+      "selected_account_id": "String?"
+    },
     "CreateCashAccount": {
       "name": "String",
       "type": "String",
@@ -473,6 +503,7 @@
     }
   },
   "inputs": [
+    "ImportContextRequest",
     "CreateCashAccount",
     "CashAccountPatch",
     "UpdateCashAccount",
@@ -487,6 +518,12 @@
     "CashRecordRequest"
   ],
   "operations": {
+    "import_context": [
+      "POST",
+      "/api/v1/cash-import/context",
+      "ImportContextRequest",
+      "OnlineImportContext"
+    ],
     "cash_page": [
       "POST",
       "/api/v1/cash-ledger/page",

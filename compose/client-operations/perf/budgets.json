@@ -1382,6 +1382,12 @@
   {
    "kind": "http",
    "method": "POST",
+   "path": "/api/v1/cash-import/context",
+   "handler": "import_context"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
    "path": "/api/v1/cash-import/pdf/parse",
    "handler": "legacy_pdf_parse"
   },
@@ -4264,6 +4270,11 @@
    },
    {
     "method": "POST",
+    "path": "/api/v1/cash-import/context",
+    "handler": "import_context"
+   },
+   {
+    "method": "POST",
     "path": "/api/v1/cash-import/pdf/parse",
     "handler": "legacy_pdf_parse"
    },
@@ -4715,6 +4726,10 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-import/batches/{batch_id}/preview"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/context"
    },
    {
     "method": "POST",

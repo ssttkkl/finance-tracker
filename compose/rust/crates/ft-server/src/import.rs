@@ -17,7 +17,10 @@ use ft_core::money::Money;
 use ft_import::funding::{Group, Line, Scan};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod context;
+
 struct Prepared {
+    file_refs: Vec<String>,
     file_digests: Vec<String>,
     files: Vec<ft_import::ParsedDocument>,
     scan: Scan,
@@ -118,7 +121,7 @@ pub async fn create_batch(state: &AppState, workspace: &str, user_id: &str) -> F
         LedgerTime::from_micros(now.micros() + state.config.staging_ttl_seconds * 1_000_000)?;
     match &state.db {
         Db::Sqlite(pool) => {
-            sqlx::query("INSERT INTO cash_import_batches (id, workspace_id, user_id, row_count, status, created_at, expires_at) VALUES (?1, ?2, ?3, 0, 'created', ?4, ?5)")
+            sqlx::query("INSERT INTO cash_import_batches (id, session_id, workspace_id, user_id, row_count, status, created_at, expires_at) VALUES (?1, ?1, ?2, ?3, 0, 'created', ?4, ?5)")
                 .bind(&id)
                 .bind(workspace)
                 .bind(user_id)
@@ -129,7 +132,7 @@ pub async fn create_batch(state: &AppState, workspace: &str, user_id: &str) -> F
                 .map_err(storage)?;
         }
         Db::Postgres(pool) => {
-            sqlx::query("INSERT INTO cash_import_batches (id, workspace_id, user_id, row_count, status, created_at, expires_at) VALUES ($1, $2, $3, 0, 'created', $4::timestamptz, $5::timestamptz)")
+            sqlx::query("INSERT INTO cash_import_batches (id, session_id, workspace_id, user_id, row_count, status, created_at, expires_at) VALUES ($1, $1, $2, $3, 0, 'created', $4::timestamptz, $5::timestamptz)")
                 .bind(&id)
                 .bind(workspace)
                 .bind(user_id)
@@ -154,6 +157,7 @@ pub async fn upload(
     password: Option<&str>,
     bytes: &[u8],
     append: bool,
+    client_file_ref: Option<&str>,
 ) -> FtResult<Value> {
     let batch = batch_for_write(state, workspace, user_id, batch_id).await?;
     let status = batch.get("status").and_then(Value::as_str).unwrap_or("");
@@ -189,12 +193,18 @@ pub async fn upload(
         .ok_or_else(|| FtError::bad_request("import_source_unknown"))?;
     let warnings = document.warnings.clone();
     use sha2::{Digest, Sha256};
-    let (mut files, mut file_digests) = if append {
+    let (mut files, mut file_digests, mut file_refs) = if append {
         let (_, old) = staged(state, &batch)?;
-        (old.data.files.clone(), old.data.file_digests.clone())
+        (old.data.files.clone(), old.data.file_digests.clone(), old.data.file_refs.clone())
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), Vec::new())
     };
+    let reference=client_file_ref.map(str::to_owned).unwrap_or_else(||uuid::Uuid::new_v4().to_string());
+    if reference.is_empty() || reference.len()>128 || !reference.bytes().all(|c|c.is_ascii_alphanumeric() || b"_-.:".contains(&c)) {
+        return Err(FtError::bad_request("import_file_ref_invalid"));
+    }
+    if file_refs.contains(&reference) {return Err(FtError::conflict("import_file_ref_duplicate"));}
+    file_refs.push(reference);
     file_digests.push(format!("{:x}", Sha256::digest(bytes)));
     if files.len() >= 20 {
         return Err(FtError::new(422, "import_files_too_many"));
@@ -218,6 +228,7 @@ pub async fn upload(
     }
     let scan = ft_import::funding::scan(&files)?;
     let data = Arc::new(Prepared {
+        file_refs,
         files,
         scan,
         file_digests,
@@ -253,7 +264,7 @@ pub async fn upload(
             if previous.as_deref() != batch["staged_key"].as_str() {
                 return Err(FtError::conflict("plan_changed"));
             }
-            let updated = sqlx::query("UPDATE cash_import_batches SET source_type = ?1, row_count = ?2, status = 'uploaded', staged_key = ?3, id = ?6, preview_account_id = NULL, preview_ledger_seq = NULL WHERE id = ?4 AND workspace_id = ?5 AND status IN ('created', 'uploaded', 'mapped', 'reviewed')")
+            let updated = sqlx::query("UPDATE cash_import_batches SET session_revision=session_revision+1, source_type = ?1, row_count = ?2, status = 'uploaded', staged_key = ?3, id = ?6, preview_account_id = NULL, preview_ledger_seq = NULL WHERE id = ?4 AND workspace_id = ?5 AND status IN ('created', 'uploaded', 'mapped', 'reviewed')")
                 .bind(&source_type)
                 .bind(row_count as i64)
                 .bind(&key)
@@ -287,7 +298,7 @@ pub async fn upload(
             if previous.as_deref() != batch["staged_key"].as_str() {
                 return Err(FtError::conflict("plan_changed"));
             }
-            let updated = sqlx::query("UPDATE cash_import_batches SET source_type = $1, row_count = $2, status = 'uploaded', staged_key = $3, id = $6, preview_account_id = NULL, preview_ledger_seq = NULL WHERE id = $4 AND workspace_id = $5 AND status IN ('created', 'uploaded', 'mapped', 'reviewed')")
+            let updated = sqlx::query("UPDATE cash_import_batches SET session_revision=session_revision+1, source_type = $1, row_count = $2, status = 'uploaded', staged_key = $3, id = $6, preview_account_id = NULL, preview_ledger_seq = NULL WHERE id = $4 AND workspace_id = $5 AND status IN ('created', 'uploaded', 'mapped', 'reviewed')")
                 .bind(&source_type)
                 .bind(row_count as i64)
                 .bind(&key)
@@ -492,53 +503,21 @@ fn staged<'a>(state: &AppState, batch: &'a Value) -> FtResult<(&'a str, Entry)> 
     Ok((key, state.staging.get(key)?))
 }
 
-async fn suggestion(state: &AppState, workspace: &str, group: &Group) -> FtResult<Option<i64>> {
-    if !group.reusable {
-        return Ok(None);
-    }
-    let history = match &state.db {
-        Db::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
-            "SELECT account_id FROM statement_account_mappings WHERE workspace_id=?1 AND source_type=?2 AND identity_kind='funding_group_v1' AND source_account_key=?3"
-        ).bind(workspace).bind(group.source.as_str()).bind(&group.key).fetch_optional(pool).await.map_err(storage)?,
-        Db::Postgres(pool) => sqlx::query_scalar::<_, i64>(
-            "SELECT account_id::bigint FROM statement_account_mappings WHERE workspace_id=$1 AND source_type=$2 AND identity_kind='funding_group_v1' AND source_account_key=$3"
-        ).bind(workspace).bind(group.source.as_str()).bind(&group.key).fetch_optional(pool).await.map_err(storage)?,
-    };
-    if let Some(id) = history {
-        if let Some(active) = active_account(state, workspace, id).await? {
-            return Ok(Some(active));
-        }
-    }
-    let Some(number) = group.identifier.as_deref() else {
-        return Ok(None);
-    };
-    let Some(tail) = number.get(number.len().saturating_sub(4)..) else {
-        return Ok(None);
-    };
-    let ids = match &state.db {
-        Db::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
-            "SELECT DISTINCT a.id FROM account_aliases x JOIN accounts a ON a.id=x.account_id AND a.workspace_id=x.workspace_id WHERE x.workspace_id=?1 AND a.active=1 AND a.type IN ('cash','loan','lend') AND ((alias_type='account_identifier' AND alias_value=?2) OR (alias_type='card_tail' AND alias_value=?3)) LIMIT 2"
-        ).bind(workspace).bind(number).bind(tail).fetch_all(pool).await.map_err(storage)?,
-        Db::Postgres(pool) => sqlx::query_scalar::<_, i64>(
-            "SELECT DISTINCT a.id::bigint FROM account_aliases x JOIN accounts a ON a.id=x.account_id AND a.workspace_id=x.workspace_id WHERE x.workspace_id=$1 AND a.active AND a.type IN ('cash','loan','lend') AND ((alias_type='account_identifier' AND alias_value=$2) OR (alias_type='card_tail' AND alias_value=$3)) LIMIT 2"
-        ).bind(workspace).bind(number).bind(tail).fetch_all(pool).await.map_err(storage)?,
-    };
-    Ok(match ids.as_slice() {
-        [id] => Some(*id),
-        _ => None,
-    })
-}
-
 async fn sources(state: &AppState, workspace: &str, entry: &Entry) -> FtResult<Vec<ImportSource>> {
+    let mut tx=match &state.db {
+        Db::Sqlite(db)=>WorkspaceTx::Sqlite(db.begin().await.map_err(storage)?),
+        Db::Postgres(db)=>WorkspaceTx::Postgres(db.begin().await.map_err(storage)?),
+    };
     let mut result = Vec::new();
     for (index, group) in entry.data.scan.groups.iter().enumerate() {
         result.push(ImportSource {
             r#ref: source_ref(index),
             name: group.name.clone(),
             count: group.count,
-            suggested_account_id: suggestion(state, workspace, group).await?,
+            suggested_account_id: context::suggestion(&mut tx,workspace,group).await?.map(|s|s.id),
         });
     }
+    tx.commit().await?;
     Ok(result)
 }
 
@@ -983,12 +962,12 @@ pub async fn preview(
     state.staging.put(&frozen, entry);
     let updated = match &state.db {
         Db::Sqlite(pool) => sqlx::query(
-            "UPDATE cash_import_batches SET id = ?1, preview_account_id = ?2, preview_ledger_seq = ?3, status = 'reviewed', staged_key = ?8
+            "UPDATE cash_import_batches SET session_revision=session_revision+1, id = ?1, preview_account_id = ?2, preview_ledger_seq = ?3, status = 'reviewed', staged_key = ?8
              WHERE id = ?4 AND workspace_id = ?5 AND user_id = ?6 AND staged_key = ?7 AND status IN ('uploaded','reviewed')"
         ).bind(&id).bind(account).bind(seq).bind(batch_id).bind(workspace).bind(user_id).bind(key).bind(&frozen)
             .execute(pool).await.map(|r| r.rows_affected()),
         Db::Postgres(pool) => sqlx::query(
-            "UPDATE cash_import_batches SET id = $1, preview_account_id = $2, preview_ledger_seq = $3, status = 'reviewed', staged_key = $8
+            "UPDATE cash_import_batches SET session_revision=session_revision+1, id = $1, preview_account_id = $2, preview_ledger_seq = $3, status = 'reviewed', staged_key = $8
              WHERE id = $4 AND workspace_id = $5 AND user_id = $6 AND staged_key = $7 AND status IN ('uploaded','reviewed')"
         ).bind(&id).bind(account).bind(seq).bind(batch_id).bind(workspace).bind(user_id).bind(key).bind(&frozen)
             .execute(pool).await.map(|r| r.rows_affected()),

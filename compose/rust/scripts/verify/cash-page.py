@@ -522,8 +522,68 @@ with tempfile.TemporaryDirectory() as temp:
 交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
 2025-01-01 12:00:00,购物,商户,组合,支出,100,余额&花呗,交易成功,mixed01,,
 """, encoding="utf-8")
+    def import_call(path, body, status=200, scoped=True):
+        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+        headers = {"Authorization":"Bearer "+token}
+        if scoped:
+            headers["x-ft-workspace-id"] = workspace
+        if isinstance(body, bytes):
+            headers["Content-Type"] = "application/octet-stream"
+        else:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(body)
+        conn.request("POST", "/api/v1/cash-import/"+path, body, headers)
+        res = conn.getresponse()
+        data = res.read()
+        conn.close()
+        assert res.status == status, (path, res.status, data[:140])
+        if path == "context":
+            assert not any(word in data for word in [b"staged_key", b"example.invalid", b"mixed01", b"private.csv"])
+        return json.loads(data)
+
+    session = import_call("batches", {})["batch_id"]
+    request = {"session_id":session}
+    import_call("context", request, 403, False)
+    empty = import_call("context", request)
+    assert empty["session_revision"] == 1 and not empty["files"] and not empty["can_preview"]
+    upload_path = "batches/"+session+"/files?filename=private.csv&client_file_ref="
+    import_call(upload_path+"front", bill.read_bytes())
+    first = import_call("context", request)
+    assert first["session_revision"] == 2 and first["can_preview"]
+    assert first["files"][0]["client_file_ref"] == "front"
+    assert len(first["source_accounts"]) == 2
+    assert all(group["suggested_account_id"] is None for group in first["source_accounts"])
+    with ThreadPoolExecutor(5) as pool:
+        def repeated_context():
+            for _ in range(10):
+                snapshot = import_call("context", request)
+                assert len(snapshot["files"]) == snapshot["session_revision"] - 1
+        readers = [pool.submit(repeated_context) for _ in range(4)]
+        more = import_call(upload_path+"back&append=true", bill.read_bytes().replace(b"mixed01",b"mixed02"))
+        for reader in readers:
+            reader.result()
+    assert more["batch_id"] != session
+    both = import_call("context", request)
+    assert both["session_revision"] == 3 and both["session_id"] == session
+    assert [file["client_file_ref"] for file in both["files"]] == ["front","back"]
+    assert all(group["currencies"] == ["CNY"] and group["row_count"] == 2 for group in both["source_accounts"])
+    assert first["source_accounts"][0]["source_account_ref"] == both["source_accounts"][0]["source_account_ref"]
+    import_call("context", {"session_id":more["batch_id"]},404)
     prepared = cli("import", "prepare", str(bill))
     cli("import", "run", "--preparation-id", prepared["preparation_id"], "--map", f"s1={account}", "--map", f"s2={credit}")
+    suggested = import_call("context", request)
+    if os.environ.get("FT_PAGE_FIXTURES"):
+        (dest / "context.json").write_text(json.dumps(suggested))
+    assert [item["suggested_account_id"] for item in suggested["source_accounts"]] == [str(account),str(credit)]
+    assert all(item["expected_account_revision"] > 0 and item["basis"] == "confirmed_mapping" for item in suggested["source_accounts"])
+    preview = import_call("batches/"+more["batch_id"]+"/preview", {})
+    reviewed = import_call("context",request)
+    assert reviewed["last_plan_id"] == preview["batch_id"] and reviewed["session_revision"] == 4
+    assert [item["selected_account_id"] for item in reviewed["source_accounts"]] == [str(account),str(credit)]
+    sql("UPDATE cash_import_batches SET staged_key='missing' WHERE session_id='"+session+"'")
+    import_call("context", request, 410)
+    sql("UPDATE cash_import_batches SET expires_at='2000-01-01T00:00:00' WHERE session_id='"+session+"'")
+    import_call("context", request, 410)
     draft_id = sql("SELECT id FROM cash_transactions WHERE state='draft'")
     sql("UPDATE workspace_memberships SET role='editor'")
     draft = record(draft_id)

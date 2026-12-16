@@ -211,11 +211,11 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 确认时不能换账户或传入账本版本。文件、账本变化或预览过期时，重新准备并预览。原请求结果不确定时，用 `ft-cli import status "$BATCH_ID"` 查看批次，重试确认时沿用原 ID 和幂等键。
 
-`ft-cli import run ~/账单/微信.xlsx --account-id 1` 会直接确认入账。也可以用 `ft-cli import run --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34` 直接导入准备好的文件。Rust 服务端使用版本 5 的空库结构，拒绝旧库，不自动删除或迁移数据。
+`ft-cli import run ~/账单/微信.xlsx --account-id 1` 会直接确认入账。也可以用 `ft-cli import run --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34` 直接导入准备好的文件。Rust 服务端使用版本 6 的空库结构，拒绝旧库，不自动删除或迁移数据。
 
-Compose 正式页面读自己的 Kotlin 模块 `:client-operations`：账本按页从 `/api/v1/ledger/pages` 取，写入用原请求和幂等键核实收据。Rust CLI（`ft-cli`）走同一套 HTTP 接口，令牌与工作区信息存在本机状态文件里。
+Compose 通过 `:client-operations` 读取在线收支目录、列表和详情。Rust 的 `POST /api/v1/cash-import/context` 接受创建批次时的 `session_id` 和工作区请求头，返回当前文件、来源和建议账户。文件或预览变化后仍使用同一会话，但确认只能使用最新预览的批次 ID。`selected_account_id` 表示上次选择，`suggested_account_id` 表示当前建议。正式导入页面尚未切换到该接口。
 
-服务端与命令行已迁到 Rust（`compose/rust/`：`ft-server` / `ft-cli`），账本读写走 `/api/v1/ledger/pages` 分页投影；Kotlin 侧只剩 Compose 客户端与它自己的共享逻辑（`business-domain`、`client-operations`、`shared`、`cashImportWorker`），后端与 CLI 模块在本次迁移中删除。
+服务端与命令行位于 `compose/rust/`。Rust CLI 使用本机状态文件保存令牌和工作区信息。Kotlin 侧保留 Compose 客户端和尚在迁移的业务计算。
 
 ---
 

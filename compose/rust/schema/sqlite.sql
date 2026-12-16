@@ -608,6 +608,8 @@ CREATE INDEX ix_cash_issue_candidates_workspace_id ON cash_issue_candidates (wor
 CREATE INDEX ix_cash_source_bindings_workspace_id ON cash_source_bindings (workspace_id, id);
 
 CREATE TABLE cash_import_batches (
+    session_id VARCHAR(36) NOT NULL UNIQUE,
+    session_revision BIGINT DEFAULT 1 NOT NULL CHECK (session_revision > 0),
     preview_account_id BIGINT,
     preview_ledger_seq BIGINT,
 	id VARCHAR(36) NOT NULL,

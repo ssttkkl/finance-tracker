@@ -5,6 +5,44 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class ImportContextRequestDto(
+    @SerialName("session_id") val sessionId: String,
+)
+
+@Serializable
+data class OnlineImportContextDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("session_revision") val sessionRevision: Long,
+    @SerialName("expires_at") val expiresAt: String,
+    val state: String,
+    val files: List<OnlineImportFileDto>,
+    @SerialName("source_accounts") val sourceAccounts: List<OnlineImportSourceDto>,
+    @SerialName("can_preview") val canPreview: Boolean,
+    @SerialName("last_plan_id") val lastPlanId: String?,
+)
+
+@Serializable
+data class OnlineImportFileDto(
+    @SerialName("file_ref") val fileRef: String,
+    @SerialName("client_file_ref") val clientFileRef: String,
+    @SerialName("source_type") val sourceType: String,
+    @SerialName("recognized_row_count") val recognizedRowCount: Int,
+)
+
+@Serializable
+data class OnlineImportSourceDto(
+    @SerialName("source_account_ref") val sourceAccountRef: String,
+    @SerialName("source_type") val sourceType: String,
+    @SerialName("display_name") val displayName: String,
+    val currencies: List<String>,
+    @SerialName("row_count") val rowCount: Int,
+    @SerialName("suggested_account_id") val suggestedAccountId: String?,
+    @SerialName("expected_account_revision") val expectedAccountRevision: Long?,
+    val basis: String,
+    @SerialName("selected_account_id") val selectedAccountId: String?,
+)
+
+@Serializable
 data class CreateCashAccountDto(
     val name: String,
     val type: String,
