@@ -25,7 +25,9 @@ VARIANT = re.compile(r"^\s{4}([A-Z]\w*)", re.M)
 
 def http_entries():
     text = open(SERVER, encoding="utf-8").read()
-    seen = {}
+    with open(os.path.join(ROOT, "crates/ft-contracts/identity.json"), encoding="utf-8") as source:
+        operations = json.load(source)["operations"]
+    seen = {(op[0], op[1]): name for name, op in operations.items()}
     for path, method, handler in ROUTE.findall(text):
         seen[(method.upper(), path)] = handler
     return [

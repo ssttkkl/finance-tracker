@@ -2,7 +2,7 @@
 
 use argon2::Argon2;
 use password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use ft_contracts::auth::{LoginRequest, RegisterRequest, SessionResponse, SessionState, UserSummary};
+use ft_contracts::auth::{Credentials, SessionResponse, SessionState, UserSummary};
 use ft_contracts::workspace::WorkspaceSummary;
 use ft_core::error::{FtError, FtResult};
 use ft_core::time::LedgerTime;
@@ -90,7 +90,8 @@ where
     Ok(WorkspaceSummary {
         id: ft_store::rows::get_str(row, "id")?,
         name: ft_store::rows::get_str(row, "name")?,
-        role: ft_store::rows::get_str(row, "role")?,
+        role: serde_json::from_value(serde_json::Value::String(ft_store::rows::get_str(row, "role")?))
+            .map_err(|_| FtError::internal("workspace_role_invalid"))?,
     })
 }
 
@@ -185,7 +186,7 @@ async fn insert_session(
     Ok(token)
 }
 
-pub async fn register(state: &AppState, body: RegisterRequest) -> FtResult<SessionResponse> {
+pub async fn register(state: &AppState, body: Credentials) -> FtResult<SessionResponse> {
     let email = normalize_email(&body.email)?;
     check_password(&body.password)?;
     let hash = hash_password(&body.password)?;
@@ -283,7 +284,7 @@ async fn join_default_workspace(state: &AppState, user_id: &str) -> FtResult<()>
     Ok(())
 }
 
-pub async fn login(state: &AppState, body: LoginRequest) -> FtResult<SessionResponse> {
+pub async fn login(state: &AppState, body: Credentials) -> FtResult<SessionResponse> {
     let email = normalize_email(&body.email)?;
     const SQL: &str = "SELECT id AS id, password_hash AS password_hash FROM users WHERE email = ?1";
     const SQL_PG: &str = "SELECT id AS id, password_hash AS password_hash FROM users WHERE email = $1";

@@ -1,6 +1,7 @@
 package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.AuthResponseDto
+import com.finance.tracker.business.contracts.CredentialsDto
 import com.finance.tracker.business.contracts.InvitationPreviewDto
 import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.business.contracts.SessionDto
@@ -17,31 +18,31 @@ class ClientAccessOperations(
     private val http: ClientHttp,
     private val encodeComponent: (String) -> String,
 ) {
+    private val identity = IdentityCalls(http)
+
     suspend fun login(email: String, password: String, previousToken: String? = null): AuthResponseDto =
-        authenticate("login", email, password, previousToken)
+        validateAuthentication(identity.login(previousToken, CredentialsDto(email.trim(), password)))
 
     suspend fun register(email: String, password: String, previousToken: String? = null): AuthResponseDto =
-        authenticate("register", email, password, previousToken)
+        validateAuthentication(identity.register(previousToken, CredentialsDto(email.trim(), password)))
 
-    private suspend fun authenticate(action: String, email: String, password: String, previousToken: String?): AuthResponseDto {
-        val body = buildJsonObject { put("email", email.trim()); put("password", password) }
-        return send<AuthResponseDto>("POST", "/api/v1/auth/$action", previousToken, body.toString()).also {
-            if (it.accessToken.isBlank()) throw ClientOperationFailure("protocol_error")
-            validateClientSession(it.session())
-        }
+    private fun validateAuthentication(auth: AuthResponseDto): AuthResponseDto {
+        if (auth.accessToken.isBlank()) throw ClientOperationFailure("protocol_error")
+        validateClientSession(auth.session())
+        return auth
     }
 
     suspend fun session(token: String?): SessionDto = sessionCapabilities(token).first
 
     suspend fun sessionCapabilities(token: String?): Pair<SessionDto, Boolean> {
-        val response = http.request(ClientHttpRequest("GET", "/api/v1/auth/session", token, null, emptyMap()))
-        return validateClientSession(readClientResponse(SessionDto.serializer(), response)) to response.supportsCompatibleReadPages
+        val (session, compatible) = identity.session(token)
+        return validateClientSession(session) to compatible
     }
 
     suspend fun logout(token: String?, clearOriginal: suspend () -> Unit): Boolean {
         var requestFailure: Throwable? = null
         try {
-            return send<AccessAcknowledgement>("POST", "/api/v1/auth/logout", token, "null").ok
+            return identity.logout(token).ok
         } catch (failure: Throwable) {
             requestFailure = failure
             throw failure

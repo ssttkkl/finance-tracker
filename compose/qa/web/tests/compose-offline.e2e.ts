@@ -51,7 +51,7 @@ test("保存后刷新完整缓存，断网重启仍能看到新增收支", async
     data: { email: `offline-write-${crypto.randomUUID()}@example.invalid`, password: `Offline-${crypto.randomUUID()}` },
   });
   expect(authentication.status()).toBe(200);
-  const { access_token: token } = await authentication.json();
+  const { token } = await authentication.json();
   const headers = { Authorization: `Bearer ${token}` };
   const workspace = await page.request.post(`${baseURL}/api/v1/auth/workspaces`, {
     headers, data: { name: "保存后离线核对" },

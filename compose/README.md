@@ -2,7 +2,7 @@ This is a Kotlin Multiplatform project targeting Android, iOS, Web.
 
 ## 本地 Docker + PostgreSQL
 
-仓库根目录的 `compose.yaml` 会构建 Kotlin 后端与 Compose Web，由 nginx 同源代理 `/api` 到后端，再由 Caddy 内部 CA 提供局域网 HTTPS。PostgreSQL 与 Caddy CA 数据保存在命名卷中。完整步骤、根证书安装、手工备份和回滚见[本地 Docker + PostgreSQL](../docs/deployment/local-docker-postgres.md)。
+仓库根目录的 `compose.yaml` 会构建 Rust 后端与 Compose Web，由 nginx 同源代理 `/api` 到后端，再由 Caddy 内部 CA 提供局域网 HTTPS。PostgreSQL 与 Caddy CA 数据保存在命名卷中。完整步骤、根证书安装、手工备份和回滚见[本地 Docker + PostgreSQL](../docs/deployment/local-docker-postgres.md)。
 
 ## Render Compose Web 部署
 
@@ -42,11 +42,11 @@ Wasm 发布产物包含现金导入与现金流水查询的 Worker。计算调�
 node compose/qa/web/scripts/start-compose-demo.mjs
 ```
 
-命令会构建 Wasm production distribution，并启动本地 SPA 预览，默认地址为 <http://127.0.0.1:5186/>；按 `Ctrl+C` 停止。预览服务器把同源 `/api/*` 请求转发到 Kotlin 后端，默认目标为 `http://127.0.0.1:18240`，因此需要 API 流程时请另行启动后端。可用 `FT_API_PROXY_ORIGIN=http://127.0.0.1:<端口>` 指向本机其他 API 端口，或用 `FT_COMPOSE_PREVIEW_PORT=<端口>` 更改 demo 端口。构建依赖需要镜像时，可通过 `FT_GRADLE_INIT_SCRIPT=/本机路径/gradle-mirror.init.gradle` 提供仓库外 Gradle init script。
+命令会构建 Wasm production distribution，并启动本地 SPA 预览，默认地址为 <http://127.0.0.1:5186/>；按 `Ctrl+C` 停止。预览服务器把同源 `/api/*` 请求转发到 Rust 后端，默认目标为 `http://127.0.0.1:18240`，因此需要 API 流程时请另行启动后端。可用 `FT_API_PROXY_ORIGIN=http://127.0.0.1:<端口>` 指向本机其他 API 端口，或用 `FT_COMPOSE_PREVIEW_PORT=<端口>` 更改 demo 端口。构建依赖需要镜像时，可通过 `FT_GRADLE_INIT_SCRIPT=/本机路径/gradle-mirror.init.gradle` 提供仓库外 Gradle init script。
 
-需要无需 API 服务器的 Compose 演示时，在仓库根目录运行 `node compose/qa/web/scripts/start-compose-offline-demo.mjs`。它通过构建环境变量 `FT_COMPOSE_DEMO_MODE=true` 和空的 `FT_API_ORIGIN` 生成共享模块的 `ComposeBuildConfig`，并启动不提供 API 代理的静态服务，默认地址为 <http://127.0.0.1:5186/>；正式 API 预览仍使用上面的 `node compose/qa/web/scripts/start-compose-demo.mjs` 命令。演示初始进入固定合成用户和工作区，收支、分类、投资、邀请和工作区数据均由进程内仓库提供，改动在进程结束后重置；导入流程提供内置合成账单。演示模式不会读取真实登录凭据或请求 API 服务器；字体等静态资源仍可从配置的 CDN 加载。Compose Web Playwright 与预览服务位于 `compose/qa/web/`，可在该目录运行 `npm ci`，再执行 `npx playwright install chromium` 安装浏览器，随后运行 `npm run test:node` 和 `npm run test:e2e`。Node 工具集合包含真实 DOM 的平台语义生命周期回归，也需要 Chromium；PR 检查执行该完整集合。已有 Chrome 时也可设置 `PLAYWRIGHT_CHROME_PATH` 指向浏览器可执行文件。完整端到端套件中的实时注册用例需要本地 Kotlin 后端通过 `FT_API_PROXY_ORIGIN` 可访问。
+需要无需 API 服务器的 Compose 演示时，在仓库根目录运行 `node compose/qa/web/scripts/start-compose-offline-demo.mjs`。它通过构建环境变量 `FT_COMPOSE_DEMO_MODE=true` 和空的 `FT_API_ORIGIN` 生成共享模块的 `ComposeBuildConfig`，并启动不提供 API 代理的静态服务，默认地址为 <http://127.0.0.1:5186/>；正式 API 预览仍使用上面的 `node compose/qa/web/scripts/start-compose-demo.mjs` 命令。演示初始进入固定合成用户和工作区，收支、分类、投资、邀请和工作区数据均由进程内仓库提供，改动在进程结束后重置；导入流程提供内置合成账单。演示模式不会读取真实登录凭据或请求 API 服务器；字体等静态资源仍可从配置的 CDN 加载。Compose Web Playwright 与预览服务位于 `compose/qa/web/`，可在该目录运行 `npm ci`，再执行 `npx playwright install chromium` 安装浏览器，随后运行 `npm run test:node` 和 `npm run test:e2e`。Node 工具集合包含真实 DOM 的平台语义生命周期回归，也需要 Chromium；PR 检查执行该完整集合。已有 Chrome 时也可设置 `PLAYWRIGHT_CHROME_PATH` 指向浏览器可执行文件。完整端到端套件中的实时注册用例需要本地 Rust 后端通过 `FT_API_PROXY_ORIGIN` 可访问。
 
-PR 的 `Compose Web E2E` check 运行完整浏览器套件，使用临时 SQLite 数据库和本机 Kotlin 后端，包含同源代理注册流程；沿用单 worker 和零自动重试。浏览器统一使用 `zh-CN` 和 `Asia/Shanghai`，使现有 `+08:00` 夹具及日历断言不依赖宿主时区；此套件不代表多时区或夏令时端到端验收。CI 先构建后端，并用 `node compose/qa/web/scripts/start-compose-demo.mjs --build-only` 构建、校验 Web 产物并记录源码指纹，不启动预览服务；随后由 Playwright 再次校验指纹并管理自己的预览服务。本地也可使用 `--build-only` 预先完成冷构建。报告、失败 trace/截图及构建、后端和浏览器日志作为 `compose-web-e2e` artifact 保留 7 天，临时数据库不上传。完整 E2E 的首次 CI 耗时以实际运行结果为准。
+PR 的 `Compose Web E2E` check 运行完整浏览器套件，使用临时 SQLite 数据库和本机 Rust 后端，包含同源代理注册流程；沿用单 worker 和零自动重试。浏览器统一使用 `zh-CN` 和 `Asia/Shanghai`，使现有 `+08:00` 夹具及日历断言不依赖宿主时区；此套件不代表多时区或夏令时端到端验收。CI 先构建后端，并用 `node compose/qa/web/scripts/start-compose-demo.mjs --build-only` 构建、校验 Web 产物并记录源码指纹，不启动预览服务；随后由 Playwright 再次校验指纹并管理自己的预览服务。本地也可使用 `--build-only` 预先完成冷构建。报告、失败 trace/截图及构建、后端和浏览器日志作为 `compose-web-e2e` artifact 保留 7 天，临时数据库不上传。完整 E2E 的首次 CI 耗时以实际运行结果为准。
 
 本地 demo 启动器会对 Compose 源码、构建配置、相关环境值和实际服务产物计算指纹；输入或产物与上次构建不一致时会强制重新执行 Gradle 任务，并在启动服务前确认构建期间输入未变化。Playwright 每次通过独立端口启动预览服务，不复用已运行的 demo；设置 `FT_COMPOSE_PREVIEW_PORT` 时若端口被占用会显式失败，避免测试静默连到旧包。
 
@@ -76,6 +76,12 @@ Use the run configurations provided by the run widget in your IDE's toolbar. You
   - Wasm target (faster, modern browsers): `./gradlew :webApp:wasmJsBrowserDevelopmentRun`
   - JS target (slower, supports older browsers): `./gradlew :webApp:jsBrowserDevelopmentRun`
 - iOS app: open the [/iosApp](./iosApp) directory in Xcode and run it from there.
+
+### 身份接口
+
+注册、登录、读取会话和退出使用 [Rust 身份合同](rust/crates/ft-contracts/identity.json)。Cargo 构建时生成 Rust 类型、服务端路由和 CLI 操作。修改合同后在 `compose/` 执行 `python3 rust/scripts/gen-identity.py`，同时提交生成的 Kotlin 类型与调用文件。Gradle 会在编译前执行 `--check`，缺少或过期的文件会阻止编译。
+
+登录与注册返回 `token`、用户和工作区列表。会话读取不返回令牌。Web、Android 和 iOS 共用同一套身份请求。工作区管理及账本业务尚未全部接入生成合同。
 
 ### Running tests
 
@@ -117,7 +123,7 @@ Dependency notices are packaged as `files/third-party/calendar-third-party-notic
 
 ### Static analysis
 
-The Kotlin backend and the pure business modules (`business-contracts`, `business-domain`) run ktlint and detekt. Backend and JVM/Android targets use detekt with type resolution; common and platform source sets are checked per configured target.
+The Kotlin business modules (`business-contracts`, `business-domain`) run ktlint and detekt. JVM/Android targets use detekt with type resolution; common and platform source sets are checked per configured target.
 
 - ktlint: `./gradlew :backend:ktlintCheck :business-contracts:ktlintCheck :business-domain:ktlintCheck`
 - detekt: `./gradlew :backend:detektMain :backend:detektTest`; business targets such as `:business-domain:detektMetadataCommonMain`, `:business-domain:detektJvmMain`, `:business-domain:detektAndroidHostTest`, `:business-domain:detektJsMain`.

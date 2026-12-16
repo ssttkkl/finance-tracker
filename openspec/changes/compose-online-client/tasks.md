@@ -2,26 +2,41 @@
 
 ## 1. 思考
 - [x] A 类。三端共用账本和写入恢复流程。用户确认不探测网络，发送失败提示“网络异常”，全部切换后删除旧链路。
-- [ ] 按功能地图盘点全部本地计算和 Rust 语义缺口。
+- [x] 按功能地图和 FinanceTrackerGraph 盘点主要流程，入口与缺口见 design.md。每项切换前仍需按场景验证。
 
 ## 2. 计划
 - [ ] 各流程切换前补齐业务 delta、界面验收与 Hallmark 预检，核对现有离线要求。
 
+- [x] 身份流程沿用现有页面和错误文案，生成四项身份操作，保留令牌清理和取消行为。无 UI 设计改动。
+
 ## 3. 任务拆分
 - [ ] 建立跨端合同和失败测试矩阵，核对导入、收支、关联、投资及剩余调用方。
 
+- [x] 身份合同测试先复现 token 解码失败、残缺响应替换令牌和错误凭据返回 422，再验证两端一致性。
+
 ## 4. 构建
+- [x] 身份合同生成。共享注册、登录、读取会话和退出的请求与响应，验证旧 access_token 字段与 Rust 不匹配、生成后未同步、认证失败及会话清理。
 - [ ] 先验证发送失败、业务错误和结果未知，再接入共享请求层。
 - [ ] 迁移导入批次、核对和确认恢复。
 - [ ] 迁移收支查询、编辑与关联核对。
 - [ ] 迁移投资及其余计算。核实三端调用清零后删除端侧引擎及旧写集入口。
 
 ## 5. 审查
-- [x] 立项范围独立复核无阻断。已在 design.md 明确合同生成与构建检查，尚未实施。
+- [x] 身份接口独立 5a 与 5b 复审无剩余阻断。凭据类型错误返回安全的 400 invalid_credentials，缺省字段按空字符串验证。服务端路由、Rust 类型及客户端操作从同一源生成。Kotlin 要求响应包含用户 ID 与工作区列表。Web、Android、iOS 共用调用，无页面或视觉变更。
+- [x] 立项范围独立复核无阻断。身份接口已接入生成与构建检查，其他接口待切换。
 - [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
 
 ## 6. 测试与 QA
+
+- [x] 2026-12-17 02:41 CST，Playwright Chromium 390×844，`http://127.0.0.1:29743`，生产 Wasm 经同源代理与本地 Rust 服务、独立 SQLite 通信。`node scripts/run-compose-playwright.mjs compose-live-demo.e2e.ts` 通过注册、刷新恢复、退出和重新登录，控制台错误、失败请求及静态资源错误均为零。双库 workspace-matrix.py 各 20 组通过，删除 p95 为 18.22 和 81.36 ms。
+- [ ] 另在 29745 端口新建工作区，创建与会话请求均为 200，读取 ledger/version 后停在工作区页面并提示未知错误。版本号 Rust 使用整数，旧本地同步层要求字符串。需打通在线账本读取，不得把工作区创建成功视为账本可用。
+- [x] 身份接口，2026-12-17，测试基线与 HEAD 为 `399b5d3ac`。旧登录样本换成 Rust 的 token 后，ApiContractsTest 先报 MissingFieldException。缺少用户 ID 或工作区列表的响应也曾覆盖原令牌，新增 FinanceApiClientTest 负例先失败后通过。隔离副本更改 token 字段及登录路径，`python3 rust/scripts/gen-identity.py --check` 报两份生成文件过期并退出 1，原件通过。路由和入口清单检查通过。
+- [x] compose/rust 的 `cargo build --locked`、`cargo test --workspace --locked`（46 项）和 SQLite `scripts/verify/run-all.sh` 通过。显式使用 PostgreSQL 18 独立 `_test` 库，双库 corpus、fault、cli-e2e、legacy 各 131、118、89、114 断言均通过。错误凭据修复前 22 条失败，修复后通过。两库真实会话到期及跨域组合头通过。
+- [x] compose 下 Gradle business-contracts、client-operations 的 jvmTest 共 72 项、iosSimulatorArm64Test 共 38 项均通过，两个模块 compileKotlinIosArm64 通过。shared:testAndroidHostTest 按 Session、Auth、FinanceApi、ApiContractsTest、Workspace、LedgerSyncApiTest、Credential 筛选 405 项均通过。qa/web 执行 npm run test:node 通过 44 项。
+- [ ] shared 全量 Android 首轮 1193 项中失败 20、跳过 10。17 项需旧服务响应夹具和运行地址，3 项 LocalCashImportRecoveryTest 重试次数不一致。后续迁移对应业务时对接 Rust 测试源与在线恢复流程，未计通过。shared:compileKotlinIosArm64 和 shared:iosSimulatorArm64Test 的 SQLCipher SwiftPM 依赖要求 Xcode 可用的 iOS 26.2 目标，当前设备仅有 18.3 模拟器运行时，完整 shared 未通过。补装目标或退役 SQLCipher 后重跑。未做原生界面交互。
+
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+- [x] 身份操作同步 README 和功能地图。合同生成遵循既有规格，用户对 CLI 输出的要求保留在业务范围内，无新增通用规则。未部署；回退生成文件时须同时回退合同、调用方和配套服务。
 - [ ] 同步功能地图、词表和操作说明，核对回退、决策沉淀、归档及授权。

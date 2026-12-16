@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { captureBrowserDiagnostics, clickStableComposeTarget, typeIntoComposeInput } from "./compose-fixtures";
 
-test("本地 Compose 注册请求经同源代理到达 Kotlin 后端", async ({ page, baseURL }) => {
+test("Compose 注册、刷新会话、退出和登录通过同源代理访问 Rust 服务", async ({ page, baseURL }) => {
   if (!baseURL) throw new Error("Playwright baseURL is required for the live demo check");
   const diagnostics = captureBrowserDiagnostics(page);
   const email = `compose-kmp-qa-${Date.now()}@example.com`;
@@ -24,6 +24,21 @@ test("本地 Compose 注册请求经同源代理到达 Kotlin 后端", async ({ 
   expect(response.status()).toBe(200);
   await expect(page.locator('[id="workspace.screen"], [id="ledger.screen"]').last()).toBeVisible({ timeout: 10_000 });
 
+  const sessionResponse = page.waitForResponse((result) =>
+    new URL(result.url()).pathname === "/api/v1/auth/session" && result.request().method() === "GET");
+  await page.reload();
+  expect((await sessionResponse).status()).toBe(200);
+  await expect(page.locator('[id="workspace.screen"]').last()).toBeVisible();
+  const logout = page.waitForResponse((result) => new URL(result.url()).pathname === "/api/v1/auth/logout");
+  await clickStableComposeTarget(page, page.locator('[id="workspace.logout"]').last());
+  expect((await logout).status()).toBe(200);
+  await expect(page.locator('[id="auth.email"]').last()).toBeVisible();
+  await typeIntoComposeInput(page, '[id="auth.email"]', email);
+  await typeIntoComposeInput(page, '[id="auth.password"]', password);
+  const login = page.waitForResponse((result) => new URL(result.url()).pathname === "/api/v1/auth/login");
+  await clickStableComposeTarget(page, page.locator('[id="auth.submit"]').last());
+  expect((await login).status()).toBe(200);
+  await expect(page.locator('[id="workspace.screen"]').last()).toBeVisible();
   await diagnostics.settle();
   expect(diagnostics.consoleErrors).toEqual([]);
   expect(diagnostics.failedRequests).toEqual([]);

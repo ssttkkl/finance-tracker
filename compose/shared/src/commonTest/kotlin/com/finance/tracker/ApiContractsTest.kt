@@ -19,7 +19,7 @@ class ApiContractsTest {
     @Test
     fun decodesSnakeCaseSessionAndRoleContracts() {
         val session = json.decodeFromString<SessionDto>("""
-            {"user":{"email":"owner@example.com"},"active_workspace_id":"w-1","workspaces":[{"id":"w-1","name":"账本","role":"editor"}]}
+            {"user":{"id":"user-1","email":"owner@example.com"},"active_workspace_id":"w-1","workspaces":[{"id":"w-1","name":"账本","role":"editor"}]}
         """.trimIndent())
 
         assertEquals("owner@example.com", session.user.email)
@@ -32,7 +32,7 @@ class ApiContractsTest {
     @Test
     fun decodesAuthInvitationAndMemberFixtures() {
         val auth = json.decodeFromString<AuthResponseDto>("""
-            {"access_token":"token-fixture","user":{"email":"owner@example.com"},"active_workspace_id":null,"workspaces":[]}
+            {"token":"token-fixture","user":{"id":"user-1","email":"owner@example.com"},"active_workspace_id":null,"workspaces":[]}
         """.trimIndent())
         val invitation = json.decodeFromString<InvitationPreviewDto>("""
             {"workspace":{"name":"共同账本"},"role":"viewer","valid":true}

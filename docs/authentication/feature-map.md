@@ -1,6 +1,6 @@
 # 认证模块
 
-`ft auth` 使用同一认证服务，并在给定服务地址下保存原登录令牌。终端安装和密码输入见[账本 CLI](../../compose/README.md#账本-cli)。
+`ft-cli auth` 与 Compose 的注册、登录、读取会话和退出共用 [Rust 身份合同](../../compose/rust/crates/ft-contracts/identity.json)。登录响应缺少用户 ID 或工作区列表时，客户端拒绝替换令牌。终端安装和密码输入见[账本 CLI](../../compose/README.md#账本-cli)。
 
 
 [返回产品总览](../feature-map.md) · [跨端覆盖与待办](../feature-map.md#跨端覆盖与待办)

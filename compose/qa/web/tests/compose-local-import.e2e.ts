@@ -155,7 +155,7 @@ test("导入补币种后按原修订撤销账户改动", async ({ page, baseURL 
     data: { email: `account-compensation-${crypto.randomUUID()}@example.invalid`, password: "Synthetic account password" },
   });
   expect(authentication.ok()).toBe(true);
-  const { access_token: token } = await authentication.json();
+  const { token } = await authentication.json();
   const headers = { Authorization: `Bearer ${token}` };
   const createdWorkspace = await page.request.post(`${baseURL}/api/v1/auth/workspaces`, { headers, data: { name: "账户撤销验证" } });
   expect(createdWorkspace.ok()).toBe(true);
@@ -387,7 +387,7 @@ test(scenario === "commit-during-dialog" ? "打开取消弹窗时已入账会自
   const password = `Import-${crypto.randomUUID()}`;
   const authentication = await page.request.post(`${baseURL}/api/v1/auth/register`, { data: { email, password } });
   expect(authentication.status()).toBe(200);
-  const { access_token: setupToken } = await authentication.json();
+  const { token: setupToken } = await authentication.json();
   const setupHeaders = { Authorization: `Bearer ${setupToken}` };
   const createdWorkspace = await page.request.post(`${baseURL}/api/v1/auth/workspaces`, {
     headers: setupHeaders, data: { name: "本地导入验证" },

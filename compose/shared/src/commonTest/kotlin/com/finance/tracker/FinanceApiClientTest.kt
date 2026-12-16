@@ -57,7 +57,7 @@ class FinanceApiClientTest {
         val engine = MockEngine { call ->
             request = call
             respondJson("""
-                {"access_token":"new-token","user":{"email":"owner@example.com"},"active_workspace_id":"w-1","workspaces":[{"id":"w-1","name":"账本","role":"admin"}]}
+                {"token":"new-token","user":{"id":"user-1","email":"owner@example.com"},"active_workspace_id":"w-1","workspaces":[{"id":"w-1","name":"账本","role":"admin"}]}
             """.trimIndent())
         }
         val client = FinanceApiClient({ "https://api.example.com" }, store, engine)
@@ -73,6 +73,24 @@ class FinanceApiClientTest {
     }
 
     @Test
+    fun incompleteLoginDoesNotReplaceThePreviousToken() = runTest {
+        val payloads = listOf(
+            """{"token":"new-token","user":{"email":"owner@example.com"},"workspaces":[]}""",
+            """{"token":"new-token","user":{"id":"u1","email":"owner@example.com"}}""",
+        )
+        for (payload in payloads) {
+            val store = MemoryTokenStore("old-token")
+            val client = FinanceApiClient({ "https://api.example.com" }, store, MockEngine { respondJson(payload) })
+            try {
+                assertFailsWith<ApiFailure> { client.login("owner@example.com", "a-very-long-password") }
+                assertEquals("old-token", store.value)
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    @Test
     fun workspaceAndInvitationRequestsPreserveExistingJsonAndPathContracts() = runTest {
         val paths = mutableListOf<String>()
         val bodies = mutableListOf<String>()
@@ -82,7 +100,7 @@ class FinanceApiClientTest {
             bodies += (call.body as? io.ktor.http.content.TextContent)?.text.orEmpty()
             authorizations += call.headers[HttpHeaders.Authorization]
             when {
-                call.url.encodedPath.endsWith("/select") -> respondJson("""{"user":{"email":"owner@example.com"},"active_workspace_id":"team one","workspaces":[{"id":"team one","name":"Test","role":"admin"}]}""")
+                call.url.encodedPath.endsWith("/select") -> respondJson("""{"user":{"id":"user-1","email":"owner@example.com"},"active_workspace_id":"team one","workspaces":[{"id":"team one","name":"Test","role":"admin"}]}""")
                 call.url.encodedPath.endsWith("/invitations/token%2Fone") -> respondJson("""{"workspace":{"name":"共享账本"},"role":"editor","valid":true}""")
                 else -> error("Unexpected API request")
             }
@@ -177,7 +195,7 @@ class FinanceApiClientTest {
                     headers = headersOf(HttpHeaders.ContentType, "application/json"),
                 )
             } else {
-                respondJson("""{"user":{"email":"owner@example.com"},"active_workspace_id":null,"workspaces":[]}""")
+                respondJson("""{"user":{"id":"user-1","email":"owner@example.com"},"active_workspace_id":null,"workspaces":[]}""")
             }
         }
         val client = FinanceApiClient({ "https://api.example.com" }, MemoryTokenStore("saved-token"), engine)

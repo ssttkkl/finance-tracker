@@ -45,3 +45,14 @@ tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
 tasks.named("check") {
     dependsOn("ktlintCheck", "detektMetadataCommonMain", "detektJvmMain", "detektJvmTest", "detektAndroidHostTest")
 }
+
+val verifyIdentityContracts by tasks.registering(Exec::class) {
+    val rust = rootProject.layout.projectDirectory.dir("rust")
+    inputs.files(rust.file("crates/ft-contracts/identity.json"), rust.file("scripts/gen-identity.py"))
+    workingDir(rust)
+    commandLine("python3", "scripts/gen-identity.py", "--check")
+}
+
+tasks.matching { it.name.startsWith("compile") || it.name == "check" }.configureEach {
+    dependsOn(verifyIdentityContracts)
+}

@@ -57,6 +57,16 @@ def check(name, actual, expected):
 
 
 def main():
+    for action in ("login", "register"):
+        path = "/api/v1/auth/" + action
+        for field in ("email", "password"):
+            for value in (None, 123456789012, True, [], {}):
+                body = {"email":"types@example.invalid","password":"password-123456"}
+                body[field] = value
+                status, payload = call("POST", path, json.dumps(body).encode(), {"content-type":"application/json"})
+                check(action + " 拒绝非字符串 " + field, (status, code(payload)), (400, "invalid_credentials"))
+        status, payload = call("POST", path, b'{}', {"content-type":"application/json"})
+        check(action + " 缺省邮箱按空串验证", (status, code(payload)), (400, "auth_invalid_email"))
     email = "fault-%d@example.com" % os.getpid()
     status, payload = call(
         "POST", "/api/v1/auth/register",

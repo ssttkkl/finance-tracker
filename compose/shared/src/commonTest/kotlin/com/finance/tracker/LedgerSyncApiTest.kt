@@ -28,7 +28,7 @@ class LedgerSyncApiTest {
         }
         val client = api { request ->
             when (request.url.encodedPath) {
-                "/api/v1/auth/session" -> respond("""{"user":{"email":"user@example.test"},"active_workspace_id":null,"workspaces":[]}""",
+                "/api/v1/auth/session" -> respond("""{"user":{"id":"user-1","email":"user@example.test"},"active_workspace_id":null,"workspaces":[]}""",
                     headers = headersOf(COMPATIBLE_READ_PAGES_HEADER, COMPATIBLE_READ_PAGES_VERSION))
                 LEDGER_SNAPSHOT_PAGE_PATH -> {
                     assertEquals(READ_PAGE_BUNDLE_VERSION, request.headers[READ_PAGE_BUNDLE_HEADER])
@@ -54,7 +54,7 @@ class LedgerSyncApiTest {
         var pages = 0
         val client = api { request ->
             if (request.url.encodedPath == "/api/v1/auth/session")
-                respond("""{"user":{"email":"user@example.test"},"active_workspace_id":null,"workspaces":[]}""",
+                respond("""{"user":{"id":"user-1","email":"user@example.test"},"active_workspace_id":null,"workspaces":[]}""",
                     headers = headersOf(COMPATIBLE_READ_PAGES_HEADER, COMPATIBLE_READ_PAGES_VERSION))
             else {
                 assertEquals(LEDGER_SNAPSHOT_PAGE_PATH, request.url.encodedPath)
@@ -77,7 +77,7 @@ class LedgerSyncApiTest {
         var calls = 0
         val client = api { request ->
             if (request.url.encodedPath == "/api/v1/auth/session")
-                respond("""{"user":{"email":"user@example.test"},"active_workspace_id":null,"workspaces":[]}""",
+                respond("""{"user":{"id":"user-1","email":"user@example.test"},"active_workspace_id":null,"workspaces":[]}""",
                     headers = headersOf(COMPATIBLE_READ_PAGES_HEADER, COMPATIBLE_READ_PAGES_VERSION))
             else {
                 assertEquals(CASH_IMPORT_RECEIPT_PAGE_PATH, request.url.encodedPath)

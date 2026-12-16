@@ -13,7 +13,7 @@ test("手工转账写入时退出浏览器，冷启动核实原收据", async ({
     data: { email, password: "Synthetic recovery password" },
   });
   expect(authentication.ok()).toBe(true);
-  const { access_token: token } = await authentication.json();
+  const { token } = await authentication.json();
   const headers = { Authorization: `Bearer ${token}` };
   const created = await request.post(`${baseURL}/api/v1/auth/workspaces`, {
     headers, data: { name: "原转账恢复验证" },
@@ -100,7 +100,7 @@ test("首笔记账内创建账户后保留金额并选中新账户", async ({ pa
     data: { email, password: "Synthetic test password" },
   });
   expect(authentication.status()).toBe(200);
-  const { access_token: token } = await authentication.json();
+  const { token } = await authentication.json();
   const workspaceResponse = await page.request.post(`${baseURL}/api/v1/auth/workspaces`, {
     headers: { Authorization: `Bearer ${token}` }, data: { name: "首笔记账测试" },
   });
@@ -228,7 +228,7 @@ test("投资流水区分空账本与筛选无结果，并能清除条件", async
 
 test("接受邀请时可换账号并继续原链接", async ({ page }) => {
   const fixtures = await installComposeApiFixtures(page, {
-    loginSession: { user: { email: "new-member@example.invalid" }, active_workspace_id: null, workspaces: [] },
+    loginSession: { user: { id: "user-1", email: "new-member@example.invalid" }, active_workspace_id: null, workspaces: [] },
   });
   await page.goto("/w/inviting-workspace/workspace-management?invite=change-account");
   await expect(byId(page, "invitation.current-email")).toHaveText("使用 owner@example.com 加入");
@@ -249,7 +249,7 @@ test("从分类更多操作可以一次移到指定同级分类前", async ({ pa
     data: { email, password: "Synthetic test password" },
   });
   expect(authentication.ok()).toBe(true);
-  const { access_token: token } = await authentication.json();
+  const { token } = await authentication.json();
   const headers = { Authorization: `Bearer ${token}` };
   const workspaceResponse = await page.request.post(`${baseURL}/api/v1/auth/workspaces`, {
     headers, data: { name: "分类顺序测试" },

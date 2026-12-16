@@ -28,7 +28,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
-use ft_contracts::auth::{LoginRequest, RegisterRequest, SessionResponse, SessionState};
+use ft_contracts::auth::{Acknowledgement, Credentials, SessionResponse, SessionState};
 use ft_contracts::ledger::{LedgerVersion, PageQuery};
 use ft_contracts::page::{Page, PageCursor, Section};
 use ft_contracts::workspace::{CreateWorkspaceRequest, WorkspaceSummary};
@@ -69,18 +69,30 @@ async fn principal(state: &AppState, headers: &HeaderMap) -> FtResult<(String, P
     Ok((token, principal))
 }
 
-async fn register(State(state): State<AppState>, Json(body): Json<RegisterRequest>) -> ApiResult<SessionResponse> {
-    Ok(Json(auth::register(&state, body).await?))
+type CredentialInput = Result<Json<Credentials>, axum::extract::rejection::JsonRejection>;
+
+fn credentials(input: CredentialInput) -> FtResult<Credentials> {
+    input.map(|Json(value)| value).map_err(|error| {
+        if error.status() == axum::http::StatusCode::PAYLOAD_TOO_LARGE {
+            FtError::new(413, "payload_too_large")
+        } else {
+            FtError::bad_request("invalid_credentials")
+        }
+    })
 }
 
-async fn login(State(state): State<AppState>, Json(body): Json<LoginRequest>) -> ApiResult<SessionResponse> {
-    Ok(Json(auth::login(&state, body).await?))
+async fn register(State(state): State<AppState>, body: CredentialInput) -> ApiResult<SessionResponse> {
+    Ok(Json(auth::register(&state, credentials(body)?).await?))
 }
 
-async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
+async fn login(State(state): State<AppState>, body: CredentialInput) -> ApiResult<SessionResponse> {
+    Ok(Json(auth::login(&state, credentials(body)?).await?))
+}
+
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Acknowledgement> {
     let token = auth::bearer_token(&headers).ok_or_else(|| FtError::unauthorized("auth_token_missing"))?;
     auth::logout(&state, &token).await?;
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(Acknowledgement { ok: true }))
 }
 
 async fn session(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<SessionState> {
@@ -1226,15 +1238,11 @@ async fn legacy_investment_evidence(
 }
 
 fn router(state: AppState) -> Router {
-    Router::new()
+    ft_contracts::identity_routes!()
         .route("/healthz", get(healthz))
         // QA 与旧反代探测的是 `/health`，保留别名。
         .route("/health", get(healthz))
         .route("/readyz", get(readyz))
-        .route("/api/v1/auth/register", post(register))
-        .route("/api/v1/auth/login", post(login))
-        .route("/api/v1/auth/logout", post(logout))
-        .route("/api/v1/auth/session", get(session))
         .route("/api/v1/auth/workspaces", get(list_workspaces).post(create_workspace))
         .route("/api/v1/auth/workspaces/{workspace_id}/select", post(select_workspace))
         .route("/api/v1/auth/workspaces/{workspace_id}/members", get(list_members_record).post(add_member))

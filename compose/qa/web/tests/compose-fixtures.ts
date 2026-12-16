@@ -1,7 +1,7 @@
 import { expect, type Page, type Locator } from "@playwright/test";
 
 export type ComposeSession = {
-  user: { email: string };
+  user: { id: string; email: string };
   active_workspace_id: string | null;
   workspaces: Array<{ id: string; name: string; role: "admin" | "editor" | "viewer" }>;
 };
@@ -115,13 +115,13 @@ export function captureBrowserDiagnostics(page: Page, options: { expectedErrorSt
 }
 
 export const activeSession: ComposeSession = {
-  user: { email: "owner@example.com" },
+  user: { id: "user-1", email: "owner@example.com" },
   active_workspace_id: "workspace-1",
   workspaces: [{ id: "workspace-1", name: "家庭账本", role: "admin" }],
 };
 
 export const noWorkspaceSession: ComposeSession = {
-  user: { email: "owner@example.com" },
+  user: { id: "user-1", email: "owner@example.com" },
   active_workspace_id: null,
   workspaces: [],
 };
@@ -478,13 +478,13 @@ export async function installComposeApiFixtures(
       if (options.loginError) return json({ error: { code: "invalid_credentials" } }, 401);
       const session = options.loginSession ?? activeSession;
       state.session = session;
-      return json({ access_token: "compose-e2e-token", ...session });
+      return json({ token: "compose-e2e-token", ...session });
     }
     if (pathname === "/api/v1/auth/workspaces" && method === "POST") {
       const workspaceName = String(JSON.parse(body ?? "{}").name ?? "新工作区");
       state.workspaceName = workspaceName;
       state.session = {
-        user: { email: "owner@example.com" },
+        user: { id: "user-1", email: "owner@example.com" },
         active_workspace_id: "workspace-created",
         workspaces: [{ id: "workspace-created", name: workspaceName, role: "admin" }],
       };

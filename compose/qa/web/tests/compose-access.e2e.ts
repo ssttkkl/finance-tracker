@@ -386,7 +386,7 @@ for (const [locale, suggestedName] of [
       const fixture = await installComposeApiFixtures(page, {
         seedToken: false,
         initialSession: null,
-        loginSession: { user: { email: "qa@example.com" }, active_workspace_id: null, workspaces: [] },
+        loginSession: { user: { id: "user-1", email: "qa@example.com" }, active_workspace_id: null, workspaces: [] },
       });
       await page.goto("/");
       const toggle = page.locator('[id="auth.toggle-mode"]').last();
@@ -414,7 +414,7 @@ test("Compose 工作区名称校验写入固定字段的诊断日志", async ({ 
   await installComposeApiFixtures(page, {
     seedToken: false,
     initialSession: null,
-    loginSession: { user: { email: "qa@example.com" }, active_workspace_id: null, workspaces: [] },
+    loginSession: { user: { id: "user-1", email: "qa@example.com" }, active_workspace_id: null, workspaces: [] },
   });
   await page.goto("/");
   await typeIntoComposeInput(page, '[id="auth.email"]', "qa@example.com");
@@ -434,7 +434,7 @@ test("Compose 工作区名称校验写入固定字段的诊断日志", async ({ 
 
 test("viewer 登录遇到不可访问的 URL 工作区后仍可选择有权限的工作区", async ({ page }) => {
   const viewerSession = {
-    user: { email: "viewer@example.com" },
+    user: { id: "user-1", email: "viewer@example.com" },
     active_workspace_id: "workspace-1",
     workspaces: [{ id: "workspace-1", name: "家庭账本", role: "viewer" as const }],
   };

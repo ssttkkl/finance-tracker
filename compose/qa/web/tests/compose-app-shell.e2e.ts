@@ -290,7 +290,7 @@ test("account workspace access errors keep retry available", async ({ page }) =>
   const diagnostics = captureBrowserDiagnostics(page, { expectedErrorStatuses: [403] });
   const api = await installComposeApiFixtures(page, {
     initialSession: {
-      user: { email: "owner@example.com" },
+      user: { id: "user-1", email: "owner@example.com" },
       active_workspace_id: "workspace-1",
       workspaces: [
         { id: "workspace-1", name: "家庭账本", role: "admin" },
@@ -346,7 +346,7 @@ test("account panel switches workspace, opens management, and signs out", async 
   const diagnostics = captureBrowserDiagnostics(page);
   const api = await installComposeApiFixtures(page, {
     initialSession: {
-      user: { email: "owner@example.com" },
+      user: { id: "user-1", email: "owner@example.com" },
       active_workspace_id: "workspace-1",
       workspaces: [
         { id: "workspace-1", name: "家庭账本", role: "admin" },

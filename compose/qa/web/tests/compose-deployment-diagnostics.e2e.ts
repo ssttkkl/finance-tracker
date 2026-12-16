@@ -7,7 +7,7 @@ test("生产 Web 诊断用请求 ID 关联登录响应和本地运行条件", as
   const password = `Deployment-QA-${crypto.randomUUID()}`;
   const registered = await page.request.post(`${baseURL}/api/v1/auth/register`, { data: { email, password } });
   expect(registered.status()).toBe(200);
-  const { access_token: token } = await registered.json();
+  const { token } = await registered.json();
   const created = await page.request.post(`${baseURL}/api/v1/auth/workspaces`, {
     headers: { Authorization: `Bearer ${token}` },
     data: { name: "部署验证账本" },

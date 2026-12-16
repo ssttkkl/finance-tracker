@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use ft_contracts::auth;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -291,32 +292,26 @@ async fn run() -> Result<(), String> {
 
     match cli.command {
         Command::Auth(AuthCommand::Register { email, password }) => {
-            let body = serde_json::json!({ "email": email, "password": password });
-            let value = send(client.post(format!("{base}/api/v1/auth/register")).json(&body), None).await?;
+            let credentials = auth::Credentials { email, password };
+            let session = identity(&client, &base, auth::REGISTER, Some(&credentials), None).await?;
             state.server = Some(base.clone());
-            state.token = value.get("token").and_then(Value::as_str).map(str::to_string);
-            state.active_workspace_id = value
-                .get("active_workspace_id")
-                .and_then(Value::as_str)
-                .map(str::to_string);
+            state.token = Some(session.token.clone());
+            state.active_workspace_id = session.active_workspace_id.clone();
             save_state(&state)?;
-            print_value(&value)?;
+            print_value(&session)?;
         }
         Command::Auth(AuthCommand::Login { email, password }) => {
-            let body = serde_json::json!({ "email": email, "password": password });
-            let value = send(client.post(format!("{base}/api/v1/auth/login")).json(&body), None).await?;
+            let credentials = auth::Credentials { email, password };
+            let session = identity(&client, &base, auth::LOGIN, Some(&credentials), None).await?;
             state.server = Some(base.clone());
-            state.token = value.get("token").and_then(Value::as_str).map(str::to_string);
-            state.active_workspace_id = value
-                .get("active_workspace_id")
-                .and_then(Value::as_str)
-                .map(str::to_string);
+            state.token = Some(session.token.clone());
+            state.active_workspace_id = session.active_workspace_id.clone();
             save_state(&state)?;
-            print_value(&value)?;
+            print_value(&session)?;
         }
         Command::Auth(AuthCommand::Logout) => {
             if let Some(token) = state.token.clone() {
-                let _ = send(client.post(format!("{base}/api/v1/auth/logout")), Some(&token)).await;
+                let _ = identity(&client, &base, auth::LOGOUT, None, Some(&token)).await;
             }
             state.token = None;
             state.active_workspace_id = None;
@@ -325,7 +320,7 @@ async fn run() -> Result<(), String> {
         }
         Command::Auth(AuthCommand::Session) => {
             let token = require_token(&state)?;
-            let value = send(client.get(format!("{base}/api/v1/auth/session")), Some(&token)).await?;
+            let value = identity(&client, &base, auth::SESSION, None, Some(&token)).await?;
             print_value(&value)?;
         }
         Command::Workspace(WorkspaceCommand::List) => {
@@ -610,6 +605,21 @@ fn require_token(state: &State) -> Result<String, String> {
         .token
         .clone()
         .ok_or_else(|| "尚未登录，先执行 ft auth login".to_string())
+}
+
+async fn identity<I: Serialize, O: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    base: &str,
+    operation: auth::Operation<I, O>,
+    input: Option<&I>,
+    token: Option<&str>,
+) -> Result<O, String> {
+    let method = reqwest::Method::from_bytes(operation.method.as_bytes()).map_err(|_| "protocol_error")?;
+    let mut request = client.request(method, format!("{base}{}", operation.path));
+    if let Some(body) = input {
+        request = request.json(body);
+    }
+    serde_json::from_value(send(request, token).await?).map_err(|_| "protocol_error".into())
 }
 
 async fn send(request: reqwest::RequestBuilder, token: Option<&str>) -> Result<Value, String> {
