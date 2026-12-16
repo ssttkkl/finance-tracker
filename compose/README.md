@@ -196,6 +196,8 @@ ft-cli import preview ~/账单/微信.xlsx --account-id 1
 
 新导入的流水随附账单原文，预览不会返回整行原文。表格有同名列时整批停止。单个上传文件与整批解析后原文各自受 `FT_IMPORT_MAX_UPLOAD_BYTES` 限制，默认 64 MiB。单份解析结果最多 25 MiB，包含文件、账户选择和预览在内的整个会话最多 128 MiB。超过任一限制时请减少文件或缩短单份账单的日期范围后重试。原预览保持不变。
 
+内存暂存默认每 30 秒按每页 100 份清理过期内容，分别通过 `FT_IMPORT_STAGING_SWEEP_SECONDS` 和 `FT_IMPORT_STAGING_SWEEP_PAGE_SIZE` 设置，均为正整数。
+
 本地内存暂存的序列化内容总计最多 256 MiB。发布新版本时短暂保留旧版本，两份都占用容量。收到 `import_session_capacity_exceeded` 时可以稍后重试。
 
 按实际返回的引用和账本账户 ID 填写映射。明确选择优先于可靠预选。`--account-id` 仅限一个来源。缺少映射时命令以非零状态退出，标准输出含 `preparation_id`、`missing_sources` 和无法识别来源的 `unresolved_rows`。补齐映射可用同一准备 ID 重试，整批不会提前入账。

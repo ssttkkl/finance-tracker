@@ -69,8 +69,6 @@ fn staged_key(batch_id: &str) -> String {
 }
 
 pub async fn create_batch(state: &AppState, workspace: &str, user_id: &str) -> FtResult<Value> {
-    // 过期条目平时靠读取时惰性剔除；批次创建是低频入口，顺手清一遍，避免废弃批次长期占内存。
-    state.staging.sweep();
     let id = uuid::Uuid::new_v4().to_string();
     let now = LedgerTime::now();
     let expires =

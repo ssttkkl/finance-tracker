@@ -218,12 +218,34 @@ impl Staging {
         self.inner.lock().expect("staging mutex").remove(key);
     }
 
-    pub(super) fn sweep(&self) {
+    fn sweep_page(&self, page: usize) -> usize {
+        let mut entries = self.inner.lock().expect("staging mutex");
         let now = Instant::now();
-        self.inner
-            .lock()
-            .expect("staging mutex")
-            .retain(|_, (entry, _)| entry.expires_at > now);
+        let keys: Vec<_> = entries
+            .iter()
+            .filter(|(_, (entry, _))| entry.expires_at <= now)
+            .take(page)
+            .map(|(key, _)| key.clone())
+            .collect();
+        let removed: Vec<_> = keys.iter().filter_map(|key| entries.remove(key)).collect();
+        drop(entries);
+        removed.len()
+    }
+
+    pub(crate) fn start_cleanup(
+        &self,
+        interval: std::time::Duration,
+        page: usize,
+    ) -> tokio::task::JoinHandle<()> {
+        let store = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(interval).await;
+                while store.sweep_page(page) == page {
+                    tokio::task::yield_now().await;
+                }
+            }
+        })
     }
 
     pub fn rows(&self, key: &str) -> Option<Vec<ft_import::ParsedRow>> {
@@ -261,6 +283,36 @@ mod tests {
             expires_at: Instant::now() + Duration::from_secs(60),
             expires_micros: 123456,
         }
+    }
+
+    #[tokio::test]
+    async fn sweeps_pages_without_new_requests() {
+        let store = Staging::default();
+        for key in ["a", "b", "c", "live"] {
+            store.put_with_limit(key, entry(), MEMORY_LIMIT).unwrap();
+        }
+        for key in ["a", "b", "c"] {
+            store
+                .inner
+                .lock()
+                .unwrap()
+                .get_mut(key)
+                .unwrap()
+                .0
+                .expires_at = Instant::now();
+        }
+        assert_eq!(store.sweep_page(1), 1);
+        assert_eq!(store.inner.lock().unwrap().len(), 3);
+        let cleanup = store.start_cleanup(Duration::from_millis(10), 1);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while store.inner.lock().unwrap().len() > 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(store.get("live").is_ok());
+        cleanup.abort();
     }
 
     #[test]

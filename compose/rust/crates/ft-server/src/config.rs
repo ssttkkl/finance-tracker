@@ -12,6 +12,8 @@ pub struct Config {
     pub page_limit: usize,
     pub page_max_bytes: usize,
     pub staging_ttl_seconds: i64,
+    pub sweep_interval: std::time::Duration,
+    pub sweep_page_size: usize,
     /// 单文件上传字节上限。
     pub max_upload_bytes: u64,
     /// 单文件行数上限。
@@ -74,6 +76,11 @@ impl Config {
         if !(1..=1_800).contains(&staging_ttl_seconds) {
             return Err(FtError::new(500, "import_session_storage_config_invalid"));
         }
+        let invalid = || FtError::new(500, "import_session_storage_config_invalid");
+        let sweep = |name, default| parse_i64(name, default).ok().filter(|n| *n > 0).ok_or_else(invalid);
+        let sweep_interval = std::time::Duration::from_secs(sweep("FT_IMPORT_STAGING_SWEEP_SECONDS", 30)? as u64);
+        std::time::Instant::now().checked_add(sweep_interval).ok_or_else(invalid)?;
+        let sweep_page_size = usize::try_from(sweep("FT_IMPORT_STAGING_SWEEP_PAGE_SIZE", 100)?).map_err(|_| invalid())?;
         let max_upload_bytes = parse_i64("FT_IMPORT_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES as i64)?;
         if !(1_024..=256 * 1024 * 1024).contains(&max_upload_bytes) {
             return Err(FtError::new(500, "import_upload_limit_invalid"));
@@ -89,6 +96,8 @@ impl Config {
             page_limit: page_limit as usize,
             page_max_bytes: page_max_bytes as usize,
             staging_ttl_seconds,
+            sweep_interval,
+            sweep_page_size,
             max_upload_bytes: max_upload_bytes as u64,
             max_rows: max_rows as usize,
             web_origins: std::env::var("FT_WEB_ORIGIN")

@@ -1404,6 +1404,7 @@ async fn run() -> FtResult<()> {
     let db = Db::connect(&config.database_url).await?;
     ft_store::migrate::migrate(&db).await?;
     let state = AppState { db, config: Arc::new(config.clone()), staging: import::Staging::default() };
+    let _cleanup = state.staging.start_cleanup(config.sweep_interval, config.sweep_page_size);
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
