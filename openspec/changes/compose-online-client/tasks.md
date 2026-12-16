@@ -19,6 +19,7 @@
 - [ ] 验证 38 位边界、极端指数、跨月、草稿、转账、全范围汇总，再验证筛选、游标、读事务和工作区隔离。
 
 ## 4. 构建
+- [x] 收支分页内核按排序时间和投影标识定位，序号请求用同一范围的定位标识复用完整汇总。
 - [x] Rust 收支查询的筛选金额与月度汇总内核。尚未接入读事务和页面。
 - [x] 身份合同生成。共享注册、登录、读取会话和退出的请求与响应，验证旧 access_token 字段与 Rust 不匹配、生成后未同步、认证失败及会话清理。
 - [ ] 先验证发送失败、业务错误和结果未知，再接入共享请求层。
@@ -27,12 +28,14 @@
 - [ ] 迁移投资及其余计算。核实三端调用清零后删除端侧引擎及旧写集入口。
 
 ## 5. 审查
+- [x] 分页独立 5a 和 5b 契约复审通过。仅用版本号时，相同版本的另一工作区会沿用旧月份。已改为绑定工作区、筛选、时区、账本和规则版本的标识。HTTP 和三端切换时仍要覆盖过期重载。
 - [x] 收支金额和月度汇总独立 5a 复审通过。币种尾部 U+001C 导致同一币种拆分，复现后统一处理金额和币种的空白字符。独立 5b 未发现阻断，已补有日期草稿及缺金额回归。范围限领域计算和浏览 delta，未改变存储、CLI、HTTP 或三端界面。
 - [x] 身份接口独立 5a 与 5b 复审无剩余阻断。凭据类型错误返回安全的 400 invalid_credentials，缺省字段按空字符串验证。服务端路由、Rust 类型及客户端操作从同一源生成。Kotlin 要求响应包含用户 ID 与工作区列表。Web、Android、iOS 共用调用，无页面或视觉变更。
 - [x] 立项范围独立复核无阻断。身份接口已接入生成与构建检查，其他接口待切换。
 - [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
 
 ## 6. 测试与 QA
+- [x] 2026-12-17 02:51 CST，基线与验证 HEAD 为 `23e4b7a48`。新增跨工作区定位测试先失败，修复后含规则失效、时区、筛选和时间相同的翻页用例通过。Rust `cargo test --workspace --locked` 54 项、`cargo build --workspace --locked`、`cargo clippy --locked -p ft-core --all-targets -- -D warnings -A clippy::needless-question-mark`、OpenSpec 严格校验和差异检查通过。领域分页未接入数据库和界面，本步无对应双库及客户端变化。
 - [x] 2026-12-17 02:49 CST，基线与验证 HEAD 为 `1b0601f11`。Money 解析 38 位边界先返回 cash_amount_out_of_range。Rust 的 `cargo test --locked --test cash_query` 4 项覆盖指数、完整边界、跨月、币种合并、超长合计、草稿和缺失金额。
 - [x] `cargo test --workspace --locked` 50 项、`cargo build --workspace --locked`、`openspec validate compose-online-client --strict` 及差异检查通过。ft-core 严格 Clippy 仅报告原 time.rs 第 130、134 行 needless_question_mark，命令行单独排除该检查后通过。未改数据库或客户端，本步不执行双库和页面验证，接入时补跑。
 

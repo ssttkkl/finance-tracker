@@ -141,3 +141,6 @@ impl Monthly {
         }
     }
 }
+
+mod page;
+pub use page::{Entry, PageRequest, Scope, Selection};
