@@ -32,6 +32,37 @@ class FinanceApiClientTest {
         "monthly_summaries":[],"pending_item_count":0,"month_positions":[],"start_index":0,
         "items_before":0,"items_after":0,"total_count":0,"snapshot":"first"}"""
 
+    @Test fun onlineSourcesPreserveOriginalValuesAndRejectMixedVersions() = runTest {
+        val projection = """{"projection_id":"cash-entry:test","occurred_at":"2023-06-30T16:00:00+00:00","account":{"id":1,"name":"零钱","type":"cash","active":true,"currencies":null},"counterparty":"","category":null,"note":"门店","amount":"-28","currency":"CNY","economic_type":"expense","business_label":null,"composition":[],"member_count":1,"accepted_relation_summary":[],"source_type":null,"source_types":[],"record_id":"","visible":true,"hidden_reason":null,"transfer":null,"state":"posted","statistics_eligible":true,"attention_count":0,"confirmation_status":"confirmed","projection_version":9,"entry_id":"bf1c6c25-5784-49ba-84fd-6ada751d0ed3","transaction_id":"1","record_type":"consumption","record_subtype":"not_applicable","attention_codes":[]}"""
+        val original = """{"note":"原始","counterparty":"","counterparty_account":"","occurred_at":null,
+            "source_payload":{"order":"A"},"amount":"-28","currency":"CNY"}"""
+        var fields = original
+        var version = 9
+        val api = FinanceApiClient({ "https://test.invalid" }, MemoryTokenStore("token"), MockEngine { request ->
+            assertEquals("/api/v1/cash-ledger/sources", request.url.encodedPath)
+            assertEquals(listOf("w"), request.headers.getAll("X-FT-Workspace-ID"))
+            respondJson("""{"projection_version":$version,"projection":$projection,"members":[{"id":"1","row_revision":1,
+                "fields":$fields,
+                "account_name":"零钱","components":[],"relations":[]}]}""")
+        })
+        try {
+            val maintenance = KtorCashMaintenanceRepository(api.boundTo(ApiCredentialSnapshot("token", "https://test.invalid"), "w"))
+            val source = maintenance.sources("cash-entry:test")
+            assertEquals("门店", source.projection.note)
+            assertEquals("原始", source.members.single().note)
+            assertTrue(source.members.single().sourcePayload != null)
+            for (invalid in listOf(original.replace("source_payload","missing"), original.replace("{\"order\":\"A\"}", "[]"),
+                original.replace("\"-28\"", "28"), original.replace("\"原始\"", "false"))) {
+                fields = invalid
+                assertEquals("protocol_error", assertFailsWith<DomainFailure> { maintenance.sources("cash-entry:test") }.code)
+            }
+            fields = original.replace("{\"order\":\"A\"}", "null")
+            assertNull(maintenance.sources("cash-entry:test").members.single().sourcePayload)
+            version++
+            assertEquals("protocol_error", assertFailsWith<DomainFailure> { maintenance.sources("cash-entry:test") }.code)
+        } finally { api.close() }
+    }
+
     @Test fun onlineGroupPreservesMemberIdsRevisionsAndStatus() = runTest {
         val api = FinanceApiClient({ "https://test.invalid" }, MemoryTokenStore("token"), MockEngine { request ->
             assertEquals("/api/v1/cash-ledger/members", request.url.encodedPath)

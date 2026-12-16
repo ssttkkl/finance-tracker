@@ -27,6 +27,9 @@ fn rust_type(ty: &str) -> String {
         return format!("Vec<{}>", rust_type(item));
     }
     match ty {
+        "JsonObject" => {
+            "std::collections::BTreeMap<String,Box<serde_json::value::RawValue>>".into()
+        }
         "IdSet" => "std::collections::BTreeSet<String>".into(),
         "FilterMap" => "std::collections::BTreeMap<String,Option<String>>".into(),
         _ => ty.into(),

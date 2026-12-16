@@ -78,17 +78,19 @@ fn preferred(key: &[String]) -> (bool, bool, &[String]) {
 
 // 两种数据库使用相同列和行类型，每次读取都绑定事务内已授权的工作区。
 macro_rules! rows {
-    ($tx:expr,$workspace:expr,$ty:ty,$sql:literal) => {{
+    ($tx:expr,$workspace:expr,$ty:ty,$sql:literal $(,$param:expr)*) => {{
         let rows: Vec<$ty> = match &mut *$tx {
             WorkspaceTx::Sqlite(db) => {
                 sqlx::query_as($sql)
                     .bind($workspace)
+                    $(.bind($param))*
                     .fetch_all(&mut **db)
                     .await
             }
             WorkspaceTx::Postgres(db) => {
                 sqlx::query_as($sql)
                     .bind($workspace)
+                    $(.bind($param))*
                     .fetch_all(&mut **db)
                     .await
             }
@@ -97,6 +99,8 @@ macro_rules! rows {
         rows
     }};
 }
+
+pub(super) use rows;
 
 impl Snapshot {
     pub async fn load(tx: &mut WorkspaceTx, w: &str) -> FtResult<Self> {

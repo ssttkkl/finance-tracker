@@ -23,7 +23,7 @@ pub(super) struct View<'a> {
     id: String,
     entry: &'a Entry,
     root: &'a Record,
-    projection: Projection,
+    pub(super) projection: Projection,
     data: &'a Snapshot,
 }
 
@@ -98,12 +98,14 @@ impl Snapshot {
         }
         Ok(result)
     }
-    pub fn current_members(&self, id: &str, version: i64) -> FtResult<CashCurrentMembers> {
-        let view = self
-            .views()?
+    pub(super) fn view(&self, id: &str) -> FtResult<View<'_>> {
+        self.views()?
             .into_iter()
             .find(|view| view.id == id)
-            .ok_or_else(|| ft_core::FtError::not_found("projection_not_found"))?;
+            .ok_or_else(|| ft_core::FtError::not_found("projection_not_found"))
+    }
+    pub fn current_members(&self, id: &str, version: i64) -> FtResult<CashCurrentMembers> {
+        let view = self.view(id)?;
         let members = view
             .projection
             .members

@@ -1,5 +1,6 @@
 package com.finance.tracker.client
 
+import com.finance.tracker.business.contracts.OnlineCashSourcesDto
 import com.finance.tracker.business.contracts.CashCatalogDto
 import com.finance.tracker.business.contracts.CashCurrentMembersDto
 import kotlinx.serialization.KSerializer
@@ -9,6 +10,8 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.descriptors.StructureKind
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -84,4 +87,27 @@ internal fun readOnlineCashMembers(response: ClientHttpResponse): CashCurrentMem
         ) throw ClientOperationFailure("protocol_error")
     }
     return group
+}
+
+internal fun readOnlineCashSources(id: String, response: ClientHttpResponse): OnlineCashSourcesDto {
+    val result = readClientResponse(OnlineSerializer(OnlineCashSourcesDto.serializer()), response)
+    val projection = result.projection
+    val seen = mutableSetOf<String>()
+    if (projection.projectionId != id || result.projectionVersion < 0 ||
+        projection.projectionVersion != result.projectionVersion || result.members.size != projection.memberCount ||
+        result.members.any { member ->
+            val numeric = member.id.toLongOrNull()
+            numeric == null || numeric <= 0 || numeric.toString() != member.id || !seen.add(member.id) ||
+                member.rowRevision < 1 || !validSourceFields(member.fields)
+        } || projection.transactionId !in seen
+    ) throw ClientOperationFailure("protocol_error")
+    return result
+}
+
+private fun validSourceFields(fields: JsonObject): Boolean {
+    fun text(key: String) = (fields[key] as? JsonPrimitive)?.isString == true
+    val payload = fields["source_payload"]
+    return (payload is JsonObject || payload === JsonNull) &&
+        text("note") && text("counterparty") && text("counterparty_account") &&
+        listOf("occurred_at", "amount", "currency").all { fields[it] === JsonNull || text(it) }
 }

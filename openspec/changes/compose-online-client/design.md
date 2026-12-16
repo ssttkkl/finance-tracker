@@ -88,3 +88,7 @@ Hallmark 预检复用 .hallmark/preflight.json、FinanceTokens.kt 和 GeneratedT
 ### 收支详情的成员
 
 使用生成的 `POST /api/v1/cash-ledger/members` 传递当前收支的 `projection_id`，按收支列表相同的工作区授权和数据库读取版本返回 `projection_version` 与有序成员。每个成员包含字符串流水 ID、行版本和确认状态。草稿、存在问题或待处理关联端点为 pending，其余为 confirmed。不可见且无待处理项、已删除及其他工作区条目都视为找不到。先完成只读成员合同和双库用例，再与单笔记录、来源证据一同接入详情页，避免将本地详情与远程成员拼在一起。
+
+### 收支来源
+
+`POST /api/v1/cash-ledger/sources` 复用成员查询的输入、权限与可见范围。在同一次只读事务中查出当前收支、各成员的原流水字段、组成项和关联，按成员顺序返回。仅选取当前条目的来源载荷，保留原流水与手工修改后条目各自的备注。客户端直接展示，避免逐条补查造成版本混用。

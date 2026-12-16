@@ -3,6 +3,8 @@ package com.finance.tracker.data
 import com.finance.tracker.domain.*
 import com.finance.tracker.core.LocalCashSourceRecords
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 class KtorCashMaintenanceRepository(private val api: FinanceApiClient,
     private val captureRefresh: suspend () -> (suspend (String?) -> Unit) = { {} }) : CashMaintenanceRepository {
@@ -19,8 +21,20 @@ class KtorCashMaintenanceRepository(private val api: FinanceApiClient,
             CashCurrentMember(it.transactionId, it.rowRevision, it.confirmationStatus)
         })
     }
-    override suspend fun sources(projectionId: String): CashSourceEvidence =
-        throw UnsupportedOperationException("cash source evidence is read from the local snapshot")
+    override suspend fun sources(projectionId: String): CashSourceEvidence = guarded { api, _ ->
+        val result = api.onlineCashSources(projectionId)
+        CashSourceEvidence(result.projectionVersion, result.projection.toDomain(), result.members.map { member ->
+            val fields = member.fields
+            fun text(key: String) = (fields[key] as? JsonPrimitive)?.contentOrNull
+            CashSourceMember(member.id, text("occurred_at"), text("amount"), text("currency"),
+                text("counterparty") ?: throw ApiFailure("protocol_error", 200),
+                text("note") ?: throw ApiFailure("protocol_error", 200),
+                text("counterparty_account"), member.accountName, member.components.map {
+                    CashSourceComponent(it.id, it.amount, it.currency, it.accountName, it.label)
+                }, fields["source_payload"]?.toStructuredValue() as? StructuredObject, fields.toStructuredObject(),
+                member.relations.map { CashSavedRelation(it.relationId, it.kind, it.state, it.active, it.rowRevision, it.decisionGroupId) })
+        })
+    }
     override suspend fun record(transactionId: String) = guarded { api, refresh -> api.readCurrentCashRecord(transactionId).toDomain() }
     override suspend fun saveDraft(transactionId: String, revision: Long, patch: StructuredObject, key: String): CashDraftSaveResult {
         val frozen = patch.toJsonObject()

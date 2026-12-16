@@ -37,13 +37,6 @@ data class CashRecordIssueDto(
     val candidates: List<CashIdentityCandidateDto> = emptyList(),
 )
 @Serializable
-data class CashRecordRelationViewDto(
-    @SerialName("relation_id") val relationId: String,
-    val kind: String, val state: String, val active: Boolean,
-    @SerialName("row_revision") val rowRevision: Long,
-    @SerialName("decision_group_id") val decisionGroupId: String? = null,
-)
-@Serializable
 data class CashCurrentProjectionRefDto(
     @SerialName("transaction_id") val transactionId: String,
     @SerialName("projection_id") val projectionId: String,

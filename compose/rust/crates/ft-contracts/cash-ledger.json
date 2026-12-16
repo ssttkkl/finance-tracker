@@ -176,6 +176,34 @@
     "CashCurrentMembers": {
       "projection_version": "i64",
       "members": "CashCurrentMember[]"
+    },
+    "CashRecordRelationView": {
+      "relation_id": "String",
+      "kind": "String",
+      "state": "String",
+      "active": "bool",
+      "row_revision": "i64",
+      "decision_group_id": "String?"
+    },
+    "OnlineSourcePart": {
+      "id": "String",
+      "amount": "String?",
+      "currency": "String?",
+      "account_name": "String",
+      "label": "String"
+    },
+    "OnlineSourceMember": {
+      "id": "String",
+      "row_revision": "i64",
+      "fields": "JsonObject",
+      "account_name": "String",
+      "components": "OnlineSourcePart[]",
+      "relations": "CashRecordRelationView[]"
+    },
+    "OnlineCashSources": {
+      "projection_version": "i64",
+      "projection": "CashProjection",
+      "members": "OnlineSourceMember[]"
     }
   },
   "kotlin_defaults": {
@@ -273,6 +301,9 @@
     "LedgerOptions": {
       "record_types": "emptyList()",
       "relation_types": "emptyList()"
+    },
+    "CashRecordRelationView": {
+      "decision_group_id": "null"
     }
   },
   "inputs": [
@@ -304,6 +335,12 @@
       "/api/v1/cash-ledger/members",
       "CashMembersRequest",
       "CashCurrentMembers"
+    ],
+    "cash_sources": [
+      "POST",
+      "/api/v1/cash-ledger/sources",
+      "CashMembersRequest",
+      "OnlineCashSources"
     ]
   }
 }

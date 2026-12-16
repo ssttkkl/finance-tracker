@@ -1435,6 +1435,12 @@
   },
   {
    "kind": "http",
+   "method": "POST",
+   "path": "/api/v1/cash-ledger/sources",
+   "handler": "cash_sources"
+  },
+  {
+   "kind": "http",
    "method": "GET",
    "path": "/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan",
    "handler": "legacy_edit_context_plan"
@@ -4296,6 +4302,11 @@
     "handler": "cash_page"
    },
    {
+    "method": "POST",
+    "path": "/api/v1/cash-ledger/sources",
+    "handler": "cash_sources"
+   },
+   {
     "method": "GET",
     "path": "/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan",
     "handler": "legacy_edit_context_plan"
@@ -4705,6 +4716,10 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-ledger/page"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-ledger/sources"
    },
    {
     "method": "POST",

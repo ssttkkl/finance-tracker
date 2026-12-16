@@ -41,18 +41,29 @@ def cli(*args):
     return json.loads(result.stdout)
 
 
-def members(projection, status=200, scope=True):
+def members(projection, status=200, scope=True, path="members"):
     conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     if scope:
         headers["x-ft-workspace-id"] = workspace
-    conn.request("POST", "/api/v1/cash-ledger/members", json.dumps({"projection_id": projection}), headers)
+    conn.request("POST", "/api/v1/cash-ledger/" + path, json.dumps({"projection_id": projection}), headers)
     response = conn.getresponse()
     body = response.read()
     conn.close()
     assert response.status == status, (response.status, body[:150])
-    assert b'source_payload' not in body
+    if path == "sources" and status == 200 and b'9876543210' in body:
+        assert b'0.123456789012345678901' in body
+        if os.environ.get("FT_PAGE_FIXTURES"):
+            dest = Path(os.environ["FT_PAGE_FIXTURES"]) / ("pg" if pg else "sqlite")
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / "sources.json").write_bytes(body)
+    if path != 'sources' or status != 200:
+        assert b'source_payload' not in body
     return json.loads(body)
+
+
+def sources(projection, status=200, scope=True):
+    return members(projection, status, scope, "sources")
 
 
 def catalog(status=200, scoped=True):
@@ -166,6 +177,20 @@ with tempfile.TemporaryDirectory() as temp:
     members("cash-entry:unknown", 404)
     assert members(entry["projection_id"]) == {"projection_version": seq, "members": [
         {"transaction_id": entry["transaction_id"], "row_revision": 1, "confirmation_status": "confirmed"}]}
+    sources(entry["projection_id"], 403, False)
+    sources("cash-entry:unknown", 404)
+    sql("""UPDATE cash_transactions SET source_payload=CASE WHEN amount LIKE '-%' THEN '{"商品":"咖啡","订单":98765432101234567890123456789,"汇率":0.123456789012345678901}' ELSE '{"商品":"其他条目"}' END""" +
+        ("::jsonb" if pg else ""))
+    source = sources(entry["projection_id"])
+    assert "其他条目" not in str(source)
+    payload = source["members"][0]["fields"]["source_payload"]
+    assert payload["商品"] == "咖啡" and payload["订单"] == 98765432101234567890123456789
+    assert source["projection"] == entry and source["projection_version"] == seq
+    row, = source["members"]
+    assert row["id"] == entry["transaction_id"] and row["row_revision"] == 1
+    assert row["fields"]["note"] == "门店" and row["fields"]["amount"] == "-28"
+    assert row["fields"]["components"][0]["account_id"] == account and row["relations"] == []
+    assert row["components"][0]["account_name"] == "零钱"
     assert first["total_count"] == 2 and first["items_after"] == 1
     assert first["projection_version"] == seq == first["items"][0]["projection_version"]
     assert first["items"][0]["note"] == "门店"
@@ -287,6 +312,13 @@ with tempfile.TemporaryDirectory() as temp:
     assert [r["transaction_id"] for r in group["members"]] == [
         root, next(row["transaction_id"] for row in pending["items"] if row["transaction_id"] != root)]
     assert all(r["confirmation_status"] == "confirmed" for r in group["members"])
+    evidence = sources(refund["projection_id"])
+    assert evidence["projection"] == refund
+    assert [m["id"] for m in evidence["members"]] == [m["transaction_id"] for m in group["members"]]
+    for m in evidence["members"]:
+        assert m["fields"]["note"] != "手工备注"
+        assert "source_payload" in m["fields"]
+        assert any(r["state"] == "confirmed" for r in m["relations"])
     assert refund["note"] == "手工备注"
     assert refund["member_count"] == 2 and refund["amount"] == "0"
     assert sql("SELECT count(*) FROM cash_entries") == "3"
@@ -405,6 +437,8 @@ with tempfile.TemporaryDirectory() as temp:
     assert [a["id"] for a in extra] == sorted(a["id"] for a in extra)
 
     sql("UPDATE cash_transactions SET amount='0' WHERE record_id='perf-3'")
+    sources("cash-entry:perf-2", 404)
+    sources("cash-entry:perf-3", 404)
     members("cash-entry:perf-2", 404)
     members("cash-entry:perf-3", 404)
     durations = []
@@ -413,6 +447,13 @@ with tempfile.TemporaryDirectory() as temp:
         assert len(members("cash-entry:perf-1")["members"]) == 1
         durations.append(time.monotonic() - start)
     print("pg" if pg else "sqlite", "cash members OK, max ms", round(max(durations)*1000, 2))
+    durations = []
+    for _ in range(10):
+        start = time.monotonic()
+        assert len(sources("cash-entry:perf-1")["members"]) == 1
+        durations.append(time.monotonic() - start)
+    print("pg" if pg else "sqlite", "cash sources OK, max ms", round(max(durations)*1000, 2))
     cli("workspace", "create", "--name", "independent")
     workspace = sql("SELECT id FROM workspaces WHERE name='independent'")
     members("cash-entry:perf-1", 404)
+    sources("cash-entry:perf-1", 404)

@@ -72,6 +72,7 @@ def cash_type(kind):
     if kind in CASH["models"]:
         return kind + "Dto"
     return {"i64": "Long", "i32": "Int", "String": "String", "bool": "Boolean",
+            "JsonObject": "kotlinx.serialization.json.JsonObject",
             "FilterMap": "Map<String, String?>", "IdSet": "Set<String>"}[kind]
 
 
@@ -126,6 +127,8 @@ def calls(schema=SCHEMA):
         read = "readOnlineCashPage(body, response)" if name == "cash_page" else f"readClientResponse({result}.serializer(), response){extra}"
         if name == "cash_catalog":
             read = "readOnlineCashCatalog(response)"
+        elif name == "cash_sources":
+            read = "readOnlineCashSources(body.projectionId, response)"
         elif name == "cash_members":
             read = "readOnlineCashMembers(response)"
         lines.extend([f"        return {read}", "    }", ""])

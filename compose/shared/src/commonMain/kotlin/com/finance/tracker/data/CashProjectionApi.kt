@@ -11,6 +11,9 @@ import kotlinx.coroutines.CancellationException
 internal suspend fun FinanceApiClient.onlineCashPage(request: CashPageRequestDto): CashPageDto =
     onlineRead { token, workspace -> cashPage(token, workspace, request) }
 
+internal suspend fun FinanceApiClient.onlineCashSources(id: String) =
+    onlineRead { token, workspace -> cashSources(token, workspace, CashMembersRequestDto(id)) }
+
 internal suspend fun FinanceApiClient.onlineCashMembers(id: String): CashCurrentMembersDto =
     onlineRead { token, workspace -> cashMembers(token, workspace, CashMembersRequestDto(id)) }
 

@@ -6,7 +6,7 @@ mod finance;
 mod auth;
 mod cash;
 mod cash_page;
-use cash_page::{cash_catalog, cash_members, cash_page};
+use cash_page::{cash_catalog, cash_members, cash_page, cash_sources};
 mod catalog;
 mod config;
 mod import;
