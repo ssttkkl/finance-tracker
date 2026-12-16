@@ -5,6 +5,32 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class CreateOnlinePlanDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("expected_session_revision") val expectedSessionRevision: Long,
+    @SerialName("previous_plan_id") val previousPlanId: String?,
+    @SerialName("account_selections") val accountSelections: List<OnlineAccountSelectionDto>,
+)
+
+@Serializable
+data class OnlineAccountSelectionDto(
+    @SerialName("source_account_ref") val sourceAccountRef: String,
+    @SerialName("account_id") val accountId: String?,
+    @SerialName("expected_account_revision") val expectedAccountRevision: Long?,
+)
+
+@Serializable
+data class OnlinePlanRefDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("session_revision") val sessionRevision: Long,
+    @SerialName("plan_id") val planId: String,
+    @SerialName("expires_at") val expiresAt: String,
+    @SerialName("posted_count") val postedCount: Int,
+    @SerialName("draft_count") val draftCount: Int,
+    @SerialName("processing_count") val processingCount: Int,
+)
+
+@Serializable
 data class ClosedImportDto(
     @SerialName("session_id") val sessionId: String,
     @SerialName("session_revision") val sessionRevision: Long,
@@ -53,6 +79,7 @@ data class OnlineImportSourceDto(
     @SerialName("suggested_account_id") val suggestedAccountId: String?,
     @SerialName("expected_account_revision") val expectedAccountRevision: Long?,
     val basis: String,
+    @SerialName("selection_recorded") val selectionRecorded: Boolean,
     @SerialName("selected_account_id") val selectedAccountId: String?,
 )
 

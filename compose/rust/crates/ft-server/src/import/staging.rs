@@ -119,6 +119,7 @@ impl Serialize for Entry {
             groups,
             Lines(&self.data.scan.lines),
             &self.data.selections,
+            self.online,
             &self.accounts,
             &*self.plan,
         )
@@ -280,6 +281,7 @@ mod tests {
             }),
             plan: Arc::new(Plan::default()),
             accounts: vec![],
+            online: false,
             expires_at: Instant::now() + Duration::from_secs(60),
             expires_micros: 123456,
         }

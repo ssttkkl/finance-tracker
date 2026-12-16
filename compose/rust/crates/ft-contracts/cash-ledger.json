@@ -1,5 +1,25 @@
 {
   "models": {
+    "CreateOnlinePlan": {
+      "session_id": "String",
+      "expected_session_revision": "i64",
+      "previous_plan_id": "String?",
+      "account_selections": "OnlineAccountSelection[]"
+    },
+    "OnlineAccountSelection": {
+      "source_account_ref": "String",
+      "account_id": "String?",
+      "expected_account_revision": "i64?"
+    },
+    "OnlinePlanRef": {
+      "session_id": "String",
+      "session_revision": "i64",
+      "plan_id": "String",
+      "expires_at": "String",
+      "posted_count": "i32",
+      "draft_count": "i32",
+      "processing_count": "i32"
+    },
     "ClosedImport": {
       "session_id": "String",
       "session_revision": "i64",
@@ -38,6 +58,7 @@
       "suggested_account_id": "String?",
       "expected_account_revision": "i64?",
       "basis": "String",
+      "selection_recorded": "bool",
       "selected_account_id": "String?"
     },
     "CreateCashAccount": {
@@ -513,6 +534,8 @@
     }
   },
   "inputs": [
+    "CreateOnlinePlan",
+    "OnlineAccountSelection",
     "RemoveImportFile",
     "ImportContextRequest",
     "CreateCashAccount",
@@ -529,6 +552,12 @@
     "CashRecordRequest"
   ],
   "operations": {
+    "create_online_plan": [
+      "POST",
+      "/api/v1/cash-import/plans",
+      "CreateOnlinePlan",
+      "OnlinePlanRef"
+    ],
     "cancel_import": [
       "POST",
       "/api/v1/cash-import/cancel",

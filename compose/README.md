@@ -186,7 +186,7 @@ ft-cli cash record --account-id 1 --amount -12.30 --currency CNY \
 ft-cli import preview ~/账单/微信.xlsx --account-id 1
 ```
 
-单来源可直接指定账户。多文件或多来源导入与 Compose 的三个步骤对应。
+单来源可直接指定账户。多文件或多来源导入与 Compose 的三个步骤对应。CLI 要求全部来源都已选择账户。面向 Compose 的在线预览可保留缺少账户的草稿，不能用 CLI 确认。正式页面仍使用原导入流程。
 
 | 页面动作 | 命令 | 结果 |
 |---|---|---|

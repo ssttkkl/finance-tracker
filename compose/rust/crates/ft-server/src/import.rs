@@ -19,11 +19,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod context;
 mod staging;
+pub(crate) mod online;
 pub(crate) mod files;
 
 struct Prepared {
     files: Vec<Arc<files::File>>,
-    selections: HashMap<String,i64>,
+    selections: HashMap<String, Option<i64>>,
     scan: Scan,
 }
 
@@ -31,7 +32,8 @@ struct Prepared {
 struct Entry {
     data: Arc<Prepared>,
     plan: Arc<Plan>,
-    accounts: Vec<i64>,
+    accounts: Vec<Option<i64>>,
+    online: bool,
     expires_at: Instant,
     expires_micros: i64,
 }
@@ -49,13 +51,13 @@ impl Entry {
 
     fn single(&self) -> Option<i64> {
         match self.accounts.as_slice() {
-            [id] => Some(*id),
+            [id] => *id,
             _ => None,
         }
     }
 
     fn check_preview(&self) -> FtResult<()> {
-        if self.accounts.is_empty() || self.accounts.len() != self.data.scan.groups.len() {
+        if self.online || self.accounts.is_empty() || self.accounts.len() != self.data.scan.groups.len() {
             return Err(FtError::conflict("plan_changed"));
         }
         Ok(())
@@ -257,7 +259,9 @@ fn staged<'a>(state: &AppState, batch: &'a Value) -> FtResult<(&'a str, Entry)> 
     let key = batch["staged_key"]
         .as_str()
         .ok_or_else(|| FtError::conflict("import_batch_not_uploaded"))?;
-    Ok((key, state.staging.get(key)?))
+    let entry = state.staging.get(key)?;
+    if entry.online { return Err(FtError::conflict("plan_changed")); }
+    Ok((key, entry))
 }
 
 async fn sources(state: &AppState, workspace: &str, entry: &Entry) -> FtResult<Vec<ImportSource>> {
@@ -323,7 +327,7 @@ async fn resolve(
     {
         match choices
             .remove(&source.r#ref)
-            .or_else(|| entry.accounts.get(index).copied())
+            .or_else(|| entry.accounts.get(index).copied().flatten())
             .or(source.suggested_account_id)
         {
             Some(id) => accounts.push(id),
@@ -359,7 +363,7 @@ async fn resolve(
 #[derive(serde::Serialize)]
 struct Component {
     group: usize,
-    account: i64,
+    account: Option<i64>,
     #[serde(serialize_with = "staging::amount")]
     amount: Option<Money>,
 }
@@ -380,7 +384,7 @@ impl Allocation {
         }
         for ((account, amount, currency), part) in parts.into_iter().zip(&self.parts) {
             let value = amount.as_deref().map(Money::from_stored_text).transpose()?;
-            if account != Some(part.account)
+            if account != part.account
                 || currency.as_deref() != Some("CNY")
                 || value.map(|m| m.decimal()) != part.amount.map(|m| m.decimal())
             {
@@ -392,7 +396,7 @@ impl Allocation {
 
     fn account(&self) -> Option<i64> {
         match self.parts.as_slice() {
-            [one] => Some(one.account),
+            [one] => one.account,
             _ => None,
         }
     }
@@ -404,7 +408,7 @@ impl Allocation {
         }
     }
     fn granularity(&self) -> &'static str {
-        if self.parts.len() == 1 {
+        if self.parts.len() <= 1 {
             "atomic"
         } else {
             "aggregate"
@@ -422,13 +426,14 @@ fn allocation(entry: &Entry, line: &Line) -> FtResult<Allocation> {
                 account: entry.accounts[group],
                 amount: Some(parent),
             }],
-            draft: false,
+            draft: entry.accounts[group].is_none(),
         });
     }
     let mut total = Money::zero().decimal();
-    let mut draft = false;
+    let mut draft = line.parts.is_empty();
     let mut parts = Vec::new();
     for item in &line.parts {
+        draft |= entry.accounts[item.group].is_none();
         let amount = match &item.amount {
             None => {
                 draft = true;
@@ -511,6 +516,8 @@ struct Plan {
 enum Outcome {
     Posted,
     Draft,
+    Unrecognized,
+    MissingAccount,
     Existing,
     Repeated,
     Conflict,
@@ -521,6 +528,8 @@ impl Outcome {
     fn describe(self) -> (&'static str, Option<&'static str>) {
         match self {
             Self::Posted => ("posted", None),
+            Self::Unrecognized => ("draft", Some("funding_unrecognized")),
+            Self::MissingAccount => ("draft", Some("import_account_required")),
             Self::Draft => ("draft", Some("import_composite_payment_unresolved")),
             Self::Existing => ("duplicate", Some("already_imported")),
             Self::Repeated => ("batch_duplicate", Some("same_batch")),
@@ -584,7 +593,11 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
             outcomes.push(Outcome::Repeated);
             continue;
         }
-        outcomes.push(if candidate.assigned.draft {
+        outcomes.push(if line.issue == Some("funding_unrecognized") {
+            Outcome::Unrecognized
+        } else if candidate.assigned.parts.iter().any(|p| p.account.is_none()) {
+            Outcome::MissingAccount
+        } else if candidate.assigned.draft {
             Outcome::Draft
         } else {
             Outcome::Posted
@@ -712,13 +725,26 @@ pub async fn preview(
     }
     let (key, mut entry) = staged(state, &batch)?;
     let seq = crate::ledger::version(state, workspace).await?.ledger_seq;
-    entry.accounts = resolve(state, workspace, batch_id, &entry, input).await?;
+    entry.accounts = resolve(state, workspace, batch_id, &entry, input).await?.into_iter().map(Some).collect();
     entry.plan = build_plan(state, workspace, &entry).await?;
-    let account = entry.single();
     let id = uuid::Uuid::new_v4().to_string();
     let page = page(&entry, &id, 0, limit)?;
-    let frozen = staged_key(&id);
+    publish_plan(state, access, batch_id, key, seq, &id, entry).await?;
+    Ok(page)
+}
+
+async fn publish_plan(
+    state: &AppState, access: &WorkspaceAccess, batch_id: &str, key: &str,
+    seq: i64, id: &str, entry: Entry,
+) -> FtResult<()> {
+    let workspace = &access.workspace;
+    let user_id = &access.user_id;
+    let account = entry.single();
+    let frozen = staged_key(id);
     let mut tx = access.begin_write(state).await?;
+    if entry.online {
+        online::check_accounts(&mut tx, workspace, &entry).await?;
+    }
     const SQL: &str = "UPDATE cash_import_batches SET session_revision=session_revision+1, id=$1,
         preview_account_id=$2, preview_ledger_seq=$3, status='reviewed', staged_key=$8
         WHERE id=$4 AND workspace_id=$5 AND user_id=$6 AND staged_key=$7 AND status IN ('uploaded','reviewed')";
@@ -741,8 +767,7 @@ pub async fn preview(
     if updated != 1 {
         return Err(FtError::conflict("plan_changed"));
     }
-    state.staging.publish(tx, Some((&frozen, entry)), Some(key)).await?;
-    Ok(page)
+    state.staging.publish(tx, Some((&frozen, entry)), Some(key)).await
 }
 
 pub async fn review(
@@ -796,7 +821,7 @@ fn page(entry: &Entry, batch_id: &str, after_index: usize, limit: usize) -> FtRe
             .accounts
             .iter()
             .enumerate()
-            .map(|(i, id)| (source_ref(i), *id))
+            .filter_map(|(i, id)| id.map(|id| (source_ref(i), id)))
             .collect()
     } else {
         BTreeMap::new()
@@ -817,7 +842,7 @@ fn confirm_digest(batch_id: &str, entry: &Entry, ledger_seq: i64) -> String {
     hasher.update(batch_id.as_bytes());
     hasher.update(ledger_seq.to_be_bytes());
     for id in &entry.accounts {
-        hasher.update(id.to_be_bytes());
+        match id { Some(id) => hasher.update(id.to_be_bytes()), None => hasher.update(b"unassigned") };
     }
     format!("{:x}", hasher.finalize())
 }
@@ -880,7 +905,7 @@ pub async fn confirm(
                 .bind(workspace).bind(baseline)
                 .fetch_optional(&mut **tx).await.map_err(storage)?;
             let seq = seq.ok_or_else(|| FtError::conflict("ledger_version_mismatch"))?;
-            for id in entry.accounts.iter().copied().collect::<BTreeSet<_>>() {
+            for id in entry.accounts.iter().flatten().copied().collect::<BTreeSet<_>>() {
                 let eligible = sqlx::query("SELECT id FROM accounts WHERE workspace_id=?1 AND id=?2 AND active=1 AND type IN ('cash','loan','lend')")
                     .bind(workspace).bind(id).fetch_optional(&mut **tx).await.map_err(storage)?;
                 if eligible.is_none() {
@@ -924,12 +949,12 @@ pub async fn confirm(
             }
             for index in used {
                 let group = &entry.data.scan.groups[index];
-                if group.reusable {
+                if let (true, Some(account)) = (group.reusable, entry.accounts[index]) {
                     upsert_mapping_sqlite(
                         tx,
                         workspace,
                         group,
-                        entry.accounts[index],
+                        account,
                         user_id,
                         now,
                     )
@@ -947,7 +972,7 @@ pub async fn confirm(
                 .bind(workspace).bind(baseline)
                 .fetch_optional(&mut **tx).await.map_err(storage)?;
             let seq = seq.ok_or_else(|| FtError::conflict("ledger_version_mismatch"))?;
-            for id in entry.accounts.iter().copied().collect::<BTreeSet<_>>() {
+            for id in entry.accounts.iter().flatten().copied().collect::<BTreeSet<_>>() {
                 let eligible = sqlx::query("SELECT id FROM accounts WHERE workspace_id=$1 AND id=$2 AND active=true AND type IN ('cash','loan','lend') FOR SHARE")
                     .bind(workspace).bind(id).fetch_optional(&mut **tx).await.map_err(storage)?;
                 if eligible.is_none() {
@@ -990,12 +1015,12 @@ pub async fn confirm(
             }
             for index in used {
                 let group = &entry.data.scan.groups[index];
-                if group.reusable {
+                if let (true, Some(account)) = (group.reusable, entry.accounts[index]) {
                     upsert_mapping_postgres(
                         tx,
                         workspace,
                         group,
-                        entry.accounts[index],
+                        account,
                         user_id,
                         now,
                     )
@@ -1126,7 +1151,7 @@ mod tests {
         let assigned = Allocation {
             parts: vec![Component {
                 group: 0,
-                account: 1,
+                account: Some(1),
                 amount: Some(Money::parse("-30").unwrap()),
             }],
             draft: false,

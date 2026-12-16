@@ -283,3 +283,9 @@ Compose 用 POST /api/v1/cash-import/cancel 提交 session_id，服务端在工�
 ### 过期清理
 
 内存暂存按 FT_IMPORT_STAGING_SWEEP_SECONDS 定期回收，每页按 FT_IMPORT_STAGING_SWEEP_PAGE_SIZE 释放过期对象，页间允许其他任务执行。即使没有新建会话也回收。独立于后台清理，访问时检查到期时间。数据库保留查询过期状态及提交收据所需信息。生产 R2 的对象清理另行验证。
+
+### 在线预览的账户选择
+
+POST /api/v1/cash-import/plans 以当前身份、工作区、session_id、expected_session_revision、previous_plan_id 和 account_selections 生成新预览。Compose 使用会话返回的 source_account_ref，不能按顺序代替来源。支付方式不可识别的行不创建虚构来源组，保留 funding_unrecognized 并按草稿预览，即使金额为零也一样。缺少选择及显式空选择均保留未分配的组成项，相关行显示为草稿，不回退到建议。会话按来源返回 selection_recorded 以区分未做过选择与主动清空，改动其他文件后保留原选择。正常账户按当前工作区、启用状态、允许类型和来源币种重新判断，名称或修订本身变化不阻止有效选择。账户补币种通过独立操作完成，预览不修改账户。CLI 保持必须全部映射的契约，未选择账户的在线预览不能通过 CLI 确认。
+
+共享 Rust 的逐行处理和去重，同一事务检查账本版本和旧计划后发布新 ID，返回会话修订、新计划 ID、到期时间、预计正式数、草稿数和原始处理行数。文件修改或重新选择后只允许当前版本确认。此步建立计划和计数，后续分页、处理明细、选择调整、汇总和确认恢复均依附同一计划。正式页面不切换。

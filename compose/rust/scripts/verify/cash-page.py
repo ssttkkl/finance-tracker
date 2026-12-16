@@ -703,6 +703,90 @@ with tempfile.TemporaryDirectory() as temp:
         assert cancel.result()["state"] == "closed"
         assert confirm.result()["error"]["code"] == "import_batch_expired"
         assert int(sql("SELECT ledger_seq FROM workspaces")) == before
+    # The online preview binds opaque source references to this revision, independent of CLI ordering.
+    online = import_call("batches", {})["batch_id"]
+    path = "batches/"+online+"/files?filename=online.csv&client_file_ref="
+    online_bill = bill.read_bytes().replace(b"mixed01",b"online-1")
+    upload = import_call(path+"one", online_bill)
+    import_call("batches/"+upload["batch_id"]+"/files?filename=online.csv&append=true&client_file_ref=two", online_bill)
+    def online_context():
+        return import_call("context", {"session_id":online})
+    base_context = online_context()
+    assert len(base_context["files"]) == 2
+    def target(source, identity=None):
+        return dict(source_account_ref=source["source_account_ref"],account_id=identity,
+                    expected_account_revision=1 if identity else None)
+    source1,source2 = base_context["source_accounts"]
+    selections = [target(source2,credit), target(source1,account)]
+    def make_plan(choices, revision=3, previous=None, status=200):
+        return import_call("plans",dict(session_id=online,expected_session_revision=revision,
+                    previous_plan_id=previous,account_selections=choices),status)
+    make_plan(selections,2,status=409)
+    make_plan(selections,previous="foreign",status=409)
+    make_plan(selections+[selections[0]],status=400)
+    make_plan([dict(selections[0], source_account_ref="s1")],status=400)
+    make_plan([dict(selections[0], account_id="99999999")],status=422)
+    assert online_context() == base_context
+    def set_currencies(identity,codes):
+        sql(f"UPDATE accounts SET currencies='{json.dumps(codes)}', revision=revision+1 WHERE id={int(identity)}")
+    set_currencies(account, ["CNY"])
+    set_currencies(credit, ["USD"])
+    make_plan(selections,status=422)
+    assert online_context()["session_revision"] == 3
+    set_currencies(credit, ["CNY","USD"])
+    before = sql("SELECT ledger_seq FROM workspaces")
+    plan = make_plan(selections)
+    assert plan["session_id"] == online and plan["session_revision"] == 4 and plan["expires_at"] == base_context["expires_at"]
+    assert plan["posted_count"] == 0 and plan["draft_count"] == 1 and plan["processing_count"] == 2
+    assert [s["selected_account_id"] for s in online_context()["source_accounts"]] == [account,credit]
+    make_plan([],4,status=409)
+    revised = make_plan([target(source1)],4,plan["plan_id"])
+    assert revised["draft_count"] == 1 and revised["plan_id"] != plan["plan_id"]
+    assert all(s["selected_account_id"] is None for s in online_context()["source_accounts"])
+    import_call("batches/"+revised["plan_id"]+"/confirm", {},409)
+    assert sql("SELECT ledger_seq FROM workspaces") == before
+    # A mapped, single-source purchase must become a draft if the user clears that choice.
+    single = import_call("batches", {})["batch_id"]
+    atomic = online_bill.replace("余额&花呗".encode(),"余额".encode()).replace(b"online-1",b"online-2")
+    import_call("batches/"+single+"/files?filename=online.csv",atomic)
+    one = import_call("context", {"session_id":single})["source_accounts"][0]
+    assert one["suggested_account_id"] == account and not one["selection_recorded"]
+    one_body = dict(session_id=single,expected_session_revision=2,previous_plan_id=None,
+                    account_selections=[target(one,account)])
+    import_call("plans", one_body,403,False)
+    with ThreadPoolExecutor(2) as pool:
+        attempts = list(pool.map(lambda _:import_call("plans", one_body,(200,409)),range(2)))
+    winners = [r for r in attempts if "plan_id" in r]
+    assert len(winners) == 1 and winners[0]["posted_count"] == 1 and winners[0]["draft_count"] == 0
+    import_call("batches/"+winners[0]["plan_id"]+"/confirm", {}, 409)
+    cleared = import_call("plans",dict(one_body,expected_session_revision=3,
+        previous_plan_id=winners[0]["plan_id"],account_selections=[]))
+    assert cleared["posted_count"] == 0 and cleared["draft_count"] == 1
+    cleared_source = import_call("context",{"session_id":single})["source_accounts"][0]
+    assert cleared_source["selection_recorded"] and cleared_source["selected_account_id"] is None
+    assert cleared_source["suggested_account_id"] == account
+    assert sql("SELECT ledger_seq FROM workspaces") == before
+    conflict = import_call("batches", {})["batch_id"]
+    import_call("batches/"+conflict+"/files?filename=online.csv",atomic)
+    import_call("batches/"+conflict+"/files?filename=online.csv&append=true",atomic.replace("余额".encode(),"花呗".encode()))
+    conflict_sources = import_call("context",{"session_id":conflict})["source_accounts"]
+    collision = import_call("plans",dict(session_id=conflict,expected_session_revision=3,
+        previous_plan_id=None,account_selections=[target(conflict_sources[0],account),target(conflict_sources[1],credit)]))
+    assert (collision["posted_count"],collision["draft_count"],collision["processing_count"]) == (0,0,2)
+    unknown = """微信支付账单明细
+交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+2023-06-12 08:00:00,商户消费,商户,咖啡,支出,0.00,,已支付,N01,M01,
+"""
+    for mixed in (False, True):
+        session_unknown = import_call("batches", {})["batch_id"]
+        csv = unknown + ("2023-06-12 09:00:00,商户消费,商户,午餐,支出,28.00,零钱,已支付,N02,M02,\n" if mixed else "")
+        import_call("batches/"+session_unknown+"/files?filename=unknown.csv",csv.encode())
+        prepared_context = import_call("context",dict(session_id=session_unknown))
+        assert prepared_context["can_preview"] and len(prepared_context["source_accounts"]) == int(mixed)
+        import_call("batches/"+session_unknown+"/preview",{},422)
+        partial = import_call("plans",dict(session_id=session_unknown,expected_session_revision=2,
+            previous_plan_id=None,account_selections=[target(s,account) for s in prepared_context["source_accounts"]]))
+        assert (partial["posted_count"],partial["draft_count"],partial["processing_count"]) == (int(mixed),1,1+int(mixed))
     suggested = import_call("context", request)
     if os.environ.get("FT_PAGE_FIXTURES"):
         (dest / "context.json").write_text(json.dumps(suggested))

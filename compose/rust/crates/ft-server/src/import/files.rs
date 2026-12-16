@@ -618,6 +618,7 @@ async fn modify(
     let next = key.as_ref().map(|_| Entry {
         data: Arc::new(data),
         accounts: Vec::new(),
+        online: false,
         plan: Arc::default(),
         expires_at: started + Duration::from_micros(ttl as u64),
         expires_micros: session.expires.micros(),

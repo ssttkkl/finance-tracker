@@ -137,6 +137,8 @@ def calls(schema=SCHEMA):
         read = "readOnlineCashPage(body, response)" if name == "cash_page" else f"readClientResponse({result}.serializer(), response){extra}"
         if name in ("import_context", "remove_import_file"):
             read = "readOnlineImportContext(body.sessionId, response)"
+        elif name == "create_online_plan":
+            read = "readOnlinePlan(body, response)"
         elif name == "cancel_import":
             read = "readClosedImport(body.sessionId, response)"
         elif name == "cash_catalog":

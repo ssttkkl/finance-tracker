@@ -90,6 +90,7 @@ pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("POST", "/api/v1/cash-import/files"),
     ("POST", "/api/v1/cash-import/files/remove"),
     ("POST", "/api/v1/cash-import/pdf/parse"),
+    ("POST", "/api/v1/cash-import/plans"),
     ("POST", "/api/v1/cash-import/write-set"),
     ("POST", "/api/v1/cash-import/xls/parse"),
     ("POST", "/api/v1/cash-ledger/members"),

@@ -16,6 +16,24 @@ class OnlineCashLedgerTest {
     )
 
     @Test
+    fun onlinePlanMustAdvanceOnlyTheRequestedSession() = runBlocking {
+        val input = com.finance.tracker.business.contracts.CreateOnlinePlanDto("session",3,"old",emptyList())
+        val body = """{"session_id":"session","session_revision":4,"plan_id":"new","expires_at":"expiry",
+            "posted_count":1,"draft_count":0,"processing_count":2}"""
+        suspend fun plan(json:String) = CashLedgerCalls { request ->
+            assertEquals("/api/v1/cash-import/plans", request.path)
+            assertEquals("POST", request.method)
+            assertEquals("w", request.headers["x-ft-workspace-id"])
+            ClientHttpResponse(200, json)
+        }.createOnlinePlan("token","w",input)
+        assertEquals("new",plan(body).planId)
+        for (bad in listOf(body.replace(":4",":3"),body.replace("new","old"),body.replace("new",""),
+            body.replace("session\"", "foreign\""),body.replace(":1",":3"),body.replace(":0",":-1"))) {
+            assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> { plan(bad) }.code)
+        }
+    }
+
+    @Test
     fun cancelImportVerifiesClosedSession() = runBlocking {
         val body = """{"session_id":"original","session_revision":4,"state":"closed"}"""
         suspend fun cancel(json: String) = CashLedgerCalls { request ->
@@ -36,7 +54,7 @@ class OnlineCashLedgerTest {
         val body = """{"session_id":"session","session_revision":2,"expires_at":"2026-12-17T01:00:00Z","state":"open",
             "files":[{"file_ref":"a","client_file_ref":"local","source_type":"alipay","recognized_row_count":1}],
             "source_accounts":[{"source_account_ref":"s","source_type":"alipay","display_name":"余额","currencies":["CNY"],
-            "row_count":1,"suggested_account_id":"2","expected_account_revision":1,"basis":"confirmed_mapping","selected_account_id":null}],
+            "row_count":1,"suggested_account_id":"2","expected_account_revision":1,"basis":"confirmed_mapping","selection_recorded":false,"selected_account_id":null}],
             "can_preview":true,"last_plan_id":null}"""
         suspend fun load(json: String) = CashLedgerCalls { request ->
             assertEquals("/api/v1/cash-import/context", request.path)
@@ -45,6 +63,9 @@ class OnlineCashLedgerTest {
             ClientHttpResponse(200, json)
         }.importContext("token", "w", com.finance.tracker.business.contracts.ImportContextRequestDto("session"))
         assertEquals("2", load(body).sourceAccounts.single().suggestedAccountId)
+        val noSource = body.substringBefore("\"source_accounts\":") +
+            "\"source_accounts\":[],\"can_preview\":true,\"last_plan_id\":null}"
+        assertEquals(true, load(noSource).canPreview)
         for (bad in listOf(body.replace("\"session\"", "\"foreign\""), body.replace("revision\":2", "revision\":0"),
             body.replace("revision\":1", "revision\":null"), body.replace("\"s\"", "\"\""))) {
             assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> { load(bad) }.code)

@@ -70,10 +70,49 @@ pub(crate) async fn import_context(
     ReadWorkspace(access): ReadWorkspace,
     Json(ImportContextRequest { session_id }): Json<ImportContextRequest>,
 ) -> ApiResult<OnlineImportContext> {
+    let Snapshot {
+        mut tx,
+        id,
+        revision: session_revision,
+        expires,
+        status,
+        entry,
+        ..
+    } = snapshot(&state, &access, &session_id).await?;
+    let view = render(
+        &mut tx,
+        &access.workspace,
+        session_id,
+        session_revision,
+        expires,
+        (status == "reviewed").then_some(id),
+        entry.as_ref(),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(view))
+}
+
+pub(super) struct Snapshot {
+    pub tx: WorkspaceTx,
+    pub seq: i64,
+    pub id: String,
+    pub revision: i64,
+    pub expires: LedgerTime,
+    pub status: String,
+    pub key: Option<String>,
+    pub entry: Option<super::Entry>,
+}
+
+pub(super) async fn snapshot(
+    state: &AppState,
+    access: &crate::workspace_access::WorkspaceAccess,
+    session_id: &str,
+) -> FtResult<Snapshot> {
     // 并发上传或预览会在提交后移除原暂存内容。未命中时用新事务区分换版和过期。
     let mut missing_revision = None;
-    let (mut tx, id, session_revision, expires, status, entry) = loop {
-        let (mut tx, _) = access.begin_read(&state).await?;
+    loop {
+        let (mut tx, seq) = access.begin_read(state).await?;
         const SQL: &str = "SELECT id,session_revision,CAST(expires_at AS TEXT),status,staged_key
         FROM cash_import_batches WHERE session_id=$1 AND workspace_id=$2 AND user_id=$3";
         type Row = (String, i64, String, String, Option<String>);
@@ -95,16 +134,18 @@ pub(crate) async fn import_context(
         .ok_or_else(|| FtError::not_found("import_batch_not_found"))?;
         let expires = LedgerTime::parse_stored_text(&expires)?;
         if status == "expired" || expires.micros() <= LedgerTime::now().micros() {
-            return Err(FtError::new(410, "import_batch_expired").into());
+            return Err(FtError::new(410, "import_batch_expired"));
         }
         if status == "committed" {
-            return Err(FtError::conflict("import_batch_already_committed").into());
+            return Err(FtError::conflict("import_batch_already_committed"));
         }
         let entry = if status == "created" {
             None
         } else {
-            let key = key.ok_or_else(|| FtError::new(410, "import_batch_expired"))?;
-            match state.staging.get(&key) {
+            let key = key
+                .as_deref()
+                .ok_or_else(|| FtError::new(410, "import_batch_expired"))?;
+            match state.staging.get(key) {
                 Ok(value) => Some(value),
                 Err(error) if error.status == 410 => {
                     tx.commit().await?;
@@ -114,28 +155,37 @@ pub(crate) async fn import_context(
                             continue;
                         }
                         Some(revision) if revision != session_revision => {
-                            return Err(FtError::conflict("plan_changed").into())
+                            return Err(FtError::conflict("plan_changed"))
                         }
-                        _ => return Err(error.into()),
+                        _ => return Err(error),
                     }
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(error),
             }
         };
-        break (tx, id, session_revision, expires, status, entry);
-    };
-    let view = render(
-        &mut tx,
-        &access.workspace,
-        session_id,
-        session_revision,
-        expires,
-        (status == "reviewed").then_some(id),
-        entry.as_ref(),
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(Json(view))
+        return Ok(Snapshot {
+            tx,
+            seq,
+            id,
+            revision: session_revision,
+            expires,
+            status,
+            key,
+            entry,
+        });
+    }
+}
+
+pub(super) fn can_preview(entry: &super::Entry) -> bool {
+    let lines = &entry.data.scan.lines;
+    !lines.is_empty()
+        && lines
+            .iter()
+            .all(|line| matches!(line.issue, None | Some("funding_unrecognized")))
+}
+
+pub(super) fn source_handle(session: &str, group: &Group) -> String {
+    ft_core::json::canonical_digest(&serde_json::json!([session, group.key]))
 }
 
 pub(super) async fn render(
@@ -180,11 +230,12 @@ pub(super) async fn render(
         }
         for (index, (group, codes)) in data.scan.groups.iter().zip(currencies).enumerate() {
             let choice = suggestion(tx, workspace, group).await?;
+            let recorded = entry
+                .accounts
+                .get(index)
+                .or_else(|| data.selections.get(&group.key));
             view.source_accounts.push(OnlineImportSource {
-                source_account_ref: ft_core::json::canonical_digest(&serde_json::json!([
-                    view.session_id,
-                    group.key
-                ])),
+                source_account_ref: source_handle(&view.session_id, group),
                 source_type: group.source.as_str().into(),
                 display_name: group.name.clone(),
                 currencies: codes.into_iter().map(str::to_owned).collect(),
@@ -192,15 +243,11 @@ pub(super) async fn render(
                 suggested_account_id: choice.as_ref().map(|s| s.id.to_string()),
                 expected_account_revision: choice.as_ref().map(|s| s.revision),
                 basis: choice.map_or("none", |s| s.basis).into(),
-                selected_account_id: entry
-                    .accounts
-                    .get(index)
-                    .or_else(|| data.selections.get(&group.key))
-                    .map(i64::to_string),
+                selection_recorded: recorded.is_some(),
+                selected_account_id: recorded.and_then(|value| value.map(|id| id.to_string())),
             });
         }
-        view.can_preview = !view.source_accounts.is_empty()
-            && data.scan.lines.iter().all(|line| line.issue.is_none());
+        view.can_preview = can_preview(entry);
     }
     Ok(view)
 }
