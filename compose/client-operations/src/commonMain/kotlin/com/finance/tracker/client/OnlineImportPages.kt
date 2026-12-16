@@ -4,6 +4,8 @@ import com.finance.tracker.business.contracts.OnlineItemsPageDto
 import com.finance.tracker.business.contracts.OnlineItemsRequestDto
 import com.finance.tracker.business.contracts.OnlineProcessingPageDto
 import com.finance.tracker.business.contracts.OnlineProcessingRequestDto
+import com.finance.tracker.business.contracts.OnlinePlanSummaryDto
+import com.finance.tracker.business.contracts.OnlineSummaryRequestDto
 
 private fun invalid(): Nothing = throw ClientOperationFailure("protocol_error")
 
@@ -48,4 +50,29 @@ internal fun readOnlineProcessing(input: OnlineProcessingRequestDto, response: C
             row.code.isBlank() || row.message.isBlank()) invalid()
     }
     return page
+}
+
+private val monthPattern = Regex("[0-9]{4}-(0[1-9]|1[0-2])")
+private val moneyPattern = Regex("-?(0|[1-9][0-9]*)([.][0-9]{1,18})?")
+
+internal fun readOnlineSummary(input: OnlineSummaryRequestDto, response: ClientHttpResponse): OnlinePlanSummaryDto {
+    val result = readClientResponse(OnlineSerializer(OnlinePlanSummaryDto.serializer()), response)
+    if (result.sessionId != input.sessionId || result.planId != input.planId || result.timezone != input.timezone ||
+        result.sessionId.isBlank() || result.planId.isBlank() || result.timezone.isBlank() ||
+        result.duplicateCount < 0 || result.skippedCount < 0 ||
+        result.all.count.toLong() != result.confirmed.count.toLong() + result.pending.count) invalid()
+    for (group in listOf(result.all, result.confirmed, result.pending)) {
+        if (group.months.size > group.count || group.months.isEmpty() != (group.count == 0)) invalid()
+        var previous: String? = null
+        for (month in group.months) {
+            if (!monthPattern.matches(month.month) || previous != null && month.month >= previous) invalid()
+            previous = month.month
+            val currencies = mutableSetOf<String>()
+            for (row in month.currencies) {
+                if (row.currency.isBlank() || !currencies.add(row.currency) ||
+                    !moneyPattern.matches(row.income) || !moneyPattern.matches(row.expense)) invalid()
+            }
+        }
+    }
+    return result
 }

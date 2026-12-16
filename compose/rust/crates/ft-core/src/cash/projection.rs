@@ -119,6 +119,16 @@ impl Fact {
     }
 }
 
+pub fn signed_economic(amount: &Amount) -> &'static str {
+    if amount.is_zero() {
+        "internal_transfer"
+    } else if amount.negative() {
+        "expense"
+    } else {
+        "income"
+    }
+}
+
 impl Projection {
     pub fn confirmation(&self) -> &'static str {
         if self.attention > 0 {
@@ -134,10 +144,8 @@ impl Projection {
             None
         } else if zero || f.funding.is_some() {
             Some("internal_transfer")
-        } else if f.amount.as_ref().is_some_and(Amount::negative) {
-            Some("expense")
         } else {
-            Some("income")
+            Some(f.amount.as_ref().map_or("income", signed_economic))
         };
         Ok(Self {
             root: f.id,

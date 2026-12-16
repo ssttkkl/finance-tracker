@@ -744,6 +744,17 @@ with tempfile.TemporaryDirectory() as temp:
         if kind == "items":
             data["confirmation_status"] = "all"
         return import_call("plans/"+kind,dict(data,**options),status,scoped)
+    def summary(preview,zone="Asia/Shanghai",status=200,scoped=True):
+        return import_call("plans/summary",dict(session_id=preview["session_id"],
+            plan_id=preview["plan_id"],timezone=zone),status,scoped)
+    totals = summary(plan)
+    assert totals["duplicate_count"] == 1 and totals["skipped_count"] == 0
+    assert totals["pending"] == totals["all"] and totals["pending"]["count"] == 1
+    assert totals["pending"]["months"][0]["currencies"] == []
+    assert totals["confirmed"] == dict(count=0,months=[])
+    summary(plan,"Unknown/Place",400)
+    summary(plan,"",400)
+    summary(plan,scoped=False,status=403)
     preview_page = online_page(plan)
     assert preview_page["total_count"] == 1 and preview_page["next_cursor"] is None
     item = preview_page["items"][0]
@@ -760,6 +771,7 @@ with tempfile.TemporaryDirectory() as temp:
     online_page(plan,session_id="other",status=404)
     make_plan([],4,status=409)
     revised = make_plan([target(source1)],4,plan["plan_id"])
+    summary(plan,status=409)
     online_page(plan,status=409)
     online_page(plan,"processing",status=409)
     assert revised["draft_count"] == 1 and revised["plan_id"] != plan["plan_id"]
@@ -795,6 +807,7 @@ with tempfile.TemporaryDirectory() as temp:
         previous_plan_id=None,account_selections=[target(conflict_sources[0],account),target(conflict_sources[1],credit)]))
     assert (collision["posted_count"],collision["draft_count"],collision["processing_count"]) == (0,0,2)
     assert online_page(collision)["total_count"] == 0
+    assert summary(collision)["skipped_count"] == 2
     dropped = online_page(collision,"processing")
     assert dropped["total_count"] == 2 and dropped["items"][0]["planned_action"] == "skip"
     dropped2 = online_page(collision,"processing",cursor=dropped["next_cursor"])
@@ -804,6 +817,39 @@ with tempfile.TemporaryDirectory() as temp:
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
 2023-06-12 08:00:00,商户消费,商户,咖啡,支出,0.00,,已支付,N01,M01,
 """
+    monthly = import_call("batches", {})["batch_id"]
+    rows = unknown + """2023-07-01 00:30:00,商户消费,商户,午餐,支出,28.00,零钱,已支付,MONTH02,M02,
+2023-07-01 00:31:00,退款,商户,午餐,收入,8.00,零钱,退款成功,MONTH03,M03,
+2023-07-01 00:32:00,转账,友人,转账,支出,60.00,零钱,已支付,MONTH04,M04,
+2023-07-01 09:01:00,其他,商户,工资,收入,7.05,零钱,已支付,MONTH05,M05,
+"""
+    import_call("batches/"+monthly+"/files?filename=months.csv",rows.encode())
+    month_source, = import_call("context",dict(session_id=monthly))["source_accounts"]
+    frozen = import_call("plans",dict(session_id=monthly,expected_session_revision=2,
+        previous_plan_id=None,account_selections=[target(month_source,account)]))
+    assert online_page(frozen)["next_cursor"]
+    def month(key,income,expense):
+        return dict(month=key,currencies=[dict(currency="CNY",income=income,expense=expense)])
+    local = summary(frozen)
+    june = dict(month="2023-06",currencies=[])
+    july = month("2023-07","7.05","-20")
+    assert local["all"] == dict(count=5,months=[july,june]),local
+    assert local["confirmed"] == dict(count=4,months=[july])
+    assert local["pending"] == dict(count=1,months=[june])
+    assert summary(frozen,"UTC")["all"]["months"] == [month("2023-07","7.05","0"),month("2023-06","0","-20")]
+    bank = import_call("batches", {})["batch_id"]
+    fees = """序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名
+1,结息,人民币,钞,2023-07-04,10.01,210.01,结息,银行
+2,利息,人民币,钞,2023-07-05,-1.11,208.90,利息,银行
+3,手续费,人民币,钞,2023-07-06,-2.22,206.68,手续费,银行
+4,手续费冲正,人民币,钞,2023-07-07,2.22,208.90,手续费冲正,银行
+"""
+    import_call("batches/"+bank+"/files?filename=bank.csv",fees.encode())
+    card, = import_call("context",dict(session_id=bank))["source_accounts"]
+    bank_plan = import_call("plans",dict(session_id=bank,expected_session_revision=2,
+        previous_plan_id=None,account_selections=[target(card,account)]))
+    bank_totals = summary(bank_plan)
+    assert bank_totals["confirmed"] == dict(count=4,months=[month("2023-07","12.23","-3.33")]),bank_totals
     for mixed in (False, True):
         session_unknown = import_call("batches", {})["batch_id"]
         csv = unknown + ("2023-06-12 08:00:00,商户消费,商户,午餐,支出,28.00,零钱,已支付,N02,M02,\n" if mixed else "")

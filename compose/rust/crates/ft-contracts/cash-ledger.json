@@ -1,5 +1,24 @@
 {
   "models": {
+    "OnlineSummaryRequest": {
+      "session_id": "String",
+      "plan_id": "String",
+      "timezone": "String"
+    },
+    "OnlineSummaryGroup": {
+      "count": "i32",
+      "months": "CashMonthlySummary[]"
+    },
+    "OnlinePlanSummary": {
+      "session_id": "String",
+      "plan_id": "String",
+      "timezone": "String",
+      "all": "OnlineSummaryGroup",
+      "confirmed": "OnlineSummaryGroup",
+      "pending": "OnlineSummaryGroup",
+      "duplicate_count": "i32",
+      "skipped_count": "i32"
+    },
     "OnlineItemsRequest": {
       "session_id": "String",
       "plan_id": "String",
@@ -588,6 +607,7 @@
     }
   },
   "inputs": [
+    "OnlineSummaryRequest",
     "OnlineItemsRequest",
     "OnlineProcessingRequest",
     "CreateOnlinePlan",
@@ -608,6 +628,12 @@
     "CashRecordRequest"
   ],
   "operations": {
+    "online_plan_summary": [
+      "POST",
+      "/api/v1/cash-import/plans/summary",
+      "OnlineSummaryRequest",
+      "OnlinePlanSummary"
+    ],
     "online_plan_items": [
       "POST",
       "/api/v1/cash-import/plans/items",

@@ -30,6 +30,7 @@
 
 ## 3. 任务拆分（进行中）
 
+- [x] 在线预览月度汇总先测跨页、跨月、退款、转账、草稿、重复与旧预览失效。
 - [x] 在线预览与处理明细分页验证筛选、乱序和重复文件、游标串用、旧计划和工作区隔离。
 
 - [x] 在线预览账户选择先验证未知来源、重复、缺少账户、币种、旧修订、重复订单与确认隔离，再共享去重与预览发布。CLI 币种缺项的处理待决定。
@@ -65,6 +66,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 在线预览月度汇总由 Rust 按显示时区汇总全批去重后流水，三端共享调用只验证和读取。页面未切换。
 
 - [x] 在线预览分页固定账户显示名称、时间倒序索引和筛选索引。处理明细仅含重复和跳过行，分页游标绑定预览和筛选。未接页面。
 
@@ -157,6 +160,8 @@
 
 ## 5. 审查
 
+- [x] 在线预览月度汇总独立 5a、5b 发现银行利息与手续费漏算和 Kotlin 缺 currencies 时误用空列表。已提取单笔收支规则、复用严格解码并补回归，复审无阻断。
+
 - [x] 在线预览分页独立 5a、5b 无阻断。已补无效空尾页 Kotlin 反例、同秒排序及已有重复流水测试，拒绝空尾游标。未覆盖后续月度汇总、详情及关联。
 
 - [x] 在线预览账户选择 5a 发现未识别微信支付会阻止整批预览，已允许单独或混合为草稿并补零金额和 Kotlin 反例。5b 补充同一订单不同账户冲突及全部选择后 CLI 确认被拒，复审通过。未改 UI。
@@ -192,6 +197,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 2026-12-17 07:25 CST 在线预览月度汇总（HEAD 和基线 2a35eb44a）。cash-page.py 两库从 501、银行收支为空到通过，覆盖退款、转账、重复、筛选和跨时区。OnlineCashLedgerTest 错时区和缺币种明细从失败到通过，临时 ActualUploadTest 实连双库通过。cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用库 corpus、fault、cli-e2e、legacy（131、118、89、116 条）、双库过期与 CORS、三个生成器 --check 均通过。共享 Wasm 编译和受影响 Android Host 测试、领域与契约及客户端操作 JVM 测试、契约与客户端操作 iOS 编译和模拟器测试通过。未改 UI，无需页面冒烟。
 
 - [x] 2026-12-17 07:16 CST 在线预览分页（HEAD 与基线 5ad959ff9）。cash-page.py 从 501 到双库通过，Kotlin OnlineCashLedgerTest 错页、错状态、空尾页反例从失败到通过。临时 ActualUploadTest 用 Android Host Ktor 连接两库真实服务，重复提交相同两行文件，预览两笔、明细两笔，按游标翻页后取消。cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用库 corpus、fault、cli-e2e、legacy（131、118、89、116 条）、双库会话过期和 CORS 通过。三个生成器 --check、共享 Wasm 编译、相关 Android Host、领域与契约及客户端操作 JVM 测试、契约与客户端操作 iOS 编译和模拟器测试通过。
 

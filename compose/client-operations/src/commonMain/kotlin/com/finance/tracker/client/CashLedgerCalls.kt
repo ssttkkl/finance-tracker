@@ -17,11 +17,21 @@ import com.finance.tracker.business.contracts.OnlineItemsPageDto
 import com.finance.tracker.business.contracts.OnlineItemsRequestDto
 import com.finance.tracker.business.contracts.OnlineLedgerVersionDto
 import com.finance.tracker.business.contracts.OnlinePlanRefDto
+import com.finance.tracker.business.contracts.OnlinePlanSummaryDto
 import com.finance.tracker.business.contracts.OnlineProcessingPageDto
 import com.finance.tracker.business.contracts.OnlineProcessingRequestDto
+import com.finance.tracker.business.contracts.OnlineSummaryRequestDto
 import com.finance.tracker.business.contracts.RemoveImportFileDto
 
 class CashLedgerCalls(private val http: ClientHttp) {
+    suspend fun onlinePlanSummary(token: String, workspaceId: String, body: OnlineSummaryRequestDto): OnlinePlanSummaryDto {
+        val response = http.request(
+            ClientHttpRequest("POST", "/api/v1/cash-import/plans/summary", token,
+                ClientHttpBody.Json(clientJson.encodeToString(OnlineSummaryRequestDto.serializer(), body)), mapOf("x-ft-workspace-id" to workspaceId)),
+        )
+        return readOnlineSummary(body, response)
+    }
+
     suspend fun onlinePlanItems(token: String, workspaceId: String, body: OnlineItemsRequestDto): OnlineItemsPageDto {
         val response = http.request(
             ClientHttpRequest("POST", "/api/v1/cash-import/plans/items", token,

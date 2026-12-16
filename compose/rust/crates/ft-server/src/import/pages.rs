@@ -8,10 +8,14 @@ use axum::{
     Json,
 };
 use ft_contracts::cash_ledger::{
-    OnlineItemsPage, OnlineItemsRequest, OnlinePlanRow, OnlineProcessingPage,
-    OnlineProcessingRequest, OnlineSkippedRow,
+    OnlineItemsPage, OnlineItemsRequest, OnlinePlanRow, OnlinePlanSummary, OnlineProcessingPage,
+    OnlineProcessingRequest, OnlineSkippedRow, OnlineSummaryGroup, OnlineSummaryRequest,
 };
-use ft_core::{json::canonical_digest, FtError, FtResult, LedgerTime};
+use ft_core::{
+    cash::{Amount, Monthly, Row},
+    json::canonical_digest,
+    FtError, FtResult, LedgerTime,
+};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -287,4 +291,78 @@ pub(crate) async fn online_plan_processing(
         next_cursor: range.next,
         items,
     }))
+}
+
+pub(crate) async fn online_plan_summary(
+    State(state): State<AppState>,
+    ReadWorkspace(access): ReadWorkspace,
+    request: Request,
+) -> ApiResult<OnlinePlanSummary> {
+    let input: OnlineSummaryRequest = request_body(request).await?;
+    let entry = load(&state, &access, &input.session_id, &input.plan_id).await?;
+    tokio::task::spawn_blocking(move || summarize(input, entry))
+        .await
+        .map_err(|_| FtError::internal("summary_failed"))?
+        .map(Json)
+        .map_err(Into::into)
+}
+
+fn group(monthly: Monthly) -> OnlineSummaryGroup {
+    let sum = monthly.finish();
+    OnlineSummaryGroup {
+        count: sum.total as i32,
+        months: crate::cash_page::monthly_views(sum.summaries),
+    }
+}
+
+fn summarize(input: OnlineSummaryRequest, entry: Entry) -> FtResult<OnlinePlanSummary> {
+    let mut all = Monthly::for_timezone(&input.timezone)?;
+    let mut pending = Monthly::for_timezone(&input.timezone)?;
+    let mut confirmed = Monthly::for_timezone(&input.timezone)?;
+    for planned in &entry.plan.rows {
+        let (_, raw) = entry.row(&entry.data.scan.lines[planned.index]);
+        let draft = planned.assigned.draft;
+        let amount = (!draft)
+            .then(|| Amount::from_fact(&raw.amount))
+            .transpose()?;
+        let economic = amount
+            .as_ref()
+            .and_then(|value| match raw.record_type.as_str() {
+                "refund" => Some("expense"),
+                "transfer_in" | "transfer_out" | "transfer_reversal" | "withdrawal_in"
+                | "withdrawal_out" | "investment_in" | "investment_out" | "fx_in" | "fx_out"
+                | "repayment" => None,
+                _ => Some(ft_core::cash::projection::signed_economic(value)),
+            });
+        let row = Row {
+            occurred: Some(LedgerTime::parse_stored_text(&planned.occurred_at_utc)?),
+            economic,
+            currency: Some(&raw.currency),
+            amount: amount.as_ref(),
+            eligible: !draft,
+            attention: usize::from(draft),
+        };
+        all.add_preview(&row)?;
+        let filtered = if draft { &mut pending } else { &mut confirmed };
+        filtered.add_preview(&row)?;
+    }
+    let mut duplicate_count = 0;
+    let mut skipped_count = 0;
+    for outcome in &entry.plan.outcomes {
+        match outcome {
+            Outcome::Repeated | Outcome::Existing => duplicate_count += 1,
+            Outcome::Conflict | Outcome::ExistingConflict => skipped_count += 1,
+            _ => {}
+        }
+    }
+    Ok(OnlinePlanSummary {
+        session_id: input.session_id,
+        plan_id: input.plan_id,
+        timezone: input.timezone,
+        all: group(all),
+        confirmed: group(confirmed),
+        pending: group(pending),
+        duplicate_count,
+        skipped_count,
+    })
 }

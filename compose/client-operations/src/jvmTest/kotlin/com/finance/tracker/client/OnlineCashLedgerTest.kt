@@ -16,6 +16,21 @@ class OnlineCashLedgerTest {
     )
 
     @Test
+    fun summaryRejectsAnotherPlanOrInconsistentCounts() = runBlocking {
+        val input = com.finance.tracker.business.contracts.OnlineSummaryRequestDto("s","p","UTC")
+        val group = """{"count":1,"months":[{"month":"2026-05","currencies":[]}]}"""
+        val json = """{"session_id":"s","plan_id":"p","timezone":"UTC","all":$group,"confirmed":{"count":0,"months":[]},"pending":$group,"duplicate_count":1,"skipped_count":0}"""
+        suspend fun read(body:String) = CashLedgerCalls { ClientHttpResponse(200,body) }.onlinePlanSummary("t","w",input)
+        assertEquals(1,read(json).all.count)
+        for (bad in listOf(json.replace("UTC","Asia/Shanghai"),json.replace("plan_id","other_id"),
+            json.replace(",\"currencies\":[]",""),json.replace("\"plan_id\":\"p\"","\"plan_id\":\"q\""),
+            json.replaceFirst("1","2"),json.replace("2026-05","2026-13"))) {
+            assertFailsWith<ClientOperationFailure> { read(bad) }
+        }
+        Unit
+    }
+
+    @Test
     fun previewPagesRejectMismatchedRowsAndIncompleteWindows() = runBlocking {
         val items = com.finance.tracker.business.contracts.OnlineItemsRequestDto("s","p",1,null,0,"confirmed")
         val skipped = com.finance.tracker.business.contracts.OnlineProcessingRequestDto("s","p",1,null)

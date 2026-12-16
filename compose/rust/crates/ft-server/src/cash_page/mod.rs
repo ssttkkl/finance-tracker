@@ -114,22 +114,7 @@ fn build(
         page_size: page.limit,
         filters: query.filters().clone(),
         filter_options,
-        monthly_summaries: totals
-            .summaries
-            .into_iter()
-            .map(|s| CashMonthlySummary {
-                month: s.month,
-                currencies: s
-                    .currencies
-                    .into_iter()
-                    .map(|c| CashMonthlyCurrencySummary {
-                        currency: c.currency,
-                        income: c.income,
-                        expense: c.expense,
-                    })
-                    .collect(),
-            })
-            .collect(),
+        monthly_summaries: monthly_views(totals.summaries),
         pending_item_count: totals.pending as i64,
         month_positions: totals
             .positions
@@ -160,4 +145,22 @@ pub(crate) async fn confirmed_group(
         .into_iter()
         .find(|p| p.relations.contains(&i128::from(relation)))
         .ok_or_else(|| FtError::conflict("relation_endpoint_incomplete"))
+}
+
+pub(crate) fn monthly_views(summaries: Vec<ft_core::cash::Summary>) -> Vec<CashMonthlySummary> {
+    summaries
+        .into_iter()
+        .map(|s| CashMonthlySummary {
+            month: s.month,
+            currencies: s
+                .currencies
+                .into_iter()
+                .map(|c| CashMonthlyCurrencySummary {
+                    currency: c.currency,
+                    income: c.income,
+                    expense: c.expense,
+                })
+                .collect(),
+        })
+        .collect()
 }

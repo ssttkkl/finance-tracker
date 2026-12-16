@@ -19,7 +19,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonTransformingSerializer
 
 // 本地构造默认值不能代替服务端返回的流水状态、统计资格或汇总。
-private class OnlineSerializer<T : Any>(private val model: KSerializer<T>) : JsonTransformingSerializer<T>(model) {
+internal class OnlineSerializer<T : Any>(private val model: KSerializer<T>) : JsonTransformingSerializer<T>(model) {
     override fun transformDeserialize(element: JsonElement): JsonElement {
         checkRequired(model.descriptor, element)
         return element

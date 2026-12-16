@@ -5,6 +5,31 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class OnlineSummaryRequestDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("plan_id") val planId: String,
+    val timezone: String,
+)
+
+@Serializable
+data class OnlineSummaryGroupDto(
+    val count: Int,
+    val months: List<CashMonthlySummaryDto>,
+)
+
+@Serializable
+data class OnlinePlanSummaryDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("plan_id") val planId: String,
+    val timezone: String,
+    val all: OnlineSummaryGroupDto,
+    val confirmed: OnlineSummaryGroupDto,
+    val pending: OnlineSummaryGroupDto,
+    @SerialName("duplicate_count") val duplicateCount: Int,
+    @SerialName("skipped_count") val skippedCount: Int,
+)
+
+@Serializable
 data class OnlineItemsRequestDto(
     @SerialName("session_id") val sessionId: String,
     @SerialName("plan_id") val planId: String,

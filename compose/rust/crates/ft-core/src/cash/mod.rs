@@ -61,6 +61,15 @@ pub struct Monthly {
 }
 
 impl Monthly {
+    pub fn for_timezone(zone: &str) -> FtResult<Self> {
+        if zone.trim().is_empty() {
+            return Err(FtError::bad_request("invalid_filter"));
+        }
+        Ok(Self::new(
+            calendar::Calendar::new(None, None, Some(zone))?.zone,
+        ))
+    }
+
     pub fn new(zone: Tz) -> Self {
         Self {
             zone,
@@ -72,11 +81,22 @@ impl Monthly {
     }
 
     pub fn add(&mut self, row: &Row<'_>) -> FtResult<()> {
+        self.accumulate(row, false)
+    }
+
+    pub fn add_preview(&mut self, row: &Row<'_>) -> FtResult<()> {
+        self.accumulate(row, true)
+    }
+
+    fn accumulate(&mut self, row: &Row<'_>, keep_empty_month: bool) -> FtResult<()> {
         let month = if let Some(at) = row.occurred {
             calendar::month_at(at, &self.zone)?
         } else {
             "unknown".to_owned()
         };
+        if keep_empty_month && !row.eligible && row.occurred.is_some() {
+            self.balances.entry(month.clone()).or_default();
+        }
         if row.eligible && row.occurred.is_some() {
             if let (Some(kind @ ("income" | "expense")), Some(currency)) =
                 (row.economic, row.currency.filter(|c| !c.is_empty()))
