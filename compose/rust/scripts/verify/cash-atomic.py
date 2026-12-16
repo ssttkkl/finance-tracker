@@ -48,22 +48,22 @@ def counts():
     return [int(sql(f"SELECT count(*) FROM {table}")) for table in tables] + [int(sql("SELECT ledger_seq FROM workspaces"))]
 
 
-def rollback_and_retry(command, increase):
+def rollback_and_retry(command, increase, table="cash_relation_candidates"):
     before = counts()
     if pg:
-        sql("""CREATE FUNCTION fail_candidate() RETURNS trigger LANGUAGE plpgsql AS $$
+        sql(f"""CREATE FUNCTION fail_candidate() RETURNS trigger LANGUAGE plpgsql AS $$
                BEGIN RAISE EXCEPTION 'candidate failure'; END $$;
-               CREATE TRIGGER fail_candidate BEFORE INSERT ON cash_relation_candidates
+               CREATE TRIGGER fail_candidate BEFORE INSERT ON {table}
                FOR EACH ROW EXECUTE FUNCTION fail_candidate();""")
     else:
-        sql("""CREATE TRIGGER fail_candidate BEFORE INSERT ON cash_relation_candidates
+        sql(f"""CREATE TRIGGER fail_candidate BEFORE INSERT ON {table}
                BEGIN SELECT RAISE(ABORT,'candidate failure'); END;""")
     try:
         cli(*command, fail="storage_unavailable")
         after = counts()
         assert before == after, (command[:2], before, after)
     finally:
-        sql("DROP TRIGGER fail_candidate ON cash_relation_candidates; DROP FUNCTION fail_candidate();" if pg
+        sql(f"DROP TRIGGER fail_candidate ON {table}; DROP FUNCTION fail_candidate();" if pg
             else "DROP TRIGGER fail_candidate;")
     with ThreadPoolExecutor(max_workers=6) as workers:
         receipts = list(workers.map(lambda _: cli(*command), range(6)))
@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory() as temp:
         "--type", "transfer_out", "--note", "转出", "--idempotency-key", "out")
     rollback_and_retry(common + ["--amount=500", "--occurred-at", "2023-07-02T02:00:00Z",
                                  "--type", "transfer_in", "--idempotency-key", "in"],
-                       [1, 1, 1, 1, 1, 2, 1, 1])
+                       [1, 1, 1, 1, 0, 0, 1, 1], "cash_entry_members")
     assert sql("""SELECT count(*) FROM cash_entries e JOIN cash_entry_members m ON
                e.workspace_id=m.workspace_id AND e.id=m.entry_id AND e.root_transaction_id=m.transaction_id
                WHERE e.note='转出'""") == "1"

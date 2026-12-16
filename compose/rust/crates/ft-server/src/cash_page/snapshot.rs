@@ -187,6 +187,9 @@ impl Snapshot {
             let source_key=if let Some(key)=bindings.remove(&id){key}
             else if let ("manual_transfer",Some(t),Some(a))=(origin.as_str(),transfer.filter(|v|!v.is_empty()),amount.as_ref()){
                 vec![origin,t,if a.negative(){"outgoing"}else{"incoming"}.into()]
+            }else if origin=="import" && record_id.strip_prefix(ft_import::identity::PROVIDER_PREFIX)
+                .is_some_and(|digest|digest.len()==64 && digest.bytes().all(|b| b.is_ascii_hexdigit())){
+                vec![source.clone().filter(|s|!s.is_empty()).ok_or_else(incomplete)?,"provider-v1".into(),record_id.clone()]
             }else if matches!(origin.as_str(),"manual"|"legacy") && !record_id.is_empty() && !record_id.starts_with("import-v1:"){
                 vec![source.as_deref().filter(|v|!v.is_empty()).unwrap_or("manual").into(),"legacy_source_record".into(),record_id.clone()]
             }else{vec![]};

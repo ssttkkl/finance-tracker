@@ -9,14 +9,16 @@
 
 use ft_core::error::{FtError, FtResult};
 use ft_core::time::LedgerTime;
-use ft_store::Db;
-use serde_json::{json, Value};
+mod decision;
+pub use decision::decide;
+use serde_json::json;
 
-use crate::state::AppState;
+
 use crate::workspace_access::WorkspaceTx;
 
 struct Side {
     transaction_id: i64,
+    revision: i64,
     component_id: i64,
     record_type: String,
     amount: String,
@@ -52,8 +54,8 @@ async fn counterparties(
     workspace: &str,
     transaction_id: i64,
 ) -> FtResult<Option<Side>> {
-    let sqlite = "SELECT t.id, t.record_type, t.amount, t.counterparty, t.occurred_at, c.id AS component_id FROM cash_transactions t LEFT JOIN cash_transaction_components c ON c.workspace_id = t.workspace_id AND c.cash_transaction_id = t.id AND c.ordinal = 0 WHERE t.workspace_id = ?1 AND t.id = ?2 AND t.deleted_at IS NULL AND t.state = 'posted' AND t.cash_granularity = 'atomic'";
-    let postgres = "SELECT t.id::bigint AS id, t.record_type, t.amount::text AS amount, t.counterparty, t.occurred_at::text AS occurred_at, c.id::bigint AS component_id FROM cash_transactions t LEFT JOIN cash_transaction_components c ON c.workspace_id = t.workspace_id AND c.cash_transaction_id = t.id AND c.ordinal = 0 WHERE t.workspace_id = $1 AND t.id = $2 AND t.deleted_at IS NULL AND t.state = 'posted' AND t.cash_granularity = 'atomic'";
+    let sqlite = "SELECT t.id, t.row_revision, t.record_type, t.amount, t.counterparty, t.occurred_at, c.id AS component_id FROM cash_transactions t LEFT JOIN cash_transaction_components c ON c.workspace_id = t.workspace_id AND c.cash_transaction_id = t.id AND c.ordinal = 0 WHERE t.workspace_id = ?1 AND t.id = ?2 AND t.deleted_at IS NULL AND t.record_origin NOT IN ('manual','manual_transfer') AND t.state = 'posted' AND t.cash_granularity = 'atomic'";
+    let postgres = "SELECT t.id::bigint AS id, t.row_revision, t.record_type, t.amount::text AS amount, t.counterparty, t.occurred_at::text AS occurred_at, c.id::bigint AS component_id FROM cash_transactions t LEFT JOIN cash_transaction_components c ON c.workspace_id = t.workspace_id AND c.cash_transaction_id = t.id AND c.ordinal = 0 WHERE t.workspace_id = $1 AND t.id = $2 AND t.deleted_at IS NULL AND t.record_origin NOT IN ('manual','manual_transfer') AND t.state = 'posted' AND t.cash_granularity = 'atomic'";
     match tx {
         WorkspaceTx::Sqlite(conn) => {
             match sqlx::query(sqlite).bind(workspace).bind(transaction_id).fetch_optional(&mut **conn).await.map_err(storage)? {
@@ -77,8 +79,8 @@ async fn opposing_candidates(tx: &mut WorkspaceTx, workspace: &str, side: &Side)
     let (operator, order) = if negative_side { (">=", "ASC") } else { ("<=", "DESC") };
     let counterparty = side.counterparty.trim().to_lowercase();
     let allow_empty = TRANSFER_TYPES.contains(&side.record_type.as_str());
-    let sqlite = format!("SELECT t.id, t.record_type, t.amount, t.counterparty, t.occurred_at, c.id AS component_id FROM cash_transactions t LEFT JOIN cash_transaction_components c ON c.workspace_id = t.workspace_id AND c.cash_transaction_id = t.id AND c.ordinal = 0 WHERE t.workspace_id = ?1 AND t.id <> ?2 AND t.deleted_at IS NULL AND t.state = 'posted' AND t.cash_granularity = 'atomic' AND REPLACE(t.amount, '-', '') = REPLACE(?3, '-', '') AND lower(trim(t.counterparty)) = ?4 AND t.occurred_at {operator} ?5 AND c.id IS NOT NULL ORDER BY t.occurred_at {order}, t.id LIMIT 20");
-    let postgres = format!("SELECT t.id::bigint AS id, t.record_type, t.amount::text AS amount, t.counterparty, t.occurred_at::text AS occurred_at, c.id::bigint AS component_id FROM cash_transactions t LEFT JOIN cash_transaction_components c ON c.workspace_id = t.workspace_id AND c.cash_transaction_id = t.id AND c.ordinal = 0 WHERE t.workspace_id = $1 AND t.id <> $2 AND t.deleted_at IS NULL AND t.state = 'posted' AND t.cash_granularity = 'atomic' AND REPLACE(t.amount::text, '-', '') = REPLACE($3, '-', '') AND lower(trim(t.counterparty)) = $4 AND t.occurred_at {operator} $5::timestamptz AND c.id IS NOT NULL ORDER BY t.occurred_at {order}, t.id LIMIT 20");
+    let sqlite = format!("SELECT t.id, t.row_revision, t.record_type, t.amount, t.counterparty, t.occurred_at, c.id AS component_id FROM cash_transactions t LEFT JOIN cash_transaction_components c ON c.workspace_id = t.workspace_id AND c.cash_transaction_id = t.id AND c.ordinal = 0 WHERE t.workspace_id = ?1 AND t.id <> ?2 AND t.deleted_at IS NULL AND t.record_origin NOT IN ('manual','manual_transfer') AND t.state = 'posted' AND t.cash_granularity = 'atomic' AND REPLACE(t.amount, '-', '') = REPLACE(?3, '-', '') AND lower(trim(t.counterparty)) = ?4 AND t.occurred_at {operator} ?5 AND c.id IS NOT NULL ORDER BY t.occurred_at {order}, t.id LIMIT 20");
+    let postgres = format!("SELECT t.id::bigint AS id, t.row_revision, t.record_type, t.amount::text AS amount, t.counterparty, t.occurred_at::text AS occurred_at, c.id::bigint AS component_id FROM cash_transactions t LEFT JOIN cash_transaction_components c ON c.workspace_id = t.workspace_id AND c.cash_transaction_id = t.id AND c.ordinal = 0 WHERE t.workspace_id = $1 AND t.id <> $2 AND t.deleted_at IS NULL AND t.record_origin NOT IN ('manual','manual_transfer') AND t.state = 'posted' AND t.cash_granularity = 'atomic' AND REPLACE(t.amount::text, '-', '') = REPLACE($3, '-', '') AND lower(trim(t.counterparty)) = $4 AND t.occurred_at {operator} $5::timestamptz AND c.id IS NOT NULL ORDER BY t.occurred_at {order}, t.id LIMIT 20");
     let mut sides = Vec::new();
     match tx {
         WorkspaceTx::Sqlite(conn) => {
@@ -131,6 +133,7 @@ where
 {
     Ok(Side {
         transaction_id: ft_store::rows::get_i64(row, "id")?,
+        revision: ft_store::rows::get_i64(row, "row_revision")?,
         component_id: ft_store::rows::get_opt_i64(row, "component_id")?
             .ok_or_else(|| FtError::internal("storage_decode_failed"))?,
         record_type: ft_store::rows::get_str(row, "record_type")?,
@@ -145,7 +148,7 @@ fn classify(primary: &Side, secondary: &Side) -> FtResult<Option<(&'static str, 
     let transferish = TRANSFER_TYPES.contains(&primary.record_type.as_str())
         || TRANSFER_TYPES.contains(&secondary.record_type.as_str());
     if transferish && gap <= 3 {
-        return Ok(Some(("transfer_pair", "p2p_out", "p2p_in")));
+        return Ok(Some(("transfer_pair", "outgoing", "incoming")));
     }
     if gap <= 30 {
         return Ok(Some(("refund_offset", "expense", "refund")));
@@ -253,22 +256,24 @@ async fn persist_relation(
     for side in [primary,secondary] {
         match tx {
             WorkspaceTx::Sqlite(conn) => {
-                sqlx::query("INSERT INTO cash_relation_candidates (workspace_id, relation_id, candidate_transaction_id, candidate_component_id, expected_row_revision, evidence, validity) VALUES (?1, ?2, ?3, ?4, 1, ?5, 'valid')")
+                sqlx::query("INSERT INTO cash_relation_candidates (workspace_id, relation_id, candidate_transaction_id, candidate_component_id, expected_row_revision, evidence, validity) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'valid')")
                     .bind(workspace)
                     .bind(relation_id)
                     .bind(side.transaction_id)
                     .bind(side.component_id)
+                    .bind(side.revision)
                     .bind(&evidence)
                     .execute(&mut **conn)
                     .await
                     .map_err(storage)?;
             }
             WorkspaceTx::Postgres(conn) => {
-                sqlx::query("INSERT INTO cash_relation_candidates (workspace_id, relation_id, candidate_transaction_id, candidate_component_id, expected_row_revision, evidence, validity) VALUES ($1, $2, $3, $4, 1, $5::json, 'valid')")
+                sqlx::query("INSERT INTO cash_relation_candidates (workspace_id, relation_id, candidate_transaction_id, candidate_component_id, expected_row_revision, evidence, validity) VALUES ($1, $2, $3, $4, $5, $6::json, 'valid')")
                     .bind(workspace)
                     .bind(relation_id)
                     .bind(side.transaction_id)
                     .bind(side.component_id)
+                    .bind(side.revision)
                     .bind(&evidence)
                     .execute(&mut **conn)
                     .await
@@ -277,73 +282,6 @@ async fn persist_relation(
         }
     }
     Ok(relation_id)
-}
-
-/// 采纳或拒绝：`adopt` → `confirmed`，`reject` → `ignored`；候选行同时失效。
-pub async fn decide(
-    state: &AppState,
-    workspace: &str,
-    user_id: &str,
-    relation_id: i64,
-    decision: &str,
-) -> FtResult<Value> {
-    let state_value = match decision {
-        "adopt" => "confirmed",
-        "reject" => "ignored",
-        other => {
-            return Err(FtError::bad_request("relation_decision_invalid")
-                .with_details(json!({ "decision": other })))
-        }
-    };
-    let now = LedgerTime::now();
-    let affected = match &state.db {
-        Db::Sqlite(pool) => sqlx::query(
-            "UPDATE transaction_relations SET state = ?1, decided_by = ?2, decided_at = ?3, decision_reason = ?1, row_revision = row_revision + 1 WHERE workspace_id = ?4 AND id = ?5",
-        )
-        .bind(state_value)
-        .bind(user_id)
-        .bind(now.sqlite_text())
-        .bind(workspace)
-        .bind(relation_id)
-        .execute(pool)
-        .await
-        .map_err(storage)?
-        .rows_affected(),
-        Db::Postgres(pool) => sqlx::query(
-            "UPDATE transaction_relations SET state = $1, decided_by = $2, decided_at = $3::timestamptz, decision_reason = $1, row_revision = row_revision + 1 WHERE workspace_id = $4 AND id = $5",
-        )
-        .bind(state_value)
-        .bind(user_id)
-        .bind(now.sqlite_text())
-        .bind(workspace)
-        .bind(relation_id)
-        .execute(pool)
-        .await
-        .map_err(storage)?
-        .rows_affected(),
-    };
-    if affected == 0 {
-        return Err(FtError::not_found("relation_not_found"));
-    }
-    match &state.db {
-        Db::Sqlite(pool) => {
-            sqlx::query("UPDATE cash_relation_candidates SET validity = 'stale' WHERE workspace_id = ?1 AND relation_id = ?2")
-                .bind(workspace)
-                .bind(relation_id)
-                .execute(pool)
-                .await
-                .map_err(storage)?;
-        }
-        Db::Postgres(pool) => {
-            sqlx::query("UPDATE cash_relation_candidates SET validity = 'stale' WHERE workspace_id = $1 AND relation_id = $2")
-                .bind(workspace)
-                .bind(relation_id)
-                .execute(pool)
-                .await
-                .map_err(storage)?;
-        }
-    }
-    Ok(json!({ "id": relation_id, "state": state_value, "decided_by": user_id }))
 }
 
 fn storage(error: sqlx::Error) -> FtError {

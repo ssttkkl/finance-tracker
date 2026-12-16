@@ -28,7 +28,7 @@ pub(super) struct View<'a> {
 }
 
 impl Snapshot {
-    pub fn views(&self) -> FtResult<Vec<View<'_>>> {
+    pub(super) fn projections(&self) -> FtResult<Vec<Projection>> {
         let related: Set<_> = self
             .edges
             .values()
@@ -68,6 +68,11 @@ impl Snapshot {
                 .collect::<Vec<_>>();
             projections.extend(graph::derive(&joined, &parts, &edges, &reserved)?);
         }
+        Ok(projections)
+    }
+
+    pub fn views(&self) -> FtResult<Vec<View<'_>>> {
+        let projections = self.projections()?;
         let mut used = Set::new();
         let mut result = Vec::new();
         for projection in projections {

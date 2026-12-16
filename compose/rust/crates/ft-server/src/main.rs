@@ -516,7 +516,7 @@ struct SyncCursorBody {
 
 async fn decide_relation(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(relation_id): Path<i64>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
@@ -525,7 +525,7 @@ async fn decide_relation(
         .and_then(Value::as_str)
         .ok_or_else(|| ApiError(FtError::bad_request("relation_decision_invalid")))?;
     Ok(Json(
-        relation::decide(&state, &workspace, &actor, relation_id, decision).await?,
+        relation::decide(&state, &access, relation_id, decision).await?,
     ))
 }
 

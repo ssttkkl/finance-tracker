@@ -146,7 +146,7 @@ pub async fn create(
         }
     };
 
-    crate::relation::match_transactions(&mut locked, workspace, &[transaction_id]).await?;
+    // 普通手工记录不能参与外部配对。
     locked.commit().await?;
 
     Ok(json!({

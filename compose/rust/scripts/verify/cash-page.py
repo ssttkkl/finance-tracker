@@ -1,8 +1,10 @@
 """在独立空库通过真实 CLI 准备数据，验证 Compose 收支读取。"""
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import os
 from pathlib import Path
+from decimal import Decimal
 import sqlite3
 import subprocess
 import sys
@@ -134,6 +136,97 @@ with tempfile.TemporaryDirectory() as temp:
         dest.mkdir(parents=True, exist_ok=True)
         for name, response in [("first", first), ("beyond", beyond), ("pending", pending)]:
             (dest / (name + ".json")).write_text(json.dumps(response))
+    # 现有 CLI 不提供关联决定，按真实 HTTP 调用验证写入，再从新查询读取。
+    def decide(relation, decision, status=200):
+        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+        conn.request("POST", f"/api/v1/cash-relations/{relation}/decision",
+                     json.dumps({"decision": decision}), {"Authorization": "Bearer " + token,
+                     "Content-Type": "application/json", "x-ft-workspace-id": workspace})
+        res = conn.getresponse()
+        payload = res.read()
+        conn.close()
+        assert res.status == status, (res.status, payload)
+        return json.loads(payload)
+
+    relation = int(sql("SELECT id FROM transaction_relations"))
+    seq = pending["projection_version"]
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    decide(relation, "adopt", 403)
+    sql("UPDATE workspace_memberships SET role='admin'")
+    sql("UPDATE transaction_relations SET decision_group_id='joint'")
+    decide(relation, "adopt", 409)
+    decide(relation, "reject", 409)
+    sql("UPDATE transaction_relations SET decision_group_id=NULL")
+    sql("UPDATE cash_transactions SET record_origin='manual' WHERE record_origin='import'")
+    decide(relation, "adopt", 409)
+    sql("UPDATE cash_transactions SET record_origin='import' WHERE source_type IS NOT NULL")
+    sql("UPDATE cash_relation_candidates SET expected_row_revision=2")
+    decide(relation, "adopt", 409)
+    sql("UPDATE cash_relation_candidates SET expected_row_revision=1")
+    sql("""CREATE FUNCTION abort_merge() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'merge failed'; END; $$;
+           CREATE TRIGGER abort_merge BEFORE UPDATE ON cash_entry_members
+           FOR EACH ROW EXECUTE FUNCTION abort_merge();""" if pg else
+        """CREATE TRIGGER abort_merge BEFORE UPDATE ON cash_entry_members
+           BEGIN SELECT RAISE(ABORT,'merge failed'); END;""")
+    try:
+        decide(relation, "adopt", 503)
+        assert sql("SELECT state FROM transaction_relations") == "draft"
+        assert sql("SELECT count(*) FROM cash_relation_candidates WHERE validity='valid'") == "2"
+        assert int(sql("SELECT ledger_seq FROM workspaces")) == seq
+        assert sql("SELECT count(*) FROM cash_entries") == "4"
+    finally:
+        sql("DROP TRIGGER abort_merge ON cash_entry_members; DROP FUNCTION abort_merge();" if pg
+            else "DROP TRIGGER abort_merge;")
+    sql("""UPDATE cash_entries SET manual_fields='["note"]',note=id
+        WHERE root_transaction_id IN (SELECT candidate_transaction_id FROM cash_relation_candidates)""")
+    assert decide(relation, "adopt", 409)["error"]["code"] == "common_field_conflict"
+    sql("""UPDATE cash_entries SET note='手工备注' WHERE manual_fields IS NOT NULL AND CAST(manual_fields AS TEXT)<>'[]'""")
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        results = list(workers.map(lambda _: decide(relation, "adopt"), range(6)))
+    assert all(r["state"] == "confirmed" and r == results[0] for r in results)
+    decide(relation, "reject", 409)
+    assert int(sql("SELECT ledger_seq FROM workspaces")) == seq + 1
+    page(409, start_index=1, filters={"confirmation_status": "pending"}, expected_snapshot=pending["snapshot"])
+    merged = page(start_index=0, limit=20, filters={"hide_zero_amount": "false"})
+    assert merged["total_count"] == 3 and merged["pending_item_count"] == 0
+    refund = next(i for i in merged["items"] if i["composition"] == ["refund_offset"])
+    assert refund["note"] == "手工备注"
+    assert refund["member_count"] == 2 and refund["amount"] == "0"
+    assert sql("SELECT count(*) FROM cash_entries") == "3"
+    assert sql("SELECT count(*) FROM cash_entry_members") == "4"
+    for kind, value in [("transfer_out", -400), ("transfer_in", 400)]:
+        cli("cash", "record", "--account-id", account, "--currency", "CNY", "--amount=" + str(value),
+            "--occurred-at", "2023-07-01T00:00:00Z", "--type", kind, "--idempotency-key", "m" + str(value))
+    assert page(start_index=0)["pending_item_count"] == 0
+    assert sql("SELECT count(*) FROM transaction_relations WHERE state='draft'") == "0"
+    for pair, action in [(500, "reject"), (600, "adopt")]:
+        bill.write_text(f"""微信支付账单明细
+交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+2023-07-01 08:00:00,转账,银行,转账,支出,{pair}.00,零钱,已支付,T{pair}a,M3,
+2023-07-02 09:00:00,转账,银行,转账,收入,{pair}.00,零钱,已收款,T{pair}b,M4,
+""", encoding="utf-8")
+        header, columns, outgoing, incoming = bill.read_text().splitlines()
+        bill.write_text("\n".join((header, columns, outgoing)) + "\n")
+        cli("import", "run", str(bill), "--account-id", account)
+        sql("UPDATE cash_transactions SET row_revision=3 WHERE id=(SELECT max(id) FROM cash_transactions)")
+        bill.write_text("\n".join((header, columns, incoming)) + "\n")
+        cli("import", "run", str(bill), "--account-id", account)
+        assert sql("SELECT max(expected_row_revision) FROM cash_relation_candidates WHERE validity='valid'") == "3"
+        before = page(start_index=0, filters={"hide_zero_amount": "false"})
+        assert before["pending_item_count"] == 2
+        relation = int(sql("SELECT id FROM transaction_relations WHERE state='draft'"))
+        assert decide(relation, action)["state"] == ("ignored" if action == "reject" else "confirmed")
+        page(409, start_index=0, filters={"hide_zero_amount": "false"}, expected_snapshot=before["snapshot"])
+        after = page(start_index=0, limit=20, filters={"hide_zero_amount": "false"})
+        assert after["projection_version"] == before["projection_version"] + 1
+        assert after["pending_item_count"] == 0
+        assert after["total_count"] == before["total_count"] - (action == "adopt")
+        if action == "adopt":
+            assert Decimal(sql("SELECT applied_amount FROM transaction_relations WHERE kind='transfer_pair' AND state='confirmed'")) == 0
+            transfer = next(i for i in after["items"] if i["composition"] == ["transfer_pair"])
+            assert transfer["transfer"]["from_amount"] == "-600"
+            assert transfer["transfer"]["to_amount"] == "600"
     # 复制已入账的一行以跨越原分页上限。造数期间服务端没有其他调用者。
     sql("""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
         INSERT INTO cash_transactions(workspace_id,account_id,occurred_at,amount,currency,created_at,
@@ -155,4 +248,4 @@ with tempfile.TemporaryDirectory() as temp:
     assert large["total_count"] == 1000 and len(large["items"]) == 1
     assert large["monthly_summaries"][0]["currencies"][0]["expense"] == "-28000"
     assert large["filter_options"]["currencies"] == ["CNY", "USD"]
-    print("pg" if pg else "sqlite", "cash page OK, 1004 records, max ms", round(max(durations)*1000, 2))
+    print("pg" if pg else "sqlite", "cash page OK, 1010 records, max ms", round(max(durations)*1000, 2))

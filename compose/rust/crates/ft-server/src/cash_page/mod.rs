@@ -126,3 +126,16 @@ fn build(
         snapshot: selection.snapshot,
     })
 }
+
+pub(crate) async fn confirmed_group(
+    tx: &mut crate::workspace_access::WorkspaceTx,
+    workspace: &str,
+    relation: i64,
+) -> FtResult<ft_core::cash::projection::Projection> {
+    let data = Snapshot::load(tx, workspace).await?;
+    data.projections()
+        .map_err(|e| FtError::conflict(e.code))?
+        .into_iter()
+        .find(|p| p.relations.contains(&i128::from(relation)))
+        .ok_or_else(|| FtError::conflict("relation_endpoint_incomplete"))
+}
