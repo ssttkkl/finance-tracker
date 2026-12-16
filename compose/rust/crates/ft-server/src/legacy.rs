@@ -778,16 +778,16 @@ pub async fn parse_workbook(bytes: &[u8], kind: u8) -> FtResult<Value> {
 }
 
 /// 账户币种需求：从批次暂存行统计每个来源账户需要的币种。
-pub async fn currency_requirements(state: &AppState, workspace: &str, batch_id: &str) -> FtResult<Value> {
-    let rows = select(
-        state,
-        "SELECT id, source_type, row_count, status, staged_key FROM cash_import_batches WHERE id = ? AND workspace_id = ?",
-        &[Bind::Text(batch_id.to_string()), Bind::Text(workspace.to_string())],
-    )
-    .await?;
-    let Some(batch) = rows.first() else {
-        return Err(FtError::not_found("import_batch_not_found"));
-    };
+pub async fn currency_requirements(
+    state: &AppState,
+    workspace: &str,
+    user_id: &str,
+    batch_id: &str,
+) -> FtResult<Value> {
+    let batch = crate::import::fetch_batch(state, workspace, user_id, batch_id).await?;
+    if batch["status"] == "expired" {
+        return Err(FtError::new(410, "import_batch_expired"));
+    }
     let key = batch
         .get("staged_key")
         .and_then(Value::as_str)
@@ -801,8 +801,7 @@ pub async fn currency_requirements(state: &AppState, workspace: &str, batch_id: 
         "SELECT id, cast(currencies AS TEXT) AS currencies FROM accounts WHERE workspace_id = ? AND active ORDER BY id",
         &[Bind::Text(workspace.to_string())],
     )
-    .await
-    .unwrap_or_default();
+    .await?;
     let items: Vec<Value> = accounts
         .iter()
         .map(|account| {

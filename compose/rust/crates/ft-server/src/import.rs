@@ -198,9 +198,7 @@ pub async fn fetch_batch(
     else {
         return Err(FtError::not_found("import_batch_not_found"));
     };
-    let expired = LedgerTime::parse_stored_text(&expires_at)
-        .map(|time| time.micros() <= LedgerTime::now().micros())
-        .unwrap_or(false);
+    let expired = LedgerTime::parse_stored_text(&expires_at)? <= LedgerTime::now();
     Ok(json!({
         "batch_id": id,
         "account_id": account_id,

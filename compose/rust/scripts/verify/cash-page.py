@@ -644,6 +644,9 @@ with tempfile.TemporaryDirectory() as temp:
     import_call("cancel", close, 403)
     sql("UPDATE workspace_memberships SET role='admin'")
     assert current_files() == full
+    currency_path = "accounts/currency-requirements"
+    currency_batch = {"batch_id": winner["batch_id"]}
+    assert import_call(currency_path, currency_batch)["required"] == ["CNY"]
     own_state, owner_token = os.environ["FT_CLI_STATE"], token
     os.environ["FT_CLI_STATE"] = temp + "/other-state.json"
     cli("auth", "register", "--email", "editor@example.invalid", "--password", "password-123456")
@@ -653,10 +656,17 @@ with tempfile.TemporaryDirectory() as temp:
     sql(f"UPDATE user_sessions SET active_workspace_id='{workspace}' WHERE user_id='{editor}'")
     import_call("cancel", close, 404)
     import_call("context", close, 404)
+    import_call(currency_path, currency_batch, 404)
+    import_call(currency_path+"?batch_id="+winner["batch_id"], {}, 404)
     blank = dict(session_id=import_call("batches", {})["batch_id"])
     assert import_call("cancel", blank) == import_call("cancel", blank) == dict(**blank, state="closed", session_revision=2)
     os.environ["FT_CLI_STATE"], token = own_state, owner_token
     assert current_files() == full
+    assert import_call(currency_path+"?batch_id="+winner["batch_id"], {})["required"] == ["CNY"]
+    sql("UPDATE cash_import_batches SET expires_at='2000-01-01T00:00:00' WHERE session_id='"+race_id+"'")
+    import_call(currency_path, currency_batch, 410)
+    import_call("cancel", {"session_id":race_id})
+    import_call(currency_path, currency_batch, 410)
     import_call("cancel", close, 403, False)
     import_call("cancel", {**close, "expected_session_revision":1}, 400)
     import_call("cancel", {"session_id":"other"}, 404)

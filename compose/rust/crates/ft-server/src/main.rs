@@ -1228,7 +1228,7 @@ async fn legacy_currency_requirements(
         .map(str::to_string)
         .or_else(|| query.get("batch_id").cloned())
         .ok_or_else(|| ApiError(FtError::bad_request("payload_invalid")))?;
-    Ok(Json(legacy::currency_requirements(&state, &workspace, &batch_id).await?))
+    Ok(Json(legacy::currency_requirements(&state, &workspace, &access.user_id, &batch_id).await?))
 }
 
 async fn legacy_investment_import(
