@@ -1,9 +1,10 @@
 package com.finance.tracker
 
 import com.finance.tracker.business.contracts.*
+import com.finance.tracker.business.contracts.CashMonthlySummaryDto
 import com.finance.tracker.core.TokenStore
 import com.finance.tracker.data.*
-import com.finance.tracker.domain.BoundedFileSource
+import com.finance.tracker.domain.*
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import kotlinx.coroutines.CancellationException
@@ -37,6 +38,120 @@ class OnlineImportFilesTest {
             override suspend fun clear() { token = "" }
         }, MockEngine(handler))
         return root.boundTo(ApiCredentialSnapshot(token, origin), "workspace", "a@example.test")
+    }
+
+    private val ready = view.copy(canPreview = true, lastPlanId = "prior",
+        files = listOf(view.files.single().copy(recognizedRowCount = 2)))
+    private val wire = Json { encodeDefaults = true }
+    private val totals = OnlineSummaryGroupDto(1, listOf(CashMonthlySummaryDto("2026-01", emptyList())))
+    private val summary = OnlinePlanSummaryDto("session", "new", "UTC", totals, OnlineSummaryGroupDto(0, emptyList()), totals, 1, 0)
+    private val page = OnlineItemsPageDto("session","new",0,1,null,listOf(
+        OnlinePlanRowDto("item","row","saved","pending","draft",false,"2026-01-03T00:00:00Z",
+            "consumption","not_applicable","-3","CNY","店","餐费",emptyList(),listOf("account_missing"))))
+    private val names = mapOf("f1" to "账单.csv")
+    private val choices = ImportChoiceSet(listOf(ImportAccountSelection("src",ImportAccountTarget("42",7))))
+
+    @Test fun previewAndReopenUseSamePlanAndNeverUploadAgain() = runTest {
+        var created = 0
+        val client = api { request ->
+            assertEquals("workspace",request.headers["X-FT-Workspace-ID"])
+            val body = request.body.toByteArray().decodeToString()
+            assertFalse("账单.csv" in body)
+            when (request.url.encodedPath.removePrefix("/api/v1/cash-import/")) {
+                "plans" -> {
+                    created++
+                    assertEquals(CreateOnlinePlanDto("session",2,"prior",listOf(OnlineAccountSelectionDto("src","42",7))),
+                        Json.decodeFromString<CreateOnlinePlanDto>(body))
+                    respond(wire.encodeToString(OnlinePlanRefDto("session",3,"new","expires",0,1,2)))
+                }
+                "plans/summary" -> respond(wire.encodeToString(summary))
+                "plans/items" -> respond(wire.encodeToString(page))
+                "plans/processing" -> respond(wire.encodeToString(OnlineProcessingPageDto("session","new",0,1,null,
+                    listOf(OnlineSkippedRowDto("other","saved","duplicate","already_imported","已有流水")))))
+                else -> error("unexpected request")
+            }
+        }
+        try {
+            val plan = client.previewOnlineImport(ready,choices,"UTC",names)
+            assertEquals("new",plan.planId)
+            assertEquals("账单.csv",plan.files.single().displayName)
+            assertEquals("account_missing",plan.items.single().attentionReasons.single().code)
+            assertEquals(1L,plan.summary["duplicate"])
+            assertEquals("2026-01",plan.monthlySummaries["pending"]?.single()?.month)
+            assertEquals(plan,client.openOnlineImportPlan(ready.copy(lastPlanId="new",sessionRevision=3),"UTC",names))
+            assertEquals(1,created)
+            assertEquals(plan.items,client.onlineImportItems(plan,null,20,"pending",0).items)
+            assertEquals("duplicate",client.onlineImportProcessing(plan,null,20).items.single().plannedAction)
+        } finally { root.close() }
+    }
+
+    @Test fun previewDoesNotDropEditsOrCombineDifferentPlans() = runTest {
+        var calls = 0
+        val client = api {
+            calls++
+            respond(wire.encodeToString(if (calls == 1) summary else summary.copy(planId="prior")))
+        }
+        try {
+            val edit = choices.copy(rows=listOf(ImportRecordChoice("row",ImportRowDecision.DEFER)))
+            assertFailsWith<ApiFailure> { client.previewOnlineImport(ready,edit,"UTC",names) }
+            assertEquals(0,calls)
+            assertFailsWith<com.finance.tracker.client.ClientOperationFailure> {
+                client.openOnlineImportPlan(ready,"UTC",names)
+            }
+            assertEquals(1,calls)
+        } finally { root.close() }
+    }
+
+    @Test fun createAndReopenRejectTotalsThatExceedRecognizedRows() = runTest {
+        val client = api { request ->
+            when (request.url.encodedPath.substringAfterLast('/')) {
+                "plans" -> respond(wire.encodeToString(OnlinePlanRefDto("session",3,"new","expires",0,1,2)))
+                "summary" -> respond(wire.encodeToString(summary))
+                else -> respond(wire.encodeToString(page))
+            }
+        }
+        try {
+            val single = ready.copy(files = view.files)
+            assertFailsWith<ApiFailure> { client.previewOnlineImport(single,choices,"UTC",names) }
+            assertFailsWith<ApiFailure> {
+                client.openOnlineImportPlan(single.copy(lastPlanId = "new", sessionRevision = 3),"UTC",names)
+            }
+        } finally { root.close() }
+    }
+
+    @Test fun changedLoginStopsBeforeFetchingRows() = runTest {
+        var calls = 0
+        val client = api {
+            calls++
+            token = "new-login"
+            respond(wire.encodeToString(summary))
+        }
+        try {
+            assertFailsWith<CancellationException> {
+                client.openOnlineImportPlan(ready.copy(lastPlanId = "new"),"UTC",names)
+            }
+            assertEquals(1,calls)
+        } finally { root.close() }
+    }
+
+    @Test fun previewRejectsWrongFileOrInconsistentCount() = runTest {
+        var calls = 0
+        val client = api { request ->
+            if (request.url.encodedPath.endsWith("summary")) respond(wire.encodeToString(summary))
+            else {
+                calls++
+                val other = if (calls == 1) page.copy(items = listOf(page.items.single().copy(fileRef="other")))
+                    else page.copy(totalCount = 0, items = emptyList())
+                respond(wire.encodeToString(other))
+            }
+        }
+        try {
+            repeat(2) {
+                assertEquals("protocol_error",assertFailsWith<ApiFailure> {
+                    client.openOnlineImportPlan(ready.copy(lastPlanId = "new"),"UTC",names)
+                }.code)
+            }
+        } finally { root.close() }
     }
 
     @Test fun createUploadReplaceAndRemove() = runTest {
