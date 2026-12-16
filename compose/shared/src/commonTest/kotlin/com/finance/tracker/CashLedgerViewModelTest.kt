@@ -276,7 +276,7 @@ private class FakeCashLedgerRepository(
     var nextPageProjectionVersion = 3L
     var totalRows = 5
 
-    override suspend fun fetchCashPage(filters: CashFilters, cursor: String?, startIndex: Int?, projectionVersion: Long?, limit: Int): CashPage {
+    override suspend fun fetchCashPage(filters: CashFilters, cursor: String?, startIndex: Int?, projectionVersion: Long?, limit: Int, expectedSnapshot: String?): CashPage {
         pageCursors += cursor
         pageFilters += filters
         val index = startIndex ?: 0

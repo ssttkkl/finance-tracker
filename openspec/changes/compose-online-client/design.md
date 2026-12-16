@@ -68,3 +68,9 @@ Rust 对关联范围的正式流水验证组成项归属、金额和币种总和
 生成的在线调用按序列化描述逐层检查必填字段，包括有本地构造默认值的字段。按序号请求时必须返回定位标识和完整位置，后续页须匹配请求标识，所有流水版本须等于页面版本。违反合同按 protocol_error 处理。旧入口继续使用原序列化器。
 
 越界空页沿用 Compose 约定，start_index 回显请求序号，items_before 截至结果总数，items_after 为零。切换前须修复独立写入路径。采纳关联时验证来源、金额与角色并把成员绑定到同一条目，拒绝后解除待处理状态。决定、账户、分类及银证关联修改必须与版本递增同事务，确保旧页失效。未完成前不得把查询接入发布页面。
+
+### Compose 收支读取和分页交接
+
+三端共用 KtorFinanceRepository 和生成的 CashLedgerCalls。工作区、令牌、服务地址绑定后，传输层只能发出与当前会话一致的一个工作区头。发出和收到响应时检查请求仍属于当前会话。按序号翻页时，PagingSource 在本次列表生命周期保存第一页返回的 snapshot 及 projectionVersion，继续读取时携带前者并核验后者。收到 read_snapshot_changed 时走既有列表失效和重载路径。失败与空列表分开，取消请求不显示错误。切换会话装配前先单测绑定的在线仓库，演示与既有本地入口仍能编译。
+
+Hallmark 预检复用 .hallmark/preflight.json、FinanceTokens.kt 和 GeneratedTokens.kt。收支浏览服务于查看和筛选个人账本，沿用实用、紧凑的现有信息层级，保留 Noto Sans SC、IBM Plex Mono、FinanceTheme、4 dp 间距和财务颜色。不增加动效、页面、网络标记或调试信息。COMPACT 保持卡片，较宽窗口保持表格。筛选条件、按月汇总和金额位置不变，不新增可见内容。Chrome 阅读 Material 3 的 Lists 和 Progress indicators 各自 Overview 与 Specs，沿用列表稳定顺序、一致内容位置、相同任务一致加载反馈，不增组件或新 API。页面验收包括首屏、空列表、定位翻页、失效刷新、请求失败和切换工作区；首次真实接线后验证 Web 并演示。当前步骤只接数据仓库和传递分页标识。

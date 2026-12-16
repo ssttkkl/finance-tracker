@@ -23,6 +23,7 @@ interface CashLedgerRepository {
         startIndex: Int? = null,
         projectionVersion: Long? = null,
         limit: Int = 20,
+        expectedSnapshot: String? = null,
     ): CashPage
     suspend fun fetchCashAccounts(): List<Account>
     suspend fun fetchLedgerOptions(): LedgerOptions

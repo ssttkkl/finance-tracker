@@ -135,6 +135,7 @@ data class CashPage(
     val totalCount: Int? = null,
     val itemsBefore: Int? = null,
     val itemsAfter: Int? = null,
+    val snapshot: String? = null,
 )
 
 data class CashProjectionDeleteImpact(

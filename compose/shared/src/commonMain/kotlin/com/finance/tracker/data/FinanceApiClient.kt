@@ -154,9 +154,14 @@ internal fun FinanceApiClient.clientHttp(
         is ClientHttpBody.AuthenticatedJson -> error("Unsupported authenticated request body")
         is ClientHttpBody.Statement -> error("Statement requests use the platform statement transport")
     }
+    val headers = request.headers.filterNot { (key, value) ->
+        if (!key.equals("X-FT-Workspace-ID", ignoreCase = true)) return@filterNot false
+        check(expectedWorkspace == value) { "workspace_header_override" }
+        true
+    }
     var supportsPages = false
     exchange(HttpMethod.parse(request.method), request.path,
-        normalizeApiOrigin(credentials.apiOrigin, allowInsecureHttp), request.token, body, request.headers,
+        normalizeApiOrigin(credentials.apiOrigin, allowInsecureHttp), request.token, body, headers,
         clearUnauthorizedToken = clearUnauthorizedToken, preserveHttpRejectionOnBodyFailure = preserveHttpRejectionOnBodyFailure,
         onHeaders = { supportsPages = it[COMPATIBLE_READ_PAGES_HEADER] == COMPATIBLE_READ_PAGES_VERSION }) { status, response ->
         if (status !in 200..299) rejectApiPayload(status, response, request.token, clearUnauthorizedToken)

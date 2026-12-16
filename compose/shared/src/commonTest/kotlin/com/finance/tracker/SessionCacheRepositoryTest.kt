@@ -827,7 +827,7 @@ class SessionCacheRepositoryTest {
         var serverReads = 0
         val delegate = object : FinanceRepository by DemoFinanceRepository() {
             override suspend fun fetchCashPage(filters: CashFilters, cursor: String?, startIndex: Int?,
-                projectionVersion: Long?, limit: Int): CashPage {
+                projectionVersion: Long?, limit: Int, expectedSnapshot: String?): CashPage {
                 serverReads++
                 error("An invalidated local read cannot select the remote version namespace")
             }
@@ -862,7 +862,7 @@ class SessionCacheRepositoryTest {
         var serverReads = 0
         val delegate = object : FinanceRepository by DemoFinanceRepository() {
             override suspend fun fetchCashPage(filters: CashFilters, cursor: String?, startIndex: Int?,
-                projectionVersion: Long?, limit: Int): CashPage {
+                projectionVersion: Long?, limit: Int, expectedSnapshot: String?): CashPage {
                 serverReads++; error("Caller cancellation cannot fall back to HTTP")
             }
         }

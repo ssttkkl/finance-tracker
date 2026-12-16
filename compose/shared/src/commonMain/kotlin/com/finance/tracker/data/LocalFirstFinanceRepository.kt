@@ -25,6 +25,7 @@ internal class LocalFirstFinanceRepository(
         startIndex: Int?,
         projectionVersion: Long?,
         limit: Int,
+        expectedSnapshot: String?,
     ): CashPage = local { it.page(filters.toDto(), timeZoneId = getLocalTimeZoneId(), cursor, startIndex, projectionVersion, limit) }
         .toDomain()
 

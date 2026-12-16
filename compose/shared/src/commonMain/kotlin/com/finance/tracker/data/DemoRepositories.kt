@@ -235,7 +235,7 @@ class DemoFinanceRepository : FinanceRepository {
     private var nextCategoryNumber = 1
     private var nextRelationNumber = 1
 
-    override suspend fun fetchCashPage(filters: CashFilters, cursor: String?, startIndex: Int?, projectionVersion: Long?, limit: Int): CashPage {
+    override suspend fun fetchCashPage(filters: CashFilters, cursor: String?, startIndex: Int?, projectionVersion: Long?, limit: Int, expectedSnapshot: String?): CashPage {
         if (listOfNotNull(filters.amountMin, filters.amountMax).any { !isExactDecimalString(it) }) {
             throw demoFailure("invalid_filter", 400)
         }

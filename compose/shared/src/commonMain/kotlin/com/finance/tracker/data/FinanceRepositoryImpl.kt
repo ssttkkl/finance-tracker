@@ -1,6 +1,8 @@
 package com.finance.tracker.data
 
 import com.finance.tracker.domain.*
+import com.finance.tracker.business.contracts.CashPageRequestDto
+import com.finance.tracker.core.getLocalTimeZoneId
 import com.finance.tracker.data.mapping.toStructuredObject
 import kotlinx.coroutines.CancellationException
 
@@ -15,8 +17,28 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
         }
     }
 
-    override suspend fun fetchCashPage(filters: CashFilters, cursor: String?, startIndex: Int?, projectionVersion: Long?, limit: Int): CashPage =
-        throw UnsupportedOperationException("cash ledger pages are read from the local snapshot")
+    override suspend fun fetchCashPage(
+        filters: CashFilters,
+        cursor: String?,
+        startIndex: Int?,
+        projectionVersion: Long?,
+        limit: Int,
+        expectedSnapshot: String?,
+    ): CashPage = cash { api ->
+        val request = CashPageRequestDto(
+            filters = filters.toDto(),
+            timezone = getLocalTimeZoneId(),
+            limit = limit,
+            cursor = cursor,
+            startIndex = startIndex,
+            expectedSnapshot = expectedSnapshot,
+        )
+        val page = api.onlineCashPage(request)
+        if (projectionVersion != null && projectionVersion != page.projectionVersion) {
+            throw DomainFailure("read_snapshot_changed", 409, FailureCategory.RECOVERABLE)
+        }
+        page.toDomain()
+    }
 
     override suspend fun fetchCashAccounts(): List<Account> = cash { api -> api.fetchCashAccounts().map { it.toDomain() } }
 

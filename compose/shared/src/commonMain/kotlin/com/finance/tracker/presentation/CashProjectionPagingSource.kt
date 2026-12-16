@@ -23,6 +23,7 @@ internal class CashProjectionPagingSource(
     private val onPageLoaded: (CashPage, firstPage: Boolean) -> Unit,
 ) : PagingSource<Int, CashProjection>() {
     private var projectionVersion: Long? = null
+    private var snapshot: String? = null
 
     override val jumpingSupported: Boolean = true
 
@@ -37,6 +38,7 @@ internal class CashProjectionPagingSource(
                 filters = filters,
                 startIndex = startIndex,
                 projectionVersion = expectedVersion,
+                expectedSnapshot = snapshot,
                 limit = params.loadSize.coerceIn(1, MAX_CASH_PAGE_SIZE),
             )
             if (page.startIndex != startIndex || page.totalCount == null) {
@@ -45,11 +47,12 @@ internal class CashProjectionPagingSource(
                 return LoadResult.Error(cause)
             }
             if (expectedVersion != null) {
-                if (page.projectionVersion != expectedVersion) {
+                if (page.projectionVersion != expectedVersion || page.snapshot != snapshot) {
                     onSnapshotInvalidated()
                     return LoadResult.Invalid()
                 }
             } else {
+                snapshot = page.snapshot
                 projectionVersion = page.projectionVersion
             }
 

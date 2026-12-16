@@ -7,6 +7,10 @@ import com.finance.tracker.domain.*
 import com.finance.tracker.presentation.*
 
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.toByteArray
+import androidx.paging.PagingSource
+import kotlinx.serialization.json.Json
+import com.finance.tracker.business.contracts.CashPageRequestDto
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.request.HttpRequestData
@@ -23,6 +27,102 @@ import kotlin.test.assertFalse
 import kotlinx.coroutines.test.runTest
 
 class FinanceApiClientTest {
+    private val onlinePage = """{"items":[],"projection_version":7,"page_size":20,"filters":{},
+        "filter_options":{"categories":[],"currencies":[],"economic_types":[]},
+        "monthly_summaries":[],"pending_item_count":0,"month_positions":[],"start_index":0,
+        "items_before":0,"items_after":0,"total_count":0,"snapshot":"first"}"""
+
+    @Test fun indexedReadsBindWorkspaceAndReuseOnlyThisPagingSourceSnapshot() = runTest {
+        val requests = mutableListOf<CashPageRequestDto>()
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/cash-ledger/page", request.url.encodedPath)
+            assertEquals(listOf("w"), request.headers.getAll("X-FT-Workspace-ID"))
+            assertEquals("Bearer token", request.headers[HttpHeaders.Authorization])
+            requests += Json.decodeFromString<CashPageRequestDto>(request.body.toByteArray().decodeToString())
+            if (requests.size == 2) {
+                respond("""{"error":{"code":"read_snapshot_changed"}}""", HttpStatusCode.Conflict)
+            } else respondJson(onlinePage)
+        }
+        val api = FinanceApiClient({ "https://test.invalid" }, MemoryTokenStore("token"), engine)
+        try {
+            val fixed = api.boundTo(ApiCredentialSnapshot("token", "https://test.invalid"), "w")
+            val finance = KtorFinanceRepository(fixed)
+            var invalidated = false
+            var loaded = 0
+            fun source() = CashProjectionPagingSource(finance, CashFilters(amountMin = "0.000000000000000001"),
+                onSnapshotInvalidated = { invalidated = true }) { _, _ -> loaded++ }
+            val paging = source()
+            val refresh = PagingSource.LoadParams.Refresh<Int>(null, 20, true)
+            assertTrue(paging.load(refresh) is PagingSource.LoadResult.Page)
+            assertTrue(paging.load(PagingSource.LoadParams.Append(20, 20, true)) is PagingSource.LoadResult.Invalid)
+            assertTrue(invalidated)
+            assertTrue(source().load(refresh) is PagingSource.LoadResult.Page)
+            assertEquals(2, loaded)
+            assertEquals(listOf(null, "first", null), requests.map { it.expectedSnapshot })
+            assertEquals(listOf(0, 20, 0), requests.map { it.startIndex })
+            assertTrue(requests.all { it.filters.amountMin == "0.000000000000000001" && it.timezone.isNotBlank() })
+        } finally { api.close() }
+    }
+
+    @Test fun latePageRejectionsCannotInvalidateNewWorkspaceOrClearItsToken() = runTest {
+        for (status in listOf(401, 409, 200, 0)) {
+            var current = true
+            val store = MemoryTokenStore("token")
+            val api = FinanceApiClient({ "https://test.invalid" }, store, MockEngine {
+                current = false
+                if (status == 0) throw io.ktor.utils.io.errors.IOException("lost")
+                respond("""{"error":{"code":"read_snapshot_changed"}}""", HttpStatusCode.fromValue(status))
+            })
+            try {
+                val fixed = api.boundTo(ApiCredentialSnapshot("token", "https://test.invalid"), "old") {
+                    if (!current) throw kotlinx.coroutines.CancellationException("changed")
+                }
+                val source = CashProjectionPagingSource(KtorFinanceRepository(fixed), CashFilters(),
+                    onSnapshotInvalidated = { error("stale invalidation") },
+                    onFirstPageError = { error("stale error") }) { _, _ -> error("stale page") }
+                assertFailsWith<kotlinx.coroutines.CancellationException> {
+                    source.load(PagingSource.LoadParams.Refresh(null, 20, true))
+                }
+                assertEquals("token", store.value)
+            } finally { api.close() }
+        }
+    }
+
+    @Test fun currentPageRejectionStillClearsUnauthorizedToken() = runTest {
+        val store = MemoryTokenStore("token")
+        val api = FinanceApiClient({ "https://test.invalid" }, store, MockEngine {
+            respond("{}", HttpStatusCode.Unauthorized)
+        })
+        try {
+            val bound = api.boundTo(ApiCredentialSnapshot("token", "https://test.invalid"), "w")
+            assertEquals(401, assertFailsWith<DomainFailure> {
+                KtorFinanceRepository(bound).fetchCashPage(CashFilters(), startIndex = 0)
+            }.status)
+            assertNull(store.value)
+        } finally { api.close() }
+    }
+
+    @Test fun lateCashPageAndNetworkFailureAreDistinct() = runTest {
+        val store = MemoryTokenStore("token")
+        var calls = 0
+        val api = FinanceApiClient({ "https://test.invalid" }, store, MockEngine {
+            if (++calls == 1) throw io.ktor.utils.io.errors.IOException("unreachable")
+            store.set("changed")
+            respondJson(onlinePage)
+        })
+        try {
+            val fixed = api.boundTo(ApiCredentialSnapshot("token", "https://test.invalid"), "w")
+            val finance = KtorFinanceRepository(fixed)
+            assertEquals("network_unavailable", assertFailsWith<DomainFailure> {
+                finance.fetchCashPage(CashFilters(), startIndex = 0)
+            }.code)
+            assertFailsWith<kotlinx.coroutines.CancellationException> {
+                finance.fetchCashPage(CashFilters(), startIndex = 0)
+            }
+            assertEquals(2, calls)
+        } finally { api.close() }
+    }
+
     @Test fun aBoundClientKeepsItsIdentityAndSharesTransportOwnershipAndCredentialLock() = runTest {
         val calls = mutableListOf<HttpRequestData>()
         val store = MemoryTokenStore("later-token")

@@ -53,7 +53,7 @@ class LocalFirstFinanceRepositoryTest {
         var options = LedgerOptions()
 
         override suspend fun fetchCashPage(filters: CashFilters, cursor: String?, startIndex: Int?,
-            projectionVersion: Long?, limit: Int): CashPage { calls += "page"; return page }
+            projectionVersion: Long?, limit: Int, expectedSnapshot: String?): CashPage { calls += "page"; return page }
         override suspend fun fetchCashAccounts(): List<Account> { calls += "accounts"; return accounts }
         override suspend fun fetchCashCategories(): CashCategoryDirectory { calls += "categories"; return categories }
         override suspend fun fetchLedgerOptions(): LedgerOptions { calls += "options"; return options }

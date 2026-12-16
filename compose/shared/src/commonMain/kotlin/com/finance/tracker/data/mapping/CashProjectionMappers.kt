@@ -130,6 +130,7 @@ fun CashPageDto.toDomain(): CashPage = CashPage(
     totalCount = totalCount,
     itemsBefore = itemsBefore,
     itemsAfter = itemsAfter,
+    snapshot = snapshot,
 )
 
 fun CashPage.toDto(): CashPageDto = CashPageDto(
@@ -146,6 +147,7 @@ fun CashPage.toDto(): CashPageDto = CashPageDto(
     totalCount = totalCount,
     itemsBefore = itemsBefore,
     itemsAfter = itemsAfter,
+    snapshot = snapshot,
 )
 
 fun CashProjectionDeleteImpactDto.toDomain(): CashProjectionDeleteImpact = CashProjectionDeleteImpact(
