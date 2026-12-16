@@ -28,6 +28,35 @@ impl FromRequestParts<AppState> for WorkspaceAccess {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
+        Self::extract(parts, state, false).await
+    }
+}
+
+pub(crate) struct ReadWorkspace(pub WorkspaceAccess);
+
+impl FromRequestParts<AppState> for ReadWorkspace {
+    type Rejection = ApiError;
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let access = WorkspaceAccess::extract(parts, state, true).await?;
+        if !parts
+            .headers
+            .contains_key(ft_contracts::workspace::WORKSPACE_HEADER)
+        {
+            return Err(FtError::forbidden("workspace_access_denied").into());
+        }
+        Ok(Self(access))
+    }
+}
+
+impl WorkspaceAccess {
+    async fn extract(
+        parts: &mut Parts,
+        state: &AppState,
+        read_only: bool,
+    ) -> Result<Self, ApiError> {
         let (token, actor) = principal(state, &parts.headers).await?;
         let workspace = actor
             .workspace_id
@@ -54,7 +83,7 @@ impl FromRequestParts<AppState> for WorkspaceAccess {
         }
         match role.as_str() {
             "admin" | "editor" => {}
-            "viewer" if matches!(parts.method, Method::GET | Method::HEAD) => {}
+            "viewer" if read_only || matches!(parts.method, Method::GET | Method::HEAD) => {}
             _ => return Err(FtError::forbidden("workspace_role_insufficient").into()),
         }
         Ok(Self {
@@ -122,6 +151,44 @@ impl AdminWorkspace {
 }
 
 impl WorkspaceAccess {
+    pub async fn begin_read(&self, state: &AppState) -> FtResult<(WorkspaceTx, i64)> {
+        const SCOPE: &str = "SELECT CAST(w.ledger_seq AS BIGINT), CAST(s.expires_at AS TEXT)
+            FROM user_sessions s JOIN workspaces w ON w.id=s.active_workspace_id
+            JOIN workspace_memberships m ON m.user_id=s.user_id AND m.workspace_id=w.id
+            WHERE s.token_digest=$1 AND s.user_id=$2 AND w.id=$3 AND m.role IN ('viewer','editor','admin')";
+        let mut tx = match &state.db {
+            Db::Sqlite(pool) => WorkspaceTx::Sqlite(pool.begin().await.map_err(storage)?),
+            Db::Postgres(pool) => {
+                let mut tx = pool.begin().await.map_err(storage)?;
+                sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+                WorkspaceTx::Postgres(tx)
+            }
+        };
+        macro_rules! scope {
+            ($db:expr) => {
+                sqlx::query_as::<_, (i64, String)>(SCOPE)
+                    .bind(&self.digest)
+                    .bind(&self.user_id)
+                    .bind(&self.workspace)
+                    .fetch_optional(&mut **$db)
+                    .await
+                    .map_err(storage)?
+            };
+        }
+        let (version, expiry) = match &mut tx {
+            WorkspaceTx::Sqlite(db) => scope!(db),
+            WorkspaceTx::Postgres(db) => scope!(db),
+        }
+        .ok_or_else(|| FtError::forbidden("workspace_access_denied"))?;
+        if LedgerTime::parse_stored_text(&expiry)?.micros() <= LedgerTime::now().micros() {
+            return Err(FtError::unauthorized("auth_session_invalid"));
+        }
+        Ok((tx, version))
+    }
+
     pub async fn begin_write(&self, state: &AppState) -> FtResult<WorkspaceTx> {
         begin_write(state, &self.digest, &self.user_id, &self.workspace, true)
             .await

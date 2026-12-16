@@ -1417,6 +1417,12 @@
   },
   {
    "kind": "http",
+   "method": "POST",
+   "path": "/api/v1/cash-ledger/page",
+   "handler": "cash_page"
+  },
+  {
+   "kind": "http",
    "method": "GET",
    "path": "/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan",
    "handler": "legacy_edit_context_plan"
@@ -4019,7 +4025,7 @@
   ]
  },
  "routes": {
-  "note": "Rust 服务端路由清单：implemented 来自 main.rs，not_migrated 来自旧 Kotlin 后端声明。",
+  "note": "Rust 服务端路由清单：implemented 来自 main.rs 和生成合同，not_migrated 来自旧 Kotlin 后端声明。",
   "declaredTotal": 69,
   "implemented": [
    {
@@ -4055,7 +4061,7 @@
    {
     "method": "POST",
     "path": "/api/v1/auth/invitations",
-    "handler": "legacy_create_invitation"
+    "handler": "create_invitation"
    },
    {
     "method": "GET",
@@ -4261,6 +4267,11 @@
     "method": "GET",
     "path": "/api/v1/cash-ledger/options",
     "handler": "legacy_ledger_options"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-ledger/page",
+    "handler": "cash_page"
    },
    {
     "method": "GET",
@@ -4660,6 +4671,10 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-import/write-set"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-ledger/page"
    },
    {
     "method": "POST",

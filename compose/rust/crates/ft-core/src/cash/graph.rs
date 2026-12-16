@@ -15,6 +15,7 @@ pub struct Part {
     pub subtype: String,
 }
 
+#[derive(Clone)]
 pub struct Edge {
     pub id: i128,
     pub kind: Kind,

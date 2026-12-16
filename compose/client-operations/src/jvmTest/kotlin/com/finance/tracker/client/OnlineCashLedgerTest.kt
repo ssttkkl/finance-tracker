@@ -41,6 +41,18 @@ class OnlineCashLedgerTest {
     }
 
     @Test
+    fun retainRequestedOffsetWhenLedgerShrinks() = runBlocking {
+        val response = """{"items":[],"projection_version":4,"page_size":20,"filters":{},
+            "filter_options":{"categories":[],"currencies":[],"economic_types":[]},
+            "monthly_summaries":[],"pending_item_count":0,"month_positions":[],"start_index":42,
+            "items_before":2,"items_after":0,"total_count":2,"snapshot":"new"}"""
+        val api = CashLedgerCalls { ClientHttpResponse(200, response) }
+        assertEquals(42, api.cashPage("token", "w", input.copy(startIndex = 42)).startIndex)
+        assertFailsWith<ClientOperationFailure> { api.cashPage("token", "w", input) }
+        Unit
+    }
+
+    @Test
     fun rejectIncompleteOrMixedPages() = runBlocking {
         val row = """{"projection_id":"cash-entry:3","occurred_at":null,"counterparty":"","note":"",
             "amount":"2","currency":"CNY","economic_type":"income","composition":[],"member_count":1,

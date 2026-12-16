@@ -5,6 +5,8 @@ mod assistant;
 mod finance;
 mod auth;
 mod cash;
+mod cash_page;
+use cash_page::cash_page;
 mod catalog;
 mod config;
 mod import;
@@ -1239,6 +1241,7 @@ async fn legacy_investment_evidence(
 
 fn router(state: AppState) -> Router {
     ft_contracts::identity_routes!()
+        .merge(ft_contracts::cash_ledger_routes!())
         .route("/healthz", get(healthz))
         // QA 与旧反代探测的是 `/health`，保留别名。
         .route("/health", get(healthz))

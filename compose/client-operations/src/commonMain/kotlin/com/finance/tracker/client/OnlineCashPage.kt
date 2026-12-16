@@ -51,7 +51,7 @@ internal fun readOnlineCashPage(request: CashPageRequestDto, response: ClientHtt
         val start = minOf(requested, total)
         if (total < 0 || page.snapshot.isNullOrBlank() ||
             request.expectedSnapshot?.let { it != page.snapshot } == true ||
-            page.startIndex != start || page.itemsBefore != start ||
+            page.startIndex != requested || page.itemsBefore != start ||
             page.items.size > total - start || page.itemsAfter != total - start - page.items.size
         ) throw ClientOperationFailure("protocol_error")
     }

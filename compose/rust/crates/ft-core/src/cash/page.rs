@@ -136,8 +136,12 @@ impl Scope {
         Ok(c)
     }
 
-    /// 输入为同一版本下全部匹配项，返回原切片下标，渲染仅需访问当前页。
-    pub fn select(&self, entries: &[Entry<'_>], req: &PageRequest) -> FtResult<Selection> {
+    /// 读取流水前检查查询范围和分页标识。
+    pub fn validate(&self, req: &PageRequest) -> FtResult<()> {
+        self.position(req).map(|_| ())
+    }
+
+    fn position(&self, req: &PageRequest) -> FtResult<(Option<String>, Option<Cursor>)> {
         if !(1..=50).contains(&req.limit) {
             return Err(FtError::bad_request("invalid_filter"));
         }
@@ -163,6 +167,12 @@ impl Scope {
             .filter(|s| !s.is_empty())
             .map(|s| self.decode(s))
             .transpose()?;
+        Ok((snapshot, cursor))
+    }
+
+    /// 输入为同一版本下全部匹配项，返回原切片下标，渲染仅需访问当前页。
+    pub fn select(&self, entries: &[Entry<'_>], req: &PageRequest) -> FtResult<Selection> {
+        let (snapshot, cursor) = self.position(req)?;
         let mut order: Vec<_> = (0..entries.len()).collect();
         order.sort_unstable_by_key(|&i| Reverse(entries[i].key()));
         let totals = if req.expected_snapshot.is_none() {

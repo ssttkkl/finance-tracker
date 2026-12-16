@@ -1,0 +1,277 @@
+use crate::workspace_access::WorkspaceTx;
+use ft_contracts::cash_ledger::{AccountReference, CashCategory, CashCategoryPathItem};
+use ft_core::{
+    cash::{
+        graph::Edge,
+        projection::{Fact, Kind},
+        Amount,
+    },
+    FtError, FtResult, LedgerTime,
+};
+use std::collections::{BTreeMap as Map, BTreeSet as Set};
+
+pub(super) fn incomplete() -> FtError {
+    FtError::internal("projection.incomplete")
+}
+
+pub(super) struct Record {
+    pub fact: Fact,
+    pub record_id: String,
+    pub source: Option<String>,
+    pub codes: Set<String>,
+    pub components: Vec<i64>,
+}
+
+pub(super) struct Entry {
+    pub id: String,
+    pub category: Option<String>,
+    pub counterparty: String,
+    pub note: String,
+}
+
+pub(super) struct Component {
+    pub parent: i64,
+    pub account: Option<i64>,
+    pub currency: Option<String>,
+    pub amount: Option<Amount>,
+}
+
+pub(super) struct Funding {
+    pub component: i64,
+    pub account: i64,
+    pub currency: String,
+    pub incoming: bool,
+    pub amount: Option<Amount>,
+}
+
+#[derive(Default)]
+pub(super) struct Snapshot {
+    pub records: Map<i64, Record>,
+    pub members: Map<i64, String>,
+    pub entries: Map<String, Entry>,
+    pub accounts: Map<i64, AccountReference>,
+    pub categories: Map<String, CashCategory>,
+    pub catalog: Vec<String>,
+    pub components: Map<i64, Component>,
+    pub edges: Map<i128, Edge>,
+    pub funding: Map<i64, Funding>,
+}
+
+fn time(raw: &str) -> FtResult<LedgerTime> {
+    if !raw.is_ascii() {
+        return Err(incomplete());
+    }
+    LedgerTime::parse_stored_text(raw).map_err(|_| incomplete())
+}
+
+fn amount(raw: Option<String>) -> FtResult<Option<Amount>> {
+    raw.as_deref()
+        .map(Amount::from_fact)
+        .transpose()
+        .map_err(|_| incomplete())
+}
+
+fn preferred(key: &[String]) -> (bool, bool, &[String]) {
+    (key[3] != "provider_id", key[1] != "account", key)
+}
+
+// 两种数据库使用相同列和行类型，每次读取都绑定事务内已授权的工作区。
+macro_rules! rows {
+    ($tx:expr,$workspace:expr,$ty:ty,$sql:literal) => {{
+        let rows: Vec<$ty> = match &mut *$tx {
+            WorkspaceTx::Sqlite(db) => {
+                sqlx::query_as($sql)
+                    .bind($workspace)
+                    .fetch_all(&mut **db)
+                    .await
+            }
+            WorkspaceTx::Postgres(db) => {
+                sqlx::query_as($sql)
+                    .bind($workspace)
+                    .fetch_all(&mut **db)
+                    .await
+            }
+        }
+        .map_err(|_| FtError::new(503, "storage_unavailable"))?;
+        rows
+    }};
+}
+
+impl Snapshot {
+    pub async fn load(tx: &mut WorkspaceTx, w: &str) -> FtResult<Self> {
+        let mut data = Self::default();
+        data.catalog(tx, w).await?;
+        data.transactions(tx, w).await?;
+        data.relations(tx, w).await?;
+        Ok(data)
+    }
+
+    async fn catalog(&mut self, tx: &mut WorkspaceTx, w: &str) -> FtResult<()> {
+        for (id, name, kind, active) in rows!(
+            tx,
+            w,
+            (i64, String, String, bool),
+            "SELECT CAST(id AS BIGINT),name,type,active FROM accounts WHERE workspace_id=$1"
+        ) {
+            self.accounts.insert(
+                id,
+                AccountReference {
+                    id,
+                    name,
+                    r#type: kind,
+                    active,
+                    currencies: None,
+                },
+            );
+        }
+        let mut order = Vec::new();
+        for (id,name,parent_id,path,sort_order,description,depth,revision) in rows!(tx,w,(String,String,Option<String>,String,i32,Option<String>,i32,i64),
+            "SELECT id,name,parent_id,category_path,sort_order,description,depth,CAST(revision AS BIGINT) FROM cash_categories WHERE workspace_id=$1"){
+            order.push((path,sort_order,id.clone()));
+            self.categories.insert(id.clone(),CashCategory{id,name,parent_id,path:vec![],description,depth,sort_order,revision});
+        }
+        order.sort();
+        for (_, _, id) in order {
+            let mut seen = Set::new();
+            let mut path = Vec::new();
+            let mut next = Some(&id);
+            while let Some(item) = next.and_then(|key| self.categories.get(key)) {
+                if !seen.insert(&item.id) {
+                    return Err(incomplete());
+                }
+                path.push(CashCategoryPathItem {
+                    id: item.id.clone(),
+                    name: item.name.clone(),
+                });
+                next = item.parent_id.as_ref();
+            }
+            path.reverse();
+            self.categories.get_mut(&id).ok_or_else(incomplete)?.path = path;
+            self.catalog.push(id);
+        }
+        Ok(())
+    }
+
+    async fn transactions(&mut self, tx: &mut WorkspaceTx, w: &str) -> FtResult<()> {
+        let mut bindings: Map<i64, Vec<String>> = Map::new();
+        for (id,source,scope,key,kind,identity) in rows!(tx,w,(i64,String,String,String,String,String),
+            "SELECT CAST(transaction_id AS BIGINT),source_type,source_scope_kind,source_scope_key,identity_kind,identity_key
+             FROM cash_source_bindings WHERE workspace_id=$1"){
+            let candidate=vec![source,scope,key,kind,identity];
+            if bindings.get(&id).is_none_or(|old|preferred(&candidate)<preferred(old)){
+                bindings.insert(id,candidate);
+            }
+        }
+        type Text = Option<String>;
+        type Transaction = (
+            i64,
+            Option<i64>,
+            Text,
+            String,
+            Text,
+            String,
+            Text,
+            Text,
+            Text,
+            Text,
+            String,
+            String,
+            String,
+            Text,
+        );
+        for (id,account,source,record_id,occurred,created,raw,currency,record_type,subtype,granularity,state,origin,transfer) in rows!(tx,w,Transaction,
+            "SELECT CAST(id AS BIGINT),CAST(account_id AS BIGINT),source_type,record_id,CAST(occurred_at AS TEXT),
+             CAST(created_at AS TEXT),CAST(amount AS TEXT),currency,record_type,record_subtype,cash_granularity,state,record_origin,manual_transfer_id
+             FROM cash_transactions WHERE workspace_id=$1 AND deleted_at IS NULL"){
+            let amount=amount(raw)?;
+            let source_key=if let Some(key)=bindings.remove(&id){key}
+            else if let ("manual_transfer",Some(t),Some(a))=(origin.as_str(),transfer.filter(|v|!v.is_empty()),amount.as_ref()){
+                vec![origin,t,if a.negative(){"outgoing"}else{"incoming"}.into()]
+            }else if matches!(origin.as_str(),"manual"|"legacy") && !record_id.is_empty() && !record_id.starts_with("import-v1:"){
+                vec![source.as_deref().filter(|v|!v.is_empty()).unwrap_or("manual").into(),"legacy_source_record".into(),record_id.clone()]
+            }else{vec![]};
+            let fact=Fact{id,account,source:source.clone().unwrap_or_default(),source_key,occurred:occurred.as_deref().map(time).transpose()?,
+                created:Some(time(&created)?),amount,currency,record_type:record_type.unwrap_or_default(),subtype:subtype.unwrap_or_default(),
+                aggregate:granularity=="aggregate",draft:state=="draft",attention:false,funding:None};
+            self.records.insert(id,Record{fact,source,record_id,codes:Set::new(),components:vec![]});
+        }
+        for (id, category, note, counterparty) in rows!(
+            tx,
+            w,
+            (String, Text, String, String),
+            "SELECT id,category_id,note,counterparty FROM cash_entries WHERE workspace_id=$1"
+        ) {
+            self.entries.insert(
+                id.clone(),
+                Entry {
+                    id,
+                    category,
+                    note,
+                    counterparty,
+                },
+            );
+        }
+        self.members=rows!(tx,w,(i64,String),"SELECT CAST(transaction_id AS BIGINT),entry_id FROM cash_entry_members WHERE workspace_id=$1").into_iter().collect();
+        for (id,parent,account,currency,raw) in rows!(tx,w,(i64,i64,Option<i64>,Text,Text),
+            "SELECT CAST(id AS BIGINT),CAST(cash_transaction_id AS BIGINT),CAST(account_id AS BIGINT),currency,CAST(amount AS TEXT)
+             FROM cash_transaction_components WHERE workspace_id=$1"){
+            if let Some(r)=self.records.get_mut(&parent){
+                r.components.push(id);
+                self.components.insert(id,Component{parent,account,currency,amount:amount(raw)?});
+            }
+        }
+        Ok(())
+    }
+
+    async fn relations(&mut self, tx: &mut WorkspaceTx, w: &str) -> FtResult<()> {
+        for (id,code) in rows!(tx,w,(i64,String),"SELECT CAST(transaction_id AS BIGINT),code FROM cash_transaction_issues WHERE workspace_id=$1"){
+            self.mark(id,code);
+        }
+        type Id = Option<i64>;
+        type Relation = (
+            i64,
+            String,
+            String,
+            i64,
+            Id,
+            Id,
+            Id,
+            Option<String>,
+            Option<String>,
+            String,
+        );
+        for (id,kind,state,primary,secondary,from,to,a,b,value) in rows!(tx,w,Relation,
+            "SELECT CAST(id AS BIGINT),kind,state,CAST(primary_transaction_id AS BIGINT),CAST(secondary_transaction_id AS BIGINT),
+             CAST(primary_component_id AS BIGINT),CAST(secondary_component_id AS BIGINT),primary_role,secondary_role,CAST(applied_amount AS TEXT)
+             FROM transaction_relations WHERE workspace_id=$1 AND active AND state IN ('confirmed','draft')"){
+            if state=="draft"{
+                self.mark(primary,"relation_pending".into());
+                if let Some(other)=secondary{self.mark(other,"relation_pending".into());}
+                continue;
+            }
+            if !self.records.contains_key(&primary) && !secondary.is_some_and(|id|self.records.contains_key(&id)){continue;}
+            let kind=kind.parse()?;
+            let amount=Amount::from_fact(&value)?;
+            let applied=if kind!=Kind::TransferPair && amount.is_zero(){None}else{Some(amount)};
+            self.edges.insert(id.into(),Edge{id:id.into(),kind,state,active:true,primary,secondary:secondary.ok_or_else(incomplete)?,
+                from:from.ok_or_else(incomplete)?,to:to.ok_or_else(incomplete)?,roles:(a.ok_or_else(incomplete)?,b.ok_or_else(incomplete)?),applied});
+        }
+        for (id,component,direction,account,currency,raw) in rows!(tx,w,(i64,i64,String,i64,String,Option<String>),
+            "SELECT CAST(f.id AS BIGINT),CAST(f.cash_transaction_component_id AS BIGINT),f.direction,CAST(e.account_id AS BIGINT),
+             e.currency,CAST(CASE WHEN f.direction='cash_to_investment' THEN e.to_amount ELSE e.from_amount END AS TEXT)
+             FROM cash_investment_funding_relations f JOIN investment_events e ON e.workspace_id=f.workspace_id AND e.id=f.investment_event_id
+             WHERE f.workspace_id=$1 AND f.status='accepted' AND f.active_slot='active' ORDER BY f.id"){
+            if let Some(part)=self.components.get(&component){
+                self.records.get_mut(&part.parent).ok_or_else(incomplete)?.fact.funding.get_or_insert(id);
+                self.funding.insert(id,Funding{component,account,currency,incoming:direction=="cash_to_investment",amount:amount(raw)?});
+            }
+        }
+        Ok(())
+    }
+    fn mark(&mut self, id: i64, code: String) {
+        if let Some(row) = self.records.get_mut(&id) {
+            row.fact.attention = true;
+            row.codes.insert(code);
+        }
+    }
+}

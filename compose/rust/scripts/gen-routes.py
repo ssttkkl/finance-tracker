@@ -33,8 +33,10 @@ def declared():
 
 def implemented():
     """一条 `.route(path, get(a).patch(b))` 里的每个方法都算一个入口。"""
-    with open(os.path.join(ROOT, "crates/ft-contracts/identity.json"), encoding="utf-8") as source:
-        operations = json.load(source)["operations"]
+    operations = {}
+    for schema in ("identity.json", "cash-ledger.json"):
+        with open(os.path.join(ROOT, "crates/ft-contracts", schema), encoding="utf-8") as source:
+            operations.update(json.load(source)["operations"])
     found = {(op[0], op[1]): name for name, op in operations.items()}
     for line in RUST.read_text(encoding="utf-8").splitlines():
         match = ROUTE_LINE.search(line)
@@ -102,7 +104,7 @@ def main():
     TARGET.write_text(text, encoding="utf-8")
     budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))
     budgets["routes"] = {
-        "note": "Rust 服务端路由清单：implemented 来自 main.rs，not_migrated 来自旧 Kotlin 后端声明。",
+        "note": "Rust 服务端路由清单：implemented 来自 main.rs 和生成合同，not_migrated 来自旧 Kotlin 后端声明。",
         "declaredTotal": len(declared_rows),
         "implemented": [
             {"method": method, "path": path, "handler": handler}
