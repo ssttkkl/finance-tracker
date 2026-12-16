@@ -43,6 +43,7 @@ pub async fn create_event(state: &AppState, access: &WorkspaceAccess, input: &In
     let occurred_at = LedgerTime::parse_stored_text(input.occurred_at)?.wire_text();
     let now = LedgerTime::now();
     let mut tx = access.begin_write(state).await?;
+    crate::catalog::require_account(&mut tx, workspace, input.account_id).await?;
     let id = match &mut tx {
         WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
             "INSERT INTO investment_events (workspace_id, account_id, occurred_at, record_type, record_subtype, currency, note, from_ticker, from_amount, to_ticker, to_amount, commission, commission_asset, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) RETURNING id",

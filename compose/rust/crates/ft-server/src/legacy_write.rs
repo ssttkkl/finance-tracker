@@ -1,7 +1,7 @@
 //! 旧形状入口的写路径：账户/分类/流水维护、转账、计划、投影与成员。
 //!
 //! 规则与主链路一致：先按幂等键判重放，再在单事务里写事实、推进 `ledger_seq`、落收据。
-//! 单语句操作（改名、软删、排序、投影）直接一条 UPDATE/DELETE，不额外开事务。
+//! 目录操作由 catalog 负责工作区事务和版本发布。
 
 use ft_core::error::{FtError, FtResult};
 use ft_core::json::sha256_hex;
@@ -137,27 +137,6 @@ async fn require_transaction(state: &AppState, workspace: &str, transaction_id: 
 
 // ---- 账户与分类 ----
 
-pub async fn delete_account(state: &AppState, workspace: &str, account_id: i64) -> FtResult<Value> {
-    require_account(state, workspace, account_id).await?;
-    let in_use = scalar_i64(
-        state,
-        "SELECT cast(count(*) AS BIGINT) AS value FROM cash_transactions WHERE workspace_id = ? AND account_id = ? AND deleted_at IS NULL",
-        &[Bind::Text(workspace.to_string()), Bind::Int(account_id)],
-    )
-    .await?
-    .unwrap_or(0);
-    if in_use > 0 {
-        return Err(FtError::conflict("account_in_use").with_details(json!({ "transactions": in_use })));
-    }
-    exec(
-        state,
-        "DELETE FROM accounts WHERE workspace_id = ? AND id = ?",
-        &[Bind::Text(workspace.to_string()), Bind::Int(account_id)],
-    )
-    .await?;
-    Ok(json!({ "deleted": account_id }))
-}
-
 pub async fn rename_workspace(state: &AppState, admin: &AdminWorkspace, body: &Value) -> FtResult<Value> {
     let name = required_str(body, "name")?.trim();
     if name.is_empty() {
@@ -267,58 +246,6 @@ pub async fn delete_workspace(state: &AppState, admin: &AdminWorkspace, confirma
     result["deleted"] = json!(workspace);
     tx.commit().await?;
     Ok(result)
-}
-
-pub async fn delete_category(state: &AppState, workspace: &str, category_id: &str) -> FtResult<Value> {
-    let children = scalar_i64(
-        state,
-        "SELECT cast(count(*) AS BIGINT) AS value FROM cash_categories WHERE workspace_id = ? AND parent_id = ?",
-        &[Bind::Text(workspace.to_string()), Bind::Text(category_id.to_string())],
-    )
-    .await?
-    .unwrap_or(0);
-    if children > 0 {
-        return Err(FtError::conflict("category_has_children").with_details(json!({ "children": children })));
-    }
-    let used = scalar_i64(
-        state,
-        "SELECT cast(count(*) AS BIGINT) AS value FROM cash_transactions WHERE workspace_id = ? AND category_id = ? AND deleted_at IS NULL",
-        &[Bind::Text(workspace.to_string()), Bind::Text(category_id.to_string())],
-    )
-    .await?
-    .unwrap_or(0);
-    if used > 0 {
-        return Err(FtError::conflict("category_in_use").with_details(json!({ "transactions": used })));
-    }
-    exec(
-        state,
-        "DELETE FROM cash_categories WHERE workspace_id = ? AND id = ?",
-        &[Bind::Text(workspace.to_string()), Bind::Text(category_id.to_string())],
-    )
-    .await?;
-    Ok(json!({ "deleted": category_id }))
-}
-
-pub async fn reorder_category(state: &AppState, workspace: &str, category_id: &str, body: &Value) -> FtResult<Value> {
-    let sort_order = body
-        .get("sort_order")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| FtError::bad_request("payload_invalid").with_details(json!({ "field": "sort_order" })))?;
-    let affected = exec(
-        state,
-        "UPDATE cash_categories SET sort_order = ?, revision = revision + 1, updated_at = ?{ts} WHERE workspace_id = ? AND id = ?",
-        &[
-            Bind::Int(sort_order),
-            Bind::Text(LedgerTime::now().sqlite_text()),
-            Bind::Text(workspace.to_string()),
-            Bind::Text(category_id.to_string()),
-        ],
-    )
-    .await?;
-    if affected == 0 {
-        return Err(FtError::not_found("category_not_found"));
-    }
-    Ok(json!({ "id": category_id, "sort_order": sort_order }))
 }
 
 // ---- 流水 ----

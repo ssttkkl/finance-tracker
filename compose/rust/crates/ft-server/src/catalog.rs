@@ -127,6 +127,12 @@ fn normalized(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
+fn checked_order(value: i64) -> FtResult<i32> {
+    i32::try_from(value).map_err(|_| {
+        FtError::bad_request("payload_invalid").with_details(json!({"field":"sort_order"}))
+    })
+}
+
 pub async fn create_category(
     state: &AppState,
     access: &WorkspaceAccess,
@@ -136,6 +142,7 @@ pub async fn create_category(
     sort_order: i64,
 ) -> FtResult<Value> {
     let workspace = access.workspace.as_str();
+    let sort_order = checked_order(sort_order)?;
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 40 {
         return Err(FtError::bad_request("category_name_invalid"));
@@ -247,6 +254,7 @@ pub async fn update_category(
     sort_order: Option<i64>,
 ) -> FtResult<Value> {
     let workspace = access.workspace.as_str();
+    let sort_order = sort_order.map(checked_order).transpose()?;
     let mut tx = access.begin_write(state).await?;
     if name.is_none() && description.is_none() && sort_order.is_none() {
         return Err(FtError::bad_request("category_patch_empty"));
@@ -426,4 +434,142 @@ where
 
 fn storage(error: sqlx::Error) -> FtError {
     crate::cash::storage(error)
+}
+
+pub(crate) async fn require_account(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    id: i64,
+) -> FtResult<bool> {
+    const QUERY: &str = "SELECT active FROM accounts WHERE workspace_id=$1 AND id=$2";
+    match tx {
+        WorkspaceTx::Sqlite(db) => {
+            sqlx::query_scalar(QUERY)
+                .bind(workspace)
+                .bind(id)
+                .fetch_optional(&mut **db)
+                .await
+        }
+        WorkspaceTx::Postgres(db) => {
+            sqlx::query_scalar(QUERY)
+                .bind(workspace)
+                .bind(id)
+                .fetch_optional(&mut **db)
+                .await
+        }
+    }
+    .map_err(storage)?
+    .ok_or_else(|| FtError::not_found("account_not_found"))
+}
+
+pub async fn delete_account(
+    state: &AppState,
+    access: &WorkspaceAccess,
+    id: i64,
+) -> FtResult<Value> {
+    let mut tx = access.begin_write(state).await?;
+    let workspace = &access.workspace;
+    let active = require_account(&mut tx, workspace, id).await?;
+    const USAGE:&str="SELECT
+        (SELECT count(*) FROM cash_transactions t WHERE t.workspace_id=$1 AND (t.account_id=$2 OR EXISTS
+          (SELECT 1 FROM cash_transaction_components c WHERE c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id AND c.account_id=$2))) +
+        (SELECT count(*) FROM investment_events WHERE workspace_id=$1 AND account_id=$2)";
+    let used: i64 = match &mut tx {
+        WorkspaceTx::Sqlite(db) => {
+            sqlx::query_scalar(USAGE)
+                .bind(workspace)
+                .bind(id)
+                .fetch_one(&mut **db)
+                .await
+        }
+        WorkspaceTx::Postgres(db) => {
+            sqlx::query_scalar(USAGE)
+                .bind(workspace)
+                .bind(id)
+                .fetch_one(&mut **db)
+                .await
+        }
+    }
+    .map_err(storage)?;
+    if used > 0 {
+        return Err(FtError::conflict("account_in_use").with_details(json!({"transactions":used})));
+    }
+    if active {
+        return Err(FtError::conflict("account_active"));
+    }
+    if tx.execute("DELETE FROM accounts WHERE workspace_id=$1 AND id=CAST(CAST($2 AS TEXT) AS BIGINT) AND NOT active",
+        &[workspace,&id.to_string()]).await?!=1{return Err(FtError::conflict("account_changed"))}
+    tx.publish(workspace).await?;
+    Ok(json!({"deleted":id}))
+}
+
+pub async fn delete_category(
+    state: &AppState,
+    access: &WorkspaceAccess,
+    id: &str,
+) -> FtResult<Value> {
+    let mut tx = access.begin_write(state).await?;
+    let workspace = &access.workspace;
+    const USAGE: &str = "SELECT
+        (SELECT count(*) FROM cash_categories WHERE workspace_id=$1 AND parent_id=$2),
+        (SELECT count(*) FROM cash_transactions t WHERE t.workspace_id=$1 AND t.deleted_at IS NULL AND
+         (t.category_id=$2 OR EXISTS (SELECT 1 FROM cash_entry_members m
+          JOIN cash_entries e ON e.workspace_id=m.workspace_id AND e.id=m.entry_id
+          WHERE m.workspace_id=t.workspace_id AND m.transaction_id=t.id AND e.category_id=$2))),
+        (EXISTS (SELECT 1 FROM cash_transactions WHERE workspace_id=$1 AND category_id=$2) OR
+         EXISTS (SELECT 1 FROM cash_entries WHERE workspace_id=$1 AND category_id=$2) OR
+         EXISTS (SELECT 1 FROM cash_entry_members WHERE workspace_id=$1 AND standalone_values ->> 'category_id'=$2))";
+    let (children, used, referenced): (i64, i64, bool) = match &mut tx {
+        WorkspaceTx::Sqlite(db) => {
+            sqlx::query_as(USAGE)
+                .bind(workspace)
+                .bind(id)
+                .fetch_one(&mut **db)
+                .await
+        }
+        WorkspaceTx::Postgres(db) => {
+            sqlx::query_as(USAGE)
+                .bind(workspace)
+                .bind(id)
+                .fetch_one(&mut **db)
+                .await
+        }
+    }
+    .map_err(storage)?;
+    if children > 0 {
+        return Err(
+            FtError::conflict("category_has_children").with_details(json!({"children":children}))
+        );
+    }
+    if referenced {
+        return Err(FtError::conflict("category_in_use").with_details(json!({"transactions":used})));
+    }
+    if tx
+        .execute(
+            "DELETE FROM cash_categories WHERE workspace_id=$1 AND id=$2",
+            &[workspace, id],
+        )
+        .await?
+        != 1
+    {
+        return Err(FtError::not_found("category_not_found"));
+    }
+    tx.publish(workspace).await?;
+    Ok(json!({"deleted":id}))
+}
+
+pub async fn reorder_category(
+    state: &AppState,
+    access: &WorkspaceAccess,
+    id: &str,
+    body: &Value,
+) -> FtResult<Value> {
+    let order = body
+        .get("sort_order")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| {
+            FtError::bad_request("payload_invalid").with_details(json!({"field":"sort_order"}))
+        })?;
+    update_category(state, access, id, None, None, Some(order)).await?;
+    Ok(json!({"id":id,"sort_order":order}))
 }

@@ -940,11 +940,11 @@ async fn openapi_document(State(state): State<AppState>) -> Json<Value> {
 
 async fn legacy_delete_account(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(account_id): Path<String>,
 ) -> ApiResult<Value> {
     let id: i64 = account_id.parse().map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
-    Ok(Json(legacy_write::delete_account(&state, &workspace, id).await?))
+    Ok(Json(catalog::delete_account(&state, &access, id).await?))
 }
 
 async fn legacy_patch_account(
@@ -961,19 +961,19 @@ async fn legacy_patch_account(
 
 async fn legacy_delete_category(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(category_id): Path<String>,
 ) -> ApiResult<Value> {
-    Ok(Json(legacy_write::delete_category(&state, &workspace, &category_id).await?))
+    Ok(Json(catalog::delete_category(&state, &access, &category_id).await?))
 }
 
 async fn legacy_reorder_category(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(category_id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    Ok(Json(legacy_write::reorder_category(&state, &workspace, &category_id, &body).await?))
+    Ok(Json(catalog::reorder_category(&state, &access, &category_id, &body).await?))
 }
 
 async fn legacy_delete_cash_record(
@@ -1221,7 +1221,8 @@ async fn legacy_funding_decide(
     let id: i64 = relation_id
         .parse()
         .map_err(|_| ApiError(FtError::not_found("funding_relation_not_found")))?;
-    let decision = body.get("decision").and_then(Value::as_str).unwrap_or("accept");
+    let decision = body.get("decision").and_then(Value::as_str)
+        .ok_or_else(|| ApiError(FtError::bad_request("funding_decision_invalid")))?;
     let expected = body.get("expected_revision").and_then(Value::as_i64);
     Ok(Json(
         finance::decide_funding_relation(&state, &access, id, decision, expected).await?,

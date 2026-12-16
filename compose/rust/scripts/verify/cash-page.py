@@ -303,3 +303,32 @@ with tempfile.TemporaryDirectory() as temp:
     assert funding["total_count"] == 1
     assert funding["items"][0]["transfer"]["to_account"]["id"] == broker
     assert funding["items"][0]["transfer"]["to_amount"] == "1000"
+    write("cash-categories/" + category + "/reorder", {"sort_order": 7})
+    assert next(c for c in page()["filter_options"]["categories"] if c["id"] == category)["sort_order"] == 7
+    write("cash-categories/" + category, {}, "DELETE")
+    write("cash-categories/" + category, {}, "DELETE", 404)
+    write("investment-events", {"account_id": 99999, "record_type": "funding", "record_subtype": "external",
+          "occurred_at": "2023-08-01T02:00:00Z", "currency": "CNY", "to_amount": "1000"}, status=404)
+    write(f"funding-relations/{link}", {}, status=400)
+    write(f"accounts/{broker}", {"active": False}, "PATCH")
+    write(f"accounts/by-id/{broker}", {}, "DELETE", 409)
+    spare = write("accounts", {"name": "备用"})["id"]
+    write(f"accounts/by-id/{spare}", {}, "DELETE", 409)
+    write(f"accounts/{spare}", {"active": False}, "PATCH")
+    write(f"accounts/by-id/{spare}", {}, "DELETE")
+    write(f"accounts/by-id/{spare}", {}, "DELETE", 404)
+    guarded = write("cash-categories", {"name": "历史"})["id"]
+    path = "cash-categories/" + guarded
+    sql("""UPDATE cash_transactions SET category_id=(SELECT id FROM cash_categories WHERE name='历史')
+            WHERE record_id IN ('perf-1','perf-2');
+           UPDATE cash_transactions SET deleted_at=CURRENT_TIMESTAMP WHERE record_id='perf-2';""")
+    assert write(path, {}, "DELETE", 409)["error"]["details"]["transactions"] == 1
+    sql("""UPDATE cash_transactions SET category_id=NULL WHERE record_id IN ('perf-1','perf-2');
+           UPDATE cash_entry_members SET standalone_values=""" +
+        ("json_build_object('category_id',(SELECT id FROM cash_categories WHERE name='历史'))" if pg else
+         "json_object('category_id',(SELECT id FROM cash_categories WHERE name='历史'))") + " WHERE entry_id='perf-1'")
+    assert write(path, {}, "DELETE", 409)["error"]["details"]["transactions"] == 0
+    for n in [-2147483649, 2147483648]:
+        write("cash-categories", {"name": "越界", "sort_order": n}, status=400)
+        write(path, {"sort_order": n}, "PATCH", 400)
+        write(path + "/reorder", {"sort_order": n}, status=400)
