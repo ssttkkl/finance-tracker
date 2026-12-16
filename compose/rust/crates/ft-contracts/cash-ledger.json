@@ -1,0 +1,235 @@
+{
+  "models": {
+    "AccountReference": {
+      "id": "i64",
+      "name": "String",
+      "type": "String",
+      "active": "bool",
+      "currencies": "String[]?"
+    },
+    "CashCategoryPathItem": {
+      "id": "String",
+      "name": "String"
+    },
+    "CashCategory": {
+      "id": "String",
+      "parent_id": "String?",
+      "name": "String",
+      "description": "String?",
+      "path": "CashCategoryPathItem[]",
+      "depth": "i32",
+      "sort_order": "i32",
+      "revision": "i64"
+    },
+    "AcceptedRelationSummary": {
+      "kind": "String",
+      "count": "i32"
+    },
+    "CashTransfer": {
+      "from_account": "AccountReference",
+      "from_amount": "String",
+      "from_currency": "String",
+      "to_account": "AccountReference",
+      "to_amount": "String",
+      "to_currency": "String"
+    },
+    "CashProjection": {
+      "projection_id": "String",
+      "occurred_at": "String?",
+      "account": "AccountReference?",
+      "counterparty": "String",
+      "category": "CashCategory?",
+      "note": "String",
+      "amount": "String?",
+      "currency": "String?",
+      "economic_type": "String?",
+      "business_label": "String?",
+      "composition": "String[]",
+      "member_count": "i32",
+      "accepted_relation_summary": "AcceptedRelationSummary[]",
+      "source_type": "String?",
+      "source_types": "String[]",
+      "record_id": "String",
+      "visible": "bool",
+      "hidden_reason": "String?",
+      "transfer": "CashTransfer?",
+      "state": "String",
+      "statistics_eligible": "bool",
+      "attention_count": "i64",
+      "confirmation_status": "String",
+      "projection_version": "i64?",
+      "entry_id": "String?",
+      "transaction_id": "String",
+      "record_type": "String?",
+      "record_subtype": "String?",
+      "attention_codes": "String[]"
+    },
+    "CashEconomicTypeFilterOption": {
+      "economic_type": "String",
+      "business_labels": "String[]"
+    },
+    "CashFilterOptions": {
+      "categories": "CashCategory[]",
+      "currencies": "String[]",
+      "economic_types": "CashEconomicTypeFilterOption[]"
+    },
+    "CashMonthlyCurrencySummary": {
+      "currency": "String",
+      "income": "String",
+      "expense": "String"
+    },
+    "CashMonthlySummary": {
+      "month": "String",
+      "currencies": "CashMonthlyCurrencySummary[]"
+    },
+    "CashMonthPosition": {
+      "month": "String",
+      "start_index": "i32",
+      "end_index": "i32"
+    },
+    "CashPage": {
+      "projection_version": "i64",
+      "items": "CashProjection[]",
+      "next_cursor": "String?",
+      "page_size": "i32",
+      "filters": "FilterMap",
+      "filter_options": "CashFilterOptions",
+      "monthly_summaries": "CashMonthlySummary[]",
+      "pending_item_count": "i64",
+      "month_positions": "CashMonthPosition[]",
+      "start_index": "i32?",
+      "total_count": "i32?",
+      "items_before": "i32?",
+      "items_after": "i32?",
+      "snapshot": "String?"
+    },
+    "CashFilters": {
+      "date_from": "String?",
+      "date_to": "String?",
+      "account_id": "String?",
+      "counterparty": "String?",
+      "category_id": "String?",
+      "uncategorized": "String?",
+      "currency": "String?",
+      "amount_min": "String?",
+      "amount_max": "String?",
+      "economic_type": "String?",
+      "business_label": "String?",
+      "composition": "String?",
+      "state": "String?",
+      "confirmation_status": "String?",
+      "hide_zero_amount": "String?",
+      "import_transaction_ids": "IdSet?"
+    },
+    "CashPageRequest": {
+      "filters": "CashFilters",
+      "timezone": "String",
+      "limit": "i32",
+      "cursor": "String?",
+      "start_index": "i32?",
+      "expected_snapshot": "String?"
+    }
+  },
+  "kotlin_defaults": {
+    "AccountReference": {
+      "active": "true",
+      "currencies": "null"
+    },
+    "CashCategory": {
+      "parent_id": "null",
+      "description": "null",
+      "path": "emptyList()",
+      "depth": "1",
+      "sort_order": "0",
+      "revision": "0"
+    },
+    "AcceptedRelationSummary": {
+      "count": "0"
+    },
+    "CashProjection": {
+      "account": "null",
+      "counterparty": "\"\"",
+      "category": "null",
+      "note": "\"\"",
+      "business_label": "null",
+      "composition": "emptyList()",
+      "member_count": "1",
+      "accepted_relation_summary": "emptyList()",
+      "source_type": "null",
+      "source_types": "emptyList()",
+      "visible": "true",
+      "hidden_reason": "null",
+      "transfer": "null",
+      "state": "\"posted\"",
+      "statistics_eligible": "true",
+      "attention_count": "0",
+      "confirmation_status": "\"confirmed\"",
+      "projection_version": "null",
+      "entry_id": "null",
+      "record_type": "null",
+      "record_subtype": "null",
+      "attention_codes": "emptyList()"
+    },
+    "CashEconomicTypeFilterOption": {
+      "business_labels": "emptyList()"
+    },
+    "CashFilterOptions": {
+      "categories": "emptyList()",
+      "currencies": "emptyList()",
+      "economic_types": "emptyList()"
+    },
+    "CashMonthlySummary": {
+      "currencies": "emptyList()"
+    },
+    "CashPage": {
+      "items": "emptyList()",
+      "next_cursor": "null",
+      "page_size": "0",
+      "filters": "emptyMap()",
+      "filter_options": "CashFilterOptionsDto()",
+      "monthly_summaries": "emptyList()",
+      "pending_item_count": "0",
+      "month_positions": "emptyList()",
+      "start_index": "null",
+      "total_count": "null",
+      "items_before": "null",
+      "items_after": "null",
+      "snapshot": "null"
+    },
+    "CashFilters": {
+      "date_from": "null",
+      "date_to": "null",
+      "account_id": "null",
+      "counterparty": "null",
+      "category_id": "null",
+      "uncategorized": "null",
+      "currency": "null",
+      "amount_min": "null",
+      "amount_max": "null",
+      "economic_type": "null",
+      "business_label": "null",
+      "composition": "null",
+      "state": "null",
+      "confirmation_status": "null",
+      "hide_zero_amount": "null",
+      "import_transaction_ids": "null"
+    },
+    "CashPageRequest": {
+      "cursor": "null",
+      "start_index": "null",
+      "expected_snapshot": "null"
+    }
+  },
+  "inputs": [
+    "CashPageRequest",
+    "CashFilters"
+  ],
+  "operations": {
+    "cash_page": [
+      "POST",
+      "/api/v1/cash-ledger/page",
+      "CashPageRequest",
+      "CashPage"
+    ]
+  }
+}

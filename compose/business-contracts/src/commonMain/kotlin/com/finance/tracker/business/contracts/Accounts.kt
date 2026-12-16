@@ -18,15 +18,6 @@ data class AccountCommandViewDto(
 )
 
 @Serializable
-data class AccountReferenceDto(
-    val id: Long,
-    val name: String,
-    val type: String,
-    val active: Boolean = true,
-    val currencies: List<String>? = null,
-)
-
-@Serializable
 data class ImportCurrencyRequirementDto(
     @SerialName("idempotency_key") val idempotencyKey: String,
     @SerialName("account_id") val accountId: String,

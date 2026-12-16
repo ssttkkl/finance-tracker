@@ -1,10 +1,23 @@
+// 由 compose/rust/scripts/gen-identity.py 生成，请修改 ft-contracts/cash-ledger.json。
 package com.finance.tracker.business.contracts
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class CashCategoryPathItemDto(val id: String, val name: String)
+data class AccountReferenceDto(
+    val id: Long,
+    val name: String,
+    val type: String,
+    val active: Boolean = true,
+    val currencies: List<String>? = null,
+)
+
+@Serializable
+data class CashCategoryPathItemDto(
+    val id: String,
+    val name: String,
+)
 
 @Serializable
 data class CashCategoryDto(
@@ -18,9 +31,11 @@ data class CashCategoryDto(
     val revision: Long = 0,
 )
 
-
 @Serializable
-data class AcceptedRelationSummaryDto(val kind: String, val count: Int = 0)
+data class AcceptedRelationSummaryDto(
+    val kind: String,
+    val count: Int = 0,
+)
 
 @Serializable
 data class CashTransferDto(
@@ -79,10 +94,17 @@ data class CashFilterOptionsDto(
 )
 
 @Serializable
-data class CashMonthlyCurrencySummaryDto(val currency: String, val income: String, val expense: String)
+data class CashMonthlyCurrencySummaryDto(
+    val currency: String,
+    val income: String,
+    val expense: String,
+)
 
 @Serializable
-data class CashMonthlySummaryDto(val month: String, val currencies: List<CashMonthlyCurrencySummaryDto> = emptyList())
+data class CashMonthlySummaryDto(
+    val month: String,
+    val currencies: List<CashMonthlyCurrencySummaryDto> = emptyList(),
+)
 
 @Serializable
 data class CashMonthPositionDto(
@@ -106,6 +128,7 @@ data class CashPageDto(
     @SerialName("total_count") val totalCount: Int? = null,
     @SerialName("items_before") val itemsBefore: Int? = null,
     @SerialName("items_after") val itemsAfter: Int? = null,
+    val snapshot: String? = null,
 )
 
 @Serializable
@@ -126,4 +149,14 @@ data class CashFiltersDto(
     @SerialName("confirmation_status") val confirmationStatus: String? = null,
     @SerialName("hide_zero_amount") val hideZeroAmount: String? = null,
     @SerialName("import_transaction_ids") val importTransactionIds: Set<String>? = null,
+)
+
+@Serializable
+data class CashPageRequestDto(
+    val filters: CashFiltersDto,
+    val timezone: String,
+    val limit: Int,
+    val cursor: String? = null,
+    @SerialName("start_index") val startIndex: Int? = null,
+    @SerialName("expected_snapshot") val expectedSnapshot: String? = null,
 )

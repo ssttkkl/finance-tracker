@@ -13,34 +13,57 @@ fn emit_fields(out: &mut String, model: &str, schema: &Value) {
             assert_eq!(default, "");
             out.push_str("#[serde(default)] ");
         }
-        let rust = if let Some(item) = ty.strip_suffix("[]") {
-            format!("Vec<{item}>")
-        } else if let Some(item) = ty.strip_suffix('?') {
-            format!("Option<{item}>")
-        } else {
-            ty.to_string()
-        };
+        let rust = rust_type(ty);
+        let name = if name == "type" { "r#type" } else { name };
         writeln!(out, "pub {name}: {rust},").unwrap();
     }
 }
 
-fn main() {
-    println!("cargo:rerun-if-changed=identity.json");
-    let schema: Value = serde_json::from_str(include_str!("identity.json")).unwrap();
-    let mut out = String::new();
-    let roles = schema["roles"].as_object().unwrap();
-    out.push_str("#[derive(Debug,Clone,serde::Serialize,serde::Deserialize)] #[serde(rename_all=\"lowercase\")] pub enum Role {");
-    for role in roles.keys() {
-        writeln!(out, "{}{},", role[..1].to_uppercase(), &role[1..]).unwrap();
+fn rust_type(ty: &str) -> String {
+    if let Some(item) = ty.strip_suffix('?') {
+        return format!("Option<{}>", rust_type(item));
     }
-    out.push_str("}\n");
+    if let Some(item) = ty.strip_suffix("[]") {
+        return format!("Vec<{}>", rust_type(item));
+    }
+    match ty {
+        "IdSet" => "std::collections::BTreeSet<String>".into(),
+        "FilterMap" => "std::collections::BTreeMap<String,Option<String>>".into(),
+        _ => ty.into(),
+    }
+}
+
+fn main() {
+    for (file, module) in [
+        ("identity.json", "identity"),
+        ("cash-ledger.json", "cash_ledger"),
+    ] {
+        println!("cargo:rerun-if-changed={file}");
+        let schema: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        generate(&schema, module);
+    }
+}
+
+fn generate(schema: &Value, module: &str) {
+    let mut out = String::new();
+    if let Some(roles) = schema["roles"].as_object() {
+        out.push_str("#[derive(Debug,Clone,serde::Serialize,serde::Deserialize)] #[serde(rename_all=\"lowercase\")] pub enum Role {");
+        for role in roles.keys() {
+            writeln!(out, "{}{},", role[..1].to_uppercase(), &role[1..]).unwrap();
+        }
+        out.push_str("}\n");
+    }
     for name in schema["models"].as_object().unwrap().keys() {
-        writeln!(
-            out,
-            "#[derive(Clone,serde::Serialize,serde::Deserialize)] pub struct {name} {{"
-        )
-        .unwrap();
-        emit_fields(&mut out, name, &schema);
+        if schema["inputs"]
+            .as_array()
+            .is_some_and(|models| models.iter().any(|m| m == name))
+        {
+            out.push_str("#[derive(Clone,serde::Serialize,serde::Deserialize)] #[serde(deny_unknown_fields)] ");
+        } else {
+            out.push_str("#[derive(Clone,serde::Serialize,serde::Deserialize)] ");
+        }
+        writeln!(out, "pub struct {name} {{").unwrap();
+        emit_fields(&mut out, name, schema);
         out.push_str("}\n");
     }
     for (name, op) in schema["operations"].as_object().unwrap() {
@@ -48,7 +71,11 @@ fn main() {
         let output = op[3].as_str().unwrap();
         writeln!(out, "pub const {}: Operation<{input},{output}> = Operation {{ method:{}, path:{}, types:std::marker::PhantomData }};", name.to_uppercase(), op[0], op[1]).unwrap();
     }
-    out.push_str("#[macro_export] macro_rules! identity_routes { () => { axum::Router::new()");
+    writeln!(
+        out,
+        "#[macro_export] macro_rules! {module}_routes {{ () => {{ axum::Router::new()"
+    )
+    .unwrap();
     for (name, op) in schema["operations"].as_object().unwrap() {
         let method = op[0].as_str().unwrap().to_ascii_lowercase();
         writeln!(
@@ -60,5 +87,5 @@ fn main() {
     }
     out.push_str("} }");
     let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    std::fs::write(dir.join("identity.rs"), out).unwrap();
+    std::fs::write(dir.join(format!("{module}.rs")), out).unwrap();
 }

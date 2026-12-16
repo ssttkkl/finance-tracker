@@ -77,11 +77,11 @@ Use the run configurations provided by the run widget in your IDE's toolbar. You
   - JS target (slower, supports older browsers): `./gradlew :webApp:jsBrowserDevelopmentRun`
 - iOS app: open the [/iosApp](./iosApp) directory in Xcode and run it from there.
 
-### 身份接口
+### 共享接口
 
 注册、登录、读取会话和退出使用 [Rust 身份合同](rust/crates/ft-contracts/identity.json)。Cargo 构建时生成 Rust 类型、服务端路由和 CLI 操作。修改合同后在 `compose/` 执行 `python3 rust/scripts/gen-identity.py`，同时提交生成的 Kotlin 类型与调用文件。Gradle 会在编译前执行 `--check`，缺少或过期的文件会阻止编译。
 
-登录与注册返回 `token`、用户和工作区列表。会话读取不返回令牌。Web、Android 和 iOS 共用同一套身份请求。工作区管理及账本业务尚未全部接入生成合同。
+登录与注册返回 `token`、用户和工作区列表。会话读取不返回令牌。Web、Android 和 iOS 共用同一套身份请求。[收支分页合同](rust/crates/ft-contracts/cash-ledger.json) 使用同一生成命令。当前只生成类型与调用，收支页面仍在本地读取。
 
 ### Running tests
 

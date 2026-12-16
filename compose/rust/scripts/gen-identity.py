@@ -1,4 +1,4 @@
-"""从 ft-contracts 生成 Compose 身份请求、响应和调用。"""
+"""从 ft-contracts 生成 Compose 身份和收支请求、响应及调用。"""
 import argparse
 import json
 from pathlib import Path
@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS = ROOT.parent / "business-contracts/src/commonMain/kotlin/com/finance/tracker/business/contracts"
 CLIENT = ROOT.parent / "client-operations/src/commonMain/kotlin/com/finance/tracker/client"
 SCHEMA = json.loads((ROOT / "crates/ft-contracts/identity.json").read_text())
+CASH = json.loads((ROOT / "crates/ft-contracts/cash-ledger.json").read_text())
 HEADER = "// 由 compose/rust/scripts/gen-identity.py 生成，请修改 ft-contracts/identity.json。"
 TYPES = {
     "String": "String", "bool": "Boolean", "Role": "Role", "UserSummary": "UserDto",
@@ -63,29 +64,67 @@ def models():
     return "\n".join(lines) + "\n"
 
 
-def calls():
-    operations = SCHEMA["operations"]
-    used = {TYPES[model] for _, _, request, response in operations.values() for model in (request, response) if model}
-    lines = [HEADER, "package com.finance.tracker.client", ""]
+def cash_type(kind):
+    if kind.endswith("?"):
+        return cash_type(kind[:-1]) + "?"
+    if kind.endswith("[]"):
+        return "List<" + cash_type(kind[:-2]) + ">"
+    if kind in CASH["models"]:
+        return kind + "Dto"
+    return {"i64": "Long", "i32": "Int", "String": "String", "bool": "Boolean",
+            "FilterMap": "Map<String, String?>", "IdSet": "Set<String>"}[kind]
+
+
+def camel(key):
+    first, *rest = key.split("_")
+    return first + "".join(word.title() for word in rest)
+
+
+def cash_models():
+    lines = [HEADER.replace("identity.json", "cash-ledger.json"), "package com.finance.tracker.business.contracts", "",
+             "import kotlinx.serialization.SerialName", "import kotlinx.serialization.Serializable"]
+    for model, fields in CASH["models"].items():
+        lines.extend(["", "@Serializable", f"data class {model}Dto("])
+        for key, kind in fields.items():
+            name = camel(key)
+            annotation = f'@SerialName("{key}") ' if name != key else ""
+            default = CASH["kotlin_defaults"].get(model, {}).get(key)
+            tail = f" = {default}" if default else ""
+            lines.append(f"    {annotation}val {name}: {cash_type(kind)}{tail},")
+        lines.append(")")
+    return "\n".join(lines) + "\n"
+
+
+def calls(schema=SCHEMA):
+    operations = schema["operations"]
+    cash = schema is CASH
+    types = {key: key + "Dto" for key in CASH["models"]} if cash else TYPES
+    header = HEADER.replace("identity.json", "cash-ledger.json") if cash else HEADER
+    class_name = "CashLedgerCalls" if cash else "IdentityCalls"
+    visibility = "class" if cash else "internal class"
+    used = {types[model] for _, _, request, response in operations.values() for model in (request, response) if model}
+    lines = [header, "package com.finance.tracker.client", ""]
     lines.extend(f"import com.finance.tracker.business.contracts.{model}" for model in sorted(used))
-    lines.extend(["", "internal class IdentityCalls(private val http: ClientHttp) {"])
+    lines.extend(["", f"{visibility} {class_name}(private val http: ClientHttp) {{"])
     for name, (method, path, request, response) in operations.items():
-        args = "token: String?"
+        args = "token: String, workspaceId: String" if cash else "token: String?"
+        headers = 'mapOf("x-ft-workspace-id" to workspaceId)' if cash else "emptyMap()"
         body = '"null"' if method == "POST" else None
         if request:
-            args += f", body: {TYPES[request]}"
-            body = f"clientJson.encodeToString({TYPES[request]}.serializer(), body)"
+            args += f", body: {types[request]}"
+            body = f"clientJson.encodeToString({types[request]}.serializer(), body)"
         payload = f"ClientHttpBody.Json({body})" if body else "null"
-        result = TYPES[response]
+        result = types[response]
         session = name == "session"
         output = f"Pair<{result}, Boolean>" if session else result
-        lines.extend([f"    suspend fun {name}({args}): {output} {{",
+        lines.extend([f"    suspend fun {camel(name)}({args}): {output} {{",
                       "        val response = http.request(",
                       f'            ClientHttpRequest("{method}", "{path}", token,',
-                      f"                {payload}, emptyMap()),",
+                      f"                {payload}, {headers}),",
                       "        )"])
         extra = " to response.supportsCompatibleReadPages" if session else ""
-        lines.extend([f"        return readClientResponse({result}.serializer(), response){extra}", "    }", ""])
+        read = "readOnlineCashPage(body, response)" if name == "cash_page" else f"readClientResponse({result}.serializer(), response){extra}"
+        lines.extend([f"        return {read}", "    }", ""])
     lines[-1] = "}"
     return "\n".join(lines) + "\n"
 
@@ -95,7 +134,8 @@ if __name__ == "__main__":
     parser.add_argument("--check", action="store_true")
     check = parser.parse_args().check
     stale = []
-    for path, content in [(CONTRACTS / "IdentityDtos.kt", models()), (CLIENT / "IdentityCalls.kt", calls())]:
+    for path, content in [(CONTRACTS / "IdentityDtos.kt", models()), (CLIENT / "IdentityCalls.kt", calls()),
+                          (CONTRACTS / "CashLedgerViews.kt", cash_models()), (CLIENT / "CashLedgerCalls.kt", calls(CASH))]:
         if check:
             if not path.exists() or path.read_text() != content:
                 stale.append(path.name)

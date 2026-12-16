@@ -2,7 +2,7 @@
 pub struct Operation<Input, Output> {
     pub method: &'static str,
     pub path: &'static str,
-    types: std::marker::PhantomData<fn(Input) -> Output>,
+    pub(crate) types: std::marker::PhantomData<fn(Input) -> Output>,
 }
 
 include!(concat!(env!("OUT_DIR"), "/identity.rs"));
