@@ -18,14 +18,6 @@ data class AccountCommandViewDto(
 )
 
 @Serializable
-data class ImportCurrencyRequirementDto(
-    @SerialName("idempotency_key") val idempotencyKey: String,
-    @SerialName("account_id") val accountId: String,
-    @SerialName("expected_revision") val expectedRevision: Long,
-    val currencies: List<String>,
-)
-
-@Serializable
 data class ImportCurrencyRequirementErrorDto(
     val code: String, val message: String, val status: Int, val retryable: Boolean = false,
     @SerialName("commit_state") val commitState: String? = null,

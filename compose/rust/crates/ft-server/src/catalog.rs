@@ -14,6 +14,30 @@ struct AccountView {
     revision: FtResult<i64>,
 }
 
+pub(crate) async fn change_account(
+    tx: &mut WorkspaceTx, workspace: &str, id: i64, name: Option<&str>,
+    active: Option<bool>, currencies: Option<&[String]>,
+) -> FtResult<()> {
+    let now = LedgerTime::now();
+    let currencies = currencies.map(|values| json!(values).to_string());
+    macro_rules! update {
+        ($db:expr, $sql:literal, $time:expr) => {
+            sqlx::query($sql).bind(name).bind(active).bind(currencies).bind($time)
+                .bind(workspace).bind(id).execute(&mut **$db).await.map_err(crate::ledger::account_error)?.rows_affected()
+        };
+    }
+    let changed = match tx {
+        WorkspaceTx::Sqlite(db) => update!(db, "UPDATE accounts SET name=COALESCE(?1,name),
+            active=COALESCE(?2,active), currencies=COALESCE(?3,currencies), updated_at=?4,
+            revision=revision+1 WHERE workspace_id=?5 AND id=?6", now.sqlite_text()),
+        WorkspaceTx::Postgres(db) => update!(db, "UPDATE accounts SET name=COALESCE($1,name),
+            active=COALESCE($2,active), currencies=COALESCE($3::json,currencies), updated_at=$4::timestamptz,
+            revision=revision+1 WHERE workspace_id=$5 AND id=$6", now.wire_text()),
+    };
+    if changed != 1 { return Err(FtError::not_found("account_not_found")); }
+    Ok(())
+}
+
 pub async fn update_account(
     state: &AppState,
     access: &WorkspaceAccess,
@@ -31,56 +55,10 @@ pub async fn update_account(
             return Err(FtError::bad_request("account_name_invalid"));
         }
     }
-    let now = LedgerTime::now();
     let mut map = serde_json::Map::new();
     map.insert("id".to_string(), json!(account_id));
     let mut tx = access.begin_write(state).await?;
-    match &mut tx {
-        WorkspaceTx::Sqlite(pool) => {
-            if let Some(name) = trimmed {
-                sqlx::query("UPDATE accounts SET name = ?1, updated_at = ?2, revision = revision + 1 WHERE workspace_id = ?3 AND id = ?4")
-                    .bind(name)
-                    .bind(now.sqlite_text())
-                    .bind(workspace)
-                    .bind(account_id)
-                    .execute(&mut **pool)
-                    .await
-                    .map_err(storage)?;
-            }
-            if let Some(active) = active {
-                sqlx::query("UPDATE accounts SET active = ?1, updated_at = ?2, revision = revision + 1 WHERE workspace_id = ?3 AND id = ?4")
-                    .bind(active)
-                    .bind(now.sqlite_text())
-                    .bind(workspace)
-                    .bind(account_id)
-                    .execute(&mut **pool)
-                    .await
-                    .map_err(storage)?;
-            }
-        }
-        WorkspaceTx::Postgres(pool) => {
-            if let Some(name) = trimmed {
-                sqlx::query("UPDATE accounts SET name = $1, updated_at = $2::timestamptz, revision = revision + 1 WHERE workspace_id = $3 AND id = $4")
-                    .bind(name)
-                    .bind(now.sqlite_text())
-                    .bind(workspace)
-                    .bind(account_id)
-                    .execute(&mut **pool)
-                    .await
-                    .map_err(storage)?;
-            }
-            if let Some(active) = active {
-                sqlx::query("UPDATE accounts SET active = $1, updated_at = $2::timestamptz, revision = revision + 1 WHERE workspace_id = $3 AND id = $4")
-                    .bind(active)
-                    .bind(now.sqlite_text())
-                    .bind(workspace)
-                    .bind(account_id)
-                    .execute(&mut **pool)
-                    .await
-                    .map_err(storage)?;
-            }
-        }
-    }
+    change_account(&mut tx, workspace, account_id, trimmed, active, None).await?;
     let view = match &mut tx {
         WorkspaceTx::Sqlite(pool) => {
             let row = sqlx::query("SELECT name, type, active, revision FROM accounts WHERE workspace_id = ?1 AND id = ?2")
@@ -470,20 +448,29 @@ pub async fn delete_account(
     let mut tx = access.begin_write(state).await?;
     let workspace = &access.workspace;
     let active = require_account(&mut tx, workspace, id).await?;
+    remove_account(&mut tx, workspace, id, active).await?;
+    tx.publish(workspace).await?;
+    Ok(json!({"deleted":id}))
+}
+
+pub(crate) async fn account_usage(tx: &mut WorkspaceTx, workspace: &str, id: i64) -> FtResult<(i64,bool)> {
     const USAGE:&str="SELECT
         (SELECT count(*) FROM cash_transactions t WHERE t.workspace_id=$1 AND (t.account_id=$2 OR EXISTS
           (SELECT 1 FROM cash_transaction_components c WHERE c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id AND c.account_id=$2))) +
-        (SELECT count(*) FROM investment_events WHERE workspace_id=$1 AND account_id=$2)";
-    let used: i64 = match &mut tx {
+        (SELECT count(*) FROM investment_events WHERE workspace_id=$1 AND account_id=$2),
+        (EXISTS (SELECT 1 FROM statement_account_mappings WHERE workspace_id=$1 AND account_id=$2)
+        OR EXISTS (SELECT 1 FROM account_aliases WHERE workspace_id=$1 AND account_id=$2)
+        OR EXISTS (SELECT 1 FROM sync_cursors WHERE workspace_id=$1 AND account_id=$2))";
+    let used = match tx {
         WorkspaceTx::Sqlite(db) => {
-            sqlx::query_scalar(USAGE)
+            sqlx::query_as(USAGE)
                 .bind(workspace)
                 .bind(id)
                 .fetch_one(&mut **db)
                 .await
         }
         WorkspaceTx::Postgres(db) => {
-            sqlx::query_scalar(USAGE)
+            sqlx::query_as(USAGE)
                 .bind(workspace)
                 .bind(id)
                 .fetch_one(&mut **db)
@@ -491,7 +478,12 @@ pub async fn delete_account(
         }
     }
     .map_err(storage)?;
-    if used > 0 {
+    Ok(used)
+}
+
+pub(crate) async fn remove_account(tx: &mut WorkspaceTx, workspace: &str, id: i64, active: bool) -> FtResult<()> {
+    let (used, linked) = account_usage(tx, workspace, id).await?;
+    if used > 0 || linked {
         return Err(FtError::conflict("account_in_use").with_details(json!({"transactions":used})));
     }
     if active {
@@ -499,8 +491,7 @@ pub async fn delete_account(
     }
     if tx.execute("DELETE FROM accounts WHERE workspace_id=$1 AND id=CAST(CAST($2 AS TEXT) AS BIGINT) AND NOT active",
         &[workspace,&id.to_string()]).await?!=1{return Err(FtError::conflict("account_changed"))}
-    tx.publish(workspace).await?;
-    Ok(json!({"deleted":id}))
+    Ok(())
 }
 
 pub async fn delete_category(

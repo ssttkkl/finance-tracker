@@ -691,11 +691,15 @@ COMMIT;
         assert current["record_origin"] == "manual_transfer" and current["entry"]["supports_transfer_edit"]
         assert current["entry"]["fields"]["note"] == "备用"
 
-    def account_call(data=None, key="loan", account_id=None, status=200):
+    def account_call(data=None, key="loan", account_id=None, status=200, method="GET"):
         conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
         headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
-                   "x-ft-workspace-id": workspace, "Idempotency-Key": key}
-        if account_id:
+                   "x-ft-workspace-id": workspace}
+        if key:
+            headers["Idempotency-Key"] = key
+        if account_id and method != "GET":
+            conn.request(method, f"/api/v1/accounts/by-id/{account_id}", json.dumps(data), headers)
+        elif account_id:
             conn.request("GET", f"/api/v1/accounts/by-id/{account_id}?view=cash", headers=headers)
         else:
             conn.request("POST", "/api/v1/accounts", json.dumps(data), headers)
@@ -733,6 +737,116 @@ COMMIT;
     fresh = account_call(account_id=new_id)
     assert fresh["name"] == "新名称" and fresh["account_revision"] == 2
     assert account_call(loan) == original and manual(None, key="loan", lookup=True) == proof
+    direct = write("accounts/" + new_id, {"name": "新名称2", "active": True}, "PATCH")
+    assert direct["revision"] == 3, direct
+    version = page(start_index=0)["projection_version"]
+    update = {"expected_revision": 3, "patch": {"active": False, "name": "停用", "currencies": ["CNY"]}}
+    remove = {"expected_revision": 4}
+    for op, body in [("DELETE", remove), ("PATCH", update)]:
+        account_call(body, None, new_id, 400, op)
+    assert account_call({"expected_revision": 3}, "active", new_id, 409, "DELETE")["error"]["code"] == "account_active"
+    for patch in [{}, {"type": "lend"}, {"name": None}, {"currencies": ["CNY","CNY"]}]:
+        account_call(dict(update, patch=patch), "bad-account", new_id, 400, "PATCH")
+    with ThreadPoolExecutor(4) as pool:
+        updates = list(pool.map(lambda _: account_call(update, "disable", new_id, method="PATCH"), range(4)))
+    after = updates[0]
+    assert all(row == after for row in updates)
+    assert after["account_revision"] == 4 and not after["active"] and after["capabilities"]["can_delete"]
+    assert after["name"] == "停用" and after["currencies"] == ["CNY"]
+    stale = account_call(update, "stale", new_id, 409, "PATCH")
+    assert stale["error"]["code"] == "account_changed" and stale["commit_state"] == "not_committed"
+    account_call(update, "disable", account, 409, "PATCH")
+    deleted = account_call(remove, "delete", new_id, method="DELETE")
+    assert deleted["deleted"] and deleted["account_revision"] == 5
+    assert account_call(remove, "delete", new_id, method="DELETE") == deleted
+    assert account_call(update, "disable", new_id, method="PATCH") == after
+    assert manual(None, key="delete", lookup=True)["account"] == deleted
+    account_call(account_id=new_id, status=404)
+    assert page(start_index=0)["projection_version"] == version + 2
+    new_id = account_call(loan, key="second-loan")["account_id"]
+    assert new_id != original["account_id"]
+
+    if pg:
+        guarded = account_call(dict(loan, name="并发修改"), key="lock")["account_id"]
+        with subprocess.Popen(["psql","-XAtq","-v","ON_ERROR_STOP=1",url], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as writer, ThreadPoolExecutor(1) as pool:
+            writer.stdin.write(f"BEGIN; UPDATE accounts SET revision=revision+1,name='已修改' WHERE id={guarded}; SELECT 1;\n")
+            writer.stdin.flush()
+            assert writer.stdout.readline().strip() == "1"
+            racing = pool.submit(account_call, {"patch":{"name":"不能覆盖"},"expected_revision":1},
+                                 "conflicting", guarded, 409, "PATCH")
+            try:
+                for attempt in range(100):
+                    if sql("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%accounts%'") != "0":
+                        break
+                    time.sleep(0.02)
+                else:
+                    raise AssertionError("account row was not locked")
+            finally:
+                writer.stdin.write("COMMIT;\n")
+                writer.stdin.close()
+            assert racing.result()["error"]["code"] == "account_changed"
+        assert account_call(account_id=guarded)["name"] == "已修改"
+
+    for table, fields, values in [
+            ("statement_account_mappings","source_type,identity_kind,source_account_key,created_at,updated_at",
+             "'sample','card','ref',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP"),
+            ("account_aliases","alias_type,alias_value,created_at,updated_at","'card','alias',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP"),
+            ("sync_cursors","source_type,cursor_value,updated_at","'sample','1',CURRENT_TIMESTAMP")]:
+        ref = account_call(dict(loan, name=table), key=table)["account_id"]
+        write("accounts/" + ref, {"active": False}, "PATCH")
+        sql(f"INSERT INTO {table}(workspace_id,account_id,{fields}) VALUES ('{workspace}',{ref},{values})")
+        before = page(start_index=0)["projection_version"]
+        info = account_call(account_id=ref)
+        assert not info["capabilities"]["can_delete"], table
+        assert account_call({"expected_revision":2}, "remove-"+table, ref, 409, "DELETE")["error"]["code"] == "account_in_use"
+        assert account_call(account_id=ref) == info
+        assert sql(f"SELECT count(*) FROM {table} WHERE workspace_id='{workspace}' AND account_id={ref}") == "1"
+        assert page(start_index=0)["projection_version"] == before
+
+    def currencies(items, status=200):
+        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+        conn.request("POST", "/api/v1/cash-import/accounts/currency-requirements", items if isinstance(items, str) else json.dumps({"items": items}),
+                     {"Authorization": "Bearer " + token, "Content-Type": "application/json", "x-ft-workspace-id": workspace})
+        res = conn.getresponse()
+        payload = res.read()
+        conn.close()
+        assert res.status == status, (res.status, payload)
+        return json.loads(payload)
+
+    savings_id = account_call(dict(loan, name="另一个账户"), key="multi")["account_id"]
+    stale_id = account_call(dict(loan, name="过期账户"), key="stale-account")["account_id"]
+    version = page(start_index=0)["projection_version"]
+    item = dict(account_id=new_id, expected_revision=1, currencies=["CNY","jpy"], idempotency_key="append")
+    for bad in [[dict(item, name="更名")], [item, dict(item, idempotency_key="other")],
+                [item, dict(item, account_id=stale_id)], [item, dict(item, account_id=stale_id, idempotency_key="tail", currencies=[])],
+                [dict(item, account_id=str(i+1), idempotency_key=f"n{i}") for i in range(101)],
+                '{"items":[],"items":['+json.dumps(item)+']}', " "*65537+json.dumps({"items":[item]})]:
+        assert currencies(bad, 400)["error"]["code"] == "account_payload_invalid"
+    assert page(start_index=0)["projection_version"] == version
+    batch = [item, dict(item, account_id=stale_id, expected_revision=99, idempotency_key="outdated", currencies=["EUR"]),
+             dict(item, account_id=savings_id, idempotency_key="another-append", currencies=["EUR"])]
+    result = currencies(batch)
+    first, second, third = result["results"]
+    assert third["account"]["currencies"] == ["USD","CNY","EUR"]
+    assert third["account"]["receipt_id"] != first["account"]["receipt_id"]
+    assert first["status"] == "updated" and first["account"]["currencies"] == ["USD","CNY","JPY"]
+    assert first["account"]["name"] == loan["name"] and first["account"]["account_revision"] == 2
+    assert second["status"] == "failed" and second["error"]["code"] == "account_changed"
+    assert second["error"]["commit_state"] == "not_committed"
+    assert currencies(batch) == result
+    assert manual(None, key="append", lookup=True)["account"] == first["account"]
+    assert currencies([dict(item, currencies=["EUR"])])["results"][0]["error"]["code"] == "mutation_idempotency_conflict"
+    assert page(start_index=0)["projection_version"] == version + 2
+
+    used = account_call(account_id=mobile_account)
+    inactive = account_call(dict(expected_revision=used["account_revision"], patch={"active": False}),
+                            "inactive", mobile_account, method="PATCH")
+    assert not inactive["capabilities"]["can_delete"]
+    denied = account_call(dict(expected_revision=inactive["account_revision"]), "remove-used", mobile_account, 409, "DELETE")
+    assert denied["error"]["code"] == "account_in_use" and denied["commit_state"] == "not_committed"
     sql("UPDATE workspace_memberships SET role='viewer'")
+    currencies(batch, 403)
+    account_call(update, "disable", original["account_id"], 403, "PATCH")
     assert not account_call(account_id=new_id)["capabilities"]["can_update"]
     account_call(dict(loan, name="无权限"), key="viewer", status=403)

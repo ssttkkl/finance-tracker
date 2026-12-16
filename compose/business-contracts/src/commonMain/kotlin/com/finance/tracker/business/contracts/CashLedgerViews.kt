@@ -12,6 +12,37 @@ data class CreateCashAccountDto(
 )
 
 @Serializable
+data class UpdateCashAccountDto(
+    @SerialName("expected_revision") val expectedRevision: Long,
+    val patch: CashAccountPatchDto,
+)
+
+@Serializable
+data class CashAccountPatchDto(
+    val name: String?,
+    val active: Boolean?,
+    val currencies: List<String>?,
+)
+
+@Serializable
+data class ImportCurrencyRequirementDto(
+    @SerialName("idempotency_key") val idempotencyKey: String,
+    @SerialName("account_id") val accountId: String,
+    @SerialName("expected_revision") val expectedRevision: Long,
+    val currencies: List<String>,
+)
+
+@Serializable
+data class CurrencyRequirementsDto(
+    val items: List<ImportCurrencyRequirementDto>,
+)
+
+@Serializable
+data class DeleteCashAccountDto(
+    @SerialName("expected_revision") val expectedRevision: Long,
+)
+
+@Serializable
 data class ManualTransferCommandDto(
     @SerialName("from_account") val fromAccount: String,
     @SerialName("to_account") val toAccount: String,

@@ -5,6 +5,27 @@
       "type": "String",
       "currencies": "String[]"
     },
+    "UpdateCashAccount": {
+      "expected_revision": "i64",
+      "patch": "CashAccountPatch"
+    },
+    "CashAccountPatch": {
+      "name": "String?",
+      "active": "bool?",
+      "currencies": "String[]?"
+    },
+    "ImportCurrencyRequirement": {
+      "idempotency_key": "String",
+      "account_id": "String",
+      "expected_revision": "i64",
+      "currencies": "String[]"
+    },
+    "CurrencyRequirements": {
+      "items": "ImportCurrencyRequirement[]"
+    },
+    "DeleteCashAccount": {
+      "expected_revision": "i64"
+    },
     "ManualTransferCommand": {
       "from_account": "String",
       "to_account": "String",
@@ -453,6 +474,11 @@
   },
   "inputs": [
     "CreateCashAccount",
+    "CashAccountPatch",
+    "UpdateCashAccount",
+    "DeleteCashAccount",
+    "ImportCurrencyRequirement",
+    "CurrencyRequirements",
     "ManualTransferCommand",
     "ManualCashCommand",
     "CashPageRequest",

@@ -152,6 +152,14 @@ async fn ledger_pages(
     Ok(Json(ledger::page(&state, &workspace, section, cursor, query.ledger_seq, limit).await?))
 }
 
+fn account_key(headers: &HeaderMap) -> Result<String, ApiError> {
+    let key = idempotency_key(headers)?;
+    if !headers.contains_key("x-ft-workspace-id") {
+        return Err(FtError::forbidden("workspace_access_denied").into());
+    }
+    Ok(key)
+}
+
 async fn create_account(
     State(state): State<AppState>,
     access: WorkspaceAccess,
@@ -159,10 +167,7 @@ async fn create_account(
     Json(raw): Json<Value>,
 ) -> ApiResult<Value> {
     if headers.contains_key("idempotency-key") || raw.get("type").is_some() {
-        let key = idempotency_key(&headers)?;
-        if !headers.contains_key("x-ft-workspace-id") {
-            return Err(FtError::forbidden("workspace_access_denied").into());
-        }
+        let key = account_key(&headers)?;
         return Ok(Json(account::create(&state, &access, &key, raw).await?));
     }
     let body: CreateAccountBody = serde_json::from_value(raw).map_err(|_| FtError::bad_request("account_payload_invalid"))?;
@@ -962,8 +967,16 @@ async fn legacy_delete_account(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(account_id): Path<String>,
+    headers: HeaderMap,
+    bytes: axum::body::Bytes,
 ) -> ApiResult<Value> {
     let id: i64 = account_id.parse().map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
+    let body: Value = if bytes.is_empty() { json!({}) } else {
+        serde_json::from_slice(&bytes).map_err(|_| FtError::bad_request("account_payload_invalid"))?
+    };
+    if headers.contains_key("idempotency-key") || body != json!({}) {
+        return Ok(Json(account::edit(&state,&access,&account_key(&headers)?,id,account::Change::Delete(body)).await?));
+    }
     Ok(Json(catalog::delete_account(&state, &access, id).await?))
 }
 
@@ -971,9 +984,13 @@ async fn legacy_patch_account(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(account_id): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     let id: i64 = account_id.parse().map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
+    if headers.contains_key("idempotency-key") || body.get("expected_revision").is_some() || body.get("patch").is_some() {
+        return Ok(Json(account::edit(&state,&access,&account_key(&headers)?,id,account::Change::Patch(body)).await?));
+    }
     let name = body.get("name").and_then(Value::as_str);
     let active = body.get("active").and_then(Value::as_bool);
     Ok(Json(catalog::update_account(&state, &access, id, name, active).await?))
@@ -1188,10 +1205,22 @@ async fn legacy_pdf_parse(
 
 async fn legacy_currency_requirements(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
+    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
-    Json(body): Json<Value>,
+    bytes: axum::body::Bytes,
 ) -> ApiResult<Value> {
+    if bytes.len() > account::MAX_CURRENCY_BYTES {
+        return Err(account::invalid().into());
+    }
+    let body: Value = serde_json::from_slice(&bytes).map_err(|_| account::invalid())?;
+    if body.get("items").is_some() || (body.get("batch_id").is_none() && !query.contains_key("batch_id")) {
+        if !headers.contains_key("x-ft-workspace-id") {
+            return Err(FtError::forbidden("workspace_access_denied").into());
+        }
+        return Ok(Json(account::ensure_currencies(&state, &access, &bytes).await?));
+    }
+    let workspace = access.workspace;
     let batch_id = body
         .get("batch_id")
         .and_then(Value::as_str)

@@ -115,10 +115,18 @@ pub async fn create_account(
     Ok(json!({"id":id,"name":name.trim(),"type":account_type.trim(),"active":true}))
 }
 
-fn account_error(error:sqlx::Error)->FtError{
+pub(crate) fn account_error(error:sqlx::Error)->FtError{
     if crate::cash::is_unique_violation(&error) {
         FtError::conflict("account_name_conflict").with_details(json!({"commit_state":"not_committed"}))
     } else {storage(error)}
+}
+
+pub(crate) fn validate_currencies(currencies: &[String]) -> FtResult<()> {
+    let mut unique = std::collections::HashSet::new();
+    if currencies.iter().any(|code| code.len() != 3 || !code.bytes().all(|b| b.is_ascii_uppercase()) || !unique.insert(code)) {
+        return Err(FtError::bad_request("invalid_currency"));
+    }
+    Ok(())
 }
 
 pub(crate) async fn insert_account(tx:&mut WorkspaceTx,workspace:&str,name:&str,account_type:&str,currencies:&[String])->FtResult<i64>{
@@ -130,10 +138,7 @@ pub(crate) async fn insert_account(tx:&mut WorkspaceTx,workspace:&str,name:&str,
     if account_type.is_empty() || account_type.chars().count() > 32 {
         return Err(FtError::bad_request("account_type_invalid"));
     }
-    let mut unique = std::collections::HashSet::new();
-    if currencies.iter().any(|code| code.len() != 3 || !code.bytes().all(|b| b.is_ascii_uppercase()) || !unique.insert(code)) {
-        return Err(FtError::bad_request("invalid_currency"));
-    }
+    validate_currencies(currencies)?;
     let currencies = serde_json::json!(currencies).to_string();
     let now = ft_core::time::LedgerTime::now();
     let id = match tx {

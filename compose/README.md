@@ -85,6 +85,10 @@ Use the run configurations provided by the run widget in your IDE's toolbar. You
 
 记账时可先新建账户。Compose 使用 `POST /api/v1/accounts`，携带 `x-ft-workspace-id`、`Idempotency-Key` 和正文 `{"name":"零钱","type":"cash","currencies":["CNY"]}`。按原键重试只返回创建时的结果，当前账户从 `GET /api/v1/accounts/by-id/{id}?view=cash` 读取。重名时可改名后重新提交。
 
+修改和删除使用 `PATCH` 或 `DELETE /api/v1/accounts/by-id/{id}`，沿用工作区与操作键请求头。正文传 `expected_revision`，修改时另传 `patch`，可包含 `name`、`active`、`currencies`。先停用并解除引用才能删除。
+
+导入时用 `POST /api/v1/cash-import/accounts/currency-requirements` 补齐币种。请求体至多 65,536 字节，`items` 包含 1 至 100 项，每项传独立的 `idempotency_key`、字符串 `account_id`、`expected_revision` 和 `currencies`。账户和操作键各自唯一。格式错误整批拒绝，修订过期只影响该账户。
+
 普通记账用 `POST /api/v1/cash-records/commands`。工作区、账户和操作分别由 `x-ft-workspace-id`、`X-FT-Account-IDs` 和 `Idempotency-Key` 指定。账户需已启用并支持所选币种，建账户时可用 `currencies` 指定币种列表。响应中断后，按原键查询 `GET /api/v1/cash-mutations/receipts/by-key?key=...`。收据的 `status` 为 `failed` 时没有入账，账户恢复后仍需重新发起保存。
 
 内部转账使用 `POST /api/v1/cashflow/transfer/commands`，账户头按转出、转入顺序列出两个 ID，以逗号分隔。同币种只填转出金额，换汇同时填写两端金额。列表将双端合成一笔，净额为零。查看时关闭“隐藏 0 元流水”。

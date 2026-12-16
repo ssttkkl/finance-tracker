@@ -2,19 +2,25 @@ package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.AccountCommandViewDto
 import com.finance.tracker.business.contracts.AccountReferenceDto
+import com.finance.tracker.business.contracts.CashAccountPatchDto
+import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.contracts.CreateCashAccountDto
+import com.finance.tracker.business.contracts.CurrencyRequirementsDto
+import com.finance.tracker.business.contracts.DeleteCashAccountDto
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementDto
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementResultDto
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementsViewDto
 import com.finance.tracker.business.contracts.LedgerAccountFactDto
-import com.finance.tracker.business.contracts.CashMutationReceiptDto
+import com.finance.tracker.business.contracts.UpdateCashAccountDto
 import com.finance.tracker.business.domain.buildLocalCashAccountReferences
 import com.finance.tracker.business.domain.isCashWriteSetKey
 import com.finance.tracker.business.domain.pythonWhitespace
 import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
+
+private val accountJson = Json { explicitNulls = false }
 
 class ClientAccountRequest(val method: String, val path: String, val body: String? = null, val key: String? = null)
 
@@ -61,17 +67,18 @@ class ClientAccountOperations(
             requireRevision(revision)
             requireKey(key)
             if (patch.keys.any { it !in setOf("name", "active", "currencies") }) invalidAccountInput()
-            return ClientAccountRequest("PATCH", accountPath(id, encode), buildJsonObject {
-                put("expected_revision", revision)
-                put("patch", patch)
-            }.toString(), key)
+            if (patch.isEmpty() || patch.values.any { it == JsonNull }) invalidAccountInput()
+            val fields = try { accountJson.decodeFromJsonElement(CashAccountPatchDto.serializer(), patch) }
+            catch (_: kotlinx.serialization.SerializationException) { invalidAccountInput() }
+            return ClientAccountRequest("PATCH", accountPath(id, encode),
+                accountJson.encodeToString(UpdateCashAccountDto.serializer(), UpdateCashAccountDto(revision, fields)), key)
         }
 
         fun delete(id: String, revision: Long, key: String, encode: (String) -> String): ClientAccountRequest {
             requireRevision(revision)
             requireKey(key)
             return ClientAccountRequest("DELETE", accountPath(id, encode),
-                buildJsonObject { put("expected_revision", revision) }.toString(), key)
+                clientJson.encodeToString(DeleteCashAccountDto.serializer(), DeleteCashAccountDto(revision)), key)
         }
 
         fun currencyRequirements(requirements: List<ImportCurrencyRequirementDto>): ClientAccountRequest {
@@ -81,9 +88,8 @@ class ClientAccountOperations(
                 requireKey(it.idempotencyKey)
                 requireReference(it.accountId)
             }
-            return ClientAccountRequest("POST", "/api/v1/cash-import/accounts/currency-requirements", buildJsonObject {
-                put("items", clientJson.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(ImportCurrencyRequirementDto.serializer()), requirements))
-            }.toString())
+            return ClientAccountRequest("POST", "/api/v1/cash-import/accounts/currency-requirements",
+                clientJson.encodeToString(CurrencyRequirementsDto.serializer(), CurrencyRequirementsDto(requirements)))
         }
     }
 }

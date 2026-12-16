@@ -29,6 +29,10 @@
 - [x] 消费者顺序确认：先 Rust CLI 全量切换，Compose 在其迁移变更中接入批次链路；两者都消费同一服务端链路，故本项不阻塞服务端实现。
 
 ## 3. 任务拆分（进行中）
+
+- [x] 批量补齐币种保留原币种，按项校验、提交、返回收据及重试，覆盖部分成功、修订过期与字段越界。
+
+- [x] 账户修改和删除覆盖双库修订并发、一次改多字段、跨账户键冲突、停用和引用、删除重放、旧入口保护以及失败后版本不动。
 - [x] 验证 Compose 建账户类型、币种、按键恢复和按 ID 重读，双库、只读用户、重复与冲突。
 - [x] 双库验证同币种、同账户跨币种、重放、两端失败回滚与单条展示。三端共用 Kotlin 输入和回执，无新增 UI。
 - [x] 验证 Compose 普通记账请求和按键查收据，覆盖双库、重复和冲突、无权限、账户变动、分类及字段保真。
@@ -45,6 +49,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 账户修改、删除和批量补齐币种独立命令及按键收据，保留旧入口。
 - [x] 手工转账与普通收支共用条目和收据写入。双端共享操作键及转账标识，关联失败回滚全部写入。
 - [x] 账户显式币种、普通记账和按键查收据已实现。沿用 Compose 操作键与账户头，生成 Kotlin 请求和回执，保留 CLI 和原批量调用。
 - [x] CSV、工作簿和工行 PDF 保存行级原文。支付方向和公共备注不改写原文，暂存限制覆盖所有文件，确认与流水同事务。旧流水不补造原文。
@@ -119,6 +125,8 @@
 
 ## 5. 审查
 
+- [x] 账户修改独立 5a、5b 复审通过。已补 PostgreSQL 行锁、别名、账单映射与同步游标删除保护。批量请求先检查原始字节、项数、字段、账户与键唯一性，逐项独立提交。
+
 - [x] 账户创建独立 5a 和 5b 复审通过。账户重名和输入不合法已返回客户端能识别的错误码与未提交状态。CLI 保留原参数和响应。
 - [x] 转账及共用写入 5a、5b 独立复核通过，无阻断。补测转账响应中断后恢复及按原键查收据。
 - [x] 单笔普通记账 5a 和 5b 独立复审通过。已补 PG 账户与分类行锁、账号类型及时间上下界校验、按会话读取、账户失效固定失败收据、异常结果留存和 Kotlin 实际收发。无 UI 外观和 CLI 契约变更。
@@ -138,6 +146,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 2026-12-17 06:05 CST，HEAD 与基线 746bc3b49。账户修改双字段修订重复递增、外部并发改名被覆盖、批量补齐币种返回 400 和误允许删除带来源映射的账户均先复现。cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、专用 PostgreSQL 18 语料 131、故障 118、CLI 89、旧入口 116、双库会话过期和工作区预检通过。大小限制前移后重跑双库 scripts/verify/cash-page.py 通过，覆盖三类独立引用、修订冲突、删除重试、畸形尾项、并发写与两个成功账户各自重放。三项生成器 --check 和两项 change --strict 通过。
 
 - [x] 2026-12-17 05:51 CST，HEAD 与基线 9130d6740。建账户按键重试最初并发失败，重名提示合同也曾双库失败。修复后 cargo build --locked、cargo test --workspace --locked、scripts/verify/run-all.sh、三项生成器 --check 均通过。SQLite 和专用 PostgreSQL 18 测试库运行 cash-page.py 覆盖四次并发、改名后重放、只读拒绝与校验错误。PostgreSQL 语料、故障、CLI、旧入口分别 131、118、89、116 项断言通过，双库会话过期与跨域预检通过。
 - [x] 2026-12-17 05:38 CST，HEAD 与基线 53a391332。原转账返回缺少 from_account_id。修复后 cargo build --locked、cargo test --workspace --locked、生成检查、SQLite scripts/verify/run-all.sh、PG18 专用 *_test 的 corpus、fault、cli、legacy（131、118、89、116）及两库 session-expiry.py 和 cash-page.py 通过。含同币种、同账户换汇、并发重放、改动作、关系失败回滚、关闭零额过滤后展示一笔及月度汇总不变。Gradle shared:compileKotlinWasmJs、shared:testAndroidHostTest 相关会话和现金测试、领域与合同及操作 jvmTest、合同与操作 compileKotlinIosArm64 及 iosSimulatorArm64Test 通过。shared iOS 缺 26.2 平台。含待决存储的 Chromium 29743 实测转账，29761 在保存后拦截响应、刷新和重开，原键查收据仅一次提交，除预期注入外无阻断。正式恢复验收归 compose-online-client。OpenSpec 严格校验与差异检查通过。

@@ -249,7 +249,7 @@ pub(crate) async fn replay(
     match request {
         Replay::Account(kind, expected) if operation != kind || digest != expected =>
             Err(FtError::conflict("mutation_idempotency_conflict")),
-        Replay::Lookup | Replay::Account(_, _) if operation == "account_create" => {
+        Replay::Lookup | Replay::Account(_, _) if matches!(operation.as_str(), "account_create" | "account_update" | "account_delete") => {
             if summary["receipt_id"] != id || summary["operation_kind"] != operation ||
                summary["account"]["receipt_id"] != id || summary["committed"] != true {
                 return Err(FtError::internal("storage_decode_failed"));

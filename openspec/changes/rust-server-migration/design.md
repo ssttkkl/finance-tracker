@@ -253,3 +253,7 @@ POST /api/v1/cashflow/transfer/commands 使用原表单数据和按转出、转�
 ### 记账入口创建账户
 
 已有 POST /api/v1/accounts 在携带 Idempotency-Key 且提交 type 时使用 Compose 账户命令合同，保留普通 CLI 的 account_type 及响应。命令要求显式工作区，服务端写锁内验证现金、借入或借出类型和币种，同一事务保存账户、账本版本及账户收据。按原操作键恢复后，用 GET /api/v1/accounts/by-id/{id}?view=cash 读取最新账户，旧收据不能替代当前数据。账户选择列表直接复用在线收支目录。账户修改、停用、删除与批量补齐币种另行验证。
+
+### 账户修改和撤回
+
+沿用 accounts/multi-currency-accounts 的普通命令。对 accounts/by-id/{id} 的 PATCH 和 DELETE，Compose 指定原工作区、操作键、expected_revision，PATCH 的 patch 只接受 name、active、currencies。缺少操作键的嵌套修改或带修订的删除必须拒绝，不能降级为直接修改。原 CLI 和无正文的旧入口保留原响应，同次修改只推进一次修订。收据摘要绑定动作、账户 ID 与原输入，先验明身份和写权限，再按键重放，删除后仍可查原结果。无效输入、同名、修订变化、有引用和未停用均不写入。删除能力按工作区权限、停用及引用动态计算。除流水、组成项和投资事件外，账户别名、账单来源映射、同步游标任一仍在使用时也不得删除，避免关联数据丢失。保留原数据库结构，回退时保留已有收据。批量补齐币种通过 cash-import/accounts/currency-requirements 提交 items，每个操作的摘要绑定账户、期望修订和所需币种。先校验完整请求，沿用原接口 65536 字节和 100 项限制，账户 ID 与操作键分别唯一，币种代码转大写后去重。格式错误整批不写。逐项开启事务并检查权限，按原顺序合并币种。PostgreSQL 修改前锁定账户行，取得锁后再检查修订。响应按输入顺序分别给出更新结果或失败原因，重放不再推进版本。

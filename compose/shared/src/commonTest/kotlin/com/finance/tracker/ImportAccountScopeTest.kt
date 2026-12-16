@@ -25,6 +25,53 @@ class ImportAccountScopeTest {
     private val headers = headersOf(HttpHeaders.ContentType, "application/json")
     private val account = """{"account_id":"9007199254740993","name":"Original","type":"cash","active":false,"currencies":["CNY"],"account_revision":2,"deleted":false,"capabilities":{"can_update":true,"can_delete":true},"receipt_id":"receipt","committed":true}"""
     private val receipt = """{"receipt_id":"receipt","operation_kind":"account_update","committed":true,"created_at":"2026-11-16T00:00:00Z","account":$account}"""
+    @Test fun onlineEditsAndCurrencyRequirementsUseTheBoundWorkspaceWithoutLocalImports() = runTest {
+        val store = Store()
+        val seen = mutableListOf<HttpMethod>()
+        val client = FinanceApiClient({ "https://current.example.test" }, store, MockEngine { request ->
+            seen += request.method
+            assertEquals("workspace", request.headers["X-FT-Workspace-ID"])
+            val body = Json.parseToJsonElement((request.body as TextContent).text).jsonObject
+            when (request.method) {
+                HttpMethod.Patch -> {
+                    assertEquals("rename", request.headers["Idempotency-Key"])
+                    assertEquals(buildJsonObject { put("name", "Original") }, body["patch"])
+                    assertEquals(JsonPrimitive(1), body["expected_revision"])
+                    respond(account, headers = headers)
+                }
+                HttpMethod.Delete -> {
+                    assertEquals("delete", request.headers["Idempotency-Key"])
+                    assertEquals(JsonPrimitive(2), body["expected_revision"])
+                    respond(account.replace("\"deleted\":false", "\"deleted\":true"), headers = headers)
+                }
+                else -> {
+                    assertEquals(JsonArray(listOf(JsonPrimitive("CNY"))), body.getValue("items").jsonArray.single().jsonObject["currencies"])
+                    assertEquals("currencies", body.getValue("items").jsonArray.single().jsonObject.getValue("idempotency_key").jsonPrimitive.content)
+                    respond("""{"results":[{"account_id":"9007199254740993","status":"updated","account":$account}]}""", headers = headers)
+                }
+            }
+        })
+        try {
+            val api = client.boundTo(client.captureCredentials(), "workspace")
+            val patch = accountPatch("Original").fields.toMutableMap()
+            val currencies = mutableListOf("CNY")
+            val repository = OnlineAccountRepository(TaskRepository(), object : CashBusinessOperations {
+                override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T {
+                    assertTrue(write)
+                    patch.clear()
+                    currencies.clear()
+                    return action(api) {}
+                }
+            })
+            val id = "9007199254740993"
+            assertEquals(2L, repository.updateAccount(id, 1, com.finance.tracker.domain.StructuredObject(patch), "rename").revision)
+            assertTrue(repository.deleteAccount(id, 2, "delete").deleted)
+            val item = com.finance.tracker.domain.ImportCurrencyRequirement("currencies", id, 1, currencies.apply { add("CNY") })
+            assertEquals(id, repository.ensureAccountCurrencies(listOf(item)).single().account?.accountId)
+            assertEquals(listOf(HttpMethod.Patch, HttpMethod.Delete, HttpMethod.Post), seen)
+        } finally { client.close() }
+    }
+
     @Test fun listUsesTheOriginalOriginTokenAndExactlyOneEncodedWorkspace() = runTest {
         val store = Store()
         val client = FinanceApiClient({ "https://later.example.test" }, store, MockEngine { request ->

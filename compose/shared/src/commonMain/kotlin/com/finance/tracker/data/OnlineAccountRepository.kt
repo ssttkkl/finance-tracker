@@ -1,8 +1,12 @@
 package com.finance.tracker.data
 
 import com.finance.tracker.domain.CashImportLifecycleRepository
+import com.finance.tracker.domain.ImportAccount
+import com.finance.tracker.domain.ImportCurrencyRequirementResult
 import com.finance.tracker.domain.ImportAccountListItem
 import com.finance.tracker.domain.Session
+import com.finance.tracker.domain.StructuredObject
+import com.finance.tracker.domain.ImportCurrencyRequirement
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.CancellationException
 
@@ -29,8 +33,27 @@ internal class OnlineAccountRepository(
 
     override suspend fun selectionAccount(accountId: String) = account(accountId)
 
-    override suspend fun createAccount(name: String, type: String, currencies: List<String>, idempotencyKey: String) =
-        accountCall(write = true) { it.create(name, type, currencies, idempotencyKey).toDomain() }
+    override suspend fun createAccount(name: String, type: String, currencies: List<String>, idempotencyKey: String): ImportAccount {
+        val frozen = currencies.toList()
+        return accountCall(write = true) { it.create(name, type, frozen, idempotencyKey).toDomain() }
+    }
+
+    override suspend fun updateAccount(accountId: String, revision: Long, patch: StructuredObject, idempotencyKey: String): ImportAccount {
+        val frozen = patch.toJsonObject()
+        return accountCall(write = true) { it.update(accountId, revision, frozen, idempotencyKey).toDomain() }
+    }
+
+    override suspend fun deleteAccount(accountId: String, revision: Long, idempotencyKey: String) =
+        accountCall(write = true) { it.delete(accountId, revision, idempotencyKey).toDomain() }
+
+    override suspend fun ensureAccountCurrencies(requirements: List<ImportCurrencyRequirement>): List<ImportCurrencyRequirementResult> {
+        val items = requirements.map { ImportCurrencyRequirementDto(it.idempotencyKey, it.accountId, it.revision, it.currencies.toList()) }
+        return accountCall(write = true) { api ->
+            val results = api.ensureCurrencies(items)
+            if (results.map { it.accountId } != items.map { it.accountId }) throw ApiFailure("protocol_error", 200)
+            results.map { it.toDomain() }
+        }
+    }
 
     override suspend fun accountReceiptByKey(key: String) = accountCall { it.receiptByKey(key).toDomain() }
 
