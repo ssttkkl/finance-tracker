@@ -758,6 +758,19 @@ with tempfile.TemporaryDirectory() as temp:
     preview_page = online_page(plan)
     assert preview_page["total_count"] == 1 and preview_page["next_cursor"] is None
     item = preview_page["items"][0]
+    def detail(preview,row,status=200,scoped=True):
+        return import_call("plans/detail",dict(session_id=preview["session_id"],plan_id=preview["plan_id"],
+            preview_item_id=row["preview_item_id"]),status,scoped)
+    parts = detail(plan,item)
+    assert parts["item"] == item and parts["session_id"] == online and parts["plan_id"] == plan["plan_id"]
+    assert parts["entry"]["edit_ref"] and parts["planned_action"] == "save_draft"
+    assert [(p["account_id"],p["amount"]) for p in parts["components"]] == [(account,None),(credit,None)]
+    assert all(p["currency"] == "CNY" for p in parts["components"])
+    assert "online-1" in parts["source_payload"].values()
+    assert "staged_key" not in json.dumps(parts)
+    detail(plan,item,403,False)
+    detail(plan,dict(preview_item_id=item["row_ref"]),404)
+    detail(plan,dict(preview_item_id=item["preview_item_id"]+"x"),404)
     assert item["anticipated_state"] == "draft" and item["issue_codes"] == ["allocation_amount_missing"]
     assert item["accounts"] == ["零钱","花呗"] and item["amount"] == "-100" and not item["statistics_eligible"]
     assert not any(field in json.dumps(preview_page) for field in ["online-1","staged_key","source_payload","example.invalid"])
@@ -771,6 +784,11 @@ with tempfile.TemporaryDirectory() as temp:
     online_page(plan,session_id="other",status=404)
     make_plan([],4,status=409)
     revised = make_plan([target(source1)],4,plan["plan_id"])
+    detail(plan,item,409)
+    detail(revised,item,404)
+    changed_detail = detail(revised,online_page(revised)["items"][0])
+    assert changed_detail["entry"]["edit_ref"] == parts["entry"]["edit_ref"]
+    assert all(p["account_id"] is None for p in changed_detail["components"])
     summary(plan,status=409)
     online_page(plan,status=409)
     online_page(plan,"processing",status=409)
@@ -791,6 +809,10 @@ with tempfile.TemporaryDirectory() as temp:
         attempts = list(pool.map(lambda _:import_call("plans", one_body,(200,409)),range(2)))
     winners = [r for r in attempts if "plan_id" in r]
     assert len(winners) == 1 and winners[0]["posted_count"] == 1 and winners[0]["draft_count"] == 0
+    posted = detail(winners[0],online_page(winners[0])["items"][0])
+    assert posted["planned_action"] == "create_posted"
+    assert posted["components"][0]["account_id"] == account
+    assert posted["components"][0]["amount"] == posted["item"]["amount"]
     import_call("batches/"+winners[0]["plan_id"]+"/confirm", {}, 409)
     cleared = import_call("plans",dict(one_body,expected_session_revision=3,
         previous_plan_id=winners[0]["plan_id"],account_selections=[]))
@@ -862,6 +884,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert (partial["posted_count"],partial["draft_count"],partial["processing_count"]) == (int(mixed),1,1+int(mixed))
         draft_page = online_page(partial,confirmation_status="pending")
         assert draft_page["items"][0]["issue_codes"] == ["funding_unrecognized"]
+        assert detail(partial,draft_page["items"][0])["components"] == []
         assert not online_page(partial,"processing")["items"]
         if mixed:
             first_page = online_page(partial)

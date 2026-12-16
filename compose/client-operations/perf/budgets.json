@@ -1418,6 +1418,12 @@
   {
    "kind": "http",
    "method": "POST",
+   "path": "/api/v1/cash-import/plans/detail",
+   "handler": "online_plan_detail"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
    "path": "/api/v1/cash-import/plans/items",
    "handler": "online_plan_items"
   },
@@ -4342,6 +4348,11 @@
    },
    {
     "method": "POST",
+    "path": "/api/v1/cash-import/plans/detail",
+    "handler": "online_plan_detail"
+   },
+   {
+    "method": "POST",
     "path": "/api/v1/cash-import/plans/items",
     "handler": "online_plan_items"
    },
@@ -4823,6 +4834,10 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-import/plans"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/plans/detail"
    },
    {
     "method": "POST",

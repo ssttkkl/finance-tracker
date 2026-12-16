@@ -1,5 +1,9 @@
 package com.finance.tracker.client
 
+import com.finance.tracker.business.contracts.OnlineDetailRequestDto
+import com.finance.tracker.business.contracts.OnlinePlanDetailDto
+import com.finance.tracker.business.contracts.OnlinePlanRowDto
+import kotlinx.serialization.json.JsonPrimitive
 import com.finance.tracker.business.contracts.OnlineItemsPageDto
 import com.finance.tracker.business.contracts.OnlineItemsRequestDto
 import com.finance.tracker.business.contracts.OnlineProcessingPageDto
@@ -26,14 +30,8 @@ internal fun readOnlineItems(input: OnlineItemsRequestDto, response: ClientHttpR
     val rows = mutableSetOf<String>()
     val ids = mutableSetOf<String>()
     for (item in page.items) {
-        if (item.previewItemId.isBlank() || !ids.add(item.previewItemId) || item.fileRef.isBlank() ||
-            item.rowRef.isBlank() || !rows.add(item.rowRef) || item.amount.isBlank() || item.currency.isBlank() ||
-            item.occurredAt.isBlank() || item.recordType.isBlank() ||
-            item.confirmationStatus !in setOf("confirmed","pending") ||
-            input.confirmationStatus != "all" && item.confirmationStatus != input.confirmationStatus ||
-            item.anticipatedState !in setOf("posted","draft") ||
-            item.anticipatedState == "draft" && (item.statisticsEligible ||
-                item.confirmationStatus != "pending" || item.issueCodes.isEmpty())) invalid()
+        checkPlanRow(item, input.confirmationStatus)
+        if (!ids.add(item.previewItemId) || !rows.add(item.rowRef)) invalid()
     }
     return page
 }
@@ -75,4 +73,37 @@ internal fun readOnlineSummary(input: OnlineSummaryRequestDto, response: ClientH
         }
     }
     return result
+}
+
+private fun checkPlanRow(item: OnlinePlanRowDto, status: String) {
+    if (item.previewItemId.isBlank() || item.fileRef.isBlank() ||
+        item.rowRef.isBlank() || item.amount.isBlank() || item.currency.isBlank() ||
+        item.occurredAt.isBlank() || item.recordType.isBlank() ||
+        item.confirmationStatus !in setOf("confirmed","pending") ||
+        status != "all" && item.confirmationStatus != status ||
+        item.anticipatedState !in setOf("posted","draft") ||
+        item.anticipatedState == "draft" && (item.statisticsEligible ||
+            item.confirmationStatus != "pending" || item.issueCodes.isEmpty())) invalid()
+}
+
+internal fun readOnlineDetail(input: OnlineDetailRequestDto, response: ClientHttpResponse): OnlinePlanDetailDto {
+    val detail = readClientResponse(OnlinePlanDetailDto.serializer(), response)
+    val item = detail.item
+    checkPlanRow(item, "all")
+    val posted = item.anticipatedState == "posted"
+    if (detail.sessionId != input.sessionId || detail.planId != input.planId ||
+        input.sessionId.isBlank() || input.planId.isBlank() || input.previewItemId != item.previewItemId ||
+        detail.entry.editRef.isBlank() || detail.entry.note != item.note || detail.entry.counterparty != item.counterparty ||
+        detail.sourceType.isBlank() || detail.sourcePayload.isEmpty() ||
+        detail.sourcePayload.values.any { (it as? JsonPrimitive)?.isString != true } ||
+        detail.plannedAction != (if (posted) "create_posted" else "save_draft") ||
+        posted && detail.components.isEmpty()) invalid()
+    val single = detail.components.singleOrNull()
+    if (detail.accountId != single?.accountId || single != null && single.amount != item.amount) invalid()
+    for (part in detail.components) {
+        if (part.sourceAccountRef.isBlank() || part.currency != item.currency ||
+            part.accountId?.isBlank() == true || part.amount?.let { !moneyPattern.matches(it) } == true ||
+            posted && (part.accountId == null || part.amount == null)) invalid()
+    }
+    return detail
 }

@@ -16,6 +16,28 @@ class OnlineCashLedgerTest {
     )
 
     @Test
+    fun detailRejectsForeignItemsOrFabricatedComponents() = runBlocking {
+        val request = com.finance.tracker.business.contracts.OnlineDetailRequestDto("s","p","item")
+        val json = """{"session_id":"s","plan_id":"p",
+            "item":{"preview_item_id":"item","row_ref":"r","file_ref":"file","confirmation_status":"confirmed",
+            "anticipated_state":"posted","statistics_eligible":true,"occurred_at":"2026-01-03T00:00:00Z",
+            "record_type":"consumption","record_subtype":"not_applicable","amount":"-3","currency":"CNY",
+            "counterparty":"店","note":"餐费","accounts":["零钱"],"issue_codes":[]},
+            "entry":{"edit_ref":"edit","note":"餐费","counterparty":"店","category_id":null},
+            "planned_action":"create_posted","source_type":"wechat","source_payload":{"订单":"0001"},
+            "account_id":"42","components":[{"source_account_ref":"src","label":"零钱","account_id":"42",
+            "amount":"-3","currency":"CNY"}]}"""
+        suspend fun read(body:String) = CashLedgerCalls { ClientHttpResponse(200,body) }.onlinePlanDetail("t","w",request)
+        assertEquals("edit",read(json).entry.editRef)
+        for (bad in listOf(json.replace("edit_ref","other"),json.replaceFirst("42","99"),
+            json.replace("create_posted","save_draft"),json.replace("0001","x").replace("""{"订单":"x"}""","{}"),
+            json.replaceFirst("CNY","USD"),json.replaceFirst("-3","-4"))) {
+            assertFailsWith<ClientOperationFailure> { read(bad) }
+        }
+        Unit
+    }
+
+    @Test
     fun summaryRejectsAnotherPlanOrInconsistentCounts() = runBlocking {
         val input = com.finance.tracker.business.contracts.OnlineSummaryRequestDto("s","p","UTC")
         val group = """{"count":1,"months":[{"month":"2026-05","currencies":[]}]}"""

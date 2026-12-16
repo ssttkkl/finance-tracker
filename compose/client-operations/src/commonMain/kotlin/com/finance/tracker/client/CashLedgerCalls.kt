@@ -12,10 +12,12 @@ import com.finance.tracker.business.contracts.ClosedImportDto
 import com.finance.tracker.business.contracts.CreateOnlinePlanDto
 import com.finance.tracker.business.contracts.ImportContextRequestDto
 import com.finance.tracker.business.contracts.OnlineCashSourcesDto
+import com.finance.tracker.business.contracts.OnlineDetailRequestDto
 import com.finance.tracker.business.contracts.OnlineImportContextDto
 import com.finance.tracker.business.contracts.OnlineItemsPageDto
 import com.finance.tracker.business.contracts.OnlineItemsRequestDto
 import com.finance.tracker.business.contracts.OnlineLedgerVersionDto
+import com.finance.tracker.business.contracts.OnlinePlanDetailDto
 import com.finance.tracker.business.contracts.OnlinePlanRefDto
 import com.finance.tracker.business.contracts.OnlinePlanSummaryDto
 import com.finance.tracker.business.contracts.OnlineProcessingPageDto
@@ -24,6 +26,14 @@ import com.finance.tracker.business.contracts.OnlineSummaryRequestDto
 import com.finance.tracker.business.contracts.RemoveImportFileDto
 
 class CashLedgerCalls(private val http: ClientHttp) {
+    suspend fun onlinePlanDetail(token: String, workspaceId: String, body: OnlineDetailRequestDto): OnlinePlanDetailDto {
+        val response = http.request(
+            ClientHttpRequest("POST", "/api/v1/cash-import/plans/detail", token,
+                ClientHttpBody.Json(clientJson.encodeToString(OnlineDetailRequestDto.serializer(), body)), mapOf("x-ft-workspace-id" to workspaceId)),
+        )
+        return readOnlineDetail(body, response)
+    }
+
     suspend fun onlinePlanSummary(token: String, workspaceId: String, body: OnlineSummaryRequestDto): OnlinePlanSummaryDto {
         val response = http.request(
             ClientHttpRequest("POST", "/api/v1/cash-import/plans/summary", token,

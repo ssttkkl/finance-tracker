@@ -1,4 +1,4 @@
-use super::{context::snapshot, files::request_body, Entry, Outcome, PlannedRow};
+use super::{context::snapshot, files::request_body, Entry, Outcome};
 use crate::{
     workspace_access::{ReadWorkspace, WorkspaceAccess},
     ApiResult, AppState,
@@ -8,7 +8,8 @@ use axum::{
     Json,
 };
 use ft_contracts::cash_ledger::{
-    OnlineItemsPage, OnlineItemsRequest, OnlinePlanRow, OnlinePlanSummary, OnlineProcessingPage,
+    OnlineDetailRequest, OnlineItemsPage, OnlineItemsRequest, OnlinePlanComponent,
+    OnlinePlanDetail, OnlinePlanEntry, OnlinePlanRow, OnlinePlanSummary, OnlineProcessingPage,
     OnlineProcessingRequest, OnlineSkippedRow, OnlineSummaryGroup, OnlineSummaryRequest,
 };
 use ft_core::{
@@ -164,8 +165,9 @@ fn row(
     index: &Index,
     session: &str,
     plan: &str,
-    planned: &PlannedRow,
+    position: usize,
 ) -> FtResult<OnlinePlanRow> {
+    let planned = &entry.plan.rows[position];
     let (row_ref, file_ref) = refs(entry, session, planned.index);
     let line = &entry.data.scan.lines[planned.index];
     let (_, raw) = entry.row(line);
@@ -193,7 +195,7 @@ fn row(
         issues.push("allocation_amount_mismatch".into());
     }
     Ok(OnlinePlanRow {
-        preview_item_id: canonical_digest(&json!([plan, row_ref])),
+        preview_item_id: format!("{}.{}", position, canonical_digest(&json!([plan, row_ref]))),
         row_ref,
         file_ref,
         confirmation_status: if assigned.draft {
@@ -235,15 +237,7 @@ pub(crate) async fn online_plan_items(
     )?;
     let items = indices[range.start..range.end]
         .iter()
-        .map(|&i| {
-            row(
-                &entry,
-                index,
-                &input.session_id,
-                &input.plan_id,
-                &entry.plan.rows[i],
-            )
-        })
+        .map(|&i| row(&entry, index, &input.session_id, &input.plan_id, i))
         .collect::<FtResult<Vec<_>>>()?;
     Ok(Json(OnlineItemsPage {
         session_id: input.session_id,
@@ -365,4 +359,69 @@ fn summarize(input: OnlineSummaryRequest, entry: Entry) -> FtResult<OnlinePlanSu
         duplicate_count,
         skipped_count,
     })
+}
+
+pub(crate) async fn online_plan_detail(
+    State(state): State<AppState>,
+    ReadWorkspace(access): ReadWorkspace,
+    request: Request,
+) -> ApiResult<OnlinePlanDetail> {
+    let input: OnlineDetailRequest = request_body(request).await?;
+    let entry = load(&state, &access, &input.session_id, &input.plan_id).await?;
+    let index = entry.online.as_ref().ok_or_else(changed)?;
+    let missing = || FtError::not_found("plan_item_not_found");
+    let pos = input
+        .preview_item_id
+        .split_once('.')
+        .and_then(|(n, _)| n.parse::<usize>().ok())
+        .filter(|i| *i < entry.plan.rows.len())
+        .ok_or_else(missing)?;
+    let item = row(&entry, index, &input.session_id, &input.plan_id, pos)?;
+    if item.preview_item_id != input.preview_item_id {
+        return Err(missing().into());
+    }
+    let planned = &entry.plan.rows[pos];
+    let (source, raw) = entry.row(&entry.data.scan.lines[planned.index]);
+    let components = planned
+        .assigned
+        .parts
+        .iter()
+        .map(|part| {
+            let group = &entry.data.scan.groups[part.group];
+            OnlinePlanComponent {
+                source_account_ref: super::context::source_handle(&input.session_id, group),
+                label: group.name.clone(),
+                account_id: part.account.map(|id| id.to_string()),
+                amount: part.amount.map(|m| m.canonical_text()),
+                currency: raw.currency.clone(),
+            }
+        })
+        .collect();
+    let common = OnlinePlanEntry {
+        edit_ref: canonical_digest(&json!([
+            "entry",
+            input.session_id,
+            item.row_ref,
+            planned.identity
+        ])),
+        note: raw.note.clone(),
+        counterparty: raw.counterparty.clone(),
+        category_id: None,
+    };
+    Ok(Json(OnlinePlanDetail {
+        session_id: input.session_id,
+        plan_id: input.plan_id,
+        item,
+        entry: common,
+        planned_action: if planned.assigned.draft {
+            "save_draft"
+        } else {
+            "create_posted"
+        }
+        .into(),
+        source_type: source.into(),
+        source_payload: serde_json::from_str(raw.original.json()?).map_err(|_| changed())?,
+        account_id: planned.assigned.account().map(|id| id.to_string()),
+        components,
+    }))
 }

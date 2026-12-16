@@ -76,6 +76,7 @@ data class ImportDisplay(
 data class ImportProjectedItem(
     val itemId: String, val confirmationStatus: String, val anticipatedState: String, val display: ImportDisplay,
     val statisticsEligible: Boolean, val members: List<ImportMemberRef>, val attentionReasons: List<ImportIssue>, val detailAvailable: Boolean,
+    val fileRef: String? = null,
 )
 data class ImportPlanFile(
     val fileRef: String, val displayName: String, val status: String, val recognizedRowCount: Int?,

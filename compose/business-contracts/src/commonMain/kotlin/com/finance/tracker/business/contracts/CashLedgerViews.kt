@@ -5,6 +5,43 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class OnlineDetailRequestDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("plan_id") val planId: String,
+    @SerialName("preview_item_id") val previewItemId: String,
+)
+
+@Serializable
+data class OnlinePlanComponentDto(
+    @SerialName("source_account_ref") val sourceAccountRef: String,
+    val label: String,
+    @SerialName("account_id") val accountId: String?,
+    val amount: String?,
+    val currency: String,
+)
+
+@Serializable
+data class OnlinePlanEntryDto(
+    @SerialName("edit_ref") val editRef: String,
+    val counterparty: String,
+    val note: String,
+    @SerialName("category_id") val categoryId: String?,
+)
+
+@Serializable
+data class OnlinePlanDetailDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("plan_id") val planId: String,
+    val item: OnlinePlanRowDto,
+    val entry: OnlinePlanEntryDto,
+    @SerialName("planned_action") val plannedAction: String,
+    @SerialName("source_type") val sourceType: String,
+    @SerialName("source_payload") val sourcePayload: kotlinx.serialization.json.JsonObject,
+    @SerialName("account_id") val accountId: String?,
+    val components: List<OnlinePlanComponentDto>,
+)
+
+@Serializable
 data class OnlineSummaryRequestDto(
     @SerialName("session_id") val sessionId: String,
     @SerialName("plan_id") val planId: String,

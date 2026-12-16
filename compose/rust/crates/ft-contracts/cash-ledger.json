@@ -1,5 +1,34 @@
 {
   "models": {
+    "OnlineDetailRequest": {
+      "session_id": "String",
+      "plan_id": "String",
+      "preview_item_id": "String"
+    },
+    "OnlinePlanComponent": {
+      "source_account_ref": "String",
+      "label": "String",
+      "account_id": "String?",
+      "amount": "String?",
+      "currency": "String"
+    },
+    "OnlinePlanEntry": {
+      "edit_ref": "String",
+      "counterparty": "String",
+      "note": "String",
+      "category_id": "String?"
+    },
+    "OnlinePlanDetail": {
+      "session_id": "String",
+      "plan_id": "String",
+      "item": "OnlinePlanRow",
+      "entry": "OnlinePlanEntry",
+      "planned_action": "String",
+      "source_type": "String",
+      "source_payload": "JsonObject",
+      "account_id": "String?",
+      "components": "OnlinePlanComponent[]"
+    },
     "OnlineSummaryRequest": {
       "session_id": "String",
       "plan_id": "String",
@@ -607,6 +636,7 @@
     }
   },
   "inputs": [
+    "OnlineDetailRequest",
     "OnlineSummaryRequest",
     "OnlineItemsRequest",
     "OnlineProcessingRequest",
@@ -628,6 +658,12 @@
     "CashRecordRequest"
   ],
   "operations": {
+    "online_plan_detail": [
+      "POST",
+      "/api/v1/cash-import/plans/detail",
+      "OnlineDetailRequest",
+      "OnlinePlanDetail"
+    ],
     "online_plan_summary": [
       "POST",
       "/api/v1/cash-import/plans/summary",

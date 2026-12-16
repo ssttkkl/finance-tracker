@@ -102,6 +102,36 @@ class OnlineImportFilesTest {
         } finally { root.close() }
     }
 
+    @Test fun previewDetailUsesSelectedRowAndPreservesOriginalText() = runTest {
+        var row = page.items.single()
+        val client = api { request ->
+            when (request.url.encodedPath.substringAfterLast('/')) {
+                "summary" -> respond(wire.encodeToString(summary))
+                "items" -> respond(wire.encodeToString(page))
+                "detail" -> respond(wire.encodeToString(OnlinePlanDetailDto("session","new",row,
+                    OnlinePlanEntryDto("edit","店","餐费",null),"save_draft","wechat",
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("交易单号",kotlinx.serialization.json.JsonPrimitive("00001"))
+                    },null,listOf(OnlinePlanComponentDto("src","零钱",null,"-3","CNY")))))
+                else -> error("unexpected request")
+            }
+        }
+        try {
+            val files = view.files + OnlineImportFileDto("second","f2","wechat",1)
+            val plan = client.openOnlineImportPlan(ready.copy(lastPlanId="new", files = files),"UTC",names)
+            val item = plan.items.single()
+            val detail = client.onlineImportDetail(plan,item)
+            val original = detail.members.single().fields.fields["source_payload"] as StructuredObject
+            assertEquals(StructuredText("00001"),original.fields["交易单号"])
+            assertEquals("edit",detail.entry?.editRef)
+            assertTrue(item.detailAvailable)
+            row = page.items.single().copy(fileRef = "second")
+            assertFailsWith<ApiFailure> { client.onlineImportDetail(plan,item) }
+            row = page.items.single().copy(rowRef = "other")
+            assertFailsWith<ApiFailure> { client.onlineImportDetail(plan,item) }
+        } finally { root.close() }
+    }
+
     @Test fun createAndReopenRejectTotalsThatExceedRecognizedRows() = runTest {
         val client = api { request ->
             when (request.url.encodedPath.substringAfterLast('/')) {

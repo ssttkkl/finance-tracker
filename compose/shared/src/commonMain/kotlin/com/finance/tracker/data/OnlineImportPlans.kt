@@ -4,6 +4,7 @@ import com.finance.tracker.business.contracts.*
 import com.finance.tracker.business.domain.cashImportIssue
 import com.finance.tracker.client.CashLedgerCalls
 import com.finance.tracker.domain.*
+import kotlinx.serialization.json.*
 
 private suspend fun <T> FinanceApiClient.planRequest(
     request: suspend CashLedgerCalls.(String, String) -> T,
@@ -68,13 +69,7 @@ internal suspend fun FinanceApiClient.onlineImportItems(
     val files = plan.files.map { it.fileRef }.toSet()
     val items = page.items.map { row ->
         if (row.fileRef !in files) invalidPlan()
-        val display = ImportDisplay(row.occurredAt, row.amount, row.currency, row.counterparty, row.note, row.accounts,
-            recordType = row.recordType, recordSubtype = row.recordSubtype)
-        val reasons = row.issueCodes.map { code ->
-            try { cashImportIssue(code).toDomain() } catch (_: IllegalArgumentException) { invalidPlan() }
-        }
-        ImportProjectedItem(row.previewItemId, row.confirmationStatus, row.anticipatedState, display,
-            row.statisticsEligible, listOf(ImportMemberRef(row.rowRef, null)), reasons, detailAvailable = false)
+        projected(row)
     }
     return ImportItemPage(items, page.nextCursor, page.startIndex, page.totalCount)
 }
@@ -92,4 +87,46 @@ internal suspend fun FinanceApiClient.onlineImportProcessing(
         ImportProcessingDetail(row.rowRef, null, row.fileRef, row.plannedAction, null, null,
             row.code, row.message, null, null, null)
     }, page.nextCursor)
+}
+
+private fun projected(row: OnlinePlanRowDto): ImportProjectedItem {
+    val display = ImportDisplay(row.occurredAt, row.amount, row.currency, row.counterparty, row.note, row.accounts,
+        recordType = row.recordType, recordSubtype = row.recordSubtype)
+    val reasons = row.issueCodes.map { code ->
+        try { cashImportIssue(code).toDomain() } catch (_: IllegalArgumentException) { invalidPlan() }
+    }
+    return ImportProjectedItem(row.previewItemId, row.confirmationStatus, row.anticipatedState, display,
+        row.statisticsEligible, listOf(ImportMemberRef(row.rowRef, null)), reasons, detailAvailable = true, fileRef = row.fileRef)
+}
+
+internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selected: ImportProjectedItem): ImportItemDetail {
+    val detail = planRequest { token, workspace ->
+        onlinePlanDetail(token, workspace, OnlineDetailRequestDto(plan.sessionId, plan.planId, selected.itemId))
+    }
+    val row = detail.item
+    if (projected(row) != selected || plan.files.none { it.fileRef == row.fileRef }) invalidPlan()
+    val fields = buildJsonObject {
+        put("file_ref", row.fileRef)
+        put("source_type", detail.sourceType)
+        put("source_payload", detail.sourcePayload)
+        put("occurred_at", row.occurredAt)
+        put("amount", row.amount)
+        put("currency", row.currency)
+        put("counterparty", row.counterparty)
+        put("note", row.note)
+        put("record_type", row.recordType)
+        put("record_subtype", row.recordSubtype)
+        put("account_id", detail.accountId)
+        put("state", row.anticipatedState)
+        put("components", Json.encodeToJsonElement(detail.components))
+    }
+    val common = buildJsonObject {
+        put("note", detail.entry.note)
+        put("counterparty", detail.entry.counterparty)
+        put("category_id", detail.entry.categoryId)
+    }
+    val member = ImportMemberDetail(row.rowRef, null, detail.plannedAction, fields.toStructuredObject(),
+        editableFields = emptyList(), allowedActions = emptyList(), rowRevision = null)
+    return ImportItemDetail(selected.itemId, listOf(member), emptyList(), selected.attentionReasons,
+        emptyList(), emptyList(), ImportEntryFields(common.toStructuredObject(), emptyList(), detail.entry.editRef))
 }
