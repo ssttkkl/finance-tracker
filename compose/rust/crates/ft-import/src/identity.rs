@@ -49,6 +49,7 @@ mod tests {
 
     fn row(note: &str) -> ParsedRow {
         ParsedRow {
+            original: Default::default(),
             line: 2,
             occurred_at: "2023-06-12 08:00:00".to_string(),
             amount: "28".to_string(),

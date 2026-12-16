@@ -41,15 +41,8 @@ pub fn guard_archive_with_limits(bytes: &[u8], max_uncompressed: u64, max_ratio:
 
 fn cell_text(cell: &Data) -> String {
     match cell {
-        Data::String(text) => text.trim().to_string(),
-        Data::Float(value) => {
-            // 表格里的整数被读成浮点，去掉多余的小数位
-            if value.fract() == 0.0 {
-                format!("{}", *value as i64)
-            } else {
-                value.to_string()
-            }
-        }
+        Data::String(text) => text.clone(),
+        Data::Float(value) => value.to_string(),
         Data::Int(value) => value.to_string(),
         Data::DateTime(value) => value
             .as_datetime()
@@ -88,13 +81,14 @@ pub fn parse(kind: u8, bytes: &[u8]) -> FtResult<ParsedDocument> {
     let sheets = grid(kind, bytes)?;
     for sheet in sheets {
         let Some(offset) = crate::tabular::header_offset(&sheet) else { continue };
-        let header = sheet[offset].clone();
+        let header: Vec<_> = sheet[offset].iter().map(|name| name.trim().to_owned()).collect();
         let Some(source_type) = csv_source::detect(&header) else { continue };
         let Some(columns) = Columns::locate(&header) else { continue };
+        let mut table = crate::tabular::SourceTable::new(&header, source_type)?;
         let mut document = ParsedDocument { source_type: Some(source_type), owner: crate::funding::header_owner(source_type, &sheet[..offset]), ..Default::default() };
         for (index, row) in sheet.iter().enumerate().skip(offset + 1) {
             match columns.row(index + 1, row) {
-                Ok(parsed) => document.rows.push(parsed),
+                Ok(parsed) => document.rows.push(table.capture(parsed, row)?),
                 Err(reason) => {
                     if row.iter().any(|cell| !cell.trim().is_empty()) {
                         document.warnings.push(reason);
@@ -124,6 +118,13 @@ mod guard_tests {
         sheet.write_string(0, 0, "交易时间").unwrap();
         sheet.write_string(0, 1, "金额").unwrap();
         sheet.write_string(0, 2, "交易单号").unwrap();
+        sheet.write_string(0, 3, "商品").unwrap();
+        sheet.write_string(1, 0, "2025-10-31 11:00:00").unwrap();
+        sheet.write_string(1, 1, "28.00").unwrap();
+        sheet.write_string(1, 2, "T1").unwrap();
+        sheet.write_string(1, 3, " 咖啡 ").unwrap();
+        sheet.write_string(0, 4, "商户单号").unwrap();
+        sheet.write_number(1, 4, 1e20).unwrap();
         book.save_to_buffer().unwrap()
     }
 
@@ -143,6 +144,10 @@ mod guard_tests {
     #[test]
     fn accepts_real_workbook() {
         assert!(guard_archive(&workbook()).is_ok());
+        let doc = parse(0, &workbook()).unwrap();
+        assert_eq!(doc.rows[0].note, " 咖啡 ");
+        assert!(doc.rows[0].original.json().unwrap().contains("28.00"));
+        assert!(doc.rows[0].original.json().unwrap().contains("100000000000000000000"));
     }
 
     #[test]

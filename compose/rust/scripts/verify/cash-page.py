@@ -235,10 +235,12 @@ with tempfile.TemporaryDirectory() as temp:
     bill = Path(temp) / "refund.csv"
     bill.write_text("""微信支付账单明细
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
-2023-06-12 08:00:00,商户消费,星巴克,咖啡,支出,¥28.00,零钱,已支付,R1,M1,
+2023-06-12 08:00:00,商户消费,星巴克,咖啡,支出,¥28.00,零钱,已支付,R1,M1," 仅保存原文 "
 2023-06-14 09:00:00,退款,星巴克,退款,收入,28.00,零钱,已退款,R2,M2,
 """, encoding="utf-8")
-    cli("import", "run", str(bill), "--account-id", account)
+    imported = cli("import", "run", str(bill), "--account-id", account)
+    assert "仅保存原文" not in str(imported)
+
     pending = page(start_index=0, limit=20, filters={"confirmation_status": "pending"})
     for item in pending["items"]:
         assert members(item["projection_id"])["members"][0]["confirmation_status"] == "pending"
@@ -317,7 +319,12 @@ with tempfile.TemporaryDirectory() as temp:
     assert [m["id"] for m in evidence["members"]] == [m["transaction_id"] for m in group["members"]]
     for m in evidence["members"]:
         assert m["fields"]["note"] != "手工备注"
-        assert "source_payload" in m["fields"]
+        payload = m["fields"]["source_payload"]
+        if m["fields"]["amount"] == "-28":
+            assert payload["商品"] == "咖啡" and payload["备注"] == " 仅保存原文 "
+            assert payload["金额(元)"] == "¥28.00" and payload["交易单号"] == "R1"
+        else:
+            assert payload["商品"] == "退款" and payload["备注"] == "" and payload["交易单号"] == "R2"
         assert any(r["state"] == "confirmed" for r in m["relations"])
     assert refund["note"] == "手工备注"
     assert refund["member_count"] == 2 and refund["amount"] == "0"

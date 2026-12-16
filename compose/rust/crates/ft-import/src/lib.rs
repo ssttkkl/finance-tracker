@@ -3,6 +3,8 @@
 pub mod csv_source;
 pub mod funding;
 pub mod identity;
+mod original;
+pub use original::OriginalRow;
 pub mod pdf_source;
 pub mod record_type;
 pub mod tabular;
@@ -37,6 +39,9 @@ impl SourceType {
 /// 解析出的一行账单事实（尚未映射到账户，也未派生身份）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParsedRow {
+    /// 只在解析和入账之间传递，不出现在预览、哈希或调试日志中。
+    #[serde(skip)]
+    pub original: OriginalRow,
     pub line: usize,
     pub occurred_at: String,
     pub amount: String,
@@ -220,6 +225,7 @@ mod counterparty_tests {
 
     fn row(counterparty: &str) -> ParsedRow {
         ParsedRow {
+            original: Default::default(),
             line: 1,
             occurred_at: "2024-01-01 00:00:00".to_string(),
             amount: "-1".to_string(),

@@ -52,7 +52,7 @@ pub fn parse(text: &str) -> FtResult<ParsedDocument> {
         .collect();
     // 找不到特征表头时回退到第一行，让 `detect` 判定来源（未知来源报 import_source_unknown）。
     let offset = crate::tabular::header_offset(&lines).unwrap_or(0);
-    let body = text.lines().skip(offset).collect::<Vec<_>>().join("\n");
+    let body = &text[text.split_inclusive('\n').take(offset).map(str::len).sum::<usize>()..];
 
     let mut reader = csv::ReaderBuilder::new().flexible(true).from_reader(body.as_bytes());
     let header: Vec<String> = reader
@@ -65,6 +65,7 @@ pub fn parse(text: &str) -> FtResult<ParsedDocument> {
     let columns = Columns::locate(&header)
         .ok_or_else(|| FtError::bad_request("import_parse_failed"))?;
 
+    let mut table = crate::tabular::SourceTable::new(&header, source_type)?;
     let mut document = ParsedDocument { source_type: Some(source_type), owner: crate::funding::header_owner(source_type, &lines[..offset]), ..Default::default() };
     for (index, record) in reader.records().enumerate() {
         let record = record.map_err(|_| FtError::bad_request("import_parse_failed"))?;
@@ -73,7 +74,7 @@ pub fn parse(text: &str) -> FtResult<ParsedDocument> {
             continue;
         }
         match columns.row(index + 2, &cells) {
-            Ok(row) => document.rows.push(row),
+            Ok(row) => document.rows.push(table.capture(row, &cells)?),
             Err(reason) => document.warnings.push(reason),
         }
     }
@@ -144,5 +145,30 @@ mod unpaid_tests {
         assert_eq!(document.rows[0].provider_id, "A2");
         assert_eq!(document.rows[1].provider_id, "A4");
         assert!(document.warnings.iter().any(|w| w == "skipped_unpaid_rows:2"));
+    }
+}
+
+#[cfg(test)]
+mod original_fields_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_header_rejects_file() {
+        let body = "交易时间,交易单号,金额,商品,商品\n2025-10-31 11:00:00,T1,28,咖啡,茶";
+        assert!(parse(body).is_err());
+    }
+
+    #[test]
+    fn wechat_note_never_uses_remark_or_strips_spaces() {
+        let body = "交易时间,交易单号,金额,交易对方,商品,备注,\n2025-10-31 11:00:00,T1,28, 店 , 茶 ,A,B";
+        let doc = parse(body).unwrap();
+        let original: serde_json::Value = serde_json::from_str(doc.rows[0].original.json().unwrap()).unwrap();
+        assert_eq!(original[""],"B");
+        assert_eq!(original["备注"],"A");
+        assert!(!serde_json::to_string(&doc.rows[0]).unwrap().contains("备注"));
+        assert_eq!(doc.rows[0].counterparty, " 店 ");
+        assert_eq!(doc.rows[0].note, " 茶 ");
+        let missing = parse("交易时间,交易单号,金额,备注\n2025-10-31 11:00:00,T1,28,A").unwrap();
+        assert!(missing.rows[0].note.is_empty());
     }
 }

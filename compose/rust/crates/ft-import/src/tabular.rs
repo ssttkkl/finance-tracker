@@ -1,6 +1,39 @@
 //! 表格列对位：CSV 与 XLSX 共用同一套表头定位与列匹配逻辑。
 
-use crate::{parse_amount, ParsedRow};
+use crate::{parse_amount, OriginalRow, ParsedRow, SourceType};
+use ft_core::{FtError, FtResult};
+
+pub(crate) struct SourceTable<'a> {
+    header: &'a [String],
+    source: SourceType,
+    remaining: u64,
+}
+
+impl<'a> SourceTable<'a> {
+    pub fn new(header: &'a [String], source: SourceType) -> FtResult<Self> {
+        let mut keys = std::collections::HashSet::new();
+        if header.iter().any(|name| !keys.insert(name)) {
+            return Err(FtError::bad_request("import_parse_failed"));
+        }
+        Ok(Self { header, source, remaining: crate::xlsx_source::MAX_UNCOMPRESSED_BYTES })
+    }
+
+    pub fn capture(&mut self, mut row: ParsedRow, cells: &[String]) -> FtResult<ParsedRow> {
+        if cells.iter().skip(self.header.len()).any(|v| !v.is_empty()) {
+            return Err(FtError::bad_request("import_parse_failed"));
+        }
+        let cell = |index| cells.get(index).cloned().unwrap_or_default();
+        if self.source == SourceType::Wechat {
+            let field = |key| self.header.iter().position(|name| name == key).map(cell).unwrap_or_default();
+            row.note = field("商品");
+            row.counterparty = field("交易对方");
+        }
+        row.original = OriginalRow::from_fields(self.header.iter().enumerate().map(|(i,name)| (name.clone(),cell(i))));
+        self.remaining = self.remaining.checked_sub(row.original.json()?.len() as u64)
+            .ok_or_else(|| FtError::new(413, "import_file_too_large"))?;
+        Ok(row)
+    }
+}
 
 /// 表头行：含「交易时间」「商品说明」「入账日期」，或「交易日期」配金额列的第一行。
 pub fn header_offset(rows: &[Vec<String>]) -> Option<usize> {
@@ -86,6 +119,7 @@ impl Columns {
         // 支付宝「账户存取」（提现/充值）在导出里是 `不计收支`，方向只能从说明文字判。
         let amount = apply_account_transfer(amount, &get(self.category), &get(self.note));
         Ok(ParsedRow {
+            original: Default::default(),
             line,
             occurred_at,
             amount,

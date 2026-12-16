@@ -209,6 +209,13 @@ pub async fn upload(
     } else {
         source_type
     };
+    // 多份文件和长表头会放大暂存体积。在替换原批次之前检查所有来源。
+    let mut remaining = state.config.max_upload_bytes;
+    for row in files.iter().flat_map(|file| &file.rows) {
+        remaining = remaining
+            .checked_sub(row.original.json()?.len() as u64)
+            .ok_or_else(|| FtError::new(413, "import_file_too_large"))?;
+    }
     let scan = ft_import::funding::scan(&files)?;
     let data = Arc::new(Prepared {
         files,
@@ -1166,10 +1173,10 @@ pub async fn confirm(
                 let record_type = row.record_type.as_str();
                 let record_subtype = row.record_subtype.as_str();
                 let amount = money.stored_text(state.db.dialect());
-                let transaction_id: i64 = sqlx::query_scalar("INSERT INTO cash_transactions (workspace_id, account_id, source_type, record_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, cash_granularity, state, row_revision, record_origin) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'CNY', ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, 'import') RETURNING id")
+                let transaction_id: i64 = sqlx::query_scalar("INSERT INTO cash_transactions (workspace_id, account_id, source_type, record_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, cash_granularity, state, row_revision, record_origin, source_payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'CNY', ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, 'import', ?14) RETURNING id")
                     .bind(workspace).bind(account_id).bind(source_type).bind(&planned.identity)
                     .bind(&planned.occurred_at_utc).bind(&amount).bind(&row.counterparty).bind(&row.note)
-                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).fetch_one(&mut **tx).await.map_err(storage)?;
+                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).bind(row.original.json()?).fetch_one(&mut **tx).await.map_err(storage)?;
                 write_entry_sqlite(tx, workspace, transaction_id, row, assigned, &entry)
                     .await?;
                 for part in &assigned.parts {
@@ -1232,10 +1239,10 @@ pub async fn confirm(
                 let record_type = row.record_type.as_str();
                 let record_subtype = row.record_subtype.as_str();
                 let amount = money.stored_text(state.db.dialect());
-                let transaction_id: i64 = sqlx::query_scalar("INSERT INTO cash_transactions (workspace_id, account_id, source_type, record_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, cash_granularity, state, row_revision, record_origin) VALUES ($1, $2, $3, $4, $5::timestamptz, $6::numeric, 'CNY', $7, $8, $9::timestamptz, $10, $11, $12, $13, 1, 'import') RETURNING id::bigint")
+                let transaction_id: i64 = sqlx::query_scalar("INSERT INTO cash_transactions (workspace_id, account_id, source_type, record_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, cash_granularity, state, row_revision, record_origin, source_payload) VALUES ($1, $2, $3, $4, $5::timestamptz, $6::numeric, 'CNY', $7, $8, $9::timestamptz, $10, $11, $12, $13, 1, 'import', $14::json) RETURNING id::bigint")
                     .bind(workspace).bind(account_id).bind(source_type).bind(&planned.identity)
                     .bind(&planned.occurred_at_utc).bind(&amount).bind(&row.counterparty).bind(&row.note)
-                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).fetch_one(&mut **tx).await.map_err(storage)?;
+                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).bind(row.original.json()?).fetch_one(&mut **tx).await.map_err(storage)?;
                 write_entry_postgres(tx, workspace, transaction_id, row, assigned, &entry)
                     .await?;
                 for part in &assigned.parts {

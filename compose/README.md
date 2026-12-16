@@ -184,6 +184,8 @@ ft-cli import preview ~/账单/微信.xlsx --account-id 1
 | 选择对应账户 | `ft-cli import preview --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34` | 返回预览 ID 和将保存的流水 |
 | 预览后确认整份导入 | `ft-cli import confirm "$BATCH_ID"` | 返回收据和保存结果 |
 
+新导入的流水随附账单原文，预览不会返回整行原文。表格有同名列时整批停止。单个上传文件与整批解析后原文各自受 `FT_IMPORT_MAX_UPLOAD_BYTES` 限制，默认 64 MiB。
+
 按实际返回的引用和账本账户 ID 填写映射。明确选择优先于可靠预选。`--account-id` 仅限一个来源。缺少映射时命令以非零状态退出，标准输出含 `preparation_id`、`missing_sources` 和无法识别来源的 `unresolved_rows`。补齐映射可用同一准备 ID 重试，整批不会提前入账。
 
 预览返回 `batch_id`、`total`、`items`、`next` 和单来源的 `account_id` 或多来源的 `mappings`。列表排除重复和跳过项。组合支付账户已选好但金额无法分摊时，保留一笔待分摊草稿。用返回的预览 ID 翻页或确认。

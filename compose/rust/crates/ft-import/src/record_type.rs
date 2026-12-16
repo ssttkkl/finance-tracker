@@ -133,6 +133,7 @@ mod tests {
 
     fn row(record_type: &str, note: &str, amount: &str) -> ParsedRow {
         ParsedRow {
+            original: Default::default(),
             line: 1,
             occurred_at: "2024-01-01 00:00:00".to_string(),
             amount: amount.to_string(),

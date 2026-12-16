@@ -99,12 +99,36 @@ with tempfile.TemporaryDirectory() as temp:
 2023-06-12 08:00:00,商户消费,星巴克,咖啡,支出,¥28.00,零钱,已支付,R1,M1,
 2023-06-14 09:00:00,退款,星巴克,退款,收入,28.00,零钱,已退款,R2,M2,
 """, encoding="utf-8")
-    batch = cli("import", "preview", str(bill), "--account-id", account)["batch_id"]
+    if os.environ.get("FT_IMPORT_MAX_UPLOAD_BYTES") == "1024":
+        other = Path(temp) / "other.csv"
+        other.write_text(bill.read_text().replace("R1", "R3").replace("R2", "R4").replace("M2,", "M2," + "x"*200))
+        assert other.stat().st_size < 1024
+        initial = counts()
+        cli("import", "prepare", str(bill), str(other), fail="import_file_too_large")
+        prepared = cli("import", "prepare", str(bill))["preparation_id"]
+        conn = http.client.HTTPConnection("127.0.0.1", urllib.parse.urlsplit(base).port, timeout=10)
+        token = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())["token"]
+        conn.request("POST", f"/api/v1/cash-import/batches/{prepared}/files?filename=other.csv&append=true",
+                     other.read_bytes(), {"Content-Type": "application/octet-stream", "Authorization": "Bearer " + token})
+        assert conn.getresponse().status == 413
+        conn.close()
+        previous = cli("import", "preview", "--preparation-id", prepared, "--account-id", account)
+        assert previous["total"] == 2
+        assert counts() == initial
+    repeated = Path(temp) / "duplicate-columns.csv"
+    repeated.write_text(bill.read_text().replace("商户单号", "交易单号"), encoding="utf-8")
+    initial = counts()
+    cli("import", "prepare", str(bill), str(repeated), fail="import_parse_failed")
+    assert counts() == initial
+    preview = cli("import", "preview", str(bill), "--account-id", account)
+    assert "source_payload" not in str(preview)
+    batch = preview["batch_id"]
     rollback_and_retry(["import", "confirm", batch, "--idempotency-key", "refund"],
                        [2, 2, 2, 2, 1, 2, 1, 1])
     before = counts()
     sql("UPDATE cash_import_batches SET expires_at='2000-01-01T00:00:00', staged_key=NULL")
     replay = cli("import", "confirm", batch, "--idempotency-key", "refund")
+    assert sql("SELECT count(*) FROM cash_transactions WHERE source_payload IS NOT NULL") == "2"
     assert replay["receipt_id"] == sql("SELECT id FROM cash_mutation_receipts WHERE idempotency_key='refund'")
     cli("import", "confirm", batch, "--idempotency-key", "expired", fail="import_batch_expired")
     cli("import", "confirm", batch + "x", "--idempotency-key", "refund", fail="mutation_idempotency_conflict")
