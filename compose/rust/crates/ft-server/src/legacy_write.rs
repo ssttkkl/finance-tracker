@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::legacy::{exec, scalar_i64, select, Bind};
 use crate::state::AppState;
-use crate::workspace_access::{AdminTx, AdminWorkspace};
+use crate::workspace_access::{WorkspaceTx, AdminWorkspace};
 
 fn storage(error: sqlx::Error) -> FtError {
     tracing::error!(error = %error, "storage error");
@@ -206,9 +206,9 @@ const WORKSPACE_PURGE_ORDER: &[&str] = &[
 const CATEGORY_LEAVES: &str = "DELETE FROM cash_categories WHERE workspace_id = ?1 AND id NOT IN (SELECT parent_id FROM cash_categories WHERE workspace_id = ?2 AND parent_id IS NOT NULL)";
 const CATEGORY_LEAVES_PG: &str = "DELETE FROM cash_categories WHERE workspace_id = $1 AND id NOT IN (SELECT parent_id FROM cash_categories WHERE workspace_id = $2 AND parent_id IS NOT NULL)";
 
-async fn purge_workspace(tx: &mut AdminTx, workspace: &str) -> FtResult<()> {
+async fn purge_workspace(tx: &mut WorkspaceTx, workspace: &str) -> FtResult<()> {
     match tx {
-        AdminTx::Sqlite(tx) => {
+        WorkspaceTx::Sqlite(tx) => {
             for table in WORKSPACE_PURGE_ORDER {
                 sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table} WHERE workspace_id = ?1")))
                     .bind(workspace)
@@ -229,7 +229,7 @@ async fn purge_workspace(tx: &mut AdminTx, workspace: &str) -> FtResult<()> {
                 }
             }
         }
-        AdminTx::Postgres(tx) => {
+        WorkspaceTx::Postgres(tx) => {
             for table in WORKSPACE_PURGE_ORDER {
                 sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table} WHERE workspace_id = $1")))
                     .bind(workspace)
@@ -804,13 +804,17 @@ pub async fn set_member_role(state: &AppState, admin: &AdminWorkspace, target: &
         return Err(FtError::bad_request("workspace_member_role_invalid"));
     }
     let (mut tx, _) = admin.begin(state).await?;
+    tx.ensure_admin_remains(admin, target, role).await?;
     let affected = tx.execute("UPDATE workspace_memberships SET role = $1 WHERE workspace_id = $2 AND user_id = $3",
         &[role, &admin.workspace, target]).await?;
     if affected == 0 {
         return Err(FtError::not_found("workspace_member_not_found"));
     }
+    let mut result = crate::members::updated_members(&mut tx, admin).await?;
+    result["user_id"] = json!(target);
+    result["role"] = json!(role);
     tx.commit().await?;
-    Ok(json!({ "user_id": target, "role": role }))
+    Ok(result)
 }
 
 // ---- 批次 3：投资导入、同步、融资扫描 ----

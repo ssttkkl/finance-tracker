@@ -1,6 +1,7 @@
 """在独立空库运行会话、成员和工作区删除测试。服务由调用方启动。"""
 import collections
 import json
+import hashlib
 import os
 import sqlite3
 import subprocess
@@ -71,14 +72,45 @@ for i in range(22):
     call("select", "POST", f"workspaces/{wid}/select", token)
     invitation = call("invite", "POST", "invitations", token, {"role": "viewer"})
     path = "invitations/" + invitation["token"]
+    if i == 0:
+        sql(f"UPDATE workspace_invitations SET expires_at='2001-01-01T00:00:00' WHERE workspace_id='{wid}'")
+        for method, target in [("GET", path), ("POST", path + "/accept")]:
+            try:
+                call("expired", method, target, guest["token"])
+            except urllib.error.HTTPError as error:
+                assert error.code == 410
+            else:
+                raise AssertionError("已过期邀请仍可使用")
+        sql(f"UPDATE workspace_invitations SET expires_at='2099-01-01T00:00:00' WHERE workspace_id='{wid}'")
+        if pg:
+            # 读会话时尚未过期，取得会话锁时已经过期。
+            digest = hashlib.sha256(user["token"].encode()).hexdigest()
+            with subprocess.Popen(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", url],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as lock:
+                lock.stdin.write(f"""BEGIN;
+UPDATE user_sessions SET expires_at=clock_timestamp()+interval '1 second' WHERE token_digest='{digest}';
+SELECT 'locked';
+SELECT pg_sleep(2);
+COMMIT;
+""")
+                lock.stdin.close()
+                assert lock.stdout.readline().strip() == "locked"
+                try:
+                    call("expired", "POST", path + "/accept", user["token"])
+                except urllib.error.HTTPError as error:
+                    assert error.code == 401
+                else:
+                    raise AssertionError("等待锁期间到期的会话消费了邀请")
+                assert lock.wait(timeout=5) == 0
     call("preview", "GET", path, token)
     call("accept", "POST", path + "/accept", guest["token"])
     call("members", "GET", "members", token)
     path = "members/" + guest["user"]["id"]
     call("role", "PUT", path, token, {"role": "editor"})
     call("remove", "DELETE", path, token)
+    # 登录和接受邀请的两个会话都指向本工作区。
     sql(f"""BEGIN;
-    WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<999)
+    WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<998)
     INSERT INTO user_sessions(id,user_id,token_digest,active_workspace_id,created_at,expires_at)
     SELECT 's{i}-'||n,'{uid}','digest{i}-'||n,'{wid}',CURRENT_TIMESTAMP,'2099-01-01' FROM ids;
     WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<50)

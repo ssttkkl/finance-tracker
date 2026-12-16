@@ -20,7 +20,7 @@ FT_DATABASE_URL="$FT_DATABASE_URL" target/debug/ft-server
 python3 scripts/verify/session-expiry.py http://127.0.0.1:29724
 ```
 
-工作区性能测试使用另一个空库，按上面的启动命令运行服务并去掉 `FT_SESSION_TTL_SECONDS=60`。SQLite 执行 `python3 scripts/verify/workspace-matrix.py http://127.0.0.1:29724 /绝对路径/测试.db`，PostgreSQL 执行 `python3 scripts/verify/workspace-matrix.py http://127.0.0.1:29724 pg`，两端必须指向同一个测试库。脚本在测试库中验证删除失败回滚，预热两次后采集 20 组耗时。注册与登录 p95 预算为 1.5 秒，工作区删除为 1 秒，其他接口为 250 毫秒。
+工作区性能测试使用另一个空库，按上面的启动命令运行服务并去掉 `FT_SESSION_TTL_SECONDS=60`。SQLite 执行 `python3 scripts/verify/workspace-matrix.py http://127.0.0.1:29724 /绝对路径/测试.db`，PostgreSQL 执行 `python3 scripts/verify/workspace-matrix.py http://127.0.0.1:29724 pg`，两端必须指向同一个测试库。脚本验证邀请过期、删除失败回滚以及 PostgreSQL 等锁期间原会话过期时邀请仍可用，预热两次后采集 20 组耗时。注册与登录 p95 预算为 1.5 秒，工作区删除为 1 秒，其他接口为 250 毫秒。
 
 | 脚本 | 覆盖 |
 |---|---|

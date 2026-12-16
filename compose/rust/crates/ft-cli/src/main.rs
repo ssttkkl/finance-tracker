@@ -342,18 +342,10 @@ async fn run() -> Result<(), String> {
                 Some(&token),
             )
             .await?;
-            if let Some(id) = value.get("id").and_then(Value::as_str).map(str::to_string) {
-                let selected = send(
-                    client.post(format!("{base}/api/v1/auth/workspaces/{id}/select")),
-                    Some(&token),
-                )
-                .await?;
-                state.active_workspace_id = Some(id);
-                save_state(&state)?;
-                print_value(&selected)?;
-                return Ok(());
-            }
-            print_value(&value)?;
+            let id = value.get("active_workspace_id").and_then(Value::as_str).ok_or("protocol_error")?;
+            state.active_workspace_id = Some(id.to_owned());
+            save_state(&state)?;
+            print_value(&serde_json::json!({"active_workspace_id": id}))?;
         }
         Command::Workspace(WorkspaceCommand::Use { workspace_id }) => {
             let token = require_token(&state)?;
@@ -362,9 +354,12 @@ async fn run() -> Result<(), String> {
                 Some(&token),
             )
             .await?;
+            if value.get("active_workspace_id").and_then(Value::as_str) != Some(workspace_id.as_str()) {
+                return Err("protocol_error".into());
+            }
             state.active_workspace_id = Some(workspace_id);
             save_state(&state)?;
-            print_value(&value)?;
+            print_value(&serde_json::json!({"active_workspace_id": state.active_workspace_id}))?;
         }
         Command::Ledger(LedgerCommand::Version) => {
             let token = require_token(&state)?;

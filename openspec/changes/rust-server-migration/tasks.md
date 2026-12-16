@@ -87,7 +87,8 @@
 - [x] CLI 返回改选账户和处理明细。覆盖改选失败保留原计划、部分改选、旧 ID 失效、确认后拒绝、两种 ID 交叉使用零写入、重复与冲突明细独立分页。
 
 - [x] A 类工作区鉴权。先复现旧会话越权、跨工作区误写和到期后仍可读取。补齐 CLI 本地选择、业务入口和管理写事务的范围校验，精确匹配删除名称，失败时回滚清理，成功后返回会话。Web、Android、iOS 共享的服务端受影响，无页面改动。
-- [ ] 补齐 Compose 身份与工作区响应、匿名邀请预览和接受流程。处理管理员自降、邀请覆盖现有角色、并发接受和删除期间切换工作区的风险。
+- [x] 创建、选择、接受邀请在同一事务内激活并返回会话。预览只返回有效邀请的工作区名与权限。保留已有成员角色及最后一位管理员，CLI 创建不再发送第二次选择，原命令输出不变。
+- [ ] 在 compose-online-client 中从 Rust 合同生成身份与工作区客户端，替换 Kotlin access_token 字段并执行三端验证。
 
 ### 4.3 客户端
 
@@ -101,7 +102,7 @@
 
 ## 5. 审查
 
-- [x] 工作区 5a 独立工程、安全、产品与差异复审。请求体读取后缺少事务内验证、解析文件绕过角色、空选择 CLI 状态误写均已修正。5b 独立契约复审确认路径成员写入、未选工作区、跨源组合头三个阻断已解除。客户端响应及既有角色风险见第 4 阶段，未改 UI。
+- [x] 工作区 5a 独立工程、安全、产品与差异复审。请求体读取后缺少事务内验证、解析文件绕过角色、空选择 CLI 状态误写均已修正。5b 独立契约复审确认路径成员写入、未选工作区、跨源组合头三个阻断已解除。复审修复邀请角色缺失时误授编辑权限、同日排序精度、等锁后会话或邀请过期及 SQLite 过期夹具时间格式问题。两项独立复审均无剩余阻断。未改 UI。
 
 5a 独立产品、工程、财务和最终差异复核，以及 5b 的 codebase-degradation-review 和 contract-design-review 已覆盖多文件、账户映射、命令、预览和确认。高风险项包括替换文件后原准备 ID 失效、无卡号银行文件隔离、组合支付误关联、预计流水与实际保存不一致。服务端在锁内校验暂存键，替换时轮换 ID，按文件摘要隔离缺少稳定标识的银行来源，关系匹配双向限定正式单账户流水，翻页与双库确认共用完整预览计划。中风险项包括按组成账户筛选、明细缺少账户、同值映射推进修订，均已修复。无效 append 拒绝，冲突恢复提示覆盖多来源。独立复审未发现上述范围内剩余阻断。
 
@@ -112,7 +113,7 @@
 
 ## 6. 测试与 QA（验收门禁）
 
-- [x] 工作区验证基线与测试时 HEAD 为 `758590937`，2026-12-17 02:20 CST。compose/rust 执行 `cargo build --locked`、`cargo test --workspace --locked`（46 项）、`scripts/verify/run-all.sh` 通过。SQLite 与 PostgreSQL 18 独立 `_test` 库显式设置 FT_TEST_POSTGRES_URL，分别运行 corpus、fault、cli-e2e、legacy，131、70、89、114 条断言均通过。新增故障场景修复前失败 8 条，旧名称删除与 CLI 空状态各失败 2 条。session-expiry.py 两库实等 61 秒后均拒绝会话，浏览器组合头预检通过。workspace-matrix.py 两库末步外键失败后 1000 会话、50 账户、1000 流水与邀请全部保留，两次预热后 20 组删除 p95 分别 16.63、79.87 ms。登录 p95 236.03、238.06 ms，其他非注册操作均低于 10 ms（不含删除）。两项生成脚本 --check、OpenSpec 严格校验及 git diff --check 通过。命令见 compose/rust/scripts/verify/README.md。
+- [x] 工作区验证基线与测试时 HEAD 为 `a7edf26de`，2026-12-17 02:27 CST。compose/rust 执行 `cargo build --locked`、`cargo test --workspace --locked`（46 项）、`scripts/verify/run-all.sh` 通过。SQLite 与 PostgreSQL 18 独立 `_test` 库显式设置 FT_TEST_POSTGRES_URL，分别运行 corpus、fault、cli-e2e、legacy，131、96、89、114 条断言均通过。会话与邀请新增断言修复前失败 14 条，同一邀请 6 次并发有 3 次成功。修复后两个不同账号争用也只有一个加入。错误邀请参数修复前误发 5 次，修复后全部拒绝。session-expiry.py 两库实等 61 秒后均拒绝会话，浏览器组合头预检通过。workspace-matrix.py 两库末步外键失败后 1000 会话、50 账户、1000 流水与邀请全部保留，两次预热后 20 组删除 p95 分别 18.30、76.56 ms。登录 p95 254.87、255.98 ms，其他非注册操作均低于 10 ms（不含删除）。PostgreSQL 等锁期间会话到期时返回 401，邀请未被消费。两项生成脚本 --check、OpenSpec 严格校验及 git diff --check 通过。命令见 compose/rust/scripts/verify/README.md。
 
 多文件预览（2026-12-16 17:02 CST，HEAD 与比较基线 d26b4b639，工作树差异）。失败用例先复现旧命令无法准备、替换文件仍可使用原 ID、跨文件重复与账本已有流水出现在预览。compose/rust 下 `cargo build --locked`、`cargo test --workspace --locked`（46 项）、SQLite `bash scripts/verify/run-all.sh` 通过。独立 PostgreSQL 18 容器显式设置 FT_TEST_POSTGRES_URL，分别使用 corpus_test、fault_test、cli_test、slice_test、full_test 运行 `scripts/corpus/run-corpus.sh` 与 `scripts/verify/{fault,cli-e2e,real-slice,full-bills}.sh`，与 SQLite 分别通过 131、48、85、39、36 条断言。两库同一来源不同订单重复保存后两条 funding_group_v1 映射修订仍为 1，日志载荷检查无泄漏。`scripts/gen-routes.py --check`、`scripts/gen-entrypoints.py --check`、主规格与 change 严格校验、`git diff --check` 通过。
 

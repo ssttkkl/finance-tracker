@@ -1203,7 +1203,7 @@
    "kind": "http",
    "method": "POST",
    "path": "/api/v1/auth/invitations",
-   "handler": "legacy_create_invitation"
+   "handler": "create_invitation"
   },
   {
    "kind": "http",

@@ -1,42 +1,90 @@
 //! 工作区成员与邀请：成员增删查、邀请签发与接受。
 
+use crate::auth;
 use ft_core::error::{FtError, FtResult};
 use ft_core::json::sha256_hex;
 use ft_core::time::LedgerTime;
 use ft_store::Db;
 use serde_json::{json, Value};
-use sha2::Digest;
 
 use crate::state::AppState;
-use crate::workspace_access::{AdminTx, AdminWorkspace};
+use crate::workspace_access::{AdminWorkspace, WorkspaceTx};
 
 const ROLES: &[&str] = &["admin", "editor", "viewer"];
 const INVITE_ROLES: &[&str] = &["editor", "viewer"];
 
-pub async fn list_members(state: &AppState, workspace: &str) -> FtResult<Value> {
-    let items = match &state.db {
-        Db::Sqlite(pool) => {
-            let rows = sqlx::query(
-                "SELECT m.user_id, u.email, m.role, m.created_at FROM workspace_memberships m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ?1 ORDER BY m.created_at, m.user_id",
-            )
-            .bind(workspace)
-            .fetch_all(pool)
-            .await
-            .map_err(storage)?;
-            rows.iter().map(decode_member).collect::<FtResult<Vec<Value>>>()?
-        }
-        Db::Postgres(pool) => {
-            let rows = sqlx::query(
-                "SELECT m.user_id, u.email, m.role, m.created_at::text AS created_at FROM workspace_memberships m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = $1 ORDER BY m.created_at, m.user_id",
-            )
-            .bind(workspace)
-            .fetch_all(pool)
-            .await
-            .map_err(storage)?;
-            rows.iter().map(decode_member).collect::<FtResult<Vec<Value>>>()?
-        }
-    };
-    Ok(json!({ "items": items }))
+const MEMBERS: &str = "SELECT w.name, m.user_id, u.email, m.role, cast(m.created_at AS TEXT) AS created_at
+    FROM workspace_memberships m JOIN users u ON u.id = m.user_id JOIN workspaces w ON w.id=m.workspace_id
+    WHERE m.workspace_id = $1 ORDER BY m.created_at, m.user_id";
+
+pub async fn list_members(state: &AppState, workspace: &str, actor: &str) -> FtResult<Value> {
+    match &state.db {
+        Db::Sqlite(pool) => member_list(
+            &sqlx::query(MEMBERS)
+                .bind(workspace)
+                .fetch_all(pool)
+                .await
+                .map_err(storage)?,
+            workspace,
+            actor,
+        ),
+        Db::Postgres(pool) => member_list(
+            &sqlx::query(MEMBERS)
+                .bind(workspace)
+                .fetch_all(pool)
+                .await
+                .map_err(storage)?,
+            workspace,
+            actor,
+        ),
+    }
+}
+
+pub async fn updated_members(tx: &mut WorkspaceTx, admin: &AdminWorkspace) -> FtResult<Value> {
+    match tx {
+        WorkspaceTx::Sqlite(conn) => member_list(
+            &sqlx::query(MEMBERS)
+                .bind(&admin.workspace)
+                .fetch_all(&mut **conn)
+                .await
+                .map_err(storage)?,
+            &admin.workspace,
+            &admin.user_id,
+        ),
+        WorkspaceTx::Postgres(conn) => member_list(
+            &sqlx::query(MEMBERS)
+                .bind(&admin.workspace)
+                .fetch_all(&mut **conn)
+                .await
+                .map_err(storage)?,
+            &admin.workspace,
+            &admin.user_id,
+        ),
+    }
+}
+
+fn member_list<R>(rows: &[R], workspace: &str, actor: &str) -> FtResult<Value>
+where
+    R: ft_store::Row,
+    for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
+    for<'a> &'a str: sqlx::ColumnIndex<R>,
+{
+    let name = ft_store::rows::get_str(
+        rows.first()
+            .ok_or_else(|| FtError::forbidden("workspace_access_denied"))?,
+        "name",
+    )?;
+    let mut items = rows
+        .iter()
+        .map(decode_member)
+        .collect::<FtResult<Vec<Value>>>()?;
+    for item in &mut items {
+        item["is_self"] = json!(item["user_id"] == actor);
+    }
+    if !items.iter().any(|m| m["is_self"] == true) {
+        return Err(FtError::forbidden("workspace_access_denied"));
+    }
+    Ok(json!({"workspace":{"id":workspace,"name":name}, "members":items, "items":items}))
 }
 
 fn decode_member<R>(row: &R) -> FtResult<Value>
@@ -65,24 +113,29 @@ pub async fn add_member(
     }
     let email = email.trim().to_lowercase();
     let user_id = match &state.db {
-        Db::Sqlite(pool) => sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE email = ?1")
-            .bind(&email)
-            .fetch_optional(pool)
-            .await
-            .map_err(storage)?,
-        Db::Postgres(pool) => sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE email = $1")
-            .bind(&email)
-            .fetch_optional(pool)
-            .await
-            .map_err(storage)?,
+        Db::Sqlite(pool) => {
+            sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE email = ?1")
+                .bind(&email)
+                .fetch_optional(pool)
+                .await
+                .map_err(storage)?
+        }
+        Db::Postgres(pool) => {
+            sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE email = $1")
+                .bind(&email)
+                .fetch_optional(pool)
+                .await
+                .map_err(storage)?
+        }
     };
     let Some(user_id) = user_id else {
         return Err(FtError::not_found("user_not_found"));
     };
     let now = LedgerTime::now();
     let (mut tx, _) = admin.begin(state).await?;
+    tx.ensure_admin_remains(admin, &user_id, role).await?;
     match &mut tx {
-        AdminTx::Sqlite(conn) => {
+        WorkspaceTx::Sqlite(conn) => {
             sqlx::query("INSERT INTO workspace_memberships (workspace_id, user_id, role, created_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = excluded.role")
                 .bind(workspace)
                 .bind(&user_id)
@@ -92,7 +145,7 @@ pub async fn add_member(
                 .await
                 .map_err(storage)?;
         }
-        AdminTx::Postgres(conn) => {
+        WorkspaceTx::Postgres(conn) => {
             sqlx::query("INSERT INTO workspace_memberships (workspace_id, user_id, role, created_at) VALUES ($1, $2, $3, $4::timestamptz) ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = excluded.role")
                 .bind(workspace)
                 .bind(&user_id)
@@ -117,12 +170,17 @@ pub async fn remove_member(
         return Err(FtError::conflict("workspace_self_removal"));
     }
     let (mut tx, _) = admin.begin(state).await?;
-    let affected = tx.execute("DELETE FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2", &[workspace, user_id]).await?;
+    let affected = tx
+        .execute(
+            "DELETE FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2",
+            &[workspace, user_id],
+        )
+        .await?;
     if affected == 0 {
         return Err(FtError::not_found("workspace_member_not_found"));
     }
     tx.commit().await?;
-    Ok(json!({ "removed": user_id }))
+    Ok(json!({ "removed": user_id, "ok": true }))
 }
 
 /// 邀请只回一次明文 token，库里存的是它的 SHA-256。
@@ -138,7 +196,11 @@ pub async fn create_invitation(
     }
     let ttl = ttl_seconds.clamp(60, 30 * 24 * 3600);
     let id = uuid::Uuid::new_v4().to_string();
-    let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
     let digest = sha256_hex(&token);
     let now = LedgerTime::now();
     let expires = LedgerTime::from_micros(now.micros() + ttl * 1_000_000)?;
@@ -146,7 +208,7 @@ pub async fn create_invitation(
     let postgres = "INSERT INTO workspace_invitations (id, workspace_id, role, token_digest, expires_at, created_by_user_id, created_at) VALUES ($1, $2, $3, $4, $5::timestamptz, $6, $7::timestamptz)";
     let (mut tx, _) = admin.begin(state).await?;
     match &mut tx {
-        AdminTx::Sqlite(conn) => {
+        WorkspaceTx::Sqlite(conn) => {
             sqlx::query(sqlite)
                 .bind(&id)
                 .bind(workspace)
@@ -159,7 +221,7 @@ pub async fn create_invitation(
                 .await
                 .map_err(storage)?;
         }
-        AdminTx::Postgres(conn) => {
+        WorkspaceTx::Postgres(conn) => {
             sqlx::query(postgres)
                 .bind(&id)
                 .bind(workspace)
@@ -179,97 +241,87 @@ pub async fn create_invitation(
         "role": role,
         "token": token,
         "expires_at": expires.wire_text(),
+        "expires_in_days": (ttl + 86399) / 86400,
     }))
 }
 
-pub async fn accept_invitation(state: &AppState, user_id: &str, token: &str) -> FtResult<Value> {
-    let digest = {
-        let mut hasher = sha2::Sha256::new();
-        hasher.update(token.as_bytes());
-        format!("{:x}", hasher.finalize())
+struct Invitation {
+    expiry: LedgerTime,
+    workspace: String,
+    name: String,
+    role: String,
+    digest: String,
+}
+
+async fn invitation(state: &AppState, token: &str) -> FtResult<Invitation> {
+    let digest = sha256_hex(token);
+    const SQL: &str = "SELECT w.id,w.name,i.role,cast(i.expires_at AS TEXT),cast(i.accepted_at AS TEXT)
+        FROM workspace_invitations i JOIN workspaces w ON w.id=i.workspace_id WHERE i.token_digest=$1";
+    type InviteRow = (String, String, String, String, Option<String>);
+    let row: Option<InviteRow> = match &state.db {
+        Db::Sqlite(pool) => sqlx::query_as(SQL)
+            .bind(&digest)
+            .fetch_optional(pool)
+            .await
+            .map_err(storage)?,
+        Db::Postgres(pool) => sqlx::query_as(SQL)
+            .bind(&digest)
+            .fetch_optional(pool)
+            .await
+            .map_err(storage)?,
     };
-    let found = match &state.db {
-        Db::Sqlite(pool) => {
-            let row = sqlx::query("SELECT id, workspace_id, role, expires_at, accepted_at FROM workspace_invitations WHERE token_digest = ?1")
-                .bind(&digest)
-                .fetch_optional(pool)
-                .await
-                .map_err(storage)?;
-            match row {
-                Some(row) => Some((
-                    ft_store::rows::get_str(&row, "id")?,
-                    ft_store::rows::get_str(&row, "workspace_id")?,
-                    ft_store::rows::get_str(&row, "role")?,
-                    ft_store::rows::get_str(&row, "expires_at")?,
-                    ft_store::rows::get_opt_str(&row, "accepted_at")?,
-                )),
-                None => None,
-            }
-        }
-        Db::Postgres(pool) => {
-            let row = sqlx::query("SELECT id, workspace_id, role, expires_at::text AS expires_at, accepted_at::text AS accepted_at FROM workspace_invitations WHERE token_digest = $1")
-                .bind(&digest)
-                .fetch_optional(pool)
-                .await
-                .map_err(storage)?;
-            match row {
-                Some(row) => Some((
-                    ft_store::rows::get_str(&row, "id")?,
-                    ft_store::rows::get_str(&row, "workspace_id")?,
-                    ft_store::rows::get_str(&row, "role")?,
-                    ft_store::rows::get_str(&row, "expires_at")?,
-                    ft_store::rows::get_opt_str(&row, "accepted_at")?,
-                )),
-                None => None,
-            }
-        }
-    };
-    let Some((invitation_id, workspace, role, expires_at, accepted_at)) = found else {
-        return Err(FtError::not_found("invitation_not_found"));
-    };
-    let expires_at = LedgerTime::parse_stored_text(&expires_at)?;
-    if accepted_at.is_some() {
+    let (workspace, name, role, expiry, accepted) =
+        row.ok_or_else(|| FtError::not_found("invitation_not_found"))?;
+    if accepted.is_some() {
         return Err(FtError::conflict("invitation_already_accepted"));
     }
-    if expires_at.micros() < LedgerTime::now().micros() {
+    let expiry = LedgerTime::parse_stored_text(&expiry)?;
+    if expiry.micros() <= LedgerTime::now().micros() {
         return Err(FtError::new(410, "invitation_expired"));
     }
+    Ok(Invitation {
+        expiry,
+        workspace,
+        name,
+        role,
+        digest,
+    })
+}
+
+pub async fn invitation_preview(state: &AppState, token: &str) -> FtResult<Value> {
+    let invite = invitation(state, token).await?;
+    Ok(json!({"workspace":{"name":invite.name},"role":invite.role,"valid":true}))
+}
+
+pub async fn accept_invitation(
+    state: &AppState,
+    actor: &auth::Principal,
+    session_token: &str,
+    token: &str,
+) -> FtResult<ft_contracts::auth::SessionState> {
+    let invite = invitation(state, token).await?;
+    let mut tx = WorkspaceTx::begin(state, Some(&invite.workspace), session_token).await?;
     let now = LedgerTime::now();
-    match &state.db {
-        Db::Sqlite(pool) => {
-            sqlx::query("INSERT INTO workspace_memberships (workspace_id, user_id, role, created_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = excluded.role")
-                .bind(&workspace)
-                .bind(user_id)
-                .bind(&role)
-                .bind(now.sqlite_text())
-                .execute(pool)
-                .await
-                .map_err(storage)?;
-            sqlx::query("UPDATE workspace_invitations SET accepted_at = ?1 WHERE id = ?2")
-                .bind(now.sqlite_text())
-                .bind(&invitation_id)
-                .execute(pool)
-                .await
-                .map_err(storage)?;
-        }
-        Db::Postgres(pool) => {
-            sqlx::query("INSERT INTO workspace_memberships (workspace_id, user_id, role, created_at) VALUES ($1, $2, $3, $4::timestamptz) ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = excluded.role")
-                .bind(&workspace)
-                .bind(user_id)
-                .bind(&role)
-                .bind(now.sqlite_text())
-                .execute(pool)
-                .await
-                .map_err(storage)?;
-            sqlx::query("UPDATE workspace_invitations SET accepted_at = $1::timestamptz WHERE id = $2")
-                .bind(now.sqlite_text())
-                .bind(&invitation_id)
-                .execute(pool)
-                .await
-                .map_err(storage)?;
-        }
+    if invite.expiry.micros() <= now.micros() {
+        return Err(FtError::new(410, "invitation_expired"));
     }
-    Ok(json!({ "workspace_id": workspace, "role": role, "accepted": true }))
+    let now = now.sqlite_text();
+    let sql = match tx {
+        WorkspaceTx::Sqlite(_) => "UPDATE workspace_invitations SET accepted_at=$1 WHERE token_digest=$2 AND workspace_id=$3 AND accepted_at IS NULL AND expires_at>$1",
+        WorkspaceTx::Postgres(_) => "UPDATE workspace_invitations SET accepted_at=$1::timestamptz WHERE token_digest=$2 AND workspace_id=$3 AND accepted_at IS NULL AND expires_at>$1::timestamptz",
+    };
+    if tx
+        .execute(sql, &[&now, &invite.digest, &invite.workspace])
+        .await?
+        != 1
+    {
+        return Err(FtError::conflict("invitation_already_accepted"));
+    }
+    tx.join(&invite.workspace, &actor.user_id, &invite.role, &now)
+        .await?;
+    let session = tx.activate(session_token, actor, &invite.workspace).await?;
+    tx.commit().await?;
+    Ok(session)
 }
 
 fn storage(error: sqlx::Error) -> FtError {

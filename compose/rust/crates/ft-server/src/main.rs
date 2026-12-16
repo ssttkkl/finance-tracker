@@ -97,19 +97,18 @@ async fn create_workspace(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<CreateWorkspaceRequest>,
-) -> ApiResult<WorkspaceSummary> {
-    let (_, principal) = principal(&state, &headers).await?;
-    Ok(Json(auth::create_workspace(&state, &principal, &body.name).await?))
+) -> ApiResult<Value> {
+    let (token, principal) = principal(&state, &headers).await?;
+    Ok(Json(auth::create_workspace(&state, &token, &principal, &body.name).await?))
 }
 
 async fn select_workspace(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(workspace): Path<String>,
-) -> ApiResult<Value> {
+) -> ApiResult<SessionState> {
     let (token, principal) = principal(&state, &headers).await?;
-    auth::select_workspace(&state, &token, &principal, &workspace).await?;
-    Ok(Json(json!({ "active_workspace_id": workspace })))
+    Ok(Json(auth::select_workspace(&state, &token, &principal, &workspace).await?))
 }
 
 async fn ledger_version(
@@ -518,13 +517,13 @@ async fn decide_relation(
 
 async fn list_members_record(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    WorkspaceAccess { workspace, user_id, .. }: WorkspaceAccess,
     Path(workspace_id): Path<String>,
 ) -> ApiResult<Value> {
     if workspace != workspace_id {
         return Err(ApiError(FtError::not_found("workspace_not_found")));
     }
-    Ok(Json(members::list_members(&state, &workspace_id).await?))
+    Ok(Json(members::list_members(&state, &workspace_id, &user_id).await?))
 }
 
 async fn add_member(
@@ -540,12 +539,7 @@ async fn add_member(
 #[derive(serde::Deserialize)]
 struct MemberBody {
     email: String,
-    #[serde(default = "editor_role")]
     role: String,
-}
-
-fn editor_role() -> String {
-    "editor".to_string()
 }
 
 async fn remove_member(
@@ -570,7 +564,6 @@ async fn create_invitation(
 
 #[derive(serde::Deserialize)]
 struct InvitationBody {
-    #[serde(default = "editor_role")]
     role: String,
     #[serde(default = "invitation_ttl")]
     ttl_seconds: i64,
@@ -584,9 +577,9 @@ async fn accept_invitation(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(token): Path<String>,
-) -> ApiResult<Value> {
-    let (_, principal) = principal(&state, &headers).await?;
-    Ok(Json(members::accept_invitation(&state, &principal.user_id, &token).await?))
+) -> ApiResult<SessionState> {
+    let (session, principal) = principal(&state, &headers).await?;
+    Ok(Json(members::accept_invitation(&state, &principal, &session, &token).await?))
 }
 
 async fn create_funding_relation(
@@ -893,17 +886,15 @@ async fn legacy_current_workspace(State(state): State<AppState>, WorkspaceAccess
     Ok(Json(legacy::current_workspace(&state, &workspace).await?))
 }
 
-async fn legacy_members(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
-    Ok(Json(members::list_members(&state, &workspace).await?))
+async fn legacy_members(State(state): State<AppState>, WorkspaceAccess { workspace, user_id, .. }: WorkspaceAccess) -> ApiResult<Value> {
+    Ok(Json(members::list_members(&state, &workspace, &user_id).await?))
 }
 
 async fn legacy_invitation_preview(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Path(token): Path<String>,
 ) -> ApiResult<Value> {
-    principal(&state, &headers).await?;
-    Ok(Json(legacy::invitation_preview(&state, &token).await?))
+    Ok(Json(members::invitation_preview(&state, &token).await?))
 }
 
 /// OpenAPI：由路由清单生成，路径与方法是唯一事实来源。
@@ -1089,16 +1080,6 @@ async fn legacy_put_projection_categories(
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     Ok(Json(legacy_write::set_categories(&state, &workspace, &body).await?))
-}
-
-async fn legacy_create_invitation(
-    State(state): State<AppState>,
-    admin: AdminWorkspace,
-    Json(body): Json<Value>,
-) -> ApiResult<Value> {
-    let role = body.get("role").and_then(Value::as_str).unwrap_or("editor");
-    let ttl = body.get("ttl_seconds").and_then(Value::as_i64).unwrap_or(600);
-    Ok(Json(members::create_invitation(&state, &admin, role, ttl).await?))
 }
 
 async fn legacy_put_member_role(
@@ -1326,7 +1307,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/relations/aliases", post(legacy_put_alias))
         .route("/api/v1/cash-projections/categories", put(legacy_put_projection_categories))
         .route("/api/v1/cash-projections/{projection_id}/category", put(legacy_put_projection_category))
-        .route("/api/v1/auth/invitations", post(legacy_create_invitation))
+        .route("/api/v1/auth/invitations", post(create_invitation))
         .route("/api/v1/auth/members/{user_id}", put(legacy_put_member_role).delete(legacy_delete_member))
         .route("/api/v1/auth/workspace", get(legacy_current_workspace).put(legacy_put_workspace).delete(legacy_delete_workspace))
         .route("/api/v1/cash-import/xls/parse", post(legacy_parse_xls))

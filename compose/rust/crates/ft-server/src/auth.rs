@@ -363,79 +363,33 @@ pub async fn logout(state: &AppState, token: &str) -> FtResult<()> {
     Ok(())
 }
 
-pub async fn create_workspace(state: &AppState, principal: &Principal, name: &str) -> FtResult<WorkspaceSummary> {
+pub async fn create_workspace(state: &AppState, token: &str, principal: &Principal, name: &str) -> FtResult<serde_json::Value> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 255 {
         return Err(FtError::bad_request("workspace_name_invalid"));
     }
     let id = uuid::Uuid::new_v4().to_string();
+    let mut tx = crate::workspace_access::WorkspaceTx::begin(state, None, token).await?;
     let now = LedgerTime::now().sqlite_text();
-    match &state.db {
-        Db::Sqlite(pool) => {
-            let mut tx = pool.begin().await.map_err(storage)?;
-            sqlx::query("INSERT INTO workspaces (id, name, created_at) VALUES (?1, ?2, ?3)")
-                .bind(&id)
-                .bind(name)
-                .bind(&now)
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-            sqlx::query("INSERT INTO workspace_memberships (workspace_id, user_id, role, created_at) VALUES (?1, ?2, 'admin', ?3)")
-                .bind(&id)
-                .bind(&principal.user_id)
-                .bind(&now)
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-            tx.commit().await.map_err(storage)?;
-        }
-        Db::Postgres(pool) => {
-            let mut tx = pool.begin().await.map_err(storage)?;
-            sqlx::query("INSERT INTO workspaces (id, name, created_at) VALUES ($1, $2, $3::timestamptz)")
-                .bind(&id)
-                .bind(name)
-                .bind(&now)
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-            sqlx::query("INSERT INTO workspace_memberships (workspace_id, user_id, role, created_at) VALUES ($1, $2, 'admin', $3::timestamptz)")
-                .bind(&id)
-                .bind(&principal.user_id)
-                .bind(&now)
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-            tx.commit().await.map_err(storage)?;
-        }
-    }
-    Ok(WorkspaceSummary { id, name: name.to_string(), role: "admin".to_string() })
+    let sql = match tx {
+        crate::workspace_access::WorkspaceTx::Sqlite(_) => "INSERT INTO workspaces (id, name, created_at) VALUES ($1, $2, $3)",
+        crate::workspace_access::WorkspaceTx::Postgres(_) => "INSERT INTO workspaces (id, name, created_at) VALUES ($1, $2, $3::timestamptz)",
+    };
+    tx.execute(sql, &[&id, name, &now]).await?;
+    tx.join(&id, &principal.user_id, "admin", &now).await?;
+    let mut result = serde_json::json!(tx.activate(token, principal, &id).await?);
+    result["id"] = serde_json::json!(id);
+    result["name"] = serde_json::json!(name);
+    result["role"] = serde_json::json!("admin");
+    tx.commit().await?;
+    Ok(result)
 }
 
-pub async fn select_workspace(state: &AppState, token: &str, principal: &Principal, workspace: &str) -> FtResult<()> {
-    let workspaces = workspaces_of(&state.db, &principal.user_id).await?;
-    if !workspaces.iter().any(|item| item.id == workspace) {
-        return Err(FtError::forbidden("workspace_access_denied"));
-    }
-    let digest = token_digest(token);
-    match &state.db {
-        Db::Sqlite(pool) => {
-            sqlx::query("UPDATE user_sessions SET active_workspace_id = ?1 WHERE token_digest = ?2")
-                .bind(workspace)
-                .bind(&digest)
-                .execute(pool)
-                .await
-                .map_err(storage)?;
-        }
-        Db::Postgres(pool) => {
-            sqlx::query("UPDATE user_sessions SET active_workspace_id = $1 WHERE token_digest = $2")
-                .bind(workspace)
-                .bind(&digest)
-                .execute(pool)
-                .await
-                .map_err(storage)?;
-        }
-    }
-    Ok(())
+pub async fn select_workspace(state: &AppState, token: &str, principal: &Principal, workspace: &str) -> FtResult<SessionState> {
+    let mut tx = crate::workspace_access::WorkspaceTx::begin(state, Some(workspace), token).await?;
+    let session = tx.activate(token, principal, workspace).await?;
+    tx.commit().await?;
+    Ok(session)
 }
 
 fn is_unique_violation(error: &sqlx::Error) -> bool {

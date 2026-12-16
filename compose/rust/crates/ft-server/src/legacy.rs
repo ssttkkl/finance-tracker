@@ -711,27 +711,6 @@ fn storage(error: sqlx::Error) -> FtError {
     FtError::internal("storage_unavailable")
 }
 
-/// 邀请预览：按 token 摘要读取未过期的邀请，用于加入前的确认页。
-pub async fn invitation_preview(state: &AppState, token: &str) -> FtResult<Value> {
-    let digest = ft_core::json::sha256_hex(token);
-    let rows = select(
-        state,
-        "SELECT id, workspace_id, role, cast(expires_at AS TEXT) AS expires_at, accepted_at IS NOT NULL AS accepted FROM workspace_invitations WHERE token_digest = ?",
-        &[Bind::Text(digest)],
-    )
-    .await?;
-    let Some(row) = rows.first() else {
-        return Err(FtError::not_found("invitation_not_found"));
-    };
-    Ok(json!({
-        "id": text_field(row, "id"),
-        "workspace_id": text_field(row, "workspace_id"),
-        "role": text_field(row, "role"),
-        "expires_at": text_field(row, "expires_at"),
-        "accepted": bool_field(row, "accepted"),
-    }))
-}
-
 /// 当前工作区：成员数、状态与版本，供旧客户端首屏。
 pub async fn current_workspace(state: &AppState, workspace: &str) -> FtResult<Value> {
     let rows = select(

@@ -69,7 +69,11 @@ def main():
     json_auth = dict(auth, **{"content-type": "application/json"})
     status, workspace = call("POST", "/api/v1/auth/workspaces", json.dumps({"name": "Fault"}).encode(), json_auth)
     assert status == 200, workspace
-    call("POST", "/api/v1/auth/workspaces/%s/select" % workspace["id"], None, auth)
+    check("创建返回当前会话", workspace.get("active_workspace_id"), workspace["id"])
+    check("创建后服务端已切换", call("GET", "/api/v1/auth/session", None, auth)[1].get("active_workspace_id"), workspace["id"])
+    _, selected = call("POST", "/api/v1/auth/workspaces/%s/select" % workspace["id"], None, auth)
+    check("切换返回用户", selected.get("user"), payload["user"])
+    check("切换返回工作区", len(selected.get("workspaces", [])), 1)
     status, account = call("POST", "/api/v1/accounts", json.dumps({"name": "零钱"}).encode(), json_auth)
     assert status == 200, account
     account_id = account["id"]
@@ -332,12 +336,65 @@ def main():
     check("移除成员后旧会话不能读账本", call("GET", version_path, None, bound)[0], 403)
     check("移除成员后仍可列工作区", call("GET", "/api/v1/auth/workspaces", None, guest)[0], 200)
 
-    grant("viewer")
+    for path in ("/api/v1/auth/invitations", base + "/invitations"):
+        for bad in ({}, {"role":None}, {"role":4}, {"role":"viewer","ttl_seconds":"600"}):
+            status, response = call("POST", path, json.dumps(bad).encode(), json_auth)
+            check("邀请必须明确权限和有效期类型 " + path, (status, "token" in response), (422, False))
+    status, rival = call("POST", "/api/v1/auth/register", b'{"email":"rival@example.invalid","password":"password-123456"}', json_auth)
+    assert status == 200
+    competitor = {"authorization":"Bearer " + rival["token"]}
+    _, race = call("POST", "/api/v1/auth/invitations", b'{"role":"viewer"}', json_auth)
+    race_path = "/api/v1/auth/invitations/" + race["token"] + "/accept"
+    race_gate = Barrier(2)
+    def race_accept(headers):
+        race_gate.wait()
+        return call("POST", race_path, None, headers)[0]
+    with ThreadPoolExecutor(2) as pool:
+        outcomes = list(pool.map(race_accept, [guest, competitor]))
+    check("两个账号只能有一个加入", sorted(outcomes), [200,409])
+    (_, winner), (_, loser) = sorted(zip(outcomes, [(member, guest), (rival, competitor)]), key=lambda pair:pair[0])
+    check("未加入的账号不能读账本", call("GET", version_path, None, loser[1])[0] in (403,409), True)
+    check("未加入的账号没有成员关系", call("GET", "/api/v1/auth/workspaces", None, loser[1])[1], [])
+    assert call("DELETE", base + "/members/" + winner[0]["user"]["id"], None, auth)[0] == 200
+    status, invite = call("POST", "/api/v1/auth/invitations", b'{"role":"viewer"}', json_auth)
+    assert status == 200
+    check("默认邀请期限", invite.get("expires_in_days"), 7)
+    path = "/api/v1/auth/invitations/" + invite["token"]
+    status, preview = call("GET", path)
+    check("登录前查看邀请", (status, preview.get("workspace"), preview.get("valid")), (200, {"name":"Fault"}, True))
+    gate = Barrier(6)
+    def accept(_):
+        gate.wait()
+        return call("POST", path + "/accept", None, guest)
+    with ThreadPoolExecutor(6) as pool:
+        results = list(pool.map(accept, range(6)))
+    check("邀请只接受一次", sorted(s for s,_ in results), [200] + [409] * 5)
+    accepted = next(obj for status, obj in results if status == 200)
+    check("接受返回活动工作区和用户", (accepted.get("active_workspace_id"), accepted.get("user")), (wid, member["user"]))
+    check("已使用邀请不再展示", call("GET", path)[0], 409)
+    _, listed = call("GET", "/api/v1/auth/members", None, auth)
+    check("成员列表标记本人", sum(m.get("is_self", False) for m in listed.get("members", [])), 1)
+    status, changed = call("PUT", "/api/v1/auth/members/" + uid, b'{"role":"editor"}', json_auth)
+    check("角色修改返回成员列表", (status, len(changed.get("members", [])), changed.get("workspace", {}).get("id")), (200, 2, wid))
+    _, existing = call("POST", "/api/v1/auth/invitations", b'{"role":"viewer"}', json_auth)
+    status, joined = call("POST", "/api/v1/auth/invitations/" + existing["token"] + "/accept", None, guest)
+    check("接受邀请保留原角色", [w["role"] for w in joined.get("workspaces", []) if w["id"] == wid], ["editor"])
+    _, newcomer = call("POST", "/api/v1/auth/workspaces", b'{"name":"Third"}', guest)
+    check("同日工作区按加入先后排序", [w["id"] for w in newcomer["workspaces"]], [wid,newcomer["id"]])
+    assert call("POST", base + "/select", None, guest)[0] == 200
     status, deleted = call("DELETE", "/api/v1/auth/workspace", b'{"name":"Fault"}', json_auth)
     check("删除后选择剩余工作区", (status, deleted.get("active_workspace_id")), (200, other["id"]))
     check("原成员不再有活动工作区", call("GET", version_path, None, bound)[0], 409)
     check("发起人会话已切换", call("GET", "/api/v1/auth/session", None, auth)[1].get("active_workspace_id"), other["id"])
 
+    _, session = call("GET", "/api/v1/auth/session", None, auth)
+    owner = session["user"]
+    for method, path, body in [
+        ("PUT", "/api/v1/auth/members/" + owner["id"], {"role":"viewer"}),
+        ("POST", other_base + "/members", {"email":owner["email"], "role":"editor"}),
+    ]:
+        status, error = call(method, path, json.dumps(body).encode(), json_auth)
+        check("保留最后一个管理员 " + method, (status, code(error)), (409, "last_admin"))
     print("断言 %d 条，失败 %d 条" % (CHECKS, len(FAILURES)))
     for message in FAILURES:
         print("  ! " + message)
