@@ -13,8 +13,12 @@ class KtorCashMaintenanceRepository(private val api: FinanceApiClient,
         val value = api.readCashAssociationTargets(transactionId, search)
         CashAssociationPage(value.items.map { it.toDomain() }, value.nextCursor)
     }
-    override suspend fun currentGroup(projectionId: String): CashCurrentGroup =
-        throw UnsupportedOperationException("current cash groups are read from the local snapshot")
+    override suspend fun currentGroup(projectionId: String): CashCurrentGroup = guarded { api, _ ->
+        val group = api.onlineCashMembers(projectionId)
+        CashCurrentGroup(group.projectionVersion, group.members.map {
+            CashCurrentMember(it.transactionId, it.rowRevision, it.confirmationStatus)
+        })
+    }
     override suspend fun sources(projectionId: String): CashSourceEvidence =
         throw UnsupportedOperationException("cash source evidence is read from the local snapshot")
     override suspend fun record(transactionId: String) = guarded { api, refresh -> api.readCurrentCashRecord(transactionId).toDomain() }

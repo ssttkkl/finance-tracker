@@ -98,6 +98,36 @@ impl Snapshot {
         }
         Ok(result)
     }
+    pub fn current_members(&self, id: &str, version: i64) -> FtResult<CashCurrentMembers> {
+        let view = self
+            .views()?
+            .into_iter()
+            .find(|view| view.id == id)
+            .ok_or_else(|| ft_core::FtError::not_found("projection_not_found"))?;
+        let members = view
+            .projection
+            .members
+            .iter()
+            .map(|id| {
+                let row = self.records.get(id).ok_or_else(incomplete)?;
+                Ok(CashCurrentMember {
+                    transaction_id: id.to_string(),
+                    row_revision: row.revision,
+                    confirmation_status: if row.fact.draft || row.fact.attention {
+                        "pending"
+                    } else {
+                        "confirmed"
+                    }
+                    .into(),
+                })
+            })
+            .collect::<FtResult<Vec<_>>>()?;
+        Ok(CashCurrentMembers {
+            projection_version: version,
+            members,
+        })
+    }
+
     pub fn options(&self, views: &[View<'_>]) -> CashFilterOptions {
         let mut currencies = Set::new();
         let mut types = Map::new();

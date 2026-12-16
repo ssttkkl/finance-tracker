@@ -37,6 +37,22 @@ fn normalize(f: CashFilters, zone: &str) -> FtResult<Query> {
     .normalize(Some(zone))
 }
 
+pub(super) async fn cash_members(
+    State(state): State<AppState>,
+    ReadWorkspace(access): ReadWorkspace,
+    request: Result<Json<CashMembersRequest>, JsonRejection>,
+) -> ApiResult<CashCurrentMembers> {
+    let Json(body) = request.map_err(|_| FtError::bad_request("invalid_request"))?;
+    let (mut tx, version) = access.begin_read(&state).await?;
+    let data = Snapshot::load(&mut tx, &access.workspace).await?;
+    tx.commit().await?;
+    Ok(Json(
+        tokio::task::spawn_blocking(move || data.current_members(&body.projection_id, version))
+            .await
+            .map_err(|_| snapshot::incomplete())??,
+    ))
+}
+
 pub(super) async fn cash_page(
     State(state): State<AppState>,
     ReadWorkspace(access): ReadWorkspace,

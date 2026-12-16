@@ -34,6 +34,19 @@ class OnlineCashLedgerTest {
     }
 
     @Test
+    fun groupRejectsInvalidVersionsAndIncompleteOrAmbiguousMembers() = runBlocking {
+        val item = """{"transaction_id":"2","row_revision":3,"confirmation_status":"confirmed"}"""
+        fun body(rows: String, version: Int = 1) = """{"projection_version":$version,"members":[$rows]}"""
+        for (bad in listOf(body(""), body(item, -1), body("$item,$item"), body(item.replace("confirmed","unknown")),
+            body(item.replace(":3", ":0")), body(item.replace("\"2\"", "\"not-an-id\"")))) {
+            val api = CashLedgerCalls { ClientHttpResponse(200, bad) }
+            assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> {
+                api.cashMembers("token", "w", com.finance.tracker.business.contracts.CashMembersRequestDto("cash-entry:test"))
+            }.code)
+        }
+    }
+
+    @Test
     fun requestAndExactResponse() = runBlocking {
         val api = CashLedgerCalls { request ->
             assertEquals("/api/v1/cash-ledger/page", request.path)

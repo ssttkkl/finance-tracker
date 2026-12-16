@@ -2,6 +2,8 @@
 package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.CashCatalogDto
+import com.finance.tracker.business.contracts.CashCurrentMembersDto
+import com.finance.tracker.business.contracts.CashMembersRequestDto
 import com.finance.tracker.business.contracts.CashPageDto
 import com.finance.tracker.business.contracts.CashPageRequestDto
 import com.finance.tracker.business.contracts.OnlineLedgerVersionDto
@@ -29,5 +31,13 @@ class CashLedgerCalls(private val http: ClientHttp) {
                 null, mapOf("x-ft-workspace-id" to workspaceId)),
         )
         return readClientResponse(OnlineLedgerVersionDto.serializer(), response)
+    }
+
+    suspend fun cashMembers(token: String, workspaceId: String, body: CashMembersRequestDto): CashCurrentMembersDto {
+        val response = http.request(
+            ClientHttpRequest("POST", "/api/v1/cash-ledger/members", token,
+                ClientHttpBody.Json(clientJson.encodeToString(CashMembersRequestDto.serializer(), body)), mapOf("x-ft-workspace-id" to workspaceId)),
+        )
+        return readOnlineCashMembers(response)
     }
 }

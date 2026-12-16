@@ -32,6 +32,22 @@ class FinanceApiClientTest {
         "monthly_summaries":[],"pending_item_count":0,"month_positions":[],"start_index":0,
         "items_before":0,"items_after":0,"total_count":0,"snapshot":"first"}"""
 
+    @Test fun onlineGroupPreservesMemberIdsRevisionsAndStatus() = runTest {
+        val api = FinanceApiClient({ "https://test.invalid" }, MemoryTokenStore("token"), MockEngine { request ->
+            assertEquals("/api/v1/cash-ledger/members", request.url.encodedPath)
+            assertEquals(listOf("w"), request.headers.getAll("X-FT-Workspace-ID"))
+            assertEquals("""{"projection_id":"cash-entry:refund"}""", request.body.toByteArray().decodeToString())
+            respondJson("""{"projection_version":9,"members":[{"transaction_id":"9007199254740993",
+                "row_revision":9007199254740995,"confirmation_status":"pending"}]}""")
+        })
+        try {
+            val maintenance = KtorCashMaintenanceRepository(api.boundTo(ApiCredentialSnapshot("token", "https://test.invalid"), "w"))
+            val group = maintenance.currentGroup("cash-entry:refund")
+            assertEquals(9L, group.projectionVersion)
+            assertEquals(CashCurrentMember("9007199254740993", 9007199254740995L, "pending"), group.members.single())
+        } finally { api.close() }
+    }
+
     @Test fun onlineVersionIsAnExactIntegerAndUsesTheBoundWorkspace() = runTest {
         val api = FinanceApiClient({ "https://test.invalid" }, MemoryTokenStore("token"), MockEngine { request ->
             assertEquals("/api/v1/ledger/version", request.url.encodedPath)

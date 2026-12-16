@@ -1,6 +1,7 @@
 package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.CashCatalogDto
+import com.finance.tracker.business.contracts.CashCurrentMembersDto
 import kotlinx.serialization.KSerializer
 import com.finance.tracker.business.contracts.CashPageDto
 import com.finance.tracker.business.contracts.CashPageRequestDto
@@ -70,4 +71,17 @@ internal fun readOnlineCashPage(request: CashPageRequestDto, response: ClientHtt
         ) throw ClientOperationFailure("protocol_error")
     }
     return page
+}
+
+internal fun readOnlineCashMembers(response: ClientHttpResponse): CashCurrentMembersDto {
+    val group = readClientResponse(CashCurrentMembersDto.serializer(), response)
+    val seen = mutableSetOf<Long>()
+    if (group.projectionVersion < 0 || group.members.isEmpty()) throw ClientOperationFailure("protocol_error")
+    for (member in group.members) {
+        val id = member.transactionId.toLongOrNull()
+        if (id == null || id <= 0 || id.toString() != member.transactionId || !seen.add(id) ||
+            member.rowRevision < 1 || member.confirmationStatus !in setOf("pending", "confirmed")
+        ) throw ClientOperationFailure("protocol_error")
+    }
+    return group
 }

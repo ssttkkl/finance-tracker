@@ -16,6 +16,7 @@ pub(super) fn incomplete() -> FtError {
 
 pub(super) struct Record {
     pub fact: Fact,
+    pub revision: i64,
     pub record_id: String,
     pub source: Option<String>,
     pub codes: Set<String>,
@@ -222,10 +223,11 @@ impl Snapshot {
             String,
             String,
             Text,
+            i64,
         );
-        for (id,account,source,record_id,occurred,created,raw,currency,record_type,subtype,granularity,state,origin,transfer) in rows!(tx,w,Transaction,
+        for (id,account,source,record_id,occurred,created,raw,currency,record_type,subtype,granularity,state,origin,transfer,revision) in rows!(tx,w,Transaction,
             "SELECT CAST(id AS BIGINT),CAST(account_id AS BIGINT),source_type,record_id,CAST(occurred_at AS TEXT),
-             CAST(created_at AS TEXT),CAST(amount AS TEXT),currency,record_type,record_subtype,cash_granularity,state,record_origin,manual_transfer_id
+             CAST(created_at AS TEXT),CAST(amount AS TEXT),currency,record_type,record_subtype,cash_granularity,state,record_origin,manual_transfer_id,CAST(row_revision AS BIGINT)
              FROM cash_transactions WHERE workspace_id=$1 AND deleted_at IS NULL"){
             let amount=amount(raw)?;
             let source_key=if let Some(key)=bindings.remove(&id){key}
@@ -240,7 +242,7 @@ impl Snapshot {
             let fact=Fact{id,account,source:source.clone().unwrap_or_default(),source_key,occurred:occurred.as_deref().map(time).transpose()?,
                 created:Some(time(&created)?),amount,currency,record_type:record_type.unwrap_or_default(),subtype:subtype.unwrap_or_default(),
                 aggregate:granularity=="aggregate",draft:state=="draft",attention:false,funding:None};
-            self.records.insert(id,Record{fact,source,record_id,codes:Set::new(),components:vec![]});
+            self.records.insert(id,Record{fact,revision,source,record_id,codes:Set::new(),components:vec![]});
         }
         for (id, category, note, counterparty) in rows!(
             tx,

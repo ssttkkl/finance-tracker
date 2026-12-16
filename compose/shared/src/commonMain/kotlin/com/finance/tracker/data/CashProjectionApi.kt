@@ -1,6 +1,8 @@
 package com.finance.tracker.data
 
 import com.finance.tracker.business.contracts.CashPageRequestDto
+import com.finance.tracker.business.contracts.CashMembersRequestDto
+import com.finance.tracker.business.contracts.CashCurrentMembersDto
 import com.finance.tracker.business.contracts.CashCatalogDto
 import com.finance.tracker.client.CashLedgerCalls
 import io.ktor.http.HttpMethod
@@ -8,6 +10,9 @@ import kotlinx.coroutines.CancellationException
 
 internal suspend fun FinanceApiClient.onlineCashPage(request: CashPageRequestDto): CashPageDto =
     onlineRead { token, workspace -> cashPage(token, workspace, request) }
+
+internal suspend fun FinanceApiClient.onlineCashMembers(id: String): CashCurrentMembersDto =
+    onlineRead { token, workspace -> cashMembers(token, workspace, CashMembersRequestDto(id)) }
 
 internal suspend fun FinanceApiClient.onlineLedgerVersion(): Long =
     onlineRead { token, workspace -> ledgerVersion(token, workspace).ledgerSeq }

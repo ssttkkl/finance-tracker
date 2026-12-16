@@ -126,6 +126,8 @@ def calls(schema=SCHEMA):
         read = "readOnlineCashPage(body, response)" if name == "cash_page" else f"readClientResponse({result}.serializer(), response){extra}"
         if name == "cash_catalog":
             read = "readOnlineCashCatalog(response)"
+        elif name == "cash_members":
+            read = "readOnlineCashMembers(response)"
         lines.extend([f"        return {read}", "    }", ""])
     lines[-1] = "}"
     return "\n".join(lines) + "\n"

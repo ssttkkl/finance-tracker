@@ -81,7 +81,7 @@ Use the run configurations provided by the run widget in your IDE's toolbar. You
 
 注册、登录、读取会话和退出使用 [Rust 身份合同](rust/crates/ft-contracts/identity.json)。Cargo 构建时生成 Rust 类型、服务端路由和 CLI 操作。修改合同后在 `compose/` 执行 `python3 rust/scripts/gen-identity.py`，同时提交生成的 Kotlin 类型与调用文件。Gradle 会在编译前执行 `--check`，缺少或过期的文件会阻止编译。
 
-登录与注册返回 `token`、用户和工作区列表。会话读取不返回令牌。Web、Android 和 iOS 共用同一套身份请求。[收支分页合同](rust/crates/ft-contracts/cash-ledger.json) 使用同一生成命令。Rust 的 `POST /api/v1/cash-ledger/page` 按 `x-ft-workspace-id` 读取当前工作区。首次按序号定位返回 `snapshot`，后续定位用 `expected_snapshot` 传回。账本版本变化时重新请求首屏。同一工作区的 `GET /api/v1/cash-ledger/catalog` 返回收支账户、分类目录和交易及关联选项。正式 Compose 收支页使用这两个接口。前台通过 `GET /api/v1/ledger/version` 读取整数版本，变更时刷新列表和目录。
+登录与注册返回 `token`、用户和工作区列表。会话读取不返回令牌。Web、Android 和 iOS 共用同一套身份请求。[收支分页合同](rust/crates/ft-contracts/cash-ledger.json) 使用同一生成命令。Rust 的 `POST /api/v1/cash-ledger/page` 按 `x-ft-workspace-id` 读取当前工作区。首次按序号定位返回 `snapshot`，后续定位用 `expected_snapshot` 传回。账本版本变化时重新请求首屏。同一工作区的 `GET /api/v1/cash-ledger/catalog` 返回收支账户、分类目录和交易及关联选项。正式 Compose 收支页使用这两个接口。`POST /api/v1/cash-ledger/members` 按 `projection_id` 返回当前条目的流水、行版本与确认状态。详情页仍使用旧数据层。前台通过 `GET /api/v1/ledger/version` 读取整数版本，变更时刷新列表和目录。
 
 ### Running tests
 

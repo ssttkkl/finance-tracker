@@ -164,6 +164,18 @@
     "OnlineLedgerVersion": {
       "ledger_seq": "i64",
       "rules_version": "i32"
+    },
+    "CashMembersRequest": {
+      "projection_id": "String"
+    },
+    "CashCurrentMember": {
+      "transaction_id": "String",
+      "row_revision": "i64",
+      "confirmation_status": "String"
+    },
+    "CashCurrentMembers": {
+      "projection_version": "i64",
+      "members": "CashCurrentMember[]"
     }
   },
   "kotlin_defaults": {
@@ -265,7 +277,8 @@
   },
   "inputs": [
     "CashPageRequest",
-    "CashFilters"
+    "CashFilters",
+    "CashMembersRequest"
   ],
   "operations": {
     "cash_page": [
@@ -285,6 +298,12 @@
       "/api/v1/ledger/version",
       null,
       "OnlineLedgerVersion"
+    ],
+    "cash_members": [
+      "POST",
+      "/api/v1/cash-ledger/members",
+      "CashMembersRequest",
+      "CashCurrentMembers"
     ]
   }
 }

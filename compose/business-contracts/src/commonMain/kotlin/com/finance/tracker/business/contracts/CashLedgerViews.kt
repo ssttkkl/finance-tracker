@@ -210,3 +210,21 @@ data class OnlineLedgerVersionDto(
     @SerialName("ledger_seq") val ledgerSeq: Long,
     @SerialName("rules_version") val rulesVersion: Int,
 )
+
+@Serializable
+data class CashMembersRequestDto(
+    @SerialName("projection_id") val projectionId: String,
+)
+
+@Serializable
+data class CashCurrentMemberDto(
+    @SerialName("transaction_id") val transactionId: String,
+    @SerialName("row_revision") val rowRevision: Long,
+    @SerialName("confirmation_status") val confirmationStatus: String,
+)
+
+@Serializable
+data class CashCurrentMembersDto(
+    @SerialName("projection_version") val projectionVersion: Long,
+    val members: List<CashCurrentMemberDto>,
+)

@@ -41,6 +41,20 @@ def cli(*args):
     return json.loads(result.stdout)
 
 
+def members(projection, status=200, scope=True):
+    conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    if scope:
+        headers["x-ft-workspace-id"] = workspace
+    conn.request("POST", "/api/v1/cash-ledger/members", json.dumps({"projection_id": projection}), headers)
+    response = conn.getresponse()
+    body = response.read()
+    conn.close()
+    assert response.status == status, (response.status, body[:150])
+    assert b'source_payload' not in body
+    return json.loads(body)
+
+
 def catalog(status=200, scoped=True):
     conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
     headers = {"Authorization": "Bearer " + token}
@@ -147,6 +161,11 @@ with tempfile.TemporaryDirectory() as temp:
     sql("UPDATE workspace_memberships SET role='viewer'")
     assert catalog()["categories"] == directory
     first = page(start_index=0)
+    entry = first["items"][0]
+    members(entry["projection_id"], 403, False)
+    members("cash-entry:unknown", 404)
+    assert members(entry["projection_id"]) == {"projection_version": seq, "members": [
+        {"transaction_id": entry["transaction_id"], "row_revision": 1, "confirmation_status": "confirmed"}]}
     assert first["total_count"] == 2 and first["items_after"] == 1
     assert first["projection_version"] == seq == first["items"][0]["projection_version"]
     assert first["items"][0]["note"] == "门店"
@@ -196,6 +215,8 @@ with tempfile.TemporaryDirectory() as temp:
 """, encoding="utf-8")
     cli("import", "run", str(bill), "--account-id", account)
     pending = page(start_index=0, limit=20, filters={"confirmation_status": "pending"})
+    for item in pending["items"]:
+        assert members(item["projection_id"])["members"][0]["confirmation_status"] == "pending"
     assert pending["total_count"] == pending["pending_item_count"] == 2
     assert all(row["attention_codes"] == ["relation_pending"] for row in pending["items"])
     assert pending["monthly_summaries"][0]["currencies"] == [{"currency": "CNY", "income": "28", "expense": "-28"}]
@@ -259,6 +280,13 @@ with tempfile.TemporaryDirectory() as temp:
     merged = page(start_index=0, limit=20, filters={"hide_zero_amount": "false"})
     assert merged["total_count"] == 3 and merged["pending_item_count"] == 0
     refund = next(i for i in merged["items"] if i["composition"] == ["refund_offset"])
+    group = members(refund["projection_id"])
+    assert group["projection_version"] == merged["projection_version"]
+    assert len(group["members"]) == 2
+    root = refund["transaction_id"]
+    assert [r["transaction_id"] for r in group["members"]] == [
+        root, next(row["transaction_id"] for row in pending["items"] if row["transaction_id"] != root)]
+    assert all(r["confirmation_status"] == "confirmed" for r in group["members"])
     assert refund["note"] == "手工备注"
     assert refund["member_count"] == 2 and refund["amount"] == "0"
     assert sql("SELECT count(*) FROM cash_entries") == "3"
@@ -375,3 +403,16 @@ with tempfile.TemporaryDirectory() as temp:
     assert len(extra) == 1002 and all(a["type"] in ("loan", "lend") for a in extra)
     assert all(not a["active"] and a["currencies"] == ["HKD", "USD"] for a in extra)
     assert [a["id"] for a in extra] == sorted(a["id"] for a in extra)
+
+    sql("UPDATE cash_transactions SET amount='0' WHERE record_id='perf-3'")
+    members("cash-entry:perf-2", 404)
+    members("cash-entry:perf-3", 404)
+    durations = []
+    for _ in range(10):
+        start = time.monotonic()
+        assert len(members("cash-entry:perf-1")["members"]) == 1
+        durations.append(time.monotonic() - start)
+    print("pg" if pg else "sqlite", "cash members OK, max ms", round(max(durations)*1000, 2))
+    cli("workspace", "create", "--name", "independent")
+    workspace = sql("SELECT id FROM workspaces WHERE name='independent'")
+    members("cash-entry:perf-1", 404)
