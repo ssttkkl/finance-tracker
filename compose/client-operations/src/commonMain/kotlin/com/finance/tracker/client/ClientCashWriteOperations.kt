@@ -2,14 +2,13 @@ package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.LedgerAccountFactDto
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
+import com.finance.tracker.business.contracts.ManualCashCommandDto
 import com.finance.tracker.business.contracts.AccountCommandViewDto
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementDto
 import com.finance.tracker.business.domain.CashAmount
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -281,19 +280,17 @@ class ClientCashWriteOperations(
 
 fun freezeCashRecord(input: NewCashRecord, accountName: String, key: String): ClientPendingCommand {
     if (CashAmount.parseOrNull(input.amount) == null) throw ClientOperationFailure("invalid_amount")
-    val body = buildJsonObject {
-        put("account_name", accountName)
-        put("amount", input.amount)
-        put("currency", input.currency)
-        put("occurred_at", input.occurredAt)
-        put("record_type", input.recordType)
-        input.recordSubtype?.let { put("record_subtype", it) }
-        input.counterparty?.let { put("counterparty", it) }
-        input.counterpartyAccount?.let { put("counterparty_account", it) }
-        input.counterpartyAccountAttributes?.let { put("counterparty_account_attrs", JsonArray(it.map(::JsonPrimitive))) }
-        input.note?.let { put("note", it) }
-        if (input.includeCategory) put("category_id", input.categoryId?.let(::JsonPrimitive) ?: JsonNull)
-    }
+    val command = ManualCashCommandDto(
+        accountName = accountName, amount = input.amount, currency = input.currency,
+        occurredAt = input.occurredAt, recordType = input.recordType, recordSubtype = input.recordSubtype,
+        counterparty = input.counterparty, counterpartyAccount = input.counterpartyAccount,
+        counterpartyAccountAttrs = input.counterpartyAccountAttributes, note = input.note,
+        categoryId = input.categoryId.takeIf { input.includeCategory },
+    )
+    val encoded = clientJson.encodeToJsonElement(ManualCashCommandDto.serializer(), command) as JsonObject
+    val body = JsonObject(encoded.filter { (field, value) ->
+        value != JsonNull || (field == "category_id" && input.includeCategory)
+    })
     return ClientPendingCommand(key, "cash_create_manual", "/api/v1/cash-records/commands", body.toString(), listOf(input.accountId))
 }
 

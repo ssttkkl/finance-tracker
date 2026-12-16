@@ -58,7 +58,8 @@ class CashCreationApiTest {
         var requests = 0
         val api = FinanceApiClient({ "https://api.example.test" }, CreationTokenStore(), MockEngine {
             requests++
-            respond("""{"receipt_id":"one","committed":true,"operation_kind":"cash_create_manual","created_at":"2026-11-19T00:00:00Z","ledger_seq":"1"}""",
+            val status = if (requests == 1) "success" else "unrecognized"
+            respond("""{"receipt_id":"one","committed":true,"operation_kind":"cash_create_manual","created_at":"2026-11-19T00:00:00Z","ledger_seq":"1","retained_transaction_id":"1","commit_outcome":null,"status":"$status"}""",
                 HttpStatusCode.Created, headersOf(HttpHeaders.ContentType, "application/json"))
         })
         try {
@@ -79,6 +80,13 @@ class CashCreationApiTest {
             assertEquals(0, requests)
             repo.save(CashCreationMode.ORDINARY, input, "new", listOf("1"), "workspace", "other@example.test")
             assertEquals(1, requests)
+            for (resume in listOf(false, true)) {
+                val failure = assertFailsWith<DomainFailure> {
+                    if (resume) repo.resume(CashCreationMode.ORDINARY, input, "unknown", listOf("1"), "workspace", "other@example.test")
+                    else repo.save(CashCreationMode.ORDINARY, input, "unknown", listOf("1"), "workspace", "other@example.test")
+                }
+                assertEquals("result_unknown", failure.code)
+            }
         } finally {
             api.close()
         }

@@ -538,3 +538,91 @@ with tempfile.TemporaryDirectory() as temp:
     members("cash-entry:perf-1", 404)
     sources("cash-entry:perf-1", 404)
     record(transaction, 404)
+
+    # 与 Compose 单笔记账保持相同的账户头、请求和永久收据。
+    def manual(data, key="mobile", status=200, selected=None, lookup=False):
+        headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                   "x-ft-workspace-id": workspace, "Idempotency-Key": key,
+                   "X-FT-Account-IDs": str(mobile_account if selected is None else selected)}
+        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+        if lookup:
+            conn.request("GET", "/api/v1/cash-mutations/receipts/by-key?key=" + key, headers=headers)
+        else:
+            conn.request("POST", "/api/v1/cash-records/commands", json.dumps(data), headers)
+        response = conn.getresponse()
+        payload = response.read()
+        conn.close()
+        assert response.status == status, (response.status, payload[:180])
+        return json.loads(payload)
+
+    write("accounts", {"name": "错误币种", "currencies": ["CNY", "CNY"]}, status=400)
+    mobile_account = write("accounts", {"name": "工资卡", "currencies": ["CNY", "USD"]})["id"]
+    assert catalog()["accounts"][0]["currencies"] == ["CNY", "USD"]
+    food = write("cash-categories", {"name": "餐饮"})["id"]
+    data = dict(account_name="工资卡", amount="-12345678901234567890.123456789012345678",
+                currency="CNY", occurred_at="2026-11-19T12:00:00Z", record_type="consumption",
+                category_id=food, counterparty="小店", counterparty_account="1234",
+                counterparty_account_attrs=["tail"], note="早餐")
+    initial = page(start_index=0)["projection_version"]
+    for index, (field, value) in enumerate([
+            ("category_id", "missing"), ("counterparty_account_attrs", []),
+            ("counterparty_account_attrs", ["支付宝"]), ("counterparty_account_attrs", ["full","tail"]),
+            ("counterparty_account", ""), ("occurred_at", "0000-01-01T00:00:00Z"),
+            ("occurred_at", "2026-01-01T23:59:60Z"), ("occurred_at", "2026-01-01T23:59:59.1234567Z"),
+            ("record_subtype", "currency_exchange"), ("amount", "1"), ("amount", "-1e-19")]):
+        rejected = manual({**data, field: value}, key="invalid-" + str(index), status=400)
+        assert rejected["commit_state"] == "not_committed"
+    def failed(item):
+        assert item["status"] == "failed" and item["commit_outcome"] == {
+            "has_business_writes": False, "has_new_failures": True, "reason_codes": ["account_changed"]}
+        assert item["ledger_seq"] == str(initial)
+    failed(manual(data, key="other-account", selected=account))
+    failed(manual(dict(data, currency="JPY"), key="currency"))
+    failed(manual(dict(data, account_name="旧名"), key="renamed"))
+    if pg:
+        with subprocess.Popen(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", url],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as lock:
+            lock.stdin.write(f"""BEGIN;
+UPDATE accounts SET active=false WHERE id={mobile_account};
+SELECT 'locked';
+SELECT pg_sleep(2);
+COMMIT;
+""")
+            lock.stdin.close()
+            assert lock.stdout.readline().strip() == "locked"
+            rejection = manual(data, key="disabled")
+            assert lock.wait(timeout=5) == 0
+    else:
+        sql(f"UPDATE accounts SET active=false WHERE id={mobile_account}")
+        rejection = manual(data, key="disabled")
+    failed(rejection)
+    sql(f"UPDATE accounts SET active=true WHERE id={mobile_account}")
+    assert manual(data, key="disabled") == manual(data, key="disabled", lookup=True) == rejection
+    manual(dict(data, amount="-1"), key="disabled", status=409)
+    manual(data, lookup=True, status=404)
+    assert page(start_index=0)["projection_version"] == initial
+    with ThreadPoolExecutor(4) as pool:
+        receipts = list(pool.map(lambda _: manual(data), range(4)))
+    receipt = receipts[0]
+    assert receipt["committed"] and receipt["receipt_id"] and receipt["created_at"]
+    assert receipt["operation_kind"] == "cash_create_manual" and receipt["ledger_seq"] == str(initial + 1)
+    assert all(item == receipt for item in receipts) and manual(data, lookup=True) == receipt
+    manual({**data, "note": "午餐"}, status=409)
+    manual(data, selected=account, status=409)
+    assert page(start_index=0)["total_count"] == 1
+    created = record(receipt["retained_transaction_id"])
+    assert created["fields"]["amount"] == data["amount"]
+    for field in ["note", "category_id", "counterparty", "counterparty_account", "counterparty_account_attrs"]:
+        assert field in created["entry"]["manual_fields"]
+        assert created["entry"]["fields"][field] == data[field], (field, created["entry"]["fields"])
+    partial = manual(dict(account_name="工资卡", amount="15", currency="USD", occurred_at=data["occurred_at"],
+                          record_type="income", category_id=None, note=""), key="partial")
+    for item in (partial, receipt):
+        transaction_id = int(item["retained_transaction_id"])
+        fields = record(str(transaction_id))["entry"]["manual_fields"]
+        assert json.loads(sql(f"SELECT standalone_manual_fields FROM cash_entry_members WHERE transaction_id={transaction_id}")) == fields
+        if item == partial:
+            assert set(fields) == {"category_id", "note"}
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    manual(data, key="denied", status=403)
+    assert page(start_index=0)["projection_version"] == initial + 2

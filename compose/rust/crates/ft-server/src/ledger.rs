@@ -107,6 +107,7 @@ pub async fn create_account(
     access: &WorkspaceAccess,
     name: &str,
     account_type: &str,
+    currencies: &[String],
 ) -> FtResult<Value> {
     let workspace = access.workspace.as_str();
     let name = name.trim();
@@ -117,26 +118,33 @@ pub async fn create_account(
     if account_type.is_empty() || account_type.chars().count() > 32 {
         return Err(FtError::bad_request("account_type_invalid"));
     }
+    let mut unique = std::collections::HashSet::new();
+    if currencies.iter().any(|code| code.len() != 3 || !code.bytes().all(|b| b.is_ascii_uppercase()) || !unique.insert(code)) {
+        return Err(FtError::bad_request("invalid_currency"));
+    }
+    let currencies = serde_json::json!(currencies).to_string();
     let now = ft_core::time::LedgerTime::now();
     let mut tx = access.begin_write(state).await?;
     let id = match &mut tx {
         WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
-            "INSERT INTO accounts (workspace_id, name, type, active, metadata_json, created_at, updated_at, currencies, revision) VALUES (?1, ?2, ?3, 1, '{}', ?4, ?4, '[]', 1) RETURNING id",
+            "INSERT INTO accounts (workspace_id, name, type, active, metadata_json, created_at, updated_at, currencies, revision) VALUES (?1, ?2, ?3, 1, '{}', ?4, ?4, ?5, 1) RETURNING id",
         )
         .bind(workspace)
         .bind(name)
         .bind(account_type)
         .bind(now.sqlite_text())
+        .bind(&currencies)
         .fetch_one(&mut **pool)
         .await
         .map_err(storage)?,
         WorkspaceTx::Postgres(pool) => sqlx::query_scalar::<_, i64>(
-            "INSERT INTO accounts (workspace_id, name, type, active, metadata_json, created_at, updated_at, currencies, revision) VALUES ($1, $2, $3, true, '{}'::json, $4::timestamptz, $4::timestamptz, '[]'::json, 1) RETURNING id::bigint",
+            "INSERT INTO accounts (workspace_id, name, type, active, metadata_json, created_at, updated_at, currencies, revision) VALUES ($1, $2, $3, true, '{}'::json, $4::timestamptz, $4::timestamptz, $5::json, 1) RETURNING id::bigint",
         )
         .bind(workspace)
         .bind(name)
         .bind(account_type)
         .bind(now.sqlite_text())
+        .bind(&currencies)
         .fetch_one(&mut **pool)
         .await
         .map_err(storage)?,

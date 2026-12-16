@@ -8,8 +8,7 @@ suspend fun FinanceApiClient.readCashMutationReceipt(receiptId: String): CashMut
     request(HttpMethod.Get, receiptPath(receiptId))
 
 suspend fun FinanceApiClient.readCashMutationReceiptByKey(key: String): CashMutationReceiptDto {
-    requireReceiptLookupKey(key)
-    return request(HttpMethod.Get, appendQuery("$RECEIPTS/by-key", listOf("key" to key)),
+    return request(HttpMethod.Get, receiptLookupPath(key),
         preserveHttpRejectionOnBodyFailure = true, requireResponseBody = true)
 }
 
@@ -25,7 +24,7 @@ suspend fun FinanceApiClient.resolveCashMutation(planId: String, idempotencyKey:
     cashMaintenance { resolve(expectedWorkspace, planId, idempotencyKey) }
 
 private fun receiptPath(id: String) = "$RECEIPTS/${encodePathSegment(id)}"
-private fun requireReceiptLookupKey(key: String) {
+internal fun receiptLookupPath(key: String): String {
     var index = 0
     var count = 0
     while (index < key.length) {
@@ -36,6 +35,7 @@ private fun requireReceiptLookupKey(key: String) {
         if (++count > 255) invalidCashInput()
     }
     if (count == 0) invalidCashInput()
+    return appendQuery("$RECEIPTS/by-key", listOf("key" to key))
 }
 internal fun invalidCashInput(): Nothing = throw ApiFailure("import_input_invalid", 0)
 internal fun requireCashRevision(revision: Long) { if (revision <= 0 || revision == Long.MAX_VALUE) invalidCashInput() }

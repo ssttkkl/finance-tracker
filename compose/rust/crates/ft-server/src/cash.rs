@@ -1,5 +1,7 @@
 //! 手工记账在同一事务内保存流水、条目、关联候选、版本与收据。
 
+mod command;
+pub use command::command;
 use ft_core::error::{FtError, FtResult};
 use ft_core::json::{canonical_digest, object};
 use ft_core::money::Money;
@@ -212,6 +214,8 @@ async fn insert_receipt_postgres(
 
 /// 手工记账绑定请求摘要，导入确认绑定唯一的预览批次。
 pub(crate) enum Replay<'a> {
+    Lookup,
+    Creation(&'a str),
     Manual(&'a str),
     Import(&'a str),
 }
@@ -242,6 +246,19 @@ pub(crate) async fn replay(
     let summary: Value = serde_json::from_str(&summary)
         .map_err(|_| FtError::internal("storage_decode_failed"))?;
     match request {
+        Replay::Lookup if operation != "cash_create_manual" => Ok(Some(json!({
+            "receipt_id": id, "request_digest": digest, "result_summary": summary
+        }))),
+        Replay::Creation(expected) if operation != "cash_create_manual" || digest != expected =>
+            Err(FtError::conflict("mutation_idempotency_conflict")),
+        Replay::Lookup | Replay::Creation(_) => {
+            let receipt: ft_contracts::cash_ledger::CashCreationReceipt = serde_json::from_value(summary)
+                .map_err(|_| FtError::internal("storage_decode_failed"))?;
+            if receipt.receipt_id != id || receipt.operation_kind != operation || !receipt.committed {
+                return Err(FtError::internal("storage_decode_failed"));
+            }
+            Ok(Some(json!(receipt)))
+        }
         Replay::Manual(expected) if operation == "manual_create" && digest == expected => Ok(Some(json!({
             "receipt_id": id, "transaction_id": summary["transaction_id"],
             "ledger_seq": summary["ledger_seq"], "replayed": true

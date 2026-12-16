@@ -5,6 +5,40 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class ManualCashCommandDto(
+    @SerialName("account_name") val accountName: String,
+    val amount: String,
+    val currency: String,
+    @SerialName("occurred_at") val occurredAt: String,
+    @SerialName("record_type") val recordType: String,
+    @SerialName("record_subtype") val recordSubtype: String? = null,
+    val counterparty: String? = null,
+    @SerialName("counterparty_account") val counterpartyAccount: String? = null,
+    @SerialName("counterparty_account_attrs") val counterpartyAccountAttrs: List<String>? = null,
+    val note: String? = null,
+    @SerialName("category_id") val categoryId: String? = null,
+)
+
+@Serializable
+data class CashCreationReceiptDto(
+    @SerialName("receipt_id") val receiptId: String,
+    @SerialName("operation_kind") val operationKind: String,
+    val committed: Boolean,
+    @SerialName("created_at") val createdAt: String,
+    @SerialName("ledger_seq") val ledgerSeq: String,
+    @SerialName("retained_transaction_id") val retainedTransactionId: String?,
+    val status: String,
+    @SerialName("commit_outcome") val commitOutcome: CashCreationOutcomeDto?,
+)
+
+@Serializable
+data class CashCreationOutcomeDto(
+    @SerialName("has_new_failures") val hasNewFailures: Boolean,
+    @SerialName("has_business_writes") val hasBusinessWrites: Boolean,
+    @SerialName("reason_codes") val reasonCodes: List<String>,
+)
+
+@Serializable
 data class AccountReferenceDto(
     val id: Long,
     val name: String,

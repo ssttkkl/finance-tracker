@@ -1,5 +1,33 @@
 {
   "models": {
+    "ManualCashCommand": {
+      "account_name": "String",
+      "amount": "String",
+      "currency": "String",
+      "occurred_at": "String",
+      "record_type": "String",
+      "record_subtype": "String?",
+      "counterparty": "String?",
+      "counterparty_account": "String?",
+      "counterparty_account_attrs": "String[]?",
+      "note": "String?",
+      "category_id": "String?"
+    },
+    "CashCreationReceipt": {
+      "receipt_id": "String",
+      "operation_kind": "String",
+      "committed": "bool",
+      "created_at": "String",
+      "ledger_seq": "String",
+      "retained_transaction_id": "String?",
+      "status": "String",
+      "commit_outcome": "CashCreationOutcome?"
+    },
+    "CashCreationOutcome": {
+      "has_new_failures": "bool",
+      "has_business_writes": "bool",
+      "reason_codes": "String[]"
+    },
     "AccountReference": {
       "id": "i64",
       "name": "String",
@@ -279,6 +307,14 @@
     }
   },
   "kotlin_defaults": {
+    "ManualCashCommand": {
+      "record_subtype": "null",
+      "counterparty": "null",
+      "counterparty_account": "null",
+      "counterparty_account_attrs": "null",
+      "note": "null",
+      "category_id": "null"
+    },
     "AccountReference": {
       "active": "true",
       "currencies": "null"
@@ -399,6 +435,7 @@
     }
   },
   "inputs": [
+    "ManualCashCommand",
     "CashPageRequest",
     "CashFilters",
     "CashMembersRequest",

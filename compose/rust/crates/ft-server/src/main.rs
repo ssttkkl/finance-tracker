@@ -59,7 +59,11 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = StatusCode::from_u16(self.0.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         let body = WireError { code: self.0.code.to_string(), details: self.0.details };
-        (status, Json(json!({ "error": body }))).into_response()
+        let mut response = json!({ "error": body });
+        if response["error"]["details"]["commit_state"] == "not_committed" {
+            response["commit_state"] = json!("not_committed");
+        }
+        (status, Json(response)).into_response()
     }
 }
 
@@ -152,7 +156,7 @@ async fn create_account(
     access: WorkspaceAccess,
     Json(body): Json<CreateAccountBody>,
 ) -> ApiResult<Value> {
-    Ok(Json(ledger::create_account(&state, &access, &body.name, &body.account_type).await?))
+    Ok(Json(ledger::create_account(&state, &access, &body.name, &body.account_type, &body.currencies).await?))
 }
 
 #[derive(serde::Deserialize)]
@@ -160,6 +164,8 @@ struct CreateAccountBody {
     name: String,
     #[serde(default = "default_account_type")]
     account_type: String,
+    #[serde(default)]
+    currencies: Vec<String>,
 }
 
 fn default_account_type() -> String {
@@ -870,22 +876,22 @@ async fn legacy_edit_context_plan(
 
 async fn legacy_receipt_by_key(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Value> {
     let key = query
         .get("key")
         .or_else(|| query.get("idempotency_key"))
         .ok_or_else(|| ApiError(FtError::bad_request("receipt_key_required")))?;
-    Ok(Json(legacy::receipt_by_key_path(&state, &workspace, &actor, key).await?))
+    Ok(Json(legacy::receipt_by_key_path(&state, &access, key).await?))
 }
 
 async fn legacy_receipt_by_key_path(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(key): Path<String>,
 ) -> ApiResult<Value> {
-    Ok(Json(legacy::receipt_by_key_path(&state, &workspace, &actor, &key).await?))
+    Ok(Json(legacy::receipt_by_key_path(&state, &access, &key).await?))
 }
 
 async fn legacy_receipt_path(
@@ -1005,12 +1011,15 @@ async fn legacy_patch_draft(
 
 async fn legacy_cash_commands(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     let key = idempotency_key(&headers)?;
-    Ok(Json(legacy_write::cash_commands(&state, &workspace, &actor, &body, &key).await?))
+    if headers.contains_key("x-ft-account-ids") || body.get("commands").is_none() {
+        return Ok(Json(cash::command(&state, &access, &headers, &key, body).await?));
+    }
+    Ok(Json(legacy_write::cash_commands(&state, &access.workspace, &access.user_id, &body, &key).await?))
 }
 
 async fn legacy_transfer(
