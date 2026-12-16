@@ -26,6 +26,7 @@
 """
 
 import glob
+from fixture_mappings import mapped_inputs
 import json
 import os
 import random
@@ -226,7 +227,7 @@ class Server:
 
 
 def import_file(server, path, account_id, idempotency_key=None):
-    args = ["import", "run", path, "--account-id", str(account_id)]
+    args = ["import", "run", *mapped_inputs(server.cli_json, path, account_id)]
     if idempotency_key:
         args += ["--idempotency-key", idempotency_key]
     return server.cli_json(*args)
@@ -311,7 +312,7 @@ def collect(database, restore):
     for line in database.query(
             "SELECT amount, currency, ordinal FROM cash_transaction_components ORDER BY cash_transaction_id, ordinal"):
         amount, currency, ordinal = line.split("\x1f")
-        components[(canonical(amount), currency, ordinal)] += 1
+        components[(canonical(amount) if amount else None, currency, ordinal)] += 1
 
     relations = Counter()
     for line in database.query(
@@ -355,7 +356,7 @@ def compare_round(round_index, real, des, order):
         if left["inserted"] != right["inserted"]:
             fail("%s 新增行数 %s / %s（真实/脱敏）" % (filename, left["inserted"], right["inserted"]))
         if left["review_total"] != right["review_total"]:
-            fail("%s 核对页总数 %s / %s" % (filename, left["review_total"], right["review_total"]))
+            fail("%s 预览总数 %s / %s" % (filename, left["review_total"], right["review_total"]))
 
     if sum(real["facts"].values()) != sum(des["facts"].values()):
         fail("跨文件去重后总行数 %d / %d" % (sum(real["facts"].values()), sum(des["facts"].values())))

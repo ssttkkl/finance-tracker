@@ -14,6 +14,7 @@
 退出码非 0 表示断言失败。
 """
 
+from fixture_mappings import mapped_inputs
 import json
 import os
 import subprocess
@@ -121,7 +122,18 @@ def main():
             # 与 xlsx 孪生文件重叠，重复导入只会污染「按来源行数」的断言。PDF 抽取由
             # `scripts/gate/full-bills-gate.sh` 用 5 份真实工行 PDF（含 AES/RC4 密码）覆盖。
             continue
-        payload = cli_json("import", "run", path, "--account-id", str(accounts[document["source"]]),
+        if document["source"] == "icbc_debit" and os.path.basename(path) in ("icbc-debit-01.xlsx", "icbc-debit-02.xlsx") and os.path.samefile(FIXTURES, os.path.join(HERE, "fixtures-real")):
+            # 历史脱敏表只保留交易区。先验证拒绝，再补合成文件头验证原流水。
+            import openpyxl
+            rejected = cli("import", "prepare", path, expect_ok=False)
+            check("缺少工行文件卡号", rejected.returncode != 0 and "import_source_account_invalid" in rejected.stderr)
+            book = openpyxl.load_workbook(path)
+            book.active.insert_rows(1)
+            book.active["A1"], book.active["B1"] = "卡号", "622202******0000"
+            path = os.path.join(WORK, os.path.basename(path))
+            book.save(path)
+            book.close()
+        payload = cli_json("import", "run", *mapped_inputs(cli_json, path, accounts[document["source"]]),
                            "--idempotency-key", "slice-" + document["file"])
         check("%s 导入无错误" % document["file"], "error" not in json.dumps(payload)[:60],
               json.dumps(payload, ensure_ascii=False)[:200])

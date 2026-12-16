@@ -176,6 +176,22 @@ Compose ── 端侧解析/映射/匹配/计划/写集（现有 Kotlin 实现�
 
 SQLite 和 PostgreSQL 在 cash_import_batches 保存预览账户及账本版本。发布预览时原子更换批次 UUID，上传替换已预览文件时同步使原 ID 失效。账本变化后重新执行 preview，不兼容旧 ID 和旧数据。空库初始化版本升至 5，旧库明确拒绝启动，不自动清库。回退需使用配套二进制和对应版本的空库。
 
+### 多文件准备和分组确认
+
+`prepare FILE...` 顺序上传文件，按本次准备中的引用返回 `preparation_id` 和 `sources`。每组包含 `ref`、`name`、`count`、`suggested_account_id`。preview 和 run 接受文件或 `--preparation-id ID`，两者互斥。映射可重复使用 `--map s1=12`，单组可改用 `--account-id`。重复引用、未知引用或混用两种参数均拒绝。缺映射时非零退出，标准输出 JSON 列出 preparation_id 和 missing_sources，原准备仍可重试。多来源预览的 mappings 按引用索引，单组保留 account_id。原子流水提供 source_ref、account_id，组合支付提供 components。
+
+每份文件只解析一次。服务端按工作区和用户隔离，追加文件后重算来源引用并更新准备 ID。预览冻结账户选择，确认按组重验资格，并在一个事务内写入流水、组成项、实际采用的映射和收据。多资金账户都已映射但金额不能守恒时保存一笔待分摊草稿，其余流水照常入账。草稿不参与关系匹配。
+
+替换已上传的文件也更新准备 ID，写入时校验原暂存键。银行缺少可复用身份时，允许文件级选择的渠道按原文件摘要隔离流水，不把文件序号当作跨批次身份。工行借记卡仍强制校验文件顶部卡号。相同映射不更新修订。按账户查询覆盖组合支付中的各账户，自动关联仅处理正式的单账户流水。
+
+预览沿用 Compose 的预计流水口径。首次发布前校验全部来源行，按渠道身份归组并排除无需写入的既有流水。相同新订单只保存一次，金额、时间、类型或账户分配冲突时不取任意一行。暂存计划包含来源行位置、交易身份、时间及账户分配，预览、翻页与确认共用。上传行数保留原始业务行口径。确认通过账本版本条件更新保护计划。
+
+### 与 Compose 的导入动作对应
+
+以 prepare、preview、confirm 对应选择文件、选择对应账户、预览后确认。review 翻看预计流水，status 查看批次，run 保留一步导入。preview 的 FILE、--preparation-id、--batch-id 三选一。返回改选用 --batch-id 和新的 --map 或单来源 --account-id，未修改的组沿用预览中的账户，仍校验资格。请求用 reselect 区分改选和首次预览，分别校验 reviewed 和 uploaded 状态，不能混用两种 ID。按币种和十进制数比较父金额与组成项。新预览发布前失败不丢失原计划，确认后的 ID 不可再编辑。沿用同一个版本检查与批次更新事务。
+
+CLI processing BATCH_ID [--after N] [--limit N] 替换 mapping。GET /processing 只读预览时冻结的逐行结果，按文件次序和来源行分页，返回文件序号、行号、账户、金额、处理结果及原因。区分 posted、draft、duplicate、batch_duplicate 和 skipped。来源冲突不进入预计流水。原 HTTP /mapping 仍服务已登记调用方。
+
 ### 已提交批次保护
 
 上传为每次解析结果分配独立暂存位置，按批次状态有条件发布。SQLite 用 BEGIN IMMEDIATE，PostgreSQL 用 SELECT FOR UPDATE，在写锁内读取前一个暂存键，提交后清理旧内容。确认写入在同一事务内检查状态和暂存位置，防止并发上传覆盖已采用的内容。已提交批次拒绝继续上传和新键再次入账，允许原请求重放。

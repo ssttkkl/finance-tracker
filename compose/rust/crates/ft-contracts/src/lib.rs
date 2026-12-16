@@ -15,13 +15,34 @@ pub use page::{Page, PageCursor, Section};
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportPreview {
+    #[serde(default)]
+    pub reselect: bool,
     pub account_id: Option<i64>,
+    #[serde(default)]
+    pub mappings: Vec<(String, i64)>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct ImportSource {
+    pub r#ref: String,
+    pub name: String,
+    pub count: usize,
+    pub suggested_account_id: Option<i64>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct ImportPreparation {
+    pub preparation_id: String,
+    pub sources: Vec<ImportSource>,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ImportPage {
     pub batch_id: String,
-    pub account_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mappings: std::collections::BTreeMap<String, i64>,
     pub total: usize,
     pub items: Vec<serde_json::Value>,
     pub next: Option<usize>,

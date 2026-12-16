@@ -90,15 +90,15 @@
    "replaces": []
   },
   {
-   "id": "cli.import-mapping",
+   "id": "cli.import-processing-page",
    "argv": [
     "import",
-    "mapping",
+    "processing",
     "${batch}"
    ],
    "budgetMs": 80,
    "maxRssBytes": 25165824,
-   "replaces": []
+   "replaces": ["cli.import-processing"]
   },
   {
    "id": "cli.import-review",

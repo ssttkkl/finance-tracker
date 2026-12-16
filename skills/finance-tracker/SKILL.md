@@ -69,14 +69,22 @@ ft cash add --workspace "$WORKSPACE_ID" --account "$ACCOUNT_ID" \
 
 ## 导入现金账单
 
-仅处理可确认整份账单属于同一目标账户的文件。涉及多个资金账户时，不要用一个账户代替所有映射。先选账户再预览。来源无法可靠匹配时，命令停止并提示使用 `--account-id`。预览不入账。
+先准备文件，按 `sources` 中每组的 `ref`、名称、笔数和建议账户选择目标账户。使用本次返回的 `preparation_id`，把示例映射替换成实际选择。只有一个来源时可直接执行 `ft import preview "$FILE" --account-id "$ACCOUNT_ID"`。
 
 ```sh
-ft import preview "$FILE" --account-id "$ACCOUNT_ID"
-ft import review "$BATCH_ID" --limit 50 --after 0
+ft import prepare "$FILE1" "$FILE2"
+ft import preview --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34
 ```
 
-从返回的 `batch_id` 取预览 ID，查看 `account_id`、总行数 `total` 和明细 `items`。`next` 非空时用它作为下一页的 `--after`。用户确认内容后执行以下命令，保留本次操作的幂等键。
+缺映射会整批停止。读取标准输出的 `missing_sources`，补齐后复用准备 ID。若 `unresolved_rows` 非空，先检查对应文件中的来源信息。不要用一个账户覆盖多组。
+
+预览不入账。从 `batch_id` 取预览 ID，检查 `account_id` 或 `mappings`。预计保存的流水共 `total` 笔，明细 `items` 包含待分摊草稿，排除重复及跳过项。按需选择以下操作。
+
+- 用 `ft import review "$BATCH_ID" --limit 50 --after 0` 翻看预计流水。
+- 用 `ft import processing "$BATCH_ID" --limit 50 --after 0` 查看来源行的处理结果。`duplicate` 表示账本已有，`batch_duplicate` 表示批内重复，`skipped` 表示冲突跳过，原因见 `issue`。两个命令独立分页，`next` 非空时用它作为下一页的 `--after`。
+- 用 `ft import preview --batch-id "$BATCH_ID" --map s2=56` 返回改选账户，其他组保留原选择。改选成功后检查新预览，改用新 ID。不要把预览 ID 传给 `--preparation-id`。
+
+用户确认内容后执行以下命令，保留本次操作的幂等键。
 
 ```sh
 ft import confirm "$BATCH_ID" --idempotency-key "$KEY"

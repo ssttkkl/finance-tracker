@@ -1,6 +1,6 @@
 # 导入模块
 
-Rust CLI 的 [现金导入](../../compose/README.md#账本-cli) 支持先选账户、预览单个文件、分页查看和按预览 ID 确认，也可一步导入。服务端保存预览对应的文件、账户和账本版本。文件或账户改变后原预览失效，账本变化后必须重新预览。Rust 当前只支持单个目标账户，不能自动预选或分别映射多组来源。多来源账单请勿使用单账户命令。实现见 [Rust 导入服务](../../compose/rust/crates/ft-server/src/import.rs)和 [CLI 测试](../../compose/rust/scripts/e2e/cli_e2e.py)。
+Rust CLI 的[现金导入](../../compose/README.md#账本-cli)可同时准备多份文件，按来源选择账户。可靠匹配可预选，缺任一组时整批停止。预览只列确认后将保存的流水，同一订单只列一次。账户都已选好但金额分配不明的组合支付保留一笔待分摊草稿，其余流水正常入账。从预览返回改选账户可复用已上传文件。处理明细单列重复和冲突原因。文件、账户或账本变化后须重新预览。实现见 [Rust 导入服务](../../compose/rust/crates/ft-server/src/import.rs)和 [CLI 测试](../../compose/rust/scripts/e2e/cli_e2e.py)。
 
 Compose 仍使用端侧流程。离线时可准备支持本地解析的账单、选择缓存账户并预览，不能确认或写入账户。重新连接后不会自动保存。连接资格见[共享规则](../shared/feature-map.md)。
 

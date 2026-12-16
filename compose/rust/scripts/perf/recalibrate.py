@@ -22,7 +22,7 @@ RETIRED = {
     "cli.cash-summary": None,
     "cli.import-items": "cli.import-review",
     "cli.import-item": None,
-    "cli.import-processing": None,
+    "cli.import-processing": "cli.import-processing-page",
 }
 
 

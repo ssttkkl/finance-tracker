@@ -282,7 +282,7 @@ pub async fn list_cash_records(
     limit: usize,
 ) -> FtResult<Value> {
     let sql = format!(
-        "SELECT {TRANSACTION_COLUMNS} FROM cash_transactions WHERE workspace_id = ? AND deleted_at IS NULL AND id > ? AND (? = 0 OR account_id = ?) ORDER BY id LIMIT ?"
+        "SELECT {TRANSACTION_COLUMNS} FROM cash_transactions WHERE workspace_id = ? AND deleted_at IS NULL AND id > ? AND (? = 0 OR account_id = ? OR EXISTS (SELECT 1 FROM cash_transaction_components c WHERE c.workspace_id = cash_transactions.workspace_id AND c.cash_transaction_id = cash_transactions.id AND c.account_id = ?)) ORDER BY id LIMIT ?"
     );
     let rows = select(
         state,
@@ -290,7 +290,8 @@ pub async fn list_cash_records(
         &[
             Bind::Text(workspace.to_string()),
             Bind::Int(after_id),
-            Bind::Int(account_id.map(i64::from).unwrap_or(0)),
+            Bind::Int(account_id.unwrap_or(0)),
+            Bind::Int(account_id.unwrap_or(0)),
             Bind::Int(account_id.unwrap_or(0)),
             Bind::Int(limit as i64),
         ],
@@ -318,7 +319,7 @@ pub async fn get_cash_record(state: &AppState, workspace: &str, transaction_id: 
     .await?;
     let components = select(
         state,
-        "SELECT id, ordinal, cast(amount AS TEXT) AS amount, currency, label FROM cash_transaction_components WHERE workspace_id = ? AND cash_transaction_id = ? ORDER BY ordinal",
+        "SELECT id, ordinal, account_id, cast(amount AS TEXT) AS amount, currency, label FROM cash_transaction_components WHERE workspace_id = ? AND cash_transaction_id = ? ORDER BY ordinal",
         &[Bind::Text(workspace.to_string()), Bind::Int(transaction_id)],
     )
     .await?;
@@ -349,6 +350,7 @@ pub async fn get_cash_record(state: &AppState, workspace: &str, transaction_id: 
                     json!({
                         "id": component.get("id").cloned().unwrap_or(Value::Null),
                         "ordinal": component.get("ordinal").cloned().unwrap_or(Value::Null),
+                        "account_id": text_field(component, "account_id"),
                         "amount": money_field(component, "amount"),
                         "currency": text_field(component, "currency"),
                         "label": text_field(component, "label"),

@@ -125,29 +125,70 @@ enum AccountCommand {
     },
 }
 
+#[derive(clap::Args, Debug)]
+struct ImportInput {
+    #[arg(value_name = "FILE", conflicts_with = "preparation_id")]
+    path: Option<PathBuf>,
+    /// 复用 prepare 返回的 ID
+    #[arg(long, value_parser = parse_preparation_id)]
+    preparation_id: Option<String>,
+    /// 只有一个来源时指定入账账户
+    #[arg(long, conflicts_with = "mappings")]
+    account_id: Option<i64>,
+    /// 指定来源引用和账户 ID，可重复传入
+    #[arg(long = "map", value_name = "s1=12", value_parser = parse_account_mapping)]
+    mappings: Vec<(String, i64)>,
+}
+
+fn parse_preparation_id(input: &str) -> Result<String, String> {
+    if input.len() == 36 && input.bytes().all(|v| v.is_ascii_hexdigit() || v == b'-') {
+        Ok(input.into())
+    } else {
+        Err("导入 ID 无效".into())
+    }
+}
+
+fn parse_account_mapping(input: &str) -> Result<(String, i64), String> {
+    let (source, id) = input.split_once('=').ok_or("请使用 --map s1=12 指定账户")?;
+    let id = id.parse::<i64>().ok().filter(|v| *v > 0).ok_or("账户 ID 无效")?;
+    Ok((source.to_owned(), id))
+}
+
 #[derive(Subcommand, Debug)]
 enum ImportCommand {
-    /// 上传文件并预览，不入账
-    Preview {
-        path: PathBuf,
-        #[arg(long)]
-        account_id: Option<i64>,
+    /// 上传账单并列出需要选择的来源账户
+    Prepare {
+        #[arg(required = true, num_args = 1..=20)]
+        files: Vec<PathBuf>,
     },
-    /// 上传账单、预览并确认导入
+    /// 生成预览，不入账
+    Preview {
+        #[command(flatten)]
+        input: ImportInput,
+        /// 返回已生成的预览，改选账户后重新预览
+        #[arg(long, conflicts_with_all = ["path", "preparation_id"], value_parser = parse_preparation_id)]
+        batch_id: Option<String>,
+    },
+    /// 生成预览并直接入账
     Run {
-        path: PathBuf,
-        /// 指定入账账户
-        #[arg(long)]
-        account_id: Option<i64>,
+        #[command(flatten)]
+        input: ImportInput,
         #[arg(long)]
         idempotency_key: Option<String>,
     },
+    /// 查询批次状态
     Status {
         batch_id: String,
     },
-    Mapping {
+    /// 查看所有来源行的处理结果，包括重复和冲突
+    Processing {
         batch_id: String,
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+        #[arg(long, default_value_t = 0)]
+        after: usize,
     },
+    /// 翻看确认后将保存的流水
     Review {
         batch_id: String,
         #[arg(long, default_value_t = 200)]
@@ -375,24 +416,31 @@ async fn run() -> Result<(), String> {
             .await?;
             print_value(&value)?;
         }
-        Command::Import(ImportCommand::Preview { path, account_id }) => {
+        Command::Import(ImportCommand::Prepare { files }) => {
             let token = require_token(&state)?;
-            let (_, page) = preview_import(&client, &base, &token, path, account_id).await?;
+            let (id, _) = upload_files(&client, &base, &token, files).await?;
+            let preparation = send(client.get(format!("{base}/api/v1/cash-import/batches/{id}/sources")), Some(&token)).await?;
+            print_value(&preparation)?;
+        }
+        Command::Import(ImportCommand::Preview { input, batch_id }) => {
+            let token = require_token(&state)?;
+            let (_, page) = preview_import(&client, &base, &token, input, batch_id).await?;
             print_value(&page)?;
         }
-        Command::Import(ImportCommand::Run { path, account_id, idempotency_key }) => {
+        Command::Import(ImportCommand::Run { input, idempotency_key }) => {
             let token = require_token(&state)?;
-            let (mut uploaded, page) = preview_import(&client, &base, &token, path, account_id).await?;
+            let (mut uploaded, page) = preview_import(&client, &base, &token, input, None).await?;
             let batch_id = &page.batch_id;
             let url = format!("{base}/api/v1/cash-import/batches/{batch_id}");
             let mapping = send(client.get(format!("{url}/mapping")), Some(&token)).await?;
             let status = send(client.get(&url), Some(&token)).await?;
             let receipt = confirm_import(&client, &base, &token, batch_id, idempotency_key).await?;
             uploaded["batch_id"] = Value::String(batch_id.clone());
+            uploaded["row_count"] = status["row_count"].clone();
             print_value(&serde_json::json!({
                 "batch_id": batch_id,
                 "upload": uploaded,
-                "mapping": { "account_id": page.account_id, "pending": mapping["pending"] },
+                "mapping": { "account_id": page.account_id, "mappings": page.mappings, "pending": mapping["pending"] },
                 "review_ledger_seq": status["preview_ledger_seq"],
                 "review_total": page.total,
                 "confirm": receipt,
@@ -476,14 +524,12 @@ async fn run() -> Result<(), String> {
             .await?;
             print_value(&value)?;
         }
-        Command::Import(ImportCommand::Mapping { batch_id }) => {
+        Command::Import(ImportCommand::Processing { batch_id, limit, after }) => {
             let token = require_token(&state)?;
-            let value = send(
-                client.get(format!("{base}/api/v1/cash-import/batches/{batch_id}/mapping")),
-                Some(&token),
-            )
-            .await?;
-            print_value(&value)?;
+            let request = client
+                .get(format!("{base}/api/v1/cash-import/batches/{batch_id}/processing"))
+                .query(&[("limit", limit.to_string()), ("after", after.to_string())]);
+            print_value(&send(request, Some(&token)).await?)?;
         }
         Command::Import(ImportCommand::Review { batch_id, limit, after }) => {
             let token = require_token(&state)?;
@@ -502,33 +548,41 @@ async fn run() -> Result<(), String> {
     Ok(())
 }
 
-async fn preview_import(
-    client: &reqwest::Client, base: &str, token: &str, path: PathBuf, account_id: Option<i64>,
-) -> Result<(Value, ft_contracts::ImportPage), String> {
-    let filename = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| format!("无效文件路径: {}", path.display()))?
-        .to_string();
-    let bytes = std::fs::read(&path).map_err(|error| format!("读取 {} 失败: {error}", path.display()))?;
+async fn upload_files(client: &reqwest::Client, base: &str, token: &str, paths: Vec<PathBuf>) -> Result<(String, Value), String> {
     let batch = send(client.post(format!("{base}/api/v1/cash-import/batches")), Some(token)).await?;
-    let batch_id = batch
-        .get("batch_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "服务端未返回 batch_id".to_string())?
-        .to_string();
-    let uploaded = send(
-        client
-            .post(format!("{base}/api/v1/cash-import/batches/{batch_id}/files"))
-            .query(&[("filename", filename)])
-            .header("content-type", "application/octet-stream")
-            .body(bytes),
-        Some(token),
-    )
-    .await?;
+    let mut id = batch["batch_id"].as_str().ok_or("服务端未返回 batch_id")?.to_owned();
+    let mut uploaded = Value::Null;
+    for (index, path) in paths.iter().enumerate() {
+        let filename = path.file_name().and_then(|name| name.to_str()).ok_or("无效文件路径")?;
+        let bytes = std::fs::read(path).map_err(|error| format!("读取 {} 失败: {error}", path.display()))?;
+        uploaded = send(
+            client.post(format!("{base}/api/v1/cash-import/batches/{id}/files"))
+                .query(&[("filename", filename), ("append", if index > 0 {"true"} else {"false"})])
+                .header("content-type", "application/octet-stream").body(bytes), Some(token)
+        ).await?;
+        id = uploaded["batch_id"].as_str().ok_or("文件上传后未返回批次 ID")?.to_owned();
+    }
+    Ok((id, uploaded))
+}
+
+async fn preview_import(
+    client: &reqwest::Client, base: &str, token: &str, input: ImportInput, edit: Option<String>,
+) -> Result<(Value, ft_contracts::ImportPage), String> {
+    let reselect = edit.is_some();
+    let (batch_id, uploaded) = match (input.path, input.preparation_id, edit) {
+        (Some(path), None, None) => upload_files(client, base, token, vec![path]).await?,
+        (None, Some(id), None) => (id, serde_json::json!({})),
+        (None, None, Some(id)) => {
+            if input.account_id.is_none() && input.mappings.is_empty() {
+                return Err("请用 --map 或 --account-id 改选账户".into());
+            }
+            (id, serde_json::json!({}))
+        }
+        _ => return Err("请指定文件或 --preparation-id".into()),
+    };
     let value = send(
         client.post(format!("{base}/api/v1/cash-import/batches/{batch_id}/preview"))
-            .json(&ft_contracts::ImportPreview { account_id }),
+            .json(&ft_contracts::ImportPreview { reselect, account_id: input.account_id, mappings: input.mappings }),
         Some(token),
     ).await?;
     let page = serde_json::from_value(value).map_err(|e| e.to_string())?;
@@ -571,13 +625,14 @@ async fn send(request: reqwest::RequestBuilder, token: Option<&str>) -> Result<V
             .and_then(Value::as_str)
             .unwrap_or("request_failed");
         if code == "import_account_required" {
-            return Err(format!("无法确定入账账户，请先用 --account-id 选择账户（{code}）"));
+            print_value(&value["error"]["details"])?;
+            return Err(format!("请用 --map 指定缺失的账户，单来源也可用 --account-id（{code}）"));
         }
         if batch.is_some() && code == "plan_changed" {
-            return Err(format!("账单内容已发生变化，请重新预览后再导入（{code}，HTTP 409）\nft import preview FILE --account-id ID"));
+            return Err(format!("账单内容已发生变化，请重新预览后再导入（{code}，HTTP 409）\nft import prepare FILE...\nft import preview --preparation-id ID --map s1=12 --map s2=34"));
         }
         if batch.is_some() && code == "ledger_version_mismatch" {
-            return Err(format!("账本已发生变化，请重新预览后再导入（{code}，HTTP 409）\nft import preview FILE --account-id ID"));
+            return Err(format!("账本已发生变化，请重新预览后再导入（{code}，HTTP 409）\nft import prepare FILE...\nft import preview --preparation-id ID --map s1=12 --map s2=34"));
         }
         return Err(format!("{code} (HTTP {})", status.as_u16()));
     }

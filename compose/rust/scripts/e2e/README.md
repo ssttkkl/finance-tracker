@@ -11,7 +11,8 @@
 | 账户 | 创建 3 个、列表 |
 | 手工现金命令 | 创建并拿收据、同键重放 `replayed:true`、同键异摘要 409、未给键时自动生成 |
 | 导入（真实格式） | 支付宝 GB18030 CSV 75 行、微信 XLSX 102 行、建行 BIFF8 XLS 11 行，跨文件重复导入应 0 新增 |
-| 导入分步命令 | `preview` 先选账户、不入账，`review` 翻页，`confirm` 按 ID 确认和重放，`status` / `mapping` 查看批次及账户 |
+| 多文件和多账户 | `prepare` 后复用准备 ID，逐组选择账户，缺映射整批停止，验证组合支付的草稿、分摊金额和账户。跨文件重复和已存在流水不计入预计保存笔数 |
+| 导入分步命令 | `preview` 先选账户、不入账，`review` 翻页，`confirm` 按 ID 确认和重放，`status` 查批次，`processing` 分页看重复和冲突，`preview --batch-id` 改选账户并使原预览失效 |
 | 账本读路径 | `version` + 8 个分区可翻页、未知分区 400 `ledger_section_unknown` |
 | 投资 | `import` / `events` / `portfolio` / `refresh` |
 | 同步 | `sync run` |

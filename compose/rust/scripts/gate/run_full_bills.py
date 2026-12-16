@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""全量账单门禁：把本机**全量**真实账单的脱敏版走一遍「上传 → 解析 → 映射 → 核对 → 确认」。
+"""全量账单门禁：把本机**全量**真实账单的脱敏版走一遍「上传 → 解析 → 选择账户 → 预览 → 确认」。
 
 数据：`scripts/gate/fixtures-full/`（由 `make-fixtures-full.py` 生成，14 份表格账单：
-微信 6 份 xlsx、支付宝 6 份 csv、建行 2 份 xls，原始 8,690 行、去重 7,897 行）。
+微信 6 份 xlsx、支付宝 6 份 csv、建行 2 份 xls，原始 8,690 行、去重并排除冲突后 7,896 行）。
 语料按「逐格双射」脱敏（`map.json` 记录原值→占位，不入库）。
 
 断言口径（以 `expected.json` 的独立 oracle 为准）：
@@ -11,12 +11,12 @@
 3. 同一份文件重复导入 `inserted` 必须为 0（幂等）；
 4. 关系配对条数与 oracle 完全一致，且每条端点满足同对方/等额/反向（匹配层）。
 
-PDF 账单（工行/建行信用卡）不在语料里：Rust 未移植 PDF 抽取，导入会显式返回
-`import_pdf_parser_unavailable`，另有用例覆盖该错误码。
+这里仅覆盖表格账单，不验证 PDF 抽取。
 
 用法：run_full_bills.py <服务端根 URL> <工作目录> [fixture 目录]
 """
 
+from fixture_mappings import mapped_inputs
 import json
 import os
 import subprocess
@@ -115,7 +115,7 @@ def main():
     inserted = defaultdict(int)
     for document in oracle["documents"]:
         path = os.path.join(FIXTURES, document["file"])
-        result = cli_json("import", "run", path, "--account-id", str(accounts[document["source"]]))
+        result = cli_json("import", "run", *mapped_inputs(cli_json, path, accounts[document["source"]]))
         parsed = result.get("upload", {}).get("row_count")
         fresh = result.get("confirm", {}).get("inserted")
         uploaded[document["source"]] += document["rows"]
@@ -139,8 +139,7 @@ def main():
 
     # 重放：同一份文件再导一次，必须一行不写
     sample = oracle["documents"][0]
-    replay = cli_json("import", "run", os.path.join(FIXTURES, sample["file"]),
-                      "--account-id", str(accounts[sample["source"]]))
+    replay = cli_json("import", "run", *mapped_inputs(cli_json, os.path.join(FIXTURES, sample["file"]), accounts[sample["source"]]))
     check("同一份文件重放不新增", replay.get("confirm", {}).get("inserted") == 0, str(replay)[:160])
 
     relations = dump("transaction_relations")

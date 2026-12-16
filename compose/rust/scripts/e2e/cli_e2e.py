@@ -159,11 +159,112 @@ def main():
            auto_key.returncode == 0 and bool(auto_payload.get("receipt_id")),
            (auto_key.stderr or str(auto_payload))[-160:])
 
+    # 多文件准备只上传一次。全部账户确定后才允许生成预览。
+    paths = []
+    for n, methods in enumerate([["余额", "余额&花呗"], ["花呗", "余额(30元)&花呗(70元)"]]):
+        path = os.path.join(WORK, f"mixed-{n}.csv")
+        paths.append(path)
+        with open(path, "w", encoding="utf-8") as file:
+            file.write("支付宝账号：test@example.invalid\n交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注\n")
+            for i, method in enumerate(methods):
+                file.write(f"2025-01-0{n+1} 12:00:0{i},购物,商户,混合{n}{i},支出,100,{method},交易成功,mixed{n}{i},,\n")
+    # 重叠账期的订单只进入预计流水一次，跨页也不能重复。
+    overlap = cli_json("import", "prepare", paths[0], paths[0], paths[1])
+    duplicate = cli_json("import", "preview", "--preparation-id", overlap["preparation_id"],
+                         "--map", f"s1={accounts['支付宝']}", "--map", f"s2={accounts['建行']}")
+    tail = cli_json("import", "review", duplicate["batch_id"], "--after", "2", "--limit", "2")
+    record("preview.overlap", duplicate["total"] == 4 and tail["next"] is None
+           and tail["items"] == duplicate["items"][2:])
+    conflict_file = os.path.join(WORK, "conflict.csv")
+    with open(paths[0], encoding="utf-8") as original, open(conflict_file, "w", encoding="utf-8") as altered:
+        altered.write(original.read().replace(",100,", ",101,", 1))
+    conflict = cli_json("import", "prepare", paths[0], conflict_file)
+    safe = cli_json("import", "preview", "--preparation-id", conflict["preparation_id"],
+                    "--map", f"s1={accounts['支付宝']}", "--map", f"s2={accounts['建行']}")
+    record("preview.conflict", safe["total"] == 1 and safe["items"][0]["state"] == "draft")
+    details = cli_json("import", "processing", safe["batch_id"])
+    record("processing.conflict", [item["state"] for item in details["items"]] ==
+           ["skipped", "draft", "skipped", "batch_duplicate"])
+    partial = cli_json("import", "processing", duplicate["batch_id"], "--after", "2", "--limit", "2")
+    record("processing.page", partial["next"] == 4 and partial["total"] == 6
+           and all(i["file"] == 2 and i["state"] == "batch_duplicate" for i in partial["items"]))
+    version_before = cli_json("ledger", "version")["ledger_seq"]
+    plan = cli_json("import", "prepare", *paths)
+    record("prepare.groups", [(g["ref"], g["count"]) for g in plan["sources"]] == [("s1", 3), ("s2", 3)])
+    for path in paths:
+        os.rename(path, path + ".moved")
+    args = ["--preparation-id", plan["preparation_id"]]
+    first_map = ["--map", "s1=" + str(accounts["支付宝"])]
+    both = first_map + ["--map", "s2=" + str(accounts["建行"])]
+    record("edit.reject-preparation", cli("import", "preview", "--batch-id", plan["preparation_id"], *both,
+                                           expect_ok=False).returncode != 0)
+    for action in ("run", "preview"):
+        err = cli("import", action, *args, *first_map, expect_ok=False)
+        detail = cli_json_of(err)
+        record("missing." + action, err.returncode != 0 and detail.get("preparation_id") == plan["preparation_id"]
+               and [g["ref"] for g in detail.get("missing_sources", [])] == ["s2"], err.stderr)
+    for kind, bad in [("whole", ["--account-id", "1"]), ("duplicate", both + first_map),
+                      ("unknown", both + ["--map", "s9=3"]), ("mixed", both + ["--account-id", "1"])]:
+        result = cli("import", "preview", *args, *bad, expect_ok=False)
+        record("map.reject." + kind, result.returncode != 0)
+    page = cli_json("import", "preview", *args, *both)
+    record("map.preview", page["mappings"] == {"s1": accounts["支付宝"], "s2": accounts["建行"]}
+           and page["items"][0]["source_ref"] == "s1" and page["items"][2]["account_id"] == accounts["建行"])
+    record("map.draft", page["items"][1]["state"] == "draft" and page["items"][3]["state"] == "posted")
+    record("map.zero-write", cli_json("ledger", "version")["ledger_seq"] == version_before)
+    previous = page["batch_id"]
+    for action in ("preview", "run"):
+        wrong = cli("import", action, "--preparation-id", previous, *both, expect_ok=False)
+        record("edit.reject-batch." + action, wrong.returncode != 0)
+    record("edit.zero-write", cli_json("ledger", "version")["ledger_seq"] == version_before)
+    invalid = cli("import", "preview", "--batch-id", previous, "--map", "s2=999999", expect_ok=False)
+    record("edit.invalid", invalid.returncode != 0 and cli_json("import", "review", previous)["items"] == page["items"])
+    edited = cli_json("import", "preview", "--batch-id", previous, "--map", f"s2={accounts['微信']}")
+    record("edit.partial", edited["mappings"] == {"s1": accounts["支付宝"], "s2": accounts["微信"]}
+           and edited["batch_id"] != previous)
+    record("edit.expired", cli("import", "confirm", previous, expect_ok=False).returncode != 0)
+    page = cli_json("import", "preview", "--batch-id", edited["batch_id"], "--map", f"s2={accounts['建行']}")
+    receipt = cli_json("import", "confirm", page["batch_id"], "--idempotency-key", "mixed-1")
+    record("map.confirm", receipt["inserted"] == 4 and receipt["drafts"] == 1)
+    parents = {row["state"]: row["id"] for row in dump("cash_transactions")
+               if row.get("account_id") is None}
+    parts = sorted(dump("cash_transaction_components"), key=lambda row: row["ordinal"])
+    for state, amounts in [("draft", [None, None]), ("posted", ["-30", "-70"])]:
+        stored = [(row["account_id"], row["amount"]) for row in parts if row["cash_transaction_id"] == parents[state]]
+        record("map.components." + state, stored == list(zip([accounts["支付宝"], accounts["建行"]], amounts)), str(stored))
+    record("edit.committed", cli("import", "preview", "--batch-id", page["batch_id"], *both, expect_ok=False).returncode != 0)
+    again = cli_json("import", "confirm", page["batch_id"], "--idempotency-key", "mixed-1")
+    record("map.replay", again["receipt_id"] == receipt["receipt_id"])
+    for path in paths:
+        os.rename(path + ".moved", path)
+    next_plan = cli_json("import", "prepare", *paths)
+    record("map.suggestions", [g["suggested_account_id"] for g in next_plan["sources"]] ==
+           [accounts["支付宝"], accounts["建行"]])
+    repeated = cli_json("import", "run", "--preparation-id", next_plan["preparation_id"])
+    record("map.repeat", repeated["confirm"]["inserted"] == 0 and repeated["review_total"] == 0
+           and repeated["upload"]["row_count"] == 4)
+    outcomes = cli_json("import", "processing", repeated["batch_id"])
+    record("processing.repeat", [i["state"] for i in outcomes["items"]] == ["duplicate"] * 4)
+    original = cli_json("import", "prepare", *paths)
+    changed = cli_json("import", "preview", "--preparation-id", original["preparation_id"],
+                       "--map", f"s2={accounts['微信']}")
+    conflicts = cli_json("import", "processing", changed["batch_id"])
+    record("processing.changed", [i["state"] for i in conflicts["items"]] == ["duplicate", "skipped", "skipped", "skipped"])
+    reviewed = cli_json("import", "review", repeated["batch_id"])
+    record("review.existing", reviewed["total"] == 0 and reviewed["items"] == [] and reviewed["next"] is None)
+    record("review.frozen", cli_json("import", "review", page["batch_id"])["items"] == page["items"])
+
+    def mapped_inputs(name, account):
+        prepared = cli_json("import", "prepare", os.path.join(FIXTURES, name))
+        args = ["--preparation-id", prepared["preparation_id"]]
+        for group in prepared["sources"]:
+            args.extend(["--map", f"{group['ref']}={account}"])
+        return args
+
     # 4. 导入：三种真实格式走整条链
     imported = {}
     for filename, source in (("alipay-01.csv", "支付宝"), ("wechat-01.xlsx", "微信"), ("ccb-debit-01.xls", "建行")):
-        payload = cli_json("import", "run", os.path.join(FIXTURES, filename),
-                           "--account-id", str(accounts[source]), "--idempotency-key", "e2e-" + filename)
+        payload = cli_json("import", "run", *mapped_inputs(filename, accounts[source]), "--idempotency-key", "e2e-" + filename)
         confirm = payload.get("confirm") or payload
         imported[filename] = confirm.get("inserted")
         record("import.run[%s]" % filename, "error" not in json.dumps(payload)[:40], str(payload)[:160])
@@ -172,15 +273,15 @@ def main():
     record("import.run[ccb-debit-01.xls].rows", imported.get("ccb-debit-01.xls") == 11, str(imported))
 
     # 5. 导入的分步命令面（同一文件重复导入应全部去重）
-    staged = cli_json("import", "run", os.path.join(FIXTURES, "wechat-02.xlsx"),
-                      "--account-id", str(accounts["微信"]), "--idempotency-key", "e2e-step")
+    staged = cli_json("import", "run", *mapped_inputs("wechat-02.xlsx", accounts["微信"]), "--idempotency-key", "e2e-step")
     batch_id = staged.get("batch_id")
     record("import.run.idempotent_across_files", (staged.get("confirm") or {}).get("inserted") in (0, None),
            str((staged.get("confirm") or {})))
     status = cli_json("import", "status", batch_id)
     record("import.status", status.get("batch_id") == batch_id, str(status)[:120])
-    mapping = cli_json("import", "mapping", batch_id)
-    record("import.mapping", "pending" in mapping or "account_id" in mapping, str(mapping)[:120])
+    processed = cli_json("import", "processing", batch_id)
+    record("processing.existing", processed["total"] > 0 and all(i["state"] in ("duplicate", "skipped", "batch_duplicate") for i in processed["items"]))
+    record("mapping.removed", cli("import", "mapping", batch_id, expect_ok=False).returncode != 0)
     review = cli_json("import", "review", batch_id)
     record("import.review", "items" in review, str(review)[:120])
 
@@ -188,7 +289,7 @@ def main():
     record("import.confirm.replay", replay.get("replayed") and
            replay.get("receipt_id") == staged["confirm"]["receipt_id"])
     baseline = cli_json("ledger", "version")["ledger_seq"]
-    preview = cli_json("import", "preview", os.path.join(FIXTURES, "wechat-02.xlsx"),
+    preview = cli_json("import", "preview", os.path.join(ROOT, "scripts", "corpus", "wechat.csv"),
                        "--account-id", str(accounts["微信"]))
     record("import.preview", set(preview) == {"batch_id", "account_id", "total", "items", "next"}
            and preview["account_id"] == accounts["微信"] and bool(preview["items"]))
@@ -199,19 +300,18 @@ def main():
         record("import.confirm.reject." + arg, invalid.returncode != 0 and arg in invalid.stderr)
     record("import.preview.read-only", cli_json("ledger", "version")["ledger_seq"] == baseline)
     for action in ("preview", "run"):
-        missing = cli("import", action, os.path.join(FIXTURES, "wechat-02.xlsx"), expect_ok=False)
+        missing = cli("import", action, os.path.join(ROOT, "scripts", "corpus", "wechat.csv"), expect_ok=False)
         record("import." + action + ".requires-account",
                missing.returncode != 0 and "--account-id" in missing.stderr, missing.stderr[:160])
     record("import.unmapped.no-write", cli_json("ledger", "version")["ledger_seq"] == baseline)
-    second = cli_json("import", "preview", os.path.join(FIXTURES, "wechat-02.xlsx"),
-                      "--account-id", str(accounts["微信"]))
+    second = cli_json("import", "preview", *mapped_inputs("wechat-02.xlsx", accounts["微信"]))
     confirmed = cli_json("import", "confirm", preview["batch_id"])
     record("import.confirm.by-id", confirmed["ledger_seq"] == baseline + 1)
 
     stale = cli("import", "confirm", second["batch_id"], expect_ok=False)
     record("import.confirm.stale", stale.returncode != 0 and
            "账本已发生变化，请重新预览后再导入" in stale.stderr and
-           "ft import preview FILE --account-id ID" in stale.stderr, stale.stderr[:160])
+           "ft import prepare FILE" in stale.stderr and "--map" in stale.stderr, stale.stderr[:160])
 
     # 6. 账本读路径：版本 + 全部分区
     version = cli_json("ledger", "version")

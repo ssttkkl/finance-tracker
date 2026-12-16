@@ -170,16 +170,30 @@ ft-cli cash record --account-id 1 --amount -12.30 --currency CNY \
 ft-cli import preview ~/账单/微信.xlsx --account-id 1
 ```
 
-先选账户再预览。无法可靠匹配时，命令提示用 `--account-id` 选择账户并停止。预览返回 `batch_id`、`account_id`、`total`、`items`、`next`，不会入账。用返回的 ID 查看预览或确认。
+单来源可直接指定账户。多文件或多来源导入与 Compose 的三个步骤对应。
+
+| 页面动作 | 命令 | 结果 |
+|---|---|---|
+| 选择文件 | `ft-cli import prepare ~/账单/微信.xlsx ~/账单/支付宝.csv` | 返回 `preparation_id` 和 `sources`，每组有引用、名称、笔数和建议账户 ID |
+| 选择对应账户 | `ft-cli import preview --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34` | 返回预览 ID 和将保存的流水 |
+| 预览后确认整份导入 | `ft-cli import confirm "$BATCH_ID"` | 返回收据和保存结果 |
+
+按实际返回的引用和账本账户 ID 填写映射。明确选择优先于可靠预选。`--account-id` 仅限一个来源。缺少映射时命令以非零状态退出，标准输出含 `preparation_id`、`missing_sources` 和无法识别来源的 `unresolved_rows`。补齐映射可用同一准备 ID 重试，整批不会提前入账。
+
+预览返回 `batch_id`、`total`、`items`、`next` 和单来源的 `account_id` 或多来源的 `mappings`。列表排除重复和跳过项。组合支付账户已选好但金额无法分摊时，保留一笔待分摊草稿。用返回的预览 ID 翻页或确认。
 
 ```bash
 ft-cli import review "$BATCH_ID" --limit 50 --after 0
 ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 ```
 
-下一页的 `--after` 使用上一页的 `next`。确认时不能换账户或传入账本版本。文件、账户或账本发生变化时，重新执行 `import preview` 并检查新结果。原请求结果不确定时，保留原 ID 和幂等键查询或重试。
+`review` 只翻看预计保存的流水。要看重复或冲突的原因，用 `ft-cli import processing "$BATCH_ID" --limit 50 --after 0` 查看每一行的处理结果。两个列表各自用上一页的 `next` 作为下一页的 `--after`。
 
-`ft-cli import run ~/账单/微信.xlsx --account-id 1` 会直接确认入账。Rust 服务端使用版本 5 的空库结构，拒绝旧库，不自动删除或迁移数据。
+返回改账户时用 `ft-cli import preview --batch-id "$BATCH_ID" --map s2=56`。只改指定来源，其余选择不变，无需重新上传。成功后请使用新的 `batch_id`，失败时原预览仍保留。准备 ID 和预览 ID 不能混用。
+
+确认时不能换账户或传入账本版本。文件、账本变化或预览过期时，重新准备并预览。原请求结果不确定时，用 `ft-cli import status "$BATCH_ID"` 查看批次，重试确认时沿用原 ID 和幂等键。
+
+`ft-cli import run ~/账单/微信.xlsx --account-id 1` 会直接确认入账。也可以用 `ft-cli import run --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34` 直接导入准备好的文件。Rust 服务端使用版本 5 的空库结构，拒绝旧库，不自动删除或迁移数据。
 
 Compose 正式页面读自己的 Kotlin 模块 `:client-operations`：账本按页从 `/api/v1/ledger/pages` 取，写入用原请求和幂等键核实收据。Rust CLI（`ft-cli`）走同一套 HTTP 接口，令牌与工作区信息存在本机状态文件里。
 

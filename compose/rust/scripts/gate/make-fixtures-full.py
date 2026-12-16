@@ -873,7 +873,7 @@ def main():
         for row in table.rows:
             rows_by_order.setdefault(table.order_of(row), row)
         entries = []
-        fresh = 0
+        versions = {}
         for entry in mfr.entries_of(table):
             raw = rows_by_order.get(entry["order"], [])
             if skip_unpaid(table, raw):
@@ -890,9 +890,12 @@ def main():
                 "note": entry["note"],
                 "balance": entry["balance"],
             })
-            if key not in imported_keys:
-                fresh += 1
-            imported_keys.add(key)
+            versions.setdefault(key, set()).add((mfr.utc_of(entry["local"]), mfr.canonical(entry["amount"])))
+        # 同一支付宝订单的金额或时间冲突时，整组退出预计流水。
+        accepted = {key for key, facts in versions.items()
+                    if table.source != "alipay" or len(facts) == 1}
+        fresh = len(accepted - imported_keys)
+        imported_keys.update(accepted)
         per_source[table.source] = per_source.get(table.source, 0) + len(entries)
         inserted_by_file[table.filename] = fresh
         documents.append({

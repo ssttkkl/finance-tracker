@@ -282,7 +282,12 @@ async fn upload_file(
         .get("password")
         .cloned()
         .or_else(|| ft_import::pdf_source::password_from_filename(&filename));
-    Ok(Json(import::upload(&state, &workspace, &principal.user_id, &batch_id, &filename, password.as_deref(), &body).await?))
+    let append = match query.get("append").map(String::as_str) {
+        None | Some("false") => false,
+        Some("true") => true,
+        _ => return Err(FtError::bad_request("import_append_invalid").into()),
+    };
+    Ok(Json(import::upload(&state, &workspace, &principal.user_id, &batch_id, &filename, password.as_deref(), &body, append).await?))
 }
 
 async fn get_batch(
@@ -293,6 +298,14 @@ async fn get_batch(
     let (_, principal) = principal(&state, &headers).await?;
     let workspace = require_workspace(&principal, None)?;
     Ok(Json(import::fetch_batch(&state, &workspace, &principal.user_id, &batch_id).await?))
+}
+
+async fn import_sources(
+    State(state): State<AppState>, headers: HeaderMap, Path(batch_id): Path<String>,
+) -> ApiResult<ft_contracts::ImportPreparation> {
+    let (_, principal) = principal(&state, &headers).await?;
+    let workspace = require_workspace(&principal, None)?;
+    Ok(Json(import::preparation(&state, &workspace, &principal.user_id, &batch_id).await?))
 }
 
 async fn import_mapping(
@@ -320,7 +333,19 @@ async fn import_preview(
 ) -> ApiResult<ft_contracts::ImportPage> {
     let (_, principal) = principal(&state, &headers).await?;
     let workspace = require_workspace(&principal, None)?;
-    Ok(Json(import::preview(&state, &workspace, &principal.user_id, &batch_id, body.account_id, 200).await?))
+    Ok(Json(import::preview(&state, &workspace, &principal.user_id, &batch_id, body, 200).await?))
+}
+
+async fn import_processing(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(batch_id): Path<String>,
+    Query(query): Query<ImportPaging>,
+) -> ApiResult<Value> {
+    let (_, principal) = principal(&state, &headers).await?;
+    let workspace = require_workspace(&principal, None)?;
+    Ok(Json(import::processing(&state, &workspace, &principal.user_id, &batch_id,
+        query.after.unwrap_or(0), query.limit.unwrap_or(200)).await?))
 }
 
 async fn import_review(
@@ -1402,8 +1427,10 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-import/batches", post(create_batch))
         .route("/api/v1/cash-import/batches/{batch_id}", get(get_batch))
         .route("/api/v1/cash-import/batches/{batch_id}/files", post(upload_file))
+        .route("/api/v1/cash-import/batches/{batch_id}/sources", get(import_sources))
         .route("/api/v1/cash-import/batches/{batch_id}/mapping", get(import_mapping))
         .route("/api/v1/cash-import/batches/{batch_id}/preview", post(import_preview))
+        .route("/api/v1/cash-import/batches/{batch_id}/processing", get(import_processing))
         .route("/api/v1/cash-import/batches/{batch_id}/review", get(import_review))
         .route("/api/v1/cash-import/batches/{batch_id}/confirm", post(import_confirm))
         .route("/api/v1/cash-import/write-set", post(write_set_submit))

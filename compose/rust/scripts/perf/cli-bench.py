@@ -4,7 +4,7 @@
 用法：cli-bench.py --server URL --cli 路径 --work 目录 [--warmups 5] [--samples 30] [--out report.json]
 
 准备阶段用被测 CLI 自己完成：注册 → 建工作区 → 选工作区 → 建账户 → 导入 3 文件，
-再留一个只上传不确认的批次给 `import status/mapping/review` 用。
+再留一个包含新增与重复的预览给 `import status/processing/review` 用。
 """
 
 import argparse
@@ -80,7 +80,7 @@ def main():
     state = os.path.join(work, "cli.json")
     fixtures = os.path.join(work, "fixtures")
 
-    subprocess.run([sys.executable, GEN, fixtures, "3", "3000"], check=True, capture_output=True)
+    subprocess.run([sys.executable, GEN, fixtures, "4", "4000"], check=True, capture_output=True)
     files = sorted(os.path.join(fixtures, name) for name in os.listdir(fixtures))
 
     email = "bench-%d@example.com" % os.getpid()
@@ -93,8 +93,13 @@ def main():
     for path in files[:3]:
         run(cli, ["import", "run", path, "--account-id", str(account_id)], state, server)
 
-    batch = json.loads(run(cli, ["import", "preview", files[0], "--account-id", str(account_id)],
-                           state, server).stdout)
+    prepared = json.loads(run(cli, ["import", "prepare", files[0], files[3]], state, server).stdout)
+    preview = ["import", "preview", "--preparation-id", prepared["preparation_id"]]
+    for source in prepared["sources"]:
+        preview.extend(["--map", f"{source['ref']}={account_id}"])
+    batch = json.loads(run(cli, preview, state, server).stdout)
+    if batch["total"] != 1000:
+        raise SystemExit("预览应包含 1000 笔新流水")
 
     scenarios = json.load(open(SCENARIOS, encoding="utf-8"))["scenarios"]
     report = {"server": server, "cli": cli, "warmups": args.warmups, "samples": args.samples, "rows": []}

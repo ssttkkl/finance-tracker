@@ -85,9 +85,9 @@ def main():
             dict(auth, **{"content-type": "application/octet-stream"}),
         )
 
-    def preview(batch_id, selected=account_id):
+    def preview(batch_id, selected=account_id, reselect=False):
         return call("POST", "/api/v1/cash-import/batches/%s/preview" % batch_id,
-                    json.dumps({"account_id": selected}).encode(), json_auth)
+                    json.dumps({"account_id": selected, "reselect": reselect}).encode(), json_auth)
 
     def confirm(batch_id, key):
         return call("POST", "/api/v1/cash-import/batches/%s/confirm" % batch_id, b"{}",
@@ -115,6 +115,15 @@ def main():
     check("暂存过期确认", (status, code(payload)), (410, "import_batch_expired"))
 
     # 3. 原批次不允许确认另一份文件或账户。
+    original = new_batch()
+    assert upload(original)[0] == 200
+    status, _ = call("POST", f"/api/v1/cash-import/batches/{original}/files?filename=x.csv&append=yes",
+                     WECHAT.encode(), auth)
+    check("无效追加参数", status, 400)
+    status, replacement = upload(original)
+    check("替换准备文件更新 ID", (status, replacement.get("batch_id") != original), (200, True))
+    check("旧准备不能预览", preview(original)[0], 409)
+
     fresh = new_batch()
     assert upload(fresh)[0] == 200
     status, payload = preview(fresh, -1)
@@ -134,7 +143,7 @@ def main():
     check("旧预览失效", (status, code(payload)), (409, "plan_changed"))
     status, other = call("POST", "/api/v1/accounts", json.dumps({"name": "现金"}).encode(), json_auth)
     assert status == 200, other
-    status, selected = preview(current["batch_id"], other["id"])
+    status, selected = preview(current["batch_id"], other["id"], reselect=True)
     assert status == 200, selected
     check("使用明确选择的账户", selected["account_id"], other["id"])
     status, payload = confirm(current["batch_id"], "old-account")
@@ -203,7 +212,11 @@ def main():
     batch = new_batch()
     with ThreadPoolExecutor(max_workers=3) as pool:
         uploads = list(pool.map(upload, [batch] * 3))
-    check("并发上传返回成功", [status for status, _ in uploads], [200] * 3)
+    successes = [body["batch_id"] for status, body in uploads if status == 200]
+    check("同一 ID 最多首次上传和一次替换", batch in successes and len(successes) <= 2, True)
+    check("并发上传只拒绝失效请求", all(status == 200 or (status == 409 and code(body) == "plan_changed")
+                                  for status, body in uploads), True)
+    batch = next((key for key in successes if key != batch), batch)
     _, current = call("GET", "/api/v1/cash-import/batches/" + batch, None, auth)
     check("批次当前文件可读取", current["staged_rows"], 2)
     status, page = preview(batch)
@@ -222,6 +235,38 @@ def main():
     check("只返回同一张收据", len(receipts) == 1 and None not in receipts, True)
     _, version = call("GET", "/api/v1/ledger/version", None, auth)
     check("并发确认只推进一次版本", version["ledger_seq"], baseline + 1)
+
+    # 组合支付不能把整笔退款关联到第一张卡。分别覆盖先导入支出和先导入退款。
+    header = ("支付宝账号：test@example.invalid\n"
+              "交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注\n")
+    for n, rows in enumerate([
+        ["01,购物,甲店,商品,支出,100,余额(30元)&花呗(70元),交易成功,A1",
+         "02,退款,乙店,退款,收入,100,余额,交易成功,B2",
+         "01,购物,丙店,商品,支出,100,余额&花呗,交易成功,C1"],
+        ["02,退款,甲店,退款,收入,100,余额,交易成功,A2",
+         "01,购物,乙店,商品,支出,100,余额(30元)&花呗(70元),交易成功,B1"],
+    ]):
+        batch = new_batch()
+        body = header + "".join(f"2025-02-{row[:2]} 10:00:00{row[2:]},,\n" for row in rows)
+        status, result = call("POST", f"/api/v1/cash-import/batches/{batch}/files?filename=pay.csv",
+                              body.encode(), auth)
+        assert status == 200, result
+        status, page = call("POST", f"/api/v1/cash-import/batches/{batch}/preview",
+                            json.dumps({"mappings": [["s1", account_id], ["s2", other["id"]]]}).encode(), json_auth)
+        assert status == 200, page
+        status, result = confirm(page["batch_id"], f"split-{n}")
+        check("组合支付和退款独立保存", (status, result.get("inserted")), (200, len(rows)))
+    _, relations = call("GET", "/api/v1/ledger/pages?section=transaction_relations", None, auth)
+    check("组合支付没有错误关联", relations["items"], [])
+    for account in [account_id, other["id"]]:
+        _, page = call("GET", f"/api/v1/cash-records?account_id={account}", None, auth)
+        aggregates = [r for r in page["items"] if r["counterparty"] in ("甲店", "乙店", "丙店") and not r["account_id"]]
+        check("按组成账户筛选组合支付", len(aggregates), 3)
+        for item in aggregates:
+            _, detail = call("GET", "/api/v1/cash-records/%s" % item["id"], None, auth)
+            check("组成项账户", [c["account_id"] for c in detail["components"]], [account_id, other["id"]])
+            check("组成项金额", [c["amount"] for c in detail["components"]],
+                  [None, None] if item["state"] == "draft" else ["-30", "-70"])
 
     print("断言 %d 条，失败 %d 条" % (CHECKS, len(FAILURES)))
     for message in FAILURES:
