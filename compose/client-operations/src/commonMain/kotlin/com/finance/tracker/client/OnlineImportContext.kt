@@ -3,7 +3,10 @@ package com.finance.tracker.client
 import com.finance.tracker.business.contracts.OnlineImportContextDto
 
 internal fun readOnlineImportContext(sessionId: String, response: ClientHttpResponse): OnlineImportContextDto {
-    val view = readClientResponse(OnlineImportContextDto.serializer(), response)
+    return validateOnlineImportContext(sessionId, readClientResponse(OnlineImportContextDto.serializer(), response))
+}
+
+fun validateOnlineImportContext(sessionId: String, view: OnlineImportContextDto): OnlineImportContextDto {
     fun invalid(): Nothing = throw ClientOperationFailure("protocol_error")
     if (view.sessionId != sessionId || sessionId.isBlank() || view.sessionRevision <= 0 || view.state != "open" ||
         view.expiresAt.isBlank() || view.lastPlanId?.isBlank() == true ||
