@@ -157,3 +157,4 @@ fn mapped(text: &str, table: &[(u32, &str)]) -> String {
     }
     out
 }
+pub mod projection;

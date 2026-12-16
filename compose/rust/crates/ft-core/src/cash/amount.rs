@@ -27,11 +27,11 @@ pub struct Amount(BigInt);
 
 impl Amount {
     pub fn parse(raw: &str) -> FtResult<Self> {
-        Self::parts(raw).map(|(amount, _, _)| amount)
+        Self::parts(raw, false).map(|(amount, _, _)| amount)
     }
 
     pub(super) fn filter(raw: &str) -> FtResult<(Self, String)> {
-        let (amount, scale, negative) = Self::parts(raw)?;
+        let (amount, scale, negative) = Self::parts(raw, false)?;
         let mut text = amount.to_string();
         if amount.is_zero() && negative {
             text.insert(0, '-');
@@ -46,7 +46,14 @@ impl Amount {
         Ok((amount, text))
     }
 
-    fn parts(raw: &str) -> FtResult<(Self, usize, bool)> {
+    /// 账本事实允许去掉末尾无意义的小数零，筛选参数仍按原始位数校验。
+    pub fn from_fact(raw: &str) -> FtResult<Self> {
+        Self::parts(raw, true)
+            .map(|(v, _, _)| v)
+            .map_err(|_| FtError::internal("projection.invalid_fact"))
+    }
+
+    fn parts(raw: &str, fact: bool) -> FtResult<(Self, usize, bool)> {
         let invalid = || FtError::bad_request("invalid_filter");
         let text: String = super::trim(raw)
             .chars()
@@ -67,12 +74,27 @@ impl Amount {
         {
             return Err(invalid());
         }
-        let exp = power.checked_sub(frac.len() as i64).ok_or_else(invalid)?;
+        let mut exp = power.checked_sub(frac.len() as i64).ok_or_else(invalid)?;
+        let digits = format!("{whole}{frac}");
+        let mut digits = digits.trim_start_matches('0');
+        if fact && exp < -18 {
+            let excess = (-18i64 - exp) as usize;
+            if digits.is_empty() {
+                if excess > 1 {
+                    return Err(invalid());
+                }
+            } else {
+                let len = digits.len().checked_sub(excess).ok_or_else(invalid)?;
+                if !digits[len..].bytes().all(|b| b == b'0') {
+                    return Err(invalid());
+                }
+                digits = &digits[..len];
+            }
+            exp = -18;
+        }
         if !(-18..=999_999_999_999_999_999).contains(&exp) {
             return Err(invalid());
         }
-        let digits = format!("{whole}{frac}");
-        let digits = digits.trim_start_matches('0');
         let scale = (-exp).max(0) as usize;
         let negative = text.starts_with('-');
         if digits.is_empty() {
@@ -114,5 +136,14 @@ impl fmt::Display for Amount {
             write!(f, ".{frac}")?;
         }
         Ok(())
+    }
+}
+
+impl Amount {
+    pub fn magnitude(&self) -> Self {
+        Self(BigInt::from(self.0.magnitude().clone()))
+    }
+    pub fn negative(&self) -> bool {
+        self.0.sign() == num_bigint::Sign::Minus
     }
 }

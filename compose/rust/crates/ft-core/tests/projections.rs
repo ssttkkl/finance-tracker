@@ -1,0 +1,258 @@
+use ft_core::{
+    cash::{
+        projection::{build, Fact, Relation},
+        Amount,
+    },
+    LedgerTime,
+};
+use serde_json::{json, Value};
+
+fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
+}
+fn fact(v: &Value) -> ft_core::FtResult<Fact> {
+    let time = |k: &str| {
+        v[k].as_str().map(|s| {
+            LedgerTime::from_micros(
+                chrono::DateTime::parse_from_rfc3339(s)
+                    .unwrap()
+                    .timestamp_micros(),
+            )
+            .unwrap()
+        })
+    };
+    Ok(Fact {
+        id: v["id"].as_i64().unwrap(),
+        account: v["account_id"].as_i64(),
+        occurred: time("occurred_at"),
+        created: time("created_at"),
+        amount: v["amount"].as_str().map(Amount::from_fact).transpose()?,
+        currency: v["currency"].as_str().map(String::from),
+        source: text(v, "source_type").into(),
+        source_key: vec![
+            text(v, "source_type").into(),
+            "legacy_source_record".into(),
+            text(v, "record_id").into(),
+        ],
+        funding: v["funding_relation_id"].as_i64(),
+        aggregate: v["cash_granularity"] == "aggregate",
+        draft: v["state"] == "draft",
+        attention: v["needs_attention"] == true,
+        record_type: text(v, "record_type").into(),
+        subtype: text(v, "record_subtype").into(),
+    })
+}
+fn relation(v: &Value) -> Relation {
+    Relation {
+        id: v["id"].as_i64().unwrap(),
+        kind: text(v, "kind").parse().unwrap(),
+        primary: v["primary_fact_id"].as_i64().unwrap(),
+        secondary: v["secondary_fact_id"].as_i64().unwrap(),
+        applied: v["applied_amount"]
+            .as_str()
+            .map(|s| Amount::parse(s).unwrap()),
+        allocation: v["refund_allocation_key"]
+            .as_array()
+            .map(|a| (a[0].as_str().unwrap().into(), a[1].as_str().unwrap().into())),
+    }
+}
+
+#[test]
+fn original_projection_oracle() {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../business-domain/src/commonTest/resources/oracles/python-projection-rules.json"
+    ))
+    .unwrap();
+    let cases: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(cases.len(), 2592);
+    for (i, case) in cases.iter().enumerate() {
+        let facts: ft_core::FtResult<Vec<_>> =
+            case["facts"].as_array().unwrap().iter().map(fact).collect();
+        let relations: Vec<_> = case["relations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["status"].is_null() || r["status"] == "accepted")
+            .map(relation)
+            .collect();
+        let result = facts.and_then(|facts| build(&facts, &relations));
+        assert_eq!(
+            result.as_ref().err().map(|e| e.code),
+            case["error"].as_str(),
+            "case {i}"
+        );
+        let Ok(rows) = result else {
+            continue;
+        };
+        let expected = case["result"]["projections"].as_array().unwrap();
+        assert_eq!(rows.len(), expected.len(), "case {i}");
+        for (row, p) in rows.iter().zip(expected) {
+            let value = &p["net_amount"];
+            let amount = value["coefficient"].as_str().map(|digits| {
+                Amount::from_fact(&format!(
+                    "{}{}e{}",
+                    if value["negative"] == true { "-" } else { "" },
+                    digits,
+                    value["exponent"]
+                ))
+                .unwrap()
+            });
+            assert_eq!(row.amount, amount, "case {i}");
+            for (name, actual) in [
+                ("projection_id", json!(format!("cash:{}", row.root))),
+                ("economic_type", json!(row.economic)),
+                ("visible", json!(row.visible)),
+                ("hidden_reason", json!(row.hidden)),
+                ("business_label", json!(row.label)),
+                ("member_ids", json!(row.members)),
+                ("compositions", json!(row.compositions)),
+                ("funding_relation_id", json!(row.funding)),
+                ("state", json!(row.state)),
+                ("statistics_eligible", json!(row.eligible)),
+                ("attention_count", json!(row.attention)),
+                ("economic_root_ids", json!(row.roots)),
+                ("occurred_at", json!(row.occurred.map(|t| t.micros()))),
+                ("sort_at", json!(row.sort_at.micros())),
+                ("confirmation_status", json!(row.confirmation())),
+            ] {
+                assert_eq!(actual, p[name], "case {i} {name}");
+            }
+            for (id, m) in row.members.iter().zip(p["members"].as_array().unwrap()) {
+                assert_eq!(json!(row.roles[id]), m[1], "case {i} roles");
+            }
+            assert_eq!(
+                row.relations,
+                p["relations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["id"].as_i64().unwrap())
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+fn sample(id: i64, source: &str, amount: &str) -> Fact {
+    fact(&json!({"id":id,"source_type":source,"record_id":format!("ref-{id}"),"amount":amount,"currency":"CNY",
+        "occurred_at":"2026-07-08T08:00:00+08:00"})).unwrap()
+}
+
+fn edge(id: i64, kind: &str, a: i64, b: i64) -> Relation {
+    relation(&json!({"id":id,"kind":kind,"primary_fact_id":a,"secondary_fact_id":b}))
+}
+
+#[test]
+fn payment_and_refund_mirrors_reduce_the_expense_once() {
+    let mut facts = [
+        sample(1, "bank", "-100"),
+        sample(2, "alipay", "-100"),
+        sample(3, "bank", "30"),
+        sample(4, "alipay", "30"),
+    ];
+    facts[3].attention = true;
+    let mut edges = [
+        edge(1, "payment_mirror", 1, 2),
+        edge(2, "payment_mirror", 3, 4),
+        edge(3, "refund_offset", 1, 3),
+        edge(4, "refund_offset", 2, 4),
+    ];
+    for r in &mut edges[2..] {
+        r.applied = Some(Amount::from_fact("30").unwrap());
+        r.allocation = Some(("payment".into(), "refund".into()));
+    }
+    let rows = build(&facts, &edges).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].root, 2);
+    assert_eq!(rows[0].roots, [1, 2]);
+    assert_eq!(rows[0].confirmation(), "pending");
+    assert_eq!(rows[0].amount.as_ref().unwrap().to_string(), "-70");
+    facts.reverse();
+    edges.reverse();
+    assert_eq!(build(&facts, &edges).unwrap()[0].root, 2);
+    edges[0].applied = Some(Amount::from_fact("15").unwrap());
+    assert_eq!(
+        build(&facts, &edges).unwrap_err().code,
+        "projection.invalid_relation"
+    );
+    edges[1].applied = edges[0].applied.clone();
+    edges[1].allocation = Some(("second".into(), "refund".into()));
+    assert_eq!(
+        build(&facts, &edges).unwrap()[0]
+            .amount
+            .as_ref()
+            .unwrap()
+            .to_string(),
+        "-70"
+    );
+}
+
+#[test]
+fn source_identity_is_mandatory_for_groups_and_transfers_have_no_external_income() {
+    let mut facts = [sample(1, "bank", "-100"), sample(2, "bank", "100")];
+    facts[1].record_type = "repayment".into();
+    let edge = edge(1, "transfer_pair", 1, 2);
+    let row = build(&facts, std::slice::from_ref(&edge))
+        .unwrap()
+        .remove(0);
+    assert_eq!(row.label, Some("credit_repayment"));
+    assert_eq!(row.economic, Some("internal_transfer"));
+    assert!(row.amount.unwrap().is_zero());
+    facts[0].source_key.clear();
+    assert_eq!(
+        build(&facts, &[edge]).unwrap_err().code,
+        "projection.invalid_fact"
+    );
+}
+
+#[test]
+fn mixed_case_currency_does_not_change_refund_eligibility() {
+    let mut facts = [sample(1, "bank", "-100"), sample(2, "bank", "100")];
+    facts[0].currency = Some("cny".into());
+    let rows = build(&facts, &[edge(1, "refund_offset", 1, 2)]).unwrap();
+    assert!(rows[0].amount.as_ref().unwrap().is_zero());
+    assert_eq!(rows[0].economic, Some("expense"));
+    assert!(rows[0].visible);
+}
+
+#[test]
+fn temporal_boundaries_on_both_fact_times() {
+    for micros in [-62135596800000001, 253402300800000000] {
+        let bad = Some(LedgerTime::from_micros(micros).unwrap());
+        let valid = sample(1, "wechat", "-1");
+        for f in [
+            Fact {
+                occurred: bad,
+                ..valid.clone()
+            },
+            Fact {
+                created: bad,
+                ..valid
+            },
+        ] {
+            assert_eq!(
+                build(&[f], &[]).unwrap_err().code,
+                "projection.invalid_fact"
+            );
+        }
+    }
+}
+
+#[test]
+fn representative_uses_instant_then_utf16_source_order() {
+    let mut facts = [sample(1, "bank", "-20"), sample(2, "bank", "-20")];
+    let edge = edge(1, "payment_mirror", 1, 2);
+    let root = |facts: &[Fact]| build(facts, std::slice::from_ref(&edge)).unwrap()[0].root;
+    facts[0].source_key = vec!["\u{10000}".into()];
+    facts[1].source_key = vec!["\u{e000}".into()];
+    assert_eq!(root(&facts), 1);
+    for (early, late) in [(0, 1000), (1000, 1001)] {
+        facts[0].occurred = Some(LedgerTime::from_micros(late).unwrap());
+        facts[1].occurred = Some(LedgerTime::from_micros(early).unwrap());
+        assert_eq!(root(&facts), 2);
+        facts.reverse();
+        assert_eq!(root(&facts), 2);
+        facts.reverse();
+    }
+}
