@@ -12,6 +12,7 @@ pub(crate) struct WorkspaceAccess {
     pub workspace: String,
     pub user_id: String,
     role: String,
+    digest: String,
     email: String,
 }
 
@@ -27,7 +28,7 @@ impl FromRequestParts<AppState> for WorkspaceAccess {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let (_, actor) = principal(state, &parts.headers).await?;
+        let (token, actor) = principal(state, &parts.headers).await?;
         let workspace = actor
             .workspace_id
             .ok_or_else(|| FtError::conflict("workspace_not_selected"))?;
@@ -61,6 +62,7 @@ impl FromRequestParts<AppState> for WorkspaceAccess {
             user_id: actor.user_id,
             email: actor.email,
             role,
+            digest: auth::token_digest(&token),
         })
     }
 }
@@ -94,13 +96,11 @@ impl FromRequestParts<AppState> for AdminWorkspace {
         {
             return Err(FtError::forbidden("workspace_access_denied").into());
         }
-        let token = auth::bearer_token(&parts.headers)
-            .ok_or_else(|| FtError::unauthorized("auth_token_missing"))?;
         Ok(Self {
             workspace: access.workspace,
             user_id: access.user_id,
             email: access.email,
-            digest: auth::token_digest(&token),
+            digest: access.digest,
         })
     }
 }
@@ -117,44 +117,61 @@ fn storage(_: sqlx::Error) -> FtError {
 impl AdminWorkspace {
     /// 请求体读取期间会话可能变化。取得写锁后检查原会话，直到管理操作提交。
     pub async fn begin(&self, state: &AppState) -> FtResult<(WorkspaceTx, String)> {
-        let (tx, row) = match &state.db {
-            Db::Sqlite(pool) => {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
-                let row = sqlx::query_as::<_, (String,String)>(
-                    "SELECT w.name, s.expires_at FROM user_sessions s
-                     JOIN workspaces w ON w.id = s.active_workspace_id
-                     JOIN workspace_memberships m ON m.workspace_id = w.id AND m.user_id = s.user_id
-                     WHERE s.token_digest = $1 AND s.user_id = $2 AND w.id = $3 AND m.role = 'admin'")
-                    .bind(&self.digest).bind(&self.user_id).bind(&self.workspace)
-                    .fetch_optional(&mut *tx).await.map_err(storage)?;
-                (WorkspaceTx::Sqlite(tx), row)
-            }
-            Db::Postgres(pool) => {
-                let mut tx = pool.begin().await.map_err(storage)?;
-                let row = sqlx::query_as::<_, (String, String)>(
-                    "SELECT w.name, s.expires_at::text FROM user_sessions s
-                     JOIN workspaces w ON w.id = s.active_workspace_id
-                     JOIN workspace_memberships m ON m.workspace_id = w.id AND m.user_id = s.user_id
-                     WHERE s.token_digest = $1 AND s.user_id = $2 AND w.id = $3 AND m.role = 'admin'
-                     FOR UPDATE OF w, s, m",
-                )
-                .bind(&self.digest)
-                .bind(&self.user_id)
-                .bind(&self.workspace)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(storage)?;
-                (WorkspaceTx::Postgres(tx), row)
-            }
-        };
-        let (name, expiry) = row.ok_or_else(|| FtError::forbidden("workspace_access_denied"))?;
-        if LedgerTime::parse_stored_text(&expiry)?.micros() <= LedgerTime::now().micros() {
-            return Err(FtError::unauthorized("auth_session_invalid"));
-        }
-        Ok((tx, name))
+        begin_write(state, &self.digest, &self.user_id, &self.workspace, false).await
     }
 }
 
+impl WorkspaceAccess {
+    pub async fn begin_write(&self, state: &AppState) -> FtResult<WorkspaceTx> {
+        begin_write(state, &self.digest, &self.user_id, &self.workspace, true)
+            .await
+            .map(|(tx, _)| tx)
+    }
+}
+
+async fn begin_write(
+    state: &AppState,
+    digest: &str,
+    user: &str,
+    workspace: &str,
+    editor_allowed: bool,
+) -> FtResult<(WorkspaceTx, String)> {
+    let (tx, row) = match &state.db {
+        Db::Sqlite(pool) => {
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
+            let row = sqlx::query_as::<_, (String,String)>(
+                    "SELECT w.name, s.expires_at FROM user_sessions s
+                     JOIN workspaces w ON w.id = s.active_workspace_id
+                     JOIN workspace_memberships m ON m.workspace_id = w.id AND m.user_id = s.user_id
+                     WHERE s.token_digest = $1 AND s.user_id = $2 AND w.id = $3 AND (m.role = 'admin' OR ($4 AND m.role = 'editor'))")
+                    .bind(digest).bind(user).bind(workspace).bind(editor_allowed)
+                    .fetch_optional(&mut *tx).await.map_err(storage)?;
+            (WorkspaceTx::Sqlite(tx), row)
+        }
+        Db::Postgres(pool) => {
+            let mut tx = pool.begin().await.map_err(storage)?;
+            let row = sqlx::query_as::<_, (String, String)>(
+                    "SELECT w.name, s.expires_at::text FROM user_sessions s
+                     JOIN workspaces w ON w.id = s.active_workspace_id
+                     JOIN workspace_memberships m ON m.workspace_id = w.id AND m.user_id = s.user_id
+                     WHERE s.token_digest = $1 AND s.user_id = $2 AND w.id = $3 AND (m.role = 'admin' OR ($4 AND m.role = 'editor'))
+                     FOR UPDATE OF w, s, m",
+                )
+                .bind(digest)
+                .bind(user)
+                .bind(workspace).bind(editor_allowed)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(storage)?;
+            (WorkspaceTx::Postgres(tx), row)
+        }
+    };
+    let (name, expiry) = row.ok_or_else(|| FtError::forbidden("workspace_access_denied"))?;
+    if LedgerTime::parse_stored_text(&expiry)?.micros() <= LedgerTime::now().micros() {
+        return Err(FtError::unauthorized("auth_session_invalid"));
+    }
+    Ok((tx, name))
+}
 impl WorkspaceTx {
     pub async fn execute(&mut self, sql: &'static str, values: &[&str]) -> FtResult<u64> {
         match self {

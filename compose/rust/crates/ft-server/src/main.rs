@@ -228,7 +228,7 @@ struct CategoryBody {
 
 async fn create_cash_record(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<cash::CreateCashRecord>,
 ) -> ApiResult<Value> {
@@ -238,7 +238,7 @@ async fn create_cash_record(
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty() && value.len() <= 255)
         .ok_or_else(|| ApiError(FtError::bad_request("mutation_idempotency_key_required")))?;
-    Ok(Json(cash::create(&state, &workspace, &actor, &key, &body).await?))
+    Ok(Json(cash::create(&state, &access, &key, &body).await?))
 }
 
 async fn receipt_by_id(
@@ -333,7 +333,7 @@ async fn import_review(
 
 async fn import_confirm(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     headers: HeaderMap,
     Path(batch_id): Path<String>,
     body: Result<Json<ft_contracts::ImportConfirm>, axum::extract::rejection::JsonRejection>,
@@ -345,7 +345,7 @@ async fn import_confirm(
         .filter(|value| !value.is_empty() && value.len() <= 255)
         .ok_or_else(|| ApiError(FtError::bad_request("mutation_idempotency_key_required")))?;
     let Json(_) = body.map_err(|_| ApiError(FtError::bad_request("import_confirm_invalid")))?;
-    Ok(Json(import::confirm(&state, &workspace, &actor, &batch_id, &key).await?))
+    Ok(Json(import::confirm(&state, &access, &batch_id, &key).await?))
 }
 
 async fn write_set_submit(

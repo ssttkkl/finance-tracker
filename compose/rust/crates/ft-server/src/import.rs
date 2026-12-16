@@ -10,6 +10,7 @@ use ft_store::Db;
 use serde_json::{json, Value};
 
 use crate::state::AppState;
+use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 
 use ft_contracts::{ImportPage, ImportPreparation, ImportPreview, ImportSource};
 use ft_core::money::Money;
@@ -1084,70 +1085,71 @@ fn confirm_digest(batch_id: &str, entry: &Entry, ledger_seq: i64) -> String {
 /// 确认：单事务写事实表 + `ledger_seq` 递增 + 收据（`operation_kind = import_confirm`）。
 pub async fn confirm(
     state: &AppState,
-    workspace: &str,
-    user_id: &str,
+    access: &WorkspaceAccess,
     batch_id: &str,
     idempotency_key: &str,
 ) -> FtResult<Value> {
-    let batch = batch_for_write(state, workspace, user_id, batch_id).await?;
-    if batch.get("status").and_then(Value::as_str) == Some("expired") {
-        return Err(FtError::new(410, "import_batch_expired"));
-    }
-    let (key, entry) = staged(state, &batch)?;
-    entry.check_preview()?;
-    let baseline = batch["preview_ledger_seq"]
-        .as_i64()
-        .ok_or_else(|| FtError::conflict("plan_changed"))?;
-    let digest = confirm_digest(batch_id, &entry, baseline);
-    // `context_digest` 必须是 64 位摘要（DDL CHECK）；批次本身放 `plan_id`。
-    let context_digest = {
-        use sha2::Digest;
-        let mut hasher = sha2::Sha256::new();
-        hasher.update(batch_id.as_bytes());
-        format!("{:x}", hasher.finalize())
-    };
-
-    let replay = || {
-        crate::cash::replay_by_context(
-            state,
-            workspace,
-            user_id,
-            "import_batch",
-            idempotency_key,
-            &digest,
-        )
-    };
-    if let Some(existing) = replay().await? {
+    let workspace = access.workspace.as_str();
+    let user_id = access.user_id.as_str();
+    let mut locked = access.begin_write(state).await?;
+    if let Some(existing) = crate::cash::replay(
+        &mut locked, workspace, user_id, idempotency_key, crate::cash::Replay::Import(batch_id),
+    ).await? {
         return Ok(existing);
     }
 
-    if batch["status"] == "committed" {
+    type Batch = (String, String, Option<String>, Option<i64>);
+    let batch = match &mut locked {
+        WorkspaceTx::Sqlite(tx) => sqlx::query_as::<_, Batch>(
+            "SELECT status, expires_at, staged_key, preview_ledger_seq FROM cash_import_batches
+             WHERE id=?1 AND workspace_id=?2 AND user_id=?3")
+            .bind(batch_id).bind(workspace).bind(user_id)
+            .fetch_optional(&mut **tx).await.map_err(storage)?,
+        WorkspaceTx::Postgres(tx) => sqlx::query_as::<_, Batch>(
+            "SELECT status, expires_at::text, staged_key, preview_ledger_seq FROM cash_import_batches
+             WHERE id=$1 AND workspace_id=$2 AND user_id=$3 FOR UPDATE")
+            .bind(batch_id).bind(workspace).bind(user_id)
+            .fetch_optional(&mut **tx).await.map_err(storage)?,
+    };
+    let (status, expires, key, baseline) = batch.ok_or_else(|| FtError::conflict("plan_changed"))?;
+    let expires = LedgerTime::parse_stored_text(&expires)?;
+    if expires <= LedgerTime::now() {
+        return Err(FtError::new(410, "import_batch_expired"));
+    }
+    if status == "committed" {
         return Err(FtError::conflict("import_batch_already_committed"));
     }
+    let key = key.as_deref().ok_or_else(|| FtError::conflict("import_batch_not_uploaded"))?;
+    let entry = state.staging.get(key)?;
+    entry.check_preview()?;
+    let baseline = baseline.ok_or_else(|| FtError::conflict("plan_changed"))?;
+    // 获取账户锁时也可能等待，真正占用批次前再检查数据库和暂存期限。
+    let ensure_live = || {
+        if expires <= LedgerTime::now() || entry.expires_at <= Instant::now() {
+            return Err(FtError::new(410, "import_batch_expired"));
+        }
+        Ok(())
+    };
+    let digest = confirm_digest(batch_id, &entry, baseline);
+    let context_digest = ft_core::json::sha256_hex(batch_id);
     let receipt_id = uuid::Uuid::new_v4().to_string();
     let now = LedgerTime::now();
-    let (inserted, drafts, ledger_seq) = match &state.db {
-        Db::Sqlite(pool) => {
-            let mut tx = pool.begin().await.map_err(storage)?;
+    let (inserted, drafts, ledger_seq, touched) = match &mut locked {
+        WorkspaceTx::Sqlite(tx) => {
             let seq: Option<i64> = sqlx::query_scalar("UPDATE workspaces SET ledger_seq = ledger_seq + 1 WHERE id = ?1 AND ledger_seq = ?2 RETURNING ledger_seq")
                 .bind(workspace).bind(baseline)
-                .fetch_optional(&mut *tx).await.map_err(storage)?;
-            let Some(seq) = seq else {
-                // 等待工作区写锁时，同键请求可能已经提交。
-                tx.rollback().await.map_err(storage)?;
-                return replay()
-                    .await?
-                    .ok_or_else(|| FtError::conflict("ledger_version_mismatch"));
-            };
+                .fetch_optional(&mut **tx).await.map_err(storage)?;
+            let seq = seq.ok_or_else(|| FtError::conflict("ledger_version_mismatch"))?;
             for id in entry.accounts.iter().copied().collect::<BTreeSet<_>>() {
                 let eligible = sqlx::query("SELECT id FROM accounts WHERE workspace_id=?1 AND id=?2 AND active=1 AND type IN ('cash','loan','lend')")
-                    .bind(workspace).bind(id).fetch_optional(&mut *tx).await.map_err(storage)?;
+                    .bind(workspace).bind(id).fetch_optional(&mut **tx).await.map_err(storage)?;
                 if eligible.is_none() {
                     return Err(FtError::conflict("plan_changed"));
                 }
             }
+            ensure_live()?;
             let claimed = sqlx::query("UPDATE cash_import_batches SET status = 'committed' WHERE id = ?1 AND workspace_id = ?2 AND staged_key = ?3 AND status = 'reviewed'")
-                .bind(batch_id).bind(workspace).bind(key).execute(&mut *tx).await.map_err(storage)?;
+                .bind(batch_id).bind(workspace).bind(key).execute(&mut **tx).await.map_err(storage)?;
             if claimed.rows_affected() != 1 {
                 return Err(FtError::conflict("plan_changed"));
             }
@@ -1167,8 +1169,8 @@ pub async fn confirm(
                 let transaction_id: i64 = sqlx::query_scalar("INSERT INTO cash_transactions (workspace_id, account_id, source_type, record_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, cash_granularity, state, row_revision, record_origin) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'CNY', ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, 'import') RETURNING id")
                     .bind(workspace).bind(account_id).bind(source_type).bind(&planned.identity)
                     .bind(&planned.occurred_at_utc).bind(&amount).bind(&row.counterparty).bind(&row.note)
-                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).fetch_one(&mut *tx).await.map_err(storage)?;
-                write_entry_sqlite(&mut tx, workspace, transaction_id, row, assigned, &entry)
+                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).fetch_one(&mut **tx).await.map_err(storage)?;
+                write_entry_sqlite(tx, workspace, transaction_id, row, assigned, &entry)
                     .await?;
                 for part in &assigned.parts {
                     used.insert(part.group);
@@ -1184,7 +1186,7 @@ pub async fn confirm(
                 let group = &entry.data.scan.groups[index];
                 if group.reusable {
                     upsert_mapping_sqlite(
-                        &mut tx,
+                        tx,
                         workspace,
                         group,
                         entry.accounts[index],
@@ -1197,32 +1199,24 @@ pub async fn confirm(
             let summary = json!({ "batch_id": batch_id, "inserted": inserted, "drafts": drafts, "entries": inserted, "ledger_seq": seq }).to_string();
             sqlx::query("INSERT INTO cash_mutation_receipts (id, workspace_id, user_id, idempotency_key, request_digest, operation_kind, context_kind, context_digest, result_summary, created_at, plan_id) VALUES (?1, ?2, ?3, ?4, ?5, 'import_confirm', 'import_batch', ?6, ?7, ?8, ?9)")
                 .bind(&receipt_id).bind(workspace).bind(user_id).bind(idempotency_key).bind(&digest).bind(&context_digest).bind(summary).bind(now.sqlite_text()).bind(batch_id)
-                .execute(&mut *tx).await.map_err(receipt_error)?;
-            tx.commit().await.map_err(storage)?;
-            crate::relation::match_transactions(state, workspace, &touched).await?;
-            (inserted, drafts, seq)
+                .execute(&mut **tx).await.map_err(receipt_error)?;
+            (inserted, drafts, seq, touched)
         }
-        Db::Postgres(pool) => {
-            let mut tx = pool.begin().await.map_err(storage)?;
+        WorkspaceTx::Postgres(tx) => {
             let seq: Option<i64> = sqlx::query_scalar("UPDATE workspaces SET ledger_seq = ledger_seq + 1 WHERE id = $1 AND ledger_seq = $2 RETURNING ledger_seq")
                 .bind(workspace).bind(baseline)
-                .fetch_optional(&mut *tx).await.map_err(storage)?;
-            let Some(seq) = seq else {
-                // 等待工作区写锁时，同键请求可能已经提交。
-                tx.rollback().await.map_err(storage)?;
-                return replay()
-                    .await?
-                    .ok_or_else(|| FtError::conflict("ledger_version_mismatch"));
-            };
+                .fetch_optional(&mut **tx).await.map_err(storage)?;
+            let seq = seq.ok_or_else(|| FtError::conflict("ledger_version_mismatch"))?;
             for id in entry.accounts.iter().copied().collect::<BTreeSet<_>>() {
                 let eligible = sqlx::query("SELECT id FROM accounts WHERE workspace_id=$1 AND id=$2 AND active=true AND type IN ('cash','loan','lend') FOR SHARE")
-                    .bind(workspace).bind(id).fetch_optional(&mut *tx).await.map_err(storage)?;
+                    .bind(workspace).bind(id).fetch_optional(&mut **tx).await.map_err(storage)?;
                 if eligible.is_none() {
                     return Err(FtError::conflict("plan_changed"));
                 }
             }
+            ensure_live()?;
             let claimed = sqlx::query("UPDATE cash_import_batches SET status = 'committed' WHERE id = $1 AND workspace_id = $2 AND staged_key = $3 AND status = 'reviewed'")
-                .bind(batch_id).bind(workspace).bind(key).execute(&mut *tx).await.map_err(storage)?;
+                .bind(batch_id).bind(workspace).bind(key).execute(&mut **tx).await.map_err(storage)?;
             if claimed.rows_affected() != 1 {
                 return Err(FtError::conflict("plan_changed"));
             }
@@ -1241,8 +1235,8 @@ pub async fn confirm(
                 let transaction_id: i64 = sqlx::query_scalar("INSERT INTO cash_transactions (workspace_id, account_id, source_type, record_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, cash_granularity, state, row_revision, record_origin) VALUES ($1, $2, $3, $4, $5::timestamptz, $6::numeric, 'CNY', $7, $8, $9::timestamptz, $10, $11, $12, $13, 1, 'import') RETURNING id::bigint")
                     .bind(workspace).bind(account_id).bind(source_type).bind(&planned.identity)
                     .bind(&planned.occurred_at_utc).bind(&amount).bind(&row.counterparty).bind(&row.note)
-                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).fetch_one(&mut *tx).await.map_err(storage)?;
-                write_entry_postgres(&mut tx, workspace, transaction_id, row, assigned, &entry)
+                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).fetch_one(&mut **tx).await.map_err(storage)?;
+                write_entry_postgres(tx, workspace, transaction_id, row, assigned, &entry)
                     .await?;
                 for part in &assigned.parts {
                     used.insert(part.group);
@@ -1258,7 +1252,7 @@ pub async fn confirm(
                 let group = &entry.data.scan.groups[index];
                 if group.reusable {
                     upsert_mapping_postgres(
-                        &mut tx,
+                        tx,
                         workspace,
                         group,
                         entry.accounts[index],
@@ -1271,12 +1265,13 @@ pub async fn confirm(
             let summary = json!({ "batch_id": batch_id, "inserted": inserted, "drafts": drafts, "entries": inserted, "ledger_seq": seq }).to_string();
             sqlx::query("INSERT INTO cash_mutation_receipts (id, workspace_id, user_id, idempotency_key, request_digest, operation_kind, context_kind, context_digest, result_summary, created_at, plan_id) VALUES ($1, $2, $3, $4, $5, 'import_confirm', 'import_batch', $6, $7::json, $8::timestamptz, $9)")
                 .bind(&receipt_id).bind(workspace).bind(user_id).bind(idempotency_key).bind(&digest).bind(&context_digest).bind(summary).bind(now.sqlite_text()).bind(batch_id)
-                .execute(&mut *tx).await.map_err(receipt_error)?;
-            tx.commit().await.map_err(storage)?;
-            crate::relation::match_transactions(state, workspace, &touched).await?;
-            (inserted, drafts, seq)
+                .execute(&mut **tx).await.map_err(receipt_error)?;
+            (inserted, drafts, seq, touched)
         }
     };
+
+    crate::relation::match_transactions(&mut locked, workspace, &touched).await?;
+    locked.commit().await?;
 
     Ok(json!({
         "receipt_id": receipt_id,
@@ -1296,16 +1291,7 @@ async fn write_entry_sqlite(
     assigned: &Allocation,
     entry: &Entry,
 ) -> FtResult<()> {
-    let entry_id = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO cash_entries (id, workspace_id, root_transaction_id, revision, category_id, note, counterparty, counterparty_account, counterparty_account_attrs, manual_fields, split_inherit, identity_transaction_id) VALUES (?1, ?2, ?3, 1, NULL, ?4, ?5, '', '{}', '{}', 1, ?3)")
-        .bind(&entry_id)
-        .bind(workspace)
-        .bind(transaction_id)
-        .bind(&row.note)
-        .bind(&row.counterparty)
-        .execute(&mut **tx)
-        .await
-        .map_err(storage)?;
+    crate::cash::standalone_sqlite(tx, workspace, transaction_id, &row.note, &row.counterparty).await?;
     for (ordinal, part) in assigned.parts.iter().enumerate() {
         let group = &entry.data.scan.groups[part.group];
         sqlx::query("INSERT INTO cash_transaction_components (workspace_id, cash_transaction_id, account_id, amount, currency, ordinal, label, source_key, metadata_json) VALUES (?1, ?2, ?3, ?4, 'CNY', ?5, ?6, ?7, '{}')")
@@ -1314,13 +1300,6 @@ async fn write_entry_sqlite(
             .bind(&group.name).bind(&group.key)
             .execute(&mut **tx).await.map_err(storage)?;
     }
-    sqlx::query("INSERT INTO cash_entry_members (workspace_id, transaction_id, entry_id, standalone_values, standalone_manual_fields) VALUES (?1, ?2, ?3, '{}', '{}')")
-        .bind(workspace)
-        .bind(transaction_id)
-        .bind(&entry_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(storage)?;
     Ok(())
 }
 
@@ -1332,16 +1311,7 @@ async fn write_entry_postgres(
     assigned: &Allocation,
     entry: &Entry,
 ) -> FtResult<()> {
-    let entry_id = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO cash_entries (id, workspace_id, root_transaction_id, revision, category_id, note, counterparty, counterparty_account, counterparty_account_attrs, manual_fields, split_inherit, identity_transaction_id) VALUES ($1, $2, $3, 1, NULL, $4, $5, '', '{}'::json, '{}'::json, true, $3)")
-        .bind(&entry_id)
-        .bind(workspace)
-        .bind(transaction_id)
-        .bind(&row.note)
-        .bind(&row.counterparty)
-        .execute(&mut **tx)
-        .await
-        .map_err(storage)?;
+    crate::cash::standalone_postgres(tx, workspace, transaction_id, &row.note, &row.counterparty).await?;
     for (ordinal, part) in assigned.parts.iter().enumerate() {
         let group = &entry.data.scan.groups[part.group];
         sqlx::query("INSERT INTO cash_transaction_components (workspace_id, cash_transaction_id, account_id, amount, currency, ordinal, label, source_key, metadata_json) VALUES ($1, $2, $3, $4, 'CNY', $5, $6, $7, '{}')")
@@ -1350,13 +1320,6 @@ async fn write_entry_postgres(
             .bind(&group.name).bind(&group.key)
             .execute(&mut **tx).await.map_err(storage)?;
     }
-    sqlx::query("INSERT INTO cash_entry_members (workspace_id, transaction_id, entry_id, standalone_values, standalone_manual_fields) VALUES ($1, $2, $3, '{}'::json, '{}'::json)")
-        .bind(workspace)
-        .bind(transaction_id)
-        .bind(&entry_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(storage)?;
     Ok(())
 }
 

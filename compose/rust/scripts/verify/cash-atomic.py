@@ -1,0 +1,179 @@
+"""仅对独立测试空库注入候选写入失败，通过真实 CLI 验证事务边界。"""
+from concurrent.futures import ThreadPoolExecutor
+import http.client
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+
+if not __debug__:
+    raise RuntimeError("测试需要启用断言")
+base, database = sys.argv[1:]
+assert urllib.parse.urlsplit(base).hostname == "127.0.0.1"
+pg = database == "pg"
+if pg:
+    url = os.environ["FT_TEST_POSTGRES_URL"]
+    assert urllib.parse.urlsplit(url).path.endswith("_test")
+else:
+    db = sqlite3.connect("file:" + database + "?mode=rw", uri=True)
+    db.execute("PRAGMA foreign_keys=ON")
+
+
+def sql(statement):
+    if pg:
+        return subprocess.run(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", url],
+                              input=statement, text=True, check=True, capture_output=True).stdout.strip()
+    if statement.startswith("SELECT"):
+        return str(db.execute(statement).fetchone()[0])
+    db.executescript(statement)
+
+
+def cli(*args, fail=None):
+    result = subprocess.run(["target/debug/ft-cli", "--server", base, *args], text=True,
+                            capture_output=True, timeout=15)
+    assert (result.returncode != 0) == bool(fail), (args[:2], result.stderr)
+    if fail:
+        assert fail in result.stderr, (args[:2], fail, result.stderr)
+        return
+    return json.loads(result.stdout)
+
+
+def counts():
+    tables = ["cash_transactions", "cash_transaction_components", "cash_entries", "cash_entry_members",
+              "transaction_relations", "cash_relation_candidates", "cash_mutation_receipts"]
+    return [int(sql(f"SELECT count(*) FROM {table}")) for table in tables] + [int(sql("SELECT ledger_seq FROM workspaces"))]
+
+
+def rollback_and_retry(command, increase):
+    before = counts()
+    if pg:
+        sql("""CREATE FUNCTION fail_candidate() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'candidate failure'; END $$;
+               CREATE TRIGGER fail_candidate BEFORE INSERT ON cash_relation_candidates
+               FOR EACH ROW EXECUTE FUNCTION fail_candidate();""")
+    else:
+        sql("""CREATE TRIGGER fail_candidate BEFORE INSERT ON cash_relation_candidates
+               BEGIN SELECT RAISE(ABORT,'candidate failure'); END;""")
+    try:
+        cli(*command, fail="storage_unavailable")
+        after = counts()
+        assert before == after, (command[:2], before, after)
+    finally:
+        sql("DROP TRIGGER fail_candidate ON cash_relation_candidates; DROP FUNCTION fail_candidate();" if pg
+            else "DROP TRIGGER fail_candidate;")
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        receipts = list(workers.map(lambda _: cli(*command), range(6)))
+    receipt = receipts[0]
+    assert len({item["receipt_id"] for item in receipts}) == 1
+    committed = counts()
+    assert [b - a for a, b in zip(before, committed)] == increase, (before, committed)
+    assert cli(*command)["receipt_id"] == receipt["receipt_id"]
+    assert counts() == committed
+
+
+if pg:
+    assert sql("SELECT current_database()").endswith("_test")
+assert sql("SELECT count(*) FROM users") == "0", "仅使用专用空库"
+with tempfile.TemporaryDirectory() as temp:
+    os.environ["FT_CLI_STATE"] = temp + "/state.json"
+    cli("auth", "register", "--email", "atomic@example.invalid", "--password", "password-123456")
+    cli("workspace", "create", "--name", "atomic")
+    cli("account", "create", "--name", "零钱")
+    account = sql("SELECT id FROM accounts")
+    common = ["cash", "record", "--account-id", account, "--currency", "CNY"]
+    cli(*common, "--amount=-500", "--occurred-at", "2023-07-01T02:00:00Z",
+        "--type", "transfer_out", "--note", "转出", "--idempotency-key", "out")
+    rollback_and_retry(common + ["--amount=500", "--occurred-at", "2023-07-02T02:00:00Z",
+                                 "--type", "transfer_in", "--idempotency-key", "in"],
+                       [1, 1, 1, 1, 1, 2, 1, 1])
+    assert sql("""SELECT count(*) FROM cash_entries e JOIN cash_entry_members m ON
+               e.workspace_id=m.workspace_id AND e.id=m.entry_id AND e.root_transaction_id=m.transaction_id
+               WHERE e.note='转出'""") == "1"
+    bill = Path(temp) / "refund.csv"
+    bill.write_text("""微信支付账单明细
+交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+2023-06-12 08:00:00,商户消费,星巴克,咖啡,支出,¥28.00,零钱,已支付,R1,M1,
+2023-06-14 09:00:00,退款,星巴克,退款,收入,28.00,零钱,已退款,R2,M2,
+""", encoding="utf-8")
+    batch = cli("import", "preview", str(bill), "--account-id", account)["batch_id"]
+    rollback_and_retry(["import", "confirm", batch, "--idempotency-key", "refund"],
+                       [2, 2, 2, 2, 1, 2, 1, 1])
+    before = counts()
+    sql("UPDATE cash_import_batches SET expires_at='2000-01-01T00:00:00', staged_key=NULL")
+    replay = cli("import", "confirm", batch, "--idempotency-key", "refund")
+    assert replay["receipt_id"] == sql("SELECT id FROM cash_mutation_receipts WHERE idempotency_key='refund'")
+    cli("import", "confirm", batch, "--idempotency-key", "expired", fail="import_batch_expired")
+    cli("import", "confirm", batch + "x", "--idempotency-key", "refund", fail="mutation_idempotency_conflict")
+    assert counts() == before
+    for table, column in [("cash_entries", "manual_fields"), ("cash_entries", "counterparty_account_attrs"),
+                          ("cash_entry_members", "standalone_manual_fields")]:
+        assert sql(f"SELECT count(*) FROM {table} WHERE cast({column} as text)='[]'") == "4"
+    ids = sql("SELECT " + ("string_agg(id::text, ',')" if pg else "group_concat(id)") + " FROM cash_transactions")
+    for transaction in map(int, ids.split(",")):
+        row = json.loads(sql(f"SELECT standalone_values FROM cash_entry_members WHERE transaction_id={transaction}"))
+        assert row == {"category_id": None, "note": sql(f"SELECT note FROM cash_transactions WHERE id={transaction}"),
+                       "counterparty": sql(f"SELECT counterparty FROM cash_transactions WHERE id={transaction}"),
+                       "counterparty_account": "", "counterparty_account_attrs": []}
+    cli(*common, "--amount=500", "--occurred-at", "2023-07-02T02:00:00Z",
+        "--type", "transfer_in", "--idempotency-key", "refund", fail="mutation_idempotency_conflict")
+    assert counts() == before
+    # 让服务端先读取请求头，收齐正文前撤销写权限。
+    token = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())["token"]
+    body = json.dumps({"account_id": int(account), "amount": "3", "occurred_at": "2023-07-02T02:00:00Z",
+                       "record_type": "income", "currency": "CNY"}).encode()
+    conn = http.client.HTTPConnection("127.0.0.1", urllib.parse.urlsplit(base).port, timeout=10)
+    conn.putrequest("POST", "/api/v1/cash-records")
+    conn.putheader("Authorization", "Bearer " + token)
+    conn.putheader("Content-Type", "application/json")
+    conn.putheader("Idempotency-Key", "changed-role")
+    conn.putheader("Content-Length", str(len(body)))
+    conn.putheader("Expect", "100-continue")
+    conn.endheaders()
+    with conn.sock.makefile("rb", buffering=0) as interim:
+        assert interim.readline().startswith(b"HTTP/1.1 100")
+        assert interim.readline() == b"\r\n"
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    conn.send(body)
+    assert conn.getresponse().status == 403
+    conn.close()
+    assert counts() == before
+    sql("UPDATE workspace_memberships SET role='editor'")
+    cli(*common, "--amount=3", "--occurred-at", "2023-07-02T02:00:00Z",
+        "--type", "income", "--idempotency-key", "changed-role")
+    assert counts()[-1] == before[-1] + 1
+    if pg:
+        bill.write_text(bill.read_text().replace("R1", "R3").replace("R2", "R4"), encoding="utf-8")
+        delayed = cli("import", "preview", str(bill), "--account-id", account)["batch_id"]
+        before = counts()
+        with subprocess.Popen(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", url],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as lock:
+            lock.stdin.write("""UPDATE cash_import_batches SET expires_at=clock_timestamp()+interval '1 second' WHERE status='reviewed';
+BEGIN;
+SELECT 'locked' FROM accounts FOR UPDATE;
+SELECT pg_sleep(2);
+COMMIT;
+""")
+            lock.stdin.close()
+            assert lock.stdout.readline().strip() == "locked"
+            cli("import", "confirm", delayed, "--idempotency-key", "waiting", fail="import_batch_expired")
+            assert lock.wait(timeout=5) == 0
+        assert counts() == before
+        with subprocess.Popen(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", url],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as lock:
+            lock.stdin.write("""BEGIN;
+UPDATE accounts SET active=false;
+SELECT 'locked';
+SELECT pg_sleep(2);
+COMMIT;
+""")
+            lock.stdin.close()
+            assert lock.stdout.readline().strip() == "locked"
+            cli(*common, "--amount=4", "--occurred-at", "2023-07-02T02:00:00Z",
+                "--type", "income", "--idempotency-key", "disabled", fail="cash_account_invalid")
+            assert lock.wait(timeout=5) == 0
+        assert counts() == before
+    print("现金手工记账、导入关联、条目、版本、回滚和重放通过", "PostgreSQL" if pg else "SQLite")

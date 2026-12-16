@@ -35,7 +35,10 @@
 - [x] 分片：`ft-contracts`（DTO/合同）→ `ft-core`（Money/时间/错误/JSON 规范）→ `ft-store`（双端 DDL + 迁移 + schema 版本）→ `ft-import`（解析与身份派生）→ `ft-server` → `ft-cli`，每片自带 `cargo test -p <crate>` 单测；跨片门禁是 `scripts/verify/run-all.sh`（11 支脚本 × SQLite/PostgreSQL 双端）。
 - [x] 每片的失败测试清单落到第 6 阶段的门禁脚本：`ws`/`cat`/`inv`/`rel`/`mb`/`fin`/`chain`/`legacy`/`deprecated`/`upload-limits`/`fault` 各覆盖一片，先写断言再补实现；`scripts/corpus` 承担跨面的语义回归。
 
+- [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
+
 ## 4. 构建
+- [x] 手工记账与导入确认在锁内复查权限、重放、保存条目和完整独立值、生成关联候选、提交版本与收据。仅覆盖两条创建路径，关联决策和收支投影读取仍需后续验证。
 
 ### 4.1 已完成的基础验证（本次立项前的实验代码，未入库）
 
@@ -102,6 +105,7 @@
 - [x] 收尾动作登记：Compose 迁移到在线优先后**删除旧写集入口代码**（路由、校验入口、DTO、语料、测试）并同步主规格；Compose 迁移本身另立变更，本变更只交付其依赖的云端链路。登记位置：本节第 5 阶段本条 + 第 7 阶段归档条目，`deprecated.py` 的 (d) 断言守住这条登记不丢失。
 
 ## 5. 审查
+- [x] 手工记账和导入确认独立 5a、5b 复审通过。解决锁外过期检查、成功后依赖暂存、PG 账户停用竞态、独立值缺字段和数组类型错误。失败分支断言具体错误码。无 CLI 参数、UI、数据库结构变化。
 
 - [x] 工作区 5a 独立工程、安全、产品与差异复审。请求体读取后缺少事务内验证、解析文件绕过角色、空选择 CLI 状态误写均已修正。5b 独立契约复审确认路径成员写入、未选工作区、跨源组合头三个阻断已解除。复审修复邀请角色缺失时误授编辑权限、同日排序精度、等锁后会话或邀请过期及 SQLite 过期夹具时间格式问题。两项独立复审均无剩余阻断。未改 UI。
 
@@ -113,6 +117,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+- [x] 2026-12-17 03:06 CST，验证基线与 HEAD 为 `8d10f6317`。独立 SQLite 及 PostgreSQL 18 atomic_test，`python3 scripts/verify/cash-atomic.py <本地服务> <SQLite 文件或 pg>`，显式 FT_TEST_POSTGRES_URL。初次故障后两库流水和收据各从 1 到 2，版本误增且没有条目。修复后，候选写入异常全部回滚，手工和导入各 6 路同键并发只有一次提交，原收据可在暂存过期后重放。双库独立值、跨操作冲突、100-continue 后撤销权限通过。PG 等待账户锁时预览过期或账户停用均拒绝且零写入。工作区矩阵鉴权和删除各 20 组通过，删除 p95 17.48 / 86.73 ms。
+- [x] Rust `cargo build --locked`、`cargo test --workspace --locked` 61 项和 SQLite `scripts/verify/run-all.sh` 通过。显式独立 PG 18 各 _test 库与 SQLite corpus、fault、cli-e2e、legacy 分别通过 131、118、89、114 条断言。两库会话到期、跨源预检、日志检查、OpenSpec 严格校验和差异检查通过。
 
 - [x] 工作区验证基线与测试时 HEAD 为 `a7edf26de`，2026-12-17 02:27 CST。compose/rust 执行 `cargo build --locked`、`cargo test --workspace --locked`（46 项）、`scripts/verify/run-all.sh` 通过。SQLite 与 PostgreSQL 18 独立 `_test` 库显式设置 FT_TEST_POSTGRES_URL，分别运行 corpus、fault、cli-e2e、legacy，131、96、89、114 条断言均通过。会话与邀请新增断言修复前失败 14 条，同一邀请 6 次并发有 3 次成功。修复后两个不同账号争用也只有一个加入。错误邀请参数修复前误发 5 次，修复后全部拒绝。session-expiry.py 两库实等 61 秒后均拒绝会话，浏览器组合头预检通过。workspace-matrix.py 两库末步外键失败后 1000 会话、50 账户、1000 流水与邀请全部保留，两次预热后 20 组删除 p95 分别 18.30、76.56 ms。登录 p95 254.87、255.98 ms，其他非注册操作均低于 10 ms（不含删除）。PostgreSQL 等锁期间会话到期时返回 401，邀请未被消费。两项生成脚本 --check、OpenSpec 严格校验及 git diff --check 通过。命令见 compose/rust/scripts/verify/README.md。
 
