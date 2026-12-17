@@ -221,6 +221,12 @@ Compose 通过 `:client-operations` 读取在线收支目录、列表和详情�
 
 追加或替换单个文件使用 `POST /api/v1/cash-import/files`，以 multipart 提交 `metadata` 和 `file`。元数据包含 `session_id`、`expected_session_revision`、`client_file_ref` 和 `extension`。密码放在正文的 `password` 字段，替换时增加 `replacing_file_ref`。移除用 `POST /api/v1/cash-import/files/remove`，传会话、当前修订和 `file_ref`。最多保留 20 份文件。追加可并发，替换和移除要使用最新修订。
 
+### 运行 Rust 账单解析服务
+
+Docker 镜像已包含 PDFium。直接运行二进制时，在 `compose/rust` 执行 `scripts/install-pdfium.sh target/debug`，发布构建改用 `target/release`。分发时将动态库与 `pdfium-notices` 一起放在 `ft-server` 旁。脚本校验固定版本的 SHA-256，支持 Linux 和 macOS 的 ARM64、x86-64。也可通过 `FT_PDFIUM_LIBRARY_PATH` 指定可信动态库的绝对路径。启动前和访问 `/readyz` 时都会检查能否加载该库。
+
+PDF、XLS、XLSX 在独立进程解析，`FT_PARSE_TIMEOUT_MS` 默认 60000，范围为 1 至 60000 毫秒。超时返回 `worker_timeout`。在线文件的密码随正文传递。CLI 自动从工行文件名提取“密码”后的数字，上传时用 `X-FT-PDF-Password` 传递，不转发原文件名或跟随上传重定向。反向代理应隐藏该请求头，禁止记录上传正文。
+
 服务端与命令行位于 `compose/rust/`。Rust CLI 使用本机状态文件保存令牌和工作区信息。Kotlin 侧保留 Compose 客户端和尚在迁移的业务计算。
 
 ---
@@ -240,6 +246,7 @@ If you face any issues, please report them on [YouTrack](https://youtrack.jetbra
 
 ```bash
 cd compose/rust && cargo build --release -p ft-server -p ft-cli
+scripts/install-pdfium.sh target/release
 FT_IMPORT_STAGING_BACKEND=memory FT_IMPORT_STAGING_ALLOW_MEMORY=1 \
 FT_DATABASE_URL="sqlite:///tmp/ft-perf/db.sqlite" FT_BIND=127.0.0.1:18193 \
   ./target/release/ft-server &

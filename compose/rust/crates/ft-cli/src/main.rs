@@ -286,6 +286,13 @@ async fn run() -> Result<(), String> {
     }
     let client = reqwest::Client::builder()
         .default_headers(headers)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().iter().any(|url| url.path().ends_with("/files")) {
+                attempt.stop()
+            } else {
+                reqwest::redirect::Policy::default().redirect(attempt)
+            }
+        }))
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|error| error.to_string())?;
@@ -548,18 +555,52 @@ async fn run() -> Result<(), String> {
     Ok(())
 }
 
+/// 文件名里写明的密码（工行导出常把密码放进文件名：`…密码013958.pdf`）。
+fn password_from_filename(filename: &str) -> Option<String> {
+    let index = filename.find("密码")?;
+    let rest = &filename[index + "密码".len()..];
+    let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        Some(digits)
+    }
+}
+
+#[cfg(test)]
+mod password_tests {
+    use super::*;
+    #[test]
+    fn password_comes_from_filename() {
+        assert_eq!(password_from_filename("工商银行历史明细（申请单号：1）密码013958.pdf").as_deref(), Some("013958"));
+        assert_eq!(password_from_filename("202606130112316491068950-20260613_001密码349448.pdf").as_deref(), Some("349448"));
+        assert_eq!(password_from_filename("微信支付账单流水文件.xlsx"), None);
+    }
+}
+
 async fn upload_files(client: &reqwest::Client, base: &str, token: &str, paths: Vec<PathBuf>) -> Result<(String, Value), String> {
     let batch = send(client.post(format!("{base}/api/v1/cash-import/batches")), Some(token)).await?;
     let mut id = batch["batch_id"].as_str().ok_or("服务端未返回 batch_id")?.to_owned();
     let mut uploaded = Value::Null;
     for (index, path) in paths.iter().enumerate() {
         let filename = path.file_name().and_then(|name| name.to_str()).ok_or("无效文件路径")?;
-        let bytes = std::fs::read(path).map_err(|error| format!("读取 {} 失败: {error}", path.display()))?;
-        uploaded = send(
-            client.post(format!("{base}/api/v1/cash-import/batches/{id}/files"))
-                .query(&[("filename", filename), ("append", if index > 0 {"true"} else {"false"})])
-                .header("content-type", "application/octet-stream").body(bytes), Some(token)
-        ).await?;
+        let bytes = std::fs::read(path).map_err(|_| "读取账单文件失败")?;
+        let extension = path.extension().and_then(|v| v.to_str()).unwrap_or_default().to_ascii_lowercase();
+        let upload_name = match extension.as_str() {
+            "csv" | "pdf" | "xls" | "xlsx" => format!("upload.{extension}"),
+            _ => "upload.unknown".to_owned(),
+        };
+        let mut request = client.post(format!("{base}/api/v1/cash-import/batches/{id}/files"))
+            .query(&[("filename", upload_name.as_str()), ("append", if index > 0 {"true"} else {"false"})])
+            .header("content-type", "application/octet-stream");
+        if extension == "pdf" {
+            if let Some(password) = password_from_filename(filename) {
+                let mut value = reqwest::header::HeaderValue::from_str(&password).map_err(|_| "账单密码无效")?;
+                value.set_sensitive(true);
+                request = request.header("x-ft-pdf-password", value);
+            }
+        }
+        uploaded = send(request.body(bytes), Some(token)).await?;
         id = uploaded["batch_id"].as_str().ok_or("文件上传后未返回批次 ID")?.to_owned();
     }
     Ok((id, uploaded))

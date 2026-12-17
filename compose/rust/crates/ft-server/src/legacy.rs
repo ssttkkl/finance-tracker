@@ -744,12 +744,8 @@ pub async fn current_workspace(state: &AppState, workspace: &str) -> FtResult<Va
 
 // ---- 批次 3：解析、导入与同步 ----
 
-/// 旧 XLS/XLSX 解析入口：与批次上传共用同一套表头定位与列对位，返回规范化行。
-pub async fn parse_workbook(bytes: &[u8], kind: u8) -> FtResult<Value> {
-    if kind == 0 {
-        ft_import::xlsx_source::guard_archive(bytes)?;
-    }
-    let document = ft_import::xlsx_source::parse(kind, bytes)?;
+/// 独立解析入口只返回规范化行，来源原文与本方卡号留在服务端。
+pub fn parsed_statement(document: ft_import::ParsedDocument) -> FtResult<Value> {
     let source_type = document
         .source_type
         .map(|value| value.as_str().to_string())

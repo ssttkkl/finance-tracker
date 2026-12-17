@@ -66,7 +66,10 @@ pub fn parse(text: &str) -> FtResult<ParsedDocument> {
         .ok_or_else(|| FtError::bad_request("import_parse_failed"))?;
 
     let mut table = crate::tabular::SourceTable::new(&header, source_type)?;
-    let mut document = ParsedDocument { source_type: Some(source_type), owner: crate::funding::header_owner(source_type, &lines[..offset]), ..Default::default() };
+    let prefix = &text[..text.len() - body.len()];
+    let records = csv::ReaderBuilder::new().flexible(true).has_headers(false)
+        .from_reader(prefix.as_bytes()).byte_records().count();
+    let mut document = ParsedDocument { position: Some(crate::SourcePosition::CsvRecord(records)), source_type: Some(source_type), owner: crate::funding::header_owner(source_type, &lines[..offset]), ..Default::default() };
     for (index, record) in reader.records().enumerate() {
         let record = record.map_err(|_| FtError::bad_request("import_parse_failed"))?;
         let cells: Vec<String> = record.iter().map(str::to_string).collect();
@@ -105,6 +108,14 @@ mod tests {
         assert_eq!(document.rows[0].category, "餐饮美食");
         assert_eq!(document.rows[1].amount, "100");
         assert_eq!(document.rows[1].note, "转账");
+    }
+
+    #[test]
+    fn location_counts_records_before_header_without_changing_cli_lines() {
+        let bill = format!("\"first\nsecond\"\n{WECHAT}");
+        let doc = parse(&bill).unwrap();
+        assert!(matches!(doc.position, Some(crate::SourcePosition::CsvRecord(2))));
+        assert_eq!(doc.rows[0].line, 2);
     }
 
     #[test]

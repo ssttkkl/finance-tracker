@@ -435,7 +435,7 @@ def batch_three():
     status, payload, _ = call("POST", "/api/v1/cash-import/xls/parse?kind=docx", wechat_xlsx())
     check("xls 类型拒绝", (status, error_code(payload)), (400, "import_file_type_unsupported"))
     status, payload, _ = call("POST", "/api/v1/cash-import/pdf/parse", b"%PDF-1.4 stub")
-    check("pdf 明确不支持", (status, error_code(payload)), (422, "import_pdf_parser_unavailable"))
+    check("损坏的 PDF", (status, error_code(payload)), (422, "import_pdf_unreadable"))
 
     # 投资导入与组合
     status, session, _ = call("GET", "/api/v1/auth/session")

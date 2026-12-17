@@ -167,7 +167,7 @@ struct FtError { status: StatusCode, code: &'static str, details: Option<Value> 
 | 认证 | `FT_SESSION_TTL_SECONDS`、`FT_ARGON2_*` | 区间校验；argon2 参数越界拒绝 |
 | 暂存 | `FT_IMPORT_STAGING_BACKEND`、`FT_IMPORT_STAGING_ALLOW_MEMORY`、`FT_IMPORT_STAGING_TTL_SECONDS`、`FT_IMPORT_STAGING_SWEEP_SECONDS`、`FT_IMPORT_STAGING_SWEEP_PAGE_SIZE`、`FT_R2_*` | 完全沿用 D11 的语义与错误码 |
 | 准入 | `FT_IMPORT_CONCURRENCY`、`FT_IMPORT_QUEUE_LIMIT`、`FT_UPLOAD_MAX_BYTES` | 正整数；与解析上限一致 |
-| 解析 | `FT_PARSE_TIMEOUT_MS`、`FT_PARSE_MAX_ROWS`、`FT_PDFIUM_LIBRARY_PATH` | 上限必须小于或等于收敛值；pdfium 路径不存在即拒绝启动 |
+| 解析 | `FT_PARSE_TIMEOUT_MS`、`FT_IMPORT_MAX_ROWS`、`FT_PDFIUM_LIBRARY_PATH` | 上限必须小于或等于收敛值；pdfium 路径不存在即拒绝启动 |
 | 观测 | `FT_LOG_FORMAT`、`FT_SENTRY_DSN`（可选） | — |
 
 启动自检（`/readyz` 的同一套）：数据库连通 + schema 版本匹配 + 暂存后端可用 + pdfium 可加载。schema 版本不匹配（含历史 Kotlin 库）→ 拒绝启动并要求空库初始化（D7）。
@@ -186,8 +186,8 @@ struct FtError { status: StatusCode, code: &'static str, details: Option<Value> 
 ft-server worker --kind pdf|xls    ← 主进程 spawn，stdin/stdout 长度前缀 JSON
 ```
 
-- 请求：`{kind, limits, password?}` + 原始字节；响应：`{rows[], pages[], warnings[]}` 或 `{code, message}`。
-- 隔离：子进程设置 `RLIMIT_AS`（上限由 `FT_PARSE_MAX_BYTES` 派生）、CPU 超时、stdout 上限；超时直接 kill 并返回 `worker_timeout`。
+- 输入和输出帧以四字节大端长度开头。请求 JSON 传 kind、size、max_rows 及可选 password，紧接 size 字节原文。响应 JSON 传解析文档及每行来源字段、卡号和位置，失败时只返回白名单错误码。输入元数据最多 16 KiB，输出最多 64 MiB。
+- 隔离：子进程设置 `RLIMIT_AS`（Linux 1 GiB，macOS 在初始映射外最多增加 1 GiB）、CPU 超时、stdout 上限；超时直接 kill 并返回 `worker_timeout`。
 - 为什么不用线程：PDF/XLS 解析库有崩溃史，进程崩溃不能带走主进程；同时便于把 pdfium 动态库限制在 worker 里加载。
 - 不用外部二进制（如 `pdftotext`）：部署少一层依赖，且要支持带密码 PDF。
 

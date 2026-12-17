@@ -155,6 +155,7 @@ mod tests {
     #[test]
     fn wechat_neutral_types_get_direction_and_type() {
         let mut document = crate::ParsedDocument {
+            position: None,
             source_type: Some(SourceType::Wechat),
             rows: vec![
                 row("零钱提现", "", "1000"),

@@ -132,6 +132,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/finance-web-e2e"
+          compose/rust/scripts/install-pdfium.sh compose/rust/target/debug
           cargo build --locked --manifest-path compose/rust/Cargo.toml -p ft-server 2>&1 | tee "$RUNNER_TEMP/finance-web-e2e/backend-build.log"
           node compose/qa/web/scripts/start-compose-demo.mjs --build-only 2>&1 | tee "$RUNNER_TEMP/finance-web-e2e/web-build.log"
 
@@ -241,7 +242,9 @@ jobs:
 
       - name: Build the server and CLI
         working-directory: compose/rust
-        run: cargo build --locked -p ft-server -p ft-cli
+        run: |
+          scripts/install-pdfium.sh target/debug
+          cargo build --locked -p ft-server -p ft-cli
 
       - name: Verify the route inventory matches the source
         working-directory: compose/rust

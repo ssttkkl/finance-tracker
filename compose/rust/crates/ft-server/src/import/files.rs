@@ -31,34 +31,6 @@ impl File {
     }
 }
 
-fn parse(
-    filename: &str,
-    password: Option<&str>,
-    bytes: &[u8],
-) -> FtResult<ft_import::ParsedDocument> {
-    let lower = filename.to_lowercase();
-    let document = if lower.ends_with(".csv") {
-        // 真实导出常见 GB18030；按字节入口解码后再解析，回退编码会带 warning。
-        ft_import::csv_source::parse_bytes(bytes)?
-    } else if lower.ends_with(".pdf") {
-        // 工行信用卡/借记 PDF：加密账单需要打开密码（查询参数或文件名里的「密码NNN」）。
-        ft_import::pdf_source::parse_pdf(bytes, password)?
-    } else if lower.ends_with(".xlsx") {
-        // xlsx 是 zip 容器：先按中央目录声明的体积判炸弹，再解压。
-        ft_import::xlsx_source::guard_archive(bytes)?;
-        ft_import::xlsx_source::parse(0, bytes)?
-    } else if lower.ends_with(".xls") {
-        ft_import::xlsx_source::parse(1, bytes)?
-    } else {
-        return Err(FtError::bad_request("import_file_type_unsupported"));
-    };
-
-    if document.source_type.is_none() {
-        return Err(FtError::bad_request("import_source_unknown"));
-    }
-    Ok(document)
-}
-
 fn invalid() -> FtError {
     FtError::bad_request("import_files_invalid")
 }
@@ -88,6 +60,8 @@ enum Change {
 }
 
 async fn decode(
+    input: &crate::worker::Input,
+    max_rows: usize,
     name: String,
     password: Option<String>,
     bytes: Bytes,
@@ -104,8 +78,23 @@ async fn decode(
     {
         return Err(invalid());
     }
+    use crate::worker::Kind;
+    let parsed = match name.rsplit_once('.').map(|(_,ext)|ext.to_ascii_lowercase()).as_deref() {
+        Some("pdf") => Some(input.parse(Kind::Pdf, &bytes, password, max_rows).await?),
+        Some("xlsx") => Some(input.parse(Kind::Xlsx, &bytes, None, max_rows).await?),
+        Some("xls") => Some(input.parse(Kind::Xls, &bytes, None, max_rows).await?),
+        Some("csv") => None,
+        _ => return Err(FtError::bad_request("import_file_type_unsupported")),
+    };
     tokio::task::spawn_blocking(move || {
-        let document = parse(&name, password.as_deref(), &bytes)?;
+        let document = match parsed {
+            Some(doc) => doc,
+            None => ft_import::csv_source::parse_bytes(&bytes)?,
+        };
+        if document.source_type.is_none() {
+            return Err(FtError::bad_request("import_source_unknown"));
+        }
+        ft_import::funding::bank_owner(&document)?;
         super::staging::check_document(&document)?;
         Ok(Arc::new(File {
             reference,
@@ -128,10 +117,11 @@ pub async fn upload(
     reference: Option<String>,
 ) -> FtResult<Value> {
     let original = super::batch_for_write(state, &access.workspace, &access.user_id, batch).await?;
-    let bytes = axum::body::to_bytes(body, state.config.max_upload_bytes as usize)
-        .await
-        .map_err(|_| too_large())?;
+    let input = crate::worker::Input::reserve()?;
+    let bytes = input.read(body, state.config.max_upload_bytes as usize).await?;
     let file = decode(
+        &input,
+        state.config.max_rows,
         name,
         password,
         bytes,
@@ -170,9 +160,8 @@ pub(crate) async fn upload_import_file(
     scope(request.headers())?;
     let (parts, body) = request.into_parts();
     let limit = state.config.max_upload_bytes as usize;
-    let bytes = axum::body::to_bytes(body, limit.saturating_add(32768))
-        .await
-        .map_err(|_| too_large())?;
+    let input = crate::worker::Input::reserve()?;
+    let bytes = input.read(body, limit.saturating_add(32768)).await?;
     let mut form = Multipart::from_request(Request::from_parts(parts, Body::from(bytes)), &state)
         .await
         .map_err(|_| invalid())?;
@@ -227,6 +216,8 @@ pub(crate) async fn upload_import_file(
         tx.commit().await?;
     }
     let file = decode(
+        &input,
+        state.config.max_rows,
         format!("upload.{}", meta.extension),
         meta.password,
         content,

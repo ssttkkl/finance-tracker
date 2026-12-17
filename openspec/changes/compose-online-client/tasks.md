@@ -47,6 +47,8 @@
 
 ## 4. 构建
 
+- [x] 按 D17 用 ft-server worker 隔离 PDF、XLS 和 XLSX，保留来源位置、原始行与本方卡号。PDFium 随镜像分发，启动和就绪探测检查可加载性。未扩展 CLI 命令及业务输出。
+
 - [x] 分类创建、编辑和排序按工作区检查目录版本，写入与读取返回一致的名称路径。三端共享仓库保留写权限校验，成功后页面重读目录，不下载账本快照。沿用原有编辑窗口和反馈组件，刷新失败保留目录，提供刷新动作。CLI、DDL 不变。删除操作另行迁移。
 
 - [x] 在线预览单笔详情，Rust 返回当前预计保存项的原始行、分摊和整笔引用。三端按列表项读取，只读，正式入口未切换。
@@ -82,6 +84,8 @@
 
 ## 5. 审查
 
+- [x] D17 独立 5a 和 5b 复审通过。已修复无并发上限和旧查询串进入 HTTP 调试日志的问题。上传和独立解析在读取前共用 4 个名额，就绪探测独享 1 个，过载 503，读取限时 60 秒。日志只含请求方法和模板路径。未切换页面，无 UI 改动。
+
 - [x] 分类在线维护独立 5a、5b 复审通过。修复相邻排序缺失、新建默认顺序、目录冲突后重试死循环和已保存但刷新失败时的重复提交与焦点风险。三端共享同一目录状态，读取失败时保留列表或编辑草稿，只允许刷新。复用 StateMessage、InlineError、现有刷新和网络错误文案。
 
 - [x] 在线预览单笔详情，独立 5a、5b 发现同计划另一文件可能被误认，新增反例先失败，保留列表文件引用后整项校验，复审通过。
@@ -114,6 +118,8 @@
 - [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
 
 ## 6. 测试与 QA
+
+- [x] D17（2026-12-17 11:29 CST，HEAD 和基线 125e70cd5）。独立暂存副本 cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 18 corpus / fault / cli-e2e / legacy（131 / 118 / 89 / 116）、双库 cash-page.py、session-expiry.py、三份生成器检查通过。parse-worker.py 先复现子进程不可用和查询泄露，修复后测试 AES-128、RC4、口令重试、原文和卡号、损坏帧、超行数、缺库启动拒绝和就绪恢复、慢请求满载与 CLI prepare 脱敏。1 ms 时限实测 worker_timeout。macOS ARM64 和 docker build -f Dockerfile 的 Linux ARM64 镜像通过 PDFium 加载及两种加密样本解析。工作树额外在两库通过 FT_TEST_PDF=1 cash-page.py 和真实 Ktor ActualUploadTest 单文件重试。未验证 x86-64 运行环境或完整真实银行 PDF 语料。
 
 - [x] 分类在线维护（2026-12-17 11:09 CST，HEAD 和基线 62f00696b）。真实 Ktor 双库测试先复现缺少 path，修复后创建、保留 ID 改名、过期拒绝、移到一级及排序通过。暂存副本 cargo build --locked、cargo test --workspace --locked、SQLite run-all.sh、PostgreSQL 18 corpus / fault / cli-e2e / legacy（131 / 118 / 89 / 116）、双库 session-expiry.py 与 cash-page.py 通过。独立服务以 RUST_LOG=sqlx::query=debug、FT_CATEGORY_PERF_LOG、FT_CATEGORY_SERVER_PID 测千节点五层 20 次，两库均 4 次 SELECT，SQLite 与 PostgreSQL P95 为 91.02 / 97.55 ms，RSS 增量 6320 / 6640 KiB。共享 Wasm、业务 JVM 及合同和客户端操作 iOS 编译和模拟器单测通过。Android 宿主相关套件 884 通过，3 个条件测试跳过。共享 UI iOS 编译仍缺 Xcode 平台。Chromium 1440×950 在 http://127.0.0.1:29743 运行 compose-core-ui-workflows.e2e.ts 分类排序用例，改名后模拟目录请求失败，保留原列表，点刷新看到新路径，继续调整顺序成功，未请求账本快照。Hallmark audit 和文字自查通过，复用现有反馈与焦点，截图 category-refresh / category-reloaded / category-new-order。浏览器观察到既有 WebGL 与 Kotlin Wasm 内存访问弃用提示。两项 OpenSpec strict 和 diff 检查通过。
 
@@ -158,6 +164,8 @@
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] D17 沿用已确认的隔离与随包分发决定，仅适用于本项目账单处理，无需新通用规范。更新安装、CI、镜像、功能地图和测试说明。直接部署时分发 ft-server、libpdfium 和许可文件，CLI 与服务应同步升级。回退使用同版本整包，观察 worker_busy、worker_timeout 和 pdfium_unavailable。未执行外部部署。
 
 - [x] 分类改名沿用主规格，用户决定只约束分类 ID、流水归属和路径，无需新通用规则。已同步两个功能地图及设计，CLI、词表和服务配置未变。旧 HTTP 调用方须提交目录版本。回退须成对恢复服务与共享客户端，保留父分类改名能力。删除影响与确认仍需另行验证。
 - [x] 已更新总览、共享及收支地图与 Compose README。沿用网络异常与账单原文术语，无新通用规则。可成组回退详情装配和面板，未部署。

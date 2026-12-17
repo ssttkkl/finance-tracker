@@ -23,6 +23,7 @@ mod route_inventory;
 mod write_set;
 mod state;
 mod workspace_access;
+mod worker;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -253,14 +254,15 @@ async fn upload_file(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(batch_id): Path<String>,
+    headers: HeaderMap,
     Query(query): Query<std::collections::HashMap<String, String>>,
     body: axum::body::Body,
 ) -> ApiResult<Value> {
     let filename = query.get("filename").cloned().unwrap_or_else(|| "upload.csv".to_string());
-    let password = query
-        .get("password")
-        .cloned()
-        .or_else(|| ft_import::pdf_source::password_from_filename(&filename));
+    if query.contains_key("password") {
+        return Err(FtError::bad_request("import_files_invalid").into());
+    }
+    let password = pdf_password(&headers)?;
     let append = match query.get("append").map(String::as_str) {
         None | Some("false") => false,
         Some("true") => true,
@@ -675,6 +677,7 @@ async fn healthz() -> Json<Value> {
 
 async fn readyz(State(state): State<AppState>) -> ApiResult<Value> {
     state.db.ping().await?;
+    worker::probe().await?;
     Ok(Json(json!({ "status": "ready", "schema_version": ft_store::migrate::SCHEMA_VERSION })))
 }
 
@@ -1149,31 +1152,35 @@ async fn legacy_parse_xls(
     State(state): State<AppState>,
     _access: WorkspaceAccess,
     Query(query): Query<HashMap<String, String>>,
-    body: axum::body::Bytes,
+    body: axum::body::Body,
 ) -> ApiResult<Value> {
-    if body.len() as u64 > state.config.max_upload_bytes {
-        return Err(ApiError(FtError::new(413, "import_file_too_large")));
-    }
     let kind = match query.get("kind").map(String::as_str) {
-        Some("xlsx") | None => 0u8,
-        Some("xls") => 1u8,
-        _ => return Err(ApiError(FtError::bad_request("import_file_type_unsupported"))),
+        Some("xlsx") | None => worker::Kind::Xlsx,
+        Some("xls") => worker::Kind::Xls,
+        _ => return Err(FtError::bad_request("import_file_type_unsupported").into()),
     };
-    Ok(Json(legacy::parse_workbook(&body, kind).await?))
+    parse_statement(&state, kind, None, body).await
 }
 
 async fn legacy_pdf_parse(
+    State(state): State<AppState>,
     _access: WorkspaceAccess,
-    body: axum::body::Bytes,
+    headers: HeaderMap,
+    body: axum::body::Body,
 ) -> ApiResult<Value> {
-    if body.len() >= 5 && &body[..5] == b"%PDF-" {
-        // PDF 文本抽取尚未移植（design.md §7 的 pdfium 对齐门禁未落地），明确报不支持而不是假装解析。
-        return Err(ApiError(FtError::new(422, "import_pdf_parser_unavailable").with_details(json!({
-            "bytes": body.len(),
-            "hint": "先导出 CSV/XLSX，或等 pdfium 抽取器落地"
-        }))));
-    }
-    Err(ApiError(FtError::bad_request("import_parse_failed")))
+    parse_statement(&state, worker::Kind::Pdf, pdf_password(&headers)?, body).await
+}
+
+fn pdf_password(headers: &HeaderMap) -> FtResult<Option<String>> {
+    headers.get("x-ft-pdf-password").map(|v| v.to_str().map(str::to_owned)
+        .map_err(|_|FtError::bad_request("import_files_invalid"))).transpose()
+}
+
+async fn parse_statement(state: &AppState, kind: worker::Kind, password: Option<String>, body: axum::body::Body) -> ApiResult<Value> {
+    let input = worker::Input::reserve()?;
+    let bytes = input.read(body, state.config.max_upload_bytes as usize).await?;
+    let doc = input.parse(kind, &bytes, password, state.config.max_rows).await?;
+    Ok(Json(legacy::parsed_statement(doc)?))
 }
 
 async fn legacy_currency_requirements(
@@ -1367,12 +1374,17 @@ fn router(state: AppState) -> Router {
         // `import_file_too_large`（否则客户端只能拿到一个没有 error code 的空 413）。
         .layer(DefaultBodyLimit::disable())
         .layer(cors(&state.config.web_origins))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
+            let path = request.extensions().get::<axum::extract::MatchedPath>()
+                .map_or("unknown", |p| p.as_str());
+            tracing::debug_span!(target: "tower_http", "request", method = %request.method(), path)
+        }))
         .with_state(state)
 }
 
 async fn run() -> FtResult<()> {
     let config = Config::from_env()?;
+    worker::probe().await?;
     let db = Db::connect(&config.database_url).await?;
     ft_store::migrate::migrate(&db).await?;
     let state = AppState { db, config: Arc::new(config.clone()), staging: import::Staging::default() };
@@ -1386,8 +1398,16 @@ async fn run() -> FtResult<()> {
     Ok(())
 }
 
+fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("worker")) {
+        if worker::child().is_err() { std::process::exit(1); }
+        return;
+    }
+    start_server()
+}
+
 #[tokio::main]
-async fn main() {
+async fn start_server() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();

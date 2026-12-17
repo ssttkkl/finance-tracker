@@ -67,8 +67,15 @@ pub struct ParsedRow {
     pub balance: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum SourcePosition {
+    CsvRecord(usize),
+    WorksheetRow(usize),
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ParsedDocument {
+    pub position: Option<SourcePosition>,
     pub owner: Option<String>,
     pub source_type: Option<SourceType>,
     pub rows: Vec<ParsedRow>,
@@ -247,6 +254,7 @@ mod counterparty_tests {
     #[test]
     fn ccb_account_and_name_split_to_name_only() {
         let mut document = ParsedDocument {
+            position: None,
             source_type: Some(SourceType::CcbDebit),
             rows: vec![row("6222021001099998888/张三"), row("7399/***知非"), row("仅账号 6222")],
             warnings: Vec::new(),

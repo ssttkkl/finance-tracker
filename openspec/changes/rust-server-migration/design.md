@@ -121,8 +121,8 @@ Compose ── 端侧解析/映射/匹配/计划/写集（现有 Kotlin 实现�
 | 组合聚合的求和精度 | **已修**：SQL 只取 `月份 × 币种 × 记录类型 × 金额`，求和在 Rust 侧用 `Money`（`Decimal`）相加，两端都不做浮点求和；`fin.sh` 的 `portfolio precision` 断言钉住 `-0.1 + -0.2 = -0.3`（双端一致） |
 | 助手入口 | 没有移植推理客户端：未配置 `FT_ASSISTANT_BASE_URL` 时两个入口都返回 503 `assistant_unavailable`（与 Kotlin 未配置时一致），配置后 GET 返回上下文策略、POST 仍显式返回不可用。`assistant.rs` 的 `skill_capability` 固定 `ledger-assistant-v3` |
 | 弃用写集入口的幂等上下文 | 收据 `context_kind` 取 `write_set`（DDL 的 CHECK 同步加了该取值，`SCHEMA_VERSION` 升到 3） |
-| 账单编码与时间口径 | 解析入口先按 UTF-8 解码，失败回退 GB18030 并在文档 `warnings` 里带 `encoding_fallback:gb18030`（不静默）；墙钟文本规范化为 `YYYY-MM-DD HH:MM:SS`（无秒补 `:00`、纯日期补零点、`YYYYMMDD` 展开）；入库统一转 UTC（Asia/Shanghai → UTC），PostgreSQL 连接显式 `SET TIME ZONE 'UTC'`，两端绝对时刻一致；读接口返回带 `Z` 的 UTC 线格式，本地时区渲染交给客户端（CLI 输出保持 UTC 以便对账）。上传 `.pdf` 走 `ft_import::pdf_source`（工行信用卡/借记，支持 RC4 与 AES-128 打开密码；密码取 `?password=` 或文件名里的「密码NNN」），`POST /cash-import/pdf/parse` 复用同一解析器 |
-| PDF 解析入口 | `POST /api/v1/cash-import/pdf/parse` 与上传 `.pdf` 共用 `ft_import::pdf_source`：未加密账单走纯 Rust（`lopdf` 解密 + `pdf-extract` 抽文本，`catch_unwind` 兜住上游 panic），加密账单（工行把对象放在加密对象流里，`lopdf` 只能看到 1 个对象、0 页）回落到外部抽取器 `mutool draw -F txt`（`FT_PDF_EXTRACTOR` 可覆盖，缺失时报 `import_pdf_password_extractor_unavailable`）；错误码 `import_pdf_password_required` / `import_pdf_password_invalid` / `import_pdf_unreadable` / `import_pdf_source_unsupported` / `import_pdf_header_invalid` / `import_pdf_rows_empty`；XLSX/XLS/CSV 走同一套 `tabular` 表头定位 |
+| 账单编码与时间口径 | 解析入口先按 UTF-8 解码，失败回退 GB18030 并在文档 `warnings` 里带 `encoding_fallback:gb18030`（不静默）；墙钟文本规范化为 `YYYY-MM-DD HH:MM:SS`（无秒补 `:00`、纯日期补零点、`YYYYMMDD` 展开）；入库统一转 UTC（Asia/Shanghai → UTC），PostgreSQL 连接显式 `SET TIME ZONE 'UTC'`，两端绝对时刻一致；读接口返回带 `Z` 的 UTC 线格式，本地时区渲染交给客户端（CLI 输出保持 UTC 以便对账）。 |
+| PDF 解析入口 | 按 D17，上传及独立解析共用 ft-server worker。PDF 只由子进程通过 pdfium-render 0.9.7 加载同目录 libpdfium 或 FT_PDFIUM_LIBRARY_PATH 指定的动态库。工作簿解压与解析也在隔离进程执行。服务启动和就绪检查验证动态库可加载。CLI 仍允许工行文件名携带数字密码，本地只保留扩展名发送到查询串，密码通过敏感请求头 X-FT-PDF-Password 传递，禁止上传重定向。在线文件仍用 multipart 传递密码。HTTP 追踪只记方法及路由模板。上传和独立解析在读取文件前共用四个解析名额，正文读取限时 60 秒，超负荷立即以 503 worker_busy 拒绝，不修改暂存。就绪探测独享一个名额。这里限制文件读取和子进程开销，既有计划重算的排队与进度另按现金导入会话规格处理。|
 
 初始为空；每次新增偏离在同一变更内补一行，评审时对照。
 

@@ -53,15 +53,18 @@ fn cell_text(cell: &Data) -> String {
     }
 }
 
-fn grid(path_kind: u8, bytes: &[u8]) -> FtResult<Vec<Vec<Vec<String>>>> {
+type Sheet = (usize, Vec<Vec<String>>);
+
+fn grid(path_kind: u8, bytes: &[u8]) -> FtResult<Vec<Sheet>> {
     let cursor = Cursor::new(bytes);
-    let mut sheets: Vec<Vec<Vec<String>>> = Vec::new();
+    let mut sheets: Vec<Sheet> = Vec::new();
     if path_kind == 0 {
         let mut workbook = calamine::open_workbook_from_rs::<calamine::Xlsx<_>, _>(cursor)
             .map_err(|_| FtError::bad_request("import_parse_failed"))?;
         for name in workbook.sheet_names().to_vec() {
             if let Some(range) = workbook.worksheet_range(&name).ok() {
-                sheets.push(range.rows().map(|row| row.iter().map(cell_text).collect()).collect());
+                let start = range.start().map_or(0, |(row, _)| row as usize);
+                sheets.push((start, range.rows().map(|row| row.iter().map(cell_text).collect()).collect()));
             }
         }
     } else {
@@ -69,7 +72,8 @@ fn grid(path_kind: u8, bytes: &[u8]) -> FtResult<Vec<Vec<Vec<String>>>> {
             .map_err(|_| FtError::bad_request("import_parse_failed"))?;
         for name in workbook.sheet_names().to_vec() {
             if let Some(range) = workbook.worksheet_range(&name).ok() {
-                sheets.push(range.rows().map(|row| row.iter().map(cell_text).collect()).collect());
+                let start = range.start().map_or(0, |(row, _)| row as usize);
+                sheets.push((start, range.rows().map(|row| row.iter().map(cell_text).collect()).collect()));
             }
         }
     }
@@ -79,13 +83,13 @@ fn grid(path_kind: u8, bytes: &[u8]) -> FtResult<Vec<Vec<Vec<String>>>> {
 /// `kind`: 0 = xlsx，1 = xls。取第一个能定位表头的工作表。
 pub fn parse(kind: u8, bytes: &[u8]) -> FtResult<ParsedDocument> {
     let sheets = grid(kind, bytes)?;
-    for sheet in sheets {
+    for (start, sheet) in sheets {
         let Some(offset) = crate::tabular::header_offset(&sheet) else { continue };
         let header: Vec<_> = sheet[offset].iter().map(|name| name.trim().to_owned()).collect();
         let Some(source_type) = csv_source::detect(&header) else { continue };
         let Some(columns) = Columns::locate(&header) else { continue };
         let mut table = crate::tabular::SourceTable::new(&header, source_type)?;
-        let mut document = ParsedDocument { source_type: Some(source_type), owner: crate::funding::header_owner(source_type, &sheet[..offset]), ..Default::default() };
+        let mut document = ParsedDocument { position: Some(crate::SourcePosition::WorksheetRow(start)), source_type: Some(source_type), owner: crate::funding::header_owner(source_type, &sheet[..offset]), ..Default::default() };
         for (index, row) in sheet.iter().enumerate().skip(offset + 1) {
             match columns.row(index + 1, row) {
                 Ok(parsed) => document.rows.push(table.capture(parsed, row)?),
@@ -113,18 +117,22 @@ mod guard_tests {
     use std::io::Write as _;
 
     fn workbook() -> Vec<u8> {
+        workbook_at(0)
+    }
+
+    fn workbook_at(start:u32) -> Vec<u8> {
         let mut book = rust_xlsxwriter::Workbook::new();
         let sheet = book.add_worksheet();
-        sheet.write_string(0, 0, "交易时间").unwrap();
-        sheet.write_string(0, 1, "金额").unwrap();
-        sheet.write_string(0, 2, "交易单号").unwrap();
-        sheet.write_string(0, 3, "商品").unwrap();
-        sheet.write_string(1, 0, "2025-10-31 11:00:00").unwrap();
-        sheet.write_string(1, 1, "28.00").unwrap();
-        sheet.write_string(1, 2, "T1").unwrap();
-        sheet.write_string(1, 3, " 咖啡 ").unwrap();
-        sheet.write_string(0, 4, "商户单号").unwrap();
-        sheet.write_number(1, 4, 1e20).unwrap();
+        sheet.write_string(start, 0, "交易时间").unwrap();
+        sheet.write_string(start, 1, "金额").unwrap();
+        sheet.write_string(start, 2, "交易单号").unwrap();
+        sheet.write_string(start, 3, "商品").unwrap();
+        sheet.write_string(start + 1, 0, "2025-10-31 11:00:00").unwrap();
+        sheet.write_string(start + 1, 1, "28.00").unwrap();
+        sheet.write_string(start + 1, 2, "T1").unwrap();
+        sheet.write_string(start + 1, 3, " 咖啡 ").unwrap();
+        sheet.write_string(start, 4, "商户单号").unwrap();
+        sheet.write_number(start + 1, 4, 1e20).unwrap();
         book.save_to_buffer().unwrap()
     }
 
@@ -139,6 +147,13 @@ mod guard_tests {
             writer.finish().unwrap();
         }
         buffer
+    }
+
+    #[test]
+    fn worksheet_location_keeps_leading_blank_rows() {
+        let doc = parse(0, &workbook_at(9)).unwrap();
+        assert!(matches!(doc.position, Some(crate::SourcePosition::WorksheetRow(9))));
+        assert_eq!(doc.rows[0].line, 2);
     }
 
     #[test]

@@ -1,10 +1,4 @@
-//! PDF 账单解析：工行（ICBC）信用卡/借记账户历史明细。
-//!
-//! 旧实现用 PDFBox 在 JVM worker 里按字符坐标重建表格；这里改为「解密 + 纯文本 + 结构化正则」：
-//!
-//! 1. `lopdf` 负责解密（工行导出的 PDF 带 RC4/AES 打开密码，密码只能由调用方给）；
-//! 2. `pdf-extract` 抽文本，抽出的是「一整段连写」，字段之间没有分隔符；
-//! 3. 每行都以 `YYYY-MM-DDHH:MM:SS` 开头，据此切块，再按两种表头各自的列序解析。
+//! 工行 PDF 账单按日期和表头识别交易，文本由隔离进程内的 PDFium 提供。
 //!
 //! 表头决定来源：
 //! - 信用卡：入账日期 交易卡号 收支 交易币种 交易金额 入账币种 入账金额 账户余额 对方户名 对方账号 摘要 交易场所
@@ -70,112 +64,7 @@ fn account_number() -> &'static regex_lite::Regex {
     ACCOUNT.get_or_init(|| regex_lite::Regex::new(r"(\d{4}\*{4}\d{4}|\d{8,})$").expect("account"))
 }
 
-/// 文件名里写明的密码（工行导出常把密码放进文件名：`…密码013958.pdf`）。
-pub fn password_from_filename(filename: &str) -> Option<String> {
-    let index = filename.find("密码")?;
-    let rest = &filename[index + "密码".len()..];
-    let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        None
-    } else {
-        Some(digits)
-    }
-}
-
-/// 抽取正文：先用纯 Rust（`pdf-extract`），失败或抽不到正文时再调外部抽取器。
-///
-/// 工行导出的 PDF 把对象放进加密的对象流（`/ObjStm`），`lopdf`（`pdf-extract` 的解析后端）
-/// 解不开这类文档：`load_mem` 只能看到 1 个对象、0 页。外部抽取器（`mutool`，mupdf-tools）
-/// 能处理 RC4/AES-128 两种打开密码，因此加密账单走它；纯 Rust 路径仍是未加密账单的默认路径。
-fn extract_text(bytes: &[u8], password: Option<&str>) -> FtResult<String> {
-    if bytes.len() > MAX_PDF_BYTES {
-        return Err(pdf_error("import_file_too_large"));
-    }
-    if !bytes.starts_with(b"%PDF-") {
-        return Err(pdf_error("import_pdf_invalid"));
-    }
-    if let Ok(text) = pure_rust_text(bytes, password) {
-        if text.contains("中国工商银行") {
-            return Ok(text);
-        }
-    }
-    external_text(bytes, password)
-}
-
-fn pure_rust_text(bytes: &[u8], password: Option<&str>) -> FtResult<String> {
-    let mut document = lopdf::Document::load_mem(bytes).map_err(|_| pdf_error("import_pdf_invalid"))?;
-    if document.is_encrypted() {
-        let Some(password) = password else {
-            return Err(pdf_error("import_pdf_password_required"));
-        };
-        document
-            .decrypt(password)
-            .map_err(|_| pdf_error("import_pdf_password_invalid"))?;
-    }
-    // `pdf-extract` 遇到不支持的 CMap（例如 `UniGB-UCS2-H`）会 panic 而不是返回错误，
-    // 这里接住 panic 当作「抽不出正文」，交给外部抽取器。
-    let mut text = String::new();
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut output = pdf_extract::PlainTextOutput::new(&mut text);
-        pdf_extract::output_doc(&document, &mut output)
-    }));
-    match outcome {
-        Ok(Ok(())) => Ok(text),
-        _ => Err(pdf_error("import_pdf_unreadable")),
-    }
-}
-
-/// 外部抽取器：`mutool draw -F txt`。默认命令名可用 `FT_PDF_EXTRACTOR` 覆盖。
-fn external_text(bytes: &[u8], password: Option<&str>) -> FtResult<String> {
-    use std::io::Write;
-    use std::process::Command;
-
-    let command = std::env::var("FT_PDF_EXTRACTOR").unwrap_or_else(|_| "mutool".to_string());
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_micros())
-        .unwrap_or_default();
-    let directory = std::env::temp_dir().join(format!("ft-pdf-{stamp}-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).map_err(|_| pdf_error("import_pdf_unreadable"))?;
-    let input = directory.join("statement.pdf");
-    let output = directory.join("statement.txt");
-    let result = (|| {
-        let mut handle = std::fs::File::create(&input).map_err(|_| pdf_error("import_pdf_unreadable"))?;
-        handle.write_all(bytes).map_err(|_| pdf_error("import_pdf_unreadable"))?;
-        drop(handle);
-        let mut process = Command::new(&command);
-        process.arg("draw").arg("-F").arg("txt");
-        if let Some(password) = password {
-            process.arg("-p").arg(password);
-        }
-        process.arg("-o").arg(&output).arg(&input);
-        let status = process.status().map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                pdf_error("import_pdf_password_extractor_unavailable")
-            } else {
-                pdf_error("import_pdf_unreadable")
-            }
-        })?;
-        if !status.success() {
-            return Err(if password.is_some() {
-                pdf_error("import_pdf_password_invalid")
-            } else {
-                pdf_error("import_pdf_unreadable")
-            });
-        }
-        std::fs::read_to_string(&output).map_err(|_| pdf_error("import_pdf_unreadable"))
-    })();
-    let _ = std::fs::remove_dir_all(&directory);
-    let text = result?;
-    if text.trim().is_empty() {
-        return Err(pdf_error("import_pdf_unreadable"));
-    }
-    Ok(text)
-}
-
-/// 一段连续文本 → 账单事实。
-pub fn parse_pdf(bytes: &[u8], password: Option<&str>) -> FtResult<ParsedDocument> {
-    let raw = extract_text(bytes, password)?;
+pub fn parse_text(raw: &str) -> FtResult<ParsedDocument> {
     let text: String = raw.chars().filter(|ch| *ch != '\n' && *ch != '\r').collect();
     if !text.contains("中国工商银行") {
         return Err(pdf_error("import_pdf_source_unsupported"));
@@ -191,8 +80,9 @@ pub fn parse_pdf(bytes: &[u8], password: Option<&str>) -> FtResult<ParsedDocumen
         return Err(pdf_error("import_pdf_rows_empty"));
     }
     let mut document = ParsedDocument {
+        position: None,
         source_type: Some(source),
-        owner: crate::funding::pdf_owner(source, &raw),
+        owner: crate::funding::pdf_owner(source, raw),
         rows,
         warnings: Vec::new(),
     };
@@ -364,13 +254,6 @@ fn chunks(text: &str) -> Vec<(usize, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn password_comes_from_filename() {
-        assert_eq!(password_from_filename("工商银行历史明细（申请单号：1）密码013958.pdf").as_deref(), Some("013958"));
-        assert_eq!(password_from_filename("202606130112316491068950-20260613_001密码349448.pdf").as_deref(), Some("349448"));
-        assert_eq!(password_from_filename("微信支付账单流水文件.xlsx"), None);
-    }
 
     #[test]
     fn credit_rows_keep_settled_amount_and_summary() {

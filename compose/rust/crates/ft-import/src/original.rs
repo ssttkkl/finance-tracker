@@ -19,6 +19,12 @@ impl OriginalRow {
         Self(serde_json::Value::Object(object).to_string().into())
     }
 
+    pub fn from_worker(json: String) -> FtResult<Self> {
+        serde_json::from_str::<std::collections::BTreeMap<String, String>>(&json)
+            .map_err(|_| FtError::internal("worker_response_invalid"))?;
+        Ok(Self(json.into()))
+    }
+
     pub fn json(&self) -> FtResult<&str> {
         if self.0.is_empty() {
             return Err(FtError::bad_request("import_parse_failed"));

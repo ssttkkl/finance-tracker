@@ -179,6 +179,14 @@ fn method_parts(row: &ParsedRow) -> FtResult<Vec<(String, Option<String>)>> {
     Ok(parts)
 }
 
+pub fn bank_owner(doc: &ParsedDocument) -> FtResult<Option<String>> {
+    let owner = doc.owner.as_deref().and_then(card_number);
+    if doc.source_type == Some(SourceType::IcbcDebit) && owner.is_none() {
+        return Err(FtError::bad_request("import_source_account_invalid"));
+    }
+    Ok(owner)
+}
+
 pub fn scan(files: &[ParsedDocument]) -> FtResult<Scan> {
     scan_files(files.iter().enumerate().map(|(index,file)|(index.to_string(),file)),files.len())
 }
@@ -190,10 +198,7 @@ pub fn scan_files<'a>(files: impl Iterator<Item=(String,&'a ParsedDocument)>, co
         let source = doc
             .source_type
             .ok_or_else(|| FtError::bad_request("import_source_unknown"))?;
-        let bank_owner = doc.owner.as_deref().and_then(card_number);
-        if source == SourceType::IcbcDebit && bank_owner.is_none() {
-            return Err(FtError::bad_request("import_source_account_invalid"));
-        }
+        let bank_owner = bank_owner(doc)?;
         for (row, item) in doc.rows.iter().enumerate() {
             let card = item.card.as_deref().and_then(card_number);
             let owner = match source {

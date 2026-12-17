@@ -3,7 +3,10 @@
 每支脚本都是「起一个独立 ft-server → 用真实 HTTP/CLI 打一串请求 → 断言关键状态」。
 
 ```bash
-cargo build                       # 需要 target/debug/{ft-server,ft-cli}
+cargo build --locked
+scripts/install-pdfium.sh target/debug
+# 在独立测试环境安装 pypdf[crypto] 后运行合成 PDF 测试
+python3 scripts/verify/parse-worker.py target/debug/ft-server
 scripts/verify/run-all.sh         # 只跑 SQLite
 scripts/verify/run-all.sh --pg    # SQLite + PostgreSQL 18（每支脚本重建空库容器）
 ```

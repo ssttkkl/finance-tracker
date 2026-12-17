@@ -8,6 +8,8 @@ license.workspace = true
 ft-core = { path = "../ft-core" }
 ft-store = { path = "../ft-store" }
 ft-import = { path = "../ft-import" }
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_8179", "thread_safe"] }
+libc = "0.2"
 ft-contracts = { path = "../ft-contracts" }
 axum = { workspace = true, features = ["multipart"] }
 tokio.workspace = true
