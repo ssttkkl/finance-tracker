@@ -1,40 +1,16 @@
-use super::{Listing, ResultQuote};
+use super::{data::*, Listing, ResultQuote};
 use crate::{http, SourceError};
-use chrono::{DateTime, Datelike, FixedOffset};
 use chrono_tz::Tz;
-use ft_core::investment::valuation::{Decimal, Quote};
-use serde::Deserialize;
+use ft_core::investment::valuation::Quote;
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 
-type Fields<'a> = BTreeMap<String, &'a RawValue>;
-type Moment = DateTime<FixedOffset>;
-fn read<'a, T: Deserialize<'a>>(raw: &'a RawValue) -> Result<T, SourceError> {
-    serde_json::from_str(raw.get()).map_err(|_| SourceError)
-}
-fn fields(raw: &RawValue) -> Result<Fields<'_>, SourceError> {
-    read::<http::Object>(raw)?.unique()
-}
-fn get<'a>(map: &Fields<'a>, key: &str) -> Result<&'a RawValue, SourceError> {
-    map.get(key).copied().ok_or(SourceError)
-}
 fn first<'a>(map: &Fields<'a>, key: &str) -> Result<Fields<'a>, SourceError> {
     let entries: Vec<&RawValue> = read(get(map, key)?)?;
     let [entry] = entries.as_slice() else {
         return Err(SourceError);
     };
     fields(entry)
-}
-fn epoch(raw: &RawValue) -> Result<Moment, SourceError> {
-    let seconds = http::number(raw)?.parse().map_err(|_| SourceError)?;
-    DateTime::from_timestamp(seconds, 0)
-        .filter(|at| (1..=9999).contains(&at.year()))
-        .map(|at| at.fixed_offset())
-        .ok_or(SourceError)
-}
-fn price(raw: &RawValue) -> Result<String, SourceError> {
-    let value = http::number(raw)?;
-    Decimal::price(&value).map(|_| value).ok_or(SourceError)
 }
 fn extract<'a>(
     body: &'a [u8],
@@ -59,11 +35,7 @@ fn extract<'a>(
     };
     let data = fields(entry)?;
     let meta = fields(get(&data, "meta")?)?;
-    if let Some(symbol) = meta.get("symbol") {
-        if !read::<String>(symbol)?.eq_ignore_ascii_case(&listing.symbol) {
-            return Err(SourceError);
-        }
-    }
+    check_symbol(&meta, &listing.symbol)?;
     Ok(Some((data, meta)))
 }
 

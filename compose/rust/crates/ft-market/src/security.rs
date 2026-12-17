@@ -8,8 +8,10 @@ use reqwest::{Client, StatusCode};
 use std::collections::BTreeMap;
 use tokio::time::{timeout_at, Duration, Instant};
 
+mod data;
 #[cfg(test)]
 mod tests;
+mod us;
 mod yahoo;
 
 const CONCURRENCY: usize = 8;
@@ -20,6 +22,7 @@ pub struct SecurityQuotes {
     client: Client,
     primary: String,
     chart: String,
+    us: us::Sources,
 }
 
 struct Listing {
@@ -75,15 +78,14 @@ impl SecurityQuotes {
     pub fn new() -> Result<Self, SourceError> {
         Ok(Self {
             client: http::client("ft-market/1.0")?,
+            us: us::Sources::default(),
             primary: "https://query2.finance.yahoo.com".into(),
             chart: "https://query1.finance.yahoo.com".into(),
         })
     }
 
-    async fn fetch(&self, url: String) -> Result<Vec<u8>, SourceError> {
-        let response = self
-            .client
-            .get(url)
+    async fn fetch(&self, request: reqwest::RequestBuilder) -> Result<Vec<u8>, SourceError> {
+        let response = request
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await
@@ -96,15 +98,15 @@ impl SecurityQuotes {
 
     async fn primary(&self, listing: &Listing) -> ResultQuote {
         let url=format!("{}/v8/finance/chart/{}?range=1d&interval=5m&includePrePost=false&events=div%2Csplits%2CcapitalGains",self.primary,listing.symbol);
-        yahoo::close(&self.fetch(url).await?, listing)
+        yahoo::close(&self.fetch(self.client.get(url)).await?, listing)
     }
 
-    async fn fallback(&self, listing: &Listing) -> ResultQuote {
+    async fn chart(&self, listing: &Listing) -> ResultQuote {
         let url = format!(
             "{}/v8/finance/chart/{}?range=1d&interval=1m",
             self.chart, listing.symbol
         );
-        yahoo::latest(&self.fetch(url).await?, listing)
+        yahoo::latest(&self.fetch(self.client.get(url)).await?, listing)
     }
 }
 
@@ -166,7 +168,7 @@ impl Provider for SecurityQuotes {
                     if Instant::now() >= deadline {
                         return (i, None);
                     }
-                    let quote = match self.fallback(listing).await {
+                    let quote = match self.fallback(listing, deadline).await {
                         Ok(None) if failed => Some(Quote::ProviderError),
                         Ok(value) => value,
                         Err(_) => Some(Quote::ProviderError),

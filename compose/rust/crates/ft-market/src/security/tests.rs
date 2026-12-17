@@ -22,6 +22,9 @@ fn feed(primary: &Server, chart: &Server) -> SecurityQuotes {
     let mut feed = SecurityQuotes::new().unwrap();
     feed.primary = primary.endpoint.clone();
     feed.chart = chart.endpoint.clone();
+    feed.us.cboe = chart.endpoint.clone();
+    feed.us.nasdaq = chart.endpoint.clone();
+    feed.us.finnhub = chart.endpoint.clone();
     feed
 }
 fn position() -> Position {
@@ -246,4 +249,180 @@ async fn primary_limit_and_time_budget_are_shared_across_batches() {
     assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 8);
     assert_eq!(chart.requests.lock().unwrap().len(), 65);
     assert!(values.iter().all(|v| v.status == Status::Complete));
+}
+const CBOE: &str = r#"{"timestamp":"2026-08-12 05:59:00","data":{"symbol":"AAPL","current_price":"1,102.50000000000000000042"}}"#;
+const NASDAQ: &str = r#"{"data":{"symbol":"AAPL","primaryData":{"lastSalePrice":"$103.75","lastTradeTimestamp":"Aug 12, 2026"}}}"#;
+const FINN: &str = r#"{"c":104.123456789123456789,"t":1786564800}"#;
+const NONE: &str = r#"{"chart":{"result":[]}}"#;
+
+#[tokio::test]
+async fn cboe_short_circuits_later_sources_and_preserves_utc_and_precision() {
+    let mock = mock(vec![ok(NONE), ok(NONE), ok(CBOE), ok(NASDAQ), ok(FINN)]).await;
+    let p = position();
+    let v = &rows(&feed(&mock, &mock), &p, &["aapl"]).await[0];
+    assert_eq!(
+        v.current_price.as_ref().unwrap().to_string(),
+        "1102.50000000000000000042"
+    );
+    assert_eq!(v.session.as_deref(), Some("overnight"));
+    assert_eq!(
+        v.observed_at.unwrap(),
+        "2026-08-12T05:59:00Z"
+            .parse::<DateTime<FixedOffset>>()
+            .unwrap()
+    );
+    let req = mock.requests.lock().unwrap();
+    assert_eq!(req.len(), 3);
+    assert!(req[2].starts_with("GET /api/global/delayed_quotes/quotes/AAPL.json "));
+}
+
+#[tokio::test]
+async fn nasdaq_uses_trade_date_when_cboe_is_unusable() {
+    for invalid in [
+        CBOE.replace("AAPL", "AMZN"),
+        CBOE.replace("1,102", "1,2"),
+        CBOE.replace("1,102", "01bad"),
+        CBOE.replace("08-12", "02-30"),
+        CBOE.replace("1,102", "1,102.02"),
+    ] {
+        let mock = mock(vec![
+            "disconnect".into(),
+            ok(NONE),
+            ok(&invalid),
+            ok(NASDAQ),
+        ])
+        .await;
+        let p = position();
+        let v = &rows(&feed(&mock, &mock), &p, &["aapl"]).await[0];
+        assert_eq!(v.current_price.as_ref().unwrap().to_string(), "103.75");
+        assert_eq!(v.session.as_deref(), Some("unknown"));
+        assert_eq!(
+            v.observed_at.unwrap(),
+            "2026-08-12T00:00:00Z"
+                .parse::<DateTime<FixedOffset>>()
+                .unwrap()
+        );
+        let req = mock.requests.lock().unwrap();
+        assert_eq!(req.len(), 4);
+        assert!(req[3].starts_with("GET /api/quote/AAPL/info?assetclass=stocks "));
+    }
+}
+
+#[tokio::test]
+async fn other_markets_and_successful_chart_never_send_us_requests() {
+    for (id, data) in [("00700.hk", NONE), ("aapl", META)] {
+        let mock = mock(vec![ok(NONE), ok(data), ok(CBOE)]).await;
+        let p = position();
+        let v = &rows(&feed(&mock, &mock), &p, &[id]).await[0];
+        assert_eq!(v.market_value.is_some(), id == "aapl");
+        assert_eq!(mock.requests.lock().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn token_is_optional_sensitive_and_only_sent_to_finnhub() {
+    for token in [None, Some(""), Some("test-secret")] {
+        let upstream = mock(vec![
+            ok(NONE),
+            ok(NONE),
+            ok("{}"),
+            ok(&NASDAQ.replace("AAPL", "AMZN")),
+        ])
+        .await;
+        let finnhub = mock(vec![ok(FINN)]).await;
+        let mut quotes = feed(&upstream, &upstream);
+        quotes.us.finnhub = finnhub.endpoint.clone();
+        if let Some(t) = token {
+            quotes = quotes.with_finnhub_key(t).unwrap();
+        }
+        let p = position();
+        let v = &rows(&quotes, &p, &["aapl"]).await[0];
+        let calls = upstream.requests.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        assert!(calls.iter().all(|req| !req.contains("test-secret")));
+        let requests = finnhub.requests.lock().unwrap();
+        if token == Some("test-secret") {
+            assert!(quotes.us.token.as_ref().unwrap().is_sensitive());
+            assert_eq!(
+                v.current_price.as_ref().unwrap().to_string(),
+                "104.123456789123456789"
+            );
+            assert_eq!(v.observed_at.unwrap().timestamp(), 1786564800);
+            assert_eq!(requests.len(), 1);
+            assert!(requests[0].starts_with("GET /api/v1/quote?symbol=AAPL HTTP/1.1\r\n"));
+            assert!(requests[0]
+                .to_ascii_lowercase()
+                .contains("\r\nx-finnhub-token: test-secret\r\n"));
+        } else {
+            assert!(requests.is_empty());
+            assert!(v.market_value.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn rejects_header_injection_redirect_and_ambiguous_quotes() {
+    let trap = mock(vec![ok(FINN)]).await;
+    for reply in [
+        format!("302 Found\r\nLocation: {}/x\r\n\r\n", trap.endpoint),
+        ok(&FINN.replace("\"c\":", "\"c\":44,\"c\":")),
+        ok(r#"{"symbol":"AMZN","c":104,"t":1786564800}"#),
+        ok(&FINN.replace("1786564800", "123456789123456789")),
+    ] {
+        let upstream = mock(vec![ok(NONE), ok(NONE), ok("{}"), ok("{}"), reply]).await;
+        assert!(feed(&upstream, &upstream)
+            .with_finnhub_key("test\r\nx-test: invalid")
+            .is_err());
+        let quotes = feed(&upstream, &upstream)
+            .with_finnhub_key("synthetic-secret")
+            .unwrap();
+        let p = position();
+        let v = &rows(&quotes, &p, &["aapl"]).await[0];
+        assert!(v.market_value.is_none());
+        assert_eq!(upstream.requests.lock().unwrap().len(), 5);
+    }
+    assert!(trap.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn no_more_sources_started_after_deadline() {
+    let server = mock(vec![ok(NONE), ok(NONE), "slow".into(), ok(NASDAQ)]).await;
+    let quotes = feed(&server, &server);
+    let p = position();
+    let result = rows(&quotes, &p, &["aapl"]).await;
+    assert_eq!(result[0].reason, "query_deadline_exceeded");
+    assert_eq!(server.requests.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn cboe_short_year_cannot_suppress_nasdaq() {
+    let mock = mock(vec![
+        ok(NONE),
+        ok(NONE),
+        ok(&CBOE.replace("2026", "26")),
+        ok(NASDAQ),
+    ])
+    .await;
+    let p = position();
+    let v = &rows(&feed(&mock, &mock), &p, &["aapl"]).await[0];
+    assert_eq!(v.current_price.as_ref().unwrap().to_string(), "103.75");
+}
+
+#[tokio::test]
+async fn nasdaq_short_year_cannot_suppress_finnhub() {
+    let mock = mock(vec![
+        ok(NONE),
+        ok(NONE),
+        ok("{}"),
+        ok(&NASDAQ.replace("2026", "26")),
+        ok(FINN),
+    ])
+    .await;
+    let p = position();
+    let quotes = feed(&mock, &mock).with_finnhub_key("synthetic").unwrap();
+    let v = &rows(&quotes, &p, &["aapl"]).await[0];
+    assert_eq!(
+        v.current_price.as_ref().unwrap().to_string(),
+        "104.123456789123456789"
+    );
 }
