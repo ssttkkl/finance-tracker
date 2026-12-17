@@ -1,5 +1,7 @@
 # 导入模块
 
+Web 启动只请求应用脚本。旧本地流程在首次调用时加载账单计算 Worker。
+
 Rust 服务用[独立进程](../../compose/rust/crates/ft-server/src/worker.rs)解析工行 PDF 和 XLS、XLSX 账单。PDFium 随镜像分发。CLI 和在线文件请求复用同一解析逻辑，Compose 正式导入页仍待切换。
 
 Rust CLI 的[现金导入](../../compose/README.md#账本-cli)可同时准备多份文件，按来源选择账户。可靠匹配可预选，缺任一组时整批停止。预览只列确认后将保存的流水，同一订单只列一次。账户都已选好但金额分配不明的组合支付保留一笔待分摊草稿，其余流水正常入账。从预览返回改选账户可复用已上传文件。处理明细单列重复和冲突原因。文件、账户或账本变化后须重新预览。新流水在确认时保存账单原文。CSV 和工作簿保留未命名列与空值，列名重复时整批停止。工行 PDF 只保留解析器能从单笔记录识别的字段。实现见 [Rust 导入服务](../../compose/rust/crates/ft-server/src/import.rs)和 [CLI 测试](../../compose/rust/scripts/e2e/cli_e2e.py)。

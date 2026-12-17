@@ -2,6 +2,10 @@
 
 原变更 D1 将 Compose 单独迁移，D4 确定在线目标。当前 FinanceTrackerGraph 注入 LocalCashImportLifecycleRepository，LocalFirstFinanceRepository 依赖本地快照。已有路由不足以证明行为一致。
 
+## Web 启动
+
+Web 启动只加载应用入口，不预加载账单计算 Worker。保留显式调用的动态导入和资源打包，待所有调用迁移后统一删除。
+
 ## 批量删除收支
 
 按账本记录、收支浏览和 CLI 主规格恢复删除。用户确认沿用 ft cash delete ID... --ledger-seq N，默认只查看影响，加 --confirm 才删除。保留 --workspace、--json、projection_count、transaction_count、relation_group_count，确认结果另含 deleted 与字符串 projection_version。HTTP 仍使用数字版本。旧服务按条件注册 POST /api/v1/cash-projections/delete-impact 和 DELETE /api/v1/cash-projections，冻结清单未包含这两个入口。两端传 projection_ids 和 projection_version，删除必须另传 confirmed=true。

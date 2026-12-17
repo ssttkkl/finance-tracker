@@ -25,6 +25,8 @@
 
 ## 工程与导航入口
 
+Web 启动不预加载账单计算 Worker。旧本地调用通过[动态导入](../../compose/shared/src/wasmJsMain/kotlin/com/finance/tracker/data/CashComputeWorker.wasmJs.kt)按需加载。
+
 Compose Web、Android、iOS 共用 `compose/shared/src/commonMain`，工程入口分别为：
 
 - [Web 工程](../../compose/webApp) 与 [构建配置](../../compose/webApp/build.gradle.kts)
