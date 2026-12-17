@@ -572,22 +572,15 @@ async fn remove_member(
 async fn create_invitation(
     State(state): State<AppState>,
     admin: AdminWorkspace,
-    Json(body): Json<InvitationBody>,
-) -> ApiResult<Value> {
-    Ok(Json(
-        members::create_invitation(&state, &admin, &body.role, body.ttl_seconds).await?,
-    ))
-}
-
-#[derive(serde::Deserialize)]
-struct InvitationBody {
-    role: String,
-    #[serde(default = "invitation_ttl")]
-    ttl_seconds: i64,
-}
-
-fn invitation_ttl() -> i64 {
-    7 * 24 * 3600
+    Json(body): Json<Box<serde_json::value::RawValue>>,
+) -> ApiResult<ft_contracts::auth::CreatedInvitation> {
+    let invalid = || FtError::new(422, "payload_invalid");
+    if !body.get().trim_start().starts_with('{') {
+        return Err(invalid().into());
+    }
+    let request: ft_contracts::auth::CreateInvitationRequest =
+        serde_json::from_str(body.get()).map_err(|_| invalid())?;
+    Ok(Json(members::create_invitation(&state, &admin, request).await?))
 }
 
 async fn accept_invitation(
@@ -1389,7 +1382,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-projections", delete(delete_entries))
         .route("/api/v1/cash-projections/categories", put(legacy_put_projection_categories))
         .route("/api/v1/cash-projections/{projection_id}/category", put(legacy_put_projection_category))
-        .route("/api/v1/auth/invitations", post(create_invitation))
         .route("/api/v1/auth/members/{user_id}", put(legacy_put_member_role).delete(legacy_delete_member))
         .route("/api/v1/auth/workspace", get(legacy_current_workspace))
         .route("/api/v1/cash-import/xls/parse", post(legacy_parse_xls))

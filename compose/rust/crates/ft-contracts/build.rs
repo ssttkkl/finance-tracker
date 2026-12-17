@@ -10,8 +10,12 @@ fn emit_fields(out: &mut String, model: &str, schema: &Value) {
             continue;
         }
         if let Some(default) = schema["defaults"][model].get(name) {
-            assert_eq!(default, "");
-            out.push_str("#[serde(default)] ");
+            if default.is_i64() {
+                write!(out, "#[serde(default = \"{model}::default_{name}\")] ").unwrap();
+            } else {
+                assert_eq!(default, "");
+                out.push_str("#[serde(default)] ");
+            }
         }
         let rust = rust_type(ty);
         let name = if name == "type" { "r#type" } else { name };
@@ -83,6 +87,18 @@ fn generate(schema: &Value, module: &str) {
         writeln!(out, "pub struct {name} {{").unwrap();
         emit_fields(&mut out, name, schema);
         out.push_str("}\n");
+        if let Some(defaults) = schema["defaults"][name].as_object() {
+            for (field, value) in defaults {
+                if let Some(number) = value.as_i64() {
+                    let ty = schema["models"][name][field].as_str().unwrap();
+                    writeln!(
+                        out,
+                        "impl {name} {{ fn default_{field}() -> {ty} {{ {number} }} }}"
+                    )
+                    .unwrap();
+                }
+            }
+        }
     }
     for (name, op) in schema["operations"].as_object().unwrap() {
         let input = op[2].as_str().unwrap_or("()");

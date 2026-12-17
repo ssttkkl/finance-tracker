@@ -167,7 +167,9 @@ private suspend fun FinanceApiClient.authenticate(action: String, email: String,
 
 
 @Serializable
-data class InviteResultDto(val token: String)
+data class InviteResultDto(val token: String) {
+    override fun toString(): String = "InviteResultDto(***)"
+}
 
 @Serializable
 data class OkResultDto(val ok: Boolean)

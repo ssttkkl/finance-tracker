@@ -239,7 +239,7 @@ test("移除成员在确认前不写入，邀请防重复且显示生成角色",
     expect(route.request().postDataJSON().role).toBe("editor");
     await new Promise(resolve => setTimeout(resolve, 900));
     expect(new URL(route.request().url()).searchParams.get("workspace_id")).toBe("workspace-1");
-    await route.fulfill({ json: { token: "synthetic-invitation", role: "editor", expires_in_days: 7 } });
+    await route.fulfill({ json: { id: "i", expires_at: "2027-01-01T00:00:00Z", token: "synthetic-invitation", role: "editor", expires_in_days: 7 } });
   });
   await page.goto("/w/workspace-1/workspace-management");
   await click(page, "management.directory.item.members");

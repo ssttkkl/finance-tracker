@@ -123,7 +123,19 @@ for i in range(22):
     assert renamed["id"] == renamed["active_workspace_id"] == wid and renamed["name"] == "账"*255
     assert renamed["workspaces"][0]["name"] == renamed["name"]
     call("restore", "PUT", "workspace", token, {"name": "test"})
+    if i == 0:
+        for endpoint in ("invitations", f"workspaces/{wid}/invitations"):
+            for invalid in (["editor"], ["viewer", 60], {"role": "viewer", "ttl_seconds": None}):
+                try:
+                    call(None, "POST", endpoint, token, invalid)
+                except urllib.error.HTTPError as error:
+                    assert error.code == 422
+                else:
+                    raise AssertionError("无效的邀请请求签发了链接")
+        assert count("workspace_invitations", "workspace_id", wid) == 0
     invitation = call("invite", "POST", "invitations", token, {"role": "viewer"})
+    assert invitation["role"] == "viewer" and invitation["expires_in_days"] == 7
+    assert invitation["id"] and invitation["expires_at"] and invitation["token"]
     path = "invitations/" + invitation["token"]
     if i == 0:
         sql(f"UPDATE workspace_invitations SET expires_at='2001-01-01T00:00:00' WHERE workspace_id='{wid}'")

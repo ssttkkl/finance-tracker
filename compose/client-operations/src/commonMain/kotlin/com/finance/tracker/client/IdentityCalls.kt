@@ -3,7 +3,9 @@ package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.AcknowledgementDto
 import com.finance.tracker.business.contracts.AuthResponseDto
+import com.finance.tracker.business.contracts.CreateInvitationRequestDto
 import com.finance.tracker.business.contracts.CreateWorkspaceRequestDto
+import com.finance.tracker.business.contracts.CreatedInvitationDto
 import com.finance.tracker.business.contracts.CreatedWorkspaceDto
 import com.finance.tracker.business.contracts.CredentialsDto
 import com.finance.tracker.business.contracts.DeletedWorkspaceDto
@@ -67,6 +69,14 @@ internal class IdentityCalls(private val http: ClientHttp) {
                 ClientHttpBody.Json(clientJson.encodeToString(WorkspaceNameDto.serializer(), body)), emptyMap()),
         )
         return readClientResponse(DeletedWorkspaceDto.serializer(), response)
+    }
+
+    suspend fun createInvitation(token: String?, encodedWorkspaceId: String, body: CreateInvitationRequestDto): CreatedInvitationDto {
+        val response = http.request(
+            ClientHttpRequest("POST", "/api/v1/auth/invitations?workspace_id=$encodedWorkspaceId", token,
+                ClientHttpBody.Json(clientJson.encodeToString(CreateInvitationRequestDto.serializer(), body)), emptyMap()),
+        )
+        return readClientResponse(CreatedInvitationDto.serializer(), response)
     }
 
     suspend fun previewInvitation(token: String?, encodedInvitation: String): InvitationPreviewDto {

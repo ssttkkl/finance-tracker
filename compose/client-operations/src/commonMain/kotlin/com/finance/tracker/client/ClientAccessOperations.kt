@@ -1,6 +1,7 @@
 package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.AuthResponseDto
+import com.finance.tracker.business.contracts.CreateInvitationRequestDto
 import com.finance.tracker.business.contracts.CreateWorkspaceRequestDto
 import com.finance.tracker.business.contracts.CredentialsDto
 import com.finance.tracker.business.contracts.InvitationPreviewDto
@@ -8,6 +9,8 @@ import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.business.contracts.SessionDto
 import com.finance.tracker.business.contracts.WorkspaceMembersDto
 import com.finance.tracker.business.contracts.WorkspaceNameDto
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -126,8 +129,16 @@ class ClientAccessOperations(
     suspend fun removeMember(token: String?, workspace: String?, id: String): Boolean =
         send<AccessAcknowledgement>("DELETE", scoped("/api/v1/auth/members/${encodeComponent(id)}", workspace), token).ok
 
-    suspend fun createInvitation(token: String?, workspace: String?, role: Role): ClientInvitation =
-        send("POST", scoped("/api/v1/auth/invitations", workspace), token, field("role", role.name.lowercase()))
+    suspend fun createInvitation(token: String?, workspace: String?, role: Role): ClientInvitation {
+        if (role == Role.ADMIN) throw ClientOperationFailure("workspace_invite_role_invalid")
+        val request = CreateInvitationRequestDto(role.name.lowercase())
+        val created = identity.createInvitation(token, workspaceQuery(workspace), request)
+        val expiry = created.expiresAt.let { if (it.length == 19) it + "Z" else it }
+        if (created.role != role || created.token.isBlank() || created.id.isBlank() ||
+            Instant.parseOrNull(expiry) == null || created.expiresInDays.toLong() != request.ttlSeconds.seconds.inWholeDays
+        ) throw ClientOperationFailure("protocol_error")
+        return ClientInvitation(created.token, created.role, created.expiresInDays)
+    }
 
     private fun checkWorkspace(members: WorkspaceMembersDto, workspace: String?) {
         if (workspace != null && members.workspace.id != workspace) throw ClientOperationFailure("workspace_conflict", 409)

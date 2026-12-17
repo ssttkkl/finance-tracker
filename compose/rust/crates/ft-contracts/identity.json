@@ -1,6 +1,9 @@
 {
   "roles": {"admin": true, "editor": true, "viewer": false},
-  "defaults": {"Credentials": {"email": "", "password": ""}},
+  "defaults": {
+    "Credentials": {"email": "", "password": ""},
+    "CreateInvitationRequest": {"ttl_seconds": 604800}
+  },
   "models": {
     "Credentials": {"email": "String", "password": "String"},
     "UserSummary": {"email": "String", "id": "String"},
@@ -12,11 +15,13 @@
     "WorkspaceName": {"name": "String"},
     "RenamedWorkspace": {"extends": "SessionState", "id": "String", "name": "String"},
     "DeletedWorkspace": {"extends": "SessionState", "deleted": "String"},
+    "CreateInvitationRequest": {"role": "String", "ttl_seconds": "i64"},
+    "CreatedInvitation": {"id": "String", "role": "Role", "token": "String", "expires_at": "String", "expires_in_days": "i32"},
     "InvitationWorkspace": {"name": "String"},
     "InvitationPreview": {"workspace": "InvitationWorkspace", "role": "Role", "valid": "bool"},
     "Acknowledgement": {"ok": "bool"}
   },
-  "workspace_query": ["rename_workspace", "delete_workspace"],
+  "workspace_query": ["rename_workspace", "delete_workspace", "create_invitation"],
   "operations": {
     "register": ["POST", "/api/v1/auth/register", "Credentials", "SessionResponse"],
     "login": ["POST", "/api/v1/auth/login", "Credentials", "SessionResponse"],
@@ -25,6 +30,7 @@
     "select_workspace": ["POST", "/api/v1/auth/workspaces/{workspace_id}/select", null, "SessionState"],
     "rename_workspace": ["PUT", "/api/v1/auth/workspace", "WorkspaceName", "RenamedWorkspace"],
     "delete_workspace": ["DELETE", "/api/v1/auth/workspace", "WorkspaceName", "DeletedWorkspace"],
+    "create_invitation": ["POST", "/api/v1/auth/invitations", "CreateInvitationRequest", "CreatedInvitation"],
     "preview_invitation": ["GET", "/api/v1/auth/invitations/{invitation_token}", null, "InvitationPreview"],
     "accept_invitation": ["POST", "/api/v1/auth/invitations/{token}/accept", null, "SessionState"],
     "logout": ["POST", "/api/v1/auth/logout", null, "Acknowledgement"]

@@ -1,7 +1,9 @@
 //! 工作区成员与邀请：成员增删查、邀请签发与接受。
 
 use crate::auth;
-use ft_contracts::auth::{InvitationPreview, InvitationWorkspace, Role};
+use ft_contracts::auth::{
+    CreateInvitationRequest, CreatedInvitation, InvitationPreview, InvitationWorkspace, Role,
+};
 use ft_core::error::{FtError, FtResult};
 use ft_core::json::sha256_hex;
 use ft_core::time::LedgerTime;
@@ -12,7 +14,14 @@ use crate::state::AppState;
 use crate::workspace_access::{AdminWorkspace, WorkspaceAccess, WorkspaceTx};
 
 const ROLES: &[&str] = &["admin", "editor", "viewer"];
-const INVITE_ROLES: &[&str] = &["editor", "viewer"];
+
+fn invite_role(role: &str) -> Option<Role> {
+    match role {
+        "editor" => Some(Role::Editor),
+        "viewer" => Some(Role::Viewer),
+        _ => None,
+    }
+}
 
 const MEMBERS: &str = "SELECT w.name, m.user_id, u.email, m.role, cast(m.created_at AS TEXT) AS created_at
     FROM workspace_memberships m JOIN users u ON u.id = m.user_id JOIN workspaces w ON w.id=m.workspace_id
@@ -194,14 +203,13 @@ pub async fn remove_member(
 pub async fn create_invitation(
     state: &AppState,
     admin: &AdminWorkspace,
-    role: &str,
-    ttl_seconds: i64,
-) -> FtResult<Value> {
+    request: CreateInvitationRequest,
+) -> FtResult<CreatedInvitation> {
     let workspace = &admin.workspace;
-    if !INVITE_ROLES.contains(&role) {
-        return Err(FtError::bad_request("workspace_invite_role_invalid"));
-    }
-    let ttl = ttl_seconds.clamp(60, 30 * 24 * 3600);
+    let role = request.role.as_str();
+    let granted =
+        invite_role(role).ok_or_else(|| FtError::bad_request("workspace_invite_role_invalid"))?;
+    let ttl = request.ttl_seconds.clamp(60, 30 * 24 * 3600);
     let id = uuid::Uuid::new_v4().to_string();
     let token = format!(
         "{}{}",
@@ -243,13 +251,13 @@ pub async fn create_invitation(
         }
     }
     tx.commit().await?;
-    Ok(json!({
-        "id": id,
-        "role": role,
-        "token": token,
-        "expires_at": expires.wire_text(),
-        "expires_in_days": (ttl + 86399) / 86400,
-    }))
+    Ok(CreatedInvitation {
+        id,
+        role: granted,
+        token,
+        expires_at: expires.wire_text(),
+        expires_in_days: ((ttl + 86399) / 86400) as i32,
+    })
 }
 
 struct Invitation {
@@ -297,11 +305,8 @@ async fn invitation(state: &AppState, token: &str) -> FtResult<Invitation> {
 
 pub async fn invitation_preview(state: &AppState, token: &str) -> FtResult<InvitationPreview> {
     let invite = invitation(state, token).await?;
-    let role = match invite.role.as_str() {
-        "editor" => Role::Editor,
-        "viewer" => Role::Viewer,
-        _ => return Err(FtError::internal("workspace_role_invalid")),
-    };
+    let role =
+        invite_role(&invite.role).ok_or_else(|| FtError::internal("workspace_role_invalid"))?;
     Ok(InvitationPreview {
         workspace: InvitationWorkspace { name: invite.name },
         role,

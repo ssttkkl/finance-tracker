@@ -1,14 +1,69 @@
 package com.finance.tracker.client
 
+import com.finance.tracker.business.contracts.Role
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 
 class WorkspaceAccessTest {
     private val created = """{"user":{"id":"u","email":"test@example.invalid"},"active_workspace_id":"new",
         "workspaces":[{"id":"new","name":"家庭","role":"admin"},{"id":"old","name":"旅行","role":"editor"}],
         "id":"new","name":"家庭","role":"admin"}"""
+
+    private val invitation = """{"id":"i","token":"secret-invite","role":"viewer",
+        "expires_in_days":7,"expires_at":"2027-01-01T00:00:00Z"}"""
+
+    @Test
+    fun issuingRequiresWorkspaceAndBindsTheRequestedRole() = runBlocking {
+        val requests = mutableListOf<ClientHttpRequest>()
+        val access = ClientAccessOperations({
+            requests += it
+            ClientHttpResponse(200, invitation)
+        }, { it.replace("/", "%2F") })
+        assertEquals("workspace_required", assertFailsWith<ClientOperationFailure> {
+            access.createInvitation("t", null, Role.VIEWER)
+        }.code)
+        assertEquals(0, requests.size)
+        val issued = access.createInvitation("t", "a/b", Role.VIEWER)
+        assertEquals("secret-invite", issued.token)
+        assertEquals(Role.VIEWER, issued.role)
+        assertEquals(7, issued.expiresInDays)
+        assertFalse(issued.toString().contains(issued.token))
+        val request = requests.single()
+        assertEquals("/api/v1/auth/invitations?workspace_id=a%2Fb", request.path)
+        assertEquals("t", request.token)
+        assertEquals("POST", request.method)
+        assertEquals("""{"role":"viewer"}""", (request.body as ClientHttpBody.Json).text)
+    }
+
+    @Test
+    fun issuedInvitationAcceptsBothServerTimeFormats() = runBlocking {
+        for (time in listOf("2027-01-01T00:00:00", "2027-01-01T00:00:00.000001Z")) {
+            val body = invitation.replace("2027-01-01T00:00:00Z", time)
+            val access = ClientAccessOperations({ ClientHttpResponse(200, body) }, { it })
+            assertEquals(7, access.createInvitation("t", "w", Role.VIEWER).expiresInDays)
+        }
+    }
+
+    @Test
+    fun malformedOrMismatchedInvitationIsNeverShared() = runBlocking {
+        for (bad in listOf(
+            invitation.replace("viewer", "editor"),
+            invitation.replace("secret-invite", " "),
+            invitation.replace(":7", ":0"),
+            invitation.replace(":7", ":31"),
+            invitation.replace(":7", ":1"),
+            invitation.replace("2027-01-01T00:00:00Z", "invalid"),
+            invitation.replace("2027-01-01T00:00:00Z", ""),
+        )) {
+            val access = ClientAccessOperations({ ClientHttpResponse(200, bad) }, { it })
+            assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> {
+                access.createInvitation("t", "w", Role.VIEWER)
+            }.code)
+        }
+    }
 
     @Test
     fun invitationRequiresANameAndAnInvitableRole() = runBlocking {

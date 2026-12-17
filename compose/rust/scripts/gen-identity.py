@@ -17,6 +17,8 @@ TYPES = {
     "SessionResponse": "AuthResponseDto", "Credentials": "CredentialsDto",
     "WorkspaceName": "WorkspaceNameDto", "RenamedWorkspace": "RenamedWorkspaceDto",
     "DeletedWorkspace": "DeletedWorkspaceDto",
+    "i64": "Long", "i32": "Int",
+    "CreateInvitationRequest": "CreateInvitationRequestDto", "CreatedInvitation": "CreatedInvitationDto",
     "InvitationWorkspace": "InvitationWorkspaceDto", "InvitationPreview": "InvitationPreviewDto",
     "Acknowledgement": "AcknowledgementDto",
     "CreateWorkspaceRequest": "CreateWorkspaceRequestDto", "CreatedWorkspace": "CreatedWorkspaceDto",
@@ -45,7 +47,11 @@ def field(model, key, kind):
         kotlin = TYPES[kind]
     if (model, key) == ("UserSummary", "id"):
         kotlin += ' = ""'
-    if " = " in kotlin and not kind.endswith("?"):
+    default = SCHEMA.get("defaults", {}).get(model, {}).get(key)
+    if type(default) is int:
+        annotation += "@kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) "
+        kotlin += f" = {default}"
+    elif " = " in kotlin and not kind.endswith("?"):
         annotation += "@Required "
     return f"    {annotation}val {name}: {kotlin},"
 
@@ -58,14 +64,17 @@ def models():
         lines.append(f'    @SerialName("{name}") {name.upper()}({json.dumps(writable)}),')
     lines.append("}")
     for model in SCHEMA["models"]:
-        lines.extend(["", "@Serializable", f"data class {TYPES[model]}("])
+        lines.append("")
+        if any(type(value) is int for value in SCHEMA.get("defaults", {}).get(model, {}).values()):
+            lines.append("@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)")
+        lines.extend(["@Serializable", f"data class {TYPES[model]}("])
         lines.extend(field(model, key, kind) for key, kind in fields(model))
         if model == "SessionResponse":
             lines.extend([") {", '    override fun toString(): String = "AuthResponseDto(***)"', "", "    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)", "}"])
         elif SCHEMA["models"][model].get("extends") == "SessionState":
             lines.extend([") {", "    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)", "}"])
-        elif model == "Credentials":
-            lines.extend([") {", '    override fun toString(): String = "CredentialsDto(***)"', "}"])
+        elif model in ("Credentials", "CreatedInvitation"):
+            lines.extend([") {", f'    override fun toString(): String = "{TYPES[model]}(***)"', "}"])
         else:
             lines.append(")")
     return "\n".join(lines) + "\n"

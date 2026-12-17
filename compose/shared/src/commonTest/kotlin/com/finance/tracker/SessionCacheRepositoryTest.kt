@@ -133,7 +133,7 @@ class SessionCacheRepositoryTest {
             paths += request.url.encodedPath
             expectedWorkspaces += request.url.parameters["workspace_id"]
             val body = when (request.method) {
-                io.ktor.http.HttpMethod.Post -> """{"token":"created-invite","role":"viewer","expires_in_days":7}"""
+                io.ktor.http.HttpMethod.Post -> """{"id":"i","expires_at":"2027-01-01T00:00:00Z","token":"created-invite","role":"viewer","expires_in_days":7}"""
                 io.ktor.http.HttpMethod.Put -> """{"workspace":{"id":"first","name":"First"},"members":[]}"""
                 else -> """{"ok":true}"""
             }

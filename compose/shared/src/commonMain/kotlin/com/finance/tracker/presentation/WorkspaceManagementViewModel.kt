@@ -19,7 +19,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-data class GeneratedWorkspaceInvitation(val link: String, val role: WorkspaceRole)
+data class GeneratedWorkspaceInvitation(val link: String, val role: WorkspaceRole) {
+    override fun toString(): String = "GeneratedWorkspaceInvitation(***)"
+}
 
 data class WorkspaceManagementUiState(
     val details: WorkspaceMembers? = null,

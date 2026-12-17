@@ -541,7 +541,7 @@ export async function installComposeApiFixtures(
       state.session = noWorkspaceSession;
       return json({ ...noWorkspaceSession, deleted });
     }
-    if (pathname === "/api/v1/auth/invitations" && method === "POST") return json({ token: "invite-e2e-token", role: JSON.parse(body ?? "{}").role, expires_in_days: 7 });
+    if (pathname === "/api/v1/auth/invitations" && method === "POST") return json({ id: "i", expires_at: "2027-01-01T00:00:00Z", token: "invite-e2e-token", role: JSON.parse(body ?? "{}").role, expires_in_days: 7 });
     if (/^\/api\/v1\/auth\/invitations\/[^/]+$/.test(pathname) && method === "GET") {
       return json({ workspace: { name: "共享账本" }, role: "editor", valid: true });
     }

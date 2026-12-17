@@ -86,7 +86,9 @@ data class ClientInvitation(
     val token: String,
     val role: Role,
     @SerialName("expires_in_days") val expiresInDays: Int,
-)
+) {
+    override fun toString(): String = "ClientInvitation(***)"
+}
 
 @Serializable
 class ClientStoredSession(

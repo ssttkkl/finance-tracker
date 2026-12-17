@@ -95,6 +95,24 @@ data class DeletedWorkspaceDto(
     fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)
 }
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+@Serializable
+data class CreateInvitationRequestDto(
+    val role: String,
+    @SerialName("ttl_seconds") @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val ttlSeconds: Long = 604800,
+)
+
+@Serializable
+data class CreatedInvitationDto(
+    val id: String,
+    val role: Role,
+    val token: String,
+    @SerialName("expires_at") val expiresAt: String,
+    @SerialName("expires_in_days") val expiresInDays: Int,
+) {
+    override fun toString(): String = "CreatedInvitationDto(***)"
+}
+
 @Serializable
 data class InvitationWorkspaceDto(
     val name: String,

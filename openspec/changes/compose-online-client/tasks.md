@@ -13,6 +13,8 @@
 
 ## 3. 任务拆分
 
+- [x] 从身份合同生成邀请创建调用并验证签发结果。先测按位置传角色、缺工作区、响应角色与选择不一致、令牌为空及令牌意外出现在字符串。保留原期限约束和两种路径的权限检查。
+
 - [x] 在线流水来源测试按登录会话和工作区读取完整流水。iOS 全量单测复现旧夹具在请求前报 workspace_not_selected。只改测试，保留无法判断、无更新和明确清空三种断言。
 
 - [x] 邀请预览和接受从 Rust 身份合同生成。先复现接受后没有活动工作区却成功、无效预览和已使用链接仍可重试，再验证匿名预览、登录接受、令牌编码和一次性消费。
@@ -79,6 +81,8 @@
 
 ## 4. 构建
 
+- [x] 两个创建邀请入口先复现数组签发链接。请求仅接受对象，沿用有效期默认值、上下限和角色权限。Compose 保留 SDK 结果，要求工作区、签发角色与期限一致、令牌非空。生成响应、客户端结果及管理页状态不再把令牌写入对象字符串。
+
 - [x] 流水来源回归使用正式在线调用，绑定原凭据与工作区，补全账本条目、来源和候选字段。未知、无更新、明确清空仍分别断言，另检查请求路径及两个身份头。
 
 - [x] 邀请预览及接受生成两端调用、路由和预览响应。无工作区的成功响应和非法预览按协议错误处理，保留已是成员时的实际角色。Ktor 两个入口在映射到领域错误时将不存在及已使用的邀请归到现有失效状态。
@@ -141,6 +145,8 @@
 - [ ] 迁移投资及其余计算。核实三端调用清零后删除端侧引擎及旧写集入口。
 
 ## 5. 审查
+
+- [x] 创建邀请 5a 产品、工程、设计、DX、安全、最终差异与 5b 防劣化、契约和 UI 复用复审通过。修复时间无效、返回天数与默认请求不符仍进入分享，以及管理页对象字符串暴露完整邀请链接。原有两个时间格式与各自的失败用例均覆盖。复审者未代跑测试。
 
 - [x] 流水来源测试 5a 工程、范围及最终差异审查，5b 代码库防劣化按现有合同复核。无阻断，未改生产逻辑、接口和 UI，复核者未重复执行测试。
 
@@ -212,6 +218,8 @@
 - [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
 
 ## 6. 测试与 QA
+
+- [x] 创建邀请，2026-12-17 23:37 CST，HEAD 和比较基线 9e86d1609。隔离暂存区 compose/rust 执行 cargo build --locked、cargo test --workspace --locked（104 项）、三个生成检查、scripts/verify/run-all.sh 通过。SQLite 和真实 PostgreSQL 18 专库（FT_TEST_POSTGRES_URL 指向 _test）执行 corpus、fault、cli-e2e、legacy、session-expiry 和 workspace-matrix.py 通过。两个端点均拒绝数组和空期限，无落库。20 轮创建邀请 p95 分别 9.58／11.82 ms。compose 执行 ./gradlew --offline --max-workers=3 -Pkotlin.daemon.jvmargs=-Xmx4608M -Pkotlin.incremental=false，business-contracts、business-domain、client-operations 的 jvmTest，合同和客户端的 compileKotlinIosArm64、iosSimulatorArm64Test，shared:testAndroidHostTest（FinanceApi、Workspace、Access、Session、ApiContracts、Invitation），webApp:wasmJsBrowserDistribution 通过。标准 shared iOS 验证仍需 Xcode 26.2 构建目标。临时副本直接链接同版 SQLCipher 4.20.0，:shared:compileKotlinIosArm64 和 :shared:iosSimulatorArm64Test 全量通过，未做设备交互。Web、Android、iOS 共用管理页请求，展示和交互未改。Chromium 在 http://127.0.0.1:29745 注册并创建账本，1440×950 进入管理、创建可编辑链接，检查工作区、角色、七天期限、复制入口，再打开预览。无非预期网络和控制台错误，夹具验证防重复和权限显示。双 change 严格校验、diff 检查。
 
 - [x] 2026-12-17 23:22 CST，HEAD 和比较基线 607f1bf16。隔离暂存区 compose 下 ./gradlew --offline :shared:testAndroidHostTest --tests *CashSourcePresenceApiTest* --tests *FinanceApiClientTest* 21 项通过。临时副本直接链接已缓存的 SQLCipher 4.20.0 模拟器框架，:shared:compileKotlinIosArm64 和 :shared:iosSimulatorArm64Test 1105 项全部通过。仅共用测试变更，无 Web 或原生应用行为变化，无需浏览器、设备交互或数据库测试。标准 SwiftPM 构建仍待 iOS 26.2。
 
@@ -304,6 +312,8 @@
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] 创建邀请已同步合同、总览和工作区地图。保留原 CLI、操作、部署和存储，README 和词表无需修改。既有凭据保密原则适用，无新增规范。可独立回退。成员和其余在线流程待完成，暂不归档。
 
 - [x] 流水来源夹具只恢复既有三态断言。文档、功能地图、接口及原生构建无变化，不增规则。可独立撤回测试改动。
 
