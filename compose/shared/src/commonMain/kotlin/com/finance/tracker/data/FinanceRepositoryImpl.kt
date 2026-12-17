@@ -101,10 +101,12 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
         api.deleteCashCategory(id, impact.toDto()).toDomain()
     }
 
-    override suspend fun fetchInvestmentAccounts(): List<Account> = guarded { apiClient.fetchInvestmentAccounts().map { it.toDomain() } }
+    override suspend fun fetchInvestmentAccounts(): List<Account> = scoped { api ->
+        api.fetchInvestmentAccounts().map { it.toDomain() }
+    }
 
-    override suspend fun fetchInvestmentPage(filters: InvestmentFilters, cursor: String?): InvestmentPage = guarded {
-        apiClient.fetchInvestmentPage(filters.toDto(), cursor).toDomain()
+    override suspend fun fetchInvestmentPage(filters: InvestmentFilters, cursor: String?): InvestmentPage = scoped { api ->
+        api.fetchInvestmentPage(filters.toDto(), cursor).toDomain()
     }
 
     override suspend fun fetchInvestmentEvidence(eventId: String): InvestmentEvidence = scoped { api ->

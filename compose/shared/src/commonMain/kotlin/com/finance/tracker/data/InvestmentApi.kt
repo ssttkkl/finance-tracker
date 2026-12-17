@@ -10,18 +10,19 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 
-suspend fun FinanceApiClient.fetchInvestmentPage(filters: InvestmentFiltersDto, cursor: String? = null): InvestmentPageDto = request(
-    HttpMethod.Get,
-    appendQuery("/api/v1/investment-events", listOf(
-        "date_from" to filters.dateFrom,
-        "date_to" to filters.dateTo,
-        "account_id" to filters.accountId,
-        "record_type" to filters.recordType,
-        "ticker" to filters.ticker,
-        "timezone" to getLocalTimeZoneId(),
-        "cursor" to cursor,
-    )),
-)
+suspend fun FinanceApiClient.fetchInvestmentPage(filters: InvestmentFiltersDto, cursor: String? = null): InvestmentPageDto =
+    withOnlineCredentials { credentials, _, _ ->
+        val path = appendQuery("/api/v1/investment-events", listOf(
+            "date_from" to filters.dateFrom,
+            "date_to" to filters.dateTo,
+            "account_id" to filters.accountId,
+            "record_type" to filters.recordType,
+            "ticker" to filters.ticker,
+            "timezone" to getLocalTimeZoneId(),
+            "cursor" to cursor,
+        ))
+        request(HttpMethod.Get, path, credentials = credentials, clearUnauthorizedToken = false)
+    }
 
 suspend fun FinanceApiClient.fetchInvestmentEvidence(eventId: String): InvestmentEvidenceDto =
     withOnlineCredentials { credentials, token, workspace ->
@@ -104,7 +105,12 @@ suspend fun FinanceApiClient.streamInvestmentPortfolio(
 }
 
 suspend fun FinanceApiClient.fetchInvestmentAccounts(): List<AccountDto> =
-    request<AccountListDto>(HttpMethod.Get, "/api/v1/accounts?view=investment").items
+    withOnlineCredentials { credentials, _, _ ->
+        request<AccountListDto>(
+            HttpMethod.Get, "/api/v1/accounts?view=investment",
+            credentials = credentials, clearUnauthorizedToken = false,
+        ).items
+    }
 
 
 @Serializable

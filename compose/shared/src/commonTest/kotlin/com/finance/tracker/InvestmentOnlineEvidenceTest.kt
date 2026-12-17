@@ -47,4 +47,83 @@ class InvestmentOnlineEvidenceTest {
             assertEquals(5, calls)
         } finally { api.close() }
     }
+
+    @Test
+    fun investmentReadsUseTheSelectedWorkspaceAndDiscardSupersededResults() = runTest {
+        val headers = mutableListOf<Pair<String?, String?>>()
+        var current = true
+        var superseded = false
+        val engine = MockEngine { request ->
+            current = !superseded
+            headers += request.headers["x-ft-workspace-id"] to request.headers[HttpHeaders.Authorization]
+            val body = when (request.url.encodedPath) {
+                "/api/v1/accounts" -> {
+                    assertEquals("investment", request.url.parameters["view"])
+                    """{"items":[]}"""
+                }
+                "/api/v1/investment-events" -> """{"data_version":2,"items":[],"filters":{},"page_size":50,"next_cursor":null}"""
+                else -> fail(request.url.encodedPath)
+            }
+            respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        val origin = "https://api.example.invalid"
+        val client = FinanceApiClient({ origin }, CategoryTokenStore(), engine)
+        val operations = object : CashBusinessOperations {
+            override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T {
+                assertFalse(write)
+                current = true
+                val scoped = client.boundTo(ApiCredentialSnapshot("synthetic-admin", origin), "ws") {
+                    if (!current) throw kotlinx.coroutines.CancellationException("ledger_session_operation_superseded")
+                }
+                return action(scoped) { fail("投资读取不应下载账本快照") }
+            }
+        }
+        try {
+            val repository = KtorFinanceRepository(client, operations)
+            val filters = com.finance.tracker.domain.InvestmentFilters()
+            assertTrue(repository.fetchInvestmentAccounts().isEmpty())
+            assertEquals(2L, repository.fetchInvestmentPage(filters, null).dataVersion)
+            assertEquals(List(2) { "ws" to "Bearer synthetic-admin" }, headers.toList())
+            superseded = true
+            assertFailsWith<kotlinx.coroutines.CancellationException> { repository.fetchInvestmentAccounts() }
+            assertFailsWith<kotlinx.coroutines.CancellationException> { repository.fetchInvestmentPage(filters, null) }
+        } finally { client.close() }
+    }
+
+    @Test
+    fun onlyCurrentInvestmentReadsMayClearTheSameToken() = runTest {
+        for (accounts in listOf(true, false)) {
+            for (late in listOf(true, false)) {
+                var current = true
+                var token: String? = "shared"
+                val store = object : com.finance.tracker.core.TokenStore {
+                    override suspend fun get() = token
+                    override suspend fun set(value: String) { token = value }
+                    override suspend fun clear() { token = null }
+                }
+                val engine = MockEngine {
+                    current = !late
+                    respond("""{"error":{"code":"auth_session_invalid"}}""", HttpStatusCode.Unauthorized,
+                        headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+                val origin = "https://api.example.invalid"
+                val client = FinanceApiClient({ origin }, store, engine)
+                val api = client.boundTo(ApiCredentialSnapshot("shared", origin), "ws") {
+                    if (!current) throw kotlinx.coroutines.CancellationException("ledger_session_operation_superseded")
+                }
+                suspend fun read() {
+                    if (accounts) api.fetchInvestmentAccounts() else api.fetchInvestmentPage(InvestmentFiltersDto())
+                }
+                try {
+                    if (late) {
+                        assertFailsWith<kotlinx.coroutines.CancellationException> { read() }
+                        assertEquals("shared", token)
+                    } else {
+                        assertEquals(401, assertFailsWith<ApiFailure> { read() }.status)
+                        assertNull(token)
+                    }
+                } finally { client.close() }
+            }
+        }
+    }
 }

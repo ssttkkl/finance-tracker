@@ -26,12 +26,13 @@ class KotlinInvestmentReadResponseIntegrationTest {
             calls++
             assertEquals(HttpMethod.Get, request.method)
             assertEquals("/api/v1/investment-events", request.url.encodedPath)
+            assertEquals("ws", request.headers["x-ft-workspace-id"])
             assertNotNull(request.url.parameters["timezone"])
             respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
         }
         val client = FinanceApiClient({ "https://api.example.invalid" }, CategoryTokenStore(), engine)
         try {
-            val result = KtorFinanceRepository(client).fetchInvestmentPage(InvestmentFilters(), null)
+            val result = KtorFinanceRepository(client.forCapturedWorkspace("ws")).fetchInvestmentPage(InvestmentFilters(), null)
             assertEquals(1L, result.dataVersion)
             assertEquals(50, result.pageSize)
             assertNull(result.nextCursor)
