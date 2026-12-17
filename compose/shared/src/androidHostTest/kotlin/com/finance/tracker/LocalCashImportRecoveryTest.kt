@@ -295,7 +295,8 @@ class LocalCashImportRecoveryTest {
     }
 
     @Test fun aStaleBaselineRecalculatesTheRealPlanAndPersistsANewKeyBeforeItsPost() = runTest {
-        val plan = LocalCashImportRebaseFixture(); val posts = mutableListOf<String>(); var calculations = 0
+        val plan = LocalCashImportRebaseFixture(); val posts = mutableListOf<String>()
+        val recalculatedVersions = mutableListOf<String>()
         lateinit var f: Fixture
         f = openFixture(plan.source, plan.files, plan.review) { http ->
             if (http.method == HttpMethod.Get) {
@@ -316,9 +317,9 @@ class LocalCashImportRecoveryTest {
             f.source.current = plan.source.copy(ledgerSeq = "9")
             f.owner.prepareImportSubmission("batch", plan.request)
             val result = f.owner.resumeImportSubmission("batch") { files, source, input, previous, ids ->
-                calculations++; plan.calculate(files, source, input, previous, ids)
+                plan.calculate(files, source, input, previous, ids).also { recalculatedVersions += source.ledgerSeq }
             }
-            assertNull(result.recoveryFailure); assertEquals(3, calculations)
+            assertNull(result.recoveryFailure); assertEquals(listOf("9"), recalculatedVersions)
             assertEquals(listOf("batch", "batch:attempt:1"), posts); assertNull(f.readSubmission())
         } finally { f.close() }
     }
@@ -375,7 +376,8 @@ class LocalCashImportRecoveryTest {
     }
 
     @Test fun repeatedBaselineChangesStopAfterThreeRebasesWithBoundedBackoff() = runTest {
-        val plan = LocalCashImportRebaseFixture(); val posts = mutableListOf<String>(); var calculations = 0
+        val plan = LocalCashImportRebaseFixture(); val posts = mutableListOf<String>()
+        val recalculatedVersions = mutableListOf<String>()
         lateinit var f: Fixture
         f = openFixture(plan.source, plan.files, plan.review) { http ->
             if (http.method == HttpMethod.Get) missing() else {
@@ -388,12 +390,12 @@ class LocalCashImportRecoveryTest {
             val start = testScheduler.currentTime
             val failure = assertFailsWith<LocalCashImportRetryLimitReached> {
                 f.owner.resumeImportSubmission("batch") { files, source, input, previous, ids ->
-                    calculations++; plan.calculate(files, source, input, previous, ids)
+                    plan.calculate(files, source, input, previous, ids).also { recalculatedVersions += source.ledgerSeq }
                 }
             }
             assertEquals("ledger_base_changed", failure.rejection.code)
             assertEquals(listOf("batch", "batch:attempt:1", "batch:attempt:2", "batch:attempt:3"), posts)
-            assertEquals(9, calculations); assertEquals(1750, testScheduler.currentTime - start)
+            assertEquals(listOf("8", "9", "10"), recalculatedVersions); assertEquals(1750, testScheduler.currentTime - start)
             val saved = assertNotNull(f.readSubmission())
             assertEquals("batch:attempt:3", saved.idempotencyKey); assertEquals("10", saved.request().baseLedgerSeq)
             assertTrue(saved.baseRejected); assertEquals(plan.review.encode(), f.owner.importReview("batch")?.encode())
@@ -511,7 +513,8 @@ class LocalCashImportRecoveryTest {
     }
 
     @Test fun aLegalCalculationWithChangedVisibleAccountRequiresReconfirmationWithoutANewPost() = runTest {
-        val plan = LocalCashImportRebaseFixture(); var posts = 0; var calculations = 0
+        val plan = LocalCashImportRebaseFixture(); var posts = 0
+        val recalculatedVersions = mutableListOf<String>()
         val f = openFixture(plan.source, plan.files, plan.review) { http ->
             if (http.method == HttpMethod.Get) missing() else { posts++; rejected() }
         }
@@ -521,10 +524,10 @@ class LocalCashImportRecoveryTest {
             f.owner.prepareImportSubmission("batch", plan.request)
             val failure = assertFailsWith<CashImportPlanError> {
                 f.owner.resumeImportSubmission("batch") { files, source, input, previous, ids ->
-                    plan.calculate(files, source, input, previous, ids).also { calculations++ }
+                    plan.calculate(files, source, input, previous, ids).also { recalculatedVersions += source.ledgerSeq }
                 }
             }
-            assertEquals("plan_changed", failure.code); assertEquals(3, calculations)
+            assertEquals("plan_changed", failure.code); assertEquals(listOf("9"), recalculatedVersions)
             assertEquals(1, posts); assertNull(f.readSubmission())
             assertEquals(plan.review.encode(), f.owner.importReview("batch")?.encode())
             assertEquals(plan.files.map { it.encode() }, f.owner.importFiles("batch")?.map { it.encode() })

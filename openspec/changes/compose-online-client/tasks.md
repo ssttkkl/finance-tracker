@@ -13,6 +13,8 @@
 
 ## 3. 任务拆分
 
+- [x] 修正旧本地导入恢复测试的版本断言。三项旧测试要求没有关联和条目选择时仍计算三次，和按需复用已算结果冲突。沿用三次重试上限，检查每次使用的实际版本、提交次数、落盘结果和保留选择。只改 Android 主机测试，不改在线导入规则。
+
 - [x] 按投资流水身份读取详情、来源摘要和有效银证转账。先复现组合 ID 无法读取、响应与客户端缺字段，再验证双库身份隔离、金额、受限证据、生成代码与三端构建。
 
 - [x] 生成成员列表、调整权限和移除成员的调用。先复现缺工作区仍写入、移除或角色响应对象不符却成功、无本人或重复成员、按位置及重复角色写入。验证双端点、最后管理员、权限变化及跨端。
@@ -85,6 +87,8 @@
 
 ## 4. 构建
 
+- [x] LocalCashImportRecoveryTest 的三个无选择夹具分别记录第 9 版、第 8/9/10 版和第 9 版。保留原提交、落盘、退避、上限和保留文件断言。
+
 - [x] 投资详情。旧 Rust 无法按组合 ID 查找，Compose 接受了其他事件。按 investment.json 生成双端响应和带工作区的调用，保留原来源字段和精确数量，采用已有收支账户类型与银证转账过滤。共享仓库沿用会话范围，Web、Android、iOS 均生效，不改页面、按钮、路由或 CLI。
 
 - [x] 成员读取、角色更新和移除共用生成的身份合同。Rust 拒绝数组或重复角色并在原事务内调整权限。客户端固定原工作区，校验本人、成员列表、角色和移除对象。删除旧手写身份传输类和角色写入口。
@@ -153,6 +157,8 @@
 - [ ] 迁移投资及其余计算。核实三端调用清零后删除端侧引擎及旧写集入口。
 
 ## 5. 审查
+
+- [x] 旧恢复测试独立 5a 工程复核通过。版本顺序可识别漏算和重复执行。只改 Android 主机测试，无产品、契约、共享代码和 UI 变化，5b 不适用。
 
 - [x] 投资详情独立 5a 工程、产品、安全、DX 和最终差异、5b 契约复核通过。补充来源与原编号矛盾、账户缺少 active 的拒绝测试，更新 Web 夹具和架构 §8.3。无页面变更，不涉及 UI 复用或演示。列表尚未接通。
 
@@ -325,11 +331,13 @@
 - [x] 身份接口，2026-12-17，测试基线与 HEAD 为 `399b5d3ac`。旧登录样本换成 Rust 的 token 后，ApiContractsTest 先报 MissingFieldException。缺少用户 ID 或工作区列表的响应也曾覆盖原令牌，新增 FinanceApiClientTest 负例先失败后通过。隔离副本更改 token 字段及登录路径，`python3 rust/scripts/gen-identity.py --check` 报两份生成文件过期并退出 1，原件通过。路由和入口清单检查通过。
 - [x] compose/rust 的 `cargo build --locked`、`cargo test --workspace --locked`（46 项）和 SQLite `scripts/verify/run-all.sh` 通过。显式使用 PostgreSQL 18 独立 `_test` 库，双库 corpus、fault、cli-e2e、legacy 各 131、118、89、114 断言均通过。错误凭据修复前 22 条失败，修复后通过。两库真实会话到期及跨域组合头通过。
 - [x] compose 下 Gradle business-contracts、client-operations 的 jvmTest 共 72 项、iosSimulatorArm64Test 共 38 项均通过，两个模块 compileKotlinIosArm64 通过。shared:testAndroidHostTest 按 Session、Auth、FinanceApi、ApiContractsTest、Workspace、LedgerSyncApiTest、Credential 筛选 405 项均通过。qa/web 执行 npm run test:node 通过 44 项。
-- [ ] shared 全量 Android 首轮 1193 项中失败 20、跳过 10。17 项需旧服务响应夹具和运行地址，3 项 LocalCashImportRecoveryTest 重试次数不一致。后续迁移对应业务时对接 Rust 测试源与在线恢复流程，未计通过。shared:compileKotlinIosArm64 和 shared:iosSimulatorArm64Test 的 SQLCipher SwiftPM 依赖要求 Xcode 可用的 iOS 26.2 目标，当前设备仅有 18.3 模拟器运行时，完整 shared 未通过。补装目标或退役 SQLCipher 后重跑。未做原生界面交互。
+- [ ] 2026-12-18 00:37 CST，HEAD 与比较基线 4a71e0c20，Android 主机隔离暂存。./gradlew :shared:testAndroidHostTest --tests *LocalCashImportRecoveryTest* 复现 45 项中 3 项过时断言。修正后重跑 Cash、FinanceApi、ApiContracts 和投资范围 448 项，446 通过，旧手工记账和账户响应 2 项无 Ktor 夹具跳过。FT_PAGE_FIXTURES 指向 Rust 投资双库结果，全量 :shared:testAndroidHostTest 1235 项，1209 通过，16 项仍依赖旧响应或运行地址失败，另 10 项跳过。三项版本断言通过。无产品代码改动，本步不需重跑 Web/iOS。旧夹具需逐项切换 Rust，未计为通过。
 
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] 本地恢复测试只对齐未退役路径的现有行为，未改变产品可用性或在线版本冲突决定，功能地图、词表、README、示例与规则无需修改。可独立回退测试，不影响数据。
 
 - [x] 投资详情已同步投资架构与功能地图，检查词表、README、调用示例与 CLI，无新通用规则。回退需同时撤回服务和客户端并保留隐私过滤。列表、估值及旧依赖尚未完成，暂不归档。
 
