@@ -181,5 +181,6 @@ fn mapped(text: &str, table: &[(u32, &str)]) -> String {
 }
 mod transfer;
 pub use transfer::TransferTypes;
+pub mod draft_merge;
 pub mod graph;
 pub mod projection;
