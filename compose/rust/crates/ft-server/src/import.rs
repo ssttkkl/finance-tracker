@@ -481,11 +481,11 @@ fn identity(entry: &Entry, line: &Line) -> String {
             group.source,
             ft_import::SourceType::Alipay | ft_import::SourceType::Wechat
         ) {
-            let scope = if group.identifier.is_some() {
-                &group.key
-            } else {
-                &entry.data.files[line.file].digest
-            };
+            let digest = &entry.data.files[line.file].digest;
+            if group.identifier.is_none() && ft_import::identity::valid_provider_id(&row.provider_id).is_none() {
+                return ft_import::identity::file_occurrence(source, digest, row.line);
+            }
+            let scope = if group.identifier.is_some() { &group.key } else { digest };
             return ft_import::identity::derive(&format!("{source}:{scope}"), row);
         }
     }

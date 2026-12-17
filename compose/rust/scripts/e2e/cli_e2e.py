@@ -406,6 +406,30 @@ def main():
         record("repayment.zero-part." + total, preview["state"] == expected and
                preview["components"][0]["amount"] == (None if expected == "draft" else "0"))
 
+    # 文件内两笔付款之间同额返还。两笔付款只有序号不同，交易后余额相同。
+    debit_file = os.path.join(WORK, "debit.csv")
+    debit = ("序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名\n"
+             "1,货款,人民币,钞,20250509,-20,80,店铺,本地测试\n"
+             "2,汇入,人民币,钞,20250509,20,100,公司,本地汇入\n"
+             "3,货款,人民币,钞,20250509,-20,80,店铺,本地测试\n")
+    with open(debit_file, "w", encoding="utf-8") as bill:
+        bill.write(debit)
+    bank_account = str(accounts["建行"])
+    prepared = cli_json("import", "prepare", debit_file, debit_file)
+    pair = cli_json("import", "preview", "--preparation-id", prepared["preparation_id"],
+                    "--map", "s1="+bank_account, "--map", "s2="+bank_account)
+    record("bank.occurrences", [r["amount"] for r in pair["items"]] == ["-20","20","-20"] and
+           len({r["identity"] for r in pair["items"]}) == 3)
+    actions = cli_json("import", "processing", pair["batch_id"])
+    record("bank.reupload", [r["state"] for r in actions["items"]] == ["posted"]*3 + ["batch_duplicate"]*3)
+    confirmed = cli_json("import", "confirm", pair["batch_id"])
+    record("bank.insert", confirmed["inserted"] == 3 and
+           len([r for r in dump("cash_transactions") if r["note"] == "货款" and r["account_id"] == int(bank_account)]) == 2)
+    renamed = os.path.join(WORK, "renamed.csv")
+    os.rename(debit_file, renamed)
+    replay = cli_json("import", "run", renamed, "--account-id", bank_account)
+    record("bank.replay", replay["confirm"]["inserted"] == 0)
+
     # 7. 投资 / 同步 / 助手
     broker = cli_json("account", "create", "--name", "证券账户", "--type", "security")
     events = {"events": [{"account_id": broker.get("account_id") or broker["id"], "record_type": "trade",

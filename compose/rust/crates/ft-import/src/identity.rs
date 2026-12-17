@@ -6,11 +6,22 @@ use crate::ParsedRow;
 
 pub const PROVIDER_PREFIX: &str = "provider-v1:";
 
-/// 有来源方订单号时按订单号派生，否则退回「时间 + 金额 + 对方 + 备注」摘要。
+/// 没有可靠账户和编号时，只能识别同一文件的同一行。
+pub fn file_occurrence(source: &str, digest: &str, line: usize) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"file-occurrence-v1\0");
+    hasher.update(source.as_bytes());
+    hasher.update([0]);
+    hasher.update(digest.as_bytes());
+    hasher.update([0]);
+    hasher.update((line as u64).to_be_bytes());
+    format!("{PROVIDER_PREFIX}{:x}", hasher.finalize())
+}
+
+/// 有来源方编号时按编号派生。已识别本方账户的无编号流水沿用该账户内的内容摘要。
 ///
 /// 订单号才是来源方给一笔交易的稳定标识：同一笔交易的对方名/备注在两次导出之间可能被改
 /// （微信把「Zelophre」改成「美团 林智帆 (Zelophre)」），用内容摘要会把同一笔导入成两笔。
-/// 建行借记导出没有订单号，只能按内容摘要去重，同一份文件重复导入仍然稳定。
 pub fn derive(source_type: &str, row: &ParsedRow) -> String {
     let mut hasher = Sha256::new();
     hasher.update(source_type.as_bytes());
@@ -66,6 +77,16 @@ mod tests {
             payment_method: String::new(),
             balance: String::new(),
         }
+    }
+
+    #[test]
+    fn local_occurrences_are_scoped_to_source_file_and_position() {
+        let key = file_occurrence("ccb_debit", "a", 4);
+        assert_eq!(key, file_occurrence("ccb_debit", "a", 4));
+        assert_ne!(key, file_occurrence("ccb_debit", "a", 5));
+        assert_ne!(key, file_occurrence("ccb_debit", "b", 4));
+        assert_ne!(key, file_occurrence("icbc_credit", "a", 4));
+        assert_eq!(key.strip_prefix(PROVIDER_PREFIX).unwrap().len(), 64);
     }
 
     #[test]

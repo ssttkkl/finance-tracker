@@ -2,9 +2,9 @@
   "note": "oracle 由 make-fixtures-full.py 用 Decimal 独立算出（不经过 Rust 实现，也不回填实测输出）。语料是本机账单按「城市是地板」口径逐格双射脱敏后的版本：对方/商品说明/备注/账号/订单号换成占位，金额、日期时间、币种、收/支、交易分类、交易状态、付款方式组成保持原值。",
   "timezone": "Asia/Shanghai",
   "total_rows": 8690,
-  "unique_rows": 7896,
+  "unique_rows": 7897,
   "unique_by_source": {
-    "ccb_debit": 952,
+    "ccb_debit": 953,
     "wechat": 3549,
     "alipay": 3395
   },
@@ -18,7 +18,7 @@
       "file": "hqmx_20260613011351.xls",
       "source": "ccb_debit",
       "rows": 869,
-      "inserted": 868,
+      "inserted": 869,
       "entries": [
         {
           "occurred_at": "2023-06-26T16:00:00Z",

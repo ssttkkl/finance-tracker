@@ -697,12 +697,13 @@ def is_p2p(table, row) -> bool:
     return any(hint in text for text in described for hint in P2P_DESC_HINTS)
 
 
-def identity_key(source, entry):
-    if entry["provider_id"]:
-        return (source, "provider", entry["provider_id"])
-    # 没有订单号的来源（建行 xls）只能按内容去重，余额必须参与：同一秒同额的两行只靠它区分。
-    return (source, "content", entry["occurred_at"], entry["amount"], entry["counterparty"],
-            entry["note"], entry.get("balance", ""))
+def identity_key(source, provider_id, digest, position):
+    if provider_id:
+        return (source, "provider", provider_id)
+    # 语料中的建行文件没有可靠交易号。文件内序号不跨文件使用，重传同一文件才复用位置。
+    if source != "ccb_debit":
+        raise ValueError("缺少平台交易号")
+    return (source, "occurrence", digest, position)
 
 
 def main():
@@ -874,7 +875,9 @@ def main():
             rows_by_order.setdefault(table.order_of(row), row)
         entries = []
         versions = {}
-        for entry in mfr.entries_of(table):
+        with open(target, "rb") as saved:
+            file_digest = hashlib.sha256(saved.read()).hexdigest()
+        for position, entry in enumerate(mfr.entries_of(table)):
             raw = rows_by_order.get(entry["order"], [])
             if skip_unpaid(table, raw):
                 continue
@@ -882,14 +885,7 @@ def main():
             entry["balance"] = raw_field(table, raw, "账户余额", "余额")
             entries.append(entry)
             raw_entries.append(entry)
-            key = identity_key(table.source, {
-                "provider_id": entry["provider_id"],
-                "occurred_at": mfr.utc_of(entry["local"]),
-                "amount": mfr.canonical(entry["amount"]),
-                "counterparty": entry["counterparty"],
-                "note": entry["note"],
-                "balance": entry["balance"],
-            })
+            key = identity_key(table.source, entry["provider_id"], file_digest, position)
             versions.setdefault(key, set()).add((mfr.utc_of(entry["local"]), mfr.canonical(entry["amount"])))
         # 同一支付宝订单的金额或时间冲突时，整组退出预计流水。
         accepted = {key for key, facts in versions.items()
