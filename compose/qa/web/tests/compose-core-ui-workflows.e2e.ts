@@ -2,7 +2,7 @@ import { chromium, test, expect, type Page } from "@playwright/test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { activeSession, clickStableComposeTarget, installComposeApiFixtures, typeIntoComposeInput } from "./compose-fixtures";
+import { activeSession, clickStableComposeTarget, installComposeApiFixtures, stableComposeBounds, typeIntoComposeInput } from "./compose-fixtures";
 
 const byId = (page: Page, id: string) => page.locator(`[id="${id}"]:visible`).last();
 const click = (page: Page, id: string) => clickStableComposeTarget(page, byId(page, id));
@@ -319,6 +319,56 @@ test("从分类更多操作可以一次移到指定同级分类前", async ({ pa
   expect(items[2]).toMatchObject({ id: breakfast.id, path: ["吃饭", "早餐"] });
   expect(fullDownloads).toEqual([]);
   await page.screenshot({ path: info.outputPath("category-new-order.png") });
+  await page.reload();
+  await click(page, "management.directory.item.categories");
+  const more = await stableComposeBounds(page, byId(page, `cash-category.more.${breakfast.id}`));
+  const openBreakfastMenu = () => page.mouse.click(more.x + more.width / 2, more.y + more.height / 2);
+  await openBreakfastMenu();
+  const impactRequest = page.waitForResponse(response => response.url().endsWith(`/cash-categories/${breakfast.id}/deletion-impact`));
+  await click(page, `cash-category.remove.${breakfast.id}`);
+  const impact = await (await impactRequest).json();
+  expect(impact).toMatchObject({ category_id: breakfast.id, direct_usage_count: 0, child_count: 0 });
+  await expect(byId(page, "cash-category.delete.confirm")).toBeVisible();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: info.outputPath("category-delete.png") });
+  // 确认前有另一笔流水采用了这个分类。旧确认不能清空它。
+  const createAccount = await page.request.post(`${baseURL}/api/v1/accounts`, {
+    headers: scopedHeaders, data: { name: "工资卡", currencies: ["CNY"] },
+  });
+  expect(createAccount.ok(), await createAccount.text()).toBe(true);
+  const account = await createAccount.json();
+  const record = await page.request.post(`${baseURL}/api/v1/cash-records/commands`, {
+    headers: { ...scopedHeaders, "Idempotency-Key": crypto.randomUUID(), "X-FT-Account-IDs": String(account.id) },
+    data: { account_name: "工资卡", amount: "-28", currency: "CNY", occurred_at: "2026-11-19T12:00:00Z",
+      record_type: "consumption", category_id: breakfast.id, note: "门店" },
+  });
+  expect(record.ok(), await record.text()).toBe(true);
+  const stale = page.waitForResponse(response => response.request().method() === "DELETE" && response.url().endsWith(`/cash-categories/${breakfast.id}`));
+  const retryDirectory = page.waitForResponse(response => response.url().endsWith("/cash-ledger/catalog"));
+  await click(page, "cash-category.delete.confirm");
+  expect((await stale).status()).toBe(409);
+  expect((await retryDirectory).ok()).toBe(true);
+  await page.waitForTimeout(650);
+  await page.screenshot({ path: info.outputPath("category-changed.png") });
+  // 弹窗关闭后语义节点可能尚未恢复。笔数变化不移动原行。
+  await openBreakfastMenu();
+  const revised = page.waitForResponse(response => response.url().endsWith(`/cash-categories/${breakfast.id}/deletion-impact`));
+  await click(page, `cash-category.remove.${breakfast.id}`);
+  expect(await (await revised).json()).toMatchObject({ category_id: breakfast.id, direct_usage_count: 1, child_count: 0 });
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: info.outputPath("category-in-use.png") });
+  const deletion = page.waitForResponse(response => response.request().method() === "DELETE" && response.url().endsWith(`/cash-categories/${breakfast.id}`));
+  const updated = page.waitForResponse(response => response.url().endsWith("/cash-ledger/catalog"));
+  await click(page, "cash-category.delete.confirm");
+  const receipt = await deletion;
+  expect(receipt.ok(), await receipt.text()).toBe(true);
+  expect(receipt.request().postDataJSON()).toEqual({
+    confirmed: true, expected_revision: impact.revision, expected_category_revision: impact.category_revision, expected_usage_count: 1,
+  });
+  expect((await (await updated).json()).categories.items.map((item: { name: string }) => item.name)).toEqual(["交通", "吃饭", "购物"]);
+  expect(fullDownloads).toEqual([]);
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: info.outputPath("category-deleted.png") });
 });
 
 test("关闭 Web 详情、导入和分类弹窗后主画布保持可交互", async ({ page }, info) => {

@@ -237,9 +237,10 @@ internal fun CashCategoryScreen(
 }
 
 @Composable
-private fun categoryErrorText(code: String): String = if (code == "action_facts_refreshed") localizedText(code) else userError(
-    DomainFailure(code, 400, FailureCategory.RECOVERABLE),
-)
+private fun categoryErrorText(code: String): String = when (code) {
+    "action_facts_refreshed", "category_delete_changed" -> localizedText(code)
+    else -> userError(DomainFailure(code, 400, FailureCategory.RECOVERABLE))
+}
 
 @Composable
 private fun CategoryDirectory(
@@ -306,6 +307,7 @@ private fun CategoryDirectory(
                                     color = if (hasChildren) LocalContentColor.current else MaterialTheme.colorScheme.error)
                             },
                             onClick = { menuOpen = false; onDelete(item) },
+                            modifier = Modifier.testTag("cash-category.remove.${item.id}"),
                             enabled = allItems.none { it.parentId == item.id },
                         )
                     }

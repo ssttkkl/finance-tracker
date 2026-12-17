@@ -181,6 +181,19 @@ class CashCategoryViewModel(
         }
     }
 
+    private suspend fun refreshStaleDeletion() {
+        mutableState.value = mutableState.value.copy(
+            deleting = null, deleteImpact = null, deleteFailure = null,
+            loadingDeleteImpact = false, loading = true, errorCode = null,
+        )
+        reloadAfterWrite()
+        if (!state.value.refreshRequired) {
+            mutableState.value = state.value.copy(
+                deleteFailure = ActionFailure("category_delete_changed", ActionFailurePresentation.SHORT),
+            )
+        }
+    }
+
     fun requestDelete(category: CashCategory, canWrite: Boolean) {
         val current = mutableState.value
         if (!canWrite || current.busy || current.refreshRequired || current.loading || current.loadingDeleteImpact || current.deleteFailure?.unknown == true) return
@@ -192,6 +205,12 @@ class CashCategoryViewModel(
             )
             try {
                 val impact = repository.fetchCashCategoryDeletionImpact(category.id)
+                val directory = mutableState.value.directory
+                if (impact.categoryId != category.id || impact.revision != current.directory?.revision ||
+                    directory?.revision != impact.revision || category !in directory.items) {
+                    refreshStaleDeletion()
+                    return@launch
+                }
                 mutableState.value = mutableState.value.copy(
                     deleting = category,
                     deleteImpact = impact,
@@ -201,6 +220,10 @@ class CashCategoryViewModel(
                 throw cause
             } catch (cause: Throwable) {
                 cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.CASH_CATEGORIES, DiagnosticAction.LOAD_DETAILS)
+                if (cause is DomainFailure && cause.code in setOf("category.not_found", "category_not_found")) {
+                    refreshStaleDeletion()
+                    return@launch
+                }
                 mutableState.value = mutableState.value.copy(
                     loadingDeleteImpact = false,
                     deleteFailure = cause.readActionFailure(),
@@ -227,6 +250,10 @@ class CashCategoryViewModel(
             } catch (cause: Throwable) {
                 cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.CASH_CATEGORIES, DiagnosticAction.DELETE)
                 val failure = cause.writeActionFailure()
+                if (!failure.unknown && failure.code in setOf("category.revision_conflict", "category_not_found")) {
+                    refreshStaleDeletion()
+                    return@launch
+                }
                 mutableState.value = mutableState.value.copy(deleteFailure = failure)
                 if (failure.unknown || failure.code in setOf("category.not_found", "category.has_children")) {
                     mutableState.value = mutableState.value.copy(busy = false)

@@ -24,6 +24,45 @@ import kotlin.test.assertTrue
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class CashCategoryViewModelTest {
     @Test
+    fun changedDirectoryRequiresNewDeleteActionAndStaleUsageClosesConfirmation() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val base = FakeCashCategoryRepository()
+            var reads = 0
+            var writes = 0
+            val repository = object : CashCategoryRepository by base {
+                override suspend fun fetchCashCategories() =
+                    base.fetchCashCategories().copy(revision = (++reads).toLong())
+                override suspend fun fetchCashCategoryDeletionImpact(id: String) =
+                    CashCategoryDeleteImpact(id, 2, 1, childCount = 0, directUsageCount = 12)
+                override suspend fun deleteCashCategory(id: String, impact: CashCategoryDeleteImpact): CashCategoryDeleteResult {
+                    writes++
+                    throw DomainFailure("category.revision_conflict", 409, FailureCategory.RECOVERABLE)
+                }
+            }
+            val vm = CashCategoryViewModel(repository)
+            vm.load()
+            advanceUntilIdle()
+            vm.requestDelete(vm.state.value.directory!!.items.single(), true)
+            advanceUntilIdle()
+            assertNull(vm.state.value.deleting)
+            assertEquals(2L, vm.state.value.directory!!.revision)
+            assertEquals("category_delete_changed", vm.state.value.deleteFailure?.code)
+            vm.requestDelete(vm.state.value.directory!!.items.single(), true)
+            advanceUntilIdle()
+            assertEquals(12, vm.state.value.deleteImpact?.directUsageCount)
+            vm.confirmDelete(true)
+            advanceUntilIdle()
+            assertNull(vm.state.value.deleting)
+            assertNull(vm.state.value.deleteImpact)
+            assertEquals(3L, vm.state.value.directory!!.revision)
+            vm.confirmDelete(true)
+            advanceUntilIdle()
+            assertEquals(1, writes)
+        } finally { Dispatchers.resetMain() }
+    }
+
+    @Test
     fun conflictReadFailureNeverSubmitsTheDraftAgainstAnUnseenRevision() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {

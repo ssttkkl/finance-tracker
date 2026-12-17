@@ -99,7 +99,7 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
         api.fetchCashCategoryDeletionImpact(id).toDomain()
     }
 
-    override suspend fun deleteCashCategory(id: String, impact: CashCategoryDeleteImpact): CashCategoryDeleteResult = cash(write = true, committedVersion = { null }) { api ->
+    override suspend fun deleteCashCategory(id: String, impact: CashCategoryDeleteImpact): CashCategoryDeleteResult = cash(write = true) { api ->
         api.deleteCashCategory(id, impact.toDto()).toDomain()
     }
 

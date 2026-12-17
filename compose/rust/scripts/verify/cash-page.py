@@ -119,14 +119,16 @@ with tempfile.TemporaryDirectory() as temp:
         pid = int(os.environ["FT_CATEGORY_SERVER_PID"])
         def rss_kib():
             return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)]))
-        fixtures = []
-        for i in range(1000):
-            depth = i % 5 + 1
-            parent = f"'perf-{i-1}'" if depth > 1 else "NULL"
-            path = "/" + "".join(f"perf-{j}/" for j in range(i-depth+1, i+1))
-            fixtures.append(f"('perf-{i}','{workspace}',{parent},COALESCE({parent},''),'n{i}','n{i}','{path}',{depth},{i},1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)")
-        sql("""INSERT INTO cash_categories(id,workspace_id,parent_id,parent_scope_key,name,normalized_name,
-            category_path,depth,sort_order,revision,created_at,updated_at) VALUES """ + ",".join(fixtures))
+        def insert_tree():
+            fixtures = []
+            for i in range(1000):
+                depth = i % 5 + 1
+                parent = f"'perf-{i-1}'" if depth > 1 else "NULL"
+                path = "/" + "".join(f"perf-{j}/" for j in range(i-depth+1, i+1))
+                fixtures.append(f"('perf-{i}','{workspace}',{parent},COALESCE({parent},''),'n{i}','n{i}','{path}',{depth},{i},1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)")
+            sql("""INSERT INTO cash_categories(id,workspace_id,parent_id,parent_scope_key,name,normalized_name,
+                category_path,depth,sort_order,revision,created_at,updated_at) VALUES """ + ",".join(fixtures))
+        insert_tree()
         times, queries, rss = [], [], [rss_kib()]
         for _ in range(20):
             offset = log.stat().st_size
@@ -235,6 +237,9 @@ with tempfile.TemporaryDirectory() as temp:
     sql(f"UPDATE cash_categories SET category_path='/吃饭/早餐/面条' WHERE id='{grandchild}'")
     rename_parent("餐")
     assert by_parent()[0]["category"]["path"][0] == dict(id=category,name="餐")
+    impact = catalog(path=f"cash-categories/{grandchild}/deletion-impact")
+    assert impact["transactions"] == 1, impact
+    assert impact["direct_usage_count"] == 1, impact
     leaf_revision = sql(f"SELECT revision FROM cash_categories WHERE id='{grandchild}'")
     rename_parent(" 餐饮 ")
     assert sql(f"SELECT revision FROM cash_categories WHERE id='{grandchild}'") == leaf_revision
@@ -573,6 +578,63 @@ with tempfile.TemporaryDirectory() as temp:
         write("cash-categories", {"name": "越界", "sort_order": n}, status=400)
         write(path, {"sort_order": n}, "PATCH", 400)
         write(path + "/reorder", {"sort_order": n}, status=400)
+
+
+    # 来源、当前收支与拆分恢复值可能分别指向同一分类。
+    def confirmation(impact):
+        return dict(confirmed=True, expected_revision=impact["revision"],
+                    expected_category_revision=impact["category_revision"],
+                    expected_usage_count=impact["direct_usage_count"])
+
+    def history_impact():
+        return catalog(path=path+"/deletion-impact")
+
+    old = history_impact()
+    assert old["direct_usage_count"] == 0 and not old["deletable"]
+    for invalid in [None, [], {"confirmed":True}, dict(confirmation(old),confirmed=False),
+                    dict(confirmation(old),extra=True)]:
+        write(path,invalid,"DELETE",400)
+    sql(f"""UPDATE cash_transactions SET category_id='{guarded}', manual_overrides='{{"note":"保留"}}'
+            WHERE record_id IN ('perf-1','perf-2');
+           UPDATE cash_entries SET category_id='{guarded}', manual_fields='["note","category_id"]'
+            WHERE id IN ('perf-1','perf-2','perf-5');
+           UPDATE cash_entry_members SET standalone_manual_fields='["note"]'
+            WHERE entry_id='perf-1';""")
+    sql(f"""UPDATE cash_transactions SET category_id='{other_category}',
+            manual_overrides='{{"category_id":"{guarded}","note":"保留"}}' WHERE record_id='perf-6'""")
+    current = history_impact()
+    assert current["direct_usage_count"] == 2, current
+    for stale in [confirmation(old), dict(confirmation(current),expected_revision=0),
+                  dict(confirmation(current),expected_category_revision=0)]:
+        err = write(path, stale, "DELETE", 409)["error"]
+        assert err["code"] == "category.revision_conflict" and err["details"] == current
+    sql("""CREATE FUNCTION abort_category() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'abort'; END; $$;
+           CREATE TRIGGER abort_category BEFORE UPDATE OF ledger_seq ON workspaces
+           FOR EACH ROW EXECUTE FUNCTION abort_category();""" if pg else
+        """CREATE TRIGGER abort_category BEFORE UPDATE OF ledger_seq ON workspaces
+           BEGIN SELECT RAISE(ABORT,'abort'); END;""")
+    try:
+        write(path, confirmation(current), "DELETE", 503)
+        assert history_impact() == current
+        assert sql(f"SELECT count(*) FROM cash_transactions WHERE category_id='{guarded}'") == "2"
+        assert sql(f"SELECT count(*) FROM cash_entries WHERE category_id='{guarded}'") == "3"
+        assert sql("SELECT standalone_values ->> 'category_id' FROM cash_entry_members WHERE entry_id='perf-1'") == guarded
+    finally:
+        sql("DROP TRIGGER abort_category ON workspaces; DROP FUNCTION abort_category();" if pg
+            else "DROP TRIGGER abort_category;")
+    result = write(path, confirmation(current), "DELETE")
+    assert result["category_id"] == guarded and result["cleared_transaction_count"] == 2
+    assert result["revision"] == current["revision"] + 1 == catalog()["categories"]["revision"]
+    catalog(404,path=path+"/deletion-impact")
+    for key in ["perf-1","perf-2"]:
+        assert json.loads(sql(f"SELECT manual_overrides FROM cash_transactions WHERE record_id='{key}' AND category_id IS NULL AND row_revision=2")) == dict(note="保留",category_id=None)
+        assert json.loads(sql(f"SELECT manual_fields FROM cash_entries WHERE id='{key}' AND category_id IS NULL AND revision=2")) == ["note","category_id"]
+    assert json.loads(sql("SELECT standalone_values FROM cash_entry_members WHERE entry_id='perf-1'")) == dict(category_id=None)
+    assert json.loads(sql("SELECT standalone_manual_fields FROM cash_entry_members WHERE entry_id='perf-1'")) == ["note","category_id"]
+    assert sql("SELECT category_id FROM cash_transactions WHERE record_id='perf-6'") == other_category
+    assert json.loads(sql("SELECT manual_overrides FROM cash_transactions WHERE record_id='perf-6'")) == dict(note="保留",category_id=None)
+    assert record(sql("SELECT id FROM cash_transactions WHERE record_id='perf-5'"))["entry"]["fields"].get("category_id") is None
 
     sql('''WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1003)
            INSERT INTO accounts (workspace_id,name,type,active,metadata_json,created_at,updated_at,currencies)
@@ -1358,6 +1420,61 @@ COMMIT;
     assert not inactive["capabilities"]["can_delete"]
     denied = account_call(dict(expected_revision=inactive["account_revision"]), "remove-used", mobile_account, 409, "DELETE")
     assert denied["error"]["code"] == "account_in_use" and denied["commit_state"] == "not_committed"
+    if os.environ.get("FT_CATEGORY_PERF_LOG"):
+        insert_tree()
+        sql(f"""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
+            INSERT INTO cash_transactions(workspace_id,account_id,occurred_at,amount,currency,created_at,
+                record_type,record_subtype,record_origin,record_id)
+            SELECT '{workspace}',{savings_id},CURRENT_TIMESTAMP,'-1','CNY',CURRENT_TIMESTAMP,
+                'consumption','not_applicable','manual','cost-' || i FROM n;
+            INSERT INTO cash_entries(id,workspace_id,root_transaction_id,revision,note,counterparty,
+                counterparty_account,counterparty_account_attrs,manual_fields,identity_transaction_id)
+            SELECT record_id,workspace_id,id,1,'','','','[]','[]',id FROM cash_transactions
+                WHERE record_id LIKE 'cost-%';
+            INSERT INTO cash_entry_members(workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
+            SELECT workspace_id,id,record_id,'{{}}','[]' FROM cash_transactions WHERE record_id LIKE 'cost-%';""")
+
+        def measure(call, samples, warm):
+            before = rss_kib()
+            offset = log.stat().st_size
+            started = time.perf_counter()
+            result = call()
+            elapsed = (time.perf_counter()-started)*1000
+            delta = max(0, rss_kib()-before)
+            with log.open("rb") as stream:
+                stream.seek(offset)
+                count = sum(b"sqlx::query" in row and any(verb in row for verb in
+                    [b"SELECT", b"INSERT", b"UPDATE", b"DELETE"]) for row in stream)
+            if not warm:
+                samples.append((elapsed, delta, count))
+            return result
+
+        def remove_leaf():
+            conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+            conn.request("DELETE", "/api/v1/"+leaf, json.dumps(confirmation(view)),
+                         {"Authorization":"Bearer "+token,"Content-Type":"application/json","x-ft-workspace-id":workspace})
+            res = conn.getresponse()
+            result = json.loads(res.read())
+            conn.close()
+            assert res.status == 200 and result["cleared_transaction_count"] == 10000, result
+
+        impacts, deletions = [], []
+        for i in range(35):
+            key = f"perf-{5*i+4}"
+            leaf = "cash-categories/"+key
+            sql(f"""UPDATE cash_entries SET category_id='{key}' WHERE id LIKE 'cost-%';
+                UPDATE cash_transactions SET category_id='{key}' WHERE record_id LIKE 'cost-%';
+                UPDATE cash_entry_members SET standalone_values='{{"category_id":"{key}"}}' WHERE entry_id LIKE 'cost-%';""")
+            view = measure(lambda: catalog(path=leaf+"/deletion-impact"), impacts, i<5)
+            assert view["direct_usage_count"] == 10000
+            measure(remove_leaf, deletions, i<5)
+        for label, samples, ms_limit, query_limit in [("impact",impacts,1500,5), ("delete",deletions,1000,12)]:
+            times, memory, counts = zip(*samples)
+            p95 = sorted(times)[28]
+            print("pg" if pg else "sqlite",label,"10000, queries",max(counts),
+                  "P95 ms",round(p95,2),"RSS delta KiB",max(memory))
+            assert p95 <= ms_limit and max(memory) <= 131072 and 2 <= min(counts) <= max(counts) <= query_limit
+
     sql("UPDATE workspace_memberships SET role='viewer'")
     currencies(batch, 403)
     account_call(update, "disable", original["account_id"], 403, "PATCH")

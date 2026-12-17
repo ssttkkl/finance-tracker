@@ -184,60 +184,7 @@ pub(crate) async fn remove_account(tx: &mut WorkspaceTx, workspace: &str, id: i6
     Ok(())
 }
 
-pub async fn delete_category(
-    state: &AppState,
-    access: &WorkspaceAccess,
-    id: &str,
-) -> FtResult<Value> {
-    let mut tx = access.begin_write(state).await?;
-    let workspace = &access.workspace;
-    const USAGE: &str = "SELECT
-        (SELECT count(*) FROM cash_categories WHERE workspace_id=$1 AND parent_id=$2),
-        (SELECT count(*) FROM cash_transactions t WHERE t.workspace_id=$1 AND t.deleted_at IS NULL AND
-         (t.category_id=$2 OR EXISTS (SELECT 1 FROM cash_entry_members m
-          JOIN cash_entries e ON e.workspace_id=m.workspace_id AND e.id=m.entry_id
-          WHERE m.workspace_id=t.workspace_id AND m.transaction_id=t.id AND e.category_id=$2))),
-        (EXISTS (SELECT 1 FROM cash_transactions WHERE workspace_id=$1 AND category_id=$2) OR
-         EXISTS (SELECT 1 FROM cash_entries WHERE workspace_id=$1 AND category_id=$2) OR
-         EXISTS (SELECT 1 FROM cash_entry_members WHERE workspace_id=$1 AND standalone_values ->> 'category_id'=$2))";
-    let (children, used, referenced): (i64, i64, bool) = match &mut tx {
-        WorkspaceTx::Sqlite(db) => {
-            sqlx::query_as(USAGE)
-                .bind(workspace)
-                .bind(id)
-                .fetch_one(&mut **db)
-                .await
-        }
-        WorkspaceTx::Postgres(db) => {
-            sqlx::query_as(USAGE)
-                .bind(workspace)
-                .bind(id)
-                .fetch_one(&mut **db)
-                .await
-        }
-    }
-    .map_err(storage)?;
-    if children > 0 {
-        return Err(
-            FtError::conflict("category_has_children").with_details(json!({"children":children}))
-        );
-    }
-    if referenced {
-        return Err(FtError::conflict("category_in_use").with_details(json!({"transactions":used})));
-    }
-    if tx
-        .execute(
-            "DELETE FROM cash_categories WHERE workspace_id=$1 AND id=$2",
-            &[workspace, id],
-        )
-        .await?
-        != 1
-    {
-        return Err(FtError::not_found("category_not_found"));
-    }
-    publish_categories(tx, workspace).await?;
-    Ok(json!({"deleted":id}))
-}
+pub(crate) mod deletion;
 
 pub(crate) async fn publish_categories(mut tx: WorkspaceTx, workspace: &str) -> FtResult<()> {
     tx.execute(

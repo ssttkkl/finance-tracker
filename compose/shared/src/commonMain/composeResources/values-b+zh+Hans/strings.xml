@@ -951,6 +951,7 @@
     <string name="workspace_copy_failed">复制失败，可选中文本手动复制</string>
     <string name="action_result_check">请刷新后查看当前列表。</string>
     <string name="workspace_still_available">此工作区仍可访问。</string>
+    <string name="category_delete_changed">列表已更新，请重新选择要删除的分类。</string>
     <string name="action_facts_refreshed">列表已刷新，请以当前内容为准。</string>
     <string name="workspace_delete_name_changed">工作区名称已变化，请刷新后输入当前名称</string>
     <string name="cash_continue_pending_save">保存遇到问题，请重试。</string>

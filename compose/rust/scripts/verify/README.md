@@ -25,6 +25,8 @@ python3 scripts/verify/session-expiry.py http://127.0.0.1:29724
 
 工作区性能测试使用另一个空库，按上面的启动命令运行服务并去掉 `FT_SESSION_TTL_SECONDS=60`。SQLite 执行 `python3 scripts/verify/workspace-matrix.py http://127.0.0.1:29724 /绝对路径/测试.db`，PostgreSQL 执行 `python3 scripts/verify/workspace-matrix.py http://127.0.0.1:29724 pg`，两端必须指向同一个测试库。脚本验证邀请过期、删除失败回滚以及 PostgreSQL 等锁期间原会话过期时邀请仍可用，预热两次后采集 20 组耗时。注册与登录 p95 预算为 1.5 秒，工作区删除为 1 秒，其他接口为 250 毫秒。
 
+收支页面和分类使用独立空测试库。服务启动时设置 `RUST_LOG=sqlx::query=debug`，将输出重定向到仓库外的日志文件。测试进程设置 `FT_CATEGORY_PERF_LOG` 指向该文件、`FT_CATEGORY_SERVER_PID` 指向服务进程号。执行 `python3 scripts/verify/cash-page.py http://127.0.0.1:29724 /绝对路径/测试.db`。PostgreSQL 设置 `FT_TEST_POSTGRES_URL` 指向同一个专用 `_test` 库，最后一个参数改为 `pg`。脚本生成千个分类、万笔收支和成员归属。删除影响与确认删除各预热 5 次，采样 30 次，分别检查 P95 不超过 1500 和 1000 毫秒、进程 RSS 增量不超过 128 MiB，并统计 SQL 语句数。
+
 | 脚本 | 覆盖 |
 |---|---|
 | `ws.sh` | 弃用写集入口：提交、重放、status/receipt、未知字段、未移植集合、base_ledger_seq、usage 计数、entries/source_bindings 落表 |

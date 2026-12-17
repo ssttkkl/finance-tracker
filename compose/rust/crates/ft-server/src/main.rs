@@ -787,10 +787,10 @@ async fn legacy_cash_categories(State(state): State<AppState>, access: Workspace
 
 async fn legacy_category_impact(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(category_id): Path<String>,
 ) -> ApiResult<Value> {
-    Ok(Json(legacy::category_deletion_impact(&state, &workspace, &category_id).await?))
+    Ok(Json(catalog::deletion::impact(&state, &access, &category_id).await?))
 }
 
 async fn legacy_ledger_options(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
@@ -976,8 +976,9 @@ async fn legacy_delete_category(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(category_id): Path<String>,
+    body: axum::body::Body,
 ) -> ApiResult<Value> {
-    Ok(Json(catalog::delete_category(&state, &access, &category_id).await?))
+    Ok(Json(catalog::deletion::remove(&state, &access, &category_id, body).await?))
 }
 
 async fn legacy_reorder_category(

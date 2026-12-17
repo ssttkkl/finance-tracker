@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 在线删除收支分类沿用 A 类范围。先复现仅公共分类漏计和旧名称确认，再验证双库并发、清空保护、事务回滚、万条引用性能、三端共享状态和 Web 删除。
+
 - [x] 用真实 Compose 请求确认分类创建、改名、移动、过期目录和失败回滚。
 
 - [x] 按收支分类主规格验证父分类改名后子孙路径、分类 ID、原流水、筛选、同级重名、删除保护和写入回滚。
@@ -73,9 +75,11 @@
 
 ## 4. 构建
 
+- [x] 在线删除分类复现两库公共分类漏计及三端共享旧名称确认。影响查询按流水去重，写事务校验版本和笔数，清空来源、收支、拆分恢复值中的分类并保留人工保护。三端共用原确认框，过期时关闭并刷新目录。
+
 - [x] 按 D17 用 ft-server worker 隔离 PDF、XLS 和 XLSX，保留来源位置、原始行与本方卡号。PDFium 随镜像分发，启动和就绪探测检查可加载性。未扩展 CLI 命令及业务输出。
 
-- [x] 分类创建、编辑和排序按工作区检查目录版本，写入与读取返回一致的名称路径。三端共享仓库保留写权限校验，成功后页面重读目录，不下载账本快照。沿用原有编辑窗口和反馈组件，刷新失败保留目录，提供刷新动作。CLI、DDL 不变。删除操作另行迁移。
+- [x] 分类创建、编辑和排序按工作区检查目录版本，写入与读取返回一致的名称路径。三端共享仓库保留写权限校验，成功后页面重读目录，不下载账本快照。沿用原有编辑窗口和反馈组件，刷新失败保留目录，提供刷新动作。CLI、DDL 不变。
 
 - [x] 在线预览单笔详情，Rust 返回当前预计保存项的原始行、分摊和整笔引用。三端按列表项读取，只读，正式入口未切换。
 
@@ -172,6 +176,8 @@
 
 ## 5. 审查
 
+- [x] 在线分类删除独立 5a 覆盖产品、工程、安全、交互、接口与范围，修复刷新成功后仍要求刷新的提示。5b 契约和 UI 复用发现已有其他分类时可能改写人工保护，已保留当前分类并把失效保护写成 JSON null，双库反例通过。两项静态复审无阻断。Hallmark audit 检查原弹窗、短提示和重选，复用现有组件、间距和操作颜色，文字及术语无新增问题，未做设备焦点验证。
+
 - [x] D17 独立 5a 和 5b 复审通过。已修复无并发上限和旧查询串进入 HTTP 调试日志的问题。上传和独立解析在读取前共用 4 个名额，就绪探测独享 1 个，过载 503，读取限时 60 秒。日志只含请求方法和模板路径。未切换页面，无 UI 改动。
 
 - [x] 分类在线维护独立 5a、5b 复审通过。修复相邻排序缺失、新建默认顺序、目录冲突后重试死循环和已保存但刷新失败时的重复提交与焦点风险。三端共享同一目录状态，读取失败时保留列表或编辑草稿，只允许刷新。复用 StateMessage、InlineError、现有刷新和网络错误文案。
@@ -217,6 +223,10 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 三端共用删除调用与过期提示。Gradle :shared:compileKotlinWasmJs、:shared:testAndroidHostTest 相关 888 项中通过 885，3 项旧夹具跳过。business-domain、business-contracts、client-operations 的 jvmTest 与后两者 iOS 编译及模拟器单测通过。实际 Ktor 双库读写未触发快照刷新。共享 iOS 仍受下文 Xcode 平台条件限制。Chromium 1440×950 在 http://127.0.0.1:29743/w/<workspace>/workspace-management 执行 compose-core-ui-workflows 分类用例，确认前新增引用，409 后原行再次打开，显示 1 笔，确认并刷新，无整账下载。预期拦截一次目录请求和一次过期确认，未见其他流程错误。截图 category-changed、category-in-use、category-deleted 位于仓库外 category-demo。
+
+- [x] 在线分类删除以 71b493ae0 为 HEAD 和基线，2026-12-17 11:52 CST。独立暂存树 cargo build --locked、cargo test --workspace --locked 86 项、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用测试库 corpus/fault/cli-e2e/legacy 131/118/89/116 条、双库会话过期和 CORS 通过。cash-page.py 双库验证并发、过期、回滚和历史引用。万条引用影响查询 3 条 SQL，SQLite/PostgreSQL P95 25.01/69.67 ms、RSS 增量 0/656 KiB，删除 9 条 SQL、136.85/893.90 ms、32/240 KiB。空库执行计划检查消除交叉扫描。三个生成器 --check、两项 openspec validate --strict 和 diff 检查通过。
 
 - [x] D17（2026-12-17 11:29 CST，HEAD 和基线 125e70cd5）。独立暂存副本 cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 18 corpus / fault / cli-e2e / legacy（131 / 118 / 89 / 116）、双库 cash-page.py、session-expiry.py、三份生成器检查通过。parse-worker.py 先复现子进程不可用和查询泄露，修复后测试 AES-128、RC4、口令重试、原文和卡号、损坏帧、超行数、缺库启动拒绝和就绪恢复、慢请求满载与 CLI prepare 脱敏。1 ms 时限实测 worker_timeout。macOS ARM64 和 docker build -f Dockerfile 的 Linux ARM64 镜像通过 PDFium 加载及两种加密样本解析。工作树额外在两库通过 FT_TEST_PDF=1 cash-page.py 和真实 Ktor ActualUploadTest 单文件重试。未验证 x86-64 运行环境或完整真实银行 PDF 语料。
 
@@ -282,9 +292,11 @@
 
 ## 7. 发布
 
+- [x] 分类删除按主规格恢复既有行为，延续用户保留分类归属的决定，未提炼额外规则。同步功能地图和双库性能验证说明。无 CLI、配置或数据结构变动。回退成对恢复调用和处理器，保留已提交的清空。关注大账本删除延迟，未部署。
+
 - [x] D17 沿用已确认的隔离与随包分发决定，仅适用于本项目账单处理，无需新通用规范。更新安装、CI、镜像、功能地图和测试说明。直接部署时分发 ft-server、libpdfium 和许可文件，CLI 与服务应同步升级。回退使用同版本整包，观察 worker_busy、worker_timeout 和 pdfium_unavailable。未执行外部部署。
 
-- [x] 分类改名沿用主规格，用户决定只约束分类 ID、流水归属和路径，无需新通用规则。已同步两个功能地图及设计，CLI、词表和服务配置未变。旧 HTTP 调用方须提交目录版本。回退须成对恢复服务与共享客户端，保留父分类改名能力。删除影响与确认仍需另行验证。
+- [x] 分类改名沿用主规格，用户决定只约束分类 ID、流水归属和路径，无需新通用规则。已同步两个功能地图及设计，CLI、词表和服务配置未变。旧 HTTP 调用方须提交目录版本。回退须成对恢复服务与共享客户端，保留父分类改名能力。
 
 - [x] 父分类改名沿用收支分类管理主规格，用户明确保留全部分类 ID 和流水归属，无需新增通用规范。已同步功能地图和两个变更的对应记录。README、词表、CLI 无此限制或新概念。无 DDL、部署和页面改动，回退应用时须保留按 ID 维护路径的修复，避免旧版再次写入名称路径。
 - [x] 转账已同步收支地图、总览及 Compose README。沿用现有双端与操作重试规则。未部署，回退需同时还原两端合同与调用，保留账务与收据。

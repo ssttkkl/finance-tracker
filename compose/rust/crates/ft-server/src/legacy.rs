@@ -408,39 +408,6 @@ pub async fn list_categories(state: &AppState, workspace: &str) -> FtResult<Valu
     Ok(json!({ "items": items, "count": items.len() }))
 }
 
-pub async fn category_deletion_impact(state: &AppState, workspace: &str, category_id: &str) -> FtResult<Value> {
-    let children = scalar_i64(
-        state,
-        "SELECT cast(count(*) AS BIGINT) AS value FROM cash_categories WHERE workspace_id = ? AND parent_id = ?",
-        &[Bind::Text(workspace.to_string()), Bind::Text(category_id.to_string())],
-    )
-    .await?
-    .unwrap_or(0);
-    let transactions = scalar_i64(
-        state,
-        "SELECT cast(count(*) AS BIGINT) AS value FROM cash_transactions WHERE workspace_id = ? AND category_id = ? AND deleted_at IS NULL",
-        &[Bind::Text(workspace.to_string()), Bind::Text(category_id.to_string())],
-    )
-    .await?
-    .unwrap_or(0);
-    let exists = scalar_i64(
-        state,
-        "SELECT cast(count(*) AS BIGINT) AS value FROM cash_categories WHERE workspace_id = ? AND id = ?",
-        &[Bind::Text(workspace.to_string()), Bind::Text(category_id.to_string())],
-    )
-    .await?
-    .unwrap_or(0);
-    if exists == 0 {
-        return Err(FtError::not_found("category_not_found"));
-    }
-    Ok(json!({
-        "category_id": category_id,
-        "children": children,
-        "transactions": transactions,
-        "deletable": children == 0 && transactions == 0,
-    }))
-}
-
 /// 账本选项：账户、分类与已出现的币种，供旧客户端渲染筛选器。
 pub async fn ledger_options(state: &AppState, workspace: &str) -> FtResult<Value> {
     let accounts = list_accounts(state, workspace, false).await?;

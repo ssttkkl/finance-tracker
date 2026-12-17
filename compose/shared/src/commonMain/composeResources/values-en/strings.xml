@@ -951,6 +951,7 @@
     <string name="workspace_copy_failed">Couldn't copy. You can select and copy the text manually.</string>
     <string name="action_result_check">Refresh to see the current list.</string>
     <string name="workspace_still_available">This workspace is still available.</string>
+    <string name="category_delete_changed">The list has changed. Select the category to delete again.</string>
     <string name="action_facts_refreshed">The list has been refreshed. It shows the current state.</string>
     <string name="workspace_delete_name_changed">The workspace name changed. Refresh and enter the current name.</string>
     <string name="cash_continue_pending_save">There was a problem saving. Please try again.</string>
