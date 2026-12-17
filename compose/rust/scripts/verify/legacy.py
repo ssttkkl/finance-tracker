@@ -304,11 +304,10 @@ def batch_two():
     status, payload, _ = json_call("POST", "/api/v1/relations/aliases", {"account_id": 1, "alias_type": "counterparty", "alias_value": "星巴克"})
     check("账户别名幂等", (status, payload.get("created")), (200, False))
     status, payload, _ = call("GET", "/api/v1/cash-records/%d" % transaction_id_global)
-    category_for_projection = payload.get("category_id")
     status, payload, _ = json_call("PUT", "/api/v1/cash-projections/%d/category" % transaction_id_global, {"category_id": None})
-    check("投影分类单条", (status, payload.get("projection_id")), (200, transaction_id_global))
+    check("拒绝无版本的数字流水分类请求", (status, error_code(payload)), (400, "payload_invalid"))
     status, payload, _ = json_call("PUT", "/api/v1/cash-projections/categories", {"assignments": [{"projection_id": transaction_id_global, "category_id": None}]})
-    check("投影分类批量", (status, payload.get("updated")), (200, 1))
+    check("拒绝无版本的逐行分类请求", (status, error_code(payload)), (400, "payload_invalid"))
 
     # 成员与工作区
     status, session, _ = call("GET", "/api/v1/auth/session")

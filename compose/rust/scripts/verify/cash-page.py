@@ -476,6 +476,90 @@ with tempfile.TemporaryDirectory() as temp:
     assert refund["member_count"] == 2 and refund["amount"] == "0"
     assert sql("SELECT count(*) FROM cash_entries") == "3"
     assert sql("SELECT count(*) FROM cash_entry_members") == "4"
+    # 合并退款与单笔收支共用分类入口，只有单成员同步独立恢复值。
+    def classify(ids, version, category_id, status=200, single=False):
+        payload = dict(projection_version=version, category_id=category_id)
+        endpoint = "cash-projections/categories"
+        if single:
+            endpoint = "cash-projections/" + ids[0] + "/category"
+        else:
+            payload["projection_ids"] = ids
+        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+        conn.request("PUT", "/api/v1/" + endpoint, json.dumps(payload),
+                     {"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                      "x-ft-workspace-id": workspace})
+        response = conn.getresponse()
+        result = json.loads(response.read())
+        conn.close()
+        assert response.status == status, (response.status, result)
+        return result
+
+    selected = [entry["projection_id"],refund["projection_id"]]
+    version = merged["projection_version"]
+    assert version == int(sql("SELECT ledger_seq FROM workspaces"))
+    before_source = sources(refund["projection_id"])["members"]
+    key = selected[0].split(":",1)[1]
+    assigned = classify(selected,version,child)
+    assert assigned == dict(projection_version=version+1, projection_count=2,
+                            updated_transaction_count=3,category_id=child)
+    version += 1
+    assert classify(selected,version,child) == assigned
+    assert sql("SELECT count(*) FROM cash_transactions WHERE category_id IS NOT NULL") == "0"
+    assert sources(refund["projection_id"])["members"] == before_source
+    assert record(transaction)["entry"]["fields"]["category_id"] == child
+    assert sql(f"SELECT count(*) FROM cash_entry_members WHERE standalone_values ->> 'category_id'='{child}'") == "1"
+    assert sql(f"SELECT standalone_values ->> 'category_id' FROM cash_entry_members WHERE entry_id='{key}'") == child
+    assert page(start_index=0, filters={"category_id":category, "hide_zero_amount":"false"})["total_count"] == 2
+    for targets,base_version in [(selected,version-1), (selected+["cash-entry:missing"],version)]:
+        assert classify(targets,base_version,None,409)["error"]["code"] == "projection.version_conflict"
+    classify(selected,version,"missing",404)
+    classify([],version,None,400)
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    classify(selected,version,None,403)
+    sql("UPDATE workspace_memberships SET role='admin'")
+    sql("""CREATE FUNCTION abort_classify() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'abort'; END; $$;
+           CREATE TRIGGER abort_classify BEFORE UPDATE ON cash_entry_members
+           FOR EACH ROW EXECUTE FUNCTION abort_classify();""" if pg else
+        """CREATE TRIGGER abort_classify BEFORE UPDATE ON cash_entry_members
+           BEGIN SELECT RAISE(ABORT,'abort'); END;""")
+    try:
+        classify(selected,version,None,503)
+    finally:
+        sql("DROP TRIGGER abort_classify ON cash_entry_members; DROP FUNCTION abort_classify();" if pg
+            else "DROP TRIGGER abort_classify;")
+    assert int(sql("SELECT ledger_seq FROM workspaces")) == version
+    assert sql(f"SELECT count(*) FROM cash_entries WHERE category_id='{child}'") == "2"
+    write("cash-projections/categories",dict(projection_ids=selected,projection_version=version),"PUT",400)
+    write("cash-projections/categories",dict(assignments=[dict(projection_id=1,category_id=None)]),"PUT",400)
+    write("cash-projections/1/category",dict(projection_version=version,category_id=None),"PUT",409)
+    for field in ("root_transaction_id","identity_transaction_id"):
+        old = sql(f"SELECT {field} FROM cash_entries WHERE id='{key}'")
+        sql(f"UPDATE cash_entries SET {field}=-1 WHERE id='{key}'")
+        try:
+            classify(selected,version,None,409)
+        finally:
+            sql(f"UPDATE cash_entries SET {field}={old} WHERE id='{key}'")
+    sql(f"UPDATE cash_transactions SET deleted_at=CURRENT_TIMESTAMP WHERE id={transaction}")
+    try:
+        classify(selected,version,None,409)
+    finally:
+        sql(f"UPDATE cash_transactions SET deleted_at=NULL WHERE id={transaction}")
+    assert int(sql("SELECT ledger_seq FROM workspaces")) == version
+    saved_revision = sql(f"SELECT revision FROM cash_entries WHERE id='{key}'")
+    sql(f"UPDATE cash_entries SET revision=9223372036854775807 WHERE id='{key}'")
+    try:
+        classify(selected,version,None,409)
+        assert sql(f"SELECT count(*) FROM cash_entries WHERE category_id='{child}'") == "2"
+    finally:
+        sql(f"UPDATE cash_entries SET revision={saved_revision} WHERE id='{key}'")
+    assert classify(selected,version,None,single=True) == dict(
+        projection_version=version+1,projection_count=1,updated_transaction_count=1,category_id=None)
+    assert classify(selected,version+1,None)["projection_version"] == version+2
+    assert "category_id" in json.loads(sql(f"SELECT manual_fields FROM cash_entries WHERE id='{key}'"))
+    assert "category_id" in json.loads(sql(f"SELECT standalone_manual_fields FROM cash_entry_members WHERE entry_id='{key}'"))
+    assert json.loads(sql(f"SELECT standalone_values FROM cash_entry_members WHERE entry_id='{key}'"))["category_id"] is None
+
     for kind, value in [("transfer_out", -400), ("transfer_in", 400)]:
         cli("cash", "record", "--account-id", account, "--currency", "CNY", "--amount=" + str(value),
             "--occurred-at", "2023-07-01T00:00:00Z", "--type", kind, "--idempotency-key", "m" + str(value))
@@ -634,6 +718,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert json.loads(sql("SELECT standalone_manual_fields FROM cash_entry_members WHERE entry_id='perf-1'")) == ["note","category_id"]
     assert sql("SELECT category_id FROM cash_transactions WHERE record_id='perf-6'") == other_category
     assert json.loads(sql("SELECT manual_overrides FROM cash_transactions WHERE record_id='perf-6'")) == dict(note="保留",category_id=None)
+    sql("UPDATE cash_transactions SET category_id=NULL,manual_overrides=NULL WHERE record_id='perf-6'")
     assert record(sql("SELECT id FROM cash_transactions WHERE record_id='perf-5'"))["entry"]["fields"].get("category_id") is None
 
     sql('''WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1003)
@@ -1474,6 +1559,32 @@ COMMIT;
             print("pg" if pg else "sqlite",label,"10000, queries",max(counts),
                   "P95 ms",round(p95,2),"RSS delta KiB",max(memory))
             assert p95 <= ms_limit and max(memory) <= 131072 and 2 <= min(counts) <= max(counts) <= query_limit
+
+        # 一万笔收支中选一百笔，每笔有两个成员。
+        sql(f"""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100)
+            INSERT INTO cash_transactions(workspace_id,account_id,occurred_at,amount,currency,created_at,
+                record_type,record_subtype,record_origin,record_id)
+            SELECT '{workspace}',{savings_id},CURRENT_TIMESTAMP,'-3','CNY',CURRENT_TIMESTAMP,
+                'consumption','not_applicable','manual','second-' || i FROM n;
+            INSERT INTO cash_entry_members(workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
+            SELECT workspace_id,id,replace(record_id,'second-','cost-'),'{{"note":"保留"}}','[]'
+                FROM cash_transactions WHERE record_id LIKE 'second-%';
+            UPDATE workspaces SET ledger_seq=9007199254740993 WHERE id='{workspace}';""")
+        targets = [f"cash-entry:cost-{n}" for n in range(1,101)]
+        version = 9007199254740993
+        batch_times = []
+        for i in range(35):
+            chosen = "perf-999" if i%2 == 0 else None
+            result = measure(lambda: classify(targets,version,chosen),batch_times,i<5)
+            version += 1
+            assert result == dict(projection_version=version,projection_count=100,
+                                  updated_transaction_count=200,category_id=chosen)
+        assert sql("SELECT count(*) FROM cash_entries WHERE category_id='perf-999'") == "100"
+        assert sql("SELECT count(*) FROM cash_entry_members WHERE standalone_values ->> 'category_id'='perf-999'") == "0"
+        times, memory, counts = zip(*batch_times)
+        print("pg" if pg else "sqlite", "classify 100, queries", max(counts),
+              "P95 ms",round(sorted(times)[28],2),"RSS delta KiB",max(memory))
+        assert sorted(times)[28] <= 500 and max(memory) <= 96*1024 and 2 <= min(counts) <= max(counts) <= 12
 
     sql("UPDATE workspace_memberships SET role='viewer'")
     currencies(batch, 403)

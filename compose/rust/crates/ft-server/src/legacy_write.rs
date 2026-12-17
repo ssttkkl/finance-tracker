@@ -641,46 +641,6 @@ pub async fn resolve(state: &AppState, workspace: &str, user_id: &str, body: &Va
     Err(FtError::bad_request("mutation_resolve_target_required"))
 }
 
-// ---- 投影与别名 ----
-
-pub async fn set_category(state: &AppState, workspace: &str, projection_id: i64, body: &Value) -> FtResult<Value> {
-    require_transaction(state, workspace, projection_id).await?;
-    let category = body.get("category_id").and_then(Value::as_str);
-    exec(
-        state,
-        "UPDATE cash_transactions SET category_id = ?, row_revision = row_revision + 1 WHERE workspace_id = ? AND id = ?",
-        &[
-            Bind::OptText(category.map(str::to_string)),
-            Bind::Text(workspace.to_string()),
-            Bind::Int(projection_id),
-        ],
-    )
-    .await?;
-    Ok(json!({ "projection_id": projection_id, "category_id": category }))
-}
-
-pub async fn set_categories(state: &AppState, workspace: &str, body: &Value) -> FtResult<Value> {
-    let assignments = body
-        .get("assignments")
-        .and_then(Value::as_array)
-        .ok_or_else(|| FtError::bad_request("payload_invalid").with_details(json!({ "field": "assignments" })))?;
-    let mut updated = 0;
-    for assignment in assignments {
-        let id = assignment
-            .get("projection_id")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| FtError::bad_request("payload_invalid"))?;
-        let category = assignment.get("category_id").and_then(Value::as_str).map(str::to_string);
-        updated += exec(
-            state,
-            "UPDATE cash_transactions SET category_id = ?, row_revision = row_revision + 1 WHERE workspace_id = ? AND id = ?",
-            &[Bind::OptText(category), Bind::Text(workspace.to_string()), Bind::Int(id)],
-        )
-        .await?;
-    }
-    Ok(json!({ "updated": updated }))
-}
-
 /// 账户别名：把来源文本绑定到账户，供导入匹配复用。
 pub async fn put_account_alias(state: &AppState, workspace: &str, body: &Value) -> FtResult<Value> {
     let account_id = body

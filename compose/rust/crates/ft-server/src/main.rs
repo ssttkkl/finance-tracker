@@ -1099,22 +1099,19 @@ async fn legacy_put_alias(
 
 async fn legacy_put_projection_category(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(projection_id): Path<String>,
-    Json(body): Json<Value>,
+    body: axum::body::Body,
 ) -> ApiResult<Value> {
-    let id: i64 = projection_id
-        .parse()
-        .map_err(|_| ApiError(FtError::not_found("cash_record_not_found")))?;
-    Ok(Json(legacy_write::set_category(&state, &workspace, id, &body).await?))
+    Ok(Json(catalog::classification::apply(&state, &access, Some(projection_id), body).await?))
 }
 
 async fn legacy_put_projection_categories(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
-    Json(body): Json<Value>,
+    access: WorkspaceAccess,
+    body: axum::body::Body,
 ) -> ApiResult<Value> {
-    Ok(Json(legacy_write::set_categories(&state, &workspace, &body).await?))
+    Ok(Json(catalog::classification::apply(&state, &access, None, body).await?))
 }
 
 async fn legacy_put_member_role(

@@ -184,6 +184,7 @@ pub(crate) async fn remove_account(tx: &mut WorkspaceTx, workspace: &str, id: i6
     Ok(())
 }
 
+pub(crate) mod classification;
 pub(crate) mod deletion;
 
 pub(crate) async fn publish_categories(mut tx: WorkspaceTx, workspace: &str) -> FtResult<()> {

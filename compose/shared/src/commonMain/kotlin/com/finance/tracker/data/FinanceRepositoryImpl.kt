@@ -62,7 +62,7 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
 
     override suspend fun classifyCashProjections(ids: List<String>, projectionVersion: Long, categoryId: String?): CashClassificationResult {
         val frozen = ids.toList()
-        return cash(write = true, committedVersion = { it.projectionVersion.toString() }) { api ->
+        return cash(write = true) { api ->
             api.classifyCashProjections(frozen, projectionVersion, categoryId).toDomain()
         }
     }

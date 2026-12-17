@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 收支单笔、批量分类继续按 A 类实施。先验证真实 Compose 请求失败，再覆盖双库单成员和多成员、旧版本、失效选择、保护空值、回滚、大整数及百笔性能，最后验证三端调用和 Web。CLI 单独按用户决定推进。
+
 - [x] 在线删除收支分类沿用 A 类范围。先复现仅公共分类漏计和旧名称确认，再验证双库并发、清空保护、事务回滚、万条引用性能、三端共享状态和 Web 删除。
 
 - [x] 用真实 Compose 请求确认分类创建、改名、移动、过期目录和失败回滚。
@@ -74,6 +76,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 收支单笔与批量分类从双库 400 assignments 和真实 Ktor 触发旧刷新开始，切换为显式选择、工作区锁、集合校验与一次发布。已保护且未变化的分类重复应用不推进版本。单成员同步拆分恢复值。双库每次只改一批，SQLite 物化选中的补丁集合。PostgreSQL 删除影响先按分类筛选条目，避免无统计信息时对全部成员反复扫描。
 
 - [x] 在线删除分类复现两库公共分类漏计及三端共享旧名称确认。影响查询按流水去重，写事务校验版本和笔数，清空来源、收支、拆分恢复值中的分类并保留人工保护。三端共用原确认框，过期时关闭并刷新目录。
 
@@ -176,6 +180,8 @@
 
 ## 5. 审查
 
+- [x] 收支分类设置与清除经 5a 产品、工程、权限、回滚、设计及最终范围复核和 5b 契约与 UI 复用检查。补充 D10 整数口径、失效成员、根和身份错位、Web 清除回归。Hallmark audit 发现完整路径重复末项，已按 ID 处理，保留同名上级。文字、术语、两行操作后的交互和视觉复查及独立增量复审通过。
+
 - [x] 在线分类删除独立 5a 覆盖产品、工程、安全、交互、接口与范围，修复刷新成功后仍要求刷新的提示。5b 契约和 UI 复用发现已有其他分类时可能改写人工保护，已保留当前分类并把失效保护写成 JSON null，双库反例通过。两项静态复审无阻断。Hallmark audit 检查原弹窗、短提示和重选，复用现有组件、间距和操作颜色，文字及术语无新增问题，未做设备焦点验证。
 
 - [x] D17 独立 5a 和 5b 复审通过。已修复无并发上限和旧查询串进入 HTTP 调试日志的问题。上传和独立解析在读取前共用 4 个名额，就绪探测独享 1 个，过载 503，读取限时 60 秒。日志只含请求方法和模板路径。未切换页面，无 UI 改动。
@@ -223,6 +229,10 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 三端共享收支分类设置与展示。真实 Ktor 双库设分类、重复应用、清空无整账刷新。Gradle :shared:compileKotlinWasmJs、Android 相关 889 项中 886 通过、3 项旧夹具跳过，business-domain、business-contracts、client-operations JVM 测试及后两者 iOS 编译和模拟器单测通过。共享 iOS 仍有 Xcode 平台限制。Chromium 1440×950 在 http://127.0.0.1:29743/w/<workspace>/ 选两笔收支，应用、复选并清空，列表刷新、金额与分类显示和显式 null 通过，无整账下载。分类专项用例未见其他请求失败，仓库外截图 classified、cleared。
+
+- [x] 收支设置分类，HEAD 和基线 c1029ceae，2026-12-17 12:16 CST。独立暂存树 cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用库 corpus、fault、cli-e2e、legacy、两库会话和 CORS、cash-page.py 通过。10000 笔中选 100 笔共 200 个成员，双库 6 条 SQL，SQLite/PostgreSQL P95 8.54/10.36 ms，采样 RSS 增量均 0 KiB。删除影响 18.77/29.79 ms，删除 127.48/636.33 ms。三个生成器、两个变更 strict 校验与 diff 检查通过。
 
 - [x] 三端共用删除调用与过期提示。Gradle :shared:compileKotlinWasmJs、:shared:testAndroidHostTest 相关 888 项中通过 885，3 项旧夹具跳过。business-domain、business-contracts、client-operations 的 jvmTest 与后两者 iOS 编译及模拟器单测通过。实际 Ktor 双库读写未触发快照刷新。共享 iOS 仍受下文 Xcode 平台条件限制。Chromium 1440×950 在 http://127.0.0.1:29743/w/<workspace>/workspace-management 执行 compose-core-ui-workflows 分类用例，确认前新增引用，409 后原行再次打开，显示 1 笔，确认并刷新，无整账下载。预期拦截一次目录请求和一次过期确认，未见其他流程错误。截图 category-changed、category-in-use、category-deleted 位于仓库外 category-demo。
 
@@ -291,6 +301,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 收支分类设置与清除已更新功能地图和 D10。延用现有选中对象与原子更新规则，无新通用规范。回退需停用写入口，保留公共分类及独立恢复值，关注大账本时延。分类 CLI 按用户决定独立验证。
 
 - [x] 分类删除按主规格恢复既有行为，延续用户保留分类归属的决定，未提炼额外规则。同步功能地图和双库性能验证说明。无 CLI、配置或数据结构变动。回退成对恢复调用和处理器，保留已提交的清空。关注大账本删除延迟，未部署。
 

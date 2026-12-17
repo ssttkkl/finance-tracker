@@ -371,6 +371,84 @@ test("从分类更多操作可以一次移到指定同级分类前", async ({ pa
   await page.screenshot({ path: info.outputPath("category-deleted.png") });
 });
 
+test("批量设置分类只刷新在线收支列表", async ({ page, baseURL }, info) => {
+  await page.setViewportSize({ width: 1440, height: 950 });
+  const email = `classification-${crypto.randomUUID()}@example.invalid`;
+  const authentication = await page.request.post(`${baseURL}/api/v1/auth/register`, {
+    data: { email, password: "Synthetic test password" },
+  });
+  expect(authentication.ok()).toBe(true);
+  const { token } = await authentication.json();
+  const headers = { Authorization: `Bearer ${token}` };
+  const workspaceResponse = await page.request.post(`${baseURL}/api/v1/auth/workspaces`, {
+    headers, data: { name: "给收支设置分类" },
+  });
+  expect(workspaceResponse.ok()).toBe(true);
+  const { active_workspace_id: workspace } = await workspaceResponse.json();
+  const scopedHeaders = { ...headers, "X-FT-Workspace-ID": workspace };
+  const created = await page.request.post(`${baseURL}/api/v1/cash-categories`, {
+    headers: scopedHeaders, data: { name: "吃饭", expected_revision: 0 },
+  });
+  expect(created.ok()).toBe(true);
+  const category = await created.json();
+  const fullDownloads: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/v1/ledger/pages" || path === "/api/v1/ledger/snapshot") fullDownloads.push(path);
+  });
+  await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
+  const createAccount = await page.request.post(`${baseURL}/api/v1/accounts`, {
+    headers: scopedHeaders, data: { name: "工资卡", currencies: ["CNY"] },
+  });
+  expect(createAccount.ok(), await createAccount.text()).toBe(true);
+  const account = await createAccount.json();
+  const record = await page.request.post(`${baseURL}/api/v1/cash-records/commands`, {
+    headers: { ...scopedHeaders, "Idempotency-Key": crypto.randomUUID(), "X-FT-Account-IDs": String(account.id) },
+    data: { account_name: "工资卡", amount: "-28", currency: "CNY", occurred_at: "2026-11-19T12:00:00Z",
+      record_type: "consumption", note: "门店" },
+  });
+  expect(record.ok(), await record.text()).toBe(true);
+  const income = await page.request.post(`${baseURL}/api/v1/cash-records/commands`, {
+    headers: { ...scopedHeaders, "Idempotency-Key": crypto.randomUUID(), "X-FT-Account-IDs": String(account.id) },
+    data: { account_name: "工资卡", amount: "7", currency: "CNY", occurred_at: "2026-11-19T13:00:00Z",
+      record_type: "income", note: "入账" },
+  });
+  expect(income.ok(), await income.text()).toBe(true);
+  const ledgerPage = () => page.waitForResponse(response => response.url().endsWith("/cash-ledger/page"));
+  for (const clear of [false, true]) {
+    const opening = ledgerPage();
+    await page.goto(`/w/${workspace}/`);
+    const ledger = await (await opening).json();
+    const targets: string[] = ledger.items.map((row: { projection_id: string }) => row.projection_id);
+    expect(targets).toHaveLength(2);
+    for (const target of targets) await click(page, `ledger.record-checkbox-${target}`);
+    // 进入多选状态后操作菜单自动展开。
+    await expect(byId(page, "ledger.selected-count")).toBeVisible();
+    await click(page, "ledger.batch-category");
+    const apply = await stableComposeBounds(page, byId(page, "ledger.category.apply"));
+    await click(page, "ledger.category-picker");
+    await click(page, `choice-option-${clear ? "__uncategorized__" : category.id}`);
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: info.outputPath(clear ? "clear.png" : "classify.png") });
+    const applied = page.waitForResponse(response => response.url().endsWith("/cash-projections/categories"));
+    const refreshedLedger = ledgerPage();
+    // 下拉菜单关闭后复用当前对话框中应用按钮的位置。
+    await page.mouse.click(apply.x + apply.width / 2, apply.y + apply.height / 2);
+    const classification = await applied;
+    expect(classification.ok(), await classification.text()).toBe(true);
+    expect(classification.request().postDataJSON()).toEqual({
+      projection_version: ledger.projection_version, category_id: clear ? null : category.id, projection_ids: targets,
+    });
+    const after = await (await refreshedLedger).json();
+    expect(after.items.map((row: { category?: { name: string } }) => row.category?.name ?? null))
+      .toEqual(clear ? [null, null] : ["吃饭", "吃饭"]);
+    expect(after.projection_version).toBe(ledger.projection_version + 1);
+    expect(fullDownloads).toEqual([]);
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: info.outputPath(clear ? "cleared.png" : "classified.png") });
+  }
+});
+
 test("关闭 Web 详情、导入和分类弹窗后主画布保持可交互", async ({ page }, info) => {
   await installComposeApiFixtures(page);
   await page.setViewportSize({ width: 1440, height: 900 });

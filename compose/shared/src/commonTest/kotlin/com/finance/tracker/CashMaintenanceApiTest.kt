@@ -193,7 +193,7 @@ class CashMaintenanceApiTest {
         assertEquals("record_changed", assertFailsWith<ApiFailure> { wrong.toDomain() }.code)
     }
 
-    @Test fun boundFactoriesReceiveFrozenSelectionsAndMaintenancePatchesAndRefreshOnlyOnce() = runTest {
+    @Test fun boundFactoriesFreezeSelectionsAndPatchesWithoutDownloadingLedger() = runTest {
         val ids = mutableListOf("cash-entry:original")
         val patch = linkedMapOf<String, com.finance.tracker.domain.StructuredValue>("note" to com.finance.tracker.domain.StructuredText("original"))
         val bodies = mutableListOf<JsonObject>(); val refreshes = mutableListOf<String?>()
@@ -210,15 +210,16 @@ class CashMaintenanceApiTest {
             }
         }
         try {
-            KtorFinanceRepository(api, operations).classifyCashProjections(ids, 9007199254740993L, null)
+            val result = KtorFinanceRepository(api, operations).classifyCashProjections(ids, 9007199254740993L, null)
+            assertEquals(9007199254740994L, result.projectionVersion)
             assertEquals(JsonArray(listOf(JsonPrimitive("cash-entry:original"))), bodies[0]["projection_ids"])
             assertEquals("9007199254740993", bodies[0].getValue("projection_version").jsonPrimitive.content)
-            assertEquals(listOf<String?>("9007199254740994"), refreshes)
+            assertEquals(emptyList<String?>(), refreshes)
             patch["note"] = com.finance.tracker.domain.StructuredText("original")
             KtorCashMaintenanceRepository(api, operations).preview(com.finance.tracker.domain.CashMaintenanceRequest(
                 "edit_entry", "11", 3, com.finance.tracker.domain.StructuredObject(patch), "entry", 1))
             assertEquals("original", bodies[1].getValue("patch").jsonObject.getValue("note").jsonPrimitive.content)
-            assertEquals(listOf<String?>("9007199254740994"), refreshes)
+            assertEquals(emptyList<String?>(), refreshes)
         } finally { api.close() }
     }
 

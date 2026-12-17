@@ -15,7 +15,6 @@ use crate::state::AppState;
 pub enum Bind {
     Int(i64),
     Text(String),
-    OptText(Option<String>),
 }
 
 /// 占位符：`?{ts}` / `?{json}` / `?{num}` 表示该参数在 PostgreSQL 需要显式 cast，
@@ -126,7 +125,6 @@ pub async fn select(state: &AppState, sql: &str, binds: &[Bind]) -> FtResult<Vec
                 query = match bind {
                     Bind::Int(value) => query.bind(*value),
                     Bind::Text(value) => query.bind(value.clone()),
-                    Bind::OptText(value) => query.bind(value.clone()),
                 };
             }
             let rows = query.fetch_all(pool).await.map_err(storage)?;
@@ -139,7 +137,6 @@ pub async fn select(state: &AppState, sql: &str, binds: &[Bind]) -> FtResult<Vec
                 query = match bind {
                     Bind::Int(value) => query.bind(*value),
                     Bind::Text(value) => query.bind(value.clone()),
-                    Bind::OptText(value) => query.bind(value.clone()),
                 };
             }
             let rows = query.fetch_all(pool).await.map_err(storage)?;
@@ -156,7 +153,6 @@ pub async fn exec(state: &AppState, sql: &str, binds: &[Bind]) -> FtResult<u64> 
                 query = match bind {
                     Bind::Int(value) => query.bind(*value),
                     Bind::Text(value) => query.bind(value.clone()),
-                    Bind::OptText(value) => query.bind(value.clone()),
                 };
             }
             Ok(query.execute(pool).await.map_err(storage)?.rows_affected())
@@ -168,7 +164,6 @@ pub async fn exec(state: &AppState, sql: &str, binds: &[Bind]) -> FtResult<u64> 
                 query = match bind {
                     Bind::Int(value) => query.bind(*value),
                     Bind::Text(value) => query.bind(value.clone()),
-                    Bind::OptText(value) => query.bind(value.clone()),
                 };
             }
             Ok(query.execute(pool).await.map_err(storage)?.rows_affected())

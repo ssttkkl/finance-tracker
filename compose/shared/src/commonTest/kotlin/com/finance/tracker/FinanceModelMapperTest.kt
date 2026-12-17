@@ -99,6 +99,18 @@ class FinanceModelMapperTest {
     }
 
     @Test
+    fun onlineCategoryPathDisplaysTheCurrentNameOnceAndPreservesEqualAncestorNames() {
+        val root = CashCategoryPathItemDto("root", "餐饮")
+        val leaf = CashCategoryPathItemDto("child", "餐饮")
+        val category = CashCategoryDto(id = leaf.id, name = leaf.name, path = listOf(root, leaf))
+        assertEquals("餐饮 / 餐饮", cashCategoryDisplayPathValue(category.toDomain()))
+        assertEquals("餐饮", cashCategoryDisplayPathValue(CashCategoryDto(
+            id = root.id, name = root.name, path = listOf(root),
+        ).toDomain()))
+        assertEquals(category.toDomain(), category.copy(path = listOf(root)).toDomain())
+    }
+
+    @Test
     fun roundTripsCashProjectionDtosWithoutChangingExactAmounts() {
         val dto = CashProjectionDto(
             projectionId = "projection-1",
