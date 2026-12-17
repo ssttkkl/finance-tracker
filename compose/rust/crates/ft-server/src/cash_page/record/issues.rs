@@ -7,6 +7,7 @@ pub(super) async fn read(
     w: &str,
     id: i64,
     data: &Snapshot,
+    editable: bool,
 ) -> FtResult<Vec<CashRecordIssue>> {
     let mut issues = Vec::new();
     let records = rows!(tx,w,(i64,i64,String,Text,Text,Text),
@@ -19,6 +20,11 @@ pub(super) async fn read(
         };
         let (pending_source_payload, present) = pending_source(&mut pending_fields, payload)?;
         let (message, action) = reason(&code, field_path.as_deref());
+        let allowed_resolutions = if editable && code == "source_update_pending" {
+            vec!["keep_existing".into()]
+        } else {
+            vec![]
+        };
         issues.push(CashRecordIssue {
             issue_id: issue.to_string(),
             revision,
@@ -28,7 +34,7 @@ pub(super) async fn read(
             blocking_scope: "row".into(),
             next_action: action.into(),
             after_import_action: None,
-            allowed_resolutions: vec![],
+            allowed_resolutions,
             pending_fields,
             pending_source_payload,
             pending_source_payload_present: present,

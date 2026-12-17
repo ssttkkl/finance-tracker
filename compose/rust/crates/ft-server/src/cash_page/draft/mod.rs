@@ -29,7 +29,16 @@ struct MemberPatch {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Resolution {
+    issue_id: String,
+    expected_issue_revision: i64,
+    resolution: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Change {
+    #[serde(default)]
+    issue_resolutions: Vec<Resolution>,
     intent: String,
     entry_id: Option<String>,
     restore_note_token: Option<String>,
@@ -55,6 +64,16 @@ impl Change {
                     .iter()
                     .any(|field| self.patch.contains_key(*field)))
     }
+    fn keep_only(&self) -> bool {
+        self.intent == "resolve_issue" && self.patch.is_empty()
+    }
+    fn draft_action(&self) -> &str {
+        if self.intent == "resolve_issue" {
+            "update_draft"
+        } else {
+            &self.intent
+        }
+    }
     fn finalize(&self) -> bool {
         self.intent == "finalize_draft"
     }
@@ -62,8 +81,24 @@ impl Change {
         self.intent == "edit_entry"
     }
     fn validate(&self) -> FtResult<()> {
+        let resolving = self.intent == "resolve_issue";
+        if self.issue_resolutions.len() > 100
+            || (resolving && self.issue_resolutions.is_empty())
+            || (!self.issue_resolutions.is_empty() && !resolving && !self.finalize())
+        {
+            return Err(invalid());
+        }
+        let mut selected = std::collections::BTreeSet::new();
+        for choice in &self.issue_resolutions {
+            if choice.expected_issue_revision < 1
+                || choice.resolution != "keep_existing"
+                || !selected.insert(id(&choice.issue_id)?)
+            {
+                return Err(invalid());
+            }
+        }
         let valid = match self.intent.as_str() {
-            "save_draft" | "finalize_draft" => {
+            "save_draft" | "finalize_draft" | "resolve_issue" => {
                 self.entry_id.is_none()
                     && self.expected_entry_revision.is_none()
                     && self.restore_note_token.is_none()
@@ -125,6 +160,9 @@ pub fn scope(headers: &axum::http::HeaderMap) -> FtResult<()> {
 pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) -> FtResult<Value> {
     let size = serde_json::to_vec(&body).map_err(|_| invalid())?.len();
     if !body.is_object()
+        || body
+            .get("issue_resolutions")
+            .is_some_and(|v| v.as_array().is_none_or(|a| !a.iter().all(Value::is_object)))
         || body.get("member_patches").is_some_and(|v| {
             v.as_array()
                 .is_none_or(|a| !matches!(a.len(), 0 | 2) || !a.iter().all(Value::is_object))

@@ -114,7 +114,8 @@ pub(super) async fn apply(
         standalone,standalone_flags,w,&p.entry_id,tid);
         }
     }
-    let (seq,) = if p.duplicate {
+    let no_changes = p.duplicate && command.issue_resolutions.is_empty();
+    let (seq,) = if no_changes {
         rows!(
             tx,
             w,
@@ -142,7 +143,7 @@ pub(super) async fn apply(
         ),
         None => ("save_draft", direct::digest(command), None, None, None),
     };
-    let status = if p.duplicate {
+    let status = if no_changes {
         "no_changes"
     } else {
         "completed"

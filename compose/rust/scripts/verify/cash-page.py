@@ -800,6 +800,16 @@ with tempfile.TemporaryDirectory() as temp:
                 assert pending_plan["item_counts"] == dict(confirmed=0,pending=1)
                 result = mutation("plans/"+pending_plan["plan_id"]+"/commit",dict(expected_plan_revision=1),"merged-pending-"+parent)
                 assert result["pending_item_count"] == 1 and result["needs_attention_count"] == expected, result
+            member = record(secondary)
+            issue, = member["issues"]
+            keep = dict(intent="resolve_issue",transaction_id=secondary,expected_revision=member["row_revision"],
+                        patch={},issue_resolutions=[dict(issue_id=issue["issue_id"],expected_issue_revision=issue["revision"],resolution="keep_existing")])
+            mutation("plans",dict(keep,transaction_id=root,expected_revision=record(root)["row_revision"]),status=409)
+            plan = mutation("plans",keep)
+            result = mutation("plans/"+plan["plan_id"]+"/commit",dict(expected_plan_revision=1),"merged-keep")
+            assert result["summary"] == dict(duplicate=1,resolved_issues=1)
+            assert record(secondary)["issues"] == [] and record(secondary)["entry"] == member["entry"]
+            assert saved_members() == saved
         finally:
             sql("DELETE FROM cash_transaction_issues WHERE issue_key='refund-update'")
         print("合并收支从退款端恢复消费备注、成员保护和旧计划拒绝通过")
@@ -1816,6 +1826,76 @@ with tempfile.TemporaryDirectory() as temp:
         verify_draft_money()
         print("直接保存草稿、原键重试与当前详情通过")
     verify_direct_draft()
+    def verify_keep(tid,other,label):
+        sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,origin,created_at,updated_at)
+                VALUES ('{workspace}',{tid},'first-update','source_update_pending','{{"note":"账单更新甲"}}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+                       ('{workspace}',{tid},'second-update','source_update_pending',NULL,'{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        current = record(tid)
+        first,second = [i for i in current["issues"] if i["code"]=="source_update_pending"]
+        assert "keep_existing" in first["allowed_resolutions"] and second["allowed_resolutions"] == ["keep_existing"]
+        def choose(issue):
+            return dict(issue_id=issue["issue_id"],expected_issue_revision=issue["revision"],resolution="keep_existing")
+        selected = choose(first)
+        request = dict(intent="resolve_issue",transaction_id=tid,expected_revision=current["row_revision"],
+                       patch={},issue_resolutions=[selected])
+        key = "keep-"+label
+        sql("UPDATE workspace_memberships SET role='viewer'")
+        try:
+            assert not any(i["allowed_resolutions"] for i in record(tid)["issues"])
+            mutation("plans",request,status=403)
+        finally:
+            sql("UPDATE workspace_memberships SET role='admin'")
+        mutation("plans",dict(request,issue_resolutions=[selected,selected]),status=400)
+        mutation("plans",dict(request,issue_resolutions=[dict(selected,expected_issue_revision=33)]),status=409)
+        mutation("plans",dict(request,transaction_id=other,expected_revision=record(other)["row_revision"]),status=409)
+        multiple = mutation("plans",dict(request,issue_resolutions=[selected,choose(second)]))
+        assert multiple["summary"] == dict(duplicate=1,resolve_issue=2),multiple["summary"]
+        if label == "draft":
+            edited = mutation("plans",dict(request,patch=dict(note="一并修改")))
+            assert edited["summary"] == dict(update_draft=1,resolve_issue=1)
+            member, = mutation("plans/"+edited["plan_id"]+"/items/"+tid)["members"]
+            assert member["planned_action"] == "update_draft" and member["fields"]["note"] == "一并修改"
+        plan = mutation("plans",request)
+        assert not plan["additional_effects"] and plan["items"][0]["confirmation_status"] == "pending"
+        assert len([i for i in plan["items"][0]["attention_reasons"] if i["code"]=="source_update_pending"]) == 1
+        before = int(sql("SELECT ledger_seq FROM workspaces"))
+        issue = selected["issue_id"]
+        for field,bad,old in [("origin",'{"file":2}','{}'),("pending_fields",'{"note":"改动"}','{"note":"账单更新甲"}'),
+                              ("pending_source_payload",'{"备注":"换单"}',None),("revision","2","1")]:
+            sql(f"UPDATE cash_transaction_issues SET {field}='{bad}' WHERE id={issue}")
+            try:
+                save(plan,key,409)
+            finally:
+                value = "NULL" if old is None else f"'{old}'"
+                sql(f"UPDATE cash_transaction_issues SET {field}={value} WHERE id={issue}")
+        sql("""CREATE FUNCTION abort_keep() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'test keep'; END; $$;
+               CREATE TRIGGER abort_keep BEFORE INSERT ON cash_mutation_results FOR EACH ROW EXECUTE FUNCTION abort_keep();""" if pg else
+             """CREATE TRIGGER abort_keep BEFORE INSERT ON cash_mutation_results BEGIN SELECT RAISE(ABORT,'test'); END;""")
+        try:
+            save(plan,key,503)
+        finally:
+            sql("DROP TRIGGER abort_keep ON cash_mutation_results; DROP FUNCTION abort_keep();" if pg else "DROP TRIGGER abort_keep;")
+        assert current == record(tid) and int(sql("SELECT ledger_seq FROM workspaces")) == before
+        receipt = save(plan,key)
+        assert receipt == save(plan,key) == mutation("receipts/by-key/"+key)
+        assert receipt["status"]=="completed" and receipt["summary"] == {"duplicate":1,"resolved_issues":1}
+        assert receipt["pending_item_count"] == receipt["needs_attention_count"] == 1 and int(receipt["ledger_seq"]) == before+1
+        assert "账单更新甲" not in str(receipt)
+        save(multiple,key+"-stale",409)
+        result = record(tid)
+        assert result["issues"] == [i for i in current["issues"] if i!=first]
+        for field in ["row_revision","entry","fields","relations","state"]:
+            assert result[field] == current[field]
+        request["issue_resolutions"] = [choose(second)]
+        if current["state"]=="draft":
+            together = mutation("plans",dict(request,intent="finalize_draft"))
+            assert together["items"][0]["anticipated_state"] == "posted"
+        receipt = save(mutation("plans",request),key+"-other")
+        assert receipt["needs_attention_count"] == 0 and receipt["pending_item_count"] == int(current["state"]=="draft")
+        assert not record(tid)["issues"] and record(tid)["row_revision"] == current["row_revision"]
+        print(label,"按事项保留当前信息、旧计划、无字段变更与故障恢复通过")
+    verify_keep(after["transaction_id"],sql("SELECT id FROM cash_transactions WHERE counterparty='草稿资金测试'"),"draft")
     def verify_public_edit(before,other):
         tid = before["transaction_id"]
         entry = before["entry"]
@@ -1997,17 +2077,23 @@ with tempfile.TemporaryDirectory() as temp:
 """,encoding="utf-8")
         cli("import","run",str(another),"--map","s1="+parts[0]["account_id"],"--map","s2="+parts[1]["account_id"])
         next_target = sql("SELECT id FROM cash_transactions WHERE counterparty='新分摊商店'")
+        sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,origin,created_at,updated_at)
+               VALUES('{workspace}',{next_target},'final-source','source_update_pending','{{"note":"账单备注"}}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
         second = record(next_target)
+        issue, = [i for i in second["issues"] if i["code"] == "source_update_pending"]
+        keep = dict(issue_id=issue["issue_id"],expected_issue_revision=issue["revision"],resolution="keep_existing")
         assert second["state"] == "draft"
         split = [dict(part,amount=value,account_id=parts[1-index]["account_id"])
                  for index,(part,value) in enumerate(zip(second["fields"]["components"],["-33.1","-66.9"]))]
-        together = mutation("plans",dict(final,transaction_id=next_target,expected_revision=second["row_revision"],patch=dict(components=split)))
+        together = mutation("plans",dict(final,transaction_id=next_target,expected_revision=second["row_revision"],
+                                         patch=dict(components=split),issue_resolutions=[keep]))
         assert together["items"][0]["display"]["accounts"] == ["花呗","零钱"]
-        assert save(together,"post-split")["summary"] == {"finalized_draft":1}
+        assert save(together,"post-split")["summary"] == {"finalized_draft":1,"resolved_issues":1}
         updated = record(next_target)
         assert updated["state"] == "posted" and updated["fields"]["components"] == split and not updated["issues"]
         assert expense() == old_expense-200
-        verify_public_edit(updated,target)
+        verify_keep(next_target,target,"posted")
+        verify_public_edit(record(next_target),target)
         assert expense() == old_expense-200
         print("分摊草稿转正式、事项和汇总通过")
     verify_finalization()

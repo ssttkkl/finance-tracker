@@ -82,7 +82,8 @@ pub(super) async fn read(
     )
     .map_err(|_| incomplete())?;
     let transfer = editable
-        && origin == "manual_transfer" && count == 2
+        && origin == "manual_transfer"
+        && count == 2
         && super::draft::supports_transfer_edit(&mut tx, w, entry_id).await?;
     let entry = entry_view(
         &mut tx,
@@ -90,10 +91,14 @@ pub(super) async fn read(
         entry_id,
         &members,
         transfer,
-        permissions(editable, origin == "manual" && count == 1 || transfer, false),
+        permissions(
+            editable,
+            origin == "manual" && count == 1 || transfer,
+            false,
+        ),
     )
     .await?;
-    let issues = issues::read(&mut tx, w, id, &data).await?;
+    let issues = issues::read(&mut tx, w, id, &data, editable).await?;
     tx.commit().await?;
     let current = members.remove(&id).ok_or_else(incomplete)?;
     let draft = row.fact.draft;

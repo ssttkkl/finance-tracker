@@ -119,25 +119,24 @@ impl Prepared {
             let key = if preview && outcome == "updated_posted" {
                 "update_posted"
             } else if preview && outcome != "duplicate" {
-                self.action(command)
+                command.draft_action()
             } else {
                 outcome
             };
             *counts.entry(key).or_insert(0) += 1;
         }
+        if !command.issue_resolutions.is_empty() {
+            let key = if preview {
+                "resolve_issue"
+            } else {
+                "resolved_issues"
+            };
+            counts.insert(key, command.issue_resolutions.len());
+        }
         json!(counts)
     }
     pub fn pending(&self) -> bool {
         !self.posted || !self.reasons.is_empty()
-    }
-    pub fn action<'a>(&self, command: &'a Change) -> &'a str {
-        if self.duplicate {
-            "duplicate"
-        } else if command.edit_entry() {
-            "update_posted"
-        } else {
-            &command.intent
-        }
     }
     pub fn outcome(&self, command: &Change) -> &'static str {
         if self.duplicate {
@@ -179,7 +178,11 @@ pub(super) async fn prepare(
     let w = &access.workspace;
     let tid = id(&change.transaction_id)?;
     let patch = &change.patch;
-    if patch.is_empty() && change.member_patches.is_empty() && !change.finalize() {
+    if patch.is_empty()
+        && change.member_patches.is_empty()
+        && change.issue_resolutions.is_empty()
+        && !change.finalize()
+    {
         return Err(invalid());
     }
     let row=rows!(tx,w,(String,i64,Text,Text,Text,Text,Text,Option<i64>,String,String,String,String,String,Text,Text,String),
@@ -212,7 +215,7 @@ pub(super) async fn prepare(
         if state != "posted" {
             return Err(FtError::conflict("posted_required"));
         }
-    } else if state != "draft" {
+    } else if state != "draft" && !change.keep_only() {
         return Err(FtError::conflict("draft_required"));
     }
     let is_pair = change.edit_entry() && origin == "manual_transfer";
@@ -249,7 +252,9 @@ pub(super) async fn prepare(
         identity,
         multi,
     ) = member;
-    if (multi && !change.edit_entry()) || (!multi && (source_id != tid || identity != tid)) {
+    if (multi && !change.edit_entry() && !change.keep_only())
+        || (!multi && (source_id != tid || identity != tid))
+    {
         return Err(changed());
     }
     let mut entry = Common {
@@ -349,13 +354,13 @@ pub(super) async fn prepare(
             return Err(invalid_field());
         }
     }
-    let issues=rows!(tx,w,(i64,i64,String,Text,Text,Text,bool,i64),
+    let issues=rows!(tx,w,(i64,i64,String,Text,Text,Text,bool,i64,String,String),
         "SELECT CAST(i.id AS BIGINT),i.revision,i.code,i.field_path,CAST(i.pending_fields AS TEXT),CAST(i.pending_source_payload AS TEXT),
-            EXISTS(SELECT 1 FROM cash_issue_candidates c WHERE c.workspace_id=i.workspace_id AND c.issue_id=i.id), CAST(i.transaction_id AS BIGINT)
+            EXISTS(SELECT 1 FROM cash_issue_candidates c WHERE c.workspace_id=i.workspace_id AND c.issue_id=i.id), CAST(i.transaction_id AS BIGINT),i.issue_key,CAST(i.origin AS TEXT)
             FROM cash_transaction_issues i JOIN cash_entry_members m ON m.workspace_id=i.workspace_id AND m.transaction_id=i.transaction_id
             WHERE i.workspace_id=$1 AND m.entry_id=$2 ORDER BY i.id",&entry_id);
     let mut protected = BTreeSet::new();
-    for (id, _, _, _, fields, source, candidates, _) in &issues {
+    for (id, _, _, _, fields, source, candidates, ..) in &issues {
         let empty = match fields.as_deref().map(str::trim) {
             None | Some("null" | "[]") => true,
             Some(text) => serde_json::from_str::<Object>(text).is_ok_and(|m| m.is_empty()),
@@ -372,6 +377,18 @@ pub(super) async fn prepare(
          AND m.transaction_id IN (r.primary_transaction_id,r.secondary_transaction_id,r.anchor_transaction_id)
          WHERE m.workspace_id=$1 AND m.entry_id=$2 ORDER BY r.id,m.transaction_id",&entry_id);
     let mut resolved = vec![];
+    for choice in &change.issue_resolutions {
+        let key = id(&choice.issue_id)?;
+        let selected = issues
+            .iter()
+            .find(|i| i.0 == key && i.7 == tid && i.1 == choice.expected_issue_revision)
+            .ok_or_else(changed)?;
+        if selected.2 != "source_update_pending" {
+            return Err(FtError::new(422, "issue_resolution_invalid"));
+        }
+        resolved.push((selected.0, selected.1));
+        protected.remove(&key);
+    }
     let mut draft_funds = None;
     let (account_id, amount, currency, occurred, kind, subtype, granularity) =
         if let Some(next) = &financial {
@@ -384,7 +401,7 @@ pub(super) async fn prepare(
                 Some(next.subtype.clone()),
                 granularity,
             )
-        } else if !change.edit_entry() {
+        } else if !change.edit_entry() && !change.keep_only() {
             let mut values = funds::Funds {
                 amount,
                 currency,
@@ -520,7 +537,7 @@ pub(super) async fn prepare(
             .transpose()?
             .map(|v| format!("{}+00:00", v.sqlite_text())));
         Some(
-            json!([{"transaction_id":change.transaction_id,"row_revision":rev,"planned_action":change.intent,
+            json!([{"transaction_id":change.transaction_id,"row_revision":rev,"planned_action":change.draft_action(),
             "fields":fields,"editable_fields":[],"allowed_actions":[]}]),
         )
     } else if let Some(group) = group {
@@ -588,13 +605,12 @@ pub(super) async fn prepare(
         members,
         pair,
         common_changed: !effective.is_empty(),
-        duplicate: change.edit_entry()
-            && effective.is_empty()
-            && financial.is_none()
-            && !pair_changed,
+        duplicate: change.keep_only()
+            || change.edit_entry() && effective.is_empty() && financial.is_none() && !pair_changed,
         financial,
-        write_entry: !change.edit_entry() || !effective.is_empty() || pair_changed,
-        posted: change.edit_entry() || change.finalize(),
+        write_entry: !change.keep_only()
+            && (!change.edit_entry() || !effective.is_empty() || pair_changed),
+        posted: state == "posted" || change.finalize(),
         funds: draft_funds,
         problems,
         attention,
