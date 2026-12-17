@@ -1,4 +1,4 @@
-import { chromium, test, expect, type Page } from "@playwright/test";
+import { chromium, test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { activeSession, clickStableComposeTarget, installComposeApiFixtures, sta
 const byId = (page: Page, id: string) => page.locator(`[id="${id}"]:visible`).last();
 const click = (page: Page, id: string) => clickStableComposeTarget(page, byId(page, id));
 
-test("手工转账写入时退出浏览器，冷启动核实原收据", async ({ request, baseURL }) => {
+async function setupTransfer(request: APIRequestContext, baseURL: string | undefined) {
   const email = `cash-recovery-${crypto.randomUUID()}@example.invalid`;
   const authentication = await request.post(`${baseURL}/api/v1/auth/register`, {
     data: { email, password: "Synthetic recovery password" },
@@ -30,6 +30,61 @@ test("手工转账写入时退出浏览器，冷启动核实原收据", async ({
     accounts.push(await account.json());
   }
 
+  return { token, headers, workspace, accounts };
+}
+
+test("修改手工转账金额一次保存两端", async ({ page, request, baseURL }, info) => {
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  const { token, workspace, accounts, headers } = await setupTransfer(request, baseURL);
+  const scoped = { ...headers, "X-FT-Workspace-ID": workspace };
+  const created = await request.post(`${baseURL}/api/v1/cashflow/transfer/commands`, {
+    headers: { ...scoped, "Idempotency-Key": crypto.randomUUID(),
+      "X-FT-Account-IDs": accounts.map(a => a.account_id).join(",") },
+    data: { from_account: "转出账户", to_account: "转入账户", from_currency: "CNY", to_currency: "CNY",
+      amount: "5.8", date: "2026-11-18", time: "11:12:13", note: "小额转账" },
+  });
+  expect(created.ok()).toBe(true);
+  const ledger = async () => {
+    const response = await request.post(`${baseURL}/api/v1/cash-ledger/page`, {
+      headers: scoped,
+      data: { timezone: "Asia/Shanghai", filters: { hide_zero_amount: "false" }, start_index: 0, limit: 2 },
+    });
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const before = await ledger();
+  await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
+  // 初始页显示净额为零的转账。筛选弹层关闭后，Wasm 的无障碍树仍停在弹层。
+  await page.route("**/api/v1/cash-ledger/page", route => {
+    const data = route.request().postDataJSON();
+    data.filters.hide_zero_amount = "false";
+    return route.continue({ postData: JSON.stringify(data) });
+  }, { times: 1 });
+  await page.goto(`/w/${workspace}/`);
+  await click(page, `ledger.record-${before.items[0].projection_id}`);
+  await click(page, "cash.current.edit");
+  await expect(byId(page, "cash.entry.transfer")).toBeVisible();
+  await typeIntoComposeInput(page, '[id="cash.entry.outgoing-amount"]', "12.34", { replace: true });
+  await expect(byId(page, "cash.entry.incoming-linked-amount")).toContainText("12.34");
+  await page.screenshot({ path: info.outputPath("pair-amounts.png") });
+  const [plan, commit] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith("/cash-mutations/plans")),
+    page.waitForResponse(r => r.url().endsWith("/commit")),
+    click(page, "cash.entry.save"),
+  ]);
+  expect(plan.request().postDataJSON().member_patches).toHaveLength(2);
+  expect(plan.ok()).toBe(true);
+  expect((await commit.json()).summary.updated_posted).toBe(2);
+  await expect(byId(page, "cash.entry.transfer")).toHaveCount(0);
+  expect(await ledger()).toMatchObject({
+    total_count: 1, projection_version: before.projection_version + 1,
+    items: [{ projection_id: before.items[0].projection_id, transfer: { from_amount: "-12.34", to_amount: "12.34" } }],
+  });
+  await page.screenshot({ path: info.outputPath("pair-saved.png") });
+});
+
+test("手工转账写入时退出浏览器，冷启动核实原收据", async ({ request, baseURL }) => {
+  const { token, headers, workspace, accounts } = await setupTransfer(request, baseURL);
   const directory = await mkdtemp(join(tmpdir(), "ft-cold-transfer-"));
   const launch = () => chromium.launchPersistentContext(directory, {
     headless: true, viewport: { width: 1100, height: 950 }, locale: "zh-CN", timezoneId: "Asia/Shanghai",
