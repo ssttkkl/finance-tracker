@@ -56,7 +56,7 @@ pub(super) async fn publish(
      &[&access.workspace,&marker(&plan.id),&access.user_id]).await?;
     // 先预留容量。只有同一事务中的标记提交后，其他请求才能使用该计划。
     let bytes = size
-        + serde_json::to_vec(&(&plan.view, &plan.members))
+        + serde_json::to_vec(&(&plan.view, &plan.members, &plan.diffs))
             .map_err(|_| incomplete())?
             .len();
     state.drafts.reserve(plan.clone(), bytes)?;

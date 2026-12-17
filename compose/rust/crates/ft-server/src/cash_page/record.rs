@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 mod issues;
+pub(super) use issues::pending_source;
 type Fields = BTreeMap<String, Box<RawValue>>;
 
 const COMMON: &[&str] = &[
@@ -98,7 +99,7 @@ pub(super) async fn read(
         ),
     )
     .await?;
-    let issues = issues::read(&mut tx, w, id, &data, editable).await?;
+    let issues = issues::read(&mut tx, w, id, &data, editable, count == 1).await?;
     tx.commit().await?;
     let current = members.remove(&id).ok_or_else(incomplete)?;
     let draft = row.fact.draft;

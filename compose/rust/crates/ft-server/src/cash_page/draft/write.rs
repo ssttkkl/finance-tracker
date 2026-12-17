@@ -37,6 +37,14 @@ pub(super) async fn apply(
         occurred_at=$14::timestamptz,record_type=$15,record_subtype=$16,cash_granularity=$17 WHERE workspace_id=$7 AND id=$8 AND row_revision=$9 AND state='draft' AND deleted_at IS NULL",
         &t.note,&t.party,&t.account,&t.attrs,&t.category,&p.overrides,w,tid,command.expected_revision,state,&f.amount,&f.currency,f.account,&f.occurred,&f.kind,&f.subtype,&f.granularity);
     }
+    if p.write_common {
+        let t = &p.transaction;
+        one!("UPDATE cash_transactions SET note=?1,counterparty=?2,counterparty_account=?3,counterparty_account_attrs=?4,category_id=?5,
+        row_revision=row_revision+1 WHERE workspace_id=?6 AND id=?7 AND row_revision=?8 AND deleted_at IS NULL",
+        "UPDATE cash_transactions SET note=$1,counterparty=$2,counterparty_account=$3,counterparty_account_attrs=$4::json,category_id=$5,
+        row_revision=row_revision+1 WHERE workspace_id=$6 AND id=$7 AND row_revision=$8 AND deleted_at IS NULL",
+        &t.note,&t.party,&t.account,&t.attrs,&t.category,w,tid,command.expected_revision);
+    }
     let mut movements = vec![];
     if let Some(next) = &p.financial {
         movements.push((tid, command.expected_revision, next, "manual"));

@@ -8,6 +8,7 @@ pub(super) async fn read(
     id: i64,
     data: &Snapshot,
     editable: bool,
+    single: bool,
 ) -> FtResult<Vec<CashRecordIssue>> {
     let mut issues = Vec::new();
     let records = rows!(tx,w,(i64,i64,String,Text,Text,Text),
@@ -21,7 +22,21 @@ pub(super) async fn read(
         let (pending_source_payload, present) = pending_source(&mut pending_fields, payload)?;
         let (message, action) = reason(&code, field_path.as_deref());
         let allowed_resolutions = if editable && code == "source_update_pending" {
-            vec!["keep_existing".into()]
+            let mut actions = vec![];
+            if single
+                && super::super::draft::source_patch(&pending_fields, present).is_some_and(
+                    |patch| {
+                        patch
+                            .get("category_id")
+                            .and_then(|v| v.as_str())
+                            .is_none_or(|id| data.categories.contains_key(id))
+                    },
+                )
+            {
+                actions.push("apply_source".into());
+            }
+            actions.push("keep_existing".into());
+            actions
         } else {
             vec![]
         };
@@ -120,7 +135,10 @@ fn reason(code: &str, field: Option<&str>) -> (String, &'static str) {
     (message.to_owned(), action)
 }
 
-fn pending_source(fields: &mut Fields, payload: Text) -> FtResult<(Option<Fields>, Option<bool>)> {
+pub(in crate::cash_page) fn pending_source(
+    fields: &mut Fields,
+    payload: Text,
+) -> FtResult<(Option<Fields>, Option<bool>)> {
     let original: Option<Fields> =
         serde_json::from_str(payload.as_deref().unwrap_or("null")).map_err(|_| incomplete())?;
     let mut valid = true;

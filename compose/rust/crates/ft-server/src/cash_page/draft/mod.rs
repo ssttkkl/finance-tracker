@@ -2,7 +2,7 @@
 mod direct;
 pub(crate) use direct::{direct, Saved};
 mod facts;
-pub(super) use facts::supports_transfer_edit;
+pub(super) use facts::{source_patch, supports_transfer_edit};
 mod store;
 mod write;
 
@@ -64,7 +64,12 @@ impl Change {
                     .iter()
                     .any(|field| self.patch.contains_key(*field)))
     }
-    fn keep_only(&self) -> bool {
+    fn adopting(&self) -> bool {
+        self.issue_resolutions
+            .iter()
+            .any(|r| r.resolution == "apply_source")
+    }
+    fn issues_only(&self) -> bool {
         self.intent == "resolve_issue" && self.patch.is_empty()
     }
     fn draft_action(&self) -> &str {
@@ -91,7 +96,7 @@ impl Change {
         let mut selected = std::collections::BTreeSet::new();
         for choice in &self.issue_resolutions {
             if choice.expected_issue_revision < 1
-                || choice.resolution != "keep_existing"
+                || !matches!(choice.resolution.as_str(), "keep_existing" | "apply_source")
                 || !selected.insert(id(&choice.issue_id)?)
             {
                 return Err(invalid());
@@ -123,6 +128,7 @@ struct Plan {
     command: Change,
     signature: String,
     members: Option<Value>,
+    diffs: Vec<Value>,
     view: Value,
 }
 fn invalid() -> FtError {
@@ -204,7 +210,12 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
     let updated = facts::prepare(&mut tx, access, &command).await?;
     let id = format!("mp_{context}.{}", opaque(16));
     let item = updated.item(&command);
-    let additional:Vec<_>=updated.problems.iter().map(|(_,field)|json!({"kind":"new_attention","reference":command.transaction_id,"field":field})).collect();
+    let mut additional:Vec<_>=updated.problems.iter().map(|(_,field)|json!({"kind":"new_attention","reference":command.transaction_id,"field":field})).collect();
+    for diff in &updated.diffs {
+        if diff["incoming"] != diff["effective"] {
+            additional.push(json!({"kind":"field_value_changed","reference":command.transaction_id,"field":diff["field"]}));
+        }
+    }
     let confirmed = i64::from(!updated.pending());
     let view = json!({"plan_id":id,"edit_context_id":context,"plan_revision":revision,"expires_at":expires.wire_text(),
         "summary":updated.summary(&command,true),"item_counts":{"confirmed":confirmed,"pending":1-confirmed},"can_commit":true,
@@ -215,6 +226,7 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
         revision,
         expires,
         members: updated.members,
+        diffs: updated.diffs,
         command,
         signature: updated.signature,
         view: view.clone(),
@@ -255,7 +267,7 @@ pub async fn item(
     let members = plan.members.as_ref().ok_or_else(incomplete)?;
     Ok(
         json!({"preview_item_id":item,"issues":preview["attention_reasons"],"relation_choices":[],"relation_effects":[],
-        "field_diffs":[],"members":members}),
+        "field_diffs":plan.diffs,"members":members}),
     )
 }
 

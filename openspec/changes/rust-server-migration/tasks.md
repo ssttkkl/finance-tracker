@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 采用账单中的公共字段。覆盖独立正式流水、草稿与转正式、多份冲突、权限、缺原文与异常结构、明确清空、人工保护、版本、重放和回滚。
+
 - [x] 按事项保留当前信息。验证多项同码、权限、跨流水、原文或来源变化、只删选中事项、父修订不变、重放、草稿转正式及异常回滚。
 
 - [x] 补齐草稿资金字段和支付项。覆盖单账户联动、分摊增删与重排、时间和类型、清空与填齐、金额方向、币种、权限、账户版本、保留来源、转正式和整体回滚。
@@ -110,6 +112,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 采用账单中的公共字段。由详情无动作的失败断言起步，独立流水按每份更新验证，再合并、应用人工保护和显式编辑。明确返回差异和需要确认的影响，临时计划容量计入差异。
 
 - [x] 按事项保留当前信息。先用两条同码更新复现没有可选动作，再接入详情、维护计划、确认、草稿补录和转正式。只处理事项时不改收支或流水，不改变已有关系。
 
@@ -236,6 +240,8 @@
 
 ## 5. 审查
 
+- [x] 采用账单中的公共字段。5a 发现只改账号会拆散来源账号和属性，5b 发现部分人工保护与来源清空组合时会拒绝预览，显式修改也缺差异。双库复现后改为先合并完整来源再应用手动输入，保护时保留合法组合，补充差异。独立工程、产品、权限与契约复审通过。原 Compose 对保留值的展示遗漏在 compose-online-client 修复，独立验证。
+
 - [x] 按事项保留当前信息。独立 5a 复核范围、工程、权限、契约、回滚及差异，发现预览误用了收据计数键和成员动作不一致。已用失败断言复现，按原合同区分 resolve_issue 与 resolved_issues，共用 update_draft 计算。5b 契约与 5a 复审均无阻断。复用现有 Compose 操作，无 UI 代码改动。合并收支从退款成员处理已做接口验证，未走该成员的浏览器操作。
 
 - [x] 草稿资金 5a 工程、产品、安全、差异和 5b 契约独立复审通过。修正缺项同码不同字段时原因过期、单账户联动绕过关联保护，以及空路径分摊问题在只改备注时重复提示。仅有候选或投资关联也受保护。Android、Web、iOS 请求格式不变，无界面修改。
@@ -321,6 +327,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 采用账单中的公共字段。2026-12-17 18:08 CST，HEAD 和比较基线 d0e5c5923。隔离暂存树 gen-routes、gen-entrypoints、cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专库 corpus 131、故障 118、CLI 87、旧合同 115、两库 cash-page.py 含 PDF、会话过期及 CORS 通过。覆盖同一字段冲突、明确清空、对方账号、已删除分类、资金字段拒绝、转正式、重放、回滚与千条分页。工作树 Chromium 1440×1050 http://127.0.0.1:29743/ 合成两笔来源更新，普通备注直接采用，手填备注先显示差异，取消后重新确认，数据库值及收据正确。110 个响应无失败，仅既有 Wasm memory 弃用提示。确认区截图 ap-results/compose-keep.e2e.ts-账单更新操作true/confirm.png 留在本机临时目录，后续客户端改动单独验证。两项 change strict 和 git diff --check 通过。
 
 - [x] 按事项保留当前信息。2026-12-17 17:52 CST，HEAD 与比较基线 f33a0355b。隔离暂存树 gen-routes、gen-entrypoints、cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用测试库 corpus 131、故障 118、CLI 87、旧合同 115、双库 cash-page.py 含 PDF、会话过期及 CORS 通过。验证多事项、合并成员、权限、过期、回滚、重放、转正式与 1010 条分页。工作树 Chromium 1440×1050 http://127.0.0.1:29743/ 创建流水并植入合成更新，打开详情、处理、保留当前信息，计划和提交均 200，原备注和修订不变，51 个响应无失败，仅 Wasm memory 弃用提示。两项 change strict、差异检查通过。
 
@@ -433,6 +441,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 采用账单中的公共字段。同步总览及收支功能地图。只沿用已有业务约束，无新增 CLI、配置、术语或通用规则。可回退服务，已保存字段保留。真实导入产生更新、原文和合并来源更新仍在迁移。
 
 - [x] 按事项保留当前信息。同步总览和收支功能地图，沿用现有业务规则。没有新增 CLI、配置、表结构或通用规范。可回退服务版本，已处理事项随账本提交，不恢复已移除的来源正文。自动生成更新和采用账单内容仍待完成。
 

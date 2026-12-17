@@ -1,6 +1,20 @@
 use super::*;
 use serde_json::value::{to_raw_value, RawValue};
 use std::collections::{BTreeMap, BTreeSet};
+mod source;
+pub(in crate::cash_page) use source::source_patch;
+type Issue = (
+    i64,
+    i64,
+    String,
+    Text,
+    Text,
+    Text,
+    bool,
+    i64,
+    String,
+    String,
+);
 mod funds;
 mod group;
 mod manual;
@@ -19,6 +33,7 @@ fn invalid_field() -> FtError {
     FtError::new(422, "invalid_field")
 }
 
+#[derive(Default, Clone, PartialEq)]
 pub(super) struct Common {
     pub note: String,
     pub party: String,
@@ -84,6 +99,8 @@ impl Common {
 
 pub(super) struct Prepared {
     pub signature: String,
+    pub diffs: Vec<Value>,
+    pub write_common: bool,
     pub pair: Option<pair::Pair>,
     common_changed: bool,
     pub members: Option<Value>,
@@ -141,7 +158,7 @@ impl Prepared {
     pub fn outcome(&self, command: &Change) -> &'static str {
         if self.duplicate {
             "duplicate"
-        } else if command.edit_entry() {
+        } else if self.posted && !command.finalize() {
             "updated_posted"
         } else if command.finalize() {
             "finalized_draft"
@@ -215,7 +232,10 @@ pub(super) async fn prepare(
         if state != "posted" {
             return Err(FtError::conflict("posted_required"));
         }
-    } else if state != "draft" && !change.keep_only() {
+    } else if state != "draft"
+        && !change.issues_only()
+        && !(change.intent == "resolve_issue" && change.adopting())
+    {
         return Err(FtError::conflict("draft_required"));
     }
     let is_pair = change.edit_entry() && origin == "manual_transfer";
@@ -252,7 +272,7 @@ pub(super) async fn prepare(
         identity,
         multi,
     ) = member;
-    if (multi && !change.edit_entry() && !change.keep_only())
+    if (multi && !change.edit_entry() && (!change.issues_only() || change.adopting()))
         || (!multi && (source_id != tid || identity != tid))
     {
         return Err(changed());
@@ -269,6 +289,39 @@ pub(super) async fn prepare(
     } else {
         None
     };
+    let issues=rows!(tx,w,Issue,
+        "SELECT CAST(i.id AS BIGINT),i.revision,i.code,i.field_path,CAST(i.pending_fields AS TEXT),CAST(i.pending_source_payload AS TEXT),
+            EXISTS(SELECT 1 FROM cash_issue_candidates c WHERE c.workspace_id=i.workspace_id AND c.issue_id=i.id), CAST(i.transaction_id AS BIGINT),i.issue_key,CAST(i.origin AS TEXT)
+            FROM cash_transaction_issues i JOIN cash_entry_members m ON m.workspace_id=i.workspace_id AND m.transaction_id=i.transaction_id
+            WHERE i.workspace_id=$1 AND m.entry_id=$2 ORDER BY i.id",&entry_id);
+    let mut flags: Flags = decoded(&flags)?;
+    let mut standalone_flags: Flags = decoded(&standalone_flags)?;
+    let mut standalone: Object = decoded(&standalone)?;
+    let mut overrides =
+        decoded::<Option<Object>>(manual.as_deref().unwrap_or("null"))?.unwrap_or_default();
+    let (mut resolved, incoming) = source::selected(tx, w, tid, &issues, change).await?;
+    let old_transaction = transaction.clone();
+    let old_entry = entry.clone();
+    let original_flags = flags.clone();
+    let automatic = entry.adopt(&incoming, &flags);
+    let mut transaction_patch = automatic.clone();
+    // 同一账号字段有多份冲突值时，显式修改只能确定收支公共值，不能猜测来源账号。
+    if source::ACCOUNT
+        .iter()
+        .filter(|k| incoming.contains_key(**k))
+        .count()
+        == 1
+    {
+        for field in source::ACCOUNT {
+            transaction_patch.remove(field);
+        }
+    }
+    for (field, value) in &automatic {
+        if !standalone_flags.contains(field) {
+            standalone.insert(field.clone(), to_raw_value(value).map_err(|_| invalid())?);
+        }
+    }
+    let posted_issue = change.intent == "resolve_issue" && state == "posted";
     let mut effective = patch.clone();
     let mut financial = None;
     let mut atomic_edit = false;
@@ -320,19 +373,26 @@ pub(super) async fn prepare(
                 effective.remove(field);
             }
         }
+    } else if posted_issue {
+        if patch.keys().any(|k| manual::financial(k)) {
+            return Err(invalid_field());
+        }
     } else {
         effective.retain(|k, _| !manual::financial(k));
-        transaction.update(&effective)?;
+        transaction_patch.extend(effective.clone());
     }
-    entry.update(&effective)?;
-    let mut flags: Flags = decoded(&flags)?;
-    let mut standalone_flags: Flags = decoded(&standalone_flags)?;
-    let mut standalone: Object = decoded(&standalone)?;
-    let mut overrides =
-        decoded::<Option<Object>>(manual.as_deref().unwrap_or("null"))?.unwrap_or_default();
+    transaction.update(&transaction_patch)?;
+    let mut public_patch = automatic;
+    public_patch.extend(effective.clone());
+    entry.update(&public_patch)?;
+    let diffs = if change.adopting() {
+        old_entry.differences(change, &incoming, &entry)?
+    } else {
+        vec![]
+    };
     for (field, value) in &effective {
         let raw = || to_raw_value(value).map_err(|_| invalid());
-        if !change.edit_entry() {
+        if !change.edit_entry() && !posted_issue {
             overrides.insert(field.clone(), raw()?);
         }
         if field != "components" {
@@ -354,11 +414,6 @@ pub(super) async fn prepare(
             return Err(invalid_field());
         }
     }
-    let issues=rows!(tx,w,(i64,i64,String,Text,Text,Text,bool,i64,String,String),
-        "SELECT CAST(i.id AS BIGINT),i.revision,i.code,i.field_path,CAST(i.pending_fields AS TEXT),CAST(i.pending_source_payload AS TEXT),
-            EXISTS(SELECT 1 FROM cash_issue_candidates c WHERE c.workspace_id=i.workspace_id AND c.issue_id=i.id), CAST(i.transaction_id AS BIGINT),i.issue_key,CAST(i.origin AS TEXT)
-            FROM cash_transaction_issues i JOIN cash_entry_members m ON m.workspace_id=i.workspace_id AND m.transaction_id=i.transaction_id
-            WHERE i.workspace_id=$1 AND m.entry_id=$2 ORDER BY i.id",&entry_id);
     let mut protected = BTreeSet::new();
     for (id, _, _, _, fields, source, candidates, ..) in &issues {
         let empty = match fields.as_deref().map(str::trim) {
@@ -376,18 +431,8 @@ pub(super) async fn prepare(
          FROM cash_entry_members m JOIN transaction_relations r ON r.workspace_id=m.workspace_id
          AND m.transaction_id IN (r.primary_transaction_id,r.secondary_transaction_id,r.anchor_transaction_id)
          WHERE m.workspace_id=$1 AND m.entry_id=$2 ORDER BY r.id,m.transaction_id",&entry_id);
-    let mut resolved = vec![];
-    for choice in &change.issue_resolutions {
-        let key = id(&choice.issue_id)?;
-        let selected = issues
-            .iter()
-            .find(|i| i.0 == key && i.7 == tid && i.1 == choice.expected_issue_revision)
-            .ok_or_else(changed)?;
-        if selected.2 != "source_update_pending" {
-            return Err(FtError::new(422, "issue_resolution_invalid"));
-        }
-        resolved.push((selected.0, selected.1));
-        protected.remove(&key);
+    for (key, _) in &resolved {
+        protected.remove(key);
     }
     let mut draft_funds = None;
     let (account_id, amount, currency, occurred, kind, subtype, granularity) =
@@ -401,7 +446,7 @@ pub(super) async fn prepare(
                 Some(next.subtype.clone()),
                 granularity,
             )
-        } else if !change.edit_entry() && !change.keep_only() {
+        } else if !change.edit_entry() && !change.issues_only() && !posted_issue {
             let mut values = funds::Funds {
                 amount,
                 currency,
@@ -521,7 +566,11 @@ pub(super) async fn prepare(
         display["record_type"] = json!(primary.kind);
         display["record_subtype"] = json!(primary.subtype);
     }
-    let members = if let Some(f) = &draft_funds {
+    let write_common = draft_funds.is_none() && transaction != old_transaction;
+    let entry_changed = entry != old_entry || flags != original_flags;
+    let source_only = change.issues_only() || posted_issue;
+    let source_changed = write_common || entry_changed;
+    let mut members = if let Some(f) = &draft_funds {
         let mut fields = display.clone();
         fields
             .as_object_mut()
@@ -550,6 +599,19 @@ pub(super) async fn prepare(
         pair.as_ref()
             .map(|p| p.details(&change.transaction_id, !effective.is_empty()))
     };
+    if source_only && change.adopting() {
+        let action = if !source_changed {
+            "duplicate"
+        } else if posted_issue {
+            "update_posted"
+        } else {
+            "update_draft"
+        };
+        members = Some(
+            json!([{"transaction_id":change.transaction_id,"row_revision":rev,"planned_action":action,
+            "fields":display,"editable_fields":[],"allowed_actions":[]}]),
+        );
+    }
     let signature = canonical_digest(&json!([
         original, before, issues, relations, source, display, patch
     ]));
@@ -602,14 +664,19 @@ pub(super) async fn prepare(
     }
     let pair_changed = pair.as_ref().is_some_and(|p| p.changed());
     Ok(Prepared {
+        diffs,
+        write_common,
         members,
         pair,
         common_changed: !effective.is_empty(),
-        duplicate: change.keep_only()
+        duplicate: source_only && !source_changed
             || change.edit_entry() && effective.is_empty() && financial.is_none() && !pair_changed,
         financial,
-        write_entry: !change.keep_only()
-            && (!change.edit_entry() || !effective.is_empty() || pair_changed),
+        write_entry: if source_only {
+            entry_changed
+        } else {
+            !change.edit_entry() || !effective.is_empty() || pair_changed
+        },
         posted: state == "posted" || change.finalize(),
         funds: draft_funds,
         problems,
