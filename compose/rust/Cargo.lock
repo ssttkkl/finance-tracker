@@ -915,6 +915,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ft-market"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "ft-core",
+ "futures-util",
+ "tokio",
+]
+
+[[package]]
 name = "ft-server"
 version = "0.1.0"
 dependencies = [

@@ -187,6 +187,45 @@ impl<'a> Plan<'a> {
         &self.instruments
     }
 
+    pub fn face_value_pairs(&self) -> BTreeSet<Pair> {
+        let mut pairs = BTreeSet::new();
+        for holding in &self.holdings {
+            if matches!(holding.source, Source::FaceValue) {
+                collect_pairs(
+                    &mut pairs,
+                    &trim(holding.ticker).to_uppercase(),
+                    self.display.as_deref(),
+                );
+            }
+        }
+        pairs
+    }
+
+    pub fn quote_pairs(
+        &self,
+        kind: Kind,
+        quote: &Quote,
+        now: DateTime<FixedOffset>,
+    ) -> BTreeSet<Pair> {
+        let mut pairs = BTreeSet::new();
+        if let Quote::Observed {
+            price,
+            currency: Some(currency),
+            observed_at,
+            ..
+        } = quote
+        {
+            let base = trim(currency).to_uppercase();
+            if !base.is_empty()
+                && Decimal::price(price).is_some()
+                && !observed_at.is_some_and(|at| freshness(kind, now - at) == Status::Partial)
+            {
+                collect_pairs(&mut pairs, &base, self.display.as_deref());
+            }
+        }
+        pairs
+    }
+
     pub fn price(
         self,
         quotes: &BTreeMap<Instrument, Quote>,
@@ -197,11 +236,7 @@ impl<'a> Plan<'a> {
         for holding in self.holdings {
             let row = holding.price(quotes, now);
             if let (Some(base), Some(_)) = (&row.currency, &row.market_value) {
-                for target in [Some("USD"), self.display.as_deref()].into_iter().flatten() {
-                    if base != target {
-                        pairs.insert(Pair::new(base, target));
-                    }
-                }
+                collect_pairs(&mut pairs, base, self.display.as_deref());
             }
             rows.push(row);
         }
@@ -209,6 +244,14 @@ impl<'a> Plan<'a> {
             display: self.display,
             rows,
             pairs,
+        }
+    }
+}
+
+fn collect_pairs(pairs: &mut BTreeSet<Pair>, base: &str, display: Option<&str>) {
+    for target in [Some("USD"), display].into_iter().flatten() {
+        if base != target {
+            pairs.insert(Pair::new(base, target));
         }
     }
 }

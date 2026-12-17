@@ -4,6 +4,7 @@ members = [
     "crates/ft-contracts",
     "crates/ft-core",
     "crates/ft-import",
+    "crates/ft-market",
     "crates/ft-store",
     "crates/ft-server",
     "crates/ft-cli",
