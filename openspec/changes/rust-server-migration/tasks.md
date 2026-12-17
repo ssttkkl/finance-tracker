@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 新增收支、查单笔流水。覆盖非规范账户、收据 JSON、响应丢失、原文精度、问题与候选。
+
 - [x] 收支读取命令按原 JSON 测试列表、月份、工作区、时区、分页、版本过期和大整数。
 
 - [x] 复现组合支付草稿账户列缺失，覆盖同一账户多次出现、部分账户缺失、转账方向、两库顺序和客户端拒绝缺字段。
@@ -84,6 +86,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 从临时 record 写入切换到 add 记账和 record ID 查询。原命令回归先失败，真实代理复现提交后断开和收据不可得。三端共享响应可选账本版本，无 UI 或交互改动。
 
 - [x] cash list、summary 共用分页请求。真实 CLI 先复现 unknown_command，新增按已失效分类续页的版本优先级回归也从失败转绿。仅共享 DTO 新增可选字段，Web、Android、iOS 默认不传，无界面和交互变化。
 
@@ -188,7 +192,7 @@
 
 ### 4.3 客户端
 
-- [x] `ft-cli`：clap + reqwest + tokio；`auth login/logout/session`、`workspace list/use`、`ledger version/pages --section`、`cash record`（自动/指定幂等键）。令牌落 `~/.config/ft/cli.json`（`FT_CLI_STATE` 覆盖，0600）。实测对着真实服务端：login→session→workspace use→version→pages→record→同键重放 `replayed:true`→`ledger_seq` 1。
+- [x] `ft-cli` 使用 clap、reqwest 与 tokio。身份和工作区选择保存在 `~/.config/ft/cli.json`（可用 FT_CLI_STATE 覆盖）。收支用 cash add 记账，cash record ID 只读。
 - [x] `ft-cli` 导入主流程与 Compose 三步对应。prepare 选择文件，preview 选择对应账户并返回预计流水，confirm 确认并返回收据。review 仅分页，status 查批次，processing 查来源行处理结果，run 可直接导入。
 
 - [x] `ft-cli`：其余命令面补齐——`investment import|portfolio|refresh|events`、`sync run`、`assistant policy|infer`（未配置 `FT_ASSISTANT_BASE_URL` 时按服务端语义返回 503 `assistant_unavailable`）。`ft-contracts` 目前是手写 DTO 而非代码生成，CLI 只做传输与 JSON 呈现；写集入口**不**在 CLI 暴露（弃用中，Compose 迁移后删除）。实测（SQLite + 真实服务端）：`investment import` 返回 `inserted:1, ledger_seq:1`，`investment portfolio|refresh|events` 读回同一事件，`sync run` 返回 `applied:1` 且内层收据 `inserted:1, ledger_seq:2`，`assistant infer` 显式 503。
@@ -197,6 +201,8 @@
 - [x] 收尾动作登记：Compose 迁移到在线优先后**删除旧写集入口代码**（路由、校验入口、DTO、语料、测试）并同步主规格；Compose 迁移本身另立变更，本变更只交付其依赖的云端链路。登记位置：本节第 5 阶段本条 + 第 7 阶段归档条目，`deprecated.py` 的 (d) 断言守住这条登记不丢失。
 
 ## 5. 审查
+
+- [x] 记账与流水详情 5a、5b 独立审查修复非规范账户误选、收据 ID 空白、问题和候选多余字段、分类测试旧写法，复审无阻断。签名明确的 HTTP 重放和事务故障测试保留在单独入口。
 
 - [x] 收支列表和汇总的独立 5a 产品、工程、DX 与安全审查修复入口清单和终端控制字符，5b 合同审查修复失效分类遮蔽版本过期问题。复审无阻断。无 UI 修改。
 
@@ -257,6 +263,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 2026-12-17 14:31 CST，基线 c0cf10d18，隔离暂存区 cargo build --locked、cargo test --workspace --locked、gen-identity.py --check、gen-entrypoints.py --check、SQLite scripts/verify/run-all.sh 通过。PostgreSQL 18 各 _test 库 corpus 131、fault 118、cli-e2e 87、legacy 116 项通过。两库 cash-page.py、cash-atomic.py 及 session-expiry.py 通过，截断写响应、返回空白收据、查不到结果时均仅一次提交一次查询。Gradle business-contracts、client-operations 的 jvmTest、compileKotlinIosArm64、iosSimulatorArm64Test 与 shared:compileKotlinWasmJs、shared:testAndroidHostTest（CashPage、CashLedger、ApiContractsTest）通过。无 UI 改动。
 
 - [x] 2026-12-17 14:12 CST，基线 0a064388f，隔离暂存区。cargo build --locked、cargo test --workspace --locked（88 项）、gen-identity.py --check、gen-entrypoints.py --check（144 个入口）及 SQLite scripts/verify/run-all.sh 通过。PostgreSQL 18 专用 _test 库运行 run-corpus.sh、fault.sh、cli-e2e.sh、legacy.sh（131、118、90、116 项）和两库 session-expiry.py 通过。Gradle 运行 business-contracts 和 client-operations 的 jvmTest、compileKotlinIosArm64、iosSimulatorArm64Test 及 shared:compileKotlinWasmJs、shared:testAndroidHostTest（CashPage、CashLedger、ApiContractsTest）通过。未改界面，不涉及浏览器交互。
 
@@ -344,6 +352,8 @@
 
 ## 7. 发布
 
+- [x] README、功能地图和技能已切换记账示例，回退时先退 CLI。原进程恢复只适用于 cash add，不扩大到其他业务。账户创建仍不支持指定币种，记账验证使用已配置币种的账户。
+
 - [x] 列表与月度汇总已更新 CLI 示例、功能地图与技能。删除离线元数据是在线收支命令的业务约定，保留在本变更，不新增通用规则。按服务端、CLI 顺序升级，回退顺序相反。
 
 - [x] 组合支付保留已知账户与空分摊，遵循既有主规格，不引入额外规则。已检查功能地图、词表、接口及运行说明，无新命令和配置。先升级服务端再升级客户端，回退逆序执行。
@@ -375,7 +385,7 @@
 已同步主规格与 delta、compose/README.md、CLI 技能、功能地图和测试文档。根 README 无本步导入示例，版本 5 空库配置无变化。用户选择按来源先选账户、缺映射整批停止、已映射未分摊只存该笔草稿、预览只列即将保存的流水。多来源准备 ID、改选预览 ID 和处理明细命令是本次委托决定的接口。以上约束适用于现金导入，保留在业务规格，未扩展为通用规则。回退需配套恢复 CLI 和服务端，重新准备暂存文件，不自动清库。观察重复、冲突和草稿数。Compose 在线切换和旧写集退役仍待完成，不归档、不发布。
 
 - [x] 归档本变更前同步 delta 到主规格：5 个 delta 已合入主规格（`import/cash-import-session`、`import/local-import-pipeline`、`shared/client-operations`、`shared/kotlin-backend-parity`、`shared/ledger-cli`），其中 12 条要求新增/替换，4 条被取代的旧要求在 delta 里以 `## REMOVED Requirements` 登记后从主规格删除（CLI 端侧解析与端侧核对计算、`--no-wait` 持久受理、Kotlin 接口承载客户端操作）；新增「入口清单替代旧 ABI 清单并登记旧入口下线计划」一条。`openspec validate --all` 42 项全通过。
-- [x] 部署更新：Rust 二进制替换 API 进程（静态站与前端产物不变）；`Dockerfile`、`render.yaml`、`compose.yaml`、Caddy 路由同步。实现：`compose/rust/Dockerfile`（多阶段：`rust:1-bookworm` 构建 `ft-server` + `ft-cli`，运行时 `debian:bookworm-slim`、非 root、`/healthz` 健康检查）与 `.dockerignore`；`compose.yaml` 的 `api` 改为 `context: ./compose/rust`、`FT_BIND`、curl 探 `/healthz`；`render.yaml` 指同一 Dockerfile、`healthCheckPath: /healthz`；根 `Dockerfile`（Kotlin 构建）删除。实测：`docker build` 3m11s 通过；单容器 `/healthz` `/readyz` 200（schema_version 3）；`docker compose -p ft-rust-check up -d db api` 后 api healthy，POST register → workspace → account → cash record 出收据、`ledger_seq=1`；新增 `FT_WEB_ORIGIN` CORS 与 `/health` 别名。
+- [x] 部署更新：Rust 二进制替换 API 进程（静态站与前端产物不变）；`Dockerfile`、`render.yaml`、`compose.yaml`、Caddy 路由同步。实现：`compose/rust/Dockerfile`（多阶段：`rust:1-bookworm` 构建 `ft-server` + `ft-cli`，运行时 `debian:bookworm-slim`、非 root、`/healthz` 健康检查）与 `.dockerignore`；`compose.yaml` 的 `api` 改为 `context: ./compose/rust`、`FT_BIND`、curl 探 `/healthz`；`render.yaml` 指同一 Dockerfile、`healthCheckPath: /healthz`；根 `Dockerfile`（Kotlin 构建）删除。实测：`docker build` 3m11s 通过；单容器 `/healthz` `/readyz` 200（schema_version 3）；`docker compose -p ft-rust-check up -d db api` 后 api healthy，旧 HTTP 记账入口返回收据和 `ledger_seq=1`；新增 `FT_WEB_ORIGIN` CORS 与 `/health` 别名。
 - [x] 文档收尾：`docs/shared/product-coding-rules.md`、`DOMAIN_GLOSSARY.md` 按新技术栈校正；`ui-design-rules` 不改（前端未动）。已完成：`compose/README.md`（服务端/CLI 段与性能门禁段改写为 Rust）、`docs/deployment/local-docker-postgres.md`（api 图标与空库基线说明）、`compose/rust/scripts/perf/README.md`。待改（仍指已删除路径，属历史或待重写正文）：`docs/README.md`、`docs/feature-map.md`、`docs/shared/feature-map.md`、`docs/shared/kotlin-backend-migration.md`、`docs/cash-ledger/cash-ledger.md`、`docs/cash-ledger/feature-map.md`、`docs/import/cash-import-flow.md`、`docs/import/cash-import-fixtures.md`、`docs/import/cash-import-redesign-contracts.md`、`docs/investment/investment-management-architecture.md`、`references/*.md`（微信/建行/工行账单格式参考）、`.agents/skills/{statement-source-onboarding,investment-statement-importer-onboarding,openspec-apply-change}/SKILL.md`。另：`scripts/generate_cash_import_fixtures.py` 的 xls/xlsx 分支随 POI 下线改为明确报错，表格 fixture 需 Rust 侧生成器补齐。 **本轮已改**：`docs/README.md`、`docs/feature-map.md`、`docs/shared/feature-map.md`、`docs/shared/kotlin-backend-migration.md`（开头加「Kotlin 后端与 CLI 已删除」历史说明）、`docs/cash-ledger/cash-ledger.md`、`docs/cash-ledger/feature-map.md`、`docs/import/cash-import-flow.md`、`docs/import/cash-import-fixtures.md`、`docs/import/feature-map.md`、`docs/import/cash-import-redesign-contracts.md`、`docs/investment/investment-management-architecture.md`（表头标历史、实现链接改 Rust）、`references/` 5 份（`wechat-neutral-txns`、`ccb-debit-xls-format`、`icbc-statement-format`、`payment-statement-direction-audit`、`statement-row-handling`）、`.agents/skills` 3 份（`statement-source-onboarding`、`investment-statement-importer-onboarding`、`openspec-apply-change`）。`scripts/generate_cash_import_fixtures.py` 补齐 XLSX 生成（纯 Python zipfile + inlineStr，已用 `ft-import` 解析验证：`wechat` / 1 行 / `-28` / `星巴克`），XLS（BIFF8）显式报错并写明替代路径。
 - [x] 旧代码处置：删除 Kotlin **后端与 CLI** 模块；`business-domain`、`client-operations`、`shared`、`cashImportWorker` 保留给 Compose 且冻结，随其迁移变更一并删除。已删除（`git rm`，可从历史追溯）：`compose/backend/`、`compose/cli/`、根 `Dockerfile`、`scripts/fixtures/CashFixtureWorkbook.java`、`compose/client-operations/perf/` 的 Node 采集器（只留 `budgets.json`）、7 个依赖 `:backend`/`:cli` 的 workflow（`cash-offline-cost-diagnostic`、`cash-page-cost-diagnostic`、`cash-read-encoding-diagnostic`、`chunked-ledger-snapshot`、`ledger-cli`、`installed-cli-comment`、`installed-cli-fork-report`）。资产搬迁：`cash-import-slice` → `client-operations/src/jvmTest/resources/`、`ledger-snapshot-parity.json` → `shared/src/jvmTest/resources/`、20 个 oracle JSON → `business-domain/src/commonTest/resources/oracles/`（`scripts/export_common_projection_vectors.py --kind all --check` 通过）。`compose/settings.gradle.kts` 去掉 `:backend`/`:cli`/`:client-operations-perf`。验证：`./gradlew --offline -q projects` 解析 7 个模块、`:client-operations:jvmTest` BUILD SUCCESSFUL、`cargo test --workspace` 全绿、`scripts/verify/run-all.sh` 11 支全通过、`gen-routes.py --check` 一致（旧入口基线冻结在 `scripts/declared-routes.json`）。前置已完成：`backend/src/test/resources/cash-import-slice` 搬到 `client-operations/src/jvmTest/resources/`、`ledger-snapshot-parity.json` 搬到 `shared/src/jvmTest/resources/`，两处 `build.gradle.kts` 改为模块内路径（`./gradlew --offline -q projects` 解析通过）。剩余依赖：根 `Dockerfile` 与 `compose.yaml` 的 `api` 服务仍构建 `:backend:installDist`，7 个 workflow（`pr-checks`、`client-operations-performance`、`ledger-cli`、`chunked-ledger-snapshot`、`cash-page-cost-diagnostic`、`cash-read-encoding-diagnostic`、`cash-offline-cost-diagnostic`）依赖 `:backend` / `:cli` —— 需先把镜像与这些作业切到 Rust 二进制（`ft-server` / `ft-cli`）再删模块，否则仓库不自洽。
 - [x] 归档时登记两项后续动作：**① Compose 在线优先迁移**——把 Compose 的端侧导入解析/匹配改为调用服务端批次链路，完成后删除 `cashImportWorker` 冻结能力；**② 旧写集入口代码删除**——删除 `POST /api/v1/cash-import/write-set` 及其状态/收据读取、`write_set.rs` 的校验入口与 DTO、`scripts/corpus` 里的写集语料、`scripts/verify/deprecated.*`，并同步主规格的「入口清单替代旧 ABI 清单并登记旧入口下线计划」；触发条件是 ① 完成，不是额外的审批窗口。两者都已写入 `design.md` 与主规格，归档不依赖口头约定。

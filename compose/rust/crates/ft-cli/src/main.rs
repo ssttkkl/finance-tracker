@@ -117,15 +117,10 @@ enum CashCommand {
     Categorize(maintenance::Categorize),
     /// 查看删除影响，追加 --confirm 确认删除所选收支
     Delete(maintenance::Delete),
-    Record {
-        #[arg(long)] account_id: i64,
-        #[arg(long, allow_hyphen_values = true)] amount: String,
-        #[arg(long)] currency: String,
-        #[arg(long)] occurred_at: String,
-        #[arg(long = "type")] record_type: String,
-        #[arg(long, default_value = "")] note: String,
-        #[arg(long)] idempotency_key: Option<String>,
-    },
+    /// 新增一笔收入或支出
+    Add(cash::Add),
+    /// 按流水 ID 读取当前流水
+    Record(cash::Record),
 }
 
 #[derive(Subcommand, Debug)]
@@ -446,24 +441,8 @@ async fn run() -> Result<(), String> {
             let value = send(request, Some(&token)).await?;
             print_value(&value)?;
         }
-        Command::Cash(CashCommand::Record { account_id, amount, currency, occurred_at, record_type, note, idempotency_key }) => {
-            let token = require_token(&state)?;
-            let key = idempotency_key.unwrap_or_else(new_idempotency_key);
-            let body = serde_json::json!({
-                "account_id": account_id,
-                "amount": amount,
-                "currency": currency,
-                "occurred_at": occurred_at,
-                "record_type": record_type,
-                "note": note,
-            });
-            let request = client
-                .post(format!("{base}/api/v1/cash-records"))
-                .header("idempotency-key", key)
-                .json(&body);
-            let value = send(request, Some(&token)).await?;
-            print_value(&value)?;
-        }
+        Command::Cash(CashCommand::Add(args)) => maintenance.add_cash(args).await?,
+        Command::Cash(CashCommand::Record(args)) => maintenance.record(args).await?,
         Command::Account(AccountCommand::Create { name, account_type }) => {
             let token = require_token(&state)?;
             let value = send(

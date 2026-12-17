@@ -1,3 +1,8 @@
+mod add;
+mod record;
+pub use add::Add;
+pub use record::Record;
+
 use crate::{maintenance::Output, print_value};
 use clap::Args;
 use ft_contracts::cash_ledger::{CashPage, CASH_PAGE};

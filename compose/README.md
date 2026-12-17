@@ -181,10 +181,20 @@ ft-cli workspace create --name 我的账本
 ft-cli account create --name 零钱
 ft-cli ledger version
 ft-cli ledger pages --section cash_transactions --limit 20
-ft-cli cash record --account-id 1 --amount -12.30 --currency CNY \
-  --occurred-at 2023-06-12T08:00:00Z --type consumption --idempotency-key demo-1
 ft-cli import preview ~/账单/微信.xlsx --account-id 1
 ```
+
+### 记账与查看流水
+
+选择已支持记账币种的账户。当前 `account create` 不设置币种，若账户未启用所需币种，请先在账户管理中添加。
+
+```sh
+ft-cli cash add --account "$ACCOUNT_ID" --amount -12.30 --currency CNY \
+  --occurred-at 2023-06-12T08:00:00Z --type consumption --counterparty 商店 --note 午餐 --json
+ft-cli cash record "$TRANSACTION_ID" --json
+```
+
+收入用 `income`，支出用 `consumption`。成功后用 `receipt.retained_transaction_id` 查看流水。每次记账生成独立的 `operation_id`。收不到明确结果时，CLI 在当前进程查一次原收据。若返回 `result_unknown`，保留操作 ID，先查看收支列表，避免重复记账。没有跨进程恢复命令。
 
 ### 查询收支
 

@@ -58,6 +58,8 @@ ft cash add --workspace "$WORKSPACE_ID" --account "$ACCOUNT_ID" \
   --occurred-at '2026-11-12T12:00:00+08:00' --note '报销' --json
 ```
 
+记账前确认账户已支持所需币种。用 `ft cash record ID --json` 查看单笔流水，ID 取自 `receipt.retained_transaction_id`。未收到明确结果时，命令在当前进程查一次原收据。若仍返回 `result_unknown`，保留 `error.operation_id`，先看账本，不要重新发起记账。
+
 | 用户任务 | CLI 入口 |
 |---|---|
 | 账户间转账 | `ft cash transfer`。指定转出和转入账户、两端币种、日期、时间；跨币种时提供实际到账金额 `--to-amount` |

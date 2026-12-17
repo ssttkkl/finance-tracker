@@ -189,7 +189,7 @@ struct Classified {
     category_id: Option<String>,
 }
 
-fn safe_code(code: &str) -> bool {
+pub(crate) fn safe_code(code: &str) -> bool {
     code.len() <= 80
         && code.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         && code

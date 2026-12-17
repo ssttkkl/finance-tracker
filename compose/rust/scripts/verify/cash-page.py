@@ -41,6 +41,70 @@ def cli(*args):
     return json.loads(result.stdout)
 
 
+def lost_add_response(account, hide_receipt, blank=False):
+    """真实写入后切断响应，必要时也屏蔽按键查询。"""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+    calls = []
+    class Drop(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+        def forward(self):
+            assert self.headers["x-ft-workspace-id"] == workspace
+            assert self.headers["Authorization"] == "Bearer "+token
+            key = self.headers.get("Idempotency-Key")
+            calls.append((self.command,self.path,key))
+            if hide_receipt and self.path.startswith("/api/v1/cash-mutations/receipts/"):
+                self.send_error(404)
+                return
+            length = int(self.headers.get("Content-Length",0))
+            conn = http.client.HTTPConnection(server.hostname, server.port,timeout=10)
+            conn.request(self.command,self.path,self.rfile.read(length),dict(self.headers))
+            response = conn.getresponse()
+            data = response.read()
+            conn.close()
+            if self.command == "POST":
+                assert response.status == 200
+                self.close_connection = True
+                if blank:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(json.dumps(dict(json.loads(data),receipt_id="   ")).encode())
+                return
+            self.send_response(response.status)
+            self.send_header("Content-Length",str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        do_POST = do_GET = forward
+    with HTTPServer(("127.0.0.1",0),Drop) as proxy:
+        url = "http://127.0.0.1:"+str(proxy.server_port)
+        state = Path(temp)/"interrupted.json"
+        state.write_text(json.dumps(dict(token=token,server=url,active_workspace_id=workspace)))
+        thread = threading.Thread(target=proxy.serve_forever)
+        thread.start()
+        before = int(sql("SELECT ledger_seq FROM workspaces"))
+        try:
+            result = subprocess.run(["target/debug/ft-cli","--server",url,"cash","add","--account",account,
+                    "--amount=-12.50","--currency","CNY","--occurred-at","2026-10-01T01:00:00Z",
+                    "--type","consumption","--counterparty","小店","--note","中断测试","--json"],
+                    env=dict(os.environ,FT_CLI_STATE=str(state)),capture_output=True,text=True,timeout=15)
+        finally:
+            proxy.shutdown()
+            thread.join()
+        value = json.loads(result.stdout)
+        key = calls[1][2]
+        assert key and calls == [("GET","/api/v1/cash-ledger/catalog",None),
+                    ("POST","/api/v1/cash-records/commands",key),
+                    ("GET","/api/v1/cash-mutations/receipts/by-key/"+key,None)]
+        assert int(sql("SELECT ledger_seq FROM workspaces")) == before+1
+        if hide_receipt:
+            assert result.returncode and value["error"] == dict(code="result_unknown",operation_id=key,commit_state="unknown")
+        else:
+            assert result.returncode == 0 and value["operation_id"] == key
+            assert value["receipt"]["receipt_id"] == sql(f"SELECT id FROM cash_mutation_receipts WHERE idempotency_key='{key}'")
+        return key
+
+
 def members(projection, status=200, scope=True, path="members"):
     conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
@@ -160,7 +224,8 @@ with tempfile.TemporaryDirectory() as temp:
         conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
         conn.request(method, "/api/v1/" + path, json.dumps(data),
                      {"Authorization": "Bearer " + token, "Content-Type": "application/json",
-                      "x-ft-workspace-id": workspace})
+                      "x-ft-workspace-id": workspace, **({"Idempotency-Key": "fixture-"+str(before["projection_version"])}
+                                                       if path=="cash-records" else {})})
         res = conn.getresponse()
         payload = res.read()
         conn.close()
@@ -220,10 +285,32 @@ with tempfile.TemporaryDirectory() as temp:
     page(403, scope="wrong")
     page(400, limit=0)
     page(400, filters={"unknown": 1})
+    # 已配置账户币种。原临时命令不再接受写入参数。
+    sql("""UPDATE accounts SET currencies='["CNY"]'""")
+    seq_before = int(sql("SELECT ledger_seq FROM workspaces"))
+    bad = subprocess.run(["target/debug/ft-cli","--server",base,"cash","record","--account-id",account,
+                          "--currency","CNY","--amount=-1","--type","consumption","--occurred-at","2023-01-01T00:00:00Z",
+                          "--json"],capture_output=True,text=True,timeout=12)
+    assert bad.returncode and "error" in json.loads(bad.stdout) and int(sql("SELECT ledger_seq FROM workspaces")) == seq_before
     for i, (amount, day) in enumerate([("-28", "2023-06-30T16:00:00Z"), ("7", "2023-06-30T15:59:59Z")]):
-        cli("cash", "record", "--account-id", account, "--currency", "CNY", "--amount=" + amount,
-            "--occurred-at", day, "--type", "consumption" if i == 0 else "income",
-            "--note", "门店" if i == 0 else "入账", "--idempotency-key", str(i))
+        saved = cli("cash", "add", "--account", account, "--currency", "CNY", "--amount=" + amount,
+            "--occurred-at", day, "--type", "consumption" if i == 0 else "income", "--subtype","not_applicable",
+            "--note", "门店" if i == 0 else "入账", "--workspace", workspace,"--json")
+        assert set(saved) == {"operation_id","receipt"}
+        receipt = saved["receipt"]
+        assert receipt["committed"] and receipt["operation_kind"] == "cash_create_manual"
+        assert receipt["status"] == "success" and receipt["ledger_seq"] == str(seq_before+i+1)
+        assert receipt["receipt_id"] == sql(f"SELECT id FROM cash_mutation_receipts WHERE idempotency_key='{saved['operation_id']}'")
+        assert receipt["plan_id"] is None and receipt["summary"] == {} and receipt["commit_outcome"] is None
+        lookup = cli("cash","record",receipt["retained_transaction_id"],"--json")
+        assert set(lookup) == {"record","workspace_id","ledger_seq"}
+        assert lookup["workspace_id"] == workspace and lookup["ledger_seq"] == receipt["ledger_seq"]
+        one = lookup["record"]
+        assert one["fields"]["amount"] == amount and one["transaction_id"] == receipt["retained_transaction_id"]
+        assert one["row_revision"] == one["entry"]["revision"] == "1"
+        assert one["projection_ref"]["projection_version"] == receipt["ledger_seq"]
+        assert "unavailable_reason" not in one and "component_choices" not in one
+    sql("""UPDATE accounts SET currencies='[]'""")
     grandchild = write("cash-categories", {"name":"面条","parent_id":child})["id"]
     cousin = write("cash-categories", {"name":"早餐","parent_id":other_category})["id"]
     sql(f"UPDATE cash_entries SET category_id='{grandchild}' WHERE note='门店'")
@@ -314,6 +401,9 @@ with tempfile.TemporaryDirectory() as temp:
     assert "其他条目" not in str(source)
     payload = source["members"][0]["fields"]["source_payload"]
     assert payload["商品"] == "咖啡" and payload["订单"] == 98765432101234567890123456789
+    raw = subprocess.check_output(["target/debug/ft-cli","--server",base,"cash","record",transaction,"--json"],timeout=12)
+    original = json.loads(raw,parse_float=Decimal)["record"]["fields"]["source_payload"]
+    assert original["订单"] == payload["订单"] and original["汇率"] == Decimal("0.123456789012345678901")
     assert source["projection"] == entry and source["projection_version"] == seq
     row, = source["members"]
     assert row["id"] == entry["transaction_id"] and row["row_revision"] == 1
@@ -561,8 +651,8 @@ with tempfile.TemporaryDirectory() as temp:
     assert json.loads(sql(f"SELECT standalone_values FROM cash_entry_members WHERE entry_id='{key}'"))["category_id"] is None
 
     for kind, value in [("transfer_out", -400), ("transfer_in", 400)]:
-        cli("cash", "record", "--account-id", account, "--currency", "CNY", "--amount=" + str(value),
-            "--occurred-at", "2023-07-01T00:00:00Z", "--type", kind, "--idempotency-key", "m" + str(value))
+        write("cash-records",dict(account_id=int(account),currency="CNY",amount=str(value),
+                                  occurred_at="2023-07-01T00:00:00Z",record_type=kind))
     assert page(start_index=0)["pending_item_count"] == 0
     assert sql("SELECT count(*) FROM transaction_relations WHERE state='draft'") == "0"
     for pair, action in [(500, "reject"), (600, "adopt")]:
@@ -614,8 +704,8 @@ with tempfile.TemporaryDirectory() as temp:
     assert large["monthly_summaries"][0]["currencies"][0]["expense"] == "-28000"
     assert large["filter_options"]["currencies"] == ["CNY", "USD"]
     print("pg" if pg else "sqlite", "cash page OK, 1010 records, max ms", round(max(durations)*1000, 2))
-    cli("cash", "record", "--account-id", account, "--currency", "CNY", "--amount=-1000",
-        "--occurred-at", "2023-08-01T02:00:00Z", "--type", "investment_out", "--idempotency-key", "fund")
+    write("cash-records",dict(account_id=int(account),currency="CNY",amount="-1000",
+                              occurred_at="2023-08-01T02:00:00Z",record_type="investment_out"))
     component = int(sql("SELECT max(id) FROM cash_transaction_components"))
     broker = write("accounts", {"name": "证券", "account_type": "investment"})["id"]
     event = write("investment-events", {"account_id": broker, "record_type": "funding",
@@ -769,6 +859,10 @@ with tempfile.TemporaryDirectory() as temp:
     assert issue["next_action"] == "open_record"
     candidate, = issue["candidates"]
     assert candidate["display"]["accounts"] == ["fixture-2", "fixture-3"]
+    shown, = cli("cash","record",detail["transaction_id"],"--json")["record"]["issues"]
+    target, = shown["candidates"]
+    assert isinstance(target["row_revision"],str) and "after_import_action" not in shown
+    assert set(target["display"]) == {"occurred_at","amount","currency","counterparty","note","accounts"}
     assert candidate["transaction_id"] == sql("SELECT id FROM cash_transactions WHERE record_id='perf-4'")
     if os.environ.get("FT_PAGE_FIXTURES"):
         (dest / "record.json").write_text(json.dumps(detail))
@@ -1189,6 +1283,8 @@ with tempfile.TemporaryDirectory() as temp:
     sql("UPDATE workspace_memberships SET role='editor'")
     draft = record(draft_id)
     assert draft["state"] == "draft" and draft["confirmation_status"] == "pending"
+    shown = cli("cash","record",draft_id,"--json")["record"]
+    assert all("candidates" not in issue and "after_import_action" not in issue for issue in shown["issues"])
     assert "components" in draft["editable_fields"] and len(draft["fields"]["components"]) == 2
     def draft_accounts():
         split_row = next(row for row in page(filters={"state":"draft"}, limit=20)["items"]
@@ -1207,6 +1303,8 @@ with tempfile.TemporaryDirectory() as temp:
     readonly = record(draft_id)
     assert not readonly["entry"]["editable_fields"] and not readonly["editable_fields"]
     sql("UPDATE workspace_memberships SET role='admin'")
+    sql(f"""UPDATE accounts SET active=true, currencies='["CNY"]' WHERE id={account}""")
+    assert len({lost_add_response(account,False),lost_add_response(account,True),lost_add_response(account,False,blank=True)}) == 3
     cli("workspace", "create", "--name", "independent")
     workspace = sql("SELECT id FROM workspaces WHERE name='independent'")
     members("cash-entry:perf-1", 404)

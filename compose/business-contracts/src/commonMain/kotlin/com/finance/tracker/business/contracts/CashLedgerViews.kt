@@ -634,6 +634,7 @@ data class CashCurrentRecordDto(
     @SerialName("projection_ref") val projectionRef: CashCurrentProjectionRefDto? = null,
     @SerialName("component_choices") val componentChoices: List<CashAssociationComponentChoiceDto> = emptyList(),
     @SerialName("unavailable_reason") val unavailableReason: String? = null,
+    @SerialName("ledger_seq") val ledgerSeq: Long? = null,
 )
 
 @Serializable

@@ -1,6 +1,7 @@
 """在独立测试服务用真实 ft 验证分类命令及 JSON 输出。"""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
+import http.client
 import json
 import os
 from pathlib import Path
@@ -112,10 +113,22 @@ with tempfile.TemporaryDirectory() as tmp:
     ft("category","edit",child,"--root","--revision",3,"--json")
     moved = ft("category","reorder",child,"--revision",4,"--direction","before_target","--target",category,"--json")
     assert moved["revision"] == "5" and ft("category","list","--json")["items"][0]["id"] == child
-    account = ft("account","create","--name","零钱")["id"]
+    # 目前只有 HTTP 账户创建接口能指定币种。
+    conn = http.client.HTTPConnection("127.0.0.1",urllib.parse.urlsplit(origin).port,timeout=10)
+    token = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())["token"]
+    conn.request("POST","/api/v1/accounts",json.dumps(dict(name="零钱",account_type="cash",currencies=["CNY"])),
+                 {"Authorization":"Bearer "+token,"Content-Type":"application/json","x-ft-workspace-id":workspace})
+    res = conn.getresponse()
+    assert res.status == 200
+    account = json.loads(res.read())["id"]
+    conn.close()
+    add = ("--currency","CNY","--occurred-at","2026-11-19T12:00:00Z","--type","consumption","--json")
+    for alias in ("0"+str(account),"+"+str(account)):
+        bad = ft("cash","add","--account",alias,"--amount=-1",*add,fail=True)
+        assert bad["error"]["code"] == "account_not_available"
     for i in range(2):
-        ft("cash","record","--account-id",account,"--currency","CNY",f"--amount=-{i+1}",
-           "--occurred-at","2026-11-19T12:00:00Z","--type","consumption","--idempotency-key",str(i))
+        saved = ft("cash","add","--account",account,f"--amount=-{i+1}",*add)
+        assert saved["receipt"]["status"] == "success"
     page = ft("ledger","pages","--section","cash_entries")
     ids = ["cash-entry:"+entry["id"] for entry in page["items"]]
     assert len(ids) == 2

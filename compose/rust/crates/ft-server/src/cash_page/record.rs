@@ -117,6 +117,7 @@ pub(crate) async fn cash_record(
         projection_ref,
         component_choices: vec![],
         unavailable_reason: None,
+        ledger_seq: Some(version),
     }))
 }
 

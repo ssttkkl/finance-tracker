@@ -498,7 +498,8 @@
       "relations": "CashRecordRelationView[]",
       "projection_ref": "CashCurrentProjectionRef?",
       "component_choices": "CashAssociationComponentChoice[]",
-      "unavailable_reason": "String?"
+      "unavailable_reason": "String?",
+      "ledger_seq": "i64?"
     },
     "CashAssociationComponentChoice": {
       "anchor_component_id": "String",
@@ -636,7 +637,8 @@
       "entry": "null",
       "projection_ref": "null",
       "component_choices": "emptyList()",
-      "unavailable_reason": "null"
+      "unavailable_reason": "null",
+      "ledger_seq": "null"
     }
   },
   "inputs": [

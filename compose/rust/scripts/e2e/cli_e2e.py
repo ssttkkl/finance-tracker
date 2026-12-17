@@ -156,56 +156,13 @@ def main():
     names = {a.get("name") for a in as_list(account_list, "items")}
     record("account.list", {"支付宝", "微信", "建行"} <= names, str(sorted(names)))
 
-    # 3. 手工现金命令 + 幂等
-    first = cli_json("cash", "record", "--account-id", str(accounts["支付宝"]), "--amount", "-12.30",
-                     "--currency", "CNY", "--occurred-at", "2026-05-20T03:00:00Z",
-                     "--type", "consumption", "--idempotency-key", "e2e-cash-1")
-    record("cash.record", bool(first.get("receipt_id")), str(first)[:120])
-    replay = cli_json("cash", "record", "--account-id", str(accounts["支付宝"]), "--amount", "-12.30",
-                      "--currency", "CNY", "--occurred-at", "2026-05-20T03:00:00Z",
-                      "--type", "consumption", "--idempotency-key", "e2e-cash-1")
-    record("cash.record.replay", replay.get("replayed") is True and replay.get("receipt_id") == first.get("receipt_id"),
-           str(replay)[:120])
-    conflict = cli("cash", "record", "--account-id", str(accounts["支付宝"]), "--amount", "-99.00",
-                   "--currency", "CNY", "--occurred-at", "2026-05-20T03:00:00Z",
-                   "--type", "consumption", "--idempotency-key", "e2e-cash-1", expect_ok=False)
-    record("cash.record.idempotency_conflict",
-           error_code(cli_json_of(conflict), conflict.stderr) == "mutation_idempotency_conflict",
-           conflict.stderr[-160:])
-    # 不显式给幂等键时 CLI 自动生成，命令应成功并拿到收据
-    auto_key = cli("cash", "record", "--account-id", str(accounts["支付宝"]), "--amount", "-1.00",
-                   "--currency", "CNY", "--occurred-at", "2026-05-20T04:00:00Z",
-                   "--type", "consumption", expect_ok=False)
-    auto_payload = cli_json_of(auto_key)
-    record("cash.record.auto_idempotency_key",
-           auto_key.returncode == 0 and bool(auto_payload.get("receipt_id")),
-           (auto_key.stderr or str(auto_payload))[-160:])
-
-    # 以同一工作区和时区读取第一页、下一页和整组月度汇总。
-    scope = ["--workspace",workspace_id,"--account",str(accounts["支付宝"]),"--timezone","Asia/Shanghai","--json"]
-    listing = cli_json("cash","list","--limit","1",*scope)
-    page = listing["page"]
-    item, = page["items"]
-    assert set(listing) == {"workspace_id","ledger_seq","page"} and listing["workspace_id"] == workspace_id
-    assert listing["ledger_seq"] == page["projection_version"] == item["projection_version"]
-    assert isinstance(listing["ledger_seq"],str) and item["account"]["id"] == str(accounts["支付宝"])
-    assert "snapshot" not in page and "component_accounts" not in item
-    more = cli_json("cash","list","--cursor",page["next_cursor"],*scope)["page"]
-    assert len(more["items"]) == 1 and more["items"][0]["projection_id"] != item["projection_id"]
-    total = cli_json("cash","summary",*scope)
-    assert total == dict(workspace_id=workspace_id,ledger_seq=listing["ledger_seq"],filters=page["filters"],
-                         months=page["monthly_summaries"],pending_item_count=page["pending_item_count"])
-    assert total["months"] and total["filters"]["timezone"] == "Asia/Shanghai"
-    assert cli_json("cash","summary","--keyword","没有这个商户",*scope)["months"] == []
-    by_position = cli_json("cash","list","--start-index","1","--ledger-seq",listing["ledger_seq"],*scope)["page"]
-    assert by_position["items"] == more["items"] and by_position["monthly_summaries"] == [] and by_position["month_positions"] == []
-    assert by_position["total_count"] == 2 and by_position["items_before"] == 1
-    for params, code in [(["--ledger-seq","1"],"invalid_cursor"),(["--workspace","other"],"workspace_conflict"),
-                         (["--ledger-seq","0","--start-index","0"],"read_snapshot_changed"),
-                         (["--ledger-seq","0","--start-index","0","--category","removed"],"read_snapshot_changed")]:
-        bad = cli("cash","list","--json",*params,expect_ok=False)
-        assert bad.returncode != 0 and cli_json_of(bad)["error"]["code"] == code
-    record("cash.online_pages_and_summary",True)
+    # 普通记账须有配置币种的账户，不能用临时写法绕过校验。
+    before = cli_json("ledger","version")["ledger_seq"]
+    for command, option, expected in [("add","--account","account_changed"),("record","--account-id","unknown_option")]:
+        failed = cli("cash",command,option,str(accounts["支付宝"]),"--amount","-12.30","--currency","CNY",
+                     "--occurred-at","2026-05-20T03:00:00Z","--type","consumption","--json",expect_ok=False)
+        assert failed.returncode and cli_json_of(failed)["error"]["code"] == expected
+    record("cash.invalid_account_no_write",cli_json("ledger","version")["ledger_seq"]==before)
 
     # 多文件准备只上传一次。全部账户确定后才允许生成预览。
     paths = []
@@ -283,6 +240,35 @@ def main():
     record("edit.committed", cli("import", "preview", "--batch-id", page["batch_id"], *both, expect_ok=False).returncode != 0)
     again = cli_json("import", "confirm", page["batch_id"], "--idempotency-key", "mixed-1")
     record("map.replay", again["receipt_id"] == receipt["receipt_id"])
+    original_plan = page
+    # 以同一工作区和时区读取第一页、下一页和整组月度汇总。
+    scope = ["--workspace",workspace_id,"--account",str(accounts["支付宝"]),"--state","posted","--timezone","Asia/Shanghai","--json"]
+    listing = cli_json("cash","list","--limit","1",*scope)
+    page = listing["page"]
+    item, = page["items"]
+    assert set(listing) == {"workspace_id","ledger_seq","page"} and listing["workspace_id"] == workspace_id
+    assert listing["ledger_seq"] == page["projection_version"] == item["projection_version"]
+    assert isinstance(listing["ledger_seq"],str)
+    assert "snapshot" not in page and "component_accounts" not in item
+    more = cli_json("cash","list","--cursor",page["next_cursor"],*scope)["page"]
+    assert len(more["items"]) == 1 and more["items"][0]["projection_id"] != item["projection_id"]
+    total = cli_json("cash","summary",*scope)
+    assert total == dict(workspace_id=workspace_id,ledger_seq=listing["ledger_seq"],filters=page["filters"],
+                         months=page["monthly_summaries"],pending_item_count=page["pending_item_count"])
+    assert total["months"] and total["filters"]["timezone"] == "Asia/Shanghai"
+    assert cli_json("cash","summary","--keyword","没有这个商户",*scope)["months"] == []
+    by_position = cli_json("cash","list","--start-index","1","--ledger-seq",listing["ledger_seq"],*scope)["page"]
+    assert by_position["items"] == more["items"] and by_position["monthly_summaries"] == [] and by_position["month_positions"] == []
+    assert by_position["total_count"] == 2 and by_position["items_before"] == 1
+    for params, code in [(["--ledger-seq","1"],"invalid_cursor"),(["--workspace","other"],"workspace_conflict"),
+                         (["--ledger-seq","0","--start-index","0"],"read_snapshot_changed"),
+                         (["--ledger-seq","0","--start-index","0","--category","removed"],"read_snapshot_changed")]:
+        bad = cli("cash","list","--json",*params,expect_ok=False)
+        assert bad.returncode != 0 and cli_json_of(bad)["error"]["code"] == code
+    assert any(row["account"] and row["account"]["id"] == str(accounts["支付宝"]) for row in [item]+more["items"])
+    page = original_plan
+    record("cash.online_pages_and_summary",True)
+
     for path in paths:
         os.rename(path + ".moved", path)
     next_plan = cli_json("import", "prepare", *paths)

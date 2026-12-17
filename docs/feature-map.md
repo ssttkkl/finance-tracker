@@ -10,7 +10,7 @@ Compose Web、Android 和 iOS 登录后在线读取工作区和收支账本。�
 
 ## 产品总览
 
-[收支账本](cash-ledger/feature-map.md)支持从终端在线查看收支列表和月度汇总。
+[收支账本](cash-ledger/feature-map.md)支持从终端记账、查询单笔流水、收支列表和月度汇总。
 
 [导入页](import/feature-map.md)按当前工作区加载账户。加载失败时可手动重试。
 

@@ -42,6 +42,25 @@ def cli(*args, fail=None):
     return json.loads(result.stdout)
 
 
+def cash_http(account_id, amount, day, kind, key, note="", fail=None):
+    """直接验证旧 HTTP 写入口的固定操作键、事务和锁。"""
+    session = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())
+    conn = http.client.HTTPConnection("127.0.0.1", urllib.parse.urlsplit(base).port, timeout=12)
+    conn.request("POST", "/api/v1/cash-records",
+                 json.dumps(dict(account_id=int(account_id),amount=amount,occurred_at=day,
+                                 currency="CNY",record_type=kind,note=note)),
+                 {"Authorization":"Bearer "+session["token"], "Content-Type":"application/json",
+                  "x-ft-workspace-id":session["active_workspace_id"], "Idempotency-Key":key})
+    response = conn.getresponse()
+    value = json.loads(response.read())
+    conn.close()
+    if fail:
+        assert response.status >= 400 and value["error"]["code"] == fail, (response.status,value)
+    else:
+        assert response.status == 200, (response.status,value)
+    return value
+
+
 def counts():
     tables = ["cash_transactions", "cash_transaction_components", "cash_entries", "cash_entry_members",
               "transaction_relations", "cash_relation_candidates", "cash_mutation_receipts"]
@@ -59,19 +78,19 @@ def rollback_and_retry(command, increase, table="cash_relation_candidates"):
         sql(f"""CREATE TRIGGER fail_candidate BEFORE INSERT ON {table}
                BEGIN SELECT RAISE(ABORT,'candidate failure'); END;""")
     try:
-        cli(*command, fail="storage_unavailable")
+        command(fail="storage_unavailable")
         after = counts()
-        assert before == after, (command[:2], before, after)
+        assert before == after, (command, before, after)
     finally:
         sql(f"DROP TRIGGER fail_candidate ON {table}; DROP FUNCTION fail_candidate();" if pg
             else "DROP TRIGGER fail_candidate;")
     with ThreadPoolExecutor(max_workers=6) as workers:
-        receipts = list(workers.map(lambda _: cli(*command), range(6)))
+        receipts = list(workers.map(lambda _: command(), range(6)))
     receipt = receipts[0]
     assert len({item["receipt_id"] for item in receipts}) == 1
     committed = counts()
     assert [b - a for a, b in zip(before, committed)] == increase, (before, committed)
-    assert cli(*command)["receipt_id"] == receipt["receipt_id"]
+    assert command()["receipt_id"] == receipt["receipt_id"]
     assert counts() == committed
 
 
@@ -84,11 +103,10 @@ with tempfile.TemporaryDirectory() as temp:
     cli("workspace", "create", "--name", "atomic")
     cli("account", "create", "--name", "零钱")
     account = sql("SELECT id FROM accounts")
-    common = ["cash", "record", "--account-id", account, "--currency", "CNY"]
-    cli(*common, "--amount=-500", "--occurred-at", "2023-07-01T02:00:00Z",
-        "--type", "transfer_out", "--note", "转出", "--idempotency-key", "out")
-    rollback_and_retry(common + ["--amount=500", "--occurred-at", "2023-07-02T02:00:00Z",
-                                 "--type", "transfer_in", "--idempotency-key", "in"],
+    cash_http(account, "-500", "2023-07-01T02:00:00Z", "transfer_out", "out", "转出")
+    def incoming(fail=None):
+        return cash_http(account, "500", "2023-07-02T02:00:00Z", "transfer_in", "in", fail=fail)
+    rollback_and_retry(incoming,
                        [1, 1, 1, 1, 0, 0, 1, 1], "cash_entry_members")
     assert sql("""SELECT count(*) FROM cash_entries e JOIN cash_entry_members m ON
                e.workspace_id=m.workspace_id AND e.id=m.entry_id AND e.root_transaction_id=m.transaction_id
@@ -123,7 +141,7 @@ with tempfile.TemporaryDirectory() as temp:
     preview = cli("import", "preview", str(bill), "--account-id", account)
     assert "source_payload" not in str(preview)
     batch = preview["batch_id"]
-    rollback_and_retry(["import", "confirm", batch, "--idempotency-key", "refund"],
+    rollback_and_retry(lambda fail=None: cli("import", "confirm", batch, "--idempotency-key", "refund", fail=fail),
                        [2, 2, 2, 2, 1, 2, 1, 1])
     before = counts()
     sql("UPDATE cash_import_batches SET expires_at='2000-01-01T00:00:00', staged_key=NULL")
@@ -142,8 +160,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert row == {"category_id": None, "note": sql(f"SELECT note FROM cash_transactions WHERE id={transaction}"),
                        "counterparty": sql(f"SELECT counterparty FROM cash_transactions WHERE id={transaction}"),
                        "counterparty_account": "", "counterparty_account_attrs": []}
-    cli(*common, "--amount=500", "--occurred-at", "2023-07-02T02:00:00Z",
-        "--type", "transfer_in", "--idempotency-key", "refund", fail="mutation_idempotency_conflict")
+    cash_http(account, "500", "2023-07-02T02:00:00Z", "transfer_in", "refund", fail="mutation_idempotency_conflict")
     assert counts() == before
     # 让服务端先读取请求头，收齐正文前撤销写权限。
     token = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())["token"]
@@ -166,8 +183,7 @@ with tempfile.TemporaryDirectory() as temp:
     conn.close()
     assert counts() == before
     sql("UPDATE workspace_memberships SET role='editor'")
-    cli(*common, "--amount=3", "--occurred-at", "2023-07-02T02:00:00Z",
-        "--type", "income", "--idempotency-key", "changed-role")
+    cash_http(account, "3", "2023-07-02T02:00:00Z", "income", "changed-role")
     assert counts()[-1] == before[-1] + 1
     if pg:
         bill.write_text(bill.read_text().replace("R1", "R3").replace("R2", "R4"), encoding="utf-8")
@@ -196,8 +212,7 @@ COMMIT;
 """)
             lock.stdin.close()
             assert lock.stdout.readline().strip() == "locked"
-            cli(*common, "--amount=4", "--occurred-at", "2023-07-02T02:00:00Z",
-                "--type", "income", "--idempotency-key", "disabled", fail="cash_account_invalid")
+            cash_http(account, "4", "2023-07-02T02:00:00Z", "income", "disabled", fail="cash_account_invalid")
             assert lock.wait(timeout=5) == 0
         assert counts() == before
     print("现金手工记账、导入关联、条目、版本、回滚和重放通过", "PostgreSQL" if pg else "SQLite")
