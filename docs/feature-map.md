@@ -2,7 +2,7 @@
 
 Rust 现金账单导入使用随包分发的 PDFium，PDF 和工作簿均在独立进程解析。接入范围见[导入模块](import/feature-map.md)。
 
-Compose Web、Android 和 iOS 登录后在线读取工作区和收支账本。身份操作使用 [Rust 身份合同](../compose/rust/crates/ft-contracts/identity.json)，创建或选择工作区后按当前会话读取数据。请求发不出去时显示“网络异常”。见[共享规则](shared/feature-map.md)和[工作区模块](workspace/feature-map.md)。
+Compose Web、Android 和 iOS 登录后在线读取工作区和收支账本。身份操作及工作区创建、切换使用 [Rust 身份合同](../compose/rust/crates/ft-contracts/identity.json)，创建或选择工作区后按当前会话读取数据。请求发不出去时显示“网络异常”。见[共享规则](shared/feature-map.md)和[工作区模块](workspace/feature-map.md)。
 
 本文是页面级功能、业务路径、实现证据、跨端覆盖与待办的统一盘点入口。按模块查页面，再进入模块文档查看入口、主路径、分支、失败恢复和实现证据；行为合同以 [OpenSpec 主规格](../openspec/specs/README.md) 为准。
 

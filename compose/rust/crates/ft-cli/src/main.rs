@@ -397,26 +397,20 @@ async fn run() -> Result<(), String> {
         }
         Command::Workspace(WorkspaceCommand::Create { name }) => {
             let token = require_token(&state)?;
-            let value = send(
-                client
-                    .post(format!("{base}/api/v1/auth/workspaces"))
-                    .json(&serde_json::json!({ "name": name })),
-                Some(&token),
-            )
-            .await?;
-            let id = value.get("active_workspace_id").and_then(Value::as_str).ok_or("protocol_error")?;
+            let request = auth::CreateWorkspaceRequest { name };
+            let value = identity(&client, &base, auth::CREATE_WORKSPACE, Some(&request), Some(&token)).await?;
+            let id = created_workspace_id(&value)?;
             state.active_workspace_id = Some(id.to_owned());
             save_state(&state)?;
             print_value(&serde_json::json!({"active_workspace_id": id}))?;
         }
         Command::Workspace(WorkspaceCommand::Use { workspace_id }) => {
             let token = require_token(&state)?;
-            let value = send(
-                client.post(format!("{base}/api/v1/auth/workspaces/{workspace_id}/select")),
-                Some(&token),
-            )
-            .await?;
-            if value.get("active_workspace_id").and_then(Value::as_str) != Some(workspace_id.as_str()) {
+            let url = workspace_selection_url(&base, &workspace_id)?;
+            let value = identity_at(&client, url, auth::SELECT_WORKSPACE, None, Some(&token)).await?;
+            if value.active_workspace_id.as_deref() != Some(&workspace_id)
+                || value.workspaces.iter().filter(|w| w.id == workspace_id).count() != 1
+            {
                 return Err("protocol_error".into());
             }
             state.active_workspace_id = Some(workspace_id);
@@ -613,6 +607,43 @@ fn password_from_filename(filename: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[test]
+    fn array_response_cannot_activate_a_workspace() {
+        let user = serde_json::json!({"email":"u@example.invalid","id":"u"});
+        let list = serde_json::json!([{"id":"a","name":"家庭","role":"admin"}]);
+        assert!(decode_identity::<auth::SessionState>(serde_json::json!([user,"a",list])).is_err());
+        assert!(decode_identity::<auth::CreatedWorkspace>(serde_json::json!([user,"a",list,"a","家庭","admin"])).is_err());
+        assert!(decode_identity::<auth::SessionState>(serde_json::json!({
+            "user":user, "active_workspace_id":"a", "workspaces":[["a","家庭","admin"]]
+        })).is_err());
+    }
+
+    #[test]
+    fn selection_encodes_one_path_segment() {
+        let url = workspace_selection_url("https://example.invalid/prefix", "a/b ?#").unwrap();
+        assert_eq!(url.path(), "/prefix/api/v1/auth/workspaces/a%2Fb%20%3F%23/select");
+    }
+
+    #[test]
+    fn created_workspace_must_match_the_active_membership() {
+        let mut value: auth::CreatedWorkspace = serde_json::from_value(serde_json::json!({
+            "user":{"email":"test@example.invalid","id":"u"},"active_workspace_id":"a",
+            "workspaces":[{"id":"a","name":"家庭","role":"admin"}],
+            "id":"a","name":"家庭","role":"admin"
+        })).unwrap();
+        assert_eq!(created_workspace_id(&value).unwrap(), "a");
+        value.active_workspace_id = Some("b".into());
+        assert!(created_workspace_id(&value).is_err());
+        value.active_workspace_id = Some("a".into());
+        value.workspaces[0].role = auth::Role::Viewer;
+        assert!(created_workspace_id(&value).is_err());
+    }
+}
+
+#[cfg(test)]
 mod password_tests {
     use super::*;
     #[test]
@@ -700,12 +731,52 @@ async fn identity<I: Serialize, O: serde::de::DeserializeOwned>(
     input: Option<&I>,
     token: Option<&str>,
 ) -> Result<O, String> {
+    identity_at(client, format!("{base}{}", operation.path), operation, input, token).await
+}
+
+fn created_workspace_id(value: &auth::CreatedWorkspace) -> Result<&str, String> {
+    let mut matches = value.workspaces.iter().filter(|w| w.id == value.id);
+    let workspace = matches.next().ok_or("protocol_error")?;
+    if value.id.trim().is_empty() || matches.next().is_some()
+        || value.active_workspace_id.as_deref() != Some(&value.id)
+        || workspace.name != value.name
+        || !matches!((&workspace.role, &value.role), (auth::Role::Admin, auth::Role::Admin))
+    {
+        return Err("protocol_error".into());
+    }
+    Ok(&value.id)
+}
+
+fn workspace_selection_url(base: &str, id: &str) -> Result<reqwest::Url, String> {
+    let (prefix, suffix) = auth::SELECT_WORKSPACE.path.split_once("{workspace_id}").ok_or("protocol_error")?;
+    let mut url = reqwest::Url::parse(&format!("{base}{prefix}")).map_err(|_| "protocol_error")?;
+    url.path_segments_mut().map_err(|_| "protocol_error")?
+        .pop_if_empty().push(id).extend(suffix.split('/').filter(|part| !part.is_empty()));
+    Ok(url)
+}
+
+async fn identity_at<I: Serialize, O: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    url: impl reqwest::IntoUrl,
+    operation: auth::Operation<I, O>,
+    input: Option<&I>,
+    token: Option<&str>,
+) -> Result<O, String> {
     let method = reqwest::Method::from_bytes(operation.method.as_bytes()).map_err(|_| "protocol_error")?;
-    let mut request = client.request(method, format!("{base}{}", operation.path));
+    let mut request = client.request(method, url);
     if let Some(body) = input {
         request = request.json(body);
     }
-    serde_json::from_value(send(request, token).await?).map_err(|_| "protocol_error".into())
+    decode_identity(send(request, token).await?)
+}
+
+fn decode_identity<O: serde::de::DeserializeOwned>(value: Value) -> Result<O, String> {
+    if !value.is_object() || value.get("user").is_some_and(|user| !user.is_object())
+        || value.get("workspaces").and_then(Value::as_array).is_some_and(|list| list.iter().any(|w| !w.is_object()))
+    {
+        return Err("protocol_error".into());
+    }
+    serde_json::from_value(value).map_err(|_| "protocol_error".into())
 }
 
 async fn send(request: reqwest::RequestBuilder, token: Option<&str>) -> Result<Value, String> {

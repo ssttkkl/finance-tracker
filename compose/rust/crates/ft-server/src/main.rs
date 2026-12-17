@@ -33,7 +33,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
-use ft_contracts::auth::{Acknowledgement, Credentials, SessionResponse, SessionState};
+use ft_contracts::auth::{Acknowledgement, CreatedWorkspace, Credentials, SessionResponse, SessionState};
 use ft_contracts::ledger::{LedgerVersion, PageQuery};
 use ft_contracts::page::{Page, PageCursor, Section};
 use ft_contracts::workspace::{CreateWorkspaceRequest, WorkspaceSummary};
@@ -118,7 +118,7 @@ async fn create_workspace(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<CreateWorkspaceRequest>,
-) -> ApiResult<Value> {
+) -> ApiResult<CreatedWorkspace> {
     let (token, principal) = principal(&state, &headers).await?;
     Ok(Json(auth::create_workspace(&state, &token, &principal, &body.name).await?))
 }
@@ -1329,8 +1329,7 @@ fn router(state: AppState) -> Router {
         // QA 与旧反代探测的是 `/health`，保留别名。
         .route("/health", get(healthz))
         .route("/readyz", get(readyz))
-        .route("/api/v1/auth/workspaces", get(list_workspaces).post(create_workspace))
-        .route("/api/v1/auth/workspaces/{workspace_id}/select", post(select_workspace))
+        .route("/api/v1/auth/workspaces", get(list_workspaces))
         .route("/api/v1/auth/workspaces/{workspace_id}/members", get(list_members_record).post(add_member))
         .route("/api/v1/auth/workspaces/{workspace_id}/members/{user_id}", delete(remove_member))
         .route("/api/v1/auth/workspaces/{workspace_id}/invitations", post(create_invitation))

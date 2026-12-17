@@ -1,6 +1,7 @@
 package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.AuthResponseDto
+import com.finance.tracker.business.contracts.CreateWorkspaceRequestDto
 import com.finance.tracker.business.contracts.CredentialsDto
 import com.finance.tracker.business.contracts.InvitationPreviewDto
 import com.finance.tracker.business.contracts.Role
@@ -62,12 +63,19 @@ class ClientAccessOperations(
     }
 
     suspend fun selectWorkspace(token: String?, workspace: String): SessionDto =
-        validateClientSession(send("POST", "/api/v1/auth/workspaces/${encodeComponent(workspace)}/select", token, "null")).also {
+        validateClientSession(identity.selectWorkspace(token, encodeComponent(workspace))).also {
             if (it.activeWorkspaceId != workspace) throw ClientOperationFailure("protocol_error")
         }
 
-    suspend fun createWorkspace(token: String?, name: String): SessionDto =
-        validateClientSession(send("POST", "/api/v1/auth/workspaces", token, field("name", name)))
+    suspend fun createWorkspace(token: String?, name: String): SessionDto {
+        val created = identity.createWorkspace(token, CreateWorkspaceRequestDto(name))
+        val session = validateClientSession(created.session())
+        val workspace = session.workspaces.singleOrNull { it.id == created.id }
+        if (session.activeWorkspaceId != created.id || workspace == null ||
+            workspace.name != created.name || workspace.role != created.role || created.role != Role.ADMIN
+        ) throw ClientOperationFailure("protocol_error")
+        return session
+    }
 
     suspend fun renameWorkspace(token: String?, workspace: String?, name: String): SessionDto =
         validateClientSession(send("PUT", scoped("/api/v1/auth/workspace", workspace), token, field("name", name)))

@@ -488,7 +488,22 @@ export async function installComposeApiFixtures(
         active_workspace_id: "workspace-created",
         workspaces: [{ id: "workspace-created", name: workspaceName, role: "admin" }],
       };
-      return json(state.session);
+      return json({ ...state.session, ...state.session.workspaces[0] });
+    }
+    if (state.session?.active_workspace_id === "workspace-created" &&
+        request.headers()["x-ft-workspace-id"] === "workspace-created") {
+      if (pathname === "/api/v1/cash-ledger/catalog" && method === "GET") {
+        return json({ accounts: [], categories: { revision: 0, items: [] }, options: { record_types: [], relation_types: [] } });
+      }
+      if (pathname === "/api/v1/cash-ledger/page" && method === "POST") {
+        const { limit, start_index } = JSON.parse(body ?? "{}");
+        return json({
+          projection_version: 0, items: [], next_cursor: null, page_size: limit, filters: {},
+          filter_options: { categories: [], currencies: [], economic_types: [] },
+          monthly_summaries: [], pending_item_count: 0, month_positions: [],
+          start_index: start_index ?? null, total_count: 0, items_before: 0, items_after: 0, snapshot: "empty-workspace",
+        });
+      }
     }
     if (pathname.endsWith("/select") && method === "POST") {
       const workspaceId = pathname.split("/").at(-2) ?? "workspace-1";

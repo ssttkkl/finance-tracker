@@ -1268,6 +1268,12 @@
   {
    "kind": "http",
    "method": "POST",
+   "path": "/api/v1/auth/workspaces",
+   "handler": "create_workspace"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
    "path": "/api/v1/auth/workspaces/{workspace_id}/invitations",
    "handler": "create_invitation"
   },

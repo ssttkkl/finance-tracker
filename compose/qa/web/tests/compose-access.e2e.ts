@@ -406,6 +406,7 @@ for (const [locale, suggestedName] of [
       await clickStableComposeTarget(page, page.locator('[id="workspace.create"]:visible').last());
       await expect.poll(() => fixture.calls.find(call => call.method === "POST" && call.path === "/api/v1/auth/workspaces")?.body)
         .toBe(JSON.stringify({ name: "My household" }));
+      await expect(page.locator('[id="ledger.screen"]:visible').last()).toBeVisible();
     });
   });
 }

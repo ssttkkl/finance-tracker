@@ -2,7 +2,7 @@
 
 use argon2::Argon2;
 use password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use ft_contracts::auth::{Credentials, SessionResponse, SessionState, UserSummary};
+use ft_contracts::auth::{CreatedWorkspace, Credentials, Role, SessionResponse, SessionState, UserSummary};
 use ft_contracts::workspace::WorkspaceSummary;
 use ft_core::error::{FtError, FtResult};
 use ft_core::time::LedgerTime;
@@ -364,7 +364,7 @@ pub async fn logout(state: &AppState, token: &str) -> FtResult<()> {
     Ok(())
 }
 
-pub async fn create_workspace(state: &AppState, token: &str, principal: &Principal, name: &str) -> FtResult<serde_json::Value> {
+pub async fn create_workspace(state: &AppState, token: &str, principal: &Principal, name: &str) -> FtResult<CreatedWorkspace> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 255 {
         return Err(FtError::bad_request("workspace_name_invalid"));
@@ -378,12 +378,9 @@ pub async fn create_workspace(state: &AppState, token: &str, principal: &Princip
     };
     tx.execute(sql, &[&id, name, &now]).await?;
     tx.join(&id, &principal.user_id, "admin", &now).await?;
-    let mut result = serde_json::json!(tx.activate(token, principal, &id).await?);
-    result["id"] = serde_json::json!(id);
-    result["name"] = serde_json::json!(name);
-    result["role"] = serde_json::json!("admin");
+    let SessionState { user, active_workspace_id, workspaces } = tx.activate(token, principal, &id).await?;
     tx.commit().await?;
-    Ok(result)
+    Ok(CreatedWorkspace { id, name: name.to_owned(), role: Role::Admin, user, active_workspace_id, workspaces })
 }
 
 pub async fn select_workspace(state: &AppState, token: &str, principal: &Principal, workspace: &str) -> FtResult<SessionState> {

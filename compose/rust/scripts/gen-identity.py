@@ -16,6 +16,7 @@ TYPES = {
     "WorkspaceSummary": "WorkspaceDto", "SessionState": "SessionDto",
     "SessionResponse": "AuthResponseDto", "Credentials": "CredentialsDto",
     "Acknowledgement": "AcknowledgementDto",
+    "CreateWorkspaceRequest": "CreateWorkspaceRequestDto", "CreatedWorkspace": "CreatedWorkspaceDto",
 }
 
 
@@ -58,6 +59,8 @@ def models():
         lines.extend(field(model, key, kind) for key, kind in fields(model))
         if model == "SessionResponse":
             lines.extend([") {", '    override fun toString(): String = "AuthResponseDto(***)"', "", "    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)", "}"])
+        elif model == "CreatedWorkspace":
+            lines.extend([") {", "    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)", "}"])
         elif model == "Credentials":
             lines.extend([") {", '    override fun toString(): String = "CredentialsDto(***)"', "}"])
         else:
@@ -120,6 +123,9 @@ def calls(schema=SCHEMA):
     for name, (method, path, request, response) in operations.items():
         args = "token: String, workspaceId: String" if cash else "token: String?"
         headers = 'mapOf("x-ft-workspace-id" to workspaceId)' if cash else "emptyMap()"
+        if "{workspace_id}" in path:
+            args += ", encodedWorkspaceId: String"
+            path = path.replace("{workspace_id}", "$encodedWorkspaceId")
         body = '"null"' if method == "POST" else None
         if request:
             args += f", body: {types[request]}"

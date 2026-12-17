@@ -4,12 +4,7 @@ use serde::Deserialize;
 
 pub const WORKSPACE_HEADER: &str = "x-ft-workspace-id";
 
-pub use crate::auth::WorkspaceSummary;
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct CreateWorkspaceRequest {
-    pub name: String,
-}
+pub use crate::auth::{CreateWorkspaceRequest, WorkspaceSummary};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RenameWorkspaceRequest {

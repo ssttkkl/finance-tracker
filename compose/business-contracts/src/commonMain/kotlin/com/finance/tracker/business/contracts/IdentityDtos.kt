@@ -53,6 +53,23 @@ data class AuthResponseDto(
 }
 
 @Serializable
+data class CreateWorkspaceRequestDto(
+    val name: String,
+)
+
+@Serializable
+data class CreatedWorkspaceDto(
+    val user: UserDto,
+    @SerialName("active_workspace_id") val activeWorkspaceId: String? = null,
+    @Required val workspaces: List<WorkspaceDto> = emptyList(),
+    val id: String,
+    val name: String,
+    val role: Role,
+) {
+    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)
+}
+
+@Serializable
 data class AcknowledgementDto(
     val ok: Boolean,
 )
