@@ -3,12 +3,13 @@ use super::*;
 pub(super) async fn apply(
     tx: &mut WorkspaceTx,
     access: &WorkspaceAccess,
-    plan: &Plan,
+    command: &Change,
+    plan: Option<&Plan>,
     p: facts::Prepared,
     key: &str,
 ) -> FtResult<Value> {
     let w = &access.workspace;
-    let tid = id(&plan.command.transaction_id)?;
+    let tid = id(&command.transaction_id)?;
     macro_rules! one {
         ($sqlite:literal,$postgres:literal,$($v:expr),+)=>{{
             let n=match tx {
@@ -23,7 +24,7 @@ pub(super) async fn apply(
         manual_overrides=?6,row_revision=row_revision+1 WHERE workspace_id=?7 AND id=?8 AND row_revision=?9 AND state='draft' AND deleted_at IS NULL",
         "UPDATE cash_transactions SET note=$1,counterparty=$2,counterparty_account=$3,counterparty_account_attrs=$4::json,category_id=$5,
         manual_overrides=$6::json,row_revision=row_revision+1 WHERE workspace_id=$7 AND id=$8 AND row_revision=$9 AND state='draft' AND deleted_at IS NULL",
-        &t.note,&t.party,&t.account,&t.attrs,&t.category,&p.overrides,w,tid,plan.command.expected_revision);
+        &t.note,&t.party,&t.account,&t.attrs,&t.category,&p.overrides,w,tid,command.expected_revision);
     for part in &p.parts {
         let account = part.account_id.as_deref().map(id).transpose()?;
         one!("UPDATE cash_transaction_components SET account_id=?1,amount=?2,currency=?3 WHERE workspace_id=?4 AND cash_transaction_id=?5 AND id=?6 AND ordinal=?7",
@@ -41,14 +42,33 @@ pub(super) async fn apply(
         &p.standalone,&p.standalone_flags,w,&p.entry_id,tid);
     let (seq,)=rows!(tx,w,(i64,),"UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id=$1 AND ledger_seq<9223372036854775807 RETURNING CAST(ledger_seq AS BIGINT)").pop().ok_or_else(changed)?;
     let receipt = Uuid::new_v4().to_string();
-    let result = json!({"receipt_id":receipt,"plan_id":plan.id,"operation_kind":"mutation","committed":true,
+    let (kind, hash, plan_id, context_kind, context_digest) = match plan {
+        Some(p) => (
+            "mutation",
+            digest(&p.id, p.revision),
+            Some(&p.id),
+            Some("edit"),
+            Some(sha256_hex(&p.context)),
+        ),
+        None => ("save_draft", direct::digest(command), None, None, None),
+    };
+    let mut result = json!({"receipt_id":receipt,"operation_kind":kind,"committed":true,
         "created_at":LedgerTime::now().wire_text(),"status":"completed","summary":{"saved_draft":1},
-        "needs_attention_count":1,"pending_item_count":1,"projection_version":seq,"ledger_seq":seq.to_string(),
-        "retained_transaction_id":plan.command.transaction_id});
+        "projection_version":seq,"ledger_seq":seq.to_string()});
+    if let Some(plan_id) = plan_id {
+        result["plan_id"] = json!(plan_id);
+        result["needs_attention_count"] = json!(1);
+        result["pending_item_count"] = json!(1);
+        result["retained_transaction_id"] = json!(command.transaction_id);
+    }
     one!("INSERT INTO cash_mutation_receipts(id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,plan_id,
-         context_kind,context_digest,result_summary,created_at) VALUES(?1,?2,?3,?4,?5,'mutation',?6,'edit',?7,?8,CURRENT_TIMESTAMP)",
+         context_kind,context_digest,result_summary,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,CURRENT_TIMESTAMP)",
         "INSERT INTO cash_mutation_receipts(id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,plan_id,
-         context_kind,context_digest,result_summary,created_at) VALUES($1,$2,$3,$4,$5,'mutation',$6,'edit',$7,$8::json,CURRENT_TIMESTAMP)",
-        &receipt,w,&access.user_id,key,digest(&plan.id,plan.revision),&plan.id,sha256_hex(&plan.context),result.to_string());
+         context_kind,context_digest,result_summary,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::json,CURRENT_TIMESTAMP)",
+        &receipt,w,&access.user_id,key,hash,kind,plan_id,context_kind,context_digest,result.to_string());
+    one!("INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,transaction_id)
+          VALUES(?1,?2,'row',?3,'saved_draft',?3)",
+         "INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,transaction_id)
+          VALUES($1,$2,'row',$3,'saved_draft',$3)",w,&receipt,&command.transaction_id);
     Ok(result)
 }

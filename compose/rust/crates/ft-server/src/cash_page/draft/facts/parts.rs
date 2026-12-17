@@ -35,7 +35,9 @@ pub(super) async fn prepare(
     if let Some(value) = patch {
         if granularity != "aggregate"
             || saved.is_empty()
-            || value.as_array().is_none_or(|a| a.len() != saved.len())
+            || value
+                .as_array()
+                .is_none_or(|a| a.len() != saved.len() || !a.iter().all(Value::is_object))
         {
             return Err(invalid_part());
         }

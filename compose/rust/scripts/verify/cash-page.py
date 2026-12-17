@@ -1463,6 +1463,78 @@ with tempfile.TemporaryDirectory() as temp:
     save(stale,"stale-save",409)
     assert record(current["transaction_id"]) == after
     print("草稿预览、保存、回滚与收据恢复通过")
+    def verify_direct_draft():
+        # 直接保存需要流水修订。重放返回原收据，同时读取最新记录。
+        def direct(body, key="direct-save", status=200, scoped=True, record_id=after["transaction_id"]):
+            conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+            headers = {"Authorization":"Bearer "+token,"Content-Type":"application/json","Idempotency-Key":key}
+            if scoped:
+                headers["x-ft-workspace-id"] = workspace
+            conn.request("PATCH", "/api/v1/cash-records/"+record_id+"/draft", json.dumps(body), headers)
+            res = conn.getresponse()
+            payload = res.read()
+            conn.close()
+            assert res.status == status, (res.status,payload[:110])
+            return json.loads(payload)
+        body = dict(expected_revision=after["row_revision"],patch=dict(counterparty="商店",counterparty_account="1234",
+                        counterparty_account_attrs=["tail"], note="分摊后修改"))
+        before_direct = int(sql("SELECT ledger_seq FROM workspaces"))
+        direct(body, status=403, scoped=False)
+        direct([after["row_revision"],body["patch"]],status=422)
+        positional = [[part[k] for k in ("component_id","ordinal","account_id","currency","amount")] for part in parts]
+        direct(dict(body,patch=dict(components=positional)),status=422)
+        assert sql("SELECT count(*) FROM cash_mutation_receipts WHERE idempotency_key='direct-save'") == "0"
+        direct(dict(state="posted",note="错误"),status=422)
+        assert direct(dict(body,expected_revision=1),status=409)["error"]["code"] == "record_changed"
+        direct(dict(body,patch={"note":"无效","state":"posted"}),status=422)
+        direct(body,key="maintain-draft",status=409)
+        sql("UPDATE workspace_memberships SET role='viewer'")
+        direct(body,status=403)
+        sql("UPDATE workspace_memberships SET role='admin'")
+        sql("""CREATE FUNCTION abort_direct() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'save results failed'; END; $$;
+               CREATE TRIGGER abort_direct BEFORE INSERT ON cash_mutation_results
+               FOR EACH ROW EXECUTE FUNCTION abort_direct();""" if pg else
+            """CREATE TRIGGER abort_direct BEFORE INSERT ON cash_mutation_results
+               BEGIN SELECT RAISE(ABORT,'save results failed'); END;""")
+        try:
+            direct(body,status=503)
+        finally:
+            sql("DROP TRIGGER abort_direct ON cash_mutation_results; DROP FUNCTION abort_direct();" if pg
+                else "DROP TRIGGER abort_direct;")
+        assert sql("SELECT count(*) FROM cash_mutation_receipts WHERE idempotency_key='direct-save'") == "0"
+        assert record(after["transaction_id"]) == after and int(sql("SELECT ledger_seq FROM workspaces")) == before_direct
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            original,repeated = executor.map(direct,[body,body])
+        assert original == repeated and original["current_record_status"] == "available"
+        receipt = original["receipt"]
+        assert receipt["committed"] and receipt["operation_kind"] == "save_draft" and receipt.get("plan_id") is None
+        assert int(receipt["ledger_seq"]) == before_direct+1 == int(sql("SELECT ledger_seq FROM workspaces"))
+        assert mutation("receipts/by-key/direct-save") == receipt
+        assert sql("SELECT outcome FROM cash_mutation_results WHERE receipt_id='"+receipt["receipt_id"]+"'") == "saved_draft"
+        saved_record = record(after["transaction_id"])
+        assert original["current_record"] == saved_record and saved_record["row_revision"] == after["row_revision"]+1
+        assert saved_record["state"] == "draft" and saved_record["fields"]["components"] == parts
+        for field,value in body["patch"].items():
+            assert saved_record["fields"][field] == saved_record["entry"]["fields"][field] == value
+        direct(dict(body,patch=dict(note="不同请求")),status=409)
+        latest = direct(dict(expected_revision=saved_record["row_revision"],patch=dict(note="")),"clear-note")
+        assert latest["current_record"]["fields"]["note"] == ""
+        assert direct(body) == dict(latest,receipt=receipt)
+        target = after["transaction_id"]
+        sql(f"UPDATE cash_transactions SET deleted_at=CURRENT_TIMESTAMP WHERE id={target}")
+        try:
+            assert direct(body) == dict(receipt=receipt,current_record_status="deleted",current_record=None)
+        finally:
+            sql(f"UPDATE cash_transactions SET deleted_at=NULL WHERE id={target}")
+        sql(f"UPDATE cash_transactions SET amount='invalid' WHERE id={target}")
+        try:
+            assert direct(body) == dict(receipt=receipt,current_record_status="unavailable",current_record=None)
+        finally:
+            sql(f"""UPDATE cash_transactions SET amount='-100' WHERE id={target}""")
+        assert direct(body) == dict(latest,receipt=receipt)
+        print("直接保存草稿、原键重试与当前详情通过")
+    verify_direct_draft()
     sql(f"""UPDATE accounts SET active=true, currencies='["CNY"]' WHERE id={account}""")
     assert len({lost_add_response(account,False),lost_add_response(account,True),lost_add_response(account,False,blank=True)}) == 3
     cli("workspace", "create", "--name", "independent")
@@ -1498,6 +1570,12 @@ with tempfile.TemporaryDirectory() as temp:
                 category_id=food, counterparty="小店", counterparty_account="1234",
                 counterparty_account_attrs=["tail"], note="早餐")
     initial = page(start_index=0)["projection_version"]
+    positional = [data.get(k) for k in ("account_name","amount","currency","occurred_at","record_type",
+                  "record_subtype","counterparty","counterparty_account","counterparty_account_attrs","note","category_id")]
+    manual(positional,key="positional",status=400)
+    manual(dict(data,commands=[]),key="positional",status=400)
+    assert page(start_index=0)["projection_version"] == initial
+    assert sql("SELECT count(*) FROM cash_mutation_receipts WHERE idempotency_key='positional'") == "0"
     for index, (field, value) in enumerate([
             ("category_id", "missing"), ("counterparty_account_attrs", []),
             ("counterparty_account_attrs", ["支付宝"]), ("counterparty_account_attrs", ["full","tail"]),

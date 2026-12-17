@@ -103,7 +103,7 @@ pub(super) async fn prepare(
     let row=rows!(tx,w,(String,i64,Text,Text,Text,Text,Text,Option<i64>,String,String,String,String,String,Text,Text),
         "SELECT state,row_revision,CAST(occurred_at AS TEXT),amount,currency,record_type,record_subtype,CAST(account_id AS BIGINT),
          cash_granularity,note,counterparty,counterparty_account,CAST(counterparty_account_attrs AS TEXT),category_id,CAST(manual_overrides AS TEXT)
-         FROM cash_transactions WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL",tid).pop().ok_or_else(||FtError::not_found("cash_record_not_found"))?;
+         FROM cash_transactions WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL",tid).pop().ok_or_else(||FtError::not_found("record_not_found"))?;
     let original = json!(row);
     let (
         state,
@@ -122,8 +122,11 @@ pub(super) async fn prepare(
         category,
         manual,
     ) = row;
-    if rev != change.expected_revision || state != "draft" {
-        return Err(changed());
+    if rev != change.expected_revision {
+        return Err(FtError::conflict("record_changed"));
+    }
+    if state != "draft" {
+        return Err(FtError::conflict("draft_required"));
     }
     let member=rows!(tx,w,(String,i64,String,String,String,String,Text,String,String,String),
         "SELECT e.id,e.revision,e.note,e.counterparty,e.counterparty_account,CAST(e.counterparty_account_attrs AS TEXT),e.category_id,

@@ -56,8 +56,17 @@ pub(crate) async fn cash_record(
         .ok()
         .filter(|v| *v > 0 && v.to_string() == body.transaction_id)
         .ok_or_else(missing)?;
+    Ok(Json(read(&state, &access, id).await?))
+}
+
+pub(super) async fn read(
+    state: &AppState,
+    access: &crate::workspace_access::WorkspaceAccess,
+    id: i64,
+) -> ft_core::FtResult<CashCurrentRecord> {
+    let missing = || FtError::not_found("record_not_found");
     let w = &access.workspace;
-    let (mut tx, version, editable) = access.begin_read_with_role(&state).await?;
+    let (mut tx, version, editable) = access.begin_read_with_role(state).await?;
     let data = Snapshot::load(&mut tx, w).await?;
     let row = data.records.get(&id).ok_or_else(missing)?;
     let entry_id = data.members.get(&id).ok_or_else(incomplete)?;
@@ -103,7 +112,7 @@ pub(crate) async fn cash_record(
     })
     .await
     .map_err(|_| incomplete())??;
-    Ok(Json(CashCurrentRecord {
+    Ok(CashCurrentRecord {
         record_origin: origin,
         entry: Some(entry),
         transaction_id: current.id,
@@ -118,7 +127,7 @@ pub(crate) async fn cash_record(
         component_choices: vec![],
         unavailable_reason: None,
         ledger_seq: Some(version),
-    }))
+    })
 }
 
 async fn entry_view(

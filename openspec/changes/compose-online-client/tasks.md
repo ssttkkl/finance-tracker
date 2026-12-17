@@ -13,6 +13,8 @@
 
 ## 3. 任务拆分
 
+- [x] 直接保存草稿。恢复带版本的 PATCH，验证正式流水拒绝、同键冲突、写入失败回滚、提交后读取现状与收据。按用户决定删除临时收支命令数组，验证无法再绕过草稿限制，保留单笔记账。
+
 - [x] 草稿保存。用真实组合支付草稿验证 Compose 的 save_draft 预览、重预览、提交、原键查询和结果不明恢复。检查两库实存的流水、分摊、事项、账本与收据。直接 PATCH 和转正式另验，不以计划状态作为保存证据。
 
 - [x] 导入目录覆盖首次加载、发送失败后重试、恢复未决账户操作、预览先于目录返回和切换工作区。
@@ -114,6 +116,8 @@
 
 ## 5. 审查
 
+- [x] 直接保存与单笔记账。5a 范围、权限、原键重放与最终差异复审通过，已增加收据 ID 校验和详情已删或不可读回归。5b codebase-degradation-review、contract-design-review 发现按位置传数组会绕过对象契约。已在直接保存、分摊项和单笔记账拒绝，独立复审无剩余阻断。无 UI 改动。
+
 - [x] 独立草稿保存。5a 复核产品范围、写锁、权限、幂等、DX 和差异。5b 执行 codebase-degradation-review、contract-design-review，无 UI 改动。两者发现公开 ID 不符合恢复指针格式、三种修订可能溢出、预览失败和计划失效后预留未释放。已修复并独立复审，无剩余阻断。直接 PATCH、转正式及跨成员编辑另验。
 
 - [x] 导入目录独立复核。5a 处理会话隔离、目录重复读取和预览提前确认。5b 合同与组件复核处理账户列表残留、恢复时序及门禁，复审无阻断。沿用已有加载与重试控件，Hallmark 和设计复核范围为失败提示、重试与可用状态。
@@ -166,6 +170,8 @@
 - [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
 
 ## 6. 测试与 QA
+
+- [x] 2026-12-17 15:21 CST，HEAD 与基线 d5db4933d。隔离暂存区 cargo build --locked、cargo test --workspace --locked、gen-routes.py --check、gen-entrypoints.py --check、SQLite scripts/verify/run-all.sh、PG18 专库 corpus 131、fault 118、cli-e2e 87、legacy 115、双库会话过期、CORS、cash-page.py 通过。两库先复现正式流水转草稿和数组写入均返回 200，再验证拒绝、角色、修订、原键并发、注入结果写入失败、重读已删除或暂不可读。工作树 ActualDraftTest 临时 :shared:testAndroidHostTest --rerun 实连两库通过。两份变更 openspec validate --strict、git diff --check 通过。三端继续共用原请求，未改界面或 CLI。
 
 - [x] 2026-12-17 15:06 CST，HEAD 与基线 b6e7fead9。隔离暂存区 cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专库 corpus 131、fault 118、cli-e2e 87、legacy 116、双库会话过期与 CORS、cash-page.py 通过。保存预览原返回 400，版本触顶原为 SQLite 200 和 PG 503，现三类版本均拒绝且无收据。验证并发原键、失效账户修订、回滚、角色、来源和实存分摊。工作树临时 ActualDraftTest 经 :shared:testAndroidHostTest --rerun 实连双库，ScopedCashMaintenanceRecoveryStore 原失败，现可重载指针、查询、提交并重读。两份变更 openspec validate --strict、git diff --check 通过。只改 Rust，三端共用同一请求，无客户端 UI 改动。
 
@@ -238,6 +244,8 @@
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] 用户选择只保留单笔记账和有版本的直接保存。临时数组已删除，属该接口决策，无需新增通用规则。已更新 README、功能地图和入口清单，词表与部署配置不变。观察拒绝的旧请求和重试，回退时禁止恢复绕过修订的数组入口。
 
 - [x] 功能地图标明独立草稿保存范围。保持既有 Compose 指针、接口、词表及原有分摊草稿规则，无新增通用规范。无 CLI 或部署配置改动。发布前关注暂存容量与过期，回退本步时保留已写入的流水及永久收据。
 

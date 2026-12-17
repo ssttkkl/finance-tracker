@@ -216,28 +216,24 @@ def batch_two():
     status, payload, _ = call("DELETE", "/api/v1/cash-categories/%s" % category_id)
     check("分类删除", (status, payload.get("deleted")), (200, category_id))
 
-    # 草稿补丁与批量命令
+    # 正式流水写入保护
     status, record, _ = json_call(
         "POST",
         "/api/v1/cash-records",
         {"account_id": 1, "amount": "-5.00", "currency": "CNY", "occurred_at": "2023-07-01T08:00:00Z", "record_type": "consumption"},
         {"idempotency-key": "legacy-b2-draft"},
     )
-    check("准备草稿", status, 200)
+    check("准备正式流水", status, 200)
     draft_id = record["transaction_id"]
-    status, payload, _ = json_call("PATCH", "/api/v1/cash-records/%d/draft" % draft_id, {"state": "draft", "note": "草稿"}, {"idempotency-key": "legacy-b2-patch"})
-    check("草稿补丁", (status, payload.get("result_summary", {}).get("state")), (200, "draft"))
+    headers = {"idempotency-key":"legacy-b2-patch","x-ft-workspace-id":WORKSPACE}
+    status, payload, _ = json_call("PATCH", "/api/v1/cash-records/%d/draft" % draft_id,
+        {"expected_revision":1,"patch":{"note":"草稿"}}, headers)
+    check("正式流水不能直接改成草稿", (status,error_code(payload)), (409,"draft_required"))
+    status, payload, _ = json_call("POST", "/api/v1/cash-records/commands",
+        {"commands":[{"type":"patch","transaction_id":draft_id,"state":"draft"}]}, dict(headers, **{"idempotency-key":"legacy-array"}))
+    check("拒绝临时命令数组", status, 400)
     status, payload, _ = call("GET", "/api/v1/cash-records/%d" % draft_id)
-    check("草稿已生效", (status, payload.get("state"), payload.get("note")), (200, "draft", "草稿"))
-    status, payload, _ = json_call(
-        "POST",
-        "/api/v1/cash-records/commands",
-        {"commands": [{"type": "patch", "transaction_id": draft_id, "state": "posted"}]},
-        {"idempotency-key": "legacy-b2-commands"},
-    )
-    check("批量命令", status, 200)
-    check("批量命令推进版本", payload.get("result_summary", {}).get("ledger_seq", 0) > 0, True)
-
+    check("正式流水保持不变", (status,payload.get("state")), (200,"posted"))
     # 流水软删
     status, payload, _ = call("DELETE", "/api/v1/cash-records/%d" % draft_id, headers={"idempotency-key": "legacy-b2-del"})
     check("流水软删", status, 200)

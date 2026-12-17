@@ -1,3 +1,9 @@
+## 直接保存草稿
+
+PATCH /api/v1/cash-records/{transaction_id}/draft 只接受 expected_revision 和 patch，要求当前工作区、写权限和操作键。仅允许修改现存草稿，首步与 save_draft 计划支持的独立草稿字段一致。在工作区写锁内检查原请求摘要和修订，同一事务写入分摊、流水、条目、版本、save_draft 收据和结果行。重试按原键返回原收据，另读当前详情并标记 available、deleted 或 unavailable。仅保存原操作收据，不在收据留存备注和来源正文。
+
+POST /api/v1/cash-records/commands 只用于单笔记账。拒绝临时 commands 数组，避免通过子命令绕过修订、权限及原子写入。正式 Compose 草稿流程沿用维护计划入口。
+
 ## 保存草稿
 
 对外计划 ID 沿用 Compose 恢复指针所需的 mp_ 格式。数据库只用计划摘要定位标记。预览发布失败释放新预留，确认失效时仅在本用户标记删除成功后释放对应正文。流水、条目或账本修订达到有符号 64 位整数上限时拒绝提交。

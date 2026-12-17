@@ -256,7 +256,8 @@ pub(crate) async fn replay(
             }
             Ok(Some(summary))
         }
-        Replay::Lookup if operation == "mutation" && plan.as_deref().is_some_and(crate::cash_page::draft::ours) => {
+        Replay::Lookup if (operation == "mutation" && plan.as_deref().is_some_and(crate::cash_page::draft::ours))
+            || (operation == "save_draft" && plan.is_none()) => {
             if summary["receipt_id"] != id || summary["plan_id"].as_str() != plan.as_deref()
                 || summary["operation_kind"] != operation || summary["committed"] != true {
                 return Err(FtError::internal("storage_decode_failed"));

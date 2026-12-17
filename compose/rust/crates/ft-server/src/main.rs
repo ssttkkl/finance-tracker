@@ -1020,31 +1020,29 @@ async fn legacy_delete_cash_record(
     Ok(Json(legacy_write::delete_cash_record(&state, &workspace, &actor, id, &key).await?))
 }
 
-async fn legacy_patch_draft(
+async fn save_cash_draft(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     headers: HeaderMap,
     Path(transaction_id): Path<String>,
     Json(body): Json<Value>,
-) -> ApiResult<Value> {
+) -> ApiResult<cash_page::draft::Saved> {
+    cash_page::draft::scope(&headers)?;
     let key = idempotency_key(&headers)?;
-    let id: i64 = transaction_id
-        .parse()
-        .map_err(|_| ApiError(FtError::not_found("cash_record_not_found")))?;
-    Ok(Json(legacy_write::patch_draft(&state, &workspace, &actor, id, &body, &key).await?))
+    Ok(Json(cash_page::draft::direct(&state, &access, transaction_id, body, &key).await?))
 }
 
-async fn legacy_cash_commands(
+async fn manual_cash_command(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let key = idempotency_key(&headers)?;
-    if headers.contains_key("x-ft-account-ids") || body.get("commands").is_none() {
-        return Ok(Json(cash::command(&state, &access, &headers, &key, body).await?));
+    if !body.is_object() || body.get("commands").is_some() {
+        return Err(ApiError(FtError::bad_request("invalid_record")));
     }
-    Ok(Json(legacy_write::cash_commands(&state, &access.workspace, &access.user_id, &body, &key).await?))
+    let key = idempotency_key(&headers)?;
+    Ok(Json(cash::command(&state, &access, &headers, &key, body).await?))
 }
 
 async fn legacy_transfer(
@@ -1385,8 +1383,8 @@ fn router(state: AppState) -> Router {
         .route("/openapi.json", get(openapi_document))
         .route("/api/v1/accounts/by-id/{account_id}", get(legacy_account).patch(legacy_patch_account).delete(legacy_delete_account))
         .route("/api/v1/cash-categories/{category_id}/reorder", post(legacy_reorder_category))
-        .route("/api/v1/cash-records/{transaction_id}/draft", patch(legacy_patch_draft))
-        .route("/api/v1/cash-records/commands", post(legacy_cash_commands))
+        .route("/api/v1/cash-records/{transaction_id}/draft", patch(save_cash_draft))
+        .route("/api/v1/cash-records/commands", post(manual_cash_command))
         .route("/api/v1/cashflow/transfer", post(legacy_transfer))
         .route("/api/v1/cashflow/transfer/commands", post(legacy_transfer_commands))
         .route("/api/v1/cash-mutations/plans", post(legacy_create_plan))

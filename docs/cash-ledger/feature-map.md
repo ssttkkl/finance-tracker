@@ -10,6 +10,8 @@
 
 组合支付已分摊完毕时，保存后仍为草稿，月度收支不变。Rust 的[草稿保存接口](../../compose/rust/crates/ft-server/src/cash_page/draft/mod.rs)支持修改独立草稿的备注、交易对方、对方账号与属性、分类和已有支付项的账户与金额。转正式、增减支付项和维护关联仍在迁移。
 
+直接保存沿用相同的字段限制。操作键相同且内容一致时返回原收据，当前详情另行读取。接口见[收支写入说明](../../compose/README.md)。
+
 [返回产品总览](../feature-map.md) · [跨端覆盖与待办](../feature-map.md#跨端覆盖与待办)
 
 现金收支支持三类关系硬约束、派生业务标签和稳定收支引用；主动关联搜索返回所选关系类型下可选的现金部分。实现与验证范围见 [关系治理任务](../../openspec/changes/archive/2026-10-30-govern-cash-relation-model/tasks.md) 和 [UI 审查修复](../../openspec/changes/archive/2026-10-31-fix-cash-ui-audit-findings/tasks.md)。

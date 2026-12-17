@@ -1,4 +1,6 @@
 //! 不依赖原文件的草稿保存。预览正文仅在有界暂存中，数据库只保存可消费的计划标记。
+mod direct;
+pub(crate) use direct::{direct, Saved};
 mod facts;
 mod store;
 mod write;
@@ -156,20 +158,25 @@ async fn receipt(
     tx: &mut WorkspaceTx,
     access: &WorkspaceAccess,
     key: &str,
-    id: &str,
-    revision: Option<i64>,
+    id: Option<&str>,
+    expected: Option<String>,
 ) -> FtResult<Option<Value>> {
-    let Some((kind,plan,hash,raw))=rows!(tx,&access.workspace,(String,Option<String>,String,String),
-        "SELECT operation_kind,plan_id,request_digest,CAST(result_summary AS TEXT) FROM cash_mutation_receipts
+    let Some((receipt_id,kind,plan,hash,raw))=rows!(tx,&access.workspace,(String,String,Option<String>,String,String),
+        "SELECT id,operation_kind,plan_id,request_digest,CAST(result_summary AS TEXT) FROM cash_mutation_receipts
          WHERE workspace_id=$1 AND user_id=$2 AND idempotency_key=$3",&access.user_id,key).pop() else{return Ok(None)};
-    if kind != "mutation"
-        || plan.as_deref() != Some(id)
-        || revision.is_some_and(|rev| hash != digest(id, rev))
-    {
+    let operation = if id.is_some() {
+        "mutation"
+    } else {
+        "save_draft"
+    };
+    if kind != operation || plan.as_deref() != id || expected.is_some_and(|digest| hash != digest) {
         return Err(FtError::conflict("mutation_idempotency_conflict"));
     }
     let saved: Value = serde_json::from_str(&raw).map_err(|_| incomplete())?;
-    if saved["plan_id"] != id || saved["committed"] != true || saved["operation_kind"] != "mutation"
+    if saved["receipt_id"] != receipt_id
+        || saved["plan_id"].as_str() != id
+        || saved["committed"] != true
+        || saved["operation_kind"] != operation
     {
         return Err(incomplete());
     }
@@ -182,9 +189,24 @@ async fn verify(
     plan: &Plan,
 ) -> FtResult<facts::Prepared> {
     let prepared = facts::prepare(tx, access, &plan.command).await?;
-    if prepared.signature != plan.signature
-        || prepared.entry_rev == i64::MAX
-        || plan.command.expected_revision == i64::MAX
+    if prepared.signature != plan.signature {
+        return Err(changed());
+    }
+    capacity(tx, access, &plan.command, &prepared).await?;
+    if LedgerTime::now().micros() >= plan.expires.micros() {
+        return Err(expired());
+    }
+    Ok(prepared)
+}
+
+async fn capacity(
+    tx: &mut WorkspaceTx,
+    access: &WorkspaceAccess,
+    command: &Change,
+    prepared: &facts::Prepared,
+) -> FtResult<()> {
+    if prepared.entry_rev == i64::MAX
+        || command.expected_revision == i64::MAX
         || rows!(
             tx,
             &access.workspace,
@@ -197,10 +219,7 @@ async fn verify(
     {
         return Err(changed());
     }
-    if LedgerTime::now().micros() >= plan.expires.micros() {
-        return Err(expired());
-    }
-    Ok(prepared)
+    Ok(())
 }
 
 pub async fn commit(
@@ -218,7 +237,8 @@ pub async fn commit(
         return Err(invalid());
     }
     let mut tx = access.begin_write(state).await?;
-    if let Some(saved) = receipt(&mut tx, access, key, id, Some(revision)).await? {
+    if let Some(saved) = receipt(&mut tx, access, key, Some(id), Some(digest(id, revision))).await?
+    {
         return Ok(saved);
     }
     let plan = store::current(&mut tx, state, access, id).await?;
@@ -227,7 +247,7 @@ pub async fn commit(
     }
     let prepared = verify(&mut tx, access, &plan).await?;
     store::consume(&mut tx, access, id).await?;
-    let result = write::apply(&mut tx, access, &plan, prepared, key).await?;
+    let result = write::apply(&mut tx, access, &plan.command, Some(&plan), prepared, key).await?;
     tx.commit().await?;
     state.drafts.remove(id);
     Ok(result)
@@ -243,7 +263,7 @@ pub async fn resolve(state: &AppState, access: &WorkspaceAccess, body: &Value) -
         return Err(invalid());
     }
     let mut tx = access.begin_write(state).await?;
-    if let Some(saved) = receipt(&mut tx, access, key, id, None).await? {
+    if let Some(saved) = receipt(&mut tx, access, key, Some(id), None).await? {
         return Ok(json!({"status":"committed","receipt":saved}));
     }
     let retry = match store::current(&mut tx, state, access, id).await {
