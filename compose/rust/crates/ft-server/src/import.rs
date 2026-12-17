@@ -630,17 +630,31 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
         );
         let existing: Vec<Existing> = match &state.db {
             Db::Sqlite(pool) => sqlx::query_as(
-                "SELECT record_id, amount, occurred_at, account_id, record_type, record_subtype, currency,
+                "WITH hits AS (
+                    SELECT id,record_id FROM cash_transactions WHERE workspace_id=?1 AND source_type=?2 AND deleted_at IS NULL AND record_id IN (SELECT value FROM json_each(?3))
+                    UNION ALL
+                    SELECT transaction_id,'provider-v1:'||identity_key FROM cash_source_bindings
+                    WHERE workspace_id=?1 AND source_type=?2 AND source_scope_kind='file_local' AND source_scope_key='import-record-v1'
+                      AND strategy_version='import-record-v1' AND identity_kind='file_occurrence' AND identity_key IN (SELECT substr(value,13) FROM json_each(?3))
+                 )
+                 SELECT hits.record_id, amount, occurred_at, account_id, record_type, record_subtype, currency,
                     (SELECT json_group_array(json_array(account_id,amount,currency)) FROM
                      (SELECT c.account_id,c.amount,c.currency FROM cash_transaction_components c
                       WHERE c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id ORDER BY c.ordinal))
-                 FROM cash_transactions t WHERE workspace_id=?1 AND source_type=?2 AND deleted_at IS NULL AND record_id IN (SELECT value FROM json_each(?3))"
+                 FROM hits JOIN cash_transactions t ON t.id=hits.id WHERE t.workspace_id=?1 AND t.source_type=?2 AND t.deleted_at IS NULL"
             ).bind(workspace).bind(source).bind(json!(ids).to_string()).fetch_all(pool).await.map_err(storage)?,
             Db::Postgres(pool) => sqlx::query_as(
-                "SELECT record_id, amount::text, occurred_at::text, account_id::bigint, record_type, record_subtype, currency,
+                "WITH hits AS (
+                    SELECT id,record_id FROM cash_transactions WHERE workspace_id=$1 AND source_type=$2 AND deleted_at IS NULL AND record_id = ANY($3)
+                    UNION ALL
+                    SELECT transaction_id,'provider-v1:'||identity_key FROM cash_source_bindings
+                    WHERE workspace_id=$1 AND source_type=$2 AND source_scope_kind='file_local' AND source_scope_key='import-record-v1'
+                      AND strategy_version='import-record-v1' AND identity_kind='file_occurrence' AND identity_key IN (SELECT substr(v,13) FROM unnest($3::text[]) AS ids(v))
+                 )
+                 SELECT hits.record_id, amount::text, occurred_at::text, account_id::bigint, record_type, record_subtype, currency,
                     (SELECT COALESCE(json_agg(json_build_array(c.account_id,c.amount,c.currency) ORDER BY c.ordinal)::text,'[]')
                      FROM cash_transaction_components c WHERE c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id)
-                 FROM cash_transactions t WHERE workspace_id=$1 AND source_type=$2 AND deleted_at IS NULL AND record_id = ANY($3)"
+                 FROM hits JOIN cash_transactions t ON t.id=hits.id WHERE t.workspace_id=$1 AND t.source_type=$2 AND t.deleted_at IS NULL"
             ).bind(workspace).bind(source).bind(ids).fetch_all(pool).await.map_err(storage)?,
         };
         for (id, amount, time, account, kind, subtype, currency, parts) in existing {

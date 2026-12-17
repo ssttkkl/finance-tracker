@@ -86,7 +86,13 @@ pub(super) async fn read(
              JOIN cash_transactions t ON t.workspace_id=c.workspace_id AND t.id=c.candidate_transaction_id
              WHERE i.workspace_id=$1 AND i.transaction_id=$2 AND i.code='source_identity_ambiguous'
              AND t.deleted_at IS NULL ORDER BY i.id,t.id",id);
+        let can_merge =
+            editable && single && data.records.get(&id).is_some_and(|row| row.fact.draft);
+        let mut eligible = std::collections::BTreeSet::new();
         for (issue, target, counterparty, note) in candidates {
+            if can_merge && super::super::draft::candidate(tx, w, id, target).await? {
+                eligible.insert(target.to_string());
+            }
             let row = data.records.get(&target).ok_or_else(incomplete)?;
             let mut accounts = vec![];
             for component in &row.components {
@@ -128,6 +134,16 @@ pub(super) async fn read(
         }
         for issue in &mut issues {
             issue.candidates = choices.remove(&issue.issue_id).unwrap_or_default();
+            if issue
+                .candidates
+                .iter()
+                .any(|c| eligible.contains(&c.transaction_id))
+            {
+                issue
+                    .candidates
+                    .retain(|c| eligible.contains(&c.transaction_id));
+                issue.allowed_resolutions.push("merge_into".into());
+            }
         }
     }
     Ok(issues)

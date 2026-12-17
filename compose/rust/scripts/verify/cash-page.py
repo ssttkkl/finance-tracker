@@ -2495,6 +2495,146 @@ with tempfile.TemporaryDirectory() as temp:
                              receipt=receipt, after=result, finalize=finalize)
         print("身份草稿保留原流水、绑定、问题、重放及转正式通过")
 
+    def verify_merge(template, posted):
+        label = "merge-posted" if posted else "merge-draft"
+
+        def create(role, finalize):
+            order = label+"-"+role
+            template_path = Path(temp)/(order+".csv")
+            template_path.write_text(template.replace("separate-04",order).replace("待选草稿",order))
+            cli("import","run",str(template_path),"--map","s1="+parts[0]["account_id"],"--map","s2="+parts[1]["account_id"])
+            tid = sql(f"SELECT id FROM cash_transactions WHERE counterparty='{order}'")
+            item = record(tid)
+            split = [dict(p,amount=v) for p,v in zip(item["fields"]["components"],["-40","-60"])]
+            cmd = dict(intent="finalize_draft" if finalize else "save_draft",transaction_id=tid,
+                       expected_revision=item["row_revision"],patch=dict(components=split,note=role))
+            save(mutation("plans",cmd),order)
+            return record(tid)
+
+        target = create("target",posted)
+        source = create("source",False)
+        tid, sid = target["transaction_id"], source["transaction_id"]
+        revision = target["row_revision"]
+        sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,origin,created_at,updated_at)
+            VALUES('{workspace}',{sid},'ambiguous','source_identity_ambiguous','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        issue = sql(f"SELECT id FROM cash_transaction_issues WHERE transaction_id={sid} AND issue_key='ambiguous'")
+        sql(f"""INSERT INTO cash_issue_candidates(workspace_id,issue_id,candidate_transaction_id,expected_row_revision)
+            VALUES('{workspace}',{issue},{tid},{revision})""")
+        sql(f"""INSERT INTO cash_source_bindings(workspace_id,transaction_id,source_type,source_scope_kind,source_scope_key,
+            identity_kind,identity_key,identity_strength,stable_evidence_key,strategy_version,coverage,created_at,updated_at)
+            VALUES('{workspace}',{sid},'alipay','account','buyer','provider_id','{label}','provider','{label}','v1',
+                   '{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        before = record(sid)
+        choice = dict(issue_id=issue,expected_issue_revision=1,resolution="merge_into",
+                      target_transaction_id=tid,expected_target_revision=revision)
+        assert "merge_into" in before["issues"][0]["allowed_resolutions"], before["issues"]
+        command = dict(intent="resolve_issue",transaction_id=sid,expected_revision=source["row_revision"],
+                       patch=dict(note=""),issue_resolutions=[choice])
+        mutation("plans",dict(command,patch={}),status=422)
+        mutation("plans",dict(command,intent="finalize_draft"),status=400)
+        mutation("plans",dict(command,issue_resolutions=[dict(choice,expected_target_revision=revision-1)]),status=409)
+        mutation("plans",dict(command,issue_resolutions=[dict(choice,target_transaction_id=sid)]),status=400)
+        stale = mutation("plans",command)
+        sql(f"UPDATE cash_source_bindings SET revision=revision+1 WHERE transaction_id={sid}")
+        save(stale,label+"-changed",409)
+        sql(f"UPDATE cash_transactions SET amount='-101' WHERE id={sid}")
+        mutation("plans",command,status=422)
+        sql(f"UPDATE cash_transactions SET amount='-100' WHERE id={sid}")
+        sql(f"UPDATE cash_source_bindings SET revision=9223372036854775807 WHERE transaction_id={sid}")
+        mutation("plans",command,status=422)
+        sql(f"UPDATE cash_source_bindings SET revision=2 WHERE transaction_id={sid}")
+        part = source["fields"]["components"][0]
+        cid = part["component_id"]
+        sql(f"UPDATE cash_transaction_components SET amount=NULL WHERE id={cid}")
+        mutation("plans",command,status=422)
+        sql(f"UPDATE cash_transaction_components SET amount='{part['amount']}' WHERE id={cid}")
+        for parent,number in ((sid,"1234"),(tid,"8888")):
+            sql(f"""UPDATE cash_transactions SET counterparty_account='{number}',counterparty_account_attrs='["tail"]'
+                    WHERE id={parent}""")
+        outsider = sql("SELECT id FROM cash_transactions WHERE counterparty='待选草稿'")
+        digest = sql(f"SELECT substr(record_id,13) FROM cash_transactions WHERE id={sid}")
+        stale = mutation("plans",command)
+        sql(f"""INSERT INTO cash_source_bindings(workspace_id,transaction_id,source_type,source_scope_kind,source_scope_key,
+                 identity_kind,identity_key,identity_strength,strategy_version,coverage,created_at,updated_at)
+                 VALUES('{workspace}',{outsider},'alipay','file_local','import-record-v1','file_occurrence','{digest}',
+                        'file_local','import-record-v1','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        mutation("plans",command,status=422)
+        save(stale,label+"-alias",409)
+        sql(f"DELETE FROM cash_source_bindings WHERE transaction_id={outsider} AND identity_key='{digest}'")
+        sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,origin,created_at,updated_at)
+            VALUES('{workspace}',{outsider},'{label}','source_identity_ambiguous','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        reverse = sql(f"SELECT id FROM cash_transaction_issues WHERE transaction_id={outsider} AND issue_key='{label}'")
+        def attach(parent):
+            sql(f"""INSERT INTO cash_issue_candidates(workspace_id,issue_id,candidate_transaction_id,expected_row_revision)
+                VALUES('{workspace}',{reverse},{parent},1)""")
+        stale = mutation("plans",command)
+        attach(sid)
+        save(stale,label+"-reverse",409)
+        if posted:
+            attach(tid)
+        stale = mutation("plans",command)
+        sql(f"UPDATE cash_issue_candidates SET candidate_transaction_id={outsider} WHERE issue_id={issue}")
+        save(stale,label+"-choice",409)
+        mutation("plans",command,status=409)
+        sql(f"UPDATE cash_issue_candidates SET candidate_transaction_id={tid} WHERE issue_id={issue}")
+        target = record(tid)
+        for parent in (sid,tid):
+            sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,origin,created_at,updated_at)
+                VALUES('{workspace}',{parent},'same','source_update_pending','{{"note":"{parent}"}}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        before, original = record(sid), record(tid)
+        seq = int(sql("SELECT ledger_seq FROM workspaces"))
+        plan = mutation("plans",command)
+        assert plan["can_commit"] and plan["summary"]["merge_draft"] == 1
+        item, = plan["items"]
+        assert item["display"]["note"] == "" and item["anticipated_state"] == target["state"]
+        assert any(e["kind"]=="new_attention" and e["reference"]==tid for e in plan["additional_effects"])
+        detail = mutation(path_of(plan)+"/items/"+item["preview_item_id"])
+        member, = detail["members"]
+        assert member["transaction_id"] == tid and record(sid)==before and record(tid)==original
+        assert item["display"]["occurred_at"]==member["fields"]["occurred_at"]==target["fields"]["occurred_at"]
+        sql("""CREATE FUNCTION abort_merge() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'receipt failure'; END; $$;
+                CREATE TRIGGER abort_merge BEFORE INSERT ON cash_mutation_receipts FOR EACH ROW EXECUTE FUNCTION abort_merge();"""
+            if pg else """CREATE TRIGGER abort_merge BEFORE INSERT ON cash_mutation_receipts
+                BEGIN SELECT RAISE(ABORT,'receipt failure'); END;""")
+        try:
+            save(plan,label,503)
+        finally:
+            sql("DROP TRIGGER abort_merge ON cash_mutation_receipts; DROP FUNCTION abort_merge()" if pg else "DROP TRIGGER abort_merge;")
+        assert record(sid)==before and record(tid)==original and seq==int(sql("SELECT ledger_seq FROM workspaces"))
+        receipt = save(plan,label)
+        assert receipt["retained_transaction_id"] == tid and receipt["summary"]["merged_draft"]==1
+        assert save(plan,label)==receipt and seq+1==int(sql("SELECT ledger_seq FROM workspaces"))
+        record(sid,404)
+        result = record(tid)
+        assert result["row_revision"]==revision+1 and result["state"]==target["state"]
+        assert result["fields"] == target["fields"] and result["entry"]["fields"]["note"]==""
+        assert result["entry"]["fields"] == detail["entry"]["fields"]
+        assert {i["pending_fields"].get("note") for i in result["issues"] if i["code"]=="source_update_pending"} >= {sid,tid}
+        pending, = [i for i in result["issues"] if "counterparty_account" in i["pending_fields"]]
+        assert pending["pending_fields"]["counterparty_account_attrs"]==["tail"] and "apply_source" in pending["allowed_resolutions"]
+        assert sql(f"SELECT COUNT(*) FROM cash_issue_candidates WHERE issue_id={reverse}")== "1"
+        assert sql(f"SELECT candidate_transaction_id FROM cash_issue_candidates WHERE issue_id={reverse}")==tid
+        assert sql(f"SELECT revision FROM cash_transaction_issues WHERE id={reverse}")=="2"
+        assert sql(f"SELECT manual_fields FROM cash_entries WHERE root_transaction_id={tid}").find('"note"')>=0
+        assert sql(f"SELECT transaction_id FROM cash_source_bindings WHERE identity_key='{label}'")==tid
+        assert sql(f"SELECT COUNT(*) FROM cash_entry_members WHERE transaction_id={sid}")=="0"
+        capture_response(label,before=before,request=command,plan=plan,item=detail,key=label,receipt=receipt,after=result)
+        repeated = cli("import","preview",str(Path(temp)/(label+"-source.csv")),
+                       "--map","s1="+parts[0]["account_id"],"--map","s2="+parts[1]["account_id"])
+        assert repeated["total"]==0 and not repeated["items"],repeated
+        processed, = cli("import","processing",repeated["batch_id"])["items"]
+        # 原文件缺少分摊金额，当前流水已填金额，两者不能视为逐项相同。
+        assert processed["issue"]=="existing_identity_conflict",processed
+        sql(f"UPDATE cash_transactions SET deleted_at=CURRENT_TIMESTAMP WHERE id={tid}")
+        try:
+            available = cli("import","preview",str(Path(temp)/(label+"-source.csv")),
+                            "--map","s1="+parts[0]["account_id"],"--map","s2="+parts[1]["account_id"])
+            assert available["total"]==1
+        finally:
+            sql(f"UPDATE cash_transactions SET deleted_at=NULL WHERE id={tid}")
+        print("身份草稿合并、保留目标、失败恢复及重放通过",label)
+
     def verify_finalization():
         target = after["transaction_id"]
         saved_draft = record(target)
@@ -2608,6 +2748,8 @@ with tempfile.TemporaryDirectory() as temp:
                         expected_revision=draft["row_revision"],patch=dict(components=split))
         save(mutation("plans",complete), "complete-before-decision")
         verify_independent(draft["transaction_id"], next_target)
+        for posted in (True, False):
+            verify_merge(another.read_text(),posted)
     verify_finalization()
     def verify_manual_edit():
         sql(f"""UPDATE accounts SET active=true,currencies='["CNY"]' WHERE id={account}""")

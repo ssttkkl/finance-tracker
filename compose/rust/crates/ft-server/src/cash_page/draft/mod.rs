@@ -4,7 +4,9 @@ use addition::{removal, suggestion};
 mod direct;
 pub(crate) use direct::{direct, Saved};
 mod facts;
+mod merge;
 pub(super) use facts::{source_patch, supports_transfer_edit};
+pub(super) use merge::candidate;
 mod pages;
 pub use pages::items;
 mod store;
@@ -37,9 +39,12 @@ struct Resolution {
     issue_id: String,
     expected_issue_revision: i64,
     resolution: String,
+    target_transaction_id: Option<String>,
+    expected_target_revision: Option<i64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(Default)]
 struct Change {
     #[serde(default)]
     issue_resolutions: Vec<Resolution>,
@@ -61,6 +66,11 @@ struct Change {
     relation_additions: Vec<addition::Addition>,
 }
 impl Change {
+    fn merge(&self) -> Option<&Resolution> {
+        self.issue_resolutions
+            .iter()
+            .find(|r| r.resolution == "merge_into")
+    }
     fn removing(&self) -> bool {
         self.relation_choices
             .first()
@@ -137,10 +147,27 @@ impl Change {
         }
         let mut selected = std::collections::BTreeSet::new();
         for choice in &self.issue_resolutions {
+            if choice.resolution == "merge_into" {
+                let target = id(choice
+                    .target_transaction_id
+                    .as_deref()
+                    .ok_or_else(invalid)?)?;
+                if !resolving
+                    || self.issue_resolutions.len() != 1
+                    || target == id(&self.transaction_id)?
+                    || choice.expected_target_revision.is_none_or(|v| v < 1)
+                {
+                    return Err(invalid());
+                }
+            } else if choice.target_transaction_id.is_some()
+                || choice.expected_target_revision.is_some()
+            {
+                return Err(invalid());
+            }
             if choice.expected_issue_revision < 1
                 || !matches!(
                     choice.resolution.as_str(),
-                    "keep_existing" | "apply_source" | "create_independent"
+                    "keep_existing" | "apply_source" | "create_independent" | "merge_into"
                 )
                 || !selected.insert(id(&choice.issue_id)?)
             {
@@ -307,7 +334,9 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
         additional,
         signature,
         can_commit,
-    } = if let [addition] = command.relation_additions.as_slice() {
+    } = if command.merge().is_some() {
+        merge::prepare(&mut tx, access, &command).await?.preview
+    } else if let [addition] = command.relation_additions.as_slice() {
         addition.prepare(&mut tx, access, &command).await?.preview
     } else if command.removing() {
         removal::prepare(&mut tx, access, &command).await?.preview
@@ -406,6 +435,7 @@ async fn receipt(
 }
 
 enum Prepared {
+    Merge(Box<merge::Prepared>),
     Entry(Box<facts::Prepared>),
     Addition(Box<addition::Prepared>),
     Suggestion(Box<suggestion::Prepared>),
@@ -416,9 +446,15 @@ async fn verify(tx: &mut WorkspaceTx, access: &WorkspaceAccess, plan: &Plan) -> 
     if plan.view["can_commit"] != true {
         return Err(changed());
     }
-    if plan.command.intent == "maintain_relations" {
+    if plan.command.intent == "maintain_relations" || plan.command.merge().is_some() {
         let stale = |e: FtError| if e.status == 422 { changed() } else { e };
-        let result = if plan.command.removing() {
+        let result = if plan.command.merge().is_some() {
+            Prepared::Merge(Box::new(
+                merge::prepare(tx, access, &plan.command)
+                    .await
+                    .map_err(stale)?,
+            ))
+        } else if plan.command.removing() {
             Prepared::Removal(Box::new(
                 removal::prepare(tx, access, &plan.command)
                     .await
@@ -439,6 +475,7 @@ async fn verify(tx: &mut WorkspaceTx, access: &WorkspaceAccess, plan: &Plan) -> 
             ))
         };
         let preview = match &result {
+            Prepared::Merge(m) => &m.preview,
             Prepared::Addition(add) => &add.preview,
             Prepared::Suggestion(choice) => &choice.preview,
             Prepared::Removal(split) => &split.preview,
@@ -514,6 +551,7 @@ pub async fn commit(
     let prepared = verify(&mut tx, access, &plan).await?;
     store::consume(&mut tx, access, id).await?;
     let result = match prepared {
+        Prepared::Merge(m) => m.save(&mut tx, access, &plan, key).await?,
         Prepared::Entry(entry) => {
             write::apply(&mut tx, access, &plan.command, Some(&plan), *entry, key).await?
         }

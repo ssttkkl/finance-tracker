@@ -59,7 +59,7 @@ impl Common {
             _ => return Err(FtError::new(422, "field_not_editable")),
         })
     }
-    fn update(&mut self, patch: &Map<String, Value>) -> FtResult<()> {
+    pub(super) fn update(&mut self, patch: &Map<String, Value>) -> FtResult<()> {
         for (field, value) in patch {
             let text = |max| {
                 value
@@ -120,8 +120,8 @@ pub(super) struct Prepared {
     pub duplicate: bool,
     pub financial: Option<manual::Manual>,
     pub write_entry: bool,
-    posted: bool,
-    display: Value,
+    pub posted: bool,
+    pub display: Value,
     reasons: Vec<Value>,
 }
 impl Prepared {
@@ -196,16 +196,34 @@ pub(super) async fn prepare(
     access: &WorkspaceAccess,
     change: &Change,
 ) -> FtResult<Prepared> {
-    let w = &access.workspace;
-    let tid = id(&change.transaction_id)?;
-    let patch = &change.patch;
-    if patch.is_empty()
+    if change.patch.is_empty()
         && change.member_patches.is_empty()
         && change.issue_resolutions.is_empty()
         && !change.finalize()
     {
         return Err(invalid());
     }
+    load(tx, &access.workspace, change).await
+}
+
+pub(super) async fn inspect(
+    tx: &mut WorkspaceTx,
+    w: &str,
+    tid: i64,
+    revision: i64,
+) -> FtResult<Prepared> {
+    let read = Change {
+        intent: "resolve_issue".into(),
+        transaction_id: tid.to_string(),
+        expected_revision: revision,
+        ..Default::default()
+    };
+    load(tx, w, &read).await
+}
+
+async fn load(tx: &mut WorkspaceTx, w: &str, change: &Change) -> FtResult<Prepared> {
+    let tid = id(&change.transaction_id)?;
+    let patch = &change.patch;
     let row=rows!(tx,w,(String,i64,Text,Text,Text,Text,Text,Option<i64>,String,String,String,String,String,Text,Text,String),
         "SELECT state,row_revision,CAST(occurred_at AS TEXT),amount,currency,record_type,record_subtype,CAST(account_id AS BIGINT),
          cash_granularity,note,counterparty,counterparty_account,CAST(counterparty_account_attrs AS TEXT),category_id,CAST(manual_overrides AS TEXT),record_origin
