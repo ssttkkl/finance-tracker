@@ -17,7 +17,7 @@ type Issue = (
     String,
 );
 mod funds;
-mod group;
+pub(super) mod group;
 mod manual;
 mod pair;
 pub(in crate::cash_page) use pair::supports_transfer_edit;
@@ -83,15 +83,8 @@ impl Common {
         {
             let attrs: Vec<String> =
                 serde_json::from_str(&self.attrs).map_err(|_| invalid_field())?;
-            match attrs.as_slice() {
-                [] if self.account.trim().is_empty() => (),
-                [kind]
-                    if !self.account.trim().is_empty()
-                        && matches!(kind.as_str(), "full" | "tail" | "masked") =>
-                {
-                    ()
-                }
-                _ => return Err(invalid_field()),
+            if !crate::relation::merge::valid_account(&self.account, &attrs) {
+                return Err(invalid_field());
             }
         }
         Ok(())

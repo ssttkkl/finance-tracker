@@ -94,9 +94,9 @@ impl Part {
 }
 
 /// 人工选择现金部分时推导方向和角色。调用方仍须将新边放入完整关联组执行 derive。
-pub fn propose(kind: Kind, anchor: &Part, target: &Part) -> Option<Edge> {
+pub fn propose(kind: Kind, anchor: &Part, target: &Part) -> FtResult<Edge> {
     if anchor.parent == target.parent || anchor.amount.is_zero() || target.amount.is_zero() {
-        return None;
+        return Err(incompatible());
     }
     let (a, b) = if kind != PaymentMirror && anchor.positive() {
         (target, anchor)
@@ -123,7 +123,8 @@ pub fn propose(kind: Kind, anchor: &Part, target: &Part) -> Option<Edge> {
         active: true,
         state: "confirmed".into(),
     };
-    check_roles(&edge, a, b).ok().map(|_| edge)
+    check_roles(&edge, a, b)?;
+    Ok(edge)
 }
 
 fn check_roles(e: &Edge, a: &Part, b: &Part) -> FtResult<()> {

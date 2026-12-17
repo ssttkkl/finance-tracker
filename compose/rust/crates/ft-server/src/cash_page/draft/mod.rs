@@ -1,4 +1,5 @@
 //! 独立流水和收支维护。预览正文仅在有界暂存中，数据库只保存可消费的计划标记。
+mod addition;
 mod direct;
 pub(crate) use direct::{direct, Saved};
 mod facts;
@@ -53,8 +54,8 @@ struct Change {
     member_patches: Vec<MemberPatch>,
     #[serde(default, rename = "relation_choices")]
     _relations: [(); 0],
-    #[serde(default, rename = "relation_additions")]
-    _additions: [(); 0],
+    #[serde(default)]
+    relation_additions: Vec<addition::Addition>,
 }
 impl Change {
     fn writes_parts(&self, granularity: &str) -> bool {
@@ -86,6 +87,26 @@ impl Change {
         self.intent == "edit_entry"
     }
     fn validate(&self) -> FtResult<()> {
+        if self.intent == "maintain_relations" {
+            if !self.issue_resolutions.is_empty()
+                || !self.member_patches.is_empty()
+                || !self.patch.is_empty()
+                || self.entry_id.is_some()
+                || self.expected_entry_revision.is_some()
+                || self.restore_note_token.is_some()
+                || self.expected_revision <= 0
+            {
+                return Err(invalid());
+            }
+            return match self.relation_additions.as_slice() {
+                [] => Ok(()),
+                [addition] => addition.validate(),
+                _ => Err(invalid()),
+            };
+        }
+        if !self.relation_additions.is_empty() {
+            return Err(invalid());
+        }
         let resolving = self.intent == "resolve_issue";
         if self.issue_resolutions.len() > 100
             || (resolving && self.issue_resolutions.is_empty())
@@ -127,8 +148,7 @@ struct Plan {
     expires: LedgerTime,
     command: Change,
     signature: String,
-    members: Option<Value>,
-    diffs: Vec<Value>,
+    detail: Option<Value>,
     view: Value,
 }
 fn invalid() -> FtError {
@@ -163,12 +183,52 @@ pub fn scope(headers: &axum::http::HeaderMap) -> FtResult<()> {
     Ok(())
 }
 
+struct Preview {
+    item: Value,
+    summary: Value,
+    detail: Option<Value>,
+    additional: Vec<Value>,
+    signature: String,
+    can_commit: bool,
+}
+
+async fn entry_preview(
+    tx: &mut WorkspaceTx,
+    access: &WorkspaceAccess,
+    command: &Change,
+) -> FtResult<Preview> {
+    let updated = facts::prepare(tx, access, command).await?;
+    let item = updated.item(command);
+    let mut additional:Vec<_>=updated.problems.iter().map(|(_,field)|json!({"kind":"new_attention","reference":command.transaction_id,"field":field})).collect();
+    for diff in &updated.diffs {
+        if diff["incoming"] != diff["effective"] {
+            additional.push(json!({"kind":"field_value_changed","reference":command.transaction_id,"field":diff["field"]}));
+        }
+    }
+    let detail = updated.members.as_ref().map(|members| json!({
+        "preview_item_id":command.transaction_id,"issues":item["attention_reasons"],
+        "relation_choices":[],"relation_effects":[],"field_diffs":updated.diffs,"members":members
+    }));
+    Ok(Preview {
+        item,
+        summary: updated.summary(command, true),
+        detail,
+        additional,
+        signature: updated.signature,
+        can_commit: true,
+    })
+}
+
 pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) -> FtResult<Value> {
     let size = serde_json::to_vec(&body).map_err(|_| invalid())?.len();
     if !body.is_object()
         || body
             .get("issue_resolutions")
             .is_some_and(|v| v.as_array().is_none_or(|a| !a.iter().all(Value::is_object)))
+        || body.get("relation_additions").is_some_and(|v| {
+            v.as_array()
+                .is_none_or(|a| a.len() > 1 || !a.iter().all(Value::is_object))
+        })
         || body.get("member_patches").is_some_and(|v| {
             v.as_array()
                 .is_none_or(|a| !matches!(a.len(), 0 | 2) || !a.iter().all(Value::is_object))
@@ -207,28 +267,34 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
         }
         _ => return Err(invalid()),
     };
-    let updated = facts::prepare(&mut tx, access, &command).await?;
+
     let id = format!("mp_{context}.{}", opaque(16));
-    let item = updated.item(&command);
-    let mut additional:Vec<_>=updated.problems.iter().map(|(_,field)|json!({"kind":"new_attention","reference":command.transaction_id,"field":field})).collect();
-    for diff in &updated.diffs {
-        if diff["incoming"] != diff["effective"] {
-            additional.push(json!({"kind":"field_value_changed","reference":command.transaction_id,"field":diff["field"]}));
-        }
-    }
-    let confirmed = i64::from(!updated.pending());
+    let Preview {
+        item,
+        summary,
+        detail,
+        additional,
+        signature,
+        can_commit,
+    } = if let [addition] = command.relation_additions.as_slice() {
+        addition.prepare(&mut tx, access, &command).await?.preview
+    } else if command.intent == "maintain_relations" {
+        addition::inspect(&mut tx, access, &command).await?
+    } else {
+        entry_preview(&mut tx, access, &command).await?
+    };
+    let confirmed = i64::from(item["confirmation_status"] == "confirmed");
     let view = json!({"plan_id":id,"edit_context_id":context,"plan_revision":revision,"expires_at":expires.wire_text(),
-        "summary":updated.summary(&command,true),"item_counts":{"confirmed":confirmed,"pending":1-confirmed},"can_commit":true,
+        "summary":summary,"item_counts":{"confirmed":confirmed,"pending":1-confirmed},"can_commit":can_commit,
         "items":[item],"pages":{"items":null},"invalidated_choices":[],"additional_effects":additional});
     let plan = Arc::new(Plan {
         id,
         context,
         revision,
         expires,
-        members: updated.members,
-        diffs: updated.diffs,
+        detail,
         command,
-        signature: updated.signature,
+        signature,
         view: view.clone(),
     });
     store::publish(tx, state, access, plan, size).await?;
@@ -264,11 +330,7 @@ pub async fn item(
     if item != plan.command.transaction_id || preview["detail_available"] != true {
         return Err(FtError::not_found("plan_item_not_found"));
     }
-    let members = plan.members.as_ref().ok_or_else(incomplete)?;
-    Ok(
-        json!({"preview_item_id":item,"issues":preview["attention_reasons"],"relation_choices":[],"relation_effects":[],
-        "field_diffs":plan.diffs,"members":members}),
-    )
+    plan.detail.clone().ok_or_else(incomplete)
 }
 
 fn digest(plan: &str, revision: i64) -> String {
@@ -304,11 +366,28 @@ async fn receipt(
     Ok(Some(saved))
 }
 
-async fn verify(
-    tx: &mut WorkspaceTx,
-    access: &WorkspaceAccess,
-    plan: &Plan,
-) -> FtResult<facts::Prepared> {
+enum Prepared {
+    Entry(Box<facts::Prepared>),
+    Addition(Box<addition::Prepared>),
+}
+
+async fn verify(tx: &mut WorkspaceTx, access: &WorkspaceAccess, plan: &Plan) -> FtResult<Prepared> {
+    if plan.view["can_commit"] != true {
+        return Err(changed());
+    }
+    if let [addition] = plan.command.relation_additions.as_slice() {
+        let result = addition
+            .prepare(tx, access, &plan.command)
+            .await
+            .map_err(|e| if e.status == 422 { changed() } else { e })?;
+        if result.preview.signature != plan.signature || !result.preview.can_commit {
+            return Err(changed());
+        }
+        if LedgerTime::now().micros() >= plan.expires.micros() {
+            return Err(expired());
+        }
+        return Ok(Prepared::Addition(Box::new(result)));
+    }
     let prepared = facts::prepare(tx, access, &plan.command)
         .await
         .map_err(|e| if e.status == 422 { changed() } else { e })?;
@@ -319,7 +398,7 @@ async fn verify(
     if LedgerTime::now().micros() >= plan.expires.micros() {
         return Err(expired());
     }
-    Ok(prepared)
+    Ok(Prepared::Entry(Box::new(prepared)))
 }
 
 async fn capacity(
@@ -370,7 +449,12 @@ pub async fn commit(
     }
     let prepared = verify(&mut tx, access, &plan).await?;
     store::consume(&mut tx, access, id).await?;
-    let result = write::apply(&mut tx, access, &plan.command, Some(&plan), prepared, key).await?;
+    let result = match prepared {
+        Prepared::Entry(entry) => {
+            write::apply(&mut tx, access, &plan.command, Some(&plan), *entry, key).await?
+        }
+        Prepared::Addition(added) => added.save(&mut tx, access, &plan, key).await?,
+    };
     tx.commit().await?;
     state.drafts.remove(id);
     Ok(result)

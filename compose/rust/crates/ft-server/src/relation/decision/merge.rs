@@ -3,7 +3,9 @@ use ft_core::{cash::projection::Projection, FtError, FtResult};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(serde::Serialize)]
 struct Entry {
+    revision: i64,
     id: String,
     identity: i64,
     root: i64,
@@ -30,11 +32,12 @@ async fn entry(tx: &mut WorkspaceTx, w: &str, member: i64) -> FtResult<(Entry, V
         String,
         String,
         String,
+        i64,
     );
     const GET:&str="SELECT e.id,CAST(e.identity_transaction_id AS BIGINT),CAST(e.root_transaction_id AS BIGINT),
       e.category_id,e.note,e.counterparty,e.counterparty_account,CAST(e.counterparty_account_attrs AS TEXT),CAST(e.manual_fields AS TEXT),
       (SELECT count(*) FROM cash_entry_members m WHERE m.workspace_id=e.workspace_id AND m.entry_id=e.id),
-      t.category_id,t.note,t.counterparty,t.counterparty_account,CAST(t.counterparty_account_attrs AS TEXT)
+      t.category_id,t.note,t.counterparty,t.counterparty_account,CAST(t.counterparty_account_attrs AS TEXT),CAST(e.revision AS BIGINT)
       FROM cash_entry_members b JOIN cash_entries e ON e.workspace_id=b.workspace_id AND e.id=b.entry_id
       JOIN cash_transactions t ON t.workspace_id=b.workspace_id AND t.id=b.transaction_id
       WHERE b.workspace_id=$1 AND b.transaction_id=$2";
@@ -64,6 +67,7 @@ async fn entry(tx: &mut WorkspaceTx, w: &str, member: i64) -> FtResult<(Entry, V
         p,
         a,
         attributes,
+        revision,
     ) = match tx {
         WorkspaceTx::Sqlite(db) => get!(db),
         WorkspaceTx::Postgres(db) => get!(db),
@@ -85,6 +89,7 @@ async fn entry(tx: &mut WorkspaceTx, w: &str, member: i64) -> FtResult<(Entry, V
     let values = fields(category, note, party, account, attrs)?;
     Ok((
         Entry {
+            revision,
             id,
             identity,
             root,
@@ -97,6 +102,35 @@ async fn entry(tx: &mut WorkspaceTx, w: &str, member: i64) -> FtResult<(Entry, V
 }
 
 pub(super) async fn apply(tx: &mut WorkspaceTx, w: &str, group: &Projection) -> FtResult<()> {
+    let merge = prepare(tx, w, group, None).await?;
+    save(tx, w, &merge).await
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct Merge {
+    previous: BTreeMap<String, Entry>,
+    keep: String,
+    root: i64,
+    revision: i64,
+    manual: BTreeSet<String>,
+    pub fields: Value,
+    pub conflicts: BTreeMap<String, Vec<Value>>,
+}
+
+pub(crate) fn valid_account(account: &str, attrs: &[String]) -> bool {
+    match attrs {
+        [] => account.trim().is_empty(),
+        [kind] => !account.trim().is_empty() && matches!(kind.as_str(), "full" | "tail" | "masked"),
+        _ => false,
+    }
+}
+
+pub(crate) async fn prepare(
+    tx: &mut WorkspaceTx,
+    w: &str,
+    group: &Projection,
+    choices: Option<&serde_json::Map<String, Value>>,
+) -> FtResult<Merge> {
     let mut previous = BTreeMap::new();
     let mut values = None;
     for &member in &group.members {
@@ -116,18 +150,107 @@ pub(super) async fn apply(tx: &mut WorkspaceTx, w: &str, group: &Projection) -> 
         .min_by_key(|e| (!group.roots.contains(&e.identity), &e.id))
         .ok_or_else(stale)?;
     let mut fields = values.ok_or_else(stale)?;
+    let mut candidates: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let account = "counterparty_account";
+    let attrs = "counterparty_account_attrs";
     let mut manual = BTreeSet::new();
     for old in previous.values() {
-        for key in &old.manual {
-            let value = old.values.get(key).ok_or_else(stale)?;
-            if !manual.insert(key) && &fields[key] != value {
-                return Err(FtError::conflict("common_field_conflict"));
-            }
-            fields[key] = value.clone();
+        manual.extend(old.manual.iter().cloned());
+        let mut fields: BTreeSet<_> = old.manual.iter().map(String::as_str).collect();
+        // 账号和属性必须来自同一条记录。保留原来的手填标记，不因读取配套字段增加保护。
+        if fields.contains(account) || fields.contains(attrs) {
+            fields.extend([account, attrs]);
         }
+        for key in fields {
+            let value = old.values.get(key).ok_or_else(stale)?;
+            let values = candidates.entry(key.to_string()).or_default();
+            if !values.contains(value) {
+                values.push(value.clone());
+            }
+        }
+    }
+
+    let mut conflicts = BTreeMap::new();
+    let invalid = || FtError::new(422, "common_field_conflict");
+    let clear_account = candidates
+        .get(account)
+        .is_some_and(|values| values.len() > 1)
+        && choices.is_some_and(|map| map.get(account) == Some(&json!("")));
+    if choices.is_some_and(|map| {
+        map.keys().any(|key| {
+            !(clear_account && key == attrs)
+                && candidates.get(key).is_none_or(|values| values.len() < 2)
+        })
+    }) {
+        return Err(invalid());
+    }
+    for (field, options) in candidates {
+        let chosen = choices.and_then(|map| map.get(&field));
+        if options.len() == 1 {
+            fields[&field] = options[0].clone();
+        } else if let Some(value) = chosen {
+            let clear = match field.as_str() {
+                "category_id" => Value::Null,
+                "counterparty_account_attrs" => json!([]),
+                _ => json!(""),
+            };
+            if !options.contains(value) && value != &clear {
+                return Err(invalid());
+            }
+            fields[&field] = value.clone();
+            manual.insert(field);
+        } else {
+            conflicts.insert(field, options);
+        }
+    }
+    if clear_account {
+        fields[attrs] = json!([]);
+        conflicts.remove(attrs);
+        manual.insert(attrs.to_string());
+    }
+    if conflicts.is_empty() && (manual.contains(account) || manual.contains(attrs)) {
+        let text = fields[account].as_str().ok_or_else(invalid)?;
+        let values: Vec<String> =
+            serde_json::from_value(fields[attrs].clone()).map_err(|_| invalid())?;
+        if !valid_account(text, &values)
+            || !text.is_empty()
+                && !previous.values().any(|entry| {
+                    entry.values[account] == fields[account] && entry.values[attrs] == fields[attrs]
+                })
+        {
+            return Err(invalid());
+        }
+    }
+    if choices.is_some_and(|map| map.iter().any(|(k, v)| fields.get(k) != Some(v))) {
+        return Err(invalid());
     }
     let revision =
         i64::from(previous.len() > 1 || keep.root != group.root) + i64::from(keep.values != fields);
+    keep.revision.checked_add(revision).ok_or_else(stale)?;
+    Ok(Merge {
+        keep: keep.id.clone(),
+        previous,
+        root: group.root,
+        revision,
+        manual,
+        fields,
+        conflicts,
+    })
+}
+
+pub(crate) async fn save(tx: &mut WorkspaceTx, w: &str, merge: &Merge) -> FtResult<()> {
+    if !merge.conflicts.is_empty() {
+        return Err(FtError::conflict("common_field_conflict"));
+    }
+    let Merge {
+        keep,
+        previous,
+        root,
+        revision,
+        manual,
+        fields,
+        ..
+    } = merge;
     let update=match tx{
         WorkspaceTx::Sqlite(_)=>"UPDATE cash_entries SET root_transaction_id=$1,revision=revision+$2,
           category_id=$3,note=$4,counterparty=$5,counterparty_account=$6,counterparty_account_attrs=$7,manual_fields=$8
@@ -139,7 +262,7 @@ pub(super) async fn apply(tx: &mut WorkspaceTx, w: &str, group: &Projection) -> 
     macro_rules! save {
         ($db:expr) => {
             sqlx::query(update)
-                .bind(group.root)
+                .bind(root)
                 .bind(revision)
                 .bind(fields["category_id"].as_str())
                 .bind(fields["note"].as_str())
@@ -148,7 +271,7 @@ pub(super) async fn apply(tx: &mut WorkspaceTx, w: &str, group: &Projection) -> 
                 .bind(fields["counterparty_account_attrs"].to_string())
                 .bind(json!(manual).to_string())
                 .bind(w)
-                .bind(&keep.id)
+                .bind(keep)
                 .execute(&mut **$db)
                 .await
                 .map_err(storage)?
@@ -162,11 +285,11 @@ pub(super) async fn apply(tx: &mut WorkspaceTx, w: &str, group: &Projection) -> 
     if changed != 1 {
         return Err(stale());
     }
-    for old in previous.values().filter(|e| e.id != keep.id) {
+    for old in previous.values().filter(|e| &e.id != keep) {
         if tx
             .execute(
                 "UPDATE cash_entry_members SET entry_id=$1 WHERE workspace_id=$2 AND entry_id=$3",
-                &[&keep.id, w, &old.id],
+                &[keep, w, &old.id],
             )
             .await?
             != old.size as u64

@@ -1,5 +1,15 @@
 use super::*;
 
+macro_rules! one {
+    ($tx:ident,$sqlite:literal,$postgres:literal,$($v:expr),+)=>{{
+        let n=match $tx {
+            WorkspaceTx::Sqlite(db)=>sqlx::query($sqlite)$(.bind($v))+.execute(&mut **db).await.map(|r|r.rows_affected()),
+            WorkspaceTx::Postgres(db)=>sqlx::query($postgres)$(.bind($v))+.execute(&mut **db).await.map(|r|r.rows_affected()),
+        }.map_err(|_|FtError::new(503,"storage_unavailable"))?;
+        if n!=1{return Err(changed())}
+    }}
+}
+
 pub(super) async fn apply(
     tx: &mut WorkspaceTx,
     access: &WorkspaceAccess,
@@ -10,15 +20,6 @@ pub(super) async fn apply(
 ) -> FtResult<Value> {
     let w = &access.workspace;
     let tid = id(&command.transaction_id)?;
-    macro_rules! one {
-        ($sqlite:literal,$postgres:literal,$($v:expr),+)=>{{
-            let n=match tx {
-                WorkspaceTx::Sqlite(db)=>sqlx::query($sqlite)$(.bind($v))+.execute(&mut **db).await.map(|r|r.rows_affected()),
-                WorkspaceTx::Postgres(db)=>sqlx::query($postgres)$(.bind($v))+.execute(&mut **db).await.map(|r|r.rows_affected()),
-            }.map_err(|_|FtError::new(503,"storage_unavailable"))?;
-            if n!=1{return Err(changed())}
-        }}
-    }
     let pending = i64::from(p.pending());
     let outcomes = p.results(command);
     let summary = p.summary(command, false);
@@ -29,7 +30,7 @@ pub(super) async fn apply(
         } else {
             "draft"
         };
-        one!("UPDATE cash_transactions SET note=?1,counterparty=?2,counterparty_account=?3,counterparty_account_attrs=?4,category_id=?5,
+        one!(tx,"UPDATE cash_transactions SET note=?1,counterparty=?2,counterparty_account=?3,counterparty_account_attrs=?4,category_id=?5,
         state=?10,manual_overrides=?6,row_revision=row_revision+1,amount=?11,currency=?12,account_id=?13,
         occurred_at=?14,record_type=?15,record_subtype=?16,cash_granularity=?17 WHERE workspace_id=?7 AND id=?8 AND row_revision=?9 AND state='draft' AND deleted_at IS NULL",
         "UPDATE cash_transactions SET note=$1,counterparty=$2,counterparty_account=$3,counterparty_account_attrs=$4::json,category_id=$5,
@@ -39,7 +40,7 @@ pub(super) async fn apply(
     }
     if p.write_common {
         let t = &p.transaction;
-        one!("UPDATE cash_transactions SET note=?1,counterparty=?2,counterparty_account=?3,counterparty_account_attrs=?4,category_id=?5,
+        one!(tx,"UPDATE cash_transactions SET note=?1,counterparty=?2,counterparty_account=?3,counterparty_account_attrs=?4,category_id=?5,
         row_revision=row_revision+1 WHERE workspace_id=?6 AND id=?7 AND row_revision=?8 AND deleted_at IS NULL",
         "UPDATE cash_transactions SET note=$1,counterparty=$2,counterparty_account=$3,counterparty_account_attrs=$4::json,category_id=$5,
         row_revision=row_revision+1 WHERE workspace_id=$6 AND id=$7 AND row_revision=$8 AND deleted_at IS NULL",
@@ -52,12 +53,12 @@ pub(super) async fn apply(
             .ok_or_else(changed)?;
         match update {
             facts::SourceUpdate::Replace { payload, metadata } => {
-                one!("UPDATE cash_transactions SET source_payload=?5,relation_metadata=?1 WHERE workspace_id=?2 AND id=?3 AND row_revision=?4 AND deleted_at IS NULL",
+                one!(tx,"UPDATE cash_transactions SET source_payload=?5,relation_metadata=?1 WHERE workspace_id=?2 AND id=?3 AND row_revision=?4 AND deleted_at IS NULL",
                     "UPDATE cash_transactions SET source_payload=$5::json,relation_metadata=$1::json WHERE workspace_id=$2 AND id=$3 AND row_revision=$4 AND deleted_at IS NULL",
                     metadata,w,tid,revision,payload);
             }
             facts::SourceUpdate::Metadata(metadata) => {
-                one!("UPDATE cash_transactions SET relation_metadata=?1 WHERE workspace_id=?2 AND id=?3 AND row_revision=?4 AND deleted_at IS NULL",
+                one!(tx,"UPDATE cash_transactions SET relation_metadata=?1 WHERE workspace_id=?2 AND id=?3 AND row_revision=?4 AND deleted_at IS NULL",
                     "UPDATE cash_transactions SET relation_metadata=$1::json WHERE workspace_id=$2 AND id=$3 AND row_revision=$4 AND deleted_at IS NULL",
                     metadata,w,tid,revision);
             }
@@ -74,7 +75,7 @@ pub(super) async fn apply(
     }
     for (transaction, revision, next, origin) in movements {
         let occurred = format!("{}Z", next.occurred.sqlite_text());
-        one!("UPDATE cash_transactions SET account_id=?1,amount=?2,currency=?3,occurred_at=?4,record_type=?5,record_subtype=?6,
+        one!(tx,"UPDATE cash_transactions SET account_id=?1,amount=?2,currency=?3,occurred_at=?4,record_type=?5,record_subtype=?6,
           row_revision=row_revision+1 WHERE workspace_id=?7 AND id=?8 AND row_revision=?9 AND state='posted' AND record_origin=?10 AND deleted_at IS NULL",
         "UPDATE cash_transactions SET account_id=$1,amount=$2::numeric,currency=$3,occurred_at=$4::timestamptz,record_type=$5,record_subtype=$6,
           row_revision=row_revision+1 WHERE workspace_id=$7 AND id=$8 AND row_revision=$9 AND state='posted' AND record_origin=$10 AND deleted_at IS NULL",
@@ -83,11 +84,11 @@ pub(super) async fn apply(
     if let Some(pair) = p.pair.as_ref().filter(|p| p.changed()) {
         for leg in pair.legs.iter().filter(|leg| leg.changed) {
             let v = &leg.values;
-            one!("UPDATE cash_transaction_components SET account_id=?1,amount=?2,currency=?3 WHERE workspace_id=?4 AND cash_transaction_id=?5 AND id=?6 AND ordinal=0",
+            one!(tx,"UPDATE cash_transaction_components SET account_id=?1,amount=?2,currency=?3 WHERE workspace_id=?4 AND cash_transaction_id=?5 AND id=?6 AND ordinal=0",
                  "UPDATE cash_transaction_components SET account_id=$1,amount=$2,currency=$3 WHERE workspace_id=$4 AND cash_transaction_id=$5 AND id=$6 AND ordinal=0",
                 v.account,&v.amount,&v.currency,w,leg.id,leg.component);
         }
-        one!("UPDATE transaction_relations SET row_revision=row_revision+1 WHERE workspace_id=?1 AND id=?2 AND row_revision=?3 AND active",
+        one!(tx,"UPDATE transaction_relations SET row_revision=row_revision+1 WHERE workspace_id=?1 AND id=?2 AND row_revision=?3 AND active",
              "UPDATE transaction_relations SET row_revision=row_revision+1 WHERE workspace_id=$1 AND id=$2 AND row_revision=$3 AND active",
              w,pair.relation,pair.revision);
     }
@@ -104,23 +105,23 @@ pub(super) async fn apply(
             for part in &p.parts {
                 let account = part.account_id.as_deref().map(id).transpose()?;
                 if part.component_id.is_empty() {
-                    one!("INSERT INTO cash_transaction_components(workspace_id,cash_transaction_id,ordinal,account_id,amount,currency) VALUES(?1,?2,?3,?4,?5,?6)",
+                    one!(tx,"INSERT INTO cash_transaction_components(workspace_id,cash_transaction_id,ordinal,account_id,amount,currency) VALUES(?1,?2,?3,?4,?5,?6)",
                          "INSERT INTO cash_transaction_components(workspace_id,cash_transaction_id,ordinal,account_id,amount,currency) VALUES($1,$2,$3,$4,$5,$6)",
                          w,tid,part.ordinal,account,&part.amount,&part.currency);
                 } else {
-                    one!("UPDATE cash_transaction_components SET account_id=?1,amount=?2,currency=?3,ordinal=?7 WHERE workspace_id=?4 AND cash_transaction_id=?5 AND id=?6",
+                    one!(tx,"UPDATE cash_transaction_components SET account_id=?1,amount=?2,currency=?3,ordinal=?7 WHERE workspace_id=?4 AND cash_transaction_id=?5 AND id=?6",
                          "UPDATE cash_transaction_components SET account_id=$1,amount=$2,currency=$3,ordinal=$7 WHERE workspace_id=$4 AND cash_transaction_id=$5 AND id=$6",
                          account,&part.amount,&part.currency,w,tid,id(&part.component_id)?,part.ordinal);
                 }
             }
         }
         for (issue, revision) in p.resolved {
-            one!("DELETE FROM cash_transaction_issues WHERE workspace_id=?1 AND transaction_id=?2 AND id=?3 AND revision=?4",
+            one!(tx,"DELETE FROM cash_transaction_issues WHERE workspace_id=?1 AND transaction_id=?2 AND id=?3 AND revision=?4",
              "DELETE FROM cash_transaction_issues WHERE workspace_id=$1 AND transaction_id=$2 AND id=$3 AND revision=$4",
              w,tid,issue,revision);
         }
         for (code, field) in p.problems {
-            one!("INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,field_path,origin,created_at,updated_at)
+            one!(tx,"INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,field_path,origin,created_at,updated_at)
             VALUES(?1,?2,?3,?4,?5,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
              "INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,field_path,origin,created_at,updated_at)
             VALUES($1,$2,$3,$4,$5,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
@@ -129,18 +130,66 @@ pub(super) async fn apply(
     }
     if p.write_entry {
         let e = &p.entry;
-        one!("UPDATE cash_entries SET note=?1,counterparty=?2,counterparty_account=?3,counterparty_account_attrs=?4,category_id=?5,
+        one!(tx,"UPDATE cash_entries SET note=?1,counterparty=?2,counterparty_account=?3,counterparty_account_attrs=?4,category_id=?5,
          manual_fields=?6,revision=revision+1 WHERE workspace_id=?7 AND id=?8 AND revision=?9",
          "UPDATE cash_entries SET note=$1,counterparty=$2,counterparty_account=$3,counterparty_account_attrs=$4::json,category_id=$5,
          manual_fields=$6::json,revision=revision+1 WHERE workspace_id=$7 AND id=$8 AND revision=$9",
          &e.note,&e.party,&e.account,&e.attrs,&e.category,&p.flags,w,&p.entry_id,p.entry_rev);
         if let Some((standalone, standalone_flags)) = &p.standalone {
-            one!("UPDATE cash_entry_members SET standalone_values=?1,standalone_manual_fields=?2 WHERE workspace_id=?3 AND entry_id=?4 AND transaction_id=?5",
+            one!(tx,"UPDATE cash_entry_members SET standalone_values=?1,standalone_manual_fields=?2 WHERE workspace_id=?3 AND entry_id=?4 AND transaction_id=?5",
         "UPDATE cash_entry_members SET standalone_values=$1::json,standalone_manual_fields=$2::json WHERE workspace_id=$3 AND entry_id=$4 AND transaction_id=$5",
         standalone,standalone_flags,w,&p.entry_id,tid);
         }
     }
     let no_changes = p.duplicate && command.issue_resolutions.is_empty();
+    let attention = outcomes
+        .iter()
+        .filter(|(id, _)| p.attention.contains(id))
+        .count();
+    record(
+        tx,
+        access,
+        command,
+        plan,
+        key,
+        ResultRows {
+            outcomes,
+            summary,
+            pending,
+            no_changes,
+            attention,
+            relation: None,
+        },
+    )
+    .await
+}
+
+pub(super) struct ResultRows {
+    pub outcomes: Vec<(String, &'static str)>,
+    pub summary: Value,
+    pub pending: i64,
+    pub no_changes: bool,
+    pub attention: usize,
+    pub relation: Option<i64>,
+}
+
+pub(super) async fn record(
+    tx: &mut WorkspaceTx,
+    access: &WorkspaceAccess,
+    command: &Change,
+    plan: Option<&Plan>,
+    key: &str,
+    rows: ResultRows,
+) -> FtResult<Value> {
+    let w = &access.workspace;
+    let ResultRows {
+        outcomes,
+        summary,
+        pending,
+        no_changes,
+        attention,
+        relation,
+    } = rows;
     let (seq,) = if no_changes {
         rows!(
             tx,
@@ -179,24 +228,26 @@ pub(super) async fn apply(
         "projection_version":seq,"ledger_seq":seq.to_string()});
     if let Some(plan_id) = plan_id {
         result["plan_id"] = json!(plan_id);
-        let attention = outcomes
-            .iter()
-            .filter(|(id, _)| p.attention.contains(id))
-            .count();
         result["needs_attention_count"] = json!(attention);
         result["pending_item_count"] = json!(pending);
         result["retained_transaction_id"] = json!(command.transaction_id);
     }
-    one!("INSERT INTO cash_mutation_receipts(id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,plan_id,
+    one!(tx,"INSERT INTO cash_mutation_receipts(id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,plan_id,
          context_kind,context_digest,result_summary,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,CURRENT_TIMESTAMP)",
         "INSERT INTO cash_mutation_receipts(id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,plan_id,
          context_kind,context_digest,result_summary,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::json,CURRENT_TIMESTAMP)",
         &receipt,w,&access.user_id,key,hash,kind,plan_id,context_kind,context_digest,result.to_string());
     for (transaction, outcome) in outcomes {
-        one!("INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,transaction_id)
+        one!(tx,"INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,transaction_id)
           VALUES(?1,?2,'row',?3,?4,?3)",
          "INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,transaction_id)
           VALUES($1,$2,'row',$3,$4,$3)",w,&receipt,&transaction,outcome);
+    }
+    if let Some(id) = relation {
+        one!(tx,"INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,relation_id)
+          VALUES(?1,?2,'relation',?3,'confirmed',?3)",
+          "INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,relation_id)
+          VALUES($1,$2,'relation',$3,'confirmed',$3)",w,&receipt,id.to_string());
     }
     Ok(result)
 }

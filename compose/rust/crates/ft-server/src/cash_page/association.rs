@@ -138,7 +138,7 @@ impl Joined {
     }
 }
 
-fn eligible(data: &Snapshot, record: &Record) -> FtResult<Vec<Part>> {
+pub(super) fn eligible(data: &Snapshot, record: &Record) -> FtResult<Vec<Part>> {
     let mut parts = data.graph_parts(&record.fact)?;
     parts.retain(|p| {
         data.accounts.get(&p.account).is_some_and(|a| {
@@ -187,7 +187,8 @@ fn select(
         for a in &left {
             for b in &right {
                 for &kind in &criteria.kinds {
-                    let Some(edge) = graph::propose(kind, a, b) else {
+                    if data.requires_group(kind,a.id,b.id) {continue;}
+                    let Ok(edge) = graph::propose(kind, a, b) else {
                         continue;
                     };
                     if joined.facts.is_empty() {

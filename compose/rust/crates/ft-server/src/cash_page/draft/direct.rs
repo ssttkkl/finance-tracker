@@ -56,7 +56,7 @@ pub(crate) async fn direct(
         issue_resolutions: vec![],
         member_patches: vec![],
         _relations: [],
-        _additions: [],
+        relation_additions: vec![],
     };
     let mut tx = access.begin_write(state).await?;
     let receipt = match receipt(&mut tx, access, key, None, Some(digest(&command))).await? {

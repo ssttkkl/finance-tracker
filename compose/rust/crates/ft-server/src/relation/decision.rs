@@ -7,7 +7,7 @@ use crate::{
 use ft_core::{FtError, FtResult, LedgerTime};
 use serde_json::{json, Value};
 
-mod merge;
+pub(crate) mod merge;
 
 fn stale() -> FtError {
     FtError::conflict("relation_candidate_stale")

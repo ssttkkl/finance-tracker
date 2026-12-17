@@ -1,7 +1,7 @@
 use super::*;
 use crate::cash_page::snapshot::Snapshot;
 
-pub(super) struct Group {
+pub(in crate::cash_page::draft) struct Group {
     pub members: Value,
     pub accounts: Vec<String>,
     pub display: Map<String, Value>,
@@ -18,7 +18,7 @@ pub(super) async fn prepare(
     edited: bool,
 ) -> FtResult<Group> {
     let data = Snapshot::load_entry(tx, w, entry).await?;
-    let mut rows = data.source_rows(tx, w, entry).await?;
+    let rows = data.source_rows(tx, w, entry).await?;
     tokio::task::spawn_blocking(move || {
         if rows.len() != data.members.len()
             || data.edges.values().any(|edge| {
@@ -41,60 +41,75 @@ pub(super) async fn prepare(
         {
             return Err(changed());
         }
-        let mut accounts = Vec::new();
-        let mut members = Vec::new();
-        let mut display = Map::new();
-        for tid in projected.members {
-            let row = rows.remove(&tid).ok_or_else(changed)?;
-            if data.records[&tid].fact.draft {
-                return Err(changed());
-            }
-            let mut fields = Map::new();
-            for key in [
-                "amount",
-                "account_id",
-                "currency",
-                "occurred_at",
-                "record_type",
-                "record_subtype",
-                "cash_granularity",
-                "components",
-            ] {
-                let value = row.fields.get(key).ok_or_else(incomplete)?;
-                fields.insert(key.to_owned(), decoded::<Value>(value.get())?);
-            }
-            for part in row.components {
-                if !part.account_name.is_empty() && !accounts.contains(&part.account_name) {
-                    accounts.push(part.account_name);
-                }
-            }
-            if tid == root {
-                for k in ["currency", "record_type", "record_subtype"] {
-                    display.insert(k.into(), fields[k].clone());
-                }
-                display.insert(
-                    "amount".into(),
-                    json!(projected.amount.as_ref().map(ToString::to_string)),
-                );
-                display.insert(
-                    "occurred_at".into(),
-                    json!(projected
-                        .occurred
-                        .map(|v| format!("{}+00:00", v.sqlite_text()))),
-                );
-            }
-            let action = if tid == target && edited {
-                "update_posted"
-            } else {
-                "duplicate"
-            };
-            members.push(json!({"transaction_id":row.id,"row_revision":row.row_revision,"planned_action":action,
-                "fields":fields,"editable_fields":[],"allowed_actions":[]}));
+        render(&data, rows, &projected, target, edited)
+    })
+    .await
+    .map_err(|_| incomplete())?
+}
+
+pub(in crate::cash_page::draft) fn render(
+    data: &Snapshot,
+    mut rows: BTreeMap<i64, ft_contracts::cash_ledger::OnlineSourceMember>,
+    projected: &ft_core::cash::projection::Projection,
+    target: i64,
+    edited: bool,
+) -> FtResult<Group> {
+    let root = projected.root;
+    let mut accounts = Vec::new();
+    let mut members = Vec::new();
+    let mut display = Map::new();
+    for &tid in &projected.members {
+        let row = rows.remove(&tid).ok_or_else(changed)?;
+        if data.records[&tid].fact.draft {
+            return Err(changed());
         }
-        Ok(Group {
-            members: Value::Array(members),
-            accounts,
-            display,
-        })
-    }).await.map_err(|_|incomplete())?
+        let mut fields = Map::new();
+        for key in [
+            "amount",
+            "account_id",
+            "currency",
+            "occurred_at",
+            "record_type",
+            "record_subtype",
+            "cash_granularity",
+            "components",
+        ] {
+            let value = row.fields.get(key).ok_or_else(incomplete)?;
+            fields.insert(key.to_owned(), decoded::<Value>(value.get())?);
+        }
+        for part in row.components {
+            if !part.account_name.is_empty() && !accounts.contains(&part.account_name) {
+                accounts.push(part.account_name);
+            }
+        }
+        if tid == root {
+            for k in ["currency", "record_type", "record_subtype"] {
+                display.insert(k.into(), fields[k].clone());
+            }
+            display.insert(
+                "amount".into(),
+                json!(projected.amount.as_ref().map(ToString::to_string)),
+            );
+            display.insert(
+                "occurred_at".into(),
+                json!(projected
+                    .occurred
+                    .map(|v| format!("{}+00:00", v.sqlite_text()))),
+            );
+        }
+        let action = if tid == target && edited {
+            "update_posted"
+        } else {
+            "duplicate"
+        };
+        members.push(
+            json!({"transaction_id":row.id,"row_revision":row.row_revision,"planned_action":action,
+            "fields":fields,"editable_fields":[],"allowed_actions":[]}),
+        );
+    }
+    Ok(Group {
+        members: Value::Array(members),
+        accounts,
+        display,
+    })
 }

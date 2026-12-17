@@ -205,3 +205,168 @@ with tempfile.TemporaryDirectory() as temp:
             sql("UPDATE user_sessions SET active_workspace_id=NULL")
             assert "items" not in pending.result()
     print("关联搜索通过", "PostgreSQL" if pg else "SQLite")
+
+    def mutation(path, data=None, key=None, status=200):
+        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+        headers = {"Authorization": "Bearer "+token, "Content-Type":"application/json","x-ft-workspace-id":workspace}
+        if key:
+            headers["Idempotency-Key"] = key
+        conn.request("GET" if data is None else "POST", "/api/v1/cash-mutations/"+path,
+                     None if data is None else json.dumps(data), headers)
+        response = conn.getresponse()
+        body = response.read()
+        conn.close()
+        assert response.status == status, (path, response.status, body[:190])
+        return json.loads(body)
+
+    sql(f"""UPDATE user_sessions SET active_workspace_id='{workspace}';
+           UPDATE workspace_memberships SET role='admin';""")
+    seed(1301, "-100", note="原付款")
+    seed(1302, "40", "refund", note="退款")
+    seed(1303, "60", "refund")
+    seed(1304, "1", "refund")
+    seed(1305, "-100")
+    seed(1306, "-100", origin="manual")
+    sql("""INSERT INTO cash_entries(id,workspace_id,root_transaction_id,revision,note,counterparty,
+           counterparty_account,counterparty_account_attrs,manual_fields,identity_transaction_id)
+           SELECT 'e-'||id,workspace_id,id,1,note,counterparty,'','[]','[]',id FROM cash_transactions
+           WHERE id BETWEEN 1301 AND 1306;
+           INSERT INTO cash_entry_members(workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
+           SELECT workspace_id,id,'e-'||id,'{}','[]' FROM cash_transactions WHERE id BETWEEN 1301 AND 1306;""")
+    def proposal(anchor=1301, target=1302, kind="refund_offset", **options):
+        addition = dict(target_transaction_id=str(target), expected_target_revision=1,
+                        anchor_component_id=str(5000+anchor), target_component_id=str(5000+target), kind=kind)
+        return dict(intent="maintain_relations", transaction_id=str(anchor), expected_revision=1,
+                    patch={}, relation_additions=[{**addition, **options}])
+
+    def preview(command, status=200):
+        return mutation("plans", command, status=status)
+
+    def save(plan, key="add-relation", status=200):
+        return mutation("plans/"+plan["plan_id"]+"/commit", dict(expected_plan_revision=plan["plan_revision"]), key, status)
+
+    def detail(plan):
+        return mutation("plans/"+plan["plan_id"]+"/items/"+plan["items"][0]["preview_item_id"])
+
+    def snapshot():
+        return [sql("SELECT count(*) FROM "+table) for table in (
+            "transaction_relations", "cash_entries", "cash_mutation_receipts", "cash_mutation_results"
+        )] + [sql("SELECT ledger_seq FROM workspaces"), sql("SELECT entry_id FROM cash_entry_members WHERE transaction_id=1302")]
+
+    sql(f"""INSERT INTO transaction_relations
+        (workspace_id,kind,primary_transaction_id,secondary_transaction_id,primary_component_id,secondary_component_id,
+         anchor_transaction_id,anchor_component_id,primary_role,secondary_role,applied_amount,state,decision_reason)
+        VALUES ('{workspace}','refund_offset',1301,1302,6301,6302,1301,6301,'expense','refund','40','ignored','rejected');""")
+    assert "1302" in ids(search(1301,kind="refund_offset"))
+    initial = snapshot()
+    preview(dict(proposal(), relation_additions=[["1302",1,"6301","6302","refund_offset",None]]),400)
+    inspection = preview(dict(proposal(),relation_additions=[]))
+    assert not inspection["can_commit"] and len(detail(inspection)["members"])==1
+    save(inspection,"inspect",409)
+    preview(proposal(common_fields={"counterparty_account":""}),422)
+    sql("""UPDATE cash_entries SET counterparty_account='1234',counterparty_account_attrs='["tail"]',
+         manual_fields='["counterparty_account"]' WHERE id='e-1302'""")
+    unique = preview(proposal())
+    assert unique["items"][0]["display"]["counterparty_account_attrs"]==["tail"] and unique["can_commit"]
+    sql("""UPDATE cash_entries SET counterparty_account='',counterparty_account_attrs='[]',
+         manual_fields='[]' WHERE id='e-1302'""")
+    plan = preview(proposal(anchor=1302, target=1301))
+    assert plan["can_commit"] and plan["items"][0]["display"]["amount"] == "-60"
+    assert len(detail(plan)["members"]) == 2 and snapshot() == initial
+    preview(proposal(target_component_id="6303"), 422)
+    preview(proposal(expected_target_revision=2), 409)
+    preview(proposal(anchor=1306), 422)
+    preview(dict(proposal(), intent="save_draft"), 400)
+    preview(dict(proposal(), relation_additions=proposal()["relation_additions"]*2), 400)
+    sql("UPDATE cash_entries SET revision=revision+1 WHERE id='e-1301'")
+    save(plan, status=409)
+    assert snapshot() == initial
+    plan = preview(proposal(anchor=1302, target=1301))
+    sql("""CREATE FUNCTION fail_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'receipt failure'; END $$;
+            CREATE TRIGGER fail_receipt BEFORE INSERT ON cash_mutation_receipts FOR EACH ROW EXECUTE FUNCTION fail_receipt();"""
+        if pg else """CREATE TRIGGER fail_receipt BEFORE INSERT ON cash_mutation_receipts
+            BEGIN SELECT RAISE(ABORT, 'receipt failure'); END;""")
+    save(plan, status=503)
+    sql("DROP TRIGGER fail_receipt ON cash_mutation_receipts; DROP FUNCTION fail_receipt()" if pg else "DROP TRIGGER fail_receipt")
+    assert snapshot() == initial
+    receipt = save(plan)
+    assert receipt["summary"]["relations_confirmed"] == 1 and receipt["projection_version"] == seq+1
+    assert save(plan) == receipt
+    assert mutation("resolve", dict(plan_id=plan["plan_id"], idempotency_key="add-relation"))["receipt"] == receipt
+    assert sql("SELECT primary_component_id FROM transaction_relations WHERE secondary_component_id=6302 AND active AND state='confirmed'") == "6301"
+    assert sql("SELECT decision_reason FROM transaction_relations WHERE secondary_component_id=6302 AND NOT active AND state='ignored'") == "rejected"
+    assert sql("SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id IN(1301,1302)") == "1"
+    assert sql("SELECT note FROM cash_transactions WHERE id=1302") == "退款"
+    preview(proposal(), 422)
+    remaining = preview(proposal(target=1303))
+    assert len(detail(remaining)["members"]) == 3 and remaining["items"][0]["display"]["amount"] == "0"
+    sql("UPDATE transaction_relations SET row_revision=row_revision+1 WHERE primary_transaction_id=1301 AND active")
+    save(remaining, "second-refund", 409)
+    remaining = preview(proposal(target=1303))
+    save(remaining, "second-refund")
+    preview(proposal(target=1304), 422)
+    sql("""UPDATE cash_entries SET manual_fields='["note"]',note='手填一' WHERE root_transaction_id=1301;
+           UPDATE cash_entries SET manual_fields='["note"]',note='手填二' WHERE root_transaction_id=1305;""")
+    def mirror_command(**options):
+        return proposal(target=1305, kind="payment_mirror", **options)
+    conflict = preview(mirror_command())
+    assert not conflict["can_commit"]
+    conflicts = detail(conflict)["relation_choices"][0]["common_field_conflicts"]
+    assert set(conflicts["note"]) == {"手填一","手填二"}
+    save(conflict, "unresolved", 409)
+    preview(mirror_command(common_fields=dict(note="未提供")), 422)
+    resolved = preview(mirror_command(common_fields=dict(note="")))
+    assert resolved["can_commit"] and resolved["items"][0]["display"]["note"] == ""
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    save(resolved, "mirror", 403)
+    sql("UPDATE workspace_memberships SET role='admin'")
+    save(resolved, "mirror")
+    assert sql("SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id IN(1301,1302,1303,1305)") == "1"
+    assert sql("SELECT note FROM cash_entries WHERE id=(SELECT entry_id FROM cash_entry_members WHERE transaction_id=1301)") == ""
+    assert int(sql("SELECT ledger_seq FROM workspaces")) == seq+3
+    print("主动新增关联通过", "PostgreSQL" if pg else "SQLite")
+    seed(1401, "-130", "transfer_out", "ordinary_transfer")
+    seed(1402, "20", "fx_in", "currency_exchange", "USD")
+    seed(1403, "130", "transfer_in", "ordinary_transfer")
+    seed(1404, "-10")
+    seed(1405, "6", "refund")
+    sql(f"""INSERT INTO cash_entries(id,workspace_id,root_transaction_id,revision,note,counterparty,
+            counterparty_account,counterparty_account_attrs,manual_fields,identity_transaction_id)
+        SELECT 'e-'||id,workspace_id,id,1,note,counterparty,CASE WHEN id=1401 THEN '1234' ELSE '5678' END,
+            '["tail"]','["counterparty_account","counterparty_account_attrs"]',id
+            FROM cash_transactions WHERE id BETWEEN 1401 AND 1405;
+        INSERT INTO cash_entry_members(workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
+        SELECT workspace_id,id,'e-'||id,'{{}}','[]' FROM cash_transactions WHERE id BETWEEN 1401 AND 1405;
+        INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,secondary_transaction_id,
+            primary_component_id,secondary_component_id,anchor_transaction_id,anchor_component_id,decision_group_id)
+        VALUES ('{workspace}','transfer_pair',1401,1402,6401,6402,1401,6401,'joint');""")
+    transfer = proposal(1401,1402,"transfer_pair")
+    assert "1402" not in ids(search(1401,kind="transfer_pair"))
+    preview(transfer,422)
+    sql(f"""UPDATE transaction_relations SET decision_group_id=NULL WHERE primary_transaction_id=1401;
+         INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,secondary_transaction_id,
+           primary_component_id,secondary_component_id,anchor_transaction_id,anchor_component_id)
+         VALUES ('{workspace}','transfer_pair',1403,1402,6403,6402,1403,6403);""")
+    assert "1402" in ids(search(1401,kind="transfer_pair"))
+    assert not preview(transfer)["can_commit"]
+    transfer["relation_additions"][0]["common_fields"] = dict(counterparty_account="")
+    cleared = preview(transfer)
+    assert cleared["can_commit"] and cleared["items"][0]["display"]["counterparty_account_attrs"] == []
+    transfer["relation_additions"][0]["common_fields"]["counterparty_account_attrs"] = ["tail"]
+    preview(transfer, 422)
+    transfer["relation_additions"][0]["common_fields"]["counterparty_account_attrs"] = []
+    final_plan = preview(transfer)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        receipts = list(pool.map(lambda _:save(final_plan,"transfer"),range(2)))
+    assert receipts[0]==receipts[1] and receipts[0]["needs_attention_count"]==0 and receipts[0]["pending_item_count"]==1
+    assert sql("SELECT count(*) FROM transaction_relations WHERE primary_transaction_id=1401 AND active AND state='confirmed'")=="1"
+    assert json.loads(sql("SELECT counterparty_account_attrs FROM cash_entries WHERE id=(SELECT entry_id FROM cash_entry_members WHERE transaction_id=1401)"))==[]
+    print("跨币种转账、单条替代、共同账号清空和并发重放通过")
+
+    sql("""UPDATE cash_entries SET counterparty_account='',counterparty_account_attrs='[]',manual_fields='[]' WHERE id='e-1404';
+        UPDATE cash_entries SET manual_fields='["counterparty_account"]' WHERE id='e-1405';""")
+    save(preview(proposal(1404,1405)), "unique-party")
+    assert sql("SELECT counterparty_account FROM cash_entries WHERE root_transaction_id=1404") == "5678"
+    assert json.loads(sql("SELECT counterparty_account_attrs FROM cash_entries WHERE root_transaction_id=1404")) == ["tail"]
+    assert json.loads(sql("SELECT manual_fields FROM cash_entries WHERE root_transaction_id=1404")) == ["counterparty_account"]

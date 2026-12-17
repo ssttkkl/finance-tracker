@@ -55,6 +55,8 @@ pub(super) struct Snapshot {
     pub catalog: Vec<String>,
     pub components: Map<i64, Component>,
     pub edges: Map<i128, Edge>,
+    pub pending: Map<i64,(i64,Option<i64>)>,
+    pub grouped: Set<(Kind,i64,i64)>,
     pub funding: Map<i64, Funding>,
 }
 
@@ -336,6 +338,7 @@ impl Snapshot {
     ) -> FtResult<()> {
         type Id = Option<i64>;
         type Relation = (
+            bool,
             i64,
             String,
             String,
@@ -347,13 +350,17 @@ impl Snapshot {
             Option<String>,
             String,
         );
-        for (id,kind,state,primary,secondary,from,to,a,b,value) in rows!(tx,w,Relation,
-            "SELECT CAST(id AS BIGINT),kind,state,CAST(primary_transaction_id AS BIGINT),CAST(secondary_transaction_id AS BIGINT),
+        for (grouped,id,kind,state,primary,secondary,from,to,a,b,value) in rows!(tx,w,Relation,
+            "SELECT (decision_group_id IS NOT NULL),CAST(id AS BIGINT),kind,state,CAST(primary_transaction_id AS BIGINT),CAST(secondary_transaction_id AS BIGINT),
              CAST(primary_component_id AS BIGINT),CAST(secondary_component_id AS BIGINT),primary_role,secondary_role,CAST(applied_amount AS TEXT)
              FROM transaction_relations WHERE workspace_id=$1 AND active AND state IN ('confirmed','draft')
              AND (CAST($2 AS TEXT) IS NULL OR primary_transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2)
               OR secondary_transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2))",entry){
             if state=="draft"{
+                self.pending.insert(id,(primary,secondary));
+                if let (true,Some(x),Some(y))=(grouped,from,to) {
+                    self.grouped.insert((kind.parse()?, x.min(y), x.max(y)));
+                }
                 self.mark(primary,"relation_pending".into());
                 if let Some(other)=secondary{self.mark(other,"relation_pending".into());}
                 continue;
@@ -378,6 +385,10 @@ impl Snapshot {
         }
         Ok(())
     }
+    pub(super) fn requires_group(&self,kind:Kind,from:i64,to:i64)->bool {
+        self.grouped.contains(&(kind,from.min(to),from.max(to)))
+    }
+
     fn mark(&mut self, id: i64, code: String) {
         if let Some(row) = self.records.get_mut(&id) {
             row.fact.attention = true;
