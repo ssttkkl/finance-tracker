@@ -37,6 +37,18 @@ struct Change {
     #[serde(default, rename = "relation_additions")]
     _additions: [(); 0],
 }
+impl Change {
+    fn finalize(&self) -> bool {
+        self.intent == "finalize_draft"
+    }
+    fn outcome(&self) -> &'static str {
+        if self.finalize() {
+            "finalized_draft"
+        } else {
+            "saved_draft"
+        }
+    }
+}
 struct Plan {
     id: String,
     context: String,
@@ -84,7 +96,9 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
         return Err(invalid());
     }
     let command: Change = serde_json::from_value(body).map_err(|_| invalid())?;
-    if command.intent != "save_draft" || command.expected_revision < 1 {
+    if !matches!(command.intent.as_str(), "save_draft" | "finalize_draft")
+        || command.expected_revision < 1
+    {
         return Err(invalid());
     }
     let mut tx = access.begin_write(state).await?;
@@ -117,9 +131,10 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
     };
     let updated = facts::prepare(&mut tx, access, &command).await?;
     let id = format!("mp_{context}.{}", opaque(16));
-    let item = updated.item(&command.transaction_id);
+    let item = updated.item(&command);
+    let confirmed = i64::from(command.finalize());
     let view = json!({"plan_id":id,"edit_context_id":context,"plan_revision":revision,"expires_at":expires.wire_text(),
-        "summary":{"save_draft":1},"item_counts":{"confirmed":0,"pending":1},"can_commit":true,
+        "summary":{(command.intent.clone()):1},"item_counts":{"confirmed":confirmed,"pending":1-confirmed},"can_commit":true,
         "items":[item],"pages":{"items":null},"invalidated_choices":[],"additional_effects":[]});
     let plan = Arc::new(Plan {
         id,
@@ -188,7 +203,9 @@ async fn verify(
     access: &WorkspaceAccess,
     plan: &Plan,
 ) -> FtResult<facts::Prepared> {
-    let prepared = facts::prepare(tx, access, &plan.command).await?;
+    let prepared = facts::prepare(tx, access, &plan.command)
+        .await
+        .map_err(|e| if e.status == 422 { changed() } else { e })?;
     if prepared.signature != plan.signature {
         return Err(changed());
     }

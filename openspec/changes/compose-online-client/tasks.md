@@ -13,6 +13,8 @@
 
 ## 3. 任务拆分
 
+- [x] 独立草稿转正式。验证未分摊、方向相抵、未解决来源、账户变更、有效分摊、空补丁、提交重放、收据、原身份和汇总。
+
 - [x] 直接保存草稿。恢复带版本的 PATCH，验证正式流水拒绝、同键冲突、写入失败回滚、提交后读取现状与收据。按用户决定删除临时收支命令数组，验证无法再绕过草稿限制，保留单笔记账。
 
 - [x] 草稿保存。用真实组合支付草稿验证 Compose 的 save_draft 预览、重预览、提交、原键查询和结果不明恢复。检查两库实存的流水、分摊、事项、账本与收据。直接 PATCH 和转正式另验，不以计划状态作为保存证据。
@@ -116,6 +118,8 @@
 
 ## 5. 审查
 
+- [x] 独立草稿转正式。5a 增补换账户、同时分摊并转正式成功回归。5b codebase-degradation-review、contract-design-review 发现空字段对象和 JSON null 误判为未决来源，修复后保留对候选和实际来源内容的阻断。两项复审通过，无 UI 实现改动。
+
 - [x] 直接保存与单笔记账。5a 范围、权限、原键重放与最终差异复审通过，已增加收据 ID 校验和详情已删或不可读回归。5b codebase-degradation-review、contract-design-review 发现按位置传数组会绕过对象契约。已在直接保存、分摊项和单笔记账拒绝，独立复审无剩余阻断。无 UI 改动。
 
 - [x] 独立草稿保存。5a 复核产品范围、写锁、权限、幂等、DX 和差异。5b 执行 codebase-degradation-review、contract-design-review，无 UI 改动。两者发现公开 ID 不符合恢复指针格式、三种修订可能溢出、预览失败和计划失效后预留未释放。已修复并独立复审，无剩余阻断。直接 PATCH、转正式及跨成员编辑另验。
@@ -170,6 +174,8 @@
 - [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
 
 ## 6. 测试与 QA
+
+- [x] 2026-12-17 15:37 CST，HEAD 与基线 c2d4c95ab。暂存区隔离 cargo build --locked、cargo test --workspace --locked、gen-routes.py --check、gen-entrypoints.py --check、SQLite scripts/verify/run-all.sh、PG18 专库 corpus 131、fault 118、cli-e2e 87、legacy 115、会话过期与 CORS、双库 cash-page.py 通过。由 400 到转正式成功，覆盖账户失效、相抵分摊、来源、写入失败回滚、原键重试、身份保留和汇总只增加一次。工作树 ActualDraftTest 经 :shared:testAndroidHostTest --rerun 实连双库通过。Chromium 1440×1050 在 http://127.0.0.1:29743 工作树在线导入两笔，选账户、预览、提交、查看待处理，实际拆分 40 和 60、保存草稿再确认保存，待确认标记消失，未触发旧写集。截图 saved-draft.png、finalized.png 在临时 final-results。保存后转正式前仍显示缺少金额，另修。两份变更 openspec validate --strict、git diff --check 通过。
 
 - [x] 2026-12-17 15:21 CST，HEAD 与基线 d5db4933d。隔离暂存区 cargo build --locked、cargo test --workspace --locked、gen-routes.py --check、gen-entrypoints.py --check、SQLite scripts/verify/run-all.sh、PG18 专库 corpus 131、fault 118、cli-e2e 87、legacy 115、双库会话过期、CORS、cash-page.py 通过。两库先复现正式流水转草稿和数组写入均返回 200，再验证拒绝、角色、修订、原键并发、注入结果写入失败、重读已删除或暂不可读。工作树 ActualDraftTest 临时 :shared:testAndroidHostTest --rerun 实连两库通过。两份变更 openspec validate --strict、git diff --check 通过。三端继续共用原请求，未改界面或 CLI。
 
@@ -244,6 +250,8 @@
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] 独立草稿转正式沿用主规格，未新增通用规则。README、功能地图已更新，不改 CLI、部署配置或词表。观察账户变化和未解决来源导致的拒绝。回退服务时保留正式流水及其收据。
 
 - [x] 用户选择只保留单笔记账和有版本的直接保存。临时数组已删除，属该接口决策，无需新增通用规则。已更新 README、功能地图和入口清单，词表与部署配置不变。观察拒绝的旧请求和重试，回退时禁止恢复绕过修订的数组入口。
 

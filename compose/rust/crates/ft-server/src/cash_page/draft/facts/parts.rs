@@ -17,6 +17,12 @@ fn invalid_part() -> FtError {
     FtError::new(422, "invalid_components")
 }
 
+pub(super) struct Posting<'a> {
+    pub occurred: LedgerTime,
+    pub kind: &'a str,
+    pub subtype: &'a str,
+}
+
 pub(super) async fn prepare(
     tx: &mut WorkspaceTx,
     w: &str,
@@ -26,12 +32,16 @@ pub(super) async fn prepare(
     amount: Option<&str>,
     currency: Option<&str>,
     patch: Option<&Value>,
+    posting: Option<Posting<'_>>,
 ) -> FtResult<(Vec<Part>, Vec<String>, Value)> {
     let saved=rows!(tx,w,(i64,i64,Option<i64>,Text,Text),
         "SELECT CAST(id AS BIGINT),CAST(ordinal AS BIGINT),CAST(account_id AS BIGINT),amount,currency FROM cash_transaction_components
          WHERE workspace_id=$1 AND cash_transaction_id=$2 ORDER BY ordinal,id",tid);
     let mut parts = Vec::<Part>::new();
     let mut accounts = vec![];
+    if (posting.is_some()||patch.is_some()) && !rows!(tx,w,(i64,),"SELECT CAST(f.id AS BIGINT) FROM cash_investment_funding_relations f
+            JOIN cash_transaction_components c ON c.workspace_id=f.workspace_id AND c.id=f.cash_transaction_component_id
+            WHERE f.workspace_id=$1 AND c.cash_transaction_id=$2 LIMIT 1",tid).is_empty(){return Err(changed())}
     if let Some(value) = patch {
         if granularity != "aggregate"
             || saved.is_empty()
@@ -41,9 +51,6 @@ pub(super) async fn prepare(
         {
             return Err(invalid_part());
         }
-        if !rows!(tx,w,(i64,),"SELECT CAST(f.id AS BIGINT) FROM cash_investment_funding_relations f
-            JOIN cash_transaction_components c ON c.workspace_id=f.workspace_id AND c.id=f.cash_transaction_component_id
-            WHERE f.workspace_id=$1 AND c.cash_transaction_id=$2 LIMIT 1",tid).is_empty(){return Err(changed())}
         parts = serde_json::from_value(value.clone()).map_err(|_| invalid_part())?;
         let parent = amount
             .map(Amount::from_fact)
@@ -93,6 +100,17 @@ pub(super) async fn prepare(
         if parent.is_some_and(|p| total.magnitude() > p.magnitude() || (complete && total != p)) {
             return Err(invalid_part());
         }
+    } else if posting.is_some() {
+        for (component, ordinal, account_id, value, code) in &saved {
+            accounts.push((account_id.ok_or_else(invalid_part)?, code.as_deref()));
+            parts.push(Part {
+                component_id: component.to_string(),
+                ordinal: *ordinal,
+                account_id: account_id.map(|n| n.to_string()),
+                amount: value.clone(),
+                currency: code.clone(),
+            });
+        }
     } else if let Some(id) = account {
         accounts.push((id, None))
     } else {
@@ -112,7 +130,7 @@ pub(super) async fn prepare(
         }
         let (name,active,kind,allowed,revision)=rows!(tx,w,(String,bool,String,Text,i64),
             "SELECT name,active,type,CAST(currencies AS TEXT),revision FROM accounts WHERE workspace_id=$1 AND id=$2",id).pop().ok_or_else(invalid_part)?;
-        if patch.is_some() {
+        if patch.is_some() || posting.is_some() {
             let allowed = decoded::<Option<Vec<String>>>(allowed.as_deref().unwrap_or("null"))?
                 .unwrap_or_default();
             if !active
@@ -125,6 +143,53 @@ pub(super) async fn prepare(
         if seen.insert(id) {
             names.push(name);
             revisions.push((id, revision));
+        }
+    }
+    if let Some(post) = posting {
+        use ft_core::cash::{graph, projection::Fact};
+        let code = currency.ok_or_else(invalid_part)?;
+        if !matches!(granularity, "atomic" | "aggregate")
+            || !code.bytes().all(|c| c.is_ascii_uppercase())
+        {
+            return Err(invalid_part());
+        }
+        let amount =
+            Amount::from_fact(amount.ok_or_else(invalid_part)?).map_err(|_| invalid_part())?;
+        let fact = Fact {
+            id: tid,
+            account,
+            occurred: Some(post.occurred),
+            created: None,
+            amount: Some(amount),
+            currency: Some(code.into()),
+            source: String::new(),
+            source_key: vec![],
+            funding: None,
+            aggregate: granularity == "aggregate",
+            draft: false,
+            attention: false,
+            record_type: post.kind.into(),
+            subtype: post.subtype.into(),
+        };
+        let mut children = Vec::with_capacity(parts.len());
+        for p in &parts {
+            if p.currency.as_deref() != Some(code) {
+                return Err(invalid_part());
+            }
+            children.push(graph::Part {
+                id: id(&p.component_id)?,
+                parent: tid,
+                account: id(p.account_id.as_deref().ok_or_else(invalid_part)?)?,
+                currency: code.into(),
+                amount: Amount::from_fact(p.amount.as_deref().ok_or_else(invalid_part)?)
+                    .map_err(|_| invalid_part())?,
+                record_type: post.kind.into(),
+                subtype: post.subtype.into(),
+            });
+        }
+        graph::derive(&[fact], &children, &[], &[]).map_err(|_| invalid_part())?;
+        if patch.is_none() {
+            parts.clear();
         }
     }
     Ok((parts, names, json!([saved, revisions])))

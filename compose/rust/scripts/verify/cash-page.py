@@ -1535,6 +1535,92 @@ with tempfile.TemporaryDirectory() as temp:
         assert direct(body) == dict(latest,receipt=receipt)
         print("直接保存草稿、原键重试与当前详情通过")
     verify_direct_draft()
+    def verify_finalization():
+        target = after["transaction_id"]
+        saved_draft = record(target)
+        revision = saved_draft["row_revision"]
+        before_seq = int(sql("SELECT ledger_seq FROM workspaces"))
+        final = dict(change,intent="finalize_draft",expected_revision=revision,patch={})
+        def invalid_parts(part1,part2):
+            return dict(final,patch=dict(components=[dict(parts[0],amount=part1),dict(parts[1],amount=part2)]))
+        for invalid in (invalid_parts("-130","30"),invalid_parts("-40",None),invalid_parts("-40","-59.999999999999999999")):
+            mutation("plans",invalid,status=422)
+        sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,origin,created_at,updated_at)
+               VALUES('{workspace}',{target},'blocked-source','source_update_pending','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        try:
+            mutation("plans",final,status=422)
+        finally:
+            sql(f"DELETE FROM cash_transaction_issues WHERE transaction_id={target} AND issue_key='blocked-source'")
+        sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,origin,created_at,updated_at)
+               VALUES('{workspace}',{target},'source-fields','allocation_missing','{{"note":"账单备注"}}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        try:
+            mutation("plans",final,status=422)
+        finally:
+            sql(f"DELETE FROM cash_transaction_issues WHERE transaction_id={target} AND issue_key='source-fields'")
+        sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,pending_source_payload,origin,created_at,updated_at)
+               VALUES('{workspace}',{target},'empty-fields','allocation_missing','{{ }}','null','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        saved_draft = record(target)
+        proposal = mutation("plans",invalid_parts("-50","-50"))
+        preview, = proposal["items"]
+        assert preview["anticipated_state"] == "posted" and preview["statistics_eligible"] and preview["attention_reasons"] == []
+        assert proposal["summary"] == {"finalize_draft":1} and proposal["item_counts"] == {"confirmed":1,"pending":0}
+        assert not proposal["additional_effects"] and proposal["can_commit"]
+        sql(f"UPDATE accounts SET active=false WHERE id={parts[1]['account_id']}")
+        try:
+            save(proposal,"unavailable-account",409)
+            assert mutation("resolve",dict(plan_id=proposal["plan_id"],idempotency_key="unavailable-account"))["status"] == "not_committed"
+        finally:
+            sql(f"UPDATE accounts SET active=true WHERE id={parts[1]['account_id']}")
+        save(proposal,"unavailable-account",409)
+        plan = mutation("plans",final)
+        def expense():
+            report = page(start_index=0,filters={"counterparty":"商店"})
+            return sum(Decimal(curr["expense"]) for month in report["monthly_summaries"] for curr in month["currencies"])
+        old_expense = expense()
+        assert record(target) == saved_draft and int(sql("SELECT ledger_seq FROM workspaces")) == before_seq
+        sql("""CREATE FUNCTION abort_final() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'final results failed'; END; $$;
+               CREATE TRIGGER abort_final BEFORE INSERT ON cash_mutation_results
+               FOR EACH ROW EXECUTE FUNCTION abort_final();""" if pg else
+            """CREATE TRIGGER abort_final BEFORE INSERT ON cash_mutation_results
+               BEGIN SELECT RAISE(ABORT,'final results failed'); END;""")
+        try:
+            save(plan,"finalize",503)
+        finally:
+            sql("DROP TRIGGER abort_final ON cash_mutation_results; DROP FUNCTION abort_final();" if pg
+                else "DROP TRIGGER abort_final;")
+        assert record(target) == saved_draft and int(sql("SELECT ledger_seq FROM workspaces")) == before_seq
+        posted = save(plan,"finalize")
+        assert posted == save(plan,"finalize") == mutation("receipts/by-key/finalize")
+        assert posted["pending_item_count"] == posted["needs_attention_count"] == 0
+        assert posted["summary"] == {"finalized_draft":1} and posted["retained_transaction_id"] == target
+        assert int(posted["ledger_seq"]) == before_seq+1 == int(sql("SELECT ledger_seq FROM workspaces"))
+        current = record(target)
+        assert current["state"] == "posted" and current["confirmation_status"] == "confirmed" and not current["issues"]
+        assert current["row_revision"] == revision+1 and current["fields"]["components"] == parts
+        assert current["fields"]["source_payload"] == saved_draft["fields"]["source_payload"]
+        assert expense() == old_expense-100
+        mutation("plans",dict(final,expected_revision=revision+1),status=409)
+        assert sql("SELECT outcome FROM cash_mutation_results WHERE receipt_id='"+posted["receipt_id"]+"'") == "finalized_draft"
+        another = Path(temp)/"another.csv"
+        another.write_text("""支付宝账号：test@example.invalid
+交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
+2025-01-03 12:00:00,购物,新分摊商店,组合,支出,100,余额&花呗,交易成功,final-split-02,,
+""",encoding="utf-8")
+        cli("import","run",str(another),"--map","s1="+parts[0]["account_id"],"--map","s2="+parts[1]["account_id"])
+        next_target = sql("SELECT id FROM cash_transactions WHERE counterparty='新分摊商店'")
+        second = record(next_target)
+        assert second["state"] == "draft"
+        split = [dict(part,amount=value,account_id=parts[1-index]["account_id"])
+                 for index,(part,value) in enumerate(zip(second["fields"]["components"],["-33.1","-66.9"]))]
+        together = mutation("plans",dict(final,transaction_id=next_target,expected_revision=second["row_revision"],patch=dict(components=split)))
+        assert together["items"][0]["display"]["accounts"] == ["花呗","零钱"]
+        assert save(together,"post-split")["summary"] == {"finalized_draft":1}
+        updated = record(next_target)
+        assert updated["state"] == "posted" and updated["fields"]["components"] == split and not updated["issues"]
+        assert expense() == old_expense-200
+        print("分摊草稿转正式、事项和汇总通过")
+    verify_finalization()
     sql(f"""UPDATE accounts SET active=true, currencies='["CNY"]' WHERE id={account}""")
     assert len({lost_add_response(account,False),lost_add_response(account,True),lost_add_response(account,False,blank=True)}) == 3
     cli("workspace", "create", "--name", "independent")

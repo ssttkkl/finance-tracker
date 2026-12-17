@@ -78,13 +78,20 @@ pub(super) struct Prepared {
     pub standalone_flags: String,
     pub overrides: String,
     pub parts: Vec<Part>,
+    pub resolved: Vec<(i64, i64)>,
     display: Value,
     reasons: Vec<Value>,
 }
 impl Prepared {
-    pub fn item(&self, id: &str) -> Value {
-        json!({"preview_item_id":id,"confirmation_status":"pending","anticipated_state":"draft",
-            "display":self.display,"statistics_eligible":false,"member_refs":[{"transaction_id":id}],
+    pub fn item(&self, command: &Change) -> Value {
+        let id = &command.transaction_id;
+        let (confirmation, state) = if command.finalize() {
+            ("confirmed", "posted")
+        } else {
+            ("pending", "draft")
+        };
+        json!({"preview_item_id":id,"confirmation_status":confirmation,"anticipated_state":state,
+            "display":self.display,"statistics_eligible":command.finalize(),"member_refs":[{"transaction_id":id}],
             "attention_reasons":self.reasons,"detail_available":false})
     }
 }
@@ -97,7 +104,7 @@ pub(super) async fn prepare(
     let w = &access.workspace;
     let tid = id(&change.transaction_id)?;
     let patch = &change.patch;
-    if patch.is_empty() {
+    if patch.is_empty() && !change.finalize() {
         return Err(invalid());
     }
     let row=rows!(tx,w,(String,i64,Text,Text,Text,Text,Text,Option<i64>,String,String,String,String,String,Text,Text),
@@ -193,9 +200,55 @@ pub(super) async fn prepare(
     }
     let issues=rows!(tx,w,(i64,i64,String,Text),"SELECT CAST(id AS BIGINT),revision,code,field_path FROM cash_transaction_issues WHERE workspace_id=$1 AND transaction_id=$2 ORDER BY id",tid);
     let relations=rows!(tx,w,(i64,i64),"SELECT CAST(id AS BIGINT),row_revision FROM transaction_relations WHERE workspace_id=$1 AND (primary_transaction_id=$2 OR secondary_transaction_id=$2 OR anchor_transaction_id=$2) ORDER BY id",tid);
-    if !relations.is_empty() && patch.contains_key("components") {
+    if !relations.is_empty() && (change.finalize() || patch.contains_key("components")) {
         return Err(changed());
     }
+    let mut resolved = vec![];
+    let posting = if change.finalize() {
+        let pending=rows!(tx,w,(Text,Text,bool),"SELECT CAST(i.pending_fields AS TEXT),CAST(i.pending_source_payload AS TEXT),
+            EXISTS(SELECT 1 FROM cash_issue_candidates c WHERE c.workspace_id=i.workspace_id AND c.issue_id=i.id)
+            FROM cash_transaction_issues i WHERE i.workspace_id=$1 AND i.transaction_id=$2",tid);
+        for (fields, source, candidates) in pending {
+            let empty = match fields.as_deref().map(str::trim) {
+                None | Some("null" | "[]") => true,
+                Some(text) => serde_json::from_str::<Object>(text).is_ok_and(|m| m.is_empty()),
+            };
+            if !empty || candidates || source.is_some_and(|s| s.trim() != "null") {
+                return Err(FtError::new(422, "posting_incomplete"));
+            }
+        }
+        if issues.iter().any(|(_, _, code, _)| {
+            !matches!(
+                code.as_str(),
+                "allocation_amount_missing"
+                    | "allocation_amount_mismatch"
+                    | "allocation_missing"
+                    | "posting_incomplete"
+                    | "incomplete_record"
+                    | "component_total_mismatch"
+                    | "component_account_mismatch"
+                    | "component_currency_mismatch"
+                    | "component_direction_mismatch"
+                    | "account_currency_missing"
+                    | "account_missing"
+                    | "account_unavailable"
+                    | "account_changed"
+            )
+        }) {
+            return Err(FtError::new(422, "posting_incomplete"));
+        }
+        resolved.extend(issues.iter().map(|(id, revision, ..)| (*id, *revision)));
+        Some(parts::Posting {
+            occurred: occurred
+                .as_deref()
+                .and_then(|s| LedgerTime::parse_stored_text(s).ok())
+                .ok_or_else(invalid_field)?,
+            kind: kind.as_deref().ok_or_else(invalid_field)?,
+            subtype: subtype.as_deref().ok_or_else(invalid_field)?,
+        })
+    } else {
+        None
+    };
     let (parts, names, source) = parts::prepare(
         tx,
         w,
@@ -205,6 +258,7 @@ pub(super) async fn prepare(
         amount.as_deref(),
         currency.as_deref(),
         patch.get("components"),
+        posting,
     )
     .await?;
     let occurred = occurred
@@ -216,11 +270,12 @@ pub(super) async fn prepare(
     let signature = canonical_digest(&json!([
         original, before, issues, relations, source, display, patch
     ]));
-    let reasons=issues.iter().map(|(_,_,code,field)|{
+    let reasons=issues.iter().filter(|_|!change.finalize()).map(|(_,_,code,field)|{
         let (message,next)=ft_contracts::cash_ledger::cash_issue_reason(code);
         json!({"code":code,"message":message,"field_path":field,"blocking_scope":"row","next_action":next})
     }).collect();
     Ok(Prepared {
+        resolved,
         signature,
         transaction,
         entry,
