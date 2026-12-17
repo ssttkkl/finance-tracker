@@ -22,6 +22,8 @@ import com.finance.tracker.data.KtorCashCreationRepository
 import com.finance.tracker.data.DemoCashCreationRepository
 import com.finance.tracker.data.KtorFinanceRepository
 import com.finance.tracker.data.KtorSessionRepository
+import com.finance.tracker.data.KtorSystemConfigRepository
+import com.finance.tracker.data.DemoSystemConfigRepository
 import com.finance.tracker.data.LedgerSessionRestoration
 import com.finance.tracker.data.LocalFirstFinanceRepository
 import com.finance.tracker.data.LocalCashMaintenanceRepository
@@ -33,6 +35,7 @@ import com.finance.tracker.data.registerWithCredentials
 import com.finance.tracker.domain.FinanceRepository
 import com.finance.tracker.domain.FileSource
 import com.finance.tracker.domain.SessionRepository
+import com.finance.tracker.domain.SystemConfigRepository
 
 data class FinanceTrackerGraph(
     val apiClient: FinanceApiClient?,
@@ -41,6 +44,7 @@ data class FinanceTrackerGraph(
     val cashMaintenanceRepository: CashMaintenanceRepository,
     val cashCreationRepository: CashCreationRepository,
     val cashImportRepository: CashImportLifecycleRepository,
+    val systemConfigRepository: SystemConfigRepository,
     val diagnosticLogger: DiagnosticLogger,
     val demoStatement: FileSource? = null,
 ) {
@@ -69,6 +73,7 @@ fun createFinanceTrackerGraph(apiOrigin: String, tokenStore: TokenStore): Financ
         bindSession = remoteSessionRepository::boundTo,
     )
     val cashOperations = sessionRepository.businessOperations(apiClient)
+    val systemConfigRepository = KtorSystemConfigRepository(apiClient)
     return FinanceTrackerGraph(
         apiClient = apiClient,
         sessionRepository = sessionRepository,
@@ -81,6 +86,7 @@ fun createFinanceTrackerGraph(apiOrigin: String, tokenStore: TokenStore): Financ
         cashCreationRepository = KtorCashCreationRepository(apiClient, cashOperations, sessionRepository::captureCashCreationJournal),
         cashImportRepository = LocalCashImportLifecycleRepository(sessionRepository::captureImports,
             captureSessionImports = sessionRepository::captureImportsFor),
+        systemConfigRepository = systemConfigRepository,
         diagnosticLogger = diagnosticLogger,
     ).withAssistant { sessionRepository.openAssistantWorkspace(apiClient, it) }
 }
@@ -94,6 +100,7 @@ fun createDemoFinanceTrackerGraph(): FinanceTrackerGraph {
     cashMaintenanceRepository = DemoCashMaintenanceRepository(finance),
     cashCreationRepository = DemoCashCreationRepository(finance),
     cashImportRepository = DemoCashImportLifecycleRepository(finance),
+    systemConfigRepository = DemoSystemConfigRepository(),
     diagnosticLogger = NoOpDiagnosticLogger,
     demoStatement = DemoStatementFileSource(auditScenarios = true),
 )

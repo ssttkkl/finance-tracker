@@ -41,14 +41,4 @@ class ManagementNavigationTest {
         assertEquals(ManagementSection.CATEGORIES, initialManagementSection(AppPage.CASH_CATEGORIES))
         assertEquals(ManagementSection.WORKSPACE, initialManagementSection(AppPage.WORKSPACE_MANAGEMENT))
     }
-
-    @Test
-    fun currentSectionFollowsMeasuredOffsetsIncludingGapsAndLargeCategories() {
-        val offsets = mapOf(ManagementSection.WORKSPACE to 0, ManagementSection.MEMBERS to 240,
-            ManagementSection.CATEGORIES to 600, ManagementSection.DANGER to 3600)
-        assertEquals(ManagementSection.WORKSPACE, currentManagementSection(offsets, 0))
-        assertEquals(ManagementSection.MEMBERS, currentManagementSection(offsets, 500))
-        assertEquals(ManagementSection.CATEGORIES, currentManagementSection(offsets, 3000))
-        assertEquals(ManagementSection.DANGER, currentManagementSection(offsets, 3600))
-    }
 }

@@ -1,7 +1,7 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { activeSession, buildLedgerSnapshot, installComposeApiFixtures, typeIntoComposeInput, captureBrowserDiagnostics, clickStableComposeTarget, stableComposeBounds } from './compose-fixtures';
+import { activeSession, buildLedgerSnapshot, captureBrowserDiagnostics, clickStableComposeTarget, composeTargetBounds, installComposeApiFixtures, stableComposeBounds, typeIntoComposeInput } from './compose-fixtures';
 
 const root = '/w/workspace-1';
 const id = (page: Page, value: string) => page.locator(`[id="${value}"]`).last();
@@ -21,7 +21,7 @@ async function click(page: Page, target: Locator) {
 }
 
 async function directoryMarker(page: Page, key: string) {
-  const box = (await id(page, `management.directory.item.${key}`).boundingBox())!;
+  const box = (await composeTargetBounds(page, id(page, `management.directory.item.${key}`)));
   return page.screenshot({ clip: markerClip(box) });
 }
 
@@ -82,8 +82,8 @@ test('管理共用目录在三类窗口定位分组，手机使用全屏目录',
       expect(box?.height).toBeCloseTo(900, 0);
       await page.screenshot({ path: path.join(evidence, `compose-directory-${width}.png`) });
       await page.waitForTimeout(350);
-      const categories = (await id(page, 'management.directory.item.categories').boundingBox())!;
-      const workspace = (await id(page, 'management.directory.item.workspace').boundingBox())!;
+      const categories = (await composeTargetBounds(page, id(page, 'management.directory.item.categories')));
+      const workspace = (await composeTargetBounds(page, id(page, 'management.directory.item.workspace')));
       const marker = markerClip;
       const selected = await page.screenshot({ clip: marker(workspace) });
       await click(page, id(page, 'management.directory.item.categories'));
@@ -124,7 +124,7 @@ test('管理共用目录在三类窗口定位分组，手机使用全屏目录',
     const background = await backgroundPixel(page);
     await openEditor(page, 'coffee');
     const editor = id(page, 'cash-category.editor');
-    const box = (await editor.boundingBox())!;
+    const box = (await composeTargetBounds(page, editor));
     if (width === 390) { expect(box.x).toBeCloseTo(0, 0); expect(box.width).toBeCloseTo(width, 0); }
     else { expect(box.width).toBeLessThanOrEqual(560); expect(box.height).toBeLessThan(900); }
     await page.waitForTimeout(350);
@@ -152,7 +152,7 @@ test('旧分类链接打开管理页，分类编辑保留搜索并调用原 API'
   await expect(id(page, 'cash-category.search')).toContainText('餐饮');
   await page.keyboard.press('Tab');
   await page.waitForTimeout(350);
-  const searchBox = (await id(page, 'cash-category.search').boundingBox())!;
+  const searchBox = (await composeTargetBounds(page, id(page, 'cash-category.search')));
   const searchClip = { x: searchBox.x + 16, y: searchBox.y + 18, width: 120, height: 22 };
   const searchBefore = await page.screenshot({ clip: searchClip });
   const background = await backgroundPixel(page);
@@ -277,7 +277,7 @@ test('管理局部操作遵循表单布局，三种窗口保持文字与分组�
     await page.mouse.move(width < 600 ? width / 2 : 300, 500);
     await page.mouse.wheel(0, 650);
     await expect.poll(async () => (await id(page, 'workspace.management.invite').boundingBox())?.width ?? 0).toBeGreaterThan(0);
-    const invite = (await id(page, 'workspace.management.invite').boundingBox())!;
+    const invite = (await composeTargetBounds(page, id(page, 'workspace.management.invite')));
     expect(invite.width).toBeLessThan(300);
   }
 });
@@ -293,7 +293,7 @@ test('管理两级目录保持归属、父级定位与二级缩进', async ({ pa
     await expect(id(page, 'management.group.workspace')).toHaveText('工作区资料');
     if (width === 390) await openDirectory(page);
     await page.waitForTimeout(350);
-    const box = async (key: string) => (await id(page, key).boundingBox())!;
+    const box = async (key: string) => (await composeTargetBounds(page, id(page, key)));
     const workspace = await box('management.directory.group.workspace');
     const basic = await box('management.directory.item.workspace');
     const danger = await box('management.directory.item.danger');
@@ -416,13 +416,13 @@ test('删除分类前临时读取失败在管理任务提示，删除请求尚�
   await section(page, 'categories');
   const more = page.locator('[id^="cash-category.more."]').last();
   await expect(more).toBeVisible();
-  const moreBounds = (await more.boundingBox())!;
+  const moreBounds = (await composeTargetBounds(page, more));
   const footer = () => page.screenshot({ clip: { x: 120, y: 842, width: 400, height: 50 } });
   const beforeNotice = await footer();
   await click(page, more);
   const deleteItem = page.getByRole('button', { name: '删除', exact: true }).last();
   await expect(deleteItem).toBeVisible();
-  const deleteBounds = (await deleteItem.boundingBox())!;
+  const deleteBounds = (await composeTargetBounds(page, deleteItem));
   await click(page, deleteItem);
   await expect.poll(() => impactRequests).toBe(1);
   // A dismissed Web popup can keep its semantics mirror while the page draws the Snackbar.

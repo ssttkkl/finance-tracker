@@ -21,6 +21,3 @@ internal fun managementSections(isAdmin: Boolean): List<ManagementSection> =
 
 internal fun initialManagementSection(page: AppPage): ManagementSection =
     if (page == AppPage.CASH_CATEGORIES) ManagementSection.CATEGORIES else ManagementSection.WORKSPACE
-
-internal fun currentManagementSection(offsets: Map<ManagementSection, Int>, scrollPosition: Int): ManagementSection =
-    offsets.entries.filter { it.value <= scrollPosition }.maxByOrNull { it.value }?.key ?: ManagementSection.WORKSPACE

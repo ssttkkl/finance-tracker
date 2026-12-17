@@ -29,6 +29,7 @@ import com.finance.tracker.backend.persistence.generated.tables.LedgerChangeVers
 import com.finance.tracker.backend.persistence.generated.tables.LedgerSnapshots
 import com.finance.tracker.backend.persistence.generated.tables.StatementAccountMappings
 import com.finance.tracker.backend.persistence.generated.tables.SyncCursors
+import com.finance.tracker.backend.persistence.generated.tables.SystemSettings
 import com.finance.tracker.backend.persistence.generated.tables.TransactionRelations
 import com.finance.tracker.backend.persistence.generated.tables.UserSessions
 import com.finance.tracker.backend.persistence.generated.tables.Users
@@ -101,6 +102,8 @@ internal open class DefaultSchema : SchemaImpl(DSL.name(""), DefaultCatalog.DEFA
 
     internal val SYNC_CURSORS: SyncCursors get() = SyncCursors.SYNC_CURSORS
 
+    internal val SYSTEM_SETTINGS: SystemSettings get() = SystemSettings.SYSTEM_SETTINGS
+
     internal val TRANSACTION_RELATIONS: TransactionRelations get() = TransactionRelations.TRANSACTION_RELATIONS
 
     internal val USER_SESSIONS: UserSessions get() = UserSessions.USER_SESSIONS
@@ -141,6 +144,7 @@ internal open class DefaultSchema : SchemaImpl(DSL.name(""), DefaultCatalog.DEFA
         LedgerSnapshots.LEDGER_SNAPSHOTS,
         StatementAccountMappings.STATEMENT_ACCOUNT_MAPPINGS,
         SyncCursors.SYNC_CURSORS,
+        SystemSettings.SYSTEM_SETTINGS,
         TransactionRelations.TRANSACTION_RELATIONS,
         UserSessions.USER_SESSIONS,
         Users.USERS,

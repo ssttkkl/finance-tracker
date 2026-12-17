@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { captureBrowserDiagnostics, typeIntoComposeInput } from "./compose-fixtures";
+import { captureBrowserDiagnostics, clickComposeTarget, typeIntoComposeInput } from "./compose-fixtures";
 
 // Requires the preview server's cross-origin isolation headers and a reachable Kotlin backend.
 test("断网重启后从加密缓存浏览账本", async ({ page, baseURL }) => {
@@ -11,14 +11,14 @@ test("断网重启后从加密缓存浏览账本", async ({ page, baseURL }) => 
 
   await page.goto(new URL("/", baseURL ?? "http://127.0.0.1:5187").toString());
   await expect(page.locator('[id="auth.email"]')).toHaveCount(1);
-  await page.locator('[id="auth.toggle-mode"]').last().click({ force: true });
+  await clickComposeTarget(page, page.locator('[id="auth.toggle-mode"]').last());
   await typeIntoComposeInput(page, '[id="auth.email"]', email);
   await typeIntoComposeInput(page, '[id="auth.password"]', password);
   await typeIntoComposeInput(page, '[id="auth.confirm-password"]', password);
-  await page.locator('[id="auth.submit"]').last().click({ force: true });
+  await clickComposeTarget(page, page.locator('[id="auth.submit"]').last());
   await expect(page.locator('[id="workspace.screen"]')).toBeVisible({ timeout: 20_000 });
   await typeIntoComposeInput(page, '[id="workspace.create-name"]', "离线冒烟账本", { replace: true });
-  await page.locator('[id="workspace.create"]').last().click({ force: true });
+  await clickComposeTarget(page, page.locator('[id="workspace.create"]').last());
   await expect(page.locator('[id="ledger.screen"]')).toBeVisible({ timeout: 20_000 });
 
   // An online reload restores the session and publishes the encrypted cache.
@@ -69,7 +69,7 @@ test("保存后刷新完整缓存，断网重启仍能看到新增收支", async
   const { ledger_seq: before } = await initialVersion.json();
   const press = async (id: string) => {
     const target = page.locator(`[id="${id}"]:visible`).last();
-    await target.click({ force: true });
+    await clickComposeTarget(page, target);
   };
   await press("ledger.actions-fab");
   await press("ledger.add");

@@ -14,6 +14,7 @@ class StorageContractTest {
         "cash_transaction_issues", "cash_issue_candidates", "cash_mutation_receipts",
         "cash_mutation_results", "cash_relation_candidates",
         "cash_import_confirmations", "cash_entries", "cash_entry_members", "cash_relation_migration_audit",
+        "system_settings",
     )
 
     @Test fun sqliteConnectionsUseWalNormalAndPrivateFileNotices() {
@@ -58,7 +59,7 @@ class StorageContractTest {
                 connection.createStatement().use { statement ->
                     for (table in requiredTables) statement.execute("CREATE TABLE $table (id INTEGER)")
                     statement.execute("CREATE TABLE alembic_version(version_num VARCHAR(32) NOT NULL)")
-                    statement.execute("INSERT INTO alembic_version VALUES('20261127_55')")
+                    statement.execute("INSERT INTO alembic_version VALUES('20261208_57')")
                 }
             }
             Database("jdbc:sqlite:$path").validateSchema()

@@ -77,7 +77,7 @@ class SchemaBootstrapPostgresTest {
                     }
                 }
             }
-            assertEquals(32, tableCount)
+            assertEquals(33, tableCount)
             upgradePreservesOriginalReceipt(database)
             validateRenderUpgrade(database)
             val production = SchemaSql.postgresMigrations
@@ -207,7 +207,7 @@ class SchemaBootstrapPostgresTest {
             workers.shutdownNow()
         }
         database.validateSchema()
-        assertEquals("20261129_56:true", cashImportSchemaState(database))
+        assertEquals("20261208_57:true", cashImportSchemaState(database))
         val epoch = database.read { LedgerChangeJournal(it, workspace).epoch() }
         database.bootstrapSchema(migratePostgres = true)
         database.read { connection ->
@@ -219,7 +219,7 @@ class SchemaBootstrapPostgresTest {
             connection.createStatement().use { it.execute("ALTER TABLE cash_transactions DISABLE TRIGGER ledger_versioned_fact") }
         }
         assertEquals("storage.schema", assertFailsWith<StorageFailure> { database.bootstrapSchema(migratePostgres = true) }.code)
-        assertEquals("20261129_56:true", cashImportSchemaState(database))
+        assertEquals("20261208_57:true", cashImportSchemaState(database))
 
         seedLegacyCashImportReceipt(database, workspace, user, key)
         database.upgradeCashImportConfirmationSchema()
@@ -227,7 +227,7 @@ class SchemaBootstrapPostgresTest {
         database.bootstrapSchema()
         assertEquals("20261127_55:true", cashImportSchemaState(database))
         database.bootstrapSchema(migratePostgres = true)
-        assertEquals("20261129_56:true", cashImportSchemaState(database))
+        assertEquals("20261208_57:true", cashImportSchemaState(database))
 
         seedLegacyCashImportReceipt(database, workspace, user, key)
         database.write { connection ->

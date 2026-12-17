@@ -21,6 +21,8 @@ data class Session(
     val user: User,
     val activeWorkspaceId: String? = null,
     val workspaces: List<Workspace> = emptyList(),
+    /** 实例级系统管理员；与工作区角色正交。 */
+    val systemAdmin: Boolean = false,
 )
 
 data class InvitationWorkspace(val name: String)

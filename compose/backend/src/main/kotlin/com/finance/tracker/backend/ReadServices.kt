@@ -12,7 +12,13 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 
 class AccessFailure(val forbidden: Boolean = false) : RuntimeException("access_denied")
-data class Principal(val userId: String, val email: String, val workspaceId: String?, val role: Role? = null)
+data class Principal(
+    val userId: String,
+    val email: String,
+    val workspaceId: String?,
+    val role: Role? = null,
+    val systemAdmin: Boolean = false,
+)
 
 fun bearerToken(header: String?): String? {
     if (header == null) return null
@@ -21,7 +27,11 @@ fun bearerToken(header: String?): String? {
     return header.substring(separator + 1).trim().takeIf { it.isNotEmpty() && ' ' !in it }
 }
 
-class ReadServices(private val database: Database, private val now: () -> Instant = Instant::now) {
+class ReadServices(
+    private val database: Database,
+    private val now: () -> Instant = Instant::now,
+    private val systemAdmins: Set<String> = deploymentSystemAdmins,
+) {
     internal fun session(connection: Connection, token: String?, lock: Boolean = false): Principal {
         if (token == null) throw AccessFailure()
         val sessions = USER_SESSIONS.`as`("s")
@@ -31,7 +41,11 @@ class ReadServices(private val database: Database, private val now: () -> Instan
             .from(sessions).join(users).on(users.ID.eq(sessions.USER_ID)).where(sessions.TOKEN_DIGEST.eq(tokenDigest(token)))
         val row = (if (lock && !database.sqlite) query.forUpdate().of(sessions) else query).fetchOne() ?: throw AccessFailure()
         requireActiveExpiry(row[expiry]!!)
-        return Principal(row[sessions.USER_ID]!!, row[users.EMAIL]!!, row[sessions.ACTIVE_WORKSPACE_ID])
+        val email = row[users.EMAIL]!!
+        return Principal(
+            row[sessions.USER_ID]!!, email, row[sessions.ACTIVE_WORKSPACE_ID],
+            systemAdmin = normalizeAdminEmail(email) in systemAdmins,
+        )
     }
 
     private fun requireActiveExpiry(value:String) {
@@ -114,7 +128,19 @@ class ReadServices(private val database: Database, private val now: () -> Instan
             .join(spaces).on(spaces.ID.eq(members.WORKSPACE_ID)).where(members.USER_ID.eq(principal.userId)).orderBy(spaces.CREATED_AT)
             .fetch { WorkspaceDto(it[spaces.ID]!!, it[spaces.NAME]!!, role(it[members.ROLE]!!)) }
         val activeWorkspace = principal.workspaceId?.takeIf { id -> workspaces.any { it.id == id } }
-        return SessionDto(UserDto(principal.email), activeWorkspace, workspaces)
+        return SessionDto(UserDto(principal.email), activeWorkspace, workspaces, principal.systemAdmin)
+    }
+
+    /** 运维接口只需要有效会话与系统管理员身份，不要求属于任何工作区。 */
+    fun requireAdminContext(token: String?): Principal {
+        if (token == null) throw AccessFailure()
+        return database.read { connection -> adminContext(connection, token) }
+    }
+
+    internal fun adminContext(connection: Connection, token: String?): Principal {
+        val principal = session(connection, token)
+        if (!principal.systemAdmin) throw AccessFailure(true)
+        return principal
     }
 
     fun requireContext(token: String?, write: Boolean = false): Principal {

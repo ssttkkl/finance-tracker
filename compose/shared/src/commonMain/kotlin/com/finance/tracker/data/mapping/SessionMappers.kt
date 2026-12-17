@@ -13,6 +13,7 @@ fun SessionDto.toDomain(): Session = Session(
     user = user.toDomain(),
     activeWorkspaceId = activeWorkspaceId,
     workspaces = workspaces.map(WorkspaceDto::toDomain),
+    systemAdmin = systemAdmin,
 )
 
 fun AuthResponseDto.toDomainSession(): Session = session().toDomain()

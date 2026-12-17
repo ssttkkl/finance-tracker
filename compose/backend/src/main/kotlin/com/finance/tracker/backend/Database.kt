@@ -3,6 +3,8 @@ package com.finance.tracker.backend
 import com.finance.tracker.backend.SchemaSql.cashImportConfirmationTable
 import com.finance.tracker.backend.SchemaSql.cashImportRevision
 import com.finance.tracker.backend.SchemaSql.ledgerChangeRevision
+import com.finance.tracker.backend.SchemaSql.systemSettingsRevision
+import com.finance.tracker.backend.SchemaSql.systemSettingsTable
 import com.finance.tracker.backend.SchemaSql.ledgerChangeTables
 import com.finance.tracker.backend.persistence.registerAssociationDecimalComparison
 import java.nio.file.Files
@@ -314,11 +316,11 @@ class Database internal constructor(
                 return postgresMigrations.applied(version).any { it.to == ledgerChangeRevision }
             }
             val tables = sqliteTables(connection)
-            if (!tables.containsAll(baseTables + cashImportConfirmationTable) ||
+            if (!tables.containsAll(baseTables + cashImportConfirmationTable + systemSettingsTable) ||
                 tables.any { it in ledgerChangeTables }
             ) throw StorageFailure("storage.schema")
             connection.createStatement().use { statement ->
-                if (schemaVersion(statement) != cashImportRevision) throw StorageFailure("storage.schema")
+                if (schemaVersion(statement) != systemSettingsRevision) throw StorageFailure("storage.schema")
             }
             return false
         } catch (failure: StorageFailure) { throw failure }

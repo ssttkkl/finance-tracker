@@ -4,7 +4,7 @@ Kotlin/Ktor 后端是 Finance Tracker 的唯一生产入口，提供 `/api/v1` �
 
 ## 数据契约
 
-运行时通过 `FT_DATABASE_URL` 或平台注入的 `DATABASE_URL` 选择 PostgreSQL 或 SQLite。空 PostgreSQL 库初始化到 `20261129_56`，空 SQLite 库初始化到 `20261127_55`。PostgreSQL 55 可使用全量账本快照，56 支持增量刷新。Render 上的 PostgreSQL 自动升级见下文。客户端离线账本保存在设备的加密 SQLite 中。
+运行时通过 `FT_DATABASE_URL` 或平台注入的 `DATABASE_URL` 选择 PostgreSQL 或 SQLite。空 PostgreSQL 库初始化到 `20261208_57`，空 SQLite 库初始化到 `20261208_57`。PostgreSQL 55 可使用全量账本快照，56 支持增量刷新，57 增加实例级系统配置表。Render 上的 PostgreSQL 自动升级见下文。客户端离线账本保存在设备的加密 SQLite 中。
 
 金额、数量、汇率和成本沿用精确十进制语义。数据库中的同步记录只保存版本、集合和受影响的稳定键，行内容从目标版本的事实表读取。
 
@@ -63,7 +63,8 @@ Render 平台为实例注入 `RENDER=true`。每次部署、冷启动或重启�
 |---|---|
 | `20261104_54` | 创建导入确认表，随后建立账本变更记录，升到 56 |
 | `20261127_55` | 建立账本变更记录，升到 56 |
-| `20261129_56` | 校验现有结构并启动 |
+| `20261129_56` | 建立账本变更记录，升到 57 |
+| `20261208_57` | 校验现有结构并启动 |
 | 未知版本或残缺结构 | 记录脱敏错误并退出 |
 
 新增 PostgreSQL 版本时，将迁移 SQL 和对象校验追加到 [PostgreSQL 迁移登记](src/main/kotlin/com/finance/tracker/backend/SchemaSql.kt)。登记最后一步就是当前启动目标，Render 和空 PostgreSQL 使用同一顺序。迁移 SQL 专注于本步的结构或数据修改，版本行由执行器统一推进。新增或移除表时同步声明对应表集合，校验清单沿用上一步，直到登记新的完整清单。涉及 jOOQ 模型时，同步更新生成器的测试库版本门禁。

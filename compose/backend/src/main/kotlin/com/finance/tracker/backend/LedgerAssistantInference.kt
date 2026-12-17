@@ -21,7 +21,6 @@ import io.ktor.server.routing.post
 import io.ktor.util.AttributeKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.readByteArray
 import io.ktor.utils.io.readBuffer
 import kotlinx.serialization.SerializationException
@@ -34,20 +33,14 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.io.IOException
 import java.io.InputStream
 import java.io.ByteArrayOutputStream
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 
 internal const val LEDGER_ASSISTANT_INFERENCE_PATH = "/api/v1/ledger-assistant/inference"
-private const val MAX_INFERENCE_BYTES = 512 * 1024
-private val localAssistantRoundTokens = AssistantRoundTokens()
+internal const val MAX_INFERENCE_BYTES = 512 * 1024
+internal val localAssistantRoundTokens = AssistantRoundTokens()
 private val assistantPolicyJson = Json { encodeDefaults = true }
 
 internal class InvalidAssistantInference : IllegalArgumentException()
@@ -58,6 +51,12 @@ internal fun interface LedgerAssistantInference {
     suspend fun complete(messages: JsonElement, localDate: LocalDate?): JsonObject
     val roundTokens: AssistantRoundTokens get() = localAssistantRoundTokens
     val contextPolicy: LedgerAssistantContextPolicy get() = LedgerAssistantContextPolicy()
+
+    /** 连接是否可用；false 时对外维持 `assistant_unavailable`。 */
+    val available: Boolean get() = true
+
+    /** 一次请求只读一次策略；null 表示连接不可用。 */
+    suspend fun policySnapshot(): LedgerAssistantContextPolicy? = if (available) contextPolicy else null
     suspend fun compact(messages: JsonElement): String = throw LedgerAssistantUnavailable()
     suspend fun stream(messages: JsonElement, localDate: LocalDate?, emit: suspend (JsonObject) -> Unit) {
         emit(assistantStreamFrame("complete", complete(messages, localDate)))
@@ -72,10 +71,11 @@ internal fun Route.ledgerAssistantInferenceRoute(
     get(LEDGER_ASSISTANT_INFERENCE_PATH) {
         val principal = call.attributes[principalKey]
         if (call.request.headers.getAll("X-FT-Workspace-ID")?.singleOrNull() != principal.workspaceId) throw AccessFailure(true)
-        if (inference == null) {
+        val policy = inference?.policySnapshot()
+        if (policy == null) {
             call.respondText(assistantError("assistant_unavailable"), ContentType.Application.Json, HttpStatusCode.ServiceUnavailable)
         } else {
-            call.respondText(assistantPolicyJson.encodeToString(inference.contextPolicy.copy(skillCapability = LEDGER_ASSISTANT_SKILLS_V3)), ContentType.Application.Json)
+            call.respondText(assistantPolicyJson.encodeToString(policy.copy(skillCapability = LEDGER_ASSISTANT_SKILLS_V3)), ContentType.Application.Json)
         }
     }
     post(LEDGER_ASSISTANT_INFERENCE_PATH) {
@@ -116,7 +116,7 @@ internal fun Route.ledgerAssistantInferenceRoute(
         }
         round?.second?.let { call.response.headers.append(LEDGER_ASSISTANT_ROUND_HEADER, it) }
         if (call.request.headers["Accept"]?.contains("text/event-stream") == true) {
-            if (inference == null) {
+            if (inference == null || !inference.available) {
                 call.respondText(assistantError("assistant_unavailable"), ContentType.Application.Json, HttpStatusCode.ServiceUnavailable)
                 return@post
             }
@@ -159,122 +159,7 @@ private fun assistantError(code: String): String = buildJsonObject {
     put("error", buildJsonObject { put("code", code) })
 }.toString()
 
-internal fun ledgerAssistantInference(environment: Map<String, String>): LedgerAssistantInference? {
-    val url = environment["FT_ASSISTANT_COMPLETIONS_URL"]
-    val model = environment["FT_ASSISTANT_MODEL"]
-    val key = environment["FT_ASSISTANT_API_KEY"]
-    if (listOf(url, model, key).all { it == null }) return null
-    require(!url.isNullOrBlank() && !model.isNullOrBlank() && !key.isNullOrBlank()) {
-        "incomplete assistant inference configuration"
-    }
-    val endpoint = URI.create(url)
-    require(endpoint.scheme == "https" && endpoint.host != null && endpoint.userInfo == null &&
-        endpoint.fragment == null && endpoint.query == null) { "invalid assistant completions URL" }
-    require(key.all { it.code in 33..126 }) { "invalid assistant API key" }
-    val signingKey = environment["FT_ASSISTANT_ROUND_SIGNING_KEY"]
-    require(signingKey == null || (signingKey.length in 32..256 && signingKey != key)) {
-        "invalid assistant round signing configuration"
-    }
-    val modelPolicy = assistantModelContextPolicy(environment)
-    val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
-    suspend fun completeProvider(body: JsonObject): JsonObject {
-        val request = HttpRequest.newBuilder(endpoint)
-            .timeout(Duration.ofSeconds(45))
-            .header("Content-Type", "application/json")
-            .header("Authorization", "Bearer $key")
-            .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
-            .build()
-        return withTimeoutOrNull(45_000) { runInterruptible(Dispatchers.IO) {
-            try {
-                val response = http.send(request, HttpResponse.BodyHandlers.ofInputStream())
-                response.body().use { stream ->
-                    if (response.statusCode() !in 200..299) rejectAssistantProvider(response.statusCode(), stream)
-                    val bytes = stream.readNBytes(MAX_INFERENCE_BYTES + 1)
-                    if (bytes.size > MAX_INFERENCE_BYTES) throw LedgerAssistantUnavailable()
-                    val responseBody = parseAssistantJson(bytes) as? JsonObject
-                    val choices = responseBody?.get("choices") as? JsonArray
-                    val choice = choices?.singleOrNull() as? JsonObject
-                    choice ?: throw LedgerAssistantUnavailable()
-                }
-            } catch (failure: IOException) {
-                throw LedgerAssistantUnavailable(failure)
-            }
-        } } ?: throw LedgerAssistantUnavailable()
-    }
-
-    val buffered = LedgerAssistantInference { messages, localDate ->
-        val choice = completeProvider(assistantModelRequest(model, messages, localDate, modelPolicy.maxOutput))
-        val message = choice["message"] as? JsonObject ?: throw LedgerAssistantUnavailable()
-        val allowedFields = message.filterKeys { it in setOf("role", "content", "tool_calls") }
-        try {
-            val input = assistantClientRequest(messages)
-            val safeMessage = assistantMessage(JsonObject(allowedFields), input.tools)
-            if (input.hasSkills) (safeMessage["tool_calls"] as? JsonArray)?.forEach { call ->
-                val safeCall = call as JsonObject
-                val id = (safeCall.getValue("id") as JsonPrimitive).content
-                val fn = safeCall.getValue("function") as JsonObject
-                val name = (fn.getValue("name") as JsonPrimitive).content
-                val args = (fn.getValue("arguments") as JsonPrimitive).content
-                if (id.isBlank() || !validAssistantArguments(input.tools, name, args)) throw InvalidAssistantInference()
-            }
-            val content = (safeMessage["content"] as? JsonPrimitive)?.takeIf { it.isString }
-            if (safeMessage["role"] != JsonPrimitive("assistant") ||
-                (content?.content.orEmpty().isBlank() && "tool_calls" !in safeMessage)
-            ) throw InvalidAssistantInference()
-            safeMessage
-        } catch (failure: InvalidAssistantInference) {
-            throw LedgerAssistantUnavailable(failure)
-        }
-    }
-    return object : LedgerAssistantInference by buffered {
-        override val roundTokens = signingKey?.let { AssistantRoundTokens(it.encodeToByteArray()) } ?: localAssistantRoundTokens
-        override val contextPolicy = modelPolicy.context
-
-        override suspend fun compact(messages: JsonElement): String {
-            val choice = completeProvider(assistantCompactionRequest(model, messages, modelPolicy.maxOutput))
-            val message = choice["message"] as? JsonObject ?: throw LedgerAssistantUnavailable()
-            val text = (message["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            if (choice["finish_reason"] != JsonPrimitive("stop") || message["role"] != JsonPrimitive("assistant") ||
-                message["tool_calls"]?.let { it != JsonNull && it != JsonArray(emptyList()) } == true ||
-                text.isNullOrBlank() || text.encodeToByteArray().size > 24 * 1024
-            ) throw LedgerAssistantUnavailable()
-            return text
-        }
-
-        override suspend fun stream(messages: JsonElement, localDate: LocalDate?, emit: suspend (JsonObject) -> Unit) {
-            val request = HttpRequest.newBuilder(endpoint)
-                .timeout(Duration.ofSeconds(60))
-                .header("Content-Type", "application/json")
-                .header("Accept", "text/event-stream")
-                .header("Authorization", "Bearer $key")
-                .POST(HttpRequest.BodyPublishers.ofString(
-                    JsonObject(assistantModelRequest(model, messages, localDate, modelPolicy.maxOutput) +
-                        ("stream" to JsonPrimitive(true))).toString()
-                ))
-                .build()
-            try {
-                withTimeoutOrNull(60_000) {
-                    val response = runInterruptible(Dispatchers.IO) { http.send(request, HttpResponse.BodyHandlers.ofInputStream()) }
-                    response.body().buffered().use { input ->
-                        if (response.statusCode() !in 200..299) runInterruptible(Dispatchers.IO) {
-                            rejectAssistantProvider(response.statusCode(), input)
-                        }
-                        if (!response.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream", true)) {
-                            throw LedgerAssistantUnavailable()
-                        }
-                        val request = assistantClientRequest(messages)
-                        relayAssistantStream(input, capability = request.capability, emit = emit)
-                    }
-                } ?: throw LedgerAssistantUnavailable()
-            } catch (failure: IOException) {
-                throw LedgerAssistantUnavailable(failure)
-            }
-        }
-    }
-
-}
-
-private fun assistantStreamFrame(type: String, value: JsonElement) = buildJsonObject {
+internal fun assistantStreamFrame(type: String, value: JsonElement) = buildJsonObject {
     put("type", type)
     put("value", value)
 }
@@ -365,7 +250,7 @@ internal suspend fun relayAssistantStream(
     emit(assistantStreamFrame("complete", final))
 }
 
-private fun parseAssistantJson(bytes: ByteArray): JsonElement? = try {
+internal fun parseAssistantJson(bytes: ByteArray): JsonElement? = try {
     Json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true))
 } catch (_: SerializationException) {
     null
@@ -373,7 +258,7 @@ private fun parseAssistantJson(bytes: ByteArray): JsonElement? = try {
     null
 }
 
-private data class AssistantClientRequest(
+internal data class AssistantClientRequest(
     val history: JsonArray,
     val capability: String? = null,
     val device: AssistantDeviceContext? = null,
@@ -386,7 +271,7 @@ private data class AssistantClientRequest(
         .lastOrNull { it["role"] == JsonPrimitive("user") }?.get("content")?.let { (it as JsonPrimitive).content }
 }
 
-private fun assistantClientRequest(value: JsonElement): AssistantClientRequest {
+internal fun assistantClientRequest(value: JsonElement): AssistantClientRequest {
     val input = when (value) {
         is JsonArray -> AssistantClientRequest(value)
         is JsonObject -> {
@@ -485,26 +370,7 @@ internal fun assistantCompactionRequest(model: String, messages: JsonElement, ma
     }
 }
 
-private data class AssistantModelContextPolicy(val context: LedgerAssistantContextPolicy, val maxOutput: Int?)
-
-private fun assistantModelContextPolicy(environment: Map<String, String>): AssistantModelContextPolicy {
-    fun setting(name: String, min: Int): Int? = environment[name]?.let {
-        requireNotNull(it.toIntOrNull()?.takeIf { tokens -> tokens >= min }) { "invalid $name" }
-    }
-    val window = setting("FT_ASSISTANT_CONTEXT_WINDOW_TOKENS", 8192)
-    val maxOutput = setting("FT_ASSISTANT_MAX_OUTPUT_TOKENS", 1)
-    val headroom = setting("FT_ASSISTANT_CONTEXT_HEADROOM_TOKENS", 0)
-    if (window == null) return AssistantModelContextPolicy(LedgerAssistantContextPolicy(), maxOutput)
-    requireNotNull(maxOutput) { "FT_ASSISTANT_MAX_OUTPUT_TOKENS is required with a context window" }
-    val staticPrefixReserve = 4096
-    val remaining = window.toLong() - maxOutput
-    val trigger = minOf(window.toLong() * 80 / 100, remaining - (headroom ?: 65_536)) - staticPrefixReserve
-    val retain = remaining * 16 / 100
-    require(trigger > retain) { "assistant context budget must exceed retained history" }
-    return AssistantModelContextPolicy(LedgerAssistantContextPolicy(triggerTokens = trigger.toInt(), retainTokens = retain.toInt()), maxOutput)
-}
-
-private fun rejectAssistantProvider(status: Int, body: InputStream): Nothing {
+internal fun rejectAssistantProvider(status: Int, body: InputStream): Nothing {
     if (status in setOf(400, 413, 422)) {
         val payload = parseAssistantJson(body.readNBytes(16 * 1024)) as? JsonObject
         if (payload != null && assistantProviderContextOverflow(payload)) throw LedgerAssistantProviderOverflow()
@@ -522,7 +388,7 @@ internal fun assistantProviderContextOverflow(payload: JsonObject): Boolean {
         message.startsWith("context length exceeded") || message.startsWith("input token exceed the limit")
 }
 
-private fun assistantMessage(value: JsonElement, tools: List<AssistantTool>, allowRetiredTool: Boolean = false): JsonObject {
+internal fun assistantMessage(value: JsonElement, tools: List<AssistantTool>, allowRetiredTool: Boolean = false): JsonObject {
     val message = value as? JsonObject ?: throw InvalidAssistantInference()
     val role = message["role"]
     val content = message["content"]
@@ -581,7 +447,7 @@ private fun assistantSkillInstructions(capability: String?): String {
     }.trimEnd()
 }
 
-private data class AssistantTool(
+internal data class AssistantTool(
     val name: String,
     val description: String,
     val fields: Map<String, String> = emptyMap(),
@@ -626,14 +492,14 @@ private val registeredAssistantSkillTools = assistantSkillTools.map { tool ->
     }
 }
 
-private fun assistantToolsFor(capability: String?): List<AssistantTool> = when (capability) {
+internal fun assistantToolsFor(capability: String?): List<AssistantTool> = when (capability) {
     LEDGER_ASSISTANT_SKILLS_V1 -> assistantTools + assistantSkillTools
     LEDGER_ASSISTANT_SKILLS_V2 -> assistantTools + registeredAssistantSkillTools
     LEDGER_ASSISTANT_SKILLS_V3 -> registeredAssistantSkillTools
     else -> assistantTools
 }
 
-private fun validAssistantArguments(tools: List<AssistantTool>, name: String, arguments: String): Boolean {
+internal fun validAssistantArguments(tools: List<AssistantTool>, name: String, arguments: String): Boolean {
     val tool = tools.firstOrNull { it.name == name } ?: return false
     val decoded = try { Json.parseToJsonElement(arguments) as? JsonObject } catch (_: SerializationException) { null }
         ?: return false

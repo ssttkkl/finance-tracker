@@ -17,6 +17,13 @@ val appDestinations = listOf(
     AppDestination(AppPage.WORKSPACE_MANAGEMENT, "navigation_workspace_management", "navigation-item-workspace-management"),
 )
 
+private val systemAdminDestination =
+    AppDestination(AppPage.SYSTEM_ADMIN, "navigation_system_admin", "navigation-item-system-admin")
+
+/** 运维面板只对系统管理员可见，并且只出现在提供浏览器地址的端。 */
+internal fun navigationDestinations(systemAdmin: Boolean, hasBrowserLocation: Boolean): List<AppDestination> =
+    if (systemAdmin && hasBrowserLocation) appDestinations + systemAdminDestination else appDestinations
+
 internal fun primaryPageFor(page: AppPage): AppPage = when (page) {
     AppPage.CASH_IMPORT -> AppPage.CASH_LEDGER
     AppPage.CASH_CATEGORIES -> AppPage.WORKSPACE_MANAGEMENT
@@ -29,5 +36,6 @@ fun titleKeyFor(page: AppPage): String = when (page) {
     AppPage.NOT_FOUND -> "navigation_not_found"
     AppPage.CASH_IMPORT -> "cash_import_title"
     AppPage.CASH_CATEGORIES -> "navigation_workspace_management"
+    AppPage.SYSTEM_ADMIN -> "navigation_system_admin"
     else -> appDestinations.first { it.page == page }.titleKey
 }
