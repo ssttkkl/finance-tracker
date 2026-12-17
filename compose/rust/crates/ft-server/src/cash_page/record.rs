@@ -81,7 +81,9 @@ pub(super) async fn read(
             .get(),
     )
     .map_err(|_| incomplete())?;
-    let transfer = origin == "manual_transfer" && count == 2;
+    let transfer = editable
+        && origin == "manual_transfer" && count == 2
+        && super::draft::supports_transfer_edit(&mut tx, w, entry_id).await?;
     let entry = entry_view(
         &mut tx,
         w,

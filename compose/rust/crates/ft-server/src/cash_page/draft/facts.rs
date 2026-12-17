@@ -2,6 +2,8 @@ use super::*;
 use serde_json::value::{to_raw_value, RawValue};
 use std::collections::{BTreeMap, BTreeSet};
 mod manual;
+mod pair;
+pub(in crate::cash_page) use pair::supports_transfer_edit;
 mod parts;
 pub(super) use parts::Part;
 
@@ -80,6 +82,8 @@ impl Common {
 
 pub(super) struct Prepared {
     pub signature: String,
+    pub pair: Option<pair::Pair>,
+    pub common_changed: bool,
     pub transaction: Common,
     pub entry: Common,
     pub entry_id: String,
@@ -99,6 +103,26 @@ pub(super) struct Prepared {
     reasons: Vec<Value>,
 }
 impl Prepared {
+    pub fn results(&self, command: &Change) -> Vec<(String, &'static str)> {
+        if let Some(pair) = &self.pair {
+            return pair.results(&command.transaction_id, self.common_changed);
+        }
+        vec![(command.transaction_id.clone(), self.outcome(command))]
+    }
+    pub fn summary(&self, command: &Change, preview: bool) -> Value {
+        let mut counts = BTreeMap::new();
+        for (_, outcome) in self.results(command) {
+            let key = if preview && outcome == "updated_posted" {
+                "update_posted"
+            } else if preview && outcome != "duplicate" {
+                self.action(command)
+            } else {
+                outcome
+            };
+            *counts.entry(key).or_insert(0) += 1;
+        }
+        json!(counts)
+    }
     pub fn pending(&self) -> bool {
         !self.posted || !self.reasons.is_empty()
     }
@@ -130,9 +154,17 @@ impl Prepared {
             "confirmed"
         };
         let state = if self.posted { "posted" } else { "draft" };
+        let members = match &self.pair {
+            Some(pair) => pair
+                .legs
+                .iter()
+                .map(|leg| json!({"transaction_id":leg.id.to_string()}))
+                .collect::<Vec<_>>(),
+            None => vec![json!({"transaction_id":id})],
+        };
         json!({"preview_item_id":id,"confirmation_status":confirmation,"anticipated_state":state,
-            "display":self.display,"statistics_eligible":self.posted,"member_refs":[{"transaction_id":id}],
-            "attention_reasons":self.reasons,"detail_available":self.missing_amount})
+            "display":self.display,"statistics_eligible":self.posted,"member_refs":members,
+            "attention_reasons":self.reasons,"detail_available":self.missing_amount || self.pair.is_some()})
     }
 }
 
@@ -144,7 +176,7 @@ pub(super) async fn prepare(
     let w = &access.workspace;
     let tid = id(&change.transaction_id)?;
     let patch = &change.patch;
-    if patch.is_empty() && !change.finalize() {
+    if patch.is_empty() && change.member_patches.is_empty() && !change.finalize() {
         return Err(invalid());
     }
     let row=rows!(tx,w,(String,i64,Text,Text,Text,Text,Text,Option<i64>,String,String,String,String,String,Text,Text,String),
@@ -180,13 +212,17 @@ pub(super) async fn prepare(
     } else if state != "draft" {
         return Err(FtError::conflict("draft_required"));
     }
+    let is_pair = change.edit_entry() && origin == "manual_transfer";
+    if !is_pair && !change.member_patches.is_empty() {
+        return Err(invalid());
+    }
     let member=rows!(tx,w,(String,i64,String,String,String,String,Text,String,String,String),
         "SELECT e.id,e.revision,e.note,e.counterparty,e.counterparty_account,CAST(e.counterparty_account_attrs AS TEXT),e.category_id,
         CAST(e.manual_fields AS TEXT),CAST(m.standalone_values AS TEXT),CAST(m.standalone_manual_fields AS TEXT)
         FROM cash_entry_members m JOIN cash_entries e ON e.workspace_id=m.workspace_id AND e.id=m.entry_id
-        WHERE m.workspace_id=$1 AND m.transaction_id=$2 AND e.root_transaction_id=m.transaction_id
-        AND NOT EXISTS(SELECT 1 FROM cash_entry_members o WHERE o.workspace_id=m.workspace_id AND o.entry_id=m.entry_id AND o.transaction_id<>m.transaction_id)",
-        tid).pop().ok_or_else(changed)?;
+        WHERE m.workspace_id=$1 AND m.transaction_id=$2 AND ($3 OR (e.root_transaction_id=m.transaction_id
+        AND NOT EXISTS(SELECT 1 FROM cash_entry_members o WHERE o.workspace_id=m.workspace_id AND o.entry_id=m.entry_id AND o.transaction_id<>m.transaction_id)))",
+        tid,is_pair).pop().ok_or_else(changed)?;
     let before = json!(member);
     let mut transaction = Common {
         note,
@@ -214,6 +250,13 @@ pub(super) async fn prepare(
         attrs,
         category,
     };
+    let pair = if is_pair {
+        Some(pair::prepare(tx, w, &entry_id, change).await?)
+    } else {
+        None
+    };
+    let source_id = pair.as_ref().map_or(tid, |p| p.legs[0].id);
+    let source_rev = pair.as_ref().map_or(rev, |p| p.legs[0].revision);
     let mut effective = patch.clone();
     let mut financial = None;
     let mut atomic_edit = false;
@@ -225,11 +268,11 @@ pub(super) async fn prepare(
         }
         if let Some(expected) = &change.restore_note_token {
             let (kind,payload)=rows!(tx,w,(Text,Text),
-                "SELECT source_type,CAST(source_payload AS TEXT) FROM cash_transactions WHERE workspace_id=$1 AND id=$2",tid)
+                "SELECT source_type,CAST(source_payload AS TEXT) FROM cash_transactions WHERE workspace_id=$1 AND id=$2",source_id)
                 .pop().ok_or_else(changed)?;
             let (note, token) = super::super::record::original_note(
-                tid,
-                rev,
+                source_id,
+                source_rev,
                 kind.as_deref(),
                 payload.as_deref().unwrap_or("null"),
             )?;
@@ -298,10 +341,14 @@ pub(super) async fn prepare(
             return Err(invalid_field());
         }
     }
+    let other = pair
+        .as_ref()
+        .and_then(|p| p.legs.iter().find(|l| l.id != tid))
+        .map_or(tid, |leg| leg.id);
     let issues=rows!(tx,w,(i64,i64,String,Text,Text,Text,bool),
         "SELECT CAST(i.id AS BIGINT),i.revision,i.code,i.field_path,CAST(i.pending_fields AS TEXT),CAST(i.pending_source_payload AS TEXT),
             EXISTS(SELECT 1 FROM cash_issue_candidates c WHERE c.workspace_id=i.workspace_id AND c.issue_id=i.id)
-            FROM cash_transaction_issues i WHERE i.workspace_id=$1 AND i.transaction_id=$2 ORDER BY i.id",tid);
+            FROM cash_transaction_issues i WHERE i.workspace_id=$1 AND i.transaction_id IN ($2,$3) ORDER BY i.id",tid,other);
     let mut protected = BTreeSet::new();
     for (id, _, _, _, fields, source, candidates) in &issues {
         let empty = match fields.as_deref().map(str::trim) {
@@ -378,24 +425,40 @@ pub(super) async fn prepare(
     } else {
         None
     };
-    let (parts, names, source) = parts::prepare(
-        tx,
-        w,
-        tid,
-        account_id,
-        &granularity,
-        amount.as_deref(),
-        currency.as_deref(),
-        patch.get("components"),
-        posting,
-    )
-    .await?;
+    let (parts, names, source) = if let Some(transfer) = &pair {
+        (
+            vec![],
+            transfer.accounts.clone(),
+            transfer.signature.clone(),
+        )
+    } else {
+        parts::prepare(
+            tx,
+            w,
+            tid,
+            account_id,
+            &granularity,
+            amount.as_deref(),
+            currency.as_deref(),
+            patch.get("components"),
+            posting,
+        )
+        .await?
+    };
     let occurred = occurred
         .map(|s| LedgerTime::parse_stored_text(&s).map(|t| t.wire_text()))
         .transpose()?;
-    let display = json!({"occurred_at":occurred,"amount":amount,"currency":currency,"record_type":kind,
+    let mut display = json!({"occurred_at":occurred,"amount":amount,"currency":currency,"record_type":kind,
         "record_subtype":subtype,"note":entry.note,"counterparty":entry.party,"counterparty_account":entry.account,
         "counterparty_account_attrs":decoded::<Vec<String>>(&entry.attrs)?,"category_id":entry.category,"accounts":names});
+    if let Some(transfer) = &pair {
+        let primary = &transfer.legs[0].values;
+        display["amount"] = json!("0");
+        display["currency"] = json!(primary.currency);
+        display["occurred_at"] = json!(format!("{}+00:00", primary.occurred.sqlite_text()));
+        display["record_type"] = json!(primary.kind);
+        display["record_subtype"] = json!(primary.subtype);
+    }
     let signature = canonical_digest(&json!([
         original, before, issues, relations, source, display, patch
     ]));
@@ -444,10 +507,16 @@ pub(super) async fn prepare(
         let (message, next) = ft_contracts::cash_ledger::cash_issue_reason(code);
         reasons.push(json!({"code":code,"message":message,"field_path":"components","blocking_scope":"row","next_action":next}));
     }
+    let pair_changed = pair.as_ref().is_some_and(|p| p.changed());
     Ok(Prepared {
-        duplicate: change.edit_entry() && effective.is_empty() && financial.is_none(),
+        pair,
+        common_changed: !effective.is_empty(),
+        duplicate: change.edit_entry()
+            && effective.is_empty()
+            && financial.is_none()
+            && !pair_changed,
         financial,
-        write_entry: !change.edit_entry() || !effective.is_empty(),
+        write_entry: !change.edit_entry() || !effective.is_empty() || pair_changed,
         posted: change.edit_entry() || change.finalize(),
         missing_amount,
         resolved,

@@ -53,7 +53,7 @@ pub(crate) async fn direct(
         edit_context_id: None,
         previous_plan_id: None,
         expected_plan_revision: None,
-        _members: [],
+        member_patches: vec![],
         _relations: [],
         _additions: [],
     };

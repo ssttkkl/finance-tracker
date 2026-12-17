@@ -2050,6 +2050,106 @@ COMMIT;
         assert report["projection_version"] == before["projection_version"]+len(pairs)
         print("转账两端类型、还款、换汇优先级与原键重放通过")
     check_transfer_kind()
+    def check_transfer_edit():
+        result = move("pair-fixture",dict(transfer,amount="10",note="双端测试"))
+        out = result["retained_transaction_id"]
+        inc = sql(f"SELECT secondary_transaction_id FROM transaction_relations WHERE primary_transaction_id={out}")
+        edge = f"workspace_id='{workspace}' AND primary_transaction_id={out}"
+        def graph_state():
+            return (record(out),record(inc),int(sql(f"SELECT row_revision FROM transaction_relations WHERE {edge}")),
+                    int(sql(f"SELECT ledger_seq FROM workspaces WHERE id='{workspace}'")))
+        def pair(source,left,right,**common):
+            return dict(intent="edit_entry",transaction_id=source["transaction_id"],expected_revision=source["row_revision"],
+                entry_id=source["entry"]["entry_id"],expected_entry_revision=source["entry"]["revision"],patch=common,
+                member_patches=[dict(transaction_id=inc,patch=right),dict(transaction_id=out,patch=left)])
+        before = graph_state()
+        a,b,rev,seq = before
+        assert a["entry"] == b["entry"]
+        cmd = pair(b,dict(amount="-12.3"),dict(amount="12.300"),note="双端修改")
+        plan = mutation("plans",cmd)
+        item, = plan["items"]
+        assert [ref["transaction_id"] for ref in item["member_refs"]] == [out,inc]
+        assert item["statistics_eligible"] and item["display"]["note"] == "双端修改"
+        assert item["display"]["amount"] == "0" and item["detail_available"]
+        def details(plan,tid):
+            return mutation("plans/"+plan["plan_id"]+"/items/"+tid)["members"]
+        preview = details(plan,inc)
+        assert len(preview) == 2
+        for part,src,value in zip(preview,[a,b],["-12.3","12.3"]):
+            assert part["transaction_id"] == src["transaction_id"] and part["row_revision"] == src["row_revision"]
+            assert part["planned_action"] == "update_posted" and part["fields"]["amount"] == value
+            assert part["fields"]["components"] == [dict(src["fields"]["components"][0],amount=value)]
+        sql(f"UPDATE transaction_relations SET rule_id='' WHERE {edge}")
+        public = record(out)["entry"]
+        assert not public["supports_transfer_edit"] and "amount" not in public["editable_fields"]
+        mutation("plans",cmd,status=409)
+        assert mutation("plans",dict(cmd,member_patches=[]))["can_commit"]
+        sql(f"UPDATE transaction_relations SET rule_id='manual.transfer.v1' WHERE {edge}")
+        assert plan["summary"] == {"update_posted":2}
+        legs = cmd["member_patches"]
+        for wrong in [legs[:1],[legs[0],legs[0]], [dict(legs[0],transaction_id="12345678"),legs[1]],
+                      [[inc,{}],legs[1]]]:
+            mutation("plans",dict(cmd,member_patches=wrong),status=400)
+        for left,right in [({"amount":"-7"},{}),({"amount":"1"},{"amount":"-1"}),({"amount":"0"},{"amount":"0"}),
+                           ({"account_id":str(savings)},{}),({"note":"只改一端"},{}),({},{"currency":"JPY"}),
+                           ({"record_type":"income"},{}),({},{"account_id":None})]:
+            mutation("plans",pair(a,left,right),status=422)
+        assert graph_state() == before
+        sql(f"UPDATE transaction_relations SET row_revision=row_revision+1 WHERE {edge}")
+        save(plan,"pair-stale",409)
+        sql(f"UPDATE transaction_relations SET row_revision=row_revision-1 WHERE {edge}")
+        sql(f"UPDATE cash_transactions SET row_revision=row_revision+1 WHERE id={out}")
+        save(plan,"pair-stale",409)
+        sql(f"UPDATE cash_transactions SET row_revision=row_revision-1 WHERE id={out}")
+        sql("UPDATE workspace_memberships SET role='viewer'")
+        assert not record(out)["entry"]["supports_transfer_edit"]
+        save(plan,"pair-edit",403)
+        sql("UPDATE workspace_memberships SET role='admin'")
+        sql("""CREATE FUNCTION fail_pair() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'test pair'; END; $$;
+               CREATE TRIGGER fail_pair BEFORE UPDATE ON transaction_relations FOR EACH ROW EXECUTE FUNCTION fail_pair();""" if pg else
+            """CREATE TRIGGER fail_pair BEFORE UPDATE ON transaction_relations BEGIN SELECT RAISE(ABORT,'test pair'); END;""")
+        try:
+            save(plan,"pair-edit",503)
+        finally:
+            sql("DROP TRIGGER fail_pair ON transaction_relations; DROP FUNCTION fail_pair();" if pg else "DROP TRIGGER fail_pair;")
+        assert graph_state() == before
+        receipt = save(plan,"pair-edit")
+        assert receipt == save(plan,"pair-edit") == mutation("receipts/by-key/pair-edit")
+        assert receipt["summary"] == {"updated_posted":2} and receipt["retained_transaction_id"] == inc
+        assert sql("SELECT count(*) FROM cash_mutation_results WHERE receipt_id='"+receipt["receipt_id"]+"'") == "2"
+        a1,b1,rev1,seq1 = graph_state()
+        assert rev1 == rev+1 and seq1 == seq+1
+        for src,dst,value in [(a,a1,"-12.3"),(b,b1,"12.3")]:
+            assert dst["entry"]["revision"] == src["entry"]["revision"]+1
+            assert dst["entry"]["fields"]["note"] == "双端修改" and dst["fields"]["note"] == "双端测试"
+            assert dst["fields"]["components"] == [dict(src["fields"]["components"][0],amount=value)]
+            assert dst["fields"]["amount"] == value and dst["row_revision"] == src["row_revision"]+1
+        mutation("plans",cmd,status=409)
+        currency = pair(a1,{},dict(currency="USD",amount="2",account_id=str(mobile_account)))
+        fx = mutation("plans",currency)
+        assert len(fx["items"][0]["display"]["accounts"]) == 1
+        assert save(fx,"pair-fx")["summary"] == {"updated_posted":2}
+        a2,b2,_,_ = graph_state()
+        assert a2["fields"]["record_type"] == "fx_out" and b2["fields"]["record_type"] == "fx_in"
+        incoming = mutation("plans",pair(a2,{},dict(amount="2.55",occurred_at="2026-12-11T11:22:33Z")))
+        left,right = details(incoming,out)
+        assert left["planned_action"] == "duplicate" and right["planned_action"] == "update_posted"
+        assert right["fields"]["amount"] == "2.55" and right["fields"]["currency"] == "USD"
+        assert right["fields"]["occurred_at"] == "2026-12-11T11:22:33+00:00"
+        assert right["fields"]["account_id"] == str(mobile_account) and right["fields"]["record_type"] == "fx_in"
+        credit = sql("SELECT id FROM accounts WHERE name='信用卡'")
+        pay = pair(a2,{},dict(currency="CNY",account_id=credit,amount="12.3"))
+        save(mutation("plans",pay),"pair-loan")
+        a3,b3,_,_ = graph_state()
+        assert a3["fields"]["record_type"] == b3["fields"]["record_type"] == "repayment"
+        note = dict(pair(b3,{},{},note="还款备注"),member_patches=[])
+        assert save(mutation("plans",note),"pair-note")["summary"] == {"updated_posted":1}
+        a4,b4,_,_ = graph_state()
+        assert a4["fields"] == a3["fields"] and b4["fields"] == b3["fields"]
+        assert a4["entry"]["fields"]["note"] == b4["entry"]["fields"]["note"] == "还款备注"
+        print("转账双端编辑、换汇、还款、依赖和回滚通过")
+    check_transfer_edit()
 
     loan = dict(name="借入", type="loan", currencies=["USD","CNY"])
     previous = page(start_index=0)["projection_version"]

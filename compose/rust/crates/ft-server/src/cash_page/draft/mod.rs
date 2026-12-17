@@ -2,6 +2,7 @@
 mod direct;
 pub(crate) use direct::{direct, Saved};
 mod facts;
+pub(super) use facts::supports_transfer_edit;
 mod store;
 mod write;
 
@@ -22,6 +23,12 @@ use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct MemberPatch {
+    transaction_id: String,
+    patch: Map<String, Value>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Change {
     intent: String,
     entry_id: Option<String>,
@@ -33,8 +40,8 @@ struct Change {
     edit_context_id: Option<String>,
     previous_plan_id: Option<String>,
     expected_plan_revision: Option<i64>,
-    #[serde(default, rename = "member_patches")]
-    _members: [(); 0],
+    #[serde(default)]
+    member_patches: Vec<MemberPatch>,
     #[serde(default, rename = "relation_choices")]
     _relations: [(); 0],
     #[serde(default, rename = "relation_additions")]
@@ -73,6 +80,7 @@ struct Plan {
     expires: LedgerTime,
     command: Change,
     signature: String,
+    members: Option<Value>,
     view: Value,
 }
 fn invalid() -> FtError {
@@ -109,7 +117,13 @@ pub fn scope(headers: &axum::http::HeaderMap) -> FtResult<()> {
 
 pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) -> FtResult<Value> {
     let size = serde_json::to_vec(&body).map_err(|_| invalid())?.len();
-    if size > 1024 * 1024 {
+    if !body.is_object()
+        || body.get("member_patches").is_some_and(|v| {
+            v.as_array()
+                .is_none_or(|a| !matches!(a.len(), 0 | 2) || !a.iter().all(Value::is_object))
+        })
+        || size > 1024 * 1024
+    {
         return Err(invalid());
     }
     let command: Change = serde_json::from_value(body).map_err(|_| invalid())?;
@@ -154,13 +168,17 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
     };
     let confirmed = i64::from(!updated.pending());
     let view = json!({"plan_id":id,"edit_context_id":context,"plan_revision":revision,"expires_at":expires.wire_text(),
-        "summary":{(updated.action(&command)):1},"item_counts":{"confirmed":confirmed,"pending":1-confirmed},"can_commit":true,
+        "summary":updated.summary(&command,true),"item_counts":{"confirmed":confirmed,"pending":1-confirmed},"can_commit":true,
         "items":[item],"pages":{"items":null},"invalidated_choices":[],"additional_effects":additional});
     let plan = Arc::new(Plan {
         id,
         context,
         revision,
         expires,
+        members: updated
+            .pair
+            .as_ref()
+            .map(|pair| pair.details(&command.transaction_id, updated.common_changed)),
         command,
         signature: updated.signature,
         view: view.clone(),
@@ -198,16 +216,21 @@ pub async fn item(
     if item != plan.command.transaction_id || preview["detail_available"] != true {
         return Err(FtError::not_found("plan_item_not_found"));
     }
-    let mut fields = preview["display"]
-        .as_object()
-        .ok_or_else(incomplete)?
-        .clone();
-    fields.remove("accounts");
-    fields.extend(plan.command.patch.clone());
+    let members = if let Some(members) = &plan.members {
+        members.clone()
+    } else {
+        let mut fields = preview["display"]
+            .as_object()
+            .ok_or_else(incomplete)?
+            .clone();
+        fields.remove("accounts");
+        fields.extend(plan.command.patch.clone());
+        json!([{"transaction_id":item,"row_revision":plan.command.expected_revision,
+            "planned_action":plan.command.intent,"fields":fields,"editable_fields":[],"allowed_actions":[]}])
+    };
     Ok(
         json!({"preview_item_id":item,"issues":preview["attention_reasons"],"relation_choices":[],"relation_effects":[],
-        "field_diffs":[],"members":[{"transaction_id":item,"row_revision":plan.command.expected_revision,
-        "planned_action":plan.command.intent,"fields":fields,"editable_fields":[],"allowed_actions":[]}]}),
+        "field_diffs":[],"members":members}),
     )
 }
 
