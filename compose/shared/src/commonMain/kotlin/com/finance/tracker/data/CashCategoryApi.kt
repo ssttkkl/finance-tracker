@@ -5,8 +5,6 @@ import com.finance.tracker.client.CashCategoryPatch
 import com.finance.tracker.client.EditCashCategory
 import io.ktor.http.HttpMethod
 
-suspend fun FinanceApiClient.fetchLedgerOptions(): LedgerOptionsDto = request(HttpMethod.Get, "/api/v1/cash-ledger/options")
-
 suspend fun FinanceApiClient.fetchCashCategories(): CashCategoryDirectoryDto = request(HttpMethod.Get, "/api/v1/cash-categories")
 
 suspend fun FinanceApiClient.createCashCategory(name: String, parentId: String?, description: String, expectedRevision: Long): CashCategoryDirectoryItemDto =

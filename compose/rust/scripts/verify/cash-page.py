@@ -222,6 +222,14 @@ with tempfile.TemporaryDirectory() as temp:
             sql(f"DELETE FROM cash_categories WHERE depth={level} AND workspace_id='{workspace}' AND id LIKE 'perf-%'")
     assert [a["id"] for a in first_catalog["accounts"]] == [int(account)]
     options = first_catalog["options"]
+    try:
+        for role in ("viewer","editor","admin"):
+            sql(f"UPDATE workspace_memberships SET role='{role}'")
+            actual = catalog()
+            assert actual["options"] == options
+            capture_response("ledger-options-"+role,role=role,catalog=actual)
+    finally:
+        sql("UPDATE workspace_memberships SET role='admin'")
     types = {t["value"]: [s["value"] for s in t["subtypes"]] for t in options["record_types"]}
     assert len(types) == 17 and types["transfer_in"] == [
         "ordinary_transfer", "cross_border_remittance", "internal_account_transfer"]
@@ -907,6 +915,12 @@ with tempfile.TemporaryDirectory() as temp:
                               occurred_at="2023-08-01T02:00:00Z",record_type="investment_out"))
     component = int(sql("SELECT max(id) FROM cash_transaction_components"))
     broker = write("accounts", {"name": "证券", "account_type": "investment"})["id"]
+    security_account = write("accounts", {"name":"证券筛选","account_type":"security"})["id"]
+    for view in ("cash","investment"):
+        accounts = catalog(path="accounts?view="+view)
+        ids = {str(row["id"]) for row in accounts["items"]}
+        assert str(broker) not in ids and (str(security_account) in ids) == (view=="investment") and (str(account) in ids) == (view=="cash")
+        capture_response("accounts-"+view,view=view,body=accounts)
     event = write("investment-events", {"account_id": broker, "record_type": "funding",
                   "record_subtype": "external", "occurred_at": "2023-08-01T02:00:00Z",
                   "currency": "CNY", "to_ticker": "CNY", "to_amount": "1000"})["id"]
@@ -3200,7 +3214,7 @@ COMMIT;
     account_call(loan, key="transfer", status=409)
     account_call(account_id=account, status=404)
     write("accounts/" + new_id, {"name": "新名称"}, "PATCH")
-    fresh = account_call(account_id=new_id)
+    fresh = account_call(account_id=new_id,key=None)
     assert fresh["name"] == "新名称" and fresh["account_revision"] == 2
     assert account_call(loan) == original and manual(None, key="loan", lookup=True) == proof
     direct = write("accounts/" + new_id, {"name": "新名称2", "active": True}, "PATCH")
@@ -3224,6 +3238,12 @@ COMMIT;
     account_call(update, "disable", account, 409, "PATCH")
     deleted = account_call(remove, "delete", new_id, method="DELETE")
     assert deleted["deleted"] and deleted["account_revision"] == 5
+    capture_response("account-commands", responses=[
+        dict(method="POST",key="loan",request=loan,body=original),
+        dict(method="GET",body=fresh),
+        dict(method="PATCH",key="disable",request=update,body=after),
+        dict(method="DELETE",key="delete",request=remove,body=deleted),
+    ])
     assert account_call(remove, "delete", new_id, method="DELETE") == deleted
     assert account_call(update, "disable", new_id, method="PATCH") == after
     assert manual(None, key="delete", lookup=True)["account"] == deleted

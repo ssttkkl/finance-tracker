@@ -33,7 +33,7 @@ class ClientAccountOperations(
     private val encode: (String) -> String,
 ) {
     suspend fun read(accountId: String): AccountCommandViewDto =
-        transport.send(ClientAccountRequest("GET", accountPath(accountId, encode)), AccountCommandViewDto.serializer())
+        transport.send(ClientAccountRequest("GET", accountPath(accountId, encode) + "?view=cash"), AccountCommandViewDto.serializer())
 
     suspend fun edit(request: ClientAccountRequest): AccountCommandViewDto =
         transport.send(request, AccountCommandViewDto.serializer())
