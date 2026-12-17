@@ -1,4 +1,4 @@
-//! 两端已确定的单条建议。拒绝不合并收支，接受复用主动添加的完整组试算。
+//! 独立的单条建议。拒绝不合并收支，接受复用主动添加的完整组试算。
 use super::*;
 
 #[derive(Deserialize)]
@@ -37,9 +37,9 @@ pub(super) struct Suggestion {
     key: String,
     kind: String,
     primary: i64,
-    secondary: i64,
+    secondary: Option<i64>,
     endpoints: Option<(i64, i64)>,
-    target_revision: i64,
+    target_revision: Option<i64>,
     roles: (Option<String>, Option<String>),
     amount: String,
 }
@@ -51,7 +51,7 @@ async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Sugges
         i64,
         String,
         i64,
-        i64,
+        Option<i64>,
         Option<i64>,
         Option<i64>,
         Option<String>,
@@ -59,9 +59,9 @@ async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Sugges
         String,
         String,
         i64,
+        Option<i64>,
         i64,
-        i64,
-        i64,
+        Option<i64>,
         Option<i64>,
     );
     let rows=rows!(tx,w,Row,"SELECT CAST(r.id AS BIGINT),r.row_revision,r.kind,
@@ -72,15 +72,17 @@ async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Sugges
            THEN CAST(r.anchor_component_id AS BIGINT) END
         FROM transaction_relations r
         JOIN cash_transactions a ON a.workspace_id=r.workspace_id AND a.id=r.primary_transaction_id
-        JOIN cash_transactions b ON b.workspace_id=r.workspace_id AND b.id=r.secondary_transaction_id
+        LEFT JOIN cash_transactions b ON b.workspace_id=r.workspace_id AND b.id=r.secondary_transaction_id
         JOIN cash_entry_members m ON m.workspace_id=r.workspace_id AND m.transaction_id=a.id
-        JOIN cash_entry_members n ON n.workspace_id=r.workspace_id AND n.transaction_id=b.id
+        LEFT JOIN cash_entry_members n ON n.workspace_id=r.workspace_id AND n.transaction_id=b.id
         JOIN cash_entries x ON x.workspace_id=m.workspace_id AND x.id=m.entry_id
-        JOIN cash_entries y ON y.workspace_id=n.workspace_id AND y.id=n.entry_id
+        LEFT JOIN cash_entries y ON y.workspace_id=n.workspace_id AND y.id=n.entry_id
         WHERE r.workspace_id=$1 AND r.state='draft' AND r.active AND r.decision_group_id IS NULL
-        AND (a.id=$2 OR b.id=$2) AND a.id<>b.id AND a.deleted_at IS NULL AND b.deleted_at IS NULL
-        AND a.record_origin IN ('legacy','import') AND b.record_origin IN ('legacy','import')
-        AND a.state='posted' AND b.state='posted' ORDER BY r.id",anchor);
+        AND (a.id=$2 OR b.id=$2) AND a.deleted_at IS NULL
+        AND a.record_origin IN ('legacy','import') AND a.state='posted'
+        AND (r.secondary_transaction_id IS NULL OR (a.id<>b.id AND b.deleted_at IS NULL
+            AND b.record_origin IN ('legacy','import') AND b.state='posted' AND y.id IS NOT NULL))
+        ORDER BY r.id",anchor);
     let mut choices = vec![];
     for (
         relation,
@@ -106,7 +108,7 @@ async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Sugges
              expected_row_revision,validity,CAST(evidence AS TEXT) FROM cash_relation_candidates
              WHERE workspace_id=$1 AND relation_id=$2 ORDER BY id",relation);
         if proof.iter().any(|(parent, part, _, _, _)| {
-            (*parent, *part) != (a, ca) && (*parent, *part) != (b, cb)
+            (*parent, *part) != (a, ca) && (Some(*parent), *part) != (b, cb)
         }) {
             continue;
         }
@@ -115,9 +117,11 @@ async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Sugges
                 *p == parent && *c == component && *r == revision && v == "valid"
             })
         };
-        let endpoints = ca
-            .zip(cb)
-            .filter(|_| component.is_some() && valid(a, ca, ra) && valid(b, cb, rb));
+        let endpoints = ca.zip(cb).filter(|_| {
+            component.is_some()
+                && valid(a, ca, ra)
+                && b.zip(rb).is_some_and(|(id, rev)| valid(id, cb, rev))
+        });
         let hash = canonical_digest(&json!([
             w, relation, rev, kind, a, b, ca, cb, left, right, amount, evidence, ra, rb, x, y,
             component, proof
@@ -129,7 +133,7 @@ async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Sugges
             primary: a,
             secondary: b,
             endpoints,
-            target_revision: if a == anchor { rb } else { ra },
+            target_revision: if a == anchor { rb } else { Some(ra) },
             roles: (left, right),
             amount,
         });
@@ -169,8 +173,11 @@ impl Suggestion {
         preview: &mut Preview,
     ) -> FtResult<()> {
         let relation = Some(self.relation);
+        let Some(secondary) = self.secondary else {
+            return Ok(());
+        };
         let target = if self.primary == anchor {
-            self.secondary
+            secondary
         } else {
             self.primary
         };
@@ -180,7 +187,14 @@ impl Suggestion {
             .iter()
             .any(|m| m["transaction_id"] == target.to_string())
         {
-            let (other, _) = inspect(tx, access, target, self.target_revision, relation).await?;
+            let (other, _) = inspect(
+                tx,
+                access,
+                target,
+                self.target_revision.ok_or_else(changed)?,
+                relation,
+            )
+            .await?;
             preview.signature = canonical_digest(&json!([preview.signature, other.signature]));
             preview.items.extend(other.items);
             preview.detail.extend(other.detail);
@@ -207,7 +221,10 @@ impl Suggestion {
     }
 
     fn option(&self, action: &str, valid: bool) -> Value {
-        let pair = json!([{"transaction_id":self.primary.to_string()},{"transaction_id":self.secondary.to_string()}]);
+        let pair: Vec<_> = std::iter::once(self.primary)
+            .chain(self.secondary)
+            .map(|id| json!({"transaction_id":id.to_string()}))
+            .collect();
         json!({"suggestion_id":self.key,"kind":self.kind,"action":action,"candidates":[],
             "allowed_actions":if valid{vec!["accept","ignore"]}else{vec!["ignore"]},
             "member_refs":pair,"relation_ids":[self.relation.to_string()],
@@ -223,13 +240,13 @@ impl Suggestion {
     ) -> FtResult<super::Prepared> {
         let (a, b) = self.endpoints.ok_or_else(changed)?;
         let (anchor, target, other) = if id(&command.transaction_id)? == self.primary {
-            (a, b, self.secondary)
+            (a, b, self.secondary.ok_or_else(changed)?)
         } else {
             (b, a, self.primary)
         };
         let added = Addition {
             target_transaction_id: other.to_string(),
-            expected_target_revision: self.target_revision,
+            expected_target_revision: self.target_revision.ok_or_else(changed)?,
             anchor_component_id: anchor.to_string(),
             target_component_id: target.to_string(),
             kind: self.kind.clone(),

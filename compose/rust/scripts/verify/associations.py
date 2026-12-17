@@ -703,3 +703,54 @@ with tempfile.TemporaryDirectory() as temp:
     assert sql("SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id IN (1401,1402,1505,1588)")=="4"
     assert sql("SELECT count(*) FROM transaction_relations WHERE active AND decision_group_id='two-entries'")=="0"
     print("跨收支联合移除、待处理状态和回滚通过")
+
+    # 只有父流水的建议没有可直接接受的对侧。不虚构第二条流水。
+    seed(1601,"-63")
+    seed(1602,"63","refund")
+    seed(1603,"-51")
+    sql("""INSERT INTO cash_entries(id,workspace_id,root_transaction_id,revision,note,counterparty,
+            counterparty_account,counterparty_account_attrs,manual_fields,identity_transaction_id)
+        SELECT 'e-'||id,workspace_id,id,1,note,counterparty,'','[]','[]',id
+        FROM cash_transactions WHERE id BETWEEN 1601 AND 1603;
+        INSERT INTO cash_entry_members(workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
+        SELECT workspace_id,id,'e-'||id,'{}','[]' FROM cash_transactions WHERE id BETWEEN 1601 AND 1603;
+        INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,anchor_transaction_id)
+        SELECT workspace_id,'refund_offset',id,id FROM cash_transactions WHERE id IN(1601,1603);""")
+    before=snapshot()
+    open_choice,=suggestions(1601)
+    assert open_choice["allowed_actions"]==["ignore"] and open_choice["candidates"]==[]
+    assert open_choice["member_refs"]==open_choice["relations"][0]["member_refs"]==[{"transaction_id":"1601"}]
+    preview(decide(1601,open_choice["suggestion_id"]),409)
+    preview(decide(1602,open_choice["suggestion_id"],"ignore"),409)
+    rejected=preview(decide(1601,open_choice["suggestion_id"],"ignore"))
+    assert rejected["item_counts"]==dict(confirmed=1,pending=0)
+    assert snapshot()==before
+    sql("""INSERT INTO cash_relation_candidates(workspace_id,relation_id,candidate_transaction_id,
+            candidate_component_id,expected_row_revision,evidence,validity)
+            SELECT workspace_id,id,1602,6602,1,'{}','valid' FROM transaction_relations WHERE primary_transaction_id=1601""")
+    save(rejected,"has-candidate",409)
+    assert not suggestions(1601)
+    sql("DELETE FROM cash_relation_candidates WHERE candidate_transaction_id=1602")
+    sql("UPDATE transaction_relations SET decision_group_id='paired' WHERE primary_transaction_id=1601")
+    save(rejected,"joined-group",409)
+    assert not suggestions(1601)
+    sql("UPDATE transaction_relations SET decision_group_id=NULL,secondary_transaction_id=1602 WHERE primary_transaction_id=1601")
+    save(rejected,"bound",409)
+    sql("UPDATE transaction_relations SET secondary_transaction_id=NULL,row_revision=row_revision+1 WHERE primary_transaction_id=1601")
+    open_choice,=suggestions(1601)
+    assert "1602" in ids(search(1601,kind="refund_offset",query="商家1602"))
+    chosen=proposal(1601,1602)
+    chosen["relation_choices"]=decide(1601,open_choice["suggestion_id"],"ignore")["relation_choices"]
+    selected=preview(chosen)
+    assert selected["can_commit"] and selected["item_counts"]==dict(confirmed=1,pending=0)
+    assert len(detail(selected)["members"])==2 and len(selected["items"])==1
+    fail_receipt(selected,"choose-open")
+    assert before==snapshot()
+    receipt=save(selected,"choose-open")
+    assert receipt==save(selected,"choose-open") and receipt["summary"]["relations_confirmed"]==1
+    assert receipt["summary"]["relations_ignored"]==1
+    assert sql("SELECT count(*) FROM transaction_relations WHERE primary_transaction_id=1601 AND state='ignored' AND secondary_transaction_id IS NULL")=="1"
+    remaining,=suggestions(1603)
+    alone=preview(decide(1603,remaining["suggestion_id"],"ignore"))
+    assert save(alone,"ignore-open")["pending_item_count"]==0 and not suggestions(1603)
+    print("无对侧建议、忽略、过期、同类补选和回滚通过")
