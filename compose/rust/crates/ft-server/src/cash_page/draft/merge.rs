@@ -68,6 +68,7 @@ async fn original(tx: &mut WorkspaceTx, w: &str, tid: i64) -> FtResult<Original>
 mod candidates;
 
 struct Pair {
+    pending_parts: bool,
     candidates: candidates::Candidates,
     alias: Option<(String, String)>,
     moving: usize,
@@ -104,20 +105,21 @@ async fn pair(tx: &mut WorkspaceTx, w: &str, s: i64, t: i64) -> FtResult<Pair> {
         || a.funds.amount.is_some() && b.funds.amount.is_none()
         || a.funds.currency.is_some() && b.funds.currency.is_none()
         || a.occurred.is_some() && b.occurred.is_none()
-        || a.components.iter().any(|(key, p)| {
-            let placeholder = a.components.len() == 1
-                && p.account.is_none()
-                && p.amount == a.funds.amount
-                && p.currency == a.funds.currency;
-            !mapping.contains_key(key)
-                && !placeholder
-                && (p.account.is_some() || p.amount.is_some() || p.currency.is_some())
-        })
     {
         return Err(reject());
     }
+    let pending_parts = a.components.iter().any(|(key, p)| {
+        let placeholder = a.components.len() == 1
+            && p.account.is_none()
+            && p.amount == a.funds.amount
+            && p.currency == a.funds.currency;
+        !mapping.contains_key(key)
+            && !placeholder
+            && (p.account.is_some() || p.amount.is_some() || p.currency.is_some())
+    });
     let candidates = candidates::prepare(tx, w, s, t, &mapping).await?;
     Ok(Pair {
+        pending_parts,
         moving,
         signature: canonical_digest(&json!([
             alias,
@@ -293,6 +295,14 @@ pub(super) async fn prepare(
         for k in account {
             pending_fields.insert(k.into(), source[k].clone());
         }
+    }
+    if pair.pending_parts {
+        // 没有唯一对应时保留来源分摊，不携带源草稿的本地支付项标识。
+        let mut parts = pair.source.parts;
+        for part in &mut parts {
+            part.component_id.clear();
+        }
+        pending_fields.insert("components".into(), json!(parts));
     }
     let payload = pair
         .source

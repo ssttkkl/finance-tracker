@@ -2609,8 +2609,8 @@ with tempfile.TemporaryDirectory() as temp:
             replace(receipt)
         capture_response("receipt-pages",key=key,receipt=receipt,large=large_response,pages=pages)
 
-    def verify_merge(template, posted):
-        label = "merge-posted" if posted else "merge-draft"
+    def verify_merge(template, posted, uncertain=False):
+        label = ("merge-posted" if posted else "merge-draft") + ("-uncertain" if uncertain else "")
 
         def create(role, finalize):
             order = label+"-"+role
@@ -2659,7 +2659,61 @@ with tempfile.TemporaryDirectory() as temp:
         sql(f"UPDATE cash_source_bindings SET revision=2 WHERE transaction_id={sid}")
         part = source["fields"]["components"][0]
         cid = part["component_id"]
-        sql(f"UPDATE cash_transaction_components SET amount=NULL WHERE id={cid}")
+        if uncertain:
+            if posted:
+                sql(f"UPDATE cash_transaction_components SET amount=NULL WHERE id={cid}")
+            else:
+                sql(f"""UPDATE cash_transaction_components SET amount='-50',account_id={part['account_id']}
+                        WHERE cash_transaction_id IN ({sid},{tid})""")
+            parent = sql("SELECT id FROM cash_transactions WHERE counterparty='待选草稿'")
+            sql(f"""INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,anchor_transaction_id,decision_group_id)
+                    VALUES('{workspace}','refund_offset',{parent},{parent},'{label}');
+                    INSERT INTO cash_relation_candidates(workspace_id,relation_id,candidate_transaction_id,candidate_component_id,
+                        expected_row_revision,evidence,validity)
+                    SELECT '{workspace}',id,{sid},{cid},{source['row_revision']},'{{}}','valid'
+                    FROM transaction_relations WHERE decision_group_id='{label}'""")
+            if posted:
+                second = source["fields"]["components"][1]["component_id"]
+                sql(f"""INSERT INTO cash_relation_candidates(workspace_id,relation_id,candidate_transaction_id,candidate_component_id,
+                          expected_row_revision,evidence,validity)
+                        SELECT '{workspace}',id,{sid},{second},{source['row_revision']},'{{}}','valid'
+                        FROM transaction_relations WHERE decision_group_id='{label}'""")
+            source, target = record(sid), record(tid)
+            original = source["fields"]["components"]
+            assert "merge_into" in source["issues"][0]["allowed_resolutions"]
+            assert target["fields"]["components"] and len(original)==2
+            plan = mutation("plans",command)
+            assert plan["can_commit"] and plan["items"][0]["confirmation_status"]=="pending"
+            detail = mutation(path_of(plan)+"/items/"+tid)
+            assert detail["members"][0]["fields"]["components"]==target["fields"]["components"]
+            assert any(i["code"]=="source_update_pending" for i in detail["issues"])
+            receipt = save(plan,label)
+            assert receipt["retained_transaction_id"]==tid and save(plan,label)==receipt
+            record(sid,404)
+            after = record(tid)
+            assert after["fields"]==target["fields"] and after["state"]==target["state"]
+            pending, = [i for i in after["issues"] if "components" in i["pending_fields"]]
+            assert pending["allowed_resolutions"]==["keep_existing"]
+            assert pending["pending_fields"]["components"]==[{k:v for k,v in p.items() if k!="component_id"} for p in original]
+            assert sql(f"""SELECT count(*) FROM cash_relation_candidates c JOIN transaction_relations r ON r.id=c.relation_id
+                      WHERE r.decision_group_id='{label}' AND c.candidate_transaction_id={tid}
+                        AND c.candidate_component_id IS NULL AND c.validity='stale'""")=="1"
+            if posted:
+                expected = target["fields"]["components"][1]["component_id"]
+                assert sql(f"""SELECT count(*) FROM cash_relation_candidates c JOIN transaction_relations r ON r.id=c.relation_id
+                          WHERE r.decision_group_id='{label}' AND c.candidate_transaction_id={tid}
+                            AND c.candidate_component_id={expected} AND c.validity='stale'""")=="1"
+            keep = dict(issue_id=pending["issue_id"],expected_issue_revision=pending["revision"],resolution="keep_existing")
+            resolve = dict(intent="resolve_issue",transaction_id=tid,expected_revision=after["row_revision"],
+                           issue_resolutions=[keep],patch={})
+            save(mutation("plans",resolve),label+"-keep")
+            kept = record(tid)
+            assert kept["state"]==target["state"] and kept["fields"]==target["fields"]
+            assert all(i["issue_id"]!=pending["issue_id"] for i in kept["issues"])
+            sql(f"DELETE FROM transaction_relations WHERE decision_group_id='{label}'")
+            print("无法唯一对应时保留父引用、原支付项及目标分摊通过",label)
+            return
+        sql(f"UPDATE cash_transaction_components SET amount='-41' WHERE id={cid}")
         mutation("plans",command,status=422)
         sql(f"UPDATE cash_transaction_components SET amount='{part['amount']}' WHERE id={cid}")
         for parent,number in ((sid,"1234"),(tid,"8888")):
@@ -2933,6 +2987,7 @@ with tempfile.TemporaryDirectory() as temp:
         verify_independent(draft["transaction_id"], next_target)
         for posted in (True, False):
             verify_merge(another.read_text(),posted)
+            verify_merge(another.read_text(),posted,uncertain=True)
     verify_finalization()
     def verify_manual_edit():
         sql(f"""UPDATE accounts SET active=true,currencies='["CNY"]' WHERE id={account}""")
