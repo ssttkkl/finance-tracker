@@ -79,6 +79,7 @@ pub(super) struct Prepared {
     pub overrides: String,
     pub parts: Vec<Part>,
     pub resolved: Vec<(i64, i64)>,
+    pub missing_amount: bool,
     display: Value,
     reasons: Vec<Value>,
 }
@@ -92,7 +93,7 @@ impl Prepared {
         };
         json!({"preview_item_id":id,"confirmation_status":confirmation,"anticipated_state":state,
             "display":self.display,"statistics_eligible":command.finalize(),"member_refs":[{"transaction_id":id}],
-            "attention_reasons":self.reasons,"detail_available":false})
+            "attention_reasons":self.reasons,"detail_available":self.missing_amount})
     }
 }
 
@@ -198,43 +199,46 @@ pub(super) async fn prepare(
             return Err(invalid_field());
         }
     }
-    let issues=rows!(tx,w,(i64,i64,String,Text),"SELECT CAST(id AS BIGINT),revision,code,field_path FROM cash_transaction_issues WHERE workspace_id=$1 AND transaction_id=$2 ORDER BY id",tid);
+    let issues=rows!(tx,w,(i64,i64,String,Text,Text,Text,bool),
+        "SELECT CAST(i.id AS BIGINT),i.revision,i.code,i.field_path,CAST(i.pending_fields AS TEXT),CAST(i.pending_source_payload AS TEXT),
+            EXISTS(SELECT 1 FROM cash_issue_candidates c WHERE c.workspace_id=i.workspace_id AND c.issue_id=i.id)
+            FROM cash_transaction_issues i WHERE i.workspace_id=$1 AND i.transaction_id=$2 ORDER BY i.id",tid);
+    let mut protected = BTreeSet::new();
+    for (id, _, _, _, fields, source, candidates) in &issues {
+        let empty = match fields.as_deref().map(str::trim) {
+            None | Some("null" | "[]") => true,
+            Some(text) => serde_json::from_str::<Object>(text).is_ok_and(|m| m.is_empty()),
+        };
+        if !empty || *candidates || source.as_deref().is_some_and(|s| s.trim() != "null") {
+            protected.insert(*id);
+        }
+    }
     let relations=rows!(tx,w,(i64,i64),"SELECT CAST(id AS BIGINT),row_revision FROM transaction_relations WHERE workspace_id=$1 AND (primary_transaction_id=$2 OR secondary_transaction_id=$2 OR anchor_transaction_id=$2) ORDER BY id",tid);
     if !relations.is_empty() && (change.finalize() || patch.contains_key("components")) {
         return Err(changed());
     }
     let mut resolved = vec![];
     let posting = if change.finalize() {
-        let pending=rows!(tx,w,(Text,Text,bool),"SELECT CAST(i.pending_fields AS TEXT),CAST(i.pending_source_payload AS TEXT),
-            EXISTS(SELECT 1 FROM cash_issue_candidates c WHERE c.workspace_id=i.workspace_id AND c.issue_id=i.id)
-            FROM cash_transaction_issues i WHERE i.workspace_id=$1 AND i.transaction_id=$2",tid);
-        for (fields, source, candidates) in pending {
-            let empty = match fields.as_deref().map(str::trim) {
-                None | Some("null" | "[]") => true,
-                Some(text) => serde_json::from_str::<Object>(text).is_ok_and(|m| m.is_empty()),
-            };
-            if !empty || candidates || source.is_some_and(|s| s.trim() != "null") {
-                return Err(FtError::new(422, "posting_incomplete"));
-            }
-        }
-        if issues.iter().any(|(_, _, code, _)| {
-            !matches!(
-                code.as_str(),
-                "allocation_amount_missing"
-                    | "allocation_amount_mismatch"
-                    | "allocation_missing"
-                    | "posting_incomplete"
-                    | "incomplete_record"
-                    | "component_total_mismatch"
-                    | "component_account_mismatch"
-                    | "component_currency_mismatch"
-                    | "component_direction_mismatch"
-                    | "account_currency_missing"
-                    | "account_missing"
-                    | "account_unavailable"
-                    | "account_changed"
-            )
-        }) {
+        if !protected.is_empty()
+            || issues.iter().any(|(_, _, code, ..)| {
+                !matches!(
+                    code.as_str(),
+                    "allocation_amount_missing"
+                        | "allocation_amount_mismatch"
+                        | "allocation_missing"
+                        | "posting_incomplete"
+                        | "incomplete_record"
+                        | "component_total_mismatch"
+                        | "component_account_mismatch"
+                        | "component_currency_mismatch"
+                        | "component_direction_mismatch"
+                        | "account_currency_missing"
+                        | "account_missing"
+                        | "account_unavailable"
+                        | "account_changed"
+                )
+            })
+        {
             return Err(FtError::new(422, "posting_incomplete"));
         }
         resolved.extend(issues.iter().map(|(id, revision, ..)| (*id, *revision)));
@@ -270,11 +274,47 @@ pub(super) async fn prepare(
     let signature = canonical_digest(&json!([
         original, before, issues, relations, source, display, patch
     ]));
-    let reasons=issues.iter().filter(|_|!change.finalize()).map(|(_,_,code,field)|{
+    if !change.finalize()
+        && !parts.is_empty()
+        && amount.is_some()
+        && currency.is_some()
+        && parts
+            .iter()
+            .all(|p| p.amount.is_some() && p.account_id.is_some() && p.currency == currency)
+    {
+        for (id, rev, code, ..) in &issues {
+            if !protected.contains(id)
+                && matches!(
+                    code.as_str(),
+                    "allocation_missing"
+                        | "allocation_amount_missing"
+                        | "allocation_amount_mismatch"
+                )
+            {
+                resolved.push((*id, *rev));
+            }
+        }
+    }
+    let cleared: BTreeSet<_> = resolved.iter().map(|r| r.0).collect();
+    let missing_amount = !change.finalize()
+        && parts.iter().any(|p| p.amount.is_none())
+        && !issues.iter().any(|(_, _, code, ..)| {
+            matches!(
+                code.as_str(),
+                "allocation_missing" | "allocation_amount_missing"
+            )
+        });
+    let mut reasons:Vec<Value>=issues.iter().filter(|(id,..)|!cleared.contains(id)).map(|(_,_,code,field,..)|{
         let (message,next)=ft_contracts::cash_ledger::cash_issue_reason(code);
         json!({"code":code,"message":message,"field_path":field,"blocking_scope":"row","next_action":next})
     }).collect();
+    if missing_amount {
+        let code = "allocation_amount_missing";
+        let (message, next) = ft_contracts::cash_ledger::cash_issue_reason(code);
+        reasons.push(json!({"code":code,"message":message,"field_path":"components","blocking_scope":"row","next_action":next}));
+    }
     Ok(Prepared {
+        missing_amount,
         resolved,
         signature,
         transaction,

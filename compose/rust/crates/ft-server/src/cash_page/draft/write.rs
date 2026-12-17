@@ -41,6 +41,13 @@ pub(super) async fn apply(
              "DELETE FROM cash_transaction_issues WHERE workspace_id=$1 AND transaction_id=$2 AND id=$3 AND revision=$4",
              w,tid,issue,revision);
     }
+    if p.missing_amount {
+        one!("INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,field_path,origin,created_at,updated_at)
+            VALUES(?1,?2,?3,'allocation_amount_missing','components','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+             "INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,field_path,origin,created_at,updated_at)
+            VALUES($1,$2,$3,'allocation_amount_missing','components','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+            w,tid,Uuid::new_v4().to_string());
+    }
     let e = &p.entry;
     one!("UPDATE cash_entries SET note=?1,counterparty=?2,counterparty_account=?3,counterparty_account_attrs=?4,category_id=?5,
          manual_fields=?6,revision=revision+1 WHERE workspace_id=?7 AND id=?8 AND revision=?9",

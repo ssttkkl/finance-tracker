@@ -863,9 +863,15 @@ async fn legacy_plan_items(
 
 async fn legacy_plan_item(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
+    headers: HeaderMap,
     Path((plan_id, item_id)): Path<(String, String)>,
 ) -> ApiResult<Value> {
+    if cash_page::draft::ours(&plan_id) {
+        cash_page::draft::scope(&headers)?;
+        return Ok(Json(cash_page::draft::item(&state, &access, &plan_id, &item_id).await?));
+    }
+    let WorkspaceAccess { workspace, user_id: actor, .. } = access;
     Ok(Json(legacy::plan_item(&state, &workspace, &actor, &plan_id, &item_id).await?))
 }
 

@@ -132,10 +132,17 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
     let updated = facts::prepare(&mut tx, access, &command).await?;
     let id = format!("mp_{context}.{}", opaque(16));
     let item = updated.item(&command);
+    let additional = if updated.missing_amount {
+        vec![
+            json!({"kind":"new_attention","reference":command.transaction_id,"field":"components"}),
+        ]
+    } else {
+        vec![]
+    };
     let confirmed = i64::from(command.finalize());
     let view = json!({"plan_id":id,"edit_context_id":context,"plan_revision":revision,"expires_at":expires.wire_text(),
         "summary":{(command.intent.clone()):1},"item_counts":{"confirmed":confirmed,"pending":1-confirmed},"can_commit":true,
-        "items":[item],"pages":{"items":null},"invalidated_choices":[],"additional_effects":[]});
+        "items":[item],"pages":{"items":null},"invalidated_choices":[],"additional_effects":additional});
     let plan = Arc::new(Plan {
         id,
         context,
@@ -163,6 +170,32 @@ pub async fn get(
     };
     tx.commit().await?;
     Ok(plan.view.clone())
+}
+
+pub async fn item(
+    state: &AppState,
+    access: &WorkspaceAccess,
+    plan_id: &str,
+    item: &str,
+) -> FtResult<Value> {
+    let (mut tx, _) = access.begin_read(state).await?;
+    let plan = store::current(&mut tx, state, access, plan_id).await?;
+    tx.commit().await?;
+    let preview = &plan.view["items"][0];
+    if item != plan.command.transaction_id || preview["detail_available"] != true {
+        return Err(FtError::not_found("plan_item_not_found"));
+    }
+    let mut fields = preview["display"]
+        .as_object()
+        .ok_or_else(incomplete)?
+        .clone();
+    fields.remove("accounts");
+    fields.extend(plan.command.patch.clone());
+    Ok(
+        json!({"preview_item_id":item,"issues":preview["attention_reasons"],"relation_choices":[],"relation_effects":[],
+        "field_diffs":[],"members":[{"transaction_id":item,"row_revision":plan.command.expected_revision,
+        "planned_action":plan.command.intent,"fields":fields,"editable_fields":[],"allowed_actions":[]}]}),
+    )
 }
 
 fn digest(plan: &str, revision: i64) -> String {

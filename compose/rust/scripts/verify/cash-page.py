@@ -1366,7 +1366,12 @@ with tempfile.TemporaryDirectory() as temp:
         conn.close()
         assert response.status == status, (path, response.status, body[:190])
         return json.loads(body)
-    current = record(draft["transaction_id"])
+    split_target = draft["transaction_id"]
+    sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,origin,created_at,updated_at)
+            VALUES('{workspace}',{split_target},'split-missing','allocation_missing','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+            INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,origin,created_at,updated_at)
+            VALUES('{workspace}',{split_target},'waiting-source','source_update_pending','{{"note":"新备注"}}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);""")
+    current = record(split_target)
     assert current["fields"]["amount"] == "-100"
     parts = [dict(part,amount=amount) for part,amount in zip(current["fields"]["components"],("-40","-60"))]
     change = dict(intent="save_draft",transaction_id=current["transaction_id"],expected_revision=current["row_revision"],
@@ -1454,7 +1459,11 @@ with tempfile.TemporaryDirectory() as temp:
     assert after["fields"]["components"] == parts and after["fields"]["note"] == "两种支付方式"
     assert after["entry"]["fields"]["note"] == after["fields"]["note"]
     assert after["fields"]["source_payload"] == current["fields"]["source_payload"]
-    assert after["issues"] == current["issues"] and after["relations"] == current["relations"]
+    assert after["issues"] == [i for i in current["issues"] if i["code"] == "source_update_pending"]
+    assert after["relations"] == current["relations"]
+    sql(f"DELETE FROM cash_transaction_issues WHERE transaction_id={split_target} AND issue_key='waiting-source'")
+    after = record(split_target)
+    assert not after["issues"]
     mutation("plans",change,status=409)
     stale = mutation("plans",dict(change,expected_revision=after["row_revision"]))
     sql(f"UPDATE accounts SET revision=revision+1 WHERE id={parts[0]['account_id']}")
@@ -1533,6 +1542,24 @@ with tempfile.TemporaryDirectory() as temp:
         finally:
             sql(f"""UPDATE cash_transactions SET amount='-100' WHERE id={target}""")
         assert direct(body) == dict(latest,receipt=receipt)
+        before_clear = record(target)
+        cleared = [parts[0],dict(parts[1],amount=None)]
+        missing = mutation("plans",dict(change,expected_revision=before_clear["row_revision"],patch=dict(components=cleared)))
+        missing_item, = missing["items"]
+        assert [i["code"] for i in missing_item["attention_reasons"]] == ["allocation_amount_missing"]
+        assert missing_item["detail_available"] and missing["additional_effects"] == [dict(kind="new_attention",reference=target,field="components")]
+        detail = mutation(path_of(missing)+"/items/"+missing_item["preview_item_id"])
+        assert detail["members"][0]["transaction_id"] == target and detail["members"][0]["fields"]["components"] == cleared
+        assert detail["issues"] == missing_item["attention_reasons"]
+        assert record(target) == before_clear
+        save(missing,"clear-part")
+        incomplete = record(target)
+        assert [i["code"] for i in incomplete["issues"]] == ["allocation_amount_missing"]
+        assert incomplete["fields"]["components"] == cleared
+        restored = mutation("plans",dict(change,expected_revision=incomplete["row_revision"],patch=dict(components=parts)))
+        assert restored["items"][0]["attention_reasons"] == [] and not restored["additional_effects"]
+        save(restored,"refill-part")
+        assert not record(target)["issues"]
         print("直接保存草稿、原键重试与当前详情通过")
     verify_direct_draft()
     def verify_finalization():
