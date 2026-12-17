@@ -24,7 +24,7 @@ pub(super) struct Prepared {
     amount: String,
     merge: merge::Merge,
     attention: usize,
-    pending: bool,
+    replaced: Option<i64>,
     dependencies: Dependencies,
 }
 
@@ -209,6 +209,7 @@ impl Addition {
         let w = &access.workspace;
         let anchor = id(&command.transaction_id)?;
         let target = id(&self.target_transaction_id)?;
+        let replacement = suggestion::replacement(tx, access, command, anchor).await?;
         let first = endpoint(tx, w, anchor, command.expected_revision).await?;
         let second = endpoint(tx, w, target, self.expected_target_revision).await?;
         let mut data = load(tx, w, &first, &second).await?;
@@ -225,6 +226,9 @@ impl Addition {
         .await?;
         if let Some((prior, _)) = dependencies.prior {
             clear_pending(&mut data, prior);
+        }
+        if let Some(original) = &replacement {
+            clear_pending(&mut data, original.relation);
         }
         let kind = self.kind.parse().map_err(|_| invalid())?;
         let (data, group, edge, amount) =
@@ -287,7 +291,7 @@ impl Addition {
         let item = json!({"preview_item_id":command.transaction_id,"confirmation_status":if pending{"pending"}else{"confirmed"},
             "anticipated_state":"posted","display":display,"statistics_eligible":group.eligible,
             "member_refs":refs,"attention_reasons":[],"detail_available":true});
-        let preview = Preview {
+        let mut preview = Preview {
             items: vec![item],
             detail: vec![detail],
             signature,
@@ -295,13 +299,18 @@ impl Addition {
             additional: vec![],
             summary: json!({"relations_confirmed":i64::from(can_commit)}),
         };
+        if let Some(original) = &replacement {
+            original
+                .include_rejection(tx, access, anchor, &mut preview)
+                .await?;
+        }
         Ok(Prepared {
             edge,
             amount,
             merge,
             preview,
             attention: usize::from(data.records[&anchor].fact.attention),
-            pending,
+            replaced: replacement.map(|s| s.relation),
             dependencies,
         })
     }
@@ -318,7 +327,22 @@ impl Prepared {
         let w = &access.workspace;
         let command = &plan.command;
         let addition = command.relation_additions.first().ok_or_else(invalid)?;
-        self.dependencies.retire(tx, w).await?;
+        let mut dependencies = self.dependencies;
+        let mut relations = vec![];
+        if let Some(original) = self.replaced {
+            suggestion::decide(tx, access, original, "ignored").await?;
+            relations.push((original, "ignored"));
+            // 搜索选回相同现金部分时，先保留拒绝历史，再停用它以便写入人工选择。
+            if let Some((old, rev)) = &mut dependencies.prior {
+                if *old == original {
+                    *rev = rev
+                        .checked_add(1)
+                        .filter(|n| *n < i64::MAX)
+                        .ok_or_else(changed)?;
+                }
+            }
+        }
+        dependencies.retire(tx, w).await?;
         let e = &self.edge;
         let sql = match tx {
             WorkspaceTx::Sqlite(_) => INSERT_SQLITE,
@@ -344,6 +368,9 @@ impl Prepared {
         .pop()
         .ok_or_else(changed)?;
         merge::save(tx, w, &self.merge).await?;
+        relations.push((relation, "confirmed"));
+        let mut summary = self.preview.summary;
+        summary["duplicate"] = json!(1);
         write::record(
             tx,
             access,
@@ -352,11 +379,16 @@ impl Prepared {
             key,
             write::ResultRows {
                 outcomes: vec![(command.transaction_id.clone(), "duplicate")],
-                summary: json!({"relations_confirmed":1,"duplicate":1}),
-                pending: i64::from(self.pending),
+                summary,
+                pending: self
+                    .preview
+                    .items
+                    .iter()
+                    .filter(|i| i["confirmation_status"] == "pending")
+                    .count() as i64,
                 no_changes: false,
                 attention: self.attention,
-                relation: Some((relation, "confirmed")),
+                relations,
             },
         )
         .await

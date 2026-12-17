@@ -373,7 +373,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert json.loads(sql("SELECT counterparty_account_attrs FROM cash_entries WHERE root_transaction_id=1404")) == ["tail"]
     assert json.loads(sql("SELECT manual_fields FROM cash_entries WHERE root_transaction_id=1404")) == ["counterparty_account"]
 
-    for i in (1501, 1503, 1505):
+    for i in (1501, 1503, 1505, 1511):
         seed(i, "-25")
         seed(i+1, "25", "refund")
         sql(f"""INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,secondary_transaction_id,
@@ -391,9 +391,9 @@ with tempfile.TemporaryDirectory() as temp:
     sql("""INSERT INTO cash_entries(id,workspace_id,root_transaction_id,revision,note,counterparty,
            counterparty_account,counterparty_account_attrs,manual_fields,identity_transaction_id)
            SELECT 'e-'||id,workspace_id,id,1,note,counterparty,'','[]','[]',id FROM cash_transactions
-           WHERE id BETWEEN 1501 AND 1506;
+           WHERE id BETWEEN 1501 AND 1512;
            INSERT INTO cash_entry_members(workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
-           SELECT workspace_id,id,'e-'||id,'{}','[]' FROM cash_transactions WHERE id BETWEEN 1501 AND 1506;""")
+           SELECT workspace_id,id,'e-'||id,'{}','[]' FROM cash_transactions WHERE id BETWEEN 1501 AND 1512;""")
 
     def decide(i, choice=None, action="accept", **extra):
         return dict(intent="maintain_relations",transaction_id=str(i),expected_revision=1,patch={},
@@ -499,3 +499,74 @@ with tempfile.TemporaryDirectory() as temp:
     assert pair[0]==pair[1]
     assert sql("SELECT CAST(applied_amount AS TEXT) FROM transaction_relations WHERE kind='transfer_pair' AND created_by='matcher'")=="0"
     print("真实转账建议并发确认只生效一次")
+
+    # 改选另一笔退款。原建议、原对侧和新组合在同一次提交中生效。
+    seed(1588,"10","refund")
+    sql("""INSERT INTO cash_entries(id,workspace_id,root_transaction_id,revision,note,counterparty,
+           counterparty_account,counterparty_account_attrs,manual_fields,identity_transaction_id)
+           SELECT 'e-'||id,workspace_id,id,1,note,counterparty,'','[]','[]',id FROM cash_transactions WHERE id=1588;
+           INSERT INTO cash_entry_members(workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
+           SELECT workspace_id,id,'e-'||id,'{}','[]' FROM cash_transactions WHERE id=1588;""")
+    def replace_target(**options):
+        request=proposal(1505,1588,**options)
+        request["relation_choices"]=decide(1505,suggestions(1505)[0]["suggestion_id"],"ignore")["relation_choices"]
+        return request
+
+    # 新选择已有另一条待确认关系，补入端点之外的候选后不得单独替换。
+    sql(f"""INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,secondary_transaction_id,
+            anchor_transaction_id,primary_component_id,secondary_component_id,anchor_component_id,
+            primary_role,secondary_role,applied_amount,state)
+            VALUES ('{workspace}','refund_offset',1505,1588,1505,6505,6588,6505,'expense','refund','10','draft')""")
+    prior=sql("SELECT id FROM transaction_relations WHERE secondary_transaction_id=1588")
+    old=preview(replace_target())
+    for candidate in (1505,1588,1506):
+        sql(f"""INSERT INTO cash_relation_candidates(workspace_id,relation_id,candidate_transaction_id,
+                candidate_component_id,expected_row_revision,evidence,validity)
+                VALUES ('{workspace}',{prior},{candidate},{5000+candidate},1,'{{}}','valid')""")
+    assert "1588" not in ids(search(1505,kind="refund_offset"))
+    preview(replace_target(),422)
+    save(old,"new-alternative",409)
+    assert sql(f"SELECT count(*) FROM cash_relation_candidates WHERE relation_id={prior} AND validity='valid'")=="3"
+    sql(f"DELETE FROM transaction_relations WHERE id={prior}")
+    before=snapshot()
+    command=replace_target()
+    old=preview(command)
+    assert old["can_commit"] and old["item_counts"]==dict(pending=0,confirmed=2)
+    assert [row["display"]["amount"] for row in old["items"]]==["-15","25"]
+    assert {c["action"] for c in detail(old)["relation_choices"]}=={"accept","ignore"}
+    preview(replace_target(kind="payment_mirror"),400)
+    preview(replace_target(expected_target_revision=2),409)
+    preview(dict(command,transaction_id="1501"),409)
+    assert snapshot()==before
+    sql("UPDATE cash_entries SET revision=revision+1 WHERE id='e-1506'")
+    save(old,"old-opposite",409)
+    preview(command,409)
+    sql("""UPDATE cash_entries SET manual_fields='["note"]',note='新备注',revision=revision+1 WHERE id='e-1588'""")
+    conflict=preview(replace_target())
+    assert not conflict["can_commit"]
+    save(conflict,"missing-value",409)
+    resolved=preview(replace_target(common_fields=dict(note="新备注")))
+    assert resolved["can_commit"]
+    fail_receipt(resolved,"replace")
+    assert snapshot()==before
+    assert sql("SELECT state FROM transaction_relations WHERE primary_transaction_id=1505")=="draft"
+    saved=save(resolved,"replace")
+    assert saved==save(resolved,"replace") and saved["projection_version"]==int(before[4])+1
+    assert saved["summary"]["relations_ignored"]==1 and saved["summary"]["relations_confirmed"]==1
+    assert saved["pending_item_count"]==saved["needs_attention_count"]==0
+    assert sql(f"SELECT count(*) FROM cash_mutation_results WHERE result_kind='relation' AND receipt_id='{saved['receipt_id']}'")=="2"
+    assert sql("SELECT state FROM transaction_relations WHERE secondary_transaction_id=1506")=="ignored"
+    assert sql("SELECT state FROM transaction_relations WHERE secondary_transaction_id=1588")=="confirmed"
+    assert sql("SELECT note FROM cash_entries WHERE root_transaction_id=1506")=="e-1506"
+    assert sql("SELECT note FROM cash_entries WHERE root_transaction_id=1505")=="新备注"
+    assert not suggestions(1506)
+    print("改选其他流水、完整结果、冲突、失效和原子回滚通过")
+
+    # 从搜索结果重新选到原备选，忽略旧建议和人工确认同一对现金部分。
+    same=proposal(1511,1512)
+    same["relation_choices"]=decide(1511,suggestions(1511)[0]["suggestion_id"],"ignore")["relation_choices"]
+    plan=preview(same)
+    assert plan["item_counts"]==dict(confirmed=1,pending=0)
+    save(plan,"same-again")
+    assert sql("SELECT state FROM transaction_relations WHERE primary_transaction_id=1511 AND active")=="confirmed"
+    assert sql("SELECT state FROM transaction_relations WHERE primary_transaction_id=1511 AND NOT active")=="ignored"

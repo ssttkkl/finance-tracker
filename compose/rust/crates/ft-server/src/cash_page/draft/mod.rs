@@ -106,6 +106,10 @@ impl Change {
                 ([], []) => Ok(()),
                 ([addition], []) => addition.validate(),
                 ([], [decision]) => decision.validate(),
+                ([addition], [decision]) if decision.ignores() => {
+                    decision.validate()?;
+                    addition.validate()
+                }
                 _ => Err(invalid()),
             };
         }
@@ -390,7 +394,7 @@ async fn verify(tx: &mut WorkspaceTx, access: &WorkspaceAccess, plan: &Plan) -> 
     if plan.view["can_commit"] != true {
         return Err(changed());
     }
-    if !plan.command.relation_choices.is_empty() {
+    if plan.command.relation_additions.is_empty() && !plan.command.relation_choices.is_empty() {
         let result = suggestion::prepare(tx, access, &plan.command)
             .await
             .map_err(|e| if e.status == 422 { changed() } else { e })?;

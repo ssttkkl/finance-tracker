@@ -10,6 +10,10 @@ pub(in crate::cash_page::draft) struct Decision {
 }
 
 impl Decision {
+    pub(in crate::cash_page::draft) fn ignores(&self) -> bool {
+        self.action == "ignore"
+    }
+
     pub(in crate::cash_page::draft) fn validate(&self) -> FtResult<()> {
         if !self.suggestion_id.starts_with("sg_")
             || self.suggestion_id.len() != 43
@@ -21,8 +25,8 @@ impl Decision {
     }
 }
 
-struct Suggestion {
-    relation: i64,
+pub(super) struct Suggestion {
+    pub(super) relation: i64,
     key: String,
     kind: String,
     primary: i64,
@@ -94,7 +98,9 @@ async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Sugges
            "SELECT CAST(candidate_transaction_id AS BIGINT),CAST(candidate_component_id AS BIGINT),
              expected_row_revision,validity,CAST(evidence AS TEXT) FROM cash_relation_candidates
              WHERE workspace_id=$1 AND relation_id=$2 ORDER BY id",relation);
-        if proof.len() > 2 {
+        if proof.iter().any(|(parent, part, _, _, _)| {
+            (*parent, *part) != (a, ca) && (*parent, *part) != (b, cb)
+        }) {
             continue;
         }
         let valid = |parent, component, revision| {
@@ -124,7 +130,75 @@ async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Sugges
     Ok(choices)
 }
 
+pub(super) async fn replacement(
+    tx: &mut WorkspaceTx,
+    access: &WorkspaceAccess,
+    command: &Change,
+    anchor: i64,
+) -> FtResult<Option<Suggestion>> {
+    let ([addition], [decision]) = (
+        command.relation_additions.as_slice(),
+        command.relation_choices.as_slice(),
+    ) else {
+        return Ok(None);
+    };
+    let original = list(tx, &access.workspace, anchor)
+        .await?
+        .into_iter()
+        .find(|s| s.key == decision.suggestion_id)
+        .ok_or_else(changed)?;
+    if original.kind != addition.kind || !decision.ignores() {
+        return Err(invalid());
+    }
+    Ok(Some(original))
+}
+
 impl Suggestion {
+    async fn append_opposite(
+        &self,
+        tx: &mut WorkspaceTx,
+        access: &WorkspaceAccess,
+        anchor: i64,
+        preview: &mut Preview,
+    ) -> FtResult<()> {
+        let relation = Some(self.relation);
+        let target = if self.primary == anchor {
+            self.secondary
+        } else {
+            self.primary
+        };
+        if !preview.items[0]["member_refs"]
+            .as_array()
+            .ok_or_else(incomplete)?
+            .iter()
+            .any(|m| m["transaction_id"] == target.to_string())
+        {
+            let (other, _) = inspect(tx, access, target, self.target_revision, relation).await?;
+            preview.signature = canonical_digest(&json!([preview.signature, other.signature]));
+            preview.items.extend(other.items);
+            preview.detail.extend(other.detail);
+        }
+
+        Ok(())
+    }
+
+    pub(super) async fn include_rejection(
+        &self,
+        tx: &mut WorkspaceTx,
+        access: &WorkspaceAccess,
+        anchor: i64,
+        preview: &mut Preview,
+    ) -> FtResult<()> {
+        self.append_opposite(tx, access, anchor, preview).await?;
+        preview.signature = canonical_digest(&json!([preview.signature, self.key, "ignore"]));
+        preview.summary["relations_ignored"] = json!(1);
+        preview.detail.first_mut().ok_or_else(incomplete)?["relation_choices"]
+            .as_array_mut()
+            .ok_or_else(incomplete)?
+            .push(self.option("ignore", false));
+        Ok(())
+    }
+
     fn option(&self, action: &str, valid: bool) -> Value {
         let pair = json!([{"transaction_id":self.primary.to_string()},{"transaction_id":self.secondary.to_string()}]);
         json!({"suggestion_id":self.key,"kind":self.kind,"action":action,"candidates":[],
@@ -219,23 +293,9 @@ pub(in crate::cash_page::draft) async fn prepare(
     } else {
         let (mut preview, attention) =
             inspect(tx, access, anchor, command.expected_revision, relation).await?;
-        let target = if suggestion.primary == anchor {
-            suggestion.secondary
-        } else {
-            suggestion.primary
-        };
-        if !preview.items[0]["member_refs"]
-            .as_array()
-            .ok_or_else(incomplete)?
-            .iter()
-            .any(|m| m["transaction_id"] == target.to_string())
-        {
-            let (other, _) =
-                inspect(tx, access, target, suggestion.target_revision, relation).await?;
-            preview.signature = canonical_digest(&json!([preview.signature, other.signature]));
-            preview.items.extend(other.items);
-            preview.detail.extend(other.detail);
-        }
+        suggestion
+            .append_opposite(tx, access, anchor, &mut preview)
+            .await?;
         preview.can_commit = true;
         preview.summary = json!({"relations_ignored":1});
 
@@ -260,19 +320,16 @@ impl Prepared {
         plan: &Plan,
         key: &str,
     ) -> FtResult<Value> {
-        let w = &access.workspace;
         let relation = self.relation.ok_or_else(invalid)?;
         let state = if self.merge.is_some() {
             "confirmed"
         } else {
             "ignored"
         };
-        crate::relation::set_state(tx, access, relation, state).await?;
+        decide(tx, access, relation, state).await?;
         if let Some(merge) = self.merge {
-            merge::save(tx, w, &merge).await?;
+            merge::save(tx, &access.workspace, &merge).await?;
         }
-        tx.execute("UPDATE cash_relation_candidates SET validity='stale'
-            WHERE workspace_id=$1 AND relation_id=CAST(CAST($2 AS TEXT) AS BIGINT) AND validity='valid'",&[w,&relation.to_string()]).await?;
         let mut summary = self.preview.summary;
         summary["duplicate"] = json!(1);
         write::record(
@@ -292,9 +349,21 @@ impl Prepared {
                     .count() as i64,
                 no_changes: false,
                 attention: self.attention,
-                relation: Some((relation, state)),
+                relations: vec![(relation, state)],
             },
         )
         .await
     }
+}
+
+pub(super) async fn decide(
+    tx: &mut WorkspaceTx,
+    access: &WorkspaceAccess,
+    relation: i64,
+    state: &str,
+) -> FtResult<()> {
+    crate::relation::set_state(tx, access, relation, state).await?;
+    tx.execute("UPDATE cash_relation_candidates SET validity='stale'
+            WHERE workspace_id=$1 AND relation_id=CAST(CAST($2 AS TEXT) AS BIGINT) AND validity='valid'",&[&access.workspace,&relation.to_string()]).await?;
+    Ok(())
 }

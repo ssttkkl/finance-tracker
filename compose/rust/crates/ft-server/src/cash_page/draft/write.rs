@@ -158,7 +158,7 @@ pub(super) async fn apply(
             pending,
             no_changes,
             attention,
-            relation: None,
+            relations: vec![],
         },
     )
     .await
@@ -170,7 +170,7 @@ pub(super) struct ResultRows {
     pub pending: i64,
     pub no_changes: bool,
     pub attention: usize,
-    pub relation: Option<(i64, &'static str)>,
+    pub relations: Vec<(i64, &'static str)>,
 }
 
 pub(super) async fn record(
@@ -188,7 +188,7 @@ pub(super) async fn record(
         pending,
         no_changes,
         attention,
-        relation,
+        relations,
     } = rows;
     let (seq,) = if no_changes {
         rows!(
@@ -243,7 +243,7 @@ pub(super) async fn record(
          "INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,transaction_id)
           VALUES($1,$2,'row',$3,$4,$3)",w,&receipt,&transaction,outcome);
     }
-    if let Some((id, state)) = relation {
+    for (id, state) in relations {
         one!(tx,"INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,relation_id)
           VALUES(?1,?2,'relation',?3,?4,?3)",
           "INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,relation_id)

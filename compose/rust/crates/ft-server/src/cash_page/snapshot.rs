@@ -351,9 +351,13 @@ impl Snapshot {
             String,
         );
         for (grouped,id,kind,state,primary,secondary,from,to,a,b,value) in rows!(tx,w,Relation,
-            "SELECT (decision_group_id IS NOT NULL),CAST(id AS BIGINT),kind,state,CAST(primary_transaction_id AS BIGINT),CAST(secondary_transaction_id AS BIGINT),
+            "SELECT (decision_group_id IS NOT NULL OR (state='draft' AND EXISTS (
+                 SELECT 1 FROM cash_relation_candidates c WHERE c.workspace_id=r.workspace_id AND c.relation_id=r.id
+                 AND NOT COALESCE((c.candidate_transaction_id=r.primary_transaction_id AND c.candidate_component_id=r.primary_component_id)
+                           OR (c.candidate_transaction_id=r.secondary_transaction_id AND c.candidate_component_id=r.secondary_component_id),false)
+             ))),CAST(id AS BIGINT),kind,state,CAST(primary_transaction_id AS BIGINT),CAST(secondary_transaction_id AS BIGINT),
              CAST(primary_component_id AS BIGINT),CAST(secondary_component_id AS BIGINT),primary_role,secondary_role,CAST(applied_amount AS TEXT)
-             FROM transaction_relations WHERE workspace_id=$1 AND active AND state IN ('confirmed','draft')
+             FROM transaction_relations r WHERE workspace_id=$1 AND active AND state IN ('confirmed','draft')
              AND (CAST($2 AS TEXT) IS NULL OR primary_transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2)
               OR secondary_transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2))",entry){
             if state=="draft"{
