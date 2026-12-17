@@ -4,16 +4,6 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class InvitationWorkspaceDto(val name: String)
-
-@Serializable
-data class InvitationPreviewDto(
-    val workspace: InvitationWorkspaceDto,
-    val role: Role,
-    val valid: Boolean,
-)
-
-@Serializable
 data class MemberDto(
     @SerialName("user_id") val userId: String,
     val email: String,

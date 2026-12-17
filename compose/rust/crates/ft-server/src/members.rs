@@ -1,6 +1,7 @@
 //! 工作区成员与邀请：成员增删查、邀请签发与接受。
 
 use crate::auth;
+use ft_contracts::auth::{InvitationPreview, InvitationWorkspace, Role};
 use ft_core::error::{FtError, FtResult};
 use ft_core::json::sha256_hex;
 use ft_core::time::LedgerTime;
@@ -294,9 +295,18 @@ async fn invitation(state: &AppState, token: &str) -> FtResult<Invitation> {
     })
 }
 
-pub async fn invitation_preview(state: &AppState, token: &str) -> FtResult<Value> {
+pub async fn invitation_preview(state: &AppState, token: &str) -> FtResult<InvitationPreview> {
     let invite = invitation(state, token).await?;
-    Ok(json!({"workspace":{"name":invite.name},"role":invite.role,"valid":true}))
+    let role = match invite.role.as_str() {
+        "editor" => Role::Editor,
+        "viewer" => Role::Viewer,
+        _ => return Err(FtError::internal("workspace_role_invalid")),
+    };
+    Ok(InvitationPreview {
+        workspace: InvitationWorkspace { name: invite.name },
+        role,
+        valid: true,
+    })
 }
 
 pub async fn accept_invitation(

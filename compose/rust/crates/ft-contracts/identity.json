@@ -12,6 +12,8 @@
     "WorkspaceName": {"name": "String"},
     "RenamedWorkspace": {"extends": "SessionState", "id": "String", "name": "String"},
     "DeletedWorkspace": {"extends": "SessionState", "deleted": "String"},
+    "InvitationWorkspace": {"name": "String"},
+    "InvitationPreview": {"workspace": "InvitationWorkspace", "role": "Role", "valid": "bool"},
     "Acknowledgement": {"ok": "bool"}
   },
   "workspace_query": ["rename_workspace", "delete_workspace"],
@@ -23,6 +25,8 @@
     "select_workspace": ["POST", "/api/v1/auth/workspaces/{workspace_id}/select", null, "SessionState"],
     "rename_workspace": ["PUT", "/api/v1/auth/workspace", "WorkspaceName", "RenamedWorkspace"],
     "delete_workspace": ["DELETE", "/api/v1/auth/workspace", "WorkspaceName", "DeletedWorkspace"],
+    "preview_invitation": ["GET", "/api/v1/auth/invitations/{invitation_token}", null, "InvitationPreview"],
+    "accept_invitation": ["POST", "/api/v1/auth/invitations/{token}/accept", null, "SessionState"],
     "logout": ["POST", "/api/v1/auth/logout", null, "Acknowledgement"]
   }
 }

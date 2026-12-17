@@ -932,10 +932,10 @@ async fn legacy_members(State(state): State<AppState>, access: WorkspaceAccess) 
     Ok(Json(members::list_members(&state, &access).await?))
 }
 
-async fn legacy_invitation_preview(
+async fn preview_invitation(
     State(state): State<AppState>,
     Path(token): Path<String>,
-) -> ApiResult<Value> {
+) -> ApiResult<ft_contracts::auth::InvitationPreview> {
     Ok(Json(members::invitation_preview(&state, &token).await?))
 }
 
@@ -1322,7 +1322,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/auth/workspaces/{workspace_id}/members", get(list_members_record).post(add_member))
         .route("/api/v1/auth/workspaces/{workspace_id}/members/{user_id}", delete(remove_member))
         .route("/api/v1/auth/workspaces/{workspace_id}/invitations", post(create_invitation))
-        .route("/api/v1/auth/invitations/{token}/accept", post(accept_invitation))
         .route("/api/v1/accounts", post(create_account))
         .route("/api/v1/accounts/{account_id}", patch(update_account))
         .route("/api/v1/cash-categories", post(create_category))
@@ -1375,7 +1374,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-mutations/receipts/by-key/{key}", get(legacy_receipt_by_key_path))
         .route("/api/v1/cash-mutations/receipts/{receipt_id}/{*path}", get(legacy_receipt_path))
         .route("/api/v1/auth/members", get(legacy_members))
-        .route("/api/v1/auth/invitations/{invitation_token}", get(legacy_invitation_preview))
         .route("/openapi.json", get(openapi_document))
         .route("/api/v1/accounts/by-id/{account_id}", get(legacy_account).patch(legacy_patch_account).delete(legacy_delete_account))
         .route("/api/v1/cash-categories/{category_id}/reorder", post(legacy_reorder_category))

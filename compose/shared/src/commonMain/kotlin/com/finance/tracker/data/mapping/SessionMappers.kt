@@ -40,7 +40,11 @@ fun WorkspaceMembersDto.toDomain(): WorkspaceMembers = WorkspaceMembers(
 fun WorkspaceRole.toData(): Role = Role.valueOf(name)
 
 fun ApiFailure.toDomainFailure(): DomainFailure = DomainFailure(
-    code = code,
+    code = when (code) {
+        "invitation_not_found" -> "invitation_invalid"
+        "invitation_already_accepted" -> "invitation_already_used"
+        else -> code
+    },
     status = status,
     category = if (status in 400..599) FailureCategory.RECOVERABLE else FailureCategory.UNKNOWN,
     receiptId = receiptId,

@@ -81,8 +81,7 @@ class ClientAccessOperations(
     suspend fun renameWorkspace(token: String?, workspace: String?, name: String): SessionDto {
         val renamed = identity.renameWorkspace(token, workspaceQuery(workspace), WorkspaceNameDto(name))
         val session = validateClientSession(renamed.session())
-        // 对照 Rust str::trim 使用的 Unicode White_Space，避免各平台默认空白字符集合不同。
-        val expected = name.trim { it == '\u0085' || it.isWhitespace() && it !in '\u001c'..'\u001f' && it != '\ufeff' }
+        val expected = name.trimWorkspaceName()
         if (renamed.id != workspace || session.activeWorkspaceId != workspace || renamed.name != expected ||
             session.workspaces.none { it.id == workspace && it.name == renamed.name && it.role == Role.ADMIN }
         ) throw ClientOperationFailure("protocol_error")
@@ -98,14 +97,24 @@ class ClientAccessOperations(
         return session
     }
 
+    // 对照 Rust str::trim 使用的 Unicode White_Space，避免各平台默认空白字符集合不同。
+    private fun String.trimWorkspaceName(): String =
+        trim { it == '\u0085' || it.isWhitespace() && it !in '\u001c'..'\u001f' && it != '\ufeff' }
+
     private fun workspaceQuery(workspace: String?): String =
         encodeComponent(workspace?.takeUnless(String::isBlank) ?: throw ClientOperationFailure("workspace_required"))
 
     suspend fun previewInvitation(invitation: String): InvitationPreviewDto =
-        send("GET", "/api/v1/auth/invitations/${encodeComponent(invitation)}", null)
+        identity.previewInvitation(null, encodeComponent(invitation)).also {
+            if (it.workspace.name.trimWorkspaceName().isEmpty() || it.role == Role.ADMIN) {
+                throw ClientOperationFailure("protocol_error")
+            }
+        }
 
     suspend fun acceptInvitation(token: String?, invitation: String): SessionDto =
-        validateClientSession(send("POST", "/api/v1/auth/invitations/${encodeComponent(invitation)}/accept", token, "null"))
+        validateClientSession(identity.acceptInvitation(token, encodeComponent(invitation))).also {
+            if (it.activeWorkspaceId == null) throw ClientOperationFailure("protocol_error")
+        }
 
     suspend fun members(token: String?, workspace: String?): WorkspaceMembersDto =
         send<WorkspaceMembersDto>("GET", "/api/v1/auth/members", token).also { checkWorkspace(it, workspace) }

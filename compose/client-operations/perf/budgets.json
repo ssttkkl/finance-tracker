@@ -1209,7 +1209,7 @@
    "kind": "http",
    "method": "GET",
    "path": "/api/v1/auth/invitations/{invitation_token}",
-   "handler": "legacy_invitation_preview"
+   "handler": "preview_invitation"
   },
   {
    "kind": "http",
@@ -4228,7 +4228,7 @@
    {
     "method": "GET",
     "path": "/api/v1/auth/invitations/{invitation_token}",
-    "handler": "legacy_invitation_preview"
+    "handler": "preview_invitation"
    },
    {
     "method": "POST",

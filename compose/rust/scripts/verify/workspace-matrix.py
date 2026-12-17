@@ -157,8 +157,19 @@ COMMIT;
                 else:
                     raise AssertionError("等待锁期间到期的会话消费了邀请")
                 assert lock.wait(timeout=5) == 0
-    call("preview", "GET", path, token)
-    call("accept", "POST", path + "/accept", guest["token"])
+    preview = call("preview", "GET", path)
+    assert preview == {"workspace": {"name": "test"}, "role": "viewer", "valid": True}
+    accepted = call("accept", "POST", path + "/accept", guest["token"])
+    assert accepted["active_workspace_id"] == wid and accepted["user"] == guest["user"]
+    assert accepted["workspaces"] == [{"id": wid, "name": "test", "role": "viewer"}]
+    if i == 0:
+        for method, target in [("GET", path), ("POST", path + "/accept")]:
+            try:
+                call(None, method, target, guest["token"])
+            except urllib.error.HTTPError as error:
+                assert error.code == 409 and json.load(error)["error"]["code"] == "invitation_already_accepted"
+            else:
+                raise AssertionError("已使用的邀请仍可使用")
     call("members", "GET", "members", token)
     path = "members/" + guest["user"]["id"]
     call("role", "PUT", path, token, {"role": "editor"})

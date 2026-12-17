@@ -11,6 +11,43 @@ class WorkspaceAccessTest {
         "id":"new","name":"家庭","role":"admin"}"""
 
     @Test
+    fun invitationRequiresANameAndAnInvitableRole() = runBlocking {
+        val preview = """{"workspace":{"name":"家庭"},"role":"viewer","valid":true}"""
+        for (invalid in listOf(preview.replace("家庭", " "), preview.replace("家庭", "\u0085"), preview.replace("viewer", "admin"))) {
+            val access = ClientAccessOperations({ ClientHttpResponse(200, invalid) }, { it })
+            assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> { access.previewInvitation("a") }.code)
+        }
+        val control = preview.replace("家庭", "\\u001c")
+        val access = ClientAccessOperations({ ClientHttpResponse(200, control) }, { it })
+        assertEquals("\u001c", access.previewInvitation("a").workspace.name)
+    }
+
+    @Test
+    fun acceptanceMustActivateAWorkspace() = runBlocking {
+        val response = created.replace("\"active_workspace_id\":\"new\"", "\"active_workspace_id\":null")
+        val access = ClientAccessOperations({ ClientHttpResponse(200, response) }, { it })
+        assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> { access.acceptInvitation("t", "a") }.code)
+    }
+
+    @Test
+    fun invitationUsesOnePathSegmentAndOnlyAcceptSendsCredentials() = runBlocking {
+        val requests = mutableListOf<ClientHttpRequest>()
+        val preview = """{"workspace":{"name":"家庭"},"role":"editor","valid":true}"""
+        val access = ClientAccessOperations({
+            requests += it
+            ClientHttpResponse(200, if (requests.size == 1) preview else created)
+        }, { it.replace("/", "%2F") })
+        assertEquals("家庭", access.previewInvitation("a/b").workspace.name)
+        assertEquals("new", access.acceptInvitation("t", "a/b").activeWorkspaceId)
+        val path = "/api/v1/auth/invitations/a%2Fb"
+        assertEquals(listOf(path, "$path/accept"), requests.map { it.path })
+        assertEquals(listOf(null, "t"), requests.map { it.token })
+        assertEquals(listOf("GET", "POST"), requests.map { it.method })
+        assertEquals(null, requests.first().body)
+        assertEquals("null", (requests.last().body as ClientHttpBody.Json).text)
+    }
+
+    @Test
     fun managementRequiresTheOriginalWorkspaceAndMatchingResult() = runBlocking {
         var calls = 0
         val access = ClientAccessOperations({

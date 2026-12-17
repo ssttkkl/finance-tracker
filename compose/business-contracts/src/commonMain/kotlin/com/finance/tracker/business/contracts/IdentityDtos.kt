@@ -96,6 +96,18 @@ data class DeletedWorkspaceDto(
 }
 
 @Serializable
+data class InvitationWorkspaceDto(
+    val name: String,
+)
+
+@Serializable
+data class InvitationPreviewDto(
+    val workspace: InvitationWorkspaceDto,
+    val role: Role,
+    val valid: Boolean,
+)
+
+@Serializable
 data class AcknowledgementDto(
     val ok: Boolean,
 )

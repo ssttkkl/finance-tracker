@@ -288,6 +288,32 @@ class FinanceApiClientTest {
     }
 
     @Test
+    fun invitationErrorsFromKtorKeepStatusAndRequireANewLink() = runTest {
+        for ((status, wire, code) in listOf(
+            Triple(HttpStatusCode.Conflict, "invitation_already_accepted", "invitation_already_used"),
+            Triple(HttpStatusCode.NotFound, "invitation_not_found", "invitation_invalid"),
+            Triple(HttpStatusCode.Gone, "invitation_expired", "invitation_expired"),
+            Triple(HttpStatusCode.Conflict, "workspace_conflict", "workspace_conflict"),
+        )) {
+            val api = FinanceApiClient({ "https://test.invalid" }, MemoryTokenStore("token"), MockEngine {
+                respond("""{"error":{"code":"$wire"}}""", status)
+            })
+            try {
+                val repository = KtorSessionRepository(api)
+                for (failure in listOf(
+                    assertFailsWith<DomainFailure> { repository.invitationPreview("a") },
+                    assertFailsWith<DomainFailure> { repository.acceptInvitation("a") },
+                )) {
+                    assertEquals(code, failure.code)
+                    assertEquals(status.value, failure.status)
+                    assertEquals(code != "workspace_conflict", isTerminalInvitationFailure(failure))
+                }
+                assertTrue(api.hasStoredSessionToken())
+            } finally { api.close() }
+        }
+    }
+
+    @Test
     fun workspaceAndInvitationRequestsPreserveExistingJsonAndPathContracts() = runTest {
         val paths = mutableListOf<String>()
         val bodies = mutableListOf<String>()

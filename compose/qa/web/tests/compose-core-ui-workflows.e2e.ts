@@ -269,6 +269,19 @@ test("移除成员在确认前不写入，邀请防重复且显示生成角色",
   await page.screenshot({ path: info.outputPath("invitation-actual-role.png") });
 });
 
+test("已使用的邀请在预览和接受时都提示索取新链接", async ({ page }) => {
+  await installComposeApiFixtures(page, { initialSession: activeSession });
+  const used = { status: 409, json: { error: { code: "invitation_already_accepted" } } };
+  await page.route("**/api/v1/auth/invitations/used-at-preview", route => route.fulfill(used));
+  await page.route("**/api/v1/auth/invitations/used-at-accept/accept", route => route.fulfill(used));
+  for (const invitation of ["used-at-preview", "used-at-accept"]) {
+    await page.goto("/?invite=" + invitation);
+    if (invitation === "used-at-accept") await click(page, "invitation.accept");
+    await expect(page.getByText("请邀请人发一条新链接。", { exact: true })).toBeVisible();
+    await expect(byId(page, "invitation.accept")).toHaveCount(0);
+  }
+});
+
 test("已登录的非成员从邀请链接进入，失效时引导索取新链接", async ({ page }) => {
   const fixtures = await installComposeApiFixtures(page, { initialSession: activeSession, inaccessibleWorkspaceIds: ["inviting-workspace"] });
   await page.route("**/api/v1/auth/invitations/expired-at-accept/accept", route => route.fulfill({

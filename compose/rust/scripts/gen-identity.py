@@ -17,6 +17,7 @@ TYPES = {
     "SessionResponse": "AuthResponseDto", "Credentials": "CredentialsDto",
     "WorkspaceName": "WorkspaceNameDto", "RenamedWorkspace": "RenamedWorkspaceDto",
     "DeletedWorkspace": "DeletedWorkspaceDto",
+    "InvitationWorkspace": "InvitationWorkspaceDto", "InvitationPreview": "InvitationPreviewDto",
     "Acknowledgement": "AcknowledgementDto",
     "CreateWorkspaceRequest": "CreateWorkspaceRequestDto", "CreatedWorkspace": "CreatedWorkspaceDto",
 }
@@ -131,6 +132,10 @@ def calls(schema=SCHEMA):
         if "{workspace_id}" in path:
             args += ", encodedWorkspaceId: String"
             path = path.replace("{workspace_id}", "$encodedWorkspaceId")
+        for param in ("{invitation_token}", "{token}"):
+            if param in path:
+                args += ", encodedInvitation: String"
+                path = path.replace(param, "$encodedInvitation")
         body = '"null"' if method == "POST" else None
         if request:
             args += f", body: {types[request]}"

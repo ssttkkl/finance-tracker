@@ -13,6 +13,8 @@
 
 ## 3. 任务拆分
 
+- [x] 邀请预览和接受从 Rust 身份合同生成。先复现接受后没有活动工作区却成功、无效预览和已使用链接仍可重试，再验证匿名预览、登录接受、令牌编码和一次性消费。
+
 - [x] 创建或切换后按原工作区 ID 改名、删除并校验响应。验证无工作区、切换后的旧请求、非对象确认、响应与操作不一致、确认名称、回滚和删除性能。
 
 - [x] 生成创建和切换工作区的请求及响应。先验证错误活动工作区被误接收，再验证路径编码、名称、会话、真实服务、命令和三端构建。
@@ -75,6 +77,8 @@
 
 ## 4. 构建
 
+- [x] 邀请预览及接受生成两端调用、路由和预览响应。无工作区的成功响应和非法预览按协议错误处理，保留已是成员时的实际角色。Ktor 两个入口在映射到领域错误时将不存在及已使用的邀请归到现有失效状态。
+
 - [x] 创建或切换后按原工作区 ID 改名、删除并校验响应。原接口接受数组删除，SQLite 可写超长名称，客户端接收旧名或未绑定工作区就发送。改用生成字段和请求，先检查对象、事务权限、准确确认名称和回传会话。
 
 - [x] 生成创建和切换工作区的请求及响应。错误活动工作区先被当作成功，补齐生成模型、服务端路由、Compose 和 CLI 校验。成功 JSON、路径段编码与原有凭据管理不变。
@@ -133,6 +137,8 @@
 - [ ] 迁移投资及其余计算。核实三端调用清零后删除端侧引擎及旧写集入口。
 
 ## 5. 审查
+
+- [x] 邀请 5a 产品、工程、设计、DX、安全及最终差异复审通过。已复用改名的空白处理，补 U+0085 和 U+001C。5b 通过代码库防劣化、契约和 UI 复用复审。首次测试只返回 HTTP 对象，未走 Ktor 先抛出的异常，已补两条真实宿主异常分支并统一转换，保留状态码、会话和已有提示。复审者未代跑实测。
 
 - [x] 工作区改名与删除，独立 5a 产品、工程、权限、DX、范围和 5b 防劣化、契约复核。修复双库名称长度差异、旧名称被当作成功、Kotlin 首尾 U+0085 和 U+001C 与 Rust 不一致，回归与独立复审通过。本步不改页面。
 
@@ -200,6 +206,10 @@
 - [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
 
 ## 6. 测试与 QA
+
+- [ ] 本步标准 shared:compileKotlinIosArm64 及 shared:iosSimulatorArm64Test 因 Xcode 无 iOS 26.2 构建目标停在 dumpXcodebuildArgs。独立临时副本改为直接链接 SwiftPM 已解析的同版 SQLCipher 4.20.0 XCFramework，未改仓库配置。设备架构编译及邀请同范围 iOS 单测通过。全量 iOS 1105 项中仅无工作区的 CashSourcePresenceApiTest 失败，单独修正其在线夹具。安装匹配平台后重跑标准流程。未执行设备交互。
+
+- [x] 邀请预览和接受，2026-12-17 23:19 CST，HEAD 与比较基线 a0a6deb7d。隔离暂存区，compose/rust 下 cargo build --locked、cargo test --workspace --locked（104 项）、三个生成检查、scripts/verify/run-all.sh 通过。SQLite 和显式 PostgreSQL 18 专库 _test 跑 corpus、fault、cli-e2e、legacy、session-expiry 和 workspace-matrix.py，匿名预览、限时、并发消费、重复使用和本人会话通过。20 轮预览 p95 为 2.14／2.20 ms，接受为 7.46／9.99 ms。三端共用数据映射，无界面组件或文案改动。compose 下 ./gradlew -Pkotlin.incremental=false --offline 跑 business-contracts、business-domain、client-operations 的 jvmTest，合同及客户端的 compileKotlinIosArm64、iosSimulatorArm64Test，shared:testAndroidHostTest（FinanceApi、Workspace、Access、Session、ApiContracts、Invitation），webApp:wasmJsBrowserDistribution 通过。Chromium 1440×1050 在 http://127.0.0.1:29745 注册、创建工作区、匿名预览、接受另一工作区邀请、进入对应账本，再访问原链接及不存在的邀请，分别收到 409 和 404 并提示索取新链接，控制台和网络无非预期错误。390×844 夹具覆盖换账号、预览和接受时已使用、接受时过期。OpenSpec 双 change 严格校验及 diff 检查。
 
 - [x] 2026-12-17 22:52 CST，HEAD 和基线 119e5f565，工作区改名、删除独立暂存快照。cargo build --locked、cargo test --workspace --locked、生成合同、路由和入口 150 项通过。SQLite run-all.sh、PostgreSQL 18 测试库 corpus 131、fault 118、cli-e2e 87、legacy 119 和双库会话过期及工作区预检通过。workspace-matrix.py 两库各 20 次含权限、错误工作区、非对象确认、长度、回滚。每次 1000 活动会话、1000 流水、50 账户，删除 p95 分别 50.40 / 124.85 ms。共享请求影响三端。Gradle 增量编译无法解析 Role，隔离副本以 -Pkotlin.incremental=false 通过业务合同、领域与客户端 jvmTest，合同与客户端 compileKotlinIosArm64、iosSimulatorArm64Test，shared:testAndroidHostTest 的 FinanceApi、Workspace、Session、Access 和 ApiContracts，以及 webApp:wasmJsBrowserDistribution。未运行原生设备交互。Chromium 1440×1050 http://127.0.0.1:29745 登录、创建和切换两工作区、管理页改名、按完整新名称删除，刷新回原账本，CLI workspace list 验证剩余工作区。请求与控制台无异常。已保存的名称正确，原有管理页未显示短暂反馈，单列下步，截图在仓库外 workspace-renamed.png。
 
@@ -286,6 +296,8 @@
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] 邀请预览和接受同步身份合同、入口清单、工作区功能地图和总览。操作、术语、部署、CLI 与存储不变，README 无需更新。沿用原邀请规则，无新增通用约定，可回退本步。创建邀请及其他流程待完成，暂不归档。
 
 - [x] 工作区管理请求已同步功能地图与生成清单。命令、数据结构与部署配置不变。无需新增通用规范。回退客户端保留服务端的非对象拒绝和长度检查，避免恢复误删风险。管理页保存提示另行修复，整体尚未归档。
 
