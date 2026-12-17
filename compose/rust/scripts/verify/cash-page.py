@@ -1014,6 +1014,7 @@ with tempfile.TemporaryDirectory() as temp:
     preview_page = online_page(plan)
     assert preview_page["total_count"] == 1 and preview_page["next_cursor"] is None
     item = preview_page["items"][0]
+    assert item["occurred_at"] == "2025-01-01T04:00:00+00:00", item["occurred_at"]
     def detail(preview,row,status=200,scoped=True):
         return import_call("plans/detail",dict(session_id=preview["session_id"],plan_id=preview["plan_id"],
             preview_item_id=row["preview_item_id"]),status,scoped)

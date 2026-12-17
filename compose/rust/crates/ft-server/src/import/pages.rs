@@ -206,7 +206,10 @@ fn row(
         .into(),
         anticipated_state: assigned.state().into(),
         statistics_eligible: !assigned.draft,
-        occurred_at: LedgerTime::parse_stored_text(&planned.occurred_at_utc)?.wire_text(),
+        occurred_at: format!(
+            "{}+00:00",
+            LedgerTime::parse_stored_text(&planned.occurred_at_utc)?.sqlite_text()
+        ),
         record_type: raw.record_type.clone(),
         record_subtype: raw.record_subtype.clone(),
         amount: raw.amount.clone(),
