@@ -1,6 +1,6 @@
 //! 独立流水和收支维护。预览正文仅在有界暂存中，数据库只保存可消费的计划标记。
 mod addition;
-use addition::suggestion;
+use addition::{removal, suggestion};
 mod direct;
 pub(crate) use direct::{direct, Saved};
 mod facts;
@@ -59,6 +59,11 @@ struct Change {
     relation_additions: Vec<addition::Addition>,
 }
 impl Change {
+    fn removing(&self) -> bool {
+        self.relation_choices
+            .first()
+            .is_some_and(suggestion::Decision::removes)
+    }
     fn writes_parts(&self, granularity: &str) -> bool {
         self.patch.contains_key("components")
             || (granularity == "atomic"
@@ -291,6 +296,8 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
         can_commit,
     } = if let [addition] = command.relation_additions.as_slice() {
         addition.prepare(&mut tx, access, &command).await?.preview
+    } else if command.removing() {
+        removal::prepare(&mut tx, access, &command).await?.preview
     } else if command.intent == "maintain_relations" {
         suggestion::prepare(&mut tx, access, &command)
             .await?
@@ -388,36 +395,48 @@ enum Prepared {
     Entry(Box<facts::Prepared>),
     Addition(Box<addition::Prepared>),
     Suggestion(Box<suggestion::Prepared>),
+    Removal(Box<removal::Prepared>),
 }
 
 async fn verify(tx: &mut WorkspaceTx, access: &WorkspaceAccess, plan: &Plan) -> FtResult<Prepared> {
     if plan.view["can_commit"] != true {
         return Err(changed());
     }
-    if plan.command.relation_additions.is_empty() && !plan.command.relation_choices.is_empty() {
-        let result = suggestion::prepare(tx, access, &plan.command)
-            .await
-            .map_err(|e| if e.status == 422 { changed() } else { e })?;
-        if result.preview.signature != plan.signature || !result.preview.can_commit {
+    if plan.command.intent == "maintain_relations" {
+        let stale = |e: FtError| if e.status == 422 { changed() } else { e };
+        let result = if plan.command.removing() {
+            Prepared::Removal(Box::new(
+                removal::prepare(tx, access, &plan.command)
+                    .await
+                    .map_err(stale)?,
+            ))
+        } else if let [addition] = plan.command.relation_additions.as_slice() {
+            Prepared::Addition(Box::new(
+                addition
+                    .prepare(tx, access, &plan.command)
+                    .await
+                    .map_err(stale)?,
+            ))
+        } else {
+            Prepared::Suggestion(Box::new(
+                suggestion::prepare(tx, access, &plan.command)
+                    .await
+                    .map_err(stale)?,
+            ))
+        };
+        let preview = match &result {
+            Prepared::Addition(add) => &add.preview,
+            Prepared::Suggestion(choice) => &choice.preview,
+            Prepared::Removal(split) => &split.preview,
+            Prepared::Entry(_) => return Err(changed()),
+        };
+        if preview.signature != plan.signature || !preview.can_commit {
             return Err(changed());
         }
         if LedgerTime::now().micros() >= plan.expires.micros() {
             return Err(expired());
         }
-        return Ok(Prepared::Suggestion(Box::new(result)));
-    }
-    if let [addition] = plan.command.relation_additions.as_slice() {
-        let result = addition
-            .prepare(tx, access, &plan.command)
-            .await
-            .map_err(|e| if e.status == 422 { changed() } else { e })?;
-        if result.preview.signature != plan.signature || !result.preview.can_commit {
-            return Err(changed());
-        }
-        if LedgerTime::now().micros() >= plan.expires.micros() {
-            return Err(expired());
-        }
-        return Ok(Prepared::Addition(Box::new(result)));
+        return Ok(result);
     }
     let prepared = facts::prepare(tx, access, &plan.command)
         .await
@@ -484,6 +503,7 @@ pub async fn commit(
         Prepared::Entry(entry) => {
             write::apply(&mut tx, access, &plan.command, Some(&plan), *entry, key).await?
         }
+        Prepared::Removal(split) => split.save(&mut tx, access, &plan, key).await?,
         Prepared::Suggestion(choice) => choice.save(&mut tx, access, &plan, key).await?,
         Prepared::Addition(added) => added.save(&mut tx, access, &plan, key).await?,
     };

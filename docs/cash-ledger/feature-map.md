@@ -18,7 +18,7 @@ Rust 的[收支编辑接口](../../compose/rust/crates/ft-server/src/cash_page/d
 
 [返回产品总览](../feature-map.md) · [跨端覆盖与待办](../feature-map.md#跨端覆盖与待办)
 
-[Rust 关联搜索](../../compose/rust/crates/ft-server/src/cash_page/association.rs)按交易对方、备注或账单标识查找导入流水，可按账户、当地日期和金额筛选。同笔支付、退款冲销和个人转账分别检查两端现金部分和已有关联，再对可选流水分页。[主动添加关联](../../compose/rust/crates/ft-server/src/cash_page/draft/addition.rs)可预览两端收支的全部流水和最终金额，手填值冲突时先选择共同值，确认后合并收支并保留原始流水。详情可[接受或拒绝单条建议](../../compose/rust/crates/ft-server/src/cash_page/draft/addition/suggestion.rs)。拒绝后保留两笔收支，失效的备选不能接受。选择其他流水时沿用原建议类型，先预览全部结果，确认后一起保存原建议的拒绝决定和新关联。多备选、联合建议和拆分仍在迁移。见[双库测试](../../compose/rust/scripts/verify/associations.py)。
+[Rust 关联搜索](../../compose/rust/crates/ft-server/src/cash_page/association.rs)按交易对方、备注或账单标识查找导入流水，可按账户、当地日期和金额筛选。同笔支付、退款冲销和个人转账分别检查两端现金部分和已有关联，再对可选流水分页。[主动添加关联](../../compose/rust/crates/ft-server/src/cash_page/draft/addition.rs)可预览两端收支的全部流水和最终金额，手填值冲突时先选择共同值，确认后合并收支并保留原始流水。详情可[接受或拒绝单条建议](../../compose/rust/crates/ft-server/src/cash_page/draft/addition/suggestion.rs)。拒绝后保留两笔收支，失效的备选不能接受。选择其他流水时沿用原建议类型，先预览全部结果，确认后一起保存原建议的拒绝决定和新关联。[移除已确认关联](../../compose/rust/crates/ft-server/src/cash_page/draft/addition/removal.rs)前先查看拆出的收支。共同手填值与各自原值不同时，可以保留手填值或恢复原值。多备选和联合建议仍在迁移。见[双库测试](../../compose/rust/scripts/verify/associations.py)。
 
 本机演示包含合成关系场景、导入样例和操作索引；API 专属路径保持实际接口，故障模式仅在演示服务启用，未新增产品页面。
 

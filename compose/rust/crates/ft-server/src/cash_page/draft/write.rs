@@ -10,6 +10,8 @@ macro_rules! one {
     }}
 }
 
+pub(super) use one;
+
 pub(super) async fn apply(
     tx: &mut WorkspaceTx,
     access: &WorkspaceAccess,

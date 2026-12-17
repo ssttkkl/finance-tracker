@@ -4,12 +4,17 @@ use super::*;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::cash_page::draft) struct Decision {
-    suggestion_id: String,
+    pub(in crate::cash_page::draft) suggestion_id: String,
+    pub(in crate::cash_page::draft) inherit_common_fields: Option<bool>,
     action: String,
     common_fields: Option<Map<String, Value>>,
 }
 
 impl Decision {
+    pub(in crate::cash_page::draft) fn removes(&self) -> bool {
+        self.action == "remove"
+    }
+
     pub(in crate::cash_page::draft) fn ignores(&self) -> bool {
         self.action == "ignore"
     }
@@ -17,7 +22,9 @@ impl Decision {
     pub(in crate::cash_page::draft) fn validate(&self) -> FtResult<()> {
         if !self.suggestion_id.starts_with("sg_")
             || self.suggestion_id.len() != 43
-            || !(self.action == "accept" || self.action == "ignore" && self.common_fields.is_none())
+            || self.inherit_common_fields.is_some() && !self.removes()
+            || !(self.action == "accept"
+                || (self.ignores() || self.removes()) && self.common_fields.is_none())
         {
             return Err(invalid());
         }
@@ -268,6 +275,7 @@ pub(in crate::cash_page::draft) async fn prepare(
             };
             options.push(suggestion.option("defer", valid));
         }
+        options.extend(removal::options(tx, access, command).await?);
         preview.detail.first_mut().ok_or_else(incomplete)?["relation_choices"] = json!(options);
         return Ok(Prepared {
             preview,

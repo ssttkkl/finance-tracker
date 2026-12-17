@@ -1,3 +1,4 @@
+pub(super) mod removal;
 pub(super) mod suggestion;
 use super::*;
 use crate::cash_page::{association, snapshot::Snapshot};

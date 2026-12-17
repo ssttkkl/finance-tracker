@@ -437,7 +437,7 @@ with tempfile.TemporaryDirectory() as temp:
     saved = save(accepted, "take-suggestion")
     assert saved["summary"]["relations_confirmed"] == 1 and saved==save(accepted,"take-suggestion")
     save(rejected,"too-late",409)
-    assert not suggestions(1501)
+    assert not any("ignore" in choice["allowed_actions"] for choice in suggestions(1501))
     assert sql("SELECT state FROM transaction_relations WHERE primary_transaction_id=1501")=="confirmed"
     assert sql("SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id IN (1501,1502)")=="1"
     assert sql("SELECT count(*) FROM cash_relation_candidates WHERE candidate_transaction_id IN (1501,1502) AND validity='valid'")=="0"
@@ -570,3 +570,135 @@ with tempfile.TemporaryDirectory() as temp:
     save(plan,"same-again")
     assert sql("SELECT state FROM transaction_relations WHERE primary_transaction_id=1511 AND active")=="confirmed"
     assert sql("SELECT state FROM transaction_relations WHERE primary_transaction_id=1511 AND NOT active")=="ignored"
+
+    def removals(i):
+        return [row for row in suggestions(i) if "remove" in row["allowed_actions"]]
+
+    # 一笔全额退款，拆开后各自显示流水金额，原收支身份保留。
+    choices=removals(1502)
+    assert len(choices)==1,choices
+    remove=choices[0]
+    assert remove["split_field_diffs"]==[] and len(remove["relation_ids"])==1
+    cmd=decide(1502,remove["suggestion_id"],"remove")
+    before=snapshot()
+    detached=preview(cmd)
+    assert detached["can_commit"] and len(detached["items"])==2
+    assert {i["display"]["amount"] for i in detached["items"]}=={"-25","25"}
+    assert before==snapshot()
+    preview(decide(1501,remove["suggestion_id"],"accept",inherit_common_fields=False),400)
+    preview(decide(1502,remove["suggestion_id"],"remove",common_fields={}),400)
+    preview(dict(cmd,transaction_id="1302"),409)
+    preview(dict(cmd,relation_additions=proposal()["relation_additions"]),400)
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    save(detached,"split",403)
+    sql("UPDATE workspace_memberships SET role='admin'")
+    fail_receipt(detached,"split")
+    assert before==snapshot()
+    assert sql("SELECT count(*) FROM transaction_relations WHERE primary_transaction_id=1501 AND active")=="1"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pair=list(pool.map(lambda _:save(detached,"split"),range(2)))
+    assert pair[0]==pair[1] and pair[0]["summary"]["relations_removed"]==1
+    assert mutation("resolve",dict(plan_id=detached["plan_id"],idempotency_key="split"))["receipt"]==pair[0]
+    assert sql("SELECT entry_id FROM cash_entry_members WHERE transaction_id=1501")=="e-1501"
+    assert sql("SELECT entry_id FROM cash_entry_members WHERE transaction_id=1502")!="e-1501"
+    assert sql("SELECT decision_reason FROM transaction_relations WHERE primary_transaction_id=1501 AND NOT active")=="user_removed"
+    assert not removals(1502)
+    preview(cmd,409)
+    print("移除退款关联、只读预览、原键重放和失败回滚通过")
+
+    # 组合中有两笔退款和一笔同笔支付。仅移除同笔支付时保留两笔退款。
+    sql("""UPDATE cash_entry_members SET standalone_values='{"note":"合并前备注"}',
+        standalone_manual_fields='["note"]' WHERE transaction_id=1305;
+        UPDATE cash_entry_members SET standalone_values='{"counterparty":"独立商家"}',
+        standalone_manual_fields='["counterparty"]' WHERE transaction_id=1302;
+        UPDATE cash_entries SET counterparty=(SELECT counterparty FROM cash_transactions WHERE id=1301),
+        manual_fields='["note","counterparty"]',revision=revision+1 WHERE root_transaction_id=1301;""")
+    def mirror_removal():
+        return next(x for x in removals(1305) if x["kind"]=="payment_mirror")
+    choice=mirror_removal()
+    assert any(x["restored"]=="独立商家" and x["field"]=="counterparty" and
+               x["member_refs"]==[{"transaction_id":"1302"}] for x in choice["split_field_diffs"]),choice
+    assert {"原付款","合并前备注","退款"} <= {x["restored"] for x in choice["split_field_diffs"] if x["field"]=="note" and x["current"]==""}
+    preview(decide(1305,choice["suggestion_id"],"remove"),422)
+    def split_mirror(inherit):
+        return preview(decide(1305,mirror_removal()["suggestion_id"],"remove",inherit_common_fields=inherit))
+    inherited=split_mirror(True)
+    assert all(x["display"]["note"]=="" for x in inherited["items"])
+    sql("""UPDATE cash_entry_members SET standalone_values='{"note":"新的独立备注"}' WHERE transaction_id=1305""")
+    save(inherited,"stale-standalone",409)
+    preview(decide(1305,choice["suggestion_id"],"remove",inherit_common_fields=True),409)
+    restored=split_mirror(False)
+    assert {(x["display"]["note"],x["display"]["amount"]) for x in restored["items"]}=={("原付款","0"),("新的独立备注","-100")}
+    save(restored,"restore-fields")
+    assert sql("SELECT note FROM cash_entries WHERE root_transaction_id=1305")=="新的独立备注"
+    assert sql("SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id IN(1301,1302,1303)")=="1"
+    assert sql("SELECT note FROM cash_transactions WHERE id=1301")=="原付款"
+
+    # 联合移除只处理活动边。即使合并手填值被清空，也能保留这次清空。
+    sql("""UPDATE transaction_relations SET decision_group_id='both-refunds' WHERE primary_transaction_id=1301 AND kind='refund_offset';
+           UPDATE cash_entries SET manual_fields='["note"]',note='',revision=revision+1 WHERE root_transaction_id=1301""")
+    group,=removals(1302)
+    assert len(group["relation_ids"])==len(group["relations"])==2
+    assert {m["transaction_id"] for m in group["member_refs"]}=={"1301","1302","1303"}
+    keep=decide(1302,group["suggestion_id"],"remove",inherit_common_fields=True)
+    joined=preview(keep)
+    assert len(joined["items"])==3 and all(x["display"]["note"]=="" for x in joined["items"])
+    sql("UPDATE transaction_relations SET row_revision=row_revision+1 WHERE active AND secondary_transaction_id=1303")
+    save(joined,"stale-group",409)
+    preview(keep,409)
+    group,=removals(1302)
+    joined=preview(decide(1302,group["suggestion_id"],"remove",inherit_common_fields=True))
+    assert next(x for x in joined["items"] if x["preview_item_id"]=="1302")["display"]["counterparty"]=="独立商家"
+    receipt=save(joined,"split-group")
+    assert sql("SELECT counterparty FROM cash_entries WHERE root_transaction_id=1302")=="独立商家"
+    assert set(json.loads(sql("SELECT manual_fields FROM cash_entries WHERE root_transaction_id=1302")))=={"note","counterparty"}
+    assert set(json.loads(sql("SELECT standalone_manual_fields FROM cash_entry_members WHERE transaction_id=1302")))=={"note","counterparty"}
+    assert receipt["summary"]["relations_removed"]==2
+    assert sql("SELECT count(*) FROM transaction_relations WHERE decision_group_id='both-refunds' AND active")=="0"
+    assert sql("SELECT count(*) FROM cash_entries WHERE root_transaction_id IN(1301,1302,1303) AND note=''")=="3"
+    assert sql("SELECT note FROM cash_transactions WHERE id=1302")=="退款"
+    assert json.loads(sql("SELECT standalone_values FROM cash_entry_members WHERE transaction_id=1302"))["note"]==""
+    assert "note" in json.loads(sql("SELECT standalone_manual_fields FROM cash_entry_members WHERE transaction_id=1302"))
+    assert sql("SELECT count(*) FROM transaction_relations WHERE decision_group_id='both-refunds' AND decision_reason='rejected'")=="1"
+    print("部分移除、联合移除、保留明确清空及恢复独立备注通过")
+
+    # 有手填标记但内容没有改变时，直接预览拆分。成员保存的额外字段不能改写结果金额。
+    sql("""UPDATE cash_entries SET manual_fields='["note"]' WHERE root_transaction_id=1511;
+           UPDATE cash_entry_members SET standalone_values='{"amount":"9999"}' WHERE transaction_id=1512""")
+    same,=removals(1511)
+    assert same["split_field_diffs"]==[]
+    unpair=preview(decide(1511,same["suggestion_id"],"remove"))
+    assert {p["display"]["amount"] for p in unpair["items"]}=={"-25","25"}
+    save(unpair,"equal-values")
+    assert json.loads(sql("SELECT standalone_values FROM cash_entry_members WHERE transaction_id=1512"))["amount"]=="9999"
+
+    # 保留手填账号时也要保留相配的属性，不为原来未标记的属性增加手填保护。
+    account_choice,=removals(1404)
+    assert {d["field"] for d in account_choice["split_field_diffs"]}=={"counterparty_account","counterparty_account_attrs"}
+    account_plan=preview(decide(1404,account_choice["suggestion_id"],"remove",inherit_common_fields=True))
+    save(account_plan,"inherit-account")
+    for tid in (1404,1405):
+        query=f" FROM cash_entries WHERE root_transaction_id={tid}"
+        assert sql("SELECT counterparty_account"+query)=="5678"
+        assert json.loads(sql("SELECT counterparty_account_attrs"+query))==["tail"]
+        assert json.loads(sql("SELECT manual_fields"+query))==["counterparty_account"]
+    print("相同手填值、来源金额和配套账号属性通过")
+
+    # 一个决定同时影响转账和退款两笔收支，从任一端发起都必须整组解除。
+    sql("""UPDATE transaction_relations SET decision_group_id='two-entries', row_revision=row_revision+1
+           WHERE active AND state='confirmed' AND primary_transaction_id IN (1401,1505)""")
+    joint,=removals(1401)
+    other,=removals(1588)
+    assert joint["relation_ids"]==other["relation_ids"] and len(joint["relations"])==2
+    plan=preview(decide(1588,other["suggestion_id"],"remove",inherit_common_fields=False))
+    assert {x["preview_item_id"] for x in plan["items"]}=={"1401","1402","1505","1588"}
+    assert [x["preview_item_id"] for x in plan["items"] if x["confirmation_status"]=="pending"]==["1402"]
+    before=snapshot()
+    fail_receipt(plan,"detach-both")
+    assert snapshot()==before
+    assert sql("SELECT count(*) FROM transaction_relations WHERE active AND decision_group_id='two-entries'")=="2"
+    result=save(plan,"detach-both")
+    assert result["summary"]["relations_removed"]==2 and result["pending_item_count"]==1
+    assert sql("SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id IN (1401,1402,1505,1588)")=="4"
+    assert sql("SELECT count(*) FROM transaction_relations WHERE active AND decision_group_id='two-entries'")=="0"
+    print("跨收支联合移除、待处理状态和回滚通过")

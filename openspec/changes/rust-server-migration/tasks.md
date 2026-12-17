@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 解除已确认的流水关联。先复现无移除选项，验证拆出结果、身份、原文、共同手填值的保留和恢复、整组约束、过期及原子回滚。
+
 - [x] 在单条关联建议中选择其他流水。复现组合请求被拒，验证同类限制、完整结果、旧建议与新目标失效、原子性、冲突和恢复。
 
 - [x] 从详情处理单条关联建议。复现详情缺少建议，覆盖双向查看、接受、拒绝、公共字段、失效、权限、原键重放与回滚。
@@ -128,6 +130,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 解除已确认的流水关联。复现无选项、独立存档金额干扰拆分和非代表成员差异丢失。按完整决定组试算并在提交时重验，恢复手填值时只读公共字段，金额按流水重算。
 
 - [x] 在单条关联建议中选择其他流水。先复现现有组合请求返回 400，按原类型处理一条拒绝和一条主动选择。保留原对侧、预览全部结果，在同一事务写两个决定和一张收据。
 
@@ -272,6 +276,8 @@
 
 ## 5. 审查
 
+- [x] 解除关联的独立 5a 工程、产品、权限和最终差异审查及 5b 契约复审通过。已修复只展示代表流水差异却写入全体、继承备注丢失其他手填字段的问题。复审覆盖部分拆分再拆和跨收支解除。未覆盖超大关联组及拆后剩余关系非法的专项夹具。Compose 仍未按 member_refs 标明同字段差异各自对应的流水，界面暂缓。
+
 - [x] 单条建议改选的独立审查。5a 范围、工程、安全、DX 及最终差异发现目标已有多备选时可能停用整组。已复现并在搜索、建议、试算和提交排除端点外备选，5a、5b 复审无剩余后端阻断。5b 契约检查另发现 Compose 详情重读后丢失已选现金部分摘要，归入 compose-online-client，未在后端代填候选。
 
 - [x] 单条关联建议。5a 独立产品、工程、DX、安全和差异审查发现拒绝时遗漏另一个收支且收据混用流水与收支计数。已返回两端完整预览、校验两端关系及事项修订、分开计数。5b 契约审查发现缺失锚点仍能接受，已在预览前校验对应流水和现金部分。无客户端实现变更，核查现有 Compose 请求和冲突处理。两项独立复审无剩余阻断。
@@ -375,6 +381,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 解除关联，2026-12-17 20:40 CST，HEAD 和基线 a336ced7b。隔离暂存区的 cargo build --locked、cargo test --workspace --locked、路由与入口生成检查、SQLite scripts/verify/run-all.sh 通过。PostgreSQL 18 专用 _test 库 corpus 131、fault 118、cli-e2e 87、legacy 115 断言通过。双库 cash-page.py（含 PDF）、associations.py、会话过期与预检通过。万笔搜索五次最大 388.22 / 241.48 ms。Chromium 1440×1050 http://127.0.0.1:29745 注册登录、真实 CLI 导入、关联后取消解除、重开、切换保留与恢复、保存后刷新得到两笔原备注，控制台及网络无异常，截图在仓库外 link-remove-*.png。三端共用已有接口，未改 Compose 及原生构建，未跑设备。
 
 - [x] 单条建议改选，2026-12-17 20:09 CST，HEAD 与比较基线 14a2357f1。隔离暂存区 gen-routes.py 和 gen-entrypoints.py --check、cargo build --locked、cargo test --workspace --locked（91）、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用 _test 库显式 FT_TEST_POSTGRES_URL 的 corpus 131、fault 118、CLI 87、legacy 115、双库 session-expiry、cash-page.py（FT_TEST_PDF=1）与 associations.py 通过。覆盖多备选保护、改选原组合、冲突、过期、回滚和重放，万笔搜索各五次最大 389 ms。Chromium 1440×1050 在 http://127.0.0.1:29745 注册、建工作区、ft-cli 导入微信测试账单，SQL 设置账户币种，退款建议改选、返回备选、重新搜索、确认，原 28 元支出保留，48 元消费抵扣后为 20 元。另测合成的双账户消费，提交指向选中现金部分但预览缺少组成摘要，待共享层修正。仓库外 link-rp-*.png 和 link-multi-review.png。无网络或控制台异常。三端共用维护计划，本步未改共享层及原生代码，未重跑原生编译或设备测试。
 
@@ -505,6 +513,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 解除关联已同步功能地图与设计。沿用现有账本规则，不增加通用规则、CLI 参数或存储迁移。README 和词表无需调整。可回退服务并重新预览。其他关联工作未完成，暂不归档。
 
 - [x] 单条建议改选已同步功能地图及总览，沿用已确认的完整关系处理和恢复规则，无新增通用规则、配置、命令或术语，README 与 CLI 参考无需修改。回退时保留原收据，观察多备选过滤与双结果。其余关系和客户端仍在迁移，不归档或发布。
 
