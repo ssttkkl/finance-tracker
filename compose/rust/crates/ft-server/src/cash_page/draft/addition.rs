@@ -54,6 +54,17 @@ async fn load(tx: &mut WorkspaceTx, w: &str, first: &str, second: &str) -> FtRes
         return Err(incompatible());
     }
     let mut data = Snapshot::load_entry(tx, w, first).await?;
+    append_entry(&mut data, tx, w, second).await?;
+    load_accounts(&mut data, tx, w).await?;
+    Ok(data)
+}
+
+async fn append_entry(
+    data: &mut Snapshot,
+    tx: &mut WorkspaceTx,
+    w: &str,
+    second: &str,
+) -> FtResult<()> {
     let mut other = Snapshot::load_entry(tx, w, second).await?;
     data.records.append(&mut other.records);
     data.components.append(&mut other.components);
@@ -62,20 +73,26 @@ async fn load(tx: &mut WorkspaceTx, w: &str, first: &str, second: &str) -> FtRes
     data.pending.append(&mut other.pending);
     data.grouped.append(&mut other.grouped);
     data.funding.append(&mut other.funding);
+    data.entries.append(&mut other.entries);
+    Ok(())
+}
+
+async fn load_accounts(data: &mut Snapshot, tx: &mut WorkspaceTx, w: &str) -> FtResult<()> {
     data.accounts = Snapshot::directory_rows(tx, w)
         .await?
         .1
         .into_iter()
         .map(|a| (a.id, a))
         .collect();
-    Ok(data)
+    Ok(())
 }
 
-fn simulate(
-    mut data: Snapshot,
+fn propose(
+    data: &Snapshot,
     ids: [(i64, i64); 2],
     kind: Kind,
-) -> FtResult<(Snapshot, Projection, Edge, String)> {
+    joint: bool,
+) -> FtResult<(Edge, String)> {
     let part = |(parent, component)| {
         let row = data.records.get(&parent).ok_or_else(changed)?;
         association::eligible(&data, row)?
@@ -85,7 +102,7 @@ fn simulate(
     };
     let a = part(ids[0])?;
     let b = part(ids[1])?;
-    if data.requires_group(kind, a.id, b.id) {
+    if !joint && data.requires_group(kind, a.id, b.id) {
         return Err(incompatible());
     }
     let policy = |e: FtError| FtError::new(422, e.code);
@@ -97,8 +114,17 @@ fn simulate(
     } else {
         a.amount.magnitude().to_string()
     };
+    Ok((edge, amount))
+}
+
+fn simulate(
+    mut data: Snapshot,
+    ids: [(i64, i64); 2],
+    kind: Kind,
+) -> FtResult<(Snapshot, Projection, Edge, String)> {
+    let (edge, amount) = propose(&data, ids, kind, false)?;
     data.edges.insert(edge.id, edge.clone());
-    let mut projections = data.projections().map_err(policy)?;
+    let mut projections = data.projections().map_err(|e| FtError::new(422, e.code))?;
     let group = projections.pop().ok_or_else(changed)?;
     if !projections.is_empty()
         || group.members.len() != data.members.len()
@@ -190,6 +216,53 @@ fn clear_pending(data: &mut Snapshot, prior: i64) {
     }
 }
 
+async fn merged_preview(
+    tx: &mut WorkspaceTx,
+    w: &str,
+    data: &Snapshot,
+    group: &Projection,
+    anchor: i64,
+    merge: &merge::Merge,
+    fingerprint: Value,
+) -> FtResult<Preview> {
+    let rows = data.source_fields(tx, w, &group.members).await?;
+    let rendered = facts::group::render(data, rows, group, anchor, false)?;
+    let mut display = rendered.display;
+    display.extend(merge.fields.as_object().ok_or_else(incomplete)?.clone());
+    display.insert("accounts".into(), json!(rendered.accounts));
+
+    let signature = canonical_digest(&json!([
+        merge,
+        rendered.members,
+        display,
+        fingerprint,
+        group.root,
+        group.attention,
+        group.eligible
+    ]));
+    let can_commit = merge.conflicts.is_empty();
+    let refs: Vec<_> = group
+        .members
+        .iter()
+        .map(|m| json!({"transaction_id":m.to_string()}))
+        .collect();
+    let detail = json!({"preview_item_id":anchor.to_string(),"issues":[],"field_diffs":[],
+            "relation_choices":[],"relation_effects":[],"members":rendered.members});
+    let pending = !can_commit || group.attention > 0;
+    let item = json!({"preview_item_id":anchor.to_string(),"confirmation_status":if pending{"pending"}else{"confirmed"},
+            "anticipated_state":"posted","display":display,"statistics_eligible":group.eligible,
+            "member_refs":refs,"attention_reasons":[],"detail_available":true});
+    let preview = Preview {
+        items: vec![item],
+        detail: vec![detail],
+        signature,
+        can_commit,
+        additional: vec![],
+        summary: json!({"relations_confirmed":i64::from(can_commit)}),
+    };
+    Ok(preview)
+}
+
 impl Addition {
     pub(super) fn validate(&self) -> FtResult<()> {
         id(&self.target_transaction_id)?;
@@ -264,12 +337,6 @@ impl Addition {
                 .await
                 .map_err(|_| incomplete())??;
         let merge = merge::prepare(tx, w, &group, self.common_fields.as_ref()).await?;
-        let rows = data.source_fields(tx, w, &group.members).await?;
-        let rendered = facts::group::render(&data, rows, &group, anchor, false)?;
-        let mut display = rendered.display;
-        display.extend(merge.fields.as_object().ok_or_else(incomplete)?.clone());
-        display.insert("accounts".into(), json!(rendered.accounts));
-
         let links: Vec<_> = data
             .edges
             .values()
@@ -287,46 +354,25 @@ impl Addition {
                 ])
             })
             .collect();
-        let signature = canonical_digest(&json!([
-            merge,
-            rendered.members,
-            display,
+
+        let fingerprint = json!([
             dependencies,
             links,
-            group.root,
-            group.attention,
-            group.eligible,
             edge.kind,
             edge.from,
             edge.to,
             edge.roles,
             amount
-        ]));
-        let can_commit = merge.conflicts.is_empty();
+        ]);
+        let mut preview = merged_preview(tx, w, &data, &group, anchor, &merge, fingerprint).await?;
+        let signature = &preview.signature;
         let pair = json!([{"transaction_id":command.transaction_id},{"transaction_id":self.target_transaction_id}]);
-        let refs: Vec<_> = group
-            .members
-            .iter()
-            .map(|m| json!({"transaction_id":m.to_string()}))
-            .collect();
         let suggestion = format!("sg_{}", &signature[..40]);
         let choice = json!({"suggestion_id":suggestion,"kind":self.kind,"action":"accept","allowed_actions":["accept"],
             "member_refs":pair,"candidates":[],"common_field_conflicts":merge.conflicts,"common_fields":self.common_fields,
             "relations":[{"kind":self.kind,"member_refs":pair}]});
-        let detail = json!({"preview_item_id":command.transaction_id,"issues":[],"field_diffs":[],
-            "relation_choices":[choice],"relation_effects":[],"members":rendered.members});
-        let pending = !can_commit || group.attention > 0;
-        let item = json!({"preview_item_id":command.transaction_id,"confirmation_status":if pending{"pending"}else{"confirmed"},
-            "anticipated_state":"posted","display":display,"statistics_eligible":group.eligible,
-            "member_refs":refs,"attention_reasons":[],"detail_available":true});
-        let mut preview = Preview {
-            items: vec![item],
-            detail: vec![detail],
-            signature,
-            can_commit,
-            additional: vec![],
-            summary: json!({"relations_confirmed":i64::from(can_commit)}),
-        };
+
+        preview.detail[0]["relation_choices"] = json!([choice]);
         if let Some(original) = &replacement {
             original
                 .include_rejection(tx, access, anchor, &mut preview)
@@ -441,13 +487,15 @@ async fn inspect(
     access: &WorkspaceAccess,
     anchor: i64,
     revision: i64,
-    ignored: Option<i64>,
+    ignored: &[i64],
 ) -> FtResult<(Preview, usize)> {
     let w = &access.workspace;
     let entry = endpoint(tx, w, anchor, revision).await?;
     let mut data = Snapshot::load_entry(tx, w, &entry).await?;
-    let dependencies = if let Some(id) = ignored {
-        clear_pending(&mut data, id);
+    let dependencies = if !ignored.is_empty() {
+        for &id in ignored {
+            clear_pending(&mut data, id);
+        }
         Some(Dependencies::for_entries(tx, w, [&entry, &entry], None).await?)
     } else {
         None

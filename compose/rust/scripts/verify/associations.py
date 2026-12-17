@@ -922,6 +922,74 @@ with tempfile.TemporaryDirectory() as temp:
         assert sql(f"SELECT count(*) FROM cash_relation_candidates WHERE candidate_transaction_id BETWEEN {start} AND {last} AND validity='valid'")=="0"
     print("已配对建议保留推荐、改选、拒绝、原收支过期与回滚通过")
 
+    # 两份消费和退款账单只产生一笔净支出。不能单独接受或拒绝其中一条关联。
+    def seed_joint(start,name):
+        for i,amount in enumerate(("-75","-75","30","30"),start):
+            seed(i,amount,"consumption" if i<start+2 else "refund")
+        sql(f"""INSERT INTO cash_entries(id,workspace_id,root_transaction_id,revision,note,counterparty,
+                counterparty_account,counterparty_account_attrs,manual_fields,identity_transaction_id)
+            SELECT 'e-'||id,workspace_id,id,1,note,counterparty,'','[]','[]',id
+            FROM cash_transactions WHERE id BETWEEN {start} AND {start+3};
+            INSERT INTO cash_entry_members(workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
+            SELECT workspace_id,id,'e-'||id,'{{}}','[]' FROM cash_transactions WHERE id BETWEEN {start} AND {start+3};
+            INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,secondary_transaction_id,
+                anchor_transaction_id,primary_component_id,secondary_component_id,anchor_component_id,
+                primary_role,secondary_role,applied_amount,decision_group_id,state) VALUES
+            ('{workspace}','payment_mirror',{start},{start+1},{start},{start+5000},{start+5001},{start+5000},'expense','expense','75','{name}','draft'),
+            ('{workspace}','refund_offset',{start},{start+2},{start},{start+5000},{start+5002},{start+5000},'expense','refund','30','{name}','draft'),
+            ('{workspace}','payment_mirror',{start+2},{start+3},{start+2},{start+5002},{start+5003},{start+5002},'refund','refund','30','{name}','draft');
+            INSERT INTO cash_relation_candidates(workspace_id,relation_id,candidate_transaction_id,candidate_component_id,
+                expected_row_revision,evidence,validity)
+            SELECT r.workspace_id,r.id,t.id,t.id+5000,1,'{{}}','valid' FROM transaction_relations r
+            JOIN cash_transactions t ON t.workspace_id=r.workspace_id AND t.id IN(r.primary_transaction_id,r.secondary_transaction_id)
+            WHERE r.decision_group_id='{name}';""")
+
+    seed_joint(1860,"joint")
+    before=snapshot()
+    joint,=suggestions(1863)
+    assert joint["allowed_actions"]==["accept","ignore"] and len(joint["relation_ids"])==3,joint
+    assert [r["kind"] for r in joint["relations"]]==["payment_mirror","refund_offset","payment_mirror"]
+    assert {r["transaction_id"] for r in joint["member_refs"]}=={"1860","1861","1862","1863"}
+    key=joint["suggestion_id"]
+    for i in range(1860,1863):
+        assert suggestions(i)==[joint]
+    accepted=preview(decide(1863,key))
+    assert accepted["can_commit"] and accepted["items"][0]["display"]["amount"]=="-45",accepted
+    assert len(detail(accepted)["members"])==4 and len(accepted["items"])==1
+    rejected=preview(decide(1861,key,"ignore"))
+    assert rejected["item_counts"]==dict(confirmed=4,pending=0)
+    assert snapshot()==before
+    fail_receipt(accepted,"joint-accept")
+    assert before==snapshot()
+    sql("UPDATE cash_relation_candidates SET validity='stale' WHERE candidate_transaction_id=1861")
+    save(accepted,"joint-stale",409)
+    preview(decide(1863,key),409)
+    assert not suggestions(1863)
+    assert sql("SELECT count(*) FROM transaction_relations WHERE decision_group_id='joint' AND state='draft'")=="3"
+    sql("UPDATE transaction_relations SET row_revision=9223372036854775807 WHERE secondary_transaction_id=1861")
+    sql("UPDATE cash_relation_candidates SET validity='valid' WHERE candidate_transaction_id=1861")
+    assert not suggestions(1863)
+    sql("UPDATE transaction_relations SET row_revision=1,active=false WHERE secondary_transaction_id=1861")
+    assert not suggestions(1863)
+    save(rejected,"joint-incomplete",409)
+    sql("UPDATE transaction_relations SET active=true WHERE secondary_transaction_id=1861")
+    receipt=save(accepted,"joint-accept")
+    assert receipt==save(accepted,"joint-accept") and receipt["summary"]["relations_confirmed"]==3
+    assert sql("SELECT count(*) FROM transaction_relations WHERE decision_group_id='joint' AND state='confirmed'")=="3"
+    assert sql("SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id BETWEEN 1860 AND 1863")=="1"
+    assert sql("SELECT count(*) FROM cash_relation_candidates WHERE candidate_transaction_id BETWEEN 1860 AND 1863 AND validity='valid'")=="0"
+    seed_joint(1870,"reject-group")
+    choice,=suggestions(1871)
+    rejected=preview(decide(1871,choice["suggestion_id"],"ignore"))
+    fail_receipt(rejected,"joint-ignore")
+    assert sql("SELECT count(*) FROM transaction_relations WHERE decision_group_id='reject-group' AND state='draft'")=="3"
+    ignored=save(rejected,"joint-ignore")
+    assert ignored==save(rejected,"joint-ignore") and ignored["summary"]["relations_ignored"]==3
+    assert sql("SELECT count(*) FROM transaction_relations WHERE decision_group_id='reject-group' AND state='ignored'")=="3"
+    assert sql("SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id BETWEEN 1870 AND 1873")=="4"
+    assert not suggestions(1870)
+    print("联合建议完整成员、净支出、忽略、失效、回放和回滚通过")
+
     seed(1711,"-80",parts=["-40","-40"])
     seed(1712,"40","refund")
     sql("""INSERT INTO cash_entries(id,workspace_id,root_transaction_id,revision,note,counterparty,

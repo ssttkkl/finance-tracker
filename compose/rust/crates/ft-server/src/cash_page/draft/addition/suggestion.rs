@@ -1,6 +1,7 @@
-//! 独立的单条建议。拒绝不合并收支，接受复用主动添加的完整组试算。
+//! 流水详情中的关联建议。拒绝不合并收支，接受复用主动添加的完整组试算。
 use super::*;
 mod alternatives;
+mod joint;
 use alternatives::Alternative;
 
 #[derive(Deserialize)]
@@ -47,13 +48,19 @@ pub(super) struct Suggestion {
     bound_choices: bool,
     secondary: Option<i64>,
     endpoints: Option<(i64, i64)>,
+    revisions: (i64, Option<i64>),
     target_revision: Option<i64>,
     roles: (Option<String>, Option<String>),
     amount: String,
 }
 
 // 限定当前流水，联合方案不拆开。带备选的建议只能从固定端发起改选。
-async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Suggestion>> {
+async fn list(
+    tx: &mut WorkspaceTx,
+    w: &str,
+    anchor: i64,
+    group: Option<&str>,
+) -> FtResult<Vec<Suggestion>> {
     type Row = (
         i64,
         i64,
@@ -85,12 +92,13 @@ async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Sugges
         LEFT JOIN cash_entry_members n ON n.workspace_id=r.workspace_id AND n.transaction_id=b.id
         JOIN cash_entries x ON x.workspace_id=m.workspace_id AND x.id=m.entry_id
         LEFT JOIN cash_entries y ON y.workspace_id=n.workspace_id AND y.id=n.entry_id
-        WHERE r.workspace_id=$1 AND r.state='draft' AND r.active AND r.decision_group_id IS NULL
-        AND (a.id=$2 OR b.id=$2) AND a.deleted_at IS NULL
+        WHERE r.workspace_id=$1 AND r.state='draft' AND r.active
+        AND ((CAST($3 AS TEXT) IS NULL AND r.decision_group_id IS NULL AND (a.id=$2 OR b.id=$2))
+          OR r.decision_group_id=$3) AND a.deleted_at IS NULL
         AND a.record_origin IN ('legacy','import') AND a.state='posted'
         AND (r.secondary_transaction_id IS NULL OR (a.id<>b.id AND b.deleted_at IS NULL
             AND b.record_origin IN ('legacy','import') AND b.state='posted' AND y.id IS NOT NULL))
-        ORDER BY r.id",anchor);
+        ORDER BY r.id",anchor,group);
     let mut choices = vec![];
     for (
         relation,
@@ -124,7 +132,7 @@ async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Sugges
         } else {
             (cb, rb)
         };
-        if extra && (component.is_none() || component != local) {
+        if extra && (group.is_some() || component.is_none() || component != local) {
             continue;
         }
         let mut targets = Vec::new();
@@ -175,6 +183,7 @@ async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Sugges
             bound_choices,
             secondary: b,
             endpoints,
+            revisions: (ra, rb),
             target_revision: if a == anchor { rb } else { Some(ra) },
             roles: (left, right),
             amount,
@@ -195,7 +204,7 @@ pub(super) async fn replacement(
     ) else {
         return Ok(None);
     };
-    let original = list(tx, &access.workspace, anchor)
+    let original = list(tx, &access.workspace, anchor, None)
         .await?
         .into_iter()
         .find(|s| s.key == decision.suggestion_id)
@@ -234,7 +243,7 @@ impl Suggestion {
                 access,
                 target,
                 self.target_revision.ok_or_else(changed)?,
-                relation,
+                relation.as_slice(),
             )
             .await?;
             preview.signature = canonical_digest(&json!([preview.signature, other.signature]));
@@ -303,14 +312,19 @@ impl Suggestion {
     }
 
     fn validate_original(&self, prepared: &super::Prepared) -> FtResult<()> {
+        if prepared.dependencies.prior.map(|(id, _)| id) != Some(self.relation) {
+            return Err(changed());
+        }
+        self.validate_edge(&prepared.edge, &prepared.amount)
+    }
+
+    fn validate_edge(&self, edge: &Edge, amount: &str) -> FtResult<()> {
         let (a, b) = self.endpoints.ok_or_else(changed)?;
-        let edge = &prepared.edge;
-        if prepared.dependencies.prior.map(|(id, _)| id) != Some(self.relation)
-            || (edge.from, edge.to) != (a, b)
+        if (edge.from, edge.to) != (a, b)
             || self.roles.0.as_ref() != Some(&edge.roles.0)
             || self.roles.1.as_ref() != Some(&edge.roles.1)
             || (edge.kind != Kind::TransferPair
-                && ft_core::cash::Amount::from_fact(&self.amount)?.to_string() != prepared.amount)
+                && ft_core::cash::Amount::from_fact(&self.amount)?.to_string() != amount)
         {
             return Err(changed());
         }
@@ -320,7 +334,8 @@ impl Suggestion {
 
 pub(in crate::cash_page::draft) struct Prepared {
     pub(in crate::cash_page::draft) preview: Preview,
-    relation: Option<i64>,
+    relations: Vec<i64>,
+    group: Option<String>,
     binding: Option<(Edge, String)>,
     merge: Option<merge::Merge>,
     attention: usize,
@@ -332,9 +347,10 @@ pub(in crate::cash_page::draft) async fn prepare(
     command: &Change,
 ) -> FtResult<Prepared> {
     let anchor = id(&command.transaction_id)?;
-    let suggestions = list(tx, &access.workspace, anchor).await?;
+    let suggestions = list(tx, &access.workspace, anchor, None).await?;
+    let joints = joint::groups(tx, &access.workspace, anchor).await?;
     let Some(decision) = command.relation_choices.first() else {
-        let (mut preview, _) = inspect(tx, access, anchor, command.expected_revision, None).await?;
+        let (mut preview, _) = inspect(tx, access, anchor, command.expected_revision, &[]).await?;
         let mut options = vec![];
         for suggestion in suggestions {
             let valid = match suggestion.project(tx, access, command, None).await {
@@ -348,16 +364,23 @@ pub(in crate::cash_page::draft) async fn prepare(
                 Value::Array(alternatives.into_iter().map(|(value, _)| value).collect());
             options.push(option);
         }
+        for joint in joints {
+            options.extend(joint.option(tx, access, command).await?);
+        }
         options.extend(removal::options(tx, access, command).await?);
         preview.detail.first_mut().ok_or_else(incomplete)?["relation_choices"] = json!(options);
         return Ok(Prepared {
             preview,
-            relation: None,
+            relations: vec![],
+            group: None,
             binding: None,
             merge: None,
             attention: 0,
         });
     };
+    if let Some(joint) = joints.into_iter().find(|j| j.key == decision.suggestion_id) {
+        return joint.prepare(tx, access, command, decision).await;
+    }
     let suggestion = suggestions
         .into_iter()
         .find(|s| s.key == decision.suggestion_id)
@@ -384,8 +407,14 @@ pub(in crate::cash_page::draft) async fn prepare(
         option["common_fields"] = json!(decision.common_fields);
         (ready.preview, Some(ready.merge), ready.attention)
     } else {
-        let (mut preview, attention) =
-            inspect(tx, access, anchor, command.expected_revision, relation).await?;
+        let (mut preview, attention) = inspect(
+            tx,
+            access,
+            anchor,
+            command.expected_revision,
+            relation.as_slice(),
+        )
+        .await?;
         suggestion
             .append_opposite(tx, access, anchor, &mut preview)
             .await?;
@@ -399,7 +428,8 @@ pub(in crate::cash_page::draft) async fn prepare(
         canonical_digest(&json!([preview.signature, suggestion.key, decision.action]));
     Ok(Prepared {
         preview,
-        relation,
+        relations: vec![suggestion.relation],
+        group: None,
         binding,
         merge,
         attention,
@@ -414,16 +444,22 @@ impl Prepared {
         plan: &Plan,
         key: &str,
     ) -> FtResult<Value> {
-        let relation = self.relation.ok_or_else(invalid)?;
         let state = if self.merge.is_some() {
             "confirmed"
         } else {
             "ignored"
         };
-        if let Some((edge, amount)) = self.binding {
-            alternatives::bind(tx, &access.workspace, relation, edge, amount).await?;
+        if let Some(group) = self.group {
+            joint::decide_group(tx, access, &group, &self.relations, state).await?;
+        } else {
+            let [relation] = self.relations.as_slice() else {
+                return Err(invalid());
+            };
+            if let Some((edge, amount)) = self.binding {
+                alternatives::bind(tx, &access.workspace, *relation, edge, amount).await?;
+            }
+            decide(tx, access, *relation, state).await?;
         }
-        decide(tx, access, relation, state).await?;
         if let Some(merge) = self.merge {
             merge::save(tx, &access.workspace, &merge).await?;
         }
@@ -446,7 +482,7 @@ impl Prepared {
                     .count() as i64,
                 no_changes: false,
                 attention: self.attention,
-                relations: vec![(relation, state)],
+                relations: self.relations.into_iter().map(|id| (id, state)).collect(),
             },
         )
         .await
