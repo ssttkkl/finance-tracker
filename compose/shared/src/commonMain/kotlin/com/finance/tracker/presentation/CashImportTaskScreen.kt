@@ -62,7 +62,6 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     val canContinueWrite by rememberUpdatedState(canWrite && connection.canSubmit)
     val state by task.state.collectAsStateWithLifecycle()
     val accountState by account.state.collectAsStateWithLifecycle()
-    var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
     var categories by remember { mutableStateOf<List<CashCategory>>(emptyList()) }
     var options by remember { mutableStateOf(LedgerOptions()) }
     var auxiliaryReady by remember { mutableStateOf(false) }
@@ -175,23 +174,31 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
         accountDirty = false
     }
 
-    LaunchedEffect(task, account) { task.restore(); account.restore() }
+    LaunchedEffect(task) { task.restore() }
     DisposableEffect(task, account) { onDispose { task.closeView(); account.detach(); files.clear(); replacementPassword = null } }
     LaunchedEffect(auxiliaryAttempt) {
         auxiliaryReady = false
         auxiliaryFailed = false
         auxiliaryFailure = null
         try {
-            accounts = finance.fetchCashAccounts(); categories = finance.fetchCashCategories().items
-            options = finance.fetchLedgerOptions(); auxiliaryReady = true
+            if (finance is CashCatalogRepository) {
+                val catalog = finance.fetchCashCatalog()
+                categories = catalog.categories.items
+                options = catalog.options
+                account.restore(catalog.accounts)
+            } else {
+                categories = finance.fetchCashCategories().items
+                options = finance.fetchLedgerOptions()
+                account.restore()
+            }
+            auxiliaryReady = true
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { auxiliaryFailed = true; auxiliaryFailure = failure
             if (failure !is DomainFailure || failure.category == FailureCategory.UNKNOWN || failure.code == "internal_error")
                 createDiagnosticLogger().record(DiagnosticFeature.CASH_IMPORT, DiagnosticAction.LOAD, "unknown_error", null, failure::class.simpleName)
         }
     }
-    val currentAccounts = accounts.filterNot { cached -> accountState.accounts.any { it.id == cached.id.toString() } } +
-        accountState.accounts.map { fresh -> Account(fresh.id.toLong(), fresh.name, fresh.type, fresh.active, fresh.currencies) }
+    val currentAccounts = accountState.accounts.map { Account(it.id.toLong(), it.name, it.type, it.active, it.currencies) }
     LaunchedEffect(state.receipt?.receiptId) { if (state.receipt != null) onDone() }
     LaunchedEffect(state.plan?.planId) { selectedItem = null }
     LaunchedEffect(state.context?.files, state.busy, pendingFiles) {
@@ -389,14 +396,11 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
             onReturn = { requestExit(onBack) },
             onReviewPending = { importTransactionIds -> requestExit { onReviewPending(importTransactionIds) } }, enabled = !busy) }
         else if (cashImportLoadBlocked(auxiliaryFailed, accountState) || state.internalFailure != null || accountState.internalFailure != null) {
-            val recoverable = auxiliaryFailure as? DomainFailure
-            val code = recoverable?.code ?: accountState.errorCode
-            val programError = state.internalFailure != null || accountState.internalFailure != null
-            // 4xx 业务码显示具体原因；5xx 与程序错误仍显示“系统错误”，避免把服务端故障说成可自助处理。
-            val businessMessage = !programError && code != null && (recoverable == null || recoverable.status in 400..499)
-            val retryable = !programError && cashImportRecoverableCode(code)
+            val code = if (state.internalFailure == null) cashImportLoadMessageCode(auxiliaryFailure, accountState) else null
+            val retryable = state.internalFailure == null && accountState.internalFailure == null &&
+                cashImportRecoverableCode((auxiliaryFailure as? DomainFailure)?.code ?: accountState.errorCode)
             StateMessage(
-                text = if (businessMessage && code != null) cashImportTaskErrorText(code)
+                text = if (code != null) cashImportTaskErrorText(code)
                     else localizedText("cash_import_system_error"),
                 isError = true,
                 modifier = Modifier.testTag("cash.import.blocked"),
@@ -513,9 +517,14 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
                 else if (state.needsContextRefresh || state.plan?.invalidatedChoices?.isNotEmpty() == true) Button(onClick = task::restartPreview,
                     enabled = connection.ready && !busy && canWrite, modifier = Modifier.testTag("cash.import.restart")) { Text(localizedText("cash_import_restart_review")) }
                 else if (state.phase == ImportTaskPhase.REVIEW && !state.previewDirty) {
-                    val canConfirm = !busy && canWrite && connection.canSubmit && state.canConfirm && accountState.pendingKeys.isEmpty()
+                    val canConfirm = !busy && canContinueWrite && state.canConfirm &&
+                        cashImportAccountsReadyForConfirmation(auxiliaryReady, accountState)
                     PlatformControlAccessibility("cash.import.confirm", ControlAccessibilityState.Button(canConfirm))
-                    Button(onClick = { if (currentConnection.canSubmit && account.state.value.pendingKeys.isEmpty()) task.confirm() },
+                    Button(onClick = {
+                        if (canContinueWrite && cashImportAccountsReadyForConfirmation(auxiliaryReady, account.state.value)) {
+                            task.confirm()
+                        }
+                    },
                         enabled = canConfirm, modifier = Modifier.testTag("cash.import.confirm")) {
                         Icon(painterResource(Res.drawable.ic_check), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
                         Spacer(Modifier.width(ButtonDefaults.IconSpacing))
@@ -815,6 +824,16 @@ private fun CashImportTaskSteps(current: Int, modifier: Modifier = Modifier) {
             }
         }
     }
+}
+
+internal fun cashImportAccountsReadyForConfirmation(catalogReady: Boolean, accounts: ImportAccountUiState): Boolean =
+    catalogReady && accounts.ready && !accounts.busy && accounts.pendingKeys.isEmpty() && accounts.internalFailure == null
+
+internal fun cashImportLoadMessageCode(failure: Throwable?, accounts: ImportAccountUiState): String? {
+    if (accounts.internalFailure != null) return null
+    if (failure == null) return accounts.errorCode
+    if (failure !is DomainFailure) return null
+    return failure.code.takeIf { it == "network_unavailable" || failure.status in 400..499 }
 }
 
 internal fun cashImportLoadBlocked(auxiliaryFailed: Boolean, accounts: ImportAccountUiState): Boolean =

@@ -1164,7 +1164,7 @@ internal fun DestinationScaffold(
             }
         }
     }
-    if (state.route.page == AppPage.CASH_IMPORT) {
+    if (state.route.page == AppPage.CASH_IMPORT) key(importAccountOwner) {
         val accounts: ImportAccountViewModel = viewModel(viewModelStoreOwner = importAccountOwner, factory = viewModelFactory {
             initializer { ImportAccountViewModel(state.cashImportRepository, state.importAccountRecovery) }
         })

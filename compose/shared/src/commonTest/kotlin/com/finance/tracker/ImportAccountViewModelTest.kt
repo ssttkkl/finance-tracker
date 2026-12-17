@@ -9,6 +9,19 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ImportAccountViewModelTest {
+    @Test fun importUsesCatalogOnceAndReplacesAccountsOnRefresh() = runTest {
+        accountTask { vm, repo, _ ->
+            vm.restore(listOf(Account(9, "目录账户", "cash", true, listOf("CNY"))))
+            advanceUntilIdle()
+            assertEquals(0, repo.directoryReads)
+            assertEquals(listOf(ImportAccountListItem("9", "目录账户", "cash", true, listOf("CNY"))), vm.state.value.accounts)
+            vm.refreshAccounts()
+            advanceUntilIdle()
+            assertEquals(1, repo.directoryReads)
+            assertEquals(listOf(repo.current.accountId), vm.state.value.accounts.map { it.id })
+        }
+    }
+
     @Test fun onlineFrozenUndoSurvivesGoingOfflineBeforeItsFirstRequest() = runTest {
         for (pausedSave in listOf(1, 2)) accountTask { vm, repo, recovery ->
             vm.restore(); advanceUntilIdle()
@@ -665,7 +678,12 @@ private class AccountRepository : CashImportLifecycleRepository by TaskRepositor
     val receipts = mutableMapOf<String, ImportReceipt>()
     var beforeAccount: suspend () -> Unit = {}
     var beforeWrite: suspend (String) -> Unit = {}
-    override suspend fun accounts() = if (accountFailure?.code == "account_not_found" && accountFailure?.status == 404) emptyList() else listOf(ImportAccountListItem(current.accountId, current.name, current.type, current.active, current.currencies))
+    var directoryReads = 0
+    override suspend fun refreshAccounts() = accounts()
+    override suspend fun accounts(): List<ImportAccountListItem> {
+        directoryReads++
+        return if (accountFailure?.code == "account_not_found" && accountFailure?.status == 404) emptyList() else listOf(ImportAccountListItem(current.accountId, current.name, current.type, current.active, current.currencies))
+    }
     override suspend fun account(accountId: String): ImportAccount {
         beforeAccount()
         accountReads++

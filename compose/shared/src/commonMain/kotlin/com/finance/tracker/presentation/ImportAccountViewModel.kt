@@ -85,7 +85,7 @@ class ImportAccountViewModel(
         mutableState.value = ImportAccountUiState()
     }
 
-    fun restore() {
+    fun restore(initialAccounts: List<Account>? = null) {
         if (state.value.ready || state.value.busy) return
         execute { token ->
             val keys = recovery.keys()
@@ -100,7 +100,10 @@ class ImportAccountViewModel(
                 if (!current(token)) return@execute
             }
             absorbRemaining(token)
-            loadAccounts(token, repository.accounts())
+            if (!current(token)) return@execute
+            val directory = if (initialAccounts == null || keys.isNotEmpty()) repository.accounts()
+                else initialAccounts.map { ImportAccountListItem(it.id.toString(), it.name, it.type, it.active, it.currencies) }
+            loadAccounts(token, directory)
             if (current(token)) mutableState.value = state.value.copy(ready = true)
         }
     }

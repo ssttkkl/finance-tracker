@@ -1,5 +1,7 @@
 # 导入模块
 
+正式导入页一次读取账户、分类和账本选项。请求发不出去时显示“网络异常”，可以重试。账户恢复完成后才可确认导入。
+
 Web 启动只请求应用脚本。旧本地流程在首次调用时加载账单计算 Worker。
 
 Rust 服务用[独立进程](../../compose/rust/crates/ft-server/src/worker.rs)解析工行 PDF 和 XLS、XLSX 账单。PDFium 随镜像分发。CLI 和在线文件请求复用同一解析逻辑，Compose 正式导入页仍待切换。

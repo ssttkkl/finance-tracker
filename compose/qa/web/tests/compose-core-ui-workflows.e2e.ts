@@ -371,6 +371,31 @@ test("从分类更多操作可以一次移到指定同级分类前", async ({ pa
   await page.screenshot({ path: info.outputPath("category-deleted.png") });
 });
 
+test("在线导入目录请求失败后可重试", async ({ page, baseURL }, info) => {
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  const auth = await page.request.post(`${baseURL}/api/v1/auth/register`, {
+    data: { email: `switch-${crypto.randomUUID()}@example.invalid`, password: "Synthetic test password" },
+  });
+  expect(auth.ok()).toBe(true);
+  const { token } = await auth.json();
+  const headers = { Authorization: `Bearer ${token}` };
+  const ws = await page.request.post(`${baseURL}/api/v1/auth/workspaces`, { headers, data: { name: "当前账本" } });
+  expect(ws.ok()).toBe(true);
+  const { active_workspace_id: first } = await ws.json();
+  await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
+  await page.goto(`/w/${first}/`);
+  await expect(byId(page, "ledger.empty-import")).toBeVisible();
+  let reads = 0;
+  await page.route("**/api/v1/cash-ledger/catalog", route => ++reads === 1 ? route.abort("failed") : route.continue());
+  await click(page, "ledger.empty-import");
+  await expect(page.getByText("网络异常", { exact: true }).last()).toBeVisible();
+  await page.screenshot({ path: info.outputPath("import-offline.png") });
+  expect(reads).toBe(1);
+  await click(page, "cash.import.load-retry");
+  await expect(byId(page, "cash.import.add-files")).toBeVisible();
+  expect(reads).toBe(2);
+});
+
 test("批量设置分类只刷新在线收支列表", async ({ page, baseURL }, info) => {
   await page.setViewportSize({ width: 1440, height: 950 });
   const email = `classification-${crypto.randomUUID()}@example.invalid`;
