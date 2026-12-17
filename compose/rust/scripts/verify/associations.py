@@ -118,7 +118,7 @@ with tempfile.TemporaryDirectory() as temp:
         backend = "postgresql" if pg else "sqlite"
         directory = Path(os.environ["FT_PAGE_FIXTURES"]) / backend
         directory.mkdir(parents=True, exist_ok=True)
-        capture = dict(backend=backend, status=200, body=page)
+        capture = dict(backend=backend, workspace=workspace, status=200, body=page)
         (directory / "association-response.json").write_text(json.dumps(capture))
     first = search(kind=mirror, limit=1)
     assert ids(first) == ["1102"] and first["next_cursor"] == "1102", first

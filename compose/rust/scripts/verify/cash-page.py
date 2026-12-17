@@ -105,6 +105,14 @@ def lost_add_response(account, hide_receipt, blank=False):
         return key
 
 
+def capture_response(name, **values):
+    if os.environ.get("FT_PAGE_FIXTURES"):
+        backend = "postgresql" if pg else "sqlite"
+        directory = Path(os.environ["FT_PAGE_FIXTURES"]) / backend
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / (name + ".json")).write_text(json.dumps(dict(backend=backend, workspace=workspace, **values)))
+
+
 def members(projection, status=200, scope=True, path="members"):
     conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
@@ -403,6 +411,15 @@ with tempfile.TemporaryDirectory() as temp:
     assert members(entry["projection_id"]) == {"projection_version": seq, "members": [
         {"transaction_id": entry["transaction_id"], "row_revision": 1, "confirmation_status": "confirmed"}]}
     transaction = entry["transaction_id"]
+    if os.environ.get("FT_PAGE_FIXTURES"):
+        maximum = 9223372036854775807
+        sql(f"UPDATE cash_transactions SET row_revision={maximum} WHERE id={int(transaction)};"
+            f"UPDATE workspaces SET ledger_seq={maximum};")
+        try:
+            capture_response("confirmed-members", projection=entry["projection_id"], body=members(entry["projection_id"]))
+        finally:
+            sql(f"UPDATE cash_transactions SET row_revision=1 WHERE id={int(transaction)};"
+                f"UPDATE workspaces SET ledger_seq={seq};")
     record(transaction, 403, False)
     for invalid in ["", "0", "-1", "abc", "9223372036854775808"]:
         record(invalid, 404)
@@ -499,6 +516,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert current["entry"]["original_note"] == current["fields"]["source_payload"]["商品"]
         assert members(item["projection_id"])["members"][0]["confirmation_status"] == "pending"
     assert pending["total_count"] == pending["pending_item_count"] == 2
+    capture_response("pending-members", projection=item["projection_id"], body=members(item["projection_id"]))
     for pending_item in pending["items"]:
         hint, = show(pending_item)["inactive_relation_hints"]
         assert hint["status"] == "pending_review" and hint["kind"] == "refund_offset"
@@ -577,6 +595,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert merged["total_count"] == 3 and merged["pending_item_count"] == 0
     refund = next(i for i in merged["items"] if i["composition"] == ["refund_offset"])
     group = members(refund["projection_id"])
+    capture_response("merged-members", projection=refund["projection_id"], body=group)
     assert group["projection_version"] == merged["projection_version"]
     assert len(group["members"]) == 2
     root = refund["transaction_id"]
@@ -1638,6 +1657,8 @@ with tempfile.TemporaryDirectory() as temp:
         with ThreadPoolExecutor(max_workers=2) as executor:
             original,repeated = executor.map(direct,[body,body])
         assert original == repeated and original["current_record_status"] == "available"
+        capture_response("draft-save", request=body, key="direct-save", status=200,
+                         path="/api/v1/cash-records/"+after["transaction_id"]+"/draft", body=original)
         receipt = original["receipt"]
         assert receipt["committed"] and receipt["operation_kind"] == "save_draft" and receipt.get("plan_id") is None
         assert int(receipt["ledger_seq"]) == before_direct+1 == int(sql("SELECT ledger_seq FROM workspaces"))
@@ -2987,7 +3008,9 @@ COMMIT;
     version = page(start_index=0)["projection_version"]
     target = groups[:1]
     impact = dict(projection_count=1,transaction_count=2,relation_group_count=1)
-    assert deletion(target,version,preview=True) == impact
+    preview = deletion(target,version,preview=True)
+    assert preview == impact
+    capture_response("deletion-impact", ids=target, version=version, body=preview)
     assert deletion(target,version,confirm=False,status=400)["error"]["code"] == "projection.confirmation_required"
     deletion([],version,status=400)
     for stale in (version-1,str(version),True):
@@ -3032,6 +3055,7 @@ COMMIT;
         results = list(pool.map(attempt,range(2)))
     assert results.count(None) == 1
     assert dict(impact,deleted=True,projection_version=version+1) in results
+    capture_response("deletion-commit", ids=target, version=version, body=next(r for r in results if r))
     assert sql(f"SELECT count(*) FROM cash_transactions WHERE id IN ({a},{b}) AND deleted_at IS NOT NULL AND delete_reason='delete_all' AND deleted_by=(SELECT id FROM users WHERE email='page@example.invalid')") == "2"
     assert sql(f"SELECT count(*) FROM cash_transaction_components WHERE cash_transaction_id IN ({a},{b})") == "2"
     assert sql(f"SELECT count(*) FROM cash_source_bindings WHERE transaction_id={a}") == "0"
@@ -3042,7 +3066,9 @@ COMMIT;
         assert sql(f"SELECT count(*) FROM {table} WHERE candidate_transaction_id IN ({a},{b})") == "0"
         assert sql(f"SELECT count(*) FROM {table} WHERE candidate_transaction_id={e}") == "1"
     assert sql(f"SELECT count(*) FROM cash_entry_members WHERE entry_id='{chosen}'") == "0"
-    assert deletion(groups[1:],version+1,preview=True) == impact
+    remaining = deletion(groups[1:],version+1,preview=True)
+    assert remaining == impact
+    capture_response("remaining-impact", ids=groups[1:], version=version+1, body=remaining)
     deletion(target,version+1,status=409)
     investment = write("accounts", {"name":"删除测试证券","account_type":"investment"})["id"]
     event_id = write("investment-events", {"account_id":investment,"record_type":"funding",
