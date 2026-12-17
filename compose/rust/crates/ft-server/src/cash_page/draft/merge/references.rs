@@ -4,7 +4,7 @@ use serde_json::value::{to_raw_value, RawValue};
 pub(super) struct Moves {
     pub signature: String,
     pub reasons: Vec<Value>,
-    selected: i64,
+    selected: BTreeMap<i64, i64>,
     pub retained: Vec<(i64, String, Text)>,
     candidates: Vec<(i64, i64, bool)>,
 }
@@ -53,8 +53,7 @@ pub(super) async fn prepare(
     w: &str,
     s: i64,
     t: i64,
-    selected: i64,
-    revision: i64,
+    choices: &[Resolution],
     mapping: &BTreeMap<i64, i64>,
 ) -> FtResult<Moves> {
     let issues=rows!(tx,w,(i64,i64,i64,String,String,Text,Text,Text,Text),
@@ -65,12 +64,24 @@ pub(super) async fn prepare(
         "SELECT CAST(c.id AS BIGINT),CAST(c.issue_id AS BIGINT),CAST(i.transaction_id AS BIGINT),CAST(c.candidate_transaction_id AS BIGINT),
          c.expected_row_revision,i.revision,i.issue_key,CAST(i.pending_fields AS TEXT),CAST(i.pending_source_payload AS TEXT),CAST(i.origin AS TEXT)
          FROM cash_issue_candidates c JOIN cash_transaction_issues i ON i.workspace_id=c.workspace_id AND i.id=c.issue_id
-         WHERE c.workspace_id=$1 AND c.candidate_transaction_id IN ($2,$3) ORDER BY c.id",s,t);
-    if !issues.iter().any(|r| {
-        r.0 == selected && r.1 == s && r.2 == revision && r.4 == "source_identity_ambiguous"
-    }) || !refs.iter().any(|r| r.1 == selected && r.3 == t)
-    {
-        return Err(changed());
+         WHERE c.workspace_id=$1 AND (c.candidate_transaction_id IN ($2,$3) OR i.transaction_id IN ($2,$3)) ORDER BY c.id",s,t);
+    let mut selected = BTreeMap::new();
+    for choice in choices {
+        let issue = id(&choice.issue_id)?;
+        let row = issues
+            .iter()
+            .find(|r| r.0 == issue && r.1 == s && r.2 == choice.expected_issue_revision)
+            .ok_or_else(changed)?;
+        match (choice.resolution.as_str(), row.4.as_str()) {
+            ("merge_into", "source_identity_ambiguous") => {
+                if !refs.iter().any(|r| r.1 == issue && r.3 == t) {
+                    return Err(changed());
+                }
+            }
+            ("keep_existing", "source_update_pending") => {}
+            _ => return Err(reject()),
+        }
+        selected.insert(issue, row.2);
     }
     let signature = canonical_digest(&json!([issues, refs]));
     let mut occupied: BTreeSet<_> = issues
@@ -81,7 +92,7 @@ pub(super) async fn prepare(
     let mut retained = vec![];
     let mut reasons = vec![];
     for (issue, parent, rev, mut key, code, field, pending, ..) in issues {
-        if issue == selected {
+        if selected.contains_key(&issue) {
             continue;
         }
         reasons.push(reason(&code, field.as_deref()));
@@ -100,7 +111,7 @@ pub(super) async fn prepare(
     let existing: BTreeSet<_> = refs.iter().filter(|r| r.3 == t).map(|r| r.1).collect();
     let mut candidates = vec![];
     for (key, issue, owner, other, _, rev, ..) in refs {
-        if issue == selected {
+        if selected.contains_key(&issue) || (other != s && other != t) {
             continue;
         }
         let own = owner == s || owner == t;
@@ -128,13 +139,14 @@ impl Moves {
         rev: i64,
         pending: Option<(String, Text)>,
     ) -> FtResult<()> {
-        one!(
-            tx,
-            "DELETE FROM cash_transaction_issues WHERE workspace_id=?1 AND id=?2",
-            "DELETE FROM cash_transaction_issues WHERE workspace_id=$1 AND id=$2",
-            w,
-            self.selected
-        );
+        for (issue, revision) in self.selected {
+            one!(
+                tx,
+                "DELETE FROM cash_transaction_issues WHERE workspace_id=?1 AND id=?2 AND revision=?3",
+                "DELETE FROM cash_transaction_issues WHERE workspace_id=$1 AND id=$2 AND revision=$3",
+                w,issue,revision
+            );
+        }
         let mut touched = BTreeSet::new();
         for (issue, key, fields) in self.retained {
             one!(tx,"UPDATE cash_transaction_issues SET transaction_id=?1,issue_key=?2,pending_fields=?3,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE workspace_id=?4 AND id=?5",

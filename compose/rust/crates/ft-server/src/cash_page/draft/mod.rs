@@ -146,6 +146,16 @@ impl Change {
             return Err(invalid());
         }
         let mut selected = std::collections::BTreeSet::new();
+        if self.merge().is_some() {
+            let other_actions = self
+                .issue_resolutions
+                .iter()
+                .filter(|choice| choice.resolution != "keep_existing")
+                .count();
+            if other_actions != 1 || !self.member_patches.is_empty() {
+                return Err(invalid());
+            }
+        }
         for choice in &self.issue_resolutions {
             if choice.resolution == "merge_into" {
                 let target = id(choice
@@ -153,7 +163,6 @@ impl Change {
                     .as_deref()
                     .ok_or_else(invalid)?)?;
                 if !resolving
-                    || self.issue_resolutions.len() != 1
                     || target == id(&self.transaction_id)?
                     || choice.expected_target_revision.is_none_or(|v| v < 1)
                 {

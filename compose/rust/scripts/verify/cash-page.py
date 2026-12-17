@@ -2795,6 +2795,31 @@ with tempfile.TemporaryDirectory() as temp:
         save(view,label+"-inspection",409)
         mutation("plans",dict(inspect,expected_revision=source["row_revision"]+1),status=409)
         assert reverse_state()=="2"
+        if not posted:
+            sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,origin,created_at,updated_at)
+                    VALUES('{workspace}',{sid},'selected','source_update_pending','{{"note":"excluded"}}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+            selected = sql(f"SELECT id FROM cash_transaction_issues WHERE transaction_id={sid} AND issue_key='selected'")
+            other_issue = sql(f"SELECT id FROM cash_transaction_issues WHERE transaction_id={tid} AND issue_key='same'")
+            keep = dict(issue_id=selected,expected_issue_revision=1,resolution="keep_existing")
+            sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,origin,created_at,updated_at)
+                    VALUES('{workspace}',{sid},'selected-second','source_update_pending','{{"note":"excluded too"}}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+            second_issue = sql(f"SELECT id FROM cash_transaction_issues WHERE transaction_id={sid} AND issue_key='selected-second'")
+            second_keep = dict(keep,issue_id=second_issue)
+            command = dict(command,issue_resolutions=[keep,choice,second_keep])
+            view = mutation("plans",command)
+            assert view["summary"]["resolve_issue"]==3
+            patches=[dict(transaction_id=parent,patch=dict(amount="-101")) for parent in (sid,tid)]
+            mutation("plans",dict(command,member_patches=patches),status=400)
+            mutation("plans",dict(command,issue_resolutions=[choice],member_patches=patches),status=400)
+            for action in ("apply_source","create_independent"):
+                mutation("plans",dict(command,issue_resolutions=[choice,dict(keep,resolution=action)]),status=400)
+            mutation("plans",dict(command,issue_resolutions=[choice,choice]),status=400)
+            mutation("plans",dict(command,issue_resolutions=[choice,dict(choice,issue_id=selected)]),status=400)
+            mutation("plans",dict(command,issue_resolutions=[choice,keep,keep]),status=400)
+            mutation("plans",dict(command,issue_resolutions=[choice,dict(keep,issue_id=other_issue)]),status=409)
+            mutation("plans",dict(command,issue_resolutions=[choice,dict(keep,expected_issue_revision=2)]),status=409)
+            sql(f"""UPDATE cash_transaction_issues SET pending_fields='{{"note":"changed"}}' WHERE id={selected}""")
+            save(view,label+"-modified",409)
         before, original = record(sid), record(tid)
         seq = int(sql("SELECT ledger_seq FROM workspaces"))
         plan = mutation("plans",command)
@@ -2818,6 +2843,9 @@ with tempfile.TemporaryDirectory() as temp:
         assert record(sid)==before and record(tid)==original and seq==int(sql("SELECT ledger_seq FROM workspaces"))
         assert reverse_state()=="2"
         receipt = save(plan,label)
+        assert receipt["summary"]["resolved_issues"]==len(command["issue_resolutions"])==plan["summary"]["resolve_issue"]
+        if not posted:
+            assert sql(f"SELECT count(*) FROM cash_transaction_issues WHERE id IN ({selected},{second_issue})")=="0"
         assert receipt["retained_transaction_id"] == tid and receipt["summary"]["merged_draft"]==1
         assert save(plan,label)==receipt and seq+1==int(sql("SELECT ledger_seq FROM workspaces"))
         record(sid,404)

@@ -216,7 +216,6 @@ pub(super) async fn prepare(
         .as_deref()
         .ok_or_else(invalid)?)?;
     let revision = choice.expected_target_revision.ok_or_else(invalid)?;
-    let issue = id(&choice.issue_id)?;
     let w = &access.workspace;
     let pair = pair(tx, w, s, t).await?;
     let from = facts::inspect(tx, w, s, change.expected_revision).await?;
@@ -224,16 +223,7 @@ pub(super) async fn prepare(
     if [change.expected_revision, revision, to.entry_rev].contains(&i64::MAX) {
         return Err(changed());
     }
-    let moves = references::prepare(
-        tx,
-        w,
-        s,
-        t,
-        issue,
-        choice.expected_issue_revision,
-        &pair.mapping,
-    )
-    .await?;
+    let moves = references::prepare(tx, w, s, t, &change.issue_resolutions, &pair.mapping).await?;
     public(&from, &mut to, &change.patch)?;
     if let Some(category) = &to.entry.category {
         if rows!(
@@ -340,7 +330,7 @@ pub(super) async fn prepare(
     }
     let preview = Preview {
         items: vec![item],
-        summary: json!({"merge_draft":1,"resolve_issue":1}),
+        summary: json!({"merge_draft":1,"resolve_issue":change.issue_resolutions.len()}),
         detail: vec![detail],
         additional,
         signature,
@@ -414,7 +404,7 @@ impl Prepared {
             key,
             write::ResultRows {
                 outcomes: vec![(t.to_string(), "merged_draft")],
-                summary: json!({"merged_draft":1,"resolved_issues":1}),
+                summary: json!({"merged_draft":1,"resolved_issues":change.issue_resolutions.len()}),
                 pending: i64::from(self.pending),
                 attention: usize::from(self.attention),
                 no_changes: false,
