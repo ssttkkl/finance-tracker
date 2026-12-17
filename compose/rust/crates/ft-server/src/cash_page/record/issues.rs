@@ -24,14 +24,17 @@ pub(super) async fn read(
         let allowed_resolutions = if editable && code == "source_update_pending" {
             let mut actions = vec![];
             if single
-                && super::super::draft::source_patch(&pending_fields, present).is_some_and(
-                    |patch| {
-                        patch
-                            .get("category_id")
-                            .and_then(|v| v.as_str())
-                            .is_none_or(|id| data.categories.contains_key(id))
-                    },
+                && super::super::draft::source_patch(
+                    &pending_fields,
+                    present,
+                    pending_source_payload.as_ref(),
                 )
+                .is_some_and(|patch| {
+                    patch
+                        .get("category_id")
+                        .and_then(|v| v.as_str())
+                        .is_none_or(|id| data.categories.contains_key(id))
+                })
             {
                 actions.push("apply_source".into());
             }
@@ -160,6 +163,9 @@ pub(in crate::cash_page) fn pending_source(
     fields.retain(|key, _| allowed.contains(key));
     let present = explicit.unwrap_or(original.is_some());
     if !valid || fields.len() != count || !present && (original.is_some() || fields.is_empty()) {
+        return Ok((original, None));
+    }
+    if explicit.is_some() && fields.contains_key("source_payload") {
         return Ok((original, None));
     }
     if !present {

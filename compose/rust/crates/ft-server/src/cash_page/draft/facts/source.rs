@@ -3,13 +3,19 @@ use crate::cash_page::record::pending_source;
 
 type Patch = Map<String, Value>;
 
-// 一份账单更新须能完整处理。正文、固定字段和不明标记不能被静默丢弃。
-pub(in crate::cash_page) fn source_patch(fields: &Object, present: Option<bool>) -> Option<Patch> {
-    if present != Some(false) || fields.is_empty() || fields.contains_key("components") {
+// 缺原文不表示清空。只有待处理内容明确表示 null 才能清空旧原文。
+pub(in crate::cash_page) fn source_patch(
+    fields: &Object,
+    present: Option<bool>,
+    payload: Option<&Object>,
+) -> Option<Patch> {
+    let clear = present?;
+    if payload.is_some() || (!clear && fields.is_empty()) || fields.contains_key("components") {
         return None;
     }
     let patch: Patch = fields
         .iter()
+        .filter(|(key, _)| !clear || key.as_str() != "source_payload")
         .map(|(key, raw)| Some((key.clone(), serde_json::from_str(raw.get()).ok()?)))
         .collect::<Option<_>>()?;
     if patch.contains_key("counterparty_account")
@@ -21,16 +27,51 @@ pub(in crate::cash_page) fn source_patch(fields: &Object, present: Option<bool>)
     Some(patch)
 }
 
+#[derive(Default)]
+pub(super) struct Selection {
+    pub resolved: Vec<(i64, i64)>,
+    pub incoming: Patch,
+    pub original_digest: Text,
+    pub cleared_metadata: Text,
+}
+
+impl Selection {
+    async fn clear(&mut self, tx: &mut WorkspaceTx, w: &str, tid: i64) -> FtResult<()> {
+        let (payload,metadata)=rows!(tx,w,(Text,Text),
+            "SELECT CAST(source_payload AS TEXT),CAST(relation_metadata AS TEXT) FROM cash_transactions WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL",tid).pop().ok_or_else(changed)?;
+        self.original_digest = Some(canonical_digest(&json!([payload, metadata])));
+        let saved =
+            decoded::<Option<Object>>(metadata.as_deref().unwrap_or("null"))?.unwrap_or_default();
+        let mut identity = Patch::new();
+        for key in [
+            "_source_account_identifier",
+            "file_account_key",
+            "card_number",
+            "source_display_name",
+        ] {
+            if let Some(raw) = saved.get(key) {
+                let value = decoded::<String>(raw.get())?;
+                identity.insert(key.into(), Value::String(value));
+            }
+        }
+        if payload.as_deref().is_some_and(|v| v.trim() != "null") || saved.len() != identity.len() {
+            self.cleared_metadata = Some(json!(identity).to_string());
+        }
+        Ok(())
+    }
+}
+
 pub(super) async fn selected(
     tx: &mut WorkspaceTx,
     w: &str,
     tid: i64,
     issues: &[Issue],
     change: &Change,
-) -> FtResult<(Vec<(i64, i64)>, Patch)> {
+) -> FtResult<Selection> {
     let invalid = || FtError::new(422, "issue_resolution_invalid");
-    let mut resolved = vec![];
-    let mut incoming = Patch::new();
+    let mut selection = Selection::default();
+    let mut clear = false;
+    let incoming = &mut selection.incoming;
     let mut categories = BTreeSet::new();
     let mut conflicts = BTreeSet::new();
     for choice in &change.issue_resolutions {
@@ -42,15 +83,17 @@ pub(super) async fn selected(
         if issue.2 != "source_update_pending" {
             return Err(invalid());
         }
-        resolved.push((key, issue.1));
+        selection.resolved.push((key, issue.1));
         if choice.resolution == "keep_existing" {
             continue;
         }
         let mut fields = decoded::<Option<Object>>(issue.4.as_deref().unwrap_or("null"))
             .map_err(|_| invalid())?
             .ok_or_else(invalid)?;
-        let (_, present) = pending_source(&mut fields, issue.5.clone()).map_err(|_| invalid())?;
-        let patch = source_patch(&fields, present).ok_or_else(invalid)?;
+        let (payload, present) =
+            pending_source(&mut fields, issue.5.clone()).map_err(|_| invalid())?;
+        let patch = source_patch(&fields, present, payload.as_ref()).ok_or_else(invalid)?;
+        clear |= present == Some(true);
         if let Some(category) = patch.get("category_id").and_then(Value::as_str) {
             if categories.insert(category.to_owned())
                 && rows!(
@@ -81,7 +124,14 @@ pub(super) async fn selected(
     for field in conflicts {
         incoming.remove(&field);
     }
-    Ok((resolved, incoming))
+    if clear {
+        // 合并完所选更新后再派生备注，避免覆盖另一项明确提供的值。
+        if !change.patch.contains_key("note") {
+            incoming.entry("note").or_insert_with(|| json!(""));
+        }
+        selection.clear(tx, w, tid).await?;
+    }
+    Ok(selection)
 }
 
 impl Common {

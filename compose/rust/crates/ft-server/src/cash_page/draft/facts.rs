@@ -101,6 +101,7 @@ pub(super) struct Prepared {
     pub signature: String,
     pub diffs: Vec<Value>,
     pub write_common: bool,
+    pub cleared_metadata: Text,
     pub pair: Option<pair::Pair>,
     common_changed: bool,
     pub members: Option<Value>,
@@ -299,7 +300,12 @@ pub(super) async fn prepare(
     let mut standalone: Object = decoded(&standalone)?;
     let mut overrides =
         decoded::<Option<Object>>(manual.as_deref().unwrap_or("null"))?.unwrap_or_default();
-    let (mut resolved, incoming) = source::selected(tx, w, tid, &issues, change).await?;
+    let source::Selection {
+        mut resolved,
+        incoming,
+        original_digest,
+        cleared_metadata,
+    } = source::selected(tx, w, tid, &issues, change).await?;
     let old_transaction = transaction.clone();
     let old_entry = entry.clone();
     let original_flags = flags.clone();
@@ -566,7 +572,8 @@ pub(super) async fn prepare(
         display["record_type"] = json!(primary.kind);
         display["record_subtype"] = json!(primary.subtype);
     }
-    let write_common = draft_funds.is_none() && transaction != old_transaction;
+    let write_common =
+        draft_funds.is_none() && (transaction != old_transaction || cleared_metadata.is_some());
     let entry_changed = entry != old_entry || flags != original_flags;
     let source_only = change.issues_only() || posted_issue;
     let source_changed = write_common || entry_changed;
@@ -613,7 +620,14 @@ pub(super) async fn prepare(
         );
     }
     let signature = canonical_digest(&json!([
-        original, before, issues, relations, source, display, patch
+        original,
+        before,
+        issues,
+        relations,
+        source,
+        display,
+        patch,
+        original_digest
     ]));
     if let Some(f) = &draft_funds {
         problems.extend(f.missing(&parts));
@@ -666,6 +680,7 @@ pub(super) async fn prepare(
     Ok(Prepared {
         diffs,
         write_common,
+        cleared_metadata,
         members,
         pair,
         common_changed: !effective.is_empty(),

@@ -1908,7 +1908,7 @@ with tempfile.TemporaryDirectory() as temp:
                                                           resolution="apply_source") for i in issues])
         for bad in [dict(note=1),dict(note="不完整",counterparty_account_attrs=["tail"]),dict(note="异常",amount="8"),
                     dict(note="未知",_source_payload_present=1),dict(note="其他字段",user_id="1"),
-                    dict(category_id="gone"),{},dict(note="无效",_source_payload_present=True)]:
+                    dict(category_id="gone"),{},dict(note="无效",_source_payload_present=True,source_payload={"备注":"不一致"})]:
             issue = add("invalid-update",bad)
             assert issue["allowed_resolutions"] == ["keep_existing"]
             mutation("plans",request(issue,note="覆盖"),status=422)
@@ -2081,6 +2081,82 @@ with tempfile.TemporaryDirectory() as temp:
         sql("DELETE FROM transaction_relations WHERE decision_group_id='public-pair'")
         assert duplicate["status"] == "no_changes" and duplicate == mutation("receipts/by-key/edit-unchanged")
         print("正式收支公共属性、人工清空和来源保留通过")
+    def verify_clear_source(tid,label):
+        meta = '{"card_number":"1234","_source_account_identifier":"source-user","_is_refund":true,"txn_id":"旧号"}'
+        sql(f"""UPDATE cash_transactions SET relation_metadata='{meta}' WHERE id={tid}""")
+        def add():
+            sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,pending_source_payload,origin,created_at,updated_at)
+                 VALUES('{workspace}',{tid},'clear-raw','source_update_pending','{{"_source_payload_present":true}}','null','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+            current = record(tid)
+            issue, = [i for i in current["issues"] if i["code"]=="source_update_pending"]
+            assert issue["pending_source_payload_present"] is True and issue["pending_source_payload"] is None
+            assert issue["allowed_resolutions"]==["apply_source","keep_existing"]
+            return dict(intent="resolve_issue",transaction_id=tid,expected_revision=current["row_revision"],patch={},
+                        issue_resolutions=[dict(issue_id=issue["issue_id"],expected_issue_revision=issue["revision"],resolution="apply_source")])
+        request=add()
+        issue_id=request["issue_resolutions"][0]["issue_id"]
+        for fields,payload in [('{}','null'),('{"_source_payload_present":false}','{"备注":"不应清空"}'),
+                               ('{"_source_payload_present":true}','{"备注":"另一份原文"}')]:
+            sql(f"""UPDATE cash_transaction_issues SET pending_fields='{fields}',pending_source_payload='{payload}' WHERE id={issue_id}""")
+            shown, = [i for i in record(tid)["issues"] if i["issue_id"]==issue_id]
+            assert shown["allowed_resolutions"]==["keep_existing"]
+            mutation("plans",request,status=422)
+        sql(f"""UPDATE cash_transaction_issues SET pending_fields='{{"_source_payload_present":true}}',pending_source_payload='null' WHERE id={issue_id}""")
+        sql(f"""UPDATE cash_transaction_issues SET pending_fields='{{"source_payload":null}}' WHERE id={issue_id}""")
+        legacy = mutation("plans",request)
+        sql(f"""UPDATE cash_transaction_issues SET pending_fields='{{"_source_payload_present":true}}' WHERE id={issue_id}""")
+        save(legacy,"stale-legacy-"+label,409)
+        sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,origin,created_at,updated_at)
+             VALUES('{workspace}',{tid},'with-remark','source_update_pending','{{"note":"单独备注"}}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        note_id=sql("SELECT id FROM cash_transaction_issues WHERE issue_key='with-remark'")
+        choices=request["issue_resolutions"]+[dict(issue_id=note_id,expected_issue_revision=1,resolution="apply_source")]
+        for selected in (choices,choices[::-1]):
+            combined=mutation("plans",dict(request,issue_resolutions=selected))
+            expected_note=record(tid)["entry"]["fields"]["note"] if label=="posted" else "单独备注"
+            assert combined["items"][0]["display"]["note"]==expected_note
+        sql(f"DELETE FROM cash_transaction_issues WHERE id={note_id}")
+        before=record(tid)
+        expected=before["entry"]["fields"]["note"] if label=="posted" else ""
+        assert before["fields"]["source_payload"] and before["entry"]["fields"]["note"]
+        if label=="draft":
+            split=[dict(p,amount=value) for p,value in zip(before["fields"]["components"],["-30","-70"])]
+            final=mutation("plans",dict(request,intent="finalize_draft",patch=dict(components=split,note="手动保留")))
+            assert final["items"][0]["display"]["note"]=="手动保留" and final["items"][0]["anticipated_state"]=="posted"
+        key="clear-raw-"+label
+        plan=mutation("plans",request)
+        assert plan["items"][0]["display"]["note"]==expected
+        assert bool(plan["additional_effects"]) == (label=="posted")
+        identifier=sql(f"SELECT record_id FROM cash_transactions WHERE id={tid}")
+        for field in ("source_payload","relation_metadata"):
+            raw=sql(f"SELECT CAST({field} AS TEXT) FROM cash_transactions WHERE id={tid}")
+            sql(f"UPDATE cash_transactions SET {field}='{{}}' WHERE id={tid}")
+            try:
+                save(plan,key,409)
+            finally:
+                sql(f"UPDATE cash_transactions SET {field}='{raw}' WHERE id={tid}")
+            assert record(tid)==before
+        sql("""CREATE FUNCTION abort_raw() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'abort'; END; $$;
+               CREATE TRIGGER abort_raw BEFORE DELETE ON cash_transaction_issues FOR EACH ROW EXECUTE FUNCTION abort_raw();"""
+            if pg else """CREATE TRIGGER abort_raw BEFORE DELETE ON cash_transaction_issues BEGIN SELECT RAISE(ABORT,'abort'); END;""")
+        try:
+            save(plan,key,503)
+        finally:
+            sql("DROP TRIGGER abort_raw ON cash_transaction_issues; DROP FUNCTION abort_raw();" if pg else "DROP TRIGGER abort_raw;")
+        assert record(tid)==before
+        receipt=save(plan,key)
+        assert receipt==save(plan,key) and "旧号" not in str(receipt) and "source-user" not in str(receipt)
+        after=record(tid)
+        assert after["entry"]["fields"]["note"]==expected and after["entry"]["original_note"]==""
+        assert after["entry"]["manual_fields"]==before["entry"]["manual_fields"]
+        assert after["row_revision"]==before["row_revision"]+1 and after["fields"]["source_payload"] is None
+        for field in ("record_type","amount","occurred_at","components","currency"):
+            assert before["fields"][field]==after["fields"][field]
+        assert sql(f"SELECT record_id FROM cash_transactions WHERE id={tid}")==identifier
+        assert json.loads(sql(f"SELECT relation_metadata FROM cash_transactions WHERE id={tid}"))==dict(card_number="1234",_source_account_identifier="source-user")
+        again=save(mutation("plans",add()),key+"-again")
+        assert again["summary"]==dict(duplicate=1,resolved_issues=1) and record(tid)["row_revision"]==after["row_revision"]
+        print(label,"明确清空账单原文、解释、人工保护和回滚通过")
     def verify_finalization():
         target = after["transaction_id"]
         saved_draft = record(target)
@@ -2179,6 +2255,10 @@ with tempfile.TemporaryDirectory() as temp:
         verify_keep(next_target,target,"posted")
         verify_apply(next_target)
         verify_public_edit(record(next_target),target)
+        verify_clear_source(next_target,"posted")
+        another.write_text(another.read_text().replace("新分摊商店","原文草稿").replace("final-split-02","clear-raw-03"))
+        cli("import","run",str(another),"--map","s1="+parts[0]["account_id"],"--map","s2="+parts[1]["account_id"])
+        verify_clear_source(sql("SELECT id FROM cash_transactions WHERE counterparty='原文草稿'"),"draft")
         assert expense() == old_expense-200
         print("分摊草稿转正式、事项和汇总通过")
     verify_finalization()
