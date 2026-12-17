@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 按收支和投资用途返回账户。复现投资筛选返回普通账户和千条截断，双库验证停用账户、排序、币种、类型、工作区隔离和无筛选调用。
+
 - [x] 在 Rust 处理投资流水筛选和翻页。对照旧服务端与投资架构，覆盖夏令时、标的字面量、账户类型、正式交易类型、同秒倒序、游标越界、跨工作区及版本失效。
 
 - [x] 限制投资流水详情返回的来源信息和资金关系。复现详情返回内部字段及未确认关系，验证允许字段、超长与嵌套值、跨工作区和双库合同。
@@ -142,6 +144,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 显式指定账户用途时分别查询完整收支和投资账户，复用收支目录和 AccountReference。修复前投资列表实测返回 1000 条，含普通现金账户且漏掉末尾投资账户。修复后两类均含停用账户，未指定用途的调用保留原语义。
 
 - [x] 在 ft-core 复用日期、时区、正整数和精确时刻，筛选投资流水并按降序保留一页及后一条。共用现有创建事件的正式类型集合。HTTP、CLI 与三端尚未切换。
 
@@ -300,6 +304,8 @@
 
 ## 5. 审查
 
+- [x] 账户用途查询的独立 5a 产品、工程、权限与最终差异审查及 5b 契约审查通过。复用原账户目录和现有界面。已按建议补用途与 active=true 同传的回归，指定用途时不隐藏停用账户。未指定用途仍保留原 active 过滤。CLI 账户列表不经过该接口。
+
 - [x] 投资流水分页领域规则的 5a 产品、工程与最终差异审查和 5b 契约审查均发现 Serde 会将相同字段组成的数组读成游标。复现并改为显式要求顶层为对象，数组返回 invalid_cursor，独立复审通过。无 UI 修改。
 
 - [x] 投资详情的 5a 产品、工程、安全和最终差异审查发现读取中途切换工作区仍返回旧数据。用 PostgreSQL 表锁复现，改为在同一读取快照和返回前验证会话、成员与工作区。5b 契约审查要求的非空摘要、精度、失效和删除关系均已补真实 HTTP 用例。独立复审通过。专项脚本还验证真实库名、空库及服务端工作区。无 UI 变化。
@@ -417,6 +423,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 2026-12-17 22:05 CST，HEAD 与比较基线 f6511bd5e。账户用途查询的独立索引 cargo build --locked、cargo test --workspace --locked、路由和入口清单、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用测试库 corpus 131、fault 118、cli-e2e 87、legacy 119、双库会话过期、跨域、cash-page.py 和 investment-evidence.py 通过。1004 个收支账户逐项等于目录，2 个投资账户均可见。Chromium 1440×1050 在 http://127.0.0.1:29745 登录后打开投资流水，选择停用的证券账户，列表请求携带对应 ID，账户选择无网络或控制台错误。截图 /var/folders/5y/hbb2ddtn1ss6jbvl5f30wyh80000gn/T/tmp.gEq7ci3vpJ/investment-choices.png。流水本身的响应缺少 data_version，页面显示加载错误，未计为列表验收通过。Web、Android、iOS 沿用现有选择器，未改共享层和原生代码。
 
 - [x] 2026-12-17 21:59 CST，HEAD 与比较基线 302caa0f3。投资流水筛选先因缺少 Rust 模块失败，cargo test --locked -p ft-core --test investment_page 最终 7 组通过。2371 笔乱序事件跨不同页大小读取与完整排序逐笔一致。独立索引 cargo build --locked、cargo test --workspace --locked、清单检查、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用测试库 corpus 131、fault 118、cli-e2e 87、legacy 119 及双库会话过期和跨域通过。最后仅调整未接 HTTP 的游标解码，已重跑构建与全部 Rust 测试。未宣称双库已接入新分页。Web、Android、iOS 未改动。
 
@@ -561,6 +569,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 已更新账户、投资功能地图和总览。账户用途与旧筛选合同一致，未改 CLI、配置、术语或表结构，无新增通用规则。回退不修改数据，需观察账户混列与截断。投资流水与持仓仍需接入，未归档。
 
 - [x] 本步投资分页属于内部领域实现，功能地图保持列表未接通状态。README、命令、协议、配置与术语不变。既有投资查询约定已覆盖，无新通用规则。可直接回退，无数据变更，未归档。
 

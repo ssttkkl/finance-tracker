@@ -2,7 +2,7 @@ pub(crate) mod association;
 mod catalog;
 pub(crate) mod draft;
 pub(crate) mod category_write;
-pub(crate) use catalog::cash_catalog;
+pub(crate) use catalog::{account_list, cash_catalog};
 mod evidence;
 pub(crate) use evidence::cash_evidence;
 mod record;

@@ -1,6 +1,23 @@
 use super::{snapshot::Snapshot, ApiResult, AppState, Json, ReadWorkspace, State};
 use ft_contracts::cash_ledger::*;
 
+pub(crate) async fn account_list(
+    state: &AppState,
+    access: &crate::workspace_access::WorkspaceAccess,
+    view: &str,
+) -> ft_core::FtResult<Vec<AccountReference>> {
+    let (mut tx, _) = access.begin_read(state).await?;
+    let items = match view {
+        "cash" => Snapshot::cash_accounts(&mut tx, &access.workspace).await?,
+        "investment" => Snapshot::investment_accounts(&mut tx, &access.workspace).await?,
+        _ => return Err(ft_core::FtError::bad_request("invalid_filter")),
+    };
+    tx.commit().await?;
+    let (check, _) = access.begin_read(state).await?;
+    check.commit().await?;
+    Ok(items)
+}
+
 pub(crate) async fn cash_catalog(
     State(state): State<AppState>,
     ReadWorkspace(access): ReadWorkspace,

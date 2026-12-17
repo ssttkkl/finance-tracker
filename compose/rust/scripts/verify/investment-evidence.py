@@ -67,6 +67,34 @@ sql("""UPDATE cash_investment_funding_relations SET active_slot='active' WHERE i
          ON c.id=r.cash_transaction_component_id AND c.workspace_id=r.workspace_id WHERE r.investment_event_id=1);""")
 check({}, None, 0)
 
+# 两类账户在上千个停用账户之间交错，读取各自的完整范围。
+sql("""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1005)
+       INSERT INTO accounts(workspace_id,name,type,active,metadata_json,created_at,updated_at,currencies)
+       SELECT w.id,'view-'||i,CASE WHEN i=1 THEN 'security' WHEN i=1005 THEN 'crypto'
+           WHEN i=2 THEN 'lend' ELSE 'loan' END,i=1005,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'["hkd","usd"]'
+       FROM workspaces w CROSS JOIN n WHERE w.name='Legacy' ORDER BY i;""")
+base = "/api/v1/accounts?view="
+status, investments, _ = legacy.call("GET", base+"investment")
+assert status == 200
+rows = investments["items"]
+assert [(a["name"], a["type"], a["active"]) for a in rows] == [
+    ("view-1", "security", False), ("view-1005", "crypto", True)
+], (len(rows), rows[0]["type"], rows[-1]["type"])
+assert all(a.get("currencies") is None and "metadata_json" not in a for a in rows)
+assert legacy.call("GET", base+"investment&active=true")[1] == investments
+status, cash, _ = legacy.call("GET", base+"cash&workspace_id="+legacy.WORKSPACE)
+assert status == 200
+assert cash["items"] == legacy.call("GET", "/api/v1/cash-ledger/catalog",
+                                     headers={"x-ft-workspace-id": legacy.WORKSPACE})[1]["accounts"]
+assert len(cash["items"]) == 1004 and cash["items"][-1]["name"] == "view-1004"
+assert cash["items"][1]["currencies"] == ["HKD", "USD"]
+assert legacy.call("GET", base+"cash&active=true")[1] == cash
+assert all(a["active"] for a in legacy.call("GET", "/api/v1/accounts?active=true")[1]["items"])
+assert legacy.call("GET", base+"investment&workspace_id=other")[0] == 403
+status, problem, _ = legacy.call("GET", base+"unsupported")
+assert status == 400 and legacy.error_code(problem) == "invalid_filter"
+print("投资和收支账户分开、停用账户、千条以上与越权通过")
+
 if pg:
     status, scope, _ = legacy.json_call("POST", "/api/v1/auth/workspaces", {"name": "切换目标"})
     assert status == 200

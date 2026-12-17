@@ -729,11 +729,15 @@ fn cors(origins: &[String]) -> CorsLayer {
 
 async fn legacy_accounts(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Value> {
+    if let Some(view) = query.get("view") {
+        let items = cash_page::account_list(&state, &access, view).await?;
+        return Ok(Json(json!({ "items": items })));
+    }
     let active_only = query.get("active").map(|value| value == "true" || value == "1").unwrap_or(false);
-    Ok(Json(legacy::list_accounts(&state, &workspace, active_only).await?))
+    Ok(Json(legacy::list_accounts(&state, &access.workspace, active_only).await?))
 }
 
 async fn legacy_account(

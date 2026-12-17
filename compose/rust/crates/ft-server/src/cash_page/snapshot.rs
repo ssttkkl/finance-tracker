@@ -197,6 +197,13 @@ impl Snapshot {
         w: &str,
     ) -> FtResult<(i64, Vec<AccountReference>)> {
         let revision = Self::category_revision(tx, w).await?;
+        Ok((revision, Self::cash_accounts(tx, w).await?))
+    }
+
+    pub(super) async fn cash_accounts(
+        tx: &mut WorkspaceTx,
+        w: &str,
+    ) -> FtResult<Vec<AccountReference>> {
         let mut accounts = Vec::new();
         for (id, name, kind, active, raw) in rows!(
             tx,
@@ -217,7 +224,30 @@ impl Snapshot {
                 currencies: Some(values.iter().map(|v| v.to_uppercase()).collect()),
             });
         }
-        Ok((revision, accounts))
+        Ok(accounts)
+    }
+
+    pub(super) async fn investment_accounts(
+        tx: &mut WorkspaceTx,
+        w: &str,
+    ) -> FtResult<Vec<AccountReference>> {
+        let rows = rows!(
+            tx,
+            w,
+            (i64, String, String, bool),
+            "SELECT CAST(id AS BIGINT),name,type,active FROM accounts
+             WHERE workspace_id=$1 AND type IN ('security','crypto') ORDER BY id"
+        );
+        Ok(rows
+            .into_iter()
+            .map(|(id, name, kind, active)| AccountReference {
+                id,
+                name,
+                r#type: kind,
+                active,
+                currencies: None,
+            })
+            .collect())
     }
 
     async fn transactions(
