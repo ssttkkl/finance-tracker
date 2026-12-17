@@ -43,6 +43,7 @@ fn rust_type(ty: &str) -> String {
 fn main() {
     for (file, module) in [
         ("identity.json", "identity"),
+        ("investment.json", "investment"),
         ("cash-ledger.json", "cash_ledger"),
     ] {
         println!("cargo:rerun-if-changed={file}");

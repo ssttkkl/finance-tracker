@@ -48,7 +48,7 @@ tasks.named("check") {
 
 val verifyIdentityContracts by tasks.registering(Exec::class) {
     val rust = rootProject.layout.projectDirectory.dir("rust")
-    inputs.files(rust.file("crates/ft-contracts/identity.json"), rust.file("crates/ft-contracts/cash-ledger.json"), rust.file("scripts/gen-identity.py"))
+    inputs.files(rust.file("crates/ft-contracts/identity.json"), rust.file("crates/ft-contracts/cash-ledger.json"), rust.file("crates/ft-contracts/investment.json"), rust.file("scripts/gen-identity.py"))
     workingDir(rust)
     commandLine("python3", "scripts/gen-identity.py", "--check")
 }

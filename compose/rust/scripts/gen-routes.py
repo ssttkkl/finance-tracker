@@ -34,7 +34,7 @@ def declared():
 def implemented():
     """一条 `.route(path, get(a).patch(b))` 里的每个方法都算一个入口。"""
     operations = {}
-    for schema in ("identity.json", "cash-ledger.json"):
+    for schema in ("identity.json", "cash-ledger.json", "investment.json"):
         with open(os.path.join(ROOT, "crates/ft-contracts", schema), encoding="utf-8") as source:
             operations.update(json.load(source)["operations"])
     found = {(op[0], op[1]): name for name, op in operations.items()}

@@ -1,19 +1,8 @@
 //! 投资流水只展示受限来源摘要。
-use serde::Serialize;
-use serde_json::{
-    value::{to_raw_value, RawValue},
-    Value,
-};
+use serde_json::value::{to_raw_value, RawValue};
 use std::collections::BTreeMap;
 
 type Snapshot = BTreeMap<String, Box<RawValue>>;
-
-#[derive(Serialize)]
-pub(crate) struct InvestmentEvidence {
-    pub event: Value,
-    pub source_snapshot: Option<Snapshot>,
-    pub funding_relations: Vec<Value>,
-}
 
 // 输入是解析器已验证的 JSON 值。保留整数原文，避免大整数经过浮点数。
 fn integer(text: &str) -> bool {
@@ -85,7 +74,7 @@ pub(crate) fn source_snapshot(raw: Option<&str>) -> Option<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
     #[test]
     fn restricted_snapshot() {
         let input = json!({"password":"not-for-display","api-key":"private","ticker":"ABC",

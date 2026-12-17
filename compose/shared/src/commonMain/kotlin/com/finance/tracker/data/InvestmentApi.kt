@@ -23,10 +23,23 @@ suspend fun FinanceApiClient.fetchInvestmentPage(filters: InvestmentFiltersDto, 
     )),
 )
 
-suspend fun FinanceApiClient.fetchInvestmentEvidence(eventId: String): InvestmentEvidenceDto = request(
-    HttpMethod.Get,
-    "/api/v1/evidence/investment-events/${encodePathSegment(eventId)}",
-)
+suspend fun FinanceApiClient.fetchInvestmentEvidence(eventId: String): InvestmentEvidenceDto =
+    withOnlineCredentials { credentials, token, workspace ->
+        val calls = com.finance.tracker.client.InvestmentCalls(clientHttp(credentials, clearUnauthorizedToken = false))
+        val result = calls.investmentEvidence(token, workspace, encodePathSegment(eventId))
+        val event = result.event
+        val source = event.sourceType
+        val matches = if (source.isNullOrEmpty()) {
+            val id = eventId.removePrefix("ledger:").toLongOrNull()
+            id != null && id > 0 && eventId == "ledger:$id"
+        } else {
+            source != "ledger" && ':' !in source && event.recordId.isNotEmpty() && eventId == "$source:${event.recordId}"
+        }
+        if (!matches || result.dataVersion < 0 || event.eventId != eventId || event.relations != result.relations) {
+            throw ApiFailure("protocol_error", 200)
+        }
+        result
+    }
 
 suspend fun FinanceApiClient.fetchInvestmentPortfolio(
     displayCurrency: String? = null,

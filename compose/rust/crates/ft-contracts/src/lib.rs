@@ -8,6 +8,10 @@ pub mod cash_ledger {
     use crate::auth::Operation;
     include!(concat!(env!("OUT_DIR"), "/cash_ledger.rs"));
 }
+pub mod investment {
+    use crate::{auth::Operation, cash_ledger::AccountReference};
+    include!(concat!(env!("OUT_DIR"), "/investment.rs"));
+}
 pub mod error;
 pub mod ledger;
 pub mod page;

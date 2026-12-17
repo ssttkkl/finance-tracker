@@ -372,18 +372,27 @@ const cashRecord = {
 };
 
 const investmentEvent = {
-  event_id: "event-1",
+  event_id: "fixture:order:01/02",
+  source_type: "fixture",
   occurred_at: "2026-09-24T10:30:00+08:00",
   account: investmentAccount,
   record_type: "trade",
-  record_subtype: "buy",
+  record_subtype: "security",
   currency: "USD",
   note: "买入苹果",
   from_asset: { ticker: "USD", amount: "220" },
   to_asset: { ticker: "AAPL", amount: "2" },
   commission: { amount: "1", asset: "USD" },
-  record_id: "investment-record-1",
+  record_id: "order:01/02",
   relations: [],
+};
+
+const secondInvestmentEvent = {
+  ...investmentEvent,
+  event_id: "ledger:2",
+  source_type: null,
+  record_id: "",
+  note: "第二条投资事件",
 };
 
 const portfolio = {
@@ -775,11 +784,14 @@ export async function installComposeApiFixtures(
     if (pathname === "/api/v1/investment-portfolio/refresh" && method === "POST") return json({ ok: true });
     if (pathname === "/api/v1/investment-events" && method === "GET") {
       const isSecondPage = searchParams.get("cursor") === "event-page-2";
-      const event = { ...investmentEvent, event_id: isSecondPage ? "event-2" : investmentEvent.event_id, note: isSecondPage ? "第二条投资事件" : investmentEvent.note };
+      const event = isSecondPage ? secondInvestmentEvent : investmentEvent;
       return json({ data_version: 1, items: [event], next_cursor: isSecondPage ? null : "event-page-2", page_size: 1, filters: {} });
     }
     if (/^\/api\/v1\/evidence\/investment-events\/[^/]+$/.test(pathname) && method === "GET") {
-      return json({ data_version: 1, event: investmentEvent, source_snapshot: {}, relations: [] });
+      const id = decodeURIComponent(pathname.slice(pathname.lastIndexOf("/") + 1));
+      const event = [investmentEvent, secondInvestmentEvent].find(row => row.event_id === id);
+      if (!event) return json({ error: { code: "not_found" } }, 404);
+      return json({ data_version: 1, event, source_snapshot: {}, relations: [] });
     }
 
     return json({ error: { code: "not_found" } }, 404);

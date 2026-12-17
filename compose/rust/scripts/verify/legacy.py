@@ -469,12 +469,12 @@ def batch_three():
     status, payload, _ = call("GET", "/api/v1/funding-relations/pending")
     check("待确认融资关系", (status, payload.get("count")), (200, 1))
     pending_id = payload["items"][0]["id"]
-    path = "/api/v1/evidence/investment-events/%d" % event_id
+    path = "/api/v1/evidence/investment-events/ledger:%d" % event_id
     status, evidence, _ = call("GET", path)
     check("投资证据排除内部载荷", (status, "payload" in evidence["event"], "internal-event-marker" in str(evidence)),
           (200, False, False))
     check("投资证据不回退到导入请求", evidence.get("source_snapshot", "missing"), None)
-    check("待确认关系不在投资证据中", evidence.get("funding_relations"), [])
+    check("待确认关系不在投资证据中", evidence.get("relations"), [])
     global TOKEN
     original = TOKEN
     status, other, _ = json_call("POST", "/api/v1/auth/register",
@@ -490,9 +490,9 @@ def batch_three():
         TOKEN = original
     status, payload, _ = json_call("POST", "/api/v1/funding-relations/%d/" % pending_id, {"decision": "accept"})
     check("融资关系决策（尾斜杠）", (status, payload.get("status")), (200, "accepted"))
-    status, payload, _ = call("GET", "/api/v1/evidence/investment-events/%d" % event_id)
-    check("投资证据", (status, payload.get("event", {}).get("from_amount")), (200, "-1000"))
-    check("证据含关系", payload.get("funding_relations", [{}])[0].get("status"), "accepted")
+    status, payload, _ = call("GET", "/api/v1/evidence/investment-events/ledger:%d" % event_id)
+    check("投资证据", (status, payload.get("event", {}).get("from_asset", {}).get("amount")), (200, "-1000.000000000000000000"))
+    check("证据含关系", payload.get("relations", [{}])[0].get("status"), "accepted")
 
     # 运营同步：逐条应用 + 未知类型跳过 + 重放
     sync_body = {"operations": [

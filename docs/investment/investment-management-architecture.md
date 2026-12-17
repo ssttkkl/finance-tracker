@@ -173,7 +173,7 @@ erDiagram
 | `investment_events.record_type=trade` | 持久化的经济事实类型 |
 | `source_type + record_id` | 工作区内的导入业务身份，不包含目标账户 |
 | `InvestmentEventModel.id` | 数据库整数主键，供资金关系引用 |
-| Web `event_id` | `source_type:record_id`；空渠道使用 `ledger:record_id`，供证据 URL 使用 |
+| Web `event_id` | `source_type:record_id`；无来源时使用 `ledger:<事件主键>`，供证据 URL 使用 |
 | 列表 `cursor` | 绑定工作区、筛选、账本版本、时间和主键的翻页位置 |
 | `sync_cursors.cursor_value` | 某账户和渠道的外部读取位置，不是列表游标，也不能代替业务去重 |
 | SSE `id` / `version` | 进程内刷新条目的版本，不是账本版本或事件主键 |
@@ -364,7 +364,7 @@ sequenceDiagram
 
 `GET /api/v1/accounts?view=investment` 返回 `{items:[{id,name,type,active}]}`，限定当前工作区 `security/crypto` 账户，包含停用账户。
 
-`GET /api/v1/investment-events` 的合同由 investment_web_queries.py 定义：
+Compose 需要以下列表筛选和分页行为。Rust 已实现筛选和游标计算，`GET /api/v1/investment-events` 仍待接入这些规则。
 
 | 参数 | 实际规则 |
 |---|---|
@@ -393,11 +393,11 @@ sequenceDiagram
 
 ### 8.3 证据与隐私边界
 
-`GET /api/v1/evidence/investment-events/{event_id:path}` 按来源组合身份查询，支持 ID 中包含 `:`；不存在或属于其他工作区返回 `404 not_found`。
+[投资详情契约](../../compose/rust/crates/ft-contracts/investment.json)用于 Rust 和 Compose。请求 `GET /api/v1/evidence/investment-events/{event_id}` 时，客户端把整个事件 ID 编码为一个路径段，并指定当前工作区。服务端只在该工作区查找。记录不存在或属于其他工作区时返回 `404 not_found`。
 
-数据库保存的 `source_payload` 与返回的 `source_snapshot` 不同。后者通过 `_safe_snapshot` 的字段白名单、类型和长度限制，仅暴露可展示摘要，拒绝 secret/token 等敏感字段和任意嵌套对象。关系 `evidence` 同样只允许窗口、候选数、现金类型、匹配键。不能把该接口写成「原始来源 JSON 下载」。
+有来源的流水以来源和原记录编号组合成事件 ID。服务端只在第一个冒号处分开。例如 `fixture:order:01/02` 中的原编号是 `order:01/02`。没有来源的流水用 `ledger:<事件主键>` 打开详情，`record_id` 仍保留原值，可为空。
 
-当前手工事件通常没有业务 ID，列表生成的 `event_id` 会成为 `ledger:`，而 `_find_event` 拒绝空业务 ID；这是代码可直接推导的浏览身份缺口，不能假定手工事件详情与导入事件已经具有相同可寻址性。
+详情中的版本、账户、事件和已确认的有效银证转账来自同一账本快照。返回前服务端再次检查会话和工作区权限。来源摘要 `source_snapshot` 只返回允许展示的简短字段，不回传内部载荷。关联依据只允许业务日窗口、候选数、现金记录类型和匹配键，过滤规则与收支详情共用。客户端拒绝身份不一致、缺少账户状态或关联结果相互矛盾的响应。
 
 ## 9. 组合估值与周期表现
 
@@ -567,7 +567,7 @@ data: {"version":13}
 | 高 | 组合周期总额混合原计价币种，且外部资金流未排除 `funding(subaccount)`；见 `_period_performance` | 当前组合周期值存在语义限制，不能以保留现有数值代替确认正确口径 |
 | 高 | 历史价格缺前置样本时可能取边界后首样本，返回时间又是请求时间；见 `_yfinance_price_at/raw_quote_at` | 周期基线可能包含未来数据，报价观测证据不完整 |
 | 高 | 主规格要求未知结构整批失败，但 DFZQ 解析器对部分不完整日期块或 `--` 金额会直接跳过，未统一核对所有发现行的去向 | 数据库事务原子性不等于来源解析完整性；不能笼统宣称损坏块必然整批拒绝 |
-| 高 | 手工事件没有来源业务 ID，对外身份可能全部为 `ledger:`，证据查找拒绝空 ID | 列表身份与详情可寻址性不足；重试也会重复记账 |
+| 高 | 手工事件写入不具备投资批次的操作键保护 | 详情已能按事件主键读取。提交结果不明确时重复手工记账仍有重复写入风险 |
 | 中 | 手工命令投影与规范事件应用分别实现；文件、同步又各自编排新增事件和快照，处理输入顺序而非每次历史重建 | 费用、校准、补录旧事件和成本规则可能漂移 |
 | 中 | 文件导入与同步直接跳过已存在身份，不拒绝换目标账户；来源身份不含账户，游标含账户；通用导入分支的归属处理另有约束 | 同数据源多账户同步和跨入口导入需要明确身份作用域 |
 | 中 | 手工/文件/同步的本位资产配置来源不同；稳定币可作为资产 ticker，但事件 `currency` 限三字母 | 纯领域支持不能等同于端到端币种支持 |

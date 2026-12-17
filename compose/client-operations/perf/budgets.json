@@ -1689,7 +1689,7 @@
    "kind": "http",
    "method": "GET",
    "path": "/api/v1/evidence/investment-events/{event_id}",
-   "handler": "legacy_investment_evidence"
+   "handler": "investment_evidence"
   },
   {
    "kind": "http",
@@ -4649,7 +4649,7 @@
    {
     "method": "GET",
     "path": "/api/v1/evidence/investment-events/{event_id}",
-    "handler": "legacy_investment_evidence"
+    "handler": "investment_evidence"
    },
    {
     "method": "GET",

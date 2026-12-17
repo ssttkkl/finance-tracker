@@ -10,18 +10,18 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
     private var operations: CashBusinessOperations? = null
     internal constructor(apiClient: FinanceApiClient, operations: CashBusinessOperations) : this(apiClient) { this.operations = operations }
 
-    private suspend fun <T> cash(write: Boolean = false, action: suspend (FinanceApiClient) -> T): T = guarded {
+    private suspend fun <T> scoped(write: Boolean = false, action: suspend (FinanceApiClient) -> T): T = guarded {
         val bound = operations
         if (bound == null) action(apiClient) else bound.run(write) { api, _ -> action(api) }
     }
 
-    override suspend fun ledgerVersion(): Long = cash { it.onlineLedgerVersion() }
+    override suspend fun ledgerVersion(): Long = scoped { it.onlineLedgerVersion() }
 
     override suspend fun refreshCashLedgerForReview() {
         ledgerVersion()
     }
 
-    override suspend fun fetchCashCatalog(): CashCatalog = cash { api ->
+    override suspend fun fetchCashCatalog(): CashCatalog = scoped { api ->
         val result = api.onlineCashCatalog()
         val categories = result.categories.items.map { item ->
             CashCategory(item.id, item.parentId, item.name, item.description,
@@ -38,7 +38,7 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
         projectionVersion: Long?,
         limit: Int,
         expectedSnapshot: String?,
-    ): CashPage = cash { api ->
+    ): CashPage = scoped { api ->
         val request = CashPageRequestDto(
             filters = filters.toDto(),
             timezone = getLocalTimeZoneId(),
@@ -60,44 +60,44 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
 
     override suspend fun classifyCashProjections(ids: List<String>, projectionVersion: Long, categoryId: String?): CashClassificationResult {
         val frozen = ids.toList()
-        return cash(write = true) { api ->
+        return scoped(write = true) { api ->
             api.classifyCashProjections(frozen, projectionVersion, categoryId).toDomain()
         }
     }
 
     override suspend fun fetchCashProjectionDeleteImpact(ids: List<String>, projectionVersion: Long): CashProjectionDeleteImpact {
         val frozen = ids.toList()
-        return cash { api ->
+        return scoped { api ->
             api.fetchCashProjectionDeleteImpact(frozen, projectionVersion).toDomain()
         }
     }
 
     override suspend fun deleteCashProjections(ids: List<String>, projectionVersion: Long): CashProjectionDeleteResult {
         val frozen = ids.toList()
-        return cash(write = true) { api ->
+        return scoped(write = true) { api ->
             api.deleteCashProjections(frozen, projectionVersion).toDomain()
         }
     }
 
     override suspend fun fetchCashCategories(): CashCategoryDirectory = fetchCashCatalog().categories
 
-    override suspend fun createCashCategory(name: String, parentId: String?, description: String, expectedRevision: Long): CashCategoryWriteResult = cash(write = true) { api ->
+    override suspend fun createCashCategory(name: String, parentId: String?, description: String, expectedRevision: Long): CashCategoryWriteResult = scoped(write = true) { api ->
         api.createCashCategory(name, parentId, description, expectedRevision).toWriteResult()
     }
 
-    override suspend fun updateCashCategory(id: String, name: String, parentId: String?, description: String, expectedRevision: Long): CashCategoryWriteResult = cash(write = true) { api ->
+    override suspend fun updateCashCategory(id: String, name: String, parentId: String?, description: String, expectedRevision: Long): CashCategoryWriteResult = scoped(write = true) { api ->
         api.updateCashCategory(id, name, parentId, description, expectedRevision).toWriteResult()
     }
 
-    override suspend fun reorderCashCategory(id: String, direction: String, expectedRevision: Long, targetId: String?): CashCategoryWriteResult = cash(write = true) { api ->
+    override suspend fun reorderCashCategory(id: String, direction: String, expectedRevision: Long, targetId: String?): CashCategoryWriteResult = scoped(write = true) { api ->
         api.reorderCashCategory(id, direction, expectedRevision, targetId).toWriteResult()
     }
 
-    override suspend fun fetchCashCategoryDeletionImpact(id: String): CashCategoryDeleteImpact = cash { api ->
+    override suspend fun fetchCashCategoryDeletionImpact(id: String): CashCategoryDeleteImpact = scoped { api ->
         api.fetchCashCategoryDeletionImpact(id).toDomain()
     }
 
-    override suspend fun deleteCashCategory(id: String, impact: CashCategoryDeleteImpact): CashCategoryDeleteResult = cash(write = true) { api ->
+    override suspend fun deleteCashCategory(id: String, impact: CashCategoryDeleteImpact): CashCategoryDeleteResult = scoped(write = true) { api ->
         api.deleteCashCategory(id, impact.toDto()).toDomain()
     }
 
@@ -107,8 +107,8 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
         apiClient.fetchInvestmentPage(filters.toDto(), cursor).toDomain()
     }
 
-    override suspend fun fetchInvestmentEvidence(eventId: String): InvestmentEvidence = guarded {
-        apiClient.fetchInvestmentEvidence(eventId).toDomain()
+    override suspend fun fetchInvestmentEvidence(eventId: String): InvestmentEvidence = scoped { api ->
+        api.fetchInvestmentEvidence(eventId).toDomain()
     }
 
     override suspend fun fetchInvestmentPortfolio(displayCurrency: String?, period: String, phase: String): Portfolio = guarded {

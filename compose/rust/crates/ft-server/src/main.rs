@@ -1300,19 +1300,17 @@ async fn legacy_funding_decide(
     ))
 }
 
-async fn legacy_investment_evidence(
+async fn investment_evidence(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(event_id): Path<String>,
-) -> ApiResult<invest::evidence::InvestmentEvidence> {
-    let id: i64 = event_id
-        .parse()
-        .map_err(|_| ApiError(FtError::not_found("investment_event_not_found")))?;
-    Ok(Json(legacy::investment_evidence(&state, &access, id).await?))
+) -> ApiResult<ft_contracts::investment::InvestmentEvidence> {
+    Ok(Json(invest::read::evidence(&state, &access, &event_id).await?))
 }
 
 fn router(state: AppState) -> Router {
     ft_contracts::identity_routes!()
+        .merge(ft_contracts::investment_routes!())
         .merge(ft_contracts::cash_ledger_routes!())
         .route("/api/v1/cash-ledger/evidence", post(cash_evidence))
         .route("/healthz", get(healthz))
@@ -1399,7 +1397,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/funding-relations/scan", post(legacy_funding_scan))
         .route("/api/v1/funding-relations/{relation_id}", post(legacy_funding_decide))
         .route("/api/v1/funding-relations/{relation_id}/", post(legacy_funding_decide))
-        .route("/api/v1/evidence/investment-events/{event_id}", get(legacy_investment_evidence))
         .fallback(not_migrated)
         // axum 默认请求体上限是 2MB，会先把大账单（工行 PDF 常有 3MB+）挡在 413 上。
         // 这里关掉 axum 自己的判定，超限仍由各处理函数的 `FT_IMPORT_MAX_UPLOAD_BYTES` 检查报

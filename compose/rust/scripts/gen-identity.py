@@ -1,4 +1,4 @@
-"""从 ft-contracts 生成 Compose 身份和收支请求、响应及调用。"""
+"""从 ft-contracts 生成 Compose 身份、收支和投资请求、响应及调用。"""
 import argparse
 import json
 from pathlib import Path
@@ -9,6 +9,7 @@ CONTRACTS = ROOT.parent / "business-contracts/src/commonMain/kotlin/com/finance/
 DOMAIN = ROOT.parent / "business-domain/src/commonMain/kotlin/com/finance/tracker/business/domain"
 CLIENT = ROOT.parent / "client-operations/src/commonMain/kotlin/com/finance/tracker/client"
 SCHEMA = json.loads((ROOT / "crates/ft-contracts/identity.json").read_text())
+INVESTMENT = json.loads((ROOT / "crates/ft-contracts/investment.json").read_text())
 CASH = json.loads((ROOT / "crates/ft-contracts/cash-ledger.json").read_text())
 HEADER = "// 由 compose/rust/scripts/gen-identity.py 生成，请修改 ft-contracts/identity.json。"
 TYPES = {
@@ -82,12 +83,12 @@ def models():
     return "\n".join(lines) + "\n"
 
 
-def cash_type(kind):
+def wire_type(kind):
     if kind.endswith("?"):
-        return cash_type(kind[:-1]) + "?"
+        return wire_type(kind[:-1]) + "?"
     if kind.endswith("[]"):
-        return "List<" + cash_type(kind[:-2]) + ">"
-    if kind in CASH["models"]:
+        return "List<" + wire_type(kind[:-2]) + ">"
+    if kind in CASH["models"] or kind in INVESTMENT["models"]:
         return kind + "Dto"
     return {"i64": "Long", "i32": "Int", "String": "String", "bool": "Boolean",
             "JsonObject": "kotlinx.serialization.json.JsonObject",
@@ -108,38 +109,42 @@ def issue_reasons():
     return "\n".join(lines + [")", ""])
 
 
-def cash_models():
-    lines = [HEADER.replace("identity.json", "cash-ledger.json"), "package com.finance.tracker.business.contracts", "",
+def wire_models(schema, filename):
+    lines = [HEADER.replace("identity.json", filename), "package com.finance.tracker.business.contracts", "",
              "import kotlinx.serialization.SerialName", "import kotlinx.serialization.Serializable"]
-    for model, fields in CASH["models"].items():
+    for model, fields in schema["models"].items():
         lines.extend(["", "@Serializable", f"data class {model}Dto("])
         for key, kind in fields.items():
             name = camel(key)
             annotation = f'@SerialName("{key}") ' if name != key else ""
-            default = CASH["kotlin_defaults"].get(model, {}).get(key)
+            default = schema["kotlin_defaults"].get(model, {}).get(key)
             tail = f" = {default}" if default else ""
-            lines.append(f"    {annotation}val {name}: {cash_type(kind)}{tail},")
+            lines.append(f"    {annotation}val {name}: {wire_type(kind)}{tail},")
         lines.append(")")
     return "\n".join(lines) + "\n"
 
 
 def calls(schema=SCHEMA):
     operations = schema["operations"]
-    cash = schema is CASH
-    types = {key: key + "Dto" for key in CASH["models"]} if cash else TYPES
-    header = HEADER.replace("identity.json", "cash-ledger.json") if cash else HEADER
-    class_name = "CashLedgerCalls" if cash else "IdentityCalls"
-    visibility = "class" if cash else "internal class"
+    scoped = schema is not SCHEMA
+    types = {key: key + "Dto" for key in schema["models"]} if scoped else TYPES
+    filename, class_name = ("investment.json", "InvestmentCalls") if schema is INVESTMENT else (
+        ("cash-ledger.json", "CashLedgerCalls") if schema is CASH else ("identity.json", "IdentityCalls"))
+    header = HEADER.replace("identity.json", filename)
+    visibility = "class" if scoped else "internal class"
     used = {types[model] for _, _, request, response in operations.values() for model in (request, response) if model}
     lines = [header, "package com.finance.tracker.client", ""]
     lines.extend(f"import com.finance.tracker.business.contracts.{model}" for model in sorted(used))
     lines.extend(["", f"{visibility} {class_name}(private val http: ClientHttp) {{"])
     for name, (method, path, request, response) in operations.items():
-        args = "token: String, workspaceId: String" if cash else "token: String?"
-        headers = 'mapOf("x-ft-workspace-id" to workspaceId)' if cash else "emptyMap()"
+        args = "token: String, workspaceId: String" if scoped else "token: String?"
+        headers = 'mapOf("x-ft-workspace-id" to workspaceId)' if scoped else "emptyMap()"
         if name in schema.get("workspace_query", []):
             args += ", encodedWorkspaceId: String"
             path += "?workspace_id=$encodedWorkspaceId"
+        if "{event_id}" in path:
+            args += ", encodedEventId: String"
+            path = path.replace("{event_id}", "$encodedEventId")
         if "{workspace_id}" in path:
             args += ", encodedWorkspaceId: String"
             path = path.replace("{workspace_id}", "$encodedWorkspaceId")
@@ -165,7 +170,9 @@ def calls(schema=SCHEMA):
                       "        )"])
         extra = " to response.supportsCompatibleReadPages" if session else ""
         read = "readOnlineCashPage(body, response)" if name == "cash_page" else f"readClientResponse({result}.serializer(), response){extra}"
-        if name in ("import_context", "remove_import_file"):
+        if schema is INVESTMENT:
+            read = f"readClientResponse(OnlineSerializer({result}.serializer()), response)"
+        elif name in ("import_context", "remove_import_file"):
             read = "readOnlineImportContext(body.sessionId, response)"
         elif name == "online_plan_detail":
             read = "readOnlineDetail(body, response)"
@@ -199,7 +206,9 @@ if __name__ == "__main__":
     stale = []
     for path, content in [(DOMAIN / "CashIssueReasons.kt", issue_reasons()),
                           (CONTRACTS / "IdentityDtos.kt", models()), (CLIENT / "IdentityCalls.kt", calls()),
-                          (CONTRACTS / "CashLedgerViews.kt", cash_models()), (CLIENT / "CashLedgerCalls.kt", calls(CASH))]:
+                          (CONTRACTS / "InvestmentViews.kt", wire_models(INVESTMENT, "investment.json")),
+                          (CLIENT / "InvestmentCalls.kt", calls(INVESTMENT)),
+                          (CONTRACTS / "CashLedgerViews.kt", wire_models(CASH, "cash-ledger.json")), (CLIENT / "CashLedgerCalls.kt", calls(CASH))]:
         if check:
             if not path.exists() or path.read_text() != content:
                 stale.append(path.name)

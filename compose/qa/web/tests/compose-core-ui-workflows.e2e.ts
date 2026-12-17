@@ -298,6 +298,20 @@ test("已登录的非成员从邀请链接进入，失效时引导索取新链�
   await expect(byId(page, "invitation.accept")).toHaveCount(0);
 });
 
+test("投资详情按来源编号读取原工作区事件", async ({ page }) => {
+  await installComposeApiFixtures(page);
+  await page.goto("/w/workspace-1/investment-events");
+  const response = page.waitForResponse(r => new URL(r.url()).pathname.startsWith("/api/v1/evidence/investment-events/"));
+  await click(page, "investment.event.detail.open");
+  const detail = await response;
+  expect(new URL(detail.url()).pathname).toBe("/api/v1/evidence/investment-events/fixture%3Aorder%3A01%2F02");
+  expect(detail.request().headers()["x-ft-workspace-id"]).toBe("workspace-1");
+  await expect(byId(page, "investment.event.detail.content")).toContainText("买入苹果");
+  await stableComposeBounds(page, byId(page, "investment.event.detail.content"));
+  await click(page, "investment.event.detail.close");
+  await expect(byId(page, "investment.event.detail.content")).toHaveCount(0);
+});
+
 test("投资流水区分空账本与筛选无结果，并能清除条件", async ({ page }) => {
   await installComposeApiFixtures(page);
   await page.route("**/api/v1/investment-events?*", route => route.fulfill({

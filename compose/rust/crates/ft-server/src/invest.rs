@@ -1,6 +1,7 @@
 //! 投资与同步两面：投资事件的写入与游标的读写。
 
 mod batch;
+pub(crate) mod read;
 pub(crate) use batch::import_batch;
 pub(crate) mod evidence;
 

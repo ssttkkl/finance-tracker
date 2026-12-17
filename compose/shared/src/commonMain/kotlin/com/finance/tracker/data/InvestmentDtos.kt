@@ -8,45 +8,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-@Serializable
-data class InvestmentAssetDto(val ticker: String? = null, val amount: String? = null)
-
-@Serializable
-data class InvestmentCommissionDto(val amount: String? = null, val asset: String? = null)
-
-@Serializable
-data class InvestmentRelationDto(
-    val kind: String,
-    val status: String,
-    val direction: String = "",
-    @SerialName("rule_id") val ruleId: String = "",
-    @SerialName("cash_account") val cashAccount: AccountDto,
-    @SerialName("cash_amount") val cashAmount: String,
-    @SerialName("cash_currency") val cashCurrency: String,
-    @SerialName("cash_occurred_at") val cashOccurredAt: String,
-    @SerialName("cash_counterparty") val cashCounterparty: String = "",
-    @SerialName("cash_note") val cashNote: String = "",
-    @SerialName("cash_source_type") val cashSourceType: String? = null,
-    @SerialName("cash_record_id") val cashRecordId: String,
-    val evidence: JsonObject = JsonObject(emptyMap()),
-)
-
-@Serializable
-data class InvestmentEventDto(
-    @SerialName("event_id") val eventId: String,
-    @SerialName("occurred_at") val occurredAt: String,
-    val account: AccountDto,
-    @SerialName("record_type") val recordType: String,
-    @SerialName("record_subtype") val recordSubtype: String = "",
-    val currency: String,
-    val note: String = "",
-    @SerialName("from_asset") val fromAsset: InvestmentAssetDto = InvestmentAssetDto(),
-    @SerialName("to_asset") val toAsset: InvestmentAssetDto = InvestmentAssetDto(),
-    val commission: InvestmentCommissionDto = InvestmentCommissionDto(),
-    @SerialName("source_type") val sourceType: String? = null,
-    @SerialName("record_id") val recordId: String,
-    val relations: List<InvestmentRelationDto> = emptyList(),
-)
+typealias InvestmentAssetDto = com.finance.tracker.business.contracts.InvestmentAssetDto
+typealias InvestmentCommissionDto = com.finance.tracker.business.contracts.InvestmentCommissionDto
+typealias InvestmentRelationDto = com.finance.tracker.business.contracts.InvestmentRelationDto
+typealias InvestmentEventDto = com.finance.tracker.business.contracts.InvestmentEventDto
+typealias InvestmentEvidenceDto = com.finance.tracker.business.contracts.InvestmentEvidenceDto
 
 @Serializable
 data class InvestmentFiltersDto(
@@ -64,14 +30,6 @@ data class InvestmentPageDto(
     @SerialName("next_cursor") val nextCursor: String? = null,
     @SerialName("page_size") val pageSize: Int = 0,
     val filters: Map<String, JsonElement> = emptyMap(),
-)
-
-@Serializable
-data class InvestmentEvidenceDto(
-    @SerialName("data_version") val dataVersion: Long,
-    val event: InvestmentEventDto,
-    @SerialName("source_snapshot") val sourceSnapshot: JsonObject? = null,
-    val relations: List<InvestmentRelationDto> = emptyList(),
 )
 
 @Serializable

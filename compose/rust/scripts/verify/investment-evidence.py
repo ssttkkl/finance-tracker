@@ -43,7 +43,25 @@ else:
     assert connection.execute("SELECT id FROM workspaces").fetchall() == [(legacy.WORKSPACE,)]
 legacy.batch_three()
 assert not legacy.FAILURES, legacy.FAILURES
-path = "/api/v1/evidence/investment-events/1"
+path = "/api/v1/evidence/investment-events/ledger:1"
+assert legacy.call("GET", path.replace("ledger:1", "1"))[0] == 404
+assert legacy.call("GET", path.replace("ledger:1", "ledger:01"))[0] == 404
+sql("""UPDATE cash_investment_funding_relations SET evidence=
+    '{"business_day_window":3,"candidate_count":1,"cash_record_type":"investment_out",
+      "match_keys":["amount","currency","direction","business_day"],"private_key":"private","other":{"token":"private"}}';""")
+status, evidence, _ = legacy.call("GET", path)
+assert status == 200 and evidence["event"]["event_id"] == "ledger:1"
+assert evidence["data_version"] == 7
+relation, = evidence["relations"]
+assert relation["kind"] == "cash_investment_funding" and relation["cash_account"]["name"] == "零钱"
+assert relation["cash_amount"] == "-1000" and relation["cash_currency"] == "CNY"
+assert relation["evidence"] == {"business_day_window": 3, "candidate_count": 1,
+                               "cash_record_type": "investment_out", "match_keys": ["amount", "currency", "direction", "business_day"]}
+assert "private" not in str(evidence)
+sql("""UPDATE cash_investment_funding_relations SET evidence=
+    '{"business_day_window":-1,"candidate_count":true,"cash_record_type":{},
+      "match_keys":["amount",42],"token":"private"}';""")
+assert legacy.call("GET", path)[1]["relations"][0]["evidence"] == {}
 number = 12345678901234567890123456789012345678
 
 
@@ -52,7 +70,7 @@ def check(data, expected, count=1):
     sql(f"UPDATE investment_events SET source_payload='{source}' WHERE id=1;")
     status, body, _ = legacy.call("GET", path)
     assert status == 200 and body["source_snapshot"] == expected
-    assert len(body["funding_relations"]) == count
+    assert len(body["relations"]) == count and body["relations"] == body["event"]["relations"]
     assert "internal-event-marker" not in str(body)
 
 
@@ -165,6 +183,25 @@ assert scalar(f"""SELECT from_ticker||':'||from_amount||':'||to_ticker||':'||to_
                   commission||':'||commission_asset FROM investment_events WHERE id={first}""") == (
     "USD:12345678901234567890.123456789012345678:ABC:1:0.01:USD")
 assert scalar(f"SELECT to_ticker FROM investment_events WHERE id={second}") == "DEF"
+source = json.dumps({"action": "BUY", "quantity": 17, "fee": False, "fees": [1, True, "ordinary"],
+                     "token": "SYNTHETIC_SECRET"})
+sql(f"""UPDATE investment_events SET source_type='fixture',record_id='order:01/02',
+         source_payload='{source}' WHERE id={first};""")
+source_path = "/api/v1/evidence/investment-events/fixture%3Aorder%3A01%2F02"
+assert legacy.call("GET", f"/api/v1/evidence/investment-events/ledger:{first}")[0] == 404
+status, detail, _ = legacy.call("GET", source_path)
+assert status == 200 and detail["data_version"] == summary["ledger_seq"]
+trade = detail["event"]
+assert "SYNTHETIC_SECRET" not in str(detail)
+assert trade["event_id"] == "fixture:order:01/02" and trade["record_id"] == "order:01/02"
+assert trade["from_asset"] == {"ticker": "USD", "amount": event["from_amount"]}
+assert trade["to_asset"] == {"ticker": "ABC", "amount": "1.000000000000000000"}
+assert trade["commission"] == {"asset": "USD", "amount": "0.010000000000000000"}
+assert trade["account"]["id"] == event["account_id"] and trade["account"]["active"] is True
+assert detail["relations"] == trade["relations"] == []
+if os.getenv("FT_PAGE_FIXTURES"):
+    with open(os.path.join(os.environ["FT_PAGE_FIXTURES"], "trade-" + ("pg" if pg else "sqlite") + ".json"), "w") as out:
+        json.dump(detail, out)
 assert submit([event])[0] == 409
 assert legacy.json_call("POST", sync, {"events": events}, {"idempotency-key": "investment-batch"})[0] == 409
 assert snapshot() == (before[0]+2, before[1]+1, before[2]+1)

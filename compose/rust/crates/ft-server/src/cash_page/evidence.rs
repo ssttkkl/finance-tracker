@@ -278,7 +278,19 @@ async fn funding(tx: &mut WorkspaceTx, w: &str, id: Option<i64>) -> FtResult<Opt
         "SELECT CAST(investment_event_id AS BIGINT),direction,rule_id,CAST(evidence AS TEXT)
          FROM cash_investment_funding_relations WHERE workspace_id=$1 AND id=$2 AND status='accepted' AND active_slot='active'",id)
         .pop().ok_or_else(incomplete)?;
-    let v: Value = serde_json::from_str(&raw).map_err(|_| incomplete())?;
+    let evidence = funding_evidence(&raw)?;
+    Ok(Some(Funding {
+        id: id.to_string(),
+        investment_event_id: event.to_string(),
+        direction,
+        status: "accepted".into(),
+        rule_id,
+        evidence,
+    }))
+}
+
+pub(crate) fn funding_evidence(raw: &str) -> FtResult<FundingEvidence> {
+    let v: Value = serde_json::from_str(raw).map_err(|_| incomplete())?;
     let keys = &v["match_keys"];
     let allowed = keys == &json!(["amount", "currency", "direction", "business_day"])
         || keys == &json!(["institution_name", "direction", "business_day"]);
@@ -304,12 +316,5 @@ async fn funding(tx: &mut WorkspaceTx, w: &str, id: Option<i64>) -> FtResult<Opt
             None
         },
     };
-    Ok(Some(Funding {
-        id: id.to_string(),
-        investment_event_id: event.to_string(),
-        direction,
-        status: "accepted".into(),
-        rule_id,
-        evidence,
-    }))
+    Ok(evidence)
 }

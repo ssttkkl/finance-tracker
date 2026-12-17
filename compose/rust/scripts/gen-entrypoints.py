@@ -26,7 +26,7 @@ VARIANT = re.compile(r"^\s{4}([A-Z]\w*)", re.M)
 def http_entries():
     text = open(SERVER, encoding="utf-8").read()
     operations = {}
-    for schema in ("identity.json", "cash-ledger.json"):
+    for schema in ("identity.json", "cash-ledger.json", "investment.json"):
         with open(os.path.join(ROOT, "crates/ft-contracts", schema), encoding="utf-8") as source:
             operations.update(json.load(source)["operations"])
     seen = {(op[0], op[1]): name for name, op in operations.items()}

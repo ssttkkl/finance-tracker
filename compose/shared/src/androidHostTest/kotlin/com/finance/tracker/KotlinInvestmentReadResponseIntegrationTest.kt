@@ -57,21 +57,30 @@ class KotlinInvestmentReadResponseIntegrationTest {
     }
 
     @Test fun actualInvestmentEvidenceUsesExistingRepositoryAndStructuredRedactedSource() = runTest {
-        val body = captured("native-evidence-response.json")
+        val directory = Path.of(requireNotNull(System.getenv("FT_PAGE_FIXTURES")))
+        for (backend in listOf("sqlite", "pg")) {
+            checkEvidence(directory.resolve("trade-$backend.json").readText())
+        }
+    }
+
+    private suspend fun checkEvidence(body: String) {
         assertFalse("SYNTHETIC_SECRET" in body)
         var calls = 0
         val engine = MockEngine { request ->
             calls++
             assertEquals(HttpMethod.Get, request.method)
-            assertEquals("/api/v1/evidence/investment-events/fixture%3Ainvestment-003", request.url.encodedPath)
+            assertEquals("/api/v1/evidence/investment-events/fixture%3Aorder%3A01%2F02", request.url.encodedPath)
             respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
         }
         val client = FinanceApiClient({ "https://api.example.invalid" }, CategoryTokenStore(), engine)
         try {
-            val result = KtorFinanceRepository(client).fetchInvestmentEvidence("fixture:investment-003")
-            assertEquals(1L, result.dataVersion)
-            assertEquals("fixture:investment-003", result.event.eventId)
-            assertEquals("10.000000000000000001", result.event.toAsset.amount)
+            val bound = client.boundTo(ApiCredentialSnapshot("synthetic-admin", "https://api.example.invalid", "ws"), "ws")
+            val result = KtorFinanceRepository(bound).fetchInvestmentEvidence("fixture:order:01/02")
+            assertEquals(8L, result.dataVersion)
+            assertEquals("fixture:order:01/02", result.event.eventId)
+            assertEquals("12345678901234567890.123456789012345678", result.event.fromAsset.amount)
+            assertEquals("1.000000000000000000", result.event.toAsset.amount)
+            assertEquals("0.010000000000000000", result.event.commission.amount)
             assertEquals(emptyList(), result.relations)
             val source = assertNotNull(result.sourceSnapshot).fields
             assertEquals(setOf("action", "quantity", "fee", "fees"), source.keys)

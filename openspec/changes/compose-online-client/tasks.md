@@ -13,6 +13,8 @@
 
 ## 3. 任务拆分
 
+- [x] 按投资流水身份读取详情、来源摘要和有效银证转账。先复现组合 ID 无法读取、响应与客户端缺字段，再验证双库身份隔离、金额、受限证据、生成代码与三端构建。
+
 - [x] 生成成员列表、调整权限和移除成员的调用。先复现缺工作区仍写入、移除或角色响应对象不符却成功、无本人或重复成员、按位置及重复角色写入。验证双端点、最后管理员、权限变化及跨端。
 
 - [x] 从身份合同生成邀请创建调用并验证签发结果。先测按位置传角色、缺工作区、响应角色与选择不一致、令牌为空及令牌意外出现在字符串。保留原期限约束和两种路径的权限检查。
@@ -83,6 +85,8 @@
 
 ## 4. 构建
 
+- [x] 投资详情。旧 Rust 无法按组合 ID 查找，Compose 接受了其他事件。按 investment.json 生成双端响应和带工作区的调用，保留原来源字段和精确数量，采用已有收支账户类型与银证转账过滤。共享仓库沿用会话范围，Web、Android、iOS 均生效，不改页面、按钮、路由或 CLI。
+
 - [x] 成员读取、角色更新和移除共用生成的身份合同。Rust 拒绝数组或重复角色并在原事务内调整权限。客户端固定原工作区，校验本人、成员列表、角色和移除对象。删除旧手写身份传输类和角色写入口。
 
 - [x] 两个创建邀请入口先复现数组签发链接。请求仅接受对象，沿用有效期默认值、上下限和角色权限。Compose 保留 SDK 结果，要求工作区、签发角色与期限一致、令牌非空。生成响应、客户端结果及管理页状态不再把令牌写入对象字符串。
@@ -149,6 +153,8 @@
 - [ ] 迁移投资及其余计算。核实三端调用清零后删除端侧引擎及旧写集入口。
 
 ## 5. 审查
+
+- [x] 投资详情独立 5a 工程、产品、安全、DX 和最终差异、5b 契约复核通过。补充来源与原编号矛盾、账户缺少 active 的拒绝测试，更新 Web 夹具和架构 §8.3。无页面变更，不涉及 UI 复用或演示。列表尚未接通。
 
 - [x] 成员 5a 产品、工程、设计、DX、安全、最终差异和 5b 防劣化、契约及 UI 复用复核无阻断。按建议补交叉非法写入、Web 夹具保留修改及刷新后验证。切换工作区取消测试复用完整成员响应，避免在范围检查前因缺本人失败。复核者未代跑测试。
 
@@ -224,6 +230,10 @@
 - [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
 
 ## 6. 测试与 QA
+
+- [x] 投资详情 Chromium 1440×1050，http://127.0.0.1:29745 注册、刷新、建账本、CLI 写入交易、点开和关闭两次。列表用测试数据，账户及详情由实际 Rust 服务提供。核实原工作区请求、路径中冒号与斜杠、数量及手续费，控制台和请求无报错。截图 investment-detail-web.png、investment-closed-web.png。390×844 夹具冒烟连续三次通过。未执行原生设备交互。
+
+- [x] 2026-12-18 00:34 CST，HEAD 与基线 b9c5fdeec，投资详情隔离暂存。cargo build --locked、cargo test --workspace --locked、生成模型、路由和入口 --check、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专库 corpus/fault/cli-e2e/legacy（131/118/89/119）、双库会话与 investment-evidence.py 通过。Gradle 离线 business-contracts、business-domain、client-operations JVM 测试，合同与调用 iOS 编译和单测、shared:testAndroidHostTest 相关 117 项、另跑 12 项含 FT_PAGE_FIXTURES 双库实际响应解码、webApp:wasmJsBrowserDistribution 通过。标准 iOS 仍缺 Xcode 26.2 平台，临时副本链接同版 SQLCipher 4.20.0，shared:compileKotlinIosArm64 和 shared:iosSimulatorArm64Test 1106 项通过。Android 扩大到 Cash 相关 448 项有 3 个旧 LocalCashImportRecoveryTest 计数断言失败、2 项跳过，旧版独立 git archive 同样 3 项失败，另查。
 
 - [x] 成员管理，2026-12-17 23:49 CST，HEAD 与比较基线 7c8868756。隔离暂存区 compose/rust 执行 cargo build --locked、cargo test --workspace --locked（104 项）、三个生成检查、scripts/verify/run-all.sh 通过。SQLite 和真实 PostgreSQL 18 专库（FT_TEST_POSTGRES_URL 指向 _test）执行 corpus、fault、cli-e2e、legacy、session-expiry 和 workspace-matrix.py 通过。20 轮 SQLite／PostgreSQL 成员查询 p95 为 4.24／23.93 ms，角色写入 3.80／9.29 ms，移除 3.04／9.76 ms。compose 执行 ./gradlew --offline --max-workers=3 -Pkotlin.daemon.jvmargs=-Xmx4608M -Pkotlin.incremental=false，business-contracts、business-domain、client-operations 的 jvmTest，合同和客户端的 compileKotlinIosArm64、iosSimulatorArm64Test，shared:testAndroidHostTest（FinanceApi、Workspace、Access、Session、ApiContracts、Invitation），webApp:wasmJsBrowserDistribution 通过。标准 shared iOS 验证仍需 Xcode 26.2 构建目标。临时副本直接链接同版 SQLCipher 4.20.0，:shared:compileKotlinIosArm64 和 :shared:iosSimulatorArm64Test 全量通过，未做设备交互。Android 范围 398 项，shared iOS 临时构建 1105 项。三端共用新合同及原有呈现。Chromium 在 http://127.0.0.1:29745 注册、创建账本，1440×950 在管理页创建编辑邀请，另一个账号加入。修改角色为仅可查看，截图 member-roles-check.png，刷新后再次读取，取消移除后再确认，刷新仅剩本人。无非预期网络或控制台错误。夹具覆盖取消不写、确认移除及防重复邀请。双 change 严格校验、diff 检查。
 
@@ -320,6 +330,8 @@
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] 投资详情已同步投资架构与功能地图，检查词表、README、调用示例与 CLI，无新通用规则。回退需同时撤回服务和客户端并保留隐私过滤。列表、估值及旧依赖尚未完成，暂不归档。
 
 - [x] 成员权限与移除已同步身份合同、入口清单、功能地图和总览。HTTP 成功响应、CLI、操作、部署及词表不变，沿用已有权限和事实保真原则，无新增规范。可独立回退，其他账本流程未完，暂不归档。
 
