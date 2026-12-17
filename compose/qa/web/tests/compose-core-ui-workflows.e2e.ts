@@ -23,7 +23,7 @@ test("手工转账写入时退出浏览器，冷启动核实原收据", async ({
   const accounts = [];
   for (const name of ["转出账户", "转入账户"]) {
     const account = await request.post(`${baseURL}/api/v1/accounts`, {
-      headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
+      headers: { ...headers, "X-FT-Workspace-ID": workspace, "Idempotency-Key": crypto.randomUUID() },
       data: { name, type: "cash", currencies: ["CNY"] },
     });
     expect(account.ok()).toBe(true);
@@ -61,22 +61,22 @@ test("手工转账写入时退出浏览器，冷启动核实原收据", async ({
     await context.close();
     const from = accounts[0];
     const disabled = await request.patch(`${baseURL}/api/v1/accounts/by-id/${from.account_id}?workspace_id=${workspace}`, {
-      headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
+      headers: { ...headers, "X-FT-Workspace-ID": workspace, "Idempotency-Key": crypto.randomUUID() },
       data: { expected_revision: from.account_revision, patch: { active: false } },
     });
     expect(disabled.ok()).toBe(true);
 
     context = await launch();
     page = context.pages()[0] ?? await context.newPage();
-    await page.goto(`${baseURL}/w/${workspace}/`);
-    await click(page, "ledger.actions-fab");
-    await click(page, "ledger.add");
-    await expect(byId(page, "cash.create.from-amount")).toHaveText("5.80");
     const replays: string[] = [];
     page.on("request", pending => {
       if (pending.method() === "POST" && new URL(pending.url()).pathname === "/api/v1/cashflow/transfer/commands")
         replays.push(pending.headers()["idempotency-key"]);
     });
+    await page.goto(`${baseURL}/w/${workspace}/`);
+    await click(page, "ledger.actions-fab");
+    await click(page, "ledger.add");
+    await expect(byId(page, "cash.create.from-amount")).toHaveText("5.80");
     const verified = page.waitForResponse(response => {
       const url = new URL(response.url());
       return url.pathname === "/api/v1/cash-mutations/receipts/by-key" && url.searchParams.get("key") === original.key;
@@ -84,10 +84,20 @@ test("手工转账写入时退出浏览器，冷启动核实原收据", async ({
     await click(page, "cash.create.save");
     const recovery = await verified;
     expect((await recovery.json()).receipt_id).toBe(original.receiptId);
+    await expect(byId(page, "cash.create.from-amount")).toHaveCount(0);
+    const ledger = await request.post(`${baseURL}/api/v1/cash-ledger/page`, {
+      headers: { ...headers, "X-FT-Workspace-ID": workspace },
+      data: { timezone: "Asia/Shanghai", filters: { hide_zero_amount: "false" }, start_index: 0, limit: 2 },
+    });
+    expect(ledger.ok()).toBe(true);
+    expect(await ledger.json()).toMatchObject({
+      total_count: 1,
+      items: [{ composition: ["transfer_pair"], transfer: {
+        from_amount: "-5.8", to_amount: "5.8",
+        from_account: { id: Number(from.account_id) }, to_account: { id: Number(accounts[1].account_id) },
+      } }],
+    });
     expect(replays).toEqual([]);
-    const snapshot = await request.get(`${baseURL}/api/v1/ledger/snapshot?workspace_id=${workspace}`, { headers });
-    expect((await snapshot.json()).facts.cash_transactions.map((item: { amount: string }) => item.amount).sort())
-      .toEqual([expect.stringMatching(/^-5\.80*$/), expect.stringMatching(/^5\.80*$/)]);
   } finally {
     await context.close();
     await rm(directory, { recursive: true, force: true });
