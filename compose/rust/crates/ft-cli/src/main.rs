@@ -1,6 +1,7 @@
 //! ft-cli：在线优先客户端。只做传输与呈现——不解析账单、不计算计划或写集。
 
 mod maintenance;
+mod cash;
 
 use std::path::PathBuf;
 
@@ -108,6 +109,10 @@ enum LedgerCommand {
 
 #[derive(Subcommand, Debug)]
 enum CashCommand {
+    /// 按筛选条件和时区查看收支
+    List(cash::List),
+    /// 按月和币种汇总全部符合条件的收支
+    Summary(cash::Filters),
     /// 给选中的收支设置或清除分类
     Categorize(maintenance::Categorize),
     /// 查看删除影响，追加 --confirm 确认删除所选收支
@@ -352,6 +357,8 @@ async fn run() -> Result<(), String> {
     let maintenance = maintenance::Output { client: &client, base: &base, state: &state, machine: cli.json };
     match cli.command {
         Command::Category(args) => maintenance.category(args).await?,
+        Command::Cash(CashCommand::List(args)) => maintenance.read_cash(args.filters, Some(args.page)).await?,
+        Command::Cash(CashCommand::Summary(filters)) => maintenance.read_cash(filters, None).await?,
         Command::Cash(CashCommand::Categorize(args)) => maintenance.categorize(args).await?,
         Command::Cash(CashCommand::Delete(args)) => maintenance.delete(args).await?,
         Command::Auth(AuthCommand::Register { email, password }) => {

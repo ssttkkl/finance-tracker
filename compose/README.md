@@ -186,13 +186,24 @@ ft-cli cash record --account-id 1 --amount -12.30 --currency CNY \
 ft-cli import preview ~/账单/微信.xlsx --account-id 1
 ```
 
-### 删除收支
-
-用 `ft-cli ledger pages --section cash_entries` 取得收支 ID 和账本版本。先查看影响，确认所选收支、其中的流水和涉及的关联组数量后再删除。选择或版本过期时，重新查看账本。返回 `result_unknown` 时先查看最新列表，避免重复操作。
+### 查询收支
 
 ```sh
-ft-cli cash delete "cash-entry:$ENTRY_ID" --ledger-seq "$SEQ" --json
-ft-cli cash delete "cash-entry:$ENTRY_ID" --ledger-seq "$SEQ" --confirm --json
+ft-cli cash list --timezone Asia/Shanghai --account "$ACCOUNT_ID" --limit 20 --json
+ft-cli cash summary --timezone Asia/Shanghai --account "$ACCOUNT_ID" --json
+```
+
+列表返回工作区、账本版本和 `page`。汇总按月和币种列出筛选范围内的全部收支及待处理笔数。两条命令都可传 `--workspace ID` 校验当前工作区。未指定时区时按 UTC 查询。在线查询不返回 `offline` 或 `synced_at`。
+
+继续翻页时保留筛选条件和时区，传 `--cursor` 和上页的 `page.next_cursor`。也可用 `--start-index 20 --ledger-seq "$SEQ"` 从第 21 笔继续。版本发生变化时从头读取。用 `ft-cli cash list --help` 查看可用的筛选条件。
+
+### 删除收支
+
+用 `ft-cli cash list --json` 取得收支 ID `page.items[].projection_id` 和账本版本 `ledger_seq`。先查看影响，确认所选收支、其中的流水和涉及的关联组数量后再删除。选择或版本过期时，重新查看账本。返回 `result_unknown` 时先查看最新列表，避免重复操作。
+
+```sh
+ft-cli cash delete "$PROJECTION_ID" --ledger-seq "$SEQ" --json
+ft-cli cash delete "$PROJECTION_ID" --ledger-seq "$SEQ" --confirm --json
 ```
 
 可连续传入多个收支 ID。已确认的转账会同时删除两端。操作成功后返回 `deleted`、新的 `projection_version` 和实际影响数量。
@@ -214,7 +225,7 @@ ft-cli category impact "$ID" --json
 ft-cli category delete "$ID" --revision "$REVISION" --category-revision "$CATEGORY_REVISION" --usage "$COUNT" --confirm --json
 ```
 
-给已有收支设置分类时，用 `ft-cli ledger pages --section cash_entries` 查看收支 ID 和账本版本 `ledger_seq`。每个 ID 前加 `cash-entry:`，例如 `ft-cli cash categorize "cash-entry:$ENTRY_ID" --ledger-seq "$SEQ" --category "$ID" --json`。可连续传入多个收支 ID。要清除分类，将 `--category "$ID"` 换成 `--clear`。任一选择过期时整批停止。分类命令可指定 `--workspace ID` 校验当前工作区。JSON 结果中的版本号是十进制字符串，笔数是数字。
+给已有收支设置分类时，用 `ft-cli cash list --json` 查看收支 ID 和账本版本 `ledger_seq`。直接使用 `projection_id`，例如 `ft-cli cash categorize "$PROJECTION_ID" --ledger-seq "$SEQ" --category "$ID" --json`。可连续传入多个收支 ID。要清除分类，将 `--category "$ID"` 换成 `--clear`。任一选择过期时整批停止。分类命令可指定 `--workspace ID` 校验当前工作区。JSON 结果中的版本号是十进制字符串，笔数是数字。
 
 ### 导入账单
 

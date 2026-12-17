@@ -1,5 +1,9 @@
 # 设计：Rust 服务端（前端不改）
 
+## 收支命令
+
+cash list、summary 共用 Rust 收支分页接口。CLI 传递时区、筛选与分页，按位置续页时将 --ledger-seq 作为可选 expected_ledger_seq 传给服务端。服务端在同一读事务内先比较版本，再读取分类与流水。分类已删除且版本落后时优先报告版本变化。CLI 也检查响应版本。位置续页不重复输出月汇总和月份位置。恢复 Kotlin CLI 的命令参数和业务 JSON，工作区来自与请求绑定的会话，标识和版本按旧合同输出字符串。在线读取不返回 offline 和 synced_at。cash add 通过单笔记账命令返回操作 ID 和收据，cash record ID 查流水，cash show ID 查收支。移除临时的 cash record 写入口及示例，不提供别名。服务端先于 CLI 更新，回退时对齐两端版本。
+
 实现级设计（crate 选型与版本、模块树、数据层逐表判定、落地阶段）见 `design-backend.md`。本文件负责范围、边界与取舍。
 
 ## 组合支付账户显示

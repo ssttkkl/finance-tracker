@@ -27,7 +27,7 @@ ft account list --workspace "$WORKSPACE_ID" --json
 
 ## 后端运维与业务测试
 
-先用 `ft --help` 和对应命令组的帮助确定覆盖范围。排查在线业务时，在目标服务上用 `ft auth status --json` 核对会话，再用带工作区 ID 的命令复现。例如排查余额差异，用 `ft account show "$ACCOUNT_ID" --workspace "$WORKSPACE_ID" --json` 核对分币种余额，再用 `ft cash list --account "$ACCOUNT_ID" --workspace "$WORKSPACE_ID" --json` 查相关收支。若结果标记为 `offline: true`，只能说明本机缓存的内容；在线验证需在服务可达时重跑。
+先用 `ft --help` 和对应命令组的帮助确定覆盖范围。用 `ft auth session` 查看当前会话，带上工作区 ID 查询收支，避免读取其他账本。
 
 在源码仓库测试后端业务时，优先从实际安装的 CLI 发起操作并核对结果。以下命令从仓库根目录执行，使用 JDK 21 和 CLI 所需的 Node.js：
 
@@ -40,17 +40,15 @@ node --test compose/cli/test/server.test.cjs
 
 ## 查账与记账
 
-脚本使用 `--json`，同时检查退出码。下例查询上海时区的 11 月收支、列出最近的记录，并按列表返回的 `page.items[].projection_id` 查看一笔收支和账单来源。
+脚本使用 `--json`，同时检查退出码。下例查询上海时区的 11 月收支并列出最近的记录。
 
 ```sh
 ft cash summary --workspace "$WORKSPACE_ID" --timezone Asia/Shanghai \
   --date-from 2026-11-01 --date-to 2026-11-30 --json
 ft cash list --workspace "$WORKSPACE_ID" --limit 20 --json
-ft cash show "$PROJECTION_ID" --workspace "$WORKSPACE_ID" --json
-ft account show "$ACCOUNT_ID" --workspace "$WORKSPACE_ID" --json
 ```
 
-续页使用原筛选条件和返回的 `page.next_cursor`，传 `--cursor "$CURSOR"`。汇总和余额按币种读取。返回 `offline: true` 时，用 `synced_at` 说明数据截至何时。明确的权限错误按错误处理。
+续页使用原筛选条件和返回的 `page.next_cursor`，传 `--cursor "$CURSOR"`。按位置翻页时可用 `--start-index 20 --ledger-seq "$SEQ"` 读取同一版本。版本过期时重新读取第一页。列表和月度汇总都在线查询，按币种读取汇总。
 
 用户要求保存一笔收入时，用已选账户 ID、原币种、十进制金额文本和带时区的发生时间。例如收到一笔 35 元报销款：
 

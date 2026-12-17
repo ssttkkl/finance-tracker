@@ -205,7 +205,7 @@ pub struct Output<'a> {
 }
 
 impl Output<'_> {
-    fn fail(&self, error: Value) -> Result<(), String> {
+    pub(crate) fn fail<T>(&self, error: Value) -> Result<T, String> {
         if self.machine {
             print_value(&json!({"error":error}))?
         }
@@ -224,7 +224,7 @@ impl Output<'_> {
             .to_string())
     }
 
-    fn uncertain(&self, status: Option<u16>) -> Result<(), String> {
+    fn uncertain<T>(&self, status: Option<u16>) -> Result<T, String> {
         let mut error = json!({"code":"result_unknown","commit_state":"unknown"});
         if let Some(status) = status {
             error["status"] = json!(status);
@@ -239,6 +239,21 @@ impl Output<'_> {
         mutates: bool,
         text: impl FnOnce(&T) -> String,
     ) -> Result<(), String> {
+        let value = self.request(scope, request, mutates).await?;
+        if self.machine {
+            print_value(&value)
+        } else {
+            println!("{}", text(&value));
+            Ok(())
+        }
+    }
+
+    pub(crate) async fn request<T: serde::de::DeserializeOwned>(
+        &self,
+        scope: Option<String>,
+        request: RequestBuilder,
+        mutates: bool,
+    ) -> Result<T, String> {
         let Some(token) = self.state.token.as_deref() else {
             return self.fail(json!({"code":"authentication_required"}));
         };
@@ -282,12 +297,7 @@ impl Output<'_> {
             }
             return self.fail(json!({"code":"protocol_error"}));
         };
-        if self.machine {
-            print_value(&value)
-        } else {
-            println!("{}", text(&value));
-            Ok(())
-        }
+        Ok(value)
     }
 
     fn validate(&self, args: &Selection) -> Result<(), String> {

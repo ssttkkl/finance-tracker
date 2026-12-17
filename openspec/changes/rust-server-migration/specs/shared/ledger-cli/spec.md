@@ -1,3 +1,19 @@
+## ADDED Requirements
+
+### Requirement: 收支命令在线读取账本
+
+Rust CLI MUST 按原参数提供 cash list 和 cash summary，在服务端按工作区、时区和筛选条件计算整组月度汇总与待处理笔数。列表支持游标和按位置翻页。JSON MUST 保留 workspace_id、字符串 ledger_seq 及原业务字段，省略 offline、synced_at。cash add 用于记账，cash record ID 用于查看流水，cash show ID 用于查看收支。三者沿用 Kotlin CLI 的业务 JSON 和参数，MUST NOT 接受临时的 cash record --account-id 写法。
+
+#### Scenario: 按位置继续读取
+
+- **WHEN** 用户用 --start-index 与 --ledger-seq 查询收支
+- **THEN** 只返回指定版本的列表，版本已变时报告 read_snapshot_changed，不混用两次读取结果
+
+#### Scenario: 按同一范围汇总
+
+- **WHEN** 用户以相同工作区、时区和筛选条件执行 cash list 和 cash summary
+- **THEN** 同一版本的汇总覆盖全部匹配收支，与列表第一页的月度汇总一致
+
 ## MODIFIED Requirements
 
 ### Requirement: 现金账单整批核对由服务端持有并可跨进程接续

@@ -181,6 +181,32 @@ def main():
            auto_key.returncode == 0 and bool(auto_payload.get("receipt_id")),
            (auto_key.stderr or str(auto_payload))[-160:])
 
+    # 以同一工作区和时区读取第一页、下一页和整组月度汇总。
+    scope = ["--workspace",workspace_id,"--account",str(accounts["支付宝"]),"--timezone","Asia/Shanghai","--json"]
+    listing = cli_json("cash","list","--limit","1",*scope)
+    page = listing["page"]
+    item, = page["items"]
+    assert set(listing) == {"workspace_id","ledger_seq","page"} and listing["workspace_id"] == workspace_id
+    assert listing["ledger_seq"] == page["projection_version"] == item["projection_version"]
+    assert isinstance(listing["ledger_seq"],str) and item["account"]["id"] == str(accounts["支付宝"])
+    assert "snapshot" not in page and "component_accounts" not in item
+    more = cli_json("cash","list","--cursor",page["next_cursor"],*scope)["page"]
+    assert len(more["items"]) == 1 and more["items"][0]["projection_id"] != item["projection_id"]
+    total = cli_json("cash","summary",*scope)
+    assert total == dict(workspace_id=workspace_id,ledger_seq=listing["ledger_seq"],filters=page["filters"],
+                         months=page["monthly_summaries"],pending_item_count=page["pending_item_count"])
+    assert total["months"] and total["filters"]["timezone"] == "Asia/Shanghai"
+    assert cli_json("cash","summary","--keyword","没有这个商户",*scope)["months"] == []
+    by_position = cli_json("cash","list","--start-index","1","--ledger-seq",listing["ledger_seq"],*scope)["page"]
+    assert by_position["items"] == more["items"] and by_position["monthly_summaries"] == [] and by_position["month_positions"] == []
+    assert by_position["total_count"] == 2 and by_position["items_before"] == 1
+    for params, code in [(["--ledger-seq","1"],"invalid_cursor"),(["--workspace","other"],"workspace_conflict"),
+                         (["--ledger-seq","0","--start-index","0"],"read_snapshot_changed"),
+                         (["--ledger-seq","0","--start-index","0","--category","removed"],"read_snapshot_changed")]:
+        bad = cli("cash","list","--json",*params,expect_ok=False)
+        assert bad.returncode != 0 and cli_json_of(bad)["error"]["code"] == code
+    record("cash.online_pages_and_summary",True)
+
     # 多文件准备只上传一次。全部账户确定后才允许生成预览。
     paths = []
     for n, methods in enumerate([["余额", "余额&花呗"], ["花呗", "余额(30元)&花呗(70元)"]]):

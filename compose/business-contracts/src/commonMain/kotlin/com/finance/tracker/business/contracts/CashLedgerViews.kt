@@ -452,6 +452,7 @@ data class CashPageRequestDto(
     val cursor: String? = null,
     @SerialName("start_index") val startIndex: Int? = null,
     @SerialName("expected_snapshot") val expectedSnapshot: String? = null,
+    @SerialName("expected_ledger_seq") val expectedLedgerSeq: Long? = null,
 )
 
 @Serializable

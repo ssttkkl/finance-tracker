@@ -356,7 +356,8 @@
       "limit": "i32",
       "cursor": "String?",
       "start_index": "i32?",
-      "expected_snapshot": "String?"
+      "expected_snapshot": "String?",
+      "expected_ledger_seq": "i64?"
     },
     "SimpleOption": {
       "value": "String",
@@ -604,7 +605,8 @@
     "CashPageRequest": {
       "cursor": "null",
       "start_index": "null",
-      "expected_snapshot": "null"
+      "expected_snapshot": "null",
+      "expected_ledger_seq": "null"
     },
     "RecordTypeOption": {
       "subtypes": "emptyList()"

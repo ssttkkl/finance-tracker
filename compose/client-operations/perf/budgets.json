@@ -1865,7 +1865,15 @@
   },
   {
    "kind": "cli",
+   "command": "ft cash list"
+  },
+  {
+   "kind": "cli",
    "command": "ft cash record"
+  },
+  {
+   "kind": "cli",
+   "command": "ft cash summary"
   },
   {
    "kind": "cli",

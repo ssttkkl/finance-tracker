@@ -72,6 +72,14 @@ pub(super) async fn cash_page(
         expected_snapshot: body.expected_snapshot,
     };
     let (mut tx, version) = access.begin_read(&state).await?;
+    if let Some(expected) = body.expected_ledger_seq {
+        if page.start_index.is_none() || page.cursor.is_some() || expected < 0 {
+            return Err(FtError::bad_request("invalid_cursor").into());
+        }
+        if expected != version {
+            return Err(FtError::conflict("read_snapshot_changed").into());
+        }
+    }
     let scope = query.scope(&access.workspace, version);
     scope.validate(&page)?;
     let data = Snapshot::load(&mut tx, &access.workspace).await?;
