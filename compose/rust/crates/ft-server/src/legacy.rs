@@ -753,25 +753,54 @@ pub async fn currency_requirements(
     Ok(json!({ "batch_id": batch_id, "required": currencies, "accounts": items }))
 }
 
-/// 投资事件证据：事件原文 + 已关联的融资关系。
-pub async fn investment_evidence(state: &AppState, workspace: &str, event_id: i64) -> FtResult<Value> {
-    let rows = select(
-        state,
-        "SELECT id, account_id, record_type, record_subtype, cast(occurred_at AS TEXT) AS occurred_at, cast(from_amount AS TEXT) AS from_amount, cast(to_amount AS TEXT) AS to_amount, cast(commission AS TEXT) AS commission, currency, from_ticker, to_ticker, note, source_type, record_id, cast(payload AS TEXT) AS payload FROM investment_events WHERE workspace_id = ? AND id = ?",
-        &[Bind::Text(workspace.to_string()), Bind::Int(event_id)],
-    )
-    .await?;
+/// 投资流水详情仅返回来源摘要和有效的银证转账关系。
+pub async fn investment_evidence(
+    state: &AppState,
+    access: &crate::workspace_access::WorkspaceAccess,
+    event_id: i64,
+) -> FtResult<crate::invest::evidence::InvestmentEvidence> {
+    use crate::workspace_access::WorkspaceTx;
+    const SELECT: &str = "SELECT e.id,e.account_id,e.record_type,e.record_subtype,CAST(e.occurred_at AS TEXT) AS occurred_at,
+            CAST(e.from_amount AS TEXT) AS from_amount,CAST(e.to_amount AS TEXT) AS to_amount,
+            CAST(e.commission AS TEXT) AS commission,e.currency,e.from_ticker,e.to_ticker,e.note,
+            e.source_type,e.record_id,CAST(e.source_payload AS TEXT) AS source_payload,
+            r.id AS relation_id,r.cash_transaction_component_id,r.direction,r.status,r.rule_id
+         FROM investment_events e
+         LEFT JOIN cash_investment_funding_relations r
+           ON r.workspace_id=e.workspace_id AND r.investment_event_id=e.id
+          AND r.status='accepted' AND r.active_slot='active'
+          AND EXISTS (SELECT 1 FROM cash_transaction_components c JOIN cash_transactions t
+             ON t.workspace_id=c.workspace_id AND t.id=c.cash_transaction_id AND t.deleted_at IS NULL
+             WHERE c.workspace_id=r.workspace_id AND c.id=r.cash_transaction_component_id)
+         WHERE e.workspace_id=$1 AND e.id=$2 ORDER BY r.id";
+    let (mut tx, _) = access.begin_read(state).await?;
+    macro_rules! read {
+        ($db:expr) => {
+            sqlx::query(SELECT)
+                .bind(&access.workspace)
+                .bind(event_id)
+                .fetch_all(&mut **$db)
+                .await
+                .map_err(storage)?
+                .iter()
+                .map(row_to_json)
+                .collect::<Vec<_>>()
+        };
+    }
+    let rows = match &mut tx {
+        WorkspaceTx::Sqlite(db) => read!(db),
+        WorkspaceTx::Postgres(db) => read!(db),
+    };
+    tx.commit().await?;
     let Some(event) = rows.first() else {
         return Err(FtError::not_found("investment_event_not_found"));
     };
-    let relations = select(
-        state,
-        "SELECT id, cash_transaction_component_id, direction, status, rule_id FROM cash_investment_funding_relations WHERE workspace_id = ? AND investment_event_id = ? ORDER BY id",
-        &[Bind::Text(workspace.to_string()), Bind::Int(event_id)],
-    )
-    .await?;
-    Ok(json!({
-        "event": {
+    let relations: Vec<Value> = rows.iter().filter(|r| !r["relation_id"].is_null()).map(|r| json!({
+        "id": r["relation_id"], "cash_transaction_component_id": r["cash_transaction_component_id"],
+        "direction": r["direction"], "status": r["status"], "rule_id": r["rule_id"],
+    })).collect();
+    let evidence = crate::invest::evidence::InvestmentEvidence {
+        event: json!({
             "id": event.get("id").cloned().unwrap_or(Value::Null),
             "account_id": event.get("account_id").cloned().unwrap_or(Value::Null),
             "record_type": text_field(event, "record_type"),
@@ -786,8 +815,12 @@ pub async fn investment_evidence(state: &AppState, workspace: &str, event_id: i6
             "note": text_field(event, "note"),
             "source_type": text_field(event, "source_type"),
             "record_id": text_field(event, "record_id"),
-            "payload": json_field(event, "payload", json!({})),
-        },
-        "funding_relations": relations,
-    }))
+        }),
+        source_snapshot: crate::invest::evidence::source_snapshot(event["source_payload"].as_str()),
+        funding_relations: relations,
+    };
+    // 原快照无法看见读取期间的登出、撤权或账本切换。
+    let (check, _) = access.begin_read(state).await?;
+    check.commit().await?;
+    Ok(evidence)
 }

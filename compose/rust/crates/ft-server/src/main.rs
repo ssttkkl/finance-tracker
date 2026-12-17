@@ -1308,13 +1308,13 @@ async fn legacy_funding_decide(
 
 async fn legacy_investment_evidence(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(event_id): Path<String>,
-) -> ApiResult<Value> {
+) -> ApiResult<invest::evidence::InvestmentEvidence> {
     let id: i64 = event_id
         .parse()
         .map_err(|_| ApiError(FtError::not_found("investment_event_not_found")))?;
-    Ok(Json(legacy::investment_evidence(&state, &workspace, id).await?))
+    Ok(Json(legacy::investment_evidence(&state, &access, id).await?))
 }
 
 fn router(state: AppState) -> Router {

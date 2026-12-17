@@ -439,6 +439,7 @@ def batch_three():
     broker = accounts["items"][0]["id"]
     event = {
         "account_id": broker, "record_type": "funding", "record_subtype": "external",
+        "private_data": {"token": "internal-event-marker"},
         "occurred_at": "2023-06-12T08:00:00Z", "currency": "CNY", "from_amount": "-1000.00", "note": "入金",
     }
     status, payload, _ = json_call("POST", "/api/v1/investment-import", {"events": [event]},
@@ -468,6 +469,25 @@ def batch_three():
     status, payload, _ = call("GET", "/api/v1/funding-relations/pending")
     check("待确认融资关系", (status, payload.get("count")), (200, 1))
     pending_id = payload["items"][0]["id"]
+    path = "/api/v1/evidence/investment-events/%d" % event_id
+    status, evidence, _ = call("GET", path)
+    check("投资证据排除内部载荷", (status, "payload" in evidence["event"], "internal-event-marker" in str(evidence)),
+          (200, False, False))
+    check("投资证据不回退到导入请求", evidence.get("source_snapshot", "missing"), None)
+    check("待确认关系不在投资证据中", evidence.get("funding_relations"), [])
+    global TOKEN
+    original = TOKEN
+    status, other, _ = json_call("POST", "/api/v1/auth/register",
+                                 {"email": "other-%d@example.com" % os.getpid(), "password": "password-123456"})
+    assert status == 200
+    TOKEN = other["token"]
+    try:
+        status, scope, _ = json_call("POST", "/api/v1/auth/workspaces", {"name": "另一账本"})
+        assert status == 200
+        assert json_call("POST", "/api/v1/auth/workspaces/%s/select" % scope["id"])[0] == 200
+        check("其他账本无法读取投资证据", call("GET", path)[0], 404)
+    finally:
+        TOKEN = original
     status, payload, _ = json_call("POST", "/api/v1/funding-relations/%d/" % pending_id, {"decision": "accept"})
     check("融资关系决策（尾斜杠）", (status, payload.get("status")), (200, "accepted"))
     status, payload, _ = call("GET", "/api/v1/evidence/investment-events/%d" % event_id)

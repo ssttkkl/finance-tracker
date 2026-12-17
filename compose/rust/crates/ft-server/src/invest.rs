@@ -1,5 +1,7 @@
 //! 投资与同步两面：投资事件的写入与游标的读写。
 
+pub(crate) mod evidence;
+
 use ft_core::error::{FtError, FtResult};
 use ft_core::time::LedgerTime;
 use ft_store::Db;
