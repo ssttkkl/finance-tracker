@@ -28,8 +28,15 @@ fn of(record_type: &'static str) -> Classification {
     Classification { record_type, record_subtype }
 }
 
+pub fn neutral_credit_repayment(category: &str, direction: &str) -> bool {
+    direction.trim() == "不计收支" && category.trim() == "信用借还"
+}
+
 /// 来源行 → 类型。`text` 是「交易类型 / 交易分类 / 摘要」的拼接，`negative` 是金额符号。
 pub fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Classification {
+    if source == SourceType::Alipay && neutral_credit_repayment(&row.category, &row.direction) {
+        return of("repayment");
+    }
     let text = format!("{} {} {}", row.record_type, row.category, row.note);
     let text = text.trim();
     let has = |needle: &str| text.contains(needle);
@@ -72,7 +79,7 @@ pub fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Classifi
             if has("账户存取") || has("提现") {
                 return of(if negative { "withdrawal_out" } else { "withdrawal_in" });
             }
-            if has("信用借还") || has("还款") {
+            if row.direction != "不计收支" && (has("还款") || has("信用借还")) {
                 return of("repayment");
             }
             if has("投资理财") || has("余额宝") || has("余利宝") || has("基金") {
@@ -110,17 +117,21 @@ pub fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Classifi
     of(if negative { "consumption" } else { "income" })
 }
 
-/// 解析期统一跑一遍：微信中性行同时需要按类型定符号。
+/// 金额已经按收支列规范化。中性行还需要按渠道和交易类型补方向。
 pub fn classify_document(source: SourceType, document: &mut crate::ParsedDocument) {
     for row in &mut document.rows {
-        let mut negative = row.amount.trim_start().starts_with('-');
+        let negative = row.amount.starts_with('-');
         let classification = classify(source, row, negative);
-        // 微信中性类型：导出里 `收/支` 是 `/`（金额不带符号），按类型补方向。
-        if !negative && matches!(classification.record_type, "withdrawal_in" | "transfer_out" | "repayment") && source == SourceType::Wechat {
-            if !row.amount.trim_start().starts_with('-') && row.amount != "0" {
-                row.amount = format!("-{}", row.amount.trim());
-                negative = true;
-            }
+        let outflow = match source {
+            SourceType::Alipay => neutral_credit_repayment(&row.category, &row.direction),
+            SourceType::Wechat => matches!(
+                classification.record_type,
+                "withdrawal_in" | "transfer_out" | "repayment"
+            ),
+            _ => false,
+        };
+        if outflow && !negative && row.amount != "0" {
+            row.amount.insert(0, '-');
         }
         row.record_type = classification.record_type.to_string();
         row.record_subtype = classification.record_subtype.to_string();

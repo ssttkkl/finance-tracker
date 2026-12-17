@@ -418,7 +418,11 @@ impl Allocation {
 }
 
 fn allocation(entry: &Entry, line: &Line) -> FtResult<Allocation> {
-    let parent = Money::parse(&entry.row(line).1.amount)?;
+    let (source, row) = entry.row(line);
+    let parent = Money::parse(&row.amount)?;
+    let nonzero = !parent.is_zero()
+        && source == "alipay"
+        && ft_import::record_type::neutral_credit_repayment(&row.category, &row.direction);
     let groups: BTreeSet<_> = line.parts.iter().map(|p| p.group).collect();
     if let Some(&group) = groups.first().filter(|_| groups.len() == 1) {
         return Ok(Allocation {
@@ -442,15 +446,16 @@ fn allocation(entry: &Entry, line: &Line) -> FtResult<Allocation> {
             }
             Some(text) => {
                 let magnitude = Money::parse(text)?.decimal().abs();
-                let signed = if parent.is_negative() {
-                    -magnitude
+                if nonzero && magnitude.is_zero() {
+                    draft = true;
+                    None
                 } else {
-                    magnitude
-                };
-                total = total
-                    .checked_add(signed)
-                    .ok_or_else(|| FtError::bad_request("cash_amount_invalid"))?;
-                Some(Money::from_decimal(signed)?)
+                    let signed = if parent.is_negative() { -magnitude } else { magnitude };
+                    total = total
+                        .checked_add(signed)
+                        .ok_or_else(|| FtError::bad_request("cash_amount_invalid"))?;
+                    Some(Money::from_decimal(signed)?)
+                }
             }
         };
         parts.push(Component {

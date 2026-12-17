@@ -152,8 +152,32 @@ pub struct Columns {
     category: Option<usize>,
 }
 
+/// 草稿按列名读取原文时，顺序可能和文件不同。优先匹配完整列名，再按同一规则消除顺序差异。
+pub(crate) fn category_and_direction(header: &[String]) -> (Option<usize>, Option<usize>) {
+    let find = |names: &[&str]| {
+        header
+            .iter()
+            .enumerate()
+            .filter_map(|(index, cell)| {
+                let label: String = cell.chars().filter(|c| !c.is_whitespace()).collect();
+                if label.contains("收/付款方式") {
+                    return None;
+                }
+                let rank = names.iter().position(|key| label.contains(key))?;
+                Some((label != names[rank], rank, cell, index))
+            })
+            .min()
+            .map(|(_, _, _, index)| index)
+    };
+    (
+        find(&["交易分类", "分类"]),
+        find(&["收/支", "收/付", "收支"]),
+    )
+}
+
 impl Columns {
     pub fn locate(header: &[String]) -> Option<Self> {
+        let (category, direction) = category_and_direction(header);
         Some(Self {
             time: column(
                 header,
@@ -168,12 +192,12 @@ impl Columns {
             // docs/import/cash-import-flow.md:115）。
             note: column(header, &["商品说明", "商品", "摘要", "备注"]),
             record_type: column(header, &["交易类型", "类型", "摘要"]),
-            direction: column(header, &["收/支", "收/付", "收支"]),
+            direction,
             status: column(header, &["交易状态", "当前状态"]),
             balance: column(header, &["账户余额", "余额"]),
             card: header.iter().position(|cell| cell.trim() == "交易卡号"),
             payment_method: column(header, &["收/付款方式", "支付方式"]),
-            category: column(header, &["交易分类", "分类"]),
+            category,
         })
     }
 

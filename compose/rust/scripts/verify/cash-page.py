@@ -1763,8 +1763,9 @@ with tempfile.TemporaryDirectory() as temp:
         def verify_draft_money():
             bill = Path(temp)/"funds.csv"
             bill.write_text("""支付宝账号：test@example.invalid
-交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
+交易时间,分类,交易对方,商品说明,收支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
 2025-04-04 11:00:00,购物,草稿资金测试,购物,支出,42,余额&花呗,交易成功,draft-funds-03,,
+2025-04-04 11:01:00,信用借还,还款资金测试,还款,不计收支,43,余额&花呗,还款成功,draft-repay-04,,
 """, encoding="utf-8")
             first,second = [part["account_id"] for part in parts]
             cli("import","run",str(bill),"--map","s1="+first,"--map","s2="+second)
@@ -1811,6 +1812,18 @@ with tempfile.TemporaryDirectory() as temp:
                           dict(record_type="unknown"),dict(record_type="fx_in"),dict(occurred_at="2025-02-30T00:00:00Z")]:
                 preview(patch,422)
                 patch_money(patch,"funds-invalid",422)
+            purchase_id = tid
+            tid = sql("SELECT id FROM cash_transactions WHERE counterparty='还款资金测试'")
+            credit = current_money()
+            first_part,second_part = credit["fields"]["components"]
+            def repayment(total,left,right):
+                return dict(amount=total,components=[dict(first_part,amount=left),dict(second_part,amount=right)])
+            for i,invalid in enumerate([repayment("-43","0","-43"),repayment("43","20","23")]):
+                preview(invalid,422,final=True)
+                patch_money(invalid,"repay-invalid-"+str(i),422)
+                assert current_money() == credit
+            preview(repayment("-43","-20","-23"),final=True)
+            tid = purchase_id
             assert current_money() == changed
             one = dict(a,amount="-43",ordinal=0)
             single = dict(cash_granularity="atomic",account_id=first,components=[one])

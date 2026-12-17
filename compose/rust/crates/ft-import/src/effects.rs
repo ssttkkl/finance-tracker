@@ -47,6 +47,17 @@ fn cells(source: &str, fields: &Fields) -> Cells {
     result
 }
 
+pub fn neutral_credit_repayment(fields: &Fields) -> bool {
+    let keys: Vec<_> = fields.keys().cloned().collect();
+    let (category, direction) = crate::tabular::category_and_direction(&keys);
+    let cell = |index: Option<usize>| {
+        index.and_then(|i| fields.get(&keys[i]))
+            .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
+            .unwrap_or_default()
+    };
+    crate::record_type::neutral_credit_repayment(&cell(category), &cell(direction))
+}
+
 pub fn source_note(source: &str, fields: &Fields) -> String {
     let fields = cells(source, fields);
     if source == "wechat" {

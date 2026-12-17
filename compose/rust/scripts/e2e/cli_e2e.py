@@ -379,6 +379,33 @@ def main():
     record("ledger.pages.unknown_section",
            error_code(cli_json_of(unknown), unknown.stderr) == "ledger_section_unknown", unknown.stderr[-160:])
 
+    repayment_file = os.path.join(WORK, "repayment.csv")
+    with open(repayment_file, "w", encoding="utf-8") as bill:
+        bill.write("交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注\n"
+                   "2025-05-07 12:30:00,信用借还,测试银行,组合还款,不计收支,100.10,余额(30元)&花呗(70.10元),还款成功,rpa,,\n"
+                   "2025-05-07 12:30:10,信用借还,测试银行,失败,不计收支,33,,还款失败,rpb,,\n")
+    repayment = cli_json("import", "preview", repayment_file, *both)
+    item, = repayment["items"]
+    record("repayment.preview", item["amount"] == "-100.1" and item["state"] == "posted" and
+           [(part["account_id"], part["amount"]) for part in item["components"]] ==
+           [(accounts["支付宝"], "-30"), (accounts["建行"], "-70.1")])
+    receipt = cli_json("import", "confirm", repayment["batch_id"])
+    payment, = [r for r in dump("cash_transactions") if r.get("note") == "组合还款"]
+    record("repayment.confirm", receipt["inserted"] == 1 and canonical(payment["amount"]) == "-100.1" and
+           payment["record_type"] == "repayment" and payment["record_subtype"] == "credit_repayment")
+
+    parts = sorted((r["ordinal"], r["account_id"], canonical(r["amount"]))
+                   for r in dump("cash_transaction_components") if r["cash_transaction_id"] == payment["id"])
+    record("repayment.components", parts == [(0, accounts["支付宝"], "-30"), (1, accounts["建行"], "-70.1")])
+
+    for total, expected in [("100.10", "draft"), ("0", "posted")]:
+        with open(repayment_file, "w", encoding="utf-8") as bill:
+            bill.write("交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注\n"
+                       f"2025-05-07 12:31:00,信用借还,测试银行,还款,不计收支,{total},余额(0元)&花呗({total}元),还款成功,zero-{total},,\n")
+        preview, = cli_json("import", "preview", repayment_file, *both)["items"]
+        record("repayment.zero-part." + total, preview["state"] == expected and
+               preview["components"][0]["amount"] == (None if expected == "draft" else "0"))
+
     # 7. 投资 / 同步 / 助手
     broker = cli_json("account", "create", "--name", "证券账户", "--type", "security")
     events = {"events": [{"account_id": broker.get("account_id") or broker["id"], "record_type": "trade",

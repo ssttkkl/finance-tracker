@@ -13,6 +13,43 @@ pub(in super::super) struct Funds {
 pub(in super::super) type Problem = (&'static str, &'static str);
 
 impl Funds {
+    pub(super) async fn validate_repayment(
+        &self,
+        tx: &mut WorkspaceTx,
+        w: &str,
+        tid: i64,
+        parts: &[Part],
+    ) -> FtResult<()> {
+        if self.kind.as_deref() != Some("repayment") || parts.len() < 2 {
+            return Ok(());
+        }
+        let Some(total) = self.amount.as_deref().map(Amount::from_fact).transpose()? else {
+            return Ok(());
+        };
+        if total.is_zero() {
+            return Ok(());
+        }
+        // 只在可能违反信用还款方向的情况下读取账单。其他还款可以是入账一侧。
+        let mut invalid = !total.negative();
+        for amount in parts.iter().filter_map(|p| p.amount.as_deref()) {
+            invalid |= Amount::from_fact(amount)?.is_zero();
+        }
+        if invalid {
+            let original = rows!(tx,w,(Text,),
+                "SELECT CAST(source_payload AS TEXT) FROM cash_transactions
+                 WHERE workspace_id=$1 AND id=$2 AND source_type='alipay'",tid);
+            if let Some((Some(raw),)) = original.first() {
+                if decoded::<Option<Object>>(raw)?
+                    .as_ref()
+                    .is_some_and(ft_import::effects::neutral_credit_repayment)
+                {
+                    return Err(parts::invalid_part());
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn apply(&mut self, patch: &Map<String, Value>) -> FtResult<()> {
         for (field, value) in patch {
             let text = || match value {

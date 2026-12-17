@@ -626,6 +626,9 @@ async fn load(tx: &mut WorkspaceTx, w: &str, change: &Change) -> FtResult<Prepar
         )
         .await?
     };
+    if let Some(funds) = &draft_funds {
+        funds.validate_repayment(tx, w, tid, &parts).await?;
+    }
     let occurred = occurred
         .map(|s| LedgerTime::parse_stored_text(&s).map(|t| t.wire_text()))
         .transpose()?;
