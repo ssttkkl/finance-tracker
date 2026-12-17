@@ -919,6 +919,7 @@ name = "ft-market"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "chrono-tz",
  "ft-core",
  "futures-util",
  "hashlink",

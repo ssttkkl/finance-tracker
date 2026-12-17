@@ -374,3 +374,77 @@ fn non_base_fiat_uses_face_value_but_keeps_its_cost_basis() {
     assert_eq!(text(&rows[0].profit).as_deref(), Some("20"));
     assert!(rows[1].profit.is_none() && rows[2].profit.is_none());
 }
+
+#[test]
+fn merge_market_aliases_before_batching_without_changing_positions() {
+    let p = position("1", Some("5"), "USD");
+    let identities = [
+        "AAPL",
+        "aapl.us",
+        "00700.HK",
+        "700.hk",
+        "0700.HK",
+        "600000.sh",
+        "600000.ss",
+        "7203.jp",
+        "7203.T",
+        "005930.kr",
+        "005930.ks",
+        "2330.tw",
+        "2330.TWO",
+        "005930.kq",
+        "002001.sz",
+        "BRK-B.US",
+        "btc.us",
+        "BTC",
+        "12",
+        "secret?user=12.us",
+        "A/B.US",
+        ".HK",
+        "123.unsupported",
+    ];
+    let plan = Plan::new(
+        identities
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (i as i64, *t, &p)),
+        &[],
+        None,
+    )
+    .unwrap();
+    let mut expected = [
+        "aapl.us",
+        "0700.hk",
+        "600000.ss",
+        "7203.t",
+        "005930.ks",
+        "2330.tw",
+        "005930.kq",
+        "002001.sz",
+        "brk-b.us",
+        "btc.us",
+    ]
+    .map(|s| key(Kind::Security, s))
+    .into_iter()
+    .collect::<BTreeSet<_>>();
+    expected.insert(key(Kind::Crypto, "btc"));
+    assert_eq!(plan.instruments(), &expected);
+    let quotes = expected
+        .into_iter()
+        .map(|s| (s, tick("2", "USD", Duration::zero())))
+        .collect();
+    let rows = plan.price(&quotes, now()).finish(&BTreeMap::new());
+    assert_eq!(rows.len(), identities.len());
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.ticker, identities[i]);
+        assert_eq!(row.account_id, i as i64);
+        assert_eq!(
+            row.status,
+            if i < 18 {
+                Status::Complete
+            } else {
+                Status::Unsupported
+            }
+        );
+    }
+}

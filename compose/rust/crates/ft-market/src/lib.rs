@@ -2,7 +2,9 @@
 mod crypto;
 mod fx;
 mod http;
+mod security;
 pub use crypto::CryptoQuotes;
+pub use security::SecurityQuotes;
 #[cfg(test)]
 mod test_server;
 use chrono::{DateTime, FixedOffset, NaiveDate};
@@ -49,6 +51,7 @@ pub trait ExchangeRates: Sync {
 pub struct Batch<'a> {
     symbols: &'a [&'a str],
     kind: Kind,
+    group_started: Instant,
     deadline: Instant,
     on_quote: &'a (dyn Fn(Kind, &Quote) + Sync),
     accepted: &'a mut BTreeMap<Instrument, Quote>,
@@ -166,6 +169,7 @@ impl Budget {
         on_quote: &(dyn Fn(Kind, &Quote) + Sync),
     ) -> BTreeMap<Instrument, Quote> {
         let mut accepted = BTreeMap::new();
+        let group_started = Instant::now();
         for chunk in symbols.chunks(BATCH_SIZE) {
             let fallback = if Instant::now() >= self.deadline {
                 Quote::Deadline
@@ -174,6 +178,7 @@ impl Budget {
                     symbols: chunk,
                     on_quote,
                     kind,
+                    group_started,
                     deadline: self.deadline,
                     accepted: &mut accepted,
                 };

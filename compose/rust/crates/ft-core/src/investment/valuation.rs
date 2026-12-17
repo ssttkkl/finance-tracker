@@ -26,6 +26,50 @@ pub struct Instrument {
     pub ticker: String,
 }
 
+impl Instrument {
+    fn from_identity(identity: &str) -> Option<Self> {
+        let ticker = identity.to_lowercase();
+        let (kind, ticker) = if ticker.starts_with("pm:") {
+            (Kind::PredictionMarket, ticker)
+        } else if CRYPTO.contains(&ticker.as_str()) {
+            (Kind::Crypto, ticker)
+        } else {
+            (Kind::Security, security_ticker(&ticker)?)
+        };
+        Some(Self { kind, ticker })
+    }
+}
+
+// 同一证券的别名必须在分批前合并。这里的代码仅供行情查询，不能替换账本里的原始代码。
+fn security_ticker(identity: &str) -> Option<String> {
+    let Some((code, market)) = identity.split_once('.') else {
+        return (identity.bytes().all(|b| b.is_ascii_alphanumeric())
+            && identity.bytes().any(|b| b.is_ascii_alphabetic()))
+        .then(|| format!("{identity}.us"));
+    };
+    if !code.bytes().any(|b| b.is_ascii_alphanumeric())
+        || !code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    let suffix = match market {
+        "hk" => {
+            let digits: String = code.chars().filter(char::is_ascii_digit).collect();
+            if !digits.is_empty() {
+                return Some(format!("{:0>4}.hk", digits.trim_start_matches('0')));
+            }
+            market
+        }
+        "sh" => "ss",
+        "jp" => "t",
+        "kr" => "ks",
+        "two" => "tw",
+        "us" | "ss" | "sz" | "tw" | "t" | "ks" | "kq" => market,
+        _ => return None,
+    };
+    Some(format!("{code}.{suffix}"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Pair {
     pub base: String,
@@ -157,17 +201,13 @@ impl<'a> Plan<'a> {
                 {
                     Source::Unsupported
                 } else {
-                    let ticker = identity.to_lowercase();
-                    let kind = if ticker.starts_with("pm:") {
-                        Kind::PredictionMarket
-                    } else if CRYPTO.contains(&ticker.as_str()) {
-                        Kind::Crypto
-                    } else {
-                        Kind::Security
-                    };
-                    let key = Instrument { kind, ticker };
-                    instruments.insert(key.clone());
-                    Source::Market(key)
+                    match Instrument::from_identity(identity) {
+                        Some(key) => {
+                            instruments.insert(key.clone());
+                            Source::Market(key)
+                        }
+                        None => Source::Unsupported,
+                    }
                 };
             holdings.push(Holding {
                 account_id,
