@@ -24,6 +24,104 @@ import kotlin.test.assertTrue
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class CashCategoryViewModelTest {
     @Test
+    fun conflictReadFailureNeverSubmitsTheDraftAgainstAnUnseenRevision() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val base = FakeCashCategoryRepository()
+            var reads = 0
+            val writes = mutableListOf<Long>()
+            val repository = object : CashCategoryRepository by base {
+                override suspend fun fetchCashCategories(): CashCategoryDirectory {
+                    if (++reads == 2) throw DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
+                    return base.fetchCashCategories().copy(revision = reads.toLong())
+                }
+                override suspend fun createCashCategory(name: String, parentId: String?, description: String, expectedRevision: Long): CashCategoryWriteResult {
+                    writes += expectedRevision
+                    if (expectedRevision == 1L) throw DomainFailure("category.revision_conflict", 409, FailureCategory.RECOVERABLE)
+                    return CashCategoryWriteResult("new", 4)
+                }
+            }
+            val vm = CashCategoryViewModel(repository)
+            vm.load()
+            advanceUntilIdle()
+            vm.startCreate()
+            vm.updateDraft(vm.state.value.draft!!.copy(name = "吃饭"))
+            vm.save(true)
+            advanceUntilIdle()
+            vm.save(true)
+            advanceUntilIdle()
+            assertEquals(listOf(1L), writes)
+            assertEquals(1L, vm.state.value.directory?.revision)
+            assertEquals("吃饭", vm.state.value.draft?.name)
+            vm.load()
+            advanceUntilIdle()
+            assertEquals(3L, vm.state.value.directory?.revision)
+            assertEquals(listOf(1L), writes)
+            vm.save(true)
+            advanceUntilIdle()
+            assertEquals(listOf(1L, 3L), writes)
+        } finally { Dispatchers.resetMain() }
+    }
+
+    @Test
+    fun staleRenameKeepsDraftAndUsesRefreshedDirectoryOnlyOnExplicitRetry() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val base = FakeCashCategoryRepository()
+            val revisions = mutableListOf<Long>()
+            val repository = object : CashCategoryRepository by base {
+                override suspend fun fetchCashCategories() =
+                    base.fetchCashCategories().copy(revision = if (revisions.isEmpty()) 1 else 2)
+                override suspend fun updateCashCategory(id: String, name: String, parentId: String?, description: String, expectedRevision: Long): CashCategoryWriteResult {
+                    revisions += expectedRevision
+                    if (expectedRevision == 1L) throw DomainFailure("category.revision_conflict", 409, FailureCategory.RECOVERABLE)
+                    return CashCategoryWriteResult(id, 3)
+                }
+            }
+            val vm = CashCategoryViewModel(repository)
+            vm.load()
+            advanceUntilIdle()
+            vm.edit(vm.state.value.directory!!.items.single())
+            vm.updateDraft(vm.state.value.draft!!.copy(name = "吃饭"))
+            vm.save(true)
+            advanceUntilIdle()
+            assertEquals(listOf(1L), revisions)
+            assertEquals("吃饭", vm.state.value.draft?.name)
+            assertEquals("category.revision_conflict", vm.state.value.editorErrorCode)
+            assertEquals(2L, vm.state.value.directory?.revision)
+            vm.save(true)
+            advanceUntilIdle()
+            assertEquals(listOf(1L, 2L), revisions)
+            assertNull(vm.state.value.draft)
+        } finally { Dispatchers.resetMain() }
+    }
+
+    @Test
+    fun savedCategoryDoesNotStayEditableIfDirectoryReadFails() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val base = FakeCashCategoryRepository()
+            val repository = object : CashCategoryRepository by base {
+                override suspend fun fetchCashCategories(): CashCategoryDirectory {
+                    if (base.createdNames.isNotEmpty()) throw DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
+                    return base.fetchCashCategories()
+                }
+            }
+            val vm = CashCategoryViewModel(repository)
+            vm.load()
+            advanceUntilIdle()
+            vm.startCreate()
+            vm.updateDraft(vm.state.value.draft!!.copy(name = "吃饭"))
+            vm.save(true)
+            advanceUntilIdle()
+            assertNull(vm.state.value.draft)
+            assertEquals("network_unavailable", vm.state.value.errorCode)
+            assertEquals("food", vm.state.value.directory?.items?.single()?.id)
+            assertEquals(listOf("吃饭"), base.createdNames)
+        } finally { Dispatchers.resetMain() }
+    }
+
+    @Test
     fun createsCategoryThroughRepositoryAndRefreshesDirectoryState() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {

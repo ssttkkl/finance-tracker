@@ -71,12 +71,12 @@ def sources(projection, status=200, scope=True):
     return members(projection, status, scope, "sources")
 
 
-def catalog(status=200, scoped=True):
+def catalog(status=200, scoped=True, path="cash-ledger/catalog"):
     conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
     headers = {"Authorization": "Bearer " + token}
     if scoped:
         headers["x-ft-workspace-id"] = workspace
-    conn.request("GET", "/api/v1/cash-ledger/catalog", headers=headers)
+    conn.request("GET", "/api/v1/" + path, headers=headers)
     response = conn.getresponse()
     body = response.read()
     conn.close()
@@ -113,6 +113,36 @@ with tempfile.TemporaryDirectory() as temp:
     catalog(403, False)
     first_catalog = catalog()
     assert first_catalog["categories"] == {"revision": 0, "items": []}
+    # 独立服务启用 RUST_LOG=sqlx::query=debug，将日志和进程号传给测试。
+    if os.environ.get("FT_CATEGORY_PERF_LOG"):
+        log = Path(os.environ["FT_CATEGORY_PERF_LOG"])
+        pid = int(os.environ["FT_CATEGORY_SERVER_PID"])
+        def rss_kib():
+            return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)]))
+        fixtures = []
+        for i in range(1000):
+            depth = i % 5 + 1
+            parent = f"'perf-{i-1}'" if depth > 1 else "NULL"
+            path = "/" + "".join(f"perf-{j}/" for j in range(i-depth+1, i+1))
+            fixtures.append(f"('perf-{i}','{workspace}',{parent},COALESCE({parent},''),'n{i}','n{i}','{path}',{depth},{i},1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)")
+        sql("""INSERT INTO cash_categories(id,workspace_id,parent_id,parent_scope_key,name,normalized_name,
+            category_path,depth,sort_order,revision,created_at,updated_at) VALUES """ + ",".join(fixtures))
+        times, queries, rss = [], [], [rss_kib()]
+        for _ in range(20):
+            offset = log.stat().st_size
+            start = time.perf_counter()
+            tree = catalog(path="cash-categories")
+            times.append((time.perf_counter()-start)*1000)
+            rss.append(rss_kib())
+            assert len(tree["items"]) == 1000 and tree["items"][-1]["path"] == [f"n{i}" for i in range(995,1000)]
+            with log.open("rb") as stream:
+                stream.seek(offset)
+                queries.append(sum(b"sqlx::query" in row and b"SELECT" in row for row in stream))
+        print(database if pg else "sqlite", "categories 1000, queries", max(queries),
+              "P95 ms", round(sorted(times)[18], 2), "RSS delta KiB", max(rss)-rss[0])
+        assert min(queries) >= 2 and max(queries) <= 5, queries
+        for level in range(5,0,-1):
+            sql(f"DELETE FROM cash_categories WHERE depth={level} AND workspace_id='{workspace}' AND id LIKE 'perf-%'")
     assert [a["id"] for a in first_catalog["accounts"]] == [int(account)]
     options = first_catalog["options"]
     types = {t["value"]: [s["value"] for s in t["subtypes"]] for t in options["record_types"]}
@@ -122,6 +152,8 @@ with tempfile.TemporaryDirectory() as temp:
     assert page(start_index=0)["total_count"] == 0
     assert int(sql("SELECT ledger_seq FROM workspaces")) == 1
     def write(path, data, method="POST", status=200):
+        if path.startswith("cash-categories") and method != "DELETE" and "expected_revision" not in data:
+            data = dict(data, expected_revision=catalog()["categories"]["revision"])
         before = page(start_index=0)
         conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
         conn.request(method, "/api/v1/" + path, json.dumps(data),
@@ -139,12 +171,27 @@ with tempfile.TemporaryDirectory() as temp:
     write("accounts/" + account, {"name": "零钱账户", "active": True}, "PATCH")
     write("accounts/by-id/" + account, {"name": "零钱"}, "PATCH")
     write("accounts/99999", {"name": "不存在"}, "PATCH", 404)
-    category = write("cash-categories", {"name": "餐饮"})["id"]
-    child = write("cash-categories", {"name":"早餐", "parent_id":category})["id"]
-    write("cash-categories/" + category, {"name": "吃饭", "sort_order": 2}, "PATCH")
+    root = write("cash-categories", {"name": "餐饮", "parent_id": None, "description":" 日常 "})
+    category = root["id"]
+    assert root["path"] == ["餐饮"] and root["revision"] == 1 and root["description"] == "日常"
+    write("cash-categories", {"name":"过期", "expected_revision":0}, status=409)
+    branch = write("cash-categories", {"name":"早餐", "parent_id":category})
+    child = branch["id"]
+    assert branch["path"] == ["餐饮","早餐"] and branch["revision"] == 2 and branch["description"] is None
+    endpoint = "cash-categories/" + category
+    expired = write(endpoint, {"name":"未保存","expected_revision":1}, "PATCH", 409)
+    assert expired["error"]["code"] == "category.revision_conflict"
+    for invalid in [{"name":" "}, {"description":"长"*501}, {"parent_id":category}, {"parent_id":child}]:
+        write(endpoint, invalid, "PATCH", 400)
+    renamed = write(endpoint, {"name": "吃饭", "sort_order": 2, "description":""}, "PATCH")
+    assert renamed["path"] == ["吃饭"] and renamed["revision"] == 3 and renamed["description"] == ""
     assert sql("SELECT category_path FROM cash_categories WHERE name='早餐'") == f"/{category}/{child}/"
     other_category = write("cash-categories", {"name":"交通", "sort_order":1})["id"]
     directory = catalog()["categories"]
+    standalone = catalog(path="cash-categories")
+    assert standalone["revision"] == directory["revision"]
+    assert [item["id"] for item in standalone["items"]] == [other_category, category, child]
+    assert standalone["items"][-1]["path"] == ["吃饭","早餐"]
     assert directory["revision"] == 4 and all(c["revision"] == 4 for c in directory["items"])
     assert [c["id"] for c in directory["items"]] == [other_category, category, child]
     assert directory["items"][-1]["ancestors"] == [{"id": category, "name": "吃饭"}]
@@ -199,12 +246,36 @@ with tempfile.TemporaryDirectory() as temp:
     assert sql(f"SELECT category_path FROM cash_categories WHERE id='{grandchild}'") == f"/{category}/{child}/{grandchild}/"
     assert sql(f"SELECT category_path FROM cash_categories WHERE id='{cousin}'") == f"/{other_category}/{cousin}/"
     assert next(c for c in page()["filter_options"]["categories"] if c["id"] == grandchild)["path"] == expected_path
+    write(endpoint, {"parent_id":"unknown"}, "PATCH", 404)
+    write("cash-categories/"+child, {"parent_id":other_category}, "PATCH", 409)
+    write(endpoint+"/reorder", {"direction":"before_target", "target_id":child}, status=400)
+    write(endpoint+"/reorder", {"direction":"last", "expected_revision":0}, status=409)
+    moved = write(endpoint+"/reorder", {"direction":"before_target", "target_id":other_category})
+    assert moved["path"] == ["餐饮"] and moved["revision"] == catalog()["categories"]["revision"]
+    assert catalog()["categories"]["items"][0]["id"] == category
+    write(endpoint+"/reorder", {"direction":"last"})
+    assert catalog()["categories"]["items"][0]["id"] == other_category
+    write(endpoint+"/reorder", {"direction":"after"}, status=400)
+    write(endpoint+"/reorder", {"direction":"before"})
+    assert catalog()["categories"]["items"][0]["id"] == category
+    write(endpoint+"/reorder", {"direction":"before"}, status=400)
+    write(endpoint+"/reorder", {"direction":"after"})
+    assert catalog()["categories"]["items"][0]["id"] == other_category
+    moved = write(endpoint, {"parent_id":cousin}, "PATCH")
+    assert moved["path"] == ["交通","早餐","餐饮"] and moved["depth"] == 3
+    assert len(by_parent()[0]["category"]["path"]) == 5
+    assert sql(f"SELECT depth FROM cash_categories WHERE id='{grandchild}'") == "5"
     one = write("cash-categories", {"name":"衣"})
+    assert catalog()["categories"]["items"][-1]["id"] == one["id"]
+    write("cash-categories/"+other_category, {"parent_id":one["id"]}, "PATCH", 400)
+    write(endpoint, {"parent_id":None}, "PATCH")
+    assert by_parent()[0]["category"]["path"] == expected_path
+    assert sql(f"SELECT depth FROM cash_categories WHERE id='{grandchild}'") == "3"
     assert one["category_path"] == "/"+one["id"]+"/"
     write("cash-categories", {"name":" 衣 "}, status=409)
     write("cash-categories/"+one["id"],{},"DELETE")
     directory_before = catalog()["categories"]
-    assert rename_parent(" 交通 ",409)["error"]["code"] == "cash_category_duplicate"
+    assert rename_parent(" 交通 ",409)["error"]["code"] == "category.duplicate_name"
     assert write("cash-categories/"+category,{},"DELETE",409)["error"]["code"] == "category_has_children"
     assert catalog()["categories"] == directory_before
     sql("UPDATE cash_entries SET category_id=NULL WHERE note='门店'")

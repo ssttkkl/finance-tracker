@@ -24,23 +24,23 @@ printf '{"name":"微信零钱-改","active":true}' > $D/a2.json
 echo "account patch: $(send PATCH /accounts/1 $D/a2.json)"
 echo "account 404: $(send PATCH /accounts/999 $D/a2.json)"
 
-printf '{"name":"餐饮","sort_order":1}' > $D/c1.json
+printf '{"expected_revision":0,"name":"餐饮","sort_order":1}' > $D/c1.json
 C1=$(send POST /cash-categories $D/c1.json)
 echo "category create: $C1"
 CID=$(echo "$C1" | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
 
-python3 -c "import json,sys;print(json.dumps({'name':'外卖','parent_id':sys.argv[1]}))" "$CID" > $D/c2.json
+python3 -c "import json,sys;print(json.dumps({'expected_revision':1,'name':'外卖','parent_id':sys.argv[1]}))" "$CID" > $D/c2.json
 echo "child create: $(send POST /cash-categories $D/c2.json)"
 
-printf '{"name":"吃喝"}' > $D/c3.json
+printf '{"expected_revision":2,"name":"吃喝"}' > $D/c3.json
 echo "rename with children: $(send PATCH /cash-categories/$CID $D/c3.json)"
 
 CHILD=$(curl -s "$B/ledger/pages?section=cash_categories&limit=10" -H "authorization: Bearer $T" | python3 -c 'import json,sys;items=json.load(sys.stdin)["items"];print([i["id"] for i in items if i["depth"]==2][0])')
-printf '{"name":"外卖改","sort_order":5}' > $D/c4.json
+printf '{"expected_revision":3,"name":"外卖改","sort_order":5}' > $D/c4.json
 echo "child rename: $(send PATCH /cash-categories/$CHILD $D/c4.json)"
-printf '{}' > $D/c5.json
+printf '{"expected_revision":4}' > $D/c5.json
 echo "empty patch: $(send PATCH /cash-categories/$CHILD $D/c5.json)"
-printf '{"parent_id":null}' > $D/c6.json
+printf '{"expected_revision":4,"parent_id":null}' > $D/c6.json
 echo "no name create: $(send POST /cash-categories $D/c6.json)"
 
 $CLI import run $D/w.csv --account-id 1 | python3 -c 'import json,sys;print("confirm:",json.load(sys.stdin)["confirm"])'

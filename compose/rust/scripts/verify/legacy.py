@@ -117,7 +117,7 @@ def batch_one(account_id):
     check("流水不存在", (status, error_code(payload)), (404, "cash_record_not_found"))
 
     # 分类
-    status, payload, _ = json_call("POST", "/api/v1/cash-categories", {"name": "餐饮"})
+    status, payload, _ = json_call("POST", "/api/v1/cash-categories", {"name": "餐饮", "expected_revision": 0})
     check("建分类", status, 200)
     category_id = payload["id"]
     status, payload, _ = call("GET", "/api/v1/cash-categories")
@@ -208,10 +208,10 @@ def batch_two():
     check("在用账户拒删", (status, error_code(payload)), (409, "account_in_use"))
 
     # 分类：排序与删除
-    status, payload, _ = json_call("POST", "/api/v1/cash-categories", {"name": "交通"})
+    status, payload, _ = json_call("POST", "/api/v1/cash-categories", {"name": "交通", "expected_revision": 1})
     check("准备分类", status, 200)
     category_id = payload["id"]
-    status, payload, _ = json_call("POST", "/api/v1/cash-categories/%s/reorder" % category_id, {"sort_order": 7})
+    status, payload, _ = json_call("POST", "/api/v1/cash-categories/%s/reorder" % category_id, {"sort_order": 7, "expected_revision": 2})
     check("分类排序", (status, payload.get("sort_order")), (200, 7))
     status, payload, _ = call("DELETE", "/api/v1/cash-categories/%s" % category_id)
     check("分类删除", (status, payload.get("deleted")), (200, category_id))

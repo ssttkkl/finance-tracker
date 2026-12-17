@@ -29,6 +29,7 @@ data class CashCategoryDraft(
 
 data class CashCategoryUiState(
     val directory: CashCategoryDirectory? = null,
+    val refreshRequired: Boolean = false,
     val loading: Boolean = true,
     val loadingDeleteImpact: Boolean = false,
     val errorCode: String? = null,
@@ -67,6 +68,8 @@ class CashCategoryViewModel(
                 val current = mutableState.value
                 mutableState.value = current.copy(
                     directory = directory,
+                    refreshRequired = false,
+                    editorErrorCode = if (current.refreshRequired) null else current.editorErrorCode,
                     loading = false,
                     deleteFailure = if (!verifyDeletion) current.deleteFailure else current.deleteFailure.afterRefreshingFacts(),
                     deleting = current.deleting.takeUnless { verifyDeletion },
@@ -76,7 +79,7 @@ class CashCategoryViewModel(
                 throw cause
             } catch (cause: Throwable) {
                 cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.CASH_CATEGORIES, DiagnosticAction.LOAD)
-                mutableState.value = mutableState.value.copy(loading = false, errorCode = cause.safeErrorCode())
+                mutableState.value = mutableState.value.copy(loading = false, refreshRequired = true, errorCode = cause.safeErrorCode())
             }
         }
     }
@@ -117,7 +120,7 @@ class CashCategoryViewModel(
     fun save(canWrite: Boolean) {
         val current = mutableState.value
         val draft = current.draft ?: return
-        if (!canWrite || current.busy || current.loadingDeleteImpact) return
+        if (!canWrite || current.busy || current.refreshRequired || current.loading || current.loadingDeleteImpact) return
         viewModelScope.launch {
             mutableState.value = mutableState.value.copy(busy = true, editorErrorCode = null, errorCode = null)
             try {
@@ -129,49 +132,49 @@ class CashCategoryViewModel(
                     description = draft.description,
                     expectedRevision = directory.revision.toLong(),
                 )
-                val refreshed = repository.fetchCashCategories()
-                mutableState.value = mutableState.value.copy(
-                    directory = refreshed,
-                    loading = false,
-                    draft = null,
-                    editorErrorCode = null,
-                )
+                mutableState.value = mutableState.value.copy(draft = null, editorErrorCode = null)
+                reloadAfterWrite()
             } catch (cause: CancellationException) {
                 throw cause
             } catch (cause: Throwable) {
                 cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.CASH_CATEGORIES, DiagnosticAction.UPDATE)
-                mutableState.value = mutableState.value.copy(editorErrorCode = cause.safeErrorCode())
+                val error = cause.safeErrorCode()
+                if (error == "category.revision_conflict") reloadAfterWrite()
+                mutableState.value = mutableState.value.copy(editorErrorCode = error)
             } finally {
                 mutableState.value = mutableState.value.copy(busy = false)
             }
         }
     }
 
+    private suspend fun reloadAfterWrite() {
+        try {
+            val directory = repository.fetchCashCategories()
+            mutableState.value = mutableState.value.copy(directory = directory, loading = false)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            failure.recordDiagnosticFailure(diagnostics, DiagnosticFeature.CASH_CATEGORIES, DiagnosticAction.LOAD)
+            mutableState.value = mutableState.value.copy(refreshRequired = true, loading = false, errorCode = failure.safeErrorCode())
+        }
+    }
+
     fun move(category: CashCategory, direction: String, canWrite: Boolean, targetId: String? = null) {
         val current = mutableState.value
-        if (!canWrite || current.busy || current.loadingDeleteImpact) return
+        if (!canWrite || current.busy || current.refreshRequired || current.loading || current.loadingDeleteImpact) return
         viewModelScope.launch {
             mutableState.value = mutableState.value.copy(busy = true, errorCode = null)
             try {
                 val directory = current.directory ?: repository.fetchCashCategories()
                 repository.reorderCashCategory(category.id, direction, directory.revision, targetId)
-                mutableState.value = mutableState.value.copy(directory = repository.fetchCashCategories(), loading = false)
+                reloadAfterWrite()
             } catch (cause: CancellationException) {
                 throw cause
             } catch (cause: Throwable) {
                 cause.recordDiagnosticFailure(diagnostics, DiagnosticFeature.CASH_CATEGORIES, DiagnosticAction.UPDATE)
                 val error = cause.safeErrorCode()
-                if (error == "category.revision_conflict") {
-                    try {
-                        refreshFactsForReview()
-                        mutableState.value = mutableState.value.copy(directory = repository.fetchCashCategories())
-                    }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (failure: DomainFailure) {
-                        failure.recordDiagnosticFailure(diagnostics, DiagnosticFeature.CASH_CATEGORIES, DiagnosticAction.LOAD)
-                    }
-                }
-                mutableState.value = mutableState.value.copy(errorCode = error)
+                if (error == "category.revision_conflict") reloadAfterWrite()
+                if (!state.value.refreshRequired) mutableState.value = mutableState.value.copy(errorCode = error)
             } finally {
                 mutableState.value = mutableState.value.copy(busy = false)
             }
@@ -180,7 +183,7 @@ class CashCategoryViewModel(
 
     fun requestDelete(category: CashCategory, canWrite: Boolean) {
         val current = mutableState.value
-        if (!canWrite || current.busy || current.loadingDeleteImpact || current.deleteFailure?.unknown == true) return
+        if (!canWrite || current.busy || current.refreshRequired || current.loading || current.loadingDeleteImpact || current.deleteFailure?.unknown == true) return
         viewModelScope.launch {
             mutableState.value = mutableState.value.copy(
                 loadingDeleteImpact = true,
@@ -210,7 +213,7 @@ class CashCategoryViewModel(
         val current = mutableState.value
         val category = current.deleting ?: return
         val impact = current.deleteImpact ?: return
-        if (!canWrite || current.busy || current.loadingDeleteImpact || current.deleteFailure?.short == false || impact.childCount > 0) return
+        if (!canWrite || current.busy || current.refreshRequired || current.loading || current.loadingDeleteImpact || current.deleteFailure?.short == false || impact.childCount > 0) return
         viewModelScope.launch {
             mutableState.value = mutableState.value.copy(busy = true, deleteFailure = null)
             try {

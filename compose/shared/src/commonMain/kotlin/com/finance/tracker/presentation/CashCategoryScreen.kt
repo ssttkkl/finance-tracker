@@ -125,6 +125,7 @@ internal fun CashCategoryScreen(
             withFrameNanos { }
             val target = lastEditorId
             when {
+                state.refreshRequired || state.directory == null -> sectionFocus.requestFocus()
                 target == null -> createFocus.requestFocus()
                 filtered.any { it.id == target } -> actionFocus[target]?.requestFocus()
                 else -> sectionFocus.requestFocus()
@@ -135,20 +136,22 @@ internal fun CashCategoryScreen(
     ManagementSectionContent(Modifier.fillMaxWidth().focusRequester(sectionFocus).focusable().testTag(SemanticIds.cashCategoriesScreen)) {
         Text(localizedText("navigation_cash_categories"), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         if (!modalOpen && busy) TaskProgressIndicator()
-        if (state.directory != null) InlineError(pageError)
+        if (state.directory != null && !state.refreshRequired) InlineError(pageError)
         if (!deleteDialog && !busy && deleteFailure != null && !deleteFailure.short) {
             ActionFailureStatus(deleteFailure, deleteError.orEmpty(),
                 canRefresh = connection.canSubmit && !busy, onRefresh = viewModel::verifyDeletion)
         }
-        if (pageError != null && state.directory == null) {
+        if (pageError != null && (state.directory == null || state.refreshRequired) && state.draft == null) {
             StateMessage(pageError, isError = true) {
-                TextButton(onClick = viewModel::load) { Text(localizedText("copy_e2d53a6d3a")) }
+                TextButton(onClick = viewModel::load, enabled = !busy, modifier = Modifier.testTag("cash-category.refresh")) {
+                    Text(localizedText("ledger_refresh"))
+                }
             }
         }
         if (state.directory != null) {
             CategoryDirectory(
                 items = filtered, allItems = items, canWrite = canWrite, search = state.search,
-                busy = busy || deleteFailure?.unknown == true,
+                busy = busy || state.refreshRequired || deleteFailure?.unknown == true,
                 onSearch = viewModel::setSearch,
                 onCreateRoot = { if (canWrite && !busy) { lastEditorId = null; viewModel.startCreate() } },
                 onEdit = { if (canWrite && !busy) { lastEditorId = it.id; viewModel.edit(it) } },
@@ -161,8 +164,9 @@ internal fun CashCategoryScreen(
     }
     state.draft?.let { draft ->
         CategoryEditorDialog(
-            draft, parentOptions, sizeClass, busy, editorError,
-            viewModel::updateDraft, { if (!busy) viewModel.cancelEditor() }, { viewModel.save(canWrite) },
+            draft, parentOptions, sizeClass, busy, if (state.refreshRequired) pageError else editorError,
+            state.refreshRequired, viewModel::updateDraft, { if (!busy) viewModel.cancelEditor() },
+            { if (state.refreshRequired) viewModel.load() else viewModel.save(canWrite) },
         )
     }
 
@@ -323,6 +327,7 @@ private fun CategoryEditorDialog(
     sizeClass: WindowSizeClass,
     busy: Boolean,
     error: String?,
+    refreshRequired: Boolean,
     onChange: (CashCategoryDraft) -> Unit,
     onCancel: () -> Unit,
     onSave: () -> Unit,
@@ -384,7 +389,11 @@ private fun CategoryEditorDialog(
                         TextButton(onClick = onCancel, enabled = !busy, modifier = Modifier.testTag("cash-category.editor.cancel")) { Text(localizedText("copy_4d0b4688c7")) }
                         PlatformControlAccessibility(SemanticIds.cashCategorySave, ControlAccessibilityState.Button(connection.canSubmit && !busy))
                         Button(onClick = { if (connection.canSubmit) onSave() }, enabled = connection.canSubmit && !busy, modifier = Modifier.testTag(SemanticIds.cashCategorySave)) {
-                            Text(localizedText(if (draft.id == null) "copy_cbd700515a" else "copy_fadf24dbc5"))
+                            Text(localizedText(when {
+                                refreshRequired -> "ledger_refresh"
+                                draft.id == null -> "copy_cbd700515a"
+                                else -> "copy_fadf24dbc5"
+                            }))
                         }
                     }
                 }

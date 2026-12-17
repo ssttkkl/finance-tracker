@@ -129,7 +129,7 @@
 
 ## F-07 收支分类管理
 
-[Rust 分类接口](../../compose/rust/crates/ft-server/src/catalog.rs)允许给有子分类的分类改名。改名后，目录、筛选器和账本显示新路径，原流水仍属于原分类。其他分支的同名分类不受影响。
+Web、Android 和 iOS 通过 [Rust 分类接口](../../compose/rust/crates/ft-server/src/cash_page/category_write.rs)创建、改名、移动和排序。改名或移动后，目录、筛选器和账本显示新路径，原流水仍属于原分类。其他分支的同名分类不受影响。目录已更新时，旧版本无法覆盖新内容。
 
 **入口：** F-10 管理页的收支账本分组；`/w/<workspaceId>/cash-categories` 深链接定位本分组，无独立主导航。
 

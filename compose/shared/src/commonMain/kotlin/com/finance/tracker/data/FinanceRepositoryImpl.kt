@@ -10,10 +10,10 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
     private var operations: CashBusinessOperations? = null
     internal constructor(apiClient: FinanceApiClient, operations: CashBusinessOperations) : this(apiClient) { this.operations = operations }
 
-    private suspend fun <T> cash(write: Boolean = false, committedVersion: (T) -> String? = { null }, action: suspend (FinanceApiClient) -> T): T = guarded {
+    private suspend fun <T> cash(write: Boolean = false, committedVersion: ((T) -> String?)? = null, action: suspend (FinanceApiClient) -> T): T = guarded {
         val bound = operations
         if (bound == null) action(apiClient) else bound.run(write) { api, refresh ->
-            action(api).also { if (write) refresh(committedVersion(it)) }
+            action(api).also { if (write && committedVersion != null) refresh(committedVersion(it)) }
         }
     }
 
@@ -99,7 +99,7 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
         api.fetchCashCategoryDeletionImpact(id).toDomain()
     }
 
-    override suspend fun deleteCashCategory(id: String, impact: CashCategoryDeleteImpact): CashCategoryDeleteResult = cash(write = true) { api ->
+    override suspend fun deleteCashCategory(id: String, impact: CashCategoryDeleteImpact): CashCategoryDeleteResult = cash(write = true, committedVersion = { null }) { api ->
         api.deleteCashCategory(id, impact.toDto()).toDomain()
     }
 

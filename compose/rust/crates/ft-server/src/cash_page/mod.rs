@@ -1,4 +1,5 @@
 mod catalog;
+pub(crate) mod category_write;
 pub(crate) use catalog::cash_catalog;
 mod record;
 pub(super) use record::cash_record;

@@ -2,6 +2,10 @@
 
 原变更 D1 将 Compose 单独迁移，D4 确定在线目标。当前 FinanceTrackerGraph 注入 LocalCashImportLifecycleRepository，LocalFirstFinanceRepository 依赖本地快照。已有路由不足以证明行为一致。
 
+## 在线创建与编辑收支分类
+
+Web、Android 和 iOS 共用原有分类表单。创建、编辑和同级排序携带目录版本 expected_revision。新增分类默认排在同级末尾。排序支持相邻移动、移到指定同级分类之前或末尾，以目录顺序重排同级，不改其他分支。Rust 在工作区写锁内检查版本，按当前父子 ID 校验同级重名、循环和整棵子树的五层上限。PATCH 不传 parent_id 保持原上级，显式 null 移到一级。写入和 GET /api/v1/cash-categories 都返回名称路径 path、描述和目录版本。分类目录与账本目录按相同的父子关系和顺序读取。保存后沿用页面的目录重读，不再要求下载账本快照。过期写入返回 category.revision_conflict，客户端重新读取目录，保留草稿并等待用户再次保存。服务端已确认写入后若目录刷新失败，保留原列表和搜索位置，显示加载错误和刷新入口。刷新失败时禁止写入，编辑中的草稿保留在原弹窗，刷新成功后由用户显式保存。沿用现有错误反馈、刷新按钮和焦点顺序，不增加说明区域。CLI 无变更。
+
 ## Goals / Non-Goals
 
 保留三端现有用户任务和导航。直接请求服务端，不添加离线模式、网络探测或连接状态栏。

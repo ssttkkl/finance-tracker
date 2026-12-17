@@ -166,18 +166,22 @@ impl Snapshot {
         Ok(())
     }
 
-    pub(super) async fn directory_rows(
-        tx: &mut WorkspaceTx,
-        w: &str,
-    ) -> FtResult<(i64, Vec<AccountReference>)> {
-        let revision = rows!(
+    pub(super) async fn category_revision(tx: &mut WorkspaceTx, w: &str) -> FtResult<i64> {
+        Ok(rows!(
             tx,
             w,
             (i64,),
             "SELECT CAST(revision AS BIGINT) FROM cash_category_states WHERE workspace_id=$1"
         )
         .first()
-        .map_or(0, |r| r.0);
+        .map_or(0, |r| r.0))
+    }
+
+    pub(super) async fn directory_rows(
+        tx: &mut WorkspaceTx,
+        w: &str,
+    ) -> FtResult<(i64, Vec<AccountReference>)> {
+        let revision = Self::category_revision(tx, w).await?;
         let mut accounts = Vec::new();
         for (id, name, kind, active, raw) in rows!(
             tx,

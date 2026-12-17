@@ -12,6 +12,30 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class CashMaintenanceApiTest {
+    @Test fun onlineCategoryWritesUseWorkspaceAndDirectoryRevisionWithoutLedgerRefresh() = runTest {
+        val calls = mutableListOf<JsonObject>()
+        val root = client("""{"id":"a","parent_id":null,"name":"吃饭","description":"","path":["吃饭"],"depth":1,"sort_order":0,"revision":4}""") {
+            assertEquals("ws", it.headers["X-FT-Workspace-ID"])
+            calls += body(it)
+        }
+        val operations = object : CashBusinessOperations {
+            override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T {
+                assertTrue(write)
+                val api = root.boundTo(ApiCredentialSnapshot("isolated-token", "https://api.example.test"), "ws")
+                return action(api) { fail("分类写入不应下载账本快照") }
+            }
+        }
+        try {
+            val repo = KtorFinanceRepository(root, operations)
+            assertEquals(4L, repo.createCashCategory("吃饭", null, "", 3).revision)
+            assertEquals("a", repo.updateCashCategory("a", "吃饭", null, "", 3).id)
+            assertEquals(4L, repo.reorderCashCategory("a", "before_target", 3, "b").revision)
+            assertEquals(listOf(3L, 3L, 3L), calls.map { it.getValue("expected_revision").jsonPrimitive.long })
+            assertEquals(JsonNull, calls[1].getValue("parent_id"))
+            assertEquals("b", calls[2].getValue("target_id").jsonPrimitive.content)
+        } finally { root.close() }
+    }
+
     @Test fun relationAdditionNeverSendsRemovedSubtype() = runTest {
         var sent: JsonObject? = null
         val api = client(PLAN) { sent = body(it) }

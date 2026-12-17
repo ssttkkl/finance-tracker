@@ -208,46 +208,18 @@ struct UpdateAccountBody {
 async fn create_category(
     State(state): State<AppState>,
     access: WorkspaceAccess,
-    Json(body): Json<CategoryBody>,
+    body: cash_page::category_write::EditInput,
 ) -> ApiResult<Value> {
-    Ok(Json(
-        catalog::create_category(
-            &state,
-            &access,
-            body.name.as_deref().unwrap_or(""),
-            body.parent_id.as_deref(),
-            body.description.as_deref(),
-            body.sort_order.unwrap_or(0),
-        )
-        .await?,
-    ))
+    Ok(Json(cash_page::category_write::save(&state, &access, None, body).await?))
 }
 
 async fn update_category(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(category_id): Path<String>,
-    Json(body): Json<CategoryBody>,
+    body: cash_page::category_write::EditInput,
 ) -> ApiResult<Value> {
-    Ok(Json(
-        catalog::update_category(
-            &state,
-            &access,
-            &category_id,
-            body.name.as_deref().filter(|name| !name.trim().is_empty()),
-            body.description.as_deref(),
-            body.sort_order,
-        )
-        .await?,
-    ))
-}
-
-#[derive(serde::Deserialize)]
-struct CategoryBody {
-    name: Option<String>,
-    parent_id: Option<String>,
-    description: Option<String>,
-    sort_order: Option<i64>,
+    Ok(Json(cash_page::category_write::save(&state, &access, Some(&category_id), body).await?))
 }
 
 async fn create_cash_record(
@@ -806,8 +778,8 @@ async fn legacy_association_targets(
     Ok(Json(legacy::association_targets(&state, &workspace, id).await?))
 }
 
-async fn legacy_cash_categories(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
-    Ok(Json(legacy::list_categories(&state, &workspace).await?))
+async fn legacy_cash_categories(State(state): State<AppState>, access: WorkspaceAccess) -> ApiResult<Value> {
+    Ok(Json(cash_page::category_write::directory(&state, &access).await?))
 }
 
 async fn legacy_category_impact(
@@ -1009,9 +981,9 @@ async fn legacy_reorder_category(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(category_id): Path<String>,
-    Json(body): Json<Value>,
+    body: cash_page::category_write::OrderInput,
 ) -> ApiResult<Value> {
-    Ok(Json(catalog::reorder_category(&state, &access, &category_id, &body).await?))
+    Ok(Json(cash_page::category_write::reorder(&state, &access, &category_id, body).await?))
 }
 
 async fn legacy_delete_cash_record(

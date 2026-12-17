@@ -268,9 +268,43 @@ test("从分类更多操作可以一次移到指定同级分类前", async ({ pa
     ids.push(created.id);
     revision = created.revision;
   }
+  const child = await page.request.post(`${baseURL}/api/v1/cash-categories`, {
+    headers: scopedHeaders, data: { name: "早餐", expected_revision: revision, parent_id: ids[0] },
+  });
+  expect(child.ok()).toBe(true);
+  const breakfast = await child.json();
+  revision = breakfast.revision;
+  const fullDownloads: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/v1/ledger/pages" || path === "/api/v1/ledger/snapshot") fullDownloads.push(path);
+  });
   await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
   await page.goto(`/w/${workspace}/workspace-management`);
   await click(page, "management.directory.item.categories");
+  await click(page, `cash-category.edit.${ids[0]}`);
+  await typeIntoComposeInput(page, '[id="cash-category.name"]', '吃饭', { replace: true });
+  await page.route("**/api/v1/cash-ledger/catalog", route => route.abort("failed"), { times: 1 });
+  const rename = page.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith(`/cash-categories/${ids[0]}`));
+  await click(page, "cash-category.save");
+  const renamed = await rename;
+  expect(renamed.ok()).toBe(true);
+  expect(renamed.request().postDataJSON().expected_revision).toBe(revision);
+  revision = (await renamed.json()).revision;
+  // Web 可能保留已关闭对话框的语义节点。固定视口点击画布上可见的刷新按钮。
+  await page.waitForTimeout(850);
+  await page.screenshot({ path: info.outputPath("category-refresh.png") });
+  const refreshed = page.waitForResponse(response => response.url().endsWith("/cash-ledger/catalog"));
+  await page.mouse.click(140, 280);
+  const reloaded = (await (await refreshed).json()).categories;
+  expect(reloaded.revision).toBe(revision);
+  expect(reloaded.items[0]).toMatchObject({ id: ids[0], name: "吃饭" });
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: info.outputPath("category-reloaded.png") });
+  if (!(await byId(page, `cash-category.more.${ids[2]}`).isVisible())) {
+    await page.reload();
+    await click(page, "management.directory.item.categories");
+  }
   await click(page, `cash-category.more.${ids[2]}`);
   await click(page, `cash-category.order.${ids[2]}`);
   await click(page, `cash-category.order-position.before:${ids[0]}`);
@@ -280,7 +314,10 @@ test("从分类更多操作可以一次移到指定同级分类前", async ({ pa
   expect(saved.ok(), await saved.text()).toBe(true);
   expect(saved.request().postDataJSON()).toMatchObject({ direction: "before_target", target_id: ids[0], expected_revision: revision });
   const directory = await page.request.get(`${baseURL}/api/v1/cash-categories`, { headers: scopedHeaders });
-  expect((await directory.json()).items.map((item: { name: string }) => item.name)).toEqual(["交通", "餐饮", "购物"]);
+  const { items } = await directory.json();
+  expect(items.map((item: { name: string }) => item.name)).toEqual(["交通", "吃饭", "早餐", "购物"]);
+  expect(items[2]).toMatchObject({ id: breakfast.id, path: ["吃饭", "早餐"] });
+  expect(fullDownloads).toEqual([]);
   await page.screenshot({ path: info.outputPath("category-new-order.png") });
 });
 
