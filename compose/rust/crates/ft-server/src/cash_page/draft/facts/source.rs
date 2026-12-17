@@ -8,14 +8,15 @@ pub(in crate::cash_page) fn source_patch(
     fields: &Object,
     present: Option<bool>,
     payload: Option<&Object>,
+    preview_note: Option<(&str, bool)>,
 ) -> Option<Patch> {
-    let clear = present?;
-    if payload.is_some() || (!clear && fields.is_empty()) || fields.contains_key("components") {
+    let replace = present?;
+    if (!replace && (payload.is_some() || fields.is_empty())) || fields.contains_key("components") {
         return None;
     }
-    let patch: Patch = fields
+    let mut patch: Patch = fields
         .iter()
-        .filter(|(key, _)| !clear || key.as_str() != "source_payload")
+        .filter(|(key, _)| !replace || key.as_str() != "source_payload")
         .map(|(key, raw)| Some((key.clone(), serde_json::from_str(raw.get()).ok()?)))
         .collect::<Option<_>>()?;
     if patch.contains_key("counterparty_account")
@@ -24,40 +25,86 @@ pub(in crate::cash_page) fn source_patch(
         return None;
     }
     Common::default().update(&patch).ok()?;
+    if let (true, Some((kind, protected))) = (replace, preview_note) {
+        derive_note(&mut patch, kind, payload, protected).ok()?;
+    }
     Some(patch)
+}
+
+fn derive_note(
+    patch: &mut Patch,
+    kind: &str,
+    payload: Option<&Object>,
+    protected: bool,
+) -> FtResult<()> {
+    if !patch.contains_key("note") {
+        let value = ft_import::effects::source_note(kind, payload.unwrap_or(&Object::new()));
+        if !protected {
+            Common::default().update(&Patch::from_iter([("note".into(), json!(value))]))?;
+        }
+        patch.insert("note".into(), Value::String(value));
+    }
+    Ok(())
 }
 
 #[derive(Default)]
 pub(super) struct Selection {
     pub resolved: Vec<(i64, i64)>,
     pub incoming: Patch,
-    pub original_digest: Text,
-    pub cleared_metadata: Text,
+    pub replacement: Option<Replacement>,
 }
 
-impl Selection {
-    async fn clear(&mut self, tx: &mut WorkspaceTx, w: &str, tid: i64) -> FtResult<()> {
-        let (payload,metadata)=rows!(tx,w,(Text,Text),
-            "SELECT CAST(source_payload AS TEXT),CAST(relation_metadata AS TEXT) FROM cash_transactions WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL",tid).pop().ok_or_else(changed)?;
-        self.original_digest = Some(canonical_digest(&json!([payload, metadata])));
-        let saved =
-            decoded::<Option<Object>>(metadata.as_deref().unwrap_or("null"))?.unwrap_or_default();
-        let mut identity = Patch::new();
-        for key in [
-            "_source_account_identifier",
-            "file_account_key",
-            "card_number",
-            "source_display_name",
-        ] {
-            if let Some(raw) = saved.get(key) {
-                let value = decoded::<String>(raw.get())?;
-                identity.insert(key.into(), Value::String(value));
-            }
+pub(super) struct Replacement {
+    kind: String,
+    payload: Option<Object>,
+    previous: Text,
+    metadata: Text,
+    pub digest: String,
+}
+
+fn encode(value: &Object) -> FtResult<String> {
+    serde_json::to_string(value).map_err(|_| incomplete())
+}
+
+impl Replacement {
+    async fn load(
+        tx: &mut WorkspaceTx,
+        w: &str,
+        tid: i64,
+        payload: Option<Object>,
+    ) -> FtResult<Self> {
+        let (kind,previous,metadata)=rows!(tx,w,(Text,Text,Text),
+            "SELECT source_type,CAST(source_payload AS TEXT),CAST(relation_metadata AS TEXT) FROM cash_transactions WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL",tid).pop().ok_or_else(changed)?;
+        let digest = canonical_digest(&json!([kind, previous, metadata]));
+        Ok(Self {
+            kind: kind.unwrap_or_default(),
+            payload,
+            previous,
+            metadata,
+            digest,
+        })
+    }
+
+    pub fn update(&self, amount: Option<&str>) -> FtResult<Option<(Text, String)>> {
+        let saved = decoded::<Option<Object>>(self.metadata.as_deref().unwrap_or("null"))?
+            .unwrap_or_default();
+        let previous = decoded::<Option<Object>>(self.previous.as_deref().unwrap_or("null"))?;
+        let amount = amount.map(ft_core::cash::Amount::from_fact).transpose()?;
+        let metadata = ft_import::effects::explain(
+            &self.kind,
+            self.payload.as_ref().unwrap_or(&Object::new()),
+            amount.as_ref(),
+            &saved,
+        );
+        // 原始单元格保留数字字面量，不能经由浮点数比较或重写。
+        let payload = self.payload.as_ref().map(encode).transpose()?;
+        let encoded = Value::Object(metadata).to_string();
+        if previous.as_ref().map(encode).transpose()? == payload
+            && encode(&saved)? == encode(&decoded(&encoded)?)?
+        {
+            return Ok(None);
         }
-        if payload.as_deref().is_some_and(|v| v.trim() != "null") || saved.len() != identity.len() {
-            self.cleared_metadata = Some(json!(identity).to_string());
-        }
-        Ok(())
+        Ok(Some((payload, encoded)))
     }
 }
 
@@ -67,10 +114,11 @@ pub(super) async fn selected(
     tid: i64,
     issues: &[Issue],
     change: &Change,
+    note_protected: bool,
 ) -> FtResult<Selection> {
     let invalid = || FtError::new(422, "issue_resolution_invalid");
     let mut selection = Selection::default();
-    let mut clear = false;
+    let mut replacement: Option<Option<Object>> = None;
     let incoming = &mut selection.incoming;
     let mut categories = BTreeSet::new();
     let mut conflicts = BTreeSet::new();
@@ -87,13 +135,19 @@ pub(super) async fn selected(
         if choice.resolution == "keep_existing" {
             continue;
         }
-        let mut fields = decoded::<Option<Object>>(issue.4.as_deref().unwrap_or("null"))
-            .map_err(|_| invalid())?
-            .ok_or_else(invalid)?;
-        let (payload, present) =
-            pending_source(&mut fields, issue.5.clone()).map_err(|_| invalid())?;
-        let patch = source_patch(&fields, present, payload.as_ref()).ok_or_else(invalid)?;
-        clear |= present == Some(true);
+        let (fields, payload, present) = pending_source(issue.4.as_deref(), issue.5.as_deref());
+        let patch = source_patch(&fields, present, payload.as_ref(), None).ok_or_else(invalid)?;
+        if present == Some(true) {
+            if let Some(prior) = &replacement {
+                if prior.as_ref().map(encode).transpose()?
+                    != payload.as_ref().map(encode).transpose()?
+                {
+                    return Err(FtError::new(422, "source_resolution_conflict"));
+                }
+            } else {
+                replacement = Some(payload);
+            }
+        }
         if let Some(category) = patch.get("category_id").and_then(Value::as_str) {
             if categories.insert(category.to_owned())
                 && rows!(
@@ -124,12 +178,18 @@ pub(super) async fn selected(
     for field in conflicts {
         incoming.remove(&field);
     }
-    if clear {
+    if let Some(payload) = replacement {
+        let replacement = Replacement::load(tx, w, tid, payload).await?;
         // 合并完所选更新后再派生备注，避免覆盖另一项明确提供的值。
         if !change.patch.contains_key("note") {
-            incoming.entry("note").or_insert_with(|| json!(""));
+            derive_note(
+                incoming,
+                &replacement.kind,
+                replacement.payload.as_ref(),
+                note_protected,
+            )?;
         }
-        selection.clear(tx, w, tid).await?;
+        selection.replacement = Some(replacement);
     }
     Ok(selection)
 }

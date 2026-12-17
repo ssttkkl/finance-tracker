@@ -4,6 +4,7 @@ pub mod csv_source;
 pub mod funding;
 pub mod identity;
 mod original;
+pub mod effects;
 pub use original::OriginalRow;
 pub mod pdf_source;
 pub mod record_type;

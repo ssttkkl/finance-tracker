@@ -99,7 +99,16 @@ pub(super) async fn read(
         ),
     )
     .await?;
-    let issues = issues::read(&mut tx, w, id, &data, editable, count == 1).await?;
+    let issues = issues::read(
+        &mut tx,
+        w,
+        id,
+        &data,
+        editable,
+        count == 1,
+        entry.manual_fields.iter().any(|key| key == "note"),
+    )
+    .await?;
     tx.commit().await?;
     let current = members.remove(&id).ok_or_else(incomplete)?;
     let draft = row.fact.draft;
@@ -213,53 +222,11 @@ pub(super) fn original_note(
 }
 
 fn source_note(source: Option<&str>, raw: &str) -> FtResult<String> {
-    let cells: Option<Fields> = serde_json::from_str(raw).map_err(|_| incomplete())?;
-    let Some(cells) = cells else {
-        return Ok(String::new());
-    };
-    let bank = matches!(source, Some("icbc_debit" | "icbc_credit"));
-    let wechat = source == Some("wechat");
-    let keys: &[&str] = if wechat {
-        &["商品"]
-    } else {
-        &[
-            "备注",
-            "備註",
-            "注释",
-            "描述",
-            "商品说明",
-            "商品",
-            "交易描述",
-            "附言",
-            "交易地点/附言",
-            "摘要",
-            "remark",
-            "remarks",
-            "comment",
-            "comments",
-            "description",
-            "note",
-        ]
-    };
-    for key in keys {
-        let mut matches = cells.iter().filter(|(k, _)| {
-            if bank {
-                k.chars().filter(|c| !c.is_whitespace()).eq(key.chars())
-            } else {
-                k.as_str() == *key
-            }
-        });
-        let Some((_, v)) = matches.next() else {
-            continue;
-        };
-        if matches.next().is_some() {
-            continue;
-        }
-        if let Ok(value) = serde_json::from_str::<String>(v.get()) {
-            if wechat || !value.trim().is_empty() {
-                return Ok(value);
-            }
-        }
-    }
-    Ok(String::new())
+    let fields = serde_json::from_str::<Option<Fields>>(raw)
+        .map_err(|_| incomplete())?
+        .unwrap_or_default();
+    Ok(ft_import::effects::source_note(
+        source.unwrap_or_default(),
+        &fields,
+    ))
 }

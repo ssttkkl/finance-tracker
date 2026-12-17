@@ -101,7 +101,7 @@ pub(super) struct Prepared {
     pub signature: String,
     pub diffs: Vec<Value>,
     pub write_common: bool,
-    pub cleared_metadata: Text,
+    pub source_update: Option<(Text, String)>,
     pub pair: Option<pair::Pair>,
     common_changed: bool,
     pub members: Option<Value>,
@@ -303,9 +303,8 @@ pub(super) async fn prepare(
     let source::Selection {
         mut resolved,
         incoming,
-        original_digest,
-        cleared_metadata,
-    } = source::selected(tx, w, tid, &issues, change).await?;
+        replacement,
+    } = source::selected(tx, w, tid, &issues, change, flags.contains("note")).await?;
     let old_transaction = transaction.clone();
     let old_entry = entry.clone();
     let original_flags = flags.clone();
@@ -572,8 +571,14 @@ pub(super) async fn prepare(
         display["record_type"] = json!(primary.kind);
         display["record_subtype"] = json!(primary.subtype);
     }
+    let original_digest = replacement.as_ref().map(|r| &r.digest);
+    let source_update = replacement
+        .as_ref()
+        .map(|r| r.update(amount.as_deref()))
+        .transpose()?
+        .flatten();
     let write_common =
-        draft_funds.is_none() && (transaction != old_transaction || cleared_metadata.is_some());
+        draft_funds.is_none() && (transaction != old_transaction || source_update.is_some());
     let entry_changed = entry != old_entry || flags != original_flags;
     let source_only = change.issues_only() || posted_issue;
     let source_changed = write_common || entry_changed;
@@ -680,7 +685,7 @@ pub(super) async fn prepare(
     Ok(Prepared {
         diffs,
         write_common,
-        cleared_metadata,
+        source_update,
         members,
         pair,
         common_changed: !effective.is_empty(),

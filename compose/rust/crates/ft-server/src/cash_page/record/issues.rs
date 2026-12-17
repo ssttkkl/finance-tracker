@@ -9,17 +9,15 @@ pub(super) async fn read(
     data: &Snapshot,
     editable: bool,
     single: bool,
+    note_protected: bool,
 ) -> FtResult<Vec<CashRecordIssue>> {
     let mut issues = Vec::new();
     let records = rows!(tx,w,(i64,i64,String,Text,Text,Text),
         "SELECT CAST(id AS BIGINT),CAST(revision AS BIGINT),code,field_path,CAST(pending_fields AS TEXT),CAST(pending_source_payload AS TEXT)
          FROM cash_transaction_issues WHERE workspace_id=$1 AND transaction_id=$2 ORDER BY id",id);
     for (issue, revision, code, field_path, pending, payload) in records {
-        let mut pending_fields: Fields = match pending.as_deref().map(str::trim) {
-            None | Some("null" | "[]") => Fields::new(),
-            Some(raw) => serde_json::from_str(raw).map_err(|_| incomplete())?,
-        };
-        let (pending_source_payload, present) = pending_source(&mut pending_fields, payload)?;
+        let (pending_fields, pending_source_payload, present) =
+            pending_source(pending.as_deref(), payload.as_deref());
         let (message, action) = reason(&code, field_path.as_deref());
         let allowed_resolutions = if editable && code == "source_update_pending" {
             let mut actions = vec![];
@@ -28,6 +26,10 @@ pub(super) async fn read(
                     &pending_fields,
                     present,
                     pending_source_payload.as_ref(),
+                    Some((
+                        &data.records.get(&id).ok_or_else(incomplete)?.fact.source,
+                        note_protected,
+                    )),
                 )
                 .is_some_and(|patch| {
                     patch
@@ -139,11 +141,16 @@ fn reason(code: &str, field: Option<&str>) -> (String, &'static str) {
 }
 
 pub(in crate::cash_page) fn pending_source(
-    fields: &mut Fields,
-    payload: Text,
-) -> FtResult<(Option<Fields>, Option<bool>)> {
-    let original: Option<Fields> =
-        serde_json::from_str(payload.as_deref().unwrap_or("null")).map_err(|_| incomplete())?;
+    pending: Option<&str>,
+    payload: Option<&str>,
+) -> (Fields, Option<Fields>, Option<bool>) {
+    // 无效内容仍可由用户保留现有值，但不能当成缺省或明确清空。
+    let parse =
+        |value: Option<&str>| serde_json::from_str::<Option<Fields>>(value.unwrap_or("null"));
+    let (Ok(fields), Ok(original)) = (parse(pending), parse(payload)) else {
+        return (Fields::new(), None, None);
+    };
+    let mut fields = fields.unwrap_or_default();
     let mut valid = true;
     let explicit = fields
         .remove("_source_payload_present")
@@ -163,18 +170,18 @@ pub(in crate::cash_page) fn pending_source(
     fields.retain(|key, _| allowed.contains(key));
     let present = explicit.unwrap_or(original.is_some());
     if !valid || fields.len() != count || !present && (original.is_some() || fields.is_empty()) {
-        return Ok((original, None));
+        return (fields, original, None);
     }
-    if explicit.is_some() && fields.contains_key("source_payload") {
-        return Ok((original, None));
+    if (explicit.is_some() || original.is_some()) && fields.contains_key("source_payload") {
+        return (fields, original, None);
     }
     if !present {
         if let Some(raw) = fields.get("source_payload") {
-            return Ok((
-                serde_json::from_str(raw.get()).map_err(|_| incomplete())?,
-                Some(true),
-            ));
+            return match parse(Some(raw.get())) {
+                Ok(value) => (fields, value, Some(true)),
+                Err(_) => (Fields::new(), None, None),
+            };
         }
     }
-    Ok((original, Some(present)))
+    (fields, original, Some(present))
 }

@@ -1,7 +1,7 @@
 //! 收支查询基于已派生的流水，先汇总全部匹配项再分页。
 mod amount;
 use crate::{FtError, FtResult, LedgerTime};
-pub use amount::Amount;
+pub use amount::{Amount, ZEROS as DECIMAL_ZEROS};
 use jiff::tz::TimeZone as Tz;
 use serde::Serialize;
 use std::collections::BTreeMap;

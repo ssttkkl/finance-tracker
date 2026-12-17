@@ -1,0 +1,128 @@
+use super::*;
+use regex_lite::Regex;
+use std::sync::LazyLock;
+
+fn bank_label(label: &str) -> Option<String> {
+    static BANK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^([一-鿿]+银行)([一-鿿]*卡)?(?:[（(](?:尾号)?([0-9]{4})[）)]|尾号([0-9]{4})|([0-9]{4}))?$").unwrap()
+    });
+    let compact = label.chars().filter(|c| !space(*c)).collect::<String>();
+    let caps = BANK.captures(&compact)?;
+    let name = &caps[1];
+    let mut result = if name == "中国银行" {
+        name
+    } else {
+        name.strip_prefix("中国").unwrap_or(name)
+    }
+    .to_owned();
+    if let Some(kind) = caps.get(2) {
+        result.push_str(kind.as_str());
+    }
+    if let Some(tail) = (3..=5).find_map(|n| caps.get(n)) {
+        result.push_str(&format!("({})", tail.as_str()));
+    }
+    Some(result)
+}
+
+const AMOUNT: &str =
+    r"(?:[¥￥]\s*[+-]?[0-9][0-9,]*(?:\.[0-9]+)?|[+-]?[0-9][0-9,]*(?:\.[0-9]+)?\s*元)";
+fn part(value: &str) -> String {
+    static GROUP: LazyLock<Regex> =
+        LazyLock::new(|| super::pattern(&format!(r"[（(\[【]\s*({AMOUNT})\s*[）)\]】]")));
+    static COUNT: LazyLock<Regex> =
+        LazyLock::new(|| super::pattern(r"分期\s*[（(]\s*\d+\s*期\s*[）)]"));
+    static REST: LazyLock<Regex> = LazyLock::new(|| super::pattern(r"\s*[（(]?\d+\s*期[）)]?"));
+    static SUFFIX: LazyLock<Regex> = LazyLock::new(|| super::pattern(&format!("{AMOUNT}$")));
+    let value = value.trim_matches(space);
+    let token = GROUP.replace_all(value.strip_prefix("云闪付-").unwrap_or(value), "$1");
+    let token = COUNT.replace_all(&token, "").replace("分期", "");
+    let token = REST.replace_all(&token, "");
+    let token = token.trim_matches(space);
+    let (label, suffix) =
+        token.split_at(SUFFIX.find(token).map(|m| m.start()).unwrap_or(token.len()));
+    bank_label(label)
+        .map(|bank| bank + suffix)
+        .unwrap_or_else(|| token.to_owned())
+}
+
+fn wealth<'a>(desc: &str, method: &'a str) -> &'a str {
+    if desc.contains("转出到银行卡") && desc.contains("余额宝")
+        || desc.contains("余额宝-转出到余额")
+    {
+        "余额宝"
+    } else if desc.contains("转出到银行卡") && desc.contains("余利宝") {
+        "余利宝"
+    } else if desc.contains("支付宝转入到余利宝") || desc.contains("余额宝-单次转入")
+    {
+        method
+    } else if desc.contains("收益发放") && desc.contains("余额宝")
+        || desc.contains("卖出至余额宝")
+        || method.starts_with("余额宝")
+    {
+        "余额宝"
+    } else if method.starts_with("余利宝") {
+        "余利宝"
+    } else {
+        method
+    }
+}
+
+pub(super) fn explain(m: &mut Metadata, c: &Cells, wechat: bool, has_amount: bool) {
+    let direction = text(c, "收/支");
+    if wechat {
+        let status = text(c, "当前状态");
+        let kind = text(c, "交易类型");
+        let method = if !matches!(direction, "支出" | "收入") && kind == "零钱提现" {
+            "零钱"
+        } else {
+            text(c, "支付方式")
+        };
+        let method = method.strip_prefix("云闪付-").unwrap_or(method);
+        put(m, "txn_type", kind);
+        put(m, "txn_id", text(c, "交易单号"));
+        put(m, "merchant_order_id", text(c, "商户单号"));
+        put(m, "platform_status", status);
+        put(m, "status", status);
+        put(m, "_wechat_direction", direction);
+        put(
+            m,
+            "payment_method",
+            bank_label(method).as_deref().unwrap_or(method),
+        );
+        if status.contains("退款") {
+            put(m, "_refund_signal", "wechat_status");
+        }
+        return;
+    }
+    let status = text(c, "交易状态");
+    let kind = text(c, "交易分类");
+    let party = text(c, "交易对方");
+    let hint = text(c, "商品说明");
+    let (_, description) = merchant::merchant(party, if hint.is_empty() { party } else { hint });
+    let method = text(c, "收/付款方式");
+    let method = if has_amount {
+        wealth(&description, method)
+    } else {
+        method
+    };
+    let refund = if status == "退款成功" {
+        "alipay_status"
+    } else if kind == "退款" && direction == "不计收支" {
+        "alipay_category_nocount"
+    } else if description.contains("退款") {
+        "alipay_desc"
+    } else {
+        ""
+    };
+    put(m, "txn_type", kind);
+    put(m, "txn_id", text(c, "交易订单号"));
+    put(m, "merchant_order_id", text(c, "商家订单号"));
+    put(m, "platform_status", status);
+    put(m, "_alipay_direction", direction);
+    put(
+        m,
+        "payment_method",
+        &method.split('&').map(part).collect::<Vec<_>>().join("&"),
+    );
+    put(m, "_refund_signal", refund);
+}

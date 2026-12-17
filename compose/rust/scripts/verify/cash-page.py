@@ -2095,8 +2095,19 @@ with tempfile.TemporaryDirectory() as temp:
                         issue_resolutions=[dict(issue_id=issue["issue_id"],expected_issue_revision=issue["revision"],resolution="apply_source")])
         request=add()
         issue_id=request["issue_resolutions"][0]["issue_id"]
-        for fields,payload in [('{}','null'),('{"_source_payload_present":false}','{"备注":"不应清空"}'),
-                               ('{"_source_payload_present":true}','{"备注":"另一份原文"}')]:
+        lengthy=json.dumps({"商品说明":"长"*4097},ensure_ascii=False)
+        sql(f"""UPDATE cash_transaction_issues SET pending_fields=NULL,pending_source_payload='{lengthy}' WHERE id={issue_id}""")
+        shown, = [i for i in record(tid)["issues"] if i["issue_id"]==issue_id]
+        if label=="posted":
+            assert shown["allowed_resolutions"]==["apply_source","keep_existing"]
+            assert mutation("plans",request)["items"][0]["display"]["note"]==record(tid)["entry"]["fields"]["note"]
+        else:
+            assert shown["allowed_resolutions"]==["keep_existing"]
+            mutation("plans",request,status=422)
+        for fields,payload in [('[]','{"商品说明":"无效备注"}'),('["x"]','{"备注":"无效"}'),('{}','[]'),
+                               ('{"source_payload":[]}','null'),('{"source_payload":null}','{"备注":"冲突"}'),
+                               ('{}','null'),('{"_source_payload_present":false}','{"备注":"不应清空"}'),
+                               ('{"_source_payload_present":true,"amount":"12"}','{"备注":"另一份原文"}')]:
             sql(f"""UPDATE cash_transaction_issues SET pending_fields='{fields}',pending_source_payload='{payload}' WHERE id={issue_id}""")
             shown, = [i for i in record(tid)["issues"] if i["issue_id"]==issue_id]
             assert shown["allowed_resolutions"]==["keep_existing"]
@@ -2157,6 +2168,50 @@ with tempfile.TemporaryDirectory() as temp:
         again=save(mutation("plans",add()),key+"-again")
         assert again["summary"]==dict(duplicate=1,resolved_issues=1) and record(tid)["row_revision"]==after["row_revision"]
         print(label,"明确清空账单原文、解释、人工保护和回滚通过")
+        replacement='{"商品说明":"  新商品  ","交易订单号":"订单甲","交易状态":"退款成功","收/付款方式":"中国银行(尾号1234)","card_number":"伪造","_source_account_identifier":"另一人","汇率":0.12345678901234567891,"订单":98765432109876543210987654321}'
+        def replace_raw(name,raw):
+            sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_source_payload,origin,created_at,updated_at)
+                    VALUES('{workspace}',{tid},'{name}','source_update_pending','{raw}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+            current = record(tid)
+            selected = current["issues"][-1]
+            assert selected["pending_source_payload_present"] is True
+            assert selected["allowed_resolutions"]==["apply_source","keep_existing"]
+            return dict(issue_id=selected["issue_id"],resolution="apply_source",expected_issue_revision=selected["revision"])
+        choice=replace_raw("replace-raw",replacement)
+        different=replace_raw("other-raw",'{"商品说明":"其他"}')
+        new=dict(request,expected_revision=after["row_revision"],issue_resolutions=[choice])
+        for selected in ([choice,different],[different,choice]):
+            mutation("plans",dict(new,issue_resolutions=selected,patch=dict(note="不能掩盖冲突")),status=422)
+        sql("DELETE FROM cash_transaction_issues WHERE issue_key='other-raw'")
+        apply=mutation("plans",new)
+        assert apply["items"][0]["display"]["note"]==(expected if label=="posted" else "  新商品  ")
+        assert bool(apply["additional_effects"])==(label=="posted")
+        sql(f"UPDATE cash_transactions SET source_type='wechat' WHERE id={tid}")
+        try:
+            save(apply,key+"-wrong-source",409)
+        finally:
+            sql(f"UPDATE cash_transactions SET source_type='alipay' WHERE id={tid}")
+        result=save(apply,key+"-replace")
+        assert result==save(apply,key+"-replace") and "订单甲" not in str(result)
+        updated=record(tid)
+        assert updated["entry"]["original_note"]=="  新商品  "
+        assert updated["entry"]["fields"]["note"]==apply["items"][0]["display"]["note"]
+        assert updated["entry"]["manual_fields"]==after["entry"]["manual_fields"]
+        assert updated["row_revision"]==after["row_revision"]+1
+        assert updated["fields"]["components"]==after["fields"]["components"]
+        assert updated["fields"]["record_type"]==after["fields"]["record_type"]
+        assert sql(f"SELECT record_id FROM cash_transactions WHERE id={tid}")==identifier
+        stored=json.loads(sql(f"SELECT source_payload FROM cash_transactions WHERE id={tid}"),parse_float=Decimal)
+        assert stored==json.loads(replacement,parse_float=Decimal)
+        evidence=json.loads(sql(f"SELECT relation_metadata FROM cash_transactions WHERE id={tid}"))
+        assert evidence["card_number"]=="1234" and evidence["_source_account_identifier"]=="source-user"
+        assert evidence["_refund_signal"]=="alipay_status" and evidence["txn_id"]=="订单甲"
+        assert evidence["payment_method"]=="中国银行(1234)"
+        same=replace_raw("same-raw",replacement)
+        replay=save(mutation("plans",dict(new,expected_revision=updated["row_revision"],issue_resolutions=[same])),key+"-same")
+        assert replay["summary"]==dict(duplicate=1,resolved_issues=1)
+        assert record(tid)["row_revision"]==updated["row_revision"]
+        print(label,"原文替换、身份保留、精确数字和来源解释通过")
     def verify_finalization():
         target = after["transaction_id"]
         saved_draft = record(target)

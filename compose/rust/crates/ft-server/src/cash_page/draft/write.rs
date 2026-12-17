@@ -45,10 +45,10 @@ pub(super) async fn apply(
         row_revision=row_revision+1 WHERE workspace_id=$6 AND id=$7 AND row_revision=$8 AND deleted_at IS NULL",
         &t.note,&t.party,&t.account,&t.attrs,&t.category,w,tid,command.expected_revision);
     }
-    if let Some(metadata) = &p.cleared_metadata {
-        one!("UPDATE cash_transactions SET source_payload=NULL,relation_metadata=?1 WHERE workspace_id=?2 AND id=?3 AND row_revision=?4 AND deleted_at IS NULL",
-            "UPDATE cash_transactions SET source_payload=NULL,relation_metadata=$1::json WHERE workspace_id=$2 AND id=$3 AND row_revision=$4 AND deleted_at IS NULL",
-            metadata,w,tid,command.expected_revision.checked_add(1).ok_or_else(changed)?);
+    if let Some((payload, metadata)) = &p.source_update {
+        one!("UPDATE cash_transactions SET source_payload=?5,relation_metadata=?1 WHERE workspace_id=?2 AND id=?3 AND row_revision=?4 AND deleted_at IS NULL",
+            "UPDATE cash_transactions SET source_payload=$5::json,relation_metadata=$1::json WHERE workspace_id=$2 AND id=$3 AND row_revision=$4 AND deleted_at IS NULL",
+            metadata,w,tid,command.expected_revision.checked_add(1).ok_or_else(changed)?,payload);
     }
     let mut movements = vec![];
     if let Some(next) = &p.financial {
