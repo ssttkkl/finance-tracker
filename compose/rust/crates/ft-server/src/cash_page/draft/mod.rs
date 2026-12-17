@@ -175,10 +175,7 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
         context,
         revision,
         expires,
-        members: updated
-            .pair
-            .as_ref()
-            .map(|pair| pair.details(&command.transaction_id, updated.common_changed)),
+        members: updated.members,
         command,
         signature: updated.signature,
         view: view.clone(),

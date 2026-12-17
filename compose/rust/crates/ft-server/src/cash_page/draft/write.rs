@@ -90,10 +90,10 @@ pub(super) async fn apply(
          "UPDATE cash_entries SET note=$1,counterparty=$2,counterparty_account=$3,counterparty_account_attrs=$4::json,category_id=$5,
          manual_fields=$6::json,revision=revision+1 WHERE workspace_id=$7 AND id=$8 AND revision=$9",
          &e.note,&e.party,&e.account,&e.attrs,&e.category,&p.flags,w,&p.entry_id,p.entry_rev);
-        if p.pair.is_none() {
+        if let Some((standalone, standalone_flags)) = &p.standalone {
             one!("UPDATE cash_entry_members SET standalone_values=?1,standalone_manual_fields=?2 WHERE workspace_id=?3 AND entry_id=?4 AND transaction_id=?5",
         "UPDATE cash_entry_members SET standalone_values=$1::json,standalone_manual_fields=$2::json WHERE workspace_id=$3 AND entry_id=$4 AND transaction_id=$5",
-        &p.standalone,&p.standalone_flags,w,&p.entry_id,tid);
+        standalone,standalone_flags,w,&p.entry_id,tid);
         }
     }
     let (seq,) = if p.duplicate {
@@ -134,7 +134,11 @@ pub(super) async fn apply(
         "projection_version":seq,"ledger_seq":seq.to_string()});
     if let Some(plan_id) = plan_id {
         result["plan_id"] = json!(plan_id);
-        result["needs_attention_count"] = json!(pending);
+        let attention = outcomes
+            .iter()
+            .filter(|(id, _)| p.attention.contains(id))
+            .count();
+        result["needs_attention_count"] = json!(attention);
         result["pending_item_count"] = json!(pending);
         result["retained_transaction_id"] = json!(command.transaction_id);
     }

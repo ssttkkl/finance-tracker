@@ -90,7 +90,7 @@ pub(super) async fn read(
         entry_id,
         &members,
         transfer,
-        permissions(editable, origin == "manual" || transfer, false),
+        permissions(editable, origin == "manual" && count == 1 || transfer, false),
     )
     .await?;
     let issues = issues::read(&mut tx, w, id, &data).await?;

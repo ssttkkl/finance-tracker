@@ -694,6 +694,117 @@ with tempfile.TemporaryDirectory() as temp:
     assert "category_id" in json.loads(sql(f"SELECT standalone_manual_fields FROM cash_entry_members WHERE entry_id='{key}'"))
     assert json.loads(sql(f"SELECT standalone_values FROM cash_entry_members WHERE entry_id='{key}'"))["category_id"] is None
 
+    def mutation(path, data=None, key=None, status=200):
+        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+        headers = {"Authorization": "Bearer "+token, "Content-Type":"application/json","x-ft-workspace-id":workspace}
+        if key:
+            headers["Idempotency-Key"] = key
+        conn.request("GET" if data is None else "POST", "/api/v1/cash-mutations/"+path,
+                     None if data is None else json.dumps(data), headers)
+        response = conn.getresponse()
+        body = response.read()
+        conn.close()
+        assert response.status == status, (path, response.status, body[:190])
+        return json.loads(body)
+
+    def check_merged_edit():
+        secondary = accepted["secondary_record"]["id"]
+        source = record(secondary)
+        common = source["entry"]
+        assert source["fields"]["source_payload"]["商品"] == "退款"
+        assert common["original_note"] == "咖啡"
+        def command(member,**patch):
+            return dict(intent="edit_entry",transaction_id=member["transaction_id"],expected_revision=member["row_revision"],
+                entry_id=member["entry"]["entry_id"],expected_entry_revision=member["entry"]["revision"],patch=patch)
+        def save_merged(plan,status=200):
+            return mutation("plans/"+plan["plan_id"]+"/commit",dict(expected_plan_revision=plan["plan_revision"]),"merged-note",status)
+        def saved_members():
+            return (sources(refund["projection_id"])["members"],
+                    [sql(f"SELECT CAST({field} AS TEXT) FROM cash_entry_members WHERE transaction_id={tid}")
+                     for field in ("standalone_values","standalone_manual_fields") for tid in (root,secondary)])
+        saved = saved_members()
+        cmd = dict(command(source,note=common["original_note"],counterparty="咖啡馆"),restore_note_token=common["original_note_token"])
+        plan = mutation("plans",cmd)
+        item, = plan["items"]
+        assert item["display"]["note"] == "咖啡" and item["display"]["counterparty"] == "咖啡馆"
+        assert item["display"]["amount"] == "0" and item["display"]["record_type"] == original["fields"]["record_type"]
+        assert item["detail_available"] and item["statistics_eligible"]
+        assert {m["transaction_id"] for m in item["member_refs"]} == {root,secondary}
+        parts = mutation("plans/"+plan["plan_id"]+"/items/"+secondary)["members"]
+        assert len(parts) == 2
+        for part in parts:
+            assert not part["editable_fields"] and "source_payload" not in part["fields"]
+            parent = record(part["transaction_id"])
+            assert part["fields"]["amount"] == parent["fields"]["amount"]
+            assert part["fields"]["components"] == parent["fields"]["components"]
+            assert part["row_revision"] == parent["row_revision"]
+        mutation("plans",command(source,amount="35"),status=422)
+        mutation("plans",command(source,source_payload={}),status=422)
+        mutation("plans",dict(cmd,restore_note_token="wrong"),status=409)
+        mutation("plans",dict(cmd,member_patches=[dict(transaction_id=root,patch=dict(amount="40"))]),status=400)
+        for table,col,target in [("cash_transactions","row_revision",root),("transaction_relations","row_revision",relation)]:
+            sql(f"UPDATE {table} SET {col}={col}+1 WHERE id={target}")
+            try:
+                save_merged(plan,409)
+            finally:
+                sql(f"UPDATE {table} SET {col}={col}-1 WHERE id={target}")
+        sql(f"UPDATE cash_entries SET root_transaction_id={secondary} WHERE id='{common['entry_id']}'")
+        try:
+            save_merged(plan,409)
+        finally:
+            sql(f"UPDATE cash_entries SET root_transaction_id={root} WHERE id='{common['entry_id']}'")
+        sql(f"UPDATE cash_entry_members SET entry_id='{common['entry_id']}' WHERE transaction_id={transaction}")
+        try:
+            save_merged(plan,409)
+        finally:
+            sql(f"UPDATE cash_entry_members SET entry_id='{key}' WHERE transaction_id={transaction}")
+        assert saved_members() == saved
+        before = int(sql("SELECT ledger_seq FROM workspaces"))
+        receipt = save_merged(plan)
+        assert receipt == save_merged(plan) == mutation("receipts/by-key/merged-note")
+        assert receipt["retained_transaction_id"] == secondary and receipt["summary"] == {"updated_posted":1}
+        assert int(sql("SELECT ledger_seq FROM workspaces")) == before+1
+        after = record(root)
+        assert record(secondary)["entry"] == after["entry"]
+        assert after["entry"]["entry_id"] == common["entry_id"] and after["entry"]["revision"] == common["revision"]+1
+        assert after["entry"]["fields"]["note"] == "咖啡" and after["entry"]["fields"]["counterparty"] == "咖啡馆"
+        assert sources(refund["projection_id"])["projection"]["note"] == "咖啡"
+        assert saved_members() == saved
+        mutation("plans",cmd,status=409)
+        clear = mutation("plans",command(after,note=""))
+        def save_clear(status):
+            return mutation("plans/"+clear["plan_id"]+"/commit",dict(expected_plan_revision=1),"merged-clear",status)
+        sql(f"UPDATE cash_transactions SET row_revision=row_revision+1 WHERE id={secondary}")
+        try:
+            save_clear(409)
+        finally:
+            sql(f"UPDATE cash_transactions SET row_revision=row_revision-1 WHERE id={secondary}")
+        save_clear(200)
+        final = record(secondary)["entry"]
+        assert final["fields"]["note"] == "" and "note" in final["manual_fields"] and saved_members() == saved
+        def refund_amount(value):
+            sql(f"""UPDATE cash_transactions SET amount='{value}' WHERE id={secondary};
+                    UPDATE cash_transaction_components SET amount='{value}' WHERE cash_transaction_id={secondary};
+                    UPDATE transaction_relations SET applied_amount='{value}' WHERE id={relation}""")
+        refund_amount("8.25")
+        try:
+            partial = mutation("plans",command(record(secondary),note="部分退款"))
+            assert partial["items"][0]["display"]["amount"] == "-19.75"
+        finally:
+            refund_amount("28")
+        sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,origin,created_at,updated_at)
+            VALUES('{workspace}',{secondary},'refund-update','source_update_pending','{{"note":"更新"}}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        try:
+            for parent,expected in [(root,0),(secondary,1)]:
+                pending_plan = mutation("plans",command(record(parent),note="保留退款事项"+parent))
+                assert pending_plan["item_counts"] == dict(confirmed=0,pending=1)
+                result = mutation("plans/"+pending_plan["plan_id"]+"/commit",dict(expected_plan_revision=1),"merged-pending-"+parent)
+                assert result["pending_item_count"] == 1 and result["needs_attention_count"] == expected, result
+        finally:
+            sql("DELETE FROM cash_transaction_issues WHERE issue_key='refund-update'")
+        print("合并收支从退款端恢复消费备注、成员保护和旧计划拒绝通过")
+    check_merged_edit()
+
     for kind, value in [("transfer_out", -400), ("transfer_in", 400)]:
         write("cash-records",dict(account_id=int(account),currency="CNY",amount=str(value),
                                   occurred_at="2023-07-01T00:00:00Z",record_type=kind))
@@ -1354,18 +1465,6 @@ with tempfile.TemporaryDirectory() as temp:
     assert not readonly["entry"]["editable_fields"] and not readonly["editable_fields"]
     sql("UPDATE workspace_memberships SET role='admin'")
     # 按 Compose 请求保存组合支付草稿。回执不能代替读取实际流水。
-    def mutation(path, data=None, key=None, status=200):
-        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
-        headers = {"Authorization": "Bearer "+token, "Content-Type":"application/json","x-ft-workspace-id":workspace}
-        if key:
-            headers["Idempotency-Key"] = key
-        conn.request("GET" if data is None else "POST", "/api/v1/cash-mutations/"+path,
-                     None if data is None else json.dumps(data), headers)
-        response = conn.getresponse()
-        body = response.read()
-        conn.close()
-        assert response.status == status, (path, response.status, body[:190])
-        return json.loads(body)
     split_target = draft["transaction_id"]
     sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,origin,created_at,updated_at)
             VALUES('{workspace}',{split_target},'split-missing','allocation_missing','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);

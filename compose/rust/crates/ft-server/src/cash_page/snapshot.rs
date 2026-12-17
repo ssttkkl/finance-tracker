@@ -106,12 +106,25 @@ impl Snapshot {
     pub async fn load(tx: &mut WorkspaceTx, w: &str) -> FtResult<Self> {
         let mut data = Self::default();
         data.catalog(tx, w).await?;
-        data.transactions(tx, w).await?;
-        data.relations(tx, w).await?;
+        data.transactions(tx, w, None).await?;
+        data.relations(tx, w, None).await?;
+        Ok(data)
+    }
+
+    pub(super) async fn load_entry(tx: &mut WorkspaceTx, w: &str, entry: &str) -> FtResult<Self> {
+        let mut data = Self::default();
+        data.account_refs(tx, w).await?;
+        data.transactions(tx, w, Some(entry)).await?;
+        data.relations(tx, w, Some(entry)).await?;
         Ok(data)
     }
 
     pub(super) async fn catalog(&mut self, tx: &mut WorkspaceTx, w: &str) -> FtResult<()> {
+        self.account_refs(tx, w).await?;
+        self.load_categories(tx, w).await
+    }
+
+    async fn account_refs(&mut self, tx: &mut WorkspaceTx, w: &str) -> FtResult<()> {
         for (id, name, kind, active) in rows!(
             tx,
             w,
@@ -129,7 +142,7 @@ impl Snapshot {
                 },
             );
         }
-        self.load_categories(tx, w).await
+        Ok(())
     }
 
     pub(super) async fn load_categories(&mut self, tx: &mut WorkspaceTx, w: &str) -> FtResult<()> {
@@ -205,11 +218,17 @@ impl Snapshot {
         Ok((revision, accounts))
     }
 
-    async fn transactions(&mut self, tx: &mut WorkspaceTx, w: &str) -> FtResult<()> {
+    async fn transactions(
+        &mut self,
+        tx: &mut WorkspaceTx,
+        w: &str,
+        entry: Option<&str>,
+    ) -> FtResult<()> {
         let mut bindings: Map<i64, Vec<String>> = Map::new();
         for (id,source,scope,key,kind,identity) in rows!(tx,w,(i64,String,String,String,String,String),
             "SELECT CAST(transaction_id AS BIGINT),source_type,source_scope_kind,source_scope_key,identity_kind,identity_key
-             FROM cash_source_bindings WHERE workspace_id=$1"){
+             FROM cash_source_bindings WHERE workspace_id=$1
+             AND (CAST($2 AS TEXT) IS NULL OR transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2))",entry){
             let candidate=vec![source,scope,key,kind,identity];
             if bindings.get(&id).is_none_or(|old|preferred(&candidate)<preferred(old)){
                 bindings.insert(id,candidate);
@@ -236,7 +255,8 @@ impl Snapshot {
         for (id,account,source,record_id,occurred,created,raw,currency,record_type,subtype,granularity,state,origin,transfer,revision) in rows!(tx,w,Transaction,
             "SELECT CAST(id AS BIGINT),CAST(account_id AS BIGINT),source_type,record_id,CAST(occurred_at AS TEXT),
              CAST(created_at AS TEXT),CAST(amount AS TEXT),currency,record_type,record_subtype,cash_granularity,state,record_origin,manual_transfer_id,CAST(row_revision AS BIGINT)
-             FROM cash_transactions WHERE workspace_id=$1 AND deleted_at IS NULL"){
+             FROM cash_transactions WHERE workspace_id=$1 AND deleted_at IS NULL
+             AND (CAST($2 AS TEXT) IS NULL OR id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2))",entry){
             let amount=amount(raw)?;
             let source_key=if let Some(key)=bindings.remove(&id){key}
             else if let ("manual_transfer",Some(t),Some(a))=(origin.as_str(),transfer.filter(|v|!v.is_empty()),amount.as_ref()){
@@ -256,7 +276,9 @@ impl Snapshot {
             tx,
             w,
             (String, Text, String, String),
-            "SELECT id,category_id,note,counterparty FROM cash_entries WHERE workspace_id=$1"
+            "SELECT id,category_id,note,counterparty FROM cash_entries WHERE workspace_id=$1
+             AND (CAST($2 AS TEXT) IS NULL OR id=$2)",
+            entry
         ) {
             self.entries.insert(
                 id.clone(),
@@ -268,10 +290,12 @@ impl Snapshot {
                 },
             );
         }
-        self.members=rows!(tx,w,(i64,String),"SELECT CAST(transaction_id AS BIGINT),entry_id FROM cash_entry_members WHERE workspace_id=$1").into_iter().collect();
+        self.members=rows!(tx,w,(i64,String),"SELECT CAST(transaction_id AS BIGINT),entry_id FROM cash_entry_members WHERE workspace_id=$1
+             AND (CAST($2 AS TEXT) IS NULL OR entry_id=$2)",entry).into_iter().collect();
         for (id,parent,account,currency,raw) in rows!(tx,w,(i64,i64,Option<i64>,Text,Text),
             "SELECT CAST(id AS BIGINT),CAST(cash_transaction_id AS BIGINT),CAST(account_id AS BIGINT),currency,CAST(amount AS TEXT)
-             FROM cash_transaction_components WHERE workspace_id=$1 ORDER BY cash_transaction_id,ordinal,id"){
+             FROM cash_transaction_components WHERE workspace_id=$1
+             AND (CAST($2 AS TEXT) IS NULL OR cash_transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2)) ORDER BY cash_transaction_id,ordinal,id",entry){
             if let Some(r)=self.records.get_mut(&parent){
                 r.components.push(id);
                 self.components.insert(id,Component{parent,account,currency,amount:amount(raw)?});
@@ -280,8 +304,14 @@ impl Snapshot {
         Ok(())
     }
 
-    async fn relations(&mut self, tx: &mut WorkspaceTx, w: &str) -> FtResult<()> {
-        for (id,code) in rows!(tx,w,(i64,String),"SELECT CAST(transaction_id AS BIGINT),code FROM cash_transaction_issues WHERE workspace_id=$1"){
+    async fn relations(
+        &mut self,
+        tx: &mut WorkspaceTx,
+        w: &str,
+        entry: Option<&str>,
+    ) -> FtResult<()> {
+        for (id,code) in rows!(tx,w,(i64,String),"SELECT CAST(transaction_id AS BIGINT),code FROM cash_transaction_issues WHERE workspace_id=$1
+             AND (CAST($2 AS TEXT) IS NULL OR transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2))",entry){
             self.mark(id,code);
         }
         type Id = Option<i64>;
@@ -300,7 +330,9 @@ impl Snapshot {
         for (id,kind,state,primary,secondary,from,to,a,b,value) in rows!(tx,w,Relation,
             "SELECT CAST(id AS BIGINT),kind,state,CAST(primary_transaction_id AS BIGINT),CAST(secondary_transaction_id AS BIGINT),
              CAST(primary_component_id AS BIGINT),CAST(secondary_component_id AS BIGINT),primary_role,secondary_role,CAST(applied_amount AS TEXT)
-             FROM transaction_relations WHERE workspace_id=$1 AND active AND state IN ('confirmed','draft')"){
+             FROM transaction_relations WHERE workspace_id=$1 AND active AND state IN ('confirmed','draft')
+             AND (CAST($2 AS TEXT) IS NULL OR primary_transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2)
+              OR secondary_transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2))",entry){
             if state=="draft"{
                 self.mark(primary,"relation_pending".into());
                 if let Some(other)=secondary{self.mark(other,"relation_pending".into());}
@@ -317,7 +349,8 @@ impl Snapshot {
             "SELECT CAST(f.id AS BIGINT),CAST(f.cash_transaction_component_id AS BIGINT),f.direction,CAST(e.account_id AS BIGINT),
              e.currency,CAST(CASE WHEN f.direction='cash_to_investment' THEN e.to_amount ELSE e.from_amount END AS TEXT)
              FROM cash_investment_funding_relations f JOIN investment_events e ON e.workspace_id=f.workspace_id AND e.id=f.investment_event_id
-             WHERE f.workspace_id=$1 AND f.status='accepted' AND f.active_slot='active' ORDER BY f.id"){
+             WHERE f.workspace_id=$1 AND f.status='accepted' AND f.active_slot='active'
+             AND (CAST($2 AS TEXT) IS NULL OR f.cash_transaction_component_id IN (SELECT id FROM cash_transaction_components WHERE workspace_id=$1 AND cash_transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2))) ORDER BY f.id",entry){
             if let Some(part)=self.components.get(&component){
                 self.records.get_mut(&part.parent).ok_or_else(incomplete)?.fact.funding.get_or_insert(id);
                 self.funding.insert(id,Funding{component,account,currency,incoming:direction=="cash_to_investment",amount:amount(raw)?});
