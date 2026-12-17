@@ -18,7 +18,7 @@ Rust 的[收支编辑接口](../../compose/rust/crates/ft-server/src/cash_page/d
 
 [返回产品总览](../feature-map.md) · [跨端覆盖与待办](../feature-map.md#跨端覆盖与待办)
 
-现金收支支持三类关系硬约束、派生业务标签和稳定收支引用；主动关联搜索返回所选关系类型下可选的现金部分。实现与验证范围见 [关系治理任务](../../openspec/changes/archive/2026-10-30-govern-cash-relation-model/tasks.md) 和 [UI 审查修复](../../openspec/changes/archive/2026-10-31-fix-cash-ui-audit-findings/tasks.md)。
+[Rust 关联搜索](../../compose/rust/crates/ft-server/src/cash_page/association.rs)按交易对方、备注或账单标识查找导入流水，可按账户、当地日期和金额筛选。同笔支付、退款冲销和个人转账分别检查两端现金部分和已有关联，再对可选流水分页。详情提交新增关联尚未接入 Rust。见[双库测试](../../compose/rust/scripts/verify/associations.py)。
 
 本机演示包含合成关系场景、导入样例和操作索引；API 专属路径保持实际接口，故障模式仅在演示服务启用，未新增产品页面。
 

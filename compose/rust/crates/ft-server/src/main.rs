@@ -777,13 +777,11 @@ async fn legacy_cash_record(
 
 async fn legacy_association_targets(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(transaction_id): Path<String>,
-) -> ApiResult<Value> {
-    let id = transaction_id
-        .parse()
-        .map_err(|_| ApiError(FtError::not_found("cash_record_not_found")))?;
-    Ok(Json(legacy::association_targets(&state, &workspace, id).await?))
+    Query(query): Query<cash_page::association::Search>,
+) -> ApiResult<cash_page::association::Page> {
+    Ok(Json(cash_page::association::targets(&state, &access, &transaction_id, query).await?))
 }
 
 async fn legacy_cash_categories(State(state): State<AppState>, access: WorkspaceAccess) -> ApiResult<Value> {

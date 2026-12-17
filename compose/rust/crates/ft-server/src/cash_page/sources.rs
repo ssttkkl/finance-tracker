@@ -60,6 +60,42 @@ impl Snapshot {
         w: &str,
         entry: &str,
     ) -> FtResult<BTreeMap<i64, OnlineSourceMember>> {
+        let ids = self.members.iter().filter_map(|(&id, e)| (e == entry).then_some(id)).collect::<Vec<_>>();
+        let mut result = self.source_fields(tx, w, &ids).await?;
+        for (parent,id,kind,state,active,row_revision,decision_group_id) in rows!(tx,w,(i64,i64,String,String,bool,i64,Text),
+            "SELECT CAST(m.transaction_id AS BIGINT),CAST(r.id AS BIGINT),r.kind,r.state,r.active,CAST(r.row_revision AS BIGINT),r.decision_group_id
+             FROM cash_entry_members m JOIN transaction_relations r ON r.workspace_id=m.workspace_id
+             AND (m.transaction_id IN (r.primary_transaction_id,r.secondary_transaction_id,r.anchor_transaction_id)
+             OR EXISTS (SELECT 1 FROM cash_relation_candidates c WHERE c.workspace_id=r.workspace_id
+                        AND c.relation_id=r.id AND c.candidate_transaction_id=m.transaction_id))
+             WHERE m.workspace_id=$1 AND m.entry_id=$2 ORDER BY r.id",entry) {
+            if let Some(member)=result.get_mut(&parent){
+                member.relations.push(CashRecordRelationView{relation_id:id.to_string(),kind,state,active,row_revision,decision_group_id});
+            }
+        }
+        Ok(result)
+    }
+
+    pub(super) async fn source_fields(
+        &self,
+        tx: &mut WorkspaceTx,
+        w: &str,
+        selected: &[i64],
+    ) -> FtResult<BTreeMap<i64, OnlineSourceMember>> {
+        if selected.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let ids = serde_json::to_string(selected).map_err(|_| incomplete())?;
+        let sqlite = matches!(tx, WorkspaceTx::Sqlite(_));
+        macro_rules! selected_sql {
+            ($before:literal, $after:literal) => {
+                if sqlite {
+                    concat!($before, "SELECT value FROM json_each($2)", $after)
+                } else {
+                    concat!($before, "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST($2 AS JSON))", $after)
+                }
+            };
+        }
         let mut result = BTreeMap::new();
         let mut parts: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
         type Source = (
@@ -77,11 +113,10 @@ impl Snapshot {
             Text,
         );
         for (id,party,account,note,attrs,category,payload,kind,subtype,origin,granularity,transfer) in rows!(tx,w,Source,
-            "SELECT CAST(t.id AS BIGINT),t.counterparty,t.counterparty_account,t.note,
+            selected_sql!("SELECT CAST(t.id AS BIGINT),t.counterparty,t.counterparty_account,t.note,
               CAST(t.counterparty_account_attrs AS TEXT),t.category_id,CAST(t.source_payload AS TEXT),
               t.record_type,t.record_subtype,t.record_origin,t.cash_granularity,t.manual_transfer_id
-             FROM cash_transactions t JOIN cash_entry_members m ON m.workspace_id=t.workspace_id AND m.transaction_id=t.id
-             WHERE t.workspace_id=$1 AND m.entry_id=$2 AND t.deleted_at IS NULL",entry) {
+             FROM cash_transactions t WHERE t.workspace_id=$1 AND t.id IN (", ") AND t.deleted_at IS NULL"),&ids) {
             let row=self.records.get(&id).ok_or_else(incomplete)?;
             let f=&row.fact;
             let Value::Object(fields)=json!({
@@ -102,9 +137,8 @@ impl Snapshot {
                 account_name:self.account_name(f.account),components:vec![],relations:vec![]});
         }
         for (id,ordinal,label) in rows!(tx,w,(i64,i64,String),
-            "SELECT CAST(c.id AS BIGINT),CAST(c.ordinal AS BIGINT),c.label FROM cash_transaction_components c
-             JOIN cash_entry_members m ON m.workspace_id=c.workspace_id AND m.transaction_id=c.cash_transaction_id
-             WHERE c.workspace_id=$1 AND m.entry_id=$2 ORDER BY c.ordinal,c.id",entry) {
+            selected_sql!("SELECT CAST(c.id AS BIGINT),CAST(c.ordinal AS BIGINT),c.label FROM cash_transaction_components c
+             WHERE c.workspace_id=$1 AND c.cash_transaction_id IN (", ") ORDER BY c.ordinal,c.id"),&ids) {
             let Some(part)=self.components.get(&id) else {continue};
             let member=result.get_mut(&part.parent).ok_or_else(incomplete)?;
             let amount=part.amount.as_ref().map(ToString::to_string);
@@ -114,17 +148,6 @@ impl Snapshot {
             }));
             member.components.push(OnlineSourcePart{id:id.to_string(),amount,currency:part.currency.clone(),
                 account_name:self.account_name(part.account),label});
-        }
-        for (parent,id,kind,state,active,row_revision,decision_group_id) in rows!(tx,w,(i64,i64,String,String,bool,i64,Text),
-            "SELECT CAST(m.transaction_id AS BIGINT),CAST(r.id AS BIGINT),r.kind,r.state,r.active,CAST(r.row_revision AS BIGINT),r.decision_group_id
-             FROM cash_entry_members m JOIN transaction_relations r ON r.workspace_id=m.workspace_id
-             AND (m.transaction_id IN (r.primary_transaction_id,r.secondary_transaction_id,r.anchor_transaction_id)
-             OR EXISTS (SELECT 1 FROM cash_relation_candidates c WHERE c.workspace_id=r.workspace_id
-                        AND c.relation_id=r.id AND c.candidate_transaction_id=m.transaction_id))
-             WHERE m.workspace_id=$1 AND m.entry_id=$2 ORDER BY r.id",entry) {
-            if let Some(member)=result.get_mut(&parent){
-                member.relations.push(CashRecordRelationView{relation_id:id.to_string(),kind,state,active,row_revision,decision_group_id});
-            }
         }
         for (id, member) in &mut result {
             let items = parts.remove(id).unwrap_or_default();

@@ -112,7 +112,7 @@ def batch_one(account_id):
     check("流水含分录与组成项", (isinstance(payload.get("entries"), list), isinstance(payload.get("components"), list)), (True, True))
     check("流水金额规范化", payload.get("amount"), "-12.3")
     status, payload, _ = call("GET", "/api/v1/cash-records/%d/association-targets" % transaction_id)
-    check("关联候选", (status, isinstance(payload.get("items"), list)), (200, True))
+    check("手动流水不能添加关联", (status, error_code(payload)), (422, "relation_endpoint_incompatible"))
     status, payload, _ = call("GET", "/api/v1/cash-records/999999")
     check("流水不存在", (status, error_code(payload)), (404, "cash_record_not_found"))
 

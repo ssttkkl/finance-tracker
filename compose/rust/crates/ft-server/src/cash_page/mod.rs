@@ -1,3 +1,4 @@
+pub(crate) mod association;
 mod catalog;
 pub(crate) mod draft;
 pub(crate) mod category_write;

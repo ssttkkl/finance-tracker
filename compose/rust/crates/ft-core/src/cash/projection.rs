@@ -178,7 +178,7 @@ impl Projection {
 }
 
 /// 每个节点只遍历一次。使用显式栈，长关联链不占用调用栈。
-pub(super) fn components(
+pub fn components(
     ids: impl Iterator<Item = i64>,
     relations: impl Iterator<Item = (i64, i64)>,
 ) -> Vec<Vec<i64>> {

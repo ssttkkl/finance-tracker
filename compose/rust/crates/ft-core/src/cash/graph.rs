@@ -93,6 +93,39 @@ impl Part {
     }
 }
 
+/// 人工选择现金部分时推导方向和角色。调用方仍须将新边放入完整关联组执行 derive。
+pub fn propose(kind: Kind, anchor: &Part, target: &Part) -> Option<Edge> {
+    if anchor.parent == target.parent || anchor.amount.is_zero() || target.amount.is_zero() {
+        return None;
+    }
+    let (a, b) = if kind != PaymentMirror && anchor.positive() {
+        (target, anchor)
+    } else {
+        (anchor, target)
+    };
+    let (left, right) = match kind {
+        PaymentMirror if a.refund() => ("refund", "refund"),
+        PaymentMirror => ("expense", "expense"),
+        RefundOffset if a.record_type == "transfer_reversal" => ("p2p_out", "p2p_in"),
+        RefundOffset => ("expense", "refund"),
+        TransferPair => ("outgoing", "incoming"),
+    };
+    let edge = Edge {
+        // 已保存的关联使用数据库 i64 主键，预览边只参与本次计算。
+        id: i128::MAX,
+        kind,
+        primary: a.parent,
+        secondary: b.parent,
+        from: a.id,
+        to: b.id,
+        roles: (left.into(), right.into()),
+        applied: None,
+        active: true,
+        state: "confirmed".into(),
+    };
+    check_roles(&edge, a, b).ok().map(|_| edge)
+}
+
 fn check_roles(e: &Edge, a: &Part, b: &Part) -> FtResult<()> {
     let roles = (e.roles.0.as_str(), e.roles.1.as_str());
     let valid = match (e.kind, roles) {

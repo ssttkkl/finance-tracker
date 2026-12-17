@@ -357,28 +357,6 @@ pub async fn get_cash_record(state: &AppState, workspace: &str, transaction_id: 
     Ok(record)
 }
 
-/// 关联候选：同工作区里方向相反、金额绝对值相同的其他流水。
-pub async fn association_targets(state: &AppState, workspace: &str, transaction_id: i64) -> FtResult<Value> {
-    let record = get_cash_record(state, workspace, transaction_id).await?;
-    let amount = record.get("amount").and_then(Value::as_str).unwrap_or("0").to_string();
-    let (sign, magnitude) = match amount.strip_prefix('-') {
-        Some(rest) => ("-", rest.to_string()),
-        None => ("", amount.clone()),
-    };
-    let opposite = if sign == "-" { magnitude.clone() } else { format!("-{magnitude}") };
-    let sql = format!(
-        "SELECT {TRANSACTION_COLUMNS} FROM cash_transactions WHERE workspace_id = ? AND id <> ? AND deleted_at IS NULL AND cast(amount AS TEXT) = ? ORDER BY id LIMIT 50"
-    );
-    let rows = select(
-        state,
-        &sql,
-        &[Bind::Text(workspace.to_string()), Bind::Int(transaction_id), Bind::Text(opposite)],
-    )
-    .await?;
-    let items: Vec<Value> = rows.iter().map(transaction_row).collect();
-    Ok(json!({ "transaction_id": transaction_id, "items": items, "count": items.len() }))
-}
-
 pub async fn list_categories(state: &AppState, workspace: &str) -> FtResult<Value> {
     let rows = select(
         state,

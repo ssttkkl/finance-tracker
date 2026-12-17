@@ -28,6 +28,23 @@ pub(super) struct View<'a> {
 }
 
 impl Snapshot {
+    pub(super) fn graph_parts(&self, record: &projection::Fact) -> FtResult<Vec<Part>> {
+        let mut parts = Vec::new();
+        for &id in &self.records[&record.id].components {
+            let c = &self.components[&id];
+            parts.push(Part {
+                id,
+                parent: c.parent,
+                account: c.account.ok_or_else(incomplete)?,
+                amount: c.amount.clone().ok_or_else(incomplete)?,
+                currency: c.currency.clone().ok_or_else(incomplete)?,
+                record_type: record.record_type.clone(),
+                subtype: record.subtype.clone(),
+            });
+        }
+        Ok(parts)
+    }
+
     pub(super) fn projections(&self) -> FtResult<Vec<Projection>> {
         let related: Set<_> = self
             .edges
@@ -46,18 +63,7 @@ impl Snapshot {
         if !joined.is_empty() {
             let mut parts = Vec::new();
             for record in &joined {
-                for &id in &self.records[&record.id].components {
-                    let c = &self.components[&id];
-                    parts.push(Part {
-                        id,
-                        parent: c.parent,
-                        account: c.account.ok_or_else(incomplete)?,
-                        amount: c.amount.clone().ok_or_else(incomplete)?,
-                        currency: c.currency.clone().ok_or_else(incomplete)?,
-                        record_type: record.record_type.clone(),
-                        subtype: record.subtype.clone(),
-                    });
-                }
+                parts.extend(self.graph_parts(record)?);
             }
             let edges = self.edges.values().cloned().collect::<Vec<_>>();
             let reserved = self

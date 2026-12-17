@@ -78,7 +78,7 @@ fn preferred(key: &[String]) -> (bool, bool, &[String]) {
 
 // 两种数据库使用相同列和行类型，每次读取都绑定事务内已授权的工作区。
 macro_rules! rows {
-    ($tx:expr,$workspace:expr,$ty:ty,$sql:literal $(,$param:expr)*) => {{
+    ($tx:expr,$workspace:expr,$ty:ty,$sql:expr $(,$param:expr)*) => {{
         let rows: Vec<$ty> = match &mut *$tx {
             WorkspaceTx::Sqlite(db) => {
                 sqlx::query_as($sql)
@@ -224,6 +224,37 @@ impl Snapshot {
         w: &str,
         entry: Option<&str>,
     ) -> FtResult<()> {
+        self.facts(tx, w, entry).await?;
+        type Text = Option<String>;
+        for (id, category, note, counterparty) in rows!(
+            tx,
+            w,
+            (String, Text, String, String),
+            "SELECT id,category_id,note,counterparty FROM cash_entries WHERE workspace_id=$1
+             AND (CAST($2 AS TEXT) IS NULL OR id=$2)",
+            entry
+        ) {
+            self.entries.insert(
+                id.clone(),
+                Entry {
+                    id,
+                    category,
+                    note,
+                    counterparty,
+                },
+            );
+        }
+        self.members=rows!(tx,w,(i64,String),"SELECT CAST(transaction_id AS BIGINT),entry_id FROM cash_entry_members WHERE workspace_id=$1
+             AND (CAST($2 AS TEXT) IS NULL OR entry_id=$2)",entry).into_iter().collect();
+        Ok(())
+    }
+
+    pub(super) async fn facts(
+        &mut self,
+        tx: &mut WorkspaceTx,
+        w: &str,
+        entry: Option<&str>,
+    ) -> FtResult<()> {
         let mut bindings: Map<i64, Vec<String>> = Map::new();
         for (id,source,scope,key,kind,identity) in rows!(tx,w,(i64,String,String,String,String,String),
             "SELECT CAST(transaction_id AS BIGINT),source_type,source_scope_kind,source_scope_key,identity_kind,identity_key
@@ -272,26 +303,6 @@ impl Snapshot {
                 aggregate:granularity=="aggregate",draft:state=="draft",attention:false,funding:None};
             self.records.insert(id,Record{fact,revision,source,record_id,codes:Set::new(),components:vec![]});
         }
-        for (id, category, note, counterparty) in rows!(
-            tx,
-            w,
-            (String, Text, String, String),
-            "SELECT id,category_id,note,counterparty FROM cash_entries WHERE workspace_id=$1
-             AND (CAST($2 AS TEXT) IS NULL OR id=$2)",
-            entry
-        ) {
-            self.entries.insert(
-                id.clone(),
-                Entry {
-                    id,
-                    category,
-                    note,
-                    counterparty,
-                },
-            );
-        }
-        self.members=rows!(tx,w,(i64,String),"SELECT CAST(transaction_id AS BIGINT),entry_id FROM cash_entry_members WHERE workspace_id=$1
-             AND (CAST($2 AS TEXT) IS NULL OR entry_id=$2)",entry).into_iter().collect();
         for (id,parent,account,currency,raw) in rows!(tx,w,(i64,i64,Option<i64>,Text,Text),
             "SELECT CAST(id AS BIGINT),CAST(cash_transaction_id AS BIGINT),CAST(account_id AS BIGINT),currency,CAST(amount AS TEXT)
              FROM cash_transaction_components WHERE workspace_id=$1
@@ -314,6 +325,15 @@ impl Snapshot {
              AND (CAST($2 AS TEXT) IS NULL OR transaction_id IN (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2))",entry){
             self.mark(id,code);
         }
+        self.links(tx, w, entry).await
+    }
+
+    pub(super) async fn links(
+        &mut self,
+        tx: &mut WorkspaceTx,
+        w: &str,
+        entry: Option<&str>,
+    ) -> FtResult<()> {
         type Id = Option<i64>;
         type Relation = (
             i64,
