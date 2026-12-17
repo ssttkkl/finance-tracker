@@ -34,26 +34,8 @@ fn amount(event: &Value, field: &str, required: bool) -> FtResult<Option<String>
     Ok(Some(value.to_string()))
 }
 
-// 每组首项是未提供子类型时使用的默认值。
 fn subtype<'a>(event: &'a Value, kind: &str) -> FtResult<&'a str> {
-    let allowed: &[&'static str] = match kind {
-        "funding" => &["external", "subaccount"],
-        "trade" => &["security", "fx", "repo"],
-        "income" => &["dividend_cash", "dividend_stock", "interest", "reward"],
-        "expense" => &["commission", "tax", "interest", "handling_fee", "penalty"],
-        "reversal" => &[
-            "expense_commission",
-            "expense_tax",
-            "expense_interest",
-            "expense_handling_fee",
-            "expense_penalty",
-            "funding_withdrawal",
-        ],
-        "subscription" => &["ipo_debit", "ipo_refund"],
-        "adjustment" => &["manual", "fx_net", "unclassified"],
-        "snapshot" => &["cash", "position"],
-        _ => return Err(invalid("record_type")),
-    };
+    let allowed = ft_core::investment::subtypes(kind).ok_or_else(|| invalid("record_type"))?;
     let value = text(event, "record_subtype", allowed[0], 32)?;
     if !allowed.contains(&value) {
         return Err(invalid("record_subtype"));

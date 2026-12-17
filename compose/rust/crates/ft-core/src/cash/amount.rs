@@ -147,3 +147,50 @@ impl Amount {
         self.0.sign() == num_bigint::Sign::Minus
     }
 }
+
+impl std::ops::SubAssign<&Self> for Amount {
+    fn sub_assign(&mut self, rhs: &Self) {
+        self.0 -= &rhs.0;
+    }
+}
+
+impl Amount {
+    pub(crate) fn fits_fact(&self) -> bool {
+        self.0.magnitude() < &num_bigint::BigUint::from(10u128.pow(38))
+    }
+
+    pub(crate) fn exact_product(&self, rhs: &Self) -> Option<Self> {
+        let product = &self.0 * &rhs.0;
+        let unit = 10u64.pow(18);
+        (&product % unit == BigInt::ZERO).then(|| Self(product / unit))
+    }
+
+    /// 平均成本先按 40 位有效数字舍入到偶数，再按小数 18 位四舍五入。
+    pub(crate) fn released_cost(&self, sold: &Self, shares: &Self) -> Option<Self> {
+        if shares.negative() || shares.is_zero() || sold.negative() {
+            return None;
+        }
+        let numerator = self.0.magnitude() * sold.0.magnitude();
+        let divisor = shares.0.magnitude();
+        let whole = &numerator / divisor;
+        let digits = if whole == num_bigint::BigUint::ZERO {
+            0
+        } else {
+            whole.to_str_radix(10).len()
+        };
+        // 允许释放成本暂时超出持仓范围。超过 40 位时，即使扣除原成本和费用也必然溢出。
+        if digits > 40 {
+            return None;
+        }
+        // 整数部分为零时，只有接近半个最小单位的值能影响最终结果。
+        let factor = num_bigint::BigUint::from(10u8).pow(40 - digits as u32);
+        let scaled = numerator * &factor;
+        let mut value = &scaled / divisor;
+        let twice = (scaled % divisor) * 2u8;
+        if &twice > divisor || (&twice == divisor && value.bit(0)) {
+            value += 1u8;
+        }
+        let rounded = (value + &factor / 2u8) / factor;
+        Some(Self(BigInt::from_biguint(self.0.sign(), rounded)))
+    }
+}

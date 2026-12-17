@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 按账户重放已排序的规范投资事件。对照投资事件模型、投资管理架构与旧 InvestmentProjection，验证本位余额、交易方向及费用、成本释放、快照、币种冲突和精度边界。只做领域计算，不修改 CLI、HTTP 或数据库。
+
 - [x] 按收据 ID 读取正式命令结果并分页查询流水和关联明细。用真实合并收据和追加测试结果对照操作键读取，覆盖分页、访问边界、当前归属和大计数。
 
 - [x] 把记账与转账的跨端验收切到 Rust 单笔命令、失败收据和原键恢复。旧测试依赖已删除 Kotlin 服务、调用无操作键的旧入口而跳过。保留精确金额、成功及拒绝数量和单次提交要求，覆盖不同类型与币种的双向转账。
@@ -170,6 +172,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] ft-core 按单账户传入的顺序重放投资事件，复用批量导入子类型集合。先以缺少重放方法复现失败，后以单向负数量和中间成本越界复现两项语义问题。仍未从数据库接入组合或写入，旧临时入口允许负数入金样例，接入前需按正式方向处理。
 
 - [x] 正式收据按 ID 和原键复用同一解码逻辑，写集保留原摘要。rows、relations 按结果 ID 读一页，按当前版本批量找仍有效的收支。双库先复现按 ID 返回的结构与原键不同。Compose 通过原有请求层消费两库响应，覆盖 64 位计数和两种明细跨页。
 
@@ -356,6 +360,8 @@
 
 ## 5. 审查
 
+- [x] 投资持仓重放的独立 5a 产品、工程、安全及最终差异复核和 5b 防劣化与契约复核发现单向负数量会静默丢失或反向，以及释放成本提前限位。已拒绝规范单向事件的负数量，保留负快照和超额卖出，扣除同侧费用后检查最终持仓，新增失败回归转绿并经独立复审。无 UI。
+
 - [x] 收据读取的独立 5a 产品、工程、安全与最终差异复核，5b 防劣化和契约复核均发现等锁期间切换工作区仍会返回旧结果。PostgreSQL 复现 200 后补读完复验，覆盖按 ID、按键及新旧明细。补关联翻页后两项复审通过。没有 UI 改动，组件复用审查不适用。
 
 - [x] 单笔命令测试独立 5a 范围、工程与 5b 契约检查无阻断。GET 采样移除写请求头。保留成功与拒绝覆盖，增加恢复只查原收据的断言，不包含跨进程恢复。
@@ -501,6 +507,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 2026-12-18 02:48 CST，HEAD 和比较基线 ab52a60db。投资持仓独立索引 cargo test --locked -p ft-core --test investment_holdings 11 项、cargo build --locked、cargo test --workspace --locked、路由和入口清单、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用测试库 corpus 131、fault 118、cli-e2e 89、legacy 119、双库跨域和会话过期及 investment-evidence.py 均通过。双库验证包含原投资批次、撤权、版本、回滚和精度，不代表持仓数据源已接入。
 
 - [x] 2026-12-18 02:40 CST，HEAD 与比较基线 bb9762cdd。收据独立索引 cargo build --locked、cargo test --workspace --locked、路由与入口清单、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用测试库 corpus 131、fault 118、cli-e2e 89、legacy 119、双库会话过期和跨域、cash-page.py 通过。四条 PostgreSQL 等锁撤权返回 403，删除流水不再提供跳转。FT_PAGE_FIXTURES 下 :shared:testAndroidHostTest --rerun 收据专项通过，全量 1235 项中 1231 通过、无跳过，投资流水一项及投资组合三项仍依赖旧服务，待接 Rust 后重跑。
 
@@ -675,6 +683,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 持仓计算只在 Rust 领域内可用。复核投资架构、功能地图、README、命令示例和词表，用户操作和对外合同无变化，未调整现状说明。没有新增产品规则或客户端变动，无需浏览器或原生构建。可按提交回退，无表变动。后续需验证双库事件顺序、估值和 Compose 调用，不归档。
 
 - [x] 收据属于现有线上接口修复。复核 docs/import、功能地图、词表、README 和 CLI，用法未变。Web、Android、iOS 共享调用方式不变，仅调整 Rust 和 Android 测试，不影响页面和交互，未重跑浏览器、设备或 iOS 包。无新通用规则，回退本步无需更改存储。投资与其余迁移未完成，暂不归档。
 

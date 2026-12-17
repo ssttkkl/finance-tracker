@@ -1,4 +1,5 @@
 //! 投资流水按发生时刻、事件 ID 倒序翻页。筛选和翻页使用同一个账本版本。
+pub mod holdings;
 use crate::{
     cash::{positive_integer, trim, Calendar},
     json::canonical_digest,
@@ -18,6 +19,28 @@ pub const RECORD_TYPES: &[&str] = &[
     "adjustment",
     "snapshot",
 ];
+
+/// 每组首项为未指定子类型时的默认值。
+pub fn subtypes(kind: &str) -> Option<&'static [&'static str]> {
+    Some(match kind {
+        "funding" => &["external", "subaccount"],
+        "trade" => &["security", "fx", "repo"],
+        "income" => &["dividend_cash", "dividend_stock", "interest", "reward"],
+        "expense" => &["commission", "tax", "interest", "handling_fee", "penalty"],
+        "reversal" => &[
+            "expense_commission",
+            "expense_tax",
+            "expense_interest",
+            "expense_handling_fee",
+            "expense_penalty",
+            "funding_withdrawal",
+        ],
+        "subscription" => &["ipo_debit", "ipo_refund"],
+        "adjustment" => &["manual", "fx_net", "unclassified"],
+        "snapshot" => &["cash", "position"],
+        _ => return None,
+    })
+}
 
 #[derive(Default, Deserialize)]
 pub struct Inputs {
