@@ -207,6 +207,16 @@ impl Addition {
         access: &WorkspaceAccess,
         command: &Change,
     ) -> FtResult<Prepared> {
+        self.simulate_choice(tx, access, command, None).await
+    }
+
+    async fn simulate_choice(
+        &self,
+        tx: &mut WorkspaceTx,
+        access: &WorkspaceAccess,
+        command: &Change,
+        binding: Option<i64>,
+    ) -> FtResult<Prepared> {
         let w = &access.workspace;
         let anchor = id(&command.transaction_id)?;
         let target = id(&self.target_transaction_id)?;
@@ -227,6 +237,16 @@ impl Addition {
         .await?;
         if let Some((prior, _)) = dependencies.prior {
             clear_pending(&mut data, prior);
+        }
+        if let Some(relation) = binding {
+            // 既有备选卡片只能区分流水。多项付款通过搜索明确选择现金组成项。
+            if [anchor, target]
+                .iter()
+                .any(|id| data.records.get(id).is_none_or(|r| r.components.len() != 1))
+            {
+                return Err(incompatible());
+            }
+            clear_pending(&mut data, relation);
         }
         if let Some(original) = &replacement {
             clear_pending(&mut data, original.relation);

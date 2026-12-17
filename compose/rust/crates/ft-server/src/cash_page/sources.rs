@@ -66,8 +66,11 @@ impl Snapshot {
             "SELECT CAST(m.transaction_id AS BIGINT),CAST(r.id AS BIGINT),r.kind,r.state,r.active,CAST(r.row_revision AS BIGINT),r.decision_group_id
              FROM cash_entry_members m JOIN transaction_relations r ON r.workspace_id=m.workspace_id
              AND (m.transaction_id IN (r.primary_transaction_id,r.secondary_transaction_id,r.anchor_transaction_id)
-             OR EXISTS (SELECT 1 FROM cash_relation_candidates c WHERE c.workspace_id=r.workspace_id
-                        AND c.relation_id=r.id AND c.candidate_transaction_id=m.transaction_id))
+             OR (r.active AND r.state='draft' AND EXISTS (
+                    SELECT 1 FROM cash_relation_candidates c JOIN cash_transactions t
+                      ON t.workspace_id=c.workspace_id AND t.id=c.candidate_transaction_id
+                    WHERE c.workspace_id=r.workspace_id AND c.relation_id=r.id AND c.candidate_transaction_id=m.transaction_id
+                      AND c.validity='valid' AND c.expected_row_revision=t.row_revision AND t.deleted_at IS NULL)))
              WHERE m.workspace_id=$1 AND m.entry_id=$2 ORDER BY r.id",entry) {
             if let Some(member)=result.get_mut(&parent){
                 member.relations.push(CashRecordRelationView{relation_id:id.to_string(),kind,state,active,row_revision,decision_group_id});

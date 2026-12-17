@@ -251,7 +251,7 @@ with tempfile.TemporaryDirectory() as temp:
     def snapshot():
         return [sql("SELECT count(*) FROM "+table) for table in (
             "transaction_relations", "cash_entries", "cash_mutation_receipts", "cash_mutation_results"
-        )] + [sql("SELECT ledger_seq FROM workspaces"), sql("SELECT entry_id FROM cash_entry_members WHERE transaction_id=1302")]
+        )] + [sql(f"SELECT ledger_seq FROM workspaces WHERE id='{workspace}'"), sql("SELECT entry_id FROM cash_entry_members WHERE transaction_id=1302")]
 
     sql(f"""INSERT INTO transaction_relations
         (workspace_id,kind,primary_transaction_id,secondary_transaction_id,primary_component_id,secondary_component_id,
@@ -754,3 +754,112 @@ with tempfile.TemporaryDirectory() as temp:
     alone=preview(decide(1603,remaining["suggestion_id"],"ignore"))
     assert save(alone,"ignore-open")["pending_item_count"]==0 and not suggestions(1603)
     print("无对侧建议、忽略、过期、同类补选和回滚通过")
+
+    # 搜索用例只准备了流水，来源读取要求整个工作区的收支投影完整。
+    previous=(workspace,account)
+    cli("workspace","create","--name","备选")
+    workspace=sql("SELECT id FROM workspaces WHERE name='备选'")
+    cli("workspace","use",workspace)
+    cli("account","create","--name","备选零钱")
+    account=sql(f"SELECT id FROM accounts WHERE workspace_id='{workspace}'")
+    sql(f"""UPDATE accounts SET currencies='["CNY"]' WHERE id={account}""")
+
+    def source_relations(tid):
+        entry=sql(f"SELECT entry_id FROM cash_entry_members WHERE transaction_id={tid}")
+        conn=http.client.HTTPConnection(server.hostname,server.port,timeout=10)
+        headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","x-ft-workspace-id":workspace}
+        conn.request("POST","/api/v1/cash-ledger/sources",json.dumps(dict(projection_id="cash-entry:"+entry)),headers)
+        response=conn.getresponse()
+        body=json.loads(response.read())
+        conn.close()
+        assert response.status==200,response.status
+        return next(member["relations"] for member in body["members"] if member["id"]==str(tid))
+
+    # 退款从两笔消费中选一笔。候选不占用收支，选择仅绑定当前证据。
+    for i in (1701,1702):
+        seed(i,"-75")
+    seed(1703,"30","refund")
+    seed(1704,"60","income")
+    sql("""INSERT INTO cash_entries(id,workspace_id,root_transaction_id,revision,note,counterparty,
+            counterparty_account,counterparty_account_attrs,manual_fields,identity_transaction_id)
+        SELECT 'e-'||id,workspace_id,id,1,note,counterparty,'','[]','[]',id
+        FROM cash_transactions WHERE id BETWEEN 1701 AND 1704;
+        INSERT INTO cash_entry_members(workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
+        SELECT workspace_id,id,'e-'||id,'{}','[]' FROM cash_transactions WHERE id BETWEEN 1701 AND 1704;
+        INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,anchor_transaction_id,primary_component_id,anchor_component_id)
+        SELECT workspace_id,'refund_offset',id,id,id+5000,id+5000 FROM cash_transactions WHERE id=1703;
+        INSERT INTO cash_relation_candidates(workspace_id,relation_id,candidate_transaction_id,candidate_component_id,
+            expected_row_revision,evidence,validity)
+        SELECT r.workspace_id,r.id,t.id,t.id+5000,t.row_revision,'{}','valid'
+        FROM transaction_relations r JOIN cash_transactions t ON t.workspace_id=r.workspace_id
+        WHERE r.primary_transaction_id=1703 AND t.id BETWEEN 1701 AND 1704 ORDER BY t.id;""")
+    def alternatives():
+        choice,=suggestions(1703)
+        assert "accept" in choice["allowed_actions"]
+        return choice,{next(m["transaction_id"] for m in c["member_refs"] if m["transaction_id"]!="1703"):c["candidate_id"]
+            for c in choice["candidates"]}
+    before=snapshot()
+    choice,options=alternatives()
+    assert options.keys()=={"1701","1702"} and len(set(options.values()))==2
+    group_id=choice["suggestion_id"]
+    preview(decide(1703,group_id),409)
+    preview(decide(1703,group_id,candidate_id="candidate_"+"a"*40),409)
+    preview(decide(1703,group_id,"ignore",candidate_id=options["1702"]),400)
+    preview(decide(1701,group_id,candidate_id=options["1702"]),409)
+    request=decide(1703,group_id,candidate_id=options["1702"])
+    previewed=preview(request)
+    assert previewed["items"][0]["display"]["amount"]=="-45"
+    assert detail(previewed)["relation_choices"][0]["candidate_id"]==options["1702"]
+    assert snapshot()==before
+    sql("UPDATE cash_relation_candidates SET validity='stale' WHERE candidate_transaction_id=1701")
+    save(previewed,"old-candidates",409)
+    assert not source_relations(1701),source_relations(1701)
+    preview(request,409)
+    choice,options=alternatives()
+    assert options.keys()=={"1702"}
+    current=decide(1703,choice["suggestion_id"],candidate_id=options["1702"])
+    ready=preview(current)
+    fail_receipt(ready,"pick-spending")
+    assert before==snapshot()
+    assert sql("SELECT state FROM transaction_relations WHERE primary_transaction_id=1703")=="draft"
+    receipt=save(ready,"pick-spending")
+    assert receipt==save(ready,"pick-spending") and receipt["summary"]["relations_confirmed"]==1
+    assert receipt["pending_item_count"]==0
+    assert sql("""SELECT count(*) FROM transaction_relations WHERE anchor_transaction_id=1703 AND
+        primary_transaction_id=1702 AND primary_component_id=6702 AND primary_role='expense' AND secondary_role='refund'
+        AND secondary_transaction_id=1703 AND secondary_component_id=6703 AND state='confirmed' AND active""")=="1"
+    assert sql("SELECT count(*) FROM cash_relation_candidates WHERE candidate_transaction_id BETWEEN 1701 AND 1704 AND validity='valid'")=="0"
+    assert sql("SELECT entry_id FROM cash_entry_members WHERE transaction_id=1701")=="e-1701"
+    assert sql("SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id IN(1702,1703)")=="1"
+    for tid in (1701,1704):
+        assert not source_relations(tid)
+    for tid in (1702,1703):
+        active,=source_relations(tid)
+        assert active["state"]=="confirmed" and active["active"]
+    print("选择退款对应的消费、无效备选、证据过期、原子回滚和重放通过")
+
+    seed(1711,"-80",parts=["-40","-40"])
+    seed(1712,"40","refund")
+    sql("""INSERT INTO cash_entries(id,workspace_id,root_transaction_id,revision,note,counterparty,
+            counterparty_account,counterparty_account_attrs,manual_fields,identity_transaction_id)
+        SELECT 'e-'||id,workspace_id,id,1,note,counterparty,'','[]','[]',id
+        FROM cash_transactions WHERE id BETWEEN 1711 AND 1712;
+        INSERT INTO cash_entry_members(workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
+        SELECT workspace_id,id,'e-'||id,'{}','[]' FROM cash_transactions WHERE id BETWEEN 1711 AND 1712;
+        INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,anchor_transaction_id,primary_component_id,anchor_component_id)
+        SELECT workspace_id,'refund_offset',id,id,id+5000,id+5000 FROM cash_transactions WHERE id=1712;
+        INSERT INTO cash_relation_candidates(workspace_id,relation_id,candidate_transaction_id,candidate_component_id,
+            expected_row_revision,evidence,validity)
+        SELECT r.workspace_id,r.id,1711,c.id,1,'{}','valid'
+        FROM transaction_relations r JOIN cash_transaction_components c ON c.workspace_id=r.workspace_id
+        WHERE r.primary_transaction_id=1712 AND c.cash_transaction_id=1711;""")
+    split_choice,=suggestions(1712)
+    assert not split_choice["candidates"] and "accept" not in split_choice["allowed_actions"]
+    target,=search(1712,kind="refund_offset",query="商家1711")["items"]
+    assert len(target["component_choices"])==2,target.keys()
+    split_request=proposal(1712,1711, target_component_id="16711")
+    split_request["relation_choices"]=decide(1712,split_choice["suggestion_id"],"ignore")["relation_choices"]
+    assert save(preview(split_request),"pick-split")["summary"]["relations_confirmed"]==1
+    assert sql("SELECT primary_component_id FROM transaction_relations WHERE primary_transaction_id=1711 AND state='confirmed'")=="16711"
+    workspace,account=previous
+    cli("workspace","use",workspace)
