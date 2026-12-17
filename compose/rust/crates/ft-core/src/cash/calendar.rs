@@ -3,7 +3,7 @@ use crate::{FtError, FtResult, LedgerTime};
 use chrono::{Datelike, NaiveDate, Weekday};
 use jiff::tz::{offset, TimeZone as Tz};
 
-pub(super) struct Calendar {
+pub(crate) struct Calendar {
     pub zone: Tz,
     pub name: String,
     pub first: Option<NaiveDate>,

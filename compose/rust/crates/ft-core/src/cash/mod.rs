@@ -6,7 +6,7 @@ use jiff::tz::TimeZone as Tz;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-fn trim(raw: &str) -> &str {
+pub(crate) fn trim(raw: &str) -> &str {
     raw.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
 }
 
@@ -162,6 +162,8 @@ mod page;
 pub use page::{Entry, PageRequest, Scope, Selection};
 
 mod calendar;
+pub(crate) use calendar::Calendar;
+pub(crate) use filters::positive_integer;
 mod filters;
 mod tables;
 pub use filters::{Fields, Filters, Query};

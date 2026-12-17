@@ -11,3 +11,4 @@ pub use error::{FtError, FtResult};
 pub use money::Money;
 pub use time::LedgerTime;
 pub mod cash;
+pub mod investment;

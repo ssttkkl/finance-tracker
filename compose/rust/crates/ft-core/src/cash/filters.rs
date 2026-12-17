@@ -61,7 +61,7 @@ fn bounded(s: &str, n: usize) -> FtResult<&str> {
         Ok(text)
     }
 }
-fn account_id(raw: &str) -> FtResult<String> {
+pub(crate) fn positive_integer(raw: &str) -> FtResult<String> {
     let raw = raw.trim();
     let mut digits = String::new();
     let mut digit = false;
@@ -105,7 +105,7 @@ fn flag(b: bool) -> Option<String> {
 impl Filters {
     pub fn normalize(self, zone: Option<&str>) -> FtResult<Query> {
         let calendar = Calendar::new(present(&self.date_from), present(&self.date_to), zone)?;
-        let account = present(&self.account_id).map(account_id).transpose()?;
+        let account = present(&self.account_id).map(positive_integer).transpose()?;
         let min = present(&self.amount_min).map(Amount::filter).transpose()?;
         let max = present(&self.amount_max).map(Amount::filter).transpose()?;
         if min

@@ -4,6 +4,7 @@ pub(crate) mod evidence;
 
 use ft_core::error::{FtError, FtResult};
 use ft_core::time::LedgerTime;
+use ft_core::investment::RECORD_TYPES;
 use ft_store::Db;
 use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 use serde_json::{json, Value};
@@ -25,17 +26,6 @@ pub struct InvestmentInput<'a> {
     pub commission_asset: &'a str,
     pub payload: Value,
 }
-
-const RECORD_TYPES: &[&str] = &[
-    "funding",
-    "trade",
-    "income",
-    "expense",
-    "reversal",
-    "subscription",
-    "adjustment",
-    "snapshot",
-];
 
 pub async fn create_event(state: &AppState, access: &WorkspaceAccess, input: &InvestmentInput<'_>) -> FtResult<Value> {
     let workspace = access.workspace.as_str();
