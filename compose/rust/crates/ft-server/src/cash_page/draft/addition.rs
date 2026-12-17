@@ -1,3 +1,4 @@
+pub(super) mod suggestion;
 use super::*;
 use crate::cash_page::{association, snapshot::Snapshot};
 use crate::relation::merge;
@@ -117,12 +118,11 @@ struct Dependencies {
 }
 
 impl Dependencies {
-    async fn load(
+    async fn for_entries(
         tx: &mut WorkspaceTx,
         w: &str,
         entries: [&str; 2],
-        kind: &str,
-        ids: [(i64, i64); 2],
+        pair: Option<(&str, i64, i64)>,
     ) -> FtResult<Self> {
         let [first, second] = entries;
         let issues=rows!(tx,w,(i64,i64),"SELECT CAST(i.id AS BIGINT),i.revision FROM cash_transaction_issues i
@@ -130,8 +130,7 @@ impl Dependencies {
             WHERE m.workspace_id=$1 AND m.entry_id IN ($2,$3) ORDER BY i.id",first,second);
         let mut relations = Vec::new();
         let mut prior = None;
-        let (_, from) = ids[0];
-        let (_, to) = ids[1];
+
         for (id,rev,state,existing_kind,a,b) in rows!(tx,w,(i64,i64,String,String,Option<i64>,Option<i64>),
             "WITH members AS (SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id IN ($2,$3))
             SELECT CAST(r.id AS BIGINT),r.row_revision,r.state,r.kind,CAST(r.primary_component_id AS BIGINT),
@@ -140,7 +139,7 @@ impl Dependencies {
               OR r.secondary_transaction_id IN (SELECT transaction_id FROM members)
               OR r.id IN (SELECT relation_id FROM cash_relation_candidates WHERE workspace_id=$1
                  AND candidate_transaction_id IN (SELECT transaction_id FROM members))) ORDER BY r.id",first,second) {
-            if kind==existing_kind && a.zip(b).is_some_and(|pair|pair==(from,to)||pair==(to,from)) {
+            if pair.is_some_and(|(kind,from,to)|kind==existing_kind && a.zip(b).is_some_and(|p|p==(from,to)||p==(to,from))) {
                 if state=="confirmed" || rev==i64::MAX || prior.is_some(){
                     return Err(incompatible());
                 }
@@ -171,6 +170,25 @@ impl Dependencies {
     }
 }
 
+fn clear_pending(data: &mut Snapshot, prior: i64) {
+    if let Some((left, right)) = data.pending.remove(&prior) {
+        for id in [Some(left), right].into_iter().flatten() {
+            if data
+                .pending
+                .values()
+                .any(|&(a, b)| a == id || b == Some(id))
+            {
+                continue;
+            }
+            let Some(row) = data.records.get_mut(&id) else {
+                continue;
+            };
+            row.codes.remove("relation_pending");
+            row.fact.attention = !row.codes.is_empty();
+        }
+    }
+}
+
 impl Addition {
     pub(super) fn validate(&self) -> FtResult<()> {
         id(&self.target_transaction_id)?;
@@ -198,22 +216,15 @@ impl Addition {
             (anchor, id(&self.anchor_component_id)?),
             (target, id(&self.target_component_id)?),
         ];
-        let dependencies = Dependencies::load(tx, w, [&first, &second], &self.kind, ids).await?;
+        let dependencies = Dependencies::for_entries(
+            tx,
+            w,
+            [&first, &second],
+            Some((&self.kind, ids[0].1, ids[1].1)),
+        )
+        .await?;
         if let Some((prior, _)) = dependencies.prior {
-            if let Some((left, right)) = data.pending.remove(&prior) {
-                for id in [Some(left), right].into_iter().flatten() {
-                    if data
-                        .pending
-                        .values()
-                        .any(|&(a, b)| a == id || b == Some(id))
-                    {
-                        continue;
-                    }
-                    let row = data.records.get_mut(&id).ok_or_else(changed)?;
-                    row.codes.remove("relation_pending");
-                    row.fact.attention = !row.codes.is_empty();
-                }
-            }
+            clear_pending(&mut data, prior);
         }
         let kind = self.kind.parse().map_err(|_| invalid())?;
         let (data, group, edge, amount) =
@@ -277,8 +288,8 @@ impl Addition {
             "anticipated_state":"posted","display":display,"statistics_eligible":group.eligible,
             "member_refs":refs,"attention_reasons":[],"detail_available":true});
         let preview = Preview {
-            item,
-            detail: Some(detail),
+            items: vec![item],
+            detail: vec![detail],
             signature,
             can_commit,
             additional: vec![],
@@ -345,7 +356,7 @@ impl Prepared {
                 pending: i64::from(self.pending),
                 no_changes: false,
                 attention: self.attention,
-                relation: Some(relation),
+                relation: Some((relation, "confirmed")),
             },
         )
         .await
@@ -365,15 +376,29 @@ const INSERT_SQLITE: &str = insert_relation!("$9");
 const INSERT_PG: &str = insert_relation!("$9::text::numeric");
 
 // 进入添加弹窗时仅查看当前成员。空选择不能作为一次确认提交。
-pub(super) async fn inspect(
+async fn inspect(
     tx: &mut WorkspaceTx,
     access: &WorkspaceAccess,
-    command: &Change,
-) -> FtResult<Preview> {
+    anchor: i64,
+    revision: i64,
+    ignored: Option<i64>,
+) -> FtResult<(Preview, usize)> {
     let w = &access.workspace;
-    let anchor = id(&command.transaction_id)?;
-    let entry = endpoint(tx, w, anchor, command.expected_revision).await?;
-    let data = Snapshot::load_entry(tx, w, &entry).await?;
+    let entry = endpoint(tx, w, anchor, revision).await?;
+    let mut data = Snapshot::load_entry(tx, w, &entry).await?;
+    let dependencies = if let Some(id) = ignored {
+        clear_pending(&mut data, id);
+        Some(Dependencies::for_entries(tx, w, [&entry, &entry], None).await?)
+    } else {
+        None
+    };
+    let attention = usize::from(
+        data.records
+            .get(&anchor)
+            .ok_or_else(changed)?
+            .fact
+            .attention,
+    );
     let rows = data
         .source_fields(tx, w, &data.members.keys().copied().collect::<Vec<_>>())
         .await?;
@@ -394,6 +419,6 @@ pub(super) async fn inspect(
             "member_refs":refs,"attention_reasons":[],"detail_available":true});
         let detail=json!({"preview_item_id":anchor.to_string(),"issues":[],"field_diffs":[],
             "relation_choices":[],"relation_effects":[],"members":rendered.members});
-        Ok(Preview{item,detail:Some(detail),summary:json!({}),additional:vec![],signature:String::new(),can_commit:false})
+        Ok((Preview{items:vec![item],detail:vec![detail],summary:json!({}),additional:vec![],signature:canonical_digest(&json!([entry,dependencies,rendered.members,display,group.attention,group.relations])),can_commit:false},attention))
     }).await.map_err(|_|incomplete())?
 }

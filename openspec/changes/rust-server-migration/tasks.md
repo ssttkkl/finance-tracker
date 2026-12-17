@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 从详情处理单条关联建议。复现详情缺少建议，覆盖双向查看、接受、拒绝、公共字段、失效、权限、原键重放与回滚。
+
 - [x] 主动添加一条关联。先复现请求被空数组限制拒绝，验证预览、完整组、冲突处理、失败回滚、过期和原键恢复。
 
 - [x] 从流水详情搜索可关联的流水。先复现返回手动流水和缺少现金部分选项，再验证双库的筛选、跨页、组合、完整组和只读边界。
@@ -124,6 +126,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 从详情处理单条关联建议。先复现有建议却返回空数组。接受时复用两端完整组和公共信息冲突试算，拒绝时按双方独立收支返回所有预览项。提交复查建议标识、成员、修订和财务条件，原位更新决定及证明，沿用操作键和事务。
 
 - [x] 主动添加一条关联。先复现新增被拒，再用浏览器复现空选择进入弹窗时的 400。只读查看不能提交。选择现金部分后按完整组试算、处理公共信息冲突，提交时复验再一次发布。建议处理和移除仍待迁移。
 
@@ -264,6 +268,8 @@
 
 ## 5. 审查
 
+- [x] 单条关联建议。5a 独立产品、工程、DX、安全和差异审查发现拒绝时遗漏另一个收支且收据混用流水与收支计数。已返回两端完整预览、校验两端关系及事项修订、分开计数。5b 契约审查发现缺失锚点仍能接受，已在预览前校验对应流水和现金部分。无客户端实现变更，核查现有 Compose 请求和冲突处理。两项独立复审无剩余阻断。
+
 - [x] 主动添加关联的独立审查。5a 覆盖范围、实现、权限、错误、兼容和差异，修复数组冒充对象、账号与属性联动清空、误加人工标记及待处理计数。5b 契约审查发现搜索可选而提交拒绝的必要关系组，已统一过滤。复审无阻断。本步复用现有交互，未改客户端组件。
 
 - [x] 关联搜索独立 5a 复核范围、工程、资金占用、安全、分页、调用方和暂存差异。已修复旧接口支持的日期时间在新接口返回 422，复审通过。5b 契约审查无阻断，未改 UI，复用专项不适用。按建议补齐同组、资金占用、万笔和读中撤权测试，撤权改为观察来源查询后触发。
@@ -363,6 +369,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 从详情处理单条关联建议，2026-12-17 19:57 CST，HEAD 与比较基线 06c41be33。暂存区单独检出，gen-routes.py 和 gen-entrypoints.py --check、cargo build --locked、cargo test --workspace --locked（91）、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用 _test 库显式 FT_TEST_POSTGRES_URL 的 corpus 131、fault 118、CLI 87、legacy 115 通过。双库 session-expiry、cash-page.py（FT_TEST_PDF=1）、associations.py 通过。涵盖权限、两端失效、缺失锚点、拒绝多项、清空冲突、失败回滚、真实 ft-cli 导入转账的同键并发确认。万笔搜索各五次最大 402 ms。Chromium 1440×1050 在 http://127.0.0.1:29745 注册、建工作区，用 ft-cli 导入微信测试账单（SQL 设置账户币种），从退款打开详情，分别接受和拒绝。预览为净额 0 或分开的 ±28 元，确认后分别保留一笔或两笔收支，控制台与网络无异常。仓库外截图 link-sg*.png。Web、Android、iOS 共用现有维护计划和分项读取流程，未改共享层或原生代码，未重跑原生构建及设备测试。
 
 - [x] 主动添加关联，2026-12-17 19:43 CST，HEAD 与比较基线 1fb9550ed。隔离暂存区 gen-routes.py 和 gen-entrypoints.py --check、cargo build --locked、cargo test --workspace --locked（91）、SQLite scripts/verify/run-all.sh、PostgreSQL 18 显式 FT_TEST_POSTGRES_URL 指向专用 _test 库的 corpus 131、fault 118、CLI 87、legacy 115 通过。双库 session-expiry、cash-page.py、associations.py 通过，覆盖撤权、过期、失败回滚、并发重放、跨币转账、退款、公共字段和历史保留，万笔五次搜索最大 207 ms。Web 执行 :webApp:wasmJsBrowserDistribution 后在 Chromium 1440×1050 访问 http://127.0.0.1:29745，注册、创建工作区，ft-cli 导入合成账单（SQL 补账户币种及冲突样本），详情搜索、选择、预览、确认、重新打开，两笔同笔支付仅计一次，冲突时可清空备注。link-choose.png、link-review.png、link-saved.png、link-conflict.png、link-choice.png、link-chosen.png、link-reopened.png 在仓库外。冲突确认后画布已回详情，语义树仍曾保留弹窗节点，刷新后正常。配套构建无控制台或请求错误。另测带未提交 import_receipt_id 的 Web 混用本步服务，首页返回 400，不支持混部。三端共用在线接口，本步未改共享客户端或原生代码，未重跑原生编译、设备 QA。
 
@@ -489,6 +497,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 单条关联建议已同步功能地图及总览。沿用关联主规格，未新增通用规则、命令、配置、术语或迁移，README 与 CLI 参考无需修改。回退后原决定可读，未提交计划重新打开。观察失效建议和收据重放。多备选、联合建议、改选和拆分仍待迁移，未归档或发布。
 
 - [x] 主动添加关联已同步功能地图和总览。沿用主规格对人工信息的保护，无新增通用规则或术语。README、CLI、配置和数据库结构不变。回退需配套客户端和服务端，观察预览冲突及提交后详情刷新。其余流程未完成，暂不归档或发布。
 

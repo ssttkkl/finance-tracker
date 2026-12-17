@@ -29,7 +29,6 @@ pub async fn decide(
     };
     let mut tx = access.begin_write(state).await?;
     let w = &access.workspace;
-    let id = relation.to_string();
     const LOOKUP:&str="SELECT r.state,r.decided_by,(r.active AND r.decision_group_id IS NULL),
         (SELECT count(*) FROM cash_relation_candidates c JOIN cash_transactions t
         ON t.workspace_id=c.workspace_id AND t.id=c.candidate_transaction_id
@@ -63,16 +62,35 @@ pub async fn decide(
     if current != "draft" || valid != 2 {
         return Err(stale());
     }
+    set_state(&mut tx, access, relation, target).await?;
+    if target == "confirmed" {
+        let group = crate::cash_page::confirmed_group(&mut tx, w, relation).await?;
+        merge::apply(&mut tx, w, &group).await?;
+    }
+    if tx.execute("UPDATE cash_relation_candidates SET validity='stale'
+        WHERE workspace_id=$1 AND relation_id=CAST(CAST($2 AS TEXT) AS BIGINT) AND validity='valid'",&[w,&relation.to_string()]).await?!=2{return Err(stale())}
+    tx.publish(w).await?;
+    Ok(json!({"id":relation,"state":target,"decided_by":access.user_id}))
+}
+
+pub(crate) async fn set_state(
+    tx: &mut WorkspaceTx,
+    access: &WorkspaceAccess,
+    relation: i64,
+    target: &str,
+) -> FtResult<()> {
+    let w = &access.workspace;
+    let id = relation.to_string();
     let now = LedgerTime::now();
-    let update=match &tx {
+    let update=match &*tx {
         WorkspaceTx::Sqlite(_)=>"UPDATE transaction_relations SET state=$1,
             applied_amount=CASE WHEN kind='transfer_pair' AND $1='confirmed' THEN '0' ELSE applied_amount END,
             decided_by=$2,decided_at=$3,decision_reason=$1,
-            row_revision=row_revision+1 WHERE workspace_id=$4 AND id=$5 AND state='draft' AND active",
+            row_revision=row_revision+1 WHERE workspace_id=$4 AND id=$5 AND state='draft' AND active AND decision_group_id IS NULL AND row_revision<9223372036854775807",
         WorkspaceTx::Postgres(_)=>"UPDATE transaction_relations SET state=$1,
             applied_amount=CASE WHEN kind='transfer_pair' AND $1='confirmed' THEN '0' ELSE applied_amount END,
             decided_by=$2,decided_at=$3::text::timestamptz,decision_reason=$1,
-            row_revision=row_revision+1 WHERE workspace_id=$4 AND id=$5::text::bigint AND state='draft' AND active",
+            row_revision=row_revision+1 WHERE workspace_id=$4 AND id=$5::text::bigint AND state='draft' AND active AND decision_group_id IS NULL AND row_revision<9223372036854775807",
     };
     if tx
         .execute(
@@ -84,12 +102,6 @@ pub async fn decide(
     {
         return Err(stale());
     }
-    if target == "confirmed" {
-        let group = crate::cash_page::confirmed_group(&mut tx, w, relation).await?;
-        merge::apply(&mut tx, w, &group).await?;
-    }
-    if tx.execute("UPDATE cash_relation_candidates SET validity='stale'
-        WHERE workspace_id=$1 AND relation_id=CAST(CAST($2 AS TEXT) AS BIGINT) AND validity='valid'",&[w,&id]).await?!=2{return Err(stale())}
-    tx.publish(w).await?;
-    Ok(json!({"id":relation,"state":target,"decided_by":access.user_id}))
+
+    Ok(())
 }

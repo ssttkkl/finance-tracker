@@ -1,5 +1,6 @@
 //! 独立流水和收支维护。预览正文仅在有界暂存中，数据库只保存可消费的计划标记。
 mod addition;
+use addition::suggestion;
 mod direct;
 pub(crate) use direct::{direct, Saved};
 mod facts;
@@ -52,8 +53,8 @@ struct Change {
     expected_plan_revision: Option<i64>,
     #[serde(default)]
     member_patches: Vec<MemberPatch>,
-    #[serde(default, rename = "relation_choices")]
-    _relations: [(); 0],
+    #[serde(default)]
+    relation_choices: Vec<suggestion::Decision>,
     #[serde(default)]
     relation_additions: Vec<addition::Addition>,
 }
@@ -98,13 +99,17 @@ impl Change {
             {
                 return Err(invalid());
             }
-            return match self.relation_additions.as_slice() {
-                [] => Ok(()),
-                [addition] => addition.validate(),
+            return match (
+                self.relation_additions.as_slice(),
+                self.relation_choices.as_slice(),
+            ) {
+                ([], []) => Ok(()),
+                ([addition], []) => addition.validate(),
+                ([], [decision]) => decision.validate(),
                 _ => Err(invalid()),
             };
         }
-        if !self.relation_additions.is_empty() {
+        if !self.relation_additions.is_empty() || !self.relation_choices.is_empty() {
             return Err(invalid());
         }
         let resolving = self.intent == "resolve_issue";
@@ -148,7 +153,7 @@ struct Plan {
     expires: LedgerTime,
     command: Change,
     signature: String,
-    detail: Option<Value>,
+    detail: Vec<Value>,
     view: Value,
 }
 fn invalid() -> FtError {
@@ -184,9 +189,9 @@ pub fn scope(headers: &axum::http::HeaderMap) -> FtResult<()> {
 }
 
 struct Preview {
-    item: Value,
+    items: Vec<Value>,
     summary: Value,
-    detail: Option<Value>,
+    detail: Vec<Value>,
     additional: Vec<Value>,
     signature: String,
     can_commit: bool,
@@ -210,9 +215,9 @@ async fn entry_preview(
         "relation_choices":[],"relation_effects":[],"field_diffs":updated.diffs,"members":members
     }));
     Ok(Preview {
-        item,
+        items: vec![item],
         summary: updated.summary(command, true),
-        detail,
+        detail: detail.into_iter().collect(),
         additional,
         signature: updated.signature,
         can_commit: true,
@@ -225,6 +230,10 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
         || body
             .get("issue_resolutions")
             .is_some_and(|v| v.as_array().is_none_or(|a| !a.iter().all(Value::is_object)))
+        || body.get("relation_choices").is_some_and(|v| {
+            v.as_array()
+                .is_none_or(|a| a.len() > 1 || !a.iter().all(Value::is_object))
+        })
         || body.get("relation_additions").is_some_and(|v| {
             v.as_array()
                 .is_none_or(|a| a.len() > 1 || !a.iter().all(Value::is_object))
@@ -270,7 +279,7 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
 
     let id = format!("mp_{context}.{}", opaque(16));
     let Preview {
-        item,
+        items,
         summary,
         detail,
         additional,
@@ -279,14 +288,19 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
     } = if let [addition] = command.relation_additions.as_slice() {
         addition.prepare(&mut tx, access, &command).await?.preview
     } else if command.intent == "maintain_relations" {
-        addition::inspect(&mut tx, access, &command).await?
+        suggestion::prepare(&mut tx, access, &command)
+            .await?
+            .preview
     } else {
         entry_preview(&mut tx, access, &command).await?
     };
-    let confirmed = i64::from(item["confirmation_status"] == "confirmed");
+    let confirmed = items
+        .iter()
+        .filter(|item| item["confirmation_status"] == "confirmed")
+        .count();
     let view = json!({"plan_id":id,"edit_context_id":context,"plan_revision":revision,"expires_at":expires.wire_text(),
-        "summary":summary,"item_counts":{"confirmed":confirmed,"pending":1-confirmed},"can_commit":can_commit,
-        "items":[item],"pages":{"items":null},"invalidated_choices":[],"additional_effects":additional});
+        "summary":summary,"item_counts":{"confirmed":confirmed,"pending":items.len()-confirmed},"can_commit":can_commit,
+        "items":items,"pages":{"items":null},"invalidated_choices":[],"additional_effects":additional});
     let plan = Arc::new(Plan {
         id,
         context,
@@ -326,11 +340,11 @@ pub async fn item(
     let (mut tx, _) = access.begin_read(state).await?;
     let plan = store::current(&mut tx, state, access, plan_id).await?;
     tx.commit().await?;
-    let preview = &plan.view["items"][0];
-    if item != plan.command.transaction_id || preview["detail_available"] != true {
-        return Err(FtError::not_found("plan_item_not_found"));
-    }
-    plan.detail.clone().ok_or_else(incomplete)
+    plan.detail
+        .iter()
+        .find(|detail| detail["preview_item_id"] == item)
+        .cloned()
+        .ok_or_else(|| FtError::not_found("plan_item_not_found"))
 }
 
 fn digest(plan: &str, revision: i64) -> String {
@@ -369,11 +383,24 @@ async fn receipt(
 enum Prepared {
     Entry(Box<facts::Prepared>),
     Addition(Box<addition::Prepared>),
+    Suggestion(Box<suggestion::Prepared>),
 }
 
 async fn verify(tx: &mut WorkspaceTx, access: &WorkspaceAccess, plan: &Plan) -> FtResult<Prepared> {
     if plan.view["can_commit"] != true {
         return Err(changed());
+    }
+    if !plan.command.relation_choices.is_empty() {
+        let result = suggestion::prepare(tx, access, &plan.command)
+            .await
+            .map_err(|e| if e.status == 422 { changed() } else { e })?;
+        if result.preview.signature != plan.signature || !result.preview.can_commit {
+            return Err(changed());
+        }
+        if LedgerTime::now().micros() >= plan.expires.micros() {
+            return Err(expired());
+        }
+        return Ok(Prepared::Suggestion(Box::new(result)));
     }
     if let [addition] = plan.command.relation_additions.as_slice() {
         let result = addition
@@ -453,6 +480,7 @@ pub async fn commit(
         Prepared::Entry(entry) => {
             write::apply(&mut tx, access, &plan.command, Some(&plan), *entry, key).await?
         }
+        Prepared::Suggestion(choice) => choice.save(&mut tx, access, &plan, key).await?,
         Prepared::Addition(added) => added.save(&mut tx, access, &plan, key).await?,
     };
     tx.commit().await?;

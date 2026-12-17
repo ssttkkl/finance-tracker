@@ -1,0 +1,300 @@
+//! 两端已确定的单条建议。拒绝不合并收支，接受复用主动添加的完整组试算。
+use super::*;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::cash_page::draft) struct Decision {
+    suggestion_id: String,
+    action: String,
+    common_fields: Option<Map<String, Value>>,
+}
+
+impl Decision {
+    pub(in crate::cash_page::draft) fn validate(&self) -> FtResult<()> {
+        if !self.suggestion_id.starts_with("sg_")
+            || self.suggestion_id.len() != 43
+            || !(self.action == "accept" || self.action == "ignore" && self.common_fields.is_none())
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+struct Suggestion {
+    relation: i64,
+    key: String,
+    kind: String,
+    primary: i64,
+    secondary: i64,
+    endpoints: Option<(i64, i64)>,
+    target_revision: i64,
+    roles: (Option<String>, Option<String>),
+    amount: String,
+}
+
+// 限定当前流水，联合方案不拆开。两条候选证明必须分别对应两个不同端点。
+async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Suggestion>> {
+    type Row = (
+        i64,
+        i64,
+        String,
+        i64,
+        i64,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<i64>,
+    );
+    let rows=rows!(tx,w,Row,"SELECT CAST(r.id AS BIGINT),r.row_revision,r.kind,
+        CAST(a.id AS BIGINT),CAST(b.id AS BIGINT),CAST(r.primary_component_id AS BIGINT),CAST(r.secondary_component_id AS BIGINT),
+        r.primary_role,r.secondary_role,CAST(r.applied_amount AS TEXT),CAST(r.evidence AS TEXT),
+        a.row_revision,b.row_revision,x.revision,y.revision,CASE WHEN (r.anchor_transaction_id=a.id AND r.anchor_component_id=r.primary_component_id)
+           OR (r.anchor_transaction_id=b.id AND r.anchor_component_id=r.secondary_component_id)
+           THEN CAST(r.anchor_component_id AS BIGINT) END
+        FROM transaction_relations r
+        JOIN cash_transactions a ON a.workspace_id=r.workspace_id AND a.id=r.primary_transaction_id
+        JOIN cash_transactions b ON b.workspace_id=r.workspace_id AND b.id=r.secondary_transaction_id
+        JOIN cash_entry_members m ON m.workspace_id=r.workspace_id AND m.transaction_id=a.id
+        JOIN cash_entry_members n ON n.workspace_id=r.workspace_id AND n.transaction_id=b.id
+        JOIN cash_entries x ON x.workspace_id=m.workspace_id AND x.id=m.entry_id
+        JOIN cash_entries y ON y.workspace_id=n.workspace_id AND y.id=n.entry_id
+        WHERE r.workspace_id=$1 AND r.state='draft' AND r.active AND r.decision_group_id IS NULL
+        AND (a.id=$2 OR b.id=$2) AND a.id<>b.id AND a.deleted_at IS NULL AND b.deleted_at IS NULL
+        AND a.record_origin IN ('legacy','import') AND b.record_origin IN ('legacy','import')
+        AND a.state='posted' AND b.state='posted' ORDER BY r.id",anchor);
+    let mut choices = vec![];
+    for (
+        relation,
+        rev,
+        kind,
+        a,
+        b,
+        ca,
+        cb,
+        left,
+        right,
+        amount,
+        evidence,
+        ra,
+        rb,
+        x,
+        y,
+        component,
+    ) in rows
+    {
+        let proof = rows!(tx,w,(i64,Option<i64>,i64,String,String),
+           "SELECT CAST(candidate_transaction_id AS BIGINT),CAST(candidate_component_id AS BIGINT),
+             expected_row_revision,validity,CAST(evidence AS TEXT) FROM cash_relation_candidates
+             WHERE workspace_id=$1 AND relation_id=$2 ORDER BY id",relation);
+        if proof.len() > 2 {
+            continue;
+        }
+        let valid = |parent, component, revision| {
+            proof.iter().any(|(p, c, r, v, _)| {
+                *p == parent && *c == component && *r == revision && v == "valid"
+            })
+        };
+        let endpoints = ca
+            .zip(cb)
+            .filter(|_| component.is_some() && valid(a, ca, ra) && valid(b, cb, rb));
+        let hash = canonical_digest(&json!([
+            w, relation, rev, kind, a, b, ca, cb, left, right, amount, evidence, ra, rb, x, y,
+            component, proof
+        ]));
+        choices.push(Suggestion {
+            relation,
+            key: format!("sg_{}", &hash[..40]),
+            kind,
+            primary: a,
+            secondary: b,
+            endpoints,
+            target_revision: if a == anchor { rb } else { ra },
+            roles: (left, right),
+            amount,
+        });
+    }
+    Ok(choices)
+}
+
+impl Suggestion {
+    fn option(&self, action: &str, valid: bool) -> Value {
+        let pair = json!([{"transaction_id":self.primary.to_string()},{"transaction_id":self.secondary.to_string()}]);
+        json!({"suggestion_id":self.key,"kind":self.kind,"action":action,"candidates":[],
+            "allowed_actions":if valid{vec!["accept","ignore"]}else{vec!["ignore"]},
+            "member_refs":pair,"relation_ids":[self.relation.to_string()],
+            "relations":[{"kind":self.kind,"member_refs":pair}]})
+    }
+
+    async fn project(
+        &self,
+        tx: &mut WorkspaceTx,
+        access: &WorkspaceAccess,
+        command: &Change,
+        fields: Option<Map<String, Value>>,
+    ) -> FtResult<super::Prepared> {
+        let (a, b) = self.endpoints.ok_or_else(changed)?;
+        let (anchor, target, other) = if id(&command.transaction_id)? == self.primary {
+            (a, b, self.secondary)
+        } else {
+            (b, a, self.primary)
+        };
+        let added = Addition {
+            target_transaction_id: other.to_string(),
+            expected_target_revision: self.target_revision,
+            anchor_component_id: anchor.to_string(),
+            target_component_id: target.to_string(),
+            kind: self.kind.clone(),
+            common_fields: fields,
+        };
+        let prepared = added.prepare(tx, access, command).await?;
+        let edge = &prepared.edge;
+        if prepared.dependencies.prior.map(|(id, _)| id) != Some(self.relation)
+            || (edge.from, edge.to) != (a, b)
+            || self.roles.0.as_ref() != Some(&edge.roles.0)
+            || self.roles.1.as_ref() != Some(&edge.roles.1)
+            || (edge.kind != Kind::TransferPair
+                && ft_core::cash::Amount::from_fact(&self.amount)?.to_string() != prepared.amount)
+        {
+            return Err(changed());
+        }
+        Ok(prepared)
+    }
+}
+
+pub(in crate::cash_page::draft) struct Prepared {
+    pub(in crate::cash_page::draft) preview: Preview,
+    relation: Option<i64>,
+    merge: Option<merge::Merge>,
+    attention: usize,
+}
+
+pub(in crate::cash_page::draft) async fn prepare(
+    tx: &mut WorkspaceTx,
+    access: &WorkspaceAccess,
+    command: &Change,
+) -> FtResult<Prepared> {
+    let anchor = id(&command.transaction_id)?;
+    let suggestions = list(tx, &access.workspace, anchor).await?;
+    let Some(decision) = command.relation_choices.first() else {
+        let (mut preview, _) = inspect(tx, access, anchor, command.expected_revision, None).await?;
+        let mut options = vec![];
+        for suggestion in suggestions {
+            let valid = match suggestion.project(tx, access, command, None).await {
+                Ok(_) => true,
+                Err(e) if matches!(e.status, 409 | 422) => false,
+                Err(e) => return Err(e),
+            };
+            options.push(suggestion.option("defer", valid));
+        }
+        preview.detail.first_mut().ok_or_else(incomplete)?["relation_choices"] = json!(options);
+        return Ok(Prepared {
+            preview,
+            relation: None,
+            merge: None,
+            attention: 0,
+        });
+    };
+    let suggestion = suggestions
+        .into_iter()
+        .find(|s| s.key == decision.suggestion_id)
+        .ok_or_else(changed)?;
+    let relation = Some(suggestion.relation);
+    let accepting = decision.action == "accept";
+    let mut option = suggestion.option(&decision.action, accepting);
+    let (mut preview, merge, attention) = if accepting {
+        let ready = suggestion
+            .project(tx, access, command, decision.common_fields.clone())
+            .await?;
+        option["common_field_conflicts"] = json!(ready.merge.conflicts);
+        option["common_fields"] = json!(decision.common_fields);
+        (ready.preview, Some(ready.merge), ready.attention)
+    } else {
+        let (mut preview, attention) =
+            inspect(tx, access, anchor, command.expected_revision, relation).await?;
+        let target = if suggestion.primary == anchor {
+            suggestion.secondary
+        } else {
+            suggestion.primary
+        };
+        if !preview.items[0]["member_refs"]
+            .as_array()
+            .ok_or_else(incomplete)?
+            .iter()
+            .any(|m| m["transaction_id"] == target.to_string())
+        {
+            let (other, _) =
+                inspect(tx, access, target, suggestion.target_revision, relation).await?;
+            preview.signature = canonical_digest(&json!([preview.signature, other.signature]));
+            preview.items.extend(other.items);
+            preview.detail.extend(other.detail);
+        }
+        preview.can_commit = true;
+        preview.summary = json!({"relations_ignored":1});
+
+        (preview, None, attention)
+    };
+    preview.detail.first_mut().ok_or_else(incomplete)?["relation_choices"] = json!([option]);
+    preview.signature =
+        canonical_digest(&json!([preview.signature, suggestion.key, decision.action]));
+    Ok(Prepared {
+        preview,
+        relation,
+        merge,
+        attention,
+    })
+}
+
+impl Prepared {
+    pub(in crate::cash_page::draft) async fn save(
+        self,
+        tx: &mut WorkspaceTx,
+        access: &WorkspaceAccess,
+        plan: &Plan,
+        key: &str,
+    ) -> FtResult<Value> {
+        let w = &access.workspace;
+        let relation = self.relation.ok_or_else(invalid)?;
+        let state = if self.merge.is_some() {
+            "confirmed"
+        } else {
+            "ignored"
+        };
+        crate::relation::set_state(tx, access, relation, state).await?;
+        if let Some(merge) = self.merge {
+            merge::save(tx, w, &merge).await?;
+        }
+        tx.execute("UPDATE cash_relation_candidates SET validity='stale'
+            WHERE workspace_id=$1 AND relation_id=CAST(CAST($2 AS TEXT) AS BIGINT) AND validity='valid'",&[w,&relation.to_string()]).await?;
+        let mut summary = self.preview.summary;
+        summary["duplicate"] = json!(1);
+        write::record(
+            tx,
+            access,
+            &plan.command,
+            Some(plan),
+            key,
+            write::ResultRows {
+                outcomes: vec![(plan.command.transaction_id.clone(), "duplicate")],
+                summary,
+                pending: self
+                    .preview
+                    .items
+                    .iter()
+                    .filter(|item| item["confirmation_status"] == "pending")
+                    .count() as i64,
+                no_changes: false,
+                attention: self.attention,
+                relation: Some((relation, state)),
+            },
+        )
+        .await
+    }
+}

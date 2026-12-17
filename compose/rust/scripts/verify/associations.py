@@ -282,13 +282,15 @@ with tempfile.TemporaryDirectory() as temp:
     save(plan, status=409)
     assert snapshot() == initial
     plan = preview(proposal(anchor=1302, target=1301))
-    sql("""CREATE FUNCTION fail_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
-            BEGIN RAISE EXCEPTION 'receipt failure'; END $$;
-            CREATE TRIGGER fail_receipt BEFORE INSERT ON cash_mutation_receipts FOR EACH ROW EXECUTE FUNCTION fail_receipt();"""
-        if pg else """CREATE TRIGGER fail_receipt BEFORE INSERT ON cash_mutation_receipts
-            BEGIN SELECT RAISE(ABORT, 'receipt failure'); END;""")
-    save(plan, status=503)
-    sql("DROP TRIGGER fail_receipt ON cash_mutation_receipts; DROP FUNCTION fail_receipt()" if pg else "DROP TRIGGER fail_receipt")
+    def fail_receipt(plan,key):
+        sql("""CREATE FUNCTION fail_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'receipt failure'; END $$;
+                CREATE TRIGGER fail_receipt BEFORE INSERT ON cash_mutation_receipts FOR EACH ROW EXECUTE FUNCTION fail_receipt();"""
+            if pg else """CREATE TRIGGER fail_receipt BEFORE INSERT ON cash_mutation_receipts
+                BEGIN SELECT RAISE(ABORT, 'receipt failure'); END;""")
+        save(plan,key,status=503)
+        sql("DROP TRIGGER fail_receipt ON cash_mutation_receipts; DROP FUNCTION fail_receipt()" if pg else "DROP TRIGGER fail_receipt")
+    fail_receipt(plan,"add-relation")
     assert snapshot() == initial
     receipt = save(plan)
     assert receipt["summary"]["relations_confirmed"] == 1 and receipt["projection_version"] == seq+1
@@ -370,3 +372,130 @@ with tempfile.TemporaryDirectory() as temp:
     assert sql("SELECT counterparty_account FROM cash_entries WHERE root_transaction_id=1404") == "5678"
     assert json.loads(sql("SELECT counterparty_account_attrs FROM cash_entries WHERE root_transaction_id=1404")) == ["tail"]
     assert json.loads(sql("SELECT manual_fields FROM cash_entries WHERE root_transaction_id=1404")) == ["counterparty_account"]
+
+    for i in (1501, 1503, 1505):
+        seed(i, "-25")
+        seed(i+1, "25", "refund")
+        sql(f"""INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,secondary_transaction_id,
+            anchor_transaction_id,primary_component_id,secondary_component_id,anchor_component_id,
+            primary_role,secondary_role,applied_amount,created_by,state,active,decision_source)
+            VALUES ('{workspace}','refund_offset',{i},{i+1},{i},{i+5000},{i+5001},{i+5000},
+                    'expense','refund','25','matcher','draft',true,'rule');
+            INSERT INTO cash_relation_candidates(workspace_id,relation_id,candidate_transaction_id,
+                candidate_component_id,expected_row_revision,evidence,validity)
+            SELECT workspace_id,id,primary_transaction_id,primary_component_id,1,'{{}}','valid'
+                FROM transaction_relations WHERE primary_transaction_id={i}
+            UNION ALL SELECT workspace_id,id,secondary_transaction_id,secondary_component_id,1,'{{}}','valid'
+                FROM transaction_relations WHERE primary_transaction_id={i};""".replace(
+                "1,'{}','valid'", "1,'{}'::json,'valid'" if pg else "1,'{}','valid'"))
+    sql("""INSERT INTO cash_entries(id,workspace_id,root_transaction_id,revision,note,counterparty,
+           counterparty_account,counterparty_account_attrs,manual_fields,identity_transaction_id)
+           SELECT 'e-'||id,workspace_id,id,1,note,counterparty,'','[]','[]',id FROM cash_transactions
+           WHERE id BETWEEN 1501 AND 1506;
+           INSERT INTO cash_entry_members(workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
+           SELECT workspace_id,id,'e-'||id,'{}','[]' FROM cash_transactions WHERE id BETWEEN 1501 AND 1506;""")
+
+    def decide(i, choice=None, action="accept", **extra):
+        return dict(intent="maintain_relations",transaction_id=str(i),expected_revision=1,patch={},
+                    relation_choices=[] if not choice else [dict(suggestion_id=choice, action=action, **extra)])
+
+    def suggestions(i):
+        view = preview(decide(i))
+        assert not view["can_commit"]
+        return detail(view)["relation_choices"]
+
+    sql("UPDATE transaction_relations SET anchor_component_id=NULL WHERE primary_transaction_id=1501")
+    invalid_anchor, = suggestions(1501)
+    assert invalid_anchor["allowed_actions"]==["ignore"]
+    sql("UPDATE transaction_relations SET anchor_component_id=6501 WHERE primary_transaction_id=1501")
+    before = snapshot()
+    first, = suggestions(1501)
+    second, = suggestions(1502)
+    suggestion = first["suggestion_id"]
+    assert suggestion == second["suggestion_id"] and set(first["allowed_actions"]) == {"accept","ignore"}
+    assert {ref["transaction_id"] for ref in first["member_refs"]} == {"1501","1502"}
+    assert snapshot() == before
+    preview(decide(1503, suggestion),409)
+    preview(decide(1501,suggestion,"ignore",common_fields={"note":"abc"}),400)
+    preview(dict(decide(1501),relation_choices=[[suggestion,"accept",None]]),400)
+    preview(dict(decide(1501,suggestion),relation_additions=proposal()["relation_additions"]),400)
+    accepted = preview(decide(1502,suggestion))
+    assert accepted["can_commit"] and accepted["items"][0]["display"]["amount"]=="0",accepted
+    assert len(detail(accepted)["members"]) == 2
+    rejected = preview(decide(1501,suggestion,"ignore"))
+    assert rejected["item_counts"]==dict(confirmed=2,pending=0)
+    assert {row["preview_item_id"] for row in rejected["items"]}=={"1501","1502"}
+    assert mutation("plans/"+rejected["plan_id"]+"/items/1502")["members"][0]["transaction_id"]=="1502"
+    assert snapshot()==before
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    save(accepted,"denied",403)
+    sql("UPDATE workspace_memberships SET role='admin'")
+    fail_receipt(accepted,"take-suggestion")
+    assert snapshot()==before
+    assert sql("SELECT state FROM transaction_relations WHERE primary_transaction_id=1501")=="draft"
+    assert sql("SELECT count(*) FROM cash_relation_candidates WHERE candidate_transaction_id IN (1501,1502) AND validity='valid'")=="2"
+    saved = save(accepted, "take-suggestion")
+    assert saved["summary"]["relations_confirmed"] == 1 and saved==save(accepted,"take-suggestion")
+    save(rejected,"too-late",409)
+    assert not suggestions(1501)
+    assert sql("SELECT state FROM transaction_relations WHERE primary_transaction_id=1501")=="confirmed"
+    assert sql("SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id IN (1501,1502)")=="1"
+    assert sql("SELECT count(*) FROM cash_relation_candidates WHERE candidate_transaction_id IN (1501,1502) AND validity='valid'")=="0"
+    suggestion = suggestions(1503)[0]["suggestion_id"]
+    outdated = preview(decide(1503,suggestion))
+    sql("UPDATE cash_relation_candidates SET validity='stale' WHERE candidate_transaction_id=1504")
+    before = snapshot()
+    save(outdated,"expired-candidate",409)
+    preview(decide(1503,suggestion),409)
+    assert before==snapshot()
+    limited, = suggestions(1503)
+    assert limited["allowed_actions"]==["ignore"]
+    seed(1507,"-25")
+    sql(f"""INSERT INTO cash_entry_members(workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
+            VALUES ('{workspace}',1507,'e-1503','{{}}','[]');
+        INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,secondary_transaction_id,
+            anchor_transaction_id,primary_component_id,secondary_component_id,anchor_component_id,
+            primary_role,secondary_role,applied_amount,state)
+            VALUES ('{workspace}','payment_mirror',1503,1507,1503,6503,6507,6503,'expense','expense','25','confirmed');
+        INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,origin,created_at,updated_at)
+            VALUES('{workspace}',1507,'split-missing','allocation_missing','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);""")
+    rejected = preview(decide(1503,limited["suggestion_id"],"ignore"))
+    assert rejected["can_commit"] and rejected["item_counts"]==dict(confirmed=1,pending=1)
+    sql("UPDATE transaction_relations SET row_revision=row_revision+1 WHERE primary_transaction_id=1503 AND state='confirmed'")
+    save(rejected,"relation-changed",409)
+    rejected=preview(decide(1504,suggestions(1504)[0]["suggestion_id"],"ignore"))
+    sql("UPDATE transaction_relations SET row_revision=row_revision+1 WHERE primary_transaction_id=1503 AND state='confirmed'")
+    save(rejected,"other-side-changed",409)
+    rejected=preview(decide(1503,suggestions(1503)[0]["suggestion_id"],"ignore"))
+    saved = save(rejected,"reject-stale")
+    assert saved["needs_attention_count"]==0 and saved["pending_item_count"]==1
+    assert saved["summary"]["relations_ignored"]==1 and saved==save(rejected,"reject-stale")
+    assert sql("SELECT state FROM transaction_relations WHERE primary_transaction_id=1503 AND kind='refund_offset'")=="ignored"
+    assert sql("SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id IN (1503,1504)")=="2"
+    assert not suggestions(1504)
+    sql("""UPDATE cash_entries SET manual_fields='["note"]',note=id,revision=revision+1 WHERE id IN ('e-1505','e-1506')""")
+    suggestion = suggestions(1505)[0]["suggestion_id"]
+    problem = preview(decide(1505,suggestion))
+    assert not problem["can_commit"] and detail(problem)["relation_choices"][0]["common_field_conflicts"]["note"]
+    plan = preview(decide(1505,suggestion,common_fields={"note":"e-1506"}))
+    assert plan["can_commit"]
+    sql("UPDATE transaction_relations SET row_revision=row_revision+1 WHERE primary_transaction_id=1505")
+    save(plan,"expired-relation",409)
+    assert sql("SELECT state FROM transaction_relations WHERE primary_transaction_id=1505")=="draft"
+    print("单条建议接受、拒绝、冲突和过期通过")
+
+    bill=Path(temp)/'suggestion.csv'
+    bill.write_text('''微信支付账单明细
+交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+2026-07-01 08:00:00,转账,银行,转账,支出,421.00,零钱,已支付,TX01,T1,
+2026-07-02 09:00:00,转账,银行,转账,收入,421.00,零钱,已收款,TX02,T2,
+''')
+    cli("import","run",str(bill),"--account-id",account)
+    anchor=sql("SELECT primary_transaction_id FROM transaction_relations WHERE kind='transfer_pair' AND created_by='matcher'")
+    matched, = suggestions(anchor)
+    transfer=preview(decide(anchor,matched["suggestion_id"]))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pair=list(pool.map(lambda _:save(transfer,"take-transfer"),range(2)))
+    assert pair[0]==pair[1]
+    assert sql("SELECT CAST(applied_amount AS TEXT) FROM transaction_relations WHERE kind='transfer_pair' AND created_by='matcher'")=="0"
+    print("真实转账建议并发确认只生效一次")

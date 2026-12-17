@@ -170,7 +170,7 @@ pub(super) struct ResultRows {
     pub pending: i64,
     pub no_changes: bool,
     pub attention: usize,
-    pub relation: Option<i64>,
+    pub relation: Option<(i64, &'static str)>,
 }
 
 pub(super) async fn record(
@@ -243,11 +243,11 @@ pub(super) async fn record(
          "INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,transaction_id)
           VALUES($1,$2,'row',$3,$4,$3)",w,&receipt,&transaction,outcome);
     }
-    if let Some(id) = relation {
+    if let Some((id, state)) = relation {
         one!(tx,"INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,relation_id)
-          VALUES(?1,?2,'relation',?3,'confirmed',?3)",
+          VALUES(?1,?2,'relation',?3,?4,?3)",
           "INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,relation_id)
-          VALUES($1,$2,'relation',$3,'confirmed',$3)",w,&receipt,id.to_string());
+          VALUES($1,$2,'relation',$3,$4,$3)",w,&receipt,id.to_string(),state);
     }
     Ok(result)
 }

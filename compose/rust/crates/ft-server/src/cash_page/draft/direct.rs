@@ -55,7 +55,7 @@ pub(crate) async fn direct(
         expected_plan_revision: None,
         issue_resolutions: vec![],
         member_patches: vec![],
-        _relations: [],
+        relation_choices: vec![],
         relation_additions: vec![],
     };
     let mut tx = access.begin_write(state).await?;

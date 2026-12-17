@@ -11,7 +11,7 @@ use ft_core::error::{FtError, FtResult};
 use ft_core::time::LedgerTime;
 mod decision;
 pub use decision::decide;
-pub(crate) use decision::merge;
+pub(crate) use decision::{merge,set_state};
 use serde_json::json;
 
 
