@@ -368,8 +368,16 @@ class CashLedgerViewModel(
             mutableState.value = mutableState.value.copy(deleteProjectionBusy = true, deleteFailure = null)
             try {
                 repository.deleteCashProjections(ids, selection.second)
-                mutableState.value = mutableState.value.copy(deleteProjectionImpact = null, selectedIds = emptySet())
-                reload()
+                deletePreviewSelection = null
+                val latest = state.value
+                mutableState.value = latest.copy(
+                    deleteProjectionImpact = null,
+                    selectedIds = emptySet(),
+                    page = null,
+                    projectionVersion = 0,
+                    listLoadErrorCode = null,
+                    listRevision = latest.listRevision + 1,
+                )
             } catch (cause: CancellationException) {
                 throw cause
             } catch (cause: Throwable) {

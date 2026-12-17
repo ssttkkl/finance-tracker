@@ -2,6 +2,14 @@
 
 原变更 D1 将 Compose 单独迁移，D4 确定在线目标。当前 FinanceTrackerGraph 注入 LocalCashImportLifecycleRepository，LocalFirstFinanceRepository 依赖本地快照。已有路由不足以证明行为一致。
 
+## 批量删除收支
+
+按账本记录、收支浏览和 CLI 主规格恢复删除。用户确认沿用 ft cash delete ID... --ledger-seq N，默认只查看影响，加 --confirm 才删除。保留 --workspace、--json、projection_count、transaction_count、relation_group_count，确认结果另含 deleted 与字符串 projection_version。HTTP 仍使用数字版本。旧服务按条件注册 POST /api/v1/cash-projections/delete-impact 和 DELETE /api/v1/cash-projections，冻结清单未包含这两个入口。两端传 projection_ids 和 projection_version，删除必须另传 confirmed=true。
+
+Rust 在当前工作区读取稳定收支的完整成员，校验根、身份流水和确认关系没有越出所选范围。影响查询只读。确认在工作区锁内重新检查权限、账本版本和同一组条件，清理直接关联、相关未确认决定组、当前来源绑定、问题与投资调拨关系。仅被删候选的所属关系或问题保留，修订加一。逻辑删除流水，保留支付组成并记录当前登录用户与删除时间，移除所选收支及成员，账本版本推进一次。账本分页只返回活动流水及其支付组成。投资调拨拒绝绑定到已删除或草稿流水。当前没有单独的余额表，删除后从余额计算来源中排除这些组成项。任一步失败回滚。版本不符要求重选，结果未知时先刷新，不重发。
+
+三端沿用现有选择、影响弹窗、取消和确认。删除成功立即清除旧行、汇总与原版本，再请求当前列表。重读失败时显示原有错误和重试入口，不恢复已删除行。普通打开或筛选失败保留可见内容。删除命令不再下载账本快照。无布局或文案调整。
+
 ## 恢复分类 CLI
 
 用户确认沿用 Kotlin CLI 的命令和 JSON 输出。ft category 支持 list、create、edit、reorder、impact、delete，版本从目录或删除影响读取。删除要求 --revision、--category-revision、--usage 和 --confirm。ft cash categorize ID... --ledger-seq N 与 --category ID 或 --clear 一起使用。保留 --workspace 范围检查与 --json，JSON 中 revision、category_revision、projection_version 使用十进制字符串，数量保持数字。命令只负责参数、传输与呈现，复用三端的服务端校验和事务。其他命令沿用 Rust 当前输出。CLI 仅向登录时的服务地址发送会话和工作区，不跟随重定向。更换服务需重新登录。分类命令沿用原参数和工作区错误码，拒绝空白和重复选择。写请求断连、重定向、服务端 5xx 或成功响应无法解析时返回 result_unknown 和 commit_state=unknown，禁止自动重试。

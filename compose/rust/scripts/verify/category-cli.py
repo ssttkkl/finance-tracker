@@ -142,4 +142,27 @@ with tempfile.TemporaryDirectory() as tmp:
     ft(*deletion,"--usage",2,"--confirm",fail=True)
     assert ft("category","impact",child,"--json")["direct_usage_count"] == 1
     assert ft(*deletion,"--usage",1,"--confirm") == dict(category_id=child,cleared_transaction_count=1,revision="6")
-    print("分类 CLI 命令及 JSON 输出通过")
+    version = ft("ledger","pages","--section","cash_entries")["ledger_seq"]
+    delete = ("cash","delete",*ids,"--ledger-seq",version,"--json")
+    impact = dict(projection_count=2,transaction_count=2,relation_group_count=0)
+    assert ft(*delete) == impact
+    assert ft(*delete,"--confirm") == dict(impact,deleted=True,projection_version=str(version+1))
+    assert ft(*delete,"--confirm",fail=True)["error"]["code"] == "projection.version_conflict"
+    assert ft("ledger","pages","--section","cash_entries")["items"] == []
+    for section in ["cash_transactions","cash_transaction_components"]:
+        assert ft("ledger","pages","--section",section)["items"] == [], section
+    bill = Path(tmp)/"reimport.csv"
+    bill.write_text("""微信支付账单明细
+交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+2023-06-12 08:00:00,商户消费,店铺,咖啡,支出,¥28.00,零钱,已支付,AGAIN,M1,
+""", encoding="utf-8")
+    def import_one():
+        ft("import","run",bill,"--account-id",account)
+        page = ft("ledger","pages","--section","cash_entries")
+        entry, = page["items"]
+        return "cash-entry:"+entry["id"], page["ledger_seq"]
+    original, version = import_one()
+    ft("cash","delete",original,"--ledger-seq",version,"--confirm","--json")
+    restored, latest = import_one()
+    assert restored != original and latest == version + 2
+    print("分类与收支删除 CLI 命令及 JSON 输出通过")

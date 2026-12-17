@@ -447,6 +447,45 @@ test("批量设置分类只刷新在线收支列表", async ({ page, baseURL }, 
     await page.waitForTimeout(500);
     await page.screenshot({ path: info.outputPath(clear ? "cleared.png" : "classified.png") });
   }
+  const ready = ledgerPage();
+  await page.goto(`/w/${workspace}/`);
+  const initial = await (await ready).json();
+  const targets = initial.items.map((row: { projection_id: string }) => row.projection_id);
+  expect(targets).toHaveLength(2);
+  for (const id of targets) await click(page, `ledger.record-checkbox-${id}`);
+  const preview = async () => {
+    const response = page.waitForResponse(r => r.url().endsWith("/cash-projections/delete-impact"));
+    await click(page, "ledger.batch-delete");
+    expect(await (await response).json()).toEqual({ projection_count: 2, transaction_count: 2, relation_group_count: 0 });
+    await expect(byId(page, "ledger.delete-projection.confirm")).toBeVisible();
+  };
+  await preview();
+  await page.screenshot({ path: info.outputPath("delete-impact.png") });
+  await click(page, "ledger.delete-projection.cancel");
+  await expect(byId(page, "ledger.selected-count")).toBeVisible();
+  if (!await byId(page, "ledger.batch-delete").isVisible()) await click(page, "ledger.actions-fab");
+  await preview();
+  const deleted = page.waitForResponse(r => r.url().endsWith("/cash-projections") && r.request().method() === "DELETE");
+  await page.route("**/cash-ledger/page", route => route.abort("failed"));
+  await click(page, "ledger.delete-projection.confirm");
+  const response = await deleted;
+  expect(response.ok(), await response.text()).toBe(true);
+  const body = response.request().postDataJSON();
+  expect(body.confirmed).toBe(true);
+  expect(body.projection_version).toBe(initial.projection_version);
+  expect(body.projection_ids.sort()).toEqual(targets.sort());
+  await expect(byId(page, "ledger.retry")).toBeVisible();
+  for (const id of targets) await expect(byId(page, `ledger.record-${id}`)).not.toBeVisible();
+  await page.screenshot({ path: info.outputPath("deleted-offline.png") });
+  await page.unroute("**/cash-ledger/page");
+  const refreshed = ledgerPage();
+  await click(page, "ledger.retry");
+  expect((await (await refreshed).json()).total_count).toBe(0);
+  await expect(byId(page, "ledger.empty")).toBeVisible();
+  await expect(byId(page, "ledger.selected-count")).not.toBeVisible();
+  expect(fullDownloads).toEqual([]);
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: info.outputPath("deleted.png") });
 });
 
 test("关闭 Web 详情、导入和分类弹窗后主画布保持可交互", async ({ page }, info) => {

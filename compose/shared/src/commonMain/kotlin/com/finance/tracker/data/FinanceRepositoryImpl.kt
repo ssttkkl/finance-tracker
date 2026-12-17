@@ -10,11 +10,9 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
     private var operations: CashBusinessOperations? = null
     internal constructor(apiClient: FinanceApiClient, operations: CashBusinessOperations) : this(apiClient) { this.operations = operations }
 
-    private suspend fun <T> cash(write: Boolean = false, committedVersion: ((T) -> String?)? = null, action: suspend (FinanceApiClient) -> T): T = guarded {
+    private suspend fun <T> cash(write: Boolean = false, action: suspend (FinanceApiClient) -> T): T = guarded {
         val bound = operations
-        if (bound == null) action(apiClient) else bound.run(write) { api, refresh ->
-            action(api).also { if (write && committedVersion != null) refresh(committedVersion(it)) }
-        }
+        if (bound == null) action(apiClient) else bound.run(write) { api, _ -> action(api) }
     }
 
     override suspend fun ledgerVersion(): Long = cash { it.onlineLedgerVersion() }
@@ -76,7 +74,7 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
 
     override suspend fun deleteCashProjections(ids: List<String>, projectionVersion: Long): CashProjectionDeleteResult {
         val frozen = ids.toList()
-        return cash(write = true, committedVersion = { it.projectionVersion.toString() }) { api ->
+        return cash(write = true) { api ->
             api.deleteCashProjections(frozen, projectionVersion).toDomain()
         }
     }

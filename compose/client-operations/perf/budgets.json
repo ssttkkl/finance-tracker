@@ -1567,9 +1567,21 @@
   },
   {
    "kind": "http",
+   "method": "DELETE",
+   "path": "/api/v1/cash-projections",
+   "handler": "delete_entries"
+  },
+  {
+   "kind": "http",
    "method": "PUT",
    "path": "/api/v1/cash-projections/categories",
    "handler": "legacy_put_projection_categories"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
+   "path": "/api/v1/cash-projections/delete-impact",
+   "handler": "deletion_impact"
   },
   {
    "kind": "http",
@@ -1846,6 +1858,10 @@
   {
    "kind": "cli",
    "command": "ft cash categorize"
+  },
+  {
+   "kind": "cli",
+   "command": "ft cash delete"
   },
   {
    "kind": "cli",
@@ -4500,9 +4516,19 @@
     "handler": "legacy_resolve"
    },
    {
+    "method": "DELETE",
+    "path": "/api/v1/cash-projections",
+    "handler": "delete_entries"
+   },
+   {
     "method": "PUT",
     "path": "/api/v1/cash-projections/categories",
     "handler": "legacy_put_projection_categories"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-projections/delete-impact",
+    "handler": "deletion_impact"
    },
    {
     "method": "PUT",
@@ -4732,6 +4758,10 @@
     "path": "/api/v1/auth/workspaces/{workspace_id}/members/{user_id}"
    },
    {
+    "method": "DELETE",
+    "path": "/api/v1/cash-projections"
+   },
+   {
     "method": "GET",
     "path": "/api/v1/auth/workspaces"
    },
@@ -4898,6 +4928,10 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-ledger/sources"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-projections/delete-impact"
    },
    {
     "method": "POST",

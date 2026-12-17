@@ -199,8 +199,12 @@ class CashMaintenanceApiTest {
         val bodies = mutableListOf<JsonObject>(); val refreshes = mutableListOf<String?>()
         val api = FinanceApiClient({ "https://api.example.test" }, MaintenanceTokenStore(), MockEngine { request ->
             bodies += body(request)
-            val response = if (request.url.encodedPath.endsWith("categories"))
-                """{"projection_version":9007199254740994,"projection_count":1,"updated_transaction_count":1,"category_id":null}""" else PLAN
+            val response = when (request.url.encodedPath.substringAfterLast('/')) {
+                "categories" -> """{"projection_version":9007199254740994,"projection_count":1,"updated_transaction_count":1,"category_id":null}"""
+                "delete-impact" -> """{"projection_count":1,"transaction_count":2,"relation_group_count":1}"""
+                "cash-projections" -> """{"projection_version":9007199254740995,"projection_count":1,"transaction_count":2,"relation_group_count":1,"deleted":true}"""
+                else -> PLAN
+            }
             respond(response, headers = headersOf(HttpHeaders.ContentType, "application/json"))
         })
         val operations = object : CashBusinessOperations {
@@ -219,6 +223,14 @@ class CashMaintenanceApiTest {
             KtorCashMaintenanceRepository(api, operations).preview(com.finance.tracker.domain.CashMaintenanceRequest(
                 "edit_entry", "11", 3, com.finance.tracker.domain.StructuredObject(patch), "entry", 1))
             assertEquals("original", bodies[1].getValue("patch").jsonObject.getValue("note").jsonPrimitive.content)
+            val repository = KtorFinanceRepository(api, operations)
+            ids += "cash-entry:original"
+            assertEquals(2, repository.fetchCashProjectionDeleteImpact(ids, result.projectionVersion).transactionCount)
+            ids += "cash-entry:original"
+            assertEquals(9007199254740995L, repository.deleteCashProjections(ids, result.projectionVersion).projectionVersion)
+            assertEquals(bodies[0]["projection_ids"], bodies[2]["projection_ids"])
+            assertEquals(bodies[2] + ("confirmed" to JsonPrimitive(true)), bodies[3].toMap())
+            assertEquals("9007199254740994", bodies[3].getValue("projection_version").jsonPrimitive.content)
             assertEquals(emptyList<String?>(), refreshes)
         } finally { api.close() }
     }

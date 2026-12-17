@@ -35,7 +35,7 @@ pub async fn create_funding_relation(
     let mut tx = access.begin_write(state).await?;
     let revision = match &mut tx {
         WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
-            "SELECT t.row_revision FROM cash_transaction_components c JOIN cash_transactions t ON t.workspace_id = c.workspace_id AND t.id = c.cash_transaction_id WHERE c.workspace_id = ?1 AND c.id = ?2",
+            "SELECT t.row_revision FROM cash_transaction_components c JOIN cash_transactions t ON t.workspace_id = c.workspace_id AND t.id = c.cash_transaction_id AND t.deleted_at IS NULL AND t.state='posted' WHERE c.workspace_id = ?1 AND c.id = ?2",
         )
         .bind(workspace)
         .bind(input.cash_transaction_component_id)
@@ -43,7 +43,7 @@ pub async fn create_funding_relation(
         .await
         .map_err(storage)?,
         WorkspaceTx::Postgres(pool) => sqlx::query_scalar::<_, i64>(
-            "SELECT t.row_revision::bigint AS row_revision FROM cash_transaction_components c JOIN cash_transactions t ON t.workspace_id = c.workspace_id AND t.id = c.cash_transaction_id WHERE c.workspace_id = $1 AND c.id = $2",
+            "SELECT t.row_revision::bigint AS row_revision FROM cash_transaction_components c JOIN cash_transactions t ON t.workspace_id = c.workspace_id AND t.id = c.cash_transaction_id AND t.deleted_at IS NULL AND t.state='posted' WHERE c.workspace_id = $1 AND c.id = $2",
         )
         .bind(workspace)
         .bind(input.cash_transaction_component_id)
@@ -120,32 +120,28 @@ pub async fn decide_funding_relation(
         }
     };
     let mut tx = access.begin_write(state).await?;
+    let current = match &mut tx {
+        WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
+            "SELECT t.row_revision FROM cash_investment_funding_relations r JOIN cash_transaction_components c ON c.workspace_id = r.workspace_id AND c.id = r.cash_transaction_component_id JOIN cash_transactions t ON t.workspace_id = c.workspace_id AND t.id = c.cash_transaction_id AND t.deleted_at IS NULL AND t.state='posted' WHERE r.workspace_id = ?1 AND r.id = ?2",
+        )
+        .bind(workspace)
+        .bind(relation_id)
+        .fetch_optional(&mut **pool)
+        .await
+        .map_err(storage)?,
+        WorkspaceTx::Postgres(pool) => sqlx::query_scalar::<_, i64>(
+            "SELECT t.row_revision::bigint AS row_revision FROM cash_investment_funding_relations r JOIN cash_transaction_components c ON c.workspace_id = r.workspace_id AND c.id = r.cash_transaction_component_id JOIN cash_transactions t ON t.workspace_id = c.workspace_id AND t.id = c.cash_transaction_id AND t.deleted_at IS NULL AND t.state='posted' WHERE r.workspace_id = $1 AND r.id = $2",
+        )
+        .bind(workspace)
+        .bind(relation_id)
+        .fetch_optional(&mut **pool)
+        .await
+        .map_err(storage)?,
+    }.ok_or_else(|| FtError::not_found("funding_relation_not_found"))?;
     if let Some(expected) = expected_revision {
-        let current = match &mut tx {
-            WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
-                "SELECT t.row_revision FROM cash_investment_funding_relations r JOIN cash_transaction_components c ON c.workspace_id = r.workspace_id AND c.id = r.cash_transaction_component_id JOIN cash_transactions t ON t.workspace_id = c.workspace_id AND t.id = c.cash_transaction_id WHERE r.workspace_id = ?1 AND r.id = ?2",
-            )
-            .bind(workspace)
-            .bind(relation_id)
-            .fetch_optional(&mut **pool)
-            .await
-            .map_err(storage)?,
-            WorkspaceTx::Postgres(pool) => sqlx::query_scalar::<_, i64>(
-                "SELECT t.row_revision::bigint AS row_revision FROM cash_investment_funding_relations r JOIN cash_transaction_components c ON c.workspace_id = r.workspace_id AND c.id = r.cash_transaction_component_id JOIN cash_transactions t ON t.workspace_id = c.workspace_id AND t.id = c.cash_transaction_id WHERE r.workspace_id = $1 AND r.id = $2",
-            )
-            .bind(workspace)
-            .bind(relation_id)
-            .fetch_optional(&mut **pool)
-            .await
-            .map_err(storage)?,
-        };
-        match current {
-            None => return Err(FtError::not_found("funding_relation_not_found")),
-            Some(actual) if actual != expected => {
-                return Err(FtError::conflict("funding_revision_mismatch")
-                    .with_details(json!({ "expected": expected, "actual": actual })))
-            }
-            Some(_) => {}
+        if current != expected {
+            return Err(FtError::conflict("funding_revision_mismatch")
+                .with_details(json!({ "expected": expected, "actual": current })));
         }
     }
     let now = LedgerTime::now();

@@ -30,7 +30,7 @@
 
 正式[应用入口](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)使用 Ktor 请求收支分页、目录、流水详情、成员和账单原文。条目发生变化时隐藏过期的金额，点击重试重新读取详情。导入、记账及恢复、编辑、关联建议与助手尚未打通 Rust 端到端流程。
 
-[分类](../../compose/rust/crates/ft-server/src/legacy_write.rs)、[删除](../../compose/rust/crates/ft-server/src/cash.rs)及[维护提交](../../compose/rust/crates/ft-server/src/legacy_write.rs)的实际 HTTP 路径已使用稳定规范条目及账本版本。分类不改来源值，删除按完整组清理引用／逻辑删除并退休条目；维护保留完整成员拆分、公共值、余额和永久收据的原事务边界。过期基线或工作区漂移拒绝，不换算旧物化版本。
+[设置分类](../../compose/rust/crates/ft-server/src/catalog/classification.rs)和[批量删除](../../compose/rust/crates/ft-server/src/catalog/entry_deletion.rs)按收支 ID 和账本版本操作。三端和 [CLI](../../compose/README.md#删除收支) 都能先查看涉及的收支、流水和关联组数量。取消时保留选择。确认后整组删除并清理来源和相关候选，保留原流水与支付组成用于审计。列表有变化时需要重新选择。
 
 刷新和筛选重新请求当前页，前台按已显示页的账本版本检查变更。翻页遇到版本变化时重新加载列表。
 

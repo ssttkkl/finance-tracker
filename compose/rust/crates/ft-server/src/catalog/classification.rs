@@ -1,9 +1,10 @@
+use super::selection::{conflict, entry_ids, select, Groups};
 use super::{storage, AppState, WorkspaceAccess, WorkspaceTx};
 use axum::body::{to_bytes, Body};
 use ft_core::{FtError, FtResult};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,9 +21,6 @@ fn required_ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<Str
     Vec::deserialize(d).map(Some)
 }
 
-fn conflict() -> FtError {
-    FtError::conflict("projection.version_conflict")
-}
 fn invalid() -> FtError {
     FtError::bad_request("payload_invalid")
 }
@@ -46,14 +44,7 @@ pub(crate) async fn apply(
         (None, Some(ids)) => ids,
         _ => return Err(invalid()),
     };
-    let ids = targets
-        .iter()
-        .map(|id| {
-            id.strip_prefix("cash-entry:")
-                .filter(|key| !key.is_empty() && !key.contains('\0') && key.chars().count() <= 64)
-                .ok_or_else(conflict)
-        })
-        .collect::<FtResult<BTreeSet<_>>>()?;
+    let ids = entry_ids(&targets)?;
     if ids.is_empty() {
         return Err(FtError::bad_request("category.projections_required"));
     }
@@ -69,8 +60,8 @@ pub(crate) async fn apply(
     let category = input.category_id.as_deref();
     let version = input.projection_version;
     check_base(&mut tx, w, version, category).await?;
-    let rows = selection(&mut tx, w, &json!(ids).to_string()).await?;
-    let patches = changes(rows, ids.len(), category)?;
+    let groups = select(&mut tx, w, &ids).await?;
+    let patches = changes(groups, category)?;
     let result_version = if patches.entries.is_empty() {
         tx.commit().await?;
         version
@@ -120,47 +111,6 @@ async fn check_base(
     Ok(())
 }
 
-// 两库共用成员完整性和人工分类规则，SQL 只负责集合读写。
-type Row = (
-    String,
-    i64,
-    i64,
-    i64,
-    Option<String>,
-    String,
-    i64,
-    String,
-    String,
-    bool,
-);
-
-async fn selection(tx: &mut WorkspaceTx, w: &str, ids: &str) -> FtResult<Vec<Row>> {
-    macro_rules! select { ($keys:literal) => {concat!("SELECT e.id,CAST(e.root_transaction_id AS BIGINT),CAST(e.identity_transaction_id AS BIGINT),
-        CAST(e.revision AS BIGINT),e.category_id,CAST(e.manual_fields AS TEXT),
-        CAST(m.transaction_id AS BIGINT),CAST(m.standalone_values AS TEXT),CAST(m.standalone_manual_fields AS TEXT),
-        (t.id IS NOT NULL AND t.deleted_at IS NULL)
-        FROM cash_entries e JOIN cash_entry_members m ON m.workspace_id=e.workspace_id AND m.entry_id=e.id
-        LEFT JOIN cash_transactions t ON t.workspace_id=m.workspace_id AND t.id=m.transaction_id
-        WHERE e.workspace_id=$1 AND e.id IN ", $keys)}; }
-    match tx {
-        WorkspaceTx::Sqlite(db) => {
-            sqlx::query_as(select!("(SELECT value FROM json_each($2))"))
-                .bind(w)
-                .bind(ids)
-                .fetch_all(&mut **db)
-                .await
-        }
-        WorkspaceTx::Postgres(db) => {
-            sqlx::query_as(select!("(SELECT jsonb_array_elements_text($2::jsonb))"))
-            .bind(w)
-            .bind(ids)
-            .fetch_all(&mut **db)
-            .await
-        }
-    }
-    .map_err(storage)
-}
-
 #[derive(Default)]
 struct Changes {
     count: usize,
@@ -172,29 +122,13 @@ fn fields(raw: &str) -> FtResult<BTreeSet<String>> {
     serde_json::from_str(raw).map_err(|_| corrupt())
 }
 
-fn changes(rows: Vec<Row>, expected: usize, category: Option<&str>) -> FtResult<Changes> {
+fn changes(groups: Groups, category: Option<&str>) -> FtResult<Changes> {
     let mut changes = Changes {
-        count: rows.len(),
+        count: groups.values().map(Vec::len).sum(),
         ..Default::default()
     };
-    let mut groups = BTreeMap::<String, Vec<Row>>::new();
-    for row in rows {
-        if !row.9 {
-            return Err(conflict());
-        }
-        groups.entry(row.0.clone()).or_default().push(row);
-    }
-    if groups.len() != expected {
-        return Err(conflict());
-    }
     for (id, group) in groups {
-        let (_, root, identity, revision, old, manual, _, _, _, _) = &group[0];
-        if ![root, identity]
-            .iter()
-            .all(|&&key| group.iter().any(|row| row.6 == key))
-        {
-            return Err(conflict());
-        }
+        let (_, _, _, revision, old, manual, _, _, _, _) = &group[0];
         let mut marked = fields(manual)?;
         let newly_protected = marked.insert("category_id".to_owned());
         if !newly_protected && old.as_deref() == category {

@@ -1097,6 +1097,14 @@ async fn legacy_put_alias(
     Ok(Json(legacy_write::put_account_alias(&state, &workspace, &body).await?))
 }
 
+async fn deletion_impact(State(state): State<AppState>, access: WorkspaceAccess, body: axum::body::Body) -> ApiResult<Value> {
+    Ok(Json(catalog::entry_deletion::apply(&state, &access, body, false).await?))
+}
+
+async fn delete_entries(State(state): State<AppState>, access: WorkspaceAccess, body: axum::body::Body) -> ApiResult<Value> {
+    Ok(Json(catalog::entry_deletion::apply(&state, &access, body, true).await?))
+}
+
 async fn legacy_put_projection_category(
     State(state): State<AppState>,
     access: WorkspaceAccess,
@@ -1351,6 +1359,8 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-mutations/plans/{plan_id}/commit", post(legacy_commit_plan))
         .route("/api/v1/cash-mutations/resolve", post(legacy_resolve))
         .route("/api/v1/relations/aliases", post(legacy_put_alias))
+        .route("/api/v1/cash-projections/delete-impact", post(deletion_impact))
+        .route("/api/v1/cash-projections", delete(delete_entries))
         .route("/api/v1/cash-projections/categories", put(legacy_put_projection_categories))
         .route("/api/v1/cash-projections/{projection_id}/category", put(legacy_put_projection_category))
         .route("/api/v1/auth/invitations", post(create_invitation))

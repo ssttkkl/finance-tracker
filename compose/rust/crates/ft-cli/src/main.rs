@@ -1,6 +1,6 @@
 //! ft-cli：在线优先客户端。只做传输与呈现——不解析账单、不计算计划或写集。
 
-mod category;
+mod maintenance;
 
 use std::path::PathBuf;
 
@@ -15,7 +15,7 @@ struct Cli {
     /// 服务端地址（默认取 FT_SERVER_URL，其次状态文件，最后 http://127.0.0.1:8080）
     #[arg(long, global = true, env = "FT_SERVER_URL")]
     server: Option<String>,
-    /// 分类命令以 JSON 输出，其他命令默认输出 JSON
+    /// 分类与收支维护命令以 JSON 输出，其他命令默认输出 JSON
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -33,7 +33,7 @@ enum Command {
     #[command(subcommand)]
     Cash(CashCommand),
     /// 管理收支分类
-    Category(category::Category),
+    Category(maintenance::Category),
     #[command(subcommand)]
     Import(ImportCommand),
     #[command(subcommand)]
@@ -109,7 +109,9 @@ enum LedgerCommand {
 #[derive(Subcommand, Debug)]
 enum CashCommand {
     /// 给选中的收支设置或清除分类
-    Categorize(category::Categorize),
+    Categorize(maintenance::Categorize),
+    /// 查看删除影响，追加 --confirm 确认删除所选收支
+    Delete(maintenance::Delete),
     Record {
         #[arg(long)] account_id: i64,
         #[arg(long, allow_hyphen_values = true)] amount: String,
@@ -347,10 +349,11 @@ async fn run() -> Result<(), String> {
         .build()
         .map_err(|error| error.to_string())?;
 
-    let categories = category::Output { client: &client, base: &base, state: &state, machine: cli.json };
+    let maintenance = maintenance::Output { client: &client, base: &base, state: &state, machine: cli.json };
     match cli.command {
-        Command::Category(args) => categories.category(args).await?,
-        Command::Cash(CashCommand::Categorize(args)) => categories.categorize(args).await?,
+        Command::Category(args) => maintenance.category(args).await?,
+        Command::Cash(CashCommand::Categorize(args)) => maintenance.categorize(args).await?,
+        Command::Cash(CashCommand::Delete(args)) => maintenance.delete(args).await?,
         Command::Auth(AuthCommand::Register { email, password }) => {
             let credentials = auth::Credentials { email, password };
             let session = identity(&client, &base, auth::REGISTER, Some(&credentials), None).await?;

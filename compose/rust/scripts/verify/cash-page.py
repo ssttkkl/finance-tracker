@@ -186,7 +186,7 @@ with tempfile.TemporaryDirectory() as temp:
     for invalid in [{"name":" "}, {"description":"长"*501}, {"parent_id":category}, {"parent_id":child}]:
         write(endpoint, invalid, "PATCH", 400)
     renamed = write(endpoint, {"name": "吃饭", "sort_order": 2, "description":""}, "PATCH")
-    assert renamed["path"] == ["吃饭"] and renamed["revision"] == 3 and renamed["description"] == ""
+    assert renamed["path"] == ["吃饭"] and renamed["revision"] == 3 and renamed["description"] is None
     assert sql("SELECT category_path FROM cash_categories WHERE name='早餐'") == f"/{category}/{child}/"
     other_category = write("cash-categories", {"name":"交通", "sort_order":1})["id"]
     directory = catalog()["categories"]
@@ -1505,6 +1505,97 @@ COMMIT;
     assert not inactive["capabilities"]["can_delete"]
     denied = account_call(dict(expected_revision=inactive["account_revision"]), "remove-used", mobile_account, 409, "DELETE")
     assert denied["error"]["code"] == "account_in_use" and denied["commit_state"] == "not_committed"
+    def deletion(ids, version, *, preview=False, confirm=True, status=200):
+        body = dict(projection_ids=ids, projection_version=version)
+        if not preview and confirm:
+            body["confirmed"] = True
+        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+        path = "/api/v1/cash-projections" + ("/delete-impact" if preview else "")
+        conn.request("POST" if preview else "DELETE", path, json.dumps(body),
+                     {"Authorization":"Bearer "+token,"Content-Type":"application/json","x-ft-workspace-id":workspace})
+        res = conn.getresponse()
+        payload = res.read()
+        conn.close()
+        assert res.status == status, (path,res.status,payload[:180])
+        return json.loads(payload)
+
+    # 使用实际转账，保留另一组及其问题和剩余候选。
+    groups = [r["projection_id"] for r in page(start_index=0,limit=10,filters={"hide_zero_amount":"false"})["items"] if r["composition"] == ["transfer_pair"]]
+    assert len(groups) == 2
+    chosen, kept = [g.removeprefix("cash-entry:") for g in groups]
+    def roots(key):
+        q = f"FROM cash_entry_members WHERE workspace_id='{workspace}' AND entry_id='{key}'"
+        return [int(sql(f"SELECT {agg}(transaction_id) " + q)) for agg in ["min","max"]]
+    a,b = roots(chosen)
+    c,e = roots(kept)
+    version = page(start_index=0)["projection_version"]
+    target = groups[:1]
+    impact = dict(projection_count=1,transaction_count=2,relation_group_count=1)
+    assert deletion(target,version,preview=True) == impact
+    assert deletion(target,version,confirm=False,status=400)["error"]["code"] == "projection.confirmation_required"
+    deletion([],version,status=400)
+    for stale in (version-1,str(version),True):
+        deletion(target,stale,status=409)
+    deletion(target+["cash-entry:missing"],version,status=409)
+    assert page(start_index=0)["projection_version"] == version
+    sql(f"""UPDATE cash_entry_members SET entry_id='{kept}' WHERE workspace_id='{workspace}' AND transaction_id={b}""")
+    deletion(target,version,status=409)
+    sql(f"""UPDATE cash_entry_members SET entry_id='{chosen}' WHERE workspace_id='{workspace}' AND transaction_id={b};
+        INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,origin,pending_fields,created_at,updated_at)
+        SELECT workspace_id,id,'delete-test','source_identity_ambiguous','{{}}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
+        FROM cash_transactions WHERE id IN ({a},{c});
+        INSERT INTO cash_issue_candidates(workspace_id,issue_id,candidate_transaction_id,expected_row_revision)
+        SELECT t.workspace_id,i.id,t.id,t.row_revision FROM cash_transactions t JOIN cash_transaction_issues i
+        ON i.workspace_id=t.workspace_id WHERE t.id IN ({a},{b},{e}) AND i.transaction_id={c} AND i.issue_key='delete-test';
+        INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,anchor_transaction_id,decision_group_id)
+        VALUES ('{workspace}','payment_mirror',{a},{a},'delete-group'),('{workspace}','payment_mirror',{c},{c},'delete-group'),
+               ('{workspace}','refund_offset',{c},{c},'keep-group');
+        INSERT INTO cash_relation_candidates(workspace_id,relation_id,candidate_transaction_id,expected_row_revision,evidence,validity)
+        SELECT t.workspace_id,r.id,t.id,t.row_revision,'{{}}','valid' FROM cash_transactions t JOIN transaction_relations r
+        ON r.workspace_id=t.workspace_id WHERE t.id IN ({a},{b},{e}) AND r.decision_group_id='keep-group';
+        INSERT INTO cash_source_bindings(workspace_id,transaction_id,source_type,source_scope_kind,source_scope_key,
+            identity_kind,identity_key,identity_strength,strategy_version,coverage,created_at,updated_at)
+        VALUES ('{workspace}',{a},'alipay','account','deletion','provider_id','one','provider','1','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);""")
+    sql("""CREATE FUNCTION deny_delete() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'delete rollback'; END $$ LANGUAGE plpgsql;
+        CREATE TRIGGER deny_delete BEFORE DELETE ON cash_entries FOR EACH ROW EXECUTE FUNCTION deny_delete();""" if pg else
+        """CREATE TRIGGER deny_delete BEFORE DELETE ON cash_entries BEGIN SELECT RAISE(ABORT,'delete rollback'); END;""")
+    try:
+        deletion(target,version,status=503)
+        assert sql(f"SELECT count(*) FROM cash_transactions WHERE id IN ({a},{b}) AND deleted_at IS NULL") == "2"
+        assert sql(f"SELECT count(*) FROM cash_source_bindings WHERE transaction_id={a}") == "1"
+        assert sql("SELECT count(*) FROM transaction_relations WHERE decision_group_id='delete-group'") == "2"
+    finally:
+        sql("DROP TRIGGER deny_delete ON cash_entries; DROP FUNCTION deny_delete();" if pg else "DROP TRIGGER deny_delete;")
+    with ThreadPoolExecutor(2) as pool:
+        def attempt(_):
+            try:
+                return deletion(target,version)
+            except AssertionError as failure:
+                if failure.args[0][1] != 409: raise
+                return None
+        results = list(pool.map(attempt,range(2)))
+    assert results.count(None) == 1
+    assert dict(impact,deleted=True,projection_version=version+1) in results
+    assert sql(f"SELECT count(*) FROM cash_transactions WHERE id IN ({a},{b}) AND deleted_at IS NOT NULL AND delete_reason='delete_all' AND deleted_by=(SELECT id FROM users WHERE email='page@example.invalid')") == "2"
+    assert sql(f"SELECT count(*) FROM cash_transaction_components WHERE cash_transaction_id IN ({a},{b})") == "2"
+    assert sql(f"SELECT count(*) FROM cash_source_bindings WHERE transaction_id={a}") == "0"
+    assert sql("SELECT count(*) FROM transaction_relations WHERE decision_group_id='delete-group'") == "0"
+    assert sql("SELECT row_revision FROM transaction_relations WHERE decision_group_id='keep-group'") == "2"
+    assert sql("SELECT revision FROM cash_transaction_issues WHERE issue_key='delete-test'") == "2"
+    for table in ("cash_issue_candidates","cash_relation_candidates"):
+        assert sql(f"SELECT count(*) FROM {table} WHERE candidate_transaction_id IN ({a},{b})") == "0"
+        assert sql(f"SELECT count(*) FROM {table} WHERE candidate_transaction_id={e}") == "1"
+    assert sql(f"SELECT count(*) FROM cash_entry_members WHERE entry_id='{chosen}'") == "0"
+    assert deletion(groups[1:],version+1,preview=True) == impact
+    deletion(target,version+1,status=409)
+    investment = write("accounts", {"name":"删除测试证券","account_type":"investment"})["id"]
+    event_id = write("investment-events", {"account_id":investment,"record_type":"funding",
+                     "record_subtype":"external","occurred_at":"2026-10-01T14:00:00Z","currency":"CNY",
+                     "to_ticker":"CNY","to_amount":"100"})["id"]
+    removed_component = int(sql(f"SELECT id FROM cash_transaction_components WHERE cash_transaction_id={a}"))
+    assert write("investment-funding-relations", {"cash_transaction_component_id":removed_component,
+                 "investment_event_id":event_id, "direction":"cash_to_investment"}, status=404)["error"]["code"] == "funding_component_not_found"
+    print("批量删除、关联组、候选、逻辑删除和并发回滚通过")
     if os.environ.get("FT_CATEGORY_PERF_LOG"):
         insert_tree()
         sql(f"""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
@@ -1560,8 +1651,8 @@ COMMIT;
                   "P95 ms",round(p95,2),"RSS delta KiB",max(memory))
             assert p95 <= ms_limit and max(memory) <= 131072 and 2 <= min(counts) <= max(counts) <= query_limit
 
-        # 一万笔收支中选一百笔，每笔有两个成员。
-        sql(f"""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100)
+        # 一万笔收支中每轮选择一百笔，每笔有两个成员。
+        sql(f"""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3500)
             INSERT INTO cash_transactions(workspace_id,account_id,occurred_at,amount,currency,created_at,
                 record_type,record_subtype,record_origin,record_id)
             SELECT '{workspace}',{savings_id},CURRENT_TIMESTAMP,'-3','CNY',CURRENT_TIMESTAMP,
@@ -1586,7 +1677,20 @@ COMMIT;
               "P95 ms",round(sorted(times)[28],2),"RSS delta KiB",max(memory))
         assert sorted(times)[28] <= 500 and max(memory) <= 96*1024 and 2 <= min(counts) <= max(counts) <= 12
 
+        delete_times = []
+        for i in range(35):
+            batch_ids = [f"cash-entry:cost-{100*i+n}" for n in range(1,101)]
+            result = measure(lambda: deletion(batch_ids,version),delete_times,i<5)
+            version += 1
+            assert result == dict(projection_version=version,projection_count=100,
+                                  transaction_count=200,relation_group_count=0,deleted=True)
+        times, memory, counts = zip(*delete_times)
+        print("pg" if pg else "sqlite", "delete 100, queries", max(counts),
+              "P95 ms",round(sorted(times)[28],2),"RSS delta KiB",max(memory))
+        assert sorted(times)[28] <= 1000 and max(memory) <= 96*1024 and 2 <= min(counts) <= max(counts) <= 120
+
     sql("UPDATE workspace_memberships SET role='viewer'")
+    deletion(groups[1:],version,status=403)
     currencies(batch, 403)
     account_call(update, "disable", original["account_id"], 403, "PATCH")
     assert not account_call(account_id=new_id)["capabilities"]["can_update"]

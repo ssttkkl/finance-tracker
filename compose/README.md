@@ -186,6 +186,17 @@ ft-cli cash record --account-id 1 --amount -12.30 --currency CNY \
 ft-cli import preview ~/账单/微信.xlsx --account-id 1
 ```
 
+### 删除收支
+
+用 `ft-cli ledger pages --section cash_entries` 取得收支 ID 和账本版本。先查看影响，确认所选收支、其中的流水和涉及的关联组数量后再删除。选择或版本过期时，重新查看账本。返回 `result_unknown` 时先查看最新列表，避免重复操作。
+
+```sh
+ft-cli cash delete "cash-entry:$ENTRY_ID" --ledger-seq "$SEQ" --json
+ft-cli cash delete "cash-entry:$ENTRY_ID" --ledger-seq "$SEQ" --confirm --json
+```
+
+可连续传入多个收支 ID。已确认的转账会同时删除两端。操作成功后返回 `deleted`、新的 `projection_version` 和实际影响数量。
+
 ### 管理收支分类
 
 用 `ft-cli category list --json` 获取目录和版本。创建、编辑和排序后使用返回的新 `revision`。编辑时可传 `--parent ID` 或 `--root`，清空说明用 `--clear-description`。同级排序支持 `before`、`after`、`last` 和 `before_target --target ID`。

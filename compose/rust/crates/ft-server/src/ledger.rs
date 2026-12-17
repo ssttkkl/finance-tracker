@@ -206,8 +206,8 @@ where
 }
 
 async fn fetch_cash_transactions(state: &AppState, workspace: &str, after_id: i64, limit: usize) -> FtResult<Vec<Value>> {
-    const SQL: &str = "SELECT id, account_id, occurred_at, amount, currency, counterparty, note, record_type, record_subtype, category_id, state, row_revision FROM cash_transactions WHERE workspace_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3";
-    const SQL_PG: &str = "SELECT id, account_id, occurred_at::text AS occurred_at, amount::text AS amount, currency, counterparty, note, record_type, record_subtype, category_id, state, row_revision FROM cash_transactions WHERE workspace_id = $1 AND id > $2 ORDER BY id LIMIT $3";
+    const SQL: &str = "SELECT id, account_id, occurred_at, amount, currency, counterparty, note, record_type, record_subtype, category_id, state, row_revision FROM cash_transactions WHERE deleted_at IS NULL AND workspace_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3";
+    const SQL_PG: &str = "SELECT id, account_id, occurred_at::text AS occurred_at, amount::text AS amount, currency, counterparty, note, record_type, record_subtype, category_id, state, row_revision FROM cash_transactions WHERE deleted_at IS NULL AND workspace_id = $1 AND id > $2 ORDER BY id LIMIT $3";
     let rows = match &state.db {
         Db::Sqlite(pool) => {
             let rows = sqlx::query(SQL).bind(workspace).bind(after_id).bind(limit as i64).fetch_all(pool).await.map_err(storage)?;
@@ -303,9 +303,15 @@ async fn fetch_section(
         Kind::Int => "BIGINT",
         _ => "TEXT",
     };
+    let active = if spec.table == "cash_transaction_components" {
+        "AND EXISTS (SELECT 1 FROM cash_transactions t WHERE t.workspace_id=cash_transaction_components.workspace_id
+             AND t.id=cash_transaction_components.cash_transaction_id AND t.deleted_at IS NULL)"
+    } else {
+        ""
+    };
     let build = |placeholder: &str| {
         format!(
-            "SELECT {columns} FROM {} WHERE workspace_id = {placeholder}1 AND {} > CAST({placeholder}2 AS {cursor_cast}) ORDER BY {} LIMIT {placeholder}3",
+            "SELECT {columns} FROM {} WHERE workspace_id = {placeholder}1 {active} AND {} > CAST({placeholder}2 AS {cursor_cast}) ORDER BY {} LIMIT {placeholder}3",
             spec.table, spec.cursor, spec.cursor
         )
     };

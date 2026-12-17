@@ -1,4 +1,4 @@
-//! 收支分类命令沿用公开 JSON 字段。版本用十进制字符串，笔数保留数字。
+//! 收支维护命令沿用公开 JSON 字段。版本用十进制字符串，笔数保留数字。
 use super::{print_value, State};
 use clap::{Args, Subcommand};
 use reqwest::{Client, RequestBuilder};
@@ -90,21 +90,52 @@ enum CategoryCommand {
 }
 
 #[derive(Args, Debug)]
-pub struct Categorize {
+struct Selection {
     /// 一个或多个 cash-entry: 开头的收支 ID
     #[arg(num_args=0..,value_name="ID")]
     ids: Vec<String>,
     #[arg(long,value_parser=clap::value_parser!(i64).range(0..))]
     ledger_seq: i64,
+    /// 校验当前工作区
+    #[arg(long)]
+    workspace: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct Categorize {
+    #[command(flatten)]
+    selection: Selection,
     /// 设为指定分类，与 --clear 二选一
     #[arg(long)]
     category: Option<String>,
     /// 清除选中收支的分类
     #[arg(long)]
     clear: bool,
-    /// 校验当前工作区
+}
+
+#[derive(Args, Debug)]
+pub struct Delete {
+    #[command(flatten)]
+    selection: Selection,
+    /// 确认删除。不提供时只显示影响。
     #[arg(long)]
-    workspace: Option<String>,
+    confirm: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct DeletionImpact {
+    projection_count: i32,
+    transaction_count: i32,
+    relation_group_count: i32,
+}
+
+#[derive(Deserialize, Serialize)]
+struct DeletionResult {
+    #[serde(flatten)]
+    impact: DeletionImpact,
+    deleted: bool,
+    #[serde(serialize_with = "exact")]
+    projection_version: i64,
 }
 
 fn exact<S: Serializer>(v: &i64, s: S) -> Result<S::Ok, S::Error> {
@@ -205,6 +236,7 @@ impl Output<'_> {
         &self,
         scope: Option<String>,
         request: RequestBuilder,
+        mutates: bool,
         text: impl FnOnce(&T) -> String,
     ) -> Result<(), String> {
         let Some(token) = self.state.token.as_deref() else {
@@ -217,7 +249,6 @@ impl Output<'_> {
             .bearer_auth(token)
             .build()
             .map_err(|_| "invalid_parameter")?;
-        let mutates = request.method() != reqwest::Method::GET;
         let Ok(response) = self.client.execute(request).await else {
             if mutates {
                 return self.uncertain(None);
@@ -259,10 +290,7 @@ impl Output<'_> {
         }
     }
 
-    pub async fn categorize(&self, args: Categorize) -> Result<(), String> {
-        if args.category.is_some() == args.clear {
-            return self.fail(json!({"code":"invalid_parameter","parameter":"--category"}));
-        }
+    fn validate(&self, args: &Selection) -> Result<(), String> {
         let mut selected = std::collections::HashSet::new();
         if args.ids.is_empty()
             || args
@@ -272,13 +300,53 @@ impl Output<'_> {
         {
             return self.fail(json!({"code":"invalid_selection"}));
         }
+        Ok(())
+    }
+
+    pub async fn delete(&self, args: Delete) -> Result<(), String> {
+        let selection = args.selection;
+        self.validate(&selection)?;
+        let url = format!("{}/api/v1/cash-projections", self.base);
+        let mut body =
+            json!({"projection_ids":selection.ids, "projection_version":selection.ledger_seq});
+        if !args.confirm {
+            let request = self.client.post(format!("{url}/delete-impact")).json(&body);
+            return self
+                .submit(selection.workspace, request, false, |r: &DeletionImpact| {
+                    format!(
+                        "将删除 {} 笔收支、{} 笔流水，涉及 {} 个关联组。加 --confirm 确认删除。",
+                        r.projection_count, r.transaction_count, r.relation_group_count
+                    )
+                })
+                .await;
+        }
+        body["confirmed"] = json!(true);
+        self.submit(
+            selection.workspace,
+            self.client.delete(url).json(&body),
+            true,
+            |r: &DeletionResult| {
+                format!(
+                    "已删除 {} 笔收支、{} 笔流水。",
+                    r.impact.projection_count, r.impact.transaction_count
+                )
+            },
+        )
+        .await
+    }
+
+    pub async fn categorize(&self, args: Categorize) -> Result<(), String> {
+        if args.category.is_some() == args.clear {
+            return self.fail(json!({"code":"invalid_parameter","parameter":"--category"}));
+        }
+        self.validate(&args.selection)?;
         let url = format!("{}/api/v1/cash-projections/categories", self.base);
         let request = self.client.put(url).json(&json!({
-            "projection_ids": args.ids,
-            "projection_version": args.ledger_seq,
+            "projection_ids": args.selection.ids,
+            "projection_version": args.selection.ledger_seq,
             "category_id": args.category
         }));
-        self.submit(args.workspace, request, |r: &Classified| {
+        self.submit(args.selection.workspace, request, true, |r: &Classified| {
             format!("已处理 {} 笔流水。", r.updated_transaction_count)
         })
         .await
@@ -291,7 +359,7 @@ impl Output<'_> {
         let request = match args.action {
             CategoryCommand::List => {
                 return self
-                    .submit(scope, client.get(url), |r: &Directory| {
+                    .submit(scope, client.get(url), false, |r: &Directory| {
                         let mut lines = vec![format!("目录版本 {}", r.revision)];
                         lines.extend(
                             r.items
@@ -346,7 +414,7 @@ impl Output<'_> {
             CategoryCommand::Impact { id } => {
                 let request = client.get(format!("{url}/{id}/deletion-impact"));
                 return self
-                    .submit(scope, request, |r: &Impact| {
+                    .submit(scope, request, false, |r: &Impact| {
                         format!(
                             "涉及 {} 笔流水，{} 个子分类。目录版本 {}，分类版本 {}。",
                             r.direct_usage_count, r.child_count, r.revision, r.category_revision
@@ -369,13 +437,15 @@ impl Output<'_> {
                     "expected_usage_count": usage, "confirmed": confirm
                 }));
                 return self
-                    .submit(scope, request, |r: &Deleted| {
+                    .submit(scope, request, true, |r: &Deleted| {
                         format!("已删除分类 {}。", r.category_id)
                     })
                     .await;
             }
         };
-        self.submit(scope, request, |r: &Item| format!("{}  {}", r.id, r.name))
-            .await
+        self.submit(scope, request, true, |r: &Item| {
+            format!("{}  {}", r.id, r.name)
+        })
+        .await
     }
 }

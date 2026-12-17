@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 恢复收支删除影响与确认，覆盖双库、CLI、三端在线刷新、过期和失败回滚、关系闭包与性能。
+
 - [x] 按用户决定恢复分类和收支归类 CLI，验证帮助、版本、原 JSON 字段和双库命令链。补测工作区、切换服务、重复选择、重定向和写入结果未知。
 
 - [x] 收支单笔、批量分类继续按 A 类实施。先验证真实 Compose 请求失败，再覆盖双库单成员和多成员、旧版本、失效选择、保护空值、回滚、大整数及百笔性能，最后验证三端调用和 Web。CLI 单独按用户决定推进。
@@ -78,6 +80,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 批量删除先复现接口 501、CLI 缺命令、删除后全量刷新、分页残留和调拨关联失效流水。三端共用现有弹窗与列表刷新，服务端校验成员和关联、同一事务清理并发布新版本。
 
 - [x] 分类 CLI 对照原命令和序列化器恢复六项分类操作及 cash categorize。复现命令缺失、清空说明返回空字符串、参数错误缺少 JSON。删除必须明确确认并携带两种版本及笔数，冲突时不自动重发。JSON 输出版本为十进制字符串，说明清空返回 null。
 
@@ -184,6 +188,8 @@
 
 ## 5. 审查
 
+- [x] 收支删除独立 5a 产品、工程、安全、DX、设计和最终差异，5b 契约与 UI 复用。已修复删除成功后重读失败仍显示被删行和旧汇总，确认后立即清空，沿用已有骨架、网络异常和重试。按原有布局和 Hallmark 复查选择、弹窗、重试、空态，无新增视觉元素。补足每轮 200 条流水、审计身份和同源再导入。复审无阻断。
+
 - [x] 分类 CLI 独立 5a 产品、工程、安全、DX 和最终 diff，5b 防劣化与契约评审。修复跨服务携带令牌、重定向、结果未知、可空字段缺失、错误码过滤、重复选择和帮助输出，复查无阻断。入口生成覆盖六个分类动作与归类。未改 UI，不涉及组件复用。
 
 - [x] 收支分类设置与清除经 5a 产品、工程、权限、回滚、设计及最终范围复核和 5b 契约与 UI 复用检查。补充 D10 整数口径、失效成员、根和身份错位、Web 清除回归。Hallmark audit 发现完整路径重复末项，已按 ID 处理，保留同名上级。文字、术语、两行操作后的交互和视觉复查及独立增量复审通过。
@@ -235,6 +241,10 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 收支删除跨端检查。Web、Android、iOS 共用仓库和列表状态。Gradle shared:compileKotlinWasmJs、shared:testAndroidHostTest 相关 889 项中 886 通过、3 跳过，业务与请求模块 JVM 测试、合同与请求模块 iOS 编译和模拟器单测通过，Android 主机 Ktor 直连双库通过。shared iOS 仍受下述 Xcode 26.2 目标缺失限制。Playwright Chromium http://127.0.0.1:29743 1440×950，compose-core-ui-workflows 分类测试走通两笔选择、取消、重新查看影响、确认、模拟列表请求失败、重试和空态，无整本下载。仓库外截图 category-demo/{delete-impact,deleted-offline,deleted}.png。仅预期列表请求中断，未做原生设备交互。
+
+- [x] 收支删除，2026-12-17 12:55 CST，HEAD 与比较基线 c6a1e731c。隔离暂存内容 cargo build --locked、cargo test --workspace --locked 86 项、SQLite scripts/verify/run-all.sh、PostgreSQL 18 _test 库 corpus 131、fault 118、cli-e2e 89、legacy 116，双库 category-cli.py、session-expiry.py、cash-page.py 通过。断言同源重导生成新 ID、登录用户审计、并发只提交一次、触发器失败回滚、保留组成、清理关系及候选、拒绝过期或已删资金来源。万笔中每轮删 100 笔共 200 条流水，SQLite / PostgreSQL 15 条 SQL，P95 8.87 / 17.93 ms，RSS 增量 96 / 0 KiB。并发构建时 PostgreSQL 万笔分类删除 P95 1020.7 ms 超过 1 秒，停止并发构建后单跑 631.7 ms。三项生成检查、双 OpenSpec 严格校验与 diff 检查通过。
 
 - [x] 分类 CLI，2026-12-17 12:34 CST，HEAD 与比较基线 11f449529，隔离暂存内容。cargo build --locked、cargo test --workspace --locked（86 项）、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用 _test 库 corpus 131、fault 118、cli-e2e 89、legacy 116、双库 category-cli.py 和 session-expiry.py 全通过。覆盖断连、拒绝重定向、完整性、版本精度与无效参数无写入。gen-identity、gen-routes、gen-entrypoints --check、git diff --check 和两项 OpenSpec 严格校验通过。无新增存储查询或三端改动。
 
@@ -309,6 +319,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 收支删除已更新命令、技能、功能地图与验证说明。用户确认沿用命令、版本、确认方式和 JSON，保留在业务合同内。无新通用规则或表迁移。观察冲突与结果未知，回退代码不恢复已删除流水。未部署。
 
 - [x] 分类 CLI 已同步操作说明、技能、功能地图及入口清单。用户指定原命令、版本和 JSON，仅适用于本业务，未新增通用规则。观察工作区冲突与结果未知，不自动重试。回退本步代码无需改表，未部署。
 
