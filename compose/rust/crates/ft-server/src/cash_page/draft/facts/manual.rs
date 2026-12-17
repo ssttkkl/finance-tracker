@@ -26,7 +26,7 @@ pub(super) fn financial(k: &str) -> bool {
     )
 }
 
-fn time(raw: &str) -> FtResult<LedgerTime> {
+pub(super) fn time(raw: &str) -> FtResult<LedgerTime> {
     let invalid = || FtError::new(422, "invalid_datetime");
     if !raw.is_ascii()
         || raw.len() > 32

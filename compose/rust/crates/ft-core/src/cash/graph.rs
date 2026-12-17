@@ -48,22 +48,39 @@ fn data_error() -> FtError {
     error("relation_data_invalid")
 }
 
+pub fn valid_record_type(kind: Option<&str>, subtype: Option<&str>) -> bool {
+    let Some(kind) = kind else {
+        return subtype.is_none_or(|s| {
+            matches!(
+                s,
+                "ordinary_transfer"
+                    | "cross_border_remittance"
+                    | "internal_account_transfer"
+                    | "currency_exchange"
+                    | "credit_repayment"
+                    | "withdraw_to_bank"
+                    | "not_applicable"
+            )
+        });
+    };
+    let expected: &[&str] = match kind {
+        "transfer_in" | "transfer_out" => &[
+            "ordinary_transfer",
+            "cross_border_remittance",
+            "internal_account_transfer",
+        ],
+        "fx_in" | "fx_out" => &["currency_exchange"],
+        "repayment" => &["credit_repayment"],
+        "withdrawal_in" | "withdrawal_out" => &["withdraw_to_bank"],
+        "consumption" | "refund" | "reversal" | "transfer_reversal" | "income"
+        | "investment_in" | "investment_out" | "interest" | "fee" | "other" => &["not_applicable"],
+        _ => return false,
+    };
+    subtype.is_none_or(|s| expected.contains(&s))
+}
 impl Part {
     fn valid_type(&self) -> bool {
-        match self.record_type.as_str() {
-            "transfer_in" | "transfer_out" => matches!(
-                self.subtype.as_str(),
-                "ordinary_transfer" | "cross_border_remittance" | "internal_account_transfer"
-            ),
-            "fx_in" | "fx_out" => self.subtype == "currency_exchange",
-            "repayment" => self.subtype == "credit_repayment",
-            "withdrawal_in" | "withdrawal_out" => self.subtype == "withdraw_to_bank",
-            "consumption" | "refund" | "reversal" | "transfer_reversal" | "income"
-            | "investment_in" | "investment_out" | "interest" | "fee" | "other" => {
-                self.subtype == "not_applicable"
-            }
-            _ => false,
-        }
+        valid_record_type(Some(&self.record_type), Some(&self.subtype))
     }
     fn positive(&self) -> bool {
         !self.amount.is_zero() && !self.amount.negative()

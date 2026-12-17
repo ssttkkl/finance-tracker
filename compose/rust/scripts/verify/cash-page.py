@@ -1479,7 +1479,7 @@ with tempfile.TemporaryDirectory() as temp:
     sql("UPDATE workspace_memberships SET role='viewer'")
     mutation("plans",change,status=403)
     sql("UPDATE workspace_memberships SET role='admin'")
-    mutation("plans",dict(change,patch={"amount":"-101"}),status=422)
+    mutation("plans",dict(change,patch={"amount":"-10e1"}),status=422)
     mutation("plans",dict(change,patch={"category_id":"missing-category"}),status=422)
     mutation("plans",dict(change,patch={"counterparty_account":"123"}),status=422)
     initial = mutation("plans",change)
@@ -1659,6 +1659,161 @@ with tempfile.TemporaryDirectory() as temp:
         assert restored["items"][0]["attention_reasons"] == [] and not restored["additional_effects"]
         save(restored,"refill-part")
         assert not record(target)["issues"]
+        def verify_draft_money():
+            bill = Path(temp)/"funds.csv"
+            bill.write_text("""支付宝账号：test@example.invalid
+交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
+2025-04-04 11:00:00,购物,草稿资金测试,购物,支出,42,余额&花呗,交易成功,draft-funds-03,,
+""", encoding="utf-8")
+            first,second = [part["account_id"] for part in parts]
+            cli("import","run",str(bill),"--map","s1="+first,"--map","s2="+second)
+            tid = sql("SELECT id FROM cash_transactions WHERE counterparty='草稿资金测试'")
+            def current_money():
+                result = record(tid)
+                assert result["transaction_id"] == tid
+                return result
+            def body(patch):
+                return dict(expected_revision=current_money()["row_revision"],patch=patch)
+            def preview(patch,status=200,final=False):
+                return mutation("plans",dict(body(patch),transaction_id=tid,intent="finalize_draft" if final else "save_draft"),status=status)
+            def patch_money(patch,key,status=200):
+                return direct(body(patch),key,status,record_id=tid)
+            def expense():
+                report = page(start_index=0,filters={"counterparty":"草稿资金测试"})
+                return sum(Decimal(v["expense"]) for m in report["monthly_summaries"] for v in m["currencies"])
+            source = current_money()
+            original = source["fields"]["source_payload"]
+            if not source["issues"]:
+                sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,origin,created_at,updated_at)
+                    VALUES('{workspace}',{tid},'existing-missing','allocation_missing','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+            sql(f"UPDATE cash_transaction_issues SET field_path=NULL WHERE transaction_id={tid}")
+            existing = current_money()["issues"]
+            assert existing
+            note = preview(dict(note="只改备注"))
+            assert note["additional_effects"] == []
+            save(note,"funds-note")
+            assert current_money()["issues"] == existing
+            a,b = source["fields"]["components"]
+            split = [dict(a,ordinal=b["ordinal"],amount="-12.01"),dict(b,ordinal=a["ordinal"],amount="-30.99")]
+            proposal = preview(dict(amount="-43",components=split))
+            assert proposal["items"][0]["display"]["amount"] == "-43" and proposal["items"][0]["attention_reasons"] == []
+            result = save(proposal,"funds-reorder")
+            assert result["needs_attention_count"] == 0 and result["pending_item_count"] == 1
+            changed = current_money()
+            assert changed["state"] == "draft" and not changed["issues"] and expense() == 0
+            assert changed["fields"]["components"] == list(reversed(split))
+            for patch in [dict(amount="-100"),dict(currency="USD"),dict(account_id=first),
+                          dict(components=[split[0],dict(split[1],ordinal=b["ordinal"])]),
+                          dict(components=[split[0],dict(split[1],component_id=parts[0]["component_id"])]),
+                          dict(components=[split[0],dict(split[1],ordinal=2147483648)]),
+                          dict(components=[dict(split[0],amount="2"),dict(split[1],amount="-45")]),
+                          dict(record_type="unknown"),dict(record_type="fx_in"),dict(occurred_at="2025-02-30T00:00:00Z")]:
+                preview(patch,422)
+                patch_money(patch,"funds-invalid",422)
+            assert current_money() == changed
+            one = dict(a,amount="-43",ordinal=0)
+            single = dict(cash_granularity="atomic",account_id=first,components=[one])
+            preview(dict(single,components=[dict(one,account_id=second)]),422)
+            assert patch_money(single,"funds-atomic")["current_record"]["fields"]["components"] == [one]
+            def check_dependencies():
+                part = one["component_id"]
+                def reject_change():
+                    preview(dict(amount="-44"),409)
+                    preview(dict(components=[]),409)
+                    patch_money(dict(amount="-44"),"funds-linked",409)
+                    preview(dict(note="关联不影响备注"))
+                sql(f"""INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,primary_component_id,
+                    anchor_transaction_id,decision_group_id,state,active)
+                    VALUES('{workspace}','refund_offset',{tid},{part},{tid},'draft-link','draft',true)""")
+                try:
+                    reject_change()
+                finally:
+                    sql("DELETE FROM transaction_relations WHERE decision_group_id='draft-link'")
+                sql(f"""INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,
+                    anchor_transaction_id,decision_group_id,state,active)
+                    VALUES('{workspace}','refund_offset',{target},{target},'draft-candidate','draft',true);
+                    INSERT INTO cash_relation_candidates(workspace_id,relation_id,candidate_transaction_id,candidate_component_id,
+                        expected_row_revision,evidence,validity)
+                    SELECT '{workspace}',id,{tid},{part},1,'{{}}','stale' FROM transaction_relations WHERE decision_group_id='draft-candidate';""")
+                try:
+                    reject_change()
+                finally:
+                    sql("DELETE FROM transaction_relations WHERE decision_group_id='draft-candidate'")
+                sql(f"""INSERT INTO investment_events(workspace_id,account_id,occurred_at,record_type,record_subtype,currency,
+                            to_ticker,to_amount,payload,created_at,record_id)
+                    VALUES('{workspace}',{first},CURRENT_TIMESTAMP,'funding','external','CNY','CNY','43','{{}}',CURRENT_TIMESTAMP,'blocked-draft');
+                    INSERT INTO cash_investment_funding_relations(workspace_id,cash_transaction_component_id,investment_event_id,
+                        direction,status,rule_id)
+                    SELECT '{workspace}',{part},id,'cash_to_investment','pending_review','blocked-draft' FROM investment_events
+                    WHERE workspace_id='{workspace}' AND record_id='blocked-draft'""")
+                try:
+                    reject_change()
+                finally:
+                    sql("DELETE FROM cash_investment_funding_relations WHERE rule_id='blocked-draft'; DELETE FROM investment_events WHERE record_id='blocked-draft'")
+            check_dependencies()
+            incomplete = preview(dict(amount=None,account_id=None,occurred_at=None))
+            assert incomplete["additional_effects"]
+            save(incomplete,"funds-clear")
+            cleared = current_money()
+            assert cleared["state"] == "draft" and cleared["issues"]
+            assert cleared["fields"]["occurred_at"] is None and cleared["fields"]["amount"] is None
+            assert cleared["fields"]["components"] == [dict(one,amount=None,account_id=None)]
+            preview({},422,True)
+            for wrong in (dict(account_id="999999999"),dict(account_id=first,currency="JPY"),dict(currency="cny"),
+                          dict(amount="1e30"),dict(occurred_at="2026-02-01T00:00:00.1234567Z")):
+                patch_money(wrong,"funds-invalid",422)
+            assert current_money() == cleared
+            partial = preview(dict(amount="-42"))
+            assert [r["field_path"] for r in partial["items"][0]["attention_reasons"] if r["code"]=="incomplete_record"] == ["occurred_at"]
+            save(partial,"funds-amount")
+            cleared = current_money()
+            assert [r["field_path"] for r in cleared["issues"] if r["code"]=="incomplete_record"] == ["occurred_at"]
+            restore = dict(account_id=second,amount="-40.50000000000001",occurred_at="2025-07-01T08:00:00.123456+08:00")
+            proposal = preview(restore)
+            sql(f"UPDATE accounts SET active=false WHERE id={second}")
+            try:
+                save(proposal,"funds-inactive",409)
+                patch_money(restore,"funds-inactive",422)
+            finally:
+                sql(f"UPDATE accounts SET active=true WHERE id={second}")
+            assert current_money() == cleared
+            replay = body(restore)
+            filled = direct(replay,"funds-repaired",record_id=tid)
+            assert direct(replay,"funds-repaired",record_id=tid) == filled
+            repaired = filled["current_record"]
+            assert not repaired["issues"] and repaired["state"] == "draft" and expense() == 0
+            assert repaired["fields"]["occurred_at"] == "2025-07-01T00:00:00.123456+00:00"
+            assert repaired["fields"]["components"] == [dict(one,amount=restore["amount"],account_id=second)]
+            assert set(repaired["entry"]["manual_fields"]).isdisjoint(restore)
+            empty = patch_money(dict(components=[],account_id=None,amount=None,currency=None,record_type=None,
+                               record_subtype=None),"funds-no-parts")["current_record"]
+            assert empty["fields"]["components"] == [] and empty["state"] == "draft"
+            assert all(empty["fields"][field] is None for field in ("currency","account_id","amount","record_type","record_subtype"))
+            reset = dict(account_id=first,amount="-12.50",currency="CNY",record_type="consumption",record_subtype="not_applicable")
+            fresh = patch_money(reset,"funds-create")["current_record"]
+            new_part, = fresh["fields"]["components"]
+            assert new_part["component_id"] not in [a["component_id"],b["component_id"]] and new_part["amount"] == "-12.5"
+            assert fresh["fields"]["source_payload"] == original and not fresh["issues"]
+            end = dict(cash_granularity="aggregate",account_id=None,components=[
+                dict(new_part,amount="-10"),dict(ordinal=1,account_id=second,currency="CNY",amount="-2.50")])
+            final = preview(end,final=True)
+            sql("""CREATE FUNCTION fail_parts() RETURNS trigger LANGUAGE plpgsql AS $$
+                   BEGIN RAISE EXCEPTION 'test insert'; END; $$;
+                   CREATE TRIGGER fail_parts BEFORE INSERT ON cash_transaction_components FOR EACH ROW EXECUTE FUNCTION fail_parts();""" if pg else
+                """CREATE TRIGGER fail_parts BEFORE INSERT ON cash_transaction_components BEGIN SELECT RAISE(ABORT,'test'); END;""")
+            seq_before_failure = int(sql("SELECT ledger_seq FROM workspaces"))
+            try:
+                save(final,"funds-final",503)
+            finally:
+                sql("DROP TRIGGER fail_parts ON cash_transaction_components; DROP FUNCTION fail_parts();" if pg else "DROP TRIGGER fail_parts;")
+            assert int(sql("SELECT ledger_seq FROM workspaces")) == seq_before_failure
+            assert current_money() == fresh
+            assert save(final,"funds-final")["summary"] == {"finalized_draft":1}
+            posted = current_money()
+            assert posted["state"] == "posted" and posted["fields"]["source_payload"] == original and expense() == Decimal("-12.5")
+            assert [p["amount"] for p in posted["fields"]["components"]] == ["-10","-2.5"]
+            print("草稿资金、单账户联动、支付项重排、增删及转正式回滚通过")
+        verify_draft_money()
         print("直接保存草稿、原键重试与当前详情通过")
     verify_direct_draft()
     def verify_public_edit(before,other):

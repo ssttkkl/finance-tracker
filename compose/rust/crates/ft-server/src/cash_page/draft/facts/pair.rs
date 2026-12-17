@@ -224,7 +224,7 @@ pub(super) async fn prepare(
     let mut loan = false;
     for leg in &legs {
         let v = &leg.values;
-        let (_, names, snapshot) = parts::prepare(
+        let (_, names, snapshot, _) = parts::prepare(
             tx,
             w,
             leg.id,
@@ -232,6 +232,7 @@ pub(super) async fn prepare(
             "atomic",
             Some(&v.amount),
             Some(&v.currency),
+            None,
             None,
             submitted.then_some(parts::Posting {
                 occurred: v.occurred,

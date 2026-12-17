@@ -1,9 +1,10 @@
 use super::*;
 use ft_core::cash::Amount;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Part {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub component_id: String,
     pub ordinal: i64,
     #[serde(deserialize_with = "Option::deserialize")]
@@ -13,7 +14,8 @@ pub(crate) struct Part {
     #[serde(deserialize_with = "Option::deserialize")]
     pub amount: Text,
 }
-fn invalid_part() -> FtError {
+pub(super) type Stored = (i64, i64, Option<i64>, Text, Text);
+pub(super) fn invalid_part() -> FtError {
     FtError::new(422, "invalid_components")
 }
 
@@ -44,23 +46,40 @@ pub(super) async fn prepare(
     amount: Option<&str>,
     currency: Option<&str>,
     patch: Option<&Value>,
+    draft: Option<&Change>,
     posting: Option<Posting<'_>>,
-) -> FtResult<(Vec<Part>, Vec<String>, Value)> {
+) -> FtResult<(Vec<Part>, Vec<String>, Value, Vec<funds::Problem>)> {
+    let mut problems = Vec::new();
     let saved=rows!(tx,w,(i64,i64,Option<i64>,Text,Text),
         "SELECT CAST(id AS BIGINT),CAST(ordinal AS BIGINT),CAST(account_id AS BIGINT),amount,currency FROM cash_transaction_components
          WHERE workspace_id=$1 AND cash_transaction_id=$2 ORDER BY ordinal,id",tid);
     let mut parts = Vec::<Part>::new();
     let mut accounts = vec![];
-    if (posting.is_some()||patch.is_some()) && !rows!(tx,w,(i64,),"SELECT CAST(f.id AS BIGINT) FROM cash_investment_funding_relations f
-            JOIN cash_transaction_components c ON c.workspace_id=f.workspace_id AND c.id=f.cash_transaction_component_id
-            WHERE f.workspace_id=$1 AND c.cash_transaction_id=$2 LIMIT 1",tid).is_empty(){return Err(changed())}
-    if let Some(raw) = patch {
-        let items = raw.as_array().ok_or_else(invalid_part)?;
-        if items.is_empty() || items.len() != saved.len() || !items.iter().all(Value::is_object) {
-            return Err(invalid_part());
+    if posting.is_some() || draft.is_some_and(|d| d.writes_parts(granularity)) {
+        let occupied=rows!(tx,w,(bool,),
+            "SELECT EXISTS(SELECT 1 FROM cash_investment_funding_relations f
+                JOIN cash_transaction_components c ON c.workspace_id=f.workspace_id AND c.id=f.cash_transaction_component_id
+                WHERE f.workspace_id=$1 AND c.cash_transaction_id=$2)
+             OR EXISTS(SELECT 1 FROM cash_relation_candidates WHERE workspace_id=$1 AND candidate_transaction_id=$2
+                AND candidate_component_id IS NOT NULL)",tid).pop().ok_or_else(incomplete)?.0;
+        if occupied {
+            return Err(changed());
         }
     }
-    if posting.as_ref().is_some_and(|p| p.atomic_edit) {
+    if let Some(input) = draft {
+        parts = funds::components(&saved, &input.patch, account, granularity, amount, currency)?;
+        if let Some(owner) = account {
+            accounts.push((owner, currency));
+        }
+        for part in &parts {
+            if let Some(raw) = &part.account_id {
+                accounts.push((
+                    id(raw).map_err(|_| invalid_part())?,
+                    part.currency.as_deref().or(currency),
+                ));
+            }
+        }
+    } else if posting.as_ref().is_some_and(|p| p.atomic_edit) {
         let [(component, ordinal, ..)] = saved.as_slice() else {
             return Err(invalid_part());
         };
@@ -73,6 +92,12 @@ pub(super) async fn prepare(
             amount: amount.map(String::from),
         };
         if let Some(raw) = patch {
+            if !raw
+                .as_array()
+                .is_some_and(|a| a.iter().all(Value::is_object))
+            {
+                return Err(invalid_part());
+            }
             let [explicit]: [Part; 1] =
                 serde_json::from_value(raw.clone()).map_err(|_| invalid_part())?;
             if explicit.component_id != part.component_id
@@ -87,63 +112,6 @@ pub(super) async fn prepare(
         }
         accounts.push((owner, currency));
         parts.push(part);
-    } else if let Some(value) = patch {
-        if granularity != "aggregate" {
-            return Err(invalid_part());
-        }
-        parts = serde_json::from_value(value.clone()).map_err(|_| invalid_part())?;
-        let parent = amount
-            .map(Amount::from_fact)
-            .transpose()
-            .map_err(|_| incomplete())?;
-        let mut total = Amount::default();
-        let mut complete = true;
-        for ((component, ordinal, ..), part) in saved.iter().zip(&parts) {
-            if part.component_id != component.to_string() || part.ordinal != *ordinal {
-                return Err(invalid_part());
-            }
-            if let Some(code) = part.currency.as_deref() {
-                if code.len() != 3
-                    || !code.bytes().all(|c| c.is_ascii_uppercase())
-                    || currency.is_some_and(|v| v != code)
-                {
-                    return Err(invalid_part());
-                }
-            }
-            if let Some(s) = &part.amount {
-                let value = parse_amount(s)?;
-                if !value.is_zero()
-                    && parent
-                        .as_ref()
-                        .is_some_and(|p| p.negative() != value.negative())
-                {
-                    return Err(invalid_part());
-                }
-                total += &value;
-            } else {
-                complete = false
-            }
-            if let Some(raw) = &part.account_id {
-                accounts.push((
-                    id(raw).map_err(|_| invalid_part())?,
-                    part.currency.as_deref().or(currency),
-                ));
-            }
-        }
-        if parent.is_some_and(|p| total.magnitude() > p.magnitude() || (complete && total != p)) {
-            return Err(invalid_part());
-        }
-    } else if posting.is_some() {
-        for (component, ordinal, account_id, value, code) in &saved {
-            accounts.push((account_id.ok_or_else(invalid_part)?, code.as_deref()));
-            parts.push(Part {
-                component_id: component.to_string(),
-                ordinal: *ordinal,
-                account_id: account_id.map(|n| n.to_string()),
-                amount: value.clone(),
-                currency: code.clone(),
-            });
-        }
     } else if let Some(id) = account {
         accounts.push((id, None))
     } else {
@@ -163,14 +131,29 @@ pub(super) async fn prepare(
         }
         let (name,active,kind,allowed,revision)=rows!(tx,w,(String,bool,String,Text,i64),
             "SELECT name,active,type,CAST(currencies AS TEXT),revision FROM accounts WHERE workspace_id=$1 AND id=$2",id).pop().ok_or_else(invalid_part)?;
-        if patch.is_some() || posting.is_some() {
+        if draft.is_some() || patch.is_some() || posting.is_some() {
             let allowed = decoded::<Option<Vec<String>>>(allowed.as_deref().unwrap_or("null"))?
                 .unwrap_or_default();
-            if !active
-                || !matches!(kind.as_str(), "cash" | "loan" | "lend")
-                || code.is_some_and(|c| !allowed.iter().any(|v| v == c))
-            {
-                return Err(invalid_part());
+            let code = if !active || !matches!(kind.as_str(), "cash" | "loan" | "lend") {
+                Some("account_unavailable")
+            } else if code.is_some_and(|c| !allowed.iter().any(|v| v == c)) {
+                Some("account_currency_missing")
+            } else {
+                None
+            };
+            if let Some(reason) = code {
+                if posting.is_some()
+                    || patch.is_some()
+                    || draft.is_some_and(|d| {
+                        d.patch.contains_key("currency")
+                            || (d.patch.contains_key("account_id") && account == Some(id))
+                    })
+                {
+                    return Err(invalid_part());
+                }
+                if !problems.contains(&(reason, "account_id")) {
+                    problems.push((reason, "account_id"));
+                }
             }
         }
         if seen.insert(id) {
@@ -205,12 +188,16 @@ pub(super) async fn prepare(
             subtype: post.subtype.into(),
         };
         let mut children = Vec::with_capacity(parts.len());
-        for p in &parts {
+        for (position, p) in parts.iter().enumerate() {
             if p.currency.as_deref() != Some(code) {
                 return Err(invalid_part());
             }
             children.push(graph::Part {
-                id: id(&p.component_id)?,
+                id: if draft.is_some() {
+                    position as i64 + 1
+                } else {
+                    id(&p.component_id)?
+                },
                 parent: tid,
                 account: id(p.account_id.as_deref().ok_or_else(invalid_part)?)?,
                 currency: code.into(),
@@ -221,9 +208,6 @@ pub(super) async fn prepare(
             });
         }
         graph::derive(&[fact], &children, &[], &[]).map_err(|_| invalid_part())?;
-        if patch.is_none() && !post.atomic_edit {
-            parts.clear();
-        }
     }
-    Ok((parts, names, json!([saved, revisions])))
+    Ok((parts, names, json!([saved, revisions]), problems))
 }

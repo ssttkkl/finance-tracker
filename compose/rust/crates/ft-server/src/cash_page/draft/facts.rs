@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::value::{to_raw_value, RawValue};
 use std::collections::{BTreeMap, BTreeSet};
+mod funds;
 mod group;
 mod manual;
 mod pair;
@@ -95,7 +96,8 @@ pub(super) struct Prepared {
     pub overrides: String,
     pub parts: Vec<Part>,
     pub resolved: Vec<(i64, i64)>,
-    pub missing_amount: bool,
+    pub funds: Option<funds::Funds>,
+    pub problems: Vec<funds::Problem>,
     pub attention: BTreeSet<String>,
     pub duplicate: bool,
     pub financial: Option<manual::Manual>,
@@ -165,7 +167,7 @@ impl Prepared {
         };
         json!({"preview_item_id":id,"confirmation_status":confirmation,"anticipated_state":state,
             "display":self.display,"statistics_eligible":self.posted,"member_refs":members,
-            "attention_reasons":self.reasons,"detail_available":self.missing_amount || self.members.is_some()})
+            "attention_reasons":self.reasons,"detail_available":self.members.is_some()})
     }
 }
 
@@ -314,7 +316,8 @@ pub(super) async fn prepare(
             }
         }
     } else {
-        transaction.update(patch)?;
+        effective.retain(|k, _| !manual::financial(k));
+        transaction.update(&effective)?;
     }
     entry.update(&effective)?;
     let mut flags: Flags = decoded(&flags)?;
@@ -368,24 +371,57 @@ pub(super) async fn prepare(
          FROM cash_entry_members m JOIN transaction_relations r ON r.workspace_id=m.workspace_id
          AND m.transaction_id IN (r.primary_transaction_id,r.secondary_transaction_id,r.anchor_transaction_id)
          WHERE m.workspace_id=$1 AND m.entry_id=$2 ORDER BY r.id,m.transaction_id",&entry_id);
+    let mut resolved = vec![];
+    let mut draft_funds = None;
+    let (account_id, amount, currency, occurred, kind, subtype, granularity) =
+        if let Some(next) = &financial {
+            (
+                Some(next.account),
+                Some(next.amount.clone()),
+                Some(next.currency.clone()),
+                Some(next.occurred.sqlite_text()),
+                Some(next.kind.clone()),
+                Some(next.subtype.clone()),
+                granularity,
+            )
+        } else if !change.edit_entry() {
+            let mut values = funds::Funds {
+                amount,
+                currency,
+                account: account_id,
+                occurred,
+                kind,
+                subtype,
+                granularity,
+            };
+            values.apply(patch)?;
+            let effective = (
+                values.account,
+                values.amount.clone(),
+                values.currency.clone(),
+                values.occurred.clone(),
+                values.kind.clone(),
+                values.subtype.clone(),
+                values.granularity.clone(),
+            );
+            draft_funds = Some(values);
+            effective
+        } else {
+            (
+                account_id,
+                amount,
+                currency,
+                occurred,
+                kind,
+                subtype,
+                granularity,
+            )
+        };
     if !relations.is_empty()
-        && (atomic_edit || change.finalize() || patch.contains_key("components"))
+        && (atomic_edit || change.finalize() || change.writes_parts(&granularity))
     {
         return Err(changed());
     }
-    let mut resolved = vec![];
-    let (account_id, amount, currency, occurred, kind, subtype) = if let Some(next) = &financial {
-        (
-            Some(next.account),
-            Some(next.amount.clone()),
-            Some(next.currency.clone()),
-            Some(next.occurred.sqlite_text()),
-            Some(next.kind.clone()),
-            Some(next.subtype.clone()),
-        )
-    } else {
-        (account_id, amount, currency, occurred, kind, subtype)
-    };
     let posting = if atomic_edit {
         Some(parts::Posting {
             occurred: LedgerTime::parse_stored_text(occurred.as_deref().ok_or_else(incomplete)?)?,
@@ -394,29 +430,9 @@ pub(super) async fn prepare(
             atomic_edit: true,
         })
     } else if change.finalize() {
-        if !protected.is_empty()
-            || issues.iter().any(|(_, _, code, ..)| {
-                !matches!(
-                    code.as_str(),
-                    "allocation_amount_missing"
-                        | "allocation_amount_mismatch"
-                        | "allocation_missing"
-                        | "posting_incomplete"
-                        | "incomplete_record"
-                        | "component_total_mismatch"
-                        | "component_account_mismatch"
-                        | "component_currency_mismatch"
-                        | "component_direction_mismatch"
-                        | "account_currency_missing"
-                        | "account_missing"
-                        | "account_unavailable"
-                        | "account_changed"
-                )
-            })
-        {
+        if !protected.is_empty() {
             return Err(FtError::new(422, "posting_incomplete"));
         }
-        resolved.extend(issues.iter().map(|(id, revision, ..)| (*id, *revision)));
         Some(parts::Posting {
             atomic_edit: false,
             occurred: occurred
@@ -445,17 +461,19 @@ pub(super) async fn prepare(
     } else {
         None
     };
-    let (parts, names, source) = if let Some(group) = &group {
+    let (parts, names, source, mut problems) = if let Some(group) = &group {
         (
             vec![],
             group.accounts.clone(),
             canonical_digest(&group.members).into(),
+            vec![],
         )
     } else if let Some(transfer) = &pair {
         (
             vec![],
             transfer.accounts.clone(),
             transfer.signature.clone(),
+            vec![],
         )
     } else {
         parts::prepare(
@@ -467,6 +485,7 @@ pub(super) async fn prepare(
             amount.as_deref(),
             currency.as_deref(),
             patch.get("components"),
+            draft_funds.as_ref().map(|_| change),
             posting,
         )
         .await?
@@ -485,7 +504,26 @@ pub(super) async fn prepare(
         display["record_type"] = json!(primary.kind);
         display["record_subtype"] = json!(primary.subtype);
     }
-    let members = if let Some(group) = group {
+    let members = if let Some(f) = &draft_funds {
+        let mut fields = display.clone();
+        fields
+            .as_object_mut()
+            .ok_or_else(incomplete)?
+            .remove("accounts");
+        fields["components"] = json!(parts);
+        fields["cash_granularity"] = json!(f.granularity);
+        fields["account_id"] = json!(f.account.map(|a| a.to_string()));
+        fields["occurred_at"] = json!(f
+            .occurred
+            .as_deref()
+            .map(LedgerTime::parse_stored_text)
+            .transpose()?
+            .map(|v| format!("{}+00:00", v.sqlite_text())));
+        Some(
+            json!([{"transaction_id":change.transaction_id,"row_revision":rev,"planned_action":change.intent,
+            "fields":fields,"editable_fields":[],"allowed_actions":[]}]),
+        )
+    } else if let Some(group) = group {
         display
             .as_object_mut()
             .ok_or_else(incomplete)?
@@ -498,37 +536,33 @@ pub(super) async fn prepare(
     let signature = canonical_digest(&json!([
         original, before, issues, relations, source, display, patch
     ]));
-    if !change.edit_entry()
-        && !change.finalize()
-        && !parts.is_empty()
-        && amount.is_some()
-        && currency.is_some()
-        && parts
-            .iter()
-            .all(|p| p.amount.is_some() && p.account_id.is_some() && p.currency == currency)
-    {
-        for (id, rev, code, ..) in &issues {
-            if !protected.contains(id)
-                && matches!(
-                    code.as_str(),
-                    "allocation_missing"
-                        | "allocation_amount_missing"
-                        | "allocation_amount_mismatch"
-                )
-            {
-                resolved.push((*id, *rev));
+    if let Some(f) = &draft_funds {
+        problems.extend(f.missing(&parts));
+        for (id, rev, code, path, ..) in &issues {
+            if !protected.contains(id) && f.corrected(code, patch, &parts) {
+                if let Some(i) = problems.iter().position(|(new, field)| {
+                    let allocation = *new == "allocation_amount_missing"
+                        && matches!(
+                            code.as_str(),
+                            "allocation_missing" | "allocation_amount_missing"
+                        );
+                    if allocation {
+                        path.as_deref().is_none_or(|old| old == *field)
+                    } else {
+                        *new == code && path.as_deref() == Some(*field)
+                    }
+                }) {
+                    problems.remove(i);
+                } else {
+                    resolved.push((*id, *rev));
+                }
             }
+        }
+        if change.finalize() && (resolved.len() != issues.len() || !problems.is_empty()) {
+            return Err(FtError::new(422, "posting_incomplete"));
         }
     }
     let cleared: BTreeSet<_> = resolved.iter().map(|r| r.0).collect();
-    let missing_amount = !change.finalize()
-        && parts.iter().any(|p| p.amount.is_none())
-        && !issues.iter().any(|(_, _, code, ..)| {
-            matches!(
-                code.as_str(),
-                "allocation_missing" | "allocation_amount_missing"
-            )
-        });
     let mut attention: BTreeSet<_> = issues
         .iter()
         .filter(|i| !cleared.contains(&i.0))
@@ -544,11 +578,10 @@ pub(super) async fn prepare(
         let (message, next) = ft_contracts::cash_ledger::cash_issue_reason(code);
         reasons.push(json!({"code":code,"message":message,"field_path":null,"blocking_scope":"row","next_action":next}));
     }
-    if missing_amount {
+    for &(code, field) in &problems {
         attention.insert(change.transaction_id.clone());
-        let code = "allocation_amount_missing";
         let (message, next) = ft_contracts::cash_ledger::cash_issue_reason(code);
-        reasons.push(json!({"code":code,"message":message,"field_path":"components","blocking_scope":"row","next_action":next}));
+        reasons.push(json!({"code":code,"message":message,"field_path":field,"blocking_scope":"row","next_action":next}));
     }
     let pair_changed = pair.as_ref().is_some_and(|p| p.changed());
     Ok(Prepared {
@@ -562,7 +595,8 @@ pub(super) async fn prepare(
         financial,
         write_entry: !change.edit_entry() || !effective.is_empty() || pair_changed,
         posted: change.edit_entry() || change.finalize(),
-        missing_amount,
+        funds: draft_funds,
+        problems,
         attention,
         resolved,
         signature,

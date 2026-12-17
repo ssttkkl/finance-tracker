@@ -48,6 +48,13 @@ struct Change {
     _additions: [(); 0],
 }
 impl Change {
+    fn writes_parts(&self, granularity: &str) -> bool {
+        self.patch.contains_key("components")
+            || (granularity == "atomic"
+                && ["amount", "currency", "account_id"]
+                    .iter()
+                    .any(|field| self.patch.contains_key(*field)))
+    }
     fn finalize(&self) -> bool {
         self.intent == "finalize_draft"
     }
@@ -159,13 +166,7 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
     let updated = facts::prepare(&mut tx, access, &command).await?;
     let id = format!("mp_{context}.{}", opaque(16));
     let item = updated.item(&command);
-    let additional = if updated.missing_amount {
-        vec![
-            json!({"kind":"new_attention","reference":command.transaction_id,"field":"components"}),
-        ]
-    } else {
-        vec![]
-    };
+    let additional:Vec<_>=updated.problems.iter().map(|(_,field)|json!({"kind":"new_attention","reference":command.transaction_id,"field":field})).collect();
     let confirmed = i64::from(!updated.pending());
     let view = json!({"plan_id":id,"edit_context_id":context,"plan_revision":revision,"expires_at":expires.wire_text(),
         "summary":updated.summary(&command,true),"item_counts":{"confirmed":confirmed,"pending":1-confirmed},"can_commit":true,
@@ -213,18 +214,7 @@ pub async fn item(
     if item != plan.command.transaction_id || preview["detail_available"] != true {
         return Err(FtError::not_found("plan_item_not_found"));
     }
-    let members = if let Some(members) = &plan.members {
-        members.clone()
-    } else {
-        let mut fields = preview["display"]
-            .as_object()
-            .ok_or_else(incomplete)?
-            .clone();
-        fields.remove("accounts");
-        fields.extend(plan.command.patch.clone());
-        json!([{"transaction_id":item,"row_revision":plan.command.expected_revision,
-            "planned_action":plan.command.intent,"fields":fields,"editable_fields":[],"allowed_actions":[]}])
-    };
+    let members = plan.members.as_ref().ok_or_else(incomplete)?;
     Ok(
         json!({"preview_item_id":item,"issues":preview["attention_reasons"],"relation_choices":[],"relation_effects":[],
         "field_diffs":[],"members":members}),

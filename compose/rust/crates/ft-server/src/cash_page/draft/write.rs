@@ -22,7 +22,7 @@ pub(super) async fn apply(
     let pending = i64::from(p.pending());
     let outcomes = p.results(command);
     let summary = p.summary(command, false);
-    if !command.edit_entry() {
+    if let Some(f) = &p.funds {
         let t = &p.transaction;
         let state = if command.finalize() {
             "posted"
@@ -30,10 +30,12 @@ pub(super) async fn apply(
             "draft"
         };
         one!("UPDATE cash_transactions SET note=?1,counterparty=?2,counterparty_account=?3,counterparty_account_attrs=?4,category_id=?5,
-        state=?10,manual_overrides=?6,row_revision=row_revision+1 WHERE workspace_id=?7 AND id=?8 AND row_revision=?9 AND state='draft' AND deleted_at IS NULL",
+        state=?10,manual_overrides=?6,row_revision=row_revision+1,amount=?11,currency=?12,account_id=?13,
+        occurred_at=?14,record_type=?15,record_subtype=?16,cash_granularity=?17 WHERE workspace_id=?7 AND id=?8 AND row_revision=?9 AND state='draft' AND deleted_at IS NULL",
         "UPDATE cash_transactions SET note=$1,counterparty=$2,counterparty_account=$3,counterparty_account_attrs=$4::json,category_id=$5,
-        state=$10,manual_overrides=$6::json,row_revision=row_revision+1 WHERE workspace_id=$7 AND id=$8 AND row_revision=$9 AND state='draft' AND deleted_at IS NULL",
-        &t.note,&t.party,&t.account,&t.attrs,&t.category,&p.overrides,w,tid,command.expected_revision,state);
+        state=$10,manual_overrides=$6::json,row_revision=row_revision+1,amount=$11,currency=$12,account_id=$13,
+        occurred_at=$14::timestamptz,record_type=$15,record_subtype=$16,cash_granularity=$17 WHERE workspace_id=$7 AND id=$8 AND row_revision=$9 AND state='draft' AND deleted_at IS NULL",
+        &t.note,&t.party,&t.account,&t.attrs,&t.category,&p.overrides,w,tid,command.expected_revision,state,&f.amount,&f.currency,f.account,&f.occurred,&f.kind,&f.subtype,&f.granularity);
     }
     let mut movements = vec![];
     if let Some(next) = &p.financial {
@@ -64,23 +66,39 @@ pub(super) async fn apply(
              w,pair.relation,pair.revision);
     }
     if !command.edit_entry() || p.financial.is_some() {
-        for part in &p.parts {
-            let account = part.account_id.as_deref().map(id).transpose()?;
-            one!("UPDATE cash_transaction_components SET account_id=?1,amount=?2,currency=?3 WHERE workspace_id=?4 AND cash_transaction_id=?5 AND id=?6 AND ordinal=?7",
-            "UPDATE cash_transaction_components SET account_id=$1,amount=$2,currency=$3 WHERE workspace_id=$4 AND cash_transaction_id=$5 AND id=$6 AND ordinal=$7",
-            account,&part.amount,&part.currency,w,tid,id(&part.component_id)?,part.ordinal);
+        let replace = command.patch.contains_key("components");
+        let draft_parts = p
+            .funds
+            .as_ref()
+            .is_some_and(|f| command.writes_parts(&f.granularity));
+        if replace {
+            reserve_ordinals(tx, w, tid, &p.parts).await?;
+        }
+        if draft_parts || p.financial.is_some() {
+            for part in &p.parts {
+                let account = part.account_id.as_deref().map(id).transpose()?;
+                if part.component_id.is_empty() {
+                    one!("INSERT INTO cash_transaction_components(workspace_id,cash_transaction_id,ordinal,account_id,amount,currency) VALUES(?1,?2,?3,?4,?5,?6)",
+                         "INSERT INTO cash_transaction_components(workspace_id,cash_transaction_id,ordinal,account_id,amount,currency) VALUES($1,$2,$3,$4,$5,$6)",
+                         w,tid,part.ordinal,account,&part.amount,&part.currency);
+                } else {
+                    one!("UPDATE cash_transaction_components SET account_id=?1,amount=?2,currency=?3,ordinal=?7 WHERE workspace_id=?4 AND cash_transaction_id=?5 AND id=?6",
+                         "UPDATE cash_transaction_components SET account_id=$1,amount=$2,currency=$3,ordinal=$7 WHERE workspace_id=$4 AND cash_transaction_id=$5 AND id=$6",
+                         account,&part.amount,&part.currency,w,tid,id(&part.component_id)?,part.ordinal);
+                }
+            }
         }
         for (issue, revision) in p.resolved {
             one!("DELETE FROM cash_transaction_issues WHERE workspace_id=?1 AND transaction_id=?2 AND id=?3 AND revision=?4",
              "DELETE FROM cash_transaction_issues WHERE workspace_id=$1 AND transaction_id=$2 AND id=$3 AND revision=$4",
              w,tid,issue,revision);
         }
-        if p.missing_amount {
+        for (code, field) in p.problems {
             one!("INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,field_path,origin,created_at,updated_at)
-            VALUES(?1,?2,?3,'allocation_amount_missing','components','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+            VALUES(?1,?2,?3,?4,?5,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
              "INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,field_path,origin,created_at,updated_at)
-            VALUES($1,$2,$3,'allocation_amount_missing','components','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
-            w,tid,Uuid::new_v4().to_string());
+            VALUES($1,$2,$3,$4,$5,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+            w,tid,Uuid::new_v4().to_string(),code,field);
         }
     }
     if p.write_entry {
@@ -154,4 +172,42 @@ pub(super) async fn apply(
           VALUES($1,$2,'row',$3,$4,$3)",w,&receipt,&transaction,outcome);
     }
     Ok(result)
+}
+
+// 先释放被移除和改序项的序号，交换位置时也保留原支付项 ID、标签与来源。
+async fn reserve_ordinals(
+    tx: &mut WorkspaceTx,
+    w: &str,
+    tid: i64,
+    parts: &[facts::Part],
+) -> FtResult<()> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let saved=rows!(tx,w,(i64,i64),"SELECT CAST(id AS BIGINT),CAST(ordinal AS BIGINT)
+        FROM cash_transaction_components WHERE workspace_id=$1 AND cash_transaction_id=$2 ORDER BY id",tid);
+    let target: BTreeMap<_, _> = parts
+        .iter()
+        .filter(|p| !p.component_id.is_empty())
+        .map(|p| (p.component_id.as_str(), p.ordinal))
+        .collect();
+    let used: BTreeSet<_> = saved
+        .iter()
+        .map(|p| p.1)
+        .chain(parts.iter().map(|p| p.ordinal))
+        .collect();
+    let mut available = (0..=i32::MAX as i64).rev().filter(|v| !used.contains(v));
+    for (component, ordinal) in saved {
+        let rows = if let Some(next) = target.get(component.to_string().as_str()) {
+            if ordinal == *next {
+                continue;
+            }
+            let free = available.next().ok_or_else(invalid)?;
+            rows!(tx,w,(i64,),"UPDATE cash_transaction_components SET ordinal=$4 WHERE workspace_id=$1 AND cash_transaction_id=$2 AND id=$3 RETURNING CAST(id AS BIGINT)",tid,component,free)
+        } else {
+            rows!(tx,w,(i64,),"DELETE FROM cash_transaction_components WHERE workspace_id=$1 AND cash_transaction_id=$2 AND id=$3 RETURNING CAST(id AS BIGINT)",tid,component)
+        };
+        if rows.len() != 1 {
+            return Err(changed());
+        }
+    }
+    Ok(())
 }
