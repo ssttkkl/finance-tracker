@@ -364,11 +364,16 @@ pub async fn logout(state: &AppState, token: &str) -> FtResult<()> {
     Ok(())
 }
 
-pub async fn create_workspace(state: &AppState, token: &str, principal: &Principal, name: &str) -> FtResult<CreatedWorkspace> {
+pub(crate) fn workspace_name(name: &str) -> FtResult<&str> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 255 {
         return Err(FtError::bad_request("workspace_name_invalid"));
     }
+    Ok(name)
+}
+
+pub async fn create_workspace(state: &AppState, token: &str, principal: &Principal, name: &str) -> FtResult<CreatedWorkspace> {
+    let name = workspace_name(name)?;
     let id = uuid::Uuid::new_v4().to_string();
     let mut tx = crate::workspace_access::WorkspaceTx::begin(state, None, token).await?;
     let now = LedgerTime::now().sqlite_text();

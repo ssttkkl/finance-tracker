@@ -6,7 +6,10 @@ import com.finance.tracker.business.contracts.AuthResponseDto
 import com.finance.tracker.business.contracts.CreateWorkspaceRequestDto
 import com.finance.tracker.business.contracts.CreatedWorkspaceDto
 import com.finance.tracker.business.contracts.CredentialsDto
+import com.finance.tracker.business.contracts.DeletedWorkspaceDto
+import com.finance.tracker.business.contracts.RenamedWorkspaceDto
 import com.finance.tracker.business.contracts.SessionDto
+import com.finance.tracker.business.contracts.WorkspaceNameDto
 
 internal class IdentityCalls(private val http: ClientHttp) {
     suspend fun register(token: String?, body: CredentialsDto): AuthResponseDto {
@@ -47,6 +50,22 @@ internal class IdentityCalls(private val http: ClientHttp) {
                 ClientHttpBody.Json("null"), emptyMap()),
         )
         return readClientResponse(SessionDto.serializer(), response)
+    }
+
+    suspend fun renameWorkspace(token: String?, encodedWorkspaceId: String, body: WorkspaceNameDto): RenamedWorkspaceDto {
+        val response = http.request(
+            ClientHttpRequest("PUT", "/api/v1/auth/workspace?workspace_id=$encodedWorkspaceId", token,
+                ClientHttpBody.Json(clientJson.encodeToString(WorkspaceNameDto.serializer(), body)), emptyMap()),
+        )
+        return readClientResponse(RenamedWorkspaceDto.serializer(), response)
+    }
+
+    suspend fun deleteWorkspace(token: String?, encodedWorkspaceId: String, body: WorkspaceNameDto): DeletedWorkspaceDto {
+        val response = http.request(
+            ClientHttpRequest("DELETE", "/api/v1/auth/workspace?workspace_id=$encodedWorkspaceId", token,
+                ClientHttpBody.Json(clientJson.encodeToString(WorkspaceNameDto.serializer(), body)), emptyMap()),
+        )
+        return readClientResponse(DeletedWorkspaceDto.serializer(), response)
     }
 
     suspend fun logout(token: String?): AcknowledgementDto {

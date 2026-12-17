@@ -11,6 +11,50 @@ class WorkspaceAccessTest {
         "id":"new","name":"家庭","role":"admin"}"""
 
     @Test
+    fun managementRequiresTheOriginalWorkspaceAndMatchingResult() = runBlocking {
+        var calls = 0
+        val access = ClientAccessOperations({
+            calls++
+            ClientHttpResponse(200, created)
+        }, { it })
+        assertFailsWith<ClientOperationFailure> { access.deleteWorkspace("t", null, "家庭") }
+        assertFailsWith<ClientOperationFailure> { access.renameWorkspace("t", "", "家庭") }
+        assertEquals(0, calls)
+        assertFailsWith<ClientOperationFailure> { access.renameWorkspace("t", "old", "家庭") }
+        assertFailsWith<ClientOperationFailure> { access.deleteWorkspace("t", "new", "家庭") }
+        assertFailsWith<ClientOperationFailure> { access.renameWorkspace("t", "new", "旅行") }
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun renamedWorkspaceUsesServerWhitespace() = runBlocking {
+        val access = ClientAccessOperations({ ClientHttpResponse(200, created) }, { it })
+        val result = access.renameWorkspace("t", "new", "\u0085 家庭 \u0085")
+        assertEquals("new", result.activeWorkspaceId)
+        assertFailsWith<ClientOperationFailure> { access.renameWorkspace("t", "new", "\u001c家庭") }
+        Unit
+    }
+
+    @Test
+    fun deletionRemovesOnlyTheRequestedWorkspace() = runBlocking {
+        val next = """{"user":{"id":"u","email":"test@example.invalid"},"active_workspace_id":"old",
+            "workspaces":[{"id":"old","name":"旅行","role":"editor"}],"deleted":"a/b"}"""
+        var response = next
+        val access = ClientAccessOperations({
+            assertEquals("/api/v1/auth/workspace?workspace_id=a%2Fb", it.path)
+            assertEquals("DELETE", it.method)
+            assertEquals("""{"name":" 家庭 "}""", (it.body as ClientHttpBody.Json).text)
+            ClientHttpResponse(200, response)
+        }, { it.replace("/", "%2F") })
+        assertEquals("old", access.deleteWorkspace("t", "a/b", " 家庭 ").activeWorkspaceId)
+        response = next.replace("a/b", "old")
+        assertFailsWith<ClientOperationFailure> { access.deleteWorkspace("t", "a/b", " 家庭 ") }
+        response = next.replace("old", "a/b")
+        assertFailsWith<ClientOperationFailure> { access.deleteWorkspace("t", "a/b", " 家庭 ") }
+        Unit
+    }
+
+    @Test
     fun creationMustActivateTheCreatedWorkspace() = runBlocking {
         for (bad in listOf(
             created.replace("\"active_workspace_id\":\"new\"", "\"active_workspace_id\":\"old\""),

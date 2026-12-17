@@ -13,6 +13,8 @@
 
 ## 3. 任务拆分
 
+- [x] 创建或切换后按原工作区 ID 改名、删除并校验响应。验证无工作区、切换后的旧请求、非对象确认、响应与操作不一致、确认名称、回滚和删除性能。
+
 - [x] 生成创建和切换工作区的请求及响应。先验证错误活动工作区被误接收，再验证路径编码、名称、会话、真实服务、命令和三端构建。
 
 - [x] 在线转账编辑。用真实 Rust 创建同币种转账，在 Web 一次更改双端金额，验证页面联动及账本版本。
@@ -73,6 +75,8 @@
 
 ## 4. 构建
 
+- [x] 创建或切换后按原工作区 ID 改名、删除并校验响应。原接口接受数组删除，SQLite 可写超长名称，客户端接收旧名或未绑定工作区就发送。改用生成字段和请求，先检查对象、事务权限、准确确认名称和回传会话。
+
 - [x] 生成创建和切换工作区的请求及响应。错误活动工作区先被当作成功，补齐生成模型、服务端路由、Compose 和 CLI 校验。成功 JSON、路径段编码与原有凭据管理不变。
 
 - [x] 在线转账编辑复用真实 Rust 转账和账户测试准备。操作现有 Web 编辑器，验证转出金额联动转入金额、一次提交双端以及保存后返回详情。
@@ -129,6 +133,8 @@
 - [ ] 迁移投资及其余计算。核实三端调用清零后删除端侧引擎及旧写集入口。
 
 ## 5. 审查
+
+- [x] 工作区改名与删除，独立 5a 产品、工程、权限、DX、范围和 5b 防劣化、契约复核。修复双库名称长度差异、旧名称被当作成功、Kotlin 首尾 U+0085 和 U+001C 与 Rust 不一致，回归与独立复审通过。本步不改页面。
 
 - [x] 工作区入口独立 5a 产品、工程、安全、DX 和 5b 防劣化、契约复核发现 CLI 可接受数组形状的创建与切换结果。补响应对象及嵌套成员检查，独立复审通过。无界面调整。Web 测试首次创建的空账本模拟补齐后独立复审通过。
 
@@ -194,6 +200,8 @@
 - [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
 
 ## 6. 测试与 QA
+
+- [x] 2026-12-17 22:52 CST，HEAD 和基线 119e5f565，工作区改名、删除独立暂存快照。cargo build --locked、cargo test --workspace --locked、生成合同、路由和入口 150 项通过。SQLite run-all.sh、PostgreSQL 18 测试库 corpus 131、fault 118、cli-e2e 87、legacy 119 和双库会话过期及工作区预检通过。workspace-matrix.py 两库各 20 次含权限、错误工作区、非对象确认、长度、回滚。每次 1000 活动会话、1000 流水、50 账户，删除 p95 分别 50.40 / 124.85 ms。共享请求影响三端。Gradle 增量编译无法解析 Role，隔离副本以 -Pkotlin.incremental=false 通过业务合同、领域与客户端 jvmTest，合同与客户端 compileKotlinIosArm64、iosSimulatorArm64Test，shared:testAndroidHostTest 的 FinanceApi、Workspace、Session、Access 和 ApiContracts，以及 webApp:wasmJsBrowserDistribution。未运行原生设备交互。Chromium 1440×1050 http://127.0.0.1:29745 登录、创建和切换两工作区、管理页改名、按完整新名称删除，刷新回原账本，CLI workspace list 验证剩余工作区。请求与控制台无异常。已保存的名称正确，原有管理页未显示短暂反馈，单列下步，截图在仓库外 workspace-renamed.png。
 
 - [x] 2026-12-17 22:34 CST，HEAD 和基线 60c05e4a1，工作区创建与切换隔离索引。通过 python3 rust/scripts/gen-identity.py --check、路由和 148 项入口检查、cargo build --locked、cargo test --workspace --locked、SQLite run-all.sh 与 PostgreSQL 18 测试库 corpus 131、fault 118、cli-e2e 87、legacy 119 和双库会话过期及工作区预检。临时 HTTP 服务返回数组时两条实际 CLI 命令从错误改写状态转为 protocol_error，状态文件不变。共享客户端影响三端，Gradle :business-contracts、:business-domain、:client-operations 的 jvmTest，合同和客户端 compileKotlinIosArm64、iosSimulatorArm64Test，:shared:testAndroidHostTest 身份、会话、工作区和合同用例及 :webApp:wasmJsBrowserDistribution 通过。Chromium http://127.0.0.1:29745 1440×1050 注册、创建、CLI 登录创建另一本账、浏览器切换和刷新，账本范围正确，截图在仓库外 workspace-current.png。compose-access.e2e.ts 中英文首次创建 390×844 至 768×900 通过。无异常请求或控制台错误。未运行原生设备交互，未构建 iOS 应用包。
 
@@ -278,6 +286,8 @@
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] 工作区管理请求已同步功能地图与生成清单。命令、数据结构与部署配置不变。无需新增通用规范。回退客户端保留服务端的非对象拒绝和长度检查，避免恢复误删风险。管理页保存提示另行修复，整体尚未归档。
 
 - [x] 工作区创建和切换同步功能地图、合同和入口清单。CLI、配置、用户操作与部署不变。可回退本步，无需转换数据。既有工作区隔离与响应校验原则适用，无新增通用规则。管理、邀请和其余在线流程待完成，暂不归档。
 

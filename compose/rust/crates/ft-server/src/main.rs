@@ -23,6 +23,8 @@ mod route_inventory;
 mod write_set;
 mod state;
 mod workspace_access;
+mod workspace_management;
+use workspace_management::{delete_workspace, rename_workspace};
 mod worker;
 
 use std::collections::HashMap;
@@ -1178,19 +1180,6 @@ async fn legacy_delete_member(
     Ok(Json(members::remove_member(&state, &admin, &user_id).await?))
 }
 
-async fn legacy_put_workspace(
-    State(state): State<AppState>,
-    admin: AdminWorkspace,
-    Json(body): Json<Value>,
-) -> ApiResult<Value> {
-    Ok(Json(legacy_write::rename_workspace(&state, &admin, &body).await?))
-}
-
-async fn legacy_delete_workspace(State(state): State<AppState>, admin: AdminWorkspace, Json(body): Json<ft_contracts::workspace::RenameWorkspaceRequest>) -> ApiResult<Value> {
-    Ok(Json(legacy_write::delete_workspace(&state, &admin, &body.name).await?))
-}
-
-
 // ---- 批次 3：解析入口、投资导入、同步与融资扫描 ----
 
 async fn legacy_parse_xls(
@@ -1404,7 +1393,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-projections/{projection_id}/category", put(legacy_put_projection_category))
         .route("/api/v1/auth/invitations", post(create_invitation))
         .route("/api/v1/auth/members/{user_id}", put(legacy_put_member_role).delete(legacy_delete_member))
-        .route("/api/v1/auth/workspace", get(legacy_current_workspace).put(legacy_put_workspace).delete(legacy_delete_workspace))
+        .route("/api/v1/auth/workspace", get(legacy_current_workspace))
         .route("/api/v1/cash-import/xls/parse", post(legacy_parse_xls))
         .route("/api/v1/cash-import/pdf/parse", post(legacy_pdf_parse))
         .route("/api/v1/cash-import/accounts/currency-requirements", post(legacy_currency_requirements))

@@ -1255,9 +1255,21 @@
   },
   {
    "kind": "http",
+   "method": "DELETE",
+   "path": "/api/v1/auth/workspace",
+   "handler": "delete_workspace"
+  },
+  {
+   "kind": "http",
    "method": "GET",
    "path": "/api/v1/auth/workspace",
    "handler": "legacy_current_workspace"
+  },
+  {
+   "kind": "http",
+   "method": "PUT",
+   "path": "/api/v1/auth/workspace",
+   "handler": "rename_workspace"
   },
   {
    "kind": "http",
@@ -4261,7 +4273,7 @@
    {
     "method": "DELETE",
     "path": "/api/v1/auth/workspace",
-    "handler": "legacy_delete_workspace"
+    "handler": "delete_workspace"
    },
    {
     "method": "GET",
@@ -4271,7 +4283,7 @@
    {
     "method": "PUT",
     "path": "/api/v1/auth/workspace",
-    "handler": "legacy_put_workspace"
+    "handler": "rename_workspace"
    },
    {
     "method": "GET",
@@ -4581,7 +4593,7 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-records/commands",
-    "handler": "legacy_cash_commands"
+    "handler": "manual_cash_command"
    },
    {
     "method": "DELETE",
@@ -4601,7 +4613,7 @@
    {
     "method": "PATCH",
     "path": "/api/v1/cash-records/{transaction_id}/draft",
-    "handler": "legacy_patch_draft"
+    "handler": "save_cash_draft"
    },
    {
     "method": "POST",

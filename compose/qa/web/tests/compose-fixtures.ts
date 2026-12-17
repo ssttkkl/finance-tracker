@@ -531,12 +531,15 @@ export async function installComposeApiFixtures(
     if ((pathname === "/api/v1/auth/workspace" || pathname === "/api/v1/auth/members") && method === "GET") return json(workspaceMembers(state.workspaceName));
     if (pathname === "/api/v1/auth/workspace" && method === "PUT") {
       state.workspaceName = String(JSON.parse(body ?? "{}").name ?? state.workspaceName);
-      if (state.session) state.session = { ...state.session, workspaces: state.session.workspaces.map((item) => ({ ...item, name: state.workspaceName })) };
-      return json(state.session ?? activeSession);
+      const session = state.session ?? activeSession;
+      state.session = { ...session, workspaces: session.workspaces.map((item) =>
+        item.id === session.active_workspace_id ? { ...item, name: state.workspaceName } : item) };
+      return json({ ...state.session, id: session.active_workspace_id, name: state.workspaceName });
     }
     if (pathname === "/api/v1/auth/workspace" && method === "DELETE") {
+      const deleted = state.session?.active_workspace_id;
       state.session = noWorkspaceSession;
-      return json(noWorkspaceSession);
+      return json({ ...noWorkspaceSession, deleted });
     }
     if (pathname === "/api/v1/auth/invitations" && method === "POST") return json({ token: "invite-e2e-token", role: JSON.parse(body ?? "{}").role, expires_in_days: 7 });
     if (/^\/api\/v1\/auth\/invitations\/[^/]+$/.test(pathname) && method === "GET") {

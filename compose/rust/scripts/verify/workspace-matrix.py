@@ -70,6 +70,25 @@ for i in range(22):
     workspace = call("create", "POST", "workspaces", token, {"name": "test"})
     wid = str(uuid.UUID(workspace["id"]))
     call("select", "POST", f"workspaces/{wid}/select", token)
+    if i == 0:
+        for method, target, invalid in [
+            ("PUT", "workspace", {"name": "账"*256}),
+            ("PUT", "workspace?workspace_id=other", {"name": "wrong"}),
+            ("DELETE", "workspace?workspace_id=other", {"name": "test"}),
+            ("DELETE", "workspace", {"name": " test "}),
+            ("DELETE", "workspace", ["test"]),
+        ]:
+            try:
+                call("invalid", method, target, token, invalid)
+            except urllib.error.HTTPError as error:
+                assert error.code in (400, 403, 409, 422)
+            else:
+                raise AssertionError(f"工作区接受了无效请求 {method} {target} {invalid}")
+            assert sql(f"SELECT name FROM workspaces WHERE id='{wid}'") == "test"
+    renamed = call("rename", "PUT", f"workspace?workspace_id={wid}", token, {"name": "  " + "账"*255 + "  "})
+    assert renamed["id"] == renamed["active_workspace_id"] == wid and renamed["name"] == "账"*255
+    assert renamed["workspaces"][0]["name"] == renamed["name"]
+    call("restore", "PUT", "workspace", token, {"name": "test"})
     invitation = call("invite", "POST", "invitations", token, {"role": "viewer"})
     path = "invitations/" + invitation["token"]
     if i == 0:

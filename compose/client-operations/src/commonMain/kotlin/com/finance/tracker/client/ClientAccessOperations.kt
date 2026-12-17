@@ -7,6 +7,7 @@ import com.finance.tracker.business.contracts.InvitationPreviewDto
 import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.business.contracts.SessionDto
 import com.finance.tracker.business.contracts.WorkspaceMembersDto
+import com.finance.tracker.business.contracts.WorkspaceNameDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -77,11 +78,28 @@ class ClientAccessOperations(
         return session
     }
 
-    suspend fun renameWorkspace(token: String?, workspace: String?, name: String): SessionDto =
-        validateClientSession(send("PUT", scoped("/api/v1/auth/workspace", workspace), token, field("name", name)))
+    suspend fun renameWorkspace(token: String?, workspace: String?, name: String): SessionDto {
+        val renamed = identity.renameWorkspace(token, workspaceQuery(workspace), WorkspaceNameDto(name))
+        val session = validateClientSession(renamed.session())
+        // 对照 Rust str::trim 使用的 Unicode White_Space，避免各平台默认空白字符集合不同。
+        val expected = name.trim { it == '\u0085' || it.isWhitespace() && it !in '\u001c'..'\u001f' && it != '\ufeff' }
+        if (renamed.id != workspace || session.activeWorkspaceId != workspace || renamed.name != expected ||
+            session.workspaces.none { it.id == workspace && it.name == renamed.name && it.role == Role.ADMIN }
+        ) throw ClientOperationFailure("protocol_error")
+        return session
+    }
 
-    suspend fun deleteWorkspace(token: String?, workspace: String?, confirmation: String): SessionDto =
-        validateClientSession(send("DELETE", scoped("/api/v1/auth/workspace", workspace), token, field("name", confirmation)))
+    suspend fun deleteWorkspace(token: String?, workspace: String?, confirmation: String): SessionDto {
+        val result = identity.deleteWorkspace(token, workspaceQuery(workspace), WorkspaceNameDto(confirmation))
+        val session = validateClientSession(result.session())
+        if (result.deleted != workspace || session.workspaces.any { it.id == workspace } ||
+            session.workspaces.isNotEmpty() && session.activeWorkspaceId == null
+        ) throw ClientOperationFailure("protocol_error")
+        return session
+    }
+
+    private fun workspaceQuery(workspace: String?): String =
+        encodeComponent(workspace?.takeUnless(String::isBlank) ?: throw ClientOperationFailure("workspace_required"))
 
     suspend fun previewInvitation(invitation: String): InvitationPreviewDto =
         send("GET", "/api/v1/auth/invitations/${encodeComponent(invitation)}", null)

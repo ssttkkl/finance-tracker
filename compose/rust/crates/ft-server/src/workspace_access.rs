@@ -405,7 +405,7 @@ impl WorkspaceTx {
         &mut self,
         admin: &AdminWorkspace,
         deleted: bool,
-    ) -> FtResult<serde_json::Value> {
+    ) -> FtResult<ft_contracts::auth::SessionState> {
         let workspaces = self.workspaces(&admin.user_id).await?;
         let active = if deleted {
             let next = workspaces.first().map(|w| &w.id);
@@ -420,9 +420,14 @@ impl WorkspaceTx {
         } else {
             Some(&admin.workspace)
         };
-        Ok(
-            serde_json::json!({"user":{"id":admin.user_id, "email":admin.email},"active_workspace_id":active,"workspaces":workspaces}),
-        )
+        Ok(ft_contracts::auth::SessionState {
+            user: ft_contracts::auth::UserSummary {
+                id: admin.user_id.clone(),
+                email: admin.email.clone(),
+            },
+            active_workspace_id: active.cloned(),
+            workspaces,
+        })
     }
 
     pub async fn publish(mut self, workspace: &str) -> FtResult<()> {

@@ -70,6 +70,32 @@ data class CreatedWorkspaceDto(
 }
 
 @Serializable
+data class WorkspaceNameDto(
+    val name: String,
+)
+
+@Serializable
+data class RenamedWorkspaceDto(
+    val user: UserDto,
+    @SerialName("active_workspace_id") val activeWorkspaceId: String? = null,
+    @Required val workspaces: List<WorkspaceDto> = emptyList(),
+    val id: String,
+    val name: String,
+) {
+    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)
+}
+
+@Serializable
+data class DeletedWorkspaceDto(
+    val user: UserDto,
+    @SerialName("active_workspace_id") val activeWorkspaceId: String? = null,
+    @Required val workspaces: List<WorkspaceDto> = emptyList(),
+    val deleted: String,
+) {
+    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)
+}
+
+@Serializable
 data class AcknowledgementDto(
     val ok: Boolean,
 )

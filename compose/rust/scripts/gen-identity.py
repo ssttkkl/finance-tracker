@@ -15,6 +15,8 @@ TYPES = {
     "String": "String", "bool": "Boolean", "Role": "Role", "UserSummary": "UserDto",
     "WorkspaceSummary": "WorkspaceDto", "SessionState": "SessionDto",
     "SessionResponse": "AuthResponseDto", "Credentials": "CredentialsDto",
+    "WorkspaceName": "WorkspaceNameDto", "RenamedWorkspace": "RenamedWorkspaceDto",
+    "DeletedWorkspace": "DeletedWorkspaceDto",
     "Acknowledgement": "AcknowledgementDto",
     "CreateWorkspaceRequest": "CreateWorkspaceRequestDto", "CreatedWorkspace": "CreatedWorkspaceDto",
 }
@@ -59,7 +61,7 @@ def models():
         lines.extend(field(model, key, kind) for key, kind in fields(model))
         if model == "SessionResponse":
             lines.extend([") {", '    override fun toString(): String = "AuthResponseDto(***)"', "", "    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)", "}"])
-        elif model == "CreatedWorkspace":
+        elif SCHEMA["models"][model].get("extends") == "SessionState":
             lines.extend([") {", "    fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)", "}"])
         elif model == "Credentials":
             lines.extend([") {", '    override fun toString(): String = "CredentialsDto(***)"', "}"])
@@ -123,6 +125,9 @@ def calls(schema=SCHEMA):
     for name, (method, path, request, response) in operations.items():
         args = "token: String, workspaceId: String" if cash else "token: String?"
         headers = 'mapOf("x-ft-workspace-id" to workspaceId)' if cash else "emptyMap()"
+        if name in schema.get("workspace_query", []):
+            args += ", encodedWorkspaceId: String"
+            path += "?workspace_id=$encodedWorkspaceId"
         if "{workspace_id}" in path:
             args += ", encodedWorkspaceId: String"
             path = path.replace("{workspace_id}", "$encodedWorkspaceId")
