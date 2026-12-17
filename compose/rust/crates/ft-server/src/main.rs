@@ -12,6 +12,7 @@ use cash_page::{cash_catalog, cash_evidence, cash_members, cash_page, cash_recor
 mod catalog;
 mod config;
 mod import;
+mod plan_page;
 mod invest;
 mod legacy;
 mod legacy_write;
@@ -856,9 +857,16 @@ async fn legacy_plan(
 
 async fn legacy_plan_items(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
+    headers: HeaderMap,
     Path(plan_id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Value> {
+    if cash_page::draft::ours(&plan_id) {
+        cash_page::draft::scope(&headers)?;
+        return Ok(Json(cash_page::draft::items(&state, &access, &plan_id, &query).await?));
+    }
+    let WorkspaceAccess { workspace, user_id: actor, .. } = access;
     Ok(Json(legacy::plan_items(&state, &workspace, &actor, &plan_id).await?))
 }
 

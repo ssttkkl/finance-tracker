@@ -1549,11 +1549,23 @@ with tempfile.TemporaryDirectory() as temp:
     assert mutation("edit-contexts/"+plan["edit_context_id"]+"/plan") == plan
     assert record(current["transaction_id"]) == current and int(sql("SELECT ledger_seq FROM workspaces")) == seq
     mutation("plans",update,status=409)
+    def plan_sample(plan, request):
+        if not os.environ.get("FT_PAGE_FIXTURES"):
+            return {}
+        path = path_of(plan)
+        view = mutation(path)
+        assert view == plan
+        page = mutation(path+"/items?limit=50&confirmation_status=all")
+        assert page["items"] == view["items"]
+        items = [mutation(path+"/items/"+item["preview_item_id"]) for item in page["items"]]
+        return dict(plan=view, page=page, items=items, request=request)
+
     def save(which, key="maintain-draft", status=200):
         return mutation(path_of(which)+"/commit",dict(expected_plan_revision=which["plan_revision"]),key,status)
     def check_save(which):
         return mutation("resolve",dict(plan_id=which["plan_id"],idempotency_key="maintain-draft"))
     save(initial,status=409)
+    mutation(path_of(initial)+"/items", status=409)
     assert check_save(initial)["status"] == "not_committed"
     sql("UPDATE workspace_memberships SET role='viewer'")
     save(plan,status=403)
@@ -1590,11 +1602,20 @@ with tempfile.TemporaryDirectory() as temp:
     assert re.fullmatch(r"mp_[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{16}",plan["plan_id"])
     assert plan["plan_id"].split(".")[0][3:] == plan["edit_context_id"]
     assert check_save(plan)["status"] == "retry_original"
+    token = json.loads(Path(temp + "/other-state.json").read_text())["token"]
+    try:
+        assert mutation(path_of(plan)+"/items", status=409)["error"]["code"] == "plan_changed"
+    finally:
+        token = owner_token
+    assert mutation(path_of(plan)+"/items?confirmation_status=pending") == dict(items=plan["items"], next_cursor=None)
+    draft_sample = plan_sample(plan, update)
     with ThreadPoolExecutor(max_workers=2) as executor:
         saved, replayed = executor.map(save,[plan,plan])
     assert saved == replayed == mutation("receipts/by-key/maintain-draft")
+    capture_response("draft-plan", key="maintain-draft", receipt=saved, **draft_sample)
     assert saved["plan_id"] == plan["plan_id"] and saved["operation_kind"] == "mutation" and saved["committed"]
     assert check_save(plan) == dict(status="committed",receipt=saved)
+    mutation(path_of(plan)+"/items", status=409)
     save(plan,"other-save",409)
     save(dict(plan,plan_revision=3),status=409)
     mutation("resolve",dict(plan_id=initial["plan_id"],idempotency_key="maintain-draft"),status=409)
@@ -2814,7 +2835,9 @@ COMMIT;
         finally:
             sql("DROP TRIGGER fail_pair ON transaction_relations; DROP FUNCTION fail_pair();" if pg else "DROP TRIGGER fail_pair;")
         assert graph_state() == before
+        transfer_sample = plan_sample(plan, cmd)
         receipt = save(plan,"pair-edit")
+        capture_response("transfer-plan", key="pair-edit", receipt=receipt, **transfer_sample)
         assert receipt == save(plan,"pair-edit") == mutation("receipts/by-key/pair-edit")
         assert receipt["summary"] == {"updated_posted":2} and receipt["retained_transaction_id"] == inc
         assert sql("SELECT count(*) FROM cash_mutation_results WHERE receipt_id='"+receipt["receipt_id"]+"'") == "2"
@@ -2829,7 +2852,10 @@ COMMIT;
         currency = pair(a1,{},dict(currency="USD",amount="2",account_id=str(mobile_account)))
         fx = mutation("plans",currency)
         assert len(fx["items"][0]["display"]["accounts"]) == 1
-        assert save(fx,"pair-fx")["summary"] == {"updated_posted":2}
+        fx_sample = plan_sample(fx, currency)
+        fx_receipt = save(fx,"pair-fx")
+        assert fx_receipt["summary"] == {"updated_posted":2}
+        capture_response("fx-plan", key="pair-fx", receipt=fx_receipt, **fx_sample)
         a2,b2,_,_ = graph_state()
         assert a2["fields"]["record_type"] == "fx_out" and b2["fields"]["record_type"] == "fx_in"
         incoming = mutation("plans",pair(a2,{},dict(amount="2.55",occurred_at="2026-12-11T11:22:33Z")))

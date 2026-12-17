@@ -5,6 +5,8 @@ mod direct;
 pub(crate) use direct::{direct, Saved};
 mod facts;
 pub(super) use facts::{source_patch, supports_transfer_edit};
+mod pages;
+pub use pages::items;
 mod store;
 mod write;
 
@@ -320,8 +322,9 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
         detail,
         command,
         signature,
-        view: view.clone(),
+        view,
     });
+    let view = pages::first_page(&plan.view)?;
     store::publish(tx, state, access, plan, size).await?;
     Ok(view)
 }
@@ -339,7 +342,7 @@ pub async fn get(
         store::current(&mut tx, state, access, key).await?
     };
     tx.commit().await?;
-    Ok(plan.view.clone())
+    pages::first_page(&plan.view)
 }
 
 pub async fn item(

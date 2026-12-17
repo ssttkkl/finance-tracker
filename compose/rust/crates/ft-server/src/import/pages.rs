@@ -1,5 +1,6 @@
 use super::{context::snapshot, files::request_body, Entry, Outcome};
 use crate::{
+    plan_page::{invalid, window},
     workspace_access::{ReadWorkspace, WorkspaceAccess},
     ApiResult, AppState,
 };
@@ -85,9 +86,6 @@ fn skip_reason(outcome: Outcome) -> Option<(&'static str, &'static str, &'static
     }
 }
 
-fn invalid() -> FtError {
-    FtError::bad_request("plan_page_invalid")
-}
 fn changed() -> FtError {
     FtError::conflict("plan_changed")
 }
@@ -108,50 +106,6 @@ pub(super) async fn load(
         .ok_or_else(changed)?;
     current.tx.commit().await?;
     Ok(entry)
-}
-
-struct Window {
-    start: usize,
-    end: usize,
-    next: Option<String>,
-}
-fn window(
-    plan: &str,
-    filter: &str,
-    limit: i32,
-    offset: Option<i32>,
-    cursor: Option<&str>,
-    count: usize,
-) -> FtResult<Window> {
-    if !(1..=200).contains(&limit) || cursor.is_some() && offset.is_some() {
-        return Err(invalid());
-    }
-    let encode = |start: usize| {
-        format!(
-            "{}.{}",
-            start,
-            canonical_digest(&json!([plan, filter, start]))
-        )
-    };
-    let start = if let Some(raw) = cursor {
-        let next = raw
-            .split_once('.')
-            .and_then(|(n, _)| n.parse::<usize>().ok())
-            .filter(|n| *n < count && encode(*n) == raw)
-            .ok_or_else(|| FtError::bad_request("plan_cursor_invalid"))?;
-        next
-    } else {
-        usize::try_from(offset.unwrap_or(0))
-            .ok()
-            .filter(|n| *n <= count)
-            .ok_or_else(invalid)?
-    };
-    let end = (start + limit as usize).min(count);
-    Ok(Window {
-        start,
-        end,
-        next: (end < count).then(|| encode(end)),
-    })
 }
 
 fn refs(entry: &Entry, session: &str, index: usize) -> (String, String) {

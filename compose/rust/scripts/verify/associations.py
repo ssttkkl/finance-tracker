@@ -206,9 +206,11 @@ with tempfile.TemporaryDirectory() as temp:
             assert "items" not in pending.result()
     print("关联搜索通过", "PostgreSQL" if pg else "SQLite")
 
-    def mutation(path, data=None, key=None, status=200):
+    def mutation(path, data=None, key=None, status=200, scope=True):
         conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
         headers = {"Authorization": "Bearer "+token, "Content-Type":"application/json","x-ft-workspace-id":workspace}
+        if not scope:
+            del headers["x-ft-workspace-id"]
         if key:
             headers["Idempotency-Key"] = key
         conn.request("GET" if data is None else "POST", "/api/v1/cash-mutations/"+path,
@@ -248,6 +250,20 @@ with tempfile.TemporaryDirectory() as temp:
     def detail(plan):
         return mutation("plans/"+plan["plan_id"]+"/items/"+plan["items"][0]["preview_item_id"])
 
+    def capture_plan(label, plan, previews, key):
+        if not os.environ.get("FT_PAGE_FIXTURES"):
+            return save(plan, key)
+        path = "plans/"+plan["plan_id"]
+        current = mutation(path)
+        assert current == plan
+        items = [mutation(path+"/items/"+row["preview_item_id"]) for row in current["items"]]
+        receipt = save(plan, key)
+        sample = dict(backend=backend, workspace=workspace, plan=current, key=key,
+                      previews=[dict(request=request, body=body) for request, body in previews],
+                      items=items, receipt=receipt)
+        (directory / (label+".json")).write_text(json.dumps(sample))
+        return receipt
+
     def snapshot():
         return [sql("SELECT count(*) FROM "+table) for table in (
             "transaction_relations", "cash_entries", "cash_mutation_receipts", "cash_mutation_results"
@@ -281,7 +297,8 @@ with tempfile.TemporaryDirectory() as temp:
     sql("UPDATE cash_entries SET revision=revision+1 WHERE id='e-1301'")
     save(plan, status=409)
     assert snapshot() == initial
-    plan = preview(proposal(anchor=1302, target=1301))
+    manual = proposal(anchor=1302, target=1301)
+    plan = preview(manual)
     def fail_receipt(plan,key):
         sql("""CREATE FUNCTION fail_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN RAISE EXCEPTION 'receipt failure'; END $$;
@@ -292,7 +309,7 @@ with tempfile.TemporaryDirectory() as temp:
         sql("DROP TRIGGER fail_receipt ON cash_mutation_receipts; DROP FUNCTION fail_receipt()" if pg else "DROP TRIGGER fail_receipt")
     fail_receipt(plan,"add-relation")
     assert snapshot() == initial
-    receipt = save(plan)
+    receipt = capture_plan("manual-plan", plan, [(manual, plan)], "add-relation")
     assert receipt["summary"]["relations_confirmed"] == 1 and receipt["projection_version"] == seq+1
     assert save(plan) == receipt
     assert mutation("resolve", dict(plan_id=plan["plan_id"], idempotency_key="add-relation"))["receipt"] == receipt
@@ -946,7 +963,9 @@ with tempfile.TemporaryDirectory() as temp:
 
     seed_joint(1860,"joint")
     before=snapshot()
-    joint,=suggestions(1863)
+    inspect_joint = preview(decide(1863))
+    assert not inspect_joint["can_commit"]
+    joint,=detail(inspect_joint)["relation_choices"]
     assert joint["allowed_actions"]==["accept","ignore"] and len(joint["relation_ids"])==3,joint
     assert [r["kind"] for r in joint["relations"]]==["payment_mirror","refund_offset","payment_mirror"]
     assert {r["transaction_id"] for r in joint["member_refs"]}=={"1860","1861","1862","1863"}
@@ -958,6 +977,20 @@ with tempfile.TemporaryDirectory() as temp:
     assert len(detail(accepted)["members"])==4 and len(accepted["items"])==1
     rejected=preview(decide(1861,key,"ignore"))
     assert rejected["item_counts"]==dict(confirmed=4,pending=0)
+    path = "plans/"+rejected["plan_id"]+"/items"
+    mutation(path, status=403, scope=False)
+    assert mutation(path) == dict(items=rejected["items"], next_cursor=None)
+    assert mutation(path+"?confirmation_status=pending") == dict(items=[], next_cursor=None)
+    for invalid in ("limit=201", "limit=0", "limit=x", "confirmation_status=other"):
+        assert mutation(path+"?"+invalid, status=400)["error"]["code"]=="plan_page_invalid"
+    first = mutation(path+"?confirmation_status=confirmed&limit=2")
+    cursor = first["next_cursor"]
+    assert first["items"] == rejected["items"][:2] and cursor
+    last = mutation(path+"?confirmation_status=confirmed&cursor="+cursor)
+    assert last == dict(items=rejected["items"][2:], next_cursor=None)
+    for query in ("cursor="+cursor, "confirmation_status=confirmed&cursor=broken"):
+        assert mutation(path+"?"+query, status=400)["error"]["code"]=="plan_cursor_invalid"
+    mutation("plans/"+accepted["plan_id"]+"/items?confirmation_status=confirmed&cursor="+cursor, status=400)
     assert snapshot()==before
     fail_receipt(accepted,"joint-accept")
     assert before==snapshot()
@@ -973,7 +1006,9 @@ with tempfile.TemporaryDirectory() as temp:
     assert not suggestions(1863)
     save(rejected,"joint-incomplete",409)
     sql("UPDATE transaction_relations SET active=true WHERE secondary_transaction_id=1861")
-    receipt=save(accepted,"joint-accept")
+    receipt = capture_plan("joint-plan", accepted, [
+        (decide(1863), inspect_joint), (decide(1863, key), accepted)
+    ], "joint-accept")
     assert receipt==save(accepted,"joint-accept") and receipt["summary"]["relations_confirmed"]==3
     assert sql("SELECT count(*) FROM transaction_relations WHERE decision_group_id='joint' AND state='confirmed'")=="3"
     assert sql("SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id BETWEEN 1860 AND 1863")=="1"

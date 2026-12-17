@@ -74,29 +74,31 @@ class KotlinMaintenancePlanResponseIntegrationTest {
         }
     }
     @Test fun actualTransferMemberRequestPlanAndReceiptUseExistingRepository() = runTest {
-        val root = Path.of(requireNotNull(System.getenv("FT_KOTLIN_CLIENT_CONTRACT_DIR")))
-        val captures = Json.parseToJsonElement(Files.readString(root.resolve("transfer-maintenance-response.json"))).jsonArray
-        assertEquals(2, captures.size)
-        for (raw in captures) {
-            val capture = raw.jsonObject; val input = capture.getValue("request").jsonObject
+        for (backend in RustResponseFixtures.databases) for (name in listOf("transfer-plan", "fx-plan")) {
+            val capture = RustResponseFixtures(backend).load(name)
+            val workspace = capture.getValue("workspace").jsonPrimitive.content
+            val input = capture.getValue("request").jsonObject
             val plan = capture.getValue("plan").jsonObject; val receipt = capture.getValue("receipt").jsonObject
             var previewed = false; var committed = false
             val engine = MockEngine { call ->
+                assertEquals(workspace, call.headers["x-ft-workspace-id"])
                 val path = call.url.encodedPath
+                val base = "/api/v1/cash-mutations/plans"
+                val current = "$base/${plan.getValue("plan_id").jsonPrimitive.content}"
                 val result = when {
-                    path.endsWith("/plans") -> {
+                    path == base -> {
                         assertEquals(HttpMethod.Post, call.method)
                         val sent = Json.parseToJsonElement((call.body as TextContent).text).jsonObject
-                        for (key in listOf("intent", "transaction_id", "expected_revision", "entry_id", "expected_entry_revision", "member_patches"))
+                        for (key in listOf("intent", "transaction_id", "expected_revision", "entry_id", "expected_entry_revision", "member_patches", "patch"))
                             assertEquals(input[key], sent[key], key)
                         previewed = true; plan
                     }
-                    path.endsWith("/commit") -> {
+                    path == "$current/commit" -> {
                         assertEquals(capture.getValue("key").jsonPrimitive.content, call.headers["Idempotency-Key"])
                         assertEquals(plan["plan_revision"], Json.parseToJsonElement((call.body as TextContent).text).jsonObject["expected_plan_revision"])
                         committed = true; receipt
                     }
-                    path.contains("/items/") -> capture.getValue("items").jsonArray.single {
+                    path.startsWith("$current/items/") -> capture.getValue("items").jsonArray.single {
                         it.jsonObject.getValue("preview_item_id").jsonPrimitive.content == path.substringAfterLast('/')
                     }
                     else -> error("unexpected $path")
@@ -105,9 +107,10 @@ class KotlinMaintenancePlanResponseIntegrationTest {
             }
             val client = FinanceApiClient({ "https://api.example.invalid" }, CategoryTokenStore(), engine)
             try {
-                val repository = KtorCashMaintenanceRepository(client)
+                val repository = KtorCashMaintenanceRepository(client.forCapturedWorkspace(workspace))
                 val request = CashMaintenanceRequest(input.getValue("intent").jsonPrimitive.content,
                     input.getValue("transaction_id").jsonPrimitive.content, input.getValue("expected_revision").jsonPrimitive.long,
+                    patch = input.getValue("patch").jsonObject.toStructuredObject(),
                     entryId = input.getValue("entry_id").jsonPrimitive.content,
                     expectedEntryRevision = input.getValue("expected_entry_revision").jsonPrimitive.long,
                     memberPatches = input.getValue("member_patches").jsonArray.map { value ->
@@ -235,55 +238,60 @@ class KotlinMaintenancePlanResponseIntegrationTest {
         }
     }
     @Test fun actualMaintenancePlanPagingItemAndReceiptDecode() = runTest {
-        val root = Path.of(requireNotNull(System.getenv("FT_KOTLIN_CLIENT_CONTRACT_DIR")))
-        val plans = Json.parseToJsonElement(Files.readString(root.resolve("mutation-plan-client.json")))
-            .jsonObject.getValue("plans").jsonArray
-        assertEquals(2, plans.size)
-        var sawPosted = false
-        var sawDraft = false
-        for (raw in plans) {
-            val fixture = raw.jsonObject
-            val view = fixture.getValue("view").jsonObject
-            val planId = view.getValue("plan_id").jsonPrimitive.content
-            val items = fixture.getValue("items").jsonObject
-            val item = fixture.getValue("item")
-            val receipt = Json.parseToJsonElement(Files.readString(root.resolve("mutation-receipt-client.json"))).jsonObject
-            val engine = MockEngine { request ->
-                val path = request.url.encodedPath
-                when {
-                    path.endsWith("/commit") -> respond(receipt.toString(),
-                        headers = headersOf(HttpHeaders.ContentType, "application/json"))
-                    path.endsWith("/items/pi_1") -> respond(item.toString(),
-                        headers = headersOf(HttpHeaders.ContentType, "application/json"))
-                    path.endsWith("/items") -> respond(buildJsonObject {
-                        put("items", view.getValue("items")); put("next_cursor", view.getValue("pages").jsonObject.getValue("items"))
-                    }.toString(), headers = headersOf(HttpHeaders.ContentType, "application/json"))
-                    path.contains("/plans/") -> respond(view.toString(),
-                        headers = headersOf(HttpHeaders.ContentType, "application/json"))
-                    else -> error("unexpected $path")
-                }
-            }
-            val client = FinanceApiClient({ "https://api.example.invalid" }, CategoryTokenStore(), engine)
-            try {
-                val plan = client.readCashMaintenancePlan(planId)
-                assertEquals(view.getValue("plan_revision").jsonPrimitive.long, plan.planRevision)
-                assertEquals(view.getValue("summary").jsonObject,
-                    JsonObject(plan.summary.mapValues { JsonPrimitive(it.value) }))
-                assertEquals(view.getValue("items").jsonArray.size, plan.items.size)
-                val page = client.readCashMaintenanceItems(planId)
-                assertEquals(view.getValue("items").jsonArray.size, page.items.size)
-                val detail = client.readCashMaintenanceItem(planId, "pi_1")
-                assertEquals("pi_1", detail.previewItemId)
-                val committed = client.commitCashMaintenance(planId, 1, "client-commit")
-                assertEquals(receipt.getValue("receipt_id").jsonPrimitive.content, committed.receiptId)
-                assertEquals(receipt.getValue("summary").jsonObject.getValue("updated_posted").jsonPrimitive.long,
-                    committed.summary["updated_posted"] ?: 0L)
-                if (view.getValue("items").jsonArray.any { it.jsonObject.getValue("anticipated_state").jsonPrimitive.content == "posted" })
-                    sawPosted = true
-                if (view.getValue("items").jsonArray.any { it.jsonObject.getValue("anticipated_state").jsonPrimitive.content == "draft" })
-                    sawDraft = true
-            } finally { client.close() }
+        for (backend in RustResponseFixtures.databases) {
+            val fixtures = RustResponseFixtures(backend)
+            verifyPage(fixtures.load("draft-plan"), "draft")
+            verifyPage(fixtures.load("transfer-plan"), "posted")
         }
-        assertTrue(sawPosted); assertTrue(sawDraft)
+    }
+
+    private suspend fun verifyPage(fixture: JsonObject, state: String) {
+        val workspace = fixture.getValue("workspace").jsonPrimitive.content
+        val view = fixture.getValue("plan").jsonObject
+        val planId = view.getValue("plan_id").jsonPrimitive.content
+        val base = "/api/v1/cash-mutations/plans/$planId"
+        val item = fixture.getValue("items").jsonArray.single().jsonObject
+        val itemId = item.getValue("preview_item_id").jsonPrimitive.content
+        val receipt = fixture.getValue("receipt").jsonObject
+        val key = fixture.getValue("key").jsonPrimitive.content
+        val engine = MockEngine { request ->
+            assertEquals(workspace, request.headers["x-ft-workspace-id"])
+            val path = request.url.encodedPath
+            val body = when (path) {
+                "$base/commit" -> {
+                    assertEquals(HttpMethod.Post, request.method)
+                    assertEquals(key, request.headers["Idempotency-Key"])
+                    val sent = Json.parseToJsonElement((request.body as TextContent).text).jsonObject
+                    assertEquals(view["plan_revision"], sent["expected_plan_revision"])
+                    receipt
+                }
+                "$base/items/$itemId" -> item
+                "$base/items" -> {
+                    assertEquals("50", request.url.parameters["limit"])
+                    assertEquals("all", request.url.parameters["confirmation_status"])
+                    fixture.getValue("page")
+                }
+                base -> view
+                else -> error("unexpected $path")
+            }
+            if (path != "$base/commit") assertEquals(HttpMethod.Get, request.method)
+            respond(body.toString(), headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        val client = FinanceApiClient({ "https://api.example.invalid" }, CategoryTokenStore(), engine)
+        try {
+            val api = client.forCapturedWorkspace(workspace)
+            val plan = api.readCashMaintenancePlan(planId)
+            assertEquals(view.getValue("plan_revision").jsonPrimitive.long, plan.planRevision)
+            assertEquals(view.getValue("summary").jsonObject, JsonObject(plan.summary.mapValues { JsonPrimitive(it.value) }))
+            val page = api.readCashMaintenanceItems(planId)
+            assertEquals(plan.items, page.items)
+            assertNull(page.nextCursor)
+            assertEquals(state, page.items.single().anticipatedState)
+            assertEquals(itemId, page.items.single().previewItemId)
+            assertEquals(itemId, api.readCashMaintenanceItem(planId, itemId).previewItemId)
+            val committed = api.commitCashMaintenance(planId, plan.planRevision, key)
+            assertEquals(receipt.getValue("receipt_id").jsonPrimitive.content, committed.receiptId)
+            assertEquals(receipt.getValue("summary").jsonObject, JsonObject(committed.summary.mapValues { JsonPrimitive(it.value) }))
+        } finally { client.close() }
     }
 }
