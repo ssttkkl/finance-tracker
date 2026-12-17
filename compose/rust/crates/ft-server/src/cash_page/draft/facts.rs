@@ -3,7 +3,7 @@ use serde_json::value::{to_raw_value, RawValue};
 use std::collections::{BTreeMap, BTreeSet};
 mod source;
 pub(in crate::cash_page) use source::source_patch;
-pub(super) use source::SourceUpdate;
+pub(super) use source::{SourceUpdate, ACCOUNT};
 type Issue = (
     i64,
     i64,
@@ -221,6 +221,31 @@ pub(super) async fn inspect(
     load(tx, w, &read).await
 }
 
+async fn entry_issues(tx: &mut WorkspaceTx, w: &str, entry_id: &str) -> FtResult<Vec<Issue>> {
+    Ok(rows!(tx,w,Issue,
+        "SELECT CAST(i.id AS BIGINT),i.revision,i.code,i.field_path,CAST(i.pending_fields AS TEXT),CAST(i.pending_source_payload AS TEXT),
+            EXISTS(SELECT 1 FROM cash_issue_candidates c WHERE c.workspace_id=i.workspace_id AND c.issue_id=i.id), CAST(i.transaction_id AS BIGINT),i.issue_key,CAST(i.origin AS TEXT)
+            FROM cash_transaction_issues i JOIN cash_entry_members m ON m.workspace_id=i.workspace_id AND m.transaction_id=i.transaction_id
+            WHERE i.workspace_id=$1 AND m.entry_id=$2 ORDER BY i.id",entry_id))
+}
+
+pub(super) async fn merge_updates(
+    tx: &mut WorkspaceTx,
+    w: &str,
+    entry_id: &str,
+    change: &Change,
+) -> FtResult<Map<String, Value>> {
+    if !change.adopting() {
+        return Ok(Map::new());
+    }
+    let issues = entry_issues(tx, w, entry_id).await?;
+    let tid = id(&change.transaction_id)?;
+    let incoming = source::selected(tx, w, tid, &issues, change, false, false)
+        .await?
+        .incoming;
+    Ok(incoming)
+}
+
 async fn load(tx: &mut WorkspaceTx, w: &str, change: &Change) -> FtResult<Prepared> {
     let tid = id(&change.transaction_id)?;
     let patch = &change.patch;
@@ -311,11 +336,7 @@ async fn load(tx: &mut WorkspaceTx, w: &str, change: &Change) -> FtResult<Prepar
     } else {
         None
     };
-    let issues=rows!(tx,w,Issue,
-        "SELECT CAST(i.id AS BIGINT),i.revision,i.code,i.field_path,CAST(i.pending_fields AS TEXT),CAST(i.pending_source_payload AS TEXT),
-            EXISTS(SELECT 1 FROM cash_issue_candidates c WHERE c.workspace_id=i.workspace_id AND c.issue_id=i.id), CAST(i.transaction_id AS BIGINT),i.issue_key,CAST(i.origin AS TEXT)
-            FROM cash_transaction_issues i JOIN cash_entry_members m ON m.workspace_id=i.workspace_id AND m.transaction_id=i.transaction_id
-            WHERE i.workspace_id=$1 AND m.entry_id=$2 ORDER BY i.id",&entry_id);
+    let issues = entry_issues(tx, w, &entry_id).await?;
     let independent = if change.independent() {
         if state != "draft" || multi {
             return Err(FtError::new(422, "issue_resolution_invalid"));
@@ -439,7 +460,7 @@ async fn load(tx: &mut WorkspaceTx, w: &str, change: &Change) -> FtResult<Prepar
     public_patch.extend(effective.clone());
     entry.update(&public_patch)?;
     let diffs = if change.adopting() {
-        old_entry.differences(change, &incoming, &entry)?
+        old_entry.differences(&change.transaction_id, &change.patch, &incoming, &entry)?
     } else {
         vec![]
     };

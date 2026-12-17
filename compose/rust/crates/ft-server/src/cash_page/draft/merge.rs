@@ -175,9 +175,18 @@ fn public(
     source: &facts::Prepared,
     target: &mut facts::Prepared,
     patch: &Map<String, Value>,
+    incoming: &Map<String, Value>,
 ) -> FtResult<()> {
     let source_flags = protection(source)?;
     let mut flags = protection(target)?;
+    // 仅源草稿有手填账号时，一并继承其配套属性，但不把自动属性标为手填。
+    let account = facts::ACCOUNT;
+    if account.iter().any(|k| source_flags.contains(*k))
+        && !account.iter().any(|k| flags.contains(*k))
+    {
+        target.entry.account.clone_from(&source.entry.account);
+        target.entry.attrs.clone_from(&source.entry.attrs);
+    }
     let from = source.entry.fields()?;
     let to = target.entry.fields()?;
     let mut update = Map::new();
@@ -196,7 +205,16 @@ fn public(
     if patch.keys().any(|k| from.get(k).is_none()) {
         return Err(reject());
     }
-    target.entry.update(&update)?;
+    // 显式修正账号时用最终组合校验，旧保护值不能提前排除账单提供的另一半。
+    let mut effective = if account.iter().any(|k| patch.contains_key(*k)) {
+        let mut fields = incoming.clone();
+        fields.retain(|k, _| !flags.contains(k));
+        fields
+    } else {
+        target.entry.adopt(incoming, &flags)
+    };
+    effective.extend(update);
+    target.entry.update(&effective)?;
     flags.retain(|k| from.get(k).is_some());
     target.flags = json!(flags).to_string();
     Ok(())
@@ -224,7 +242,14 @@ pub(super) async fn prepare(
         return Err(changed());
     }
     let moves = references::prepare(tx, w, s, t, &change.issue_resolutions, &pair.mapping).await?;
-    public(&from, &mut to, &change.patch)?;
+    let incoming = facts::merge_updates(tx, w, &from.entry_id, change).await?;
+    let old_entry = to.entry.clone();
+    public(&from, &mut to, &change.patch, &incoming)?;
+    let diffs = if change.adopting() {
+        old_entry.differences(&t.to_string(), &change.patch, &incoming, &to.entry)?
+    } else {
+        vec![]
+    };
     if let Some(category) = &to.entry.category {
         if rows!(
             tx,
@@ -272,6 +297,7 @@ pub(super) async fn prepare(
         .ok_or_else(incomplete)?
     {
         if !change.patch.contains_key(field)
+            && !incoming.contains_key(field)
             && !value.is_null()
             && value != &member[field]
             && value != &fields[field]
@@ -279,10 +305,12 @@ pub(super) async fn prepare(
             pending_fields.insert(field.clone(), value.clone());
         }
     }
-    let account = ["counterparty_account", "counterparty_account_attrs"];
-    if account.iter().any(|k| pending_fields.contains_key(*k)) {
+    if facts::ACCOUNT
+        .iter()
+        .any(|k| pending_fields.contains_key(*k))
+    {
         let source = from.transaction.fields()?;
-        for k in account {
+        for k in facts::ACCOUNT {
             pending_fields.insert(k.into(), source[k].clone());
         }
     }
@@ -313,7 +341,7 @@ pub(super) async fn prepare(
     let item = json!({"preview_item_id":target,"confirmation_status":if pending{"pending"}else{"confirmed"},
         "anticipated_state":if to.posted{"posted"}else{"draft"},"statistics_eligible":to.posted,
         "member_refs":[{"transaction_id":target}],"detail_available":true,"display":display,"attention_reasons":reasons});
-    let detail = json!({"preview_item_id":target,"issues":reasons,"relation_choices":[],"relation_effects":[],"field_diffs":[],
+    let detail = json!({"preview_item_id":target,"issues":reasons,"relation_choices":[],"relation_effects":[],"field_diffs":diffs,
         "entry":{"fields":fields,"editable_fields":[]},"members":[{"transaction_id":target,"row_revision":revision,
         "planned_action":"merge_draft","fields":member,"editable_fields":[],"allowed_actions":[]}]});
     let signature = canonical_digest(&json!([
@@ -325,6 +353,13 @@ pub(super) async fn prepare(
         to.flags
     ]));
     let mut additional = vec![];
+    for diff in &diffs {
+        if diff["incoming"] != diff["effective"] {
+            additional.push(
+                json!({"kind":"field_value_changed","reference":target,"field":diff["field"]}),
+            );
+        }
+    }
     if pending_source.is_some() || !moves.retained.is_empty() {
         additional.push(json!({"kind":"new_attention","reference":target}));
     }

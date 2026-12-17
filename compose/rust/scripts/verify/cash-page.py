@@ -2811,8 +2811,7 @@ with tempfile.TemporaryDirectory() as temp:
             patches=[dict(transaction_id=parent,patch=dict(amount="-101")) for parent in (sid,tid)]
             mutation("plans",dict(command,member_patches=patches),status=400)
             mutation("plans",dict(command,issue_resolutions=[choice],member_patches=patches),status=400)
-            for action in ("apply_source","create_independent"):
-                mutation("plans",dict(command,issue_resolutions=[choice,dict(keep,resolution=action)]),status=400)
+            mutation("plans",dict(command,issue_resolutions=[choice,dict(keep,resolution="create_independent")]),status=400)
             mutation("plans",dict(command,issue_resolutions=[choice,choice]),status=400)
             mutation("plans",dict(command,issue_resolutions=[choice,dict(choice,issue_id=selected)]),status=400)
             mutation("plans",dict(command,issue_resolutions=[choice,keep,keep]),status=400)
@@ -2820,6 +2819,69 @@ with tempfile.TemporaryDirectory() as temp:
             mutation("plans",dict(command,issue_resolutions=[choice,dict(keep,expected_issue_revision=2)]),status=409)
             sql(f"""UPDATE cash_transaction_issues SET pending_fields='{{"note":"changed"}}' WHERE id={selected}""")
             save(view,label+"-modified",409)
+            adopt = dict(keep,resolution="apply_source")
+            command = dict(command,issue_resolutions=[adopt,choice,second_keep])
+            def change_update(data):
+                sql(f"UPDATE cash_transaction_issues SET pending_fields='{json.dumps(data)}' WHERE id={selected}")
+            change_update(dict(counterparty="new merchant"))
+            first = mutation("plans",command)
+            assert first["items"][0]["display"]["counterparty"]=="new merchant"
+            for bad in [dict(amount="-101"),dict(components=[]),dict(counterparty_account="alone"),
+                        dict(category_id="missing"),dict(note="new",_source_payload_present=True)]:
+                change_update(bad)
+                mutation("plans",command,status=422)
+            change_update(dict(counterparty="updated merchant"))
+            save(first,label+"-adopt-modified",409)
+            mutation("plans",dict(command,issue_resolutions=[choice,dict(adopt,issue_id=other_issue)]),status=409)
+            both = dict(command,issue_resolutions=[choice,adopt,dict(second_keep,resolution="apply_source")])
+            sql(f"""UPDATE cash_transaction_issues SET pending_fields='{{"counterparty":"other"}}' WHERE id={second_issue}""")
+            mutation("plans",both,status=422)
+            fixed = mutation("plans",dict(both,patch=dict(note="",counterparty="explicit")))
+            assert fixed["items"][0]["display"]["counterparty"]=="explicit"
+            manual = sql(f"SELECT manual_fields FROM cash_entries WHERE root_transaction_id={tid}")
+            sql(f"""UPDATE cash_entries SET manual_fields='["note","counterparty"]' WHERE root_transaction_id={tid}""")
+            protected = mutation("plans",command)
+            original_party = target["entry"]["fields"]["counterparty"]
+            assert protected["items"][0]["display"]["counterparty"]==original_party
+            diff, = [d for d in mutation(path_of(protected)+"/items/"+tid)["field_diffs"] if d["field"]=="counterparty"]
+            assert diff==dict(transaction_id=tid,field="counterparty",current=original_party,incoming="updated merchant",
+                              effective=original_party,resolution="protected")
+            assert dict(kind="field_value_changed",reference=tid,field="counterparty") in protected["additional_effects"]
+            sql(f"UPDATE cash_entries SET manual_fields='{manual}' WHERE root_transaction_id={tid}")
+            save(protected,label+"-protection",409)
+            sql(f"""UPDATE cash_entries SET counterparty_account='**0001',counterparty_account_attrs='["masked"]',
+                    manual_fields='["note","counterparty_account"]' WHERE root_transaction_id={sid}""")
+        else:
+            fields=dict(counterparty_account="**1234",counterparty_account_attrs=["masked"],counterparty="merchant")
+            sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,origin,created_at,updated_at)
+                    VALUES('{workspace}',{sid},'account-change','source_update_pending','{json.dumps(fields)}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+            sql(f"""UPDATE cash_entries SET counterparty='',manual_fields='["note","counterparty"]' WHERE root_transaction_id={sid}""")
+            selected = sql(f"SELECT id FROM cash_transaction_issues WHERE transaction_id={sid} AND issue_key='account-change'")
+            adopt = dict(issue_id=selected,expected_issue_revision=1,resolution="apply_source")
+            command = dict(command,patch=dict(note="",counterparty_account="**5678"),issue_resolutions=[choice,adopt])
+            # 仅有一侧保护账号时，明确清空和沿用受保护账号都应保持属性成对。
+            def account_state(parent,account,attrs,manual):
+                sql(f"""UPDATE cash_entries SET counterparty_account='{account}',counterparty_account_attrs='{json.dumps(attrs)}',
+                      manual_fields='{json.dumps(manual)}' WHERE root_transaction_id={parent}""")
+            clear = dict(counterparty_account="",counterparty_account_attrs=[])
+            sql(f"UPDATE cash_transaction_issues SET pending_fields='{json.dumps(clear)}' WHERE id={selected}")
+            source_flags = ["note","counterparty"]
+            account_state(sid,"**5678",["masked"],source_flags+["counterparty_account"])
+            inherited = mutation("plans",dict(command,patch=dict(note="")))
+            saved = inherited["items"][0]["display"]
+            assert saved["counterparty_account"]=="**5678" and saved["counterparty_account_attrs"]==["masked"]
+            account_state(sid,"",[],source_flags)
+            account_state(tid,"**5678",["masked"],["note","counterparty_account"])
+            cleared = mutation("plans",dict(command,patch=dict(note="",counterparty_account="")))
+            saved = cleared["items"][0]["display"]
+            assert saved["counterparty_account"]=="" and saved["counterparty_account_attrs"]==[]
+            account_state(tid,"",[],["note"])
+            sql(f"UPDATE cash_transaction_issues SET pending_fields='{json.dumps(fields)}' WHERE id={selected}")
+            corrected = mutation("plans",command)
+            shown, = corrected["items"]
+            assert shown["display"]["counterparty_account"]=="**5678"
+            assert shown["display"]["counterparty_account_attrs"]==["masked"]
+            assert shown["display"]["counterparty"]==""
         before, original = record(sid), record(tid)
         seq = int(sql("SELECT ledger_seq FROM workspaces"))
         plan = mutation("plans",command)
@@ -2853,9 +2915,25 @@ with tempfile.TemporaryDirectory() as temp:
         assert result["row_revision"]==revision+1 and result["state"]==target["state"]
         assert result["fields"] == target["fields"] and result["entry"]["fields"]["note"]==""
         assert result["entry"]["fields"] == detail["entry"]["fields"]
+        if not posted:
+            assert result["entry"]["fields"]["counterparty"]=="updated merchant"
+            assert not any("counterparty" in i["pending_fields"] for i in result["issues"])
+            assert result["entry"]["fields"]["counterparty_account"]=="**0001"
+            assert result["entry"]["fields"]["counterparty_account_attrs"]==["masked"]
+            assert set(result["entry"]["manual_fields"])=={"note","counterparty_account"}
         assert {i["pending_fields"].get("note") for i in result["issues"] if i["code"]=="source_update_pending"} >= {sid,tid}
-        pending, = [i for i in result["issues"] if "counterparty_account" in i["pending_fields"]]
-        assert pending["pending_fields"]["counterparty_account_attrs"]==["tail"] and "apply_source" in pending["allowed_resolutions"]
+        accounts = [i for i in result["issues"] if "counterparty_account" in i["pending_fields"]]
+        if posted:
+            assert not accounts
+            saved_entry = result["entry"]
+            assert saved_entry["fields"]["counterparty"]==""
+            assert saved_entry["fields"]["counterparty_account"]=="**5678"
+            assert saved_entry["fields"]["counterparty_account_attrs"]==["masked"]
+            assert set(saved_entry["manual_fields"])=={"counterparty_account","note","counterparty"}
+            assert sql(f"SELECT count(*) FROM cash_transaction_issues WHERE id={selected}")=="0"
+        else:
+            pending, = accounts
+            assert pending["pending_fields"]["counterparty_account_attrs"]==["tail"] and "apply_source" in pending["allowed_resolutions"]
         assert sql(f"SELECT COUNT(*) FROM cash_issue_candidates WHERE issue_id={reverse}")== "1"
         assert sql(f"SELECT candidate_transaction_id FROM cash_issue_candidates WHERE issue_id={reverse}")==tid
         assert sql(f"SELECT revision FROM cash_transaction_issues WHERE id={reverse}")=="2"

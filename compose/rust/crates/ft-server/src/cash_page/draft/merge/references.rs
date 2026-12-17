@@ -78,7 +78,7 @@ pub(super) async fn prepare(
                     return Err(changed());
                 }
             }
-            ("keep_existing", "source_update_pending") => {}
+            ("keep_existing" | "apply_source", "source_update_pending") => {}
             _ => return Err(reject()),
         }
         selected.insert(issue, row.2);

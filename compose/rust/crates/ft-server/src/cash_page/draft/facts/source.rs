@@ -167,6 +167,10 @@ pub(super) async fn selected(
     let mut categories = BTreeSet::new();
     let mut conflicts = BTreeSet::new();
     for choice in &change.issue_resolutions {
+        // 合并目标和身份证据由合并计划校验，此处只处理伴随的账单更新。
+        if choice.resolution == "merge_into" {
+            continue;
+        }
         let key = id(&choice.issue_id)?;
         let issue = issues
             .iter()
@@ -189,6 +193,9 @@ pub(super) async fn selected(
         let (fields, payload, present) = pending_source(issue.4.as_deref(), issue.5.as_deref());
         let patch = source_patch(&fields, present, payload.as_ref(), None).ok_or_else(invalid)?;
         if present == Some(true) {
+            if change.merge().is_some() {
+                return Err(invalid());
+            }
             if let Some(prior) = &replacement {
                 if prior.as_ref().map(encode).transpose()?
                     != payload.as_ref().map(encode).transpose()?
@@ -253,7 +260,7 @@ impl Common {
             _ => return Err(invalid_field()),
         })
     }
-    pub(super) fn adopt(&self, patch: &Patch, flags: &Flags) -> Patch {
+    pub(in crate::cash_page::draft) fn adopt(&self, patch: &Patch, flags: &Flags) -> Patch {
         let mut automatic = patch.clone();
         automatic.retain(|field, _| !flags.contains(field));
         // 账号和属性是一个值。只保留其中一项会组成无效账号时，两项都保留。
@@ -265,16 +272,16 @@ impl Common {
         automatic
     }
 
-    pub(super) fn differences(
+    pub(in crate::cash_page::draft) fn differences(
         &self,
-        change: &Change,
+        transaction_id: &str,
+        explicit: &Patch,
         patch: &Patch,
         effective: &Common,
     ) -> FtResult<Vec<Value>> {
         let mut values = patch.clone();
         values.extend(
-            change
-                .patch
+            explicit
                 .iter()
                 .filter(|(key, _)| !manual::financial(key))
                 .map(|(key, v)| (key.clone(), v.clone())),
@@ -290,7 +297,7 @@ impl Common {
                     "protected"
                 };
                 diffs.push(
-                    json!({"transaction_id":change.transaction_id,"field":field,"incoming":incoming,
+                    json!({"transaction_id":transaction_id,"field":field,"incoming":incoming,
                     "current":current,"effective":value,"resolution":resolution}),
                 );
             }
@@ -298,4 +305,5 @@ impl Common {
         Ok(diffs)
     }
 }
-pub(super) const ACCOUNT: [&str; 2] = ["counterparty_account", "counterparty_account_attrs"];
+pub(in crate::cash_page::draft) const ACCOUNT: [&str; 2] =
+    ["counterparty_account", "counterparty_account_attrs"];

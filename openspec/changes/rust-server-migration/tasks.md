@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 合并来源身份草稿时一并采用所选账单的收支公共信息。双库先复现 merge_into 与 apply_source 无法一起提交，再验证按实例保存、人工保护、固定字段、陈旧计划、失败恢复和同键重试。
+
 - [x] 按估值时刻的 UTC 日期查询并缓存有向汇率。先用本机 HTTP 夹具覆盖跨日、前五天回退、反向币种、精度、缺失缓存、异常输入、响应限长和取消，再与行情调度和逐项估值串联。
 
 - [x] 在同一截止时间内分批获取行情与汇率。先验证快照阶段耗尽预算、同批部分成功、数据源互不等待、并发限制与取消释放，随后接入 ft-core 的持仓估值。外部数据源和 HTTP 后续接入。
@@ -186,6 +188,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 身份合并和账单公共信息。两库先复现 merge_into 与 apply_source 组合返回 400。复用来源内容、账户属性及分类校验，将所选公共信息写入目标收支，保留原流水、状态和独立恢复值。不替换原文、金额或分摊。
 
 - [x] 汇率查询先以缺少 FxRates 入口失败。按 UTC 日和有向币种对调度，使用固定 HTTPS 地址，限制响应和缓存大小。原文解码后复用 ft-core 正汇率校验。重复币种先复现错误取后值，改为拒绝整份歧义报价。
 
@@ -388,6 +392,8 @@
 
 ## 5. 审查
 
+- [x] 身份合并独立 5a 及 5b 契约复审通过。复现仅改账号时属性提前丢失、仅源侧保护账号时账单清空导致 422。按原保护继承配套属性，显式改动以最终组合校验。增加保存后手填范围、明确清空、冲突、未选事项、过期计划和回滚断言。无 UI 实现，未做 UI 复用审查。
+
 - [x] 汇率来源独立 5a 与 5b 契约复审通过。先用失败回归复现响应日期可早于查询窗口、临时故障后空表被缓存、断连或正文截断不回查。现按最初估值日限制实际汇率日期，故障后缺失不缓存，传输失败沿用原截止时间回查。未改 UI，未向真实上游发送请求。
 
 - [x] 行情调度独立 5a 与 5b 契约审查通过。覆盖共用截止时间、去重、批量与并发上限、超时后的部分结果及取消。已补测行情与汇率同时取消、汇率部分超时。未改 UI。真实来源仍需验证外部输入、重试与取消。
@@ -549,6 +555,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 2026-12-18 04:24 CST，HEAD 和比较基线 dec9fbcbc。身份合并独立暂存 cargo build --locked、cargo test --locked --workspace（154 项）、路由与入口检查、两项 OpenSpec 严格校验和 diff 检查通过。SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用 _test 库 corpus 131、fault 118、cli-e2e 89、legacy 119、双库会话过期与预检、cash-page.py 通过。用 ft import run 创建合成流水，再以 HTTP 及事务故障测试维护计划、收据、失败回滚与重放。用双库响应在 compose 下执行 :shared:testAndroidHostTest 的 KotlinMaintenancePlanResponseIntegrationTest 和 KotlinReceiptResponseIntegrationTest，共 6 项通过。三端沿用共享请求和响应，无页面或客户端代码改动，不新增浏览器与原生交互验证。
 
 - [x] 2026-12-18 04:08 CST，汇率来源 HEAD 和比较基线 d20c7cb13。隔离暂存 cargo build --locked、cargo test --workspace --locked（154 通过，含汇率 11 项）、cargo clippy --locked -p ft-market --all-targets（仅 time.rs 既有两项警告）通过。本地 HTTP 验证日期、重定向、限流、取消断开、流式限长、4096 项缓存、原币金额和 18 位小数。SQLite scripts/verify/run-all.sh、PostgreSQL 18 独立 _test 库 corpus 131、fault 118、cli-e2e 89、legacy 119、双库会话过期及预检通过。复审后的修改仅涉及尚未链接进服务及 CLI 的 ft-market，已重跑工作区构建、测试和 Clippy。入口、路由、两项变更严格校验和 diff 检查通过。
 
@@ -739,6 +747,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 已更新收支及总功能地图。未新增 CLI、字段、数据库迁移或交互，README、词表和命令示例不变。账号和属性处理沿用原业务规则，不新增通用规则。可随服务回退，旧服务会拒绝组合请求。首次导入创建身份草稿、直接参与关联的流水、资金字段及原文的组合处理仍待迁移，暂不归档。
 
 - [x] 汇率来源已接入内部估值调度，尚未接入正式服务。README、投资架构、词表、功能地图与 CLI 示例仍保持实际开放范围。随服务回退，不迁移数据。上线前仍需验证真实服务的 TLS、响应和耗时。未产生需沉淀的通用规则，待接入完成再归档。
 

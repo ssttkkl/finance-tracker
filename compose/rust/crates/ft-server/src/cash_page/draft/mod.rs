@@ -150,7 +150,9 @@ impl Change {
             let other_actions = self
                 .issue_resolutions
                 .iter()
-                .filter(|choice| choice.resolution != "keep_existing")
+                .filter(|choice| {
+                    !matches!(choice.resolution.as_str(), "keep_existing" | "apply_source")
+                })
                 .count();
             if other_actions != 1 || !self.member_patches.is_empty() {
                 return Err(invalid());
