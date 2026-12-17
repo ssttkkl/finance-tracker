@@ -1,4 +1,4 @@
-//! 不依赖原文件的草稿保存。预览正文仅在有界暂存中，数据库只保存可消费的计划标记。
+//! 独立流水和收支维护。预览正文仅在有界暂存中，数据库只保存可消费的计划标记。
 mod direct;
 pub(crate) use direct::{direct, Saved};
 mod facts;
@@ -24,6 +24,9 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 struct Change {
     intent: String,
+    entry_id: Option<String>,
+    restore_note_token: Option<String>,
+    expected_entry_revision: Option<i64>,
     transaction_id: String,
     expected_revision: i64,
     patch: Map<String, Value>,
@@ -41,12 +44,26 @@ impl Change {
     fn finalize(&self) -> bool {
         self.intent == "finalize_draft"
     }
-    fn outcome(&self) -> &'static str {
-        if self.finalize() {
-            "finalized_draft"
-        } else {
-            "saved_draft"
+    fn edit_entry(&self) -> bool {
+        self.intent == "edit_entry"
+    }
+    fn validate(&self) -> FtResult<()> {
+        let valid = match self.intent.as_str() {
+            "save_draft" | "finalize_draft" => {
+                self.entry_id.is_none()
+                    && self.expected_entry_revision.is_none()
+                    && self.restore_note_token.is_none()
+            }
+            "edit_entry" => {
+                self.entry_id.as_ref().is_some_and(|id| !id.is_empty())
+                    && self.expected_entry_revision.is_some_and(|r| r > 0)
+            }
+            _ => false,
+        };
+        if !valid || self.expected_revision < 1 {
+            return Err(invalid());
         }
+        Ok(())
     }
 }
 struct Plan {
@@ -96,11 +113,7 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
         return Err(invalid());
     }
     let command: Change = serde_json::from_value(body).map_err(|_| invalid())?;
-    if !matches!(command.intent.as_str(), "save_draft" | "finalize_draft")
-        || command.expected_revision < 1
-    {
-        return Err(invalid());
-    }
+    command.validate()?;
     let mut tx = access.begin_write(state).await?;
     let now = LedgerTime::now();
     let (context, revision, expires) = match (
@@ -139,9 +152,9 @@ pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) ->
     } else {
         vec![]
     };
-    let confirmed = i64::from(command.finalize());
+    let confirmed = i64::from(!updated.pending());
     let view = json!({"plan_id":id,"edit_context_id":context,"plan_revision":revision,"expires_at":expires.wire_text(),
-        "summary":{(command.intent.clone()):1},"item_counts":{"confirmed":confirmed,"pending":1-confirmed},"can_commit":true,
+        "summary":{(updated.action(&command)):1},"item_counts":{"confirmed":confirmed,"pending":1-confirmed},"can_commit":true,
         "items":[item],"pages":{"items":null},"invalidated_choices":[],"additional_effects":additional});
     let plan = Arc::new(Plan {
         id,

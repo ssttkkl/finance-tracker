@@ -1562,6 +1562,113 @@ with tempfile.TemporaryDirectory() as temp:
         assert not record(target)["issues"]
         print("直接保存草稿、原键重试与当前详情通过")
     verify_direct_draft()
+    def verify_public_edit(before,other):
+        tid = before["transaction_id"]
+        entry = before["entry"]
+        seq = int(sql("SELECT ledger_seq FROM workspaces"))
+        sql(f"""INSERT INTO cash_categories(id,workspace_id,parent_scope_key,name,normalized_name,
+            category_path,depth,sort_order,revision,created_at,updated_at) VALUES
+            ('public-edit','{workspace}','','交通充值','交通充值','/public-edit/',1,1,1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        patch = dict(note="公交卡充值",counterparty="新的商店",category_id="public-edit",counterparty_account="1234",
+                     counterparty_account_attrs=["tail"])
+        cmd = dict(intent="edit_entry",transaction_id=tid,expected_revision=before["row_revision"],
+                   entry_id=entry["entry_id"],expected_entry_revision=entry["revision"],patch=patch,
+                   member_patches=[],relation_choices=[])
+        plan = mutation("plans",cmd)
+        assert plan["summary"] == {"update_posted":1}
+        assert plan["item_counts"] == {"confirmed":1,"pending":0}
+        item, = plan["items"]
+        assert item["anticipated_state"] == "posted" and item["display"]["note"] == patch["note"]
+        assert item["statistics_eligible"] and record(tid) == before
+        for bad in (dict(amount="-70"),dict(components=[]),dict(source_payload={}),dict(category_id="unknown"),
+                    dict(counterparty_account_attrs=["invalid"]),dict(record_type="income")):
+            mutation("plans",dict(cmd,patch=bad),status=422)
+        mutation("plans",dict(cmd,expected_entry_revision=None),status=400)
+        mutation("plans",dict(cmd,entry_id="other"),status=409)
+        mutation("plans",dict(cmd,expected_entry_revision=entry["revision"]+1),status=409)
+        mutation("plans",dict(cmd,expected_revision=before["row_revision"]+1),status=409)
+        older = mutation("plans",dict(cmd,patch=dict(note="旧版本")))
+        assert int(sql("SELECT ledger_seq FROM workspaces")) == seq
+        sql("UPDATE workspace_memberships SET role='viewer'")
+        save(plan,"edit-public",403)
+        sql("UPDATE workspace_memberships SET role='admin'")
+        sql("""CREATE FUNCTION abort_edit() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'edit failed'; END; $$;
+               CREATE TRIGGER abort_edit BEFORE INSERT ON cash_mutation_results
+               FOR EACH ROW EXECUTE FUNCTION abort_edit();""" if pg else
+            """CREATE TRIGGER abort_edit BEFORE INSERT ON cash_mutation_results
+               BEGIN SELECT RAISE(ABORT,'edit failed'); END;""")
+        try:
+            save(plan,"edit-public",503)
+        finally:
+            sql("DROP TRIGGER abort_edit ON cash_mutation_results; DROP FUNCTION abort_edit();" if pg
+                else "DROP TRIGGER abort_edit;")
+        assert record(tid) == before and int(sql("SELECT ledger_seq FROM workspaces")) == seq
+        receipt = save(plan,"edit-public")
+        assert receipt == save(plan,"edit-public") == mutation("receipts/by-key/edit-public")
+        assert receipt["summary"] == {"updated_posted":1} and int(receipt["ledger_seq"]) == seq+1
+        save(older,"stale-public",409)
+        mutation("plans",cmd,status=409)
+        after = record(tid)
+        assert after["fields"] == before["fields"] and before["row_revision"] == after["row_revision"]
+        updated = after["entry"]
+        assert updated["entry_id"] == entry["entry_id"] and updated["revision"] == entry["revision"]+1
+        assert updated["original_note_token"] == entry["original_note_token"]
+        assert all(updated["fields"][k] == v and k in updated["manual_fields"] for k,v in patch.items())
+        cmd["expected_entry_revision"] = updated["revision"]
+        duplicate = save(mutation("plans",cmd),"edit-unchanged")
+        assert duplicate["summary"] == {"duplicate":1} and int(duplicate["ledger_seq"]) == seq+1
+        assert record(tid) == after
+        sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,origin,created_at,updated_at)
+            VALUES('{workspace}',{tid},'public-source','source_update_pending','{{"note":"来源备注"}}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        pending = record(tid)
+        empty = mutation("plans",dict(cmd,patch=dict(note="",category_id=None,counterparty_account="",counterparty_account_attrs=[])))
+        assert empty["item_counts"] == {"confirmed":0,"pending":1}
+        assert empty["items"][0]["anticipated_state"] == "posted" and empty["items"][0]["statistics_eligible"]
+        assert save(empty,"clear-public")["pending_item_count"] == 1
+        final = record(tid)
+        assert final["entry"]["fields"]["note"] == "" and "note" in final["entry"]["manual_fields"]
+        assert final["entry"]["fields"]["category_id"] is None and "category_id" in final["entry"]["manual_fields"]
+        assert final["issues"] == pending["issues"] and final["fields"] == before["fields"]
+        assert json.loads(sql(f"SELECT standalone_values FROM cash_entry_members WHERE transaction_id={tid}"))["note"] == ""
+        sql(f"DELETE FROM cash_transaction_issues WHERE transaction_id={tid} AND issue_key='public-source'")
+        sql("DELETE FROM cash_categories WHERE id='public-edit'")
+        restore = dict(cmd,expected_entry_revision=final["entry"]["revision"],patch=dict(note=entry["original_note"]),
+                       restore_note_token=entry["original_note_token"])
+        assert restore["patch"]["note"] == "组合"
+        original_plan = mutation("plans",restore)
+        mutation("plans",dict(restore,restore_note_token="other"),status=409)
+        mutation("plans",dict(restore,patch=dict(note="手写值")),status=409)
+        mutation("plans",dict(restore,patch=dict(category_id=None)),status=409)
+        for src,dst in [("组合","来源更新"),("来源更新","组合")]:
+            payload = f"replace(CAST(source_payload AS TEXT),'{src}','{dst}')" + ("::json" if pg else "")
+            sql(f"UPDATE cash_transactions SET source_payload={payload} WHERE id={tid}")
+            if src == "组合":
+                save(original_plan,"stale-source",409)
+                assert record(tid)["entry"]["fields"]["note"] == ""
+        restored = save(mutation("plans",restore),"restore-note")
+        assert restored["summary"] == {"updated_posted":1}
+        assert record(tid)["entry"]["fields"]["note"] == "组合"
+        sql(f"""INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,secondary_transaction_id,
+            anchor_transaction_id,decision_group_id,state,active) VALUES
+            ('{workspace}','refund_offset',{tid},{other},{tid},'public-pair','draft',true)""")
+        for endpoint in [tid,other]:
+            linked = record(endpoint)
+            assert linked["confirmation_status"] == "pending" and not linked["issues"]
+            request = dict(cmd,transaction_id=endpoint,entry_id=linked["entry"]["entry_id"],
+                           expected_revision=linked["row_revision"],expected_entry_revision=linked["entry"]["revision"],
+                           patch=dict(note="修改备注，保留关联"))
+            plan = mutation("plans",request)
+            assert plan["item_counts"] == {"confirmed":0,"pending":1}
+            assert [reason["code"] for reason in plan["items"][0]["attention_reasons"]] == ["relation_pending"]
+            key = "pending-public-"+str(endpoint)
+            result = save(plan,key)
+            assert result["pending_item_count"] == result["needs_attention_count"] == 1
+            assert result == save(plan,key)
+            assert record(endpoint)["relations"] == linked["relations"]
+        sql("DELETE FROM transaction_relations WHERE decision_group_id='public-pair'")
+        assert duplicate["status"] == "no_changes" and duplicate == mutation("receipts/by-key/edit-unchanged")
+        print("正式收支公共属性、人工清空和来源保留通过")
     def verify_finalization():
         target = after["transaction_id"]
         saved_draft = record(target)
@@ -1645,6 +1752,8 @@ with tempfile.TemporaryDirectory() as temp:
         assert save(together,"post-split")["summary"] == {"finalized_draft":1}
         updated = record(next_target)
         assert updated["state"] == "posted" and updated["fields"]["components"] == split and not updated["issues"]
+        assert expense() == old_expense-200
+        verify_public_edit(updated,target)
         assert expense() == old_expense-200
         print("分摊草稿转正式、事项和汇总通过")
     verify_finalization()

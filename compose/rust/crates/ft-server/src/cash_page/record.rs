@@ -153,9 +153,11 @@ async fn entry_view(
          CAST(counterparty_account_attrs AS TEXT),note,CAST(manual_fields AS TEXT)
          FROM cash_entries WHERE workspace_id=$1 AND id=$2",entry).pop().ok_or_else(incomplete)?;
     let source = members.get(&root).ok_or_else(incomplete)?;
-    let original_note = source_note(&source.fields)?;
-    let encoded = serde_json::to_string(&original_note).map_err(|_| incomplete())?;
-    let token = format!("[{root}, {}, {encoded}]", source.row_revision);
+    let kind = source.fields.get("source_type").ok_or_else(incomplete)?;
+    let kind: Option<String> = serde_json::from_str(kind.get()).map_err(|_| incomplete())?;
+    let payload = source.fields.get("source_payload").ok_or_else(incomplete)?;
+    let (original_note, original_note_token) =
+        original_note(root, source.row_revision, kind.as_deref(), payload.get())?;
     let fields = BTreeMap::from([
         (
             "category_id".into(),
@@ -183,23 +185,32 @@ async fn entry_view(
         revision,
         fields,
         original_note,
-        original_note_token: format!("{:x}", Sha256::digest(token.as_bytes())),
+        original_note_token,
         editable_fields,
         supports_transfer_edit,
         manual_fields: serde_json::from_str(&manual).map_err(|_| incomplete())?,
     })
 }
 
-fn source_note(fields: &Fields) -> FtResult<String> {
-    let source = fields.get("source_type").ok_or_else(incomplete)?;
-    let source: Option<String> = serde_json::from_str(source.get()).map_err(|_| incomplete())?;
-    let raw = fields.get("source_payload").ok_or_else(incomplete)?;
-    let cells: Option<Fields> = serde_json::from_str(raw.get()).map_err(|_| incomplete())?;
+pub(super) fn original_note(
+    root: i64,
+    revision: i64,
+    kind: Option<&str>,
+    payload: &str,
+) -> FtResult<(String, String)> {
+    let note = source_note(kind, payload)?;
+    let encoded = serde_json::to_string(&note).map_err(|_| incomplete())?;
+    let token = format!("[{root}, {revision}, {encoded}]");
+    Ok((note, format!("{:x}", Sha256::digest(token.as_bytes()))))
+}
+
+fn source_note(source: Option<&str>, raw: &str) -> FtResult<String> {
+    let cells: Option<Fields> = serde_json::from_str(raw).map_err(|_| incomplete())?;
     let Some(cells) = cells else {
         return Ok(String::new());
     };
-    let bank = matches!(source.as_deref(), Some("icbc_debit" | "icbc_credit"));
-    let wechat = source.as_deref() == Some("wechat");
+    let bank = matches!(source, Some("icbc_debit" | "icbc_credit"));
+    let wechat = source == Some("wechat");
     let keys: &[&str] = if wechat {
         &["商品"]
     } else {

@@ -19,45 +19,67 @@ pub(super) async fn apply(
             if n!=1{return Err(changed())}
         }}
     }
-    let t = &p.transaction;
-    let state = if command.finalize() {
-        "posted"
-    } else {
-        "draft"
-    };
-    one!("UPDATE cash_transactions SET note=?1,counterparty=?2,counterparty_account=?3,counterparty_account_attrs=?4,category_id=?5,
+    let pending = i64::from(p.pending());
+    let outcome = p.outcome(command);
+    if !command.edit_entry() {
+        let t = &p.transaction;
+        let state = if command.finalize() {
+            "posted"
+        } else {
+            "draft"
+        };
+        one!("UPDATE cash_transactions SET note=?1,counterparty=?2,counterparty_account=?3,counterparty_account_attrs=?4,category_id=?5,
         state=?10,manual_overrides=?6,row_revision=row_revision+1 WHERE workspace_id=?7 AND id=?8 AND row_revision=?9 AND state='draft' AND deleted_at IS NULL",
         "UPDATE cash_transactions SET note=$1,counterparty=$2,counterparty_account=$3,counterparty_account_attrs=$4::json,category_id=$5,
         state=$10,manual_overrides=$6::json,row_revision=row_revision+1 WHERE workspace_id=$7 AND id=$8 AND row_revision=$9 AND state='draft' AND deleted_at IS NULL",
         &t.note,&t.party,&t.account,&t.attrs,&t.category,&p.overrides,w,tid,command.expected_revision,state);
-    for part in &p.parts {
-        let account = part.account_id.as_deref().map(id).transpose()?;
-        one!("UPDATE cash_transaction_components SET account_id=?1,amount=?2,currency=?3 WHERE workspace_id=?4 AND cash_transaction_id=?5 AND id=?6 AND ordinal=?7",
+        for part in &p.parts {
+            let account = part.account_id.as_deref().map(id).transpose()?;
+            one!("UPDATE cash_transaction_components SET account_id=?1,amount=?2,currency=?3 WHERE workspace_id=?4 AND cash_transaction_id=?5 AND id=?6 AND ordinal=?7",
             "UPDATE cash_transaction_components SET account_id=$1,amount=$2,currency=$3 WHERE workspace_id=$4 AND cash_transaction_id=$5 AND id=$6 AND ordinal=$7",
             account,&part.amount,&part.currency,w,tid,id(&part.component_id)?,part.ordinal);
-    }
-    for (issue, revision) in p.resolved {
-        one!("DELETE FROM cash_transaction_issues WHERE workspace_id=?1 AND transaction_id=?2 AND id=?3 AND revision=?4",
+        }
+        for (issue, revision) in p.resolved {
+            one!("DELETE FROM cash_transaction_issues WHERE workspace_id=?1 AND transaction_id=?2 AND id=?3 AND revision=?4",
              "DELETE FROM cash_transaction_issues WHERE workspace_id=$1 AND transaction_id=$2 AND id=$3 AND revision=$4",
              w,tid,issue,revision);
-    }
-    if p.missing_amount {
-        one!("INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,field_path,origin,created_at,updated_at)
+        }
+        if p.missing_amount {
+            one!("INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,field_path,origin,created_at,updated_at)
             VALUES(?1,?2,?3,'allocation_amount_missing','components','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
              "INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,field_path,origin,created_at,updated_at)
             VALUES($1,$2,$3,'allocation_amount_missing','components','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
             w,tid,Uuid::new_v4().to_string());
+        }
     }
-    let e = &p.entry;
-    one!("UPDATE cash_entries SET note=?1,counterparty=?2,counterparty_account=?3,counterparty_account_attrs=?4,category_id=?5,
+    if !p.duplicate {
+        let e = &p.entry;
+        one!("UPDATE cash_entries SET note=?1,counterparty=?2,counterparty_account=?3,counterparty_account_attrs=?4,category_id=?5,
          manual_fields=?6,revision=revision+1 WHERE workspace_id=?7 AND id=?8 AND revision=?9",
          "UPDATE cash_entries SET note=$1,counterparty=$2,counterparty_account=$3,counterparty_account_attrs=$4::json,category_id=$5,
          manual_fields=$6::json,revision=revision+1 WHERE workspace_id=$7 AND id=$8 AND revision=$9",
          &e.note,&e.party,&e.account,&e.attrs,&e.category,&p.flags,w,&p.entry_id,p.entry_rev);
-    one!("UPDATE cash_entry_members SET standalone_values=?1,standalone_manual_fields=?2 WHERE workspace_id=?3 AND entry_id=?4 AND transaction_id=?5",
+        one!("UPDATE cash_entry_members SET standalone_values=?1,standalone_manual_fields=?2 WHERE workspace_id=?3 AND entry_id=?4 AND transaction_id=?5",
         "UPDATE cash_entry_members SET standalone_values=$1::json,standalone_manual_fields=$2::json WHERE workspace_id=$3 AND entry_id=$4 AND transaction_id=$5",
         &p.standalone,&p.standalone_flags,w,&p.entry_id,tid);
-    let (seq,)=rows!(tx,w,(i64,),"UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id=$1 AND ledger_seq<9223372036854775807 RETURNING CAST(ledger_seq AS BIGINT)").pop().ok_or_else(changed)?;
+    }
+    let (seq,) = if p.duplicate {
+        rows!(
+            tx,
+            w,
+            (i64,),
+            "SELECT ledger_seq FROM workspaces WHERE id=$1"
+        )
+    } else {
+        rows!(
+            tx,
+            w,
+            (i64,),
+            "UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id=$1 AND ledger_seq<9223372036854775807 RETURNING CAST(ledger_seq AS BIGINT)"
+        )
+    }
+    .pop()
+    .ok_or_else(changed)?;
     let receipt = Uuid::new_v4().to_string();
     let (kind, hash, plan_id, context_kind, context_digest) = match plan {
         Some(p) => (
@@ -69,12 +91,16 @@ pub(super) async fn apply(
         ),
         None => ("save_draft", direct::digest(command), None, None, None),
     };
+    let status = if p.duplicate {
+        "no_changes"
+    } else {
+        "completed"
+    };
     let mut result = json!({"receipt_id":receipt,"operation_kind":kind,"committed":true,
-        "created_at":LedgerTime::now().wire_text(),"status":"completed","summary":{(command.outcome()):1},
+        "created_at":LedgerTime::now().wire_text(),"status":status,"summary":{(outcome):1},
         "projection_version":seq,"ledger_seq":seq.to_string()});
     if let Some(plan_id) = plan_id {
         result["plan_id"] = json!(plan_id);
-        let pending = i64::from(!command.finalize());
         result["needs_attention_count"] = json!(pending);
         result["pending_item_count"] = json!(pending);
         result["retained_transaction_id"] = json!(command.transaction_id);
@@ -87,6 +113,6 @@ pub(super) async fn apply(
     one!("INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,transaction_id)
           VALUES(?1,?2,'row',?3,?4,?3)",
          "INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,transaction_id)
-          VALUES($1,$2,'row',$3,$4,$3)",w,&receipt,&command.transaction_id,command.outcome());
+          VALUES($1,$2,'row',$3,$4,$3)",w,&receipt,&command.transaction_id,outcome);
     Ok(result)
 }

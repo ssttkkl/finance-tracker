@@ -22,6 +22,16 @@ pub(super) struct Common {
     pub category: Text,
 }
 impl Common {
+    fn differs(&self, field: &str, value: &Value) -> FtResult<bool> {
+        Ok(match field {
+            "note" => value != &self.note,
+            "counterparty" => value != &self.party,
+            "counterparty_account" => value != &self.account,
+            "counterparty_account_attrs" => value != &decoded::<Value>(&self.attrs)?,
+            "category_id" => value != &json!(self.category),
+            _ => return Err(FtError::new(422, "field_not_editable")),
+        })
+    }
     fn update(&mut self, patch: &Map<String, Value>) -> FtResult<()> {
         for (field, value) in patch {
             let text = |max| {
@@ -80,19 +90,45 @@ pub(super) struct Prepared {
     pub parts: Vec<Part>,
     pub resolved: Vec<(i64, i64)>,
     pub missing_amount: bool,
+    pub duplicate: bool,
+    posted: bool,
     display: Value,
     reasons: Vec<Value>,
 }
 impl Prepared {
+    pub fn pending(&self) -> bool {
+        !self.posted || !self.reasons.is_empty()
+    }
+    pub fn action<'a>(&self, command: &'a Change) -> &'a str {
+        if self.duplicate {
+            "duplicate"
+        } else if command.edit_entry() {
+            "update_posted"
+        } else {
+            &command.intent
+        }
+    }
+    pub fn outcome(&self, command: &Change) -> &'static str {
+        if self.duplicate {
+            "duplicate"
+        } else if command.edit_entry() {
+            "updated_posted"
+        } else if command.finalize() {
+            "finalized_draft"
+        } else {
+            "saved_draft"
+        }
+    }
     pub fn item(&self, command: &Change) -> Value {
         let id = &command.transaction_id;
-        let (confirmation, state) = if command.finalize() {
-            ("confirmed", "posted")
+        let confirmation = if self.pending() {
+            "pending"
         } else {
-            ("pending", "draft")
+            "confirmed"
         };
+        let state = if self.posted { "posted" } else { "draft" };
         json!({"preview_item_id":id,"confirmation_status":confirmation,"anticipated_state":state,
-            "display":self.display,"statistics_eligible":command.finalize(),"member_refs":[{"transaction_id":id}],
+            "display":self.display,"statistics_eligible":self.posted,"member_refs":[{"transaction_id":id}],
             "attention_reasons":self.reasons,"detail_available":self.missing_amount})
     }
 }
@@ -133,7 +169,11 @@ pub(super) async fn prepare(
     if rev != change.expected_revision {
         return Err(FtError::conflict("record_changed"));
     }
-    if state != "draft" {
+    if change.edit_entry() {
+        if state != "posted" {
+            return Err(FtError::conflict("posted_required"));
+        }
+    } else if state != "draft" {
         return Err(FtError::conflict("draft_required"));
     }
     let member=rows!(tx,w,(String,i64,String,String,String,String,Text,String,String,String),
@@ -170,16 +210,48 @@ pub(super) async fn prepare(
         attrs,
         category,
     };
-    transaction.update(patch)?;
-    entry.update(patch)?;
+    let mut effective = patch.clone();
+    if change.edit_entry() {
+        if change.entry_id.as_ref() != Some(&entry_id)
+            || change.expected_entry_revision != Some(entry_rev)
+        {
+            return Err(FtError::conflict("entry_changed"));
+        }
+        if let Some(expected) = &change.restore_note_token {
+            let (kind,payload)=rows!(tx,w,(Text,Text),
+                "SELECT source_type,CAST(source_payload AS TEXT) FROM cash_transactions WHERE workspace_id=$1 AND id=$2",tid)
+                .pop().ok_or_else(changed)?;
+            let (note, token) = super::super::record::original_note(
+                tid,
+                rev,
+                kind.as_deref(),
+                payload.as_deref().unwrap_or("null"),
+            )?;
+            if expected != &token
+                || patch.get("note").and_then(Value::as_str) != Some(note.as_str())
+            {
+                return Err(FtError::conflict("record_changed"));
+            }
+        }
+        for (field, value) in patch {
+            if !entry.differs(field, value)? {
+                effective.remove(field);
+            }
+        }
+    } else {
+        transaction.update(patch)?;
+    }
+    entry.update(&effective)?;
     let mut flags: Flags = decoded(&flags)?;
     let mut standalone_flags: Flags = decoded(&standalone_flags)?;
     let mut standalone: Object = decoded(&standalone)?;
     let mut overrides =
         decoded::<Option<Object>>(manual.as_deref().unwrap_or("null"))?.unwrap_or_default();
-    for (field, value) in patch {
+    for (field, value) in &effective {
         let raw = || to_raw_value(value).map_err(|_| invalid());
-        overrides.insert(field.clone(), raw()?);
+        if !change.edit_entry() {
+            overrides.insert(field.clone(), raw()?);
+        }
         if field != "components" {
             standalone.insert(field.clone(), raw()?);
             flags.insert(field.clone());
@@ -213,7 +285,11 @@ pub(super) async fn prepare(
             protected.insert(*id);
         }
     }
-    let relations=rows!(tx,w,(i64,i64),"SELECT CAST(id AS BIGINT),row_revision FROM transaction_relations WHERE workspace_id=$1 AND (primary_transaction_id=$2 OR secondary_transaction_id=$2 OR anchor_transaction_id=$2) ORDER BY id",tid);
+    let relations=rows!(tx,w,(i64,i64,bool),
+        "SELECT CAST(id AS BIGINT),row_revision,
+         COALESCE(active AND state='draft' AND (primary_transaction_id=$2 OR secondary_transaction_id=$2),false)
+         FROM transaction_relations WHERE workspace_id=$1 AND
+         (primary_transaction_id=$2 OR secondary_transaction_id=$2 OR anchor_transaction_id=$2) ORDER BY id",tid);
     if !relations.is_empty() && (change.finalize() || patch.contains_key("components")) {
         return Err(changed());
     }
@@ -308,12 +384,19 @@ pub(super) async fn prepare(
         let (message,next)=ft_contracts::cash_ledger::cash_issue_reason(code);
         json!({"code":code,"message":message,"field_path":field,"blocking_scope":"row","next_action":next})
     }).collect();
+    if relations.iter().any(|r| r.2) && !reasons.iter().any(|r| r["code"] == "relation_pending") {
+        let code = "relation_pending";
+        let (message, next) = ft_contracts::cash_ledger::cash_issue_reason(code);
+        reasons.push(json!({"code":code,"message":message,"field_path":null,"blocking_scope":"row","next_action":next}));
+    }
     if missing_amount {
         let code = "allocation_amount_missing";
         let (message, next) = ft_contracts::cash_ledger::cash_issue_reason(code);
         reasons.push(json!({"code":code,"message":message,"field_path":"components","blocking_scope":"row","next_action":next}));
     }
     Ok(Prepared {
+        duplicate: change.edit_entry() && effective.is_empty(),
+        posted: change.edit_entry() || change.finalize(),
         missing_amount,
         resolved,
         signature,

@@ -44,6 +44,9 @@ pub(crate) async fn direct(
     }
     let command = Change {
         intent: "save_draft".into(),
+        entry_id: None,
+        restore_note_token: None,
+        expected_entry_revision: None,
         transaction_id,
         expected_revision,
         patch,
