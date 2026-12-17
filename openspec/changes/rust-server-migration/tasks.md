@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 按收支分类主规格验证父分类改名后子孙路径、分类 ID、原流水、筛选、同级重名、删除保护和写入回滚。
+
 - [x] 在线预览单笔详情验证原文、列表一致性、分摊、未选账户、失效引用及归属。（进行中）
 
 - [x] 在线预览月度汇总先测跨页、跨月、退款、转账、草稿、重复与旧预览失效。
@@ -125,7 +127,7 @@
 - [x] Schema 自举：以现有两套 DDL 为起点执行初始化，幂等可重跑；允许在迁移中调整命名、外键与索引（D7），不保留迁移序号与旧库打开义务。
 - [x] 认证：注册/登录/会话/登出，argon2id（参数可配置，不保留旧 PHC 校验分支，D8），令牌摘要 SHA-256。
 - [x] 工作区：创建/列表/当前/切换/成员与邀请。`GET/POST /auth/workspaces/{id}/members`、`DELETE .../members/{user_id}`、`POST .../invitations`、`POST /auth/invitations/{token}/accept`；管理员校验、自移除 409、重复接受 409、过期 410、邀请 token 只回一次（库存 SHA-256）。两端实测一致。
-- [x] 账户与分类写路径：`PATCH /api/v1/accounts/{id}`（改名/停用，revision 递增）、`POST /api/v1/cash-categories`、`PATCH /api/v1/cash-categories/{id}`（路径按父路径重算、有子分类时改名 409 `category_has_children`、空 patch 400）；导入确认时把来源→账户写入 `statement_account_mappings`（按来源 upsert、revision 递增）。两端实测一致。
+- [x] 账户与分类写路径：`PATCH /api/v1/accounts/{id}`（改名/停用，revision 递增）、`POST /api/v1/cash-categories`、`PATCH /api/v1/cash-categories/{id}`（路径按父子 ID 保存、父分类改名保留整棵子树的 ID 和流水引用，删除有子分类的分类仍返回 409、空 patch 400）；导入确认时把来源→账户写入 `statement_account_mappings`（按来源 upsert、revision 递增）。两端实测一致。
 - [x] 关系匹配与关系落表：`relation.rs` 的判定器在导入确认与手工记一笔之后各跑一次，规则为 `transfer_pair`（转账类、金额绝对值相同、对方相同、间隔 ≤ 3 天）与 `refund_offset`（消费/收入、其余条件同、间隔 ≤ 30 天）；命中先落 `draft` 关系 + 两条 `valid` 候选，`POST /api/v1/cash-relations/{id}/decision` 的 `adopt`/`reject` 转 `confirmed`/`ignored` 并把候选置 `stale`。两端实测：退款配对 `refund_offset|confirmed|expense|refund|28`、转账配对 `transfer_pair|ignored|p2p_out|p2p_in|500`，候选 4 条全 `stale`。
 - [x] 顺带修掉两处口径缺陷：账单金额符号原先没吃「收/支」列（支出被记成正数，导致 `record_type` 与关系统统错），现按收支列定符号；`cash-records` 的 `record_subtype` 按 `record_type` 推出规范值（`transfer_out` → `ordinary_transfer` 等），不再一律 `not_applicable` 触发 CHECK。
 - [x] 写集应用（最小路径）：`POST /api/v1/cash-records` 单事务写入 `cash_transactions` + `workspaces.ledger_seq` 递增 + 收据；幂等键必填，同键同摘要重放、同键异摘要 409。SQLite 实测：create→seq=1→重放同收据→409/400→分页可读出（金额 `-12.3`、币种 `CNY`）。
@@ -163,6 +165,8 @@
 - [x] 收尾动作登记：Compose 迁移到在线优先后**删除旧写集入口代码**（路由、校验入口、DTO、语料、测试）并同步主规格；Compose 迁移本身另立变更，本变更只交付其依赖的云端链路。登记位置：本节第 5 阶段本条 + 第 7 阶段归档条目，`deprecated.py` 的 (d) 断言守住这条登记不丢失。
 
 ## 5. 审查
+
+- [x] 父分类改名复审。独立 5a 和 5b 均发现按名称存储路径会拒绝单字顶级分类。修复后复审通过。按工作区和父子 ID 修正旧路径，已有正确 ID 路径保持修订，分类及账本版本原子发布。无 UI 改动。
 
 - [x] 在线预览单笔详情，独立 5a、5b 发现同计划另一文件可能被误认，新增反例先失败，保留列表文件引用后整项校验，复审通过。
 
@@ -203,6 +207,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 父分类改名验证（2026-12-17 10:17 CST，HEAD 和基线 f96ae9068，独立暂存副本）。SQLite 和 PostgreSQL 18 page_test 先复现父级改名 409 和单字 503。修复后 scripts/verify/cash-page.py 验证三级路径、已有流水、目录与筛选、单字创建与改名、旧路径修正、同名冲突、禁止删除及回滚。cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 18 独立测试库 corpus/fault/cli-e2e/legacy 131/118/89/116 项及双库 session-expiry.py 通过。CLI 没有独立的分类维护命令，使用 HTTP 验证，未改 Compose。
 
 - [x] 在线预览单笔详情，2026-12-17 07:38 CST，HEAD 与基线 cc834e891。cash-page.py 从 501 到两库通过，客户端错分摊、错行与错文件反例通过。临时 ActualUploadTest 实连 SQLite 和 PostgreSQL 18，读取第二页单笔来源后取消。共享 Wasm 编译及相关 Android Host 测试，领域与契约及客户端操作 JVM 测试，契约和客户端操作 iOS 编译及模拟器测试通过。Rust cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 专用库 corpus、fault、cli-e2e、legacy（131、118、89、116 条）、双库过期与 CORS、三个生成器 --check 通过。无页面改动。
 
@@ -261,6 +267,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 父分类改名沿用收支分类管理主规格，用户明确保留全部分类 ID 和流水归属，无需新增通用规范。已同步功能地图和两个变更的对应记录。README、词表、CLI 无此限制或新概念。无 DDL、部署和页面改动，回退应用时须保留按 ID 维护路径的修复，避免旧版再次写入名称路径。
 - [x] 转账已同步收支地图、总览及 Compose README。沿用现有双端与操作重试规则。未部署，回退需同时还原两端合同与调用，保留账务与收据。
 - [x] 普通记账同步 Compose README、收支地图和总览。操作重试及精确金额沿用现有规则，不新增通用规则。无表结构变更，回退时一起恢复双端与合同，已提交的账务和收据需保留。未部署。
 - [x] 账单原文沿用主规格与已有保真规则，已更新 CLI 说明和功能地图。无表结构变更，回退二进制后已有原文保留，新写入将丢失原文。

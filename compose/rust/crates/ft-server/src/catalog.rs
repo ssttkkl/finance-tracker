@@ -127,8 +127,9 @@ pub async fn create_category(
     }
     let mut tx = access.begin_write(state).await?;
     let (parent_path, parent_scope, depth) = match parent_id {
-        None => (String::new(), String::new(), 1i64),
+        None => ("/".to_owned(), String::new(), 1i64),
         Some(parent) => {
+            ensure_category_paths(&mut tx, workspace).await?;
             let found = match &mut tx {
                 WorkspaceTx::Sqlite(pool) => {
                     let row = sqlx::query("SELECT category_path, depth FROM cash_categories WHERE workspace_id = ?1 AND id = ?2")
@@ -172,7 +173,7 @@ pub async fn create_category(
         }
     };
     let id = uuid::Uuid::new_v4().to_string();
-    let path = format!("{parent_path}/{}", normalized(name));
+    let path = format!("{parent_path}{id}/");
     let now = LedgerTime::now();
     let sqlite = "INSERT INTO cash_categories (id, workspace_id, parent_id, parent_scope_key, name, normalized_name, description, category_path, depth, sort_order, revision, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?11)";
     let postgres = "INSERT INTO cash_categories (id, workspace_id, parent_id, parent_scope_key, name, normalized_name, description, category_path, depth, sort_order, revision, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11::timestamptz, $11::timestamptz)";
@@ -192,7 +193,7 @@ pub async fn create_category(
                 .bind(now.sqlite_text())
                 .execute(&mut **pool)
                 .await
-                .map_err(storage)?;
+                .map_err(category_name_error)?;
         }
         WorkspaceTx::Postgres(pool) => {
             sqlx::query(postgres)
@@ -209,7 +210,7 @@ pub async fn create_category(
                 .bind(now.sqlite_text())
                 .execute(&mut **pool)
                 .await
-                .map_err(storage)?;
+                .map_err(category_name_error)?;
         }
     }
     publish_categories(tx, workspace).await?;
@@ -221,6 +222,34 @@ pub async fn create_category(
         "depth": depth,
         "sort_order": sort_order,
     }))
+}
+
+fn category_name_error(error: sqlx::Error) -> FtError {
+    if error.as_database_error().is_some_and(|db| db.is_unique_violation()) {
+        FtError::conflict("cash_category_duplicate")
+    } else {
+        storage(error)
+    }
+}
+
+// 旧目录可能按名称保存路径。只修正当前工作区内与父子 ID 链不一致的行。
+async fn ensure_category_paths(tx: &mut WorkspaceTx, workspace: &str) -> FtResult<()> {
+    tx.execute(
+        "WITH RECURSIVE tree(id, path, depth) AS (
+            SELECT id, '/' || id || '/', depth FROM cash_categories
+            WHERE workspace_id=$1 AND parent_id IS NULL
+            UNION ALL
+            SELECT c.id, t.path || c.id || '/', c.depth
+            FROM cash_categories c JOIN tree t ON c.parent_id=t.id
+            WHERE c.workspace_id=$1 AND c.depth=t.depth+1
+        )
+        UPDATE cash_categories SET category_path=tree.path,
+            revision=cash_categories.revision+1, updated_at=CURRENT_TIMESTAMP
+        FROM tree WHERE cash_categories.workspace_id=$1 AND cash_categories.id=tree.id
+            AND cash_categories.category_path<>tree.path",
+        &[workspace],
+    ).await?;
+    Ok(())
 }
 
 pub async fn update_category(
@@ -242,68 +271,20 @@ pub async fn update_category(
         if name.is_empty() || name.chars().count() > 40 {
             return Err(FtError::bad_request("category_name_invalid"));
         }
-        let children = match &mut tx {
-            WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM cash_categories WHERE workspace_id = ?1 AND parent_id = ?2",
-            )
-            .bind(workspace)
-            .bind(category_id)
-            .fetch_one(&mut **pool)
-            .await
-            .map_err(storage)?,
-            WorkspaceTx::Postgres(pool) => sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM cash_categories WHERE workspace_id = $1 AND parent_id = $2",
-            )
-            .bind(workspace)
-            .bind(category_id)
-            .fetch_one(&mut **pool)
-            .await
-            .map_err(storage)?,
-        };
-        if children > 0 {
-            return Err(FtError::conflict("category_has_children"));
-        }
     }
     let now = LedgerTime::now();
-    let new_path = match trimmed {
-        Some(name) => {
-            let parent_scope = match &mut tx {
-                WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, Option<String>>(
-                    "SELECT (SELECT parent.category_path FROM cash_categories parent WHERE parent.workspace_id = cash_categories.workspace_id AND parent.id = cash_categories.parent_id) FROM cash_categories WHERE workspace_id = ?1 AND id = ?2",
-                )
-                .bind(workspace)
-                .bind(category_id)
-                .fetch_optional(&mut **pool)
-                .await
-                .map_err(storage)?
-                .flatten(),
-                WorkspaceTx::Postgres(pool) => sqlx::query_scalar::<_, Option<String>>(
-                    "SELECT (SELECT parent.category_path FROM cash_categories parent WHERE parent.workspace_id = cash_categories.workspace_id AND parent.id = cash_categories.parent_id) FROM cash_categories WHERE workspace_id = $1 AND id = $2",
-                )
-                .bind(workspace)
-                .bind(category_id)
-                .fetch_optional(&mut **pool)
-                .await
-                .map_err(storage)?
-                .flatten(),
-            };
-            format!("{}/{}", parent_scope.unwrap_or_default(), normalized(name))
-        }
-        None => String::new(),
-    };
     match &mut tx {
         WorkspaceTx::Sqlite(pool) => {
             if let Some(name) = trimmed {
-                sqlx::query("UPDATE cash_categories SET name = ?1, normalized_name = ?2, category_path = ?3, updated_at = ?4, revision = revision + 1 WHERE workspace_id = ?5 AND id = ?6")
+                sqlx::query("UPDATE cash_categories SET name = ?1, normalized_name = ?2, updated_at = ?3, revision = revision + 1 WHERE workspace_id = ?4 AND id = ?5")
                     .bind(name)
                     .bind(normalized(name))
-                    .bind(&new_path)
                     .bind(now.sqlite_text())
                     .bind(workspace)
                     .bind(category_id)
                     .execute(&mut **pool)
                     .await
-                    .map_err(storage)?;
+                    .map_err(category_name_error)?;
             }
             if let Some(description) = description {
                 sqlx::query("UPDATE cash_categories SET description = ?1, updated_at = ?2, revision = revision + 1 WHERE workspace_id = ?3 AND id = ?4")
@@ -328,16 +309,15 @@ pub async fn update_category(
         }
         WorkspaceTx::Postgres(pool) => {
             if let Some(name) = trimmed {
-                sqlx::query("UPDATE cash_categories SET name = $1, normalized_name = $2, category_path = $3, updated_at = $4::timestamptz, revision = revision + 1 WHERE workspace_id = $5 AND id = $6")
+                sqlx::query("UPDATE cash_categories SET name = $1, normalized_name = $2, updated_at = $3::timestamptz, revision = revision + 1 WHERE workspace_id = $4 AND id = $5")
                     .bind(name)
                     .bind(normalized(name))
-                    .bind(&new_path)
                     .bind(now.sqlite_text())
                     .bind(workspace)
                     .bind(category_id)
                     .execute(&mut **pool)
                     .await
-                    .map_err(storage)?;
+                    .map_err(category_name_error)?;
             }
             if let Some(description) = description {
                 sqlx::query("UPDATE cash_categories SET description = $1, updated_at = $2::timestamptz, revision = revision + 1 WHERE workspace_id = $3 AND id = $4")
@@ -360,6 +340,9 @@ pub async fn update_category(
                     .map_err(storage)?;
             }
         }
+    }
+    if trimmed.is_some() {
+        ensure_category_paths(&mut tx, workspace).await?;
     }
     let view = match &mut tx {
         WorkspaceTx::Sqlite(pool) => {

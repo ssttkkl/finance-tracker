@@ -140,8 +140,9 @@ with tempfile.TemporaryDirectory() as temp:
     write("accounts/by-id/" + account, {"name": "零钱"}, "PATCH")
     write("accounts/99999", {"name": "不存在"}, "PATCH", 404)
     category = write("cash-categories", {"name": "餐饮"})["id"]
-    write("cash-categories/" + category, {"name": "吃饭", "sort_order": 2}, "PATCH")
     child = write("cash-categories", {"name":"早餐", "parent_id":category})["id"]
+    write("cash-categories/" + category, {"name": "吃饭", "sort_order": 2}, "PATCH")
+    assert sql("SELECT category_path FROM cash_categories WHERE name='早餐'") == f"/{category}/{child}/"
     other_category = write("cash-categories", {"name":"交通", "sort_order":1})["id"]
     directory = catalog()["categories"]
     assert directory["revision"] == 4 and all(c["revision"] == 4 for c in directory["items"])
@@ -159,7 +160,8 @@ with tempfile.TemporaryDirectory() as temp:
     try:
         write("accounts/" + account, {"name": "未提交", "active": False}, "PATCH", 503)
         assert sql("SELECT name FROM accounts") == "零钱"
-        write("cash-categories/" + category, {"sort_order": 6}, "PATCH", 503)
+        write("cash-categories/" + category, {"name":"未提交", "sort_order": 6}, "PATCH", 503)
+        assert sql("SELECT category_path FROM cash_categories WHERE name='早餐'") == f"/{category}/{child}/"
         assert catalog()["categories"] == directory
         assert sql("SELECT sort_order FROM cash_categories WHERE name='吃饭'") == "2"
     finally:
@@ -173,6 +175,42 @@ with tempfile.TemporaryDirectory() as temp:
         cli("cash", "record", "--account-id", account, "--currency", "CNY", "--amount=" + amount,
             "--occurred-at", day, "--type", "consumption" if i == 0 else "income",
             "--note", "门店" if i == 0 else "入账", "--idempotency-key", str(i))
+    grandchild = write("cash-categories", {"name":"面条","parent_id":child})["id"]
+    cousin = write("cash-categories", {"name":"早餐","parent_id":other_category})["id"]
+    sql(f"UPDATE cash_entries SET category_id='{grandchild}' WHERE note='门店'")
+    def by_parent():
+        return page(filters={"category_id":category})["items"]
+    original = by_parent()
+    assert len(original) == 1
+    def rename_parent(name,status=200):
+        return write("cash-categories/"+category,{"name":name},"PATCH",status)
+    assert sql(f"SELECT category_path FROM cash_categories WHERE id='{grandchild}'") == f"/{category}/{child}/{grandchild}/"
+    sql(f"UPDATE cash_categories SET category_path='/吃饭/早餐/面条' WHERE id='{grandchild}'")
+    rename_parent("餐")
+    assert by_parent()[0]["category"]["path"][0] == dict(id=category,name="餐")
+    leaf_revision = sql(f"SELECT revision FROM cash_categories WHERE id='{grandchild}'")
+    rename_parent(" 餐饮 ")
+    assert sql(f"SELECT revision FROM cash_categories WHERE id='{grandchild}'") == leaf_revision
+    expected_path = [dict(id=category,name="餐饮"),dict(id=child,name="早餐"),dict(id=grandchild,name="面条")]
+    changed_item = by_parent()[0]
+    assert changed_item["category"]["path"] == expected_path
+    assert changed_item["transaction_id"] == original[0]["transaction_id"]
+    assert record(changed_item["transaction_id"])["entry"]["fields"]["category_id"] == grandchild
+    assert sql(f"SELECT category_path FROM cash_categories WHERE id='{grandchild}'") == f"/{category}/{child}/{grandchild}/"
+    assert sql(f"SELECT category_path FROM cash_categories WHERE id='{cousin}'") == f"/{other_category}/{cousin}/"
+    assert next(c for c in page()["filter_options"]["categories"] if c["id"] == grandchild)["path"] == expected_path
+    one = write("cash-categories", {"name":"衣"})
+    assert one["category_path"] == "/"+one["id"]+"/"
+    write("cash-categories", {"name":" 衣 "}, status=409)
+    write("cash-categories/"+one["id"],{},"DELETE")
+    directory_before = catalog()["categories"]
+    assert rename_parent(" 交通 ",409)["error"]["code"] == "cash_category_duplicate"
+    assert write("cash-categories/"+category,{},"DELETE",409)["error"]["code"] == "category_has_children"
+    assert catalog()["categories"] == directory_before
+    sql("UPDATE cash_entries SET category_id=NULL WHERE note='门店'")
+    for unused in (grandchild,cousin):
+        write("cash-categories/"+unused,{},"DELETE")
+    directory = catalog()["categories"]
     seq = int(sql("SELECT ledger_seq FROM workspaces"))
     sql("UPDATE workspace_memberships SET role='viewer'")
     assert catalog()["categories"] == directory
@@ -437,7 +475,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert next(c for c in page()["filter_options"]["categories"] if c["id"] == category)["sort_order"] == 7
     write("cash-categories/" + child, {}, "DELETE")
     write("cash-categories/" + category, {}, "DELETE")
-    assert catalog()["categories"]["revision"] == 7
+    assert catalog()["categories"]["revision"] == directory["revision"] + 3
     write("cash-categories/" + category, {}, "DELETE", 404)
     write("investment-events", {"account_id": 99999, "record_type": "funding", "record_subtype": "external",
           "occurred_at": "2023-08-01T02:00:00Z", "currency": "CNY", "to_amount": "1000"}, status=404)
