@@ -8,7 +8,7 @@ mod auth;
 mod cash;
 mod cash_page;
 use import::{pages::{online_plan_detail,online_plan_summary,online_plan_items,online_plan_processing},online::create_online_plan,context::import_context,files::{cancel_import,remove_import_file,upload_import_file}};
-use cash_page::{cash_catalog, cash_members, cash_page, cash_record, cash_sources};
+use cash_page::{cash_catalog, cash_evidence, cash_members, cash_page, cash_record, cash_sources};
 mod catalog;
 mod config;
 mod import;
@@ -1285,6 +1285,7 @@ async fn legacy_investment_evidence(
 fn router(state: AppState) -> Router {
     ft_contracts::identity_routes!()
         .merge(ft_contracts::cash_ledger_routes!())
+        .route("/api/v1/cash-ledger/evidence", post(cash_evidence))
         .route("/healthz", get(healthz))
         // QA 与旧反代探测的是 `/health`，保留别名。
         .route("/health", get(healthz))

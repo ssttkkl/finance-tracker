@@ -48,6 +48,8 @@ ft cash summary --workspace "$WORKSPACE_ID" --timezone Asia/Shanghai \
 ft cash list --workspace "$WORKSPACE_ID" --limit 20 --json
 ```
 
+从 `page.items[]` 取 `projection_id`，用 `ft cash show "$PROJECTION_ID" --json` 查看组成流水、关联、退款时间线和资金调拨依据。
+
 续页使用原筛选条件和返回的 `page.next_cursor`，传 `--cursor "$CURSOR"`。按位置翻页时可用 `--start-index 20 --ledger-seq "$SEQ"` 读取同一版本。版本过期时重新读取第一页。列表和月度汇总都在线查询，按币种读取汇总。
 
 用户要求保存一笔收入时，用已选账户 ID、原币种、十进制金额文本和带时区的发生时间。例如收到一笔 35 元报销款：

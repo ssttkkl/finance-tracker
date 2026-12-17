@@ -379,6 +379,25 @@ with tempfile.TemporaryDirectory() as temp:
     assert catalog()["categories"] == directory
     first = page(start_index=0)
     entry = first["items"][0]
+    def show(item):
+        detail = cli("cash","show",item["projection_id"],"--workspace",workspace,"--json")
+        assert set(detail) == {"workspace_id","ledger_seq","evidence"}
+        assert detail["workspace_id"] == workspace and detail["ledger_seq"] == str(item["projection_version"])
+        evidence = detail["evidence"]
+        assert evidence["projection_version"] == detail["ledger_seq"]
+        assert evidence["projection"]["projection_id"] == item["projection_id"]
+        assert evidence["root_record"]["id"] == item["transaction_id"]
+        assert "source_payload" not in str(evidence) and "component_accounts" not in evidence["projection"]
+        return evidence
+    single = show(entry)
+    members(entry["projection_id"],403,False,"evidence")
+    members("cash-entry:unknown",404,True,"evidence")
+    member, = single["members"]
+    assert member == dict(single["root_record"],roles=["root"])
+    assert single["root_record"]["account_id"] == account and single["root_record"]["row_revision"] == "1"
+    assert single["root_record"]["account"] == dict(id=account,name="零钱",type="cash",active=True)
+    assert single["refund_timeline"] == single["accepted_relations"] == single["inactive_relation_hints"] == []
+    assert single["funding_relation"] is None and member["components"][0]["amount"] == "-28"
     members(entry["projection_id"], 403, False)
     members("cash-entry:unknown", 404)
     assert members(entry["projection_id"]) == {"projection_version": seq, "members": [
@@ -470,6 +489,21 @@ with tempfile.TemporaryDirectory() as temp:
         assert current["entry"]["original_note"] == current["fields"]["source_payload"]["商品"]
         assert members(item["projection_id"])["members"][0]["confirmation_status"] == "pending"
     assert pending["total_count"] == pending["pending_item_count"] == 2
+    for pending_item in pending["items"]:
+        hint, = show(pending_item)["inactive_relation_hints"]
+        assert hint["status"] == "pending_review" and hint["kind"] == "refund_offset"
+    # 只有关联另一端实际参与的组成项才能影响这笔收支的来源分类。
+    primary = sql("SELECT primary_transaction_id FROM transaction_relations")
+    component_id = sql("SELECT secondary_component_id FROM transaction_relations")
+    shown = next(item for item in pending["items"] if item["transaction_id"] == primary)
+    sql(f"""UPDATE cash_entries SET category_id='{child}' WHERE root_transaction_id={primary};
+        UPDATE cash_transactions SET category_id='{child}' WHERE id=(SELECT secondary_transaction_id FROM transaction_relations)""")
+    assert show(shown)["projection"]["category"]["id"] == child
+    sql("UPDATE transaction_relations SET secondary_component_id=NULL")
+    assert show(shown)["projection"]["category"] is None
+    sql(f"""UPDATE transaction_relations SET secondary_component_id={int(component_id)};
+        UPDATE cash_transactions SET category_id=NULL WHERE id=(SELECT secondary_transaction_id FROM transaction_relations);
+        UPDATE cash_entries SET category_id=NULL WHERE root_transaction_id={primary}""")
     assert all(row["attention_codes"] == ["relation_pending"] for row in pending["items"])
     assert pending["monthly_summaries"][0]["currencies"] == [{"currency": "CNY", "income": "28", "expense": "-28"}]
     if os.environ.get("FT_PAGE_FIXTURES"):
@@ -536,6 +570,16 @@ with tempfile.TemporaryDirectory() as temp:
     assert group["projection_version"] == merged["projection_version"]
     assert len(group["members"]) == 2
     root = refund["transaction_id"]
+    linked = show(refund)
+    assert [r["id"] for r in linked["members"]] == [r["transaction_id"] for r in group["members"]]
+    accepted, = linked["accepted_relations"]
+    assert accepted["kind"] == "refund_offset" and accepted["id"] == str(relation)
+    assert accepted["primary_record"]["id"] == root
+    assert accepted["primary_component_id"] == accepted["primary_record"]["component"]["id"]
+    assert accepted["secondary_record"]["amount"] == "28"
+    refund_row, = linked["refund_timeline"]
+    assert refund_row["amount"] == "28" and refund_row["record_id"] == sql("SELECT record_id FROM cash_transactions WHERE id="+accepted["secondary_record"]["id"])
+    assert linked["inactive_relation_hints"] == []
     assert [r["transaction_id"] for r in group["members"]] == [
         root, next(row["transaction_id"] for row in pending["items"] if row["transaction_id"] != root)]
     assert all(r["confirmation_status"] == "confirmed" for r in group["members"])
@@ -721,6 +765,9 @@ with tempfile.TemporaryDirectory() as temp:
     assert funding["total_count"] == 1
     assert funding["items"][0]["transfer"]["to_account"]["id"] == broker
     assert funding["items"][0]["transfer"]["to_amount"] == "1000"
+    sql("""UPDATE cash_investment_funding_relations SET evidence='{"secret":"private","candidate_count":2,"business_day_window":123}'""")
+    movement = show(funding["items"][0])["funding_relation"]
+    assert movement["investment_event_id"] == str(event) and movement["evidence"] == {"candidate_count":2}
     write("cash-categories/" + category + "/reorder", {"sort_order": 7})
     assert next(c for c in page()["filter_options"]["categories"] if c["id"] == category)["sort_order"] == 7
     write("cash-categories/" + child, {}, "DELETE")
@@ -827,6 +874,9 @@ with tempfile.TemporaryDirectory() as temp:
     sources("cash-entry:perf-3", 404)
     members("cash-entry:perf-2", 404)
     members("cash-entry:perf-3", 404)
+    hidden = cli("cash","show","cash-entry:perf-3","--json")["evidence"]["projection"]
+    assert not hidden["visible"] and hidden["hidden_reason"] == "balance_adjustment"
+    assert members("cash-entry:perf-2",404,True,"evidence")["error"]["code"] == "not_found"
     durations = []
     for _ in range(10):
         start = time.monotonic()
@@ -1309,6 +1359,7 @@ with tempfile.TemporaryDirectory() as temp:
     workspace = sql("SELECT id FROM workspaces WHERE name='independent'")
     members("cash-entry:perf-1", 404)
     sources("cash-entry:perf-1", 404)
+    members(entry["projection_id"],404,True,"evidence")
     record(transaction, 404)
 
     # 与 Compose 单笔记账保持相同的账户头、请求和永久收据。

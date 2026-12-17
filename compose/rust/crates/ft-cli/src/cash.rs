@@ -1,7 +1,9 @@
 mod add;
 mod record;
+mod show;
 pub use add::Add;
 pub use record::Record;
+pub use show::Show;
 
 use crate::{maintenance::Output, print_value};
 use clap::Args;

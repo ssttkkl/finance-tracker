@@ -3,6 +3,7 @@
 //! 字段统一 `snake_case`（D13 允许与旧 Kotlin 契约不同，偏离记录在 `design.md` §5.1）。
 
 pub mod auth;
+pub mod cash_evidence;
 pub mod cash_ledger {
     use crate::auth::Operation;
     include!(concat!(env!("OUT_DIR"), "/cash_ledger.rs"));

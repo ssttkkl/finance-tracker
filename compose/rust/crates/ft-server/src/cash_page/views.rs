@@ -72,6 +72,17 @@ impl Snapshot {
     }
 
     pub fn views(&self) -> FtResult<Vec<View<'_>>> {
+        self.collect_views(None)
+    }
+
+    // 已知 ID 的收支详情也可查看列表隐藏的余额调整。
+    pub(super) fn evidence_view(&self, id: &str) -> FtResult<View<'_>> {
+        self.collect_views(Some(id))?
+            .pop()
+            .ok_or_else(|| ft_core::FtError::not_found("not_found"))
+    }
+
+    fn collect_views(&self, requested: Option<&str>) -> FtResult<Vec<View<'_>>> {
         let projections = self.projections()?;
         let mut used = Set::new();
         let mut result = Vec::new();
@@ -86,7 +97,11 @@ impl Snapshot {
                 return Err(incomplete());
             }
             let entry = self.entries.get(id).ok_or_else(incomplete)?;
-            if projection.visible || projection.attention > 0 {
+            let selected = match requested {
+                None => projection.visible || projection.attention > 0,
+                Some(target) => target.strip_prefix("cash-entry:") == Some(id.as_str()),
+            };
+            if selected {
                 result.push(View {
                     id: format!("cash-entry:{id}"),
                     entry,

@@ -121,6 +121,8 @@ enum CashCommand {
     Add(cash::Add),
     /// 按流水 ID 读取当前流水
     Record(cash::Record),
+    /// 查看单笔收支、组成流水和关联依据
+    Show(cash::Show),
 }
 
 #[derive(Subcommand, Debug)]
@@ -442,6 +444,7 @@ async fn run() -> Result<(), String> {
             print_value(&value)?;
         }
         Command::Cash(CashCommand::Add(args)) => maintenance.add_cash(args).await?,
+        Command::Cash(CashCommand::Show(args)) => maintenance.show_cash(args).await?,
         Command::Cash(CashCommand::Record(args)) => maintenance.record(args).await?,
         Command::Account(AccountCommand::Create { name, account_type }) => {
             let token = require_token(&state)?;

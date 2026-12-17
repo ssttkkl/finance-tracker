@@ -207,6 +207,8 @@ ft-cli cash summary --timezone Asia/Shanghai --account "$ACCOUNT_ID" --json
 
 继续翻页时保留筛选条件和时区，传 `--cursor` 和上页的 `page.next_cursor`。也可用 `--start-index 20 --ledger-seq "$SEQ"` 从第 21 笔继续。版本发生变化时从头读取。用 `ft-cli cash list --help` 查看可用的筛选条件。
 
+用 `ft-cli cash show "$PROJECTION_ID" --json` 查看单笔收支。把列表中 `projection_id` 的完整值传给命令。结果中的 `evidence` 包含主流水、组成流水、已确认关联、其他关联提示、退款时间线和资金调拨依据。要看原始账单字段，请把对应的流水 ID 传给 `cash record`。
+
 ### 删除收支
 
 用 `ft-cli cash list --json` 取得收支 ID `page.items[].projection_id` 和账本版本 `ledger_seq`。先查看影响，确认所选收支、其中的流水和涉及的关联组数量后再删除。选择或版本过期时，重新查看账本。返回 `result_unknown` 时先查看最新列表，避免重复操作。

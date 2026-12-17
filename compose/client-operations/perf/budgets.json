@@ -1472,6 +1472,12 @@
   {
    "kind": "http",
    "method": "POST",
+   "path": "/api/v1/cash-ledger/evidence",
+   "handler": "cash_evidence"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
    "path": "/api/v1/cash-ledger/members",
    "handler": "cash_members"
   },
@@ -1874,6 +1880,10 @@
   {
    "kind": "cli",
    "command": "ft cash record"
+  },
+  {
+   "kind": "cli",
+   "command": "ft cash show"
   },
   {
    "kind": "cli",
@@ -4449,6 +4459,11 @@
    },
    {
     "method": "POST",
+    "path": "/api/v1/cash-ledger/evidence",
+    "handler": "cash_evidence"
+   },
+   {
+    "method": "POST",
     "path": "/api/v1/cash-ledger/members",
     "handler": "cash_members"
    },
@@ -4924,6 +4939,10 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-import/write-set"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-ledger/evidence"
    },
    {
     "method": "POST",
