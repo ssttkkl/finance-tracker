@@ -13,3 +13,4 @@ chrono.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tokio.workspace = true
+futures-util = { version = "0.3", default-features = false }

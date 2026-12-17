@@ -4,6 +4,7 @@
 //! 会被迫走字符串转换。两个具体池由一个枚举包住，差异集中在 `dialect` 模块。
 
 pub mod dialect;
+pub mod investment;
 pub mod migrate;
 pub mod rows;
 
