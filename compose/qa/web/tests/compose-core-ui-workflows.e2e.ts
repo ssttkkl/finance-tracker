@@ -122,22 +122,20 @@ test("首笔记账内创建账户后保留金额并选中新账户", async ({ pa
   await click(page, "cash.create.save");
   const saved = await write;
   expect(saved.ok(), await saved.text()).toBe(true);
-  await expect.poll(async () => {
-    const response = await page.request.get(`${baseURL}/api/v1/ledger/snapshot?workspace_id=${workspace}`, {
-      headers: { Authorization: `Bearer ${token}`, "X-FT-Workspace-ID": workspace },
-    });
-    return (await response.json()).facts.cash_transactions[0]?.amount;
-  }).toMatch(/^-15\.80*$/);
-
-  const snapshot = await page.request.get(`${baseURL}/api/v1/ledger/snapshot?workspace_id=${workspace}`, {
+  const ledger = await page.request.post(`${baseURL}/api/v1/cash-ledger/page`, {
     headers: { Authorization: `Bearer ${token}`, "X-FT-Workspace-ID": workspace },
+    data: { timezone: "Asia/Shanghai", filters: {}, start_index: 0, limit: 1 },
   });
-  const entryId = (await snapshot.json()).facts.cash_entries[0].id;
-  await click(page, `ledger.record-cash-entry:${entryId}`);
+  expect(ledger.ok()).toBe(true);
+  const { total_count, items } = await ledger.json();
+  expect(total_count).toBe(1);
+  expect(items[0].amount).toMatch(/^-15\.80*$/);
+  await click(page, `ledger.record-${items[0].projection_id}`);
   await click(page, "cash.current.edit");
+  await typeIntoComposeInput(page, '[id="cash.entry.amount"]', "-16.25", { replace: true });
   await page.mouse.move(190, 680);
   await page.mouse.wheel(0, 510);
-  await typeIntoComposeInput(page, '[id="cash.entry.note"]', "核实后的备注");
+  await typeIntoComposeInput(page, '[id="cash.entry.note"]', "交通费");
   const submitted: Array<{ key: string; plan: string; receiptId: string }> = [];
   await page.route(/\/api\/v1\/cash-mutations\/plans\/[^/]+\/commit$/, async route => {
     const response = await route.fetch();
@@ -155,7 +153,16 @@ test("首笔记账内创建账户后保留金额并选中新账户", async ({ pa
   expect(submitted).toHaveLength(1);
   expect(resolved.request().postDataJSON()).toEqual({ plan_id: submitted[0].plan, idempotency_key: submitted[0].key });
   expect((await resolved.json()).receipt.receipt_id).toBe(submitted[0].receiptId);
-  await expect(byId(page, "cash.current.detail")).toContainText("核实后的备注");
+  await expect(byId(page, "cash.current.detail")).toContainText("交通费");
+  const updated = await page.request.post(`${baseURL}/api/v1/cash-ledger/record`, {
+    headers: { Authorization: `Bearer ${token}`, "X-FT-Workspace-ID": workspace },
+    data: { transaction_id: items[0].transaction_id },
+  });
+  expect(await updated.json()).toMatchObject({
+    state: "posted", fields: { amount: "-16.25", components: [{ amount: "-16.25" }] },
+    entry: { fields: { note: "交通费" } },
+  });
+  await page.screenshot({ path: info.outputPath("updated-entry.png") });
 });
 
 test("移除成员在确认前不写入，邀请防重复且显示生成角色", async ({ page }, info) => {
