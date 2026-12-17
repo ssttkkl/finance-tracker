@@ -2897,6 +2897,8 @@ with tempfile.TemporaryDirectory() as temp:
                    "X-FT-Account-IDs": str(mobile_account if selected is None else selected)}
         conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
         if lookup:
+            headers.pop("Idempotency-Key")
+            headers.pop("X-FT-Account-IDs")
             conn.request("GET", "/api/v1/cash-mutations/receipts/by-key?key=" + key, headers=headers)
         else:
             path = "cashflow/transfer" if transfer else "cash-records"
@@ -3444,6 +3446,62 @@ COMMIT;
     assert write("investment-funding-relations", {"cash_transaction_component_id":removed_component,
                  "investment_event_id":event_id, "direction":"cash_to_investment"}, status=404)["error"]["code"] == "funding_component_not_found"
     print("批量删除、关联组、候选、逻辑删除和并发回滚通过")
+    def verify_compose_commands():
+        wallets = []
+        for index,kind in enumerate(["cash","loan","lend"]*2):
+            name = f"账户{index}"
+            wallet = account_call(dict(name=name,type=kind,currencies=["CNY","USD"]),key=f"wallet-{index}")
+            wallets.append((name,wallet["account_id"]))
+
+        def cases(transfer):
+            rows = []
+            def send(body,ids,status=200):
+                key = ("transfer-case-" if transfer else "ordinary-case-")+str(len(rows))
+                result = manual(body,key,status,",".join(ids),transfer=transfer)
+                if status==200:
+                    assert result["status"]==("failed" if "旧名" in body.values() else "success"),result
+                    assert result == manual(None,key,lookup=True)
+                else:
+                    assert result["commit_state"]=="not_committed"
+                rows.append(dict(request=body,account_ids=ids,key=key,status=status,body=result))
+            (first,a),(second,b) = wallets[:2]
+            if transfer:
+                move = dict(from_account=first,to_account=second,from_currency="CNY",to_currency="CNY",
+                            amount="1.230000000000000001",date="2026-02-28",time="23:59:59",note="转账")
+                for name,left in wallets:
+                    for dest,right in wallets:
+                        pair = dict(move,from_account=name,to_account=dest)
+                        if left!=right:
+                            send(pair,[left,right])
+                        send(dict(pair,to_currency="USD",to_amount="0.171234567890123456"),[left,right])
+                send(dict(move,from_account="旧名"),[a,b])
+                send(dict(move,to_account=first),[a,a],400)
+                for patch in (dict(amount="-1"),dict(amount="0"),dict(to_amount="2"),dict(to_currency="USD"),
+                              dict(to_currency="USD",to_amount="0"),dict(to_currency="USD",to_amount="-1"),
+                              dict(time="24:00:00"),dict(time="12:59:60"),dict(date="2026-02-29"),dict(date="2026-04-31")):
+                    send(dict(move,**patch),[a,b],400)
+            else:
+                item = dict(amount="12345678901234567890.123456789012345678",currency="CNY",
+                            occurred_at="2026-02-28T23:59:59Z",account_name=first,record_type="income")
+                for name,wallet in wallets:
+                    send(dict(item,account_name=name),[wallet])
+                    send(dict(item,account_name=name,amount="-4.02",record_type="consumption",note="咖啡",
+                              category_id=None,counterparty="咖啡店",counterparty_account="1234",counterparty_account_attrs=["tail"]),[wallet])
+                send(dict(item,account_name="旧名"),[a])
+                for patch in (dict(category_id="missing"),dict(record_subtype="currency_exchange"),dict(record_type="unknown"),
+                              dict(amount="-1"),dict(occurred_at="0000-01-01T00:00:00Z"),dict(occurred_at="2026-01-01T23:59:60Z"),
+                              dict(occurred_at="2026-01-01T23:59:59.1234567Z"),dict(counterparty_account="1234",counterparty_account_attrs=[]),
+                              dict(counterparty_account="1",counterparty_account_attrs=["full","tail"]),
+                              dict(counterparty_account="1",counterparty_account_attrs=["unknown"])):
+                    send(dict(item,**patch),[a],400)
+            capture_response("transfer-commands" if transfer else "ordinary-commands",responses=rows)
+
+        cases(False)
+        cases(True)
+
+    if os.environ.get("FT_PAGE_FIXTURES"):
+        verify_compose_commands()
+
     if os.environ.get("FT_CATEGORY_PERF_LOG"):
         insert_tree()
         sql(f"""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
