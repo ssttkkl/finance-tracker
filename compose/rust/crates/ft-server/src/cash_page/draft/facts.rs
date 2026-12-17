@@ -1,0 +1,234 @@
+use super::*;
+use serde_json::value::{to_raw_value, RawValue};
+use std::collections::{BTreeMap, BTreeSet};
+mod parts;
+pub(super) use parts::Part;
+
+type Text = Option<String>;
+type Object = BTreeMap<String, Box<RawValue>>;
+type Flags = BTreeSet<String>;
+fn decoded<T: serde::de::DeserializeOwned>(s: &str) -> FtResult<T> {
+    serde_json::from_str(s).map_err(|_| incomplete())
+}
+fn invalid_field() -> FtError {
+    FtError::new(422, "invalid_field")
+}
+
+pub(super) struct Common {
+    pub note: String,
+    pub party: String,
+    pub account: String,
+    pub attrs: String,
+    pub category: Text,
+}
+impl Common {
+    fn update(&mut self, patch: &Map<String, Value>) -> FtResult<()> {
+        for (field, value) in patch {
+            let text = |max| {
+                value
+                    .as_str()
+                    .filter(|s| !s.contains('\0') && s.chars().count() <= max)
+                    .map(String::from)
+                    .ok_or_else(invalid_field)
+            };
+            match field.as_str() {
+                "note" => self.note = text(4096)?,
+                "counterparty" => self.party = text(512)?,
+                "counterparty_account" => self.account = text(512)?,
+                "counterparty_account_attrs" => self.attrs = value.to_string(),
+                "category_id" => {
+                    self.category = if value.is_null() {
+                        None
+                    } else {
+                        Some(text(64)?)
+                    }
+                }
+                "components" => (),
+                _ => return Err(FtError::new(422, "field_not_editable")),
+            }
+        }
+        if patch.contains_key("counterparty_account")
+            || patch.contains_key("counterparty_account_attrs")
+        {
+            let attrs: Vec<String> =
+                serde_json::from_str(&self.attrs).map_err(|_| invalid_field())?;
+            match attrs.as_slice() {
+                [] if self.account.trim().is_empty() => (),
+                [kind]
+                    if !self.account.trim().is_empty()
+                        && matches!(kind.as_str(), "full" | "tail" | "masked") =>
+                {
+                    ()
+                }
+                _ => return Err(invalid_field()),
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Prepared {
+    pub signature: String,
+    pub transaction: Common,
+    pub entry: Common,
+    pub entry_id: String,
+    pub entry_rev: i64,
+    pub flags: String,
+    pub standalone: String,
+    pub standalone_flags: String,
+    pub overrides: String,
+    pub parts: Vec<Part>,
+    display: Value,
+    reasons: Vec<Value>,
+}
+impl Prepared {
+    pub fn item(&self, id: &str) -> Value {
+        json!({"preview_item_id":id,"confirmation_status":"pending","anticipated_state":"draft",
+            "display":self.display,"statistics_eligible":false,"member_refs":[{"transaction_id":id}],
+            "attention_reasons":self.reasons,"detail_available":false})
+    }
+}
+
+pub(super) async fn prepare(
+    tx: &mut WorkspaceTx,
+    access: &WorkspaceAccess,
+    change: &Change,
+) -> FtResult<Prepared> {
+    let w = &access.workspace;
+    let tid = id(&change.transaction_id)?;
+    let patch = &change.patch;
+    if patch.is_empty() {
+        return Err(invalid());
+    }
+    let row=rows!(tx,w,(String,i64,Text,Text,Text,Text,Text,Option<i64>,String,String,String,String,String,Text,Text),
+        "SELECT state,row_revision,CAST(occurred_at AS TEXT),amount,currency,record_type,record_subtype,CAST(account_id AS BIGINT),
+         cash_granularity,note,counterparty,counterparty_account,CAST(counterparty_account_attrs AS TEXT),category_id,CAST(manual_overrides AS TEXT)
+         FROM cash_transactions WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL",tid).pop().ok_or_else(||FtError::not_found("cash_record_not_found"))?;
+    let original = json!(row);
+    let (
+        state,
+        rev,
+        occurred,
+        amount,
+        currency,
+        kind,
+        subtype,
+        account_id,
+        granularity,
+        note,
+        party,
+        account,
+        attrs,
+        category,
+        manual,
+    ) = row;
+    if rev != change.expected_revision || state != "draft" {
+        return Err(changed());
+    }
+    let member=rows!(tx,w,(String,i64,String,String,String,String,Text,String,String,String),
+        "SELECT e.id,e.revision,e.note,e.counterparty,e.counterparty_account,CAST(e.counterparty_account_attrs AS TEXT),e.category_id,
+        CAST(e.manual_fields AS TEXT),CAST(m.standalone_values AS TEXT),CAST(m.standalone_manual_fields AS TEXT)
+        FROM cash_entry_members m JOIN cash_entries e ON e.workspace_id=m.workspace_id AND e.id=m.entry_id
+        WHERE m.workspace_id=$1 AND m.transaction_id=$2 AND e.root_transaction_id=m.transaction_id
+        AND NOT EXISTS(SELECT 1 FROM cash_entry_members o WHERE o.workspace_id=m.workspace_id AND o.entry_id=m.entry_id AND o.transaction_id<>m.transaction_id)",
+        tid).pop().ok_or_else(changed)?;
+    let before = json!(member);
+    let mut transaction = Common {
+        note,
+        party,
+        account,
+        attrs,
+        category,
+    };
+    let (
+        entry_id,
+        entry_rev,
+        note,
+        party,
+        account,
+        attrs,
+        category,
+        flags,
+        standalone,
+        standalone_flags,
+    ) = member;
+    let mut entry = Common {
+        note,
+        party,
+        account,
+        attrs,
+        category,
+    };
+    transaction.update(patch)?;
+    entry.update(patch)?;
+    let mut flags: Flags = decoded(&flags)?;
+    let mut standalone_flags: Flags = decoded(&standalone_flags)?;
+    let mut standalone: Object = decoded(&standalone)?;
+    let mut overrides =
+        decoded::<Option<Object>>(manual.as_deref().unwrap_or("null"))?.unwrap_or_default();
+    for (field, value) in patch {
+        let raw = || to_raw_value(value).map_err(|_| invalid());
+        overrides.insert(field.clone(), raw()?);
+        if field != "components" {
+            standalone.insert(field.clone(), raw()?);
+            flags.insert(field.clone());
+            standalone_flags.insert(field.clone());
+        }
+    }
+    if let Some(category) = &entry.category {
+        if rows!(
+            tx,
+            w,
+            (String,),
+            "SELECT id FROM cash_categories WHERE workspace_id=$1 AND id=$2",
+            category
+        )
+        .is_empty()
+        {
+            return Err(invalid_field());
+        }
+    }
+    let issues=rows!(tx,w,(i64,i64,String,Text),"SELECT CAST(id AS BIGINT),revision,code,field_path FROM cash_transaction_issues WHERE workspace_id=$1 AND transaction_id=$2 ORDER BY id",tid);
+    let relations=rows!(tx,w,(i64,i64),"SELECT CAST(id AS BIGINT),row_revision FROM transaction_relations WHERE workspace_id=$1 AND (primary_transaction_id=$2 OR secondary_transaction_id=$2 OR anchor_transaction_id=$2) ORDER BY id",tid);
+    if !relations.is_empty() && patch.contains_key("components") {
+        return Err(changed());
+    }
+    let (parts, names, source) = parts::prepare(
+        tx,
+        w,
+        tid,
+        account_id,
+        &granularity,
+        amount.as_deref(),
+        currency.as_deref(),
+        patch.get("components"),
+    )
+    .await?;
+    let occurred = occurred
+        .map(|s| LedgerTime::parse_stored_text(&s).map(|t| t.wire_text()))
+        .transpose()?;
+    let display = json!({"occurred_at":occurred,"amount":amount,"currency":currency,"record_type":kind,
+        "record_subtype":subtype,"note":entry.note,"counterparty":entry.party,"counterparty_account":entry.account,
+        "counterparty_account_attrs":decoded::<Vec<String>>(&entry.attrs)?,"category_id":entry.category,"accounts":names});
+    let signature = canonical_digest(&json!([
+        original, before, issues, relations, source, display, patch
+    ]));
+    let reasons=issues.iter().map(|(_,_,code,field)|{
+        let (message,next)=ft_contracts::cash_ledger::cash_issue_reason(code);
+        json!({"code":code,"message":message,"field_path":field,"blocking_scope":"row","next_action":next})
+    }).collect();
+    Ok(Prepared {
+        signature,
+        transaction,
+        entry,
+        entry_id,
+        entry_rev,
+        parts,
+        display,
+        reasons,
+        flags: json!(flags).to_string(),
+        standalone: serde_json::to_string(&standalone).map_err(|_| incomplete())?,
+        standalone_flags: json!(standalone_flags).to_string(),
+        overrides: serde_json::to_string(&overrides).map_err(|_| incomplete())?,
+    })
+}

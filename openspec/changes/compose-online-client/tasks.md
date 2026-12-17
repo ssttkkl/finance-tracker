@@ -13,6 +13,8 @@
 
 ## 3. 任务拆分
 
+- [x] 草稿保存。用真实组合支付草稿验证 Compose 的 save_draft 预览、重预览、提交、原键查询和结果不明恢复。检查两库实存的流水、分摊、事项、账本与收据。直接 PATCH 和转正式另验，不以计划状态作为保存证据。
+
 - [x] 导入目录覆盖首次加载、发送失败后重试、恢复未决账户操作、预览先于目录返回和切换工作区。
 
 - [x] 复现组合支付草稿账户列缺失，覆盖同一账户多次出现、部分账户缺失、转账方向、两库顺序和客户端拒绝缺字段。
@@ -112,6 +114,8 @@
 
 ## 5. 审查
 
+- [x] 独立草稿保存。5a 复核产品范围、写锁、权限、幂等、DX 和差异。5b 执行 codebase-degradation-review、contract-design-review，无 UI 改动。两者发现公开 ID 不符合恢复指针格式、三种修订可能溢出、预览失败和计划失效后预留未释放。已修复并独立复审，无剩余阻断。直接 PATCH、转正式及跨成员编辑另验。
+
 - [x] 导入目录独立复核。5a 处理会话隔离、目录重复读取和预览提前确认。5b 合同与组件复核处理账户列表残留、恢复时序及门禁，复审无阻断。沿用已有加载与重试控件，Hallmark 和设计复核范围为失败提示、重试与可用状态。
 
 - [x] 组合支付显示已完成独立 5a、5b。修复严格解码的两处旧样例，补漏字段拒绝及重复和部分缺失账户断言。复审无阻断。Web、Android、iOS 共享 DTO、映射和显示逻辑，无新控件、资源或布局。
@@ -162,6 +166,8 @@
 - [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
 
 ## 6. 测试与 QA
+
+- [x] 2026-12-17 15:06 CST，HEAD 与基线 b6e7fead9。隔离暂存区 cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专库 corpus 131、fault 118、cli-e2e 87、legacy 116、双库会话过期与 CORS、cash-page.py 通过。保存预览原返回 400，版本触顶原为 SQLite 200 和 PG 503，现三类版本均拒绝且无收据。验证并发原键、失效账户修订、回滚、角色、来源和实存分摊。工作树临时 ActualDraftTest 经 :shared:testAndroidHostTest --rerun 实连双库，ScopedCashMaintenanceRecoveryStore 原失败，现可重载指针、查询、提交并重读。两份变更 openspec validate --strict、git diff --check 通过。只改 Rust，三端共用同一请求，无客户端 UI 改动。
 
 - [x] 2026-12-17 13:53 CST，基线 e6ed8f0c5。隔离暂存区在 compose 执行 ./gradlew :shared:compileKotlinWasmJs :shared:testAndroidHostTest（CashImportBlockingFailureTest、ImportAccount*、ImportTask*），224 项通过。Chromium 1440×1050 在 http://127.0.0.1:29743 执行 compose-core-ui-workflows.e2e.ts 的「在线导入目录请求失败后可重试」，从空账本进入，拦截首次目录请求，显示网络异常，重试后可添加文件。截图 import-offline.png。共享 iOS 编译仍需 Xcode 提供 iOS 26.2 目标。
 
@@ -232,6 +238,8 @@
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] 功能地图标明独立草稿保存范围。保持既有 Compose 指针、接口、词表及原有分摊草稿规则，无新增通用规范。无 CLI 或部署配置改动。发布前关注暂存容量与过期，回退本步时保留已写入的流水及永久收据。
 
 - [x] 目录加载沿用已确认的网络错误文案，无需新增通用规则。功能地图已更新。可单独回退页面、账户恢复和对应测试，不涉及数据迁移。
 

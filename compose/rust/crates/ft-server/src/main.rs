@@ -407,12 +407,17 @@ async fn diagnostics_routes(State(state): State<AppState>, headers: HeaderMap) -
 }
 
 
+fn normalized_idempotency_key(value: &str) -> Option<&str> {
+    let key = value.trim();
+    (!key.is_empty() && key.len() <= 255 && !key.contains('\0')).then_some(key)
+}
+
 fn idempotency_key(headers: &HeaderMap) -> Result<String, ApiError> {
     headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty() && value.len() <= 255)
+        .and_then(normalized_idempotency_key)
+        .map(str::to_owned)
         .ok_or_else(|| ApiError(FtError::bad_request("mutation_idempotency_key_required")))
 }
 
@@ -836,9 +841,15 @@ async fn legacy_pending_funding(State(state): State<AppState>, WorkspaceAccess {
 
 async fn legacy_plan(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
+    headers: HeaderMap,
     Path(plan_id): Path<String>,
 ) -> ApiResult<Value> {
+    if cash_page::draft::ours(&plan_id) {
+        cash_page::draft::scope(&headers)?;
+        return Ok(Json(cash_page::draft::get(&state, &access, &plan_id, false).await?));
+    }
+    let WorkspaceAccess { workspace, user_id: actor, .. } = access;
     Ok(Json(legacy::get_plan(&state, &workspace, &actor, &plan_id).await?))
 }
 
@@ -860,9 +871,15 @@ async fn legacy_plan_item(
 
 async fn legacy_edit_context_plan(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
+    headers: HeaderMap,
     Path(edit_context_id): Path<String>,
 ) -> ApiResult<Value> {
+    if cash_page::draft::context_id(&edit_context_id) {
+        cash_page::draft::scope(&headers)?;
+        return Ok(Json(cash_page::draft::get(&state, &access, &edit_context_id, true).await?));
+    }
+    let WorkspaceAccess { workspace, .. } = access;
     let id = edit_context_id
         .parse()
         .map_err(|_| ApiError(FtError::not_found("cash_record_not_found")))?;
@@ -1062,30 +1079,46 @@ async fn legacy_transfer_commands(
 
 async fn legacy_create_plan(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
+    if body.get("intent").is_some() {
+        cash_page::draft::scope(&headers)?;
+        return Ok(Json(cash_page::draft::preview(&state, &access, body).await?));
+    }
+    let WorkspaceAccess { workspace, user_id: actor, .. } = access;
     let key = idempotency_key(&headers)?;
     Ok(Json(legacy_write::create_plan(&state, &workspace, &actor, &body, &key).await?))
 }
 
 async fn legacy_commit_plan(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     headers: HeaderMap,
     Path(plan_id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     let key = idempotency_key(&headers)?;
+    if cash_page::draft::ours(&plan_id) {
+        cash_page::draft::scope(&headers)?;
+        return Ok(Json(cash_page::draft::commit(&state, &access, &plan_id, &body, &key).await?));
+    }
+    let WorkspaceAccess { workspace, user_id: actor, .. } = access;
     Ok(Json(legacy_write::commit_plan(&state, &workspace, &actor, &plan_id, &body, &key).await?))
 }
 
 async fn legacy_resolve(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
+    if body["plan_id"].as_str().is_some_and(cash_page::draft::ours) {
+        cash_page::draft::scope(&headers)?;
+        return Ok(Json(cash_page::draft::resolve(&state, &access, &body).await?));
+    }
+    let WorkspaceAccess { workspace, user_id: actor, .. } = access;
     Ok(Json(legacy_write::resolve(&state, &workspace, &actor, &body).await?))
 }
 
@@ -1396,7 +1429,8 @@ async fn run() -> FtResult<()> {
     worker::probe().await?;
     let db = Db::connect(&config.database_url).await?;
     ft_store::migrate::migrate(&db).await?;
-    let state = AppState { db, config: Arc::new(config.clone()), staging: import::Staging::default() };
+    let state = AppState { db, config: Arc::new(config.clone()), staging: import::Staging::default(), drafts: Default::default() };
+    let _draft_cleanup = state.drafts.start_cleanup(config.sweep_interval);
     let _cleanup = state.staging.start_cleanup(config.sweep_interval, config.sweep_page_size);
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(config.bind)

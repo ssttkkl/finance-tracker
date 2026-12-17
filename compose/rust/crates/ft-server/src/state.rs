@@ -10,5 +10,6 @@ use crate::config::Config;
 pub struct AppState {
     pub db: Db,
     pub config: Arc<Config>,
+    pub drafts: crate::cash_page::draft::Store,
     pub staging: crate::import::Staging,
 }

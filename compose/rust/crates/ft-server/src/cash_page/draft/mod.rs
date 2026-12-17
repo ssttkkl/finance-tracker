@@ -1,0 +1,264 @@
+//! 不依赖原文件的草稿保存。预览正文仅在有界暂存中，数据库只保存可消费的计划标记。
+mod facts;
+mod store;
+mod write;
+
+use super::snapshot::{incomplete, rows};
+use crate::{
+    state::AppState,
+    workspace_access::{WorkspaceAccess, WorkspaceTx},
+};
+use ft_core::{
+    json::{canonical_digest, sha256_hex},
+    FtError, FtResult, LedgerTime,
+};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+pub(crate) use store::Store;
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    intent: String,
+    transaction_id: String,
+    expected_revision: i64,
+    patch: Map<String, Value>,
+    edit_context_id: Option<String>,
+    previous_plan_id: Option<String>,
+    expected_plan_revision: Option<i64>,
+    #[serde(default, rename = "member_patches")]
+    _members: [(); 0],
+    #[serde(default, rename = "relation_choices")]
+    _relations: [(); 0],
+    #[serde(default, rename = "relation_additions")]
+    _additions: [(); 0],
+}
+struct Plan {
+    id: String,
+    context: String,
+    revision: i64,
+    expires: LedgerTime,
+    command: Change,
+    signature: String,
+    view: Value,
+}
+fn invalid() -> FtError {
+    FtError::bad_request("plan_input_invalid")
+}
+fn changed() -> FtError {
+    FtError::conflict("plan_changed")
+}
+fn expired() -> FtError {
+    FtError::new(410, "plan_expired")
+}
+fn id(s: &str) -> FtResult<i64> {
+    s.parse::<i64>()
+        .ok()
+        .filter(|i| *i > 0 && i.to_string() == s)
+        .ok_or_else(invalid)
+}
+fn opaque(length: usize) -> String {
+    sha256_hex(&Uuid::new_v4().to_string())[..length].to_owned()
+}
+pub fn ours(s: &str) -> bool {
+    // 内部标记也不能交给通用计划接口处理。
+    s.starts_with("mp_") || s.starts_with("ed-")
+}
+pub fn context_id(s: &str) -> bool {
+    s.len() == 43 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+pub fn scope(headers: &axum::http::HeaderMap) -> FtResult<()> {
+    if !headers.contains_key(ft_contracts::workspace::WORKSPACE_HEADER) {
+        return Err(FtError::forbidden("workspace_access_denied"));
+    }
+    Ok(())
+}
+
+pub async fn preview(state: &AppState, access: &WorkspaceAccess, body: Value) -> FtResult<Value> {
+    let size = serde_json::to_vec(&body).map_err(|_| invalid())?.len();
+    if size > 1024 * 1024 {
+        return Err(invalid());
+    }
+    let command: Change = serde_json::from_value(body).map_err(|_| invalid())?;
+    if command.intent != "save_draft" || command.expected_revision < 1 {
+        return Err(invalid());
+    }
+    let mut tx = access.begin_write(state).await?;
+    let now = LedgerTime::now();
+    let (context, revision, expires) = match (
+        &command.edit_context_id,
+        &command.previous_plan_id,
+        command.expected_plan_revision,
+    ) {
+        (None, None, None) => (
+            opaque(43),
+            1,
+            LedgerTime::from_micros(now.micros() + state.config.staging_ttl_seconds * 1_000_000)?,
+        ),
+        (Some(ctx), Some(prev), Some(rev)) if ours(prev) => {
+            let old = store::current(&mut tx, state, access, prev).await?;
+            if &old.context != ctx
+                || old.revision != rev
+                || old.command.transaction_id != command.transaction_id
+            {
+                return Err(changed());
+            }
+            (
+                ctx.clone(),
+                rev.checked_add(1).ok_or_else(invalid)?,
+                old.expires,
+            )
+        }
+        _ => return Err(invalid()),
+    };
+    let updated = facts::prepare(&mut tx, access, &command).await?;
+    let id = format!("mp_{context}.{}", opaque(16));
+    let item = updated.item(&command.transaction_id);
+    let view = json!({"plan_id":id,"edit_context_id":context,"plan_revision":revision,"expires_at":expires.wire_text(),
+        "summary":{"save_draft":1},"item_counts":{"confirmed":0,"pending":1},"can_commit":true,
+        "items":[item],"pages":{"items":null},"invalidated_choices":[],"additional_effects":[]});
+    let plan = Arc::new(Plan {
+        id,
+        context,
+        revision,
+        expires,
+        command,
+        signature: updated.signature,
+        view: view.clone(),
+    });
+    store::publish(tx, state, access, plan, size).await?;
+    Ok(view)
+}
+
+pub async fn get(
+    state: &AppState,
+    access: &WorkspaceAccess,
+    key: &str,
+    context: bool,
+) -> FtResult<Value> {
+    let (mut tx, _) = access.begin_read(state).await?;
+    let plan = if context {
+        store::by_context(&mut tx, state, access, key).await?
+    } else {
+        store::current(&mut tx, state, access, key).await?
+    };
+    tx.commit().await?;
+    Ok(plan.view.clone())
+}
+
+fn digest(plan: &str, revision: i64) -> String {
+    canonical_digest(&json!(["save_draft", plan, revision]))
+}
+
+async fn receipt(
+    tx: &mut WorkspaceTx,
+    access: &WorkspaceAccess,
+    key: &str,
+    id: &str,
+    revision: Option<i64>,
+) -> FtResult<Option<Value>> {
+    let Some((kind,plan,hash,raw))=rows!(tx,&access.workspace,(String,Option<String>,String,String),
+        "SELECT operation_kind,plan_id,request_digest,CAST(result_summary AS TEXT) FROM cash_mutation_receipts
+         WHERE workspace_id=$1 AND user_id=$2 AND idempotency_key=$3",&access.user_id,key).pop() else{return Ok(None)};
+    if kind != "mutation"
+        || plan.as_deref() != Some(id)
+        || revision.is_some_and(|rev| hash != digest(id, rev))
+    {
+        return Err(FtError::conflict("mutation_idempotency_conflict"));
+    }
+    let saved: Value = serde_json::from_str(&raw).map_err(|_| incomplete())?;
+    if saved["plan_id"] != id || saved["committed"] != true || saved["operation_kind"] != "mutation"
+    {
+        return Err(incomplete());
+    }
+    Ok(Some(saved))
+}
+
+async fn verify(
+    tx: &mut WorkspaceTx,
+    access: &WorkspaceAccess,
+    plan: &Plan,
+) -> FtResult<facts::Prepared> {
+    let prepared = facts::prepare(tx, access, &plan.command).await?;
+    if prepared.signature != plan.signature
+        || prepared.entry_rev == i64::MAX
+        || plan.command.expected_revision == i64::MAX
+        || rows!(
+            tx,
+            &access.workspace,
+            (i64,),
+            "SELECT ledger_seq FROM workspaces WHERE id=$1"
+        )
+        .pop()
+        .ok_or_else(incomplete)?
+        .0 == i64::MAX
+    {
+        return Err(changed());
+    }
+    if LedgerTime::now().micros() >= plan.expires.micros() {
+        return Err(expired());
+    }
+    Ok(prepared)
+}
+
+pub async fn commit(
+    state: &AppState,
+    access: &WorkspaceAccess,
+    id: &str,
+    body: &Value,
+    key: &str,
+) -> FtResult<Value> {
+    let revision = body["expected_plan_revision"]
+        .as_i64()
+        .filter(|n| *n > 0)
+        .ok_or_else(invalid)?;
+    if body.as_object().is_none_or(|o| o.len() != 1) {
+        return Err(invalid());
+    }
+    let mut tx = access.begin_write(state).await?;
+    if let Some(saved) = receipt(&mut tx, access, key, id, Some(revision)).await? {
+        return Ok(saved);
+    }
+    let plan = store::current(&mut tx, state, access, id).await?;
+    if plan.revision != revision {
+        return Err(changed());
+    }
+    let prepared = verify(&mut tx, access, &plan).await?;
+    store::consume(&mut tx, access, id).await?;
+    let result = write::apply(&mut tx, access, &plan, prepared, key).await?;
+    tx.commit().await?;
+    state.drafts.remove(id);
+    Ok(result)
+}
+
+pub async fn resolve(state: &AppState, access: &WorkspaceAccess, body: &Value) -> FtResult<Value> {
+    let id = body["plan_id"].as_str().ok_or_else(invalid)?;
+    let key = body["idempotency_key"]
+        .as_str()
+        .filter(|v| crate::normalized_idempotency_key(v) == Some(*v))
+        .ok_or_else(invalid)?;
+    if body.as_object().is_none_or(|o| o.len() != 2) {
+        return Err(invalid());
+    }
+    let mut tx = access.begin_write(state).await?;
+    if let Some(saved) = receipt(&mut tx, access, key, id, None).await? {
+        return Ok(json!({"status":"committed","receipt":saved}));
+    }
+    let retry = match store::current(&mut tx, state, access, id).await {
+        Ok(plan) => match verify(&mut tx, access, &plan).await {
+            Ok(_) => true,
+            Err(e) if matches!(e.status, 400 | 404 | 409 | 410 | 422) => false,
+            Err(e) => return Err(e),
+        },
+        Err(e) if matches!(e.status, 409 | 410) => false,
+        Err(e) => return Err(e),
+    };
+    let cancelled = !retry && store::cancel(&mut tx, access, id).await? == 1;
+    tx.commit().await?;
+    if cancelled {
+        state.drafts.remove(id);
+    }
+    Ok(json!({"status":if retry{"retry_original"}else{"not_committed"}}))
+}

@@ -1353,6 +1353,116 @@ with tempfile.TemporaryDirectory() as temp:
     readonly = record(draft_id)
     assert not readonly["entry"]["editable_fields"] and not readonly["editable_fields"]
     sql("UPDATE workspace_memberships SET role='admin'")
+    # 按 Compose 请求保存组合支付草稿。回执不能代替读取实际流水。
+    def mutation(path, data=None, key=None, status=200):
+        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+        headers = {"Authorization": "Bearer "+token, "Content-Type":"application/json","x-ft-workspace-id":workspace}
+        if key:
+            headers["Idempotency-Key"] = key
+        conn.request("GET" if data is None else "POST", "/api/v1/cash-mutations/"+path,
+                     None if data is None else json.dumps(data), headers)
+        response = conn.getresponse()
+        body = response.read()
+        conn.close()
+        assert response.status == status, (path, response.status, body[:190])
+        return json.loads(body)
+    current = record(draft["transaction_id"])
+    assert current["fields"]["amount"] == "-100"
+    parts = [dict(part,amount=amount) for part,amount in zip(current["fields"]["components"],("-40","-60"))]
+    change = dict(intent="save_draft",transaction_id=current["transaction_id"],expected_revision=current["row_revision"],
+                  patch=dict(components=parts,note="两种支付方式"),member_patches=[],relation_choices=[])
+    seq = int(sql("SELECT ledger_seq FROM workspaces"))
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    mutation("plans",change,status=403)
+    sql("UPDATE workspace_memberships SET role='admin'")
+    mutation("plans",dict(change,patch={"amount":"-101"}),status=422)
+    mutation("plans",dict(change,patch={"category_id":"missing-category"}),status=422)
+    mutation("plans",dict(change,patch={"counterparty_account":"123"}),status=422)
+    initial = mutation("plans",change)
+    assert initial["can_commit"] and initial["additional_effects"] == []
+    assert initial["item_counts"] == {"confirmed":0,"pending":1}
+    item, = initial["items"]
+    assert item["anticipated_state"] == "draft" and item["display"]["note"] == "两种支付方式"
+    assert item["display"]["accounts"] == ["零钱","花呗"] and not item["statistics_eligible"]
+    def path_of(plan):
+        return "plans/"+plan["plan_id"]
+    assert mutation(path_of(initial)) == initial
+    update = dict(change,edit_context_id=initial["edit_context_id"],previous_plan_id=initial["plan_id"],
+                  expected_plan_revision=initial["plan_revision"])
+    for bad in (dict(amount="-60.00000000000001"),dict(account_id="9999999"),dict(currency="USD"),
+                dict(amount="60"),dict(ordinal=parts[0]["ordinal"]),dict(component_id=parts[0]["component_id"])):
+        mutation("plans",dict(update,patch=dict(components=[parts[0],dict(parts[1],**bad)])),status=422)
+    assert mutation(path_of(initial)) == initial
+    plan = mutation("plans",update)
+    assert plan["expires_at"] == initial["expires_at"] and plan["plan_revision"] == 2
+    assert mutation("edit-contexts/"+plan["edit_context_id"]+"/plan") == plan
+    assert record(current["transaction_id"]) == current and int(sql("SELECT ledger_seq FROM workspaces")) == seq
+    mutation("plans",update,status=409)
+    def save(which, key="maintain-draft", status=200):
+        return mutation(path_of(which)+"/commit",dict(expected_plan_revision=which["plan_revision"]),key,status)
+    def check_save(which):
+        return mutation("resolve",dict(plan_id=which["plan_id"],idempotency_key="maintain-draft"))
+    save(initial,status=409)
+    assert check_save(initial)["status"] == "not_committed"
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    save(plan,status=403)
+    sql("UPDATE workspace_memberships SET role='admin'")
+    sql("""CREATE FUNCTION abort_save() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'save failed'; END; $$;
+           CREATE TRIGGER abort_save BEFORE INSERT ON cash_mutation_receipts
+           FOR EACH ROW EXECUTE FUNCTION abort_save();""" if pg else
+        """CREATE TRIGGER abort_save BEFORE INSERT ON cash_mutation_receipts
+           BEGIN SELECT RAISE(ABORT,'save failed'); END;""")
+    try:
+        save(plan,status=503)
+    finally:
+        sql("DROP TRIGGER abort_save ON cash_mutation_receipts; DROP FUNCTION abort_save();" if pg
+            else "DROP TRIGGER abort_save;")
+    assert record(current["transaction_id"]) == current and int(sql("SELECT ledger_seq FROM workspaces")) == seq
+    for table,column,where in [
+        ("workspaces","ledger_seq","1=1"),
+        ("cash_transactions","row_revision","id="+current["transaction_id"]),
+        ("cash_entries","revision","root_transaction_id="+current["transaction_id"])]:
+        old_version = sql(f"SELECT {column} FROM {table} WHERE {where}")
+        limit = 9223372036854775807
+        sql(f"UPDATE {table} SET {column}={limit} WHERE {where}")
+        try:
+            blocked = mutation("plans",dict(change,expected_revision=limit if column=="row_revision" else current["row_revision"]))
+            save(blocked,"max-"+column,409)
+            assert sql(f"SELECT {column} FROM {table} WHERE {where}") == str(limit)
+            assert sql(f"SELECT count(*) FROM cash_mutation_receipts WHERE idempotency_key='max-{column}'") == "0"
+            assert mutation("resolve",dict(plan_id=blocked["plan_id"],idempotency_key="max-"+column))["status"] == "not_committed"
+        finally:
+            sql(f"UPDATE {table} SET {column}={old_version} WHERE {where}")
+        assert record(current["transaction_id"]) == current and int(sql("SELECT ledger_seq FROM workspaces")) == seq
+    import re
+    assert re.fullmatch(r"mp_[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{16}",plan["plan_id"])
+    assert plan["plan_id"].split(".")[0][3:] == plan["edit_context_id"]
+    assert check_save(plan)["status"] == "retry_original"
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        saved, replayed = executor.map(save,[plan,plan])
+    assert saved == replayed == mutation("receipts/by-key/maintain-draft")
+    assert saved["plan_id"] == plan["plan_id"] and saved["operation_kind"] == "mutation" and saved["committed"]
+    assert check_save(plan) == dict(status="committed",receipt=saved)
+    save(plan,"other-save",409)
+    save(dict(plan,plan_revision=3),status=409)
+    mutation("resolve",dict(plan_id=initial["plan_id"],idempotency_key="maintain-draft"),status=409)
+    save(initial,status=409)
+    assert int(saved["ledger_seq"]) == seq+1 == int(sql("SELECT ledger_seq FROM workspaces"))
+    after = record(current["transaction_id"])
+    assert after["state"] == "draft" and after["row_revision"] == current["row_revision"]+1
+    assert after["fields"]["components"] == parts and after["fields"]["note"] == "两种支付方式"
+    assert after["entry"]["fields"]["note"] == after["fields"]["note"]
+    assert after["fields"]["source_payload"] == current["fields"]["source_payload"]
+    assert after["issues"] == current["issues"] and after["relations"] == current["relations"]
+    mutation("plans",change,status=409)
+    stale = mutation("plans",dict(change,expected_revision=after["row_revision"]))
+    sql(f"UPDATE accounts SET revision=revision+1 WHERE id={parts[0]['account_id']}")
+    save(stale,"stale-save",409)
+    assert mutation("resolve",dict(plan_id=stale["plan_id"],idempotency_key="stale-save"))["status"] == "not_committed"
+    save(stale,"stale-save",409)
+    assert record(current["transaction_id"]) == after
+    print("草稿预览、保存、回滚与收据恢复通过")
     sql(f"""UPDATE accounts SET active=true, currencies='["CNY"]' WHERE id={account}""")
     assert len({lost_add_response(account,False),lost_add_response(account,True),lost_add_response(account,False,blank=True)}) == 3
     cli("workspace", "create", "--name", "independent")
