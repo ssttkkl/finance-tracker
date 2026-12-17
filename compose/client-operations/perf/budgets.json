@@ -1845,7 +1845,35 @@
   },
   {
    "kind": "cli",
+   "command": "ft cash categorize"
+  },
+  {
+   "kind": "cli",
    "command": "ft cash record"
+  },
+  {
+   "kind": "cli",
+   "command": "ft category create"
+  },
+  {
+   "kind": "cli",
+   "command": "ft category delete"
+  },
+  {
+   "kind": "cli",
+   "command": "ft category edit"
+  },
+  {
+   "kind": "cli",
+   "command": "ft category impact"
+  },
+  {
+   "kind": "cli",
+   "command": "ft category list"
+  },
+  {
+   "kind": "cli",
+   "command": "ft category reorder"
   },
   {
    "kind": "cli",

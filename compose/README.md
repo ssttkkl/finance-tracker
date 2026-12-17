@@ -186,6 +186,27 @@ ft-cli cash record --account-id 1 --amount -12.30 --currency CNY \
 ft-cli import preview ~/账单/微信.xlsx --account-id 1
 ```
 
+### 管理收支分类
+
+用 `ft-cli category list --json` 获取目录和版本。创建、编辑和排序后使用返回的新 `revision`。编辑时可传 `--parent ID` 或 `--root`，清空说明用 `--clear-description`。同级排序支持 `before`、`after`、`last` 和 `before_target --target ID`。
+
+```bash
+ft-cli category create --name 餐饮 --revision "$REVISION" --json
+ft-cli category edit "$ID" --name 吃饭 --revision "$REVISION" --json
+ft-cli category reorder "$ID" --direction last --revision "$REVISION" --json
+ft-cli category impact "$ID" --json
+```
+
+删除前查看子分类数和受影响的流水笔数。先处理子分类。确认删除时，将上一步的 `revision`、`category_revision`、`direct_usage_count` 依次传给下面三个参数。若版本或笔数变化，重新查看影响。
+
+```bash
+ft-cli category delete "$ID" --revision "$REVISION" --category-revision "$CATEGORY_REVISION" --usage "$COUNT" --confirm --json
+```
+
+给已有收支设置分类时，用 `ft-cli ledger pages --section cash_entries` 查看收支 ID 和账本版本 `ledger_seq`。每个 ID 前加 `cash-entry:`，例如 `ft-cli cash categorize "cash-entry:$ENTRY_ID" --ledger-seq "$SEQ" --category "$ID" --json`。可连续传入多个收支 ID。要清除分类，将 `--category "$ID"` 换成 `--clear`。任一选择过期时整批停止。分类命令可指定 `--workspace ID` 校验当前工作区。JSON 结果中的版本号是十进制字符串，笔数是数字。
+
+### 导入账单
+
 单来源可直接指定账户。多文件或多来源导入与 Compose 的三个步骤对应。CLI 要求全部来源都已选择账户。面向 Compose 的在线预览可保留缺少账户的草稿，不能用 CLI 确认。在线预览只列预计保存项，重复和跳过项单独分页。服务端按显示时区汇总整批预览的逐月收支。单笔详情按需返回原始行和资金分摊。正式页面仍使用原导入流程。
 
 | 页面动作 | 命令 | 结果 |

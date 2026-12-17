@@ -140,7 +140,8 @@ pub(crate) async fn save(
         .description
         .as_deref()
         .map(str::trim)
-        .or_else(|| old.and_then(|c| c.description.as_deref()));
+        .or_else(|| old.and_then(|c| c.description.as_deref()))
+        .filter(|value| !value.is_empty());
     if description.is_some_and(|s| s.chars().count() > 500 || s.contains('\0')) {
         return Err(FtError::bad_request("category.invalid_description"));
     }

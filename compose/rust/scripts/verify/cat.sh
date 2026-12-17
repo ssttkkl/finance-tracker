@@ -52,6 +52,8 @@ else
   echo "categories: $(sqlite3 $D/l.db "select name||'|'||category_path||'|'||depth from cash_categories order by depth, name" | tr '\n' ' ')"
 fi
 echo "storage errors: $(grep -c 'storage error' $D/s.log)"
+python3 scripts/verify/category-cli.py "$FT_SERVER_URL"
+category_result=$?
 kill $SRV 2>/dev/null
 wait $SRV 2>/dev/null
-exit 0
+exit "$category_result"

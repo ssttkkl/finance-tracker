@@ -2,6 +2,10 @@
 
 原变更 D1 将 Compose 单独迁移，D4 确定在线目标。当前 FinanceTrackerGraph 注入 LocalCashImportLifecycleRepository，LocalFirstFinanceRepository 依赖本地快照。已有路由不足以证明行为一致。
 
+## 恢复分类 CLI
+
+用户确认沿用 Kotlin CLI 的命令和 JSON 输出。ft category 支持 list、create、edit、reorder、impact、delete，版本从目录或删除影响读取。删除要求 --revision、--category-revision、--usage 和 --confirm。ft cash categorize ID... --ledger-seq N 与 --category ID 或 --clear 一起使用。保留 --workspace 范围检查与 --json，JSON 中 revision、category_revision、projection_version 使用十进制字符串，数量保持数字。命令只负责参数、传输与呈现，复用三端的服务端校验和事务。其他命令沿用 Rust 当前输出。CLI 仅向登录时的服务地址发送会话和工作区，不跟随重定向。更换服务需重新登录。分类命令沿用原参数和工作区错误码，拒绝空白和重复选择。写请求断连、重定向、服务端 5xx 或成功响应无法解析时返回 result_unknown 和 commit_state=unknown，禁止自动重试。
+
 ## 给选中的收支设置分类
 
 沿用收支分类管理和账本浏览主规格。单笔和批量 PUT 共用同一事务，接收 cash-entry: 开头的稳定收支标识、当前账本版本 projection_version，以及分类 ID 或明确的 null。批量传 projection_ids。页面继续使用原选择框、取消和应用操作，成功后读取当前列表。服务端的收支分类路径包含当前项。共享层按 ID 识别末项，将祖先交给原展示组件，分类名称只显示一次，保留同名上级。分类不需要客户端计算或下载账本。

@@ -41,7 +41,12 @@ def http_entries():
 def cli_entries():
     text = open(CLI, encoding="utf-8").read()
     groups = {}
-    for name, body in ENUM.findall(text):
+    modules = re.findall(r"^mod (\w+);", text, re.M)
+    sources = [text]
+    for module in modules:
+        with open(os.path.join(os.path.dirname(CLI), module + ".rs"), encoding="utf-8") as source:
+            sources.append(source.read())
+    for name, body in ENUM.findall("\n".join(sources)):
         groups[name] = [variant.lower() for variant in VARIANT.findall(body)]
     root = groups.get("Command", [])
     # 一级命令名到子命令 enum 的映射：Cli 里是 `Auth(AuthCommand)` 这种
@@ -49,8 +54,9 @@ def cli_entries():
     mapping = {variant.lower(): enum for variant, enum in pairs}
     entries = []
     for name in root:
-        enum = mapping.get(name)
-        if not enum:
+        # 带工作区选项的命令组可把子命令放在同名模块的 XxxCommand 中。
+        enum = mapping.get(name, name.capitalize() + "Command")
+        if enum not in groups:
             entries.append({"kind": "cli", "command": "ft " + name})
             continue
         for sub in groups.get(enum, []):

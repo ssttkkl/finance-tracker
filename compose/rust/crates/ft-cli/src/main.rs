@@ -1,5 +1,7 @@
 //! ft-cli：在线优先客户端。只做传输与呈现——不解析账单、不计算计划或写集。
 
+mod category;
+
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
@@ -10,9 +12,12 @@ use serde_json::Value;
 #[derive(Parser, Debug)]
 #[command(name = "ft", about = "财务账本客户端（在线优先）")]
 struct Cli {
-    /// 服务端地址（默认取状态文件，其次 FT_SERVER_URL，最后 http://127.0.0.1:8080）
+    /// 服务端地址（默认取 FT_SERVER_URL，其次状态文件，最后 http://127.0.0.1:8080）
     #[arg(long, global = true, env = "FT_SERVER_URL")]
     server: Option<String>,
+    /// 分类命令以 JSON 输出，其他命令默认输出 JSON
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -27,6 +32,8 @@ enum Command {
     Ledger(LedgerCommand),
     #[command(subcommand)]
     Cash(CashCommand),
+    /// 管理收支分类
+    Category(category::Category),
     #[command(subcommand)]
     Import(ImportCommand),
     #[command(subcommand)]
@@ -101,6 +108,8 @@ enum LedgerCommand {
 
 #[derive(Subcommand, Debug)]
 enum CashCommand {
+    /// 给选中的收支设置或清除分类
+    Categorize(category::Categorize),
     Record {
         #[arg(long)] account_id: i64,
         #[arg(long, allow_hyphen_values = true)] amount: String,
@@ -267,7 +276,44 @@ async fn main() {
 }
 
 async fn run() -> Result<(), String> {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        if std::env::args_os().any(|arg| arg == "--json") {
+            use clap::error::{ContextKind, ErrorKind};
+            let error = if error.kind() == ErrorKind::MissingSubcommand {
+                // 全局选项或环境变量可能让 Clap 省略命令组帮助。
+                Cli::try_parse_from(std::env::args_os().chain(["--help".into()])).unwrap_err()
+            } else {
+                error
+            };
+            if matches!(error.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand) {
+                println!("{}", serde_json::json!({"help":error.to_string()}));
+                std::process::exit(0);
+            }
+            let arg = error.get(ContextKind::InvalidArg).map(ToString::to_string);
+            let prior = error.get(ContextKind::PriorArg).map(ToString::to_string);
+            let code = match error.kind() {
+                ErrorKind::MissingRequiredArgument => "missing_parameter",
+                ErrorKind::InvalidValue if error.get(ContextKind::InvalidValue).is_some_and(|v| v.to_string().is_empty()) => "missing_parameter",
+                ErrorKind::UnknownArgument => "unknown_option",
+                ErrorKind::ArgumentConflict if arg.is_some() && arg == prior => "duplicate_option",
+                ErrorKind::InvalidSubcommand => "unknown_command",
+                _ => "invalid_parameter",
+            };
+            let mut detail = serde_json::json!({"code":code});
+            if code != "unknown_option" && (error.kind() != ErrorKind::ArgumentConflict || code == "duplicate_option") {
+                if let Some(name) = arg.as_deref().and_then(|s| s.split_whitespace().next()) {
+                    if name.starts_with("--") {
+                        detail["parameter"] = Value::String(name.to_owned());
+                    } else if name == "<CATEGORY_ID>" {
+                        detail["parameter"] = Value::String("CATEGORY_ID".into());
+                    }
+                }
+            }
+            println!("{}", serde_json::json!({"error":detail}));
+            std::process::exit(2);
+        }
+        error.exit()
+    });
     let mut state = load_state();
     let server = cli
         .server
@@ -275,29 +321,36 @@ async fn run() -> Result<(), String> {
         .or_else(|| state.server.clone())
         .unwrap_or_else(|| "http://127.0.0.1:8080".to_string());
     let base = server.trim_end_matches('/').to_string();
+    let authenticating = matches!(&cli.command, Command::Auth(AuthCommand::Register { .. } | AuthCommand::Login { .. }));
+    if !authenticating && state.token.is_some() && state.server.as_deref() != Some(base.as_str()) {
+        if cli.json {
+            print_value(&serde_json::json!({"error":{"code":"authentication_required"}}))?;
+        }
+        return Err("authentication_required 请先登录指定服务".into());
+    }
     let mut headers = reqwest::header::HeaderMap::new();
     if !matches!(&cli.command, Command::Auth(_) | Command::Workspace(_)) {
         if let Some(workspace) = &state.active_workspace_id {
             headers.insert(ft_contracts::workspace::WORKSPACE_HEADER,
                 workspace.parse().map_err(|_| "工作区 ID 无效")?);
         } else if state.token.is_some() {
+            if cli.json {
+                print_value(&serde_json::json!({"error":{"code":"workspace_not_selected"}}))?;
+            }
             return Err("workspace_not_selected 请先用 ft workspace use 选择工作区".into());
         }
     }
     let client = reqwest::Client::builder()
         .default_headers(headers)
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().iter().any(|url| url.path().ends_with("/files")) {
-                attempt.stop()
-            } else {
-                reqwest::redirect::Policy::default().redirect(attempt)
-            }
-        }))
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|error| error.to_string())?;
 
+    let categories = category::Output { client: &client, base: &base, state: &state, machine: cli.json };
     match cli.command {
+        Command::Category(args) => categories.category(args).await?,
+        Command::Cash(CashCommand::Categorize(args)) => categories.categorize(args).await?,
         Command::Auth(AuthCommand::Register { email, password }) => {
             let credentials = auth::Credentials { email, password };
             let session = identity(&client, &base, auth::REGISTER, Some(&credentials), None).await?;

@@ -30,7 +30,7 @@ python3 scripts/verify/session-expiry.py http://127.0.0.1:29724
 | 脚本 | 覆盖 |
 |---|---|
 | `ws.sh` | 弃用写集入口：提交、重放、status/receipt、未知字段、未移植集合、base_ledger_seq、usage 计数、entries/source_bindings 落表 |
-| `cat.sh` | 账户改名/停用、分类新建/改名/子分类约束、导入确认与账户映射 |
+| `cat.sh` | 账户改名/停用、分类新建/改名/子分类约束、导入确认与账户映射。调用 `category-cli.py` 验证分类目录、版本冲突、批量设置与清除、删除确认及 JSON 输出 |
 | `inv.sh` | 投资事件创建/改名、同步游标 upsert 与列表 |
 | `rel.sh` | 退款与转账两类关系、候选生命周期、采纳/拒绝 |
 | `mb.sh` | 成员增删查、邀请签发/接受/重复接受 |
