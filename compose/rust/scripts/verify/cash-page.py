@@ -113,7 +113,7 @@ def capture_response(name, **values):
         (directory / (name + ".json")).write_text(json.dumps(dict(backend=backend, workspace=workspace, **values)))
 
 
-def members(projection, status=200, scope=True, path="members"):
+def members(projection, status=200, scope=True, path="members", capture=None):
     conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     if scope:
@@ -124,7 +124,10 @@ def members(projection, status=200, scope=True, path="members"):
     body = response.read()
     conn.close()
     assert response.status == status, (response.status, body[:150])
+    if capture:
+        capture_response(capture, body=body.decode())
     if path == "sources" and status == 200 and b'9876543210' in body:
+        capture_response("precise-sources", body=body.decode())
         assert b'0.123456789012345678901' in body
         if os.environ.get("FT_PAGE_FIXTURES"):
             dest = Path(os.environ["FT_PAGE_FIXTURES"]) / ("pg" if pg else "sqlite")
@@ -135,8 +138,8 @@ def members(projection, status=200, scope=True, path="members"):
     return json.loads(body)
 
 
-def record(transaction, status=200, scope=True):
-    return members(transaction, status, scope, "record")
+def record(transaction, status=200, scope=True, capture=None):
+    return members(transaction, status, scope, "record", capture)
 
 
 def sources(projection, status=200, scope=True):
@@ -434,6 +437,8 @@ with tempfile.TemporaryDirectory() as temp:
     sql("""UPDATE cash_transactions SET source_payload=CASE WHEN amount LIKE '-%' THEN '{"商品":"咖啡","订单":98765432101234567890123456789,"汇率":0.123456789012345678901}' ELSE '{"商品":"其他条目"}' END""" +
         ("::jsonb" if pg else ""))
     source = sources(entry["projection_id"])
+    if os.environ.get("FT_PAGE_FIXTURES"):
+        record(transaction, capture="precise-record")
     assert "其他条目" not in str(source)
     payload = source["members"][0]["fields"]["source_payload"]
     assert payload["商品"] == "咖啡" and payload["订单"] == 98765432101234567890123456789
@@ -620,7 +625,7 @@ with tempfile.TemporaryDirectory() as temp:
     note = original["fields"]["source_payload"]["商品"]
     expected = f'[{root}, {original["row_revision"]}, {json.dumps(note, ensure_ascii=False)}]'
     for m in evidence["members"]:
-        detail = record(m["id"])
+        detail = record(m["id"], capture="purchase-record" if m["id"] == root else "refund-record")
         assert detail["entry"]["fields"]["note"] == "手工备注"
         assert detail["fields"] == m["fields"] and detail["relations"] == m["relations"]
         assert detail["entry"]["original_note"] == note
@@ -1051,7 +1056,7 @@ with tempfile.TemporaryDirectory() as temp:
         SELECT t.workspace_id,i.id,t.id,t.row_revision FROM cash_transactions t JOIN cash_transaction_issues i
         ON i.workspace_id=t.workspace_id WHERE t.record_id IN ('perf-2','perf-4') AND i.issue_key='fixture';
         UPDATE workspaces SET ledger_seq=ledger_seq+1""")
-    detail = record(sql("SELECT id FROM cash_transactions WHERE record_id='perf-1'"))
+    detail = record(sql("SELECT id FROM cash_transactions WHERE record_id='perf-1'"), capture="ambiguous-record")
     assert detail["confirmation_status"] == "pending"
     issue, = detail["issues"]
     assert issue["pending_fields"] == {"note": "修改"}
@@ -2398,7 +2403,7 @@ with tempfile.TemporaryDirectory() as temp:
         next_target = sql("SELECT id FROM cash_transactions WHERE counterparty='新分摊商店'")
         sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,origin,created_at,updated_at)
                VALUES('{workspace}',{next_target},'final-source','source_update_pending','{{"note":"账单备注"}}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
-        second = record(next_target)
+        second = record(next_target, capture="draft-record")
         issue, = [i for i in second["issues"] if i["code"] == "source_update_pending"]
         keep = dict(issue_id=issue["issue_id"],expected_issue_revision=issue["revision"],resolution="keep_existing")
         assert second["state"] == "draft"
