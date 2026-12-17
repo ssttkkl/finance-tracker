@@ -55,13 +55,16 @@ pub(super) async fn prepare(
          WHERE workspace_id=$1 AND cash_transaction_id=$2 ORDER BY ordinal,id",tid);
     let mut parts = Vec::<Part>::new();
     let mut accounts = vec![];
-    if posting.is_some() || draft.is_some_and(|d| d.writes_parts(granularity)) {
+    let writes_parts = draft.is_some_and(|d| d.writes_parts(granularity));
+    if posting.is_some() || writes_parts {
+        let preserves_parts = posting.as_ref().is_some_and(|p| !p.atomic_edit) && !writes_parts;
         let occupied=rows!(tx,w,(bool,),
             "SELECT EXISTS(SELECT 1 FROM cash_investment_funding_relations f
                 JOIN cash_transaction_components c ON c.workspace_id=f.workspace_id AND c.id=f.cash_transaction_component_id
                 WHERE f.workspace_id=$1 AND c.cash_transaction_id=$2)
              OR EXISTS(SELECT 1 FROM cash_relation_candidates WHERE workspace_id=$1 AND candidate_transaction_id=$2
-                AND candidate_component_id IS NOT NULL)",tid).pop().ok_or_else(incomplete)?.0;
+                AND candidate_component_id IS NOT NULL AND (validity <> 'stale' OR NOT $3))",
+             tid,preserves_parts).pop().ok_or_else(incomplete)?.0;
         if occupied {
             return Err(changed());
         }

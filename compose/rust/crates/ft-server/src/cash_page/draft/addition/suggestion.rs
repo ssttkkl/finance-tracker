@@ -341,12 +341,51 @@ pub(in crate::cash_page::draft) struct Prepared {
     attention: usize,
 }
 
+// 详情会查询可处理的关联。仅作为其他流水候选的草稿没有可提交的关联决定。
+async fn candidate_draft(
+    tx: &mut WorkspaceTx,
+    access: &WorkspaceAccess,
+    command: &Change,
+    anchor: i64,
+) -> FtResult<Option<Prepared>> {
+    let workspace = &access.workspace;
+    let present = rows!(tx,workspace,(bool,),
+        "SELECT EXISTS(SELECT 1 FROM cash_transactions t
+           JOIN cash_relation_candidates c ON c.workspace_id=t.workspace_id AND c.candidate_transaction_id=t.id
+           JOIN transaction_relations r ON r.workspace_id=c.workspace_id AND r.id=c.relation_id
+           WHERE t.workspace_id=$1 AND t.id=$2 AND t.deleted_at IS NULL AND t.state='draft'
+             AND t.record_origin IN ('import','legacy') AND r.active AND r.state='draft'
+             AND c.validity='valid' AND c.expected_row_revision=t.row_revision
+             AND NOT EXISTS(SELECT 1 FROM transaction_relations d WHERE d.workspace_id=t.workspace_id
+                AND d.active AND t.id IN (d.primary_transaction_id,d.secondary_transaction_id,d.anchor_transaction_id)))",
+         anchor).pop().ok_or_else(incomplete)?.0;
+    if !present {
+        return Ok(None);
+    }
+    let current = facts::inspect(tx, workspace, anchor, command.expected_revision).await?;
+    let mut item = current.item(command);
+    item["detail_available"] = json!(false);
+    Ok(Some(Prepared::inspection(Preview {
+        items: vec![item],
+        detail: vec![],
+        summary: json!({}),
+        additional: vec![],
+        signature: current.signature,
+        can_commit: false,
+    })))
+}
+
 pub(in crate::cash_page::draft) async fn prepare(
     tx: &mut WorkspaceTx,
     access: &WorkspaceAccess,
     command: &Change,
 ) -> FtResult<Prepared> {
     let anchor = id(&command.transaction_id)?;
+    if command.relation_choices.is_empty() {
+        if let Some(view) = candidate_draft(tx, access, command, anchor).await? {
+            return Ok(view);
+        }
+    }
     let suggestions = list(tx, &access.workspace, anchor, None).await?;
     let joints = joint::groups(tx, &access.workspace, anchor).await?;
     let Some(decision) = command.relation_choices.first() else {
@@ -369,14 +408,7 @@ pub(in crate::cash_page::draft) async fn prepare(
         }
         options.extend(removal::options(tx, access, command).await?);
         preview.detail.first_mut().ok_or_else(incomplete)?["relation_choices"] = json!(options);
-        return Ok(Prepared {
-            preview,
-            relations: vec![],
-            group: None,
-            binding: None,
-            merge: None,
-            attention: 0,
-        });
+        return Ok(Prepared::inspection(preview));
     };
     if let Some(joint) = joints.into_iter().find(|j| j.key == decision.suggestion_id) {
         return joint.prepare(tx, access, command, decision).await;
@@ -437,6 +469,17 @@ pub(in crate::cash_page::draft) async fn prepare(
 }
 
 impl Prepared {
+    fn inspection(preview: Preview) -> Self {
+        Self {
+            preview,
+            relations: vec![],
+            group: None,
+            binding: None,
+            merge: None,
+            attention: 0,
+        }
+    }
+
     pub(in crate::cash_page::draft) async fn save(
         self,
         tx: &mut WorkspaceTx,

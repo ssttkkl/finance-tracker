@@ -65,7 +65,10 @@ async fn original(tx: &mut WorkspaceTx, w: &str, tid: i64) -> FtResult<Original>
     })
 }
 
+mod candidates;
+
 struct Pair {
+    candidates: candidates::Candidates,
     alias: Option<(String, String)>,
     moving: usize,
     signature: String,
@@ -86,7 +89,6 @@ async fn pair(tx: &mut WorkspaceTx, w: &str, s: i64, t: i64) -> FtResult<Pair> {
                            AND b.transaction_id<>m.transaction_id))=2
             AND NOT EXISTS(SELECT 1 FROM transaction_relations WHERE workspace_id=$1
                 AND (primary_transaction_id IN ($2,$3) OR secondary_transaction_id IN ($2,$3) OR anchor_transaction_id IN ($2,$3)))
-            AND NOT EXISTS(SELECT 1 FROM cash_relation_candidates WHERE workspace_id=$1 AND candidate_transaction_id IN ($2,$3))
             AND NOT EXISTS(SELECT 1 FROM cash_investment_funding_relations f JOIN cash_transaction_components c
                 ON c.workspace_id=f.workspace_id AND c.id=f.cash_transaction_component_id
                 WHERE f.workspace_id=$1 AND c.cash_transaction_id IN ($2,$3))",s,t).pop().ok_or_else(incomplete)?;
@@ -114,6 +116,7 @@ async fn pair(tx: &mut WorkspaceTx, w: &str, s: i64, t: i64) -> FtResult<Pair> {
     {
         return Err(reject());
     }
+    let candidates = candidates::prepare(tx, w, s, t, &mapping).await?;
     Ok(Pair {
         moving,
         signature: canonical_digest(&json!([
@@ -121,8 +124,10 @@ async fn pair(tx: &mut WorkspaceTx, w: &str, s: i64, t: i64) -> FtResult<Pair> {
             evidence,
             source.signature,
             target.signature,
-            mapping
+            mapping,
+            candidates.signature
         ])),
+        candidates,
         alias,
         mapping,
         source,
@@ -150,6 +155,7 @@ pub(super) struct Prepared {
     source_entry: String,
     target: facts::Prepared,
     moves: references::Moves,
+    candidates: candidates::Candidates,
     pending_source: Option<(String, Text)>,
     pending: bool,
     attention: bool,
@@ -333,6 +339,7 @@ pub(super) async fn prepare(
     Ok(Prepared {
         preview,
         alias: pair.alias,
+        candidates: pair.candidates,
         moving: pair.moving,
         source_entry: from.entry_id,
         target: to,
@@ -360,6 +367,7 @@ impl Prepared {
             .as_deref()
             .ok_or_else(invalid)?)?;
         let rev = choice.expected_target_revision.ok_or_else(invalid)?;
+        self.candidates.save(tx, w, t, rev).await?;
         self.moves.save(tx, w, t, rev, self.pending_source).await?;
         let moved=rows!(tx,w,(i64,),
             "UPDATE cash_source_bindings SET transaction_id=$3,revision=revision+1,updated_at=CURRENT_TIMESTAMP

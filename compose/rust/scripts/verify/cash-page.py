@@ -2695,6 +2695,52 @@ with tempfile.TemporaryDirectory() as temp:
         for parent in (sid,tid):
             sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,origin,created_at,updated_at)
                 VALUES('{workspace}',{parent},'same','source_update_pending','{{"note":"{parent}"}}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        group = label+"-external"
+        sibling = sql(f"SELECT min(id) FROM cash_transactions WHERE deleted_at IS NULL AND id NOT IN ({sid},{tid},{outsider})")
+        sql(f"""INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,anchor_transaction_id,decision_group_id)
+                VALUES('{workspace}','refund_offset',{outsider},{outsider},'{group}'),
+                      ('{workspace}','refund_offset',{sibling},{sibling},'{group}')""")
+        relation = sql(f"SELECT id FROM transaction_relations WHERE decision_group_id='{group}' AND primary_transaction_id={outsider}")
+        target_cid = next(item["component_id"] for item in target["fields"]["components"] if item["amount"]==part["amount"])
+        def candidate(parent,component):
+            sql(f"""INSERT INTO cash_relation_candidates(workspace_id,relation_id,candidate_transaction_id,candidate_component_id,
+                    expected_row_revision,evidence,validity) VALUES('{workspace}',{relation},{parent},{component},1,'{{"proof":1}}','valid')""")
+            return sql(f"SELECT MAX(id) FROM cash_relation_candidates WHERE relation_id={relation}")
+        moved_id = candidate(sid,cid)
+        parent_id = candidate(sid,"NULL")
+        stale = mutation("plans",command)
+        sql(f"UPDATE transaction_relations SET row_revision=row_revision+1 WHERE decision_group_id='{group}' AND primary_transaction_id={sibling}")
+        save(stale,label+"-group",409)
+        stale = mutation("plans",command)
+        sql(f"""UPDATE cash_relation_candidates SET evidence='{{"proof":2}}' WHERE id={moved_id}""")
+        save(stale,label+"-proof",409)
+        kept_id = candidate(tid,target_cid)
+        mutation("plans",command,status=422)
+        sql(f"""UPDATE cash_relation_candidates SET evidence='{{"proof":1}}' WHERE id={moved_id}""")
+        if posted:
+            sql(f"""UPDATE cash_relation_candidates SET evidence='{{"proof": [1, {{"key":9007199254740993.000000000000000001}}], "checked":true}}'
+                     WHERE id={kept_id};
+                    UPDATE cash_relation_candidates SET evidence='{{"checked":true,"proof":[1.0,{{"key":9007199254740993.000000000000000002}}]}}'
+                     WHERE id={moved_id}""")
+            mutation("plans",command,status=422)
+            sql(f"""UPDATE cash_relation_candidates SET evidence='{{"checked":true,"proof":[1.0,{{"key":9007199254740993.000000000000000001}}]}}'
+                     WHERE id={moved_id}""")
+        if not posted:
+            sql(f"DELETE FROM cash_relation_candidates WHERE id={kept_id}")
+            kept_id = moved_id
+        def reverse_state():
+            return sql(f"SELECT COUNT(*) FROM cash_relation_candidates WHERE relation_id={relation} AND candidate_transaction_id={sid} AND validity='valid'")
+        sql(f"UPDATE cash_relation_candidates SET expected_row_revision={source['row_revision']} WHERE id={moved_id}")
+        inspect = dict(intent="maintain_relations",transaction_id=sid,expected_revision=source["row_revision"],
+                       patch={},member_patches=[],relation_choices=[])
+        view = mutation("plans",inspect)
+        assert not view["can_commit"] and not view["summary"]
+        current, = view["items"]
+        assert current["anticipated_state"]=="draft" and not current["statistics_eligible"]
+        assert not current["detail_available"]
+        save(view,label+"-inspection",409)
+        mutation("plans",dict(inspect,expected_revision=source["row_revision"]+1),status=409)
+        assert reverse_state()=="2"
         before, original = record(sid), record(tid)
         seq = int(sql("SELECT ledger_seq FROM workspaces"))
         plan = mutation("plans",command)
@@ -2716,6 +2762,7 @@ with tempfile.TemporaryDirectory() as temp:
         finally:
             sql("DROP TRIGGER abort_merge ON cash_mutation_receipts; DROP FUNCTION abort_merge()" if pg else "DROP TRIGGER abort_merge;")
         assert record(sid)==before and record(tid)==original and seq==int(sql("SELECT ledger_seq FROM workspaces"))
+        assert reverse_state()=="2"
         receipt = save(plan,label)
         assert receipt["retained_transaction_id"] == tid and receipt["summary"]["merged_draft"]==1
         assert save(plan,label)==receipt and seq+1==int(sql("SELECT ledger_seq FROM workspaces"))
@@ -2733,6 +2780,11 @@ with tempfile.TemporaryDirectory() as temp:
         assert sql(f"SELECT manual_fields FROM cash_entries WHERE root_transaction_id={tid}").find('"note"')>=0
         assert sql(f"SELECT transaction_id FROM cash_source_bindings WHERE identity_key='{label}'")==tid
         assert sql(f"SELECT COUNT(*) FROM cash_entry_members WHERE transaction_id={sid}")=="0"
+        assert sql(f"SELECT count(*) FROM cash_relation_candidates WHERE relation_id={relation}")=="2"
+        assert sql(f"SELECT count(*) FROM cash_relation_candidates WHERE relation_id={relation} AND candidate_transaction_id={tid} AND validity='stale'")=="2"
+        assert sql(f"SELECT candidate_component_id FROM cash_relation_candidates WHERE id={kept_id}")==target_cid
+        assert sql(f"SELECT count(*) FROM cash_relation_candidates WHERE id={parent_id} AND candidate_component_id IS NULL AND expected_row_revision={revision}")=="1"
+        assert sql(f"SELECT count(*) FROM transaction_relations WHERE decision_group_id='{group}' AND active AND state='draft'")=="2"
         capture_response(label,before=before,request=command,plan=plan,item=detail,key=label,receipt=receipt,after=result)
         if posted:
             verify_receipt_pages(receipt,label,tid)
@@ -2752,6 +2804,18 @@ with tempfile.TemporaryDirectory() as temp:
             assert available["total"]==1
         finally:
             sql(f"UPDATE cash_transactions SET deleted_at=NULL WHERE id={tid}")
+        if not posted:
+            choices=[dict(issue_id=issue["issue_id"],expected_issue_revision=issue["revision"],resolution="keep_existing")
+                     for issue in result["issues"] if issue["code"]=="source_update_pending"]
+            finish=dict(intent="finalize_draft",transaction_id=tid,expected_revision=result["row_revision"],
+                        issue_resolutions=choices,patch={})
+            sql(f"UPDATE cash_relation_candidates SET validity='valid' WHERE id={kept_id}")
+            mutation("plans",finish,status=409)
+            sql(f"UPDATE cash_relation_candidates SET validity='stale' WHERE id={kept_id}")
+            save(mutation("plans",finish),label+"-finish")
+            assert record(tid)["state"]=="posted"
+            assert sql(f"SELECT candidate_component_id FROM cash_relation_candidates WHERE id={kept_id}")==target_cid
+        sql(f"DELETE FROM transaction_relations WHERE decision_group_id='{group}'")
         print("身份草稿合并、保留目标、失败恢复及重放通过",label)
 
     def verify_finalization():
