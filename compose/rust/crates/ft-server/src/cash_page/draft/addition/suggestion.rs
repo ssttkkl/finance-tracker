@@ -44,6 +44,7 @@ pub(super) struct Suggestion {
     kind: String,
     primary: i64,
     targets: Vec<Alternative>,
+    bound_choices: bool,
     secondary: Option<i64>,
     endpoints: Option<(i64, i64)>,
     target_revision: Option<i64>,
@@ -51,7 +52,7 @@ pub(super) struct Suggestion {
     amount: String,
 }
 
-// 限定当前流水，联合方案不拆开。两条候选证明必须分别对应两个不同端点。
+// 限定当前流水，联合方案不拆开。带备选的建议只能从固定端发起改选。
 async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Suggestion>> {
     type Row = (
         i64,
@@ -114,23 +115,28 @@ async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Sugges
            "SELECT CAST(candidate_transaction_id AS BIGINT),CAST(candidate_component_id AS BIGINT),
              expected_row_revision,validity,CAST(evidence AS TEXT),CAST(id AS BIGINT) FROM cash_relation_candidates
              WHERE workspace_id=$1 AND relation_id=$2 ORDER BY id",relation);
-        let open = b.is_none() && component.is_some();
-        if !open
-            && proof.iter().any(|(parent, part, ..)| {
-                (*parent, *part) != (a, ca) && (Some(*parent), *part) != (b, cb)
-            })
-        {
+        let extra = proof.iter().any(|(parent, part, ..)| {
+            (*parent, *part) != (a, ca) && (Some(*parent), *part) != (b, cb)
+        });
+        let bound_choices = b.is_some() && extra;
+        let (local, revision) = if a == anchor {
+            (ca, Some(ra))
+        } else {
+            (cb, rb)
+        };
+        if extra && (component.is_none() || component != local) {
             continue;
         }
         let mut targets = Vec::new();
-        if let (None, Some(fixed)) = (b, component) {
-            let stale = proof.iter().any(|(parent, part, revision, validity, ..)| {
-                *parent == a && (*part != Some(fixed) || *revision != ra || validity != "valid")
+        if let Some(fixed) = component.filter(|_| b.is_none() || bound_choices) {
+            let stale = proof.iter().any(|(parent, part, rev, validity, ..)| {
+                *parent == anchor
+                    && (*part != Some(fixed) || Some(*rev) != revision || validity != "valid")
             });
             if !stale {
                 for (parent, part, revision, validity, ..) in &proof {
                     if let Some(part) = part {
-                        if *parent != a && validity == "valid" {
+                        if *parent != anchor && validity == "valid" {
                             targets.push(Alternative {
                                 anchor: fixed,
                                 target: *parent,
@@ -141,6 +147,10 @@ async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Sugges
                     }
                 }
             }
+        }
+        if bound_choices {
+            let original = if anchor == a { cb } else { ca };
+            targets.sort_by_key(|target| Some(target.part) != original);
         }
         let valid = |parent, component, revision| {
             proof.iter().any(|(p, c, r, v, ..)| {
@@ -162,6 +172,7 @@ async fn list(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResult<Vec<Sugges
             kind,
             primary: a,
             targets,
+            bound_choices,
             secondary: b,
             endpoints,
             target_revision: if a == anchor { rb } else { Some(ra) },
@@ -269,6 +280,9 @@ impl Suggestion {
         command: &Change,
         fields: Option<Map<String, Value>>,
     ) -> FtResult<super::Prepared> {
+        if self.bound_choices {
+            return Err(changed());
+        }
         let (a, b) = self.endpoints.ok_or_else(changed)?;
         let (anchor, target, other) = if id(&command.transaction_id)? == self.primary {
             (a, b, self.secondary.ok_or_else(changed)?)
@@ -284,6 +298,12 @@ impl Suggestion {
             common_fields: fields,
         };
         let prepared = added.prepare(tx, access, command).await?;
+        self.validate_original(&prepared)?;
+        Ok(prepared)
+    }
+
+    fn validate_original(&self, prepared: &super::Prepared) -> FtResult<()> {
+        let (a, b) = self.endpoints.ok_or_else(changed)?;
         let edge = &prepared.edge;
         if prepared.dependencies.prior.map(|(id, _)| id) != Some(self.relation)
             || (edge.from, edge.to) != (a, b)
@@ -294,7 +314,7 @@ impl Suggestion {
         {
             return Err(changed());
         }
-        Ok(prepared)
+        Ok(())
     }
 }
 
@@ -347,11 +367,18 @@ pub(in crate::cash_page::draft) async fn prepare(
     let mut option = suggestion.option(&decision.action, accepting);
     let mut binding = None;
     let (mut preview, merge, attention) = if accepting {
-        let ready = suggestion
+        let mut ready = suggestion
             .select(tx, access, command, decision, &mut option)
             .await?;
         if decision.candidate_id.is_some() {
-            binding = Some((ready.edge, ready.amount));
+            if ready.dependencies.prior.is_none() {
+                suggestion
+                    .append_opposite(tx, access, anchor, &mut ready.preview)
+                    .await?;
+                binding = Some((ready.edge, ready.amount));
+            } else {
+                suggestion.validate_original(&ready)?;
+            }
         }
         option["common_field_conflicts"] = json!(ready.merge.conflicts);
         option["common_fields"] = json!(decision.common_fields);

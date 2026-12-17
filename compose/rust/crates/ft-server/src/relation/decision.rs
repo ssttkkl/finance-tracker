@@ -30,6 +30,7 @@ pub async fn decide(
     let mut tx = access.begin_write(state).await?;
     let w = &access.workspace;
     const LOOKUP:&str="SELECT r.state,r.decided_by,(r.active AND r.decision_group_id IS NULL),
+        (SELECT count(*) FROM cash_relation_candidates c WHERE c.workspace_id=r.workspace_id AND c.relation_id=r.id),
         (SELECT count(*) FROM cash_relation_candidates c JOIN cash_transactions t
         ON t.workspace_id=c.workspace_id AND t.id=c.candidate_transaction_id
         WHERE c.workspace_id=r.workspace_id AND c.relation_id=r.id AND c.validity='valid'
@@ -39,7 +40,7 @@ pub async fn decide(
         FROM transaction_relations r WHERE r.workspace_id=$1 AND r.id=$2";
     macro_rules! lookup {
         ($db:expr) => {
-            sqlx::query_as::<_, (String, String, bool, i64)>(LOOKUP)
+            sqlx::query_as::<_, (String, String, bool, i64, i64)>(LOOKUP)
                 .bind(w)
                 .bind(relation)
                 .fetch_optional(&mut **$db)
@@ -47,7 +48,7 @@ pub async fn decide(
                 .map_err(storage)?
         };
     }
-    let (current, actor, active, valid) = match &mut tx {
+    let (current, actor, active, total, valid) = match &mut tx {
         WorkspaceTx::Sqlite(db) => lookup!(db),
         WorkspaceTx::Postgres(db) => lookup!(db),
     }
@@ -59,7 +60,7 @@ pub async fn decide(
         tx.commit().await?;
         return Ok(json!({"id":relation,"state":current,"decided_by":actor}));
     }
-    if current != "draft" || valid != 2 {
+    if current != "draft" || valid != 2 || (target == "confirmed" && total != 2) {
         return Err(stale());
     }
     set_state(&mut tx, access, relation, target).await?;

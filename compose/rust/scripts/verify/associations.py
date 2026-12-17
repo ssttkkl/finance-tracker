@@ -838,6 +838,90 @@ with tempfile.TemporaryDirectory() as temp:
         assert active["state"]=="confirmed" and active["active"]
     print("选择退款对应的消费、无效备选、证据过期、原子回滚和重放通过")
 
+    # 已经有推荐对象的建议也要展示全部合法备选。退款或消费均可为固定端。
+    for start in (1720,1730,1740,1800,1750):
+        last=start+(21 if start==1800 else 2)
+        expense=start==1730
+        seed(start,"-75" if expense else "30","consumption" if expense else "refund")
+        for other in range(start+1,last+1):
+            seed(other,"30" if expense else "-75","refund" if expense else "consumption")
+        a,b=(start,start+1) if expense else (start+1,start)
+        sql(f"""INSERT INTO cash_entries(id,workspace_id,root_transaction_id,revision,note,counterparty,
+                counterparty_account,counterparty_account_attrs,manual_fields,identity_transaction_id)
+            SELECT 'e-'||id,workspace_id,id,1,note,counterparty,'','[]','[]',id
+            FROM cash_transactions WHERE id BETWEEN {start} AND {last};
+            INSERT INTO cash_entry_members(workspace_id,transaction_id,entry_id,standalone_values,standalone_manual_fields)
+            SELECT workspace_id,id,'e-'||id,'{{}}','[]' FROM cash_transactions WHERE id BETWEEN {start} AND {last};
+            INSERT INTO transaction_relations(workspace_id,kind,primary_transaction_id,secondary_transaction_id,
+                anchor_transaction_id,primary_component_id,secondary_component_id,anchor_component_id,
+                primary_role,secondary_role,applied_amount,created_by,state,active,decision_source)
+            VALUES ('{workspace}','refund_offset',{a},{b},{start},{a+5000},{b+5000},{start+5000},
+                    'expense','refund','30','matcher','draft',true,'rule');
+            INSERT INTO cash_relation_candidates(workspace_id,relation_id,candidate_transaction_id,candidate_component_id,
+                expected_row_revision,evidence,validity)
+            SELECT r.workspace_id,r.id,t.id,t.id+5000,t.row_revision,'{{}}','valid'
+            FROM transaction_relations r JOIN cash_transactions t ON t.workspace_id=r.workspace_id
+            WHERE r.primary_transaction_id={a} AND t.id BETWEEN {start} AND {last} ORDER BY t.id DESC;""")
+        def bound_options():
+            group,=suggestions(start)
+            values={next(int(m["transaction_id"]) for m in c["member_refs"] if int(m["transaction_id"])!=start):c["candidate_id"]
+                    for c in group["candidates"]}
+            return group["suggestion_id"],values
+        key,values=bound_options()
+        if start==1800:
+            assert len(values)==20 and start+1 in values,values.keys()
+            continue
+        assert values.keys()=={start+1,start+2}
+        if start in (1720,1750):
+            relation=sql(f"SELECT id FROM transaction_relations WHERE secondary_transaction_id={start}")
+            sql(f"UPDATE cash_relation_candidates SET validity='stale' WHERE candidate_transaction_id={last}")
+            conn=http.client.HTTPConnection(server.hostname,server.port,timeout=10)
+            conn.request("POST",f"/api/v1/cash-relations/{relation}/decision",
+                         json.dumps({"decision":"adopt" if start==1720 else "reject"}),{"Authorization":"Bearer "+token,
+                         "Content-Type":"application/json","x-ft-workspace-id":workspace})
+            res=conn.getresponse()
+            result=json.loads(res.read())
+            conn.close()
+            if start==1750:
+                assert res.status==200 and result["state"]=="ignored",res.status
+                assert not suggestions(start)
+                continue
+            assert res.status==409 and "relation_candidate_stale" in str(result),res.status
+            sql("UPDATE cash_relation_candidates SET validity='valid' WHERE candidate_transaction_id=1722")
+        preview(decide(start,key),409)
+        preview(decide(start+1,key,candidate_id=values[start+2]),409)
+        assert str(start+1) not in ids(search(start,kind="refund_offset"))
+        original=preview(decide(start,key,candidate_id=values[start+1]))
+        assert original["item_counts"]==dict(confirmed=1,pending=0)
+        if start==1730:
+            save(original,"bound-original")
+            assert sql(f"SELECT secondary_transaction_id FROM transaction_relations WHERE primary_transaction_id={start} AND state='confirmed'")==str(start+1)
+        elif start==1740:
+            rejected=preview(decide(start,key,"ignore"))
+            assert rejected["item_counts"]==dict(confirmed=2,pending=0)
+            save(rejected,"bound-ignore")
+            assert not suggestions(start)
+            assert sql(f"SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id BETWEEN {start} AND {last}")=="3"
+        else:
+            changed=preview(decide(start,key,candidate_id=values[start+2]))
+            assert [r["display"]["amount"] for r in changed["items"]]==["-45","-75"]
+            assert changed["item_counts"]==dict(confirmed=2,pending=0)
+            sql("UPDATE cash_entries SET revision=revision+1 WHERE id='e-1721'")
+            save(changed,"bound-expired",409)
+            key,values=bound_options()
+            changed=preview(decide(start,key,candidate_id=values[start+2]))
+            before=snapshot()
+            fail_receipt(changed,"bound-switch")
+            assert snapshot()==before
+            assert sql("SELECT primary_transaction_id FROM transaction_relations WHERE secondary_transaction_id=1720 AND state='draft'")=="1721"
+            receipt=save(changed,"bound-switch")
+            assert receipt==save(changed,"bound-switch") and receipt["pending_item_count"]==0
+            assert sql("SELECT primary_transaction_id FROM transaction_relations WHERE secondary_transaction_id=1720 AND state='confirmed'")=="1722"
+            assert sql("SELECT entry_id FROM cash_entry_members WHERE transaction_id=1721")=="e-1721"
+            assert not source_relations(1721)
+        assert sql(f"SELECT count(*) FROM cash_relation_candidates WHERE candidate_transaction_id BETWEEN {start} AND {last} AND validity='valid'")=="0"
+    print("已配对建议保留推荐、改选、拒绝、原收支过期与回滚通过")
+
     seed(1711,"-80",parts=["-40","-40"])
     seed(1712,"40","refund")
     sql("""INSERT INTO cash_entries(id,workspace_id,root_transaction_id,revision,note,counterparty,

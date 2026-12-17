@@ -246,6 +246,13 @@ impl Addition {
             {
                 return Err(incompatible());
             }
+            if dependencies.prior.map(|p| p.0) == Some(relation) {
+                // 当前建议已通过全部备选的校验入口。其他待处理关系仍须通过原有检查。
+                let x = ids[0].1;
+                let y = ids[1].1;
+                data.grouped
+                    .remove(&(self.kind.parse()?, x.min(y), x.max(y)));
+            }
             clear_pending(&mut data, relation);
         }
         if let Some(original) = &replacement {
