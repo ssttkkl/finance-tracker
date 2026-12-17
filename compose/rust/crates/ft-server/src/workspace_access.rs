@@ -151,6 +151,12 @@ impl AdminWorkspace {
 }
 
 impl WorkspaceAccess {
+    /// 在原读事务结束后检查会话，避免等待期间已切换工作区仍返回旧快照。
+    pub async fn recheck_read(&self, state: &AppState) -> FtResult<()> {
+        let (check, _) = self.begin_read(state).await?;
+        check.commit().await
+    }
+
     pub async fn begin_read(&self, state: &AppState) -> FtResult<(WorkspaceTx, i64)> {
         let (tx,version,_) = self.begin_read_with_role(state).await?;
         Ok((tx, version))

@@ -243,10 +243,10 @@ async fn create_cash_record(
 
 async fn receipt_by_id(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(receipt_id): Path<String>,
 ) -> ApiResult<Value> {
-    Ok(Json(cash::receipt_by_id(&state, &workspace, &actor, &receipt_id).await?))
+    Ok(Json(cash::receipt_by_id(&state, &access, &receipt_id).await?))
 }
 
 async fn create_batch(State(state): State<AppState>, WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess) -> ApiResult<Value> {
@@ -923,10 +923,16 @@ async fn legacy_receipt_by_key_path(
 
 async fn legacy_receipt_path(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path((receipt_id, path)): Path<(String, String)>,
+    Query(query): Query<Vec<(String, String)>>,
 ) -> ApiResult<Value> {
-    Ok(Json(legacy::receipt_path(&state, &workspace, &actor, &receipt_id, &path).await?))
+    let kind = match path.as_str() {
+        "rows" => "row",
+        "relations" => "relation",
+        _ => return Ok(Json(legacy::receipt_path(&state, &access, &receipt_id, &path).await?)),
+    };
+    Ok(Json(cash::result_page(&state, &access, &receipt_id, kind, query).await?))
 }
 
 async fn legacy_current_workspace(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {

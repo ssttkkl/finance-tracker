@@ -2526,6 +2526,89 @@ with tempfile.TemporaryDirectory() as temp:
                              receipt=receipt, after=result, finalize=finalize)
         print("身份草稿保留原流水、绑定、问题、重放及转正式通过")
 
+    def verify_receipt_pages(receipt,key,tid):
+        rid = receipt["receipt_id"]
+        root = "receipts/"+rid
+        assert mutation(root)==receipt
+        assert mutation("receipts/by-key/"+key)==mutation("receipts/by-key?key="+key)==receipt
+        sql(f"""INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,transaction_id,relation_id,code)
+               VALUES('{workspace}','{rid}','row','ignored','skipped',NULL,NULL,'source_update_pending'),
+                     ('{workspace}','{rid}','row','another','updated','{tid}',NULL,NULL),
+                     ('{workspace}','{rid}','relation','linked','confirmed','{tid}','9007199254740993',NULL),
+                     ('{workspace}','{rid}','relation','unlinked','removed',NULL,'9007199254740994',NULL)""")
+        projection = sql(f"SELECT entry_id FROM cash_entry_members WHERE transaction_id={tid}")
+        refs = [dict(transaction_id=tid,projection_id="cash-entry:"+projection)]
+        seq = int(sql("SELECT ledger_seq FROM workspaces"))
+        pages = []
+        for kind in ("rows","relations"):
+            after = "0"
+            first = mutation(root+"/"+kind)
+            assert first["next_after"] is None and first["projection_refs"]==refs
+            items = []
+            while True:
+                page = mutation(f"{root}/{kind}?after={after}&limit=1")
+                pages.append(dict(kind=kind,after=after,page=page))
+                row, = page["items"]
+                assert row["result_kind"]==kind[:-1] and int(row["result_id"])>int(after)
+                assert page["projection_version"]==seq
+                assert page["projection_refs"]==(refs if row["transaction_id"] else [])
+                if row["code"]:
+                    assert row["message"]
+                items.append(row)
+                if page["next_after"] is None:
+                    break
+                assert page["next_after"]==row["result_id"]
+                after = row["result_id"]
+            assert len(items)==(3 if kind=="rows" else 2) and items==first["items"]
+        for query in ("limit=0","limit=201","limit=2&limit=2","after=-1","after=01","after=9223372036854775808","before=1"):
+            mutation(root+"/rows?"+query,status=400)
+        assert mutation(root+"/rows?after=9223372036854775807")["items"]==[]
+        mutation("receipts/unavailable/rows",status=404)
+        original = sql(f"SELECT user_id FROM cash_mutation_receipts WHERE id='{rid}'")
+        sql(f"UPDATE cash_mutation_receipts SET user_id='another-user' WHERE id='{rid}'")
+        try:
+            mutation(root,status=403)
+            mutation(root+"/rows",status=403)
+            mutation(root+"/relations",status=403)
+        finally:
+            sql(f"UPDATE cash_mutation_receipts SET user_id='{original}' WHERE id='{rid}'")
+        if pg:
+            import hashlib
+            digest = hashlib.sha256(token.encode()).hexdigest()
+            for path, table in [(root,"cash_mutation_receipts"),("receipts/by-key?key="+key,"cash_mutation_receipts"),
+                                (root+"/rows","cash_mutation_results"),(root+"/row","cash_mutation_results")]:
+                with subprocess.Popen(["psql","-XAtq","-v","ON_ERROR_STOP=1",url],stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE,text=True) as writer, ThreadPoolExecutor(1) as pool:
+                    writer.stdin.write(f"BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE; SELECT 1;\n")
+                    writer.stdin.flush()
+                    assert writer.stdout.readline().strip()=="1"
+                    racing = pool.submit(mutation,path,status=403)
+                    try:
+                        for _ in range(100):
+                            if sql(f"SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%{table}%'")!="0":
+                                break
+                            time.sleep(0.02)
+                        else:
+                            raise AssertionError("未等到收据读取")
+                        assert sql(f"UPDATE user_sessions SET active_workspace_id=NULL WHERE token_digest='{digest}' RETURNING 1")=="1"
+                        writer.stdin.write("COMMIT;\n")
+                        writer.stdin.close()
+                        assert racing.result()["error"]["code"]=="workspace_access_denied"
+                    finally:
+                        if not writer.stdin.closed:
+                            writer.stdin.close()
+                        sql(f"UPDATE user_sessions SET active_workspace_id='{workspace}' WHERE token_digest='{digest}'")
+        large = dict(receipt,summary=dict(merged_draft=2147483648))
+        def replace(summary):
+            sql(f"UPDATE cash_mutation_receipts SET result_summary='{json.dumps(summary)}' WHERE id='{rid}'")
+        replace(large)
+        try:
+            large_response = mutation(root)
+            assert large_response==large
+        finally:
+            replace(receipt)
+        capture_response("receipt-pages",key=key,receipt=receipt,large=large_response,pages=pages)
+
     def verify_merge(template, posted):
         label = "merge-posted" if posted else "merge-draft"
 
@@ -2651,6 +2734,8 @@ with tempfile.TemporaryDirectory() as temp:
         assert sql(f"SELECT transaction_id FROM cash_source_bindings WHERE identity_key='{label}'")==tid
         assert sql(f"SELECT COUNT(*) FROM cash_entry_members WHERE transaction_id={sid}")=="0"
         capture_response(label,before=before,request=command,plan=plan,item=detail,key=label,receipt=receipt,after=result)
+        if posted:
+            verify_receipt_pages(receipt,label,tid)
         repeated = cli("import","preview",str(Path(temp)/(label+"-source.csv")),
                        "--map","s1="+parts[0]["account_id"],"--map","s2="+parts[1]["account_id"])
         assert repeated["total"]==0 and not repeated["items"],repeated
@@ -2659,6 +2744,9 @@ with tempfile.TemporaryDirectory() as temp:
         assert processed["issue"]=="existing_identity_conflict",processed
         sql(f"UPDATE cash_transactions SET deleted_at=CURRENT_TIMESTAMP WHERE id={tid}")
         try:
+            if posted:
+                deleted = mutation("receipts/"+receipt["receipt_id"]+"/relations")
+                assert deleted["items"] and deleted["projection_refs"]==[]
             available = cli("import","preview",str(Path(temp)/(label+"-source.csv")),
                             "--map","s1="+parts[0]["account_id"],"--map","s2="+parts[1]["account_id"])
             assert available["total"]==1

@@ -1,5 +1,7 @@
 //! 手工记账在同一事务内保存流水、条目、关联候选、版本与收据。
 
+mod receipts;
+pub(crate) use receipts::{receipt_by_id, result_page};
 mod batch;
 pub(crate) use batch::Batch;
 mod command;
@@ -305,50 +307,6 @@ where
 {
     Ok((
         ft_store::rows::get_str(&row, "id")?,
-        ft_store::rows::get_str(&row, "request_digest")?,
-        ft_store::rows::get_str(&row, "result_summary")?,
-    ))
-}
-
-/// 按 id 读收据：跨工作区不可见（404），同工作区他人收据 403。
-pub async fn receipt_by_id(
-    state: &AppState,
-    workspace: &str,
-    user_id: &str,
-    receipt_id: &str,
-) -> FtResult<Value> {
-    const SQL: &str = "SELECT id, workspace_id, user_id, request_digest, result_summary FROM cash_mutation_receipts WHERE id = ?1";
-    const SQL_PG: &str = "SELECT id, workspace_id, user_id, request_digest, result_summary::text AS result_summary FROM cash_mutation_receipts WHERE id = $1";
-    let found = match &state.db {
-        Db::Sqlite(pool) => sqlx::query(SQL).bind(receipt_id).fetch_optional(pool).await.map_err(storage)?.map(decode_receipt_row).transpose()?,
-        Db::Postgres(pool) => sqlx::query(SQL_PG).bind(receipt_id).fetch_optional(pool).await.map_err(storage)?.map(decode_receipt_row).transpose()?,
-    };
-    let Some((id, stored_workspace, stored_user, digest, summary_text)) = found else {
-        return Err(FtError::not_found("receipt_not_found"));
-    };
-    if stored_workspace != workspace {
-        return Err(FtError::not_found("receipt_not_found"));
-    }
-    if stored_user != user_id {
-        return Err(FtError::forbidden("receipt_access_denied"));
-    }
-    Ok(json!({
-        "receipt_id": id,
-        "request_digest": digest,
-        "result_summary": serde_json::from_str::<Value>(&summary_text).unwrap_or(Value::Null),
-    }))
-}
-
-fn decode_receipt_row<R>(row: R) -> FtResult<(String, String, String, String, String)>
-where
-    R: sqlx::Row,
-    for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
-    for<'a> &'a str: sqlx::ColumnIndex<R>,
-{
-    Ok((
-        ft_store::rows::get_str(&row, "id")?,
-        ft_store::rows::get_str(&row, "workspace_id")?,
-        ft_store::rows::get_str(&row, "user_id")?,
         ft_store::rows::get_str(&row, "request_digest")?,
         ft_store::rows::get_str(&row, "result_summary")?,
     ))

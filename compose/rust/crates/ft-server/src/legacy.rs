@@ -593,17 +593,17 @@ pub async fn edit_context_plan(state: &AppState, workspace: &str, transaction_id
 /// 收据子路径：`row` / `relation` / `file` / `account` 分结果行与整体结果。
 pub async fn receipt_path(
     state: &AppState,
-    workspace: &str,
-    user_id: &str,
+    access: &crate::workspace_access::WorkspaceAccess,
     receipt_id: &str,
     path: &str,
 ) -> FtResult<Value> {
-    crate::cash::receipt_by_id(state, workspace, user_id, receipt_id).await?;
+    let receipt = crate::cash::receipt_by_id(state, access, receipt_id).await?;
+    let workspace = &access.workspace;
     let mut segments = path.split('/').filter(|part| !part.is_empty());
     let kind = segments.next().unwrap_or("");
     let item = segments.next();
     match (kind, item) {
-        ("", None) => crate::cash::receipt_by_id(state, workspace, user_id, receipt_id).await,
+        ("", None) => Ok(receipt),
         ("", Some(_)) => Err(FtError::not_found("receipt_path_not_found")),
         (kind, item) => {
             let mut sql = String::from(
@@ -635,6 +635,7 @@ pub async fn receipt_path(
                     })
                 })
                 .collect();
+            access.recheck_read(state).await?;
             Ok(json!({ "receipt_id": receipt_id, "kind": kind, "items": items, "count": items.len() }))
         }
     }
@@ -646,6 +647,7 @@ pub async fn receipt_by_key_path(state: &AppState, access: &crate::workspace_acc
         .await?
         .ok_or_else(|| FtError::not_found("receipt_not_found"))?;
     tx.commit().await?;
+    access.recheck_read(state).await?;
     Ok(receipt)
 }
 
