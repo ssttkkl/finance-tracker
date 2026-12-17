@@ -257,7 +257,15 @@ with tempfile.TemporaryDirectory() as temp:
     write("accounts/" + account, {"name": "零钱账户", "active": True}, "PATCH")
     write("accounts/by-id/" + account, {"name": "零钱"}, "PATCH")
     write("accounts/99999", {"name": "不存在"}, "PATCH", 404)
-    root = write("cash-categories", {"name": "餐饮", "parent_id": None, "description":" 日常 "})
+    commands = []
+    empty = catalog(path="cash-categories")
+    def category_command(path, method="POST", **fields):
+        request = dict(fields, expected_revision=catalog()["categories"]["revision"])
+        response = write(path,request,method)
+        commands.append(dict(method=method,path="/api/v1/"+path,request=request,
+                             body=response,directory=catalog(path="cash-categories")))
+        return response
+    root = category_command("cash-categories",name="餐饮",parent_id=None,description=" 日常 ")
     category = root["id"]
     assert root["path"] == ["餐饮"] and root["revision"] == 1 and root["description"] == "日常"
     write("cash-categories", {"name":"过期", "expected_revision":0}, status=409)
@@ -275,6 +283,7 @@ with tempfile.TemporaryDirectory() as temp:
     other_category = write("cash-categories", {"name":"交通", "sort_order":1})["id"]
     directory = catalog()["categories"]
     standalone = catalog(path="cash-categories")
+    capture_response("category-directories",empty=empty,nested=standalone)
     assert standalone["revision"] == directory["revision"]
     assert [item["id"] for item in standalone["items"]] == [other_category, category, child]
     assert standalone["items"][-1]["path"] == ["吃饭","早餐"]
@@ -341,7 +350,7 @@ with tempfile.TemporaryDirectory() as temp:
         return write("cash-categories/"+category,{"name":name},"PATCH",status)
     assert sql(f"SELECT category_path FROM cash_categories WHERE id='{grandchild}'") == f"/{category}/{child}/{grandchild}/"
     sql(f"UPDATE cash_categories SET category_path='/吃饭/早餐/面条' WHERE id='{grandchild}'")
-    rename_parent("餐")
+    category_command(endpoint,"PATCH",name="餐",parent_id=None,description="")
     assert by_parent()[0]["category"]["path"][0] == dict(id=category,name="餐")
     impact = catalog(path=f"cash-categories/{grandchild}/deletion-impact")
     assert impact["transactions"] == 1, impact
@@ -361,7 +370,8 @@ with tempfile.TemporaryDirectory() as temp:
     write("cash-categories/"+child, {"parent_id":other_category}, "PATCH", 409)
     write(endpoint+"/reorder", {"direction":"before_target", "target_id":child}, status=400)
     write(endpoint+"/reorder", {"direction":"last", "expected_revision":0}, status=409)
-    moved = write(endpoint+"/reorder", {"direction":"before_target", "target_id":other_category})
+    moved = category_command(endpoint+"/reorder",direction="before_target",target_id=other_category)
+    capture_response("category-commands",responses=commands)
     assert moved["path"] == ["餐饮"] and moved["revision"] == catalog()["categories"]["revision"]
     assert catalog()["categories"]["items"][0]["id"] == category
     write(endpoint+"/reorder", {"direction":"last"})
@@ -653,6 +663,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert sql("SELECT count(*) FROM cash_entries") == "3"
     assert sql("SELECT count(*) FROM cash_entry_members") == "4"
     # 合并退款与单笔收支共用分类入口，只有单成员同步独立恢复值。
+    classifications = []
     def classify(ids, version, category_id, status=200, single=False):
         payload = dict(projection_version=version, category_id=category_id)
         endpoint = "cash-projections/categories"
@@ -668,6 +679,8 @@ with tempfile.TemporaryDirectory() as temp:
         result = json.loads(response.read())
         conn.close()
         assert response.status == status, (response.status, result)
+        if status==200 and not single and len(classifications)<5:
+            classifications.append(dict(request=payload,body=result))
         return result
 
     selected = [entry["projection_id"],refund["projection_id"]]
@@ -732,6 +745,9 @@ with tempfile.TemporaryDirectory() as temp:
     assert classify(selected,version,None,single=True) == dict(
         projection_version=version+1,projection_count=1,updated_transaction_count=1,category_id=None)
     assert classify(selected,version+1,None)["projection_version"] == version+2
+    for _ in range(2):
+        assert classify(selected,version+2,None)["projection_version"]==version+2
+    capture_response("classifications",responses=classifications)
     assert "category_id" in json.loads(sql(f"SELECT manual_fields FROM cash_entries WHERE id='{key}'"))
     assert "category_id" in json.loads(sql(f"SELECT standalone_manual_fields FROM cash_entry_members WHERE entry_id='{key}'"))
     assert json.loads(sql(f"SELECT standalone_values FROM cash_entry_members WHERE entry_id='{key}'"))["category_id"] is None
@@ -1014,6 +1030,7 @@ with tempfile.TemporaryDirectory() as temp:
         sql("DROP TRIGGER abort_category ON workspaces; DROP FUNCTION abort_category();" if pg
             else "DROP TRIGGER abort_category;")
     result = write(path, confirmation(current), "DELETE")
+    capture_response("category-delete",impact=current,request=confirmation(current),body=result)
     assert result["category_id"] == guarded and result["cleared_transaction_count"] == 2
     assert result["revision"] == current["revision"] + 1 == catalog()["categories"]["revision"]
     catalog(404,path=path+"/deletion-impact")
