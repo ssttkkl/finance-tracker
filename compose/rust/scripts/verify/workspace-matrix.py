@@ -182,10 +182,34 @@ COMMIT;
                 assert error.code == 409 and json.load(error)["error"]["code"] == "invitation_already_accepted"
             else:
                 raise AssertionError("已使用的邀请仍可使用")
-    call("members", "GET", "members", token)
-    path = "members/" + guest["user"]["id"]
-    call("role", "PUT", path, token, {"role": "editor"})
-    call("remove", "DELETE", path, token)
+    if i == 0:
+        endpoint = f"workspaces/{wid}/members"
+        target = guest["user"]["id"]
+        for method, url_path, body_text, status in [
+            ("POST", endpoint, json.dumps([guest["user"]["email"], "admin"]), 422),
+            ("POST", endpoint, '{"email":"guest@example.invalid","role":"viewer","role":"admin"}', 422),
+            ("PUT", f"members/{target}", '["admin"]', 400),
+            ("PUT", f"members/{target}", '{"role":"viewer","role":"admin"}', 400),
+        ]:
+            request = urllib.request.Request(base + "/api/v1/auth/" + url_path,
+                body_text.encode(), {"Authorization": "Bearer " + token, "Content-Type": "application/json"}, method=method)
+            try:
+                with urllib.request.urlopen(request, timeout=10):
+                    raise AssertionError("无效的角色请求被接受")
+            except urllib.error.HTTPError as error:
+                assert error.code == status
+            assert sql(f"SELECT role FROM workspace_memberships WHERE workspace_id='{wid}' AND user_id='{target}'") == "viewer"
+    roster = call("members", "GET", "members", token)
+    assert roster["workspace"] == {"id": wid, "name": "test"}
+    assert roster["members"] == roster["items"]
+    assert [m["user_id"] for m in roster["members"] if m["is_self"]] == [uid]
+    target = guest["user"]["id"]
+    path = f"members/{target}?workspace_id={wid}"
+    changed = call("role", "PUT", path, token, {"role": "editor"})
+    assert changed["members"] == changed["items"]
+    assert changed["role"] == "editor" and changed["user_id"] == target
+    assert [m["role"] for m in changed["members"] if m["user_id"] == target] == ["editor"]
+    assert call("remove", "DELETE", path, token) == {"ok": True, "removed": target}
     # 登录和接受邀请的两个会话都指向本工作区。
     sql(f"""BEGIN;
     WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<998)

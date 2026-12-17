@@ -95,6 +95,48 @@ data class DeletedWorkspaceDto(
     fun session(): SessionDto = SessionDto(user, activeWorkspaceId, workspaces)
 }
 
+@Serializable
+data class WorkspaceDetailsDto(
+    val id: String,
+    val name: String,
+)
+
+@Serializable
+data class MemberDto(
+    @SerialName("user_id") val userId: String,
+    val email: String,
+    val role: Role,
+    @SerialName("is_self") val isSelf: Boolean,
+    @SerialName("created_at") val createdAt: String,
+)
+
+@Serializable
+data class WorkspaceMembersDto(
+    val workspace: WorkspaceDetailsDto,
+    @Required val members: List<MemberDto> = emptyList(),
+    @Required val items: List<MemberDto> = emptyList(),
+)
+
+@Serializable
+data class SetMemberRoleDto(
+    val role: String,
+)
+
+@Serializable
+data class UpdatedMemberDto(
+    val workspace: WorkspaceDetailsDto,
+    @Required val members: List<MemberDto> = emptyList(),
+    @Required val items: List<MemberDto> = emptyList(),
+    @SerialName("user_id") val userId: String,
+    val role: Role,
+)
+
+@Serializable
+data class RemovedMemberDto(
+    val removed: String,
+    val ok: Boolean,
+)
+
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class CreateInvitationRequestDto(

@@ -536,18 +536,27 @@ async fn list_members_record(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(workspace_id): Path<String>,
-) -> ApiResult<Value> {
+) -> ApiResult<ft_contracts::auth::WorkspaceMembers> {
     if access.workspace != workspace_id {
         return Err(ApiError(FtError::not_found("workspace_not_found")));
     }
     Ok(Json(members::list_members(&state, &access).await?))
 }
 
+fn member_input<T: serde::de::DeserializeOwned>(body: &serde_json::value::RawValue) -> Option<T> {
+    let text = body.get().trim_start();
+    if !text.starts_with('{') {
+        return None;
+    }
+    serde_json::from_str(text).ok()
+}
+
 async fn add_member(
     State(state): State<AppState>,
     admin: AdminWorkspace,
-    Json(body): Json<MemberBody>,
+    Json(body): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<Value> {
+    let body: MemberBody = member_input(&body).ok_or_else(|| FtError::new(422, "payload_invalid"))?;
     Ok(Json(
         members::add_member(&state, &admin, &body.email, &body.role).await?,
     ))
@@ -563,7 +572,7 @@ async fn remove_member(
     State(state): State<AppState>,
     admin: AdminWorkspace,
     Path((_, user_id)): Path<(String, String)>,
-) -> ApiResult<Value> {
+) -> ApiResult<ft_contracts::auth::RemovedMember> {
     Ok(Json(
         members::remove_member(&state, &admin, &user_id).await?,
     ))
@@ -574,12 +583,7 @@ async fn create_invitation(
     admin: AdminWorkspace,
     Json(body): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<ft_contracts::auth::CreatedInvitation> {
-    let invalid = || FtError::new(422, "payload_invalid");
-    if !body.get().trim_start().starts_with('{') {
-        return Err(invalid().into());
-    }
-    let request: ft_contracts::auth::CreateInvitationRequest =
-        serde_json::from_str(body.get()).map_err(|_| invalid())?;
+    let request = member_input(&body).ok_or_else(|| FtError::new(422, "payload_invalid"))?;
     Ok(Json(members::create_invitation(&state, &admin, request).await?))
 }
 
@@ -921,7 +925,7 @@ async fn legacy_current_workspace(State(state): State<AppState>, WorkspaceAccess
     Ok(Json(legacy::current_workspace(&state, &workspace).await?))
 }
 
-async fn legacy_members(State(state): State<AppState>, access: WorkspaceAccess) -> ApiResult<Value> {
+async fn list_members(State(state): State<AppState>, access: WorkspaceAccess) -> ApiResult<ft_contracts::auth::WorkspaceMembers> {
     Ok(Json(members::list_members(&state, &access).await?))
 }
 
@@ -1156,20 +1160,23 @@ async fn legacy_put_projection_categories(
     Ok(Json(catalog::classification::apply(&state, &access, None, body).await?))
 }
 
-async fn legacy_put_member_role(
+async fn set_member_role(
     State(state): State<AppState>,
     admin: AdminWorkspace,
     Path(user_id): Path<String>,
-    Json(body): Json<Value>,
-) -> ApiResult<Value> {
-    Ok(Json(legacy_write::set_member_role(&state, &admin, &user_id, &body).await?))
+    Json(body): Json<Box<serde_json::value::RawValue>>,
+) -> ApiResult<ft_contracts::auth::UpdatedMember> {
+    let request = member_input(&body).ok_or_else(|| {
+        FtError::bad_request("payload_invalid").with_details(json!({"field": "role"}))
+    })?;
+    Ok(Json(members::set_member_role(&state, &admin, &user_id, request).await?))
 }
 
-async fn legacy_delete_member(
+async fn delete_member(
     State(state): State<AppState>,
     admin: AdminWorkspace,
     Path(user_id): Path<String>,
-) -> ApiResult<Value> {
+) -> ApiResult<ft_contracts::auth::RemovedMember> {
     Ok(Json(members::remove_member(&state, &admin, &user_id).await?))
 }
 
@@ -1366,7 +1373,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-mutations/receipts/by-key", get(legacy_receipt_by_key))
         .route("/api/v1/cash-mutations/receipts/by-key/{key}", get(legacy_receipt_by_key_path))
         .route("/api/v1/cash-mutations/receipts/{receipt_id}/{*path}", get(legacy_receipt_path))
-        .route("/api/v1/auth/members", get(legacy_members))
         .route("/openapi.json", get(openapi_document))
         .route("/api/v1/accounts/by-id/{account_id}", get(legacy_account).patch(legacy_patch_account).delete(legacy_delete_account))
         .route("/api/v1/cash-categories/{category_id}/reorder", post(legacy_reorder_category))
@@ -1382,7 +1388,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-projections", delete(delete_entries))
         .route("/api/v1/cash-projections/categories", put(legacy_put_projection_categories))
         .route("/api/v1/cash-projections/{projection_id}/category", put(legacy_put_projection_category))
-        .route("/api/v1/auth/members/{user_id}", put(legacy_put_member_role).delete(legacy_delete_member))
         .route("/api/v1/auth/workspace", get(legacy_current_workspace))
         .route("/api/v1/cash-import/xls/parse", post(legacy_parse_xls))
         .route("/api/v1/cash-import/pdf/parse", post(legacy_pdf_parse))

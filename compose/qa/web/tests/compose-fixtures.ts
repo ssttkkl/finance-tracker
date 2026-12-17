@@ -415,14 +415,6 @@ const portfolio = {
   period_profit_rate: "0.04",
 };
 
-const workspaceMembers = (name: string) => ({
-  workspace: { id: "workspace-1", name },
-  members: [
-    { user_id: "owner-id", email: "owner@example.com", role: "admin", is_self: true },
-    { user_id: "member-id", email: "member@example.com", role: "editor", is_self: false },
-  ],
-});
-
 export async function installComposeApiFixtures(
   page: Page,
   options: FixtureOptions = {},
@@ -446,6 +438,14 @@ export async function installComposeApiFixtures(
     classificationWrites,
     projectionDeletes,
   };
+
+  let members = [
+    { user_id: "owner-id", email: "owner@example.com", role: "admin", is_self: true, created_at: "2026-12-01T12:00:00" },
+    { user_id: "member-id", email: "member@example.com", role: "editor", is_self: false, created_at: "2026-12-01T12:00:01" },
+  ];
+  const workspaceMembers = () => ({
+    workspace: { id: "workspace-1", name: state.workspaceName }, members, items: members,
+  });
 
   await page.addInitScript((hasToken) => {
     if (hasToken) window.localStorage.setItem("finance-tracker:session-token", "compose-e2e-token");
@@ -528,7 +528,7 @@ export async function installComposeApiFixtures(
       };
       return json(state.session);
     }
-    if ((pathname === "/api/v1/auth/workspace" || pathname === "/api/v1/auth/members") && method === "GET") return json(workspaceMembers(state.workspaceName));
+    if ((pathname === "/api/v1/auth/workspace" || pathname === "/api/v1/auth/members") && method === "GET") return json(workspaceMembers());
     if (pathname === "/api/v1/auth/workspace" && method === "PUT") {
       state.workspaceName = String(JSON.parse(body ?? "{}").name ?? state.workspaceName);
       const session = state.session ?? activeSession;
@@ -549,8 +549,18 @@ export async function installComposeApiFixtures(
       state.session = activeSession;
       return json(activeSession);
     }
-    if (/^\/api\/v1\/auth\/members\/[^/]+$/.test(pathname) && method === "PUT") return json(workspaceMembers(state.workspaceName));
-    if (/^\/api\/v1\/auth\/members\/[^/]+$/.test(pathname) && method === "DELETE") return json({ ok: true });
+    if (/^\/api\/v1\/auth\/members\/[^/]+$/.test(pathname)) {
+      const userId = decodeURIComponent(pathname.split("/").pop()!);
+      if (method === "PUT") {
+        const role = JSON.parse(body ?? "{}").role;
+        members = members.map(member => member.user_id === userId ? { ...member, role } : member);
+        return json({ ...workspaceMembers(), user_id: userId, role });
+      }
+      if (method === "DELETE") {
+        members = members.filter(member => member.user_id !== userId);
+        return json({ ok: true, removed: userId });
+      }
+    }
 
     if (pathname === "/api/v1/accounts" && method === "GET") {
       return json({ items: searchParams.get("view") === "investment" ? [investmentAccount] : [cashAccount] });

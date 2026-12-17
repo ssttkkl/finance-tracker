@@ -2,7 +2,8 @@
 
 use crate::auth;
 use ft_contracts::auth::{
-    CreateInvitationRequest, CreatedInvitation, InvitationPreview, InvitationWorkspace, Role,
+    CreateInvitationRequest, CreatedInvitation, InvitationPreview, InvitationWorkspace, Member,
+    RemovedMember, Role, SetMemberRole, UpdatedMember, WorkspaceDetails, WorkspaceMembers,
 };
 use ft_core::error::{FtError, FtResult};
 use ft_core::json::sha256_hex;
@@ -13,7 +14,13 @@ use serde_json::{json, Value};
 use crate::state::AppState;
 use crate::workspace_access::{AdminWorkspace, WorkspaceAccess, WorkspaceTx};
 
-const ROLES: &[&str] = &["admin", "editor", "viewer"];
+fn member_role(role: &str) -> Option<Role> {
+    if role == "admin" {
+        Some(Role::Admin)
+    } else {
+        invite_role(role)
+    }
+}
 
 fn invite_role(role: &str) -> Option<Role> {
     match role {
@@ -27,7 +34,10 @@ const MEMBERS: &str = "SELECT w.name, m.user_id, u.email, m.role, cast(m.created
     FROM workspace_memberships m JOIN users u ON u.id = m.user_id JOIN workspaces w ON w.id=m.workspace_id
     WHERE m.workspace_id = $1 ORDER BY m.created_at, m.user_id";
 
-pub async fn list_members(state: &AppState, access: &WorkspaceAccess) -> FtResult<Value> {
+pub async fn list_members(
+    state: &AppState,
+    access: &WorkspaceAccess,
+) -> FtResult<WorkspaceMembers> {
     let workspace = &access.workspace;
     let actor = &access.user_id;
     let result = match &state.db {
@@ -56,7 +66,10 @@ pub async fn list_members(state: &AppState, access: &WorkspaceAccess) -> FtResul
     Ok(result)
 }
 
-pub async fn updated_members(tx: &mut WorkspaceTx, admin: &AdminWorkspace) -> FtResult<Value> {
+async fn updated_members(
+    tx: &mut WorkspaceTx,
+    admin: &AdminWorkspace,
+) -> FtResult<WorkspaceMembers> {
     match tx {
         WorkspaceTx::Sqlite(conn) => member_list(
             &sqlx::query(MEMBERS)
@@ -79,7 +92,7 @@ pub async fn updated_members(tx: &mut WorkspaceTx, admin: &AdminWorkspace) -> Ft
     }
 }
 
-fn member_list<R>(rows: &[R], workspace: &str, actor: &str) -> FtResult<Value>
+fn member_list<R>(rows: &[R], workspace: &str, actor: &str) -> FtResult<WorkspaceMembers>
 where
     R: ft_store::Row,
     for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
@@ -90,31 +103,71 @@ where
             .ok_or_else(|| FtError::forbidden("workspace_access_denied"))?,
         "name",
     )?;
-    let mut items = rows
+    let members = rows
         .iter()
-        .map(decode_member)
-        .collect::<FtResult<Vec<Value>>>()?;
-    for item in &mut items {
-        item["is_self"] = json!(item["user_id"] == actor);
-    }
-    if !items.iter().any(|m| m["is_self"] == true) {
+        .map(|row| {
+            let user_id = ft_store::rows::get_str(row, "user_id")?;
+            let role = member_role(&ft_store::rows::get_str(row, "role")?)
+                .ok_or_else(|| FtError::internal("workspace_role_invalid"))?;
+            Ok(Member {
+                is_self: user_id == actor,
+                user_id,
+                role,
+                email: ft_store::rows::get_str(row, "email")?,
+                created_at: LedgerTime::parse_stored_text(&ft_store::rows::get_str(
+                    row,
+                    "created_at",
+                )?)?
+                .wire_text(),
+            })
+        })
+        .collect::<FtResult<Vec<_>>>()?;
+    if !members.iter().any(|m| m.is_self) {
         return Err(FtError::forbidden("workspace_access_denied"));
     }
-    Ok(json!({"workspace":{"id":workspace,"name":name}, "members":items, "items":items}))
+    Ok(WorkspaceMembers {
+        workspace: WorkspaceDetails {
+            id: workspace.to_owned(),
+            name,
+        },
+        items: members.clone(),
+        members,
+    })
 }
 
-fn decode_member<R>(row: &R) -> FtResult<Value>
-where
-    R: ft_store::Row,
-    for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
-    for<'a> &'a str: sqlx::ColumnIndex<R>,
-{
-    Ok(json!({
-        "user_id": ft_store::rows::get_str(row, "user_id")?,
-        "email": ft_store::rows::get_str(row, "email")?,
-        "role": ft_store::rows::get_str(row, "role")?,
-        "created_at": LedgerTime::parse_stored_text(&ft_store::rows::get_str(row, "created_at")?)?.wire_text(),
-    }))
+pub async fn set_member_role(
+    state: &AppState,
+    admin: &AdminWorkspace,
+    target: &str,
+    request: SetMemberRole,
+) -> FtResult<UpdatedMember> {
+    let role = request.role.as_str();
+    let granted =
+        member_role(role).ok_or_else(|| FtError::bad_request("workspace_member_role_invalid"))?;
+    let (mut tx, _) = admin.begin(state).await?;
+    tx.ensure_admin_remains(admin, target, role).await?;
+    let affected = tx
+        .execute(
+            "UPDATE workspace_memberships SET role = $1 WHERE workspace_id = $2 AND user_id = $3",
+            &[role, &admin.workspace, target],
+        )
+        .await?;
+    if affected == 0 {
+        return Err(FtError::not_found("workspace_member_not_found"));
+    }
+    let WorkspaceMembers {
+        workspace,
+        members,
+        items,
+    } = updated_members(&mut tx, admin).await?;
+    tx.commit().await?;
+    Ok(UpdatedMember {
+        workspace,
+        members,
+        items,
+        user_id: target.to_owned(),
+        role: granted,
+    })
 }
 
 pub async fn add_member(
@@ -124,7 +177,7 @@ pub async fn add_member(
     role: &str,
 ) -> FtResult<Value> {
     let workspace = &admin.workspace;
-    if !ROLES.contains(&role) {
+    if member_role(role).is_none() {
         return Err(FtError::bad_request("workspace_role_invalid"));
     }
     let email = email.trim().to_lowercase();
@@ -180,7 +233,7 @@ pub async fn remove_member(
     state: &AppState,
     admin: &AdminWorkspace,
     user_id: &str,
-) -> FtResult<Value> {
+) -> FtResult<RemovedMember> {
     let workspace = &admin.workspace;
     if admin.user_id == user_id {
         return Err(FtError::conflict("workspace_self_removal"));
@@ -196,7 +249,10 @@ pub async fn remove_member(
         return Err(FtError::not_found("workspace_member_not_found"));
     }
     tx.commit().await?;
-    Ok(json!({ "removed": user_id, "ok": true }))
+    Ok(RemovedMember {
+        removed: user_id.to_owned(),
+        ok: true,
+    })
 }
 
 /// 邀请只回一次明文 token，库里存的是它的 SHA-256。

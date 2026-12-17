@@ -19,6 +19,8 @@ TYPES = {
     "DeletedWorkspace": "DeletedWorkspaceDto",
     "i64": "Long", "i32": "Int",
     "CreateInvitationRequest": "CreateInvitationRequestDto", "CreatedInvitation": "CreatedInvitationDto",
+    "WorkspaceDetails": "WorkspaceDetailsDto", "Member": "MemberDto", "WorkspaceMembers": "WorkspaceMembersDto",
+    "SetMemberRole": "SetMemberRoleDto", "UpdatedMember": "UpdatedMemberDto", "RemovedMember": "RemovedMemberDto",
     "InvitationWorkspace": "InvitationWorkspaceDto", "InvitationPreview": "InvitationPreviewDto",
     "Acknowledgement": "AcknowledgementDto",
     "CreateWorkspaceRequest": "CreateWorkspaceRequestDto", "CreatedWorkspace": "CreatedWorkspaceDto",
@@ -141,6 +143,9 @@ def calls(schema=SCHEMA):
         if "{workspace_id}" in path:
             args += ", encodedWorkspaceId: String"
             path = path.replace("{workspace_id}", "$encodedWorkspaceId")
+        if "{user_id}" in path:
+            args += ", encodedUserId: String"
+            path = path.replace("{user_id}", "$encodedUserId")
         for param in ("{invitation_token}", "{token}"):
             if param in path:
                 args += ", encodedInvitation: String"

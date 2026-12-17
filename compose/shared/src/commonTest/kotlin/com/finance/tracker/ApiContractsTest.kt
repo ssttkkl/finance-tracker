@@ -38,7 +38,7 @@ class ApiContractsTest {
             {"workspace":{"name":"共同账本"},"role":"viewer","valid":true}
         """.trimIndent())
         val member = json.decodeFromString<MemberDto>("""
-            {"user_id":"user-1","email":"viewer@example.com","role":"viewer","is_self":false}
+            {"user_id":"user-1","email":"viewer@example.com","role":"viewer","is_self":false,"created_at":"2026-12-01T12:00:00"}
         """.trimIndent())
 
         assertEquals("token-fixture", auth.accessToken)

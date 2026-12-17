@@ -10,8 +10,12 @@ import com.finance.tracker.business.contracts.CreatedWorkspaceDto
 import com.finance.tracker.business.contracts.CredentialsDto
 import com.finance.tracker.business.contracts.DeletedWorkspaceDto
 import com.finance.tracker.business.contracts.InvitationPreviewDto
+import com.finance.tracker.business.contracts.RemovedMemberDto
 import com.finance.tracker.business.contracts.RenamedWorkspaceDto
 import com.finance.tracker.business.contracts.SessionDto
+import com.finance.tracker.business.contracts.SetMemberRoleDto
+import com.finance.tracker.business.contracts.UpdatedMemberDto
+import com.finance.tracker.business.contracts.WorkspaceMembersDto
 import com.finance.tracker.business.contracts.WorkspaceNameDto
 
 internal class IdentityCalls(private val http: ClientHttp) {
@@ -69,6 +73,30 @@ internal class IdentityCalls(private val http: ClientHttp) {
                 ClientHttpBody.Json(clientJson.encodeToString(WorkspaceNameDto.serializer(), body)), emptyMap()),
         )
         return readClientResponse(DeletedWorkspaceDto.serializer(), response)
+    }
+
+    suspend fun listMembers(token: String?): WorkspaceMembersDto {
+        val response = http.request(
+            ClientHttpRequest("GET", "/api/v1/auth/members", token,
+                null, emptyMap()),
+        )
+        return readClientResponse(WorkspaceMembersDto.serializer(), response)
+    }
+
+    suspend fun setMemberRole(token: String?, encodedWorkspaceId: String, encodedUserId: String, body: SetMemberRoleDto): UpdatedMemberDto {
+        val response = http.request(
+            ClientHttpRequest("PUT", "/api/v1/auth/members/$encodedUserId?workspace_id=$encodedWorkspaceId", token,
+                ClientHttpBody.Json(clientJson.encodeToString(SetMemberRoleDto.serializer(), body)), emptyMap()),
+        )
+        return readClientResponse(UpdatedMemberDto.serializer(), response)
+    }
+
+    suspend fun deleteMember(token: String?, encodedWorkspaceId: String, encodedUserId: String): RemovedMemberDto {
+        val response = http.request(
+            ClientHttpRequest("DELETE", "/api/v1/auth/members/$encodedUserId?workspace_id=$encodedWorkspaceId", token,
+                null, emptyMap()),
+        )
+        return readClientResponse(RemovedMemberDto.serializer(), response)
     }
 
     suspend fun createInvitation(token: String?, encodedWorkspaceId: String, body: CreateInvitationRequestDto): CreatedInvitationDto {

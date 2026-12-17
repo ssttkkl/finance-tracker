@@ -1233,13 +1233,19 @@
    "kind": "http",
    "method": "GET",
    "path": "/api/v1/auth/members",
-   "handler": "legacy_members"
+   "handler": "list_members"
+  },
+  {
+   "kind": "http",
+   "method": "DELETE",
+   "path": "/api/v1/auth/members/{user_id}",
+   "handler": "delete_member"
   },
   {
    "kind": "http",
    "method": "PUT",
    "path": "/api/v1/auth/members/{user_id}",
-   "handler": "legacy_put_member_role"
+   "handler": "set_member_role"
   },
   {
    "kind": "http",
@@ -4248,17 +4254,17 @@
    {
     "method": "GET",
     "path": "/api/v1/auth/members",
-    "handler": "legacy_members"
+    "handler": "list_members"
    },
    {
     "method": "DELETE",
     "path": "/api/v1/auth/members/{user_id}",
-    "handler": "legacy_delete_member"
+    "handler": "delete_member"
    },
    {
     "method": "PUT",
     "path": "/api/v1/auth/members/{user_id}",
-    "handler": "legacy_put_member_role"
+    "handler": "set_member_role"
    },
    {
     "method": "POST",

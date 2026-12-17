@@ -120,6 +120,9 @@ class SessionCacheRepositoryTest {
         }
     }
 
+    private val members = """[{"user_id":"owner","email":"owner@example.invalid","role":"admin","is_self":true,"created_at":"2026-12-01T12:00:00"},
+        {"user_id":"member","email":"member@example.invalid","role":"editor","is_self":false,"created_at":"2026-12-01T12:00:01"}]"""
+
     @Test fun memberWritesBindTheOriginalCredentialsInsteadOfReadingALaterToken() = runTest {
         val f = Fixture(); var tokenReads = 0
         val paths = mutableListOf<String>()
@@ -134,8 +137,10 @@ class SessionCacheRepositoryTest {
             expectedWorkspaces += request.url.parameters["workspace_id"]
             val body = when (request.method) {
                 io.ktor.http.HttpMethod.Post -> """{"id":"i","expires_at":"2027-01-01T00:00:00Z","token":"created-invite","role":"viewer","expires_in_days":7}"""
-                io.ktor.http.HttpMethod.Put -> """{"workspace":{"id":"first","name":"First"},"members":[]}"""
-                else -> """{"ok":true}"""
+                io.ktor.http.HttpMethod.Put -> {
+                    """{"workspace":{"id":"first","name":"First"},"members":$members,"items":$members,"user_id":"member","role":"editor"}"""
+                }
+                else -> """{"ok":true,"removed":"member"}"""
             }
             respond(body,
                 io.ktor.http.HttpStatusCode.OK,
@@ -188,7 +193,7 @@ class SessionCacheRepositoryTest {
             assertEquals(io.ktor.http.HttpMethod.Get, request.method)
             entered.complete(Unit)
             reply.await()
-            respond("""{"workspace":{"id":"first","name":"First"},"members":[]}""",
+            respond("""{"workspace":{"id":"first","name":"First"},"members":$members,"items":$members}""",
                 headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"))
         })
         try {

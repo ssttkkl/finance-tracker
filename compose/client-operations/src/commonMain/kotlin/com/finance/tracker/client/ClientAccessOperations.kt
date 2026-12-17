@@ -7,6 +7,7 @@ import com.finance.tracker.business.contracts.CredentialsDto
 import com.finance.tracker.business.contracts.InvitationPreviewDto
 import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.business.contracts.SessionDto
+import com.finance.tracker.business.contracts.SetMemberRoleDto
 import com.finance.tracker.business.contracts.WorkspaceMembersDto
 import com.finance.tracker.business.contracts.WorkspaceNameDto
 import kotlin.time.Duration.Companion.seconds
@@ -14,13 +15,9 @@ import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlinx.serialization.serializer
 
 class ClientAccessOperations(
-    private val http: ClientHttp,
+    http: ClientHttp,
     private val encodeComponent: (String) -> String,
 ) {
     private val identity = IdentityCalls(http)
@@ -120,14 +117,23 @@ class ClientAccessOperations(
         }
 
     suspend fun members(token: String?, workspace: String?): WorkspaceMembersDto =
-        send<WorkspaceMembersDto>("GET", "/api/v1/auth/members", token).also { checkWorkspace(it, workspace) }
+        identity.listMembers(token).also { checkWorkspace(it, workspace) }
 
-    suspend fun setRole(token: String?, workspace: String?, id: String, role: Role): WorkspaceMembersDto =
-        send<WorkspaceMembersDto>("PUT", scoped("/api/v1/auth/members/${encodeComponent(id)}", workspace), token,
-            field("role", role.name.lowercase())).also { checkWorkspace(it, workspace) }
+    suspend fun setRole(token: String?, workspace: String?, id: String, role: Role): WorkspaceMembersDto {
+        val updated = identity.setMemberRole(token, workspaceQuery(workspace), encodeComponent(id), SetMemberRoleDto(role.name.lowercase()))
+        val result = WorkspaceMembersDto(updated.workspace, updated.members, updated.items)
+        checkWorkspace(result, workspace)
+        if (updated.userId != id || updated.role != role || result.members.none { it.userId == id && it.role == role }) {
+            throw ClientOperationFailure("protocol_error")
+        }
+        return result
+    }
 
-    suspend fun removeMember(token: String?, workspace: String?, id: String): Boolean =
-        send<AccessAcknowledgement>("DELETE", scoped("/api/v1/auth/members/${encodeComponent(id)}", workspace), token).ok
+    suspend fun removeMember(token: String?, workspace: String?, id: String): Boolean {
+        val result = identity.deleteMember(token, workspaceQuery(workspace), encodeComponent(id))
+        if (!result.ok || result.removed != id) throw ClientOperationFailure("protocol_error")
+        return result.ok
+    }
 
     suspend fun createInvitation(token: String?, workspace: String?, role: Role): ClientInvitation {
         if (role == Role.ADMIN) throw ClientOperationFailure("workspace_invite_role_invalid")
@@ -140,20 +146,15 @@ class ClientAccessOperations(
         return ClientInvitation(created.token, created.role, created.expiresInDays)
     }
 
-    private fun checkWorkspace(members: WorkspaceMembersDto, workspace: String?) {
-        if (workspace != null && members.workspace.id != workspace) throw ClientOperationFailure("workspace_conflict", 409)
+    private fun checkWorkspace(result: WorkspaceMembersDto, workspace: String?) {
+        if (workspace != null && result.workspace.id != workspace) throw ClientOperationFailure("workspace_conflict", 409)
+        val members = result.members
+        if (result.workspace.id.isBlank() || result.workspace.name.trimWorkspaceName().isEmpty() ||
+            result.items != members || members.count { it.isSelf } != 1 ||
+            members.any { it.userId.isBlank() || it.email.isBlank() } ||
+            members.distinctBy { it.userId }.size != members.size
+        ) throw ClientOperationFailure("protocol_error")
     }
-
-    private fun scoped(path: String, workspace: String?): String =
-        if (workspace == null) path else "$path?workspace_id=${encodeComponent(workspace)}"
-
-    private fun field(key: String, value: String): String = buildJsonObject { put(key, value) }.toString()
-
-    private suspend inline fun <reified T> send(method: String, path: String, token: String?, body: String? = null): T =
-        readClientResponse(serializer<T>(), http.request(ClientHttpRequest(method, path, token, body?.let { ClientHttpBody.Json(it) }, emptyMap())))
-
-    @Serializable
-    private data class AccessAcknowledgement(val ok: Boolean)
 }
 
 internal fun validateClientSession(session: SessionDto): SessionDto {

@@ -259,6 +259,8 @@ test("移除成员在确认前不写入，邀请防重复且显示生成角色",
   const removal = await removed;
   expect(removal.ok()).toBe(true);
   expect(new URL(removal.url()).searchParams.get("workspace_id")).toBe("workspace-1");
+  await expect(modal).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "移除", exact: true })).toHaveCount(0);
   await page.goto("/w/workspace-1/workspace-management");
   await click(page, "management.directory.item.invitations");
   const create = byId(page, "workspace.management.invite");

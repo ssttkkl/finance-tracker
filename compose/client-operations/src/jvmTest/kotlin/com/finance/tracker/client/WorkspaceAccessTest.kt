@@ -12,6 +12,51 @@ class WorkspaceAccessTest {
         "workspaces":[{"id":"new","name":"家庭","role":"admin"},{"id":"old","name":"旅行","role":"editor"}],
         "id":"new","name":"家庭","role":"admin"}"""
 
+    private val list = """{"workspace":{"id":"w","name":"家庭"},
+        "members":[{"user_id":"owner","role":"admin","email":"owner@example.invalid","is_self":true,"created_at":"2026-12-01T12:00:00"},
+                   {"user_id":"a/b","role":"viewer","email":"guest@example.invalid","is_self":false,"created_at":"2026-12-01T12:00:01"}]}"""
+    private val members = list.dropLast(1) + ""","items":""" + list.substringAfter("\"members\":")
+    private val updated = members.dropLast(1) + ""","user_id":"a/b","role":"viewer"}"""
+
+    @Test
+    fun memberWritesAlwaysIncludeTheOriginalWorkspace() = runBlocking {
+        val requests = mutableListOf<ClientHttpRequest>()
+        val access = ClientAccessOperations({
+            requests += it
+            ClientHttpResponse(200, if (it.method == "PUT") updated else """{"ok":true,"removed":"a/b"}""")
+        }, { it.replace("/", "%2F") })
+        assertFailsWith<ClientOperationFailure> { access.setRole("t", null, "a/b", Role.VIEWER) }
+        assertFailsWith<ClientOperationFailure> { access.removeMember("t", "", "a/b") }
+        assertEquals(0, requests.size)
+        assertEquals(Role.VIEWER, access.setRole("t", "w", "a/b", Role.VIEWER).members.last().role)
+        assertEquals(true, access.removeMember("t", "w", "a/b"))
+        assertEquals(listOf("PUT", "DELETE"), requests.map { it.method })
+        assertEquals(listOf("t", "t"), requests.map { it.token })
+        for (request in requests) assertEquals("/api/v1/auth/members/a%2Fb?workspace_id=w", request.path)
+        assertEquals("""{"role":"viewer"}""", (requests.first().body as ClientHttpBody.Json).text)
+        assertEquals(null, requests.last().body)
+    }
+
+    @Test
+    fun inconsistentMemberResponsesAreRejected() = runBlocking {
+        var reply = members
+        val access = ClientAccessOperations({ ClientHttpResponse(200, reply) }, { it })
+        assertEquals("owner", access.members("t", "w").members.single { it.isSelf }.userId)
+        assertEquals("workspace_conflict", assertFailsWith<ClientOperationFailure> { access.members("t", "other") }.code)
+        for (bad in listOf(members.replace("true", "false"), members.replace("false", "true"), members.replace("a/b", "owner"))) {
+            reply = bad
+            assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> { access.members("t", "w") }.code)
+        }
+        for (bad in listOf(updated.replaceFirst("viewer", "editor"), updated.replace("a/b", "other"), updated.replace("viewer", "editor"))) {
+            reply = bad
+            assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> { access.setRole("t", "w", "a/b", Role.VIEWER) }.code)
+        }
+        for (bad in listOf("""{"ok":true,"removed":"other"}""", """{"ok":false,"removed":"a/b"}""")) {
+            reply = bad
+            assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> { access.removeMember("t", "w", "a/b") }.code)
+        }
+    }
+
     private val invitation = """{"id":"i","token":"secret-invite","role":"viewer",
         "expires_in_days":7,"expires_at":"2027-01-01T00:00:00Z"}"""
 

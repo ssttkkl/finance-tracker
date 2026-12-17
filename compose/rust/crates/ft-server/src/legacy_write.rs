@@ -12,7 +12,6 @@ use serde_json::{json, Value};
 
 use crate::legacy::{exec, scalar_i64, select, Bind};
 use crate::state::AppState;
-use crate::workspace_access::AdminWorkspace;
 
 fn storage(error: sqlx::Error) -> FtError {
     tracing::error!(error = %error, "storage error");
@@ -463,27 +462,6 @@ pub async fn put_account_alias(state: &AppState, workspace: &str, body: &Value) 
         .await?;
     }
     Ok(json!({ "account_id": account_id, "alias_type": alias_type, "alias_value": alias_value, "created": existing == 0 }))
-}
-
-// ---- 成员 ----
-
-pub async fn set_member_role(state: &AppState, admin: &AdminWorkspace, target: &str, body: &Value) -> FtResult<Value> {
-    let role = required_str(body, "role")?;
-    if !["editor", "viewer", "admin"].contains(&role) {
-        return Err(FtError::bad_request("workspace_member_role_invalid"));
-    }
-    let (mut tx, _) = admin.begin(state).await?;
-    tx.ensure_admin_remains(admin, target, role).await?;
-    let affected = tx.execute("UPDATE workspace_memberships SET role = $1 WHERE workspace_id = $2 AND user_id = $3",
-        &[role, &admin.workspace, target]).await?;
-    if affected == 0 {
-        return Err(FtError::not_found("workspace_member_not_found"));
-    }
-    let mut result = crate::members::updated_members(&mut tx, admin).await?;
-    result["user_id"] = json!(target);
-    result["role"] = json!(role);
-    tx.commit().await?;
-    Ok(result)
 }
 
 // ---- 批次 3：投资导入、同步、融资扫描 ----
