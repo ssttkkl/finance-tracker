@@ -1,4 +1,5 @@
 use super::{ExchangeRates, SourceError};
+use crate::http::{self, number, Object};
 use chrono::{Datelike, NaiveDate};
 use ft_core::{
     cash::Amount,
@@ -6,15 +7,12 @@ use ft_core::{
 };
 use hashlink::LinkedHashMap;
 use reqwest::{Client, StatusCode};
-use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
-use serde_json::value::RawValue;
-use std::{collections::BTreeMap, sync::Mutex};
+use std::sync::Mutex;
 use tokio::time::{timeout_at, Instant};
 
 #[cfg(test)]
 mod tests;
 
-const MAX_BODY: usize = 64 * 1024;
 const CACHE_SIZE: usize = 4096;
 const LOOKBACK: usize = 5;
 type Cache = LinkedHashMap<(NaiveDate, Pair), Option<String>>;
@@ -35,15 +33,7 @@ enum Response {
 
 impl FxRates {
     pub fn new() -> Result<Self, SourceError> {
-        let client = Client::builder()
-            .https_only(!cfg!(test))
-            .no_proxy()
-            .no_gzip()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .user_agent("ft-fx/1.0")
-            .build()
-            .map_err(|_| SourceError)?;
+        let client = http::client("ft-fx/1.0")?;
         Ok(Self {
             client,
             endpoint: "https://api.frankfurter.dev/v1".into(),
@@ -57,7 +47,7 @@ impl FxRates {
         day: NaiveDate,
         original: NaiveDate,
     ) -> Result<Response, SourceError> {
-        let Ok(mut response) = self
+        let Ok(response) = self
             .client
             .get(format!("{}/{day}", self.endpoint))
             .header(reqwest::header::ACCEPT, "application/json")
@@ -73,24 +63,9 @@ impl FxRates {
             status if status.is_server_error() => return Ok(Response::Transient),
             _ => return Err(SourceError),
         }
-        if response
-            .content_length()
-            .is_some_and(|n| n > MAX_BODY as u64)
-        {
-            return Err(SourceError);
-        }
-        let mut body = Vec::new();
-        loop {
-            let part = match response.chunk().await {
-                Ok(None) => break,
-                Ok(Some(part)) => part,
-                Err(_) => return Ok(Response::Transient),
-            };
-            if part.len() > MAX_BODY - body.len() {
-                return Err(SourceError);
-            }
-            body.extend_from_slice(&part);
-        }
+        let Some(body) = http::body(response).await? else {
+            return Ok(Response::Transient);
+        };
         if body.iter().all(u8::is_ascii_whitespace) {
             return Ok(Response::Transient);
         }
@@ -169,51 +144,17 @@ impl ExchangeRates for FxRates {
     }
 }
 
-// 同一币种出现多个汇率时，不能根据 JSON 字段顺序选取。
-struct Object<'a>(BTreeMap<String, &'a RawValue>);
-
-impl<'de> Deserialize<'de> for Object<'de> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Fields;
-        impl<'de> Visitor<'de> for Fields {
-            type Value = Object<'de>;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("JSON object")
-            }
-            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-                let mut fields = BTreeMap::new();
-                while let Some((key, value)) = map.next_entry::<String, &RawValue>()? {
-                    if fields.insert(key, value).is_some() {
-                        return Err(de::Error::custom("duplicate key"));
-                    }
-                }
-                Ok(Object(fields))
-            }
-        }
-        d.deserialize_map(Fields)
-    }
-}
-
-// JSON 数字也必须按原文读取，经过浮点数会丢失精度和末尾的零。
-fn number(raw: &RawValue) -> Result<String, SourceError> {
-    if raw.get().starts_with('"') {
-        serde_json::from_str(raw.get()).map_err(|_| SourceError)
-    } else {
-        Ok(raw.get().to_owned())
-    }
-}
-
 fn decode(
     body: &[u8],
     pair: &Pair,
     day: NaiveDate,
     original: NaiveDate,
 ) -> Result<Response, SourceError> {
-    let Some(Object(table)) =
-        serde_json::from_slice::<Option<Object>>(body).map_err(|_| SourceError)?
+    let Some(table) = serde_json::from_slice::<Option<Object>>(body).map_err(|_| SourceError)?
     else {
         return Ok(Response::NoData);
     };
+    let table = table.unique()?;
     if let Some(base) = table.get("base") {
         if serde_json::from_str::<String>(base.get()).map_err(|_| SourceError)? != pair.base {
             return Err(SourceError);
@@ -238,7 +179,9 @@ fn decode(
         }
     }
     let raw = table.get("rates").ok_or(SourceError)?;
-    let Object(rates) = serde_json::from_str(raw.get()).map_err(|_| SourceError)?;
+    let rates = serde_json::from_str::<Object>(raw.get())
+        .map_err(|_| SourceError)?
+        .unique()?;
     let Some(raw) = rates.get(&pair.target) else {
         return Ok(Response::Missing);
     };

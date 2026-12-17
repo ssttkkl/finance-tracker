@@ -87,7 +87,7 @@ flowchart TD
 | F-05 | 共享文件／账户准备、预览、确认和收据已接入；仅多渠道时分组账户，预览列表显示类型及待处理原因；实际格式月度切片、并发追加、批量补币种、完整月度汇总、gzip/紧凑写集传输及真实浏览器回归入口见 [导入](import/feature-map.md) | 未做原生设备交互 QA；iOS 文件选择器交回后的完整导入、未知账户与账户编辑分支待验收；见 [导入](import/feature-map.md) |
 | F-06 | 邀请预览、接受共用 Rust 合同，失效时提示索取新链接，支持取消和内部 URI | HTTPS Universal Links 待部署域名与签名配置；见 [F-06](workspace/feature-map.md#f-06-邀请预览与接受) |
 | F-07 | 目录、搜索、排序、编辑、删除已实现；查看者只读入口含物理与语义激活保护；有 Wasm 单测、Web／Android 搜索创建、新 Android 管理布局及 iPad 11 部分操作证据 | iOS 新布局与分类完整操作集待设备验证；见 [F-07](cash-ledger/feature-map.md#f-07-收支分类管理) |
-| F-08 | Web E2E、Android 三布局主题 QA、iPad 11 估值／详情及 iPad 13 wide 深色布局有通过记录 | 既有结果仅覆盖所列范围；见 [F-08](investment/feature-map.md#f-08-投资持仓) |
+| F-08 | Web E2E、Android 三布局主题 QA、iPad 11 估值／详情及 iPad 13 wide 深色布局有通过记录 | 既有结果仅覆盖所列范围；Rust 估值和行情模块尚未接入持仓接口，见 [F-08](investment/feature-map.md#f-08-投资持仓) |
 | F-09 | Web E2E、Android 详情／分页、iPad 11 详情／加载更多有通过记录 | 投资账户、流水列表和详情请求绑定原工作区。Rust 已接通账户和详情，分页列表待切换。见 [F-09](investment/feature-map.md#f-09-投资流水) |
 | F-10 | 成员列表返回前检查当前会话，成员权限、资料、删除和邀请绑定原工作区 ID，复制和改名使用 Snackbar，切换进度显示于目标工作区行；Web E2E 与 Android 管理 QA、iOS 改名／角色／邀请有记录 | 新 iPhone／iPad 管理布局及 iOS 删除流程待设备验收；见 [F-10](workspace/feature-map.md#f-10-管理) |
 

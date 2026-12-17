@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_server::{self, ok};
 use crate::{Batch, Budget, Provider};
 use ft_core::{
     cash::Amount,
@@ -7,65 +8,20 @@ use ft_core::{
         valuation::{Kind, Plan, Status},
     },
 };
-use std::sync::{Arc, Mutex};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
-    time::{sleep, Duration},
-};
+use tokio::time::{sleep, Duration};
 
 struct Server {
     fx: FxRates,
-    requests: Arc<Mutex<Vec<String>>>,
-    task: tokio::task::JoinHandle<()>,
-}
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.task.abort()
-    }
+    http: test_server::Server,
 }
 
 async fn mock(responses: Vec<String>) -> Server {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http = test_server::mock(responses).await;
     let mut fx = FxRates::new().unwrap();
-    fx.endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
-    let requests = Arc::new(Mutex::new(vec![]));
-    let log = Arc::clone(&requests);
-    let task = tokio::spawn(async move {
-        let mut responses = responses.into_iter();
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                let Ok(byte) = stream.read_u8().await else {
-                    break;
-                };
-                request.push(byte);
-            }
-            log.lock()
-                .unwrap()
-                .push(String::from_utf8(request).unwrap());
-            let response = responses
-                .next()
-                .unwrap_or_else(|| "429 Slow Down\r\n\r\n".into());
-            if response == "disconnect" {
-                continue;
-            }
-            if response == "slow" {
-                let mut buf = [0; 1];
-                assert_eq!(stream.read(&mut buf).await.unwrap(), 0);
-                continue;
-            }
-            let _ = stream
-                .write_all(format!("HTTP/1.1 {response}").as_bytes())
-                .await;
-        }
-    });
-    Server { fx, requests, task }
+    fx.endpoint = format!("{}/v1", http.endpoint);
+    Server { fx, http }
 }
-fn ok(body: &str) -> String {
-    format!("200 OK\r\nConnection: close\r\n\r\n{body}")
-}
+
 fn pair(base: &str, target: &str) -> Pair {
     Pair {
         base: base.into(),
@@ -130,7 +86,7 @@ async fn exact_number_utc_day_and_same_pair_cache_in_current_valuation() {
         rate(&server, "usd", "cny").await.as_deref(),
         Some("7.123456789012345678")
     );
-    let log = server.requests.lock().unwrap();
+    let log = server.http.requests.lock().unwrap();
     assert_eq!(log.len(), 1);
     assert_eq!(
         log[0].lines().next(),
@@ -163,7 +119,7 @@ async fn fallback_stops_after_five_days_and_keys_are_directional() {
         )
         .await;
     assert_eq!(next.as_deref(), Some("7.2"));
-    let log = server.requests.lock().unwrap();
+    let log = server.http.requests.lock().unwrap();
     assert_eq!(log.len(), 13);
     assert!(log[5].starts_with("GET /v1/2025-12-27?base=USD&symbols=CNY "));
     assert!(log[6].starts_with("GET /v1/2026-01-01?base=CNY&symbols=USD "));
@@ -177,7 +133,7 @@ async fn invalid_pairs_never_leave_process() {
         assert_eq!(rate(&server, name, "CNY").await, None);
         assert_eq!(rate(&server, "USD", name).await, None);
     }
-    assert!(server.requests.lock().unwrap().is_empty());
+    assert!(server.http.requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -198,7 +154,7 @@ async fn a_table_with_no_usable_rate_does_not_start_a_lookback() {
     ] {
         let server = mock(vec![ok(body)]).await;
         assert_eq!(rate(&server, "USD", "CNY").await, None, "{body}");
-        assert_eq!(server.requests.lock().unwrap().len(), 1, "{body}");
+        assert_eq!(server.http.requests.lock().unwrap().len(), 1, "{body}");
     }
 }
 
@@ -212,7 +168,7 @@ async fn redirect_rate_limit_and_oversize_do_not_poison_cache() {
         let server = mock(vec![response, ok(r#"{"rates":{"CNY":7}}"#)]).await;
         assert_eq!(rate(&server, "USD", "CNY").await, None);
         assert_eq!(rate(&server, "USD", "CNY").await.as_deref(), Some("7"));
-        assert_eq!(server.requests.lock().unwrap().len(), 2);
+        assert_eq!(server.http.requests.lock().unwrap().len(), 2);
     }
 }
 
@@ -230,7 +186,7 @@ async fn deadline_closes_slow_socket_and_allows_next_request() {
         None
     );
     sleep(Duration::from_millis(20)).await;
-    assert_eq!(server.requests.lock().unwrap().len(), 2);
+    assert_eq!(server.http.requests.lock().unwrap().len(), 2);
     assert_eq!(rate(&server, "USD", "CNY").await.as_deref(), Some("7"));
 }
 
@@ -316,6 +272,6 @@ async fn disconnected_truncated_or_empty_response_looks_back_one_day() {
     ] {
         let server = mock(vec![broken, ok(r#"{"rates":{"CNY":7}}"#)]).await;
         assert_eq!(rate(&server, "USD", "CNY").await.as_deref(), Some("7"));
-        assert!(server.requests.lock().unwrap()[1].starts_with("GET /v1/2025-12-31?"));
+        assert!(server.http.requests.lock().unwrap()[1].starts_with("GET /v1/2025-12-31?"));
     }
 }

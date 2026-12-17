@@ -16,6 +16,8 @@
 
 ### 实现与验证证据
 
+Rust 已有[持仓估值计算](../../compose/rust/crates/ft-core/src/investment/valuation.rs)、[加密资产美元报价](../../compose/rust/crates/ft-market/src/crypto.rs)和[汇率查询](../../compose/rust/crates/ft-market/src/fx.rs)。这些模块尚未接入持仓查询和刷新接口。
+
 Compose Wasm 在计算 Worker 生成持仓分组、排序和汇总。持仓行按可见范围组合与计算，行情刷新中保留当前显示。
 
 持仓筛选、估值和表现已实现。各窗口共用非全屏基础对话框，正文滚动与关闭操作分区，关闭入口在左属于产品例外；尺寸及间距见 [UI 设计规范](../shared/ui-design-rules.md) 和实现证据。既有 Web E2E、Android compact／regular／wide 主题布局 QA 通过；iPad 11 已验估值／详情，iPad 13 wide 已验深色布局。

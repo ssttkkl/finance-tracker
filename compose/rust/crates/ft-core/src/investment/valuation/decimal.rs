@@ -28,7 +28,7 @@ impl Decimal {
     }
 
     // 上游即使返回极端指数，也不会触发无界的补零或幂运算。
-    pub(super) fn price(raw: &str) -> Option<Self> {
+    pub fn price(raw: &str) -> Option<Self> {
         if raw.len() > MAX_INPUT {
             return None;
         }

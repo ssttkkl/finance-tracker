@@ -1,5 +1,10 @@
 //! 行情和汇率共享一次持仓查询的截止时间。调用方在读取本地持仓前启动计时。
+mod crypto;
 mod fx;
+mod http;
+pub use crypto::CryptoQuotes;
+#[cfg(test)]
+mod test_server;
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use ft_core::investment::valuation::{Instrument, Kind, Pair, Plan, Quote, Valued};
 use futures_util::{future::join_all, stream, StreamExt};
