@@ -534,13 +534,13 @@ async fn decide_relation(
 
 async fn list_members_record(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(workspace_id): Path<String>,
 ) -> ApiResult<Value> {
-    if workspace != workspace_id {
+    if access.workspace != workspace_id {
         return Err(ApiError(FtError::not_found("workspace_not_found")));
     }
-    Ok(Json(members::list_members(&state, &workspace_id, &user_id).await?))
+    Ok(Json(members::list_members(&state, &access).await?))
 }
 
 async fn add_member(
@@ -928,8 +928,8 @@ async fn legacy_current_workspace(State(state): State<AppState>, WorkspaceAccess
     Ok(Json(legacy::current_workspace(&state, &workspace).await?))
 }
 
-async fn legacy_members(State(state): State<AppState>, WorkspaceAccess { workspace, user_id, .. }: WorkspaceAccess) -> ApiResult<Value> {
-    Ok(Json(members::list_members(&state, &workspace, &user_id).await?))
+async fn legacy_members(State(state): State<AppState>, access: WorkspaceAccess) -> ApiResult<Value> {
+    Ok(Json(members::list_members(&state, &access).await?))
 }
 
 async fn legacy_invitation_preview(

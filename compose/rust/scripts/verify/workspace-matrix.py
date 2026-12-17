@@ -1,5 +1,6 @@
 """在独立空库运行会话、成员和工作区删除测试。服务由调用方启动。"""
 import collections
+from concurrent.futures import ThreadPoolExecutor
 import json
 import hashlib
 import os
@@ -47,8 +48,41 @@ def call(label, method, path, token=None, body=None):
     start = time.monotonic()
     with urllib.request.urlopen(request, timeout=10) as response:
         result = json.load(response)
-    samples[label].append((time.monotonic() - start) * 1000)
+    if label is not None:
+        samples[label].append((time.monotonic() - start) * 1000)
     return result
+
+
+def check_member_read_after_logout(credentials, wid, path):
+    # 先通过身份检查，再阻塞成员查询，确保会话正好在读取期间失效。
+    login = call(None, "POST", "login", body=credentials)
+    token = login["token"]
+    call(None, "POST", f"workspaces/{wid}/select", token)
+    with ThreadPoolExecutor(max_workers=1) as pool, subprocess.Popen(
+            ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", url],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as writer:
+        writer.stdin.write("BEGIN; LOCK TABLE workspaces IN ACCESS EXCLUSIVE MODE; SELECT 1;\n")
+        writer.stdin.flush()
+        assert writer.stdout.readline().strip() == "1"
+        pending = pool.submit(call, None, "GET", path, token)
+        try:
+            for _ in range(100):
+                if sql("""SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+                       AND wait_event_type='Lock' AND query LIKE '%workspaces %'""") != "0":
+                    break
+                time.sleep(0.02)
+            else:
+                raise AssertionError("未观察到工作区成员读取阻塞")
+            call(None, "POST", "logout", token)
+        finally:
+            writer.communicate("ROLLBACK;\n", timeout=10)
+        try:
+            pending.result(timeout=10)
+        except urllib.error.HTTPError as error:
+            assert error.code in (401, 403)
+            assert {"members", "items"}.isdisjoint(json.load(error))
+        else:
+            raise AssertionError("已登出的会话仍可读取工作区成员")
 
 
 def count(table, column, wid):
@@ -102,6 +136,8 @@ for i in range(22):
                 raise AssertionError("已过期邀请仍可使用")
         sql(f"UPDATE workspace_invitations SET expires_at='2099-01-01T00:00:00' WHERE workspace_id='{wid}'")
         if pg:
+            for member_path in ("members", f"workspaces/{wid}/members"):
+                check_member_read_after_logout(body, wid, member_path)
             # 读会话时尚未过期，取得会话锁时已经过期。
             digest = hashlib.sha256(user["token"].encode()).hexdigest()
             with subprocess.Popen(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", url],

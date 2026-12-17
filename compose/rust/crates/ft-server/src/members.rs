@@ -8,7 +8,7 @@ use ft_store::Db;
 use serde_json::{json, Value};
 
 use crate::state::AppState;
-use crate::workspace_access::{AdminWorkspace, WorkspaceTx};
+use crate::workspace_access::{AdminWorkspace, WorkspaceAccess, WorkspaceTx};
 
 const ROLES: &[&str] = &["admin", "editor", "viewer"];
 const INVITE_ROLES: &[&str] = &["editor", "viewer"];
@@ -17,8 +17,10 @@ const MEMBERS: &str = "SELECT w.name, m.user_id, u.email, m.role, cast(m.created
     FROM workspace_memberships m JOIN users u ON u.id = m.user_id JOIN workspaces w ON w.id=m.workspace_id
     WHERE m.workspace_id = $1 ORDER BY m.created_at, m.user_id";
 
-pub async fn list_members(state: &AppState, workspace: &str, actor: &str) -> FtResult<Value> {
-    match &state.db {
+pub async fn list_members(state: &AppState, access: &WorkspaceAccess) -> FtResult<Value> {
+    let workspace = &access.workspace;
+    let actor = &access.user_id;
+    let result = match &state.db {
         Db::Sqlite(pool) => member_list(
             &sqlx::query(MEMBERS)
                 .bind(workspace)
@@ -37,7 +39,11 @@ pub async fn list_members(state: &AppState, workspace: &str, actor: &str) -> FtR
             workspace,
             actor,
         ),
-    }
+    }?;
+    // 成员查询可能在登录状态变化前就取得快照，不能用该快照判断请求是否仍有权限。
+    let (check, _) = access.begin_read(state).await?;
+    check.commit().await?;
+    Ok(result)
 }
 
 pub async fn updated_members(tx: &mut WorkspaceTx, admin: &AdminWorkspace) -> FtResult<Value> {
