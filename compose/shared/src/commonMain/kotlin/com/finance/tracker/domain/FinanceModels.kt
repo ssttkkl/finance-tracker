@@ -91,6 +91,7 @@ data class CashProjection(
     val recordType: String? = null,
     val recordSubtype: String? = null,
     val attentionCodes: List<String> = emptyList(),
+    val componentAccounts: List<Account> = emptyList(),
 )
 
 data class CashEconomicTypeFilterOption(

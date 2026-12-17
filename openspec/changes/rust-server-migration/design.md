@@ -2,6 +2,12 @@
 
 实现级设计（crate 选型与版本、模块树、数据层逐表判定、落地阶段）见 `design-backend.md`。本文件负责范围、边界与取舍。
 
+## 组合支付账户显示
+
+在线响应必须携带 component_accounts，单账户或无组成账户时返回空数组。服务端先于客户端升级，回退时先退客户端。
+
+组合支付草稿已保存组成账户，主流水账户可为空。账本页面和导入结果只读取主账户会误报“未提供”。Rust 在 CashProjection 增加 component_accounts，取当前工作区代表流水的组成账户，按组成顺序以账户 ID 去重，不按名称猜测，不补分摊金额，不新增查询。三端沿用原账户列，转账仍显示方向，单账户仍用主账户，缺主账户时与账单详情一样按“、”连接已知组成账户。无已知账户沿用原占位。只改在线读取和显示，筛选、入账、存储与 CLI 不变。
+
 ## 批量删除收支
 
 按账本记录、收支浏览和 CLI 主规格恢复删除。用户确认沿用 ft cash delete ID... --ledger-seq N，默认只查看影响，加 --confirm 才删除。保留 --workspace、--json、projection_count、transaction_count、relation_group_count，确认结果另含 deleted 与字符串 projection_version。HTTP 仍使用数字版本。旧服务按条件注册 POST /api/v1/cash-projections/delete-impact 和 DELETE /api/v1/cash-projections，冻结清单未包含这两个入口。两端传 projection_ids 和 projection_version，删除必须另传 confirmed=true。

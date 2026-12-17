@@ -290,7 +290,8 @@
       "transaction_id": "String",
       "record_type": "String?",
       "record_subtype": "String?",
-      "attention_codes": "String[]"
+      "attention_codes": "String[]",
+      "component_accounts": "AccountReference[]"
     },
     "CashEconomicTypeFilterOption": {
       "economic_type": "String",
@@ -553,7 +554,8 @@
       "entry_id": "null",
       "record_type": "null",
       "record_subtype": "null",
-      "attention_codes": "emptyList()"
+      "attention_codes": "emptyList()",
+      "component_accounts": "emptyList()"
     },
     "CashEconomicTypeFilterOption": {
       "business_labels": "emptyList()"

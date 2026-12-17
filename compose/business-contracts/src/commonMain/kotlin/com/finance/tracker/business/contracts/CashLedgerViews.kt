@@ -370,6 +370,7 @@ data class CashProjectionDto(
     @SerialName("record_type") val recordType: String? = null,
     @SerialName("record_subtype") val recordSubtype: String? = null,
     @SerialName("attention_codes") val attentionCodes: List<String> = emptyList(),
+    @SerialName("component_accounts") val componentAccounts: List<AccountReferenceDto> = emptyList(),
 )
 
 @Serializable

@@ -276,7 +276,18 @@ impl View<'_> {
                 source_types.push(r.fact.source.clone())
             }
         }
+        let mut seen = Set::new();
+        let component_accounts = self
+            .root
+            .components
+            .iter()
+            .filter(|_| f.account.is_none())
+            .filter_map(|id| self.data.components[id].account)
+            .filter(|id| seen.insert(*id))
+            .filter_map(|id| self.data.accounts.get(&id).cloned())
+            .collect();
         CashProjection {
+            component_accounts,
             projection_id: self.id.clone(),
             occurred_at: f.occurred.map(|t| format!("{}+00:00", t.sqlite_text())),
             account: f

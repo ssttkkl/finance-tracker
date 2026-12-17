@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 复现组合支付草稿账户列缺失，覆盖同一账户多次出现、部分账户缺失、转账方向、两库顺序和客户端拒绝缺字段。
+
 - [x] 恢复收支删除影响与确认，覆盖双库、CLI、三端在线刷新、过期和失败回滚、关系闭包与性能。
 
 - [x] 按用户决定恢复分类和收支归类 CLI，验证帮助、版本、原 JSON 字段和双库命令链。补测工作区、切换服务、重复选择、重定向和写入结果未知。
@@ -80,6 +82,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 服务端按当前工作区代表流水的组成顺序返回已知账户，三端沿用账户列和预览分隔方式。单账户、金额与状态不变，未改 CLI。
 
 - [x] 按 shared/time-semantics 修正 Rust 在线导入预览与详情的发生时间。整秒和微秒统一使用账本的 UTC 偏移，数据库和 CLI 格式不变。
 
@@ -190,6 +194,8 @@
 
 ## 5. 审查
 
+- [x] 组合支付显示已完成独立 5a、5b。修复严格解码的两处旧样例，补漏字段拒绝及重复和部分缺失账户断言。复审无阻断。Web、Android、iOS 共享 DTO、映射和显示逻辑，无新控件、资源或布局。
+
 - [x] 时间显示修复经独立 5a、5b 复核。发生时间沿用账本格式，原始时间不变，无新增权限、存储或 UI 契约，未发现阻断。
 
 - [x] 收支删除独立 5a 产品、工程、安全、DX、设计和最终差异，5b 契约与 UI 复用。已修复删除成功后重读失败仍显示被删行和旧汇总，确认后立即清空，沿用已有骨架、网络异常和重试。按原有布局和 Hallmark 复查选择、弹窗、重试、空态，无新增视觉元素。补足每轮 200 条流水、审计身份和同源再导入。复审无阻断。
@@ -245,6 +251,10 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 2026-12-17 13:46 CST，以 5c8c5fffb 为基线，组合账户与在线导入接线在工作树联测。Chromium 1440×1050，127.0.0.1:29743，compose-core-ui-workflows.e2e.ts 的两条在线导入流程通过。账本行展示“余额、花呗”、本地 1 月 1 日 00:01、草稿待补充和 -100 CNY，清除待确认后显示两笔。截图 tmp.gEq7ci3vpJ/import-demo/pending.png。预期的目录中断外未见业务请求错误，控制台有 Kotlin Wasm memory 访问弃用提示。沿用现有账户列与文案，Hallmark audit 范围内无新增 critical 或 major。
+
+- [x] 组合支付账户，2026-12-17 13:44 CST，HEAD 与比较基线 5c8c5fffb。cash-page.py 在 SQLite 和 PostgreSQL 18 page_test 先复现 component_accounts 缺失，修复后隔离暂存内容两库通过。隔离验证 gen-identity.py --check、cargo build --locked、cargo test --workspace --locked（86 项）、SQLite run-all.sh、PostgreSQL corpus / fault / cli-e2e / legacy（131 / 118 / 89 / 116）、会话过期与跨域检查通过。Gradle shared:compileKotlinWasmJs、shared:testAndroidHostTest（42 项）与 client-operations:jvmTest（49 项）通过。共享 iOS 应用仍受构建目标限制。
 
 - [x] 2026-12-17 13:17 CST，以 HEAD 279cc0ea1 为基线。cash-page.py 在 SQLite 和 PostgreSQL 18 page_test 先复现 12 点账单返回无时区的 04 点，修复后预览与详情均返回 04:00:00+00:00。隔离暂存内容运行该脚本、cargo build --locked、cargo test --workspace --locked、SQLite run-all.sh、PostgreSQL corpus / fault / cli-e2e / legacy（131 / 118 / 89 / 116）、双库会话过期和跨域检查均通过。正式页面冒烟随接线执行。
 
@@ -325,6 +335,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 组合支付保留已知账户与空分摊，遵循既有主规格，不引入额外规则。已检查功能地图、词表、接口及运行说明，无新命令和配置。先升级服务端再升级客户端，回退逆序执行。
 
 - [x] 发生时间遵循已有主规格，无需新规则、示例或配置。回退只涉及预览响应格式和断言，无历史值迁移。
 

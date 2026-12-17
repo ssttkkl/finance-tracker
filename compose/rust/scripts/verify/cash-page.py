@@ -1190,6 +1190,19 @@ with tempfile.TemporaryDirectory() as temp:
     draft = record(draft_id)
     assert draft["state"] == "draft" and draft["confirmation_status"] == "pending"
     assert "components" in draft["editable_fields"] and len(draft["fields"]["components"]) == 2
+    def draft_accounts():
+        split_row = next(row for row in page(filters={"state":"draft"}, limit=20)["items"]
+                         if row["transaction_id"] == str(draft_id))
+        assert split_row["account"] is None and not split_row["statistics_eligible"]
+        return [a["name"] for a in split_row["component_accounts"]]
+    assert draft_accounts() == ["零钱", "花呗"]
+    assert all(part["amount"] is None for part in draft["fields"]["components"])
+    second_part = f"WHERE cash_transaction_id={draft_id} AND ordinal=(SELECT MAX(ordinal) FROM cash_transaction_components WHERE cash_transaction_id={draft_id})"
+    for value in (account, "NULL"):
+        sql(f"UPDATE cash_transaction_components SET account_id={value} {second_part}")
+        assert draft_accounts() == ["零钱"]
+    sql(f"UPDATE cash_transaction_components SET account_id={credit} {second_part}")
+    assert draft_accounts() == ["零钱", "花呗"]
     sql("UPDATE workspace_memberships SET role='viewer'")
     readonly = record(draft_id)
     assert not readonly["entry"]["editable_fields"] and not readonly["editable_fields"]

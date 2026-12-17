@@ -125,6 +125,17 @@ class CashLedgerDisplayTest {
     }
 
     @Test
+    fun splitDraftDisplaysMappedAccountsWithoutInventingAPrimaryAccount() {
+        val row = projection(amount = "-100").copy(
+            state = "draft", account = null, componentAccounts = listOf(
+                Account(1, "余额", "cash"), Account(2, "花呗", "loan"),
+            ),
+        )
+        assertEquals("余额、花呗", cashProjectionAccountValue(row))
+        assertNull(cashProjectionAccountValue(row.copy(componentAccounts = emptyList())))
+    }
+
+    @Test
     fun evidenceMemberUsesBusinessRoleForTypeAndImpact() {
         val member = EvidenceMember(
             id = "refund-1",

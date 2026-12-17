@@ -209,7 +209,7 @@ class OnlineCashLedgerTest {
             "amount":"2","currency":"CNY","economic_type":"income","composition":[],"member_count":1,
             "accepted_relation_summary":[],"source_types":[],"record_id":"id","visible":true,
             "state":"posted","statistics_eligible":true,"attention_count":0,"confirmation_status":"confirmed",
-            "projection_version":3,"transaction_id":"1","attention_codes":[]}"""
+            "projection_version":3,"transaction_id":"1","attention_codes":[],"component_accounts":[]}"""
         val page = """{"items":[$row],"projection_version":3,"page_size":20,"filters":{},
             "filter_options":{"categories":[],"currencies":[],"economic_types":[]},
             "monthly_summaries":[],"pending_item_count":0,"month_positions":[],"start_index":0,
@@ -222,6 +222,7 @@ class OnlineCashLedgerTest {
             page.replace(""","snapshot":"scope"""", ""),
             page.replaceFirst(""""projection_version":3,""", ""),
             page.replaceFirst(""""projection_version":3""", """"projection_version":2"""),
+            page.replace(""","component_accounts":[]""", ""),
             page.replace(""""state":"posted",""", ""),
             page.replace(""""statistics_eligible":true,""", ""),
             page.replace(""""confirmation_status":"confirmed",""", ""),

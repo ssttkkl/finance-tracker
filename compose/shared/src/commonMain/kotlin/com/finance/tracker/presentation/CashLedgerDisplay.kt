@@ -72,7 +72,7 @@ internal fun cashProjectionEconomicTypeLabel(item: CashProjection): String = loc
 
 internal fun cashProjectionAccountValue(item: CashProjection): String? = item.transfer?.let { transfer ->
     "${transfer.fromAccount.name} → ${transfer.toAccount.name}"
-} ?: item.account?.name
+} ?: item.account?.name ?: item.componentAccounts.takeIf { it.isNotEmpty() }?.joinToString("、") { it.name }
 
 @Composable
 internal fun cashProjectionAccountLabel(item: CashProjection): String =

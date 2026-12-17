@@ -36,6 +36,8 @@
 
 ## F-03 收支账本
 
+组合支付未分摊时，账本按支付顺序显示已选账户。同一账户只列一次，缺少账户时不猜测。分摊金额仍为空，草稿不计入月度收支。账户来自[服务端列表](../../compose/rust/crates/ft-server/src/cash_page/views.rs)，三端共用[账户列](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/CashLedgerDisplay.kt)。
+
 [服务端收支查询](../../compose/rust/crates/ft-server/src/cash_page/mod.rs) 从一次读取返回当前页、全范围统计、筛选选项和月份位置。[收支目录](../../compose/rust/crates/ft-server/src/cash_page/catalog.rs) 返回含停用账户的收支账户列表、按树序排列的分类及交易和关联选项。Web、Android 和 iOS 共用同一份在线读取合同。Rust 还可按流水标识[读取详情](../../compose/rust/crates/ft-server/src/cash_page/record.rs)，按条目标识查询详情成员与[来源流水](../../compose/rust/crates/ft-server/src/cash_page/sources.rs)。单条配对建议支持采纳和拒绝，决定后重新读取账本。独立手工记录不参与外部配对。[设置收支分类](../../compose/rust/crates/ft-server/src/catalog/classification.rs)后重读列表，来源流水不变。联合决定和账户变更后的重新读取仍须验证。
 
 **入口：** `/w/<workspaceId>/`，当前工作区默认账本。
