@@ -13,6 +13,8 @@
 
 ## 3. 任务拆分
 
+- [x] 在线流水来源测试按登录会话和工作区读取完整流水。iOS 全量单测复现旧夹具在请求前报 workspace_not_selected。只改测试，保留无法判断、无更新和明确清空三种断言。
+
 - [x] 邀请预览和接受从 Rust 身份合同生成。先复现接受后没有活动工作区却成功、无效预览和已使用链接仍可重试，再验证匿名预览、登录接受、令牌编码和一次性消费。
 
 - [x] 创建或切换后按原工作区 ID 改名、删除并校验响应。验证无工作区、切换后的旧请求、非对象确认、响应与操作不一致、确认名称、回滚和删除性能。
@@ -77,6 +79,8 @@
 
 ## 4. 构建
 
+- [x] 流水来源回归使用正式在线调用，绑定原凭据与工作区，补全账本条目、来源和候选字段。未知、无更新、明确清空仍分别断言，另检查请求路径及两个身份头。
+
 - [x] 邀请预览及接受生成两端调用、路由和预览响应。无工作区的成功响应和非法预览按协议错误处理，保留已是成员时的实际角色。Ktor 两个入口在映射到领域错误时将不存在及已使用的邀请归到现有失效状态。
 
 - [x] 创建或切换后按原工作区 ID 改名、删除并校验响应。原接口接受数组删除，SQLite 可写超长名称，客户端接收旧名或未绑定工作区就发送。改用生成字段和请求，先检查对象、事务权限、准确确认名称和回传会话。
@@ -137,6 +141,8 @@
 - [ ] 迁移投资及其余计算。核实三端调用清零后删除端侧引擎及旧写集入口。
 
 ## 5. 审查
+
+- [x] 流水来源测试 5a 工程、范围及最终差异审查，5b 代码库防劣化按现有合同复核。无阻断，未改生产逻辑、接口和 UI，复核者未重复执行测试。
 
 - [x] 邀请 5a 产品、工程、设计、DX、安全及最终差异复审通过。已复用改名的空白处理，补 U+0085 和 U+001C。5b 通过代码库防劣化、契约和 UI 复用复审。首次测试只返回 HTTP 对象，未走 Ktor 先抛出的异常，已补两条真实宿主异常分支并统一转换，保留状态码、会话和已有提示。复审者未代跑实测。
 
@@ -207,7 +213,9 @@
 
 ## 6. 测试与 QA
 
-- [ ] 本步标准 shared:compileKotlinIosArm64 及 shared:iosSimulatorArm64Test 因 Xcode 无 iOS 26.2 构建目标停在 dumpXcodebuildArgs。独立临时副本改为直接链接 SwiftPM 已解析的同版 SQLCipher 4.20.0 XCFramework，未改仓库配置。设备架构编译及邀请同范围 iOS 单测通过。全量 iOS 1105 项中仅无工作区的 CashSourcePresenceApiTest 失败，单独修正其在线夹具。安装匹配平台后重跑标准流程。未执行设备交互。
+- [x] 2026-12-17 23:22 CST，HEAD 和比较基线 607f1bf16。隔离暂存区 compose 下 ./gradlew --offline :shared:testAndroidHostTest --tests *CashSourcePresenceApiTest* --tests *FinanceApiClientTest* 21 项通过。临时副本直接链接已缓存的 SQLCipher 4.20.0 模拟器框架，:shared:compileKotlinIosArm64 和 :shared:iosSimulatorArm64Test 1105 项全部通过。仅共用测试变更，无 Web 或原生应用行为变化，无需浏览器、设备交互或数据库测试。标准 SwiftPM 构建仍待 iOS 26.2。
+
+- [ ] 本步标准 shared:compileKotlinIosArm64 及 shared:iosSimulatorArm64Test 因 Xcode 无 iOS 26.2 构建目标停在 dumpXcodebuildArgs。独立临时副本改为直接链接 SwiftPM 已解析的同版 SQLCipher 4.20.0 XCFramework，未改仓库配置。设备架构编译及邀请同范围 iOS 单测通过。全量测试见流水来源夹具验证。安装匹配平台后重跑标准流程。未执行设备交互。
 
 - [x] 邀请预览和接受，2026-12-17 23:19 CST，HEAD 与比较基线 a0a6deb7d。隔离暂存区，compose/rust 下 cargo build --locked、cargo test --workspace --locked（104 项）、三个生成检查、scripts/verify/run-all.sh 通过。SQLite 和显式 PostgreSQL 18 专库 _test 跑 corpus、fault、cli-e2e、legacy、session-expiry 和 workspace-matrix.py，匿名预览、限时、并发消费、重复使用和本人会话通过。20 轮预览 p95 为 2.14／2.20 ms，接受为 7.46／9.99 ms。三端共用数据映射，无界面组件或文案改动。compose 下 ./gradlew -Pkotlin.incremental=false --offline 跑 business-contracts、business-domain、client-operations 的 jvmTest，合同及客户端的 compileKotlinIosArm64、iosSimulatorArm64Test，shared:testAndroidHostTest（FinanceApi、Workspace、Access、Session、ApiContracts、Invitation），webApp:wasmJsBrowserDistribution 通过。Chromium 1440×1050 在 http://127.0.0.1:29745 注册、创建工作区、匿名预览、接受另一工作区邀请、进入对应账本，再访问原链接及不存在的邀请，分别收到 409 和 404 并提示索取新链接，控制台和网络无非预期错误。390×844 夹具覆盖换账号、预览和接受时已使用、接受时过期。OpenSpec 双 change 严格校验及 diff 检查。
 
@@ -296,6 +304,8 @@
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] 流水来源夹具只恢复既有三态断言。文档、功能地图、接口及原生构建无变化，不增规则。可独立撤回测试改动。
 
 - [x] 邀请预览和接受同步身份合同、入口清单、工作区功能地图和总览。操作、术语、部署、CLI 与存储不变，README 无需更新。沿用原邀请规则，无新增通用约定，可回退本步。创建邀请及其他流程待完成，暂不归档。
 
