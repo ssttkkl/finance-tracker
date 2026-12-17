@@ -155,6 +155,10 @@ impl std::ops::SubAssign<&Self> for Amount {
 }
 
 impl Amount {
+    pub(crate) fn scaled_units(&self) -> &BigInt {
+        &self.0
+    }
+
     pub(crate) fn fits_fact(&self) -> bool {
         self.0.magnitude() < &num_bigint::BigUint::from(10u128.pow(38))
     }

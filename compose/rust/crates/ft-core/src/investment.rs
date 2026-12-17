@@ -1,5 +1,6 @@
 //! 投资流水按发生时刻、事件 ID 倒序翻页。筛选和翻页使用同一个账本版本。
 pub mod holdings;
+pub mod valuation;
 use crate::{
     cash::{positive_integer, trim, Calendar},
     json::canonical_digest,
