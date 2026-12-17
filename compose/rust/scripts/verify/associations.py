@@ -404,6 +404,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert not view["can_commit"]
         return detail(view)["relation_choices"]
 
+    sql("UPDATE cash_transactions SET occurred_at='2020-01-02T00:00:00+08:00' WHERE id=1501")
     sql("UPDATE transaction_relations SET anchor_component_id=NULL WHERE primary_transaction_id=1501")
     invalid_anchor, = suggestions(1501)
     assert invalid_anchor["allowed_actions"]==["ignore"]

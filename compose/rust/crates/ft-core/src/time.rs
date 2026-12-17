@@ -55,29 +55,23 @@ impl LedgerTime {
 
     /// 解析落库文本，接受 `T` 或空格分隔、可带微秒。
     pub fn parse_stored_text(text: &str) -> FtResult<Self> {
-        let normalized = text.trim().replace(' ', "T");
-        // Postgres 的 `timestamptz::text` 会给出 `+00` 这种两位数偏移，RFC 3339 要求 `+00:00`。
-        let normalized = if normalized.len() > 3 {
-            let tail = &normalized[normalized.len() - 3..];
-            let mut chars = tail.chars();
-            let sign = chars.next().unwrap_or(' ');
-            let digits_ok = chars.all(|c| c.is_ascii_digit());
-            if (sign == '+' || sign == '-') && digits_ok {
-                format!("{normalized}:00")
-            } else {
-                normalized
+        let invalid = || FtError::bad_request("ledger_time_invalid");
+        let mut with_zone = text.trim().replace(' ', "T");
+        let suffix = with_zone.get(19..).ok_or_else(invalid)?;
+        if let Some(start) = suffix.find(['+', '-']) {
+            // PostgreSQL 可只给出整小时偏移，例如 +08。
+            if suffix.len() - start == 3 {
+                with_zone.push_str(":00");
             }
-        } else {
-            normalized
-        };
-        let with_zone = if normalized.ends_with('Z') || normalized.ends_with("+00:00") {
-            normalized.clone()
-        } else {
-            format!("{normalized}Z")
-        };
-        let parsed = DateTime::parse_from_rfc3339(&with_zone)
-            .map_err(|_| FtError::bad_request("ledger_time_invalid"))?;
-        Ok(Self(parsed.with_timezone(&Utc)))
+        } else if !suffix.ends_with('Z') {
+            with_zone.push('Z');
+        }
+        let parsed = DateTime::parse_from_rfc3339(&with_zone).map_err(|_| invalid())?;
+        let utc = parsed.with_timezone(&Utc);
+        if !(1..=9999).contains(&parsed.year()) || !(1..=9999).contains(&utc.year()) {
+            return Err(invalid());
+        }
+        Ok(Self(utc))
     }
 
     /// 本地（Asia/Shanghai）日期，用于月度汇总与展示。
@@ -153,6 +147,36 @@ mod tests {
         assert_eq!(time.wire_text(), "2026-12-09T14:04:04.251551Z");
         let zulu = LedgerTime::parse_stored_text("2026-12-09T14:04:04.251551Z").unwrap();
         assert_eq!(zulu, time);
+    }
+
+    #[test]
+    fn stored_offsets_represent_the_same_instant() {
+        let expected = LedgerTime::parse_stored_text("2026-06-30T16:04:05.678901Z").unwrap();
+        for raw in [
+            "2026-07-01T00:04:05.678901+08:00",
+            "2026-07-01 00:04:05.678901+08",
+            "2026-06-30T12:34:05.678901-03:30",
+            "2026-06-30 16:04:05.678901",
+        ] {
+            assert_eq!(LedgerTime::parse_stored_text(raw).unwrap(), expected);
+        }
+        for raw in ["2026-07-01T12:00:00+08:00Z", "2026-07-01T12:00:00+25:00", "时间1"] {
+            assert!(LedgerTime::parse_stored_text(raw).is_err());
+        }
+    }
+
+    #[test]
+    fn stored_offsets_stay_within_utc_year_bounds() {
+        for raw in [
+            "9999-12-31T23:30:00-01:00",
+            "0001-01-01T00:00:00+08:00",
+            "0000-12-31T23:30:00-01:00",
+        ] {
+            assert!(LedgerTime::parse_stored_text(raw).is_err(), "{raw}");
+        }
+        let time = LedgerTime::parse_stored_text("2027-01-01T00:30:00+01:00").unwrap();
+        assert_eq!(time.wire_text(), "2026-12-31T23:30:00");
+        assert_eq!(LedgerTime::parse_stored_text(&time.sqlite_text()).unwrap(), time);
     }
 
     #[test]
