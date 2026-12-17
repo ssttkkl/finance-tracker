@@ -1,7 +1,9 @@
 //! 行情和汇率共享一次持仓查询的截止时间。调用方在读取本地持仓前启动计时。
-use chrono::{DateTime, FixedOffset};
+mod fx;
+use chrono::{DateTime, FixedOffset, NaiveDate};
 use ft_core::investment::valuation::{Instrument, Kind, Pair, Plan, Quote, Valued};
 use futures_util::{future::join_all, stream, StreamExt};
+pub use fx::FxRates;
 use std::collections::{btree_map::Entry, BTreeSet};
 use std::{collections::BTreeMap, future::Future};
 use tokio::sync::mpsc;
@@ -27,7 +29,15 @@ pub trait Provider: Sync {
         out: &mut Batch<'_>,
         deadline: Instant,
     ) -> impl Future<Output = Result<(), SourceError>> + Send;
-    fn fx(&self, pair: &Pair, deadline: Instant) -> impl Future<Output = Option<String>> + Send;
+}
+
+pub trait ExchangeRates: Sync {
+    fn fx(
+        &self,
+        pair: &Pair,
+        day: NaiveDate,
+        deadline: Instant,
+    ) -> impl Future<Output = Option<String>> + Send;
 }
 
 /// 只接受本批请求的标的。数据源可逐项交付，之后超时或失败也能保留已有报价。
@@ -68,6 +78,7 @@ impl Budget {
     pub async fn current<'a>(
         self,
         provider: &impl Provider,
+        exchange: &impl ExchangeRates,
         plan: Plan<'a>,
         observed_now: DateTime<FixedOffset>,
     ) -> Vec<Valued<'a>> {
@@ -94,14 +105,20 @@ impl Budget {
         };
         let (quotes, rates) = tokio::join!(
             fetch_quotes,
-            self.rates(provider, plan.face_value_pairs(), rx)
+            self.rates(
+                exchange,
+                observed_now.naive_utc().date(),
+                plan.face_value_pairs(),
+                rx
+            )
         );
         plan.price(&quotes, observed_now).finish(&rates)
     }
 
     async fn rates(
         self,
-        provider: &impl Provider,
+        exchange: &impl ExchangeRates,
+        day: NaiveDate,
         initial: BTreeSet<Pair>,
         rx: mpsc::Receiver<BTreeSet<Pair>>,
     ) -> BTreeMap<Pair, String> {
@@ -116,7 +133,7 @@ impl Budget {
                 if Instant::now() >= self.deadline {
                     return None;
                 }
-                let rate = timeout_at(self.deadline, provider.fx(&pair, self.deadline))
+                let rate = timeout_at(self.deadline, exchange.fx(&pair, day, self.deadline))
                     .await
                     .ok()??;
                 (Instant::now() < self.deadline).then_some((pair, rate))

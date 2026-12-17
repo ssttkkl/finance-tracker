@@ -56,7 +56,7 @@ impl Decimal {
         })
     }
 
-    pub(super) fn rate(raw: &str) -> Option<Self> {
+    pub fn rate(raw: &str) -> Option<Self> {
         let rate = Self::price(raw)?;
         let value = Amount::from_fact(raw).ok()?;
         (!value.negative() && !value.is_zero()).then_some(rate)

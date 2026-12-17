@@ -5,7 +5,7 @@ use ft_core::{
         valuation::{FxStatus, Kind, Pair, Plan, Quote, Status},
     },
 };
-use ft_market::{Batch, Budget, Provider, SourceError};
+use ft_market::{Batch, Budget, ExchangeRates, Provider, SourceError};
 use std::{
     future::pending,
     sync::{
@@ -92,7 +92,9 @@ impl Provider for Feed {
         }
         Ok(())
     }
-    async fn fx(&self, pair: &Pair, deadline: Instant) -> Option<String> {
+}
+impl ExchangeRates for Feed {
+    async fn fx(&self, pair: &Pair, _: chrono::NaiveDate, deadline: Instant) -> Option<String> {
         assert!(Instant::now() < deadline);
         let _guard = self.fx.enter();
         if self.slow_fx || pair.base == "HKD" {
@@ -120,7 +122,7 @@ async fn budget_starts_before_snapshot_and_expired_work_never_starts() {
     let p = pos();
     let plan = Plan::new([(1, "abc.us", &p)], &[], Some("CNY")).unwrap();
     let rows = budget
-        .current(&feed, plan, chrono::Utc::now().fixed_offset())
+        .current(&feed, &feed, plan, chrono::Utc::now().fixed_offset())
         .await;
     assert_eq!(rows[0].reason, "query_deadline_exceeded");
     assert_eq!(feed.quotes.total.load(SeqCst), 0);
@@ -141,7 +143,7 @@ async fn partial_results_survive_timeout_and_unstarted_batches_are_suppressed() 
     tickers.extend((0..160).map(|i| format!("z{i}.us")));
     let plan = Plan::new(tickers.iter().map(|s| (1, s.as_str(), &p)), &[], None).unwrap();
     let rows = Budget::start()
-        .current(&feed, plan, chrono::Utc::now().fixed_offset())
+        .current(&feed, &feed, plan, chrono::Utc::now().fixed_offset())
         .await;
     assert_eq!(start.elapsed(), Duration::from_secs(2));
     assert_eq!(rows.len(), 164);
@@ -168,7 +170,7 @@ async fn provider_errors_keep_accepted_quotes_and_never_cross_groups() {
     .unwrap();
     let feed = Feed::default();
     let rows = Budget::start()
-        .current(&feed, plan, chrono::Utc::now().fixed_offset())
+        .current(&feed, &feed, plan, chrono::Utc::now().fixed_offset())
         .await;
     assert_eq!(rows[0].status, Status::Complete);
     assert_eq!(rows[1].reason, "provider_error");
@@ -185,7 +187,7 @@ async fn provider_errors_keep_accepted_quotes_and_never_cross_groups() {
     )
     .unwrap();
     let rows = Budget::start()
-        .current(&feed, plan, chrono::Utc::now().fixed_offset())
+        .current(&feed, &feed, plan, chrono::Utc::now().fixed_offset())
         .await;
     assert_eq!(rows[0].market_value, rows[1].market_value);
     assert_eq!(rows[1].market_value.as_ref().unwrap().to_string(), "30");
@@ -221,7 +223,7 @@ async fn fx_uses_remaining_time_and_bounded_concurrency() {
     let plan = Plan::new(names.iter().map(|s| (1, s.as_str(), &p)), &[], Some("CNY")).unwrap();
     sleep(Duration::from_millis(1700)).await;
     let rows = budget
-        .current(&feed, plan, chrono::Utc::now().fixed_offset())
+        .current(&feed, &feed, plan, chrono::Utc::now().fixed_offset())
         .await;
     assert_eq!(start.elapsed(), Duration::from_secs(2));
     assert_eq!(feed.fx.total.load(SeqCst), 8);
@@ -237,7 +239,7 @@ async fn cancellation_drops_inflight_calls() {
     let feed = Feed::default();
     let p = pos();
     let plan = Plan::new([(1, "blocked.us", &p)], &[], None).unwrap();
-    let task = Budget::start().current(&feed, plan, chrono::Utc::now().fixed_offset());
+    let task = Budget::start().current(&feed, &feed, plan, chrono::Utc::now().fixed_offset());
     assert!(tokio::time::timeout(Duration::from_millis(250), task)
         .await
         .is_err());
@@ -251,7 +253,7 @@ async fn a_blocked_batch_cannot_starve_fx_for_an_already_observed_quote() {
     let p = pos();
     let plan = Plan::new([(1, "abc.us", &p), (2, "blocked.us", &p)], &[], Some("CNY")).unwrap();
     let rows = Budget::start()
-        .current(&feed, plan, chrono::Utc::now().fixed_offset())
+        .current(&feed, &feed, plan, chrono::Utc::now().fixed_offset())
         .await;
     assert_eq!(feed.fx.total.load(SeqCst), 1);
     assert_eq!(rows[0].display.as_ref().unwrap().status, FxStatus::Complete);
@@ -268,7 +270,7 @@ async fn batches_are_bounded_and_do_not_repeat_across_accounts() {
         .iter()
         .flat_map(|s| [(1, s.as_str(), &p), (2, s.as_str(), &p)]);
     let plan = Plan::new(positions, &[], Some("CNY")).unwrap();
-    let run = Budget::start().current(&feed, plan, chrono::Utc::now().fixed_offset());
+    let run = Budget::start().current(&feed, &feed, plan, chrono::Utc::now().fixed_offset());
     require_send(&run);
     let results = run.await;
     assert_eq!(results.len(), 260);
@@ -292,7 +294,7 @@ async fn cancel_during_both_quote_and_fx_waits_leaves_no_pending_work() {
     };
     let p = pos();
     let plan = Plan::new([(1, "abc.us", &p), (2, "blocked.us", &p)], &[], Some("CNY")).unwrap();
-    let work = Budget::start().current(&feed, plan, chrono::Utc::now().fixed_offset());
+    let work = Budget::start().current(&feed, &feed, plan, chrono::Utc::now().fixed_offset());
     assert!(tokio::time::timeout(Duration::from_millis(300), work)
         .await
         .is_err());
@@ -316,7 +318,7 @@ async fn surviving_rate_remains_when_others_expire() {
     };
     let plan = Plan::new([(1, "USD", &usd), (2, "HKD", &hkd)], &[], Some("CNY")).unwrap();
     let rows = Budget::start()
-        .current(&feed, plan, chrono::Utc::now().fixed_offset())
+        .current(&feed, &feed, plan, chrono::Utc::now().fixed_offset())
         .await;
     assert_eq!(feed.fx.total.load(SeqCst), 3);
     assert_eq!(

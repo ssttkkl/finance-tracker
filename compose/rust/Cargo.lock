@@ -921,6 +921,10 @@ dependencies = [
  "chrono",
  "ft-core",
  "futures-util",
+ "hashlink",
+ "reqwest",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 

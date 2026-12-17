@@ -26,7 +26,7 @@ pub struct Instrument {
     pub ticker: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Pair {
     pub base: String,
     pub target: String,
