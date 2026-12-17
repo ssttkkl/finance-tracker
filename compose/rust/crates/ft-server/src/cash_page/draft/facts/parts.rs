@@ -17,7 +17,19 @@ fn invalid_part() -> FtError {
     FtError::new(422, "invalid_components")
 }
 
+pub(super) fn parse_amount(raw: &str) -> FtResult<Amount> {
+    if raw.len() > 96
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'.' | b'+'))
+    {
+        return Err(invalid_part());
+    }
+    Amount::parse(raw).map_err(|_| invalid_part())
+}
+
 pub(super) struct Posting<'a> {
+    pub atomic_edit: bool,
     pub occurred: LedgerTime,
     pub kind: &'a str,
     pub subtype: &'a str,
@@ -42,13 +54,41 @@ pub(super) async fn prepare(
     if (posting.is_some()||patch.is_some()) && !rows!(tx,w,(i64,),"SELECT CAST(f.id AS BIGINT) FROM cash_investment_funding_relations f
             JOIN cash_transaction_components c ON c.workspace_id=f.workspace_id AND c.id=f.cash_transaction_component_id
             WHERE f.workspace_id=$1 AND c.cash_transaction_id=$2 LIMIT 1",tid).is_empty(){return Err(changed())}
-    if let Some(value) = patch {
-        if granularity != "aggregate"
-            || saved.is_empty()
-            || value
-                .as_array()
-                .is_none_or(|a| a.len() != saved.len() || !a.iter().all(Value::is_object))
-        {
+    if let Some(raw) = patch {
+        let items = raw.as_array().ok_or_else(invalid_part)?;
+        if items.is_empty() || items.len() != saved.len() || !items.iter().all(Value::is_object) {
+            return Err(invalid_part());
+        }
+    }
+    if posting.as_ref().is_some_and(|p| p.atomic_edit) {
+        let [(component, ordinal, ..)] = saved.as_slice() else {
+            return Err(invalid_part());
+        };
+        let owner = account.ok_or_else(invalid_part)?;
+        let part = Part {
+            component_id: component.to_string(),
+            ordinal: *ordinal,
+            account_id: Some(owner.to_string()),
+            currency: currency.map(String::from),
+            amount: amount.map(String::from),
+        };
+        if let Some(raw) = patch {
+            let [explicit]: [Part; 1] =
+                serde_json::from_value(raw.clone()).map_err(|_| invalid_part())?;
+            if explicit.component_id != part.component_id
+                || explicit.ordinal != part.ordinal
+                || explicit.account_id != part.account_id
+                || explicit.currency != part.currency
+                || explicit.amount.as_deref().map(parse_amount).transpose()?
+                    != amount.and_then(|s| Amount::from_fact(s).ok())
+            {
+                return Err(invalid_part());
+            }
+        }
+        accounts.push((owner, currency));
+        parts.push(part);
+    } else if let Some(value) = patch {
+        if granularity != "aggregate" {
             return Err(invalid_part());
         }
         parts = serde_json::from_value(value.clone()).map_err(|_| invalid_part())?;
@@ -71,14 +111,7 @@ pub(super) async fn prepare(
                 }
             }
             if let Some(s) = &part.amount {
-                if s.len() > 96
-                    || !s
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'.' | b'+'))
-                {
-                    return Err(invalid_part());
-                }
-                let value = Amount::parse(s).map_err(|_| invalid_part())?;
+                let value = parse_amount(s)?;
                 if !value.is_zero()
                     && parent
                         .as_ref()
@@ -188,7 +221,7 @@ pub(super) async fn prepare(
             });
         }
         graph::derive(&[fact], &children, &[], &[]).map_err(|_| invalid_part())?;
-        if patch.is_none() {
+        if patch.is_none() && !post.atomic_edit {
             parts.clear();
         }
     }

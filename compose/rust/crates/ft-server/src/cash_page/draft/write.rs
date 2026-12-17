@@ -33,6 +33,15 @@ pub(super) async fn apply(
         "UPDATE cash_transactions SET note=$1,counterparty=$2,counterparty_account=$3,counterparty_account_attrs=$4::json,category_id=$5,
         state=$10,manual_overrides=$6::json,row_revision=row_revision+1 WHERE workspace_id=$7 AND id=$8 AND row_revision=$9 AND state='draft' AND deleted_at IS NULL",
         &t.note,&t.party,&t.account,&t.attrs,&t.category,&p.overrides,w,tid,command.expected_revision,state);
+    } else if let Some(next) = &p.financial {
+        let occurred = format!("{}Z", next.occurred.sqlite_text());
+        one!("UPDATE cash_transactions SET account_id=?1,amount=?2,currency=?3,occurred_at=?4,record_type=?5,record_subtype=?6,
+          row_revision=row_revision+1 WHERE workspace_id=?7 AND id=?8 AND row_revision=?9 AND state='posted' AND record_origin='manual' AND deleted_at IS NULL",
+        "UPDATE cash_transactions SET account_id=$1,amount=$2::numeric,currency=$3,occurred_at=$4::timestamptz,record_type=$5,record_subtype=$6,
+          row_revision=row_revision+1 WHERE workspace_id=$7 AND id=$8 AND row_revision=$9 AND state='posted' AND record_origin='manual' AND deleted_at IS NULL",
+        next.account,&next.amount,&next.currency,&occurred,&next.kind,&next.subtype,w,tid,command.expected_revision);
+    }
+    if !command.edit_entry() || p.financial.is_some() {
         for part in &p.parts {
             let account = part.account_id.as_deref().map(id).transpose()?;
             one!("UPDATE cash_transaction_components SET account_id=?1,amount=?2,currency=?3 WHERE workspace_id=?4 AND cash_transaction_id=?5 AND id=?6 AND ordinal=?7",
@@ -52,7 +61,7 @@ pub(super) async fn apply(
             w,tid,Uuid::new_v4().to_string());
         }
     }
-    if !p.duplicate {
+    if p.write_entry {
         let e = &p.entry;
         one!("UPDATE cash_entries SET note=?1,counterparty=?2,counterparty_account=?3,counterparty_account_attrs=?4,category_id=?5,
          manual_fields=?6,revision=revision+1 WHERE workspace_id=?7 AND id=?8 AND revision=?9",

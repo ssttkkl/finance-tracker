@@ -1757,6 +1757,80 @@ with tempfile.TemporaryDirectory() as temp:
         assert expense() == old_expense-200
         print("分摊草稿转正式、事项和汇总通过")
     verify_finalization()
+    def verify_manual_edit():
+        sql(f"""UPDATE accounts SET active=true,currencies='["CNY"]' WHERE id={account}""")
+        other = sql("SELECT id FROM accounts WHERE name='花呗'")
+        sql(f"""UPDATE accounts SET active=true,currencies='["CNY","USD"]' WHERE id={other}""")
+        add = cli("cash","add","--account",account,"--currency","CNY","--amount=-12.34",
+                  "--occurred-at","2025-06-30T15:59:59Z","--type","consumption","--note","跨月手工收支","--json")
+        tid = add["receipt"]["retained_transaction_id"]
+        current = record(tid)
+        entry = current["entry"]
+        part, = current["fields"]["components"]
+        seq = int(sql("SELECT ledger_seq FROM workspaces"))
+        patch = dict(account_id=other,currency="USD",amount="15.8001",record_type="income",
+                     record_subtype="not_applicable",occurred_at="2025-06-30T16:00:00.001234Z")
+        cmd = dict(intent="edit_entry",transaction_id=tid,expected_revision=current["row_revision"],
+                   entry_id=entry["entry_id"],expected_entry_revision=entry["revision"],patch=patch)
+        plan = mutation("plans",cmd)
+        display = plan["items"][0]["display"]
+        assert display["amount"] == "15.8001" and display["currency"] == "USD"
+        assert display["accounts"] == ["花呗"] and display["record_type"] == "income"
+        for bad in [dict(account_id=account),dict(account_id=None),dict(account_id="99999999"),
+                    dict(amount="-15.8"),dict(amount="1e100"),dict(amount="0."+"0"*38+"1"),dict(amount=None),
+                    dict(currency="usd"),dict(record_type="invalid"),dict(record_subtype="currency_exchange"),
+                    dict(occurred_at="2025-02-29T00:00:00Z"),dict(occurred_at="2025-06-30T16:00:00.0000001Z"),
+                    dict(record_origin="import"),dict(components=[part]),
+                    dict(occurred_at="2025-06-30T16:00:00.0000010001Z"),
+                    dict(components=[[part["component_id"],part["ordinal"],other,"USD","15.8001"]]),
+                    dict(components=[dict(part,account_id=other,currency="USD",amount="158001e-4")])]:
+            mutation("plans",dict(cmd,patch=dict(patch,**bad)),status=422)
+        assert record(tid) == current and int(sql("SELECT ledger_seq FROM workspaces")) == seq
+        sql(f"""UPDATE accounts SET currencies='["CNY"]' WHERE id={other}""")
+        save(plan,"manual-change",409)
+        assert record(tid) == current
+        sql(f"""UPDATE accounts SET currencies='["CNY","USD"]' WHERE id={other}""")
+        receipt = save(plan,"manual-change")
+        assert receipt == save(plan,"manual-change") and int(receipt["ledger_seq"]) == seq+1
+        updated = record(tid)
+        fields = updated["fields"]
+        assert updated["row_revision"] == current["row_revision"]+1
+        new_token = updated["entry"]["original_note_token"]
+        assert new_token != entry["original_note_token"]
+        assert updated["entry"] == dict(entry,original_note_token=new_token)
+        assert fields["components"] == [dict(part,account_id=other,currency="USD",amount="15.8001")]
+        assert fields["occurred_at"].startswith("2025-06-30T16:00:00.001234")
+        assert all(fields[k] == v for k,v in patch.items() if k != "occurred_at")
+        assert cli("cash","record",tid,"--json")["record"]["fields"]["amount"] == "15.8001"
+        assert not updated["relations"]
+        mutation("plans",cmd,status=409)
+        cmd.update(expected_revision=updated["row_revision"])
+        assert save(mutation("plans",cmd),"manual-repeat")["status"] == "no_changes"
+        same = dict(cmd,patch=dict(components=fields["components"]))
+        assert save(mutation("plans",same),"manual-same-part")["status"] == "no_changes"
+        assert record(tid) == updated
+        report = page(start_index=0,filters={"counterparty":"跨月手工收支"})
+        assert report["total_count"] == 1
+        month, = report["monthly_summaries"]
+        assert month["currencies"] == [dict(currency="USD",income="15.8001",expense="0")]
+        assert month["month"] == "2025-07"
+        together = mutation("plans",dict(cmd,patch=dict(amount="16",note="更改金额和备注")))
+        sql("""CREATE FUNCTION abort_money() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'test'; END; $$;
+               CREATE TRIGGER abort_money BEFORE UPDATE ON cash_entries FOR EACH ROW EXECUTE FUNCTION abort_money();""" if pg else
+            """CREATE TRIGGER abort_money BEFORE UPDATE ON cash_entries BEGIN SELECT RAISE(ABORT,'test'); END;""")
+        try:
+            save(together,"manual-together",503)
+        finally:
+            sql("DROP TRIGGER abort_money ON cash_entries; DROP FUNCTION abort_money();" if pg else "DROP TRIGGER abort_money;")
+        assert record(tid) == updated and int(sql("SELECT ledger_seq FROM workspaces")) == seq+1
+        assert save(together,"manual-together")["summary"] == {"updated_posted":1}
+        final = record(tid)
+        assert final["entry"]["fields"]["note"] == "更改金额和备注"
+        assert final["row_revision"] == updated["row_revision"]+1 and final["entry"]["revision"] == entry["revision"]+1
+        assert final["fields"]["components"] == [dict(part,account_id=other,currency="USD",amount="16")]
+        print("单账户手工收支财务修改、跨月统计和共同回滚通过")
+    verify_manual_edit()
     sql(f"""UPDATE accounts SET active=true, currencies='["CNY"]' WHERE id={account}""")
     assert len({lost_add_response(account,False),lost_add_response(account,True),lost_add_response(account,False,blank=True)}) == 3
     cli("workspace", "create", "--name", "independent")

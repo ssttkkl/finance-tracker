@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::value::{to_raw_value, RawValue};
 use std::collections::{BTreeMap, BTreeSet};
+mod manual;
 mod parts;
 pub(super) use parts::Part;
 
@@ -91,6 +92,8 @@ pub(super) struct Prepared {
     pub resolved: Vec<(i64, i64)>,
     pub missing_amount: bool,
     pub duplicate: bool,
+    pub financial: Option<manual::Manual>,
+    pub write_entry: bool,
     posted: bool,
     display: Value,
     reasons: Vec<Value>,
@@ -144,9 +147,9 @@ pub(super) async fn prepare(
     if patch.is_empty() && !change.finalize() {
         return Err(invalid());
     }
-    let row=rows!(tx,w,(String,i64,Text,Text,Text,Text,Text,Option<i64>,String,String,String,String,String,Text,Text),
+    let row=rows!(tx,w,(String,i64,Text,Text,Text,Text,Text,Option<i64>,String,String,String,String,String,Text,Text,String),
         "SELECT state,row_revision,CAST(occurred_at AS TEXT),amount,currency,record_type,record_subtype,CAST(account_id AS BIGINT),
-         cash_granularity,note,counterparty,counterparty_account,CAST(counterparty_account_attrs AS TEXT),category_id,CAST(manual_overrides AS TEXT)
+         cash_granularity,note,counterparty,counterparty_account,CAST(counterparty_account_attrs AS TEXT),category_id,CAST(manual_overrides AS TEXT),record_origin
          FROM cash_transactions WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL",tid).pop().ok_or_else(||FtError::not_found("record_not_found"))?;
     let original = json!(row);
     let (
@@ -165,6 +168,7 @@ pub(super) async fn prepare(
         attrs,
         category,
         manual,
+        origin,
     ) = row;
     if rev != change.expected_revision {
         return Err(FtError::conflict("record_changed"));
@@ -211,6 +215,8 @@ pub(super) async fn prepare(
         category,
     };
     let mut effective = patch.clone();
+    let mut financial = None;
+    let mut atomic_edit = false;
     if change.edit_entry() {
         if change.entry_id.as_ref() != Some(&entry_id)
             || change.expected_entry_revision != Some(entry_rev)
@@ -233,8 +239,29 @@ pub(super) async fn prepare(
                 return Err(FtError::conflict("record_changed"));
             }
         }
+        if patch.keys().any(|k| manual::financial(k)) {
+            if origin != "manual" || granularity != "atomic" {
+                return Err(FtError::new(422, "field_not_editable"));
+            }
+            let saved = manual::Manual {
+                account: account_id.ok_or_else(incomplete)?,
+                amount: ft_core::cash::Amount::from_fact(
+                    amount.as_deref().ok_or_else(incomplete)?,
+                )?
+                .to_string(),
+                currency: currency.clone().ok_or_else(incomplete)?,
+                occurred: LedgerTime::parse_stored_text(
+                    occurred.as_deref().ok_or_else(incomplete)?,
+                )?,
+                kind: kind.clone().ok_or_else(incomplete)?,
+                subtype: subtype.clone().ok_or_else(incomplete)?,
+            };
+            let next = saved.patched(patch)?;
+            financial = (next != saved).then_some(next);
+            atomic_edit = true;
+        }
         for (field, value) in patch {
-            if !entry.differs(field, value)? {
+            if manual::financial(field) || !entry.differs(field, value)? {
                 effective.remove(field);
             }
         }
@@ -290,11 +317,32 @@ pub(super) async fn prepare(
          COALESCE(active AND state='draft' AND (primary_transaction_id=$2 OR secondary_transaction_id=$2),false)
          FROM transaction_relations WHERE workspace_id=$1 AND
          (primary_transaction_id=$2 OR secondary_transaction_id=$2 OR anchor_transaction_id=$2) ORDER BY id",tid);
-    if !relations.is_empty() && (change.finalize() || patch.contains_key("components")) {
+    if !relations.is_empty()
+        && (atomic_edit || change.finalize() || patch.contains_key("components"))
+    {
         return Err(changed());
     }
     let mut resolved = vec![];
-    let posting = if change.finalize() {
+    let (account_id, amount, currency, occurred, kind, subtype) = if let Some(next) = &financial {
+        (
+            Some(next.account),
+            Some(next.amount.clone()),
+            Some(next.currency.clone()),
+            Some(next.occurred.sqlite_text()),
+            Some(next.kind.clone()),
+            Some(next.subtype.clone()),
+        )
+    } else {
+        (account_id, amount, currency, occurred, kind, subtype)
+    };
+    let posting = if atomic_edit {
+        Some(parts::Posting {
+            occurred: LedgerTime::parse_stored_text(occurred.as_deref().ok_or_else(incomplete)?)?,
+            kind: kind.as_deref().ok_or_else(incomplete)?,
+            subtype: subtype.as_deref().ok_or_else(incomplete)?,
+            atomic_edit: true,
+        })
+    } else if change.finalize() {
         if !protected.is_empty()
             || issues.iter().any(|(_, _, code, ..)| {
                 !matches!(
@@ -319,6 +367,7 @@ pub(super) async fn prepare(
         }
         resolved.extend(issues.iter().map(|(id, revision, ..)| (*id, *revision)));
         Some(parts::Posting {
+            atomic_edit: false,
             occurred: occurred
                 .as_deref()
                 .and_then(|s| LedgerTime::parse_stored_text(s).ok())
@@ -350,7 +399,8 @@ pub(super) async fn prepare(
     let signature = canonical_digest(&json!([
         original, before, issues, relations, source, display, patch
     ]));
-    if !change.finalize()
+    if !change.edit_entry()
+        && !change.finalize()
         && !parts.is_empty()
         && amount.is_some()
         && currency.is_some()
@@ -395,7 +445,9 @@ pub(super) async fn prepare(
         reasons.push(json!({"code":code,"message":message,"field_path":"components","blocking_scope":"row","next_action":next}));
     }
     Ok(Prepared {
-        duplicate: change.edit_entry() && effective.is_empty(),
+        duplicate: change.edit_entry() && effective.is_empty() && financial.is_none(),
+        financial,
+        write_entry: !change.edit_entry() || !effective.is_empty(),
         posted: change.edit_entry() || change.finalize(),
         missing_amount,
         resolved,
