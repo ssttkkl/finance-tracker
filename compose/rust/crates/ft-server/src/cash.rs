@@ -1,5 +1,7 @@
 //! 手工记账在同一事务内保存流水、条目、关联候选、版本与收据。
 
+mod batch;
+pub(crate) use batch::Batch;
 mod command;
 pub use command::{command, transfer};
 use ft_core::error::{FtError, FtResult};
@@ -217,6 +219,7 @@ pub(crate) enum Replay<'a> {
     Lookup,
     Account(&'a str, &'a str),
     Creation(&'a str, &'a str),
+    Batch(&'a str, &'a str),
     Manual(&'a str),
     Import(&'a str),
 }
@@ -276,6 +279,11 @@ pub(crate) async fn replay(
                 return Err(FtError::internal("storage_decode_failed"));
             }
             Ok(Some(json!(receipt)))
+        }
+        Replay::Batch(kind, expected) if operation == kind && digest == expected => {
+            Ok(Some(json!({
+                "receipt_id": id, "result_summary": summary, "replayed": true
+            })))
         }
         Replay::Manual(expected) if operation == "manual_create" && digest == expected => Ok(Some(json!({
             "receipt_id": id, "transaction_id": summary["transaction_id"],
@@ -346,28 +354,36 @@ where
     ))
 }
 
-/// 按上下文（导入批次）重放：同键同摘要返回原收据，异摘要 409。
+/// 同键须匹配操作类型和摘要，避免将其他操作的结果作为本次收据。
 pub async fn replay_by_context(
     state: &AppState,
     workspace: &str,
     user_id: &str,
-    context_kind: &str,
+    operation: &str,
     key: &str,
     digest: &str,
 ) -> FtResult<Option<Value>> {
-    const SQL: &str = "SELECT id, request_digest, result_summary FROM cash_mutation_receipts WHERE workspace_id = ?1 AND user_id = ?2 AND idempotency_key = ?3 AND context_kind = ?4";
-    const SQL_PG: &str = "SELECT id, request_digest, result_summary::text AS result_summary FROM cash_mutation_receipts WHERE workspace_id = $1 AND user_id = $2 AND idempotency_key = $3 AND context_kind = $4";
+    type Receipt = (String, String, String, String);
     let found = match &state.db {
-        Db::Sqlite(pool) => sqlx::query(SQL).bind(workspace).bind(user_id).bind(key).bind(context_kind).fetch_optional(pool).await.map_err(storage)?.map(decode_receipt).transpose()?,
-        Db::Postgres(pool) => sqlx::query(SQL_PG).bind(workspace).bind(user_id).bind(key).bind(context_kind).fetch_optional(pool).await.map_err(storage)?.map(decode_receipt).transpose()?,
+        Db::Sqlite(pool) => sqlx::query_as::<_, Receipt>(
+            "SELECT id, operation_kind, request_digest, result_summary FROM cash_mutation_receipts
+             WHERE workspace_id=$1 AND user_id=$2 AND idempotency_key=$3")
+            .bind(workspace).bind(user_id).bind(key)
+            .fetch_optional(pool).await.map_err(storage)?,
+        Db::Postgres(pool) => sqlx::query_as::<_, Receipt>(
+            "SELECT id, operation_kind, request_digest, result_summary::text FROM cash_mutation_receipts
+             WHERE workspace_id=$1 AND user_id=$2 AND idempotency_key=$3")
+            .bind(workspace).bind(user_id).bind(key)
+            .fetch_optional(pool).await.map_err(storage)?,
     };
-    let Some((receipt_id, stored_digest, summary_text)) = found else {
+    let Some((receipt_id, stored_operation, stored_digest, summary_text)) = found else {
         return Ok(None);
     };
-    if stored_digest != digest {
+    if stored_operation != operation || stored_digest != digest {
         return Err(FtError::conflict("mutation_idempotency_conflict"));
     }
-    let summary: Value = serde_json::from_str(&summary_text).unwrap_or(Value::Null);
+    let summary: Value = serde_json::from_str(&summary_text)
+        .map_err(|_| FtError::internal("storage_decode_failed"))?;
     Ok(Some(json!({ "receipt_id": receipt_id, "result_summary": summary, "replayed": true })))
 }
 

@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use crate::legacy::{exec, scalar_i64, select, Bind};
 use crate::state::AppState;
+use crate::workspace_access::WorkspaceAccess;
 
 fn storage(error: sqlx::Error) -> FtError {
     tracing::error!(error = %error, "storage error");
@@ -22,11 +23,6 @@ fn required_str<'a>(body: &'a Value, field: &'a str) -> FtResult<&'a str> {
     body.get(field)
         .and_then(Value::as_str)
         .ok_or_else(|| FtError::bad_request("payload_invalid").with_details(json!({ "field": field })))
-}
-
-/// 幂等键：与主链路同一个收据表，`context_kind = 'edit'` 用于这些旧写入口。
-pub async fn replay(state: &AppState, workspace: &str, user_id: &str, key: &str, digest: &str) -> FtResult<Option<Value>> {
-    crate::cash::replay_by_context(state, workspace, user_id, "edit", key, digest).await
 }
 
 pub fn digest_of(body: &Value) -> String {
@@ -145,7 +141,7 @@ pub async fn delete_cash_record(
 ) -> FtResult<Value> {
     let body = json!({ "transaction_id": transaction_id });
     let digest = digest_of(&body);
-    if let Some(existing) = replay(state, workspace, user_id, key, &digest).await? {
+    if let Some(existing) = crate::cash::replay_by_context(state, workspace, user_id, "cash_delete", key, &digest).await? {
         return Ok(existing);
     }
     require_transaction(state, workspace, transaction_id).await?;
@@ -184,7 +180,7 @@ pub async fn transfer(
     key: &str,
 ) -> FtResult<Value> {
     let digest = digest_of(body);
-    if let Some(existing) = replay(state, workspace, user_id, key, &digest).await? {
+    if let Some(existing) = crate::cash::replay_by_context(state, workspace, user_id, "cash_transfer", key, &digest).await? {
         return Ok(existing);
     }
     let from_account = body
@@ -293,7 +289,7 @@ pub async fn create_plan(
     key: &str,
 ) -> FtResult<Value> {
     let digest = digest_of(body);
-    if let Some(existing) = replay(state, workspace, user_id, key, &digest).await? {
+    if let Some(existing) = crate::cash::replay_by_context(state, workspace, user_id, "mutation_plan", key, &digest).await? {
         return Ok(existing);
     }
     let kind = body.get("kind").and_then(Value::as_str).unwrap_or("cash");
@@ -339,7 +335,7 @@ pub async fn commit_plan(
     key: &str,
 ) -> FtResult<Value> {
     let digest = digest_of(body);
-    if let Some(existing) = replay(state, workspace, user_id, key, &digest).await? {
+    if let Some(existing) = crate::cash::replay_by_context(state, workspace, user_id, "mutation_plan_commit", key, &digest).await? {
         return Ok(existing);
     }
     let rows = select(
@@ -466,134 +462,20 @@ pub async fn put_account_alias(state: &AppState, workspace: &str, body: &Value) 
 
 // ---- 批次 3：投资导入、同步、融资扫描 ----
 
-/// 投资事件导入：`{ "events": [ ... ] }`，单事务写入并出收据。
-fn default_investment_subtype(record_type: &str) -> &'static str {
-    match record_type {
-        "funding" => "external",
-        "trade" => "security",
-        "income" => "dividend_cash",
-        "expense" => "commission",
-        "reversal" => "expense_commission",
-        "subscription" => "ipo_debit",
-        "adjustment" => "manual",
-        "snapshot" => "cash",
-        _ => "not_applicable",
-    }
-}
-
-pub async fn investment_import(
-    state: &AppState,
-    workspace: &str,
-    user_id: &str,
-    body: &Value,
-    key: &str,
-) -> FtResult<Value> {
-    let digest = digest_of(body);
-    if let Some(existing) = replay(state, workspace, user_id, key, &digest).await? {
-        return Ok(existing);
-    }
-    let events = body
-        .get("events")
-        .and_then(Value::as_array)
-        .ok_or_else(|| FtError::bad_request("payload_invalid").with_details(json!({ "field": "events" })))?;
-    let now = LedgerTime::now().sqlite_text();
-    let mut inserted = 0;
-    let mut ids = Vec::new();
-    for event in events {
-        let account_id = event
-            .get("account_id")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| FtError::bad_request("payload_invalid").with_details(json!({ "field": "account_id" })))?;
-        require_account(state, workspace, account_id).await?;
-        let record_type = event.get("record_type").and_then(Value::as_str).unwrap_or("funding");
-        // 子类型按类型给缺省值：DDL 的 ck_investment_events_record_type_subtype 限定了合法组合，
-        // 统一缺省成 external 只在 funding 下合法。
-        let record_subtype = event
-            .get("record_subtype")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| default_investment_subtype(record_type));
-        let occurred_at = event
-            .get("occurred_at")
-            .and_then(Value::as_str)
-            .unwrap_or("1970-01-01T00:00:00Z");
-        let currency = event.get("currency").and_then(Value::as_str).unwrap_or("CNY");
-        let amount_text = |field: &str| -> Option<String> {
-            event
-                .get(field)
-                .and_then(Value::as_str)
-                .and_then(|text| Money::parse(text).ok())
-                .map(|money| money.stored_text(ft_core::money::Dialect::Postgres))
-        };
-        let id = match &state.db {
-            Db::Sqlite(pool) => {
-                let id: i64 = sqlx::query_scalar(
-                    "INSERT INTO investment_events (workspace_id, account_id, occurred_at, record_type, record_subtype, currency, note, from_ticker, from_amount, to_ticker, to_amount, commission, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '', ?8, '', ?9, ?10, ?11, ?12) RETURNING id",
-                )
-                .bind(workspace)
-                .bind(account_id)
-                .bind(occurred_at)
-                .bind(record_type)
-                .bind(record_subtype)
-                .bind(currency)
-                .bind(event.get("note").and_then(Value::as_str).unwrap_or(""))
-                .bind(amount_text("from_amount"))
-                .bind(amount_text("to_amount"))
-                .bind(amount_text("commission"))
-                .bind(event.to_string())
-                .bind(&now)
-                .fetch_one(pool)
-                .await
-                .map_err(storage)?;
-                id
-            }
-            Db::Postgres(pool) => {
-                let id: i64 = sqlx::query_scalar(
-                    "INSERT INTO investment_events (workspace_id, account_id, occurred_at, record_type, record_subtype, currency, note, from_ticker, from_amount, to_ticker, to_amount, commission, payload, created_at) VALUES ($1, $2, $3::timestamptz, $4, $5, $6, $7, '', $8::numeric, '', $9::numeric, $10::numeric, $11::json, $12::timestamptz) RETURNING id::bigint",
-                )
-                .bind(workspace)
-                .bind(account_id)
-                .bind(occurred_at)
-                .bind(record_type)
-                .bind(record_subtype)
-                .bind(currency)
-                .bind(event.get("note").and_then(Value::as_str).unwrap_or(""))
-                .bind(amount_text("from_amount"))
-                .bind(amount_text("to_amount"))
-                .bind(amount_text("commission"))
-                .bind(event.to_string())
-                .bind(&now)
-                .fetch_one(pool)
-                .await
-                .map_err(storage)?;
-                id
-            }
-        };
-        inserted += 1;
-        ids.push(id);
-    }
-    finish(
-        state,
-        workspace,
-        user_id,
-        key,
-        &digest,
-        "investment_import",
-        json!({ "inserted": inserted, "event_ids": ids }),
-    )
-    .await
-}
-
 /// 运营同步：`{ "operations": [ { "type": ..., ... } ] }`，逐条按主链路规则应用。
 pub async fn operations_sync(
     state: &AppState,
-    workspace: &str,
-    user_id: &str,
+    access: &WorkspaceAccess,
     body: &Value,
     key: &str,
 ) -> FtResult<Value> {
-    let digest = digest_of(body);
-    if let Some(existing) = replay(state, workspace, user_id, key, &digest).await? {
-        return Ok(existing);
+    let workspace = access.workspace.as_str();
+    let user_id = access.user_id.as_str();
+    let batch = crate::cash::Batch::new(access, key, "operations_sync", body);
+    let (tx, saved) = batch.begin(state).await?;
+    tx.commit().await?;
+    if let Some(saved) = saved {
+        return Ok(saved);
     }
     let operations = body
         .get("operations")
@@ -603,24 +485,26 @@ pub async fn operations_sync(
     let mut results = Vec::new();
     for (index, operation) in operations.iter().enumerate() {
         let kind = operation.get("type").and_then(Value::as_str).unwrap_or("");
-        let sub_key = format!("{key}#{index}");
+        let mut sub_key = format!("{key}#{index}");
+        if sub_key.len() > 255 {
+            sub_key = sha256_hex(&sub_key);
+        }
         let result = match kind {
             "transfer" => transfer(state, workspace, user_id, operation, &sub_key).await?,
-            "investment_import" => investment_import(state, workspace, user_id, operation, &sub_key).await?,
+            "investment_import" => {
+                let child = batch.child(&sub_key, "investment_import", index);
+                crate::invest::import_batch(state, child, operation).await?
+            }
             other => json!({ "skipped": other }),
         };
         results.push(result);
     }
-    finish(
-        state,
-        workspace,
-        user_id,
-        key,
-        &digest,
-        "operations_sync",
-        json!({ "applied": results.len(), "results": results }),
-    )
-    .await
+    let (tx, saved) = batch.begin(state).await?;
+    if let Some(saved) = saved {
+        tx.commit().await?;
+        return Ok(saved);
+    }
+    batch.finish(tx, json!({ "applied": results.len(), "results": results })).await
 }
 
 /// 融资扫描：把金额与币种相同的现金组成项与投资事件配成待确认关系。
@@ -632,7 +516,7 @@ pub async fn funding_scan(
     key: &str,
 ) -> FtResult<Value> {
     let digest = digest_of(body);
-    if let Some(existing) = replay(state, workspace, user_id, key, &digest).await? {
+    if let Some(existing) = crate::cash::replay_by_context(state, workspace, user_id, "funding_scan", key, &digest).await? {
         return Ok(existing);
     }
     let candidates = select(

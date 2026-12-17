@@ -360,13 +360,25 @@ def main():
            error_code(cli_json_of(unknown), unknown.stderr) == "ledger_section_unknown", unknown.stderr[-160:])
 
     # 7. 投资 / 同步 / 助手
-    events = {"events": [{"account_id": accounts["支付宝"], "record_type": "trade",
+    broker = cli_json("account", "create", "--name", "证券账户", "--type", "security")
+    events = {"events": [{"account_id": broker.get("account_id") or broker["id"], "record_type": "trade",
+                          "from_ticker": "CNY", "to_ticker": "ABC",
                           "occurred_at": "2026-05-21T02:00:00Z", "currency": "CNY",
                           "from_amount": "1", "to_amount": "10", "note": "e2e"}]}
     events_path = os.path.join(WORK, "invest.json")
     json.dump(events, open(events_path, "w"), ensure_ascii=False)
-    investment = cli_json("investment", "import", events_path)
-    record("investment.import", "error" not in json.dumps(investment)[:40], str(investment)[:160])
+    args = ["investment", "import", events_path, "--idempotency-key", "cli-investment"]
+    investment = cli_json(*args)
+    record("investment.import", investment["result_summary"]["inserted"] == 1
+           and investment["replayed"] is False, str(investment)[:160])
+    again = cli_json(*args)
+    record("investment.retry", again == dict(investment, replayed=True), str(again)[:160])
+    events["events"].append(dict(events["events"][0], to_amount="-1"))
+    with open(events_path, "w") as target:
+        json.dump(events, target)
+    invalid = cli("investment", "import", events_path, expect_ok=False)
+    record("investment.invalid", error_code(cli_json_of(invalid), invalid.stderr) == "payload_invalid",
+           invalid.stderr[-160:])
     events_list = cli_json("investment", "events")
     record("investment.events", len(as_list(events_list, "items")) >= 1, str(events_list)[:160])
     record("investment.portfolio", "error" not in json.dumps(cli_json("investment", "portfolio"))[:40], "")

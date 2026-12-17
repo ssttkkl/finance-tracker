@@ -430,17 +430,24 @@ impl WorkspaceTx {
         })
     }
 
-    pub async fn publish(mut self, workspace: &str) -> FtResult<()> {
-        if self
-            .execute(
-                "UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id=$1",
-                &[workspace],
-            )
-            .await?
-            != 1
-        {
-            return Err(FtError::conflict("workspace_not_selected"));
+    pub(crate) async fn advance(&mut self, workspace: &str) -> FtResult<i64> {
+        const QUERY: &str = "UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id=$1 RETURNING ledger_seq";
+        match self {
+            Self::Sqlite(tx) => sqlx::query_scalar(QUERY)
+                .bind(workspace)
+                .fetch_optional(&mut **tx)
+                .await,
+            Self::Postgres(tx) => sqlx::query_scalar(QUERY)
+                .bind(workspace)
+                .fetch_optional(&mut **tx)
+                .await,
         }
+        .map_err(storage)?
+        .ok_or_else(|| FtError::conflict("workspace_not_selected"))
+    }
+
+    pub async fn publish(mut self, workspace: &str) -> FtResult<()> {
+        self.advance(workspace).await?;
         self.commit().await
     }
 

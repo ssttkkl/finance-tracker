@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -94,6 +95,145 @@ assert legacy.call("GET", base+"investment&workspace_id=other")[0] == 403
 status, problem, _ = legacy.call("GET", base+"unsupported")
 assert status == 400 and legacy.error_code(problem) == "invalid_filter"
 print("投资和收支账户分开、停用账户、千条以上与越权通过")
+
+
+def scalar(query):
+    return sql(query) if pg else str(connection.execute(query).fetchone()[0])
+
+
+def snapshot():
+    return tuple(int(scalar(f"SELECT {field} FROM {table}")) for field, table in [
+        ("count(*)", "investment_events"), ("ledger_seq", "workspaces WHERE name='Legacy'"),
+        ("count(*)", "cash_mutation_receipts")])
+
+
+direct = "/api/v1/investment-import"
+sync = "/api/v1/operations/sync"
+event = dict(account_id=rows[-1]["id"], record_type="trade", currency="USD",
+             occurred_at="2026-04-15T10:00:00+08:00", from_ticker="USD",
+             from_amount="12345678901234567890.123456789012345678", to_ticker="ABC",
+             to_amount="1", commission="0.01", commission_asset="USD")
+
+
+def submit(events, key="investment-batch", route=direct):
+    data = {"events": events}
+    if route == sync:
+        data = {"operations": [dict(data, type="investment_import")]}
+    return legacy.json_call("POST", route, data, {"idempotency-key": key})[:2]
+
+
+before = snapshot()
+for endpoint in [direct, sync]:
+    assert submit([event, dict(event, account_id=9999999)], route=endpoint)[0] == 404
+    assert snapshot() == before, (endpoint, before, snapshot())
+for invalid in [[], [event, {"account_id": event["account_id"], "record_type": "trade"}]]:
+    assert submit(invalid)[0] == 400 and snapshot() == before
+for bad in [dict(from_amount="-1"), dict(to_amount="-2"), dict(to_amount=None),
+            dict(from_ticker=" "), dict(to_ticker=""), dict(commission_asset=" "),
+            dict(from_amount="NaN"), dict(to_amount=1.25), dict(commission="-1"),
+            dict(from_amount="1e-19"), dict(to_amount="1e999999999999999"),
+            dict(occurred_at="无效"), dict(record_subtype="external"), dict(note=[])]:
+    status, problem = submit([event, dict(event, **bad)])
+    assert status == 400 and snapshot() == before, (bad, status, problem)
+
+if pg:
+    sql("""CREATE FUNCTION reject_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'injected'; END $$;
+           CREATE TRIGGER reject_batch BEFORE INSERT ON cash_mutation_receipts
+           FOR EACH ROW WHEN (NEW.idempotency_key='investment-batch') EXECUTE FUNCTION reject_receipt();""")
+else:
+    sql("""CREATE TRIGGER reject_batch BEFORE INSERT ON cash_mutation_receipts
+           WHEN NEW.idempotency_key='investment-batch' BEGIN SELECT RAISE(ABORT,'injected'); END;""")
+try:
+    status, problem = submit([event])
+    assert 500 <= status < 600 and snapshot() == before, (status, problem, snapshot())
+finally:
+    sql("DROP TRIGGER reject_batch ON cash_mutation_receipts; DROP FUNCTION reject_receipt();" if pg
+        else "DROP TRIGGER reject_batch;")
+
+events = [event, dict(event, to_ticker="DEF")]
+with ThreadPoolExecutor(max_workers=2) as pool:
+    replies = list(pool.map(submit, [events, events]))
+assert [s for s, _ in replies] == [200, 200], replies
+a, b = [body for _, body in replies]
+assert a["receipt_id"] == b["receipt_id"] and a["result_summary"] == b["result_summary"]
+assert sorted([a["replayed"], b["replayed"]]) == [False, True]
+summary = a["result_summary"]
+assert summary["inserted"] == 2 and summary["ledger_seq"] == before[1]+1
+first, second = summary["event_ids"]
+assert scalar(f"""SELECT from_ticker||':'||from_amount||':'||to_ticker||':'||to_amount||':'||
+                  commission||':'||commission_asset FROM investment_events WHERE id={first}""") == (
+    "USD:12345678901234567890.123456789012345678:ABC:1:0.01:USD")
+assert scalar(f"SELECT to_ticker FROM investment_events WHERE id={second}") == "DEF"
+assert submit([event])[0] == 409
+assert legacy.json_call("POST", sync, {"events": events}, {"idempotency-key": "investment-batch"})[0] == 409
+assert snapshot() == (before[0]+2, before[1]+1, before[2]+1)
+print("投资事件批次回滚、精度、并发和操作键隔离通过")
+
+
+def sync_request(parts, key):
+    operations = [dict(type="investment_import", events=[part]) for part in parts]
+    return legacy.json_call("POST", sync, {"operations": operations}, {"idempotency-key": key})[:2]
+
+
+# 子项已经提交时，拿相同前缀和不同后续内容重试，不能写入多出来的子项。
+bad_tail = dict(event, account_id=9999999)
+assert sync_request([event, bad_tail], "sync-interrupted")[0] == 404
+before_retry = snapshot()
+assert sync_request(events, "sync-interrupted")[0] == 409
+assert snapshot() == before_retry
+assert sync_request([event, bad_tail], "sync-interrupted")[0] == 404
+assert snapshot() == before_retry
+
+# 同键请求共享第一笔，整次同步只有一个请求可以发布。
+for attempt in range(3):
+    before_race = snapshot()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        race = list(pool.map(lambda parts: sync_request(parts, "sync-race-" + str(attempt)),
+                             [[event], events]))
+    assert sorted(status for status, _ in race) == [200, 409], race
+    count = next(reply["result_summary"]["applied"] for status, reply in race if status == 200)
+    assert snapshot() == (before_race[0]+count, before_race[1]+count+1, before_race[2]+count+1)
+long_key = "l" * 255
+assert sync_request([event], long_key)[0] == 200
+assert sync_request([event], long_key)[1]["replayed"] is True
+print("同步中断及同键不同子项并发通过")
+
+# 先成功导入，再对首次请求和收据重放分别在读取请求体时撤权。
+host = urlsplit(legacy.BASE)
+for endpoint, suffix in [(direct, "direct"), (sync, "sync")]:
+    key = "existing-" + suffix
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda _: submit([event], key, endpoint), range(2)))
+    assert all(s == 200 for s, _ in responses), responses
+    assert len({reply["receipt_id"] for _, reply in responses}) == 1
+    assert sorted(reply["replayed"] for _, reply in responses) == [False, True]
+    before = snapshot()
+    data = {"events": [event]}
+    if endpoint == sync:
+        data = {"operations": [dict(data, type="investment_import")]}
+    body = json.dumps(data).encode()
+    for attempt in ["new-" + suffix, key]:
+        with socket.create_connection((host.hostname, host.port), timeout=5) as sock:
+            request = (f"POST {endpoint} HTTP/1.1\r\nHost: localhost\r\n"
+                       "Content-Type: application/json\r\nExpect: 100-continue\r\n"
+                       f"Idempotency-Key: {attempt}\r\n"
+                       f"Authorization: Bearer {legacy.TOKEN}\r\nContent-Length: {len(body)}\r\n\r\n")
+            sock.sendall(request.encode())
+            with sock.makefile("rb") as stream:
+                assert stream.readline().split()[1] == b"100"
+                while stream.readline().strip():
+                    pass
+                scope = " WHERE workspace_id=(SELECT id FROM workspaces WHERE name='Legacy');"
+                sql("UPDATE workspace_memberships SET role='viewer'" + scope)
+                try:
+                    sock.sendall(body)
+                    status = stream.readline().split()[1]
+                    assert status == b"403", (attempt, status)
+                    assert snapshot() == before
+                finally:
+                    sql("UPDATE workspace_memberships SET role='admin'" + scope)
+print("投资批次写入前撤权通过")
 
 if pg:
     status, scope, _ = legacy.json_call("POST", "/api/v1/auth/workspaces", {"name": "切换目标"})

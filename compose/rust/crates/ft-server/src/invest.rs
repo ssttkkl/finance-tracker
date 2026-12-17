@@ -1,5 +1,7 @@
 //! 投资与同步两面：投资事件的写入与游标的读写。
 
+mod batch;
+pub(crate) use batch::import_batch;
 pub(crate) mod evidence;
 
 use ft_core::error::{FtError, FtResult};
@@ -29,14 +31,31 @@ pub struct InvestmentInput<'a> {
 
 pub async fn create_event(state: &AppState, access: &WorkspaceAccess, input: &InvestmentInput<'_>) -> FtResult<Value> {
     let workspace = access.workspace.as_str();
+    let mut tx = access.begin_write(state).await?;
+    let (id, occurred_at) = insert_event(&mut tx, workspace, input).await?;
+    tx.publish(workspace).await?;
+    Ok(json!({
+        "id": id,
+        "account_id": input.account_id,
+        "record_type": input.record_type,
+        "record_subtype": input.record_subtype,
+        "occurred_at": occurred_at,
+        "currency": input.currency,
+    }))
+}
+
+async fn insert_event(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    input: &InvestmentInput<'_>,
+) -> FtResult<(i64, String)> {
     if !RECORD_TYPES.contains(&input.record_type) {
         return Err(FtError::bad_request("investment_record_type_invalid"));
     }
     let occurred_at = LedgerTime::parse_stored_text(input.occurred_at)?.wire_text();
     let now = LedgerTime::now();
-    let mut tx = access.begin_write(state).await?;
-    crate::catalog::require_account(&mut tx, workspace, input.account_id).await?;
-    let id = match &mut tx {
+    crate::catalog::require_account(tx, workspace, input.account_id).await?;
+    let id = match tx {
         WorkspaceTx::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
             "INSERT INTO investment_events (workspace_id, account_id, occurred_at, record_type, record_subtype, currency, note, from_ticker, from_amount, to_ticker, to_amount, commission, commission_asset, payload, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) RETURNING id",
         )
@@ -80,15 +99,7 @@ pub async fn create_event(state: &AppState, access: &WorkspaceAccess, input: &In
         .await
         .map_err(storage)?,
     };
-    tx.publish(workspace).await?;
-    Ok(json!({
-        "id": id,
-        "account_id": input.account_id,
-        "record_type": input.record_type,
-        "record_subtype": input.record_subtype,
-        "occurred_at": occurred_at,
-        "currency": input.currency,
-    }))
+    Ok((id, occurred_at))
 }
 
 pub async fn update_event_note(

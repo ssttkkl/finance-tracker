@@ -1246,12 +1246,13 @@ async fn legacy_currency_requirements(
 
 async fn legacy_investment_import(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     let key = idempotency_key(&headers)?;
-    Ok(Json(legacy_write::investment_import(&state, &workspace, &actor, &body, &key).await?))
+    let batch = cash::Batch::new(&access, &key, "investment_import", &body);
+    Ok(Json(invest::import_batch(&state, batch, &body).await?))
 }
 
 async fn legacy_portfolio_refresh(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
@@ -1264,12 +1265,12 @@ async fn legacy_portfolio_refresh(State(state): State<AppState>, WorkspaceAccess
 
 async fn legacy_operations_sync(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     let key = idempotency_key(&headers)?;
-    Ok(Json(legacy_write::operations_sync(&state, &workspace, &actor, &body, &key).await?))
+    Ok(Json(legacy_write::operations_sync(&state, &access, &body, &key).await?))
 }
 
 async fn legacy_funding_scan(
