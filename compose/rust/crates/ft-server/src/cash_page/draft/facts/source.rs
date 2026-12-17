@@ -51,12 +51,23 @@ fn derive_note(
 pub(super) struct Selection {
     pub resolved: Vec<(i64, i64)>,
     pub incoming: Patch,
-    pub replacement: Option<Replacement>,
+    pub source_edit: Option<SourceEdit>,
 }
 
-pub(super) struct Replacement {
+pub(in crate::cash_page::draft) enum SourceUpdate {
+    Replace { payload: Text, metadata: String },
+    Metadata(String),
+}
+
+enum Reason {
+    Replace(Option<Object>),
+    Amount,
+    Type,
+}
+
+pub(super) struct SourceEdit {
     kind: String,
-    payload: Option<Object>,
+    reason: Reason,
     previous: Text,
     metadata: Text,
     pub digest: String,
@@ -66,45 +77,72 @@ fn encode(value: &Object) -> FtResult<String> {
     serde_json::to_string(value).map_err(|_| incomplete())
 }
 
-impl Replacement {
-    async fn load(
-        tx: &mut WorkspaceTx,
-        w: &str,
-        tid: i64,
-        payload: Option<Object>,
-    ) -> FtResult<Self> {
+impl SourceEdit {
+    async fn load(tx: &mut WorkspaceTx, w: &str, tid: i64, reason: Reason) -> FtResult<Self> {
         let (kind,previous,metadata)=rows!(tx,w,(Text,Text,Text),
             "SELECT source_type,CAST(source_payload AS TEXT),CAST(relation_metadata AS TEXT) FROM cash_transactions WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL",tid).pop().ok_or_else(changed)?;
         let digest = canonical_digest(&json!([kind, previous, metadata]));
         Ok(Self {
             kind: kind.unwrap_or_default(),
-            payload,
+            reason,
             previous,
             metadata,
             digest,
         })
     }
 
-    pub fn update(&self, amount: Option<&str>) -> FtResult<Option<(Text, String)>> {
+    pub async fn draft(
+        tx: &mut WorkspaceTx,
+        w: &str,
+        tid: i64,
+        patch: &Patch,
+    ) -> FtResult<Option<Self>> {
+        let reason = if patch.contains_key("amount") {
+            Reason::Amount
+        } else if patch.contains_key("record_type") || patch.contains_key("record_subtype") {
+            Reason::Type
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(Self::load(tx, w, tid, reason).await?))
+    }
+
+    pub fn update(&self, amount: Option<&str>) -> FtResult<Option<SourceUpdate>> {
         let saved = decoded::<Option<Object>>(self.metadata.as_deref().unwrap_or("null"))?
             .unwrap_or_default();
-        let previous = decoded::<Option<Object>>(self.previous.as_deref().unwrap_or("null"))?;
-        let amount = amount.map(ft_core::cash::Amount::from_fact).transpose()?;
-        let metadata = ft_import::effects::explain(
-            &self.kind,
-            self.payload.as_ref().unwrap_or(&Object::new()),
-            amount.as_ref(),
-            &saved,
-        );
-        // 原始单元格保留数字字面量，不能经由浮点数比较或重写。
-        let payload = self.payload.as_ref().map(encode).transpose()?;
-        let encoded = Value::Object(metadata).to_string();
-        if previous.as_ref().map(encode).transpose()? == payload
-            && encode(&saved)? == encode(&decoded(&encoded)?)?
-        {
+        let mut changed_payload = None;
+        let metadata = match &self.reason {
+            Reason::Type => ft_import::effects::stored(&saved),
+            Reason::Amount | Reason::Replace(_) => {
+                let previous =
+                    decoded::<Option<Object>>(self.previous.as_deref().unwrap_or("null"))?;
+                let fields = if let Reason::Replace(payload) = &self.reason {
+                    // 原始单元格保留数字字面量，不能经由浮点数比较或重写。
+                    let next = payload.as_ref().map(encode).transpose()?;
+                    if previous.as_ref().map(encode).transpose()? != next {
+                        changed_payload = Some(next);
+                    }
+                    payload.as_ref()
+                } else {
+                    previous.as_ref()
+                };
+                let amount = amount.map(ft_core::cash::Amount::from_fact).transpose()?;
+                ft_import::effects::explain(
+                    &self.kind,
+                    fields.unwrap_or(&Object::new()),
+                    amount.as_ref(),
+                    &saved,
+                )
+            }
+        };
+        let metadata = Value::Object(metadata).to_string();
+        if let Some(payload) = changed_payload {
+            return Ok(Some(SourceUpdate::Replace { payload, metadata }));
+        }
+        if encode(&saved)? == encode(&decoded(&metadata)?)? {
             return Ok(None);
         }
-        Ok(Some((payload, encoded)))
+        Ok(Some(SourceUpdate::Metadata(metadata)))
     }
 }
 
@@ -179,17 +217,13 @@ pub(super) async fn selected(
         incoming.remove(&field);
     }
     if let Some(payload) = replacement {
-        let replacement = Replacement::load(tx, w, tid, payload).await?;
+        let edit = SourceEdit::load(tx, w, tid, Reason::Replace(payload)).await?;
         // 合并完所选更新后再派生备注，避免覆盖另一项明确提供的值。
-        if !change.patch.contains_key("note") {
-            derive_note(
-                incoming,
-                &replacement.kind,
-                replacement.payload.as_ref(),
-                note_protected,
-            )?;
+        if let (false, Reason::Replace(payload)) = (change.patch.contains_key("note"), &edit.reason)
+        {
+            derive_note(incoming, &edit.kind, payload.as_ref(), note_protected)?;
         }
-        selection.replacement = Some(replacement);
+        selection.source_edit = Some(edit);
     }
     Ok(selection)
 }

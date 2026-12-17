@@ -3,6 +3,7 @@ use serde_json::value::{to_raw_value, RawValue};
 use std::collections::{BTreeMap, BTreeSet};
 mod source;
 pub(in crate::cash_page) use source::source_patch;
+pub(super) use source::SourceUpdate;
 type Issue = (
     i64,
     i64,
@@ -101,7 +102,7 @@ pub(super) struct Prepared {
     pub signature: String,
     pub diffs: Vec<Value>,
     pub write_common: bool,
-    pub source_update: Option<(Text, String)>,
+    pub source_update: Option<SourceUpdate>,
     pub pair: Option<pair::Pair>,
     common_changed: bool,
     pub members: Option<Value>,
@@ -303,7 +304,7 @@ pub(super) async fn prepare(
     let source::Selection {
         mut resolved,
         incoming,
-        replacement,
+        mut source_edit,
     } = source::selected(tx, w, tid, &issues, change, flags.contains("note")).await?;
     let old_transaction = transaction.clone();
     let old_entry = entry.clone();
@@ -571,8 +572,14 @@ pub(super) async fn prepare(
         display["record_type"] = json!(primary.kind);
         display["record_subtype"] = json!(primary.subtype);
     }
-    let original_digest = replacement.as_ref().map(|r| &r.digest);
-    let source_update = replacement
+    if source_edit.is_none()
+        && draft_funds.is_some()
+        && matches!(origin.as_str(), "import" | "legacy")
+    {
+        source_edit = source::SourceEdit::draft(tx, w, tid, patch).await?;
+    }
+    let original_digest = source_edit.as_ref().map(|r| &r.digest);
+    let source_update = source_edit
         .as_ref()
         .map(|r| r.update(amount.as_deref()))
         .transpose()?

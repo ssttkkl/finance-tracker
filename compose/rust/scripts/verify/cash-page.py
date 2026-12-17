@@ -1837,6 +1837,82 @@ with tempfile.TemporaryDirectory() as temp:
             assert [p["amount"] for p in posted["fields"]["components"]] == ["-10","-2.5"]
             print("草稿资金、单账户联动、支付项重排、增删及转正式回滚通过")
         verify_draft_money()
+        def verify_refund_draft():
+            bank = Path(temp) / "refund-draft.csv"
+            bank.write_text("""卡号：6222000100005678
+序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名
+1,退款,人民币,钞,20260202,11,131,面馆,9527/草稿退款测试
+""", encoding="utf-8")
+            cli("import","run",str(bank),"--account-id",account)
+            tid=sql("SELECT id FROM cash_transactions WHERE source_type='ccb_debit' AND CAST(source_payload AS TEXT) LIKE '%草稿退款测试%'")
+            # 模拟已有的银行草稿，原文中的高精度数字不应被金额编辑改变。
+            initial=json.loads(sql(f"SELECT source_payload FROM cash_transactions WHERE id={tid}"))
+            raw=json.dumps(initial,ensure_ascii=False)[:-1]+',"汇率":0.12345678901234567891}'
+            sql(f"""UPDATE cash_transactions SET state='draft',source_payload='{raw}' WHERE id={tid}""")
+            def get(field):
+                return sql(f"SELECT {field} FROM cash_transactions WHERE id={tid}")
+            def evidence():
+                return json.loads(get("relation_metadata"))
+            def update(patch,key,status=200):
+                return direct(dict(expected_revision=int(get("row_revision")),patch=patch),key,status,record_id=tid)
+            def plan(amount):
+                return mutation("plans",dict(transaction_id=tid,expected_revision=int(get("row_revision")),intent="save_draft",patch=dict(amount=amount)))
+            source=get("source_payload")
+            positive=evidence()
+            assert positive["_refund_signal"]=="ccb_debit_refund"
+            update(dict(note="保留此备注"),"refund-note")
+            assert evidence()==positive
+            negative=plan("-11")
+            save(negative,"refund-negative")
+            assert not any(k in evidence() for k in ("_refund_signal","_ccb_refund_signal"))
+            assert evidence()["_source_account_identifier"]=="6222000100005678"
+            original=evidence()
+            stale=plan("11")
+            sql(f"""UPDATE cash_transactions SET relation_metadata='{{"card_number":"9999"}}' WHERE id={tid}""")
+            try:
+                save(stale,"refund-stale",409)
+            finally:
+                sql(f"""UPDATE cash_transactions SET relation_metadata='{json.dumps(original)}' WHERE id={tid}""")
+            seq=sql("SELECT ledger_seq FROM workspaces")
+            sql("""CREATE FUNCTION deny_signal() RETURNS trigger LANGUAGE plpgsql AS $$
+                   BEGIN RAISE EXCEPTION 'signal'; END; $$;
+                   CREATE TRIGGER deny_signal BEFORE UPDATE OF relation_metadata ON cash_transactions FOR EACH ROW EXECUTE FUNCTION deny_signal();""" if pg else
+                """CREATE TRIGGER deny_signal BEFORE UPDATE OF relation_metadata ON cash_transactions BEGIN SELECT RAISE(ABORT,'signal'); END;""")
+            try:
+                update(dict(amount="11"),"refund-positive",503)
+            finally:
+                sql("DROP TRIGGER deny_signal ON cash_transactions; DROP FUNCTION deny_signal();" if pg else "DROP TRIGGER deny_signal;")
+            assert evidence()==original and Decimal(get("amount"))==-11 and sql("SELECT ledger_seq FROM workspaces")==seq
+            assert sql("SELECT count(*) FROM cash_mutation_receipts WHERE idempotency_key='refund-positive'")=="0"
+            update(dict(amount="11"),"refund-positive")
+            assert evidence()==positive
+            update(dict(amount=None),"refund-clear")
+            assert evidence()==original
+            sql(f"""UPDATE cash_transactions SET relation_metadata='{json.dumps(dict(original,unrelated=True))}' WHERE id={tid}""")
+            update(dict(record_type=get("record_type")),"refund-type")
+            assert evidence()==original
+            assert get("source_payload")==source and record(tid)["entry"]["fields"]["note"]=="保留此备注"
+            received='{"摘要":"退货","交易地点/附言":"新门店","_source_account_identifier":"非本方"}'
+            sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_source_payload,origin,created_at,updated_at)
+              VALUES('{workspace}',{tid},'refund-new-source','source_update_pending','{received}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+            issue=next(i for i in record(tid)["issues"] if i["code"]=="source_update_pending")
+            action=dict(issue_id=issue["issue_id"],expected_issue_revision=issue["revision"],resolution="apply_source")
+            both=mutation("plans",dict(transaction_id=tid,expected_revision=int(get("row_revision")),intent="resolve_issue",
+                                      patch=dict(amount="13"),issue_resolutions=[action]))
+            save(both,"refund-combined")
+            assert evidence()["location"]=="新门店" and evidence()["_refund_signal"]=="ccb_debit_refund"
+            assert evidence()["_source_account_identifier"]=="6222000100005678"
+            assert record(tid)["entry"]["fields"]["note"]=="保留此备注"
+            sql(f"UPDATE cash_transactions SET record_origin='legacy' WHERE id={tid}")
+            update(dict(amount=None),"refund-legacy-clear")
+            assert "_refund_signal" not in evidence()
+            final=mutation("plans",dict(transaction_id=tid,expected_revision=int(get("row_revision")),
+                                        intent="finalize_draft",patch=dict(amount="15")))
+            save(final,"refund-legacy-final")
+            assert get("state")=="posted" and evidence()["_refund_signal"]=="ccb_debit_refund"
+            assert evidence()["location"]=="新门店" and get("note")=="保留此备注"
+            print("金额变动重算退款标记、来源原文保护和回滚通过")
+        verify_refund_draft()
         print("直接保存草稿、原键重试与当前详情通过")
     verify_direct_draft()
     def verify_keep(tid,other,label):
