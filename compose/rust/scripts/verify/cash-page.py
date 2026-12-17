@@ -2389,6 +2389,112 @@ with tempfile.TemporaryDirectory() as temp:
             capture_response("source-"+name, before=before, request=change_note, plan=plan, item=item,
                              receipt=receipt, after=after, key=key, expected_note=expected)
 
+    def verify_independent(tid, other):
+        def issue(key):
+            sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,origin,created_at,updated_at)
+                VALUES('{workspace}',{tid},'{key}','source_identity_ambiguous','{{"proof":"private-origin"}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+            return sql(f"SELECT id FROM cash_transaction_issues WHERE transaction_id={tid} AND issue_key='{key}'")
+
+        def choose(identifier):
+            return dict(issue_id=identifier, expected_issue_revision=1, resolution="create_independent")
+
+        def bind(parent, scope, kind="provider_id", evidence="stable-a"):
+            sql(f"""INSERT INTO cash_source_bindings(workspace_id,transaction_id,source_type,source_scope_kind,
+                source_scope_key,identity_kind,identity_key,identity_strength,stable_evidence_key,
+                strategy_version,coverage,created_at,updated_at)
+                VALUES('{workspace}',{parent},'alipay','account','{scope}','{kind}','order-{parent}','provider',
+                       '{evidence}','v1','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+
+        initial = record(tid)
+        assert not initial["issues"] and initial["state"] == "draft"
+        current = dict(intent="resolve_issue", transaction_id=tid, expected_revision=initial["row_revision"], patch={})
+        first = issue("unknown")
+        second = issue("second")
+        command = dict(current, issue_resolutions=[choose(first)])
+        assert all("create_independent" in i["allowed_resolutions"] for i in record(tid)["issues"])
+        mutation("plans",dict(command,intent="finalize_draft"),status=422)
+        mutation("plans",dict(current,issue_resolutions=[dict(choose(first),resolution="keep_existing")]),status=422)
+        multiple = mutation("plans",dict(current,issue_resolutions=[choose(first),choose(second)]))
+        assert multiple["summary"]["create_independent"] == 1 and multiple["summary"]["resolve_issue"] == 2
+        unbound = mutation("plans",command)
+        save(unbound,"independent-partial")
+        assert sql(f"SELECT count(*) FROM cash_source_bindings WHERE transaction_id={tid}") == "0"
+        assert [i["issue_id"] for i in record(tid)["issues"]] == [second]
+        save(multiple,"independent-stale",409)
+        command = dict(current,issue_resolutions=[choose(second)])
+        stale = mutation("plans",command)
+        bind(tid, "verified-user")
+        save(stale,"independent-binding",409)
+        stale = mutation("plans",command)
+        sql(f"UPDATE cash_source_bindings SET created_at='2019-01-01 00:00:00' WHERE transaction_id={tid}")
+        save(stale,"independent-recreated",409)
+        stale = mutation("plans",command)
+        bind(other, "other-user")
+        assert not record(tid)["issues"][0]["allowed_resolutions"]
+        mutation("plans",command,status=422)
+        save(stale,"independent-taken",409)
+        sql(f"DELETE FROM cash_source_bindings WHERE transaction_id={other} AND source_scope_key='other-user'")
+        stale = mutation("plans",command)
+        sql(f"""INSERT INTO cash_issue_candidates(workspace_id,issue_id,candidate_transaction_id,expected_row_revision)
+                VALUES('{workspace}',{second},{other},1)""")
+        save(stale,"independent-candidates",409)
+        doc = "a"*64
+        pages = dict(document_key=doc, page_total=2, page_fingerprints={"1":"b"*64})
+        def change_pages(value):
+            body = json.dumps(value)
+            sql(f"UPDATE cash_source_bindings SET coverage='{body}' WHERE transaction_id={tid} AND identity_kind='provider_id'")
+        change_pages(pages)
+        file_scope = hashlib.sha256(json.dumps(["source-document-v1","alipay","v1",doc],separators=(",",":")).encode()).hexdigest()
+        sql(f"""INSERT INTO cash_source_bindings(workspace_id,transaction_id,source_type,source_scope_kind,
+            source_scope_key,identity_kind,identity_key,identity_strength,strategy_version,coverage,created_at,updated_at)
+            VALUES('{workspace}',{tid},'alipay','file_local','{file_scope}','file_occurrence','occurrence','file_local','v1',
+                   '{json.dumps(pages)}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+        stale = mutation("plans",command)
+        for bad in (dict(pages,page_fingerprints={"1":"c"*64}),dict(pages,page_total=0),{"unrecognized":True},
+                    {"filters":[]}, {"filters":{"status":1}}, {"complete":123}, {"start_inclusive":{}},
+                    dict(pages,end_inclusive=[])):
+            change_pages(bad)
+            assert not record(tid)["issues"][0]["allowed_resolutions"]
+            mutation("plans",command,status=422)
+            save(stale,"independent-pages",409)
+        change_pages(pages)
+        def expense():
+            values = page(start_index=0,filters={"counterparty":"待选草稿"})
+            return sum(Decimal(c["expense"]) for m in values["monthly_summaries"] for c in m["currencies"])
+        assert expense()==0
+        for finalize in (False, True):
+            if finalize:
+                command = dict(current,intent="finalize_draft",issue_resolutions=[choose(issue("new-proof"))])
+            before = record(tid)
+            key = "independent-posted" if finalize else "independent-draft"
+            plan = mutation("plans",command)
+            assert plan["can_commit"] and plan["summary"]["create_independent"]==1
+            item = mutation(path_of(plan)+"/items/"+tid)
+            assert item["members"][0]["transaction_id"] == tid and record(tid)==before
+            seq = sql("SELECT ledger_seq FROM workspaces")
+            sql("""CREATE FUNCTION abort_identity() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN RAISE EXCEPTION 'receipt failure'; END; $$;
+                    CREATE TRIGGER abort_identity BEFORE INSERT ON cash_mutation_receipts FOR EACH ROW EXECUTE FUNCTION abort_identity();"""
+                if pg else """CREATE TRIGGER abort_identity BEFORE INSERT ON cash_mutation_receipts
+                    BEGIN SELECT RAISE(ABORT,'receipt failure'); END;""")
+            try:
+                save(plan,key,503)
+            finally:
+                sql("DROP TRIGGER abort_identity ON cash_mutation_receipts; DROP FUNCTION abort_identity()" if pg else "DROP TRIGGER abort_identity;")
+            assert record(tid)==before and sql("SELECT ledger_seq FROM workspaces")==seq and expense()==0
+            receipt = save(plan,key)
+            assert receipt==save(plan,key) and receipt["summary"]["resolved_issues"]==1
+            assert expense()==(-100 if finalize else 0)
+            assert "private-origin" not in str(receipt) and "verified-user" not in str(receipt)
+            result = record(tid)
+            assert not result["issues"] and result["state"] == ("posted" if finalize else "draft")
+            assert result["fields"]["components"] == initial["fields"]["components"]
+            assert sql(f"SELECT source_scope_key FROM cash_source_bindings WHERE transaction_id={tid} AND source_scope_kind='account'")=="verified-user"
+            assert sql(f"SELECT source_scope_key FROM cash_source_bindings WHERE transaction_id={tid} AND source_scope_kind='file_local'")==file_scope
+            capture_response(key, before=before, request=command, plan=plan, item=item, key=key,
+                             receipt=receipt, after=result, finalize=finalize)
+        print("身份草稿保留原流水、绑定、问题、重放及转正式通过")
+
     def verify_finalization():
         target = after["transaction_id"]
         saved_draft = record(target)
@@ -2494,6 +2600,14 @@ with tempfile.TemporaryDirectory() as temp:
         verify_clear_source(sql("SELECT id FROM cash_transactions WHERE counterparty='原文草稿'"),"draft")
         assert expense() == old_expense-200
         print("分摊草稿转正式、事项和汇总通过")
+        another.write_text(another.read_text().replace("原文草稿","待选草稿").replace("clear-raw-03","separate-04"))
+        cli("import","run",str(another),"--map","s1="+parts[0]["account_id"],"--map","s2="+parts[1]["account_id"])
+        draft = record(sql("SELECT id FROM cash_transactions WHERE counterparty='待选草稿'"))
+        split = [dict(p,amount=v) for p,v in zip(draft["fields"]["components"],["-40","-60"])]
+        complete = dict(intent="save_draft", transaction_id=draft["transaction_id"],
+                        expected_revision=draft["row_revision"],patch=dict(components=split))
+        save(mutation("plans",complete), "complete-before-decision")
+        verify_independent(draft["transaction_id"], next_target)
     verify_finalization()
     def verify_manual_edit():
         sql(f"""UPDATE accounts SET active=true,currencies='["CNY"]' WHERE id={account}""")

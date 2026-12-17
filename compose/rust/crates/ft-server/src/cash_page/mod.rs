@@ -5,6 +5,7 @@ pub(crate) mod category_write;
 pub(crate) use catalog::{account_list, cash_catalog};
 mod evidence;
 pub(crate) use evidence::{cash_evidence, funding_evidence};
+mod identity;
 mod record;
 pub(super) use record::cash_record;
 mod sources;

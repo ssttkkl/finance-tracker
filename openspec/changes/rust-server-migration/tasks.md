@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 支持来源身份不明确的草稿另存为一笔收支。恢复现有 create_independent 选择，不推断原文身份。验证无绑定、别名、多个问题、当前证据冲突、提交重验、收据恢复，覆盖只确认和同时转正式。
+
 - [x] 验证账单更新保留手填收支备注且来源流水保存账单值。旧 Compose 集成仍依赖已移除的服务样本。重放正式流水无手填、已有手填、人工清空、显式修改四种请求，对照预览的 entry、成员和保存后详情，检查原文、保护标记及收据。
 
 - [x] 恢复在线维护计划按状态翻页。SQLite、PostgreSQL 18 对有效的分摊计划读取 /items 均返回 mutation_plan_not_found。覆盖已替换和已提交的计划、工作区限制、筛选、分页及非法参数，验证转账和草稿。
@@ -156,6 +158,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 已有身份草稿复用维护计划另存为一笔收支。后端在详情和提交验证当前绑定、账号、页指纹及活动归属，保留已有别名，按问题实例清除。同次转正式仍验证全部未决问题。未接入首次导入建此类草稿和合并到目标。
 
 - [x] 正式流水独立保存账单提供的备注，收支手填值及清空保留。维护详情分别返回成员与收支，原文超长时沿用已有保护。对方账号与属性仍成组处理。
 
@@ -328,6 +332,8 @@
 
 ## 5. 审查
 
+- [x] 身份草稿独立 5a 范围、工程、证据、事务安全、最终差异及 5b 契约审查发现筛选值及三个布尔标志可用错误结构。双库复现后补字段检查，复审通过。复用已有三端操作，无页面设计变化。
+
 - [x] 账单备注独立 5a 范围、工程、写入安全和最终差异及 5b 契约审查发现用户填写备注会跳过原文派生。双库复现后改为正式流水单独派生并补手填及清空断言，复审通过。无页面调整。
 
 - [x] 分页独立 5a 产品、工程、权限、差异及 5b 契约审查和复审无阻断。已补同工作区跨用户、待确认非空和首屏 51 项回归。沿用计划详情的到期检查，未另测自然时间到期。未改 UI。
@@ -459,6 +465,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 2026-12-18 01:32 CST，HEAD 和基线 2691468f1。独立索引 cargo build --locked、cargo test --workspace --locked 105 项、入口和路由、SQLite run-all.sh、PostgreSQL 18 专库 corpus 131、fault 118、cli-e2e 89、legacy 119 及会话检查通过。双库 cash-page.py 验证绑定、稳定证据、创建时间、候选、文档冲突、部分清除、写收据故障回滚及重放，草稿不计支出，转正式仅计一次。FT_PAGE_FIXTURES 下 :shared:testAndroidHostTest --no-build-cache --rerun 两项通过，全量 1235 项中 1220 通过、5 项合并及投资失败、10 项跳过。Web Chromium 1440×1050，http://127.0.0.1:29745，注册建工作区后 CLI 导入合成草稿，测试库插入身份问题，打开详情、处理此项、另存为一笔收支，请求一次、原 ID 仍是草稿且仅清除身份问题，无控制台或 API 错误。截图 /var/folders/5y/hbb2ddtn1ss6jbvl5f30wyh80000gn/T/tmp.gEq7ci3vpJ/independent-after.png。共享运行代码不变，未运行原生设备交互。
 
 - [x] 2026-12-18 01:17 CST，HEAD 和基线 2118aeccf。独立索引 cargo build --locked、cargo test --workspace --locked 105 项、路由和入口检查、SQLite run-all.sh、PostgreSQL 18 专库 corpus 131、fault 118、cli-e2e 89、legacy 119 及双库会话检查通过。cash-page.py 双库覆盖自动、手填、已保护、清空、已清空及收据重放。FT_PAGE_FIXTURES 下 :shared:testAndroidHostTest --no-build-cache --rerun 的来源更新测试通过，全量 1235 项中 1219 通过、6 项身份和投资失败、10 项跳过。Web 和原生端复用相同 DTO，未改三端实现及交互，无浏览器或设备验证。
 
@@ -619,6 +627,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 已同步功能地图、来源检查设计。沿用既有按钮、参数和收据，无新命令、术语、配置、表和通用规则。回退前停止新操作，旧服务不提供独立选择，已完成的草稿保留。观察来源冲突及旧计划拒绝。
 
 - [x] 已同步功能地图和账单更新设计。未新增界面、命令、配置或通用规则。回退服务后须重开未提交预览，已保存的收支和账单备注保留。观察原文派生、人工清空和保护标记。账单更新页面待独立确认。
 

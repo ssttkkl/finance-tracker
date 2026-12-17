@@ -143,6 +143,9 @@ impl Prepared {
             };
             *counts.entry(key).or_insert(0) += 1;
         }
+        if preview && command.independent() {
+            counts.insert("create_independent", 1);
+        }
         if !command.issue_resolutions.is_empty() {
             let key = if preview {
                 "resolve_issue"
@@ -295,6 +298,18 @@ pub(super) async fn prepare(
             EXISTS(SELECT 1 FROM cash_issue_candidates c WHERE c.workspace_id=i.workspace_id AND c.issue_id=i.id), CAST(i.transaction_id AS BIGINT),i.issue_key,CAST(i.origin AS TEXT)
             FROM cash_transaction_issues i JOIN cash_entry_members m ON m.workspace_id=i.workspace_id AND m.transaction_id=i.transaction_id
             WHERE i.workspace_id=$1 AND m.entry_id=$2 ORDER BY i.id",&entry_id);
+    let independent = if change.independent() {
+        if state != "draft" || multi {
+            return Err(FtError::new(422, "issue_resolution_invalid"));
+        }
+        Some(
+            super::super::identity::independent(tx, w, tid)
+                .await?
+                .ok_or_else(|| FtError::new(422, "source_identity_conflict"))?,
+        )
+    } else {
+        None
+    };
     let mut flags: Flags = decoded(&flags)?;
     let mut standalone_flags: Flags = decoded(&standalone_flags)?;
     let mut standalone: Object = decoded(&standalone)?;
@@ -632,7 +647,7 @@ pub(super) async fn prepare(
         pair.as_ref()
             .map(|p| p.details(&change.transaction_id, !effective.is_empty()))
     };
-    if source_only && change.adopting() {
+    if source_only && (change.adopting() || change.independent()) {
         let action = if !source_changed {
             "duplicate"
         } else if posted_issue {
@@ -658,7 +673,8 @@ pub(super) async fn prepare(
         source,
         display,
         patch,
-        original_digest
+        original_digest,
+        independent
     ]));
     if let Some(f) = &draft_funds {
         problems.extend(f.missing(&parts));

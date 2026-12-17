@@ -65,6 +65,20 @@ pub(super) async fn read(
         .iter()
         .any(|issue| issue.code == "source_identity_ambiguous")
     {
+        if editable
+            && single
+            && data.records.get(&id).is_some_and(|row| row.fact.draft)
+            && super::super::identity::independent(tx, w, id)
+                .await?
+                .is_some()
+        {
+            for issue in issues
+                .iter_mut()
+                .filter(|i| i.code == "source_identity_ambiguous")
+            {
+                issue.allowed_resolutions.push("create_independent".into());
+            }
+        }
         let mut choices: BTreeMap<String, Vec<_>> = BTreeMap::new();
         let candidates = rows!(tx,w,(i64,i64,String,String),
             "SELECT CAST(i.id AS BIGINT),CAST(t.id AS BIGINT),t.counterparty,t.note

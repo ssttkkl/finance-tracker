@@ -172,6 +172,13 @@ pub(super) async fn selected(
             .iter()
             .find(|i| i.0 == key && i.7 == tid && i.1 == choice.expected_issue_revision)
             .ok_or_else(changed)?;
+        if choice.resolution == "create_independent" {
+            if issue.2 != "source_identity_ambiguous" {
+                return Err(invalid());
+            }
+            selection.resolved.push((key, issue.1));
+            continue;
+        }
         if issue.2 != "source_update_pending" {
             return Err(invalid());
         }

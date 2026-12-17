@@ -73,6 +73,11 @@ impl Change {
                     .iter()
                     .any(|field| self.patch.contains_key(*field)))
     }
+    fn independent(&self) -> bool {
+        self.issue_resolutions
+            .iter()
+            .any(|r| r.resolution == "create_independent")
+    }
     fn adopting(&self) -> bool {
         self.issue_resolutions
             .iter()
@@ -133,7 +138,10 @@ impl Change {
         let mut selected = std::collections::BTreeSet::new();
         for choice in &self.issue_resolutions {
             if choice.expected_issue_revision < 1
-                || !matches!(choice.resolution.as_str(), "keep_existing" | "apply_source")
+                || !matches!(
+                    choice.resolution.as_str(),
+                    "keep_existing" | "apply_source" | "create_independent"
+                )
                 || !selected.insert(id(&choice.issue_id)?)
             {
                 return Err(invalid());
