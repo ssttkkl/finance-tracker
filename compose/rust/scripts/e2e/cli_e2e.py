@@ -173,6 +173,26 @@ def main():
             file.write("支付宝账号：test@example.invalid\n交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注\n")
             for i, method in enumerate(methods):
                 file.write(f"2025-01-0{n+1} 12:00:0{i},购物,商户,混合{n}{i},支出,100,{method},交易成功,mixed{n}{i},,\n")
+    # 第二个文件中只有一行缺少合法平台交易号，不能靠商家订单号继续导入。
+    invalid_file = os.path.join(WORK,"invalid-order.csv")
+    with open(paths[1],encoding="utf-8") as source, open(invalid_file,"w",encoding="utf-8") as invalid:
+        invalid.write(source.read().replace(",mixed11,,",",--,merchant-secret,"))
+    version = cli_json("ledger","version")["ledger_seq"]
+    for action in ("prepare","preview","run"):
+        options = [] if action == "prepare" else ["--map",f"s1={accounts['支付宝']}","--map",f"s2={accounts['建行']}"]
+        files = [paths[0],invalid_file] if action == "prepare" else [invalid_file]
+        result = cli("import",action,*files,*options,expect_ok=False)
+        record("import.invalid-order."+action,result.returncode != 0 and
+               error_code(cli_json_of(result),result.stderr)=="import_parse_failed" and
+               "merchant-secret" not in result.stdout+result.stderr)
+    invalid_wechat = os.path.join(WORK,"invalid-wechat.csv")
+    with open(invalid_wechat,"w",encoding="utf-8") as invalid:
+        invalid.write("交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易订单号,商户单号,备注\n"
+                      "2025-01-02 12:00:00,商户消费,商户,商品,支出,28,零钱,支付成功,other-channel-id,merchant-secret,\n")
+    result = cli("import","prepare",invalid_wechat,expect_ok=False)
+    record("import.invalid-order.channel",result.returncode != 0 and
+           error_code(cli_json_of(result),result.stderr)=="import_parse_failed")
+    record("import.invalid-order.no-write",cli_json("ledger","version")["ledger_seq"]==version)
     # 重叠账期的订单只进入预计流水一次，跨页也不能重复。
     overlap = cli_json("import", "prepare", paths[0], paths[0], paths[1])
     duplicate = cli_json("import", "preview", "--preparation-id", overlap["preparation_id"],

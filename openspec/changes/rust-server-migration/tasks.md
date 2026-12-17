@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 在支付宝和微信解析入口强制校验平台交易号。先复现缺列回退商户单号、无效编号仍能准备文件，覆盖 CSV、Excel、错误优先级、多文件与无账本写入。
+
 - [x] 合并来源身份草稿时一并采用所选账单的收支公共信息。双库先复现 merge_into 与 apply_source 无法一起提交，再验证按实例保存、人工保护、固定字段、陈旧计划、失败恢复和同键重试。
 
 - [x] 按估值时刻的 UTC 日期查询并缓存有向汇率。先用本机 HTTP 夹具覆盖跨日、前五天回退、反向币种、精度、缺失缓存、异常输入、响应限长和取消，再与行情调度和逐项估值串联。
@@ -188,6 +190,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 复现微信第二行只有商家订单号、交易单号为 -- 时 prepare、preview 和 run 都成功且 run 实际写入。平台列名、空白、占位值、超长编号与跨渠道错列先失败。CSV、XLS 和 XLSX 共用逐行校验，在过滤状态或金额前拒绝坏行，保留来源原文。
 
 - [x] 身份合并和账单公共信息。两库先复现 merge_into 与 apply_source 组合返回 400。复用来源内容、账户属性及分类校验，将所选公共信息写入目标收支，保留原流水、状态和独立恢复值。不替换原文、金额或分摊。
 
@@ -392,6 +396,8 @@
 
 ## 5. 审查
 
+- [x] 独立工程和契约审查覆盖平台识别、批次原子性、错误返回与原文保真。修复错用支付宝列名会把微信文件识别为支付宝的问题，复审无阻断项。无界面、路由或 CLI 参数变化。
+
 - [x] 身份合并独立 5a 及 5b 契约复审通过。复现仅改账号时属性提前丢失、仅源侧保护账号时账单清空导致 422。按原保护继承配套属性，显式改动以最终组合校验。增加保存后手填范围、明确清空、冲突、未选事项、过期计划和回滚断言。无 UI 实现，未做 UI 复用审查。
 
 - [x] 汇率来源独立 5a 与 5b 契约复审通过。先用失败回归复现响应日期可早于查询窗口、临时故障后空表被缓存、断连或正文截断不回查。现按最初估值日限制实际汇率日期，故障后缺失不缓存，传输失败沿用原截止时间回查。未改 UI，未向真实上游发送请求。
@@ -555,6 +561,10 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [ ] 另行执行的 scripts/gate/fuzz-gate.sh 24 份合成样本失败，HEAD 和暂存结果一致。旧身份预期依赖可变字段，时间格式和部分金额方向也存在差异，分项验证后重跑。
+
+- [x] 2026-12-18 04:38 CST，HEAD 与比较基线 e0b4bee05。隔离暂存 cargo build --locked、cargo test --workspace --locked（159 通过，含 5 项平台编号）、SQLite scripts/verify/run-all.sh、PostgreSQL 18 独立 _test 库 corpus 131、fault 118、cli-e2e 94、legacy 119 和双库会话过期与预检通过。另用 xlwt 生成 XLS，经 CLI 验证双平台 10 例。两项严格校验、入口与路由清单、diff 检查通过。
 
 - [x] 2026-12-18 04:24 CST，HEAD 和比较基线 dec9fbcbc。身份合并独立暂存 cargo build --locked、cargo test --locked --workspace（154 项）、路由与入口检查、两项 OpenSpec 严格校验和 diff 检查通过。SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用 _test 库 corpus 131、fault 118、cli-e2e 89、legacy 119、双库会话过期与预检、cash-page.py 通过。用 ft import run 创建合成流水，再以 HTTP 及事务故障测试维护计划、收据、失败回滚与重放。用双库响应在 compose 下执行 :shared:testAndroidHostTest 的 KotlinMaintenancePlanResponseIntegrationTest 和 KotlinReceiptResponseIntegrationTest，共 6 项通过。三端沿用共享请求和响应，无页面或客户端代码改动，不新增浏览器与原生交互验证。
 
@@ -747,6 +757,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 平台编号要求已写入导入和总功能地图。README、词表、CLI 参数与解析失败合同沿用现有约定。此处沿用导入规格，无需通用规则。可回退本步服务和解析器，整项迁移尚未归档。
 
 - [x] 已更新收支及总功能地图。未新增 CLI、字段、数据库迁移或交互，README、词表和命令示例不变。账号和属性处理沿用原业务规则，不新增通用规则。可随服务回退，旧服务会拒绝组合请求。首次导入创建身份草稿、直接参与关联的流水、资金字段及原文的组合处理仍待迁移，暂不归档。
 

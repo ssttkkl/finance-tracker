@@ -6,7 +6,7 @@ use jiff::tz::TimeZone as Tz;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-pub(crate) fn trim(raw: &str) -> &str {
+pub fn trim(raw: &str) -> &str {
     raw.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
 }
 

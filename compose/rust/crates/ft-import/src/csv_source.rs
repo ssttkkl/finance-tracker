@@ -5,32 +5,39 @@ use ft_core::error::{FtError, FtResult};
 use crate::tabular::Columns;
 use crate::{ParsedDocument, SourceType};
 
-pub fn detect(header: &[String]) -> Option<SourceType> {
+pub(crate) fn detect(header: &[String]) -> FtResult<Option<SourceType>> {
     let joined = header.join(",");
     // 建行借记卡导出：`序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名`。
     // 工行借记的表头里也有「钞汇」，所以不能只凭它判建行，必须凑齐建行的必填列。
     let has_all = |names: &[&str]| names.iter().all(|name| joined.contains(name));
     if has_all(&["序号", "交易日期", "交易金额", "账户余额", "对方账号与户名"]) {
-        return Some(SourceType::CcbDebit);
+        return Ok(Some(SourceType::CcbDebit));
     }
-    // 支付宝导出表头用「交易订单号」「商家订单号」「交易分类」「商品说明」；旧写法认「交易号 + 商户订单号」，真实文件里对不上。
-    if joined.contains("交易订单号")
-        || (joined.contains("交易号") && joined.contains("商家订单号"))
-        || (joined.contains("交易分类") && joined.contains("商品说明"))
-    {
-        return Some(SourceType::Alipay);
+    // 先识别渠道，再由 SourceTable 校验该渠道的交易号。错列不能改变整份账单的来源。
+    let has = |name: &str| header.iter().any(|cell| cell == name);
+    let alipay = ["交易分类", "商品说明", "收/付款方式", "商家订单号"]
+        .iter().filter(|name| has(name)).count() >= 2;
+    let wechat = has("交易时间") && (has("金额(元)")
+        || (has("商品") && (has("交易类型") || has("支付方式") || has("商户单号"))));
+    let alipay_id = has("交易订单号");
+    let wechat_id = has("交易单号");
+    if (alipay || alipay_id) && (wechat || wechat_id) {
+        return Err(FtError::bad_request("import_parse_failed"));
     }
-    if joined.contains("交易单号") || joined.contains("微信支付") {
-        return Some(SourceType::Wechat);
+    if alipay || alipay_id {
+        return Ok(Some(SourceType::Alipay));
+    }
+    if wechat || wechat_id || joined.contains("微信支付") {
+        return Ok(Some(SourceType::Wechat));
     }
     // 工行信用卡：入账日期 + 交易卡号 + 入账金额/交易金额；工行借记：交易日期 + 收入/支出金额
     if joined.contains("入账日期") && joined.contains("交易卡号") {
-        return Some(SourceType::IcbcCredit);
+        return Ok(Some(SourceType::IcbcCredit));
     }
     if joined.contains("收入/支出金额") || (joined.contains("交易日期") && joined.contains("储种")) {
-        return Some(SourceType::IcbcDebit);
+        return Ok(Some(SourceType::IcbcDebit));
     }
-    None
+    Ok(None)
 }
 
 /// 字节入口：先解码（UTF-8 → GB18030 回退），再解析。
@@ -61,11 +68,11 @@ pub fn parse(text: &str) -> FtResult<ParsedDocument> {
         .iter()
         .map(|cell| cell.trim().to_string())
         .collect();
-    let source_type = detect(&header).ok_or_else(|| FtError::bad_request("import_source_unknown"))?;
+    let source_type = detect(&header)?.ok_or_else(|| FtError::bad_request("import_source_unknown"))?;
     let columns = Columns::locate(&header)
         .ok_or_else(|| FtError::bad_request("import_parse_failed"))?;
 
-    let mut table = crate::tabular::SourceTable::new(&header, source_type)?;
+    let mut table = crate::tabular::SourceTable::new(&header, source_type, columns)?;
     let prefix = &text[..text.len() - body.len()];
     let records = csv::ReaderBuilder::new().flexible(true).has_headers(false)
         .from_reader(prefix.as_bytes()).byte_records().count();
@@ -73,13 +80,7 @@ pub fn parse(text: &str) -> FtResult<ParsedDocument> {
     for (index, record) in reader.records().enumerate() {
         let record = record.map_err(|_| FtError::bad_request("import_parse_failed"))?;
         let cells: Vec<String> = record.iter().map(str::to_string).collect();
-        if cells.iter().all(|cell| cell.trim().is_empty()) {
-            continue;
-        }
-        match columns.row(index + 2, &cells) {
-            Ok(row) => document.rows.push(table.capture(row, &cells)?),
-            Err(reason) => document.warnings.push(reason),
-        }
+        table.push(&mut document, index + 2, &cells)?;
     }
     crate::classify_rows(source_type, &mut document);
     crate::split_ccb_counterparty(source_type, &mut document);

@@ -86,19 +86,12 @@ pub fn parse(kind: u8, bytes: &[u8]) -> FtResult<ParsedDocument> {
     for (start, sheet) in sheets {
         let Some(offset) = crate::tabular::header_offset(&sheet) else { continue };
         let header: Vec<_> = sheet[offset].iter().map(|name| name.trim().to_owned()).collect();
-        let Some(source_type) = csv_source::detect(&header) else { continue };
+        let Some(source_type) = csv_source::detect(&header)? else { continue };
         let Some(columns) = Columns::locate(&header) else { continue };
-        let mut table = crate::tabular::SourceTable::new(&header, source_type)?;
+        let mut table = crate::tabular::SourceTable::new(&header, source_type, columns)?;
         let mut document = ParsedDocument { position: Some(crate::SourcePosition::WorksheetRow(start)), source_type: Some(source_type), owner: crate::funding::header_owner(source_type, &sheet[..offset]), ..Default::default() };
         for (index, row) in sheet.iter().enumerate().skip(offset + 1) {
-            match columns.row(index + 1, row) {
-                Ok(parsed) => document.rows.push(table.capture(parsed, row)?),
-                Err(reason) => {
-                    if row.iter().any(|cell| !cell.trim().is_empty()) {
-                        document.warnings.push(reason);
-                    }
-                }
-            }
+            table.push(&mut document, index + 1, row)?;
         }
         crate::classify_rows(source_type, &mut document);
         crate::split_ccb_counterparty(source_type, &mut document);

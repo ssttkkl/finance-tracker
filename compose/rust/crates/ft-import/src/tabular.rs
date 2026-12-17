@@ -6,30 +6,108 @@ use ft_core::{FtError, FtResult};
 pub(crate) struct SourceTable<'a> {
     header: &'a [String],
     source: SourceType,
+    columns: Columns,
+    order: Option<usize>,
     remaining: u64,
 }
 
 impl<'a> SourceTable<'a> {
-    pub fn new(header: &'a [String], source: SourceType) -> FtResult<Self> {
+    pub fn new(header: &'a [String], source: SourceType, columns: Columns) -> FtResult<Self> {
         let mut keys = std::collections::HashSet::new();
         if header.iter().any(|name| !keys.insert(name)) {
             return Err(FtError::bad_request("import_parse_failed"));
         }
-        Ok(Self { header, source, remaining: crate::xlsx_source::MAX_UNCOMPRESSED_BYTES })
+        let order = match source {
+            SourceType::Alipay => Some("交易订单号"),
+            SourceType::Wechat => Some("交易单号"),
+            _ => None,
+        };
+        let order = match order {
+            Some(name) => Some(
+                header
+                    .iter()
+                    .position(|cell| cell == name)
+                    .ok_or_else(|| FtError::bad_request("import_parse_failed"))?,
+            ),
+            // 银行沿用原列匹配，建行的文件内序号不能作为跨文件身份。
+            None => column(
+                header,
+                &[
+                    "交易单号",
+                    "交易订单号",
+                    "商家订单号",
+                    "商户单号",
+                    "交易流水号",
+                    "流水号",
+                ],
+            ),
+        };
+        Ok(Self {
+            header,
+            source,
+            columns,
+            order,
+            remaining: crate::xlsx_source::MAX_UNCOMPRESSED_BYTES,
+        })
     }
 
-    pub fn capture(&mut self, mut row: ParsedRow, cells: &[String]) -> FtResult<ParsedRow> {
+    pub fn push(
+        &mut self,
+        document: &mut crate::ParsedDocument,
+        line: usize,
+        cells: &[String],
+    ) -> FtResult<()> {
+        if cells
+            .iter()
+            .all(|cell| ft_core::cash::trim(cell).is_empty())
+        {
+            return Ok(());
+        }
+        // 先校验平台交易号。金额或时间解析失败也不能绕过整份文件的身份要求。
+        let raw = self
+            .order
+            .and_then(|index| cells.get(index))
+            .map(String::as_str)
+            .unwrap_or_default();
+        let id = match self.source {
+            SourceType::Alipay | SourceType::Wechat => {
+                crate::identity::valid_provider_id(ft_core::cash::trim(raw))
+                    .ok_or_else(|| FtError::bad_request("import_parse_failed"))?
+            }
+            _ => raw.trim(),
+        };
+        match self.columns.row(line, cells, id) {
+            Ok(row) => document.rows.push(self.capture(row, cells)?),
+            Err(reason) => document.warnings.push(reason),
+        }
+        Ok(())
+    }
+
+    fn capture(&mut self, mut row: ParsedRow, cells: &[String]) -> FtResult<ParsedRow> {
         if cells.iter().skip(self.header.len()).any(|v| !v.is_empty()) {
             return Err(FtError::bad_request("import_parse_failed"));
         }
         let cell = |index| cells.get(index).cloned().unwrap_or_default();
         if self.source == SourceType::Wechat {
-            let field = |key| self.header.iter().position(|name| name == key).map(cell).unwrap_or_default();
+            let field = |key| {
+                self.header
+                    .iter()
+                    .position(|name| name == key)
+                    .map(cell)
+                    .unwrap_or_default()
+            };
             row.note = field("商品");
             row.counterparty = field("交易对方");
         }
-        row.original = OriginalRow::from_fields(self.header.iter().enumerate().map(|(i,name)| (name.clone(),cell(i))));
-        self.remaining = self.remaining.checked_sub(row.original.json()?.len() as u64)
+        row.original = OriginalRow::from_fields(
+            self.header
+                .iter()
+                .enumerate()
+                .map(|(i, name)| (name.clone(), cell(i))),
+        );
+        self.remaining = self
+            .remaining
+            .checked_sub(row.original.json()?.len() as u64)
             .ok_or_else(|| FtError::new(413, "import_file_too_large"))?;
         Ok(row)
     }
@@ -41,7 +119,9 @@ pub fn header_offset(rows: &[Vec<String>]) -> Option<usize> {
         row.iter().any(|cell| {
             cell.contains("交易时间") || cell.contains("商品说明") || cell.contains("入账日期")
         }) || (row.iter().any(|cell| cell.contains("交易日期"))
-            && row.iter().any(|cell| cell.contains("交易金额") || cell.contains("收入/支出金额")))
+            && row
+                .iter()
+                .any(|cell| cell.contains("交易金额") || cell.contains("收入/支出金额")))
     })
 }
 
@@ -60,7 +140,6 @@ pub fn column(header: &[String], keywords: &[&str]) -> Option<usize> {
 
 pub struct Columns {
     time: usize,
-    provider_id: Option<usize>,
     status: Option<usize>,
     balance: Option<usize>,
     payment_method: Option<usize>,
@@ -76,10 +155,10 @@ pub struct Columns {
 impl Columns {
     pub fn locate(header: &[String]) -> Option<Self> {
         Some(Self {
-            time: column(header, &["交易时间", "付款时间", "创建时间", "入账日期", "交易日期"])?,
-            // 来源方订单号：微信「交易单号」优先于「商户单号」，支付宝「交易订单号」优先于「商家订单号」。
-            // 建行借记导出的「序号」只在单份文件内唯一，不能当跨文件身份。
-            provider_id: column(header, &["交易单号", "交易订单号", "商家订单号", "商户单号", "交易流水号", "流水号"]),
+            time: column(
+                header,
+                &["交易时间", "付款时间", "创建时间", "入账日期", "交易日期"],
+            )?,
             // 工行借记导出只有「收入/支出金额」（自带正负号），工行信用卡用「交易金额」，
             // 支付宝/微信是「金额」，建行是「交易金额」。
             amount: column(header, &["收入/支出金额", "交易金额", "入账金额", "金额"])?,
@@ -99,7 +178,7 @@ impl Columns {
     }
 
     /// 一行单元格 → 账单事实；金额/时间不可用时返回 `None` 并给出原因。
-    pub fn row(&self, line: usize, cells: &[String]) -> Result<ParsedRow, String> {
+    fn row(&self, line: usize, cells: &[String], provider_id: &str) -> Result<ParsedRow, String> {
         let get = |index: Option<usize>| {
             index
                 .and_then(|index| cells.get(index))
@@ -107,7 +186,8 @@ impl Columns {
                 .unwrap_or_default()
         };
         let raw_amount = get(Some(self.amount));
-        let amount = parse_amount(&raw_amount).ok_or_else(|| format!("第 {line} 行金额无法解析: {raw_amount}"))?;
+        let amount = parse_amount(&raw_amount)
+            .ok_or_else(|| format!("第 {line} 行金额无法解析: {raw_amount}"))?;
         let raw_time = get(Some(self.time));
         if raw_time.is_empty() {
             return Err(format!("第 {line} 行缺少交易时间"));
@@ -129,7 +209,7 @@ impl Columns {
             record_type: get(self.record_type),
             record_subtype: String::new(),
             category: get(self.category),
-            provider_id: get(self.provider_id),
+            provider_id: provider_id.to_owned(),
             direction: get(self.direction),
             status: get(self.status),
             balance: get(self.balance),
