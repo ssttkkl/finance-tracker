@@ -221,10 +221,13 @@ async fn entry_preview(
             additional.push(json!({"kind":"field_value_changed","reference":command.transaction_id,"field":diff["field"]}));
         }
     }
-    let detail = updated.members.as_ref().map(|members| json!({
+    let mut detail = updated.members.as_ref().map(|members| json!({
         "preview_item_id":command.transaction_id,"issues":item["attention_reasons"],
         "relation_choices":[],"relation_effects":[],"field_diffs":updated.diffs,"members":members
     }));
+    if let (Some(detail), true) = (&mut detail, command.adopting()) {
+        detail["entry"] = json!({"fields":updated.entry.fields()?, "editable_fields":[]});
+    }
     Ok(Preview {
         items: vec![item],
         summary: updated.summary(command, true),

@@ -43,6 +43,12 @@ pub(super) struct Common {
     pub category: Text,
 }
 impl Common {
+    pub(super) fn fields(&self) -> FtResult<Value> {
+        Ok(json!({"note":self.note, "counterparty":self.party,
+            "counterparty_account":self.account, "counterparty_account_attrs":decoded::<Vec<String>>(&self.attrs)?,
+            "category_id":self.category}))
+    }
+
     fn differs(&self, field: &str, value: &Value) -> FtResult<bool> {
         Ok(match field {
             "note" => value != &self.note,
@@ -294,16 +300,32 @@ pub(super) async fn prepare(
     let mut standalone: Object = decoded(&standalone)?;
     let mut overrides =
         decoded::<Option<Object>>(manual.as_deref().unwrap_or("null"))?.unwrap_or_default();
+    let posted_issue = change.intent == "resolve_issue" && state == "posted";
     let source::Selection {
         mut resolved,
         incoming,
         mut source_edit,
-    } = source::selected(tx, w, tid, &issues, change, flags.contains("note")).await?;
+    } = source::selected(
+        tx,
+        w,
+        tid,
+        &issues,
+        change,
+        flags.contains("note"),
+        posted_issue,
+    )
+    .await?;
     let old_transaction = transaction.clone();
     let old_entry = entry.clone();
     let original_flags = flags.clone();
     let automatic = entry.adopt(&incoming, &flags);
     let mut transaction_patch = automatic.clone();
+    // 手填的收支备注不覆盖来源流水的账单备注。
+    if posted_issue {
+        if let Some(note) = incoming.get("note") {
+            transaction_patch.insert("note".into(), note.clone());
+        }
+    }
     // 同一账号字段有多份冲突值时，显式修改只能确定收支公共值，不能猜测来源账号。
     if source::ACCOUNT
         .iter()
@@ -320,7 +342,6 @@ pub(super) async fn prepare(
             standalone.insert(field.clone(), to_raw_value(value).map_err(|_| invalid())?);
         }
     }
-    let posted_issue = change.intent == "resolve_issue" && state == "posted";
     let mut effective = patch.clone();
     let mut financial = None;
     let mut atomic_edit = false;
@@ -619,9 +640,14 @@ pub(super) async fn prepare(
         } else {
             "update_draft"
         };
+        let mut fields = display.clone();
+        let common = transaction.fields()?;
+        for (key, value) in common.as_object().ok_or_else(incomplete)? {
+            fields[key] = value.clone();
+        }
         members = Some(
             json!([{"transaction_id":change.transaction_id,"row_revision":rev,"planned_action":action,
-            "fields":display,"editable_fields":[],"allowed_actions":[]}]),
+            "fields":fields,"editable_fields":[],"allowed_actions":[]}]),
         );
     }
     let signature = canonical_digest(&json!([

@@ -2348,6 +2348,47 @@ with tempfile.TemporaryDirectory() as temp:
         assert replay["summary"]==dict(duplicate=1,resolved_issues=1)
         assert record(tid)["row_revision"]==updated["row_revision"]
         print(label,"原文替换、身份保留、精确数字和来源解释通过")
+    def verify_source_notes(tid):
+        sql(f"""UPDATE cash_entries SET manual_fields='[]' WHERE root_transaction_id={tid};
+                UPDATE cash_entry_members SET standalone_manual_fields='[]' WHERE transaction_id={tid};""")
+        for name, explicit, expected in [
+            ("auto", None, "来源新原文"),
+            ("manual", "和朋友喝咖啡", "和朋友喝咖啡"),
+            ("protected", None, "和朋友喝咖啡"),
+            ("clear", "", ""),
+            ("protected-clear", None, ""),
+        ]:
+            note = "来源新原文" if name == "auto" else "来源新原文-"+name
+            incoming = dict(counterparty="来源新商店", _source_payload_present=True)
+            if explicit is None:
+                incoming["note"] = note
+            payload = {"备注":note,"序号":name}
+            sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,pending_fields,pending_source_payload,origin,created_at,updated_at)
+                VALUES('{workspace}',{tid},'change-note','source_update_pending','{json.dumps(incoming, ensure_ascii=False)}',
+                       '{json.dumps(payload, ensure_ascii=False)}','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""")
+            before = record(tid)
+            issue, = before["issues"]
+            patch = {} if explicit is None else dict(note=explicit)
+            change_note = dict(intent="resolve_issue", transaction_id=tid, expected_revision=before["row_revision"],
+                               patch=patch, issue_resolutions=[dict(issue_id=issue["issue_id"],
+                               expected_issue_revision=issue["revision"], resolution="apply_source")])
+            plan = mutation("plans", change_note)
+            item = mutation(path_of(plan)+"/items/"+tid)
+            assert plan["items"][0]["display"]["note"] == expected
+            assert item["entry"]["fields"]["note"] == expected
+            assert item["members"][0]["fields"]["note"] == note
+            assert record(tid) == before
+            key = "source-"+name
+            receipt = save(plan, key)
+            assert receipt == save(plan, key)
+            after = record(tid)
+            assert not after["issues"] and after["fields"]["source_payload"] == payload
+            assert after["fields"]["note"] == note
+            assert after["entry"]["fields"]["note"] == expected
+            assert ("note" in after["entry"]["manual_fields"]) == (name != "auto")
+            capture_response("source-"+name, before=before, request=change_note, plan=plan, item=item,
+                             receipt=receipt, after=after, key=key, expected_note=expected)
+
     def verify_finalization():
         target = after["transaction_id"]
         saved_draft = record(target)
@@ -2447,6 +2488,7 @@ with tempfile.TemporaryDirectory() as temp:
         verify_apply(next_target)
         verify_public_edit(record(next_target),target)
         verify_clear_source(next_target,"posted")
+        verify_source_notes(next_target)
         another.write_text(another.read_text().replace("新分摊商店","原文草稿").replace("final-split-02","clear-raw-03"))
         cli("import","run",str(another),"--map","s1="+parts[0]["account_id"],"--map","s2="+parts[1]["account_id"])
         verify_clear_source(sql("SELECT id FROM cash_transactions WHERE counterparty='原文草稿'"),"draft")

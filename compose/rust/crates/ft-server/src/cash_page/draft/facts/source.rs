@@ -39,8 +39,13 @@ fn derive_note(
 ) -> FtResult<()> {
     if !patch.contains_key("note") {
         let value = ft_import::effects::source_note(kind, payload.unwrap_or(&Object::new()));
-        if !protected {
-            Common::default().update(&Patch::from_iter([("note".into(), json!(value))]))?;
+        if let Err(error) =
+            Common::default().update(&Patch::from_iter([("note".into(), json!(value))]))
+        {
+            if protected {
+                return Ok(());
+            }
+            return Err(error);
         }
         patch.insert("note".into(), Value::String(value));
     }
@@ -153,6 +158,7 @@ pub(super) async fn selected(
     issues: &[Issue],
     change: &Change,
     note_protected: bool,
+    posted_issue: bool,
 ) -> FtResult<Selection> {
     let invalid = || FtError::new(422, "issue_resolution_invalid");
     let mut selection = Selection::default();
@@ -213,17 +219,18 @@ pub(super) async fn selected(
             incoming.insert(field, value);
         }
     }
-    for field in conflicts {
-        incoming.remove(&field);
-    }
     if let Some(payload) = replacement {
         let edit = SourceEdit::load(tx, w, tid, Reason::Replace(payload)).await?;
-        // 合并完所选更新后再派生备注，避免覆盖另一项明确提供的值。
-        if let (false, Reason::Replace(payload)) = (change.patch.contains_key("note"), &edit.reason)
-        {
+        // 正式收支手填备注仅影响收支。草稿手填备注也写入流水。
+        let draft_override = !posted_issue && change.patch.contains_key("note");
+        if let (false, Reason::Replace(payload)) = (draft_override, &edit.reason) {
             derive_note(incoming, &edit.kind, payload.as_ref(), note_protected)?;
         }
         selection.source_edit = Some(edit);
+    }
+    // 多份账单值冲突时，用户填写的公共值不能作为来源值。
+    for field in conflicts {
+        incoming.remove(&field);
     }
     Ok(selection)
 }
