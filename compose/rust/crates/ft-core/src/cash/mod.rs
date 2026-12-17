@@ -177,5 +177,7 @@ fn mapped(text: &str, table: &[(u32, &str)]) -> String {
     }
     out
 }
+mod transfer;
+pub use transfer::TransferTypes;
 pub mod graph;
 pub mod projection;

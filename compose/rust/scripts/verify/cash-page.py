@@ -2016,6 +2016,41 @@ COMMIT;
         assert response.status == status, (response.status, payload[:120])
         return json.loads(payload)
 
+    def check_transfer_kind():
+        lend = account_call({"name":"借款","type":"lend","currencies":["CNY"]},key="personal-lend")["account_id"]
+        credit = account_call({"name":"信用卡","type":"loan","currencies":["CNY","USD"]},key="credit-card")["account_id"]
+        before = page(start_index=0,limit=20,filters={"hide_zero_amount":"false"})
+        pairs = [
+            (mobile_account,credit,"工资卡","信用卡","CNY","repayment","repayment","credit_repayment"),
+            (credit,mobile_account,"信用卡","工资卡","CNY","repayment","repayment","credit_repayment"),
+            (mobile_account,credit,"工资卡","信用卡","USD","fx_out","fx_in","currency_exchange"),
+            (mobile_account,lend,"工资卡","借款","CNY","transfer_out","transfer_in","ordinary_transfer"),
+            (mobile_account,savings,"工资卡","储蓄","CNY","transfer_out","transfer_in","ordinary_transfer"),
+        ]
+        for index,(a,b,source,dest,code,outgoing,incoming,subtype) in enumerate(pairs):
+            key = f"transfer-kind-{index}"
+            command = dict(transfer,from_account=source,to_account=dest,amount="23.4",to_currency=code)
+            if code != "CNY":
+                command["to_amount"] = "3.2"
+            receipt = manual(command,key,selected=f"{a},{b}",transfer=True)
+            assert receipt == manual(command,key,selected=f"{a},{b}",transfer=True)
+            outgoing_id = receipt["retained_transaction_id"]
+            incoming_id = sql(f"SELECT secondary_transaction_id FROM transaction_relations WHERE primary_transaction_id={outgoing_id}")
+            for tid,kind,value in [(outgoing_id,outgoing,"-23.4"),(incoming_id,incoming,command.get("to_amount","23.4"))]:
+                current = record(tid)
+                assert current["fields"]["record_type"] == kind and current["fields"]["record_subtype"] == subtype
+                assert current["fields"]["amount"] == value and current["fields"]["components"][0]["amount"] == value
+            assert sql(f"SELECT rule_id FROM transaction_relations WHERE primary_transaction_id={outgoing_id}") == "manual.transfer.v1"
+            report = page(start_index=0,limit=20,filters={"hide_zero_amount":"false"})
+            row, = [item for item in report["items"] if item["transaction_id"] == outgoing_id]
+            assert row["business_label"] == subtype and row["economic_type"] == "internal_transfer"
+        def external_totals(result):
+            return {m["month"]:m["currencies"] for m in result["monthly_summaries"] if m["currencies"]}
+        assert external_totals(report) == external_totals(before)
+        assert report["projection_version"] == before["projection_version"]+len(pairs)
+        print("转账两端类型、还款、换汇优先级与原键重放通过")
+    check_transfer_kind()
+
     loan = dict(name="借入", type="loan", currencies=["USD","CNY"])
     previous = page(start_index=0)["projection_version"]
     with ThreadPoolExecutor(4) as pool:
@@ -2167,7 +2202,7 @@ COMMIT;
         return json.loads(payload)
 
     # 使用实际转账，保留另一组及其问题和剩余候选。
-    groups = [r["projection_id"] for r in page(start_index=0,limit=10,filters={"hide_zero_amount":"false"})["items"] if r["composition"] == ["transfer_pair"]]
+    groups = [r["projection_id"] for r in rows]
     assert len(groups) == 2
     chosen, kept = [g.removeprefix("cash-entry:") for g in groups]
     def roots(key):

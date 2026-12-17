@@ -50,7 +50,9 @@ pub async fn command(
         return Ok(saved);
     }
     let row = Row::validate(&input)?;
-    let valid = valid_account(&mut tx, w, id, &input.account_name, &input.currency).await?;
+    let valid = eligible_account_kind(&mut tx, w, id, &input.account_name, &input.currency)
+        .await?
+        .is_some();
     if valid {
         if let Some(category) = &input.category_id {
             check_category(&mut tx, w, category).await?;
@@ -214,16 +216,16 @@ impl EntryWrite<'_> {
     }
 }
 
-async fn valid_account(
+async fn eligible_account_kind(
     tx: &mut WorkspaceTx,
     w: &str,
     id: i64,
     name: &str,
     currency: &str,
-) -> FtResult<bool> {
-    const QUERY: &str = "SELECT name, CAST(currencies AS TEXT) FROM accounts
+) -> FtResult<Option<String>> {
+    const QUERY: &str = "SELECT name, CAST(currencies AS TEXT),type FROM accounts
         WHERE workspace_id=$1 AND id=$2 AND active AND type IN ('cash','loan','lend')";
-    type Account = (String, Option<String>);
+    type Account = (String, Option<String>, String);
     let account = match tx {
         WorkspaceTx::Sqlite(db) => sqlx::query_as::<_, Account>(QUERY)
             .bind(w)
@@ -232,7 +234,7 @@ async fn valid_account(
             .await
             .map_err(storage)?,
         WorkspaceTx::Postgres(db) => sqlx::query_as::<_, Account>(
-            "SELECT name, CAST(currencies AS TEXT) FROM accounts
+            "SELECT name, CAST(currencies AS TEXT),type FROM accounts
         WHERE workspace_id=$1 AND id=$2 AND active AND type IN ('cash','loan','lend') FOR SHARE",
         )
         .bind(w)
@@ -241,12 +243,15 @@ async fn valid_account(
         .await
         .map_err(storage)?,
     };
-    let Some((_, raw)) = account.filter(|(actual, _)| actual == name) else {
-        return Ok(false);
+    let Some((_, raw, kind)) = account.filter(|(actual, ..)| actual == name) else {
+        return Ok(None);
     };
     let codes: Vec<String> = serde_json::from_str(raw.as_deref().unwrap_or("[]"))
         .map_err(|_| FtError::internal("storage_decode_failed"))?;
-    Ok(codes.iter().any(|code| code.eq_ignore_ascii_case(currency)))
+    Ok(codes
+        .iter()
+        .any(|code| code.eq_ignore_ascii_case(currency))
+        .then_some(kind))
 }
 
 async fn check_category(tx: &mut WorkspaceTx, w: &str, category: &str) -> FtResult<()> {

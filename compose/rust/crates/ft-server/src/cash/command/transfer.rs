@@ -50,24 +50,21 @@ pub async fn transfer(
         (false, None) => amount.clone(),
         _ => return Err(invalid("invalid_amount")),
     };
-    let leg = |account: &str, currency: &str, record_type: &str| ManualCashCommand {
+    let from_kind =
+        eligible_account_kind(&mut tx, w, from, &input.from_account, &input.from_currency).await?;
+    let to_kind =
+        eligible_account_kind(&mut tx, w, to, &input.to_account, &input.to_currency).await?;
+    let types = ft_core::cash::TransferTypes::classify(
+        exchange,
+        from_kind.as_deref() == Some("loan") || to_kind.as_deref() == Some("loan"),
+    );
+    let leg = |account: &str, currency: &str, record_type: &str, value: String| ManualCashCommand {
         account_name: account.to_owned(),
         currency: currency.to_owned(),
         occurred_at: format!("{}T{}Z", input.date, input.time),
-        amount: if record_type.ends_with("_out") {
-            format!("-{amount}")
-        } else {
-            received.to_string()
-        },
+        amount: value,
         record_type: record_type.to_owned(),
-        record_subtype: Some(
-            if exchange {
-                "currency_exchange"
-            } else {
-                "ordinary_transfer"
-            }
-            .into(),
-        ),
+        record_subtype: Some(types.subtype.into()),
         counterparty: None,
         counterparty_account: None,
         counterparty_account_attrs: None,
@@ -77,21 +74,21 @@ pub async fn transfer(
     let out = leg(
         &input.from_account,
         &input.from_currency,
-        if exchange { "fx_out" } else { "transfer_out" },
+        types.outgoing,
+        format!("-{amount}"),
     );
     let incoming = leg(
         &input.to_account,
         &input.to_currency,
-        if exchange { "fx_in" } else { "transfer_in" },
+        types.incoming,
+        received.to_string(),
     );
     let outgoing_row = Row::from_amount(&out, Amount::parse(&out.amount)?)?;
     let incoming_row = Row::from_amount(&incoming, received)?;
     let now = LedgerTime::now()
         .utc()
         .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-    let valid = valid_account(&mut tx, w, from, &out.account_name, &out.currency).await?
-        && valid_account(&mut tx, w, to, &incoming.account_name, &incoming.currency).await?;
-    let result = if valid {
+    let result = if from_kind.is_some() && to_kind.is_some() {
         let pair = uuid::Uuid::new_v4().to_string();
         let entry = uuid::Uuid::new_v4().to_string();
         let write = EntryWrite {
@@ -126,8 +123,8 @@ async fn connect(
     const SQL:&str="INSERT INTO transaction_relations
         (workspace_id,kind,primary_transaction_id,secondary_transaction_id,anchor_transaction_id,
         primary_component_id,secondary_component_id,anchor_component_id,primary_role,secondary_role,
-        created_by,decided_by,decided_at,state,decision_source)
-        VALUES ($1,'transfer_pair',$2,$3,$2,$4,$5,$4,'outgoing','incoming',$6,$6,CURRENT_TIMESTAMP,'confirmed','manual')";
+        created_by,decided_by,decided_at,state,decision_source,rule_id)
+        VALUES ($1,'transfer_pair',$2,$3,$2,$4,$5,$4,'outgoing','incoming',$6,$6,CURRENT_TIMESTAMP,'confirmed','manual','manual.transfer.v1')";
     macro_rules! connect_pair {
         ($db:expr) => {
             sqlx::query(SQL)
