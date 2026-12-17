@@ -63,7 +63,7 @@ pub fn header_owner(source: SourceType, rows: &[Vec<String>]) -> Option<String> 
     }))
 }
 
-fn card_number(raw: &str) -> Option<String> {
+pub(crate) fn card_number(raw: &str) -> Option<String> {
     static NUMBER: OnceLock<regex_lite::Regex> = OnceLock::new();
     let value = raw.replace([' ', '-'], "").replace('＊', "*");
     let valid = NUMBER.get_or_init(|| {

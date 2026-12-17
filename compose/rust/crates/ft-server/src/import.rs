@@ -542,6 +542,7 @@ impl Outcome {
 
 #[derive(serde::Serialize)]
 struct PlannedRow {
+    metadata: Option<Box<serde_json::value::RawValue>>,
     index: usize,
     identity: String,
     occurred_at_utc: String,
@@ -549,6 +550,11 @@ struct PlannedRow {
 }
 
 impl PlannedRow {
+    fn metadata(&self) -> FtResult<&str> {
+        self.metadata.as_deref().map(|m| m.get())
+            .ok_or_else(|| FtError::internal("import_source_invalid"))
+    }
+
     fn matches(&self, other: &Self, entry: &Entry) -> bool {
         let row = entry.row(&entry.data.scan.lines[self.index]).1;
         let next = entry.row(&entry.data.scan.lines[other.index]).1;
@@ -576,6 +582,7 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
     for (index, line) in entry.data.scan.lines.iter().enumerate() {
         let (source, row) = entry.row(line);
         let candidate = PlannedRow {
+            metadata: None,
             index,
             identity: identity(entry, line),
             occurred_at_utc: LedgerTime::local_wall_clock_to_utc(&row.occurred_at).ok_or_else(
@@ -670,6 +677,25 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
         }
         plan.retain(|row| !excluded.contains_key(&row.identity));
     }
+    // 只为最终保存的流水提取来源信息。大账单的原文解析不能阻塞异步请求。
+    let data = Arc::clone(&entry.data);
+    let plan = tokio::task::spawn_blocking(move || {
+        for planned in &mut plan {
+            let line = &data.scan.lines[planned.index];
+            let document = &data.files[line.file].document;
+            let provider = document.source_type
+                .ok_or_else(|| FtError::internal("import_source_invalid"))?;
+            let owner = line.parts.first()
+                .and_then(|part| data.scan.groups[part.group].identifier.as_deref());
+            planned.metadata = Some(ft_import::effects::initial(
+                provider, &document.rows[line.row], owner,
+            )?);
+        }
+        Ok::<_, FtError>(plan)
+    })
+    .await
+    .map_err(|_| FtError::internal("import_source_failed"))??;
+
     Ok(Arc::new(Plan {
         rows: plan,
         outcomes,
@@ -932,10 +958,10 @@ pub async fn confirm(
                 let record_type = row.record_type.as_str();
                 let record_subtype = row.record_subtype.as_str();
                 let amount = money.stored_text(state.db.dialect());
-                let transaction_id: i64 = sqlx::query_scalar("INSERT INTO cash_transactions (workspace_id, account_id, source_type, record_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, cash_granularity, state, row_revision, record_origin, source_payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'CNY', ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, 'import', ?14) RETURNING id")
+                let transaction_id: i64 = sqlx::query_scalar("INSERT INTO cash_transactions (workspace_id, account_id, source_type, record_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, cash_granularity, state, row_revision, record_origin, source_payload, relation_metadata) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'CNY', ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, 'import', ?14, ?15) RETURNING id")
                     .bind(workspace).bind(account_id).bind(source_type).bind(&planned.identity)
                     .bind(&planned.occurred_at_utc).bind(&amount).bind(&row.counterparty).bind(&row.note)
-                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).bind(row.original.json()?).fetch_one(&mut **tx).await.map_err(storage)?;
+                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).bind(row.original.json()?).bind(planned.metadata()?).fetch_one(&mut **tx).await.map_err(storage)?;
                 write_entry_sqlite(tx, workspace, transaction_id, row, assigned, &entry)
                     .await?;
                 for part in &assigned.parts {
@@ -998,10 +1024,10 @@ pub async fn confirm(
                 let record_type = row.record_type.as_str();
                 let record_subtype = row.record_subtype.as_str();
                 let amount = money.stored_text(state.db.dialect());
-                let transaction_id: i64 = sqlx::query_scalar("INSERT INTO cash_transactions (workspace_id, account_id, source_type, record_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, cash_granularity, state, row_revision, record_origin, source_payload) VALUES ($1, $2, $3, $4, $5::timestamptz, $6::numeric, 'CNY', $7, $8, $9::timestamptz, $10, $11, $12, $13, 1, 'import', $14::json) RETURNING id::bigint")
+                let transaction_id: i64 = sqlx::query_scalar("INSERT INTO cash_transactions (workspace_id, account_id, source_type, record_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, cash_granularity, state, row_revision, record_origin, source_payload, relation_metadata) VALUES ($1, $2, $3, $4, $5::timestamptz, $6::numeric, 'CNY', $7, $8, $9::timestamptz, $10, $11, $12, $13, 1, 'import', $14::json, $15::json) RETURNING id::bigint")
                     .bind(workspace).bind(account_id).bind(source_type).bind(&planned.identity)
                     .bind(&planned.occurred_at_utc).bind(&amount).bind(&row.counterparty).bind(&row.note)
-                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).bind(row.original.json()?).fetch_one(&mut **tx).await.map_err(storage)?;
+                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).bind(row.original.json()?).bind(planned.metadata()?).fetch_one(&mut **tx).await.map_err(storage)?;
                 write_entry_postgres(tx, workspace, transaction_id, row, assigned, &entry)
                     .await?;
                 for part in &assigned.parts {

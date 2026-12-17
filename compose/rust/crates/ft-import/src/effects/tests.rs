@@ -53,3 +53,32 @@ fn existing_source_vectors() {
     }
     assert_eq!(failed, 0);
 }
+
+#[test]
+fn bank_identity_comes_from_funding_scope() {
+    use crate::SourceType::*;
+    for (source, name) in [
+        (IcbcCredit, "工商银行信用卡"),
+        (IcbcDebit, "工商银行借记卡"),
+        (CcbDebit, "建设银行"),
+    ] {
+        let owner = "6222000100001234";
+        let actual = bank_identity(source, Some(owner));
+        assert_eq!(actual["_source_account_identifier"], owner);
+        assert_eq!(actual["card_number"], "1234");
+        assert_eq!(actual["source_display_name"], format!("{name}(1234)"));
+        assert_eq!(actual.get("file_account_key").is_some(), source != CcbDebit);
+        let unknown = bank_identity(source, None);
+        assert_eq!(unknown.len(), 1);
+        assert_eq!(unknown["source_display_name"], name);
+    }
+    for platform in [Wechat, Alipay] {
+        assert!(bank_identity(platform, Some("6222000100001234")).is_empty());
+    }
+    let masked = bank_identity(IcbcCredit, Some("622200******9876"));
+    assert_eq!(masked["source_display_name"], "工商银行信用卡(9876)");
+    assert_eq!(masked["_source_account_identifier"], "622200******9876");
+    let invalid = bank_identity(IcbcCredit, Some("尾号1234"));
+    assert_eq!(invalid.len(), 1);
+    assert_eq!(invalid["source_display_name"], "工商银行信用卡");
+}

@@ -1,5 +1,6 @@
 //! 从有效账单原文提取备注和来源说明。原始单元格只读，不能据此变更本方身份。
-use ft_core::cash::Amount;
+use crate::{ParsedRow, SourceType};
+use ft_core::{cash::Amount, FtError, FtResult};
 use serde_json::{value::RawValue, Map, Value};
 use std::collections::BTreeMap;
 
@@ -132,6 +133,57 @@ pub fn explain(
 ) -> Metadata {
     let mut metadata = stored(original);
     metadata.retain(|key, _| IDENTITY.contains(&key.as_str()));
+    explain_with_identity(source, fields, amount, metadata)
+}
+
+fn bank_identity(source: SourceType, owner: Option<&str>) -> Metadata {
+    let mut identity = Metadata::new();
+    let bank = match source {
+        SourceType::IcbcCredit => "工商银行信用卡",
+        SourceType::IcbcDebit => "工商银行借记卡",
+        SourceType::CcbDebit => "建设银行",
+        SourceType::Wechat | SourceType::Alipay => return identity,
+    };
+    let mut label = bank.to_owned();
+    if let Some(account) = owner.and_then(crate::funding::card_number) {
+        put(&mut identity, "_source_account_identifier", &account);
+        if source != SourceType::CcbDebit {
+            put(&mut identity, "file_account_key", &account);
+        }
+        if source != SourceType::CcbDebit || !account.contains('*') {
+            let tail = &account[account.len() - 4..];
+            put(&mut identity, "card_number", tail);
+            label.push_str(&format!("({tail})"));
+        }
+    }
+    put(&mut identity, "source_display_name", &label);
+    identity
+}
+
+/// 首次导入只信任资金扫描确认的本方身份，来源单元格只能产生交易说明。
+pub fn initial(
+    source: SourceType,
+    row: &ParsedRow,
+    owner: Option<&str>,
+) -> FtResult<Box<RawValue>> {
+    let invalid = || FtError::internal("import_source_invalid");
+    let fields = serde_json::from_str(row.original.json()?).map_err(|_| invalid())?;
+    let amount = Amount::from_fact(&row.amount)?;
+    let metadata = explain_with_identity(
+        source.as_str(),
+        &fields,
+        Some(&amount),
+        bank_identity(source, owner),
+    );
+    serde_json::value::to_raw_value(&metadata).map_err(|_| invalid())
+}
+
+fn explain_with_identity(
+    source: &str,
+    fields: &Fields,
+    amount: Option<&Amount>,
+    mut metadata: Metadata,
+) -> Metadata {
     let fields = cells(source, fields);
     let positive = amount.is_some_and(|a| a > &Amount::default());
     match source {

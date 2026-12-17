@@ -481,6 +481,16 @@ with tempfile.TemporaryDirectory() as temp:
 """, encoding="utf-8")
     imported = cli("import", "run", str(bill), "--account-id", account)
     assert "仅保存原文" not in str(imported)
+    assert "wechat_status" not in str(imported) and "relation_metadata" not in str(imported)
+    def source_info(provider, order):
+        raw = sql(f"SELECT relation_metadata FROM cash_transactions WHERE source_type='{provider}' AND CAST(source_payload AS TEXT) LIKE '%{order}%'")
+        assert raw and raw not in ("null","None"), (provider,order)
+        return json.loads(raw)
+    charge, refund = (source_info("wechat",order) for order in ("R1","R2"))
+    assert charge["payment_method"] == "零钱" and charge["merchant_order_id"] == "M1" and "_refund_signal" not in charge
+    assert refund["txn_id"] == "R2" and refund["_refund_signal"] == "wechat_status"
+    assert "仅保存原文" not in str(charge)
+    assert sql("SELECT count(*) FROM cash_mutation_receipts WHERE CAST(result_summary AS TEXT) LIKE '%wechat_status%'") == "0"
 
     pending = page(start_index=0, limit=20, filters={"confirmation_status": "pending"})
     for item in pending["items"]:
@@ -1201,6 +1211,9 @@ with tempfile.TemporaryDirectory() as temp:
     assert sql("SELECT ledger_seq FROM workspaces") == seq
     prepared = cli("import", "prepare", str(bill))
     cli("import", "run", "--preparation-id", prepared["preparation_id"], "--map", f"s1={account}", "--map", f"s2={credit}")
+    composite = source_info("alipay","mixed01")
+    assert composite["payment_method"] == "余额&花呗" and composite["txn_id"] == "mixed01"
+    assert composite["platform_status"] == "交易成功" and "_source_account_identifier" not in composite
     committed = sql("SELECT session_id FROM cash_import_batches WHERE status='committed' ORDER BY created_at DESC LIMIT 1")
     sql("UPDATE cash_import_batches SET expires_at='2000-01-01T00:00:00' WHERE session_id='"+committed+"'")
     assert import_call("cancel", {"session_id":committed}, 409)["error"]["code"] == "import_batch_already_committed"
@@ -2393,6 +2406,31 @@ with tempfile.TemporaryDirectory() as temp:
     verify_manual_edit()
     sql(f"""UPDATE accounts SET active=true, currencies='["CNY"]' WHERE id={account}""")
     assert len({lost_add_response(account,False),lost_add_response(account,True),lost_add_response(account,False,blank=True)}) == 3
+    # 来源身份只从文件中已识别的本方账户读取，不能采用对方账号或自带的同名列。
+    bank = Path(temp) / "bank.csv"
+    bank.write_text("""卡号：6222000100001234
+序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名,card_number,_source_account_identifier
+1,退款,人民币,钞,20260102,28,128,茶馆,6222000100004321/饮品店,9999,other
+""", encoding="utf-8")
+    saved = cli("import","run",str(bank),"--account-id",account)
+    assert saved["confirm"]["inserted"] == 1
+    assert all(value not in str(saved) for value in ("6222000100001234","6222000100004321","ccb_debit_refund"))
+    info = source_info("ccb_debit","6222000100004321")
+    assert info["_source_account_identifier"] == "6222000100001234"
+    assert info["source_display_name"] == "建设银行(1234)" and info["card_number"] == "1234"
+    assert info["_refund_signal"] == "ccb_debit_refund"
+    if os.environ.get("FT_TEST_PDF") == "1":
+        from synthetic_pdf import CREDIT, statement
+        refund_pdf = Path(temp) / "refund.pdf"
+        refund_pdf.write_bytes(statement([*CREDIT[:2],CREDIT[2].replace("借人民币","贷人民币").replace("消费小店","退货小店")]))
+        result = cli("import","run",str(refund_pdf),"--account-id",account)
+        assert result["confirm"]["inserted"] == 1 and "5276610034020851" not in str(result)
+        card = source_info("icbc_credit","5276610034020851")
+        assert card["_source_account_identifier"] == card["file_account_key"] == "5276610034020851"
+        assert card["source_display_name"] == "工商银行信用卡(0851)" and card["card_number"] == "0851"
+        assert card["_is_refund"] is True and card["_refund_signal"] == "icbc_credit_return"
+    print("首次导入本方账户、支付方式和退款标记通过")
+
     cli("workspace", "create", "--name", "independent")
     workspace = sql("SELECT id FROM workspaces WHERE name='independent'")
     members("cash-entry:perf-1", 404)
