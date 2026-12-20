@@ -20,7 +20,7 @@ fn changed() -> FtError {
     FtError::conflict("plan_changed")
 }
 
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Edit {
     pub fields: Standalone,
     pub manual: Vec<String>,

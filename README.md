@@ -40,7 +40,7 @@ export FT_SERVER_URL=http://127.0.0.1:18240
 
 ### 部署限制
 
-[Render 配置](render.yaml)引用 [Rust 镜像](compose/rust/Dockerfile)，使用 `FT_BIND` 和 `/healthz`。当前[服务端配置](compose/rust/crates/ft-server/src/config.rs)只接受显式开启的内存暂存，重启后未确认的导入可能需要重新上传。选择 `r2` 会返回 `import_session_storage_not_implemented` 并停止启动。生产暂存尚未接通，不能据此配置宣称可上线。
+[Render 配置](render.yaml)引用 [Rust 镜像](compose/rust/Dockerfile)，使用 `FT_BIND` 和 `/healthz`。[导入暂存](compose/README.md#导入账单)可显式选择本地内存或 R2。内存模式重启后需重新上传。Rust 的 R2 读写和重启恢复已用本地模拟服务验证，真实存储桶和生产环境尚未联调。
 
 本机 Docker + PostgreSQL 部署使用根目录 `compose.yaml`，通过 Caddy 内部 CA 从固定局域网 HTTPS 地址访问，数据和凭据留在仓库外；根证书安装、备份和回滚见[本地 Docker + PostgreSQL](docs/deployment/local-docker-postgres.md)。该部署不适用于公网。
 

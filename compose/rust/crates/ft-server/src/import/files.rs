@@ -224,7 +224,7 @@ async fn upload_import_file_request(
             return Err(FtError::conflict("session_changed").into());
         }
         if let Some(key) = current.key.as_ref() {
-            let old = state.staging.get(key)?;
+            let old = state.staging.get(key).await?;
             if let Some(original) = old
                 .data
                 .files
@@ -345,7 +345,7 @@ pub(crate) async fn cancel_import(
     }
     tx.commit().await?;
     if let Some(key) = session.key {
-        state.staging.remove(&key);
+        state.staging.remove(&key).await;
     }
     Ok(Json(ClosedImport {
         session_id: session.session,
@@ -578,6 +578,7 @@ fn prepare(
         }
     }
     Ok(Prepared {
+        _staging_read: None,
         files,
         scan,
         selections,
@@ -607,7 +608,7 @@ async fn modify(
         }
     }
     let old = match session.key.as_deref() {
-        Some(key) => Some(state.staging.get(key)?),
+        Some(key) => Some(state.staging.get(key).await?),
         None if session.status == "created" => None,
         None => return Err(expired()),
     };
@@ -632,14 +633,7 @@ async fn modify(
     } else {
         session.id.clone()
     };
-    let key = if !changed {
-        session.key.clone()
-    } else if files.is_empty() {
-        None
-    } else {
-        Some(staged_key(&batch))
-    };
-    let response = json!({"batch_id":batch,"status":status,"source_type":source,"row_count":count,
+    let response = |key:Option<&str>| json!({"batch_id":batch,"status":status,"source_type":source,"row_count":count,
         "staged_key":key,"expires_at":session.expires.wire_text()});
     if !changed {
         let view = if expected.is_some() {
@@ -648,7 +642,7 @@ async fn modify(
             None
         };
         tx.commit().await?;
-        return Ok((response, view));
+        return Ok((response(session.key.as_deref()), view));
     }
     let data = prepare(state, files, old.as_ref())?;
     let started = Instant::now();
@@ -656,6 +650,36 @@ async fn modify(
     if ttl <= 0 {
         return Err(expired());
     }
+    let next = (!data.files.is_empty()).then(|| Entry {
+        data: Arc::new(data),
+        accounts: Vec::new(),
+        online: None,
+        plan: Arc::default(),
+        expires_at: started + Duration::from_micros(ttl as u64),
+        expires_micros: session.expires.micros(),
+    });
+    let view = if expected.is_some() {
+        Some(
+            render(
+                &mut tx,
+                &access.workspace,
+                session.session,
+                session.revision + 1,
+                session.expires,
+                None,
+                next.as_ref(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let pending=match next {
+        Some(entry)=>Some(state.staging.prepare(staged_key(&batch),entry).await?),
+        None=>None,
+    };
+    let key=pending.as_ref().map(|item|item.key.as_str());
+    let response=response(key);
     const SQL:&str="UPDATE cash_import_batches SET id=$1,session_revision=session_revision+1,source_type=$2,
         row_count=CAST($3 AS INTEGER),status=$4,staged_key=$5,preview_account_id=NULL,preview_ledger_seq=NULL
         WHERE id=$6 AND workspace_id=$7 AND user_id=$8 AND session_revision=$9";
@@ -684,33 +708,9 @@ async fn modify(
     if updated != 1 {
         return Err(FtError::conflict("session_changed"));
     }
-    let next = key.as_ref().map(|_| Entry {
-        data: Arc::new(data),
-        accounts: Vec::new(),
-        online: None,
-        plan: Arc::default(),
-        expires_at: started + Duration::from_micros(ttl as u64),
-        expires_micros: session.expires.micros(),
-    });
-    let view = if expected.is_some() {
-        Some(
-            render(
-                &mut tx,
-                &access.workspace,
-                session.session,
-                session.revision + 1,
-                session.expires,
-                None,
-                next.as_ref(),
-            )
-            .await?,
-        )
-    } else {
-        None
-    };
     state
         .staging
-        .publish(tx, key.as_deref().zip(next), session.key.as_deref())
+        .publish(tx, pending, session.key.as_deref())
         .await?;
     Ok((response, view))
 }

@@ -9,6 +9,24 @@ use std::{
     time::Instant,
 };
 
+mod r2;
+mod snapshot;
+pub(crate) use r2::R2;
+fn expired() -> FtError {
+    FtError::new(410, "import_batch_expired")
+}
+
+pub(super) fn read_amount<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Money>, D::Error> {
+    use serde::Deserialize;
+    Option::<String>::deserialize(d)?
+        .map(|s| {
+            Money::from_stored_text(&s).map_err(|_| serde::de::Error::custom("invalid amount"))
+        })
+        .transpose()
+}
+
 const DOCUMENT_LIMIT: usize = 25 * 1024 * 1024;
 const SESSION_LIMIT: usize = 128 * 1024 * 1024;
 const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
@@ -127,19 +145,68 @@ fn rejected_commit(code: &str) -> bool {
 
 #[derive(Clone, Default)]
 pub struct Staging {
+    r2: Option<Arc<R2>>,
+    max_rows: usize,
     inner: Arc<Mutex<HashMap<String, (Entry, usize)>>>,
 }
 
+pub(super) struct Pending {
+    pub key: String,
+    entry: Entry,
+    bytes: Option<Vec<u8>>,
+}
 impl Staging {
+    pub(crate) fn new(config: &crate::config::Config) -> Self {
+        Self {
+            r2: config.r2.clone(),
+            max_rows: config.max_rows,
+            ..Self::default()
+        }
+    }
+    pub(super) async fn prepare(&self, key: String, entry: Entry) -> FtResult<Pending> {
+        if self.r2.is_none() {
+            return Ok(Pending {
+                key,
+                entry,
+                bytes: None,
+            });
+        }
+        tokio::task::spawn_blocking(move || {
+            let bytes = snapshot::encode(&entry)?;
+            // 两库 staged_key 上限为 128 字符，远端只需要随机版本和完整摘要。
+            let key = format!("{}/{}", uuid::Uuid::new_v4(), snapshot::digest(&bytes));
+            debug_assert!(key.len() <= 128);
+            Ok(Pending {
+                key,
+                entry,
+                bytes: Some(bytes),
+            })
+        })
+        .await
+        .map_err(|_| FtError::internal("import_staging_encode_failed"))?
+    }
+
     pub(super) async fn publish(
         &self,
         tx: WorkspaceTx,
-        next: Option<(&str, Entry)>,
+        next: Option<Pending>,
         previous: Option<&str>,
     ) -> FtResult<()> {
         let mut staged = None;
-        if let Some((key, entry)) = next {
-            self.put(key, entry).await?;
+        if let Some(Pending { key, entry, bytes }) = next {
+            let expires = entry.expires_at;
+            if expires <= Instant::now() {
+                return Err(expired());
+            }
+            match (&self.r2, bytes) {
+                (Some(remote), Some(body)) => remote.put(&key, body, entry.expires_micros).await?,
+                (None, None) => self.put(&key, entry).await?,
+                _ => return Err(FtError::internal("import_staging_encode_failed")),
+            }
+            if expires <= Instant::now() {
+                self.remove(&key).await;
+                return Err(expired());
+            }
             staged = Some(key);
         }
         let committed = match tx {
@@ -150,14 +217,14 @@ impl Staging {
             // 连接断开时可能已提交，不能移除数据库仍在引用的版本。
             if let (Some(key), Some(db)) = (staged, error.as_database_error()) {
                 if db.code().is_some_and(|code| rejected_commit(&code)) {
-                    self.remove(key);
+                    self.remove(&key).await;
                 }
             }
             return Err(super::diagnostic::storage(&error)
                 .unwrap_or_else(|| FtError::new(503, "storage_unavailable")));
         }
         if let Some(key) = previous {
-            self.remove(key);
+            self.remove(key).await;
         }
         Ok(())
     }
@@ -194,7 +261,32 @@ impl Staging {
         Ok(())
     }
 
-    pub(super) fn get(&self, key: &str) -> FtResult<Entry> {
+    pub(super) async fn get(&self, key: &str) -> FtResult<Entry> {
+        if let Some(remote) = &self.r2 {
+            let permit = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                remote.reads.clone().acquire_owned(),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| FtError::new(503, "import_session_capacity_exceeded"))?;
+            let bytes = remote.get(key).await?;
+            let max = self.max_rows;
+            let key = key.to_owned();
+            return tokio::task::spawn_blocking(move || {
+                let mut entry = snapshot::decode(&key, &bytes, max)?;
+                Arc::get_mut(&mut entry.data)
+                    .ok_or_else(|| FtError::internal("import_staging_decode_failed"))?
+                    ._staging_read = Some(permit);
+                Ok(entry)
+            })
+            .await
+            .map_err(|_| FtError::internal("import_staging_decode_failed"))?;
+        }
+        self.local(key)
+    }
+    fn local(&self, key: &str) -> FtResult<Entry> {
         self.inner
             .lock()
             .expect("staging mutex")
@@ -204,7 +296,10 @@ impl Staging {
             .ok_or_else(|| FtError::new(410, "import_batch_expired"))
     }
 
-    pub(super) fn remove(&self, key: &str) {
+    pub(super) async fn remove(&self, key: &str) {
+        if let Some(remote) = &self.r2 {
+            return remote.remove(key).await;
+        }
         self.inner.lock().expect("staging mutex").remove(key);
     }
 
@@ -231,6 +326,12 @@ impl Staging {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(interval).await;
+                if let Some(remote) = &store.r2 {
+                    if remote.sweep(page).await.is_err() {
+                        tracing::warn!("导入暂存清理未完成");
+                    }
+                    continue;
+                }
                 while store.sweep_page(page) == page {
                     tokio::task::yield_now().await;
                 }
@@ -238,20 +339,27 @@ impl Staging {
         })
     }
 
-    pub fn rows(&self, key: &str) -> Option<Vec<ft_import::ParsedRow>> {
-        let entry = self.get(key).ok()?;
-        Some(
-            entry
-                .data
-                .files
-                .iter()
-                .flat_map(|file| file.document.rows.iter().cloned())
-                .collect(),
-        )
+    pub async fn currencies(&self, key: &str) -> FtResult<Vec<String>> {
+        let entry = self.get(key).await?;
+        Ok(entry
+            .data
+            .files
+            .iter()
+            .flat_map(|file| &file.document.rows)
+            .map(|row| row.currency.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(str::to_owned)
+            .collect())
     }
 
-    pub fn row_count(&self, key: &str) -> Option<usize> {
-        self.get(key).ok().map(|entry| entry.data.scan.lines.len())
+    pub async fn row_count(&self, key: Option<&str>) -> FtResult<Option<usize>> {
+        let Some(key) = key else { return Ok(None) };
+        match self.get(key).await {
+            Ok(entry) => Ok(Some(entry.data.scan.lines.len())),
+            Err(e) if e.status == 410 => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -261,9 +369,10 @@ mod tests {
     use crate::import::{Plan, Prepared};
     use std::time::Duration;
 
-    fn entry() -> Entry {
+    pub(super) fn entry() -> Entry {
         Entry {
             data: Arc::new(Prepared {
+                _staging_read: None,
                 files: vec![],
                 selections: Default::default(),
                 scan: Default::default(),
@@ -302,7 +411,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(store.get("live").is_ok());
+        assert!(store.local("live").is_ok());
         cleanup.abort();
     }
 
@@ -386,7 +495,11 @@ mod tests {
         .unwrap();
         let result = super::super::diagnostic::preparing("file_read", async {
             store
-                .publish(WorkspaceTx::Sqlite(tx), Some(("new", entry())), Some("old"))
+                .publish(
+                    WorkspaceTx::Sqlite(tx),
+                    Some(store.prepare("new".into(), entry()).await.unwrap()),
+                    Some("old"),
+                )
                 .await?;
             Ok(axum::Json(()))
         })
@@ -396,8 +509,8 @@ mod tests {
         let details = error.details.unwrap();
         assert!(details.get("commit_state").is_none());
         assert_eq!(details["diagnostic"]["stage"], "file_read");
-        assert!(store.get("old").is_ok());
-        assert!(store.get("new").is_err());
+        assert!(store.local("old").is_ok());
+        assert!(store.local("new").is_err());
         store.put_with_limit("retry", entry(), budget).unwrap();
     }
 
@@ -429,7 +542,7 @@ mod tests {
             store
                 .publish(
                     WorkspaceTx::Sqlite(writer),
-                    Some(("blocked", entry())),
+                    Some(store.prepare("blocked".into(), entry()).await.unwrap()),
                     None,
                 )
                 .await?;
@@ -444,7 +557,7 @@ mod tests {
         let details = error.details.unwrap();
         assert!(details.get("commit_state").is_none());
         assert_eq!(details["diagnostic"]["stage"], "row_planning");
-        assert!(store.get("blocked").is_err());
+        assert!(store.local("blocked").is_err());
     }
 
     #[test]
@@ -470,8 +583,8 @@ mod tests {
             .all(|e| e.status == 503));
     }
 
-    #[test]
-    fn rejected_publication_keeps_the_previous_version() {
+    #[tokio::test]
+    async fn rejected_publication_keeps_the_previous_version() {
         let store = Staging::default();
         let original = entry();
         let budget = encoded_size(&original, SESSION_LIMIT).unwrap();
@@ -492,9 +605,9 @@ mod tests {
             (error.status, error.code),
             (503, "import_session_capacity_exceeded")
         );
-        assert!(store.get("one").is_ok());
-        assert!(store.get("two").is_err());
-        store.remove("one");
+        assert!(store.local("one").is_ok());
+        assert!(store.local("two").is_err());
+        store.remove("one").await;
         store.put_with_limit("two", original, budget).unwrap();
     }
 }

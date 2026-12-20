@@ -545,6 +545,24 @@ with tempfile.TemporaryDirectory() as temp:
 2023-06-12 08:00:00,商户消费,星巴克,咖啡,支出,¥28.00,零钱,已支付,R1,M1," 仅保存原文 "
 2023-06-14 09:00:00,退款,星巴克,退款,收入,28.00,零钱,已退款,R2,M2,
 """, encoding="utf-8")
+    if pg:
+        # 读取账单期间切换工作区，CLI 和币种查询都不能返回先前的内容。
+        frozen = cli("import", "preview", str(bill), "--account-id", account)["batch_id"]
+        def batch_read(suffix):
+            conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+            headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+            if suffix == "currencies":
+                conn.request("POST", "/api/v1/cash-import/accounts/currency-requirements",
+                             json.dumps({"batch_id": frozen}), headers)
+            else:
+                conn.request("GET", "/api/v1/cash-import/batches/" + frozen + suffix, headers=headers)
+            result = conn.getresponse()
+            data = result.read()
+            conn.close()
+            assert result.status == 403 and "星巴克" not in data.decode(), (suffix, result.status)
+            return json.loads(data)
+        for suffix in ("", "/sources", "/mapping", "/processing", "/review", "currencies"):
+            deny_during_read("cash_import_batches", lambda: batch_read(suffix))
     imported = cli("import", "run", str(bill), "--account-id", account)
     assert "仅保存原文" not in str(imported)
     assert "wechat_status" not in str(imported) and "relation_metadata" not in str(imported)

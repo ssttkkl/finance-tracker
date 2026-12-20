@@ -1,4 +1,4 @@
-//! 导入批次：批次行落库、原文解析后进 memory 暂存（D11 语义：默认 1800s，上限 1800s）。
+//! 导入批次：批次行落库、解析结果按配置暂存（D11 语义：默认 1800s，上限 1800s）。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -29,6 +29,7 @@ pub(crate) mod results;
 mod staging;
 
 struct Prepared {
+    _staging_read: Option<tokio::sync::OwnedSemaphorePermit>,
     files: Vec<Arc<files::File>>,
     selections: HashMap<String, Option<i64>>,
     scan: Scan,
@@ -74,6 +75,7 @@ impl Entry {
 }
 
 pub use staging::Staging;
+pub(crate) use staging::R2;
 
 fn staged_key(batch_id: &str) -> String {
     format!("cash-import/parsed/{batch_id}/{}", uuid::Uuid::new_v4())
@@ -119,7 +121,7 @@ async fn batch_for_write(
     user_id: &str,
     batch_id: &str,
 ) -> FtResult<Value> {
-    fetch_batch(state, workspace, user_id, batch_id)
+    batch_metadata(state, workspace, user_id, batch_id)
         .await
         .map_err(|err| {
             if err.code == "import_batch_not_found" {
@@ -131,6 +133,22 @@ async fn batch_for_write(
 }
 
 pub async fn fetch_batch(
+    state: &AppState,
+    workspace: &str,
+    user_id: &str,
+    batch_id: &str,
+) -> FtResult<Value> {
+    let mut batch = batch_metadata(state, workspace, user_id, batch_id).await?;
+    let rows = if batch["status"] == "expired" {
+        None
+    } else {
+        state.staging.row_count(batch["staged_key"].as_str()).await?
+    };
+    batch["staged_rows"] = json!(rows);
+    Ok(batch)
+}
+
+pub(crate) async fn batch_metadata(
     state: &AppState,
     workspace: &str,
     user_id: &str,
@@ -173,7 +191,6 @@ pub async fn fetch_batch(
         "row_count": row_count,
         "staged_key": staged_key,
         "expires_at": expires_at,
-        "staged_rows": staged_key.clone().and_then(|key| state.staging.row_count(&key)),
     }))
 }
 
@@ -217,8 +234,8 @@ pub async fn mapping(
     user_id: &str,
     batch_id: &str,
 ) -> FtResult<Value> {
-    let batch = fetch_batch(state, workspace, user_id, batch_id).await?;
-    let (_, entry) = staged(state, &batch)?;
+    let batch = batch_metadata(state, workspace, user_id, batch_id).await?;
+    let (_, entry) = staged(state, &batch).await?;
     let source_type = &batch["source_type"];
     let account = entry.single();
     let mut items = Vec::new();
@@ -263,14 +280,14 @@ fn source_ref(index: usize) -> String {
     format!("s{}", index + 1)
 }
 
-fn staged<'a>(state: &AppState, batch: &'a Value) -> FtResult<(&'a str, Entry)> {
+async fn staged<'a>(state: &AppState, batch: &'a Value) -> FtResult<(&'a str, Entry)> {
     if batch["status"] == "expired" {
         return Err(FtError::new(410, "import_batch_expired"));
     }
     let key = batch["staged_key"]
         .as_str()
         .ok_or_else(|| FtError::conflict("import_batch_not_uploaded"))?;
-    let entry = state.staging.get(key)?;
+    let entry = state.staging.get(key).await?;
     if entry.online.is_some() { return Err(FtError::conflict("plan_changed")); }
     Ok((key, entry))
 }
@@ -299,8 +316,8 @@ pub async fn preparation(
     user_id: &str,
     batch_id: &str,
 ) -> FtResult<ImportPreparation> {
-    let batch = fetch_batch(state, workspace, user_id, batch_id).await?;
-    let (_, entry) = staged(state, &batch)?;
+    let batch = batch_metadata(state, workspace, user_id, batch_id).await?;
+    let (_, entry) = staged(state, &batch).await?;
     if batch["status"] != "uploaded" {
         return Err(FtError::conflict("plan_changed"));
     }
@@ -371,15 +388,15 @@ async fn resolve(
     Ok(accounts)
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Component {
     group: usize,
     account: Option<i64>,
-    #[serde(serialize_with = "staging::amount")]
+    #[serde(serialize_with = "staging::amount", deserialize_with = "staging::read_amount")]
     amount: Option<Money>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Allocation {
     parts: Vec<Component>,
     draft: bool,
@@ -522,13 +539,13 @@ async fn active_account(state: &AppState, workspace: &str, selected: i64) -> FtR
     Ok(id)
 }
 
-#[derive(Default, serde::Serialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Plan {
     rows: Vec<PlannedRow>,
     outcomes: Vec<Outcome>,
 }
 
-#[derive(Clone, Copy, serde::Serialize)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum Outcome {
     Posted,
     Deferred,
@@ -559,7 +576,7 @@ impl Outcome {
     }
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct PlannedRow {
     metadata: Option<Box<serde_json::value::RawValue>>,
     manual_parts: bool,
@@ -755,8 +772,8 @@ pub async fn processing(
     after: usize,
     limit: usize,
 ) -> FtResult<Value> {
-    let batch = fetch_batch(state, workspace, user_id, batch_id).await?;
-    let (_, entry) = staged(state, &batch)?;
+    let batch = batch_metadata(state, workspace, user_id, batch_id).await?;
+    let (_, entry) = staged(state, &batch).await?;
     entry.check_preview()?;
     let total = entry.plan.outcomes.len();
     let end = after.saturating_add(limit.clamp(1, 500)).min(total);
@@ -795,7 +812,7 @@ pub async fn preview(
             if input.reselect && (input.account_id.is_some() || !input.mappings.is_empty()) => {}
         _ => return Err(FtError::conflict("plan_changed")),
     }
-    let (key, mut entry) = staged(state, &batch)?;
+    let (key, mut entry) = staged(state, &batch).await?;
     if entry.data.files.iter().any(|file| file.issue.is_some()) {
         return Err(FtError::conflict("plan_changed"));
     }
@@ -820,7 +837,6 @@ async fn publish_plan(
     let workspace = &access.workspace;
     let user_id = &access.user_id;
     let account = entry.single();
-    let frozen = staged_key(id);
     let mut tx = access.begin_write(state).await?;
     if entry.online.is_some() {
         let names = online::check_accounts(&mut tx, workspace, &entry, true).await?;
@@ -832,6 +848,7 @@ async fn publish_plan(
             .names = names;
         edits::categories(&mut tx, workspace, &entry, false).await?;
     }
+    let pending = state.staging.prepare(staged_key(id), entry).await?;
     const SQL: &str = "UPDATE cash_import_batches SET session_revision=session_revision+1, id=$1,
         preview_account_id=$2, preview_ledger_seq=$3, status='reviewed', staged_key=$8
         WHERE id=$4 AND workspace_id=$5 AND user_id=$6 AND staged_key=$7 AND status IN ('uploaded','reviewed')";
@@ -843,7 +860,7 @@ async fn publish_plan(
                 return Err(FtError::conflict("ledger_version_mismatch"));
             }
             sqlx::query(SQL).bind(&id).bind(account).bind(seq).bind(batch_id)
-                .bind(workspace).bind(user_id).bind(key).bind(&frozen)
+                .bind(workspace).bind(user_id).bind(key).bind(&pending.key)
                 .execute(&mut **$db).await.map_err(storage)?.rows_affected()
         }};
     }
@@ -854,7 +871,7 @@ async fn publish_plan(
     if updated != 1 {
         return Err(FtError::conflict("plan_changed"));
     }
-    state.staging.publish(tx, Some((&frozen, entry)), Some(key)).await
+    state.staging.publish(tx, Some(pending), Some(key)).await
 }
 
 pub async fn review(
@@ -865,8 +882,8 @@ pub async fn review(
     after_index: usize,
     limit: usize,
 ) -> FtResult<ImportPage> {
-    let batch = fetch_batch(state, workspace, user_id, batch_id).await?;
-    let (_, entry) = staged(state, &batch)?;
+    let batch = batch_metadata(state, workspace, user_id, batch_id).await?;
+    let (_, entry) = staged(state, &batch).await?;
     page(&entry, batch_id, after_index, limit)
 }
 
@@ -993,7 +1010,7 @@ async fn confirm_plan(
         return Err(FtError::conflict("import_batch_already_committed"));
     }
     let key = key.as_deref().ok_or_else(|| FtError::conflict("import_batch_not_uploaded"))?;
-    let entry = state.staging.get(key)?;
+    let entry = state.staging.get(key).await?;
     confirmation::lock_accounts(&mut locked, workspace, &entry).await?;
     if let Some(input) = command {
         if input.session_id != session
@@ -1247,7 +1264,7 @@ async fn confirm_plan(
         }
     })?;
     if command.is_some() {
-        state.staging.remove(key);
+        state.staging.remove(key).await;
         return Ok(result);
     }
 

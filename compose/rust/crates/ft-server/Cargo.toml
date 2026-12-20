@@ -7,6 +7,9 @@ license.workspace = true
 [dependencies]
 ft-core = { path = "../ft-core" }
 ft-store = { path = "../ft-store" }
+object_store = { version = "0.14.3", default-features = false, features = ["aws"] }
+reqwest.workspace = true
+futures-util = "0.3"
 ft-import = { path = "../ft-import" }
 pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_8179", "thread_safe"] }
 libc = "0.2"

@@ -21,7 +21,7 @@ use ft_core::{
 use serde_json::json;
 use std::collections::BTreeMap;
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Index {
     pub(super) choices: Vec<ft_contracts::cash_ledger::OnlineRowChoice>,
     pub(super) edits: BTreeMap<usize, super::edits::Edit>,

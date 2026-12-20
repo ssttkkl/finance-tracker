@@ -362,7 +362,7 @@ async fn resolve(
         && plan == command.plan_id
         && revision == command.expected_session_revision
         && LedgerTime::parse_stored_text(&expires)? > LedgerTime::now()
-        && match state.staging.get(key.as_deref().ok_or_else(invalid)?) {
+        && match state.staging.get(key.as_deref().ok_or_else(invalid)?).await {
             Ok(entry) => entry.online.is_some(),
             Err(error) if error.status == 410 => false,
             Err(error) => return Err(error),

@@ -4,13 +4,14 @@ use std::net::SocketAddr;
 
 use ft_core::error::{FtError, FtResult};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     pub bind: SocketAddr,
     pub database_url: String,
     pub session_ttl_seconds: i64,
     pub page_limit: usize,
     pub page_max_bytes: usize,
+    pub r2: Option<std::sync::Arc<crate::import::R2>>,
     pub staging_ttl_seconds: i64,
     pub sweep_interval: std::time::Duration,
     pub sweep_page_size: usize,
@@ -69,9 +70,9 @@ impl Config {
         if staging_backend == "memory" && std::env::var("FT_IMPORT_STAGING_ALLOW_MEMORY").ok().as_deref() != Some("1") {
             return Err(FtError::new(500, "import_session_storage_config_invalid"));
         }
-        if staging_backend == "r2" {
-            return Err(FtError::new(500, "import_session_storage_not_implemented"));
-        }
+        let r2 = (staging_backend == "r2")
+            .then(|| crate::import::R2::load(|name| std::env::var(name).ok()).map(std::sync::Arc::new))
+            .transpose()?;
         let staging_ttl_seconds = parse_i64("FT_IMPORT_STAGING_TTL_SECONDS", 1_800)?;
         if !(1..=1_800).contains(&staging_ttl_seconds) {
             return Err(FtError::new(500, "import_session_storage_config_invalid"));
@@ -95,6 +96,7 @@ impl Config {
             session_ttl_seconds,
             page_limit: page_limit as usize,
             page_max_bytes: page_max_bytes as usize,
+            r2,
             staging_ttl_seconds,
             sweep_interval,
             sweep_page_size,

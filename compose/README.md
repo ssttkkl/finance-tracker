@@ -253,7 +253,10 @@ ft-cli category delete "$ID" --revision "$REVISION" --category-revision "$CATEGO
 
 新导入的流水随附账单原文，预览不会返回整行原文。表格有同名列时整批停止。单个上传文件与整批解析后原文各自受 `FT_IMPORT_MAX_UPLOAD_BYTES` 限制，默认 64 MiB。单份解析结果最多 25 MiB，包含文件、账户选择和预览在内的整个会话最多 128 MiB。超过任一限制时请减少文件或缩短单份账单的日期范围后重试。原预览保持不变。
 
-内存暂存默认每 30 秒按每页 100 份清理过期内容，分别通过 `FT_IMPORT_STAGING_SWEEP_SECONDS` 和 `FT_IMPORT_STAGING_SWEEP_PAGE_SIZE` 设置，均为正整数。
+服务端按 `FT_IMPORT_STAGING_BACKEND` 选择暂存方式。两种方式都保留解析结果、账户选择和预览，不保留上传文件的完整字节、文件名或密码。会话默认保留 1800 秒，可用 `FT_IMPORT_STAGING_TTL_SECONDS` 设置为 1 到 1800 秒。追加文件和重新预览沿用原到期时间。后台默认每 30 秒按每页 100 份清理过期内容，分别由 `FT_IMPORT_STAGING_SWEEP_SECONDS` 和 `FT_IMPORT_STAGING_SWEEP_PAGE_SIZE` 设置。
+
+- 本地开发用 `memory`，同时设置 `FT_IMPORT_STAGING_ALLOW_MEMORY=1`。服务重启后需重新上传。
+- 生产用 `r2`。设置 `FT_R2_ENDPOINT` 为不带路径、查询或片段的 HTTPS 地址，另设 `FT_R2_BUCKET`、`FT_R2_ACCESS_KEY_ID` 和 `FT_R2_SECRET_ACCESS_KEY`。`FT_R2_REGION` 默认为 `auto`，`FT_R2_PREFIX` 默认为 `cash-import`。凭据需要能列出该前缀下的对象，读取对象及元数据，条件创建和删除对象。不同环境使用独立的桶或前缀。重启后连接原数据库和存储桶即可在原期限内继续。暂存格式变化时需要重新上传。
 
 本地内存暂存的序列化内容总计最多 256 MiB。发布新版本时短暂保留旧版本，两份都占用容量。收到 `import_session_capacity_exceeded` 时可以稍后重试。
 

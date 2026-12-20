@@ -722,7 +722,7 @@ pub async fn currency_requirements(
     user_id: &str,
     batch_id: &str,
 ) -> FtResult<Value> {
-    let batch = crate::import::fetch_batch(state, workspace, user_id, batch_id).await?;
+    let batch = crate::import::batch_metadata(state, workspace, user_id, batch_id).await?;
     if batch["status"] == "expired" {
         return Err(FtError::new(410, "import_batch_expired"));
     }
@@ -730,10 +730,7 @@ pub async fn currency_requirements(
         .get("staged_key")
         .and_then(Value::as_str)
         .ok_or_else(|| FtError::new(409, "import_batch_not_uploaded"))?;
-    let staged = state.staging.rows(key).ok_or_else(|| FtError::new(410, "import_batch_expired"))?;
-    let mut currencies: Vec<String> = staged.iter().map(|row| row.currency.clone()).collect();
-    currencies.sort();
-    currencies.dedup();
+    let currencies = state.staging.currencies(key).await?;
     let accounts = select(
         state,
         "SELECT id, cast(currencies AS TEXT) AS currencies FROM accounts WHERE workspace_id = ? AND active ORDER BY id",

@@ -75,4 +75,4 @@ Web、Android 和 iOS 共用行为、文案、状态、语义和业务结果。�
 
 当前服务端使用 Rust。连接池由 [ft-store](../../compose/rust/crates/ft-store/src/lib.rs) 创建。旧版 [Kotlin 后端迁移证据](kotlin-backend-migration.md) 不代表 Rust 已验证 PostgreSQL 的全部连接参数。
 
-Rust 启动时初始化空库并检查已有数据库版本。Render 配置指向 Rust 镜像，生产导入暂存尚未接通，详见[部署限制](../../README.md#部署限制)。
+Rust 启动时初始化空库并检查已有数据库版本。Render 配置指向 Rust 镜像，导入暂存可配置 R2，真实存储桶尚未联调，详见[部署限制](../../README.md#部署限制)。

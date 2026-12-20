@@ -148,7 +148,7 @@ pub(super) async fn snapshot(
             let key = key
                 .as_deref()
                 .ok_or_else(|| FtError::new(410, "import_batch_expired"))?;
-            match state.staging.get(key) {
+            match state.staging.get(key).await {
                 Ok(value) => Some(value),
                 Err(error) if error.status == 410 => {
                     tx.commit().await?;

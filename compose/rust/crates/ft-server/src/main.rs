@@ -288,24 +288,30 @@ async fn upload_file(
 
 async fn get_batch(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(batch_id): Path<String>,
 ) -> ApiResult<Value> {
-    Ok(Json(import::fetch_batch(&state, &workspace, &actor, &batch_id).await?))
+    let result = import::fetch_batch(&state, &access.workspace, &access.user_id, &batch_id).await;
+    access.recheck_read(&state).await?;
+    Ok(Json(result?))
 }
 
 async fn import_sources(
-    State(state): State<AppState>, WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess, Path(batch_id): Path<String>,
+    State(state): State<AppState>, access: WorkspaceAccess, Path(batch_id): Path<String>,
 ) -> ApiResult<ft_contracts::ImportPreparation> {
-    Ok(Json(import::preparation(&state, &workspace, &actor, &batch_id).await?))
+    let result = import::preparation(&state, &access.workspace, &access.user_id, &batch_id).await;
+    access.recheck_read(&state).await?;
+    Ok(Json(result?))
 }
 
 async fn import_mapping(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(batch_id): Path<String>,
 ) -> ApiResult<Value> {
-    Ok(Json(import::mapping(&state, &workspace, &actor, &batch_id).await?))
+    let result = import::mapping(&state, &access.workspace, &access.user_id, &batch_id).await;
+    access.recheck_read(&state).await?;
+    Ok(Json(result?))
 }
 
 #[derive(serde::Deserialize)]
@@ -326,22 +332,26 @@ async fn import_preview(
 
 async fn import_processing(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(batch_id): Path<String>,
     Query(query): Query<ImportPaging>,
 ) -> ApiResult<Value> {
-    Ok(Json(import::processing(&state, &workspace, &actor, &batch_id,
-        query.after.unwrap_or(0), query.limit.unwrap_or(200)).await?))
+    let result = import::processing(&state, &access.workspace, &access.user_id, &batch_id,
+        query.after.unwrap_or(0), query.limit.unwrap_or(200)).await;
+    access.recheck_read(&state).await?;
+    Ok(Json(result?))
 }
 
 async fn import_review(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Path(batch_id): Path<String>,
     Query(query): Query<ImportPaging>,
 ) -> ApiResult<ft_contracts::ImportPage> {
-    Ok(Json(import::review(&state, &workspace, &actor, &batch_id,
-        query.after.unwrap_or(0), query.limit.unwrap_or(200)).await?))
+    let result = import::review(&state, &access.workspace, &access.user_id, &batch_id,
+        query.after.unwrap_or(0), query.limit.unwrap_or(200)).await;
+    access.recheck_read(&state).await?;
+    Ok(Json(result?))
 }
 
 async fn import_confirm(
@@ -1261,14 +1271,19 @@ async fn legacy_currency_requirements(
         }
         return Ok(Json(account::ensure_currencies(&state, &access, &bytes).await?));
     }
-    let workspace = access.workspace;
     let batch_id = body
         .get("batch_id")
         .and_then(Value::as_str)
         .map(str::to_string)
         .or_else(|| query.get("batch_id").cloned())
         .ok_or_else(|| ApiError(FtError::bad_request("payload_invalid")))?;
-    Ok(Json(legacy::currency_requirements(&state, &workspace, &access.user_id, &batch_id).await?))
+    let result = legacy::currency_requirements(&state, &access.workspace, &access.user_id, &batch_id).await;
+    let (tx, _, writable) = access.begin_read_with_role(&state).await?;
+    tx.commit().await?;
+    if !writable {
+        return Err(FtError::forbidden("workspace_role_insufficient").into());
+    }
+    Ok(Json(result?))
 }
 
 async fn legacy_investment_import(
@@ -1443,7 +1458,7 @@ async fn run() -> FtResult<()> {
     worker::probe().await?;
     let db = Db::connect(&config.database_url).await?;
     ft_store::migrate::migrate(&db).await?;
-    let state = AppState { db, config: Arc::new(config.clone()), staging: import::Staging::default(), drafts: Default::default() };
+    let state = AppState { db, config: Arc::new(config.clone()), staging: import::Staging::new(&config), drafts: Default::default() };
     let _draft_cleanup = state.drafts.start_cleanup(config.sweep_interval);
     let _cleanup = state.staging.start_cleanup(config.sweep_interval, config.sweep_page_size);
     let app = router(state);
