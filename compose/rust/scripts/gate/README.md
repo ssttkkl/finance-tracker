@@ -13,7 +13,7 @@
 
 `fuzz-gate.sh <工作目录> <数据库URL> <端口> [fixture 数]`
 
-`gen-fuzz.py` 按 seed 生成随机 fixture（微信/支付宝真实表头、csv/xlsx、日期与金额变体、收/支符号、含逗号引号换行的备注、有无分类列），同时给出独立 Python oracle 的期望行；`fuzz.py` 把 fixture 送进服务端（建批次 → 上传 → `mapping`），按行逐字段比对 `occurred_at`/`amount`/`counterparty`/`category`/`identity`，差异定位到行号与字段。
+`gen-fuzz.py` 按 seed 生成随机 fixture（微信/支付宝真实表头、csv/xlsx、日期与金额变体、收/支符号、含逗号引号换行的备注、有无分类列），同时给出独立 Python oracle 的期望行；`fuzz.py` 把 fixture 送进服务端（建批次 → 上传 → `mapping`），按行逐字段比对 `occurred_at`/`amount`/`counterparty`/`category`/`identity`，差异定位到行号与字段。预期时间保留单元格的精度。斜杠格式只写到分钟，秒补零。连续 14 位记录保留秒。来源标识取微信交易单号或支付宝交易订单号，与备注和金额无关。
 
 原始 `/tmp/ft-fuzz-sqlite`、`/tmp/ft-fuzz-pg` 是最近一次运行的工作目录；fixture 由 seed 重放，不入库。
 

@@ -84,9 +84,14 @@ impl LedgerTime {
     /// 银行/平台导出的是本地时间且不带时区，直接入库会让同一输入在 SQLite（本地 naive）
     /// 与 PostgreSQL（timestamptz 按会话时区）下得到不同的绝对时刻。
     pub fn local_wall_clock_to_utc(text: &str) -> Option<String> {
-        let naive = parse_wall_clock(text)?;
+        // 账单时间只接受 00 到 59 秒。chrono 用超过一秒的纳秒数表示闰秒。
+        let naive = parse_wall_clock(text).filter(|time| time.nanosecond() < 1_000_000_000)?;
         let local = DISPLAY_TZ.from_local_datetime(&naive).single()?;
-        Some(Self(local.with_timezone(&Utc)).wire_text())
+        let utc = local.with_timezone(&Utc);
+        if !(1..=9999).contains(&naive.year()) || !(1..=9999).contains(&utc.year()) {
+            return None;
+        }
+        Some(Self(utc).wire_text())
     }
 
     /// 存储的 UTC 文本 → 本地墙钟（Asia/Shanghai），用于面向用户的呈现。

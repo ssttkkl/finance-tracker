@@ -79,12 +79,8 @@ def apply_direction(amount, direction):
     return amount
 
 
-def identity(source, occurred_at, amount, counterparty, note):
-    hasher = hashlib.sha256()
-    for part in (source, occurred_at, amount, counterparty, note):
-        hasher.update(part.encode())
-        hasher.update(b"\x00")
-    return "provider-v1:" + hasher.hexdigest()
+def identity(source, provider_id):
+    return "provider-v1:" + hashlib.sha256((source + "\0" + provider_id).encode()).hexdigest()
 
 
 def make_case(index, rng, out_dir):
@@ -123,14 +119,14 @@ def make_case(index, rng, out_dir):
 
         if date_cells:
             time_cell = stamp
-            occurred_at = stamp.strftime("%Y-%m-%d %H:%M:%S")
         else:
-            occurred_at = {
+            time_cell = {
                 "iso": stamp.strftime("%Y-%m-%d %H:%M:%S"),
                 "slash": "%d/%d/%d %d:%02d" % (stamp.year, stamp.month, stamp.day, stamp.hour, stamp.minute),
                 "compact": stamp.strftime("%Y%m%d%H%M%S"),
             }[time_style]
-            time_cell = occurred_at
+        precision = stamp.replace(second=0) if not date_cells and time_style == "slash" else stamp
+        occurred_at = precision.strftime("%Y-%m-%d %H:%M:%S")
 
         cells = {
             TIME_COLUMN[source_header]: time_cell,
@@ -162,7 +158,8 @@ def make_case(index, rng, out_dir):
             "note": note,
             "category": category or None,
         }
-        item["identity"] = identity(source, occurred_at, amount, counterparty, note)
+        id_column = "交易单号" if source == "wechat" else "交易订单号"
+        item["identity"] = identity(source, row[header.index(id_column)])
         expected.append(item)
 
     name = "case-%04d" % index

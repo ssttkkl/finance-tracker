@@ -139,7 +139,7 @@ pub fn decode_text(bytes: &[u8]) -> (String, bool) {
     }
 }
 
-/// 墙钟文本规范化：秒缺失补 `:00`，纯日期补零点，`YYYYMMDD` 展开。
+/// 账单时间缺秒时补零，纯日期补零点。支持连续 8 位日期和 14 位日期时间。
 ///
 /// 输出统一为 `YYYY-MM-DD HH:MM:SS`（本地墙钟，不含时区；转 UTC 由写入侧负责）。
 pub fn normalize_wall_clock(text: &str) -> Option<String> {
@@ -147,16 +147,16 @@ pub fn normalize_wall_clock(text: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let normalized = trimmed.replace('/', "-").replace('T', " ");
-    let digits: String = trimmed.chars().filter(|ch| ch.is_ascii_digit()).collect();
-    if trimmed.chars().count() == 8 && digits.chars().count() == 8 {
-        return Some(format!(
-            "{}-{}-{} 00:00:00",
-            &digits[0..4],
-            &digits[4..6],
-            &digits[6..8]
-        ));
+    // 先展开格式，非法日期仍交给预览报错。解析阶段返回 None 会丢弃该行。
+    if matches!(trimmed.len(), 8 | 14) && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        let date = format!("{}-{}-{}", &trimmed[..4], &trimmed[4..6], &trimmed[6..8]);
+        return Some(if trimmed.len() == 14 {
+            format!("{date} {}:{}:{}", &trimmed[8..10], &trimmed[10..12], &trimmed[12..])
+        } else {
+            format!("{date} 00:00:00")
+        });
     }
+    let normalized = trimmed.replace('/', "-").replace('T', " ");
     let mut parts = normalized.split_whitespace();
     let date = parts.next()?;
     let clock = parts.next();
@@ -201,6 +201,17 @@ pub fn parse_amount(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_statement_times_preserve_seconds() {
+        for (input, expected) in [
+            ("20240229", "2024-02-29 00:00:00"),
+            ("20240229120509", "2024-02-29 12:05:09"),
+            ("2024/2/29 8:05", "2024-02-29 08:05:00"),
+        ] {
+            assert_eq!(normalize_wall_clock(input).as_deref(), Some(expected));
+        }
+    }
 
     #[test]
     fn normalizes_amounts() {

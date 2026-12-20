@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 修复紧凑时间漏行并校正随机账单的独立预期。覆盖 CSV、XLSX、混合输入和本地与 UTC 跨年边界。
+
 - [x] 导入时筛选退款和转账建议。CLI 复现普通收入、自由备注、红包、充值、跨账户退款和转账超时误配，验证工行两种转账摘要。
 
 - [x] 跳过缺少方向的微信普通转账并在处理明细解释原因。验证同文件正常行、同一订单、纯异常文件和中性收支不受影响。
@@ -204,6 +206,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 账单解析按输入精度展开连续日期时间，预览沿用统一时区和无效时间错误。差分生成器从交易号列计算身份，保留所有原始行和金额方向断言。
 
 - [x] 只在导入写事务中为有效端点生成单对建议。保留决定与人工关联，不从自由文本猜测交易类型。按来源列检查切片 3 组及全量 159 组。保留工行 12302.04 元“转帐”入账。排除 20000 元银证往返、200 元转账退回与红包、超过 72 小时的 100 元转账。备选另排除无对方与时间倒置，修复 22 组退款类型。
 
@@ -424,6 +428,8 @@
 
 ## 5. 审查
 
+- [x] 紧凑时间。独立 5a 与 5b 发现提前判错会丢弃非法日期行，改为保留到预览拒绝，覆盖闰秒和本地转 UTC 后年份越界，复审无剩余阻断。既有错误与客户端流程不变，无 UI 变更。
+
 - [x] 导入建议。独立 5a 和 5b 复审已确认普通红包、群收款和充值误配修复。补“红包退款”退回测试，关联结果按类型、对方、金额与两端时间做多重集合比较。Web、Android、iOS 沿用既有建议读取与处理合同，无 UI 变更。
 
 - [x] 微信转账。独立 5a 复审确认已修复 run 待分类多计，5b 契约复核确认 CLI 和在线页沿用各自跳过状态。已补全在线页及月汇总回归。Web、Android、iOS 共用既有明细响应，未改客户端或交互。
@@ -618,7 +624,7 @@
 
 - [x] 2026-12-18 04:55 CST，HEAD 与比较基线 e69c972fb。还款隔离暂存 cargo build --locked、cargo test --workspace --locked（162 项）、SQLite scripts/verify/run-all.sh、PostgreSQL 18 独立 _test 库 corpus 131、fault 118、cli-e2e 99、legacy 119、双库 cash-page.py 与会话过期和跨域预检通过。两项严格校验、路由及入口清单、diff 检查通过。未提交的在线手工分摊另以两库验证过零值拒绝，须随预览重算步骤重新验证。
 
-- [ ] 另行执行的 scripts/gate/fuzz-gate.sh 24 份合成样本失败，HEAD 和暂存结果一致。旧身份预期依赖可变字段，时间格式和部分金额方向也存在差异，分项验证后重跑。
+- [x] 2026-12-21 00:53 CST，HEAD 和基线 c17ce18c2。隔离索引 cargo build --locked、cargo test --workspace --locked（191）、路由与入口清单、两项严格校验和 diff 检查通过。SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用 _test 库 corpus 131、fault 118、cli-e2e 113、legacy 119 与双库过期及预检通过。双库 scripts/gate/fuzz-gate.sh 24 份合成账单各 474 条字段断言通过，SQLite 扩至 120 份、2390 条通过。
 
 - [x] 2026-12-18 04:38 CST，HEAD 与比较基线 e0b4bee05。隔离暂存 cargo build --locked、cargo test --workspace --locked（159 通过，含 5 项平台编号）、SQLite scripts/verify/run-all.sh、PostgreSQL 18 独立 _test 库 corpus 131、fault 118、cli-e2e 94、legacy 119 和双库会话过期与预检通过。另用 xlwt 生成 XLS，经 CLI 验证双平台 10 例。两项严格校验、入口与路由清单、diff 检查通过。
 
@@ -813,6 +819,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 紧凑时间修复沿用日期与交易身份合同，无新用户规则。更新功能地图与随机样本说明。无迁移和新依赖。回退前停用连续 14 位时间的文件，避免解析漏行。
 
 - [x] 关联预期按用户决定以实际业务角色为准，沿用已有分类和关联规格，已同步功能地图与脱敏语料说明。未修改已保存建议或引入新规则。回退无需改表，关注同商家密集账单耗时。
 

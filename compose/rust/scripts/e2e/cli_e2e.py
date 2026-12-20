@@ -185,6 +185,12 @@ def main():
         record("import.invalid-order."+action,result.returncode != 0 and
                error_code(cli_json_of(result),result.stderr)=="import_parse_failed" and
                "merchant-secret" not in result.stdout+result.stderr)
+    for stamp in ("20230229", "20230229150201", "20240229120060", "00000101000000", "00010101000000"):
+        with open(paths[0], encoding="utf-8") as source, open(invalid_file, "w", encoding="utf-8") as invalid:
+            invalid.write(source.read().replace("2025-01-01 12:00:01", stamp).replace("余额&花呗", "余额").replace("mixed0", "badtime"))
+        result = cli("import", "run", invalid_file, "--account-id", str(accounts["支付宝"]), expect_ok=False)
+        record("import.invalid-time." + stamp, result.returncode != 0 and
+               error_code(cli_json_of(result), result.stderr) == "import_row_time_invalid", result.stderr)
     invalid_wechat = os.path.join(WORK,"invalid-wechat.csv")
     with open(invalid_wechat,"w",encoding="utf-8") as invalid:
         invalid.write("交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易订单号,商户单号,备注\n"

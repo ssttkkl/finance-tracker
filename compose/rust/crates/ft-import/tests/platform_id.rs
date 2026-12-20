@@ -17,6 +17,21 @@ const WECHAT: &str = "交易时间,交易类型,商品,金额(元),交易单号,
 const VALID: &str = "2025-04-03 00:01:02,消费,咖啡,20,P1,M1";
 
 #[test]
+fn compact_date_error_keeps_the_row_for_preview_validation() {
+    for stamp in ["20230229", "20230229150201", "20240229120060", "00000101000000", "00010101000000"] {
+        let invalid = format!("{stamp},消费,午饭,33,P2,M2");
+        for doc in [
+            csv_source::parse(&[ALIPAY, VALID, &invalid].join("\n")).unwrap(),
+            xlsx_source::parse(0, &sheet(&[ALIPAY, VALID, &invalid])).unwrap(),
+        ] {
+            assert_eq!(doc.rows.len(), 2);
+            let time = &doc.rows[1].occurred_at;
+            assert!(ft_core::LedgerTime::local_wall_clock_to_utc(time).is_none());
+        }
+    }
+}
+
+#[test]
 fn merchant_or_similarly_named_column_cannot_supply_platform_identity() {
     for (header, key) in [(ALIPAY, "交易订单号"), (WECHAT, "交易单号")] {
         for wrong in ["原始编号", "其他交易单号", "交易订单号说明"] {
