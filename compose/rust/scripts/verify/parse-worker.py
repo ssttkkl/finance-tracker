@@ -38,7 +38,9 @@ assert parse(pdf)["code"] == "import_pdf_password_required"
 assert parse(pdf, "wrong-example")["code"] == "import_pdf_password_invalid"
 doc = parse(pdf, "synthetic-only")
 assert doc["source_type"] == "icbc_credit" and len(doc["rows"]) == 1
-row, original, card = doc["rows"][0]
+row, original, card, missing_direction = doc["rows"][0]
+assert missing_direction is False
+assert not {"original", "card", "missing_transfer_direction"}.intersection(row)
 assert row["amount"] == "-41.76" and json.loads(original) and card
 assert parse(statement(CREDIT, "synthetic-only", "RC4-128"), "synthetic-only") == doc
 assert parse(statement(DEBIT))["rows"][0][0]["amount"] == "28579.28"

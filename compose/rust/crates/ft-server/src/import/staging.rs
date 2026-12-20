@@ -1,4 +1,5 @@
 use super::{Entry, WorkspaceTx};
+use crate::parsed_document::document;
 use ft_core::{money::Money, FtError, FtResult};
 use serde::{ser::SerializeSeq, Serialize, Serializer};
 use std::{
@@ -47,26 +48,6 @@ pub(super) fn amount<S: Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     value.map(|m| m.canonical_text()).serialize(serializer)
-}
-
-// 暂存需要原始行和分组信息，不能让这些字段进入公开的 ParsedRow 序列化。
-struct Rows<'a>(&'a [ft_import::ParsedRow]);
-impl Serialize for Rows<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for row in self.0 {
-            let original = row
-                .original
-                .json()
-                .map_err(|_| serde::ser::Error::custom("missing original"))?;
-            seq.serialize_element(&(row, original, &row.card))?;
-        }
-        seq.end()
-    }
-}
-
-fn document(doc: &ft_import::ParsedDocument) -> impl Serialize + '_ {
-    (doc.source_type, &doc.owner, &doc.warnings, Rows(&doc.rows))
 }
 
 pub(super) fn check_document(doc: &ft_import::ParsedDocument) -> FtResult<()> {
@@ -323,6 +304,40 @@ mod tests {
         .unwrap();
         assert!(store.get("live").is_ok());
         cleanup.abort();
+    }
+
+    #[test]
+    fn staging_keeps_transfer_skip_reason_and_source_position_private() {
+        let text = "微信支付账单明细
+交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+2023-01-31 18:47:09,转账,朋友,午饭,,7.40,银行卡,转账成功,WX01,M01,";
+        let mut doc = ft_import::csv_source::parse_bytes(text.as_bytes()).unwrap();
+        doc.position = Some(ft_import::SourcePosition::WorksheetRow(12));
+        doc.rows[0].card = Some("6225****1234".into());
+        assert!(doc.rows[0].missing_transfer_direction);
+        let public = serde_json::to_value(&doc.rows[0]).unwrap();
+        for key in ["original", "card", "missing_transfer_direction"] {
+            assert!(public.get(key).is_none());
+        }
+        let bytes = serde_json::to_vec(&document(&doc)).unwrap();
+        assert_eq!(
+            encoded_size(&document(&doc), DOCUMENT_LIMIT).unwrap(),
+            bytes.len()
+        );
+        let decode = || serde_json::from_slice::<crate::parsed_document::Document>(&bytes).unwrap();
+        assert_eq!(
+            decode().unpack(0).unwrap_err().code,
+            "import_rows_too_large"
+        );
+        let copy = decode().unpack(1).unwrap();
+        assert!(matches!(
+            copy.position,
+            Some(ft_import::SourcePosition::WorksheetRow(12))
+        ));
+        assert!(copy.rows[0].missing_transfer_direction);
+        assert_eq!(copy.rows[0].card, doc.rows[0].card);
+        assert_eq!(copy.rows[0].original, doc.rows[0].original);
+        assert_eq!(serde_json::to_vec(&document(&copy)).unwrap(), bytes);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! 解析进程不初始化数据库、HTTP 或日志。输入只包含本次解析所需的数据。
+use crate::parsed_document::{document, Document};
 use ft_core::{FtError, FtResult};
-use ft_import::{OriginalRow, ParsedDocument, ParsedRow, SourcePosition, SourceType};
+use ft_import::ParsedDocument;
 use serde::{Deserialize, Serialize};
 use std::{
     env,
@@ -41,59 +42,11 @@ struct Header {
     password: Option<String>,
 }
 
-// ParsedRow 的公共序列化刻意排除本方卡号与来源原文。仅隔离进程的私有帧传递这两项。
-#[derive(Serialize, Deserialize)]
-struct Document {
-    source_type: Option<SourceType>,
-    position: Option<SourcePosition>,
-    owner: Option<String>,
-    warnings: Vec<String>,
-    rows: Vec<(ParsedRow, String, Option<String>, bool)>,
-}
-
-impl Document {
-    fn pack(doc: ParsedDocument) -> FtResult<Self> {
-        let mut rows = Vec::with_capacity(doc.rows.len());
-        for mut row in doc.rows {
-            let original = row.original.json()?.to_owned();
-            let card = row.card.take();
-            let missing_direction = row.missing_transfer_direction;
-            rows.push((row, original, card, missing_direction));
-        }
-        Ok(Self {
-            source_type: doc.source_type,
-            position: doc.position,
-            owner: doc.owner,
-            warnings: doc.warnings,
-            rows,
-        })
-    }
-    fn unpack(self, max: usize) -> FtResult<ParsedDocument> {
-        if self.rows.len() > max {
-            return Err(too_many());
-        }
-        let mut rows = Vec::with_capacity(self.rows.len());
-        for (mut row, original, card, missing_direction) in self.rows {
-            row.missing_transfer_direction = missing_direction;
-            row.original = OriginalRow::from_worker(original)?;
-            row.card = card;
-            rows.push(row);
-        }
-        Ok(ParsedDocument {
-            source_type: self.source_type,
-            position: self.position,
-            owner: self.owner,
-            warnings: self.warnings,
-            rows,
-        })
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
-enum Response {
+enum Response<T> {
     Error { code: String },
-    Document(Document),
+    Document(T),
 }
 
 fn failed() -> FtError {
@@ -254,7 +207,7 @@ async fn run(
         .await
         .map_err(|_| FtError::new(503, "worker_timeout"))?
         .map_err(|_| failed())?;
-    match serde_json::from_slice(&buf).map_err(|_| failed())? {
+    match serde_json::from_slice::<Response<Document>>(&buf).map_err(|_| failed())? {
         Response::Document(doc) => doc.unpack(max_rows),
         Response::Error { code } => Err(worker_error(&code)),
     }
@@ -336,22 +289,9 @@ pub fn child() -> io::Result<()> {
     if input.read(&mut [0])? != 0 {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let result = match process(request, &data) {
-        Ok(doc) => Response::Document(doc),
-        Err(e) => Response::Error {
-            code: e.code.to_owned(),
-        },
-    };
+    let parsed = process(request, &data);
     let mut body = io::Cursor::new(vec![0u8; OUTPUT].into_boxed_slice());
-    if serde_json::to_writer(&mut body, &result).is_err() {
-        body.set_position(0);
-        serde_json::to_writer(
-            &mut body,
-            &Response::Error {
-                code: "import_session_draft_too_large".to_owned(),
-            },
-        )?;
-    }
+    encode(&parsed, &mut body)?;
     let n = body.position() as u32;
     let mut output = io::stdout().lock();
     output.write_all(&n.to_be_bytes())?;
@@ -359,7 +299,34 @@ pub fn child() -> io::Result<()> {
     output.flush()
 }
 
-fn process(header: Header, data: &[u8]) -> FtResult<Document> {
+fn encode(
+    parsed: &FtResult<ParsedDocument>,
+    mut body: &mut io::Cursor<Box<[u8]>>,
+) -> io::Result<()> {
+    let result = match parsed {
+        Ok(doc) => Response::Document(document(doc)),
+        Err(e) => Response::Error {
+            code: e.code.to_owned(),
+        },
+    };
+    if let Err(error) = serde_json::to_writer(&mut body, &result) {
+        let code = if error.io_error_kind() == Some(io::ErrorKind::WriteZero) {
+            "import_session_draft_too_large"
+        } else {
+            "import_parse_failed"
+        };
+        body.set_position(0);
+        serde_json::to_writer(
+            &mut body,
+            &Response::<()>::Error {
+                code: code.to_owned(),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn process(header: Header, data: &[u8]) -> FtResult<ParsedDocument> {
     let doc = match header.kind {
         Kind::Pdf | Kind::Probe => pdf(&header, data)?,
         Kind::Xls => ft_import::xlsx_source::parse(1, data)?,
@@ -371,7 +338,7 @@ fn process(header: Header, data: &[u8]) -> FtResult<Document> {
     if doc.rows.len() > header.max_rows {
         return Err(too_many());
     }
-    Document::pack(doc)
+    Ok(doc)
 }
 
 fn pdf(header: &Header, data: &[u8]) -> FtResult<ParsedDocument> {
@@ -424,4 +391,32 @@ fn pdf(header: &Header, data: &[u8]) -> FtResult<ParsedDocument> {
         raw.push('\n');
     }
     ft_import::pdf_source::parse_text(&raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_distinguishes_missing_original_from_full_output() {
+        let csv = "微信支付账单明细
+交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+2023-01-31 18:47:09,转账,朋友,午饭,,7.40,银行卡,转账成功,WX01,M01,";
+        let mut doc = ft_import::csv_source::parse_bytes(csv.as_bytes()).unwrap();
+        let error = |doc, size| {
+            let mut buf = io::Cursor::new(vec![0u8; size].into_boxed_slice());
+            encode(&Ok(doc), &mut buf).unwrap();
+            match serde_json::from_slice::<Response<Document>>(
+                &buf.get_ref()[..buf.position() as usize],
+            )
+            .unwrap()
+            {
+                Response::Error { code } => code,
+                _ => panic!("expected worker error"),
+            }
+        };
+        assert_eq!(error(doc.clone(), 128), "import_session_draft_too_large");
+        doc.rows[0].original = Default::default();
+        assert_eq!(error(doc, 4096), "import_parse_failed");
+    }
 }

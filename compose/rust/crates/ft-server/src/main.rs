@@ -32,6 +32,7 @@ mod state;
 mod workspace_access;
 mod workspace_management;
 use workspace_management::{delete_workspace, rename_workspace};
+mod parsed_document;
 mod worker;
 mod write_set;
 
