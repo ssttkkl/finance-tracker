@@ -254,7 +254,7 @@ async fn eligible_account_kind(
         .then_some(kind))
 }
 
-async fn check_category(tx: &mut WorkspaceTx, w: &str, category: &str) -> FtResult<()> {
+pub(crate) async fn check_category(tx: &mut WorkspaceTx, w: &str, category: &str) -> FtResult<()> {
     const QUERY: &str = "SELECT id FROM cash_categories WHERE workspace_id=$1 AND id=$2";
     if category.is_empty() || category.contains('\0') {
         return Err(invalid("invalid_category"));

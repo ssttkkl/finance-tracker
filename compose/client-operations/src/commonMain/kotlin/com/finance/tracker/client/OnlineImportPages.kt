@@ -90,17 +90,28 @@ internal fun readOnlineDetail(input: OnlineDetailRequestDto, response: ClientHtt
     val detail = readClientResponse(OnlinePlanDetailDto.serializer(), response)
     val item = detail.item
     checkPlanRow(item, "all")
+    val editable = detail.entry.editableFields
+    if (editable.size != editable.toSet().size || editable.any {
+        it !in com.finance.tracker.business.domain.commonCashFields
+    }) invalid()
     val posted = item.anticipatedState == "posted"
     if (detail.sessionId != input.sessionId || detail.planId != input.planId ||
         input.sessionId.isBlank() || input.planId.isBlank() || input.previewItemId != item.previewItemId ||
+        detail.entry.categoryId != item.categoryId || detail.entry.counterpartyAccount != item.counterpartyAccount ||
+        detail.entry.counterpartyAccountAttrs != item.counterpartyAccountAttrs ||
         detail.entry.editRef.isBlank() || detail.entry.note != item.note || detail.entry.counterparty != item.counterparty ||
+        detail.allowedActions.distinct().size != detail.allowedActions.size ||
+        detail.allowedActions.any { it != "apply" && it != "defer" } ||
         detail.sourceType.isBlank() || detail.sourcePayload.isEmpty() ||
         detail.sourcePayload.values.any { (it as? JsonPrimitive)?.isString != true } ||
         detail.plannedAction != (if (posted) "create_posted" else "save_draft") ||
         posted && detail.components.isEmpty()) invalid()
     val single = detail.components.singleOrNull()
     if (detail.accountId != single?.accountId || single != null && single.amount != item.amount) invalid()
-    for (part in detail.components) {
+    if (detail.editableFields.isNotEmpty() && (detail.editableFields != listOf("components") ||
+        detail.components.size < 2 || detail.allowedActions.isEmpty())) invalid()
+    for ((ordinal, part) in detail.components.withIndex()) {
+        if (part.ordinal != ordinal) invalid()
         if (part.sourceAccountRef.isBlank() || part.currency != item.currency ||
             part.accountId?.isBlank() == true || part.amount?.let { !moneyPattern.matches(it) } == true ||
             posted && (part.accountId == null || part.amount == null)) invalid()

@@ -139,8 +139,9 @@ pub(crate) enum WorkspaceTx {
     Postgres(sqlx::Transaction<'static, sqlx::Postgres>),
 }
 
-fn storage(_: sqlx::Error) -> FtError {
-    FtError::new(503, "storage_unavailable")
+fn storage(error: sqlx::Error) -> FtError {
+    crate::import::diagnostic::storage(&error)
+        .unwrap_or_else(|| FtError::new(503, "storage_unavailable"))
 }
 
 impl AdminWorkspace {

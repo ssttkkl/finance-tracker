@@ -121,6 +121,8 @@ def wire_models(schema, filename):
             tail = f" = {default}" if default else ""
             lines.append(f"    {annotation}val {name}: {wire_type(kind)}{tail},")
         lines.append(")")
+        if "idempotency_key" in fields:
+            lines[-1] += ' {\n    override fun toString(): String = "' + model + 'Dto(<redacted>)"\n}'
     return "\n".join(lines) + "\n"
 
 
@@ -155,6 +157,9 @@ def calls(schema=SCHEMA):
             if param in path:
                 args += ", encodedInvitation: String"
                 path = path.replace(param, "$encodedInvitation")
+        if request == "ConfirmOnlineImport":
+            args += ", key: String"
+            headers = 'mapOf("x-ft-workspace-id" to workspaceId, "idempotency-key" to key)'
         body = '"null"' if method == "POST" else None
         if request:
             args += f", body: {types[request]}"
@@ -174,6 +179,14 @@ def calls(schema=SCHEMA):
             read = f"readClientResponse(OnlineSerializer({result}.serializer()), response)"
         elif name in ("import_context", "remove_import_file"):
             read = "readOnlineImportContext(body.sessionId, response)"
+        elif name == "online_import_receipt":
+            read = "readSavedImportReceipt(body, response)"
+        elif name == "online_import_results":
+            read = "readOnlineImportResults(body, response)"
+        elif name == "confirm_online_import":
+            read = "readImportReceipt(body, response)"
+        elif name == "resolve_online_import":
+            read = "readImportResolution(body, response)"
         elif name == "online_plan_detail":
             read = "readOnlineDetail(body, response)"
         elif name == "online_plan_summary":

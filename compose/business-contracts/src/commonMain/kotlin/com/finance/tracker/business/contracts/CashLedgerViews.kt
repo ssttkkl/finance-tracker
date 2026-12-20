@@ -5,6 +5,81 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class OnlineReceiptRequestDto(
+    @SerialName("receipt_id") val receiptId: String?,
+    @SerialName("idempotency_key") val idempotencyKey: String?,
+) {
+    override fun toString(): String = "OnlineReceiptRequestDto(<redacted>)"
+}
+
+@Serializable
+data class OnlineResultsRequestDto(
+    @SerialName("receipt_id") val receiptId: String,
+    @SerialName("result_kind") val resultKind: String,
+    val after: String,
+    val limit: Int,
+)
+
+@Serializable
+data class OnlineImportResultDto(
+    @SerialName("result_id") val resultId: String,
+    @SerialName("item_ref") val itemRef: String,
+    val outcome: String,
+    val code: String?,
+    @SerialName("operation_ref") val operationRef: String?,
+    @SerialName("transaction_id") val transactionId: String?,
+    @SerialName("relation_id") val relationId: String?,
+    @SerialName("account_id") val accountId: String?,
+)
+
+@Serializable
+data class OnlineResultProjectionDto(
+    @SerialName("transaction_id") val transactionId: String,
+    @SerialName("projection_id") val projectionId: String,
+)
+
+@Serializable
+data class OnlineResultsPageDto(
+    @SerialName("receipt_id") val receiptId: String,
+    @SerialName("result_kind") val resultKind: String,
+    val items: List<OnlineImportResultDto>,
+    @SerialName("next_after") val nextAfter: String?,
+    @SerialName("projection_refs") val projectionRefs: List<OnlineResultProjectionDto>,
+    @SerialName("projection_version") val projectionVersion: Long,
+)
+
+@Serializable
+data class ConfirmOnlineImportDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("plan_id") val planId: String,
+    @SerialName("expected_session_revision") val expectedSessionRevision: Long,
+)
+
+@Serializable
+data class OnlineImportReceiptDto(
+    @SerialName("receipt_id") val receiptId: String,
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("session_revision") val sessionRevision: Long,
+    @SerialName("plan_id") val planId: String,
+    @SerialName("operation_kind") val operationKind: String,
+    val committed: Boolean,
+    val status: String,
+    @SerialName("commit_outcome") val commitOutcome: CashCreationOutcomeDto,
+    @SerialName("created_at") val createdAt: String,
+    @SerialName("ledger_seq") val ledgerSeq: String,
+    @SerialName("posted_count") val postedCount: Int,
+    @SerialName("draft_count") val draftCount: Int,
+    @SerialName("duplicate_count") val duplicateCount: Int,
+    @SerialName("skipped_count") val skippedCount: Int,
+)
+
+@Serializable
+data class OnlineImportResolutionDto(
+    val status: String,
+    val receipt: OnlineImportReceiptDto?,
+)
+
+@Serializable
 data class OnlineDetailRequestDto(
     @SerialName("session_id") val sessionId: String,
     @SerialName("plan_id") val planId: String,
@@ -18,11 +93,15 @@ data class OnlinePlanComponentDto(
     @SerialName("account_id") val accountId: String?,
     val amount: String?,
     val currency: String,
+    val ordinal: Int,
 )
 
 @Serializable
 data class OnlinePlanEntryDto(
     @SerialName("edit_ref") val editRef: String,
+    @SerialName("editable_fields") val editableFields: List<String>,
+    @SerialName("counterparty_account") val counterpartyAccount: String,
+    @SerialName("counterparty_account_attrs") val counterpartyAccountAttrs: List<String>,
     val counterparty: String,
     val note: String,
     @SerialName("category_id") val categoryId: String?,
@@ -34,7 +113,11 @@ data class OnlinePlanDetailDto(
     @SerialName("plan_id") val planId: String,
     val item: OnlinePlanRowDto,
     val entry: OnlinePlanEntryDto,
+    @SerialName("source_note") val sourceNote: String,
+    @SerialName("source_counterparty") val sourceCounterparty: String,
     @SerialName("planned_action") val plannedAction: String,
+    @SerialName("allowed_actions") val allowedActions: List<String>,
+    @SerialName("editable_fields") val editableFields: List<String>,
     @SerialName("source_type") val sourceType: String,
     @SerialName("source_payload") val sourcePayload: kotlinx.serialization.json.JsonObject,
     @SerialName("account_id") val accountId: String?,
@@ -62,6 +145,7 @@ data class OnlinePlanSummaryDto(
     val all: OnlineSummaryGroupDto,
     val confirmed: OnlineSummaryGroupDto,
     val pending: OnlineSummaryGroupDto,
+    @SerialName("can_commit") val canCommit: Boolean,
     @SerialName("duplicate_count") val duplicateCount: Int,
     @SerialName("skipped_count") val skippedCount: Int,
 )
@@ -121,6 +205,9 @@ data class OnlinePlanRowDto(
     val note: String,
     val accounts: List<String>,
     @SerialName("issue_codes") val issueCodes: List<String>,
+    @SerialName("category_id") val categoryId: String?,
+    @SerialName("counterparty_account") val counterpartyAccount: String,
+    @SerialName("counterparty_account_attrs") val counterpartyAccountAttrs: List<String>,
 )
 
 @Serializable
@@ -138,6 +225,21 @@ data class CreateOnlinePlanDto(
     @SerialName("expected_session_revision") val expectedSessionRevision: Long,
     @SerialName("previous_plan_id") val previousPlanId: String?,
     @SerialName("account_selections") val accountSelections: List<OnlineAccountSelectionDto>,
+    @SerialName("entry_choices") val entryChoices: List<OnlineEntryChoiceDto>? = null,
+    @SerialName("row_choices") val rowChoices: List<OnlineRowChoiceDto>? = null,
+)
+
+@Serializable
+data class OnlineRowChoiceDto(
+    @SerialName("row_ref") val rowRef: String,
+    val action: String,
+    val patch: kotlinx.serialization.json.JsonObject,
+)
+
+@Serializable
+data class OnlineEntryChoiceDto(
+    @SerialName("edit_ref") val editRef: String,
+    val patch: kotlinx.serialization.json.JsonObject,
 )
 
 @Serializable
@@ -187,14 +289,18 @@ data class OnlineImportContextDto(
     @SerialName("source_accounts") val sourceAccounts: List<OnlineImportSourceDto>,
     @SerialName("can_preview") val canPreview: Boolean,
     @SerialName("last_plan_id") val lastPlanId: String?,
+    @SerialName("row_choices") val rowChoices: List<OnlineRowChoiceDto>,
+    @SerialName("entry_choices") val entryChoices: List<OnlineEntryChoiceDto>,
 )
 
 @Serializable
 data class OnlineImportFileDto(
     @SerialName("file_ref") val fileRef: String,
     @SerialName("client_file_ref") val clientFileRef: String,
-    @SerialName("source_type") val sourceType: String,
+    @SerialName("source_type") val sourceType: String?,
     @SerialName("recognized_row_count") val recognizedRowCount: Int,
+    val status: String,
+    @SerialName("issue_code") val issueCode: String?,
 )
 
 @Serializable
@@ -209,6 +315,7 @@ data class OnlineImportSourceDto(
     val basis: String,
     @SerialName("selection_recorded") val selectionRecorded: Boolean,
     @SerialName("selected_account_id") val selectedAccountId: String?,
+    @SerialName("selected_account_revision") val selectedAccountRevision: Long?,
 )
 
 @Serializable
@@ -237,7 +344,9 @@ data class ImportCurrencyRequirementDto(
     @SerialName("account_id") val accountId: String,
     @SerialName("expected_revision") val expectedRevision: Long,
     val currencies: List<String>,
-)
+) {
+    override fun toString(): String = "ImportCurrencyRequirementDto(<redacted>)"
+}
 
 @Serializable
 data class CurrencyRequirementsDto(
@@ -442,6 +551,7 @@ data class CashFiltersDto(
     @SerialName("confirmation_status") val confirmationStatus: String? = null,
     @SerialName("hide_zero_amount") val hideZeroAmount: String? = null,
     @SerialName("import_transaction_ids") val importTransactionIds: Set<String>? = null,
+    @SerialName("import_receipt_id") val importReceiptId: String? = null,
 )
 
 @Serializable

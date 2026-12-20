@@ -219,6 +219,15 @@ impl Filters {
 }
 
 impl Query {
+    pub fn restrict_to_import(&mut self, receipt: String, transactions: BTreeSet<String>) -> FtResult<()> {
+        if self.ids.is_some() || self.values["confirmation_status"].as_deref() != Some("pending") {
+            return Err(invalid());
+        }
+        self.ids = Some(transactions);
+        self.values.insert("import_receipt_id".into(), Some(receipt));
+        Ok(())
+    }
+
     pub fn filters(&self) -> &BTreeMap<String, Option<String>> {
         &self.values
     }

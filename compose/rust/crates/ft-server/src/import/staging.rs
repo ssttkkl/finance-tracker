@@ -95,7 +95,14 @@ impl Serialize for Entry {
             .data
             .files
             .iter()
-            .map(|file| (&file.reference, &file.digest, document(&file.document)))
+            .map(|file| {
+                (
+                    &file.reference,
+                    &file.digest,
+                    file.issue,
+                    document(&file.document),
+                )
+            })
             .collect::<Vec<_>>();
         let groups = self
             .data
@@ -165,7 +172,8 @@ impl Staging {
                     self.remove(key);
                 }
             }
-            return Err(FtError::new(503, "storage_unavailable"));
+            return Err(super::diagnostic::storage(&error)
+                .unwrap_or_else(|| FtError::new(503, "storage_unavailable")));
         }
         if let Some(key) = previous {
             self.remove(key);
@@ -361,14 +369,18 @@ mod tests {
         .execute(&mut *tx)
         .await
         .unwrap();
-        assert!(store
-            .publish(
-                super::super::WorkspaceTx::Sqlite(tx),
-                Some(("new", entry())),
-                Some("old")
-            )
-            .await
-            .is_err());
+        let result = super::super::diagnostic::preparing("file_read", async {
+            store
+                .publish(WorkspaceTx::Sqlite(tx), Some(("new", entry())), Some("old"))
+                .await?;
+            Ok(axum::Json(()))
+        })
+        .await;
+        let error = result.unwrap_err().0;
+        assert_eq!(error.status, 500);
+        let details = error.details.unwrap();
+        assert!(details.get("commit_state").is_none());
+        assert_eq!(details["diagnostic"]["stage"], "file_read");
         assert!(store.get("old").is_ok());
         assert!(store.get("new").is_err());
         store.put_with_limit("retry", entry(), budget).unwrap();
@@ -398,17 +410,25 @@ mod tests {
             .await
             .unwrap();
         let store = Staging::default();
-        let result = store
-            .publish(
-                WorkspaceTx::Sqlite(writer),
-                Some(("blocked", entry())),
-                None,
-            )
-            .await;
+        let result = super::super::diagnostic::preparing("row_planning", async {
+            store
+                .publish(
+                    WorkspaceTx::Sqlite(writer),
+                    Some(("blocked", entry())),
+                    None,
+                )
+                .await?;
+            Ok(axum::Json(()))
+        })
+        .await;
         reader.rollback().await.unwrap();
         pool.close().await;
         std::fs::remove_file(path).unwrap();
-        assert_eq!(result.unwrap_err().status, 503);
+        let error = result.unwrap_err().0;
+        assert_eq!(error.status, 503);
+        let details = error.details.unwrap();
+        assert!(details.get("commit_state").is_none());
+        assert_eq!(details["diagnostic"]["stage"], "row_planning");
         assert!(store.get("blocked").is_err());
     }
 

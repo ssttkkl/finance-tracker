@@ -34,6 +34,7 @@ pub(crate) async fn cash_sources(
         .into_iter()
         .map(|id| by_id.remove(&id).ok_or_else(incomplete))
         .collect::<FtResult<_>>()?;
+    access.recheck_read(&state).await?;
     Ok(Json(OnlineCashSources {
         projection_version: version,
         projection,

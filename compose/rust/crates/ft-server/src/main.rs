@@ -3,30 +3,37 @@
 
 mod account;
 mod assistant;
-mod finance;
 mod auth;
 mod cash;
 mod cash_page;
-use import::{pages::{online_plan_detail,online_plan_summary,online_plan_items,online_plan_processing},online::create_online_plan,context::import_context,files::{cancel_import,remove_import_file,upload_import_file}};
+mod finance;
 use cash_page::{cash_catalog, cash_evidence, cash_members, cash_page, cash_record, cash_sources};
+use import::results::online_import_results;
+use import::{
+    confirmation::{confirm_online_import, online_import_receipt, resolve_online_import},
+    context::import_context,
+    files::{cancel_import, remove_import_file, upload_import_file},
+    online::create_online_plan,
+    pages::{online_plan_detail, online_plan_items, online_plan_processing, online_plan_summary},
+};
 mod catalog;
 mod config;
 mod import;
 mod plan_page;
 mod invest;
+mod ledger;
 mod legacy;
 mod legacy_write;
-mod ledger;
 mod members;
 mod relation;
-mod sections;
 mod route_inventory;
-mod write_set;
+mod sections;
 mod state;
 mod workspace_access;
 mod workspace_management;
 use workspace_management::{delete_workspace, rename_workspace};
 mod worker;
+mod write_set;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -48,9 +55,9 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::auth::Principal;
-use workspace_access::{AdminWorkspace, WorkspaceAccess};
 use crate::config::Config;
 use crate::state::AppState;
+use workspace_access::{AdminWorkspace, WorkspaceAccess};
 
 /// 错误信封：`{"error": {"code": "...", "details": ...}}`
 pub struct ApiError(pub FtError);
@@ -66,8 +73,17 @@ impl IntoResponse for ApiError {
         let status = StatusCode::from_u16(self.0.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         let body = WireError { code: self.0.code.to_string(), details: self.0.details };
         let mut response = json!({ "error": body });
-        if response["error"]["details"]["commit_state"] == "not_committed" {
-            response["commit_state"] = json!("not_committed");
+        if let Some(state @ ("not_committed" | "unknown")) =
+            response["error"]["details"]["commit_state"].as_str()
+        {
+            response["commit_state"] = json!(state);
+        }
+        if let Some(diagnostic) = response["error"]
+            .get_mut("details")
+            .and_then(Value::as_object_mut)
+            .and_then(|v| v.remove("diagnostic"))
+        {
+            response["error"]["diagnostic"] = diagnostic;
         }
         (status, Json(response)).into_response()
     }
@@ -232,12 +248,7 @@ async fn create_cash_record(
     headers: HeaderMap,
     Json(body): Json<cash::CreateCashRecord>,
 ) -> ApiResult<Value> {
-    let key = headers
-        .get("idempotency-key")
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty() && value.len() <= 255)
-        .ok_or_else(|| ApiError(FtError::bad_request("mutation_idempotency_key_required")))?;
+    let key = idempotency_key(&headers)?;
     Ok(Json(cash::create(&state, &access, &key, &body).await?))
 }
 
@@ -712,7 +723,8 @@ fn cors(origins: &[String]) -> CorsLayer {
             axum::http::header::CONTENT_ENCODING,
             axum::http::HeaderName::from_static("x-ft-account-ids"),
             axum::http::HeaderName::from_static("x-ft-read-page-bundle"),
-            axum::http::HeaderName::from_static(ft_contracts::workspace::WORKSPACE_HEADER)])
+            axum::http::HeaderName::from_static(ft_contracts::workspace::WORKSPACE_HEADER),
+        ])
         .allow_credentials(true);
     if origins.is_empty() {
         return layer;

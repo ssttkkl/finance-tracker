@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 在线预览确认、行决定、文件重试与结果恢复。双库覆盖账户改名、重复和并发提交、跨会话、故障回滚与错误定位。
+
 - [x] 修复紧凑时间漏行并校正随机账单的独立预期。覆盖 CSV、XLSX、混合输入和本地与 UTC 跨年边界。
 
 - [x] 导入时筛选退款和转账建议。CLI 复现普通收入、自由备注、红包、充值、跨账户退款和转账超时误配，验证工行两种转账摘要。
@@ -206,6 +208,8 @@
 - [x] 收支读取前置条件。手工记账缺少条目，手工和导入均在提交后匹配关联，相同版本可能读到不同结果。先注入候选写入失败，再验证双库原子提交和收据重放。
 
 ## 4. 构建
+
+- [x] 在线导入共享请求和 Rust 实现。按文件重试，预览支持单行决定、分摊和整笔修改。提交时按原计划校验版本、账户及币种，一次写入流水、结果和收据。未知结果按操作键恢复。按本人收据读取结果及本批待确认。正式入口由客户端变更切换。
 
 - [x] 账单解析按输入精度展开连续日期时间，预览沿用统一时区和无效时间错误。差分生成器从交易号列计算身份，保留所有原始行和金额方向断言。
 
@@ -428,6 +432,8 @@
 
 ## 5. 审查
 
+- [x] 在线导入。5a 修复等待账户锁后币种撤销、CLI 接续时恢复异常和等待中切换工作区仍返回旧快照。已复审账本版本变化一律重做预览，已提交命令可重放。5b 修复位置数组绕过具名对象合同，包含确认、账户、行、整笔和分摊。独立复审通过。Web、Android、iOS 共用生成请求，页面和客户端恢复交互随 compose-online-client 单独验收。
+
 - [x] 紧凑时间。独立 5a 与 5b 发现提前判错会丢弃非法日期行，改为保留到预览拒绝，覆盖闰秒和本地转 UTC 后年份越界，复审无剩余阻断。既有错误与客户端流程不变，无 UI 变更。
 
 - [x] 导入建议。独立 5a 和 5b 复审已确认普通红包、群收款和充值误配修复。补“红包退款”退回测试，关联结果按类型、对方、金额与两端时间做多重集合比较。Web、Android、iOS 沿用既有建议读取与处理合同，无 UI 变更。
@@ -609,6 +615,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 2026-12-21 01:11 CST，HEAD 与比较基线 0978217df。隔离暂存 gen-identity.py、gen-routes.py、gen-entrypoints.py --check，cargo build --locked、cargo test --workspace --locked（193）、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用 _test 库 corpus 131、fault 118、cli-e2e 113、legacy 119、双库过期及预检通过。FT_TEST_PDF=1 cash-page.py 双库通过，含 CLI 和在线改名冲突、非法数组、切换工作区、故障注入、并发、重放及 501 笔结果分页，单页最长分别 49.31 和 48.17 毫秒。client-operations 的 jvmTest 65 项，compileKotlinIosArm64、compileKotlinIosSimulatorArm64、compileKotlinWasmJs、compileAndroidMain 通过。两项严格校验和 diff 检查通过。
 
 - [x] 2026-12-21 00:40 CST，HEAD 及基线 ff19f45da。隔离索引 cargo build --locked、cargo test --workspace --locked（189）、路由及入口清单、严格校验和 diff 检查通过。SQLite scripts/verify/run-all.sh 和 PostgreSQL 18 专用 _test 库 corpus 131、fault 118、cli-e2e 108、legacy 119、切片 39 和全量 36 通过。双库均写入 7897 笔、配对 156 组。双库 cash-page.py、过期与预检、associations.py 通过。500 笔同商家同向导入分别为 331 和 751 毫秒。
 
@@ -819,6 +827,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 在线导入按用户决定将更名等全部版本变化写入现金导入会话 delta。README 与功能地图分开说明接口和页面状态。回退应先停止新确认、保留收据并清空未提交计划，关注确认冲突和恢复失败。客户端业务切换、旧链路删除及排队处理单独验收。
 
 - [x] 紧凑时间修复沿用日期与交易身份合同，无新用户规则。更新功能地图与随机样本说明。无迁移和新依赖。回退前停用连续 14 位时间的文件，避免解析漏行。
 

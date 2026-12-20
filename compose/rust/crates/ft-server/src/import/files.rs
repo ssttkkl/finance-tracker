@@ -22,12 +22,25 @@ use std::{
 pub(super) struct File {
     pub reference: String,
     pub digest: String,
+    pub issue: Option<&'static str>,
     pub document: ft_import::ParsedDocument,
 }
 
 impl File {
     pub fn handle(&self, session: &str) -> String {
-        ft_core::json::canonical_digest(&json!([session, self.reference, self.digest]))
+        if let Some(issue) = self.issue {
+            return ft_core::json::canonical_digest(&json!([
+                session,
+                self.reference,
+                self.digest,
+                issue
+            ]));
+        }
+        Self::file_ref(session, &self.reference, &self.digest)
+    }
+
+    fn file_ref(session: &str, reference: &str, digest: &str) -> String {
+        ft_core::json::canonical_digest(&json!([session, reference, digest]))
     }
 }
 
@@ -98,6 +111,7 @@ async fn decode(
         super::staging::check_document(&document)?;
         Ok(Arc::new(File {
             reference,
+            issue: None,
             document,
             digest: format!("{:x}", Sha256::digest(&bytes)),
         }))
@@ -157,6 +171,18 @@ pub(crate) async fn upload_import_file(
     access: WorkspaceAccess,
     request: Request,
 ) -> ApiResult<OnlineImportContext> {
+    super::diagnostic::preparing(
+        "file_read",
+        upload_import_file_request(state, access, request),
+    )
+    .await
+}
+
+async fn upload_import_file_request(
+    state: AppState,
+    access: WorkspaceAccess,
+    request: Request,
+) -> ApiResult<OnlineImportContext> {
     scope(request.headers())?;
     let (parts, body) = request.into_parts();
     let limit = state.config.max_upload_bytes as usize;
@@ -174,7 +200,7 @@ pub(crate) async fn upload_import_file(
                 if bytes.len() > 16384 {
                     return Err(invalid().into());
                 }
-                meta = Some(serde_json::from_slice::<Metadata>(&bytes).map_err(|_| invalid())?);
+                meta = Some(object::<Metadata>(&bytes)?);
             }
             Some("file") if content.is_none() => {
                 let bytes = field.bytes().await.map_err(|_| invalid())?;
@@ -220,10 +246,35 @@ pub(crate) async fn upload_import_file(
         state.config.max_rows,
         format!("upload.{}", meta.extension),
         meta.password,
-        content,
-        meta.client_file_ref,
+        content.clone(),
+        meta.client_file_ref.clone(),
     )
-    .await?;
+    .await
+    .or_else(|error| {
+        if error.status >= 500 {
+            let digest = format!("{:x}", Sha256::digest(&content));
+            let reference = File::file_ref(&meta.session_id, &meta.client_file_ref, &digest);
+            return Err(super::diagnostic::conversion(error, &reference));
+        }
+        let issue = match error.code {
+            "import_pdf_password_required" => "import_password_required",
+            "import_pdf_password_invalid" => "import_password_invalid",
+            "import_source_account_invalid" => error.code,
+            "import_source_unknown" | "import_pdf_source_unsupported" => "import_source_unknown",
+            "import_parse_failed"
+            | "import_pdf_invalid"
+            | "import_pdf_unreadable"
+            | "import_pdf_header_invalid"
+            | "import_pdf_rows_empty" => "statement_unreadable",
+            _ => return Err(error),
+        };
+        Ok(Arc::new(File {
+            reference: meta.client_file_ref,
+            digest: format!("{:x}", Sha256::digest(&content)),
+            document: ft_import::ParsedDocument::default(),
+            issue: Some(issue),
+        }))
+    })?;
     let change = match meta.replacing_file_ref {
         Some(target) => Change::Replace(target, file),
         None => Change::Append(file),
@@ -241,12 +292,20 @@ pub(crate) async fn upload_import_file(
     })?))
 }
 
+// Serde 对具名结构体也接受按字段顺序传值的数组。导入合同只允许对象。
+pub(super) fn object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> FtResult<T> {
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(invalid());
+    }
+    serde_json::from_slice(bytes).map_err(|_| invalid())
+}
+
 pub(super) async fn request_body<T: serde::de::DeserializeOwned>(request: Request) -> FtResult<T> {
     scope(request.headers())?;
     let body = axum::body::to_bytes(request.into_body(), 16384)
         .await
         .map_err(|_| too_large())?;
-    serde_json::from_slice(&body).map_err(|_| invalid())
+    object(&body)
 }
 
 pub(crate) async fn cancel_import(
@@ -297,6 +356,18 @@ pub(crate) async fn cancel_import(
 
 pub(crate) async fn remove_import_file(
     State(state): State<AppState>,
+    access: WorkspaceAccess,
+    request: Request,
+) -> ApiResult<OnlineImportContext> {
+    super::diagnostic::preparing(
+        "file_read",
+        remove_import_file_request(state, access, request),
+    )
+    .await
+}
+
+async fn remove_import_file_request(
+    state: AppState,
     access: WorkspaceAccess,
     request: Request,
 ) -> ApiResult<OnlineImportContext> {
@@ -472,12 +543,19 @@ fn prepare(
             .checked_sub(row.original.json()?.len() as u64)
             .ok_or_else(too_large)?;
     }
-    let scan = ft_import::funding::scan_files(
-        files
+    let ready: Vec<_> = (0..files.len())
+        .filter(|&i| files[i].issue.is_none())
+        .collect();
+    let mut scan = ft_import::funding::scan_files(
+        ready
             .iter()
-            .map(|file| (file.handle("source"), &file.document)),
-        files.len(),
+            .map(|&i| (files[i].handle("source"), &files[i].document)),
+        ready.len(),
     )?;
+    // 扫描只处理可读文件，行引用始终指向原列表中的位置。
+    for line in &mut scan.lines {
+        line.file = ready[line.file];
+    }
     let mut selections = std::collections::HashMap::new();
     if let Some(old) = previous {
         let prior: std::collections::HashMap<_, _> = old

@@ -68,8 +68,9 @@ pub(super) async fn suggestion(
 pub(crate) async fn import_context(
     State(state): State<AppState>,
     ReadWorkspace(access): ReadWorkspace,
-    Json(ImportContextRequest { session_id }): Json<ImportContextRequest>,
+    request: axum::extract::Request,
 ) -> ApiResult<OnlineImportContext> {
+    let ImportContextRequest { session_id } = super::files::request_body(request).await?;
     let Snapshot {
         mut tx,
         id,
@@ -90,10 +91,12 @@ pub(crate) async fn import_context(
     )
     .await?;
     tx.commit().await?;
+    access.recheck_read(&state).await?;
     Ok(Json(view))
 }
 
 pub(super) struct Snapshot {
+    pub writable: bool,
     pub tx: WorkspaceTx,
     pub seq: i64,
     pub id: String,
@@ -112,7 +115,7 @@ pub(super) async fn snapshot(
     // 并发上传或预览会在提交后移除原暂存内容。未命中时用新事务区分换版和过期。
     let mut missing_revision = None;
     loop {
-        let (mut tx, seq) = access.begin_read(state).await?;
+        let (mut tx, seq, writable) = access.begin_read_with_role(state).await?;
         const SQL: &str = "SELECT id,session_revision,CAST(expires_at AS TEXT),status,staged_key
         FROM cash_import_batches WHERE session_id=$1 AND workspace_id=$2 AND user_id=$3";
         type Row = (String, i64, String, String, Option<String>);
@@ -164,6 +167,7 @@ pub(super) async fn snapshot(
             }
         };
         return Ok(Snapshot {
+            writable,
             tx,
             seq,
             id,
@@ -178,7 +182,8 @@ pub(super) async fn snapshot(
 
 pub(super) fn can_preview(entry: &super::Entry) -> bool {
     let lines = &entry.data.scan.lines;
-    !lines.is_empty()
+    entry.data.files.iter().all(|file| file.issue.is_none())
+        && !lines.is_empty()
         && lines
             .iter()
             .all(|line| matches!(line.issue, None | Some("funding_unrecognized" | "direction_unrecognized")))
@@ -206,19 +211,49 @@ pub(super) async fn render(
         source_accounts: Vec::new(),
         can_preview: false,
         last_plan_id,
+        row_choices: Vec::new(),
+        entry_choices: Vec::new(),
     };
     if let Some(entry) = entry {
+        if let (Some(_), Some(index)) = (&view.last_plan_id, &entry.online) {
+            view.row_choices = index.choices.clone();
+            view.entry_choices = super::edits::restored(entry, &view.session_id)?;
+        }
         let data = &entry.data;
+        let mut revisions = std::collections::BTreeMap::new();
+        if entry.accounts.iter().any(Option::is_some)
+            || data.selections.values().any(Option::is_some)
+        {
+            const SQL:&str = "SELECT CAST(id AS BIGINT),CAST(revision AS BIGINT) FROM accounts WHERE workspace_id=$1";
+            macro_rules! load {
+                ($db:expr) => {
+                    sqlx::query_as::<_, (i64, i64)>(SQL)
+                        .bind(workspace)
+                        .fetch_all(&mut **$db)
+                        .await
+                        .map_err(storage)?
+                };
+            }
+            revisions.extend(match tx {
+                WorkspaceTx::Sqlite(db) => load!(db),
+                WorkspaceTx::Postgres(db) => load!(db),
+            });
+        }
         for stored in &data.files {
             let file = &stored.document;
             view.files.push(OnlineImportFile {
                 file_ref: stored.handle(&view.session_id),
                 client_file_ref: stored.reference.clone(),
-                source_type: file
-                    .source_type
-                    .ok_or_else(|| FtError::internal("storage_decode_failed"))?
-                    .as_str()
-                    .to_owned(),
+                source_type: file.source_type.map(|source| source.as_str().to_owned()),
+                status: match stored.issue {
+                    None => "ready",
+                    Some("import_password_required" | "import_password_invalid") => {
+                        "password_required"
+                    }
+                    Some(_) => "failed",
+                }
+                .to_owned(),
+                issue_code: stored.issue.map(str::to_owned),
                 recognized_row_count: file.row_count() as i32,
             });
         }
@@ -234,6 +269,10 @@ pub(super) async fn render(
                 .accounts
                 .get(index)
                 .or_else(|| data.selections.get(&group.key));
+            let selected = recorded
+                .copied()
+                .flatten()
+                .filter(|id| revisions.contains_key(id));
             view.source_accounts.push(OnlineImportSource {
                 source_account_ref: source_handle(&view.session_id, group),
                 source_type: group.source.as_str().into(),
@@ -244,7 +283,8 @@ pub(super) async fn render(
                 expected_account_revision: choice.as_ref().map(|s| s.revision),
                 basis: choice.map_or("none", |s| s.basis).into(),
                 selection_recorded: recorded.is_some(),
-                selected_account_id: recorded.and_then(|value| value.map(|id| id.to_string())),
+                selected_account_id: selected.map(|id| id.to_string()),
+                selected_account_revision: selected.map(|id| revisions[&id]),
             });
         }
         view.can_preview = can_preview(entry);

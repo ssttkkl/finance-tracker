@@ -113,6 +113,32 @@ def capture_response(name, **values):
         (directory / (name + ".json")).write_text(json.dumps(dict(backend=backend, workspace=workspace, **values)))
 
 
+def deny_during_read(table, read):
+    import hashlib
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    with subprocess.Popen(["psql","-XAtq","-v","ON_ERROR_STOP=1",url],stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE,text=True) as writer, ThreadPoolExecutor(1) as pool:
+        writer.stdin.write(f"BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE; SELECT 1;\n")
+        writer.stdin.flush()
+        assert writer.stdout.readline().strip()=="1"
+        racing = pool.submit(read)
+        try:
+            for _ in range(100):
+                if sql(f"SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%{table}%'")!="0":
+                    break
+                time.sleep(0.02)
+            else:
+                raise AssertionError("未等到账本读取")
+            assert sql(f"UPDATE user_sessions SET active_workspace_id=NULL WHERE token_digest='{digest}' RETURNING 1")=="1"
+            writer.stdin.write("COMMIT;\n")
+            writer.stdin.close()
+            assert racing.result()["error"]["code"]=="workspace_access_denied"
+        finally:
+            if not writer.stdin.closed:
+                writer.stdin.close()
+            sql(f"UPDATE user_sessions SET active_workspace_id='{workspace}' WHERE token_digest='{digest}'")
+
+
 def members(projection, status=200, scope=True, path="members", capture=None):
     conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
@@ -532,6 +558,12 @@ with tempfile.TemporaryDirectory() as temp:
     assert "仅保存原文" not in str(charge)
     assert sql("SELECT count(*) FROM cash_mutation_receipts WHERE CAST(result_summary AS TEXT) LIKE '%wechat_status%'") == "0"
 
+    def pending_batch(receipt_id, status=200, **options):
+        return page(status, start_index=0,
+            filters={"confirmation_status":"pending","hide_zero_amount":"false","import_receipt_id":receipt_id}, **options)
+    relation_receipt = sql("SELECT id FROM cash_mutation_receipts WHERE operation_kind='import_confirm' ORDER BY created_at DESC LIMIT 1")
+    related = pending_batch(relation_receipt,limit=20)
+    assert related["total_count"] == 2 and related["filters"]["import_receipt_id"] == relation_receipt
     pending = page(start_index=0, limit=20, filters={"confirmation_status": "pending"})
     for item in pending["items"]:
         current = record(item["transaction_id"])
@@ -616,6 +648,7 @@ with tempfile.TemporaryDirectory() as temp:
     page(409, start_index=1, filters={"confirmation_status": "pending"}, expected_snapshot=pending["snapshot"])
     merged = page(start_index=0, limit=20, filters={"hide_zero_amount": "false"})
     assert merged["total_count"] == 3 and merged["pending_item_count"] == 0
+    assert pending_batch(relation_receipt)["total_count"] == 0
     refund = next(i for i in merged["items"] if i["composition"] == ["refund_offset"])
     group = members(refund["projection_id"])
     capture_response("merged-members", projection=refund["projection_id"], body=group)
@@ -1108,12 +1141,14 @@ with tempfile.TemporaryDirectory() as temp:
 交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
 2025-01-01 12:00:00,购物,商户,组合,支出,100,余额&花呗,交易成功,mixed01,,
 """, encoding="utf-8")
-    def import_call(path, body, status=200, scoped=True, multipart=False):
+    def import_call(path, body, status=200, scoped=True, multipart=False, command_key=None):
         conn = http.client.HTTPConnection(server.hostname, server.port, timeout=60)
         headers = {"Authorization":"Bearer "+token}
         if scoped:
             headers["x-ft-workspace-id"] = workspace
-        if path.endswith("/confirm"):
+        if command_key is not None:
+            headers["idempotency-key"] = command_key
+        elif path.endswith("/confirm"):
             headers["idempotency-key"] = "cancel-" + path.split("/")[1]
         if isinstance(body, bytes):
             headers["Content-Type"] = "multipart/form-data; boundary=ftBoundary" if multipart else "application/octet-stream"
@@ -1175,9 +1210,9 @@ with tempfile.TemporaryDirectory() as temp:
     paused.close()
     assert import_call("context",dict(session_id=race_id))["files"][0]["client_file_ref"] == "winner"
     editable = import_call("batches", {})["batch_id"]
-    def add_file(ref, revision=1, replace=None, payload=None, status=200, scoped=True, extension="csv"):
+    def add_file(ref, revision=1, replace=None, payload=None, status=200, scoped=True, extension="csv", password=None):
         meta = dict(session_id=editable, client_file_ref=ref, expected_session_revision=revision, extension=extension,
-                    replacing_file_ref=replace)
+                    replacing_file_ref=replace,password=password)
         content = bill.read_bytes().replace(b"mixed01", ref.encode()) if payload is None else payload
         body = (b'--ftBoundary\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n' + json.dumps(meta).encode()
                 + b'\r\n--ftBoundary\r\nContent-Disposition: form-data; name="file"; filename="statement.csv"\r\n'
@@ -1190,6 +1225,78 @@ with tempfile.TemporaryDirectory() as temp:
     def current_files():
         return import_call("context", dict(session_id=editable))
 
+    def diagnostic(failed,stage,scope):
+        info = failed["error"]["diagnostic"]
+        assert set(info) == {"error_id","stage","scope","locations","total_locations"}
+        assert info["stage"] == stage and info["scope"] == scope
+        assert len(info["error_id"]) == 32 and all(c in "0123456789abcdef" for c in info["error_id"])
+        return info
+    def fail_staging(action,stage):
+        sql("""CREATE FUNCTION fail_staging() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'private-staging-error'; END $$;
+               CREATE TRIGGER fail_staging BEFORE UPDATE ON cash_import_batches
+               FOR EACH ROW EXECUTE FUNCTION fail_staging();""" if pg else
+            """CREATE TRIGGER fail_staging BEFORE UPDATE ON cash_import_batches
+               BEGIN SELECT RAISE(ABORT,'private-staging-error'); END;""")
+        try:
+            failed = action()
+        finally:
+            sql("DROP TRIGGER fail_staging ON cash_import_batches; DROP FUNCTION fail_staging()" if pg else "DROP TRIGGER fail_staging")
+        assert "private-staging-error" not in str(failed) and "commit_state" not in str(failed)
+        info = diagnostic(failed,stage,"request")
+        assert not info["locations"] and info["total_locations"] == 0
+        print("staging diagnostic",info["error_id"])
+    empty_batch = editable
+    editable = import_call("batches", {})["batch_id"]
+    bad = add_file("bad",payload=b"not-a-statement")
+    invalid_file = bad["files"][0]
+    assert invalid_file["status"] == "failed" and invalid_file["issue_code"] == "import_source_unknown"
+    assert not invalid_file.get("source_type") and invalid_file["recognized_row_count"] == 0
+    assert not bad["can_preview"] and not bad["source_accounts"]
+    mixed = add_file("good")
+    good = mixed["files"][1]
+    assert good["status"] == "ready" and not good.get("issue_code") and mixed["source_accounts"]
+    assert add_file("bad",payload=b"not-a-statement") == mixed == current_files()
+    assert not mixed["can_preview"] and mixed["session_revision"] == 3
+    import_call("plans",dict(session_id=editable,expected_session_revision=3,account_selections=[]),400)
+    assert current_files() == mixed
+    fixed = add_file("bad",3,invalid_file["file_ref"])
+    assert fixed["can_preview"] and fixed["files"][1] == good and fixed["files"][0]["status"] == "ready"
+    again = add_file("bad2",payload=b"invalid",extension="xlsx")
+    assert again["files"][-1]["status"] == "failed" and not again["can_preview"]
+    cleared = remove_file(again["files"][-1]["file_ref"],5)
+    assert cleared["can_preview"] and cleared["files"] == fixed["files"]
+    import_call("cancel",dict(session_id=editable))
+    if os.environ.get("FT_TEST_PDF") == "1":
+        editable = import_call("batches", {})["batch_id"]
+        from synthetic_pdf import CREDIT, DEBIT, statement
+        contents = statement(CREDIT, "synthetic-only")
+        first_good = add_file("plain")["files"][0]
+        def send_pdf(rev,replace=None,password=None):
+            view = add_file("encrypted",rev,replace,contents,extension="pdf",password=password)
+            assert view["files"][0] == first_good and view == current_files()
+            assert "synthetic-only" not in str(view) and "wrong-example" not in str(view)
+            return view
+        locked = send_pdf(2)
+        assert locked["files"][1]["issue_code"] == "import_password_required",locked["files"][1]
+        assert not locked["can_preview"] and locked["files"][1]["status"] == "password_required"
+        wrong = send_pdf(3,locked["files"][1]["file_ref"],"wrong-example")
+        assert wrong["files"][1]["issue_code"] == "import_password_invalid"
+        correct = send_pdf(4,wrong["files"][1]["file_ref"],"synthetic-only")
+        assert correct["can_preview"] and correct["files"][1]["recognized_row_count"] == 1
+        assert correct["files"][1]["source_type"] == "icbc_credit"
+        unknown = add_file("missing",payload=statement(DEBIT),extension="pdf")
+        issue = unknown["files"][-1]
+        assert issue["status"] == "failed" and issue["issue_code"] == "import_source_account_invalid",issue
+        last = add_file("last")
+        assert not last["can_preview"] and last["files"][-1]["status"] == "ready"
+        assert last["files"][:2] == correct["files"]
+        replaced = add_file("missing",last["session_revision"],issue["file_ref"])
+        assert replaced["can_preview"] and replaced["files"][-1] == last["files"][-1]
+        import_call("cancel",dict(session_id=editable))
+    editable = empty_batch
+    fail_staging(lambda: add_file("one",status=500),"file_read")
+    assert current_files()["session_revision"] == 1
     add_file("one", scoped=False, status=403)
     add_file("future", revision=2, status=409)
     with ThreadPoolExecutor(4) as pool:
@@ -1315,6 +1422,9 @@ with tempfile.TemporaryDirectory() as temp:
     make_plan(selections+[selections[0]],status=400)
     make_plan([dict(selections[0], source_account_ref="s1")],status=400)
     make_plan([dict(selections[0], account_id="99999999")],status=422)
+    import_call("context",[online],400)
+    import_call("plans",[online,3,None,selections,None,None],400)
+    make_plan([list(s.values()) for s in selections],status=400)
     assert online_context() == base_context
     def set_currencies(identity,codes):
         sql(f"UPDATE accounts SET currencies='{json.dumps(codes)}', revision=revision+1 WHERE id={int(identity)}")
@@ -1325,6 +1435,8 @@ with tempfile.TemporaryDirectory() as temp:
     set_currencies(credit, ["CNY","USD"])
     before = sql("SELECT ledger_seq FROM workspaces")
     plan = make_plan(selections)
+    fail_staging(lambda: make_plan(selections,4,plan["plan_id"],status=500),"row_planning")
+    assert online_context()["last_plan_id"] == plan["plan_id"]
     assert plan["session_id"] == online and plan["session_revision"] == 4 and plan["expires_at"] == base_context["expires_at"]
     assert plan["posted_count"] == 0 and plan["draft_count"] == 1 and plan["processing_count"] == 2
     assert [s["selected_account_id"] for s in online_context()["source_accounts"]] == [account,credit]
@@ -1337,6 +1449,7 @@ with tempfile.TemporaryDirectory() as temp:
         return import_call("plans/summary",dict(session_id=preview["session_id"],
             plan_id=preview["plan_id"],timezone=zone),status,scoped)
     totals = summary(plan)
+    assert totals["can_commit"] is True
     assert totals["duplicate_count"] == 1 and totals["skipped_count"] == 0
     assert totals["pending"] == totals["all"] and totals["pending"]["count"] == 1
     assert totals["pending"]["months"][0]["currencies"] == []
@@ -1353,6 +1466,7 @@ with tempfile.TemporaryDirectory() as temp:
             preview_item_id=row["preview_item_id"]),status,scoped)
     parts = detail(plan,item)
     assert parts["item"] == item and parts["session_id"] == online and parts["plan_id"] == plan["plan_id"]
+    assert parts["editable_fields"] == ["components"]
     assert parts["entry"]["edit_ref"] and parts["planned_action"] == "save_draft"
     assert [(p["account_id"],p["amount"]) for p in parts["components"]] == [(account,None),(credit,None)]
     assert all(p["currency"] == "CNY" for p in parts["components"])
@@ -1408,6 +1522,7 @@ with tempfile.TemporaryDirectory() as temp:
         previous_plan_id=winners[0]["plan_id"],account_selections=[]))
     assert cleared["posted_count"] == 0 and cleared["draft_count"] == 1
     cleared_source = import_call("context",{"session_id":single})["source_accounts"][0]
+    assert cleared_source["selected_account_revision"] is None
     assert cleared_source["selection_recorded"] and cleared_source["selected_account_id"] is None
     assert cleared_source["suggested_account_id"] == account
     assert sql("SELECT ledger_seq FROM workspaces") == before
@@ -1525,6 +1640,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert add_file("oversized", 4, payload=oversized, status=422)["error"]["code"] == "import_session_draft_too_large"
     assert current_files() == reviewed
     edited = remove_file(reviewed["files"][0]["file_ref"],4)
+    assert not edited["row_choices"] and not edited["entry_choices"]
     assert edited["last_plan_id"] is None and edited["session_revision"] == 5
     assert [item["selected_account_id"] for item in edited["source_accounts"]] == [str(account),str(credit)]
     import_call("batches/"+preview["batch_id"]+"/preview",{"reselect":True,"mappings":[["s1",int(credit)]]},409)
@@ -1557,6 +1673,538 @@ with tempfile.TemporaryDirectory() as temp:
     readonly = record(draft_id)
     assert not readonly["entry"]["editable_fields"] and not readonly["editable_fields"]
     sql("UPDATE workspace_memberships SET role='admin'")
+    def submit(preview,key,action="confirm",status=200,scoped=True,**extra):
+        body = dict(session_id=preview["session_id"],plan_id=preview["plan_id"],
+                    expected_session_revision=preview["session_revision"])
+        return import_call("plans/"+action,dict(body,**extra),status,scoped,command_key=key)
+    before = int(sql("SELECT ledger_seq FROM workspaces"))
+    positional = [partial["session_id"],partial["plan_id"],partial["session_revision"]]
+    import_call("plans/confirm",positional,400,command_key="positional")
+    import_call("plans/resolve",positional,400,command_key="positional")
+    assert int(sql("SELECT ledger_seq FROM workspaces")) == before
+    assert sql("SELECT count(*) FROM cash_mutation_receipts WHERE idempotency_key='positional'") == "0"
+    assert submit(known,"zero","resolve")["status"] == "retryable"
+    conflicts = submit(collision,"conflicts")
+    assert conflicts["status"] == "failed" and conflicts["skipped_count"] == 2 and conflicts["committed"]
+    assert conflicts["commit_outcome"] == dict(has_new_failures=False,has_business_writes=False,reason_codes=[])
+    assert submit(collision,"conflicts","resolve")["receipt"] == conflicts
+    zero = submit(known,"zero")
+    assert zero["status"] == "no_changes" and zero["commit_outcome"] == conflicts["commit_outcome"]
+    assert zero["duplicate_count"] == 1 and zero["posted_count"] == zero["draft_count"] == 0
+    assert int(zero["ledger_seq"]) == before and submit(known,"zero") == zero
+    assert submit(known,"zero","resolve")["receipt"] == zero
+    assert submit(plan,"prior","resolve")["status"] == "not_committed"
+    assert submit(revised,"fresh","resolve")["status"] == "retryable"
+    no_scope = submit(revised,"fresh",status=403,scoped=False)
+    submit(revised,"zero",status=409)
+    submit(revised,"fresh",status=409,expected_session_revision=4)
+    stale = submit(plan,"prior",status=409)
+    assert stale["commit_state"] == "not_committed"
+    conflict_info = diagnostic(stale,"submit_revalidation","request")
+    assert not conflict_info["locations"] and not conflict_info["total_locations"]
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    submit(revised,"fresh",status=403)
+    sql("UPDATE workspace_memberships SET role='admin'")
+    if pg:
+        with subprocess.Popen(["psql","-XAtq","-v","ON_ERROR_STOP=1",url], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as writer, ThreadPoolExecutor(1) as pool:
+            writer.stdin.write(f"BEGIN; UPDATE accounts SET revision=revision+1,currencies='{json.dumps(['USD'])}' WHERE id={account}; SELECT 1;\n")
+            writer.stdin.flush()
+            assert writer.stdout.readline().strip() == "1"
+            racing = pool.submit(submit,partial,"mixed","confirm",409)
+            try:
+                for attempt in range(100):
+                    if sql("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%accounts%'") != "0":
+                        break
+                    time.sleep(0.02)
+                else:
+                    raise AssertionError("account row was not locked")
+            finally:
+                writer.stdin.write("COMMIT;\n")
+                writer.stdin.close()
+            assert racing.result()["error"]["code"] == "plan_changed"
+    set_currencies(account,["USD"])
+    assert submit(partial,"mixed",status=409)["commit_state"] == "not_committed"
+    set_currencies(account,["CNY"])
+    assert int(sql("SELECT ledger_seq FROM workspaces")) == before
+    original_size = sql("SELECT count(*) FROM cash_transactions")
+    sql("""CREATE FUNCTION fail_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'claim failure'; END $$;
+            CREATE TRIGGER fail_claim BEFORE UPDATE OF status ON cash_import_batches
+            FOR EACH ROW WHEN (NEW.status='committed') EXECUTE FUNCTION fail_claim();"""
+        if pg else """CREATE TRIGGER fail_claim BEFORE UPDATE OF status ON cash_import_batches
+            WHEN NEW.status='committed' BEGIN SELECT RAISE(ABORT,'claim failure'); END;""")
+    claim = submit(partial,"mixed",status=500)
+    sql("DROP TRIGGER fail_claim ON cash_import_batches; DROP FUNCTION fail_claim()" if pg else "DROP TRIGGER fail_claim")
+    diagnostic(claim,"submit_revalidation","request")
+    assert (claim["commit_state"], set(no_scope["error"])) == ("not_committed", {"code"}), (claim,no_scope)
+    assert int(sql("SELECT ledger_seq FROM workspaces")) == before
+    assert submit(partial,"mixed","resolve")["status"] == "retryable"
+    if pg:
+        sql("""CREATE FUNCTION fail_import_result() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'simulated'; END $$;
+               CREATE TRIGGER fail_result BEFORE INSERT ON cash_mutation_results FOR EACH ROW EXECUTE FUNCTION fail_import_result();""")
+    else:
+        sql("CREATE TRIGGER fail_result BEFORE INSERT ON cash_mutation_results BEGIN SELECT RAISE(ABORT, 'simulated'); END;")
+    failed = submit(partial,"mixed",status=500)
+    assert failed["commit_state"] == "not_committed" and "simulated" not in str(failed)
+    info = diagnostic(failed,"row_write","row")
+    assert info["total_locations"] == len(info["locations"]) == 1
+    assert info["error_id"] != conflict_info["error_id"]
+    row = draft_page["items"][0]
+    assert info["locations"][0] == dict(row_ref=row["row_ref"],file_ref=row["file_ref"],
+                                       position_kind="csv_record",row_number=3)
+    sql("DROP TRIGGER fail_result ON cash_mutation_results; DROP FUNCTION fail_import_result()" if pg else "DROP TRIGGER fail_result")
+    assert int(sql("SELECT ledger_seq FROM workspaces")) == before
+    assert sql("SELECT count(*) FROM cash_transactions") == original_size
+    assert sql("SELECT count(*) FROM cash_mutation_receipts WHERE idempotency_key='mixed'") == "0"
+    assert submit(partial,"mixed","resolve")["status"] == "retryable"
+    with ThreadPoolExecutor(2) as pool:
+        first,second = pool.map(lambda _: submit(partial,"mixed"),range(2))
+    assert first == second and first["committed"] and first["posted_count"] == first["draft_count"] == 1
+    assert first["status"] == "completed"
+    assert first["commit_outcome"] == dict(has_new_failures=False,has_business_writes=True,reason_codes=[])
+    assert first["ledger_seq"] == str(before+1)
+    assert int(sql("SELECT ledger_seq FROM workspaces")) == before+1
+    receipt = first["receipt_id"]
+    assert int(sql(f"SELECT count(*) FROM cash_mutation_results WHERE receipt_id='{receipt}' AND result_kind='row' AND transaction_id IS NOT NULL")) == 2
+    assert sql(f"SELECT count(*) FROM cash_transaction_issues i JOIN cash_mutation_results r ON CAST(i.transaction_id AS TEXT)=r.transaction_id WHERE r.receipt_id='{receipt}' AND i.code='funding_unrecognized'") == "1"
+    assert submit(partial,"mixed","resolve")["receipt"] == first
+    submit(partial,"mixed",status=409,session_id=online)
+    submit(partial,"mixed",status=409,expected_session_revision=99)
+    submit(partial,"other",status=409)
+    import_call("batches/"+partial["plan_id"]+"/confirm",{},409,command_key="mixed")
+    assert submit(partial,"other","resolve")["receipt"] == first
+    submit(partial,"other","resolve",409,expected_session_revision=99)
+    submit(partial,"other","resolve",409,plan_id="not-earlier")
+    assert submit(revised,"fresh","resolve")["status"] == "not_committed"
+    assert submit(revised,"fresh",status=409)["commit_state"] == "not_committed"
+    partial_id = partial["plan_id"]
+    sql(f"UPDATE cash_import_batches SET expires_at='2000-01-01T00:00:00' WHERE id='{partial_id}'")
+    assert submit(partial,"mixed") == first
+    assert submit(partial,"mixed","resolve")["receipt"] == first
+    def restore(status=200,scoped=True,**lookup):
+        return import_call("receipt", lookup, status, scoped)
+    restore(400)
+    restore(400,receipt_id=receipt,idempotency_key="mixed")
+    restore(400,idempotency_key="")
+    restore(403,False,receipt_id=receipt)
+    restore(404,receipt_id="missing")
+    restore(404,idempotency_key="fresh")
+    assert restore(receipt_id=receipt) == first
+    assert restore(idempotency_key="mixed") == first
+    assert restore(idempotency_key=" mixed ") == first
+    restore(404,receipt_id=" "+receipt+" ")
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    assert restore(receipt_id=receipt) == first
+    sql("UPDATE workspace_memberships SET role='admin'")
+    def results(saved, after="0", kind="row", limit=1, status=200, scoped=True):
+        return import_call("results",dict(receipt_id=saved["receipt_id"],result_kind=kind,
+            after=after,limit=limit),status,scoped)
+    pending = pending_batch(receipt)
+    assert pending["pending_item_count"] == pending["total_count"] == 1
+    assert pending["items"][0]["projection_id"] == results(first)["projection_refs"][0]["projection_id"]
+    assert pending_batch(zero["receipt_id"])["total_count"] == 0
+    pending_batch(zero["receipt_id"],409,expected_snapshot=pending["snapshot"])
+    pending_batch("missing",404)
+    page(400,filters={"import_receipt_id":receipt})
+    page(400,filters={"import_receipt_id":receipt,"confirmation_status":"pending","import_transaction_ids":[]})
+    results(first,scoped=False,status=403)
+    results(dict(receipt_id="missing"),status=404)
+    results(first,limit=201,status=400)
+    results(first,kind="file",status=400)
+    results(first,after="-1",status=400)
+    results(first,after="01",status=400)
+    r1 = results(first)
+    assert r1["receipt_id"] == receipt and r1["result_kind"] == "row"
+    assert r1["items"][0]["outcome"] == "draft" and r1["next_after"] == r1["items"][0]["result_id"]
+    assert r1["projection_version"] == before + 1
+    r2 = results(first,r1["next_after"])
+    assert r2["next_after"] is None and r2["items"][0]["outcome"] == "posted"
+    assert results(first,limit=200)["items"] == r1["items"] + r2["items"]
+    assert not results(first,kind="relation")["items"]
+    for result in (r1,r2):
+        row, = result["items"]
+        ref, = result["projection_refs"]
+        assert ref["transaction_id"] == row["transaction_id"]
+        entry_id = sql("SELECT entry_id FROM cash_entry_members WHERE transaction_id="+str(int(row["transaction_id"])))
+        assert ref["projection_id"] == "cash-entry:"+entry_id
+    results(first,r1["next_after"],kind="relation",status=400)
+    results(zero,r1["next_after"],status=400)
+    dup = results(zero)
+    assert not dup["projection_refs"] and dup["items"][0]["transaction_id"] is None
+    assert dup["items"][0]["outcome"] == "duplicate"
+    assert "source_payload" not in json.dumps(r1)
+    newer = make_plan(selections,5,revised["plan_id"])
+    saved = submit(newer,"newer")
+    assert saved["draft_count"] == 1 and saved["duplicate_count"] == 1
+    assert saved["posted_count"] == 0 and saved["status"] == "completed"
+    assert saved["commit_outcome"] == first["commit_outcome"]
+    assert submit(plan,"prior","resolve")["receipt"] == saved
+    assert submit(revised,"fresh","resolve")["receipt"] == saved
+    assert int(sql("SELECT ledger_seq FROM workspaces")) == before+2
+    assert results(first)["projection_version"] == before + 2
+    reset = import_call("batches/"+cleared["plan_id"]+"/files?filename=cross.csv",atomic)
+    rebound = import_call("batches/"+reset["batch_id"]+"/preview",{"account_id":int(account)})
+    crossed = import_call("batches/"+rebound["batch_id"]+"/confirm",{},command_key="cross-cli")
+    recovered = submit(cleared,"old-online","resolve")["receipt"]
+    assert recovered["status"] == ("completed" if crossed["inserted"] else "no_changes")
+    assert recovered["commit_outcome"]["has_business_writes"] == bool(crossed["inserted"])
+    assert recovered["receipt_id"] == crossed["receipt_id"] and recovered["plan_id"] == rebound["batch_id"]
+    assert recovered["posted_count"] + recovered["draft_count"] == crossed["inserted"]
+    assert recovered["duplicate_count"] + recovered["skipped_count"] + crossed["inserted"] == 1
+    assert restore(receipt_id=recovered["receipt_id"]) == recovered
+    assert restore(idempotency_key="cross-cli") == recovered
+    token = json.loads(Path(temp + "/other-state.json").read_text())["token"]
+    restore(404,receipt_id=receipt)
+    restore(404,idempotency_key="mixed")
+    results(first,status=404)
+    pending_batch(receipt,404)
+    token = owner_token
+    large_session = import_call("batches", {})["batch_id"]
+    labels, row_text = bill.read_text().rstrip().rsplit("\n",1)
+    many = (labels+"\n"+(row_text+"\n")*501).encode()
+    import_call("batches/"+large_session+"/files?filename=repeat.csv",many)
+    large_sources = import_call("context",dict(session_id=large_session))["source_accounts"]
+    large_plan = import_call("plans",dict(session_id=large_session,expected_session_revision=2,
+        account_selections=[target(large_sources[0],account),target(large_sources[1],credit)]))
+    sql("""CREATE FUNCTION fail_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'receipt failure'; END $$;
+            CREATE TRIGGER fail_receipt BEFORE INSERT ON cash_mutation_receipts FOR EACH ROW EXECUTE FUNCTION fail_receipt();"""
+        if pg else """CREATE TRIGGER fail_receipt BEFORE INSERT ON cash_mutation_receipts
+            BEGIN SELECT RAISE(ABORT, 'receipt failure'); END;""")
+    batch_failure = submit(large_plan,"large-result",status=500)
+    sql("DROP TRIGGER fail_receipt ON cash_mutation_receipts; DROP FUNCTION fail_receipt()" if pg else "DROP TRIGGER fail_receipt")
+    batch_info = diagnostic(batch_failure,"batch_write","related")
+    assert batch_info["total_locations"] == 501 and len(batch_info["locations"]) == 100
+    assert len({row["row_ref"] for row in batch_info["locations"]}) == 100
+    assert batch_failure["commit_state"] == "not_committed"
+    sql("""CREATE FUNCTION fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'commit failure'; END $$;
+            CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON cash_mutation_receipts
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_commit();"""
+        if pg else """CREATE TABLE commit_parent(id INTEGER PRIMARY KEY);
+            CREATE TABLE commit_child(parent INTEGER REFERENCES commit_parent(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER fail_commit AFTER INSERT ON cash_mutation_receipts BEGIN INSERT INTO commit_child VALUES (1); END;""")
+    commit_failure = submit(large_plan,"large-result",status=500)
+    sql("DROP TRIGGER fail_commit ON cash_mutation_receipts; DROP FUNCTION fail_commit()" if pg else
+        "DROP TRIGGER fail_commit; DROP TABLE commit_child; DROP TABLE commit_parent;")
+    assert commit_failure["commit_state"] == "unknown"
+    assert not diagnostic(commit_failure,"database_commit","request")["locations"]
+    assert submit(large_plan,"large-result","resolve")["status"] == "retryable"
+    large_receipt = submit(large_plan,"large-result")
+    assert large_receipt["duplicate_count"] == 501
+    seen, after = set(), "0"
+    for expected in (200,200,101):
+        chunk = results(large_receipt,after,limit=200)
+        assert not chunk["projection_refs"] and len(chunk["items"]) == expected
+        seen.update(item["item_ref"] for item in chunk["items"])
+        after = chunk["next_after"]
+    assert len(seen) == 501 and after is None
+    hidden_session = import_call("batches", {})["batch_id"]
+    hidden_csv = atomic.replace(b"online-2",b"online-zero").replace(b",100,",b",0,")
+    import_call("batches/"+hidden_session+"/files?filename=zero.csv",hidden_csv)
+    source, = import_call("context",dict(session_id=hidden_session))["source_accounts"]
+    hidden_plan = import_call("plans",dict(session_id=hidden_session,expected_session_revision=2,
+        account_selections=[target(source,account)]))
+    hidden_receipt = submit(hidden_plan,"hidden-zero")
+    hidden_page = results(hidden_receipt)
+    hidden_item, = hidden_page["items"]
+    assert hidden_item["outcome"] == "posted" and hidden_item["transaction_id"]
+    assert record(hidden_item["transaction_id"]).get("projection_ref") is None
+    assert hidden_page["projection_refs"] == []
+    bulk_labels, purchase = atomic.decode().rstrip().rsplit("\n",1)
+    mixed_session = import_call("batches", {})["batch_id"]
+    conflicting = purchase.replace("online-2","conflict-record")
+    mixed_csv = "\n".join([bulk_labels, conflicting, conflicting.replace(",100,",",102,"),
+        purchase.replace("online-2","valid-record"),""]).encode()
+    import_call("batches/"+mixed_session+"/files?filename=partial.csv",mixed_csv)
+    source, = import_call("context",dict(session_id=mixed_session))["source_accounts"]
+    mixed_plan = import_call("plans",dict(session_id=mixed_session,expected_session_revision=2,
+        account_selections=[target(source,account)]))
+    mixed_result = submit(mixed_plan,"partial-receipt")
+    assert mixed_result["posted_count"] == 1 and mixed_result["skipped_count"] == 2, mixed_result
+    assert mixed_result["status"] == "partial" and mixed_result["commit_outcome"] == first["commit_outcome"]
+    assert submit(mixed_plan,"partial-receipt","resolve")["receipt"] == mixed_result
+    repeat_session = import_call("batches", {})["batch_id"]
+    import_call("batches/"+repeat_session+"/files?filename=partial.csv",mixed_csv)
+    source, = import_call("context",dict(session_id=repeat_session))["source_accounts"]
+    repeat_plan = import_call("plans",dict(session_id=repeat_session,expected_session_revision=2,
+        account_selections=[target(source,account)]))
+    repeated = submit(repeat_plan,"partial-receipt-repeat")
+    assert repeated["duplicate_count"] == 1 and repeated["skipped_count"] == 2
+    assert repeated["status"] == "partial" and repeated["commit_outcome"] == zero["commit_outcome"]
+    assert repeated["ledger_seq"] == mixed_result["ledger_seq"]
+    edit_session = import_call("batches", {})["batch_id"]
+    edit_csv = atomic.replace(b"online-2",b"edited-record")
+    import_call("batches/"+edit_session+"/files?filename=edit.csv",edit_csv)
+    source, = import_call("context",dict(session_id=edit_session))["source_accounts"]
+    edit_body = dict(session_id=edit_session,expected_session_revision=2,account_selections=[target(source,account)])
+    original = import_call("plans",edit_body)
+    if pg:
+        deny_during_read("cash_import_batches",lambda: import_call("context",dict(session_id=edit_session),403))
+        deny_during_read("cash_import_batches",lambda: online_page(original,status=403))
+        deny_during_read("cash_import_batches",lambda: summary(original,status=403))
+        deny_during_read("cash_import_batches",lambda: online_page(original,"processing",403))
+        preview_row = online_page(original)["items"][0]
+        deny_during_read("cash_import_batches",lambda: detail(original,preview_row,403))
+        deny_during_read("cash_mutation_receipts",lambda: restore(403,receipt_id=receipt))
+        deny_during_read("cash_mutation_results",lambda: results(first,status=403))
+        projection = pending_batch(receipt)["items"][0]["projection_id"]
+        deny_during_read("cash_entries",lambda: pending_batch(receipt,403))
+        deny_during_read("cash_entries",lambda: members(projection,403))
+        deny_during_read("cash_entries",lambda: sources(projection,403))
+        deny_during_read("cash_entries",lambda: record(r1["items"][0]["transaction_id"],403))
+    def only_detail(p):
+        return detail(p,online_page(p)["items"][0])
+    initial = only_detail(original)
+    ref = initial["entry"]["edit_ref"]
+    fields = dict(category_id=other_category,note=" 手工备注 ",counterparty="对方",
+                  counterparty_account="1234",counterparty_account_attrs=["tail"])
+    assert set(initial["entry"]["editable_fields"]) == set(fields)
+    sql("UPDATE workspace_memberships SET role='viewer'")
+    readonly_detail = only_detail(original)
+    assert summary(original)["can_commit"] is False
+    assert readonly_detail["entry"]["editable_fields"] == [] and readonly_detail["allowed_actions"] == []
+    sql("UPDATE workspace_memberships SET role='admin'")
+    choice = dict(edit_ref=ref,patch=fields)
+    def replan(base,edits,status=200):
+        return import_call("plans",dict(edit_body,expected_session_revision=base["session_revision"],
+            previous_plan_id=base["plan_id"],entry_choices=edits),status)
+    replan(original,[dict(choice,edit_ref=parts["entry"]["edit_ref"])],409)
+    replan(original,[choice,choice],400)
+    replan(original,[[ref,fields]],400)
+    for patch in ({"amount":"99"},{"note":None},{"counterparty_account_attrs":[123]},
+                  {"counterparty_account":123},{"note":"abc"+chr(0)},{"note":"x"*4097}):
+        assert replan(original,[dict(choice,patch=patch)],400)["error"]["code"] == "plan_input_invalid"
+    replan(original,[dict(choice,patch={"category_id":"missing"})],400)
+    assert only_detail(original) == initial
+    attrs_only = replan(original,[dict(choice,patch={"counterparty_account_attrs":["tail"]})])
+    assert only_detail(attrs_only)["entry"]["counterparty_account_attrs"] == ["tail"]
+    account_only = replan(attrs_only,[dict(choice,patch={"counterparty_account":"555"})])
+    assert only_detail(account_only)["entry"]["counterparty_account"] == "555"
+    cleared_account = replan(account_only,[dict(choice,patch={"counterparty_account":"","counterparty_account_attrs":["tail"]})])
+    assert only_detail(cleared_account)["entry"]["counterparty_account_attrs"] == ["tail"]
+    edited_plan = replan(cleared_account,[choice])
+    revised_detail = only_detail(edited_plan)
+    assert revised_detail["source_payload"] == initial["source_payload"]
+    assert revised_detail["source_note"] == initial["item"]["note"]
+    assert revised_detail["source_counterparty"] == initial["item"]["counterparty"]
+    assert all(revised_detail["item"][key] == value for key,value in fields.items())
+    assert all(revised_detail["entry"][key] == value for key,value in fields.items())
+    cleared_edit = replan(edited_plan,[dict(choice,patch={"note":"","category_id":None})])
+    assert only_detail(cleared_edit)["entry"]["note"] == ""
+    assert import_call("context",dict(session_id=edit_session))["entry_choices"] == [
+        dict(edit_ref=ref,patch={"note":"","category_id":None})]
+    restored = replan(cleared_edit,[])
+    assert only_detail(restored)["entry"] == initial["entry"]
+    final_edit = replan(restored,[choice])
+    continued = import_call("plans",dict(edit_body,expected_session_revision=final_edit["session_revision"],
+        previous_plan_id=final_edit["plan_id"]))
+    assert only_detail(continued)["entry"] == revised_detail["entry"]
+    assert import_call("context",dict(session_id=edit_session))["entry_choices"] == [choice]
+    sql(f"UPDATE cash_categories SET id='removed-for-check' WHERE id='{other_category}'")
+    try:
+        refused = submit(continued,"edited-entry",status=409)
+        assert refused["commit_state"] == "not_committed" and refused["error"]["code"] == "plan_changed"
+    finally:
+        sql(f"UPDATE cash_categories SET id='{other_category}' WHERE id='removed-for-check'")
+    edited_receipt = submit(continued,"edited-entry")
+    edit_id = results(edited_receipt)["items"][0]["transaction_id"]
+    actual = record(edit_id)
+    assert actual["entry"]["fields"] == fields, actual["entry"]
+    assert actual["fields"]["source_payload"] == initial["source_payload"]
+    assert actual["fields"]["note"] == initial["item"]["note"]
+    standalone = sql("SELECT CAST(standalone_values AS TEXT) FROM cash_entry_members WHERE transaction_id="+str(int(edit_id)))
+    assert json.loads(standalone) == fields
+    manual = sql("SELECT CAST(standalone_manual_fields AS TEXT) FROM cash_entry_members WHERE transaction_id="+str(int(edit_id)))
+    assert set(json.loads(manual)) == set(fields)
+    editable = import_call("batches", {})["batch_id"]
+    first_file = add_file("initial",payload=atomic.replace(b"online-2",b"clear-both"))
+    source, = first_file["source_accounts"]
+    file_plan = dict(session_id=editable,expected_session_revision=2,account_selections=[target(source,account)])
+    clean_plan = import_call("plans",file_plan)
+    before_clear = only_detail(clean_plan)
+    changes = dict(entry_choices=[dict(edit_ref=before_clear["entry"]["edit_ref"],patch=dict(note="clear"))],
+                   row_choices=[dict(row_ref=before_clear["item"]["row_ref"],action="defer",patch={})])
+    dirty_plan = import_call("plans",dict(file_plan,expected_session_revision=3,previous_plan_id=clean_plan["plan_id"],**changes))
+    snapshot_before = current_files()
+    assert all(snapshot_before[key] == value for key,value in changes.items())
+    after_clear = add_file("replaced",dirty_plan["session_revision"],first_file["files"][0]["file_ref"],
+                           payload=atomic.replace(b"online-2",b"clear-next"))
+    assert after_clear == current_files() and after_clear["last_plan_id"] is None
+    assert not after_clear["entry_choices"] and not after_clear["row_choices"]
+    assert after_clear["source_accounts"][0]["selected_account_id"] == account
+    row_session = import_call("batches", {})["batch_id"]
+    later = purchase.replace("online-2","later")
+    row_csv = "\n".join([bulk_labels,later,later,purchase.replace("online-2","edited-record"),""]).encode()
+    import_call("batches/"+row_session+"/files?filename=rows.csv",row_csv)
+    source, = import_call("context",dict(session_id=row_session))["source_accounts"]
+    row_body = dict(session_id=row_session,expected_session_revision=2,account_selections=[target(source,account)])
+    base_rows = import_call("plans",row_body)
+    primary = online_page(base_rows)["items"][0]["row_ref"]
+    dropped_rows = {r["planned_action"]:r["row_ref"] for r in online_page(base_rows,"processing",limit=5)["items"]}
+    hold = dict(row_ref=primary,action="defer",patch={})
+    alias = dict(hold,row_ref=dropped_rows["duplicate_in_batch"])
+    keep = dict(hold,row_ref=dropped_rows["duplicate"],action="keep_existing")
+    def rows_plan(p,status=200,**kw):
+        return import_call("plans",dict(row_body,previous_plan_id=p["plan_id"],
+            expected_session_revision=p["session_revision"],**kw),status)
+    for decisions in ([dict(keep,action="apply")],[dict(keep,action="defer")],[hold,alias],[hold,hold],[dict(hold,action="keep_existing")],
+                      [dict(hold,row_ref="other")],[dict(hold,action="omit")],[dict(hold,patch={"invalid":1})]):
+        assert rows_plan(base_rows,400,row_choices=decisions)["error"]["code"] == "plan_input_invalid"
+    rows_plan(base_rows,400,row_choices=[[primary,"defer",{}]])
+    paused = rows_plan(base_rows,row_choices=[alias,keep])
+    assert only_detail(paused)["allowed_actions"] == ["apply","defer"]
+    assert paused["draft_count"] == 1 and paused["posted_count"] == 0
+    assert online_page(paused)["items"][0]["issue_codes"] == ["posting_incomplete"]
+    assert summary(paused)["duplicate_count"] == 2
+    assert import_call("context",dict(session_id=row_session))["row_choices"] == [hold,keep]
+    restored_rows = rows_plan(paused,row_choices=[])
+    assert restored_rows["posted_count"] == 1
+    assert not import_call("context",dict(session_id=row_session))["row_choices"]
+    again = rows_plan(restored_rows,row_choices=[hold])
+    adopted = rows_plan(again,row_choices=[dict(hold,action="apply")])
+    assert adopted["posted_count"] == 1
+    old_choice = rows_plan(adopted,row_choices=[hold])
+    missing = rows_plan(old_choice,account_selections=[])
+    assert "account_missing" in online_page(missing)["items"][0]["issue_codes"]
+    same_choice = rows_plan(missing)
+    assert online_page(same_choice)["items"][0]["issue_codes"] == ["posting_incomplete"]
+    assert summary(same_choice)["pending"]["count"] == 1
+    held_receipt = submit(same_choice,"defer-order")
+    assert held_receipt["draft_count"] == 1 and held_receipt["duplicate_count"] == 2
+    saved_row, = [r for r in results(held_receipt,limit=10)["items"] if r["outcome"]=="draft"]
+    assert saved_row["code"] == "posting_incomplete"
+    assert sql("SELECT state FROM cash_transactions WHERE id="+str(int(saved_row["transaction_id"]))) == "draft"
+    cli("account","create","--name","外币卡")
+    foreign_card = sql("SELECT id FROM accounts WHERE name='外币卡'")
+    set_currencies(foreign_card,["USD"])
+    split_session = import_call("batches", {})["batch_id"]
+    import_call("batches/"+split_session+"/files?filename=split.csv",bill.read_bytes().replace(b"mixed01",b"manual-split"))
+    split_base = dict(session_id=split_session,expected_session_revision=2,account_selections=[])
+    unallocated = import_call("plans",split_base)
+    split_detail = only_detail(unallocated)
+    split_ref = split_detail["item"]["row_ref"]
+    def allocate(base,components,status=200,action="apply",**extra):
+        choice = dict(row_ref=split_ref,action=action,patch=dict(components=components))
+        return import_call("plans",dict(split_base,previous_plan_id=base["plan_id"],row_choices=[choice],
+            expected_session_revision=base["session_revision"],**extra),status)
+    left = dict(ordinal=0,amount="-30.05",currency="CNY",account_id=credit)
+    right = dict(ordinal=1,amount="-69.95",currency="CNY",account_id=account)
+    positional_part = [0,None,None,"CNY","-30.05",credit]
+    assert allocate(unallocated,[positional_part,right],400)["error"]["code"] == "plan_input_invalid"
+    assert only_detail(unallocated) == split_detail
+    for bad in ([left],[left,left],[left,dict(right,ordinal=-1)],[dict(left,account_id="9999999"),right],
+                [dict(left,currency="USD"),right],[dict(left,amount="30.05"),dict(right,amount="-130.05")],
+                [dict(left,amount="-30.0500000000000000001"),right],[dict(left,amount="-30"),right],
+                [dict(left,amount=123),right],[dict(left,source_account_ref="foreign"),right],
+                [dict(left,unknown=1),right],[dict(left,label="foreign"),right]):
+        assert allocate(unallocated,bad,400)["error"]["code"] == "plan_input_invalid"
+    incomplete = allocate(unallocated,[dict(left,amount=None),right])
+    assert only_detail(incomplete)["item"]["issue_codes"] == ["allocation_amount_missing"]
+    assert split_detail["editable_fields"] == ["components"]
+    assert [p["ordinal"] for p in split_detail["components"]] == [0,1]
+    deferred = allocate(incomplete,[left,right],action="defer")
+    assert only_detail(deferred)["item"]["issue_codes"] == ["posting_incomplete"]
+    complete = allocate(deferred,list(reversed(only_detail(deferred)["components"])))
+    assert complete["posted_count"] == 1 and summary(complete)["confirmed"]["count"] == 1
+    assert only_detail(complete)["item"]["issue_codes"] == []
+    reset_split = import_call("plans",dict(split_base,previous_plan_id=complete["plan_id"],
+        expected_session_revision=complete["session_revision"],row_choices=[]))
+    assert only_detail(reset_split)["components"] == split_detail["components"]
+    split_sources = import_call("context",dict(session_id=split_session))["source_accounts"]
+    reverse = [target(split_sources[0],foreign_card),target(split_sources[1],account)]
+    assert allocate(reset_split,[dict(left,account_id=foreign_card),right],400)["error"]["code"] == "plan_input_invalid"
+    complete = allocate(reset_split,[left,right],account_selections=reverse)
+    complete = import_call("plans",dict(split_base,previous_plan_id=complete["plan_id"],
+        expected_session_revision=complete["session_revision"]))
+    set_currencies(credit,["USD"])
+    assert submit(complete,"save-split",status=409)["commit_state"] == "not_committed"
+    set_currencies(credit,["CNY","USD"])
+    mappings = "SELECT source_account_key,account_id,revision FROM statement_account_mappings ORDER BY 1"
+    prior_maps = sql(mappings)
+    # 使用与已保存映射相反的来源选择，手工分摊不能改变来源映射。
+    complete = import_call("plans",dict(split_base,previous_plan_id=complete["plan_id"],
+        expected_session_revision=complete["session_revision"],account_selections=reverse))
+    recovered = import_call("context",dict(session_id=split_session))
+    assert recovered["row_choices"][0]["patch"]["components"] == [left,right]
+    source = recovered["source_accounts"][0]
+    assert source["selected_account_id"] == foreign_card and source["suggested_account_id"] != foreign_card
+    assert source["selected_account_revision"] == int(sql(f"SELECT revision FROM accounts WHERE id={int(foreign_card)}"))
+    sql(f"UPDATE accounts SET active=false WHERE id={int(foreign_card)}")
+    split_receipt = submit(complete,"save-split")
+    assert split_receipt["posted_count"] == 1 and prior_maps == sql(mappings)
+    split_id = results(split_receipt)["items"][0]["transaction_id"]
+    written = record(split_id)
+    assert written["fields"]["source_payload"] == split_detail["source_payload"]
+    assert [(c["account_id"],c["amount"]) for c in written["fields"]["components"]] == [(credit,"-30.05"),(account,"-69.95")]
+    repayment_bill = bill.read_text().replace("购物,商户,组合,支出", "信用借还,商户,组合,不计收支").replace("mixed01","manual-repay")
+    split_session = import_call("batches", {})["batch_id"]
+    import_call("batches/"+split_session+"/files?filename=repay.csv",repayment_bill.encode())
+    split_base = dict(session_id=split_session,expected_session_revision=2,account_selections=[])
+    repayment_plan = import_call("plans",split_base)
+    split_ref = only_detail(repayment_plan)["item"]["row_ref"]
+    zero = [dict(left,amount="0"), dict(right,amount="-100")]
+    assert allocate(repayment_plan,zero,400)["error"]["code"] == "plan_input_invalid"
+    assert allocate(repayment_plan,[left,right])["posted_count"] == 1
+    bulk_session = import_call("batches", {})["batch_id"]
+    purchases = (bulk_labels+"\n"+"".join(purchase.replace("online-2",f"multi-{i}")+"\n" for i in range(501))).encode()
+    import_call("batches/"+bulk_session+"/files?filename=purchases.csv",purchases)
+    source, = import_call("context",dict(session_id=bulk_session))["source_accounts"]
+    bulk_plan = import_call("plans",dict(session_id=bulk_session,expected_session_revision=2,
+        account_selections=[target(source,account)]))
+    bulk_receipt = submit(bulk_plan,"bulk-posted")
+    assert bulk_receipt["posted_count"] == 501
+    seen, after, durations = set(), "0", []
+    for expected in (200,200,101):
+        start = time.monotonic()
+        chunk = results(bulk_receipt,after,limit=200)
+        durations.append(time.monotonic()-start)
+        ids = {row["transaction_id"] for row in chunk["items"]}
+        assert len(ids) == expected and ids == {ref["transaction_id"] for ref in chunk["projection_refs"]}
+        seen.update(ids)
+        after = chunk["next_after"]
+    assert len(seen) == 501 and after is None
+    print("pg" if pg else "sqlite","import results, 501 posted, max ms",round(max(durations)*1000,2))
+    deleted = int(r2["items"][0]["transaction_id"])
+    sql(f"UPDATE cash_transactions SET deleted_at=CURRENT_TIMESTAMP WHERE id={deleted}")
+    prior = results(first,r1["next_after"])
+    assert prior["items"] == r2["items"] and prior["projection_refs"] == []
+    draft_id = int(r1["items"][0]["transaction_id"])
+    sql(f"UPDATE cash_transactions SET deleted_at=CURRENT_TIMESTAMP WHERE id={draft_id}")
+    assert pending_batch(receipt)["total_count"] == 0
+    # 只改账户名，两个入口的未提交预览都失效。已提交的操作仍能按原键恢复。
+    def renamed_account_invalidates_previews():
+        path = Path(temp) / "rename.csv"
+        path.write_bytes(atomic.replace(b"online-2",b"rename-record"))
+        old_cli = cli("import","preview",str(path),"--account-id",account)
+        session = import_call("batches", {})["batch_id"]
+        import_call(f"batches/{session}/files?filename=rename.csv",path.read_bytes())
+        source, = import_call("context",dict(session_id=session))["source_accounts"]
+        body = dict(session_id=session,expected_session_revision=2,account_selections=[target(source,account)])
+        prior = import_call("plans",body)
+        original_name = sql(f"SELECT name FROM accounts WHERE id={account}")
+        write("accounts/"+account, {"name":"改名后再预览"}, "PATCH")
+        version = sql("SELECT ledger_seq FROM workspaces")
+        count = sql("SELECT count(*) FROM cash_transactions")
+        denied = submit(prior,"rename-old",status=409)
+        assert denied["error"]["code"] == "ledger_version_mismatch" and denied["commit_state"] == "not_committed"
+        assert submit(prior,"rename-old","resolve")["status"] == "not_committed"
+        try:
+            cli("import","confirm",old_cli["batch_id"])
+        except subprocess.CalledProcessError as failure:
+            assert "ledger_version_mismatch" in failure.stderr, failure.stderr
+        else:
+            raise AssertionError("改名后 CLI 仍提交了旧预览")
+        assert submit(partial,"mixed") == first
+        assert sql("SELECT ledger_seq FROM workspaces") == version
+        assert sql("SELECT count(*) FROM cash_transactions") == count
+        renewed = import_call("plans",dict(body,expected_session_revision=prior["session_revision"],
+                                         previous_plan_id=prior["plan_id"]))
+        assert renewed["plan_id"] != prior["plan_id"] and renewed["posted_count"] == 1
+        write("accounts/"+account, {"name":original_name}, "PATCH")
+    renamed_account_invalidates_previews()
     # 按 Compose 请求保存组合支付草稿。回执不能代替读取实际流水。
     split_target = draft["transaction_id"]
     sql(f"""INSERT INTO cash_transaction_issues(workspace_id,transaction_id,issue_key,code,origin,created_at,updated_at)
@@ -2601,31 +3249,9 @@ with tempfile.TemporaryDirectory() as temp:
         finally:
             sql(f"UPDATE cash_mutation_receipts SET user_id='{original}' WHERE id='{rid}'")
         if pg:
-            import hashlib
-            digest = hashlib.sha256(token.encode()).hexdigest()
             for path, table in [(root,"cash_mutation_receipts"),("receipts/by-key?key="+key,"cash_mutation_receipts"),
                                 (root+"/rows","cash_mutation_results"),(root+"/row","cash_mutation_results")]:
-                with subprocess.Popen(["psql","-XAtq","-v","ON_ERROR_STOP=1",url],stdin=subprocess.PIPE,
-                                      stdout=subprocess.PIPE,text=True) as writer, ThreadPoolExecutor(1) as pool:
-                    writer.stdin.write(f"BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE; SELECT 1;\n")
-                    writer.stdin.flush()
-                    assert writer.stdout.readline().strip()=="1"
-                    racing = pool.submit(mutation,path,status=403)
-                    try:
-                        for _ in range(100):
-                            if sql(f"SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%{table}%'")!="0":
-                                break
-                            time.sleep(0.02)
-                        else:
-                            raise AssertionError("未等到收据读取")
-                        assert sql(f"UPDATE user_sessions SET active_workspace_id=NULL WHERE token_digest='{digest}' RETURNING 1")=="1"
-                        writer.stdin.write("COMMIT;\n")
-                        writer.stdin.close()
-                        assert racing.result()["error"]["code"]=="workspace_access_denied"
-                    finally:
-                        if not writer.stdin.closed:
-                            writer.stdin.close()
-                        sql(f"UPDATE user_sessions SET active_workspace_id='{workspace}' WHERE token_digest='{digest}'")
+                deny_during_read(table,lambda: mutation(path,status=403))
         large = dict(receipt,summary=dict(merged_draft=2147483648))
         def replace(summary):
             sql(f"UPDATE cash_mutation_receipts SET result_summary='{json.dumps(summary)}' WHERE id='{rid}'")
@@ -3226,6 +3852,10 @@ with tempfile.TemporaryDirectory() as temp:
 
     cli("workspace", "create", "--name", "independent")
     workspace = sql("SELECT id FROM workspaces WHERE name='independent'")
+    results(first,status=404)
+    pending_batch(receipt,404)
+    restore(404,receipt_id=receipt)
+    restore(404,idempotency_key="mixed")
     members("cash-entry:perf-1", 404)
     sources("cash-entry:perf-1", 404)
     members(entry["projection_id"],404,True,"evidence")
@@ -3308,6 +3938,8 @@ COMMIT;
     assert receipt["committed"] and receipt["receipt_id"] and receipt["created_at"]
     assert receipt["operation_kind"] == "cash_create_manual" and receipt["ledger_seq"] == str(initial + 1)
     assert all(item == receipt for item in receipts) and manual(data, lookup=True) == receipt
+    restore(404,receipt_id=receipt["receipt_id"])
+    restore(404,idempotency_key="mobile")
     manual({**data, "note": "午餐"}, status=409)
     manual(data, selected=account, status=409)
     assert page(start_index=0)["total_count"] == 1

@@ -16,20 +16,76 @@ class OnlineCashLedgerTest {
     )
 
     @Test
+    fun resultPageRejectsForeignReceiptCursorAndTargets() = runBlocking {
+        val input = com.finance.tracker.business.contracts.OnlineResultsRequestDto("receipt","row","0",1)
+        val json = """{"receipt_id":"receipt","result_kind":"row","next_after":"47","projection_version":5,
+            "items":[{"result_id":"47","item_ref":"item","outcome":"draft","transaction_id":"9",
+            "operation_ref":null,"account_id":null,"relation_id":null,"code":"account_missing"}],
+            "projection_refs":[{"transaction_id":"9","projection_id":"cash-entry:entry"}]}"""
+        suspend fun read(body:String, after:String = "0") =
+            CashLedgerCalls { ClientHttpResponse(200,body) }.onlineImportResults("t","w",input.copy(after=after))
+        assertEquals("47",read(json).nextAfter)
+        for (bad in listOf(json.replaceFirst("47","48"),json.replaceFirst("row","relation"),
+            json.replaceFirst("9","8"),json.replace("draft","duplicate"),json.replace("cash-entry:entry",""),
+            json.replace("receipt_id","foreign_id"))) {
+            assertFailsWith<ClientOperationFailure> { read(bad) }
+        }
+        assertFailsWith<ClientOperationFailure> { read(json,"47") }
+        Unit
+    }
+
+    @Test
+    fun importReceiptMustBelongToThisCommandOrItsResolvedSession() = runBlocking {
+        val command = com.finance.tracker.business.contracts.ConfirmOnlineImportDto("s","p",3)
+        val json = """{"session_id":"s","plan_id":"p","session_revision":3,"operation_kind":"import_confirm",
+            "receipt_id":"receipt","created_at":"2026-01-01T00:00:00Z","ledger_seq":"5","committed":true,
+            "status":"completed","commit_outcome":{"has_new_failures":false,"has_business_writes":true,"reason_codes":[]},
+            "posted_count":2,"draft_count":1,"duplicate_count":0,"skipped_count":0}"""
+        fun calls(body:String) = CashLedgerCalls {
+            assertEquals("original",it.headers["idempotency-key"])
+            assertEquals("w",it.headers["x-ft-workspace-id"])
+            ClientHttpResponse(200,body)
+        }
+        suspend fun confirm(body:String) = calls(body).confirmOnlineImport("t","w","original",command)
+        suspend fun resolve(body:String) = calls(body).resolveOnlineImport("t","w","original",command)
+        val other = json.replace(""":"p"""",""":"later"""").replace("revision\":3","revision\":5")
+        assertEquals("receipt",confirm(json).receiptId)
+        for (bad in listOf(other,json.replace("completed","unexpected"),json.replace("true","false"),json.replace("count\":2","count\":-1"),
+            json.replace("import_confirm","account_create"),json.replace("seq\":\"5\"","seq\":\"-1\""))) {
+            assertFailsWith<ClientOperationFailure> { confirm(bad) }
+        }
+        for (status in listOf("failed", "no_changes", "partial")) {
+            val invalid = json.replace("completed", status)
+            assertFailsWith<ClientOperationFailure> { confirm(invalid) }
+            assertFailsWith<ClientOperationFailure> { resolve("""{"status":"committed","receipt":$invalid}""") }
+        }
+        val settled = """{"status":"committed","receipt":$other}"""
+        assertEquals("later",resolve(settled).receipt?.planId)
+        assertFailsWith<ClientOperationFailure> { resolve(settled.replace("committed","retryable")) }
+        assertFailsWith<ClientOperationFailure> { resolve("""{"status":"committed","receipt":null}""") }
+        assertFailsWith<ClientOperationFailure> { resolve(settled.replace("session_id\":\"s","session_id\":\"other")) }
+        Unit
+    }
+
+    @Test
     fun detailRejectsForeignItemsOrFabricatedComponents() = runBlocking {
         val request = com.finance.tracker.business.contracts.OnlineDetailRequestDto("s","p","item")
         val json = """{"session_id":"s","plan_id":"p",
             "item":{"preview_item_id":"item","row_ref":"r","file_ref":"file","confirmation_status":"confirmed",
             "anticipated_state":"posted","statistics_eligible":true,"occurred_at":"2026-01-03T00:00:00Z",
             "record_type":"consumption","record_subtype":"not_applicable","amount":"-3","currency":"CNY",
-            "counterparty":"店","note":"餐费","accounts":["零钱"],"issue_codes":[]},
-            "entry":{"edit_ref":"edit","note":"餐费","counterparty":"店","category_id":null},
-            "planned_action":"create_posted","source_type":"wechat","source_payload":{"订单":"0001"},
-            "account_id":"42","components":[{"source_account_ref":"src","label":"零钱","account_id":"42",
+            "counterparty":"店","note":"餐费","accounts":["零钱"],"issue_codes":[],
+            "category_id":null,"counterparty_account":"","counterparty_account_attrs":[]},
+            "source_note":"来源说明","source_counterparty":"原交易方",
+            "entry":{"edit_ref":"edit","editable_fields":["note"],"counterparty_account":"","counterparty_account_attrs":[],"note":"餐费","counterparty":"店","category_id":null},
+            "planned_action":"create_posted","allowed_actions":["apply","defer"],"editable_fields":[],"source_type":"wechat","source_payload":{"订单":"0001"},
+            "account_id":"42","components":[{"source_account_ref":"src","ordinal":0,"label":"零钱","account_id":"42",
             "amount":"-3","currency":"CNY"}]}"""
         suspend fun read(body:String) = CashLedgerCalls { ClientHttpResponse(200,body) }.onlinePlanDetail("t","w",request)
         assertEquals("edit",read(json).entry.editRef)
-        for (bad in listOf(json.replace("edit_ref","other"),json.replaceFirst("42","99"),
+        assertEquals(listOf("apply","defer"),read(json).allowedActions)
+        for (bad in listOf(json.replace("ordinal\":0","ordinal\":1"),json.replace("apply","defer"),json.replace("apply","keep_existing"),
+            json.replace("edit_ref","other"),json.replace("""["note"]""","""["amount"]"""),json.replaceFirst("42","99"),
             json.replace("create_posted","save_draft"),json.replace("0001","x").replace("""{"订单":"x"}""","{}"),
             json.replaceFirst("CNY","USD"),json.replaceFirst("-3","-4"))) {
             assertFailsWith<ClientOperationFailure> { read(bad) }
@@ -41,7 +97,7 @@ class OnlineCashLedgerTest {
     fun summaryRejectsAnotherPlanOrInconsistentCounts() = runBlocking {
         val input = com.finance.tracker.business.contracts.OnlineSummaryRequestDto("s","p","UTC")
         val group = """{"count":1,"months":[{"month":"2026-05","currencies":[]}]}"""
-        val json = """{"session_id":"s","plan_id":"p","timezone":"UTC","all":$group,"confirmed":{"count":0,"months":[]},"pending":$group,"duplicate_count":1,"skipped_count":0}"""
+        val json = """{"session_id":"s","plan_id":"p","timezone":"UTC","all":$group,"confirmed":{"count":0,"months":[]},"pending":$group,"can_commit":true,"duplicate_count":1,"skipped_count":0}"""
         suspend fun read(body:String) = CashLedgerCalls { ClientHttpResponse(200,body) }.onlinePlanSummary("t","w",input)
         assertEquals(1,read(json).all.count)
         for (bad in listOf(json.replace("UTC","Asia/Shanghai"),json.replace("plan_id","other_id"),
@@ -60,7 +116,8 @@ class OnlineCashLedgerTest {
         val body = prefix + """{"preview_item_id":"i","row_ref":"r","file_ref":"f","confirmation_status":"confirmed",
             "anticipated_state":"posted","statistics_eligible":true,"occurred_at":"2025-01-01T08:00:00Z",
             "record_type":"expense","record_subtype":"ordinary","amount":"-28","currency":"CNY",
-            "counterparty":"商店","note":"咖啡","accounts":["零钱"],"issue_codes":[]}]}"""
+            "counterparty":"商店","note":"咖啡","accounts":["零钱"],"issue_codes":[],
+            "category_id":null,"counterparty_account":"","counterparty_account_attrs":[]}]}"""
         suspend fun page(json:String) = CashLedgerCalls { ClientHttpResponse(200,json) }.onlinePlanItems("t","w",items)
         assertEquals("-28",page(body).items.single().amount)
         for (bad in listOf(body.replace("\"p\"", "\"q\""),body.replace("confirmed","pending"),
@@ -115,10 +172,10 @@ class OnlineCashLedgerTest {
     @Test
     fun importContextRejectsAnotherSessionAndBrokenAccountReferences() = runBlocking {
         val body = """{"session_id":"session","session_revision":2,"expires_at":"2026-12-17T01:00:00Z","state":"open",
-            "files":[{"file_ref":"a","client_file_ref":"local","source_type":"alipay","recognized_row_count":1}],
+            "files":[{"file_ref":"a","client_file_ref":"local","source_type":"alipay","recognized_row_count":1,"status":"ready","issue_code":null}],
             "source_accounts":[{"source_account_ref":"s","source_type":"alipay","display_name":"余额","currencies":["CNY"],
-            "row_count":1,"suggested_account_id":"2","expected_account_revision":1,"basis":"confirmed_mapping","selection_recorded":false,"selected_account_id":null}],
-            "can_preview":true,"last_plan_id":null}"""
+            "row_count":1,"suggested_account_id":"2","expected_account_revision":1,"basis":"confirmed_mapping","selection_recorded":false,"selected_account_id":null,"selected_account_revision":null}],
+            "can_preview":true,"last_plan_id":null,"row_choices":[],"entry_choices":[]}"""
         suspend fun load(json: String) = CashLedgerCalls { request ->
             assertEquals("/api/v1/cash-import/context", request.path)
             assertEquals("POST", request.method)
@@ -126,8 +183,31 @@ class OnlineCashLedgerTest {
             ClientHttpResponse(200, json)
         }.importContext("token", "w", com.finance.tracker.business.contracts.ImportContextRequestDto("session"))
         assertEquals("2", load(body).sourceAccounts.single().suggestedAccountId)
+        for (invalid in listOf(body.replace("ready","failed"), body.replace("ready","unknown"),
+            body.replace("issue_code\":null","issue_code\":\"import_password_required\""))) {
+            assertFailsWith<ClientOperationFailure> { load(invalid) }
+        }
+        val row = """{"row_ref":"r","action":"apply","patch":{}}"""
+        val planned = body.replace("last_plan_id\":null","last_plan_id\":\"p\"")
+        val part = """{"ordinal":0,"amount":null,"account_id":null,"currency":"CNY","label":null}"""
+        val splitRow = row.replace("{}", """{"components":[$part,${part.replace(":0",":1")}]}""")
+        val split = planned.replace("row_choices\":[]","row_choices\":[$splitRow]")
+        assertEquals("r",load(split).rowChoices.single().rowRef)
+        for (bad in listOf(split.replace("label","extra"),split.replace("label\":null","label\":true"),
+            split.replace("label\":null","source_account_ref\":2"))) {
+            assertFailsWith<ClientOperationFailure> { load(bad) }
+        }
+        val malformedRow = row.replace("{}", """{"components":false}""")
+        val malformedEntry = """{"edit_ref":"e","patch":{"note":123}}"""
+        for (bad in listOf(planned.replace("row_choices\":[]","row_choices\":[$malformedRow]"),
+            planned.replace("entry_choices\":[]","entry_choices\":[$malformedEntry]"),
+            body.replace("row_choices\":[]","row_choices\":[$row]"),
+            planned.replace("row_choices\":[]","row_choices\":[$row,$row]"),
+            planned.replace("row_choices\":[]","row_choices\":[$row]").replace("apply","other"))) {
+            assertFailsWith<ClientOperationFailure> { load(bad) }
+        }
         val noSource = body.substringBefore("\"source_accounts\":") +
-            "\"source_accounts\":[],\"can_preview\":true,\"last_plan_id\":null}"
+            "\"source_accounts\":[],\"can_preview\":true,\"last_plan_id\":null,\"row_choices\":[],\"entry_choices\":[]}"
         assertEquals(true, load(noSource).canPreview)
         for (bad in listOf(body.replace("\"session\"", "\"foreign\""), body.replace("revision\":2", "revision\":0"),
             body.replace("revision\":1", "revision\":null"), body.replace("\"s\"", "\"\""))) {
@@ -189,6 +269,24 @@ class OnlineCashLedgerTest {
         assertEquals(9007199254740993L, result.projectionVersion)
         assertEquals("scope", result.snapshot)
         assertEquals("199999999999999999999.999999999999999998", result.monthlySummaries.single().currencies.single().income)
+    }
+
+    @Test
+    fun pendingPageMustMatchItsReceipt() = runBlocking {
+        val body = input.copy(filters = CashFiltersDto(confirmationStatus = "pending", importReceiptId = "receipt"))
+        val response = """{"items":[],"projection_version":4,"page_size":20,
+            "filters":{"import_receipt_id":"receipt","confirmation_status":"pending"},
+            "filter_options":{"categories":[],"currencies":[],"economic_types":[]},
+            "monthly_summaries":[],"pending_item_count":0,"month_positions":[],"start_index":0,
+            "items_before":0,"items_after":0,"total_count":0,"snapshot":"new"}"""
+        suspend fun read(json: String) = CashLedgerCalls { ClientHttpResponse(200, json) }.cashPage("t", "w", body)
+        assertEquals(0, read(response).totalCount)
+        for (bad in listOf(response.replace("\"receipt\"", "\"other\""),
+            response.replace("\"import_receipt_id\":\"receipt\",", ""),
+            response.replace("pending\"", "confirmed\""),
+            response.replace("count\":0,\"month_positions", "count\":1,\"month_positions"))) {
+            assertFailsWith<ClientOperationFailure> { read(bad) }
+        }
     }
 
     @Test

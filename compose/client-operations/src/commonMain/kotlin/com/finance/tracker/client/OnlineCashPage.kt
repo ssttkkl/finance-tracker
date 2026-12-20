@@ -65,6 +65,12 @@ internal fun readOnlineCashPage(request: CashPageRequestDto, response: ClientHtt
     if (page.projectionVersion < 0 || page.items.any { it.projectionVersion != page.projectionVersion }) {
         throw ClientOperationFailure("protocol_error")
     }
+    if (page.filters["import_receipt_id"] != request.filters.importReceiptId) throw ClientOperationFailure("protocol_error")
+    if (request.filters.importReceiptId != null && (page.filters["confirmation_status"] != "pending" ||
+            page.items.any { it.confirmationStatus != "pending" } ||
+            page.totalCount?.let { it.toLong() != page.pendingItemCount } == true)) {
+        throw ClientOperationFailure("protocol_error")
+    }
     request.startIndex?.let { requested ->
         val total = page.totalCount ?: throw ClientOperationFailure("protocol_error")
         val start = minOf(requested, total)

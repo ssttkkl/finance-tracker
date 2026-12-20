@@ -7,11 +7,11 @@ use axum::{
     extract::{Request, State},
     Json,
 };
-use ft_contracts::cash_ledger::{CreateOnlinePlan, OnlinePlanRef};
+use ft_contracts::cash_ledger::{CreateOnlinePlan, OnlinePlanRef, OnlineRowChoice};
 use ft_core::{FtError, FtResult};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn invalid() -> FtError {
+pub(super) fn invalid() -> FtError {
     FtError::bad_request("plan_input_invalid")
 }
 
@@ -56,13 +56,26 @@ pub(super) async fn check_accounts(
     tx: &mut WorkspaceTx,
     w: &str,
     entry: &Entry,
+    preview: bool,
 ) -> FtResult<BTreeMap<i64, String>> {
     let mut required = BTreeMap::<i64, BTreeSet<&str>>::new();
-    for line in &entry.data.scan.lines {
-        let currency = entry.row(line).1.currency.as_str();
-        for part in &line.parts {
-            if let Some(id) = entry.accounts[part.group] {
-                required.entry(id).or_default().insert(currency);
+    // 预览检查用户选择的账户归属，币种和提交依赖只取最终分摊。
+    if preview {
+        for id in entry.accounts.iter().flatten() {
+            required.entry(*id).or_default();
+        }
+    }
+    let mut explicit = BTreeSet::new();
+    for row in &entry.plan.rows {
+        let currency = entry
+            .row(&entry.data.scan.lines[row.index])
+            .1
+            .currency
+            .as_str();
+        for id in row.assigned.parts.iter().filter_map(|part| part.account) {
+            required.entry(id).or_default().insert(currency);
+            if row.manual_parts {
+                explicit.insert(id);
             }
         }
     }
@@ -91,9 +104,15 @@ pub(super) async fn check_accounts(
             let available: BTreeSet<String> = serde_json::from_str(raw.as_deref().unwrap_or("[]"))
                 .map_err(|_| FtError::internal("storage_decode_failed"))?;
             if codes.iter().any(|code| !available.contains(*code)) {
+                if explicit.contains(&id) {
+                    return Err(invalid());
+                }
                 return Err(FtError::new(422, "import_account_currency_required"));
             }
         }
+    }
+    if required.keys().any(|id| explicit.contains(id)) {
+        return Err(invalid());
     }
     if !required.is_empty() {
         return Err(FtError::new(422, "import_account_unavailable"));
@@ -101,8 +120,80 @@ pub(super) async fn check_accounts(
     Ok(names)
 }
 
+fn apply_rows(
+    entry: &Entry,
+    session: &str,
+    plan: &mut super::Plan,
+    choices: &mut [OnlineRowChoice],
+) -> FtResult<()> {
+    use super::Outcome;
+    if choices.is_empty() {
+        return Ok(());
+    }
+    let mut pending = BTreeMap::new();
+    for choice in choices {
+        if pending.insert(choice.row_ref.clone(), choice).is_some() {
+            return Err(invalid());
+        }
+    }
+    let mut actions = BTreeMap::new();
+    for (i, line) in entry.data.scan.lines.iter().enumerate() {
+        let row = super::pages::refs(entry, session, i).0;
+        let Some(choice) = pending.remove(row.as_str()) else {
+            continue;
+        };
+        match (plan.outcomes[i], choice.action.as_str()) {
+            (Outcome::Existing, "keep_existing") if choice.patch.is_empty() => (),
+            (
+                Outcome::Repeated
+                | Outcome::Posted
+                | Outcome::Draft
+                | Outcome::Unrecognized
+                | Outcome::MissingAccount,
+                "defer" | "apply",
+            ) => (),
+            _ => return Err(invalid()),
+        }
+        if actions
+            .insert(super::identity(entry, line), choice)
+            .is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    if !pending.is_empty() {
+        return Err(invalid());
+    }
+    for row in &mut plan.rows {
+        let Some(choice) = actions.remove(&row.identity) else {
+            continue;
+        };
+        choice.row_ref = super::pages::refs(entry, session, row.index).0;
+        if !choice.patch.is_empty() {
+            plan.outcomes[row.index] = super::allocation::apply(entry, session, row, choice)?;
+        }
+        if choice.action == "defer" && !row.assigned.draft {
+            row.assigned.draft = true;
+            plan.outcomes[row.index] = Outcome::Deferred;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn create_online_plan(
     State(state): State<AppState>,
+    access: WorkspaceAccess,
+    request: Request,
+) -> ApiResult<OnlinePlanRef> {
+    super::diagnostic::preparing(
+        "row_planning",
+        create_online_plan_request(state, access, request),
+    )
+    .await
+}
+
+async fn create_online_plan_request(
+    state: AppState,
     access: WorkspaceAccess,
     request: Request,
 ) -> ApiResult<OnlinePlanRef> {
@@ -112,9 +203,18 @@ pub(crate) async fn create_online_plan(
     let bytes = axum::body::to_bytes(request.into_body(), 1024 * 1024)
         .await
         .map_err(|_| FtError::new(413, "import_payload_invalid"))?;
-    let input: CreateOnlinePlan = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let input: CreateOnlinePlan = super::files::object(&bytes).map_err(|_| invalid())?;
+    // 保留原始请求直接反序列化时的重复字段检查，再校验三种选择的元素形状。
+    let shape: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    for field in ["account_selections", "entry_choices", "row_choices"] {
+        if let Some(items) = shape[field].as_array() {
+            if items.iter().any(|item| !item.is_object()) {
+                return Err(invalid().into());
+            }
+        }
+    }
     let super::context::Snapshot {
-        mut tx,
+        tx,
         seq,
         id: batch,
         revision,
@@ -122,6 +222,7 @@ pub(crate) async fn create_online_plan(
         status,
         key,
         entry,
+        ..
     } = super::context::snapshot(&state, &access, &input.session_id).await?;
     if revision != input.expected_session_revision
         || !matches!(status.as_str(), "uploaded" | "reviewed")
@@ -134,13 +235,29 @@ pub(crate) async fn create_online_plan(
     if !super::context::can_preview(&entry) {
         return Err(invalid().into());
     }
+    let previous = entry.clone();
     entry.accounts = select(&input, &entry)?;
-    let names = check_accounts(&mut tx, &access.workspace, &entry).await?;
     tx.commit().await?;
-    entry.plan = build_plan(&state, &access.workspace, &entry).await?;
-    entry.online = Some(std::sync::Arc::new(super::pages::Index::new(
-        &entry, names,
-    )?));
+    let mut plan = build_plan(&state, &access.workspace, &entry).await?;
+    let session = input.session_id.clone();
+    let entry = tokio::task::spawn_blocking(move || {
+        let mut choices = input.row_choices.unwrap_or_else(|| {
+            previous
+                .online
+                .as_ref()
+                .map(|index| index.choices.clone())
+                .unwrap_or_default()
+        });
+        apply_rows(&entry, &session, &mut plan, &mut choices)?;
+        entry.plan = std::sync::Arc::new(plan);
+        let edits = super::edits::choices(&previous, &entry, &session, input.entry_choices)?;
+        entry.online = Some(std::sync::Arc::new(super::pages::Index::new(
+            &entry, choices, edits,
+        )?));
+        Ok::<_, FtError>(entry)
+    })
+    .await
+    .map_err(|_| FtError::internal("import_plan_failed"))??;
     let draft_count = entry.plan.rows.iter().filter(|p| p.assigned.draft).count() as i32;
     let result = OnlinePlanRef {
         session_id: input.session_id,

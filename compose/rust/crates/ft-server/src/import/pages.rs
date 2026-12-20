@@ -23,14 +23,20 @@ use std::collections::BTreeMap;
 
 #[derive(serde::Serialize)]
 pub(super) struct Index {
-    names: BTreeMap<i64, String>,
+    pub(super) choices: Vec<ft_contracts::cash_ledger::OnlineRowChoice>,
+    pub(super) edits: BTreeMap<usize, super::edits::Edit>,
+    pub(super) names: BTreeMap<i64, String>,
     all: Vec<usize>,
     confirmed: Vec<usize>,
     pending: Vec<usize>,
     skipped: Vec<usize>,
 }
 impl Index {
-    pub(super) fn new(entry: &Entry, names: BTreeMap<i64, String>) -> FtResult<Self> {
+    pub(super) fn new(
+        entry: &Entry,
+        choices: Vec<ft_contracts::cash_ledger::OnlineRowChoice>,
+        edits: BTreeMap<usize, super::edits::Edit>,
+    ) -> FtResult<Self> {
         let mut ordered = Vec::with_capacity(entry.plan.rows.len());
         for (i, row) in entry.plan.rows.iter().enumerate() {
             let time = LedgerTime::parse_stored_text(&row.occurred_at_utc)?;
@@ -50,7 +56,9 @@ impl Index {
             .filter_map(|(i, outcome)| skip_reason(*outcome).map(|_| i))
             .collect();
         Ok(Self {
-            names,
+            choices,
+            edits,
+            names: BTreeMap::new(),
             all,
             confirmed,
             pending,
@@ -100,7 +108,7 @@ pub(super) async fn load(
     access: &WorkspaceAccess,
     session: &str,
     plan: &str,
-) -> FtResult<Entry> {
+) -> FtResult<(Entry, bool)> {
     let current = snapshot(state, access, session).await?;
     if current.id != plan || current.status != "reviewed" {
         return Err(changed());
@@ -110,10 +118,10 @@ pub(super) async fn load(
         .filter(|e| e.online.is_some())
         .ok_or_else(changed)?;
     current.tx.commit().await?;
-    Ok(entry)
+    Ok((entry, current.writable))
 }
 
-fn refs(entry: &Entry, session: &str, index: usize) -> (String, String) {
+pub(super) fn refs(entry: &Entry, session: &str, index: usize) -> (String, String) {
     let line = &entry.data.scan.lines[index];
     let file = entry.data.files[line.file].handle(session);
     (canonical_digest(&json!([file, line.row])), file)
@@ -132,10 +140,6 @@ fn row(
     let (_, raw) = entry.row(line);
     let assigned = &planned.assigned;
     let mut accounts = Vec::new();
-    let mut issues = Vec::new();
-    if let Some(code) = line.issue {
-        issues.push(code.to_string());
-    }
     for part in &assigned.parts {
         if let Some(id) = part.account {
             let name = index.names.get(&id).ok_or_else(changed)?;
@@ -144,15 +148,7 @@ fn row(
             }
         }
     }
-    if assigned.parts.iter().any(|part| part.account.is_none()) {
-        issues.push("account_missing".into());
-    }
-    if assigned.parts.iter().any(|part| part.amount.is_none()) {
-        issues.push("allocation_amount_missing".into());
-    }
-    if assigned.draft && issues.is_empty() {
-        issues.push("allocation_amount_mismatch".into());
-    }
+    let edited = entry.edit(planned.index);
     Ok(OnlinePlanRow {
         preview_item_id: format!("{}.{}", position, canonical_digest(&json!([plan, row_ref]))),
         row_ref,
@@ -173,10 +169,19 @@ fn row(
         record_subtype: raw.record_subtype.clone(),
         amount: raw.amount.clone(),
         currency: raw.currency.clone(),
-        counterparty: raw.counterparty.clone(),
-        note: raw.note.clone(),
+        counterparty: edited
+            .map_or(&raw.counterparty, |e| &e.fields.counterparty)
+            .clone(),
+        note: edited.map_or(&raw.note, |e| &e.fields.note).clone(),
         accounts,
-        issue_codes: issues,
+        category_id: edited.and_then(|e| e.fields.category_id.clone()),
+        counterparty_account: edited
+            .map(|e| e.fields.counterparty_account.clone())
+            .unwrap_or_default(),
+        counterparty_account_attrs: edited
+            .map(|e| e.fields.counterparty_account_attrs.clone())
+            .unwrap_or_default(),
+        issue_codes: issues(entry, planned),
     })
 }
 
@@ -186,7 +191,7 @@ pub(crate) async fn online_plan_items(
     request: Request,
 ) -> ApiResult<OnlineItemsPage> {
     let input: OnlineItemsRequest = request_body(request).await?;
-    let entry = load(&state, &access, &input.session_id, &input.plan_id).await?;
+    let (entry, _) = load(&state, &access, &input.session_id, &input.plan_id).await?;
     let index = entry.online.as_ref().ok_or_else(changed)?;
     let indices = index.items(&input.confirmation_status)?;
     let range = window(
@@ -201,6 +206,7 @@ pub(crate) async fn online_plan_items(
         .iter()
         .map(|&i| row(&entry, index, &input.session_id, &input.plan_id, i))
         .collect::<FtResult<Vec<_>>>()?;
+    access.recheck_read(&state).await?;
     Ok(Json(OnlineItemsPage {
         session_id: input.session_id,
         plan_id: input.plan_id,
@@ -217,7 +223,7 @@ pub(crate) async fn online_plan_processing(
     request: Request,
 ) -> ApiResult<OnlineProcessingPage> {
     let input: OnlineProcessingRequest = request_body(request).await?;
-    let entry = load(&state, &access, &input.session_id, &input.plan_id).await?;
+    let (entry, _) = load(&state, &access, &input.session_id, &input.plan_id).await?;
     let indices = &entry.online.as_ref().ok_or_else(changed)?.skipped;
     let range = window(
         &input.plan_id,
@@ -239,6 +245,7 @@ pub(crate) async fn online_plan_processing(
             message: message.into(),
         });
     }
+    access.recheck_read(&state).await?;
     Ok(Json(OnlineProcessingPage {
         session_id: input.session_id,
         plan_id: input.plan_id,
@@ -255,12 +262,12 @@ pub(crate) async fn online_plan_summary(
     request: Request,
 ) -> ApiResult<OnlinePlanSummary> {
     let input: OnlineSummaryRequest = request_body(request).await?;
-    let entry = load(&state, &access, &input.session_id, &input.plan_id).await?;
-    tokio::task::spawn_blocking(move || summarize(input, entry))
+    let (entry, writable) = load(&state, &access, &input.session_id, &input.plan_id).await?;
+    let summary = tokio::task::spawn_blocking(move || summarize(input, entry, writable))
         .await
-        .map_err(|_| FtError::internal("summary_failed"))?
-        .map(Json)
-        .map_err(Into::into)
+        .map_err(|_| FtError::internal("summary_failed"))??;
+    access.recheck_read(&state).await?;
+    Ok(Json(summary))
 }
 
 fn group(monthly: Monthly) -> OnlineSummaryGroup {
@@ -271,7 +278,11 @@ fn group(monthly: Monthly) -> OnlineSummaryGroup {
     }
 }
 
-fn summarize(input: OnlineSummaryRequest, entry: Entry) -> FtResult<OnlinePlanSummary> {
+fn summarize(
+    input: OnlineSummaryRequest,
+    entry: Entry,
+    can_commit: bool,
+) -> FtResult<OnlinePlanSummary> {
     let mut all = Monthly::for_timezone(&input.timezone)?;
     let mut pending = Monthly::for_timezone(&input.timezone)?;
     let mut confirmed = Monthly::for_timezone(&input.timezone)?;
@@ -302,15 +313,7 @@ fn summarize(input: OnlineSummaryRequest, entry: Entry) -> FtResult<OnlinePlanSu
         let filtered = if draft { &mut pending } else { &mut confirmed };
         filtered.add_preview(&row)?;
     }
-    let mut duplicate_count = 0;
-    let mut skipped_count = 0;
-    for outcome in &entry.plan.outcomes {
-        match outcome {
-            Outcome::Repeated | Outcome::Existing => duplicate_count += 1,
-            Outcome::MissingDirection | Outcome::Conflict | Outcome::ExistingConflict => skipped_count += 1,
-            _ => {}
-        }
-    }
+    let (duplicate_count, skipped_count) = entry.plan.excluded_counts();
     Ok(OnlinePlanSummary {
         session_id: input.session_id,
         plan_id: input.plan_id,
@@ -318,6 +321,7 @@ fn summarize(input: OnlineSummaryRequest, entry: Entry) -> FtResult<OnlinePlanSu
         all: group(all),
         confirmed: group(confirmed),
         pending: group(pending),
+        can_commit,
         duplicate_count,
         skipped_count,
     })
@@ -329,7 +333,7 @@ pub(crate) async fn online_plan_detail(
     request: Request,
 ) -> ApiResult<OnlinePlanDetail> {
     let input: OnlineDetailRequest = request_body(request).await?;
-    let entry = load(&state, &access, &input.session_id, &input.plan_id).await?;
+    let (entry, writable) = load(&state, &access, &input.session_id, &input.plan_id).await?;
     let index = entry.online.as_ref().ok_or_else(changed)?;
     let missing = || FtError::not_found("plan_item_not_found");
     let pos = input
@@ -348,9 +352,11 @@ pub(crate) async fn online_plan_detail(
         .assigned
         .parts
         .iter()
-        .map(|part| {
+        .enumerate()
+        .map(|(ordinal, part)| {
             let group = &entry.data.scan.groups[part.group];
             OnlinePlanComponent {
+                ordinal: ordinal as i32,
                 source_account_ref: super::context::source_handle(&input.session_id, group),
                 label: group.name.clone(),
                 account_id: part.account.map(|id| id.to_string()),
@@ -360,21 +366,36 @@ pub(crate) async fn online_plan_detail(
         })
         .collect();
     let common = OnlinePlanEntry {
-        edit_ref: canonical_digest(&json!([
-            "entry",
-            input.session_id,
-            item.row_ref,
-            planned.identity
-        ])),
-        note: raw.note.clone(),
-        counterparty: raw.counterparty.clone(),
-        category_id: None,
+        edit_ref: super::edits::reference(&input.session_id, &item.row_ref, planned),
+        editable_fields: if writable {
+            super::edits::FIELDS.map(String::from).to_vec()
+        } else {
+            vec![]
+        },
+        note: item.note.clone(),
+        counterparty: item.counterparty.clone(),
+        category_id: item.category_id.clone(),
+        counterparty_account: item.counterparty_account.clone(),
+        counterparty_account_attrs: item.counterparty_account_attrs.clone(),
     };
+    access.recheck_read(&state).await?;
     Ok(Json(OnlinePlanDetail {
+        source_note: raw.note.clone(),
+        source_counterparty: raw.counterparty.clone(),
         session_id: input.session_id,
         plan_id: input.plan_id,
         item,
         entry: common,
+        editable_fields: if writable && planned.assigned.parts.len() > 1 {
+            vec!["components".into()]
+        } else {
+            vec![]
+        },
+        allowed_actions: if writable {
+            vec!["apply".into(), "defer".into()]
+        } else {
+            vec![]
+        },
         planned_action: if planned.assigned.draft {
             "save_draft"
         } else {
@@ -386,4 +407,28 @@ pub(crate) async fn online_plan_detail(
         account_id: planned.assigned.account().map(|id| id.to_string()),
         components,
     }))
+}
+
+pub(super) fn issues(entry: &Entry, planned: &super::PlannedRow) -> Vec<String> {
+    let line = &entry.data.scan.lines[planned.index];
+    let assigned = &planned.assigned;
+    let mut issues = Vec::new();
+    if let Some(code) = line.issue {
+        issues.push(code.to_string());
+    }
+    if assigned.parts.iter().any(|part| part.account.is_none()) {
+        issues.push("account_missing".into());
+    }
+    if assigned.parts.iter().any(|part| part.amount.is_none()) {
+        issues.push("allocation_amount_missing".into());
+    }
+    if assigned.draft && issues.is_empty() {
+        let code = if matches!(entry.plan.outcomes[planned.index], Outcome::Deferred) {
+            "posting_incomplete"
+        } else {
+            "allocation_amount_mismatch"
+        };
+        issues.push(code.into());
+    }
+    issues
 }

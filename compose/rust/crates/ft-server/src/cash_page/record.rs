@@ -129,6 +129,7 @@ pub(super) async fn read(
     })
     .await
     .map_err(|_| incomplete())??;
+    access.recheck_read(state).await?;
     Ok(CashCurrentRecord {
         record_origin: origin,
         entry: Some(entry),

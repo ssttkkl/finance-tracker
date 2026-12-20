@@ -9,11 +9,14 @@ import com.finance.tracker.business.contracts.CashPageDto
 import com.finance.tracker.business.contracts.CashPageRequestDto
 import com.finance.tracker.business.contracts.CashRecordRequestDto
 import com.finance.tracker.business.contracts.ClosedImportDto
+import com.finance.tracker.business.contracts.ConfirmOnlineImportDto
 import com.finance.tracker.business.contracts.CreateOnlinePlanDto
 import com.finance.tracker.business.contracts.ImportContextRequestDto
 import com.finance.tracker.business.contracts.OnlineCashSourcesDto
 import com.finance.tracker.business.contracts.OnlineDetailRequestDto
 import com.finance.tracker.business.contracts.OnlineImportContextDto
+import com.finance.tracker.business.contracts.OnlineImportReceiptDto
+import com.finance.tracker.business.contracts.OnlineImportResolutionDto
 import com.finance.tracker.business.contracts.OnlineItemsPageDto
 import com.finance.tracker.business.contracts.OnlineItemsRequestDto
 import com.finance.tracker.business.contracts.OnlineLedgerVersionDto
@@ -22,10 +25,45 @@ import com.finance.tracker.business.contracts.OnlinePlanRefDto
 import com.finance.tracker.business.contracts.OnlinePlanSummaryDto
 import com.finance.tracker.business.contracts.OnlineProcessingPageDto
 import com.finance.tracker.business.contracts.OnlineProcessingRequestDto
+import com.finance.tracker.business.contracts.OnlineReceiptRequestDto
+import com.finance.tracker.business.contracts.OnlineResultsPageDto
+import com.finance.tracker.business.contracts.OnlineResultsRequestDto
 import com.finance.tracker.business.contracts.OnlineSummaryRequestDto
 import com.finance.tracker.business.contracts.RemoveImportFileDto
 
 class CashLedgerCalls(private val http: ClientHttp) {
+    suspend fun onlineImportReceipt(token: String, workspaceId: String, body: OnlineReceiptRequestDto): OnlineImportReceiptDto {
+        val response = http.request(
+            ClientHttpRequest("POST", "/api/v1/cash-import/receipt", token,
+                ClientHttpBody.Json(clientJson.encodeToString(OnlineReceiptRequestDto.serializer(), body)), mapOf("x-ft-workspace-id" to workspaceId)),
+        )
+        return readSavedImportReceipt(body, response)
+    }
+
+    suspend fun onlineImportResults(token: String, workspaceId: String, body: OnlineResultsRequestDto): OnlineResultsPageDto {
+        val response = http.request(
+            ClientHttpRequest("POST", "/api/v1/cash-import/results", token,
+                ClientHttpBody.Json(clientJson.encodeToString(OnlineResultsRequestDto.serializer(), body)), mapOf("x-ft-workspace-id" to workspaceId)),
+        )
+        return readOnlineImportResults(body, response)
+    }
+
+    suspend fun confirmOnlineImport(token: String, workspaceId: String, key: String, body: ConfirmOnlineImportDto): OnlineImportReceiptDto {
+        val response = http.request(
+            ClientHttpRequest("POST", "/api/v1/cash-import/plans/confirm", token,
+                ClientHttpBody.Json(clientJson.encodeToString(ConfirmOnlineImportDto.serializer(), body)), mapOf("x-ft-workspace-id" to workspaceId, "idempotency-key" to key)),
+        )
+        return readImportReceipt(body, response)
+    }
+
+    suspend fun resolveOnlineImport(token: String, workspaceId: String, key: String, body: ConfirmOnlineImportDto): OnlineImportResolutionDto {
+        val response = http.request(
+            ClientHttpRequest("POST", "/api/v1/cash-import/plans/resolve", token,
+                ClientHttpBody.Json(clientJson.encodeToString(ConfirmOnlineImportDto.serializer(), body)), mapOf("x-ft-workspace-id" to workspaceId, "idempotency-key" to key)),
+        )
+        return readImportResolution(body, response)
+    }
+
     suspend fun onlinePlanDetail(token: String, workspaceId: String, body: OnlineDetailRequestDto): OnlinePlanDetailDto {
         val response = http.request(
             ClientHttpRequest("POST", "/api/v1/cash-import/plans/detail", token,

@@ -56,11 +56,11 @@ pub(super) async fn cash_members(
     let (mut tx, version) = access.begin_read(&state).await?;
     let data = Snapshot::load(&mut tx, &access.workspace).await?;
     tx.commit().await?;
-    Ok(Json(
-        tokio::task::spawn_blocking(move || data.current_members(&body.projection_id, version))
-            .await
-            .map_err(|_| snapshot::incomplete())??,
-    ))
+    let result = tokio::task::spawn_blocking(move || data.current_members(&body.projection_id, version))
+        .await
+        .map_err(|_| snapshot::incomplete())??;
+    access.recheck_read(&state).await?;
+    Ok(Json(result))
 }
 
 pub(super) async fn cash_page(
@@ -69,7 +69,9 @@ pub(super) async fn cash_page(
     request: Result<Json<CashPageRequest>, JsonRejection>,
 ) -> ApiResult<CashPage> {
     let Json(body) = request.map_err(|_| FtError::bad_request("invalid_filter"))?;
-    let query = normalize(body.filters, &body.timezone)?;
+    let mut filters = body.filters;
+    let receipt = filters.import_receipt_id.take();
+    let mut query = normalize(filters, &body.timezone)?;
     let page = PageRequest {
         limit: body.limit,
         start_index: body.start_index,
@@ -85,15 +87,19 @@ pub(super) async fn cash_page(
             return Err(FtError::conflict("read_snapshot_changed").into());
         }
     }
+    if let Some(receipt) = receipt {
+        let ids = crate::import::results::changed_transactions(&mut tx, &access, &receipt).await?;
+        query.restrict_to_import(receipt, ids)?;
+    }
     let scope = query.scope(&access.workspace, version);
     scope.validate(&page)?;
     let data = Snapshot::load(&mut tx, &access.workspace).await?;
     tx.commit().await?;
-    Ok(Json(
-        tokio::task::spawn_blocking(move || build(data, version, query, scope, page))
-            .await
-            .map_err(|_| FtError::internal("projection.incomplete"))??,
-    ))
+    let result = tokio::task::spawn_blocking(move || build(data, version, query, scope, page))
+        .await
+        .map_err(|_| FtError::internal("projection.incomplete"))??;
+    access.recheck_read(&state).await?;
+    Ok(Json(result))
 }
 
 fn build(
@@ -177,4 +183,44 @@ pub(crate) fn monthly_views(summaries: Vec<ft_core::cash::Summary>) -> Vec<CashM
                 .collect(),
         })
         .collect()
+}
+
+pub(crate) async fn import_projections(
+    mut tx: crate::workspace_access::WorkspaceTx,
+    workspace: &str,
+    ids: Vec<i64>,
+) -> FtResult<Vec<OnlineResultProjection>> {
+    if ids.is_empty() {
+        tx.commit().await?;
+        return Ok(Vec::new());
+    }
+    let data = Snapshot::load(&mut tx, workspace).await?;
+    tx.commit().await?;
+    tokio::task::spawn_blocking(move || {
+        let wanted = ids
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut targets = std::collections::BTreeMap::new();
+        for view in data.views()? {
+            for member in view.projection.members {
+                if wanted.contains(&member) {
+                    targets.insert(member, view.id.clone());
+                }
+            }
+        }
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| {
+                targets
+                    .remove(&id)
+                    .map(|projection_id| OnlineResultProjection {
+                        transaction_id: id.to_string(),
+                        projection_id,
+                    })
+            })
+            .collect())
+    })
+    .await
+    .map_err(|_| snapshot::incomplete())?
 }

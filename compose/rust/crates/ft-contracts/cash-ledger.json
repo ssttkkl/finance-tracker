@@ -1,5 +1,62 @@
 {
   "models": {
+    "OnlineReceiptRequest": {
+      "receipt_id": "String?",
+      "idempotency_key": "String?"
+    },
+    "OnlineResultsRequest": {
+      "receipt_id": "String",
+      "result_kind": "String",
+      "after": "String",
+      "limit": "i32"
+    },
+    "OnlineImportResult": {
+      "result_id": "String",
+      "item_ref": "String",
+      "outcome": "String",
+      "code": "String?",
+      "operation_ref": "String?",
+      "transaction_id": "String?",
+      "relation_id": "String?",
+      "account_id": "String?"
+    },
+    "OnlineResultProjection": {
+      "transaction_id": "String",
+      "projection_id": "String"
+    },
+    "OnlineResultsPage": {
+      "receipt_id": "String",
+      "result_kind": "String",
+      "items": "OnlineImportResult[]",
+      "next_after": "String?",
+      "projection_refs": "OnlineResultProjection[]",
+      "projection_version": "i64"
+    },
+    "ConfirmOnlineImport": {
+      "session_id": "String",
+      "plan_id": "String",
+      "expected_session_revision": "i64"
+    },
+    "OnlineImportReceipt": {
+      "receipt_id": "String",
+      "session_id": "String",
+      "session_revision": "i64",
+      "plan_id": "String",
+      "operation_kind": "String",
+      "committed": "bool",
+      "status": "String",
+      "commit_outcome": "CashCreationOutcome",
+      "created_at": "String",
+      "ledger_seq": "String",
+      "posted_count": "i32",
+      "draft_count": "i32",
+      "duplicate_count": "i32",
+      "skipped_count": "i32"
+    },
+    "OnlineImportResolution": {
+      "status": "String",
+      "receipt": "OnlineImportReceipt?"
+    },
     "OnlineDetailRequest": {
       "session_id": "String",
       "plan_id": "String",
@@ -10,10 +67,14 @@
       "label": "String",
       "account_id": "String?",
       "amount": "String?",
-      "currency": "String"
+      "currency": "String",
+      "ordinal": "i32"
     },
     "OnlinePlanEntry": {
       "edit_ref": "String",
+      "editable_fields": "String[]",
+      "counterparty_account": "String",
+      "counterparty_account_attrs": "String[]",
       "counterparty": "String",
       "note": "String",
       "category_id": "String?"
@@ -23,7 +84,11 @@
       "plan_id": "String",
       "item": "OnlinePlanRow",
       "entry": "OnlinePlanEntry",
+      "source_note": "String",
+      "source_counterparty": "String",
       "planned_action": "String",
+      "allowed_actions": "String[]",
+      "editable_fields": "String[]",
       "source_type": "String",
       "source_payload": "JsonObject",
       "account_id": "String?",
@@ -45,6 +110,7 @@
       "all": "OnlineSummaryGroup",
       "confirmed": "OnlineSummaryGroup",
       "pending": "OnlineSummaryGroup",
+      "can_commit": "bool",
       "duplicate_count": "i32",
       "skipped_count": "i32"
     },
@@ -93,7 +159,10 @@
       "counterparty": "String",
       "note": "String",
       "accounts": "String[]",
-      "issue_codes": "String[]"
+      "issue_codes": "String[]",
+      "category_id": "String?",
+      "counterparty_account": "String",
+      "counterparty_account_attrs": "String[]"
     },
     "OnlineSkippedRow": {
       "row_ref": "String",
@@ -106,7 +175,18 @@
       "session_id": "String",
       "expected_session_revision": "i64",
       "previous_plan_id": "String?",
-      "account_selections": "OnlineAccountSelection[]"
+      "account_selections": "OnlineAccountSelection[]",
+      "entry_choices": "OnlineEntryChoice[]?",
+      "row_choices": "OnlineRowChoice[]?"
+    },
+    "OnlineRowChoice": {
+      "row_ref": "String",
+      "action": "String",
+      "patch": "JsonObject"
+    },
+    "OnlineEntryChoice": {
+      "edit_ref": "String",
+      "patch": "JsonObject"
     },
     "OnlineAccountSelection": {
       "source_account_ref": "String",
@@ -143,13 +223,17 @@
       "files": "OnlineImportFile[]",
       "source_accounts": "OnlineImportSource[]",
       "can_preview": "bool",
-      "last_plan_id": "String?"
+      "last_plan_id": "String?",
+      "row_choices": "OnlineRowChoice[]",
+      "entry_choices": "OnlineEntryChoice[]"
     },
     "OnlineImportFile": {
       "file_ref": "String",
       "client_file_ref": "String",
-      "source_type": "String",
-      "recognized_row_count": "i32"
+      "source_type": "String?",
+      "recognized_row_count": "i32",
+      "status": "String",
+      "issue_code": "String?"
     },
     "OnlineImportSource": {
       "source_account_ref": "String",
@@ -161,7 +245,8 @@
       "expected_account_revision": "i64?",
       "basis": "String",
       "selection_recorded": "bool",
-      "selected_account_id": "String?"
+      "selected_account_id": "String?",
+      "selected_account_revision": "i64?"
     },
     "CreateCashAccount": {
       "name": "String",
@@ -348,7 +433,8 @@
       "state": "String?",
       "confirmation_status": "String?",
       "hide_zero_amount": "String?",
-      "import_transaction_ids": "IdSet?"
+      "import_transaction_ids": "IdSet?",
+      "import_receipt_id": "String?"
     },
     "CashPageRequest": {
       "filters": "CashFilters",
@@ -510,6 +596,7 @@
     }
   },
   "kotlin_defaults": {
+    "CreateOnlinePlan": { "entry_choices": "null", "row_choices": "null" },
     "ManualTransferCommand": {"to_amount": "null", "note": "null"},
     "ManualCashCommand": {
       "record_subtype": "null",
@@ -601,7 +688,8 @@
       "state": "null",
       "confirmation_status": "null",
       "hide_zero_amount": "null",
-      "import_transaction_ids": "null"
+      "import_transaction_ids": "null",
+      "import_receipt_id": "null"
     },
     "CashPageRequest": {
       "cursor": "null",
@@ -642,11 +730,16 @@
     }
   },
   "inputs": [
+    "OnlineReceiptRequest",
+    "OnlineResultsRequest",
+    "ConfirmOnlineImport",
     "OnlineDetailRequest",
     "OnlineSummaryRequest",
     "OnlineItemsRequest",
     "OnlineProcessingRequest",
     "CreateOnlinePlan",
+    "OnlineEntryChoice",
+    "OnlineRowChoice",
     "OnlineAccountSelection",
     "RemoveImportFile",
     "ImportContextRequest",
@@ -664,6 +757,30 @@
     "CashRecordRequest"
   ],
   "operations": {
+    "online_import_receipt": [
+      "POST",
+      "/api/v1/cash-import/receipt",
+      "OnlineReceiptRequest",
+      "OnlineImportReceipt"
+    ],
+    "online_import_results": [
+      "POST",
+      "/api/v1/cash-import/results",
+      "OnlineResultsRequest",
+      "OnlineResultsPage"
+    ],
+    "confirm_online_import": [
+      "POST",
+      "/api/v1/cash-import/plans/confirm",
+      "ConfirmOnlineImport",
+      "OnlineImportReceipt"
+    ],
+    "resolve_online_import": [
+      "POST",
+      "/api/v1/cash-import/plans/resolve",
+      "ConfirmOnlineImport",
+      "OnlineImportResolution"
+    ],
     "online_plan_detail": [
       "POST",
       "/api/v1/cash-import/plans/detail",
@@ -964,6 +1081,10 @@
     ],
     "import_channel_unrecognized": [
       "暂不支持这种账单",
+      "reselect_file"
+    ],
+    "import_source_account_invalid": [
+      "无法识别本方卡号，请重新选择含卡号的账单",
       "reselect_file"
     ],
     "statement_unreadable": [

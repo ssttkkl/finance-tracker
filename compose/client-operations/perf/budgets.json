@@ -1442,6 +1442,12 @@
   {
    "kind": "http",
    "method": "POST",
+   "path": "/api/v1/cash-import/plans/confirm",
+   "handler": "confirm_online_import"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
    "path": "/api/v1/cash-import/plans/detail",
    "handler": "online_plan_detail"
   },
@@ -1460,8 +1466,26 @@
   {
    "kind": "http",
    "method": "POST",
+   "path": "/api/v1/cash-import/plans/resolve",
+   "handler": "resolve_online_import"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
    "path": "/api/v1/cash-import/plans/summary",
    "handler": "online_plan_summary"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
+   "path": "/api/v1/cash-import/receipt",
+   "handler": "online_import_receipt"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
+   "path": "/api/v1/cash-import/results",
+   "handler": "online_import_results"
   },
   {
    "kind": "http",
@@ -4438,6 +4462,11 @@
    },
    {
     "method": "POST",
+    "path": "/api/v1/cash-import/plans/confirm",
+    "handler": "confirm_online_import"
+   },
+   {
+    "method": "POST",
     "path": "/api/v1/cash-import/plans/detail",
     "handler": "online_plan_detail"
    },
@@ -4453,8 +4482,23 @@
    },
    {
     "method": "POST",
+    "path": "/api/v1/cash-import/plans/resolve",
+    "handler": "resolve_online_import"
+   },
+   {
+    "method": "POST",
     "path": "/api/v1/cash-import/plans/summary",
     "handler": "online_plan_summary"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/receipt",
+    "handler": "online_import_receipt"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/results",
+    "handler": "online_import_results"
    },
    {
     "method": "POST",
@@ -4946,6 +4990,10 @@
    },
    {
     "method": "POST",
+    "path": "/api/v1/cash-import/plans/confirm"
+   },
+   {
+    "method": "POST",
     "path": "/api/v1/cash-import/plans/detail"
    },
    {
@@ -4958,7 +5006,19 @@
    },
    {
     "method": "POST",
+    "path": "/api/v1/cash-import/plans/resolve"
+   },
+   {
+    "method": "POST",
     "path": "/api/v1/cash-import/plans/summary"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/receipt"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/results"
    },
    {
     "method": "POST",

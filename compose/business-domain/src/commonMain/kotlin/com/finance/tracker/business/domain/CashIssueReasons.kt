@@ -56,6 +56,7 @@ internal val cashIssueReasons = mapOf(
     "relation_endpoint_incompatible" to ("这些流水暂不能合并" to "review_relation"),
     "statement_source_unsupported" to ("暂不支持这种账单" to "reselect_file"),
     "import_channel_unrecognized" to ("暂不支持这种账单" to "reselect_file"),
+    "import_source_account_invalid" to ("无法识别本方卡号，请重新选择含卡号的账单" to "reselect_file"),
     "statement_unreadable" to ("这份账单无法读取，请重新选择" to "reselect_file"),
     "statement_rows_too_large" to ("账单内容过多，请缩小导出范围" to "reselect_file"),
     "statement_file_too_large" to ("文件过大，请缩小导出范围" to "reselect_file"),

@@ -5,6 +5,7 @@ pub(crate) use receipts::{receipt_by_id, result_page};
 mod batch;
 pub(crate) use batch::Batch;
 mod command;
+pub(crate) use command::check_category;
 pub use command::{command, transfer};
 use ft_core::error::{FtError, FtResult};
 use ft_core::json::{canonical_digest, object};
@@ -104,7 +105,7 @@ pub async fn create(
             sqlx::query("INSERT INTO cash_transaction_components (workspace_id, cash_transaction_id, account_id, amount, currency, ordinal, label, source_key, metadata_json) VALUES (?1, ?2, ?3, ?4, ?5, 0, '', '', '{}')")
                 .bind(workspace).bind(id).bind(body.account_id).bind(&amount_text).bind(&currency)
                 .execute(&mut **tx).await.map_err(storage)?;
-            standalone_sqlite(tx, workspace, id, &body.note, "").await?;
+            standalone_sqlite(tx, workspace, id, &Standalone::new(&body.note, ""), &[]).await?;
             let seq: i64 = sqlx::query_scalar("UPDATE workspaces SET ledger_seq = ledger_seq + 1 WHERE id = ?1 RETURNING ledger_seq")
                 .bind(workspace)
                 .fetch_one(&mut **tx)
@@ -141,7 +142,7 @@ pub async fn create(
             sqlx::query("INSERT INTO cash_transaction_components (workspace_id, cash_transaction_id, account_id, amount, currency, ordinal, label, source_key, metadata_json) VALUES ($1, $2, $3, $4::numeric, $5, 0, '', '', '{}'::json)")
                 .bind(workspace).bind(id).bind(body.account_id).bind(&amount_text).bind(&currency)
                 .execute(&mut **tx).await.map_err(storage)?;
-            standalone_postgres(tx, workspace, id, &body.note, "").await?;
+            standalone_postgres(tx, workspace, id, &Standalone::new(&body.note, ""), &[]).await?;
             let seq: i64 = sqlx::query_scalar("UPDATE workspaces SET ledger_seq = ledger_seq + 1 WHERE id = $1 RETURNING ledger_seq")
                 .bind(workspace)
                 .fetch_one(&mut **tx)
@@ -224,6 +225,7 @@ pub(crate) enum Replay<'a> {
     Batch(&'a str, &'a str),
     Manual(&'a str),
     Import(&'a str),
+    OnlineImport(String),
 }
 
 pub(crate) async fn replay(
@@ -252,11 +254,20 @@ pub(crate) async fn replay(
     let summary: Value = serde_json::from_str(&summary)
         .map_err(|_| FtError::internal("storage_decode_failed"))?;
     match request {
-        Replay::Account(kind, expected) if operation != kind || digest != expected =>
-            Err(FtError::conflict("mutation_idempotency_conflict")),
-        Replay::Lookup | Replay::Account(_, _) if matches!(operation.as_str(), "account_create" | "account_update" | "account_delete") => {
-            if summary["receipt_id"] != id || summary["operation_kind"] != operation ||
-               summary["account"]["receipt_id"] != id || summary["committed"] != true {
+        Replay::Account(kind, expected) if operation != kind || digest != expected => {
+            Err(FtError::conflict("mutation_idempotency_conflict"))
+        }
+        Replay::Lookup | Replay::Account(_, _)
+            if matches!(
+                operation.as_str(),
+                "account_create" | "account_update" | "account_delete"
+            ) =>
+        {
+            if summary["receipt_id"] != id
+                || summary["operation_kind"] != operation
+                || summary["account"]["receipt_id"] != id
+                || summary["committed"] != true
+            {
                 return Err(FtError::internal("storage_decode_failed"));
             }
             Ok(Some(summary))
@@ -269,11 +280,19 @@ pub(crate) async fn replay(
             }
             Ok(Some(summary))
         }
-        Replay::Lookup if !matches!(operation.as_str(), "cash_create_manual" | "cash_create_transfer") => Ok(Some(json!({
-            "receipt_id": id, "request_digest": digest, "result_summary": summary
-        }))),
-        Replay::Creation(kind, expected) if operation != kind || digest != expected =>
-            Err(FtError::conflict("mutation_idempotency_conflict")),
+        Replay::Lookup
+            if !matches!(
+                operation.as_str(),
+                "cash_create_manual" | "cash_create_transfer"
+            ) =>
+        {
+            Ok(Some(json!({
+                "receipt_id": id, "request_digest": digest, "result_summary": summary
+            })))
+        }
+        Replay::Creation(kind, expected) if operation != kind || digest != expected => {
+            Err(FtError::conflict("mutation_idempotency_conflict"))
+        }
         Replay::Lookup | Replay::Creation(_, _) => {
             let receipt: ft_contracts::cash_ledger::CashCreationReceipt = serde_json::from_value(summary)
                 .map_err(|_| FtError::internal("storage_decode_failed"))?;
@@ -287,14 +306,30 @@ pub(crate) async fn replay(
                 "receipt_id": id, "result_summary": summary, "replayed": true
             })))
         }
-        Replay::Manual(expected) if operation == "manual_create" && digest == expected => Ok(Some(json!({
-            "receipt_id": id, "transaction_id": summary["transaction_id"],
-            "ledger_seq": summary["ledger_seq"], "replayed": true
-        }))),
-        Replay::Import(batch) if operation == "import_confirm" && plan.as_deref() == Some(batch)
-            && context == Some(ft_core::json::sha256_hex(batch)) => Ok(Some(json!({
+        Replay::Manual(expected) if operation == "manual_create" && digest == expected => {
+            Ok(Some(json!({
+                "receipt_id": id, "transaction_id": summary["transaction_id"],
+                "ledger_seq": summary["ledger_seq"], "replayed": true
+            })))
+        }
+        Replay::OnlineImport(expected) if operation == "import_confirm" && digest == expected => {
+            if summary["receipt_id"] != id
+                || summary["committed"] != true
+                || summary["plan_id"].as_str() != plan.as_deref()
+            {
+                return Err(FtError::internal("storage_decode_failed"));
+            }
+            Ok(Some(summary))
+        }
+        Replay::Import(batch)
+            if operation == "import_confirm"
+                && plan.as_deref() == Some(batch)
+                && context == Some(ft_core::json::sha256_hex(batch)) =>
+        {
+            Ok(Some(json!({
                 "receipt_id": id, "result_summary": summary, "replayed": true
-            }))),
+            })))
+        }
         _ => Err(FtError::conflict("mutation_idempotency_conflict")),
     }
 }
@@ -366,11 +401,11 @@ pub async fn receipt_by_key(
 }
 
 pub(crate) fn storage(error: sqlx::Error) -> FtError {
-    let constraint = error
-        .as_database_error()
-        .and_then(|db| db.constraint().map(str::to_string))
-        .unwrap_or_default();
-    tracing::error!(error = %error, constraint = %constraint, "storage error");
+    if let Some(failure) = crate::import::diagnostic::storage(&error) {
+        return failure;
+    }
+    let kind = error.as_database_error().map(|db| db.kind());
+    tracing::error!(?kind, "storage error");
     FtError::new(503, "storage_unavailable")
 }
 
@@ -385,38 +420,53 @@ pub(crate) fn is_unique_violation(error: &sqlx::Error) -> bool {
     }
 }
 
-fn standalone_values(note: &str, counterparty: &str) -> String {
-    json!({
-        "category_id": null,
-        "note": note,
-        "counterparty": counterparty,
-        "counterparty_account": "",
-        "counterparty_account_attrs": [],
-    }).to_string()
+#[derive(Clone, Default, serde::Serialize)]
+pub(crate) struct Standalone {
+    pub category_id: Option<String>,
+    pub note: String,
+    pub counterparty: String,
+    pub counterparty_account: String,
+    pub counterparty_account_attrs: Vec<String>,
+}
+
+impl Standalone {
+    pub fn new(note: &str, party: &str) -> Self {
+        Self {
+            note: note.into(),
+            counterparty: party.into(),
+            ..Self::default()
+        }
+    }
 }
 
 pub(crate) async fn standalone_sqlite(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     workspace: &str,
     transaction_id: i64,
-    note: &str,
-    counterparty: &str,
+    fields: &Standalone,
+    manual: &[String],
 ) -> FtResult<()> {
     let entry_id = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO cash_entries (id, workspace_id, root_transaction_id, revision, category_id, note, counterparty, counterparty_account, counterparty_account_attrs, manual_fields, split_inherit, identity_transaction_id) VALUES (?1, ?2, ?3, 1, NULL, ?4, ?5, '', '[]', '[]', 1, ?3)")
+    let marked = json!(manual).to_string();
+    sqlx::query("INSERT INTO cash_entries (id, workspace_id, root_transaction_id, revision, category_id, note, counterparty, counterparty_account, counterparty_account_attrs, manual_fields, split_inherit, identity_transaction_id) VALUES (?1, ?2, ?3, 1, ?6, ?4, ?5, ?7, ?8, ?9, 1, ?3)")
         .bind(&entry_id)
         .bind(workspace)
         .bind(transaction_id)
-        .bind(note)
-        .bind(counterparty)
+        .bind(&fields.note)
+        .bind(&fields.counterparty)
+        .bind(&fields.category_id)
+        .bind(&fields.counterparty_account)
+        .bind(json!(fields.counterparty_account_attrs).to_string())
+        .bind(&marked)
         .execute(&mut **tx)
         .await
         .map_err(storage)?;
-    sqlx::query("INSERT INTO cash_entry_members (workspace_id, transaction_id, entry_id, standalone_values, standalone_manual_fields) VALUES (?1, ?2, ?3, ?4, '[]')")
+    sqlx::query("INSERT INTO cash_entry_members (workspace_id, transaction_id, entry_id, standalone_values, standalone_manual_fields) VALUES (?1, ?2, ?3, ?4, ?5)")
         .bind(workspace)
         .bind(transaction_id)
         .bind(&entry_id)
-        .bind(standalone_values(note, counterparty))
+        .bind(json!(fields).to_string())
+        .bind(&marked)
         .execute(&mut **tx)
         .await
         .map_err(storage)?;
@@ -427,24 +477,30 @@ pub(crate) async fn standalone_postgres(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     workspace: &str,
     transaction_id: i64,
-    note: &str,
-    counterparty: &str,
+    fields: &Standalone,
+    manual: &[String],
 ) -> FtResult<()> {
     let entry_id = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO cash_entries (id, workspace_id, root_transaction_id, revision, category_id, note, counterparty, counterparty_account, counterparty_account_attrs, manual_fields, split_inherit, identity_transaction_id) VALUES ($1, $2, $3, 1, NULL, $4, $5, '', '[]'::json, '[]'::json, true, $3)")
+    let marked = json!(manual).to_string();
+    sqlx::query("INSERT INTO cash_entries (id, workspace_id, root_transaction_id, revision, category_id, note, counterparty, counterparty_account, counterparty_account_attrs, manual_fields, split_inherit, identity_transaction_id) VALUES ($1, $2, $3, 1, $6, $4, $5, $7, $8::json, $9::json, true, $3)")
         .bind(&entry_id)
         .bind(workspace)
         .bind(transaction_id)
-        .bind(note)
-        .bind(counterparty)
+        .bind(&fields.note)
+        .bind(&fields.counterparty)
+        .bind(&fields.category_id)
+        .bind(&fields.counterparty_account)
+        .bind(json!(fields.counterparty_account_attrs).to_string())
+        .bind(&marked)
         .execute(&mut **tx)
         .await
         .map_err(storage)?;
-    sqlx::query("INSERT INTO cash_entry_members (workspace_id, transaction_id, entry_id, standalone_values, standalone_manual_fields) VALUES ($1, $2, $3, $4::json, '[]'::json)")
+    sqlx::query("INSERT INTO cash_entry_members (workspace_id, transaction_id, entry_id, standalone_values, standalone_manual_fields) VALUES ($1, $2, $3, $4::json, $5::json)")
         .bind(workspace)
         .bind(transaction_id)
         .bind(&entry_id)
-        .bind(standalone_values(note, counterparty))
+        .bind(json!(fields).to_string())
+        .bind(&marked)
         .execute(&mut **tx)
         .await
         .map_err(storage)?;

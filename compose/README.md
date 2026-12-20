@@ -243,7 +243,7 @@ ft-cli category delete "$ID" --revision "$REVISION" --category-revision "$CATEGO
 
 ### 导入账单
 
-单来源可直接指定账户。多文件或多来源导入与 Compose 的三个步骤对应。CLI 要求全部来源都已选择账户。面向 Compose 的在线预览可保留缺少账户的草稿，不能用 CLI 确认。在线预览只列预计保存项，重复和跳过项单独分页。服务端按显示时区汇总整批预览的逐月收支。单笔详情按需返回原始行和资金分摊。正式页面仍使用原导入流程。
+单来源可直接指定账户。多文件或多来源导入与 Compose 的三个步骤对应。CLI 要求全部来源都已选择账户。面向 Compose 的在线预览可保留缺少账户的草稿，不能用 CLI 确认。在线预览只列预计保存项，重复和跳过项单独分页。服务端按显示时区汇总整批预览的逐月收支。单笔详情按需返回原始行、资金分摊和可编辑字段。已识别组合支付的新流水可逐项填写金额和账户，金额填齐后合计必须与原流水一致。在原会话重新打开预览时可恢复账户选择、分摊和整笔修改。在线预览可将新流水留作草稿，也可撤销这项选择。仅含一条流水的条目可按整笔编辑引用重新预览，修改不会覆盖来源原文。账本版本变化后，即使只是账户改名，也需要重新预览。在线计划按操作键确认，原会话可查询实际收据。会话过期后，本人仍可在同一工作区用收据 ID 或原操作键读取已保存的收据。收据按正式流水、草稿、重复、跳过分别计数，刷新账本只更新当前待确认数量。本人可按收据分页读取逐行结果。读取本次待确认时，账本分页请求的 filters 传入 `import_receipt_id`、`confirmation_status="pending"` 和 `hide_zero_amount="false"`，不再传流水 ID 列表。正式页面仍使用原导入流程。
 
 | 页面动作 | 命令 | 结果 |
 |---|---|---|
@@ -277,6 +277,8 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 Compose 通过 `:client-operations` 读取在线收支目录、列表和详情。Rust 的 `POST /api/v1/cash-import/context` 接受创建批次时的 `session_id` 和工作区请求头，返回当前文件、来源和建议账户。文件或预览变化后仍使用同一会话，但确认只能使用最新预览的批次 ID。`selected_account_id` 表示上次选择，`suggested_account_id` 表示当前建议。正式导入页面尚未切换到该接口。
 
 追加或替换单个文件使用 `POST /api/v1/cash-import/files`，以 multipart 提交 `metadata` 和 `file`。元数据包含 `session_id`、`expected_session_revision`、`client_file_ref` 和 `extension`。密码放在正文的 `password` 字段，替换时增加 `replacing_file_ref`。移除用 `POST /api/v1/cash-import/files/remove`，传会话、当前修订和 `file_ref`。最多保留 20 份文件。追加可并发，替换和移除要使用最新修订。
+
+在线文件状态为 `ready`、`password_required` 或 `failed`。缺密码和密码错误分别返回 `import_password_required` 和 `import_password_invalid`。有效文件保留，未就绪的文件需单独替换或移除后才能预览。复用相同文件引用追加只会读到原结果，重试密码请显式替换。请求失败时按原会话查询，内部错误可凭错误编号和处理阶段排查。
 
 ### 运行 Rust 账单解析服务
 
