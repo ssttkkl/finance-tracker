@@ -64,9 +64,7 @@ pub fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Classifi
             if has("信用卡还款") {
                 return of("repayment");
             }
-            // 微信中性转账行的 `收/支` 是 `/`，方向只能看有没有「收入」标记；
-            // 无标记时按转出处理（钱离开当前钱包），后续 `classify_document` 会把符号补成负。
-            let income_side = row.direction.contains("收入") || row.direction.contains("收款");
+            let income_side = row.direction.contains("收入") || row.direction.contains("收款") || row.direction.trim() == "转入";
             if has("转账") {
                 return of(if income_side { "transfer_in" } else { "transfer_out" });
             }
@@ -120,6 +118,13 @@ pub fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Classifi
 /// 金额已经按收支列规范化。中性行还需要按渠道和交易类型补方向。
 pub fn classify_document(source: SourceType, document: &mut crate::ParsedDocument) {
     for row in &mut document.rows {
+        if source == SourceType::Wechat && row.record_type.trim() == "转账"
+            && !matches!(row.direction.trim(), "收入" | "收款" | "转入" | "支出" | "付款" | "转出")
+        {
+            row.missing_transfer_direction = true;
+            row.record_type.clear();
+            continue;
+        }
         let negative = row.amount.starts_with('-');
         let classification = classify(source, row, negative);
         let outflow = match source {
@@ -144,6 +149,7 @@ mod tests {
 
     fn row(record_type: &str, note: &str, amount: &str) -> ParsedRow {
         ParsedRow {
+            missing_transfer_direction: false,
             original: Default::default(),
             line: 1,
             occurred_at: "2024-01-01 00:00:00".to_string(),
@@ -179,8 +185,9 @@ mod tests {
         classify_document(SourceType::Wechat, &mut document);
         assert_eq!(document.rows[0].amount, "-1000");
         assert_eq!(document.rows[0].record_type, "withdrawal_in");
-        assert_eq!(document.rows[1].amount, "-500");
-        assert_eq!(document.rows[1].record_type, "transfer_out");
+        assert_eq!(document.rows[1].amount, "500");
+        assert!(document.rows[1].missing_transfer_direction);
+        assert!(document.rows[1].record_type.is_empty());
         assert_eq!(document.rows[2].record_type, "repayment");
         assert_eq!(document.rows[2].record_subtype, "credit_repayment");
     }

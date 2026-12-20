@@ -430,6 +430,36 @@ def main():
     replay = cli_json("import", "run", renamed, "--account-id", bank_account)
     record("bank.replay", replay["confirm"]["inserted"] == 0)
 
+    # 普通转账缺方向不参与分组和去重，即使同订单正常行稍后出现。
+    wx = os.path.join(WORK, "missing-direction.csv")
+    header = "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号\n"
+    broken = '2023-01-31 18:47:09,转账,张三,"午饭, 加饮料",,7.4,银行卡,转账成功,wx-no-direction,m0\n'
+    with open(wx, "w", encoding="utf-8") as output:
+        output.write(header + broken)
+    empty = cli_json("import", "preview", wx)
+    assert empty["total"] == 0
+    ignored = cli_json("import", "processing", empty["batch_id"])["items"]
+    record("processing.direction.only", len(ignored) == 1 and ignored[0]["state"] == "skipped"
+           and ignored[0]["issue"] == "direction_unrecognized" and ignored[0]["amount"] == "7.4")
+    only = cli_json("import", "run", wx)
+    record("processing.direction.pending", only["mapping"]["pending"]["category"] == 0
+           and only["confirm"]["inserted"] == 0, str(only))
+    with open(wx, "a", encoding="utf-8") as output:
+        output.write("2023-02-01 12:00:00,转账,张三,餐费,收入,18,零钱,转账成功,wx-no-direction,m1\n")
+        output.write("2023-02-01 13:00:00,零钱提现,银行,提现,/,6,零钱,提现成功,wx-withdraw,m2\n")
+    group = cli_json("import", "prepare", wx)
+    assert [g["count"] for g in group["sources"]] == [2], group
+    preview = cli_json("import", "preview", "--preparation-id", group["preparation_id"],
+                       "--account-id", str(accounts["微信"]))
+    assert [i["amount"] for i in preview["items"]] == ["18","-6"], preview
+    items = cli_json("import","processing",preview["batch_id"])["items"]
+    record("processing.direction.mixed", [i["state"] for i in items] == ["skipped","posted","posted"]
+           and items[0]["issue"] == "direction_unrecognized")
+    saved = cli_json("import","confirm",preview["batch_id"],"--idempotency-key","wx-direction")
+    record("processing.direction.confirm",saved["inserted"] == 2,saved)
+    mixed = cli_json("import", "run", wx, "--account-id", str(accounts["微信"]))
+    record("processing.direction.mixed.pending", mixed["mapping"]["pending"]["category"] == 2, str(mixed))
+
     # 7. 投资 / 同步 / 助手
     broker = cli_json("account", "create", "--name", "证券账户", "--type", "security")
     events = {"events": [{"account_id": broker.get("account_id") or broker["id"], "record_type": "trade",

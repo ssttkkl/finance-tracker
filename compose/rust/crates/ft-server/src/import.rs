@@ -58,7 +58,10 @@ impl Entry {
     }
 
     fn check_preview(&self) -> FtResult<()> {
-        if self.online.is_some() || self.accounts.is_empty() || self.accounts.len() != self.data.scan.groups.len() {
+        if self.online.is_some() || self.plan.outcomes.is_empty()
+            || self.plan.outcomes.len() != self.data.scan.lines.len()
+            || self.accounts.len() != self.data.scan.groups.len()
+        {
             return Err(FtError::conflict("plan_changed"));
         }
         Ok(())
@@ -224,7 +227,9 @@ pub async fn mapping(
             allocation(&entry, line)?.account()
         };
         let category = if row.category.trim().is_empty() {
-            pending_category += 1;
+            if !row.missing_transfer_direction {
+                pending_category += 1;
+            }
             Value::Null
         } else {
             Value::from(row.category.clone())
@@ -343,10 +348,10 @@ async fn resolve(
         .scan
         .lines
         .iter()
-        .filter(|l| l.issue.is_some())
+        .filter(|l| l.issue.is_some() && l.issue != Some("direction_unrecognized"))
         .map(|l| json!({"file":l.file + 1,"line":entry.row(l).1.line,"code":l.issue}))
         .collect();
-    if !missing.is_empty() || !unresolved.is_empty() || accounts.is_empty() {
+    if !missing.is_empty() || !unresolved.is_empty() || entry.data.scan.lines.is_empty() {
         return Err(
             FtError::new(422, "import_account_required").with_details(json!({
                 "preparation_id":batch_id, "missing_sources":missing, "unresolved_rows": unresolved
@@ -528,6 +533,7 @@ enum Outcome {
     Repeated,
     Conflict,
     ExistingConflict,
+    MissingDirection,
 }
 
 impl Outcome {
@@ -539,6 +545,7 @@ impl Outcome {
             Self::Draft => ("draft", Some("import_composite_payment_unresolved")),
             Self::Existing => ("duplicate", Some("already_imported")),
             Self::Repeated => ("batch_duplicate", Some("same_batch")),
+            Self::MissingDirection => ("skipped", Some("direction_unrecognized")),
             Self::Conflict => ("skipped", Some("batch_identity_conflict")),
             Self::ExistingConflict => ("skipped", Some("existing_identity_conflict")),
         }
@@ -586,6 +593,10 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
     let mut by_source: HashMap<&str, Vec<String>> = HashMap::new();
     for (index, line) in entry.data.scan.lines.iter().enumerate() {
         let (source, row) = entry.row(line);
+        if row.missing_transfer_direction {
+            outcomes.push(Outcome::MissingDirection);
+            continue;
+        }
         let candidate = PlannedRow {
             metadata: None,
             index,
@@ -690,6 +701,9 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
     }
     if !excluded.is_empty() {
         for (index, line) in entry.data.scan.lines.iter().enumerate() {
+            if matches!(outcomes[index], Outcome::MissingDirection) {
+                continue;
+            }
             if let Some(result) = excluded.get(&identity(entry, line)) {
                 outcomes[index] = *result;
             }

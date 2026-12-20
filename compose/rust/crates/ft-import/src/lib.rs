@@ -43,6 +43,9 @@ pub struct ParsedRow {
     /// 只在解析和入账之间传递，不出现在预览、哈希或调试日志中。
     #[serde(skip)]
     pub original: OriginalRow,
+    /// 只用于处理明细，不对缺少收支方向的普通转账推断正负号。
+    #[serde(skip)]
+    pub missing_transfer_direction: bool,
     pub line: usize,
     pub occurred_at: String,
     pub amount: String,
@@ -233,6 +236,7 @@ mod counterparty_tests {
 
     fn row(counterparty: &str) -> ParsedRow {
         ParsedRow {
+            missing_transfer_direction: false,
             original: Default::default(),
             line: 1,
             occurred_at: "2024-01-01 00:00:00".to_string(),

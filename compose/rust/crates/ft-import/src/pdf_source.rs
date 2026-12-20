@@ -142,6 +142,7 @@ fn parse_credit(text: &str) -> Vec<ParsedRow> {
             magnitude
         };
         rows.push(ParsedRow {
+            missing_transfer_direction: false,
             original: snapshot(&[
                 ("入账日期",&format!("{date} {time}")),("交易卡号",&caps[3]),("收支",direction),
                 ("交易币种",&caps[5]),("交易金额",&caps[6]),("入账币种",&caps[7]),
@@ -196,6 +197,7 @@ fn parse_debit(text: &str) -> Vec<ParsedRow> {
         let (name,account,channel) = split_debit_tail(row_tail(tail));
         let counterparty = if matches!(name,"（空）" | "(空)") {String::new()} else {name.to_owned()};
         rows.push(ParsedRow {
+            missing_transfer_direction: false,
             original: snapshot(&[
                 ("交易日期",&format!("{date} {time}")),("账号",&caps[3]),("储种",&caps[4]),
                 ("序号",&caps[5]),("币种",&caps[6]),("钞汇",&caps[7]),("摘要",&caps[8]),
@@ -309,6 +311,7 @@ mod tests {
     #[test]
     fn declared_page_counts_are_checked() {
         let rows = vec![ParsedRow {
+            missing_transfer_direction: false,
             original: Default::default(),
             line: 1,
             occurred_at: "2024-11-19 18:32:24".to_string(),

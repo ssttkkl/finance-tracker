@@ -1429,6 +1429,21 @@ with tempfile.TemporaryDirectory() as temp:
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
 2023-06-12 08:00:00,商户消费,商户,咖啡,支出,0.00,,已支付,N01,M01,
 """
+    invalid = unknown.rsplit("\n",2)[0] + "\n" + "2023-01-31 18:47:09,转账,朋友,午饭,,7.40,银行卡,转账成功,WX01,M01,\n"
+    for mixed in (False, True):
+        wx_session = import_call("batches", {})["batch_id"]
+        data = invalid + ("2023-02-01 12:00:00,商户消费,商户,午餐,支出,18,零钱,已支付,WX01,M02,\n" if mixed else "")
+        import_call("batches/"+wx_session+"/files?filename=direction.csv",data.encode())
+        ready = import_call("context",dict(session_id=wx_session))
+        assert ready["can_preview"] and len(ready["source_accounts"]) == int(mixed)
+        checked = import_call("plans",dict(session_id=wx_session,expected_session_revision=2,
+            previous_plan_id=None,account_selections=[target(s,account) for s in ready["source_accounts"]]))
+        assert (checked["posted_count"],checked["draft_count"]) == (int(mixed),0)
+        skipped, = online_page(checked,"processing")["items"]
+        assert skipped["planned_action"] == "skip" and skipped["code"] == "direction_unrecognized"
+        totals = summary(checked)
+        assert totals["skipped_count"] == 1 and totals["all"]["count"] == int(mixed)
+        assert [m["month"] for m in totals["all"]["months"]] == (["2023-02"] if mixed else [])
     monthly = import_call("batches", {})["batch_id"]
     rows = unknown + """2023-07-01 00:30:00,商户消费,商户,午餐,支出,28.00,零钱,已支付,MONTH02,M02,
 2023-07-01 00:31:00,退款,商户,午餐,收入,8.00,零钱,退款成功,MONTH03,M03,

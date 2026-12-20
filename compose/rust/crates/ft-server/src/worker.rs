@@ -48,7 +48,7 @@ struct Document {
     position: Option<SourcePosition>,
     owner: Option<String>,
     warnings: Vec<String>,
-    rows: Vec<(ParsedRow, String, Option<String>)>,
+    rows: Vec<(ParsedRow, String, Option<String>, bool)>,
 }
 
 impl Document {
@@ -57,7 +57,8 @@ impl Document {
         for mut row in doc.rows {
             let original = row.original.json()?.to_owned();
             let card = row.card.take();
-            rows.push((row, original, card));
+            let missing_direction = row.missing_transfer_direction;
+            rows.push((row, original, card, missing_direction));
         }
         Ok(Self {
             source_type: doc.source_type,
@@ -72,7 +73,8 @@ impl Document {
             return Err(too_many());
         }
         let mut rows = Vec::with_capacity(self.rows.len());
-        for (mut row, original, card) in self.rows {
+        for (mut row, original, card, missing_direction) in self.rows {
+            row.missing_transfer_direction = missing_direction;
             row.original = OriginalRow::from_worker(original)?;
             row.card = card;
             rows.push(row);

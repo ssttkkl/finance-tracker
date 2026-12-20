@@ -223,6 +223,7 @@ impl Columns {
         // 支付宝「账户存取」（提现/充值）在导出里是 `不计收支`，方向只能从说明文字判。
         let amount = apply_account_transfer(amount, &get(self.category), &get(self.note));
         Ok(ParsedRow {
+            missing_transfer_direction: false,
             original: Default::default(),
             line,
             occurred_at,

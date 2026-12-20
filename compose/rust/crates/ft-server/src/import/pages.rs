@@ -72,6 +72,11 @@ fn skip_reason(outcome: Outcome) -> Option<(&'static str, &'static str, &'static
     match outcome {
         Outcome::Repeated => Some(("duplicate_in_batch", "same_batch", "本次导入中已有相同订单")),
         Outcome::Existing => Some(("duplicate", "already_imported", "账本中已有这笔流水")),
+        Outcome::MissingDirection => Some((
+            "skip",
+            "direction_unrecognized",
+            "微信转账缺少收支方向，已跳过",
+        )),
         Outcome::Conflict => Some((
             "skip",
             "batch_identity_conflict",
@@ -302,7 +307,7 @@ fn summarize(input: OnlineSummaryRequest, entry: Entry) -> FtResult<OnlinePlanSu
     for outcome in &entry.plan.outcomes {
         match outcome {
             Outcome::Repeated | Outcome::Existing => duplicate_count += 1,
-            Outcome::Conflict | Outcome::ExistingConflict => skipped_count += 1,
+            Outcome::MissingDirection | Outcome::Conflict | Outcome::ExistingConflict => skipped_count += 1,
             _ => {}
         }
     }
