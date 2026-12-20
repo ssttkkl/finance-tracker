@@ -2,55 +2,53 @@
 
 多账户、多币种个人财务工具：把消费、储蓄与投资放进同一套可审计账本，并提供投资组合估值与周期表现。
 
-项目包含 Kotlin/Ktor 后端、Compose Multiplatform 客户端和账本 CLI。后端是金额、余额、权限、来源、关系和审计的唯一事实源。Compose 的 Web、Android、iOS 客户端与 `ft` 使用同一个 Kotlin 操作层处理会话、现金账户、收支、分类和现金导入，通过同一套 HTTP API 访问账本。
-
-现金收支的关系约束、派生业务标签和稳定收支引用已接入后端与 Compose。当前行为以 [交易关系规格](openspec/specs/cash-ledger/transaction-relations/spec.md) 和 [功能地图](docs/feature-map.md) 为准；本工作树的界面修复范围与验证见 [UI 审查修复](openspec/changes/archive/2026-10-31-fix-cash-ui-audit-findings/tasks.md)。
-
-Kotlin 后端是唯一生产入口，负责初始化空库和校验数据库版本。部署与运行参数见[后端说明](compose/backend/README.md)。
+Rust 服务端 `ft-server` 和命令行工具 `ft-cli` 位于 [compose/rust](compose/rust/)。Compose Multiplatform 为 Web、Android 和 iOS 提供界面。服务端保存账本，负责权限、来源、金额、关系、审计与收支汇总。各端接入范围见[功能地图](docs/feature-map.md)。
 
 ## 运行边界
 
-运行时通过 `FT_DATABASE_URL`（或 Render 的 `DATABASE_URL`）显式选择 PostgreSQL 或文件型 SQLite。二者共享应用服务和财务语义，各自使用对应基线。CSV、XLS、PDF 只用于导入和预览。
-
-Render 上的 PostgreSQL 在监听 HTTP 前应用已登记的向前迁移，其他普通启动校验现有库。库不可达、版本不受支持或结构残缺时停止启动。SQLite 使用 WAL、外键与有界写锁等待。
+服务端从 `FT_DATABASE_URL` 读取唯一的数据库地址。SQLite 使用文件和 WAL，PostgreSQL 连接使用 UTC 会话。空库启动时创建表。已有库必须满足 [Rust 版本检查](compose/rust/crates/ft-store/src/migrate.rs)，缺少版本表的旧库或版本不匹配的库会拒绝启动。不要把首次试运行指向已有业务库。
 
 ## 环境准备
 
-需要 JDK 21、Node.js 20.19+（Compose Web 本地预览与 QA）、Docker（Render 镜像或本地容器），以及 PostgreSQL 或本地可写 SQLite 路径。Python 只用于与后端无关的开发工具（UI token、Web 静态构建、HTTP 验证），不是运行依赖。
-
-```bash
-export FT_DATABASE_URL='postgresql://localhost/finance_tracker'
-```
-
-SQLite 示例：
-
-```bash
-export FT_DATABASE_URL="sqlite+pysqlite:////absolute/path/finance-tracker.db"
-```
-
-空数据库在首次启动时自动建到当前基线；已在 `20261030_53` 的数据库只校验。不会自动从旧版本升级，也不会回退到其他数据库。初始化 workspace 仍需显式执行后端提供的管理操作；服务端不会自动创建 workspace。
+后端与 CLI 需要 Rust 和 Cargo。Compose 开发需要 JDK 21，Web 预览与测试还需要 Node.js 20.19 以上版本。构建和平台依赖见 [Compose 说明](compose/README.md)。PDF 解析和就绪检查需要随服务端分发的 PDFium。
 
 ## 启动后端与 Compose
 
-构建并启动后端：
+从仓库根目录执行以下命令，使用仓库外的临时 SQLite 库。首次安装 PDFium 需要联网。要保留测试数据，请记下输出的目录。
 
 ```bash
-(cd compose && ./gradlew :backend:installDist --no-configuration-cache)
-FT_DATABASE_URL='sqlite+pysqlite:////absolute/path/finance-tracker.db' \
+cd compose/rust
+cargo build --locked -p ft-server -p ft-cli
+scripts/install-pdfium.sh target/debug
+data_dir="$(mktemp -d)"
+echo "$data_dir"
+FT_DATABASE_URL="sqlite://$data_dir/ledger.db?mode=rwc" \
 FT_IMPORT_STAGING_BACKEND=memory FT_IMPORT_STAGING_ALLOW_MEMORY=1 \
-FT_HOST=127.0.0.1 FT_KOTLIN_PORT=18240 FT_WEB_ORIGIN=http://127.0.0.1:5173 \
-./compose/backend/build/install/backend/bin/backend
+FT_BIND=127.0.0.1:18240 ./target/debug/ft-server
 ```
 
-生产部署使用 `Dockerfile` 和 `render.yaml`：Render 注入 `PORT`、`FT_DATABASE_URL`、`FT_WEB_ORIGIN` 与导入暂存配置，健康检查路径为 `/health`。Render 的实际创建与发布需要单独授权。
+在另一个终端从仓库根目录检查服务。存活检查使用 `/healthz`，就绪检查还会访问数据库和解析进程。
+
+```bash
+curl -fsS http://127.0.0.1:18240/healthz
+curl -fsS http://127.0.0.1:18240/readyz
+export FT_SERVER_URL=http://127.0.0.1:18240
+./compose/rust/target/debug/ft-cli --help
+```
+
+改用 PostgreSQL 时，将上面的 `FT_DATABASE_URL` 换成专用空库连接串，例如 `postgresql://localhost/finance_tracker`。不要把凭据写入仓库。
+
+### 部署限制
+
+[Render 配置](render.yaml)引用 [Rust 镜像](compose/rust/Dockerfile)，使用 `FT_BIND` 和 `/healthz`。当前[服务端配置](compose/rust/crates/ft-server/src/config.rs)只接受显式开启的内存暂存，重启后未确认的导入可能需要重新上传。选择 `r2` 会返回 `import_session_storage_not_implemented` 并停止启动。生产暂存尚未接通，不能据此配置宣称可上线。
 
 本机 Docker + PostgreSQL 部署使用根目录 `compose.yaml`，通过 Caddy 内部 CA 从固定局域网 HTTPS 地址访问，数据和凭据留在仓库外；根证书安装、备份和回滚见[本地 Docker + PostgreSQL](docs/deployment/local-docker-postgres.md)。该部署不适用于公网。
 
-PostgreSQL／Neon 连接串中的 `sslmode`、`channel_binding` 按显式安全要求传给驱动，支持范围与失败边界见[后端部署参考](compose/backend/README.md#render-部署)。
+数据库连接由 [ft-store](compose/rust/crates/ft-store/src/lib.rs) 创建。需要 PostgreSQL 特定 TLS 或通道绑定策略的部署，须先验证当前驱动和目标环境。旧后端的连接参数验证结果不适用于 Rust。
 
-现金导入的文件和核对材料保存在客户端原范围加密批次；CSV／XLSX 不上传，PDF／旧 XLS 只做无状态解析。服务端暂存仍供维护计划使用，默认单对象 128 MiB、内存合计 256 MiB；它们不是新导入文件预算或 JVM 峰值内存。旧导入 HTTP 入口已退役，内部旧实现尚待清理，配置边界见[生命周期说明](docs/import/cash-import-flow.md#53-临时内容和长期数据)。
+### 构建与预览客户端
 
-Compose Multiplatform 是默认客户端工作流：
+以下命令从仓库根目录运行。两种 Web 预览按需选择。
 
 ```bash
 python3 scripts/generate_ui_tokens.py
@@ -66,48 +64,38 @@ Compose Web 后端连接预览使用 `node compose/qa/web/scripts/start-compose-
 
 本地 Compose 调试通过 `FT_API_PROXY_ORIGIN` 配置 API 代理；生产目标只接受 HTTPS。具体 target 和运行参数见 [`compose/README.md`](compose/README.md)。
 
-终端操作可以用本地 npm 包安装 `ft`。安装命令、账本缓存、现金导入及原操作恢复方式见 [账本 CLI](compose/README.md#账本-cli)。后端运维、业务测试和通过 AI 操作账本时，优先使用 [finance-tracker CLI 技能](skills/finance-tracker/SKILL.md)。
+Rust 命令行程序名为 `ft-cli`。构建、会话、在线查询、现金导入和操作结果查询见 [账本 CLI](compose/README.md#账本-cli)。后端运维、业务测试和通过 AI 操作账本时，优先使用 [finance-tracker CLI 技能](skills/finance-tracker/SKILL.md)。
 
 ## API 能力
 
-所有 `/api/v1` 业务请求都使用 `Authorization: Bearer <session-token>`，当前 workspace 和角色由服务端会话解析。Compose 通过平台实现的 `TokenStore` 保存会话令牌；账单密码只在当前导入请求内存中存在。
+登录后使用 `Authorization: Bearer <session-token>`。工作区请求使用当前会话及对应工作区标识，服务端验证权限。下表列出常用路径，前缀为 `/api/v1`，具体路由见 [ft-server](compose/rust/crates/ft-server/src/main.rs)。
 
-| 能力 | API 入口 | 客户端承载 |
-|---|---|---|
-| 登录、注册、workspace、成员 | `/api/v1/auth/*` | Compose Multiplatform |
-| 账户管理 | `POST /api/v1/accounts`、`/api/v1/accounts/by-id/{account_id}`；写请求携带幂等键和所需修订 | Compose 查询已接入，独立编辑及导入退出补偿待接入 |
-| 收支浏览、详情与证据 | `/api/v1/ledger/version`、`/api/v1/ledger/snapshot` 提供规范事实，端侧派生读取结果 | Compose 统一读取本地完整事实，支持正式／草稿、零元筛选、分页、详情及来源证据；旧投影读取接口已退役 |
-| 手工流水、余额校准、转账 | `/api/v1/cashflow/*` 或 `POST /api/v1/cash-records` | 既有入口保留，不等同于新维护计划 |
-| 现金账单解析、统一预览和确认 | `/api/v1/cash-import/*` | Compose 已接会话、来源账户映射、分页核对、确认收据与错误诊断；功能演示验收仍在进行 |
-| 正式编辑、草稿补全与当前关联维护 | `/api/v1/cash-mutations/*`、`PATCH /api/v1/cash-records/{transaction_id}/draft` | Compose 已接草稿补全、明确转正式、公共字段编辑与当前关系维护；联合方案改选仍不可提交 |
-| 分类与删除 | `/api/v1/cash-projections/*` 分类／删除命令、`DELETE /api/v1/cash-records/{transaction_id}` | 既有入口须按当前版本及目标范围合同验收 |
-| 投资查询与事件 | `/api/v1/investment-events`、`/api/v1/investment-portfolio` | Compose Multiplatform |
-| 报表与查询 | `/api/v1/queries/*`、`/api/v1/reports/*` | Compose Multiplatform |
-| 同步 | `/api/v1/operations/sync` | 仅管理员后端操作；旧物化状态与重建接口已退役 |
+| 操作 | 入口 |
+|---|---|
+| 注册、登录、工作区和成员管理 | `/auth/*` |
+| 管理账户和收支分类 | `/accounts`、`/accounts/by-id/{account_id}`、`/cash-categories` |
+| 读取收支目录、列表、流水详情和来源 | `/cash-ledger/catalog`、`/cash-ledger/page`、`/cash-ledger/record`、`/cash-ledger/sources` |
+| 记账、转账 | `/cash-records/commands`、`/cashflow/transfer/commands` |
+| 上传、选择账户、预览、确认和查询结果 | `/cash-import/*` |
+| 编辑收支、处理草稿与关联 | `/cash-mutations/*`、`/cash-records/{transaction_id}/draft` |
+| 批量分类、查看删除影响和删除 | `/cash-projections/categories`、`/cash-projections/delete-impact`、`/cash-projections` |
+| 投资查询与事件 | `/investment-events`、`/investment-portfolio` |
+| 同步 | `/operations/sync` |
 
-金额、数量、汇率和成本在 HTTP 合同中使用十进制字符串，例如：
-
-```bash
-curl -X POST "$API_ORIGIN/api/v1/cashflow/add" \
-  -H "Authorization: Bearer $SESSION_TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"amount":"-12.50","counterparty":"Coffee","account":"Wallet","currency":"CNY"}'
-```
-
-`viewer` 只能读取；所有写入经适用的应用服务和事务边界。手工新建及部分专用操作没有统一收据重放合同，网络超时不自动重试；导入确认、维护计划和草稿保存使用各自的 `Idempotency-Key` 与结果恢复合同。
+金额、数量、汇率和成本按对应接口传递十进制字符串。写请求遵守各自的版本与操作键要求。提交后断开连接时，先查询原操作结果，避免重复记账。
 
 ## 账单导入
 
-现金导入流程是“文件与账户准备 → 同一流水列表核对并一次确认 → 结果及后续补处理”。Compose 共享界面已接入文件与账户准备、待确认优先的连续分页列表、只读详情、确认收据和错误诊断；币种不足的已选账户会在进入预览前补齐。该入口的代表 Web 流程已做真实浏览器检查，Android／iOS 已完成相称编译和共享单测；设备交互 QA 未执行。流程从 [现金账单导入](docs/import/cash-import-flow.md) 阅读，入库后的模型、展示与操作见 [现金流水](docs/cash-ledger/cash-ledger.md)。投资账单及连接器同步使用各自领域模型，边界见 [导入总览](docs/import/import-flow.md)。
+向 Rust 上传账单后，按来源选择账户，查看预计保存的流水，再确认整份导入。处理明细单独说明重复、冲突和跳过原因。微信普通转账缺少收支方向时只跳过该行。账本版本变化后要重新预览。CLI 的分步操作和一步导入见[导入账单](compose/README.md#导入账单)，三端任务和待处理筛选见[导入功能地图](docs/import/feature-map.md)。
 
 支持的来源包括：`alipay`、`wechat`、`icbc`、`icbc-debit`、`ccb-debit`、`icbc-asia`、`dfzq`、`ibkr`、`schwab`、`usmart-hk` / `usmart_hk`。交易所和 Polymarket 使用受控后端同步，不由客户端接触密钥。
 
-现金来源对应按工作区、来源范围、可靠业务编号或已验证的出现次数核对，不单靠文件摘要或可变内容散列。`source_payload` 保存当前单条来源内容；原文件和密码不留存，流水与配对决定在最终确认时一起保存，账户命令独立立即生效。
+新导入的流水保存账单原文。来源账户和组合支付的处理规则见[账单导入规格](openspec/specs/import/statement-import/spec.md)。独立账户变更立即生效。
 
 ## 安全与权限
 
 - `FT_DATABASE_URL` 必须显式配置；不会回退到其他数据库或写第二份账本。
-- 生产 `FT_WEB_ORIGIN` 和 Compose API 地址必须是 HTTPS origin，不能包含路径、查询参数或凭据。后端保留 RFC1918 私有 IPv4 上带显式端口的 HTTP origin 兼容能力，但本地 Docker 部署使用 Caddy 内部 CA 的 HTTPS，不发布明文 Web 入口。
+- `FT_WEB_ORIGIN` 列出允许跨域访问的来源，多个来源用逗号分隔。生产环境使用 HTTPS。
 - 连接器凭据只从后端受控配置加载；不会出现在请求体、客户端 bundle 或错误响应中。
 - 账单密码不写入日志、TokenStore、缓存或数据库。
 - 账户有正式事实后只能停用，不能硬删；关系确认、事实删除和投影重建都保留审计语义。
@@ -118,7 +106,8 @@ curl -X POST "$API_ORIGIN/api/v1/cashflow/add" \
 python3 scripts/generate_ui_tokens.py
 (cd compose && ./gradlew :shared:wasmJsTest --no-configuration-cache)
 (cd compose && ./gradlew :webApp:wasmJsBrowserDistribution --no-configuration-cache)
-(cd compose && ./gradlew :backend:test :backend:codegenTest :backend:ktlintCheck :backend:detekt :backend:installDist --no-configuration-cache)
+(cd compose/rust && cargo test --workspace --locked)
+(cd compose/rust && scripts/verify/run-all.sh)
 git diff --check
 ```
 
@@ -130,12 +119,7 @@ Compose Android：
 
 Compose Web、Android、iOS 使用 `compose/` 下的 Compose Multiplatform 工程；浏览器自动化入口位于 `compose/qa/web/`。仓库没有根级 npm workspace。
 
-双后端 schema 验证需要显式配置名称以 `_test` 结尾的 PostgreSQL 数据库：
-
-```bash
-export FT_TEST_POSTGRES_URL='postgresql://localhost/finance_tracker_test'
-(cd compose && ./gradlew :backend:test --tests '*SchemaBootstrap*' --no-configuration-cache)
-```
+上面的 `run-all.sh` 默认只验证 SQLite。另测 PostgreSQL 时，按 [Rust 验证说明](compose/rust/scripts/verify/README.md) 为 `cash-page.py` 等单项脚本准备独立空库。将服务端 `FT_DATABASE_URL` 和测试进程 `FT_TEST_POSTGRES_URL` 指向同一个专用库，库名必须以 `_test` 结尾。`run-all.sh --pg` 会自行重建 Docker 容器，不能用于显式指定的专用库。
 
 不要把测试指向业务库或非 `_test` 库名。项目规则、变更记录和当前行为事实源见 [`AGENTS.md`](AGENTS.md)、[`openspec/project-context.md`](openspec/project-context.md) 和 [业务能力规格导航](openspec/specs/README.md)。
 
