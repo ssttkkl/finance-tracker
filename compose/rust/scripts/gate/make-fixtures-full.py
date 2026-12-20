@@ -827,7 +827,7 @@ def main():
     rewrites = []
     documents = []
     imported_keys = set()
-    raw_entries = []
+    batches = []
     per_source = {}
     inserted_by_file = {}
 
@@ -874,6 +874,7 @@ def main():
         for row in table.rows:
             rows_by_order.setdefault(table.order_of(row), row)
         entries = []
+        batch = []
         versions = {}
         with open(target, "rb") as saved:
             file_digest = hashlib.sha256(saved.read()).hexdigest()
@@ -884,12 +885,14 @@ def main():
             entry["provider_id"] = provider_id_of(table, raw)
             entry["balance"] = raw_field(table, raw, "账户余额", "余额")
             entries.append(entry)
-            raw_entries.append(entry)
+            batch.append(dict(entry, source=table.source, role=mfr.relation_role(table, table.rows[position]),
+                              counterparty=mfr.ccb_counterparty(table.source, entry["counterparty"])))
             key = identity_key(table.source, entry["provider_id"], file_digest, position)
             versions.setdefault(key, set()).add((mfr.utc_of(entry["local"]), mfr.canonical(entry["amount"])))
         # 同一支付宝订单的金额或时间冲突时，整组退出预计流水。
         accepted = {key for key, facts in versions.items()
                     if table.source != "alipay" or len(facts) == 1}
+        batches.append(batch)
         fresh = len(accepted - imported_keys)
         imported_keys.update(accepted)
         per_source[table.source] = per_source.get(table.source, 0) + len(entries)
@@ -939,6 +942,7 @@ def main():
         json.dump(corpus_map, handle, ensure_ascii=False, indent=2)
         handle.write("\n")
 
+    pairs, candidates = mfr.relation_expectations(batches)
     oracle = {
         "note": "oracle 由 make-fixtures-full.py 用 Decimal 独立算出（不经过 Rust 实现，也不回填实测输出）。"
                 "语料是本机账单按「城市是地板」口径逐格双射脱敏后的版本：对方/商品说明/备注/账号/订单号"
@@ -949,8 +953,8 @@ def main():
         "unique_by_source": unique_by_source,
         "raw_rows_by_source": per_source,
         "documents": documents,
-        "relation_pairs": mfr.relation_pairs_greedy(documents),
-        "relation_candidates": mfr.relation_pairs(raw_entries),
+        "relation_pairs": pairs,
+        "relation_candidates": candidates,
         "legacy": LEGACY,
         "preamble_rewrites": rewrites,
     }

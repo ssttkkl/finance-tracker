@@ -1050,3 +1050,93 @@ with tempfile.TemporaryDirectory() as temp:
     assert sql("SELECT primary_component_id FROM transaction_relations WHERE primary_transaction_id=1711 AND state='confirmed'")=="16711"
     workspace,account=previous
     cli("workspace","use",workspace)
+
+    # 使用实际命令分别覆盖交易类型、商品说明、账户以及超时转账。
+    def import_rows(name, rows, chosen):
+        bill = Path(temp) / (name + ".csv")
+        header = "微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+        bill.write_text(header+"\n".join(rows)+"\n")
+        cli("import","run",str(bill),"--account-id",chosen)
+
+    import_rows("ordinary",[
+        "2026-07-01 08:00:00,商户消费,用例甲,点心,支出,39,零钱,已支付,CS1,M1,",
+        "2026-07-01 08:01:00,其他收入,用例甲,奖励,收入,39,零钱,已收款,CS2,M2,",
+        "2026-07-01 08:00:00,商户消费,用例乙,晚餐,支出,36,零钱,已支付,CS3,M3,",
+        "2026-07-01 08:01:00,其他收入,用例乙,非退款活动,收入,36,零钱,已收款,CS4,M4,",
+        "2026-07-01 08:00:00,商户消费,用例丙,晚餐,支出,35,零钱,已支付,CS5,M5,",
+        "2026-07-01 08:01:00,转账,用例丙,转账,收入,35,零钱,已收款,CS6,M6,",
+        "2026-07-01 08:00:00,转账,用例丁,转账,支出,38,零钱,已支付,CS7,M7,",
+        "2026-07-04 08:00:01,转账,用例丁,转账,收入,38,零钱,已收款,CS8,M8,",
+        "2026-07-01 08:00:00,商户消费,用例戊,文具,支出,37,零钱,已支付,CS9,M9,",
+    ],account)
+    for i, kind in enumerate(("微信红包（单发）", "微信红包（群红包）", "群收款", "二维码收款")):
+        import_rows(f"ordinary-transfer-{i}",[
+            f"2026-07-01 08:00:00,{kind},用例转账{i},午餐,支出,28,零钱,已支付,OUT{i},O{i},",
+            f"2026-07-02 08:00:00,退款,用例转账{i},午餐,收入,28,零钱,退款成功,REF{i},R{i},",
+        ],account)
+    import_rows("top-up",[
+        "2026-07-01 08:00:00,零钱充值,用例充值,充值,/,29,零钱,已支付,TOP1,T1,",
+        "2026-07-01 08:01:00,转账,用例充值,转账,收入,29,零钱,已收款,TOP2,T2,",
+    ],account)
+    assert sql("SELECT count(*) FROM cash_transactions WHERE counterparty LIKE '用例转账%' AND record_type='transfer_out'")=="4"
+    assert sql("SELECT count(*) FROM cash_transactions WHERE counterparty='用例充值' AND record_type='consumption' AND amount='-29'")=="1"
+    sql(f"UPDATE accounts SET active=true WHERE id={card}")
+    import_rows("other-account",["2026-07-02 08:00:00,退款,用例戊,文具,收入,37,银行卡,退款成功,CS10,M10,"],card)
+    def auto_count():
+        return sql("""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t
+            ON r.workspace_id=t.workspace_id AND r.primary_transaction_id=t.id
+            WHERE t.counterparty LIKE '用例%' AND r.active""")
+    assert auto_count()=="0",auto_count()
+    assert sql("SELECT record_type FROM cash_transactions WHERE note='非退款活动'")=="income"
+    import_rows("pay-later",["2026-07-02 08:00:00,退款,用例己,文具,收入,53.00,零钱,退款成功,CS11,M11,"],account)
+    import_rows("paid",["2026-07-01 08:00:00,商户消费,用例己,文具,支出,53,零钱,已支付,CS12,M12,"],account)
+    assert auto_count()=="1",auto_count()
+    import_rows("returned",[
+        "2026-07-01 08:00:00,转账,用例庚,红包,支出,71,零钱,已退回,CS13,M13,",
+        "2026-07-01 08:01:00,转账退回,用例庚,红包,收入,71,零钱,已退回,CS14,M14,",
+    ],account)
+    assert sql("SELECT count(*) FROM cash_transactions WHERE counterparty='用例庚' AND record_type='transfer_reversal'")=="2"
+    assert auto_count()=="1",auto_count()
+    import_rows("no-proof",[
+        "2026-07-01 08:00:00,退款,用例辛,订单,支出,81,零钱,退款处理中,CS15,M15,",
+        "2026-07-02 08:00:00,退款,用例辛,订单,收入,81,零钱,已退款,CS16,M16,",
+        "2026-07-01 08:00:00,商户消费,用例壬,订单,支出,82,零钱,已支付,CS17,M17,",
+    ],account)
+    assert auto_count()=="1",auto_count()
+    sql("UPDATE cash_transactions SET occurred_at='2026-07-01 10:00:00' WHERE counterparty='用例壬'")
+    import_rows("earlier",["2026-07-01 17:00:00,退款,用例壬,订单,收入,82,零钱,已退款,CS18,M18,"],account)
+    assert auto_count()=="1",auto_count()
+    sql("UPDATE cash_transactions SET occurred_at='2026-07-01T19:00:00+08:00' WHERE counterparty='用例壬' AND record_type='consumption'")
+    import_rows("later",["2026-07-01 19:00:01,退款,用例壬,订单,收入,82,零钱,已退款,CS19,M19,"],account)
+    assert auto_count()=="2",auto_count()
+    local_time_id=sql("SELECT id FROM cash_transactions WHERE counterparty='用例壬' AND record_type='consumption'")
+    time_choice,=suggestions(local_time_id)
+    time_preview=preview(decide(local_time_id,time_choice["suggestion_id"]))
+    assert time_preview["can_commit"] and len(detail(time_preview)["members"])==2
+    assert save(time_preview,"offset-refund")["summary"]["relations_confirmed"]==1
+    import_rows("proof",[
+        "2026-07-01 08:00:00,商户消费,用例癸,订单,支出,83,零钱,已全额退款,CS20,M20,",
+        "2026-07-01 08:01:00,退款,用例癸,冲正说明,收入,83,零钱,退款成功,CS21,M21,",
+    ],account)
+    assert auto_count()=="3",auto_count()
+    import_rows("boundary-expenses",[
+        "2026-07-01 08:00:00,商户消费,边界内,订单,支出,84,零钱,已支付,CS22,M22,",
+        "2026-07-01 08:00:00,商户消费,边界外,订单,支出,85,零钱,已支付,CS23,M23,",
+    ],account)
+    sql("UPDATE cash_transactions SET occurred_at='2026-06-30 23:59:59.999999' WHERE counterparty='边界外'")
+    import_rows("boundary-refunds",[
+        "2026-07-31 08:00:00,退款,边界内,订单,收入,84,零钱,退款成功,CS24,M24,",
+        "2026-07-31 08:00:00,退款,边界外,订单,收入,85,零钱,退款成功,CS25,M25,",
+    ],account)
+    assert sql("""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t
+        ON r.workspace_id=t.workspace_id AND r.primary_transaction_id=t.id
+        WHERE t.counterparty='边界内' AND r.active""")=="1"
+    assert sql("""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t
+        ON r.workspace_id=t.workspace_id AND r.primary_transaction_id=t.id
+        WHERE t.counterparty='边界外' AND r.active""")=="0"
+    print("普通收入、退款证据、不同账户、转账超时和先导入退款通过")
+    started=time.monotonic()
+    import_rows("dense",[f"2026-07-01 08:00:00,商户消费,密集同商家,订单,支出,89,零钱,已支付,DENSE{i},DM{i},"
+                         for i in range(500)],account)
+    assert sql("SELECT count(*) FROM cash_transactions WHERE counterparty='密集同商家'")=="500"
+    print("同商家同向 500 笔耗时 ms",round((time.monotonic()-started)*1000,2))

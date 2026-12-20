@@ -32,20 +32,33 @@ pub fn neutral_credit_repayment(category: &str, direction: &str) -> bool {
     direction.trim() == "不计收支" && category.trim() == "信用借还"
 }
 
-/// 来源行 → 类型。`text` 是「交易类型 / 交易分类 / 摘要」的拼接，`negative` 是金额符号。
+/// 使用来源交易类型、交易分类或银行摘要判断类型。商品和自由备注不能证明发生了转账或退款。
 pub fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Classification {
     if source == SourceType::Alipay && neutral_credit_repayment(&row.category, &row.direction) {
         return of("repayment");
     }
-    let text = format!("{} {} {}", row.record_type, row.category, row.note);
-    let text = text.trim();
-    let has = |needle: &str| text.contains(needle);
-
-    // 冲正与退款优先：这两个一旦成立，后面的渠道分支都不该再改。
-    if has("冲正") {
+    let kind = format!("{} {}", row.record_type, row.category);
+    let has = |needle: &str| kind.contains(needle);
+    if kind.contains("冲正") {
         return of("reversal");
     }
-    if has("退款成功") || has("已全额退款") || has("退货") || has("退款") {
+    let personal = match source {
+        SourceType::Wechat => ["转账", "微信红包", "群收款", "二维码收款"].iter().any(|word| kind.contains(word)),
+        SourceType::Alipay => kind.contains("转账红包"),
+        _ => false,
+    };
+    let personal_return = personal || (source == SourceType::Wechat && row.record_type.contains("红包"));
+    if personal_return
+        && ["退款", "退回", "退还"].iter().any(|word| kind.contains(word) || row.status.contains(word))
+    {
+        return of("transfer_reversal");
+    }
+    let refunded = match source {
+        SourceType::Wechat => row.status.contains("退款"),
+        SourceType::Alipay => row.status == "退款成功",
+        _ => false,
+    };
+    if refunded || kind.contains("退货") || kind.contains("退款") {
         return of("refund");
     }
 
@@ -58,14 +71,17 @@ pub fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Classifi
             if has("零钱通取出") || has("零钱通转出") {
                 return of("withdrawal_in");
             }
-            if has("充值") || has("零钱充值") || has("购买理财通") {
+            if matches!(row.record_type.trim(), "充值" | "零钱充值" | "充值缴费") {
+                return of("consumption");
+            }
+            if has("购买理财通") {
                 return of("transfer_out");
             }
             if has("信用卡还款") {
                 return of("repayment");
             }
             let income_side = row.direction.contains("收入") || row.direction.contains("收款") || row.direction.trim() == "转入";
-            if has("转账") {
+            if personal {
                 return of(if income_side { "transfer_in" } else { "transfer_out" });
             }
             if has("理财通") || has("零钱通存取") {
@@ -106,7 +122,7 @@ pub fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Classifi
             if has("提现") {
                 return of("withdrawal_in");
             }
-            if has("转账") || has("汇款") || has("汇入") || has("入账") {
+            if has("转账") || row.record_type.trim() == "转帐" || has("汇款") || has("汇入") || has("入账") {
                 return of(if negative { "transfer_out" } else { "transfer_in" });
             }
         }
@@ -129,6 +145,9 @@ pub fn classify_document(source: SourceType, document: &mut crate::ParsedDocumen
         let classification = classify(source, row, negative);
         let outflow = match source {
             SourceType::Alipay => neutral_credit_repayment(&row.category, &row.direction),
+            SourceType::Wechat if matches!(row.record_type.trim(), "充值" | "零钱充值") => {
+                !matches!(row.direction.trim(), "收入" | "收款" | "转入")
+            }
             SourceType::Wechat => matches!(
                 classification.record_type,
                 "withdrawal_in" | "transfer_out" | "repayment"
@@ -197,8 +216,36 @@ mod tests {
         assert_eq!(classify(SourceType::IcbcDebit, &row("银联入账", "银联入账", "100"), false).record_type, "transfer_in");
         assert_eq!(classify(SourceType::IcbcDebit, &row("利息", "利息", "1.88"), false).record_type, "interest");
         assert_eq!(classify(SourceType::IcbcDebit, &row("银转证", "银转证", "-5000"), true).record_type, "investment_out");
-        assert_eq!(classify(SourceType::Alipay, &row("转账红包", "退款成功", "-28"), true).record_type, "refund");
-        let refund = classify(SourceType::Alipay, &row("", "退款", "28"), false);
-        assert_eq!(refund.record_subtype, "not_applicable");
+        assert_eq!(classify(SourceType::IcbcDebit, &row("退货", "", "28"), false).record_type, "refund");
+    }
+
+    #[test]
+    fn bank_transfer_summary_accepts_both_spellings() {
+        for summary in ["转账", "转帐"] {
+            let incoming = row(summary, "", "12302.04");
+            assert_eq!(classify(SourceType::IcbcCredit, &incoming, false).record_type, "transfer_in");
+            let outgoing = row(summary, "", "-12302.04");
+            assert_eq!(classify(SourceType::IcbcDebit, &outgoing, true).record_type, "transfer_out");
+        }
+        let purchase = row("商户消费", "朋友转账", "-28");
+        assert_eq!(classify(SourceType::Wechat, &purchase, true).record_type, "consumption");
+        let unrelated = row("普通入金", "转帐", "28");
+        assert_eq!(classify(SourceType::IcbcCredit, &unrelated, false).record_type, "income");
+    }
+
+    #[test]
+    fn refund_uses_statement_type_or_status() {
+        let mut income = row("", "此活动不退款", "28");
+        income.category = "其他收入".into();
+        assert_eq!(classify(SourceType::Alipay, &income, false).record_type, "income");
+        income.status = "退款成功".into();
+        assert_eq!(classify(SourceType::Alipay, &income, false).record_type, "refund");
+        income.note = "冲正说明".into();
+        assert_eq!(classify(SourceType::Alipay, &income, false).record_type, "refund");
+        income.category = "转账红包".into();
+        assert_eq!(classify(SourceType::Alipay, &income, false).record_type, "transfer_reversal");
+        assert_eq!(classify(SourceType::Wechat, &row("其他收入", "退款活动", "28"), false).record_type, "income");
+        assert_eq!(classify(SourceType::Wechat, &row("转账退回", "", "28"), false).record_type, "transfer_reversal");
+        assert_eq!(classify(SourceType::Wechat, &row("红包退款", "", "28"), false).record_type, "transfer_reversal");
     }
 }

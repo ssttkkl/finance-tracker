@@ -1,204 +1,348 @@
-//! 关系匹配：导入后在同一工作区内找对冲关系，落 `transaction_relations` 与候选行。
-//!
-//! 规则（确定性，按优先级）：
-//! - `transfer_pair`：一出一进、金额绝对值相同、对方相同、间隔 ≤ 3 天，且任一侧 `record_type` 是转账类；
-//! - `refund_offset`：一出一进、金额绝对值相同、对方相同、间隔 ≤ 30 天，且都是消费/收入。
-//!
-//! 命中的关系先以 `state = 'draft'` 落库（即 pending），候选行 `validity = 'valid'`；
-//! 采纳转 `confirmed`、拒绝转 `ignored`，并把候选行标成 `stale`（不再参与下一次匹配）。
+//! 在导入事务内为单账户流水生成待处理建议。人工关联使用同一套端点校验。
+use crate::workspace_access::WorkspaceTx;
+use ft_core::{
+    cash::{
+        graph::{self, Part},
+        projection::Kind,
+        Amount,
+    },
+    FtError, FtResult, LedgerTime,
+};
+use serde_json::json;
+use std::collections::BTreeMap;
 
-use ft_core::error::{FtError, FtResult};
-use ft_core::time::LedgerTime;
 mod decision;
 pub use decision::decide;
-pub(crate) use decision::{merge,set_state};
-use serde_json::json;
-
-
-use crate::workspace_access::WorkspaceTx;
+pub(crate) use decision::{merge, set_state};
 
 struct Side {
-    transaction_id: i64,
+    part: Part,
     revision: i64,
-    component_id: i64,
-    record_type: String,
-    amount: String,
     counterparty: String,
-    occurred_at: String,
+    occurred: LedgerTime,
 }
 
-const TRANSFER_TYPES: &[&str] = &[
-    "transfer_in",
-    "transfer_out",
-    "withdrawal_in",
-    "withdrawal_out",
-    "repayment",
-];
+const DAY: i64 = 86_400_000_000;
+const REFUND_WINDOW: i64 = 30 * DAY;
+const TRANSFER_WINDOW: i64 = 3 * DAY;
 
-fn days_between(left: &str, right: &str) -> FtResult<i64> {
-    let left = LedgerTime::parse_stored_text(left)?;
-    let right = LedgerTime::parse_stored_text(right)?;
-    let seconds = (right.micros() - left.micros()).abs() / 1_000_000;
-    Ok(seconds / 86_400)
-}
+// 这里只处理独立、完整的正式流水，已参与关联或投资划转的组成项不可再用。
+const ELIGIBLE: &str = "SELECT CAST(t.id AS BIGINT), t.row_revision, t.record_type, t.record_subtype,
+    CAST(t.amount AS TEXT), t.counterparty, CAST(t.occurred_at AS TEXT),
+    CAST(c.id AS BIGINT), CAST(c.account_id AS BIGINT), c.currency, CAST(c.amount AS TEXT), t.source_type,
+      CASE WHEN t.record_type='refund' THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END
+    FROM cash_transactions t JOIN cash_transaction_components c
+      ON c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id AND c.ordinal=0
+    JOIN accounts a ON a.workspace_id=t.workspace_id AND a.id=t.account_id AND a.active
+    WHERE t.workspace_id=$1 AND t.deleted_at IS NULL AND t.record_origin IN ('legacy','import')
+      AND t.state='posted' AND t.cash_granularity='atomic' AND t.account_id=c.account_id
+      AND upper(c.currency)=upper(t.currency) AND t.amount IS NOT NULL AND c.amount IS NOT NULL
+      AND t.occurred_at IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM transaction_relations r WHERE r.workspace_id=t.workspace_id
+          AND r.active AND (r.primary_transaction_id=t.id OR r.secondary_transaction_id=t.id))
+      AND NOT EXISTS (SELECT 1 FROM cash_investment_funding_relations f WHERE f.workspace_id=c.workspace_id
+          AND f.cash_transaction_component_id=c.id AND f.status='accepted' AND f.active_slot='active')";
 
-fn magnitude(amount: &str) -> String {
-    amount.trim_start_matches('-').to_string()
-}
+type Row = (
+    i64,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+);
 
-fn is_negative(amount: &str) -> bool {
-    amount.trim_start().starts_with('-')
-}
-
-async fn counterparties(
-    tx: &mut WorkspaceTx,
-    workspace: &str,
-    transaction_id: i64,
-) -> FtResult<Option<Side>> {
-    let sqlite = "SELECT t.id, t.row_revision, t.record_type, t.amount, t.counterparty, t.occurred_at, c.id AS component_id FROM cash_transactions t LEFT JOIN cash_transaction_components c ON c.workspace_id = t.workspace_id AND c.cash_transaction_id = t.id AND c.ordinal = 0 WHERE t.workspace_id = ?1 AND t.id = ?2 AND t.deleted_at IS NULL AND t.record_origin NOT IN ('manual','manual_transfer') AND t.state = 'posted' AND t.cash_granularity = 'atomic'";
-    let postgres = "SELECT t.id::bigint AS id, t.row_revision, t.record_type, t.amount::text AS amount, t.counterparty, t.occurred_at::text AS occurred_at, c.id::bigint AS component_id FROM cash_transactions t LEFT JOIN cash_transaction_components c ON c.workspace_id = t.workspace_id AND c.cash_transaction_id = t.id AND c.ordinal = 0 WHERE t.workspace_id = $1 AND t.id = $2 AND t.deleted_at IS NULL AND t.record_origin NOT IN ('manual','manual_transfer') AND t.state = 'posted' AND t.cash_granularity = 'atomic'";
-    match tx {
-        WorkspaceTx::Sqlite(conn) => {
-            match sqlx::query(sqlite).bind(workspace).bind(transaction_id).fetch_optional(&mut **conn).await.map_err(storage)? {
-                Some(row) => decode_side(&row).map(Some),
-                None => Ok(None),
-            }
-        }
-        WorkspaceTx::Postgres(conn) => {
-            match sqlx::query(postgres).bind(workspace).bind(transaction_id).fetch_optional(&mut **conn).await.map_err(storage)? {
-                Some(row) => decode_side(&row).map(Some),
-                None => Ok(None),
-            }
-        }
+fn decode(row: Row) -> FtResult<Option<Side>> {
+    let (
+        parent,
+        revision,
+        record_type,
+        subtype,
+        raw,
+        counterparty,
+        time,
+        id,
+        account,
+        currency,
+        component,
+        source,
+        meta,
+    ) = row;
+    let amount = Amount::from_fact(&raw)?;
+    if amount.is_zero()
+        || amount != Amount::from_fact(&component)?
+        || !graph::valid_record_type(Some(&record_type), Some(&subtype))
+    {
+        return Ok(None);
     }
-}
-
-async fn opposing_candidates(tx: &mut WorkspaceTx, workspace: &str, side: &Side) -> FtResult<Vec<Side>> {
-    let magnitude = magnitude(&side.amount);
-    let negative_side = is_negative(&side.amount);
-    // 负号一侧往后找配对，正号一侧往前找：这样两端都能触发一次匹配。
-    let (operator, order) = if negative_side { (">=", "ASC") } else { ("<=", "DESC") };
-    let counterparty = side.counterparty.trim().to_lowercase();
-    let allow_empty = TRANSFER_TYPES.contains(&side.record_type.as_str());
-    let sqlite = format!("SELECT t.id, t.row_revision, t.record_type, t.amount, t.counterparty, t.occurred_at, c.id AS component_id FROM cash_transactions t LEFT JOIN cash_transaction_components c ON c.workspace_id = t.workspace_id AND c.cash_transaction_id = t.id AND c.ordinal = 0 WHERE t.workspace_id = ?1 AND t.id <> ?2 AND t.deleted_at IS NULL AND t.record_origin NOT IN ('manual','manual_transfer') AND t.state = 'posted' AND t.cash_granularity = 'atomic' AND REPLACE(t.amount, '-', '') = REPLACE(?3, '-', '') AND lower(trim(t.counterparty)) = ?4 AND t.occurred_at {operator} ?5 AND c.id IS NOT NULL ORDER BY t.occurred_at {order}, t.id LIMIT 20");
-    let postgres = format!("SELECT t.id::bigint AS id, t.row_revision, t.record_type, t.amount::text AS amount, t.counterparty, t.occurred_at::text AS occurred_at, c.id::bigint AS component_id FROM cash_transactions t LEFT JOIN cash_transaction_components c ON c.workspace_id = t.workspace_id AND c.cash_transaction_id = t.id AND c.ordinal = 0 WHERE t.workspace_id = $1 AND t.id <> $2 AND t.deleted_at IS NULL AND t.record_origin NOT IN ('manual','manual_transfer') AND t.state = 'posted' AND t.cash_granularity = 'atomic' AND REPLACE(t.amount::text, '-', '') = REPLACE($3, '-', '') AND lower(trim(t.counterparty)) = $4 AND t.occurred_at {operator} $5::timestamptz AND c.id IS NOT NULL ORDER BY t.occurred_at {order}, t.id LIMIT 20");
-    let mut sides = Vec::new();
-    match tx {
-        WorkspaceTx::Sqlite(conn) => {
-            for row in sqlx::query(sqlx::AssertSqlSafe(sqlite))
-                .bind(workspace)
-                .bind(side.transaction_id)
-                .bind(&magnitude)
-                .bind(&counterparty)
-                .bind(&side.occurred_at)
-                .fetch_all(&mut **conn)
-                .await
-                .map_err(storage)?
-            {
-                sides.push(decode_side(&row)?);
-            }
-        }
-        WorkspaceTx::Postgres(conn) => {
-            for row in sqlx::query(sqlx::AssertSqlSafe(postgres))
-                .bind(workspace)
-                .bind(side.transaction_id)
-                .bind(&magnitude)
-                .bind(&counterparty)
-                .bind(&side.occurred_at)
-                .fetch_all(&mut **conn)
-                .await
-                .map_err(storage)?
-            {
-                sides.push(decode_side(&row)?);
-            }
-        }
+    if record_type == "refund"
+        && amount.negative()
+        && !original_expense(
+            source.as_deref().unwrap_or_default(),
+            meta.as_deref().unwrap_or_default(),
+        )
+    {
+        return Ok(None);
     }
-    Ok(sides
-        .into_iter()
-        .filter(|other| is_negative(&other.amount) != negative_side)
-        .filter(|other| {
-            !counterparty.is_empty() || allow_empty || TRANSFER_TYPES.contains(&other.record_type.as_str())
-        })
-        .collect())
+    let Ok(occurred) = LedgerTime::parse_stored_text(&time) else {
+        return Ok(None);
+    };
+    Ok(Some(Side {
+        part: Part {
+            id,
+            parent,
+            account,
+            currency,
+            amount,
+            record_type,
+            subtype,
+        },
+        revision,
+        counterparty,
+        occurred,
+    }))
 }
 
-fn decode_side<R>(row: &R) -> FtResult<Side>
-where
-    R: ft_store::Row,
-    for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
-    for<'a> Option<i64>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
-    for<'a> i64: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
-    for<'a> i32: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
-    for<'a> Option<i32>: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
-    for<'a> &'a str: sqlx::ColumnIndex<R>,
-{
-    Ok(Side {
-        transaction_id: ft_store::rows::get_i64(row, "id")?,
-        revision: ft_store::rows::get_i64(row, "row_revision")?,
-        component_id: ft_store::rows::get_opt_i64(row, "component_id")?
-            .ok_or_else(|| FtError::internal("storage_decode_failed"))?,
-        record_type: ft_store::rows::get_str(row, "record_type")?,
-        amount: ft_store::rows::get_str(row, "amount")?,
-        counterparty: ft_store::rows::get_str(row, "counterparty")?,
-        occurred_at: ft_store::rows::get_str(row, "occurred_at")?,
+// 仅微信明确标记为原支出的负向退款能作为自动发现的消费端。
+fn original_expense(source: &str, raw: &str) -> bool {
+    if source != "wechat" {
+        return false;
+    }
+    let Ok(meta) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false;
+    };
+    if meta["_wechat_direction"] != "支出" {
+        return false;
+    }
+    let Some(status) = meta["platform_status"].as_str().map(str::trim) else {
+        return false;
+    };
+    if matches!(status, "已全额退款" | "对方已退还") {
+        return true;
+    }
+    // 微信状态可在金额前后带说明。这里仅识别金额起始，实际抵扣金额取现金组成项。
+    let spaces = |c: char| c.is_ascii_whitespace() || c == '\u{b}';
+    status.split("已退款").skip(1).any(|suffix| {
+        let after_bracket = suffix
+            .strip_prefix(['(', '（'])
+            .unwrap_or(suffix)
+            .trim_start_matches(spaces);
+        let amount = after_bracket
+            .strip_prefix('¥')
+            .unwrap_or(after_bracket)
+            .trim_start_matches(spaces);
+        amount.as_bytes().first().is_some_and(u8::is_ascii_digit)
     })
 }
 
-fn classify(primary: &Side, secondary: &Side) -> FtResult<Option<(&'static str, &'static str, &'static str)>> {
-    let gap = days_between(&primary.occurred_at, &secondary.occurred_at)?;
-    let transferish = TRANSFER_TYPES.contains(&primary.record_type.as_str())
-        || TRANSFER_TYPES.contains(&secondary.record_type.as_str());
-    if transferish && gap <= 3 {
-        return Ok(Some(("transfer_pair", "outgoing", "incoming")));
-    }
-    if gap <= 30 {
-        return Ok(Some(("refund_offset", "expense", "refund")));
-    }
-    Ok(None)
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    kind: Kind,
+    negative: bool,
+    amount: Amount,
+    currency: String,
+    account: Option<i64>,
+    counterparty: String,
 }
 
-/// 对给定流水跑一遍匹配，返回新建的关系条数。已在关系里或已有候选的流水会被跳过。
-pub async fn match_transactions(tx: &mut WorkspaceTx, workspace: &str, transaction_ids: &[i64]) -> FtResult<usize> {
-    let mut created = 0usize;
-    for id in transaction_ids {
-        let Some(side) = counterparties(tx, workspace, *id).await? else { continue };
-        if relation_exists(tx, workspace, side.transaction_id).await? {
-            continue;
-        }
-        for other in opposing_candidates(tx, workspace, &side).await? {
-            if relation_exists(tx, workspace, other.transaction_id).await? {
-                continue;
+impl Side {
+    fn key(&self) -> Option<Key> {
+        let negative = self.part.amount.negative();
+        let counterparty = self.counterparty.trim().to_lowercase();
+        let kind = match (self.part.record_type.as_str(), negative) {
+            ("consumption" | "investment_out", true) | ("refund", _)
+                if !counterparty.is_empty() =>
+            {
+                Kind::RefundOffset
             }
-            let (primary, secondary) = if is_negative(&side.amount) { (&side, &other) } else { (&other, &side) };
-            let Some((kind, primary_role, secondary_role)) = classify(primary, secondary)? else { continue };
-            persist_relation(tx, workspace, kind, primary, secondary, primary_role, secondary_role).await?;
-            created += 1;
+            ("transfer_in" | "withdrawal_in", false)
+            | ("transfer_out" | "withdrawal_out", true)
+            | ("repayment", _) => Kind::TransferPair,
+            _ => return None,
+        };
+        Some(Key {
+            kind,
+            negative,
+            amount: self.part.amount.magnitude(),
+            currency: self.part.currency.to_ascii_uppercase(),
+            account: (kind == Kind::RefundOffset).then_some(self.part.account),
+            counterparty,
+        })
+    }
+}
+
+// 只保留本批可能用到的方向和金额，在有序时间范围内查找对侧。
+type Index = BTreeMap<Key, BTreeMap<(i64, i64), Side>>;
+async fn scan(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    ids: &[i64],
+) -> FtResult<(BTreeMap<i64, (Key, i64)>, Index)> {
+    let filter = match tx {
+        WorkspaceTx::Sqlite(_) => "t.id IN (SELECT value FROM json_each($2))",
+        WorkspaceTx::Postgres(_) => {
+            "t.id IN (SELECT CAST(value AS BIGINT) FROM json_array_elements_text($2::json))"
+        }
+    };
+    let sql = format!("{ELIGIBLE} AND {filter}");
+    let raw = json!(ids).to_string();
+    let rows = match tx {
+        WorkspaceTx::Sqlite(db) => {
+            sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql))
+                .bind(workspace)
+                .bind(&raw)
+                .fetch_all(&mut **db)
+                .await
+        }
+        WorkspaceTx::Postgres(db) => {
+            sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql))
+                .bind(workspace)
+                .bind(&raw)
+                .fetch_all(&mut **db)
+                .await
+        }
+    }
+    .map_err(storage)?;
+    let mut index = Index::new();
+    let mut anchors = BTreeMap::new();
+    let mut low = i64::MAX;
+    let mut high = i64::MIN;
+    for row in rows {
+        let Some(side) = decode(row)? else { continue };
+        let Some(mut key) = side.key() else { continue };
+        let time = side.occurred.micros();
+        low = low.min(time);
+        high = high.max(time);
+        anchors.insert(side.part.parent, (key.clone(), time));
+        index
+            .entry(key.clone())
+            .or_default()
+            .insert((time, side.part.parent), side);
+        key.negative = !key.negative;
+        index.entry(key).or_default();
+    }
+    if anchors.is_empty() {
+        return Ok((anchors, index));
+    }
+    // 两种落库时间格式允许带时区。数据库粗筛为时区偏移和日期分隔符各多留一天，精确窗口统一在 UTC 下判断。
+    let first = LedgerTime::parse_stored_text("0001-01-01T00:00:00Z")?.micros();
+    let last = LedgerTime::parse_stored_text("9999-12-31T23:59:59.999999Z")?.micros();
+    let start = LedgerTime::from_micros((low - REFUND_WINDOW - 2 * DAY).max(first))?.sqlite_text();
+    let end = LedgerTime::from_micros((high + REFUND_WINDOW + 2 * DAY).min(last))?.sqlite_text();
+    let range = match tx {
+        WorkspaceTx::Sqlite(_) => "t.occurred_at BETWEEN $3 AND $4",
+        WorkspaceTx::Postgres(_) => "t.occurred_at BETWEEN $3::timestamptz AND $4::timestamptz",
+    };
+    let sql = format!("{ELIGIBLE} AND t.id>$2 AND {range} ORDER BY t.id LIMIT 512");
+    let mut last = 0i64;
+    loop {
+        macro_rules! page {
+            ($db:expr) => {
+                sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(workspace)
+                    .bind(last)
+                    .bind(&start)
+                    .bind(&end)
+                    .fetch_all(&mut **$db)
+                    .await
+            };
+        }
+        let rows = match tx {
+            WorkspaceTx::Sqlite(db) => page!(db),
+            WorkspaceTx::Postgres(db) => page!(db),
+        }
+        .map_err(storage)?;
+        let done = rows.len() < 512;
+        for row in rows {
+            last = row.0;
+            let Some(side) = decode(row)? else { continue };
+            let Some(key) = side.key() else { continue };
+            if let Some(bucket) = index.get_mut(&key) {
+                bucket.insert((side.occurred.micros(), last), side);
+            }
+        }
+        if done {
             break;
         }
     }
-    Ok(created)
+    Ok((anchors, index))
 }
 
-async fn relation_exists(tx: &mut WorkspaceTx, workspace: &str, transaction_id: i64) -> FtResult<bool> {
-    let count: i64 = match tx {
-        WorkspaceTx::Sqlite(conn) => sqlx::query_scalar(
-            "SELECT count(*) FROM transaction_relations r WHERE r.workspace_id = ?1 AND r.active = 1 AND (r.primary_transaction_id = ?2 OR r.secondary_transaction_id = ?2)",
+pub async fn match_transactions(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    ids: &[i64],
+) -> FtResult<usize> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let (anchors, mut index) = scan(tx, workspace, ids).await?;
+    let mut count = 0;
+    for id in ids {
+        let Some((key, time)) = anchors.get(id) else {
+            continue;
+        };
+        let time = *time;
+        let Some(side) = index.get(key).and_then(|b| b.get(&(time, *id))) else {
+            continue;
+        };
+        let mut opposite = key.clone();
+        opposite.negative = !key.negative;
+        let (window, name) = match key.kind {
+            Kind::TransferPair => (TRANSFER_WINDOW, "transfer_pair"),
+            Kind::RefundOffset => (REFUND_WINDOW, "refund_offset"),
+            Kind::PaymentMirror => continue,
+        };
+        let (lo, hi) = if key.negative {
+            (time, time + window)
+        } else {
+            (time - window, time)
+        };
+        let Some(bucket) = index.get(&opposite) else {
+            continue;
+        };
+        let mut candidates = bucket.range((lo, 0)..=(hi, i64::MAX));
+        // 延续单对建议的先后顺序。相同时间只按 ID 稳定排序，不据此自动确认。
+        let candidate = if key.negative {
+            candidates.next()
+        } else {
+            candidates
+                .next_back()
+                .and_then(|((at, _), _)| bucket.range((*at, 0)..).next())
+        };
+        let Some((&position, other)) = candidate else {
+            continue;
+        };
+        let (primary, secondary) = if key.negative {
+            (side, other)
+        } else {
+            (other, side)
+        };
+        let Ok(edge) = graph::propose(key.kind, &primary.part, &secondary.part) else {
+            continue;
+        };
+        persist_relation(
+            tx,
+            workspace,
+            name,
+            primary,
+            secondary,
+            &edge.roles.0,
+            &edge.roles.1,
         )
-        .bind(workspace)
-        .bind(transaction_id)
-        .fetch_one(&mut **conn)
-        .await
-        .map_err(storage)?,
-        WorkspaceTx::Postgres(conn) => sqlx::query_scalar(
-            "SELECT count(*) FROM transaction_relations r WHERE r.workspace_id = $1 AND r.active = true AND (r.primary_transaction_id = $2 OR r.secondary_transaction_id = $2)",
-        )
-        .bind(workspace)
-        .bind(transaction_id)
-        .fetch_one(&mut **conn)
-        .await
-        .map_err(storage)?,
-    };
-    Ok(count > 0)
+        .await?;
+        index.get_mut(key).and_then(|b| b.remove(&(time, *id)));
+        index.get_mut(&opposite).and_then(|b| b.remove(&position));
+        count += 1;
+    }
+    Ok(count)
 }
 
 async fn persist_relation(
@@ -212,9 +356,9 @@ async fn persist_relation(
 ) -> FtResult<i64> {
     let evidence = json!({
         "rule": kind,
-        "amount": magnitude(&primary.amount),
+        "amount": primary.part.amount.magnitude().to_string(),
         "counterparty": primary.counterparty.trim(),
-        "gap_days": days_between(&primary.occurred_at, &secondary.occurred_at)?,
+        "gap_days": (secondary.occurred.micros()-primary.occurred.micros()) / DAY,
     })
     .to_string();
     let now = LedgerTime::now();
@@ -224,13 +368,13 @@ async fn persist_relation(
         )
         .bind(workspace)
         .bind(kind)
-        .bind(primary.transaction_id)
-        .bind(secondary.transaction_id)
-        .bind(primary.component_id)
-        .bind(secondary.component_id)
+        .bind(primary.part.parent)
+        .bind(secondary.part.parent)
+        .bind(primary.part.id)
+        .bind(secondary.part.id)
         .bind(primary_role)
         .bind(secondary_role)
-        .bind(magnitude(&primary.amount))
+        .bind(primary.part.amount.magnitude().to_string())
         .bind(now.sqlite_text())
         .bind(&evidence)
         .fetch_one(&mut **conn)
@@ -241,27 +385,27 @@ async fn persist_relation(
         )
         .bind(workspace)
         .bind(kind)
-        .bind(primary.transaction_id)
-        .bind(secondary.transaction_id)
-        .bind(primary.component_id)
-        .bind(secondary.component_id)
+        .bind(primary.part.parent)
+        .bind(secondary.part.parent)
+        .bind(primary.part.id)
+        .bind(secondary.part.id)
         .bind(primary_role)
         .bind(secondary_role)
-        .bind(magnitude(&primary.amount))
+        .bind(primary.part.amount.magnitude().to_string())
         .bind(now.sqlite_text())
         .bind(&evidence)
         .fetch_one(&mut **conn)
         .await
         .map_err(storage)?,
     };
-    for side in [primary,secondary] {
+    for side in [primary, secondary] {
         match tx {
             WorkspaceTx::Sqlite(conn) => {
                 sqlx::query("INSERT INTO cash_relation_candidates (workspace_id, relation_id, candidate_transaction_id, candidate_component_id, expected_row_revision, evidence, validity) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'valid')")
                     .bind(workspace)
                     .bind(relation_id)
-                    .bind(side.transaction_id)
-                    .bind(side.component_id)
+                    .bind(side.part.parent)
+                    .bind(side.part.id)
                     .bind(side.revision)
                     .bind(&evidence)
                     .execute(&mut **conn)
@@ -272,8 +416,8 @@ async fn persist_relation(
                 sqlx::query("INSERT INTO cash_relation_candidates (workspace_id, relation_id, candidate_transaction_id, candidate_component_id, expected_row_revision, evidence, validity) VALUES ($1, $2, $3, $4, $5, $6::json, 'valid')")
                     .bind(workspace)
                     .bind(relation_id)
-                    .bind(side.transaction_id)
-                    .bind(side.component_id)
+                    .bind(side.part.parent)
+                    .bind(side.part.id)
                     .bind(side.revision)
                     .bind(&evidence)
                     .execute(&mut **conn)
@@ -287,4 +431,37 @@ async fn persist_relation(
 
 fn storage(error: sqlx::Error) -> FtError {
     crate::cash::storage(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wechat_original_expense_evidence() {
+        let valid = |status: &str| {
+            original_expense(
+                "wechat",
+                &json!({"platform_status":status,"_wechat_direction":"支出"}).to_string(),
+            )
+        };
+        for status in [
+            "已全额退款",
+            "对方已退还",
+            "已退款(¥\t18.00)",
+            "已退款¥18",
+            "已完成，已退款（¥18.00）至零钱",
+        ] {
+            assert!(valid(status), "{status}");
+        }
+        for status in [
+            "退款处理中",
+            "已退款",
+            "已退款(¥　18.00)",
+            "已退款¥¥18",
+            "已退款　18",
+        ] {
+            assert!(!valid(status), "{status}");
+        }
+    }
 }

@@ -16,7 +16,7 @@
 用法：run_full_bills.py <服务端根 URL> <工作目录> [fixture 目录]
 """
 
-from fixture_mappings import mapped_inputs
+from fixture_mappings import canonical, mapped_inputs, matched_pairs, norm_time
 import json
 import os
 import subprocess
@@ -65,25 +65,6 @@ def check(name, condition, detail=""):
     checks += 1
     if not condition:
         failures.append("%s%s" % (name, ("：" + detail) if detail else ""))
-
-
-def canonical(text):
-    value = Decimal(str(text))
-    out = format(value.normalize(), "f")
-    if "." in out:
-        out = out.rstrip("0").rstrip(".")
-    return out
-
-
-def norm_time(text):
-    text = str(text).strip().replace(" ", "T")
-    if text.endswith("Z"):
-        return text
-    if text.endswith("+00:00"):
-        return text[:-6] + "Z"
-    if text.endswith("+00"):
-        return text[:-3] + "Z"
-    return text + "Z"
 
 
 def dump(section):
@@ -163,18 +144,7 @@ def main():
             issues.append("关系 %s 符号未反向" % relation.get("id"))
     check("关系端点满足同对方/等额/反向", not issues, "；".join(issues[:3]))
 
-    matched = 0
-    for pair in expected:
-        for relation in relations:
-            primary = by_id.get(relation.get("primary_transaction_id"))
-            secondary = by_id.get(relation.get("secondary_transaction_id"))
-            if not primary or not secondary:
-                continue
-            times = {norm_time(primary["occurred_at"]), norm_time(secondary["occurred_at"])}
-            if times == {pair["negative_at"], pair["positive_at"]} and \
-                    canonical(relation.get("applied_amount") or "0") == pair["amount"]:
-                matched += 1
-                break
+    matched = matched_pairs(expected, relations, by_id)
     check("关系配对全部命中 oracle", matched == len(expected), "命中 %d / %d" % (matched, len(expected)))
 
     version = cli_json("ledger", "version")

@@ -14,7 +14,7 @@
 退出码非 0 表示断言失败。
 """
 
-from fixture_mappings import mapped_inputs
+from fixture_mappings import canonical, mapped_inputs, matched_pairs, norm_time
 import json
 import os
 import subprocess
@@ -62,26 +62,6 @@ def check(name, condition, detail=""):
     checks += 1
     if not condition:
         failures.append("%s%s" % (name, ("：" + detail) if detail else ""))
-
-
-def canonical(text):
-    value = Decimal(str(text))
-    out = format(value.normalize(), "f")
-    if "." in out:
-        out = out.rstrip("0").rstrip(".")
-    return out
-
-
-def norm_time(text):
-    """存库文本归一成 UTC ISO：契约要求 occurred_at 存 UTC，朴素文本即 UTC。"""
-    text = str(text).strip().replace(" ", "T")
-    if text.endswith("Z"):
-        return text
-    if text.endswith("+00:00"):
-        return text[:-6] + "Z"
-    if text.endswith("+00"):
-        return text[:-3] + "Z"
-    return text + "Z"
 
 
 def dump(section):
@@ -198,20 +178,7 @@ def main():
           str(sorted({relation.get("kind") for relation in relations})))
 
     expected_pairs = oracle.get("relation_pairs", [])
-    matched = 0
-    for pair in expected_pairs:
-        for relation in relations:
-            primary = by_id.get(relation.get("primary_transaction_id"))
-            secondary = by_id.get(relation.get("secondary_transaction_id"))
-            if not primary or not secondary:
-                continue
-            if relation.get("kind") != pair["expected_kind"]:
-                continue
-            times = {norm_time(primary["occurred_at"]), norm_time(secondary["occurred_at"])}
-            if times == {pair["negative_at"], pair["positive_at"]} and \
-                    canonical(relation.get("applied_amount") or "0") == pair["amount"]:
-                matched += 1
-                break
+    matched = matched_pairs(expected_pairs, relations, by_id)
     check("关系配对命中 oracle", matched == len(expected_pairs),
           "命中 %d / %d 组（关系共 %d 条）" % (matched, len(expected_pairs), len(relations)))
     # oracle 已按服务端语义逐步模拟，条数必须相等：多出来的关系就是模拟漏掉的规则

@@ -207,8 +207,7 @@ def entries_icbc(table):
                 amount = abs(amount)
             rows.append({"local": parse_local(str(row[time_column]).replace("\n", " ")), "amount": amount,
                          "counterparty": str(row[counterparty_column] or "").strip(),
-                         "note": str(row[note_column] or "").strip(), "order": table.order_of(row),
-                         "transferish": is_transferish(str(row[note_column]))})
+                         "note": str(row[note_column] or "").strip(), "order": table.order_of(row)})
         return rows
     amount_column = table.column("收入/支出金额")
     counterparty_column = table.column("对方户名")
@@ -218,8 +217,7 @@ def entries_icbc(table):
         amount = Decimal(str(row[amount_column]).replace(",", "").replace("+", "").strip())
         rows.append({"local": parse_local(str(row[time_column]).replace("\n", " ")), "amount": amount,
                      "counterparty": str(row[counterparty_column] or "").strip(),
-                     "note": str(row[note_column] or "").strip(), "order": table.order_of(row),
-                     "transferish": is_transferish(str(row[note_column]))})
+                     "note": str(row[note_column] or "").strip(), "order": table.order_of(row)})
     return rows
 
 
@@ -300,7 +298,6 @@ def entries_of(table):
         direction_column = table.column("收/支")
         counterparty_column = table.column("交易对方", "对方账号")
         note_column = table.column("商品说明", "备注")
-        type_column = None  # 支付宝导出的「交易分类」是消费分类，不是流水类型，不能当转账证据
         rows = []
         for row in table.rows:
             amount = Decimal(str(row[amount_column]).replace(",", "").strip() or "0")
@@ -309,11 +306,10 @@ def entries_of(table):
                 amount = -abs(amount)
             elif direction == "收入":
                 amount = abs(amount)
-            hint = str(row[type_column]) if type_column is not None else ""
             rows.append({"local": parse_local(row[time_column]), "amount": amount,
                          "counterparty": str(row[counterparty_column]).strip(),
                          "note": str(row[note_column]).strip(),
-                         "order": table.order_of(row), "transferish": is_transferish(hint)})
+                         "order": table.order_of(row)})
         return rows
     if table.source == "wechat":
         time_column = table.column("交易时间")
@@ -321,7 +317,6 @@ def entries_of(table):
         direction_column = table.column("收/支")
         counterparty_column = table.column("交易对方")
         note_column = table.column("商品", "备注")
-        type_column = table.column("交易类型") if "交易类型" in table.header else None
         rows = []
         for row in table.rows:
             cell = row[time_column]
@@ -333,10 +328,9 @@ def entries_of(table):
             elif direction == "收入":
                 amount = abs(amount)
             note = str(row[note_column] or "").strip()
-            hint = str(row[type_column] or "") if type_column is not None else ""
             rows.append({"local": local.replace(microsecond=0), "amount": amount,
                          "counterparty": str(row[counterparty_column] or "").strip(),
-                         "note": note, "order": table.order_of(row), "transferish": is_transferish(hint)})
+                         "note": note, "order": table.order_of(row)})
         return rows
     time_column = table.column("交易日期")
     amount_column = table.column("交易金额")
@@ -346,16 +340,8 @@ def entries_of(table):
     for row in table.rows:
         rows.append({"local": parse_local(row[time_column]), "amount": Decimal(str(row[amount_column]).replace(",", "").strip()),
                      "counterparty": str(row[counterparty_column]).strip(),
-                     "note": str(row[note_column]).strip(), "order": table.order_of(row),
-                     "transferish": is_transferish(str(row[note_column]))})
+                     "note": str(row[note_column]).strip(), "order": table.order_of(row)})
     return rows
-
-
-TRANSFER_HINTS = ("转账", "转帐", "转入", "转出", "退款", "还款", "提现", "跨行")
-
-
-def is_transferish(hint: str) -> bool:
-    return any(word in str(hint) for word in TRANSFER_HINTS)
 
 
 def ccb_counterparty(source, value):
@@ -370,112 +356,95 @@ def ccb_counterparty(source, value):
     return name
 
 
-TRANSFER_NOTE_HINTS = ("转账", "转帐", "转入", "转出", "还款", "提现", "跨行", "汇入", "汇款")
+def relation_role(table, row):
+    """仅按脱敏样本的来源列确定角色。商品说明和自由备注不参与。"""
+    if table.source == "wechat":
+        kind = str(row[table.column("交易类型")]).strip()
+        status = str(row[table.column("当前状态")]).strip()
+        personal = any(w in kind for w in ("转账", "微信红包", "群收款", "二维码收款"))
+        if (personal or "红包" in kind) and any(w in kind + status for w in ("退回", "退还", "退款")):
+            return None
+        if personal:
+            return "transfer"
+        if "退款" in kind:
+            return "refund"
+        if kind in ("商户消费", "充值", "零钱充值", "充值缴费"):
+            return "expense"
+    elif table.source == "alipay":
+        category = str(row[table.column("交易分类")]).strip()
+        status = str(row[table.column("交易状态")]).strip()
+        if category == "转账红包":
+            return None if "退款" in status else "transfer"
+        if category == "退款" or status == "退款成功":
+            return "refund"
+        if str(row[table.column("收/支")]).strip() == "支出":
+            return "expense"
+    else:
+        summary = str(row[table.column("摘要")]).strip()
+        if summary in ("转账", "转帐"):
+            return "transfer"
+        if summary in ("退货", "消费退货"):
+            return "refund"
+        if summary in ("消费", "无卡自助交易"):
+            return "expense"
+    return None
 
 
-def is_transfer_note(text):
-    """备注里出现「转账/还款/提现」才算转账类；「退款」不算（它对应 refund_offset）。"""
-    return any(word in str(text) for word in TRANSFER_NOTE_HINTS)
-
-
-def relation_pairs_greedy(documents):
-    """按服务端匹配语义推算期望配对。
-
-    规则（见 `crates/ft-server/src/relation.rs`）：逐笔处理，已被配对的跳过；在已落库的流水里找
-    同对方、等额、反向的候选（负号侧按时间升序往后找、正号侧降序往前找），取第一个未被配对的；
-    间隔 ≤3 天且属转账类 → transfer_pair，否则 ≤30 天 → refund_offset。
-    """
+def relation_expectations(batches):
+    """按上传顺序选取时间最近的可用对侧。测试账本每个渠道对应一个账户。"""
+    from collections import defaultdict
+    buckets = defaultdict(list)
     paired = set()
     pairs = []
-    imported = []
-    for document in documents:
-        if not document.get("rows"):
-            continue
-        imported.extend(document["entries"])
-        for entry in document["entries"]:
-            key = (entry["occurred_at"], entry["amount"], entry["counterparty"], entry["note"])
-            if key in paired:
+    candidates = {}
+    seen = set()
+
+    def identity(entry):
+        return (entry["source"], entry["local"], entry["amount"], entry["counterparty"], entry["note"])
+
+    def group(entry):
+        return entry["counterparty"].strip().lower(), abs(entry["amount"])
+
+    for batch in batches:
+        for entry in batch:
+            if entry["role"] and entry["amount"] and identity(entry) not in seen:
+                seen.add(identity(entry))
+                buckets[group(entry)].append(entry)
+        for entry in batch:
+            if not entry["role"] or not entry["amount"]:
                 continue
-            negative = Decimal(entry["amount"]) < 0
-            # 对方为空的流水只有转账类才允许配对（与服务端 `allow_empty` 一致）
-            if not entry["counterparty"].strip() and not entry.get("transferish"):
-                continue
-            candidates = []
-            for other in imported:
-                other_key = (other["occurred_at"], other["amount"], other["counterparty"], other["note"])
-                if other_key == key or other_key in paired:
+            party, amount = group(entry)
+            possible = []
+            for other in buckets[party, amount]:
+                if (entry["amount"] < 0) == (other["amount"] < 0):
                     continue
-                if abs(Decimal(other["amount"])) != abs(Decimal(entry["amount"])):
+                debit, credit = (entry, other) if entry["amount"] < 0 else (other, entry)
+                delay = credit["local"] - debit["local"]
+                if delay < timedelta():
                     continue
-                if other["counterparty"].strip().lower() != entry["counterparty"].strip().lower():
-                    continue
-                if (Decimal(other["amount"]) < 0) == negative:
-                    continue
-                # 服务端是 `occurred_at >=`（负号侧）/ `<=`（正号侧），同一时刻也算候选
-                if negative and other["occurred_at"] < entry["occurred_at"]:
-                    continue
-                if not negative and other["occurred_at"] > entry["occurred_at"]:
-                    continue
-                # 实现侧按「类型/摘要里出现转账」判转账类，oracle 也要看备注，不只看类型列。
-                other_transferish = bool(other.get("transferish")) or is_transfer_note(other.get("note", ""))
-                candidates.append((other_key, other_transferish))
-            for other_key, other_transferish in sorted(candidates, key=lambda pair: pair[0], reverse=not negative):
-                gap = abs((datetime.strptime(other_key[0], "%Y-%m-%dT%H:%M:%SZ")
-                           - datetime.strptime(entry["occurred_at"], "%Y-%m-%dT%H:%M:%SZ")).days)
-                transferish = (entry.get("transferish") or is_transfer_note(entry.get("note", ""))
-                               or other_transferish)
-                if transferish and gap <= 3:
+                if debit["role"] == credit["role"] == "transfer" and delay <= timedelta(days=3):
                     kind = "transfer_pair"
-                elif gap <= 30:
+                elif (party and debit["source"] == credit["source"] and debit["role"] == "expense"
+                      and credit["role"] == "refund" and delay <= timedelta(days=30)):
                     kind = "refund_offset"
                 else:
                     continue
-                paired.add(key)
-                paired.add(other_key)
-                pairs.append({
-                    "counterparty": entry["counterparty"].strip().lower(),
-                    "amount": canonical(abs(Decimal(entry["amount"]))),
-                    "gap_days": gap,
-                    "expected_kind": kind,
-                    "negative_at": entry["occurred_at"] if negative else other_key[0],
-                    "positive_at": other_key[0] if negative else entry["occurred_at"],
-                })
-                break
-    return pairs
-
-
-def relation_pairs(entries):
-    """独立推算配对期望：同一对方 + 等额 + 反向 + 时间窗（>30 天不配）。"""
-    buckets = {}
-    for entry in entries:
-        buckets.setdefault((entry["counterparty"].strip().lower(), abs(entry["amount"])), []).append(entry)
-    seen = set()
-    pairs = []
-    for (counterparty, magnitude), group in buckets.items():
-        negatives = [item for item in group if item["amount"] < 0]
-        positives = [item for item in group if item["amount"] > 0]
-        for negative in negatives:
-            for positive in positives:
-                gap = abs((negative["local"] - positive["local"]).days)
-                if gap > 30:
-                    continue
-                key = (counterparty, canonical(magnitude), utc_of(negative["local"]), utc_of(positive["local"]))
-                if key in seen:
-                    continue
-                seen.add(key)
-                pairs.append({
-                    "counterparty": counterparty,
-                    "amount": canonical(magnitude),
-                    "gap_days": gap,
-                    "expected_kind": (
-                        "transfer_pair"
-                        if gap <= 3 and (negative.get("transferish") or positive.get("transferish"))
-                        else "refund_offset"
-                    ),
-                    "negative_at": key[2],
-                    "positive_at": key[3],
-                })
-    return pairs
+                pair = dict(counterparty=party, amount=canonical(amount),
+                            gap_days=delay.days + int(bool(delay.seconds or delay.microseconds)), expected_kind=kind,
+                            negative_at=utc_of(debit["local"]), positive_at=utc_of(credit["local"]))
+                candidates[party, amount, debit["local"], credit["local"]] = pair
+                if identity(other) not in paired:
+                    possible.append((delay, other, pair))
+            if possible and identity(entry) not in paired:
+                _, other, pair = min(possible, key=lambda item: item[0])
+                paired.update((identity(entry), identity(other)))
+                pairs.append(pair)
+    # 按语料中对方与金额首次出现的顺序列出所有合格备选。
+    order = {}
+    for batch in batches:
+        for entry in batch:
+            order.setdefault(group(entry), len(order))
+    return pairs, sorted(candidates.values(), key=lambda pair: order[pair["counterparty"], Decimal(pair["amount"])])
 
 
 def main():
@@ -502,7 +471,7 @@ def main():
 
     findings = []
     documents = []
-    all_entries = []
+    batches = []
     for table in tables:
         target = os.path.join(out, table.filename)
         extension = os.path.splitext(table.filename)[1]
@@ -525,13 +494,16 @@ def main():
                 "note": entry["note"],
             } for entry in entries],
         })
-        all_entries.extend(entries)
+        batches.append([dict(entry, source=table.source, role=relation_role(table, row),
+                             counterparty=ccb_counterparty(table.source, entry["counterparty"]))
+                        for entry, row in zip(entries, table.rows, strict=True)])
 
     for filename in pdfs:
         shutil.copyfile(os.path.join(src, filename), os.path.join(out, filename))
         documents.append({"file": filename, "source": "pdf", "rows": 0, "entries": [],
                           "pdf_unsupported": True})
 
+    pairs, candidates = relation_expectations(batches)
     oracle = {
         "note": "oracle 由 make-fixtures-real.py 用 Decimal 独立算出（不经过 Rust 实现）。"
                 "数据取自已做身份匿名化的真实切片：交易对方/备注/金额/日期保持原值，"
@@ -540,8 +512,8 @@ def main():
         "total_rows": sum(doc["rows"] for doc in documents),
         "aliases_unified": alias_fixes,
         "documents": documents,
-        "relation_pairs": relation_pairs_greedy(documents),
-        "relation_candidates": relation_pairs(all_entries),
+        "relation_pairs": pairs,
+        "relation_candidates": candidates,
     }
     with open(os.path.join(out, "expected.json"), "w", encoding="utf-8") as handle:
         json.dump(oracle, handle, ensure_ascii=False, indent=2)
