@@ -94,6 +94,18 @@ internal class ScopedSqlLedgerFactCache private constructor(
         }
     }
 
+    override suspend fun clearTokenRecords(token: String) {
+        withCashCreation {
+            sessionStore().removeMatching(scope, token)
+            it.clear(scope, ledgerOfflineTokenDigest(token))
+        }
+    }
+
+    override suspend fun onlineCashCreationJournal(token: String): CashCreationJournal {
+        withCashCreation { it.register(scope, ledgerOfflineTokenDigest(token)) }
+        return cashCreationJournal(token)
+    }
+
     override fun cashCreationJournal(token: String): CashCreationJournal {
         val tokenKey = ledgerOfflineTokenDigest(token)
         return object : CashCreationJournal {
@@ -256,13 +268,11 @@ internal class ScopedSqlLedgerFactCache private constructor(
         }
     }
 
-    override suspend fun matchesOfflineSession(scope: LedgerCacheScope, token: String): Boolean {
+    override suspend fun canEraseScopeForToken(scope: LedgerCacheScope, token: String): Boolean {
         requireScope(scope)
-        return mutex.withLock {
-            requireActive()
-            val matches = sessionStore().read(scope, token) != null
-            requireActive()
-            matches
+        val digest = ledgerOfflineTokenDigest(token)
+        return withCashCreation { journal ->
+            journal.canErase(scope, digest, sessionStore().tokenDigest(scope))
         }
     }
 

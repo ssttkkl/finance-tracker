@@ -10,6 +10,10 @@ import com.finance.tracker.core.TokenStore
 import com.finance.tracker.data.*
 import com.finance.tracker.domain.LedgerCacheScope
 import com.finance.tracker.domain.DomainFailure
+import com.finance.tracker.domain.CashCreationRecovery
+import com.finance.tracker.domain.CashCreationDraft
+import com.finance.tracker.domain.CashOrdinaryInput
+import com.finance.tracker.domain.CashTransferInput
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.*
@@ -36,6 +40,44 @@ class LedgerSessionRestorationTest {
             assertTrue(f.modes.isEmpty())
             f.operation.markOffline()
             assertFalse(f.operation.offline.value)
+        } finally { f.operation.close(); f.api.close() }
+    }
+
+    @Test fun onlineCreationRecoveryNeedsNoLedgerAndExpiresWithSession() = runTest {
+        val f = fixture(disconnected = false, published = false, online = true)
+        f.storage.saved = null
+        f.storage.facts = null
+        try {
+            assertEquals(session, f.operation.restore())
+            val journal = assertNotNull(f.operation.cashCreationJournal())
+            assertTrue(f.modes.isEmpty())
+            assertNull(journal.read())
+            val frozen = com.finance.tracker.client.freezeCashRecord(
+                com.finance.tracker.client.NewCashRecord("1", "-1.20", "CNY", "2026-11-19T12:00:00Z", "consumption"),
+                "Original", "pending-record")
+            val pending = CashCreationRecovery(frozen, CashCreationDraft(CashOrdinaryInput(emptyMap()), CashTransferInput()))
+            assertTrue(journal.swap(null, pending))
+            assertEquals(listOf(false), f.modes)
+            assertEquals(listOf(scope), f.directory.scopes(f.ticket))
+            assertNull(f.directory.current(f.ticket))
+            assertNull(f.storage.facts)
+            assertEquals(0, f.storage.identityReads)
+            assertEquals(1, f.requests)
+            f.directory.begin(origin)
+            assertFailsWith<CancellationException> { journal.read() }
+            assertFailsWith<CancellationException> { journal.swap(pending, null) }
+            assertEquals(1, f.storage.swaps)
+        } finally { f.operation.close(); f.api.close() }
+        assertEquals(1, f.storage.closes)
+    }
+
+    @Test fun onlineJournalIsUnavailableWithoutAnActiveWorkspace() = runTest {
+        val f = fixture(disconnected = false, online = true)
+        f.online = session.copy(activeWorkspaceId = null)
+        try {
+            f.operation.restore()
+            assertNull(f.operation.cashCreationJournal())
+            assertTrue(f.modes.isEmpty())
         } finally { f.operation.close(); f.api.close() }
     }
 
@@ -467,6 +509,17 @@ class LedgerSessionRestorationTest {
         override val imports: com.finance.tracker.data.LedgerImportBatches get() = error("No import file access in this fixture")
         var closes = 0
         var identityReads = 0
+        var swaps = 0
+        override fun cashCreationJournal(token: String): CashCreationJournal {
+            assertEquals("original-token", token)
+            return object : CashCreationJournal {
+                override suspend fun read(): CashCreationRecovery? = null
+                override suspend fun swap(previous: CashCreationRecovery?, next: CashCreationRecovery?): Boolean {
+                    swaps++
+                    return true
+                }
+            }
+        }
         var failClose = false
         override suspend fun read(scope: LedgerCacheScope) = facts
         override suspend fun replace(scope: LedgerCacheScope, snapshot: LedgerSnapshotDto) { facts = snapshot }

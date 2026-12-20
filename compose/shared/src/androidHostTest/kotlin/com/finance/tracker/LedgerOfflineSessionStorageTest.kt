@@ -19,6 +19,13 @@ import com.finance.tracker.data.publishVerifiedLedgerSession
 import com.finance.tracker.core.TokenStore
 import io.ktor.client.engine.mock.MockEngine
 import com.finance.tracker.domain.LedgerCacheScope
+import com.finance.tracker.domain.CashCreationRecovery
+import com.finance.tracker.domain.CashCreationDraft
+import com.finance.tracker.domain.CashOrdinaryInput
+import com.finance.tracker.domain.CashTransferInput
+import com.finance.tracker.client.freezeCashRecord
+import com.finance.tracker.client.NewCashRecord
+import com.finance.tracker.data.LedgerSessionTokenEviction
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -30,9 +37,8 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LedgerOfflineSessionStorageTest {
-    @Test fun publicationRequiresActualCommittedSqlFactsBeforePublishingTheIdentityReference() = runTest {
-        val records = mutableMapOf<String, String>()
-        val directory = LedgerSessionDirectory(object : LedgerSessionLocatorStorage {
+    private fun directory(records: MutableMap<String, String> = mutableMapOf()): LedgerSessionDirectory {
+        return LedgerSessionDirectory(object : LedgerSessionLocatorStorage {
             override suspend fun read(key: String) = records[key]
             override suspend fun compareAndSet(key: String, expected: String?, replacement: String): Boolean {
                 if (records[key] != expected) return false
@@ -40,6 +46,69 @@ class LedgerOfflineSessionStorageTest {
                 return true
             }
         })
+    }
+
+    @Test fun delayedRejectionOfOfflineTokenKeepsOnlineCommandInSameScope() = runTest {
+        val directory = directory()
+        directory.register(directory.begin(scope.apiOrigin), scope)
+        val command = freezeCashRecord(
+            NewCashRecord("1", "-1.20", "CNY", "2026-11-19T12:00:00Z", "consumption"),
+            "Original", "pending-record")
+        val pending = CashCreationRecovery(command,
+            CashCreationDraft(CashOrdinaryInput(emptyMap()),
+                CashTransferInput()))
+        val file = File.createTempFile("journal-eviction", ".db")
+        var erased = 0
+        suspend fun open() = cache(JdbcSqliteDriver("jdbc:sqlite:${file.path}")) { erased++ }
+        try {
+            val first = open()
+            try {
+                first.replace(scope, localCashLedgerOwnerSnapshot())
+                first.saveOfflineSession(scope, token, session)
+                assertTrue(first.cashCreationJournal(token).swap(null, pending))
+                assertTrue(checkNotNull(first.onlineCashCreationJournal("online")).swap(null, pending))
+            } finally { first.close() }
+            LedgerSessionTokenEviction(directory, scope.apiOrigin, token) { _, _, _ -> open() }.clear()
+            val remaining = open()
+            try {
+                assertNull(remaining.readOfflineSession(scope, token))
+                assertNull(remaining.cashCreationJournal(token).read())
+                val journal = checkNotNull(remaining.onlineCashCreationJournal("online"))
+                assertEquals(pending, journal.read())
+                assertTrue(journal.swap(pending, null))
+            } finally { remaining.close() }
+            assertEquals(0, erased)
+            LedgerSessionTokenEviction(directory, scope.apiOrigin, "unrelated") { _, _, _ -> open() }.clear()
+            assertEquals(0, erased)
+            LedgerSessionTokenEviction(directory, scope.apiOrigin, "online") { _, _, _ -> open() }.clear()
+            assertEquals(1, erased)
+        } finally { file.delete() }
+    }
+
+    @Test fun onlyReadingAnEmptyOnlineJournalRetainsOwnershipUntilRejection() = runTest {
+        val directory = directory()
+        directory.register(directory.begin(scope.apiOrigin), scope)
+        val file = File.createTempFile("journal-read", ".db")
+        var erased = 0
+        suspend fun open() = cache(JdbcSqliteDriver("jdbc:sqlite:${file.path}")) { erased++ }
+        try {
+            val storage = open()
+            try {
+                assertNull(checkNotNull(storage.onlineCashCreationJournal("first")).read())
+                assertNull(checkNotNull(storage.onlineCashCreationJournal("second")).read())
+            } finally { storage.close() }
+            for (rejected in listOf("first", "unrelated")) {
+                LedgerSessionTokenEviction(directory, scope.apiOrigin, rejected) { _, _, _ -> open() }.clear()
+                assertEquals(0, erased)
+            }
+            LedgerSessionTokenEviction(directory, scope.apiOrigin, "second") { _, _, _ -> open() }.clear()
+            assertEquals(1, erased)
+        } finally { file.delete() }
+    }
+
+    @Test fun publicationRequiresActualCommittedSqlFactsBeforePublishingTheIdentityReference() = runTest {
+        val records = mutableMapOf<String, String>()
+        val directory = directory(records)
         val ticket = directory.begin(scope.apiOrigin)
         directory.register(ticket, scope)
         val api = FinanceApiClient({ scope.apiOrigin }, object : TokenStore {
@@ -65,8 +134,8 @@ class LedgerOfflineSessionStorageTest {
         listOf(WorkspaceDto("workspace", "Synthetic workspace", Role.EDITOR)))
     private val scope get() = LedgerCacheScope("https://example.test", ledgerOfflinePrincipal(session.user.email), "workspace")
     private val token = "synthetic-local-token-that-must-not-be-copied"
-    private suspend fun cache(driver: SqlDriver) = ScopedSqlLedgerFactCache.open(scope, driver,
-        closeDriver = { driver.close() }, eraseStorage = {})
+    private suspend fun cache(driver: SqlDriver, erase: suspend () -> Unit = {}) = ScopedSqlLedgerFactCache.open(scope, driver,
+        closeDriver = { driver.close() }, eraseStorage = erase)
 
     @Test fun identityKeysRejectInvalidUtf16AndDoNotChangeTheServerIdentityText() {
         assertNotEquals(ledgerOfflinePrincipal("Synthetic@example.test"), ledgerOfflinePrincipal(session.user.email))

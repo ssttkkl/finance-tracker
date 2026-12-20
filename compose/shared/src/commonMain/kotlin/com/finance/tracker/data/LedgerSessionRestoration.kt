@@ -101,7 +101,9 @@ internal class LedgerSessionRestoration(
         readReady { it.page(filters, timeZoneId, cursor, startIndex, expectedLedgerSeq, limit) }
     override suspend fun ledgerVersion() = readReady { it.ledgerVersion() }
 
-    override suspend fun cashCreationJournal() = readReady { it.cashCreationJournal() }
+    override suspend fun cashCreationJournal() = readReady(needsLedger = false) {
+        it.cashCreationJournal(online = online)
+    }
     override suspend fun assistantConversations() = readReady { it.assistantConversations() }
 
     override suspend fun imports(): LedgerSessionImports? = readReady { owner ->
@@ -123,14 +125,17 @@ internal class LedgerSessionRestoration(
     override suspend fun options(): LedgerOptionsDto? = readReady { it.options() }
     override suspend fun accounts(): List<AccountReferenceDto>? = readReady { it.accounts() }
 
-    private suspend fun <T> readReady(read: suspend (LedgerSessionCacheOwner) -> T?): T? {
+    private suspend fun <T> readReady(needsLedger: Boolean = true, read: suspend (LedgerSessionCacheOwner) -> T?): T? {
         requireOpen()
         if (phase.value != Phase.Ready) return null
         requireCurrent()
         if (online) legacyMutex.withLock {
             pendingLegacy?.let { (scope, session) ->
-                owner(scope).refresh(session)
-                pendingLegacy = null
+                val current = owner(scope)
+                if (needsLedger) {
+                    current.refresh(session)
+                    pendingLegacy = null
+                }
             }
         }
         val resource = resourceMutex.withLock { requireOpen(); owned }

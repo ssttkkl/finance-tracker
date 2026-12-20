@@ -43,6 +43,13 @@ class SqlCashCreationJournalTest {
                 assertFalse(journal.swap(scope, "token", different, null))
                 assertEquals(original, journal.read(scope, "token"))
                 assertTrue(journal.swap(scope, "token", original, null))
+                val other = scope.copy(workspaceId = "two")
+                assertTrue(journal.swap(other, "token", null, original))
+                assertTrue(journal.swap(scope, "token", null, original))
+                assertTrue(journal.swap(scope, "later-token", null, different))
+                journal.clear(scope, "token")
+                assertEquals(original, journal.read(other, "token"))
+                assertEquals(different, journal.read(scope, "later-token"))
                 assertNull(journal.read(scope, "token"))
             }
         } finally {

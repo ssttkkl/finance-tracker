@@ -38,6 +38,7 @@ class LedgerSessionTokenEvictionTest {
     private inner class Fixture {
         val directory = LedgerSessionDirectory(Locator())
         val bindings = mutableMapOf<LedgerCacheScope, String>()
+        val clearedCommands = mutableListOf<Pair<LedgerCacheScope, String>>()
         val erased = mutableListOf<LedgerCacheScope>()
         val created = mutableListOf<LedgerCacheScope>()
         var probes = 0
@@ -61,6 +62,9 @@ class LedgerSessionTokenEvictionTest {
                     override val imports: com.finance.tracker.data.LedgerImportBatches get() = error("No import file access in this fixture")
                     override suspend fun read(scope: LedgerCacheScope): LedgerSnapshotDto? = null
                     override suspend fun replace(scope: LedgerCacheScope, snapshot: LedgerSnapshotDto) = error("read-only probe")
+                    override suspend fun clearTokenRecords(token: String) {
+                        clearedCommands += scope to token
+                    }
                     override suspend fun clear(scope: LedgerCacheScope) {
                         if (!selected) { selected = true; created += scope }
                         if (!terminated) { terminated = true; closes++ }
@@ -81,6 +85,15 @@ class LedgerSessionTokenEvictionTest {
             }
 
         fun eviction(token: String) = LedgerSessionTokenEviction(directory, origin, token, open)
+    }
+
+    @Test fun removesOnlyRejectedTokenCommandsWithoutOfflineIdentity() = runTest {
+        val f = Fixture(); f.seed()
+        f.bindings[otherUser] = "current"
+        f.eviction("expired").clear()
+        assertEquals(listOf(first, second, otherUser).map { it to "expired" }, f.clearedCommands)
+        assertTrue(f.erased.isEmpty())
+        assertEquals(3, f.closes)
     }
 
     @Test fun erasesOnlyTheScopesBoundToThatToken() = runTest {

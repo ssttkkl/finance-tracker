@@ -15,7 +15,9 @@ internal interface LedgerStorage : LedgerFactCache {
     val imports: LedgerImportBatches
     fun assistantConversations(): LedgerAssistantConversations? = null
     fun cashCreationJournal(token: String): CashCreationJournal? = null
-    suspend fun matchesOfflineSession(scope: LedgerCacheScope, token: String): Boolean = readOfflineSession(scope, token) != null
+    suspend fun onlineCashCreationJournal(token: String): CashCreationJournal? = cashCreationJournal(token)
+    suspend fun clearTokenRecords(token: String) {}
+    suspend fun canEraseScopeForToken(scope: LedgerCacheScope, token: String): Boolean = readOfflineSession(scope, token) != null
     suspend fun readOfflineSession(scope: LedgerCacheScope, token: String): SessionDto?
     suspend fun saveOfflineSession(scope: LedgerCacheScope, token: String, session: SessionDto)
 }
@@ -56,8 +58,12 @@ internal class SqlLedgerSessionStore private constructor(private val driver: Sql
         }
     }
 
-    suspend fun read(scope: LedgerCacheScope, token: String): SessionDto? {
-        val digest = ledgerOfflineTokenDigest(token)
+    suspend fun read(scope: LedgerCacheScope, token: String): SessionDto? =
+        stored(scope)?.takeIf { it.tokenDigest == ledgerOfflineTokenDigest(token) }?.session
+
+    suspend fun tokenDigest(scope: LedgerCacheScope): String? = stored(scope)?.tokenDigest
+
+    private suspend fun stored(scope: LedgerCacheScope): StoredLedgerSession? {
         val text = driver.executeQuery(null, """
             SELECT session_json FROM ledger_cache_sessions
             WHERE api_origin = ? AND principal = ? AND workspace_id = ?
@@ -69,7 +75,15 @@ internal class SqlLedgerSessionStore private constructor(private val driver: Sql
             "ledger_session_token_invalid"
         }
         validateSession(scope, stored.session)
-        return stored.session.takeIf { stored.tokenDigest == digest }
+        return stored
+    }
+
+    suspend fun removeMatching(scope: LedgerCacheScope, token: String) {
+        if (read(scope, token) == null) return
+        driver.execute(null, """
+            DELETE FROM ledger_cache_sessions
+            WHERE api_origin = ? AND principal = ? AND workspace_id = ?
+        """.trimIndent(), 3) { bindScope(scope) }.await()
     }
 
     suspend fun save(scope: LedgerCacheScope, token: String, session: SessionDto) {

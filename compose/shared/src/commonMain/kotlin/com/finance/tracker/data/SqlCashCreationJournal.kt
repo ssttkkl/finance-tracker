@@ -23,6 +23,57 @@ internal class SqlCashCreationJournal private constructor(private val driver: Sq
             bindString(3, tokenKey)
         }.await()
 
+    // 在线操作处理完后不再有命令，仍要能在登录失效时识别这次会话。
+    suspend fun register(scope: LedgerCacheScope, tokenKey: String) {
+        driver.execute(null, """
+            INSERT OR IGNORE INTO ledger_cash_creation_sessions
+            (api_origin, principal, workspace_id, token_digest) VALUES (?, ?, ?, ?)
+        """.trimIndent(), 4) { bindOwner(scope, tokenKey) }.await()
+    }
+
+    suspend fun canErase(scope: LedgerCacheScope, tokenKey: String, identity: String?): Boolean {
+        if (identity != null && identity != tokenKey) return false
+        return driver.executeQuery(null, """
+            SELECT min(token_digest), max(token_digest) FROM (
+                SELECT token_digest FROM ledger_cash_creation_sessions
+                WHERE api_origin = ? AND principal = ? AND workspace_id = ?
+                UNION ALL
+                SELECT token_digest FROM ledger_cash_creation_commands
+                WHERE api_origin = ? AND principal = ? AND workspace_id = ?
+            )
+        """.trimIndent(), { cursor ->
+            check(cursor.next().value)
+            val first = cursor.getString(0)
+            val last = cursor.getString(1)
+            QueryResult.Value(if (first == null) identity == tokenKey else first == tokenKey && last == tokenKey)
+        }, 6) {
+            bindScope(scope, 0)
+            bindScope(scope, 3)
+        }.await()
+    }
+
+    private fun app.cash.sqldelight.db.SqlPreparedStatement.bindScope(scope: LedgerCacheScope, start: Int) {
+        bindString(start, scope.apiOrigin)
+        bindString(start + 1, scope.principal)
+        bindString(start + 2, scope.workspaceId)
+    }
+
+    private fun app.cash.sqldelight.db.SqlPreparedStatement.bindOwner(scope: LedgerCacheScope, tokenKey: String) {
+        bindScope(scope, 0)
+        bindString(3, tokenKey)
+    }
+
+    suspend fun clear(scope: LedgerCacheScope, tokenKey: String) {
+        driver.execute(null, """
+            DELETE FROM ledger_cash_creation_commands
+            WHERE api_origin = ? AND principal = ? AND workspace_id = ? AND token_digest = ?
+        """.trimIndent(), 4) { bindOwner(scope, tokenKey) }.await()
+        driver.execute(null, """
+            DELETE FROM ledger_cash_creation_sessions
+            WHERE api_origin = ? AND principal = ? AND workspace_id = ? AND token_digest = ?
+        """.trimIndent(), 4) { bindOwner(scope, tokenKey) }.await()
+    }
+
     suspend fun swap(
         scope: LedgerCacheScope, tokenKey: String, previous: CashCreationRecovery?, next: CashCreationRecovery?,
     ): Boolean {
@@ -78,6 +129,15 @@ internal class SqlCashCreationJournal private constructor(private val driver: Sq
                     workspace_id TEXT NOT NULL,
                     token_digest TEXT NOT NULL,
                     command_json TEXT NOT NULL,
+                    PRIMARY KEY (api_origin, principal, workspace_id, token_digest)
+                )
+            """.trimIndent(), 0).await()
+            driver.execute(null, """
+                CREATE TABLE IF NOT EXISTS ledger_cash_creation_sessions (
+                    api_origin TEXT NOT NULL,
+                    principal TEXT NOT NULL,
+                    workspace_id TEXT NOT NULL,
+                    token_digest TEXT NOT NULL,
                     PRIMARY KEY (api_origin, principal, workspace_id, token_digest)
                 )
             """.trimIndent(), 0).await()

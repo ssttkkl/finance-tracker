@@ -72,12 +72,15 @@ internal class LedgerSessionTokenEviction(
         val owner = LedgerCacheErasureOwner(
             acquire = { openCache(scope, directory, current).also { acquired = it } },
             beforeErasure = {
-                val matches = checkNotNull(acquired).matchesOfflineSession(scope, token)
+                val matches = checkNotNull(acquired).canEraseScopeForToken(scope, token)
                 directory.current(current)
                 selected = matches
             },
             // Platform clear removes files, keys and registration before releasing this same lease.
-            erase = { if (selected) it.clear(scope) },
+            erase = {
+                if (selected) it.clear(scope)
+                else it.clearTokenRecords(token)
+            },
             release = { if (!selected) it.close() },
         )
         return ScopedAction(scope, owner, { selected })

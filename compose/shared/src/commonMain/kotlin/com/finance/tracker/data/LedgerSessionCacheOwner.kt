@@ -614,14 +614,18 @@ internal class LedgerSessionCacheOwner(
         currentCoroutineContext().ensureActive()
     }
 
-    /** No HTTP or substitute materials; a cached original identity is required for file recovery. */
-    fun cashCreationJournal(): CashCreationJournal = object : CashCreationJournal {
-        override suspend fun read() = withLedgerStorage { storage ->
-            checkNotNull(storage.cashCreationJournal(token)) { "cash_creation_storage_missing" }.read()
+    private suspend fun LedgerStorage.journalForSession(online: Boolean): CashCreationJournal =
+        checkNotNull(if (online) onlineCashCreationJournal(token) else cashCreationJournal(token)) {
+            "cash_creation_storage_missing"
+        }
+
+    fun cashCreationJournal(online: Boolean = false): CashCreationJournal = object : CashCreationJournal {
+        override suspend fun read() = withLedgerStorage(requirePublished = !online) { storage ->
+            storage.journalForSession(online).read()
         }
         override suspend fun swap(previous: com.finance.tracker.domain.CashCreationRecovery?, next: com.finance.tracker.domain.CashCreationRecovery?) =
-            withLedgerStorage { storage ->
-                checkNotNull(storage.cashCreationJournal(token)) { "cash_creation_storage_missing" }.swap(previous, next)
+            withLedgerStorage(requirePublished = !online) { storage ->
+                storage.journalForSession(online).swap(previous, next)
             }
     }
 
@@ -659,21 +663,26 @@ internal class LedgerSessionCacheOwner(
     private suspend fun <T> withImportFiles(action: suspend (LedgerImportBatches) -> T): T =
         withLedgerStorage { action(it.imports) }
 
-    private suspend fun <T> withLedgerStorage(action: suspend (LedgerStorage) -> T): T {
+    private suspend fun <T> withLedgerStorage(
+        requirePublished: Boolean = true,
+        action: suspend (LedgerStorage) -> T,
+    ): T {
         currentCoroutineContext().ensureActive()
         requireOpen()
         return resourceMutex.withLock {
             requireOpen()
-            requireCurrent(requirePublished = true)
-            val resource = owned ?: withContext(NonCancellable) { acquire(existingOnly = true) }
+            requireCurrent(requirePublished)
+            val resource = owned ?: withContext(NonCancellable) { acquire(existingOnly = requirePublished) }
             currentCoroutineContext().ensureActive()
-            check(resource.storage.readOfflineSession(scope, token) != null) { "ledger_cache_identity_missing" }
-            requireCurrent(requirePublished = true)
+            if (requirePublished) {
+                check(resource.storage.readOfflineSession(scope, token) != null) { "ledger_cache_identity_missing" }
+            }
+            requireCurrent(requirePublished)
             requireOpen()
             currentCoroutineContext().ensureActive()
             val result = action(resource.storage)
             currentCoroutineContext().ensureActive()
-            requireCurrent(requirePublished = true)
+            requireCurrent(requirePublished)
             requireOpen()
             result
         }
