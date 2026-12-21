@@ -1124,7 +1124,7 @@ with tempfile.TemporaryDirectory() as temp:
         "2026-07-01 08:00:00,商户消费,用例壬,订单,支出,82,零钱,已支付,CS17,M17,",
     ],account)
     assert auto_count()=="1",auto_count()
-    sql("UPDATE cash_transactions SET occurred_at='2026-07-01 10:00:00' WHERE counterparty='用例壬'")
+    sql("UPDATE cash_transactions SET occurred_at='2026-07-01T10:00:00Z' WHERE counterparty='用例壬'")
     import_rows("earlier",["2026-07-01 17:00:00,退款,用例壬,订单,收入,82,零钱,已退款,CS18,M18,"],account)
     assert auto_count()=="1",auto_count()
     sql("UPDATE cash_transactions SET occurred_at='2026-07-01T19:00:00+08:00' WHERE counterparty='用例壬' AND record_type='consumption'")
@@ -1144,7 +1144,7 @@ with tempfile.TemporaryDirectory() as temp:
         "2026-07-01 08:00:00,商户消费,边界内,订单,支出,84,零钱,已支付,CS22,M22,",
         "2026-07-01 08:00:00,商户消费,边界外,订单,支出,85,零钱,已支付,CS23,M23,",
     ],account)
-    sql("UPDATE cash_transactions SET occurred_at='2026-06-30 23:59:59.999999' WHERE counterparty='边界外'")
+    sql("UPDATE cash_transactions SET occurred_at='2026-06-30T23:59:59.999999Z' WHERE counterparty='边界外'")
     import_rows("boundary-refunds",[
         "2026-07-31 08:00:00,退款,边界内,订单,收入,84,零钱,退款成功,CS24,M24,",
         "2026-07-31 08:00:00,退款,边界外,订单,收入,85,零钱,退款成功,CS25,M25,",
@@ -1171,7 +1171,8 @@ with tempfile.TemporaryDirectory() as temp:
     bank_header = "序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名\n"
     def bank_import(name, rows, chosen):
         path = Path(temp) / (name + ".csv")
-        path.write_text(bank_header + "\n".join(rows) + "\n")
+        owner = "1234567812345678" if chosen == card else "6222020012345678"
+        path.write_text(f"卡号：{owner}\n" + bank_header + "\n".join(rows) + "\n")
         return cli("import", "run", str(path), "--account-id", chosen)["confirm"]
 
     unknown = ["1,业务办理,人民币,钞,2026-08-01,-12,200,消费,未分类商家"]

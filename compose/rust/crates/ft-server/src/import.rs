@@ -531,17 +531,16 @@ impl Entry {
                 current_file = Some(line.file);
             }
             let (source, row) = self.row(line);
-            let bank = line.parts.first().map(|p| &self.data.scan.groups[p.group])
-                .filter(|g| !matches!(g.source, ft_import::SourceType::Alipay | ft_import::SourceType::Wechat));
-            let Some(group) = bank else {
+            let file = &self.data.files[line.file];
+            if !file.document.source_type.is_some_and(ft_import::SourceType::is_bank) {
                 return (line, ft_import::identity::derive(source, row));
-            };
-            let digest = &self.data.files[line.file].digest;
-            let numbered = ft_import::identity::valid_provider_id(&row.provider_id).is_some();
-            if group.identifier.is_none() && !numbered {
-                return (line, ft_import::identity::file_occurrence(source, digest, row.line));
             }
-            let scope = if group.identifier.is_some() { &group.key } else { digest };
+            let numbered = ft_import::identity::valid_provider_id(&row.provider_id).is_some();
+            let scope = match line.parts.first() {
+                Some(part) => &self.data.scan.groups[part.group].key,
+                None if numbered => &file.digest,
+                None => return (line, ft_import::identity::file_occurrence(source, &file.digest, row.line)),
+            };
             let key = ft_import::identity::derive(&format!("{source}:{scope}"), row);
             if numbered {
                 return (line, key);

@@ -47,7 +47,7 @@ pub fn header_owner(source: SourceType, rows: &[Vec<String>]) -> Option<String> 
         SourceType::Alipay => &["支付宝账号", "支付宝账户"],
         SourceType::CcbDebit => &["卡号", "账号", "账户号码"],
         SourceType::IcbcDebit => &["卡号"],
-        SourceType::IcbcCredit => return None,
+        SourceType::IcbcCredit => &["本方卡号"],
     };
     unique(rows.iter().filter_map(|row| {
         let first = row.first()?.trim_matches([' ', '"', '\t']);
@@ -208,8 +208,10 @@ pub fn scan_files<'a>(files: impl Iterator<Item=(String,&'a ParsedDocument)>, co
             }
             let card = item.card.as_deref().and_then(card_number);
             let owner = match source {
-                SourceType::IcbcCredit => card.as_deref(),
-                SourceType::IcbcDebit | SourceType::CcbDebit => bank_owner.as_deref(),
+                SourceType::IcbcCredit if item.card.is_some() => card.as_deref(),
+                SourceType::IcbcCredit | SourceType::IcbcDebit | SourceType::CcbDebit => {
+                    bank_owner.as_deref()
+                }
                 _ => doc.owner.as_deref(),
             }
             .filter(|s| !s.is_empty());
@@ -225,12 +227,12 @@ pub fn scan_files<'a>(files: impl Iterator<Item=(String,&'a ParsedDocument)>, co
                         .collect()
                 }
                 SourceType::Alipay => method_parts(item)?,
-                _ => vec![(owner.unwrap_or("本方账户").to_string(), None)],
+                _ => owner.into_iter().map(|id| (id.to_owned(), None)).collect(),
             };
             let mut parts = Vec::new();
             let mut counted = HashSet::new();
             for (method, amount) in methods {
-                let bank = !matches!(source, SourceType::Alipay | SourceType::Wechat);
+                let bank = source.is_bank();
                 let scope = match owner {
                     Some(value) => format!("owner:{value}"),
                     None => format!("file:{reference}"),
@@ -240,17 +242,12 @@ pub fn scan_files<'a>(files: impl Iterator<Item=(String,&'a ParsedDocument)>, co
                 let key = format!("{:x}", Sha256::digest(identity));
                 let group = *groups.entry(key.clone()).or_insert_with(|| {
                     let index = scan.groups.len();
-                    let display = if bank {
-                        owner
-                            .map(|id| format!("****{}", &id[id.len() - 4..]))
-                            .unwrap_or_else(|| "本方账户".into())
+                    let name = if bank {
+                        format!("****{}", &method[method.len() - 4..])
+                    } else if owner.is_none() && count > 1 {
+                        format!("文件 {} · {}", file + 1, method)
                     } else {
                         method.clone()
-                    };
-                    let name = if owner.is_none() && (count > 1 || bank) {
-                        format!("文件 {} · {}", file + 1, display)
-                    } else {
-                        display
                     };
                     scan.groups.push(Group {
                         source,
@@ -383,6 +380,36 @@ mod tests {
         assert_eq!(scan(&[doc.clone(), doc.clone()]).unwrap().groups.len(), 2);
         doc.owner = Some("昵称甲".into());
         assert_eq!(scan(&[doc.clone(), doc]).unwrap().groups.len(), 1);
+    }
+
+    #[test]
+    fn bank_rows_without_owner_have_no_selectable_account() {
+        for source in [SourceType::CcbDebit, SourceType::IcbcCredit] {
+            let mut doc = bill(&[""]);
+            doc.source_type = Some(source);
+            doc.rows[0].counterparty_account = "6222020012345678".into();
+            let result = scan(&[doc]).unwrap();
+            assert!(result.groups.is_empty(), "{source:?}");
+            assert!(result.lines[0].parts.is_empty());
+            assert_eq!(result.lines[0].issue, Some("funding_unrecognized"));
+        }
+    }
+
+    #[test]
+    fn credit_card_uses_only_explicit_owner_when_transaction_card_is_missing() {
+        let source = SourceType::IcbcCredit;
+        let mut doc = bill(&["", ""]);
+        doc.source_type = Some(source);
+        let headers = vec![
+            vec!["对方卡号：6222020012347777".into()],
+            vec!["本方卡号：6222020012341234".into()],
+        ];
+        doc.owner = header_owner(source, &headers);
+        doc.rows[1].card = Some("6222020012345678".into());
+        let scan = scan(&[doc]).unwrap();
+        assert_eq!(scan.groups.len(), 2);
+        assert_eq!(scan.groups[0].name, "****1234");
+        assert_eq!(scan.groups[1].name, "****5678");
     }
 
     #[test]

@@ -874,9 +874,15 @@ def main():
     with open(debit_file, "w", encoding="utf-8") as bill:
         bill.write(debit)
     bank_account = str(accounts["建行"])
+    missing = cli("import", "run", debit_file, expect_ok=False)
+    rejected = cli_json_of(missing)
+    record("bank.missing-owner", missing.returncode != 0 and not rejected.get("missing_sources") and
+           [row["code"] for row in rejected.get("unresolved_rows", [])] == ["funding_unrecognized"] * 3)
+    with open(debit_file, "w", encoding="utf-8") as bill:
+        bill.write("卡号：6222020012345689\n" + debit)
     prepared = cli_json("import", "prepare", debit_file, debit_file)
     pair = cli_json("import", "preview", "--preparation-id", prepared["preparation_id"],
-                    "--map", "s1="+bank_account, "--map", "s2="+bank_account)
+                    "--map", "s1="+bank_account)
     record("bank.occurrences", [r["amount"] for r in pair["items"]] == ["-20","20","-20"] and
            len({r["identity"] for r in pair["items"]}) == 3)
     actions = cli_json("import", "processing", pair["batch_id"])

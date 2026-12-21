@@ -1747,7 +1747,8 @@ with tempfile.TemporaryDirectory() as temp:
     assert local["pending"] == dict(count=1,months=[june])
     assert summary(frozen,"UTC")["all"]["months"] == [month("2023-07","7.05","0"),month("2023-06","0","-20")]
     bank = import_call("batches", {})["batch_id"]
-    fees = """序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名
+    fees = """卡号：6222123456781112
+序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名
 1,结息,人民币,钞,2023-07-04,10.01,210.01,结息,银行
 2,利息,人民币,钞,2023-07-05,-1.11,208.90,利息,银行
 3,手续费,人民币,钞,2023-07-06,-2.22,206.68,手续费,银行
@@ -4540,6 +4541,51 @@ with tempfile.TemporaryDirectory() as temp:
         assert len(reasons)==2 and all(r["issue"]=="already_imported" for r in reasons),reasons
         print("建行逐行原币、账户缺币、余额与逆序重传通过")
     bank_currencies()
+
+    def check_missing_bank_owner():
+        chosen = str(cli("account", "create", "--name", "建行储蓄")["id"])
+        body = """序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名
+1,消费,人民币,钞,20260807,-21.23,51.12,咖啡店,6222123412340000/商户
+"""
+        files = [body, "对方账号：6222123412340000\n" + body, "卡号：6222123412349999\n" + body]
+
+        def prepare():
+            session = import_call("batches", {})["batch_id"]
+            batch = session
+            for i, data in enumerate(files):
+                path = f"batches/{batch}/files?filename=bank{i}.csv&client_file_ref=file{i}"
+                batch = import_call(path + ("&append=true" if i else ""), data.encode())["batch_id"]
+            context = import_call("context", dict(session_id=session))
+            source, = context["source_accounts"]
+            assert context["can_preview"]
+            return batch, session, context["session_revision"], target(source, chosen)
+
+        def preview(session, revision, selection):
+            return import_call("plans", dict(session_id=session, expected_session_revision=revision,
+                                             previous_plan_id=None, account_selections=[selection]))
+
+        ready = prepare()
+        before = sql("SELECT ledger_seq FROM workspaces")
+        error = import_call("batches/"+ready[0]+"/preview", dict(account_id=int(chosen)), 422)
+        assert "funding_unrecognized" in str(error)
+        assert sql("SELECT ledger_seq FROM workspaces") == before
+        mixed = preview(*ready[1:])
+        assert (mixed["posted_count"], mixed["draft_count"]) == (1, 2)
+        drafts = online_page(mixed, confirmation_status="pending", limit=10)["items"]
+        assert len(drafts) == 2
+        for row in drafts:
+            assert row["issue_codes"] == ["funding_unrecognized"]
+            assert detail(mixed, row)["components"] == []
+        saved = submit(mixed, "bank-owner")
+        assert (saved["posted_count"], saved["draft_count"]) == (1, 2)
+        assert submit(mixed, "bank-owner") == saved
+        assert sql("SELECT count(*) FROM cash_transactions WHERE amount='-21.23' AND state='draft' AND account_id IS NULL") == "2"
+        assert sql(f"SELECT count(*) FROM cash_transactions WHERE amount='-21.23' AND state='posted' AND account_id={chosen}") == "1"
+        repeated = preview(*prepare()[1:])
+        assert repeated["posted_count"] == repeated["draft_count"] == 0
+        print("缺少本方账号时 CLI 停止、文件局部草稿及重传通过")
+
+    check_missing_bank_owner()
 
     cli("workspace", "create", "--name", "independent")
     workspace = sql("SELECT id FROM workspaces WHERE name='independent'")

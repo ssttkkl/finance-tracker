@@ -6,7 +6,7 @@
 
 注册后直接登录，通过创建工作区或接受邀请进入账本。导入时保留跨境汇款方向，缺业务类型的有效流水保存为草稿，CLI 预览会列出待确认的转账和退款建议，可用 CLI 在确认前处理建议，导入收据保留提交时的关联状态。见[认证](authentication/feature-map.md)和[现金账本](cash-ledger/feature-map.md)。
 
-Rust 现金账单导入使用随包分发的 PDFium，PDF 和工作簿均在独立进程解析。解析结果和预览可暂存在内存或 R2，真实存储桶尚未联调。接入范围见[导入模块](import/feature-map.md)。
+建行借记卡或工行信用卡流水缺少本方账号时，Compose 保留草稿，CLI 停止整批导入。Rust 现金账单导入使用随包分发的 PDFium，PDF 和工作簿均在独立进程解析。解析结果和预览可暂存在内存或 R2，真实存储桶尚未联调。接入范围见[导入模块](import/feature-map.md)。
 
 Compose Web、Android 和 iOS 登录后在线读取工作区和收支账本。身份操作及工作区创建、切换使用 [Rust 身份合同](../compose/rust/crates/ft-contracts/identity.json)，创建或选择工作区后按当前会话读取数据。请求发不出去时显示“网络异常”，可以直接重试。启动、记账和查询收据都不需要下载收支账本。见[共享规则](shared/feature-map.md)和[工作区模块](workspace/feature-map.md)。
 

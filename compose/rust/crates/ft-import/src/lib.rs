@@ -28,6 +28,10 @@ pub enum SourceType {
 }
 
 impl SourceType {
+    pub fn is_bank(self) -> bool {
+        matches!(self, Self::CcbDebit | Self::IcbcCredit | Self::IcbcDebit)
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             SourceType::Alipay => "alipay",
