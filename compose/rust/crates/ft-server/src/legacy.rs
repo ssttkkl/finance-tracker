@@ -1,4 +1,4 @@
-//! 旧形状入口的读路径：账户、分类、选项、组合与收据子路径。
+//! 旧形状入口的读路径：账户、组合与收据子路径。
 //!
 //! 这套入口只在 Compose 迁移完成前保留（D12），语义与分页读一致，不引入第二套事实来源。
 //! SQL 以 SQLite 结构书写，PostgreSQL 侧只把 `?` 换成 `$n`，两端共享同一份语句。
@@ -245,48 +245,6 @@ pub async fn get_account(state: &AppState, workspace: &str, account_id: i64) -> 
     let sql = format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE workspace_id = ? AND id = ?");
     let rows = select(state, &sql, &[Bind::Text(workspace.to_string()), Bind::Int(account_id)]).await?;
     rows.first().map(account_row).ok_or_else(|| FtError::not_found("account_not_found"))
-}
-
-pub async fn list_categories(state: &AppState, workspace: &str) -> FtResult<Value> {
-    let rows = select(
-        state,
-        "SELECT id, name, parent_id, depth, sort_order, cast(category_path AS TEXT) AS category_path, revision FROM cash_categories WHERE workspace_id = ? ORDER BY parent_id, sort_order, id LIMIT 2000",
-        &[Bind::Text(workspace.to_string())],
-    )
-    .await?;
-    let items: Vec<Value> = rows
-        .iter()
-        .map(|row| {
-            json!({
-                "id": text_field(row, "id"),
-                "name": text_field(row, "name"),
-                "parent_id": text_field(row, "parent_id"),
-                "depth": row.get("depth").cloned().unwrap_or(Value::from(1)),
-                "sort_order": row.get("sort_order").cloned().unwrap_or(Value::from(0)),
-                "category_path": text_field(row, "category_path"),
-                "revision": row.get("revision").cloned().unwrap_or(Value::from(1)),
-            })
-        })
-        .collect();
-    Ok(json!({ "items": items, "count": items.len() }))
-}
-
-/// 账本选项：账户、分类与已出现的币种，供旧客户端渲染筛选器。
-pub async fn ledger_options(state: &AppState, workspace: &str) -> FtResult<Value> {
-    let accounts = list_accounts(state, workspace, false).await?;
-    let categories = list_categories(state, workspace).await?;
-    let currency_rows = select(
-        state,
-        "SELECT DISTINCT currency FROM cash_transactions WHERE workspace_id = ? AND deleted_at IS NULL AND currency IS NOT NULL ORDER BY currency",
-        &[Bind::Text(workspace.to_string())],
-    )
-    .await?;
-    let currencies: Vec<Value> = currency_rows.iter().map(|row| text_field(row, "currency")).collect();
-    Ok(json!({
-        "accounts": accounts.get("items").cloned().unwrap_or(json!([])),
-        "categories": categories.get("items").cloned().unwrap_or(json!([])),
-        "currencies": currencies,
-    }))
 }
 
 pub async fn list_investment_events(state: &AppState, workspace: &str, after_id: i64, limit: usize) -> FtResult<Value> {

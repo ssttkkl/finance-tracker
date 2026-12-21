@@ -1,5 +1,9 @@
 # 设计：Rust 服务端（前端不改）
 
+## 账本筛选选项
+
+在线账本使用绑定工作区的 GET /api/v1/cash-ledger/catalog 读取账户和分类，用 POST /api/v1/cash-ledger/page 的 filter_options 获取查询选项。删除旧 GET /api/v1/cash-ledger/options 及其独立查询，不再维护两套分类读取。
+
 ## 旧流水查询退出
 
 按[旧接口清理范围](design-backend.md)删除 GET /api/v1/queries/accounts、GET /api/v1/queries/transactions、GET /api/v1/cash-records 和 GET /api/v1/cash-records/{transaction_id}。账户列表保留 GET /api/v1/accounts，收支筛选和单笔流水详情分别走 POST /api/v1/cash-ledger/page 和 POST /api/v1/cash-ledger/record，均绑定当前工作区。原始流水分区走 GET /api/v1/ledger/pages。删除的路由沿用未注册路径和方法的统一处理，不做重定向或旧字段适配。

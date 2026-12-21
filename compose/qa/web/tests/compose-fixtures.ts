@@ -574,18 +574,6 @@ export async function installComposeApiFixtures(
     if (pathname === "/api/v1/accounts" && method === "GET") {
       return json({ items: searchParams.get("view") === "investment" ? [investmentAccount] : [cashAccount] });
     }
-    if (pathname === "/api/v1/cash-ledger/options" && method === "GET") {
-      return json({
-        record_types: [
-          { value: "consumption", label: "支出", subtypes: [{ value: "not_applicable", label: "普通支出" }] },
-          { value: "income", label: "收入", subtypes: [] },
-        ],
-        relation_types: [
-          { value: "payment_mirror", label: "同笔支付" },
-          { value: "refund_offset", label: "退款冲销" },
-        ],
-      });
-    }
     if (pathname === "/api/v1/cash-categories" && method === "GET") return json({ revision: categoryRevision, items: state.categoryItems });
     if (pathname === "/api/v1/cash-categories" && method === "POST") {
       const values = JSON.parse(body ?? "{}");

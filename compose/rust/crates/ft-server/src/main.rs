@@ -762,10 +762,6 @@ async fn legacy_category_impact(
     Ok(Json(catalog::deletion::impact(&state, &access, &category_id).await?))
 }
 
-async fn legacy_ledger_options(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
-    Ok(Json(legacy::ledger_options(&state, &workspace).await?))
-}
-
 async fn legacy_investment_events(
     State(state): State<AppState>,
     WorkspaceAccess { workspace, .. }: WorkspaceAccess,
@@ -1248,7 +1244,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-records/{transaction_id}/association-targets", get(legacy_association_targets))
         .route("/api/v1/cash-categories", get(legacy_cash_categories))
         .route("/api/v1/cash-categories/{category_id}/deletion-impact", get(legacy_category_impact))
-        .route("/api/v1/cash-ledger/options", get(legacy_ledger_options))
         .route("/api/v1/investment-events", get(legacy_investment_events))
         .route("/api/v1/investment-portfolio", get(legacy_investment_portfolio))
         .route("/api/v1/investment-portfolio/stream", get(legacy_investment_portfolio_stream))

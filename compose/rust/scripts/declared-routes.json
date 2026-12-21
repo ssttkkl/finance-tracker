@@ -70,7 +70,8 @@
   {
    "method": "GET",
    "path": "/api/v1/cash-ledger/options",
-   "source": "FinanceModule.kt"
+   "source": "FinanceModule.kt",
+   "retired": true
   },
   {
    "method": "GET",

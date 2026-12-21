@@ -1,5 +1,15 @@
 # 任务
 
+## 账本筛选选项
+
+- [x] 1. 思考。B 类。旧 options 只供旧客户端使用，查询单独截断账户和分类，Web 测试还返回另一套结构。线上三端已用 catalog 与 page，CLI 无调用。
+- [x] 2. 计划。删除未使用的旧选项请求和配套假数据。保留现行目录、分页、账户、分类和投资合同，不变更数据。
+- [x] 3. 拆分。用旧请求退出、在线目录和筛选币种断言驱动，复核路由、调用方及双库。
+- [x] 4. 构建。SQLite 先复现旧请求仍返回 200，其他 163 项通过。删除路由、两段查询和 Web 旧测试响应，重新生成入口和性能清单。
+- [x] 5. 审查。独立 5a、5b 检查产品范围、调用方、契约和退役标记。未发现生产依赖及阻断项。三端都在使用正式接口，界面和原生代码无变化。
+- [x] 6. 验证。2026-12-22 06:11 CST，HEAD 与基线 efbf1ffca 加本步。cargo build --locked -p ft-server -p ft-cli、cargo test --workspace --locked 通过，241 项通过，忽略暂停范围内的投资 PostgreSQL 一项。SQLite 和专用 PostgreSQL 18 测试库各通过 legacy.sh 164 项、fault.sh 123 项、cli-e2e.sh 149 项和 run-corpus.sh 122 项。gen-routes.py --check、gen-entrypoints.py --check、online-client.py 和 openspec validate --all --strict、git diff --check 通过。现有 113 条 HTTP 和 53 条 CLI。Chromium 151，1440×1050，http://127.0.0.1:29658/ 进入工作区，首笔记账新建账户、保存中断查收据和修改转账两端通过。目录使用带工作区的 GET，无旧 options 请求，只有模拟 503 和 Wasm 内存访问弃用提示。原生沿用上一步编译及测试范围，无新增运行时代码。
+- [x] 7. 收尾。目录与筛选沿用已确认的在线合同，不新增通用规范。功能地图、词表、CLI 和操作说明无需更新。清单随提交回退，无数据迁移。未归档或发布。
+
 ## 清除旧流水查询
 
 - [x] 1. 思考。B 类。按 design-backend §6 约定，写集窗口已结束，仍有两条 queries 别名和两条旧流水读取。旧列表收到错误的账户过滤值时会退回整个工作区。旧详情分三次查询，结构与 Compose 测试中的手写响应不符。正式 CLI 和三端使用在线查询。

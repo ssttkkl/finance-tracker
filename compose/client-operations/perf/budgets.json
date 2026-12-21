@@ -1543,12 +1543,6 @@
   },
   {
    "kind": "http",
-   "method": "GET",
-   "path": "/api/v1/cash-ledger/options",
-   "handler": "legacy_ledger_options"
-  },
-  {
-   "kind": "http",
    "method": "POST",
    "path": "/api/v1/cash-ledger/page",
    "handler": "cash_page"
@@ -2306,7 +2300,7 @@
  },
  "routes": {
   "note": "Rust 服务端路由清单：implemented 来自 main.rs 和生成合同，not_migrated 来自旧 Kotlin 后端声明。",
-  "declaredTotal": 61,
+  "declaredTotal": 60,
   "implemented": [
    {
     "method": "GET",
@@ -2612,11 +2606,6 @@
     "method": "POST",
     "path": "/api/v1/cash-ledger/members",
     "handler": "cash_members"
-   },
-   {
-    "method": "GET",
-    "path": "/api/v1/cash-ledger/options",
-    "handler": "legacy_ledger_options"
    },
    {
     "method": "POST",

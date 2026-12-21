@@ -121,7 +121,7 @@ def batch_one(account_id):
     globals()["transaction_id_global"] = transaction_id
     for path, expected in [
         ("cash-records", 405), ("cash-records/%d" % transaction_id, 501),
-        ("queries/accounts", 501), ("queries/transactions", 501),
+        ("queries/accounts", 501), ("queries/transactions", 501), ("cash-ledger/options", 501),
     ]:
         status, payload, _ = call("GET", "/api/v1/" + path)
         check("已移除旧查询 " + path, status, expected)
@@ -129,6 +129,7 @@ def batch_one(account_id):
     status, payload, _ = json_call("POST", "/api/v1/cash-ledger/page",
                                    {"timezone":"Asia/Shanghai", "filters":{}, "limit":20}, scope)
     check("流水列表", status, 200)
+    check("选项币种", payload["filter_options"]["currencies"], ["CNY"])
     check("流水条目", [item["transaction_id"] for item in payload["items"]], [str(transaction_id)])
     status, payload, _ = json_call("POST", "/api/v1/cash-ledger/page",
                                    {"timezone":"Asia/Shanghai", "filters":{"account_id":"bad"}, "limit":20}, scope)
@@ -154,9 +155,10 @@ def batch_one(account_id):
     check("删除影响不存在", (status, error_code(payload)), (404, "category_not_found"))
 
     # 选项与账本分页
-    status, payload, _ = call("GET", "/api/v1/cash-ledger/options")
-    check("账本选项", (status, sorted(payload.keys())), (200, ["accounts", "categories", "currencies"]))
-    check("选项币种", payload["currencies"], ["CNY"])
+    status, payload, _ = call("GET", "/api/v1/cash-ledger/catalog", headers=scope)
+    check("账本目录", status, 200)
+    check("账户目录", [item["id"] for item in payload["accounts"]], [account_id])
+    check("分类目录", [item["id"] for item in payload["categories"]["items"]], [category_id])
     status, payload, _ = call("GET", "/api/v1/ledger/snapshot")
     check("整份快照已删除", status, 501)
     for section in ("accounts", "cash_transactions"):
