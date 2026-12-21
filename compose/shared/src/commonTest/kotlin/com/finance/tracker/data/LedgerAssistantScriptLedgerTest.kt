@@ -23,6 +23,27 @@ import kotlin.test.assertFailsWith
 
 class LedgerAssistantScriptLedgerTest {
     @Test
+    fun onlineReadErrorsPreserveScriptContractAndAccessRejection() = runTest {
+        val reader = Reader()
+        val host = LedgerAssistantScriptLedger(reader, "workspace") {}
+        val args = JsonArray(listOf(JsonObject(emptyMap()), JsonNull))
+        reader.failure = ApiFailure("projection_not_found", 404)
+        assertEquals("transaction_not_found", assertFailsWith<LedgerAssistantScriptFailure> {
+            host.read("ft.transactions.get", JsonArray(listOf(JsonPrimitive("missing"))))
+        }.reason)
+        reader.failure = ApiFailure("invalid_filter", 400)
+        assertEquals("invalid_arguments", assertFailsWith<LedgerAssistantScriptFailure> {
+            host.read("ft.transactions.list", args)
+        }.reason)
+        reader.failure = ApiFailure("read_snapshot_changed", 409)
+        assertEquals("ledger_changed", assertFailsWith<LedgerAssistantScriptFailure> {
+            host.read("ft.transactions.list", args)
+        }.reason)
+        reader.failure = ApiFailure("workspace_access_denied", 403)
+        assertFailsWith<ApiFailure> { host.read("ft.transactions.list", args) }
+    }
+
+    @Test
     fun checksVersionBeforeReturningReadsAndBeforeCommitting() = runTest {
         val reader = Reader()
         val host = LedgerAssistantScriptLedger(reader, "workspace") {}
@@ -94,6 +115,7 @@ class LedgerAssistantScriptLedgerTest {
     }
 
     private class Reader : LedgerLocalReader {
+        var failure: ApiFailure? = null
         var version = 9_007_199_254_740_993L
         override suspend fun ledgerVersion() = version
         override suspend fun page(
@@ -104,6 +126,7 @@ class LedgerAssistantScriptLedgerTest {
             expectedLedgerSeq: Long?,
             limit: Int,
         ): CashPageDto {
+            failure?.let { throw it }
             assertEquals("Asia/Shanghai", timeZoneId)
             assertEquals("CNY", filters.currency)
             return CashPageDto(version, monthlySummaries = listOf(
@@ -111,7 +134,7 @@ class LedgerAssistantScriptLedgerTest {
             ))
         }
 
-        override suspend fun currentGroup(projectionId: String) = error("no detail read")
+        override suspend fun currentGroup(projectionId: String): Nothing = throw checkNotNull(failure)
         override suspend fun record(transactionId: String) = error("no record read")
         override suspend fun sourceRecords(projectionId: String) = error("no source record read")
         override suspend fun accounts() = listOf(AccountReferenceDto(version, "Test", "cash"))

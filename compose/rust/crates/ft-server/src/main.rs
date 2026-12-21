@@ -694,15 +694,7 @@ async fn portfolio_summary(
     ))
 }
 
-async fn assistant_policy(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
-    principal(&state, &headers).await?;
-    Ok(Json(assistant::context_policy(&state).await?))
-}
-
-async fn assistant_inference(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
-    principal(&state, &headers).await?;
-    Ok(Json(assistant::inference(&state).await?))
-}
+use assistant::{assistant_policy, assistant_inference};
 
 async fn healthz() -> Json<Value> {
     Json(json!({ "status": "ok" }))
@@ -742,6 +734,7 @@ fn cors(origins: &[String]) -> CorsLayer {
             axum::http::HeaderName::from_static("x-ft-read-page-bundle"),
             axum::http::HeaderName::from_static(ft_contracts::workspace::WORKSPACE_HEADER),
         ])
+        .expose_headers([axum::http::HeaderName::from_static(assistant::ROUND_HEADER)])
         .allow_credentials(true);
     if origins.is_empty() {
         return layer;

@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 按用户决定恢复账本助手。以旧 Kotlin 后端、现有 Compose 会话及工具合同为基准，测试未配置、错误配置、上下文、分段输出、工具、授权边界和流中断。仅用合成账本及本地模拟模型。
+
 - [x] 预览并发回归先占满四个名额，验证两端排队、原会话权限、任务失效和最终结果。Web、Android、iOS 共用轮询实现，沿用现有处理中状态，CLI 不新增操作。
 
 - [x] 确认只暂存解析结果、逐行原文、摘要和会话所需信息。验证 CLI 默认和多币种建户、追加保留、预览和确认阻止缺币种入账。
@@ -217,6 +219,8 @@
 
 ## 4. 构建
 
+- [x] 助手按原配置启用 HTTPS Chat Completions。模型配置不全会拒绝启动，缺省时返回 503。CLI 只查策略。恢复回合日期签名、分段正文、受限工具请求、摘要及明确的模型容量错误。模型密钥仅在服务端。
+
 - [x] 服务进程以共享信号量限制 CLI 和 Compose 同时生成 4 个预览。排队返回 202，客户端保持原登录会话轮询，CLI 只展示最终 JSON。完成后短时保存引用，失败无需消费任务。
 
 - [x] CLI 支持建户时重复传入币种，省略用 CNY。追加时读取当前修订，保留原币种并校验回执。CLI 与 Compose 的预览发布、确认写入均在服务端检查账户及所需币种。客户端对缺币种的提示和操作单独验证。
@@ -399,7 +403,7 @@
 - [x] `ft-server` 工作区：列表/创建/选择（活动工作区）。
 - [x] 读路径：`/ledger/version` 与 `/ledger/pages`；11 个分区全部实现（`ledger::sections` 描述每个分区的表、游标列与列类型，列在 SQL 里 `CAST(... AS TEXT)`，两个方言共用同一套解码，数字/布尔按文本回解）。实测：数字 id 与文本 id（`cash_categories`、`cash_entries`）两种游标都能翻页，`ledger_seq` 不符返回 409，文本 id 分区不再误按 i64 解析。
 - [x] 未移植入口统一 `501 not_migrated`，不静默 404。
-- [x] 能力面路由（除写集剩余集合）：读路径 11 分区、认证与工作区、成员与邀请、账户与分类写路径、现金记录、导入全链、关系匹配与决策、投资事件、同步游标、融资关系（`POST/GET /api/v1/investment-funding-relations` + `POST .../{id}/decision`，按现金流水 `row_revision` 校验，不符 409）、组合聚合（`GET /api/v1/portfolio/summary`，SQL 侧 `GROUP BY 月×币种×记录类型`，金额统一成 Money 规范文本）、助手（`GET/POST /api/v1/ledger-assistant/inference`，未配置 `FT_ASSISTANT_BASE_URL` 时按 Kotlin 行为返回 503 `assistant_unavailable`）。
+- [x] 能力面路由（除写集剩余集合）：读路径 11 分区、认证与工作区、成员与邀请、账户与分类写路径、现金记录、导入全链、关系匹配与决策、投资事件、同步游标、融资关系（`POST/GET /api/v1/investment-funding-relations` + `POST .../{id}/decision`，按现金流水 `row_revision` 校验，不符 409）、组合聚合（`GET /api/v1/portfolio/summary`，SQL 侧 `GROUP BY 月×币种×记录类型`，金额统一成 Money 规范文本）、助手（`GET/POST /api/v1/ledger-assistant/inference`，未配置模型时返回 503 `assistant_unavailable`）。
 - [x] 写集集合：`transactions`（含组件）、`entries`（含 members）、`source_bindings`、`relations`、`relation_groups`、`statement_account_mappings`、`source_empty_pages`、`deleted_transactions` 全部落地；`entry_split_choices`/`entry_dependencies` 只做字段校验（端侧合成提示，无表效果）；`issues`/`resolved_issues`/`issue_resolutions` 仍未移植，非空即 422 `write_set_scope_unsupported`。口径与偏离见 `design.md` §5.1「弃用写集入口的关系集合」。双端实测：`scripts/verify/deprecated.py` 26 条断言（SQLite 与 PostgreSQL 18 各 0 失败），覆盖关系/分组/映射/空页/软删写入、关系可读、同键重放、修订号不符 409、引用不可达 410。
 
 后段条目保留为待办：
@@ -441,12 +445,14 @@
 - [x] `ft-cli` 使用 clap、reqwest 与 tokio。身份和工作区选择保存在 `~/.config/ft/cli.json`（可用 FT_CLI_STATE 覆盖）。收支用 cash add 记账，cash record ID 只读。
 - [x] `ft-cli` 导入主流程与 Compose 三步对应。prepare 选择文件，preview 选择对应账户并返回预计流水，confirm 确认并返回收据。review 仅分页，status 查批次，processing 查来源行处理结果，run 可直接导入。
 
-- [x] `ft-cli`：其余命令面补齐——`investment import|portfolio|refresh|events`、`sync run`、`assistant policy|infer`（未配置 `FT_ASSISTANT_BASE_URL` 时按服务端语义返回 503 `assistant_unavailable`）。`ft-contracts` 目前是手写 DTO 而非代码生成，CLI 只做传输与 JSON 呈现；写集入口**不**在 CLI 暴露（弃用中，Compose 迁移后删除）。实测（SQLite + 真实服务端）：`investment import` 返回 `inserted:1, ledger_seq:1`，`investment portfolio|refresh|events` 读回同一事件，`sync run` 返回 `applied:1` 且内层收据 `inserted:1, ledger_seq:2`，`assistant infer` 显式 503。
+- [x] `ft-cli`：其余命令面补齐——`investment import|portfolio|refresh|events`、`sync run`、`assistant policy`（未配置模型时返回 503 `assistant_unavailable`）。`ft-contracts` 目前是手写 DTO 而非代码生成，CLI 只做传输与 JSON 呈现；写集入口**不**在 CLI 暴露（弃用中，Compose 迁移后删除）。实测（SQLite + 真实服务端）：`investment import` 返回 `inserted:1, ledger_seq:1`，`investment portfolio|refresh|events` 读回同一事件，`sync run` 返回 `applied:1` 且内层收据 `inserted:1, ledger_seq:2`，未配置模型时 `assistant policy` 返回 503。
 - [x] Compose 客户端：本变更不改动代码（D1），端侧导入路径在弃用窗口内保持可用且冻结。
 - [x] 旧链路（弃用）维护：窗口内可用，未知字段 422 `write_set_field_unsupported`、未移植集合 422 `write_set_scope_unsupported`；用量按「调用方 × 小时窗」计数并经 `GET /api/v1/diagnostics/deprecated-usage` 读出（`deprecated.py` 断言计数覆盖全部调用、按窗口分组）。
 - [x] 收尾动作登记：Compose 迁移到在线优先后**删除旧写集入口代码**（路由、校验入口、DTO、语料、测试）并同步主规格；Compose 迁移本身另立变更，本变更只交付其依赖的云端链路。登记位置：本节第 5 阶段本条 + 第 7 阶段归档条目，`deprecated.py` 的 (d) 断言守住这条登记不丢失。
 
 ## 5. 审查
+
+- [x] 助手 5a 和 5b 独立复审通过。修正模型等待期间切换工作区后仍下发正文的问题，逐批复验读取权限，清理 CLI 入口清单。检查配置、请求和日志边界、旧能力版本、单个工具请求及客户端授权。真实模型的供应商留存设置未验证。
 
 - [x] 账户币种与暂存范围通过 5a 工程、产品、数据边界及 5b 契约独立审查。修复改选失败后重试参数、回执身份和币种校验、错误码过滤，补测最大修订回执。无 UI 代码变更。
 
@@ -637,6 +643,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 2026-12-21 13:17 CST，基线及 HEAD 933686acf 加暂存助手。隔离目录 cargo build --locked、cargo test --workspace --locked、gen-routes.py --check、gen-entrypoints.py --check（156 项）、verify/run-all.sh、PostgreSQL 18 专用 _test 库 corpus、fault、cli、legacy、双库会话过期及收支读取回归通过。scripts/verify/assistant.py 29862 配本机 TLS 测试证书及私钥，通过临时副本仅信任专用测试 CA，未改生产信任链。覆盖配置、真实 CLI、策略、上下文、SSE、断流、越权、工具、限长及模型等待时切换工作区。未向外部模型发送请求。
 
 - [x] 2026-12-21 12:19 CST，HEAD 与比较基线 7e8cf932c。隔离暂存区 cargo build --locked、cargo test --workspace --locked、三个生成检查、SQLite run-all.sh、PostgreSQL 18 corpus/fault/cli-e2e/legacy、双库 session-expiry.py、FT_TEST_PDF=1 cash-page.py 通过。PG 以表锁占满四个请求，检查第 5 个 202、跨会话拒绝、重复查询、数组和超限拒绝、CLI 只输出最终 JSON。Compose :client-operations:jvmTest、compileAndroidMain、iosSimulatorArm64Test 和 :webApp:wasmJsBrowserDistribution 通过。Chromium 127.0.0.1:29761 验证目录失败恢复、非法行和导入至待处理。排队分支在 127.0.0.1:29561 用真实预览响应模拟 202，1440×1050 检查任务、工作区、等待进度条截图 preview-queued.png 和重开明细，未见意外请求失败。进度条在 Web 未暴露为 progressbar，按截图检查。未跑设备交互。
 
@@ -857,6 +865,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 助手配置、策略命令及客户端用法见 compose/README.md 和功能地图。沿用旧配置并限制 CLI 只查策略是助手专属决定。回退可移除三项模型配置并重启停用推理，观察 503、断流和授权失败，不记录正文或密钥。投资仍在范围外，暂不归档。
 
 - [x] 同步了预览排队规格、路线清单、入口预算及功能地图。CLI 的等待和单次输出是此业务决定，无新增通用规则。单进程重启会丢失排队状态，多实例需固定路由。回退须先停止接收新任务并排空队列，三端请求模板与服务端一起还原。
 

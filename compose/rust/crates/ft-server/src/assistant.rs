@@ -1,39 +1,94 @@
-//! 账本助手：现有能力面是「上下文策略 + 推理代理」。
-//!
-//! 服务端没有配置推理后端时，与 Kotlin 侧行为一致：GET 策略与 POST 推理都返回 503
-//! `assistant_unavailable`，而不是静默 404 或伪造回答。
+//! 模型只返回对话内容和工具请求。工具执行与记账授权由当前设备处理。
+mod context;
+mod provider;
+mod request;
+mod settings;
+#[cfg(test)]
+mod tests;
+mod tools;
 
+use crate::{
+    workspace_access::{ReadWorkspace, WorkspaceAccess},
+    ApiError, AppState,
+};
+use axum::{
+    body::to_bytes,
+    extract::{FromRequestParts, Request, State},
+    response::{IntoResponse, Response},
+    Json,
+};
 use ft_core::error::{FtError, FtResult};
 use serde_json::{json, Value};
+pub use settings::Assistant;
+use std::sync::Arc;
 
-use crate::state::AppState;
+pub const ROUND_HEADER: &str = "x-ft-assistant-round";
+const LIMIT: usize = 512 * 1024;
 
-pub const SKILL_CAPABILITY: &str = "ledger-assistant-v3";
-
-fn enabled(state: &AppState) -> bool {
-    state.config.assistant_base_url.is_some()
+fn unavailable() -> FtError {
+    FtError::new(503, "assistant_unavailable")
+}
+fn invalid() -> FtError {
+    FtError::bad_request("assistant_context_invalid")
 }
 
-/// 上下文策略：客户端据此决定这次对话带哪些事实包。
-pub async fn context_policy(state: &AppState) -> FtResult<Value> {
-    if !enabled(state) {
-        return Err(FtError::new(503, "assistant_unavailable"));
-    }
-    Ok(json!({
-        "skill_capability": SKILL_CAPABILITY,
-        "max_context_bytes": state.config.assistant_max_context_bytes,
-        "tools": [
-            "ledger_version",
-            "ledger_pages",
-            "portfolio_summary",
-        ],
-    }))
+async fn authorize(
+    state: &AppState,
+    request: Request,
+) -> Result<(Arc<Assistant>, WorkspaceAccess, Request), ApiError> {
+    let Some(service) = state.config.assistant.clone() else {
+        crate::principal(state, request.headers()).await?;
+        return Err(unavailable().into());
+    };
+    let (mut parts, body) = request.into_parts();
+    let ReadWorkspace(access) = ReadWorkspace::from_request_parts(&mut parts, state).await?;
+    Ok((service, access, Request::from_parts(parts, body)))
 }
 
-pub async fn inference(state: &AppState) -> FtResult<Value> {
-    if !enabled(state) {
-        return Err(FtError::new(503, "assistant_unavailable"));
+pub async fn assistant_policy(
+    State(state): State<AppState>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (service, _, _) = authorize(&state, request).await?;
+    Ok(Json(service.policy.clone()))
+}
+
+pub async fn assistant_inference(
+    State(state): State<AppState>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let (service, access, request) = authorize(&state, request).await?;
+    let stream = request
+        .headers()
+        .get("accept")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("text/event-stream"));
+    let bytes = to_bytes(request.into_body(), LIMIT)
+        .await
+        .map_err(|_| FtError::new(413, "assistant_context_too_large"))?;
+    let input = request::prepare(
+        &service,
+        serde_json::from_slice(&bytes).map_err(|_| invalid())?,
+        &access.user_id,
+        &access.workspace,
+    )?;
+    let token = input.token.clone();
+    access.recheck_read(&state).await?;
+    let mut response = if stream && !input.compact {
+        provider::stream(state, access, service, input)
+    } else {
+        let result = provider::complete(&service, &input).await?;
+        access.recheck_read(&state).await?;
+        Json(result).into_response()
+    };
+    if let Some(token) = token {
+        response
+            .headers_mut()
+            .insert(ROUND_HEADER, token.parse().map_err(|_| unavailable())?);
     }
-    // 推理后端只在部署侧配置；本仓库不带模型客户端，调用方拿到明确状态而不是挂起。
-    Err(FtError::new(503, "assistant_unavailable"))
+    response.headers_mut().insert(
+        "cache-control",
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
 }

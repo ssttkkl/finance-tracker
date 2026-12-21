@@ -1897,10 +1897,6 @@
   },
   {
    "kind": "cli",
-   "command": "ft assistant infer"
-  },
-  {
-   "kind": "cli",
    "command": "ft assistant policy"
   },
   {

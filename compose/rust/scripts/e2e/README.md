@@ -16,7 +16,7 @@
 | 账本读路径 | `version` + 8 个分区可翻页、未知分区 400 `ledger_section_unknown` |
 | 投资 | `import` / `events` / `portfolio` / `refresh` |
 | 同步 | `sync run` |
-| 助手 | 未配置时两个入口都 503 `assistant_unavailable` |
+| 助手 | 仅提供 `ft assistant policy`，未配置时返回 503 `assistant_unavailable` |
 
 `--report <file>` 落一份机器可读结果（断言明细），供 CI 归档与新旧对照。
 

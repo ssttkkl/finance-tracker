@@ -124,8 +124,9 @@ internal class SessionCacheRepository(
         }
         val workspace = checkNotNull(session.activeWorkspaceId)
         val role = session.workspaces.single { it.id == workspace }.role
+        val operations = businessOperations(api, active)
         return LedgerAssistantWorkspace(
-            businessOperations(api, active), active.local, checkNotNull(active.local.assistantConversations()),
+            operations, OnlineAssistantReader(operations), checkNotNull(active.local.assistantConversations()),
             workspace, session.user.email, role.canWrite,
         )
     }

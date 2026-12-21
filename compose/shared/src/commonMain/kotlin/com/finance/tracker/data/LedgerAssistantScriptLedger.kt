@@ -32,9 +32,9 @@ internal class LedgerAssistantScriptLedger(
 
     suspend fun read(method: String, args: JsonArray): JsonElement {
         checkScope()
-        val pinned = version ?: reader.ledgerVersion()?.also { version = it }
-            ?: throw LedgerAssistantScriptFailure("ledger_read_unavailable")
-        checkVersion()
+        val pinned = reader.ledgerVersion() ?: throw LedgerAssistantScriptFailure("ledger_read_unavailable")
+        if (version != null && version != pinned) throw LedgerAssistantScriptFailure("ledger_changed")
+        version = pinned
         val result = try {
             when (method) {
                 "ft.accounts.list" -> {
@@ -80,6 +80,15 @@ internal class LedgerAssistantScriptLedger(
                 }
                 else -> throw LedgerAssistantScriptFailure("unknown_method")
             }
+        } catch (failure: ApiFailure) {
+            val reason = when {
+                failure.status == 404 && failure.code == "projection_not_found" -> "transaction_not_found"
+                failure.status == 409 && failure.code == "read_snapshot_changed" -> "ledger_changed"
+                failure.status == 400 && failure.code in setOf("invalid_filter", "invalid_cursor") -> "invalid_arguments"
+                else -> throw failure
+            }
+            checkVersion()
+            throw LedgerAssistantScriptFailure(reason)
         } catch (_: CashProjectionDomainFailure) {
             checkVersion()
             throw LedgerAssistantScriptFailure("invalid_arguments")

@@ -22,8 +22,7 @@ pub struct Config {
     /// 允许跨源访问的站点来源（逗号分隔）；为空表示不开启 CORS。
     pub web_origins: Vec<String>,
     /// 助手推理后端；未配置时助手的两个入口都返回 503。
-    pub assistant_base_url: Option<String>,
-    pub assistant_max_context_bytes: usize,
+    pub assistant: Option<std::sync::Arc<crate::assistant::Assistant>>,
 }
 
 pub const DEFAULT_SESSION_TTL_SECONDS: i64 = 30 * 86_400;
@@ -112,8 +111,7 @@ impl Config {
                         .collect()
                 })
                 .unwrap_or_default(),
-            assistant_base_url: std::env::var("FT_ASSISTANT_BASE_URL").ok(),
-            assistant_max_context_bytes: 8 * 1024 * 1024,
+            assistant: crate::assistant::Assistant::from_env()?,
         })
     }
 }

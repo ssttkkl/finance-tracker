@@ -78,8 +78,6 @@ enum SyncCommand {
 enum AssistantCommand {
     /// 助手上下文策略
     Policy,
-    /// 推理入口（未配置 `FT_ASSISTANT_BASE_URL` 时服务端返回 503）
-    Infer,
 }
 
 #[derive(Subcommand, Debug)]
@@ -572,15 +570,6 @@ async fn run() -> Result<(), String> {
             let token = require_token(&state)?;
             let value = send(
                 client.get(format!("{base}/api/v1/ledger-assistant/inference")),
-                Some(&token),
-            )
-            .await?;
-            print_value(&value)?;
-        }
-        Command::Assistant(AssistantCommand::Infer) => {
-            let token = require_token(&state)?;
-            let value = send(
-                client.post(format!("{base}/api/v1/ledger-assistant/inference")),
                 Some(&token),
             )
             .await?;

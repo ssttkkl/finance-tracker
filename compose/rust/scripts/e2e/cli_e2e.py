@@ -518,14 +518,13 @@ def main():
     sync_path = os.path.join(WORK, "sync.json")
     json.dump({"operations": [{"kind": "account_refresh", "account_id": accounts["微信"]}]}, open(sync_path, "w"))
     record("sync.run", "error" not in json.dumps(cli_json("sync", "run", sync_path))[:40], "")
-    # 未配置 FT_ASSISTANT_BASE_URL 时两个入口都返回 503 assistant_unavailable（与旧实现一致）
+    # CLI 只能查询助手策略。
     policy = cli("assistant", "policy", expect_ok=False)
     record("assistant.policy.unconfigured",
            error_code(cli_json_of(policy), policy.stderr) == "assistant_unavailable", policy.stderr[-160:])
-    unavailable = cli("assistant", "infer", expect_ok=False)
-    record("assistant.infer.unconfigured",
-           error_code(cli_json_of(unavailable), unavailable.stderr) == "assistant_unavailable",
-           unavailable.stderr[-160:])
+    removed = cli("assistant", "infer", expect_ok=False)
+    record("assistant.infer.removed", removed.returncode == 2 and "infer" in removed.stderr,
+           removed.stderr[-160:])
 
     # 8. 登出后必须 401
     cli("auth", "logout")

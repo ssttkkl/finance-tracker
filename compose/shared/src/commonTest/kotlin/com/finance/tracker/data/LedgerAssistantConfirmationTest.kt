@@ -12,6 +12,19 @@ import kotlin.test.assertTrue
 
 class LedgerAssistantConfirmationTest {
     @Test
+    fun ordinaryRecordSendsTheSameInstantInUtcAcrossTheDateBoundary() {
+        val accounts = listOf(AccountReferenceDto(1, "Cash", "cash", currencies = listOf("CNY")))
+        val fields = Json.decodeFromString<JsonObject>("""{
+            "record_type":"consumption","account_id":"1","currency":"CNY",
+            "amount":"36.50","occurred_at":"2026-12-05T01:00:00+08:00"
+        }""")
+        val command = freezeAssistantRecord(fields, accounts, "stable-key")
+        val body = Json.decodeFromString<JsonObject>(command.body)
+        assertEquals(JsonPrimitive("2026-12-04T17:00:00Z"), body["occurred_at"])
+        assertEquals(JsonPrimitive("-36.50"), body["amount"])
+    }
+
+    @Test
     fun closingTheOriginalToolRetainsTheMessageAndOnlyReplacementExpiresIt() {
         val first = LedgerAssistantDraft("first", "tool1", JsonObject(emptyMap()))
         val second = LedgerAssistantDraft("second", "tool2", JsonObject(emptyMap()))

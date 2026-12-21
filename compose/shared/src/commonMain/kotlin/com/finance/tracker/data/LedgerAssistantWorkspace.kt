@@ -28,7 +28,7 @@ import kotlin.uuid.Uuid
 
 internal class LedgerAssistantWorkspace(
     private val operations: CashBusinessOperations,
-    private val reader: LedgerSessionLocal,
+    private val reader: OnlineAssistantReader,
     private val store: LedgerAssistantConversations,
     private val workspaceId: String,
     private val principal: String,
@@ -47,7 +47,7 @@ internal class LedgerAssistantWorkspace(
                 copy(messages = restoredMessages).restoreLegacyConfirmation()
             }
             val command = conversation.draft?.command
-            if (command == null || command.receipt != null || reader.offline.value) conversation
+            if (command == null || command.receipt != null) conversation
             else {
                 val receipt = try {
                     useApi(write = false) { api, _ -> api.readCashMutationReceiptByKey(command.id) }
@@ -73,11 +73,7 @@ internal class LedgerAssistantWorkspace(
     suspend fun readAttachment(conversationId: String, id: String): LedgerAssistantFileContent? =
         store.readSkillFile(conversationId, id, Clock.System.now().toEpochMilliseconds())?.takeIf { it.metadata.attached }
 
-    suspend fun draftAccounts() = checkNotNull(reader.accounts()).filter { it.active }
-
-    suspend fun draftCategories() = checkNotNull(reader.categories())
-
-    suspend fun draftOptions() = checkNotNull(reader.options())
+    suspend fun draftCatalog() = reader.draftCatalog()
 
     suspend fun create(): LedgerAssistantConversation = mutex.withLock {
         val conversation = LedgerAssistantConversation(newAssistantId(), Clock.System.now().toString())
@@ -155,9 +151,9 @@ internal class LedgerAssistantWorkspace(
         val submitting = mutex.withLock {
             val old = current(id)
             val draft = old.draft ?: return old
-            if (!canWrite || reader.offline.value || draft.cancelled || draft.localId != callId ||
+            if (!canWrite || draft.cancelled || draft.localId != callId ||
                 draft.command != null || editRevision < draft.editRevision || !isCurrent()) return old
-            val accounts = draftAccounts()
+            val accounts = reader.accounts().filter { it.active }
             if (!isCurrent()) return old
             val command = freezeAssistantRecord(fields, accounts, newAssistantId())
             update(old) {
@@ -372,7 +368,6 @@ internal class LedgerAssistantWorkspace(
                     },
                     executeSkill = skills?.let { host -> { id, name, fields -> host.execute(id, name, fields, executor.skillCapability) } },
                     persistSkill = { work, observed ->
-                        work.checkBeforeCommit()
                         markReplyVisible(observed.any { !it.reply.isNullOrBlank() })
                         val committedAt = Clock.System.now()
                         val sent = work.files.map { it.metadata }.filter { it.attached }.associate { file ->
@@ -387,9 +382,10 @@ internal class LedgerAssistantWorkspace(
                             },
                             incompleteReply = null,
                         ).withRoundProgress()
+                        work.checkBeforeCommit()
                         val committed = try {
                             store.commitSkillRun(saved, next, work.removed, work.files, work.receipt,
-                                committedAt.toEpochMilliseconds(), work.requiredSource, work.expectedLedgerVersion, work.renewTemporaryFiles)
+                                committedAt.toEpochMilliseconds(), work.requiredSource, renewTemporaryFiles = work.renewTemporaryFiles)
                         } catch (failure: LedgerAssistantScriptFailure) {
                             throw failure
                         } catch (cancelled: CancellationException) {
@@ -415,10 +411,13 @@ internal class LedgerAssistantWorkspace(
         } catch (failure: ApiFailure) {
             if (failure.code == "assistant_round_context_invalid") device = device.copy(roundToken = null)
             finishInterrupted()
-        } catch (_: FinanceTransportFailure) {
+        } catch (failure: FinanceTransportFailure) {
             finishInterrupted()
-        } catch (_: DomainFailure) {
-            finishInterrupted()
+            throw failure
+        } catch (failure: DomainFailure) {
+            val interrupted = finishInterrupted()
+            if (failure.code == "network_unavailable") throw failure
+            interrupted
         }
     }
 

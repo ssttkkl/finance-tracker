@@ -629,33 +629,33 @@ internal class LedgerSessionCacheOwner(
             }
     }
 
-    fun assistantConversations(): LedgerAssistantConversations = object : LedgerAssistantConversations {
-        override suspend fun list() = withLedgerStorage { storage ->
+    fun assistantConversations(online: Boolean = false): LedgerAssistantConversations = object : LedgerAssistantConversations {
+        override suspend fun list() = withLedgerStorage(requirePublished = !online) { storage ->
             checkNotNull(storage.assistantConversations()).list()
         }
 
         override suspend fun delete(previous: LedgerAssistantConversation): Boolean =
-            withLedgerStorage { storage -> checkNotNull(storage.assistantConversations()).delete(previous) }
+            withLedgerStorage(requirePublished = !online) { storage -> checkNotNull(storage.assistantConversations()).delete(previous) }
 
         override suspend fun swap(previous: LedgerAssistantConversation?, next: LedgerAssistantConversation) =
-            withLedgerStorage { storage -> checkNotNull(storage.assistantConversations()).swap(previous, next) }
+            withLedgerStorage(requirePublished = !online) { storage -> checkNotNull(storage.assistantConversations()).swap(previous, next) }
         override suspend fun purgeExpiredSkillFiles(now: Long) =
-            withLedgerStorage { storage -> checkNotNull(storage.assistantConversations()).purgeExpiredSkillFiles(now) }
+            withLedgerStorage(requirePublished = !online) { storage -> checkNotNull(storage.assistantConversations()).purgeExpiredSkillFiles(now) }
 
         override suspend fun skillFiles(conversationId: String, now: Long, renewTemporaryFiles: Boolean) =
-            withLedgerStorage { storage -> checkNotNull(storage.assistantConversations()).skillFiles(conversationId, now, renewTemporaryFiles) }
+            withLedgerStorage(requirePublished = !online) { storage -> checkNotNull(storage.assistantConversations()).skillFiles(conversationId, now, renewTemporaryFiles) }
 
         override suspend fun readSkillFile(conversationId: String, fileId: String, now: Long) =
-            withLedgerStorage { storage -> checkNotNull(storage.assistantConversations()).readSkillFile(conversationId, fileId, now) }
+            withLedgerStorage(requirePublished = !online) { storage -> checkNotNull(storage.assistantConversations()).readSkillFile(conversationId, fileId, now) }
 
         override suspend fun skillReceipt(conversationId: String, callId: String) =
-            withLedgerStorage { storage -> checkNotNull(storage.assistantConversations()).skillReceipt(conversationId, callId) }
+            withLedgerStorage(requirePublished = !online) { storage -> checkNotNull(storage.assistantConversations()).skillReceipt(conversationId, callId) }
 
         override suspend fun commitSkillRun(
             previous: LedgerAssistantConversation, next: LedgerAssistantConversation, removed: Set<String>,
             files: List<LedgerAssistantFileContent>, receipt: LedgerAssistantFileReceipt, now: Long, requiredSource: String?,
             expectedLedgerVersion: Long?, renewTemporaryFiles: Boolean,
-        ) = withLedgerStorage { storage ->
+        ) = withLedgerStorage(requirePublished = !online) { storage ->
             checkNotNull(storage.assistantConversations()).commitSkillRun(previous, next, removed, files, receipt, now, requiredSource, expectedLedgerVersion, renewTemporaryFiles)
         }
     }

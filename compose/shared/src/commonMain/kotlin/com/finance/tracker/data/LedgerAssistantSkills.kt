@@ -31,7 +31,6 @@ internal class LedgerAssistantSkillCommit(
     val files: List<LedgerAssistantFileContent> = emptyList(),
     val checkBeforeCommit: suspend () -> Unit,
     val requiredSource: String? = null,
-    val expectedLedgerVersion: Long? = null,
     val renewTemporaryFiles: Boolean = false,
 )
 
@@ -139,7 +138,7 @@ internal class LedgerAssistantSkills(
         return LedgerAssistantSkillOutcome(
             output, trace = trace, commit = LedgerAssistantSkillCommit(
                 LedgerAssistantFileReceipt(callId, fingerprint, output), removed, writes, ledger::checkVersion,
-                expectedLedgerVersion = ledger.version, renewTemporaryFiles = usesWorkflowContract && accessedFiles,
+                renewTemporaryFiles = usesWorkflowContract && accessedFiles,
             ),
         )
     }

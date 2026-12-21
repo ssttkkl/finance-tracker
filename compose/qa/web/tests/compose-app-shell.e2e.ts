@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { captureBrowserDiagnostics, clickStableComposeTarget, installComposeApiFixtures, typeIntoComposeInput } from "./compose-fixtures";
+import { cashAccount, captureBrowserDiagnostics, clickStableComposeTarget, installComposeApiFixtures, typeIntoComposeInput } from "./compose-fixtures";
 
 async function countNavigationFocusRingPixels(page: Page, target: Locator): Promise<number> {
   const bounds = await target.boundingBox();
@@ -475,6 +475,19 @@ test("assistant conversations sit below the existing business navigation", async
 
 test("assistant tool sheet dismisses without moving the conversation or issuing commands", async ({ page }) => {
   await installComposeApiFixtures(page);
+  let catalogRequests = 0;
+  let snapshots = 0;
+  await page.route("**/api/v1/ledger/version", route =>
+    route.fulfill({ json: { ledger_seq: 1, rules_version: 1 } }));
+  await page.route("**/api/v1/cash-ledger/catalog", async route => {
+    expect(route.request().headers()["x-ft-workspace-id"]).toBe("workspace-1");
+    if (++catalogRequests === 1) return route.abort("failed");
+    await route.fulfill({ json: { accounts: [cashAccount], categories: { revision: 0, items: [] },
+      options: { record_types: [], relation_types: [] } } });
+  });
+  page.on("request", request => {
+    if (request.url().includes("/ledger/snapshot")) snapshots += 1;
+  });
   let capabilityRequests = 0;
   let inferenceRequests = 0;
   let writeRequests = 0;
@@ -509,6 +522,8 @@ test("assistant tool sheet dismisses without moving the conversation or issuing 
   });
 
   await page.goto("/w/workspace-1/assistant");
+  await expect(page.getByText("网络异常", { exact: true })).toBeVisible({ timeout: 6000 });
+  await clickStableComposeTarget(page, page.getByRole("button", { name: "重试", exact: true }));
   await typeIntoComposeInput(page, '[id="assistant.input"]', "查账户");
   await clickStableComposeTarget(page, page.locator('[id="assistant.send"]'));
   const trigger = page.locator('[id="assistant.tool.toggle"]');
@@ -525,6 +540,8 @@ test("assistant tool sheet dismisses without moving the conversation or issuing 
   await expect(sheet).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
+  expect(snapshots).toBe(0);
+  expect(catalogRequests).toBe(3);
   expect(capabilityRequests).toBe(1);
   expect(inferenceRequests).toBe(2);
   expect(writeRequests).toBe(0);

@@ -120,6 +120,7 @@ import com.finance.tracker.data.LedgerAssistantMessage
 import com.finance.tracker.data.LedgerAssistantToolResult
 import com.finance.tracker.data.LedgerAssistantToolStatus
 import com.finance.tracker.data.LedgerAssistantToolTrace
+import com.finance.tracker.data.FinanceTransportFailure
 import com.finance.tracker.data.LedgerAssistantWorkspace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -148,7 +149,7 @@ internal class LedgerAssistantUi(
         private set
     var ready by mutableStateOf(false)
         private set
-    var failed by mutableStateOf(false)
+    var failureMessage by mutableStateOf<String?>(null)
         private set
     var canWrite by mutableStateOf(false)
         private set
@@ -242,16 +243,17 @@ internal class LedgerAssistantUi(
         val bound = open()
         workspace = bound
         canWrite = bound.canWrite
-        accounts = bound.draftAccounts().map { Account(it.id, it.name, it.type, it.active, it.currencies) }
-        categories = bound.draftCategories().toDomain().items
-        val ledgerOptions = bound.draftOptions().toDomain()
+        val catalog = bound.draftCatalog()
+        accounts = catalog.accounts.map { Account(it.id, it.name, it.type, it.active, it.currencies) }
+        categories = catalog.categories.toDomain().items
+        val ledgerOptions = catalog.options.toDomain()
         options = ledgerOptions.copy(recordTypes = ledgerOptions.recordTypes.filter { it.value in setOf("consumption", "income") })
         conversations = bound.load().filterNot { it.id in deletedHistory }
         ready = true
     }
 
     fun clearNavigationError() {
-        if (ready) failed = false
+        if (ready) failureMessage = null
     }
 
     fun send(text: String, onSaved: () -> Unit = {}) {
@@ -349,14 +351,18 @@ internal class LedgerAssistantUi(
     }
 
     private fun report(failure: Exception) {
-        failed = true
+        failureMessage = when {
+            failure is FinanceTransportFailure || failure is com.finance.tracker.client.ClientNetworkUnavailable ||
+                failure is com.finance.tracker.domain.DomainFailure && failure.code == "network_unavailable" -> "copy_e0a1c9fd69"
+            else -> "assistant_unavailable"
+        }
         diagnostics.record(DiagnosticFeature.LEDGER_ASSISTANT, DiagnosticAction.UPDATE, null, null, failure::class.simpleName)
     }
 
     private fun run(action: suspend () -> Unit) {
         if (busy) return
         busy = true
-        failed = false
+        failureMessage = null
         scope.launch {
             try {
                 action()
@@ -647,7 +653,7 @@ internal fun LedgerAssistantScreen(
                 }
             }
             if (ui?.busy == true && !awaitingReply && !hasPreview) CircularProgressIndicator(Modifier.padding(8.dp).testTag("assistant.loading"))
-            if (ui == null || ui.failed) StateMessage(localizedText("assistant_unavailable"), isError = true) {
+            if (ui == null || ui.failureMessage != null) StateMessage(localizedText(ui?.failureMessage ?: "assistant_unavailable"), isError = true) {
                 if (ui != null && !ui.ready) TextButton(onClick = ui::load) { Text(localizedText("assistant_retry")) }
             }
         }

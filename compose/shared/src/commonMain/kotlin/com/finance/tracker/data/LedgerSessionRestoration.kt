@@ -104,7 +104,7 @@ internal class LedgerSessionRestoration(
     override suspend fun cashCreationJournal() = readReady(needsLedger = false) {
         it.cashCreationJournal(online = online)
     }
-    override suspend fun assistantConversations() = readReady { it.assistantConversations() }
+    override suspend fun assistantConversations() = readReady(needsLedger = false) { it.assistantConversations(online) }
 
     override suspend fun imports(): LedgerSessionImports? = readReady { owner ->
         LedgerSessionImports(owner, { _ ->

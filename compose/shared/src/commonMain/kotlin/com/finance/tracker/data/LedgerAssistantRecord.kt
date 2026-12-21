@@ -67,7 +67,7 @@ internal fun freezeAssistantRecord(fields: JsonObject, accounts: List<AccountRef
         return account
     }
     if (fields.assistantRecordField("record_type") != "transfer") {
-        val input = draftInput(fields)
+        val input = draftInput(fields).copy(occurredAt = time.toString())
         require(validateAssistantCounterpartyAccount(input.counterpartyAccount, input.counterpartyAccountAttributes.orEmpty())) {
             "assistant_invalid_account_attributes"
         }
