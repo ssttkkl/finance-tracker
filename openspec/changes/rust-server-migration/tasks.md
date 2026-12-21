@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 收支维护。先验缺少 edit、plan、candidates、commit，再验证编辑与主动添加关联、版本过期、计划查询和提交后重读。
+
 - [x] 按用户决定统一恢复非投资 CLI 的原命令与业务 JSON，遵循已确定的例外。先覆盖双密码输入、私有会话、显式工作区冲突、成员管理、邀请预览与接受，再接入账户详情、转账及编辑关联。
 
 - [x] 按用户决定恢复账本助手。以旧 Kotlin 后端、现有 Compose 会话及工具合同为基准，测试未配置、错误配置、上下文、分段输出、工具、授权边界和流中断。仅用合成账本及本地模拟模型。
@@ -220,6 +222,8 @@
 - [x] D11 解析结果先复现 r2 启动拒绝，再覆盖配置、条件写、完整性、过期、服务重启与失败恢复。分开记录本地测试与真实存储桶的验证边界。
 
 ## 4. 构建
+
+- [x] 终端按原命令读取现金账户目录、单账户分币种余额和可关联的支付项，编辑前预览，按指定版本提交。服务端按正式支付项累加，重复金额字段直接拒绝。先复现列表拒绝工作区、缺少编辑命令、旧输出缺失空字段及不明确的写入结果未查收据。
 
 - [x] 身份与工作区先复现缺少 --password-stdin、旧退出覆盖新登录及同令牌切换后残留，补齐原命令、状态文件锁与原子替换。
 
@@ -456,6 +460,8 @@
 
 ## 5. 审查
 
+- [x] 账户与编辑小步独立 5a、5b 已复核通过。修复位置数组、空首屏和计数矛盾、成员引用字段缺失、嵌套重复金额、收据不完整及 4xx 明确结果未知却未查原键。转账另行处理。本步无 UI 改动。
+
 - [x] 身份与工作区独立 5a 复查通过。已修复迟到响应覆盖新会话、远程退出失败误报成功和原字段漂移。5b 契约复查通过，按旧字段输出并拒绝嵌套位置数组。无 UI 改动。
 
 - [x] 助手 5a 和 5b 独立复审通过。修正模型等待期间切换工作区后仍下发正文的问题，逐批复验读取权限，清理 CLI 入口清单。检查配置、请求和日志边界、旧能力版本、单个工具请求及客户端授权。真实模型的供应商留存设置未验证。
@@ -649,6 +655,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 2026-12-21 14:12 CST，基线与 HEAD 1cef969f1。排除转账命令的独立暂存区 cargo build --locked、cargo test --workspace --locked、gen-routes.py 与 gen-entrypoints.py --check 171 项、SQLite scripts/verify/run-all.sh、PostgreSQL 18 的独立 _test 库 corpus 131、fault 118、cli-e2e 117、legacy 119 及 category-cli.py 通过。双库 session-expiry.py、associations.py 通过，500 笔同商家同向测试分别 331 和 848 ms。真实 CLI 确认分摊与草稿、删除与重导、候选支付项、备注提交及断线等五种收据故障只提交一次。
 
 - [x] 2026-12-21 13:44 CST，基线与 HEAD 329157ca4，暂存区独立副本 cargo build --locked、cargo test --workspace --locked、gen-routes.py 与 gen-entrypoints.py --check、SQLite scripts/verify/run-all.sh、PostgreSQL 18 独立 _test 库 corpus 131、fault 118、cli-e2e 115、legacy 119 及双库 session-expiry.py 通过。CLI 覆盖两种密码、权限 0600、并发登录、退出失败、成员与匿名预览。
 
@@ -873,6 +881,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 已同步账户、现金账本和总功能地图、Compose README、ft 使用说明。沿用旧业务 JSON 与当前进程查收据的决策，未新增通用规则。无数据迁移，服务端可先上线，需回退时先回退 CLI。
 
 - [x] 身份与工作区同步 Compose README、工作区及总功能地图与 ft 操作指南。两种密码输入和会话 JSON 属 CLI 合同，无新增通用规范。状态文件仍为明文，避免共享。无数据迁移，可回退 CLI 二进制。
 

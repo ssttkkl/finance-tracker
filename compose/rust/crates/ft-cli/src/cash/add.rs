@@ -30,8 +30,19 @@ pub struct Add {
     category: Option<String>,
 }
 
-fn valid(receipt: &CashCreationReceipt) -> bool {
-    if receipt.operation_kind != "cash_create_manual"
+fn receipt(value: Value, kind: &str) -> Option<CashCreationReceipt> {
+    if !value.is_object()
+        || !(value["commit_outcome"].is_null() || value["commit_outcome"].is_object())
+    {
+        return None;
+    }
+    serde_json::from_value(value)
+        .ok()
+        .filter(|r| valid(r, kind))
+}
+
+fn valid(receipt: &CashCreationReceipt, kind: &str) -> bool {
+    if receipt.operation_kind != kind
         || !receipt.committed
         || receipt.receipt_id.trim().is_empty()
         || receipt.ledger_seq.parse::<u64>().is_err()
@@ -66,24 +77,39 @@ fn valid(receipt: &CashCreationReceipt) -> bool {
 }
 
 impl Output<'_> {
-    pub async fn add_cash(&self, args: Add) -> Result<(), String> {
+    async fn account_names(
+        &self,
+        workspace: Option<String>,
+        ids: &[&str],
+    ) -> Result<Vec<String>, String> {
         let catalog: CashCatalog = self
-            .request(
-                args.workspace,
-                self.client
-                    .get(format!("{}{}", self.base, CASH_CATALOG.path)),
-                false,
+            .read_directory(
+                workspace,
+                format!("{}{}", self.base, CASH_CATALOG.path),
+                "accounts",
             )
             .await?;
-        let Some(account) = catalog
-            .accounts
-            .into_iter()
-            .find(|a| a.id.to_string() == args.account && a.active)
-        else {
-            return self.fail(json!({"code":"account_not_available"}));
-        };
+        ids.iter()
+            .map(|id| {
+                match catalog
+                    .accounts
+                    .iter()
+                    .find(|a| a.id.to_string() == *id && a.active)
+                {
+                    Some(account) => Ok(account.name.clone()),
+                    None => self.fail(json!({"code":"account_not_available"})),
+                }
+            })
+            .collect()
+    }
+
+    pub async fn add_cash(&self, args: Add) -> Result<(), String> {
+        let mut names = self
+            .account_names(args.workspace, &[&args.account])
+            .await?
+            .into_iter();
         let input = ManualCashCommand {
-            account_name: account.name,
+            account_name: names.next().ok_or("account_not_available")?,
             amount: args.amount,
             currency: args.currency,
             occurred_at: args.occurred_at,
@@ -95,7 +121,22 @@ impl Output<'_> {
             note: args.note,
             category_id: args.category,
         };
-        let mut body = json!(input);
+        self.create_cash(
+            "/api/v1/cash-records/commands",
+            "cash_create_manual",
+            args.account,
+            json!(input),
+        )
+        .await
+    }
+
+    async fn create_cash(
+        &self,
+        path: &str,
+        kind: &str,
+        ids: String,
+        mut body: Value,
+    ) -> Result<(), String> {
         // 未提交的字段不能记为人工清空。
         if let Some(fields) = body.as_object_mut() {
             fields.retain(|_, v| !v.is_null())
@@ -108,17 +149,15 @@ impl Output<'_> {
             .ok_or("authentication_required")?;
         let response = self
             .client
-            .post(format!("{}/api/v1/cash-records/commands", self.base))
+            .post(format!("{}{path}", self.base))
             .bearer_auth(token)
-            .header("x-ft-account-ids", account.id.to_string())
+            .header("x-ft-account-ids", ids)
             .header("idempotency-key", &id)
             .json(&body)
             .send()
             .await;
         let receipt = match response {
-            Ok(r) if r.status().is_success() => {
-                r.json::<CashCreationReceipt>().await.ok().filter(valid)
-            }
+            Ok(r) if r.status().is_success() => r.json().await.ok().and_then(|v| receipt(v, kind)),
             Ok(r) if r.status().is_client_error() => {
                 let status = r.status().as_u16();
                 let error = r.json::<Value>().await.unwrap_or_default();
@@ -135,7 +174,7 @@ impl Output<'_> {
         };
         let receipt = match receipt {
             Some(receipt) => Some(receipt),
-            None => self.lookup_creation(token, &id).await,
+            None => self.lookup_creation(token, &id, kind).await,
         };
         let Some(receipt) = receipt else {
             if !self.machine {
@@ -182,7 +221,12 @@ impl Output<'_> {
         }
     }
 
-    async fn lookup_creation(&self, token: &str, id: &str) -> Option<CashCreationReceipt> {
+    async fn lookup_creation(
+        &self,
+        token: &str,
+        id: &str,
+        kind: &str,
+    ) -> Option<CashCreationReceipt> {
         let response = self
             .client
             .get(format!(
@@ -196,6 +240,23 @@ impl Output<'_> {
         if !response.status().is_success() {
             return None;
         }
-        response.json().await.ok().filter(valid)
+        receipt(response.json().await.ok()?, kind)
     }
+}
+
+#[test]
+fn transfer_receipt_requires_named_fields_and_matching_kind() {
+    let kind = "cash_create_transfer";
+    let mut value = json!({"receipt_id":"receipt","operation_kind":kind,"committed":true,
+        "created_at":"2026-10-10T10:10:10Z","ledger_seq":"1","retained_transaction_id":"1",
+        "status":"success","commit_outcome":{"has_new_failures":false,"has_business_writes":true,"reason_codes":[]}});
+    assert!(receipt(value.clone(), kind).is_some());
+    assert!(receipt(value.clone(), "cash_create_manual").is_none());
+    assert!(receipt(
+        json!(value.as_object().unwrap().values().collect::<Vec<_>>()),
+        kind
+    )
+    .is_none());
+    value["commit_outcome"] = json!([false, true, []]);
+    assert!(receipt(value, kind).is_none());
 }

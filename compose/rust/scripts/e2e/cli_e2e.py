@@ -224,6 +224,120 @@ def check_identity():
     record("auth.stdin-atomic-workspace", True)
 
 
+def interrupted_commit(plan, mode):
+    import http.client
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from pathlib import Path
+    from threading import Thread
+    from urllib.parse import urlsplit
+
+    server = urlsplit(BASE)
+    calls = []
+    class Disconnect(BaseHTTPRequestHandler):
+        def log_message(self,*args):
+            pass
+
+        def forward(self):
+            key = self.headers.get("Idempotency-Key")
+            calls.append((self.command, self.path, key))
+            if self.command == "GET" and mode=="missing":
+                self.send_error(404)
+                return
+            conn = http.client.HTTPConnection(server.hostname,server.port,timeout=10)
+            conn.request(self.command,self.path,self.rfile.read(int(self.headers.get("Content-Length",0))),
+                         dict(self.headers))
+            response = conn.getresponse()
+            data = response.read()
+            conn.close()
+            assert response.status == 200
+            if self.command=="POST" and mode in ("disconnect","missing"):
+                self.close_connection = True
+                return
+            status = 200
+            if self.command=="POST" and mode=="unknown":
+                status = 409
+                data = b'{"error":{"code":"result_unknown"},"commit_state":"unknown"}'
+            elif self.command=="POST" or mode=="both_incomplete":
+                body=json.loads(data)
+                body.pop("retained_transaction_id")
+                data=json.dumps(body).encode()
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(data)
+
+        do_GET = do_POST = forward
+
+    with HTTPServer(("127.0.0.1",0),Disconnect) as proxy:
+        url = f"http://127.0.0.1:{proxy.server_port}"
+        state = Path(WORK) / "interrupted-edit.json"
+        state.write_text(json.dumps(dict(json.loads(Path(ENV["FT_CLI_STATE"]).read_text()),server=url)))
+        thread = Thread(target=proxy.serve_forever)
+        thread.start()
+        try:
+            result = subprocess.run([CLI,"--json","cash","commit",plan["plan_id"],"--review",plan["plan_revision"]],
+                capture_output=True,text=True,timeout=12,env=dict(ENV,FT_CLI_STATE=str(state),FT_SERVER_URL=url))
+        finally:
+            proxy.shutdown()
+            thread.join()
+    key = calls[0][2]
+    assert key and calls == [("POST","/api/v1/cash-mutations/plans/"+plan["plan_id"]+"/commit",key),
+                            ("GET","/api/v1/cash-mutations/receipts/by-key/"+key,None)]
+    output = json.loads(result.stdout)
+    if mode in ('missing','both_incomplete'):
+        assert result.returncode and output["error"]==dict(code="result_unknown",operation_id=key,commit_state="unknown")
+    else:
+        assert result.returncode==0 and output["operation_id"]==key
+        assert output["receipt"]["plan_id"]==plan["plan_id"]
+
+
+def check_edit(workspace):
+    from pathlib import Path
+    account = str(cli_json("account","create","--name","买菜")["id"])
+    saved = cli_json("cash","add","--account",account,"--amount=-16.70","--currency","CNY",
+                     "--occurred-at","2026-11-26T04:01:00Z","--type","consumption","--json")
+    tid = saved["receipt"]["retained_transaction_id"]
+    before = cli_json("cash","record",tid,"--json")["record"]
+    source = Path(WORK)/"edit.json"
+    args = ["cash","edit","--input",str(source),"--json","--workspace",workspace]
+    command = dict(intent="edit_entry",transaction_id=tid,expected_revision=int(before["row_revision"]),
+                   patch=dict(note="青菜"))
+    source.write_text(json.dumps(command))
+    assert cli_json(*args,expect_ok=False)["error"]["code"] == "import_input_invalid"
+    source.write_text(json.dumps(dict(command,entry_id=before["entry"]["entry_id"],
+                                     expected_entry_revision=int(before["entry"]["revision"]))))
+    plan = cli_json(*args)
+    assert plan["can_commit"] and plan["items"][0]["display"]["note"] == "青菜"
+    assert set(plan) == {"plan_id","edit_context_id","plan_revision","expires_at","summary","item_counts",
+                         "can_commit","items","pages","invalidated_choices","additional_effects"}
+    assert plan["items"][0]["member_refs"] == [dict(transaction_id=tid,row_ref=None)]
+    assert plan == cli_json("cash","plan",plan["plan_id"],"--json")
+    assert cli_json("cash","record",tid,"--json")["record"] == before
+    commit = ["cash","commit",plan["plan_id"],"--workspace",workspace,"--json","--review"]
+    assert cli_json(*commit,"2",expect_ok=False)["error"]["code"] == "plan_changed"
+    assert plan["plan_revision"] == "1"
+    result = cli_json(*commit,"1")
+    assert set(result)=={"operation_id","receipt"} and result["receipt"]["plan_id"]==plan["plan_id"]
+    assert result["receipt"]["operation_kind"]=="mutation" and result["receipt"]["committed"]
+    current = cli_json("cash","record",tid,"--json")["record"]
+    assert current["entry"]["fields"]["note"] == "青菜"
+    for mode in ["disconnect","missing","incomplete","both_incomplete","unknown"]:
+        note = "修改-" + mode
+        current = cli_json("cash","record",tid,"--json")["record"]
+        source.write_text(json.dumps(dict(command,intent="edit_record",expected_revision=int(current["row_revision"]),
+                                          patch=dict(note=note))))
+        updated = cli_json(*args)
+        assert updated["items"][0]["display"]["note"]==note
+        interrupted_commit(updated, mode)
+        assert cli_json("cash","record",tid,"--json")["record"]["entry"]["fields"]["note"]==note
+    duplicate = json.dumps(dict(command,intent="edit_record",patch={})).replace('"patch": {}','"patch":{"amount":"12","amount":"15"}')
+    source.write_text(duplicate)
+    assert cli_json(*args,expect_ok=False)["error"]["code"]=="invalid_parameter"
+    for invalid in ["{}",'{"intent":"edit_entry","intent":"save_draft"}','{"commands":[]}']:
+        source.write_text(invalid)
+        assert cli("cash","edit","--input",str(source),"--json",expect_ok=False).returncode
+    record("cash.edit-plan-commit",True)
+
+
 def main():
     os.makedirs(WORK, exist_ok=True)
 
@@ -243,7 +357,7 @@ def main():
     empty = cli("account", "create", "--name", "未选择", expect_ok=False)
     record("workspace.unselected", empty.returncode != 0 and "workspace_not_selected" in empty.stderr)
     ENV["FT_CLI_STATE"] = original
-    record("workspace.unselected.no-write", not as_list(cli_json("account", "list"), "items"))
+    record("workspace.unselected.no-write", not as_list(cli_json("account", "list"), "accounts"))
     workspace_id = created.get("active_workspace_id")
     record("workspace.create", bool(workspace_id), str(created)[:120])
     listed = cli_json("workspace", "list")
@@ -259,7 +373,7 @@ def main():
     stale = cli("account", "create", "--name", "旧工作区", expect_ok=False)
     record("workspace.stale", stale.returncode != 0 and "workspace_access_denied" in stale.stderr)
     ENV["FT_CLI_STATE"] = original
-    record("workspace.no-wrong-write", not as_list(cli_json("account", "list"), "items"))
+    record("workspace.no-wrong-write", not as_list(cli_json("account", "list"), "accounts"))
     used = cli_json("workspace", "use", workspace_id)
     record("workspace.use", used.get("active_workspace_id") == workspace_id, str(used)[:120])
 
@@ -269,8 +383,10 @@ def main():
         payload = cli_json("account", "create", "--name", name)
         accounts[name] = payload.get("account_id") or payload.get("id")
         record("account.create[%s]" % name, bool(accounts[name]), str(payload)[:120])
-    account_list = cli_json("account", "list")
-    names = {a.get("name") for a in as_list(account_list, "items")}
+    account_list = cli_json("account", "list", "--workspace", workspace_id, "--json")
+    assert set(account_list) == {"accounts"}
+    assert all(isinstance(a["id"], str) for a in account_list["accounts"])
+    names = {a["name"] for a in account_list["accounts"]}
     record("account.list", {"支付宝", "微信", "建行"} <= names, str(sorted(names)))
 
     foreign = cli_json("account","create","--name","外币卡","--currency","USD","--currency","HKD")["id"]
@@ -399,6 +515,13 @@ def main():
     page = cli_json("import", "preview", "--batch-id", edited["batch_id"], "--map", f"s2={accounts['建行']}")
     receipt = cli_json("import", "confirm", page["batch_id"], "--idempotency-key", "mixed-1")
     record("map.confirm", receipt["inserted"] == 4 and receipt["drafts"] == 1)
+    for name, balance in [("支付宝", "-130.00"), ("建行", "-170.00")]:
+        details = cli_json("account","show",str(accounts[name]),"--workspace",workspace_id,"--json")
+        assert set(details) == {"account","balances"}
+        assert details["account"]["account_id"] == str(accounts[name])
+        assert isinstance(details["account"]["account_revision"], str)
+        assert details["balances"] == [dict(name=name,type="cash",currency="CNY",active=True,balance=balance)],details
+    record("account.split-no-draft",True)
     parents = {row["state"]: row["id"] for row in dump("cash_transactions")
                if row.get("account_id") is None}
     parts = sorted(dump("cash_transaction_components"), key=lambda row: row["ordinal"])
@@ -608,6 +731,7 @@ def main():
     mixed = cli_json("import", "run", wx, "--account-id", str(accounts["微信"]))
     record("processing.direction.mixed.pending", mixed["mapping"]["pending"]["category"] == 2, str(mixed))
 
+    check_edit(workspace_id)
     # 7. 投资 / 同步 / 助手
     broker = cli_json("account", "create", "--name", "证券账户", "--type", "security")
     events = {"events": [{"account_id": broker.get("account_id") or broker["id"], "record_type": "trade",

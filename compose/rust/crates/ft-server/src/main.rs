@@ -769,6 +769,9 @@ async fn legacy_account(
     Query(query): Query<HashMap<String,String>>,
 ) -> ApiResult<Value> {
     let id = account_id.parse().map_err(|_| ApiError(FtError::not_found("account_not_found")))?;
+    if query.get("view").is_some_and(|v| v == "cash-details") {
+        return Ok(Json(serde_json::json!(account::details(&state, &access, id).await?)));
+    }
     if query.get("view").is_some_and(|v| v == "cash") {
         return Ok(Json(account::read(&state, &access, id).await?));
     }

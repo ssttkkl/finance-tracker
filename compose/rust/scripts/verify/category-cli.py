@@ -1,7 +1,6 @@
 """在独立测试服务用真实 ft 验证分类命令及 JSON 输出。"""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
-import http.client
 import json
 import os
 from pathlib import Path
@@ -68,6 +67,8 @@ def check_transport(tmp):
                 assert error["code"] == "result_unknown" and error["commit_state"] == "unknown", error
                 assert fake.calls == ["/api/v1/cash-categories"]
             fake.status = 200
+            fake.body = b'{"items":[[1,"test","cash",true,["CNY"]]]}'
+            assert ft("account","list","--json",server=server,fail=True)["error"]["code"] == "protocol_error"
             fake.body = b'{"id":"1","revision":1,"name":"test","path":["test"],"sort_order":1,"depth":1,"parent_id":null}'
             assert ft(*create,server=server,fail=True)["error"]["code"] == "result_unknown"
             fake.body = b'{"projection_version":2,"projection_count":1,"updated_transaction_count":1}'
@@ -113,15 +114,9 @@ with tempfile.TemporaryDirectory() as tmp:
     ft("category","edit",child,"--root","--revision",3,"--json")
     moved = ft("category","reorder",child,"--revision",4,"--direction","before_target","--target",category,"--json")
     assert moved["revision"] == "5" and ft("category","list","--json")["items"][0]["id"] == child
-    # 目前只有 HTTP 账户创建接口能指定币种。
-    conn = http.client.HTTPConnection("127.0.0.1",urllib.parse.urlsplit(origin).port,timeout=10)
-    token = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())["token"]
-    conn.request("POST","/api/v1/accounts",json.dumps(dict(name="零钱",account_type="cash",currencies=["CNY"])),
-                 {"Authorization":"Bearer "+token,"Content-Type":"application/json","x-ft-workspace-id":workspace})
-    res = conn.getresponse()
-    assert res.status == 200
-    account = json.loads(res.read())["id"]
-    conn.close()
+    account = ft("account","create","--name","零钱","--currency","CNY")["id"]
+    def balances():
+        return ft("account","show",account,"--json")["balances"]
     add = ("--currency","CNY","--occurred-at","2026-11-19T12:00:00Z","--type","consumption","--json")
     for alias in ("0"+str(account),"+"+str(account)):
         bad = ft("cash","add","--account",alias,"--amount=-1",*add,fail=True)
@@ -159,11 +154,13 @@ with tempfile.TemporaryDirectory() as tmp:
     delete = ("cash","delete",*ids,"--ledger-seq",version,"--json")
     impact = dict(projection_count=2,transaction_count=2,relation_group_count=0)
     assert ft(*delete) == impact
+    assert balances()[0]["balance"] == "-3.00"
     assert ft(*delete,"--confirm") == dict(impact,deleted=True,projection_version=str(version+1))
     assert ft(*delete,"--confirm",fail=True)["error"]["code"] == "projection.version_conflict"
     assert ft("ledger","pages","--section","cash_entries")["items"] == []
     for section in ["cash_transactions","cash_transaction_components"]:
         assert ft("ledger","pages","--section",section)["items"] == [], section
+    assert balances() == []
     bill = Path(tmp)/"reimport.csv"
     bill.write_text("""微信支付账单明细
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
@@ -177,5 +174,6 @@ with tempfile.TemporaryDirectory() as tmp:
     original, version = import_one()
     ft("cash","delete",original,"--ledger-seq",version,"--confirm","--json")
     restored, latest = import_one()
+    assert balances()[0]["balance"] == "-28.00"
     assert restored != original and latest == version + 2
     print("分类与收支删除 CLI 命令及 JSON 输出通过")

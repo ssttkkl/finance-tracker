@@ -2,7 +2,9 @@
 
 mod maintenance;
 mod currency;
+mod accounts;
 mod cash;
+mod edits;
 mod session;
 mod workspace;
 use workspace::{MemberCommand, InviteCommand};
@@ -123,6 +125,14 @@ enum CashCommand {
     List(cash::List),
     /// 按月和币种汇总全部符合条件的收支
     Summary(cash::Filters),
+    /// 从 JSON 文件预览收支修改或关联操作
+    Edit(edits::Edit),
+    /// 查看尚未提交的修改
+    Plan(edits::Plan),
+    /// 根据流水 ID 查找可关联的流水
+    Candidates(edits::Candidates),
+    /// 提交已查看的指定版本
+    Commit(edits::Commit),
     /// 给选中的收支设置或清除分类
     Categorize(maintenance::Categorize),
     /// 查看删除影响，追加 --confirm 确认删除所选收支
@@ -153,9 +163,14 @@ enum AccountCommand {
         #[arg(long, value_name = "CODE", value_parser = currency_code)]
         currency: String,
     },
-    List {
-        #[arg(long, default_value_t = 50)]
-        limit: usize,
+    /// 列出所有现金、借入和借出账户
+    List { #[arg(long)] workspace: Option<String> },
+    /// 查看账户和分币种余额
+    Show {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        account_id: i64,
+        #[arg(long)]
+        workspace: Option<String>,
     },
 }
 
@@ -375,6 +390,10 @@ async fn run() -> Result<(), String> {
         Command::Category(args) => maintenance.category(args).await?,
         Command::Cash(CashCommand::List(args)) => maintenance.read_cash(args.filters, Some(args.page)).await?,
         Command::Cash(CashCommand::Summary(filters)) => maintenance.read_cash(filters, None).await?,
+        Command::Cash(CashCommand::Edit(args)) => maintenance.edit(args).await?,
+        Command::Cash(CashCommand::Plan(args)) => maintenance.plan(args).await?,
+        Command::Cash(CashCommand::Candidates(args)) => maintenance.candidates(args).await?,
+        Command::Cash(CashCommand::Commit(args)) => maintenance.commit(args).await?,
         Command::Cash(CashCommand::Categorize(args)) => maintenance.categorize(args).await?,
         Command::Cash(CashCommand::Delete(args)) => maintenance.delete(args).await?,
         Command::Auth(action) => session::output(session::authenticate(&client, &base, &mut state, action).await, cli.json)?,
@@ -418,17 +437,8 @@ async fn run() -> Result<(), String> {
             let token = require_token(&state)?;
             print_value(&currency::append(&client, &base, &token, id, currency).await?)?;
         }
-        Command::Account(AccountCommand::List { limit }) => {
-            let token = require_token(&state)?;
-            let value = send(
-                client
-                    .get(format!("{base}/api/v1/ledger/pages"))
-                    .query(&[("section", "accounts".to_string()), ("limit", limit.to_string())]),
-                Some(&token),
-            )
-            .await?;
-            print_value(&value)?;
-        }
+        Command::Account(AccountCommand::List { workspace }) => maintenance.account_list(workspace).await?,
+        Command::Account(AccountCommand::Show { workspace, account_id }) => maintenance.account_details(workspace, account_id).await?,
         Command::Import(ImportCommand::Prepare { files }) => {
             let token = require_token(&state)?;
             let (id, _) = upload_files(&client, &base, &token, files).await?;

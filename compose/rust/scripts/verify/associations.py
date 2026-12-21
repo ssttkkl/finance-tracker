@@ -275,6 +275,15 @@ with tempfile.TemporaryDirectory() as temp:
         VALUES ('{workspace}','refund_offset',1301,1302,6301,6302,1301,6301,'expense','refund','40','ignored','rejected');""")
     assert "1302" in ids(search(1301,kind="refund_offset"))
     initial = snapshot()
+    candidates = cli("cash","candidates","1301","--kind","refund_offset","--workspace",workspace,"--json")
+    row = next(row for row in candidates["items"] if row["transaction_id"] == "1302")
+    assert row["component_choices"] == [dict(anchor_component_id="6301",target_component_id="6302")]
+    assert row["row_revision"] == "1" and "ledger_seq" not in row
+    source = Path(temp)/"relation.json"
+    source.write_text(json.dumps(proposal()))
+    proposed = cli("cash","edit","--input",str(source),"--json")
+    assert proposed["can_commit"] and proposed["items"][0]["display"]["amount"]=="-60"
+    assert cli("cash","plan",proposed["plan_id"],"--json")==proposed and snapshot()==initial
     preview(dict(proposal(), relation_additions=[["1302",1,"6301","6302","refund_offset",None]]),400)
     inspection = preview(dict(proposal(),relation_additions=[]))
     assert not inspection["can_commit"] and len(detail(inspection)["members"])==1

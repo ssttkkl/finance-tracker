@@ -190,6 +190,10 @@ ft-cli ledger pages --section cash_transactions --limit 20
 ft-cli import preview ~/账单/微信.xlsx --account-id 1
 ```
 
+### 查看账户余额
+
+用 `ft-cli account list --json` 查看账户 ID，用 `ft-cli account show "$ACCOUNT_ID" --json` 查看账户资料和分币种余额。余额只统计已入账且尚未删除的流水。多账户支付按各自分摊额计算，未发生交易的币种不列余额。
+
 ### 记账与查看流水
 
 `ft-cli account create --name 零钱` 默认支持 CNY。多币种账户可用 `ft-cli account create --name 外币卡 --currency USD --currency HKD`，只启用列出的币种。已有账户用 `ft-cli account add-currency 12 --currency CNY` 追加，保留其他币种。
@@ -214,6 +218,31 @@ ft-cli cash summary --timezone Asia/Shanghai --account "$ACCOUNT_ID" --json
 继续翻页时保留筛选条件和时区，传 `--cursor` 和上页的 `page.next_cursor`。也可用 `--start-index 20 --ledger-seq "$SEQ"` 从第 21 笔继续。版本发生变化时从头读取。用 `ft-cli cash list --help` 查看可用的筛选条件。
 
 用 `ft-cli cash show "$PROJECTION_ID" --json` 查看单笔收支。把列表中 `projection_id` 的完整值传给命令。结果中的 `evidence` 包含主流水、组成流水、已确认关联、其他关联提示、退款时间线和资金调拨依据。要看原始账单字段，请把对应的流水 ID 传给 `cash record`。
+
+### 编辑收支和处理关联
+
+先运行 `ft-cli cash record "$TRANSACTION_ID" --json`，从 `record` 取流水 ID 和版本，从 `record.entry` 取收支 ID 和版本。下面的示例修改备注。用实际 ID 和版本替换示例值，版本在输入文件中为整数。金额字段用十进制字符串。
+
+```json
+{
+  "intent": "edit_entry",
+  "transaction_id": "42",
+  "expected_revision": 1,
+  "entry_id": "e-42",
+  "expected_entry_revision": 1,
+  "patch": {"note": "买菜"}
+}
+```
+
+```sh
+ft-cli cash edit --input "$EDIT_FILE" --json
+ft-cli cash plan "$PLAN_ID" --json
+ft-cli cash commit "$PLAN_ID" --review "$PLAN_REVISION" --json
+```
+
+`edit` 仅预览，`plan` 用于再次查看。确认结果符合预期且 `can_commit` 为 true 后，再用原 `plan_id` 和 `plan_revision` 提交。计划过期或流水有变化时，重新查看流水并预览。结果不明时，CLI 在当前进程查询一次收据，仍不明确会返回操作 ID。
+
+要把退款关联到消费，用 `ft-cli cash candidates "$TRANSACTION_ID" --kind refund_offset --json` 查询。可传 `--keyword`、`--account`、`--date-from`、`--date-to`、`--timezone`、`--amount` 和 `--cursor`。从目标流水的 `component_choices` 中选择实际支付项。预览文件的 `intent` 用 `maintain_relations`，`relation_additions` 放一个对象，包含 `kind`、`target_transaction_id`、`expected_target_revision`、`anchor_component_id` 和 `target_component_id`。沿用上面的预览和提交流程。
 
 ### 删除收支
 

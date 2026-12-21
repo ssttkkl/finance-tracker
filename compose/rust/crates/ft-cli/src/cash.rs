@@ -1,5 +1,5 @@
 mod add;
-mod record;
+pub(crate) mod record;
 mod show;
 pub use add::Add;
 pub use record::Record;
@@ -79,7 +79,7 @@ pub struct Position {
 }
 
 // 保留原命令的十进制标识。账单原文中的同名字段不属于命令标识。
-fn exact_ids(value: &mut Value) {
+pub(crate) fn exact_ids(value: &mut Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(exact_ids),
         Value::Object(fields) => {
@@ -108,7 +108,7 @@ fn exact_ids(value: &mut Value) {
     }
 }
 
-fn terminal(value: &str) -> String {
+pub(crate) fn terminal(value: &str) -> String {
     let mut text = String::new();
     for c in value.chars() {
         if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {

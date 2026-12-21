@@ -59,15 +59,15 @@ ft cash list --workspace "$WORKSPACE_ID" --limit 20 --json
 ```sh
 ft cash add --workspace "$WORKSPACE_ID" --account "$ACCOUNT_ID" \
   --amount 35.00 --currency CNY --type income --subtype not_applicable \
-  --occurred-at '2026-11-12T12:00:00+08:00' --note '报销' --json
+  --occurred-at '2026-11-12T04:00:00Z' --note '报销' --json
 ```
 
-记账前确认账户已支持所需币种。`ft account create` 默认使用 CNY，多币种可重复传 `--currency`。需要追加时用 `ft account add-currency ID --currency CODE`，保留已有币种。用 `ft cash record ID --json` 查看单笔流水，ID 取自 `receipt.retained_transaction_id`。未收到明确结果时，命令在当前进程查一次原收据。若仍返回 `result_unknown`，保留 `error.operation_id`，先看账本，不要重新发起记账。
+用 `ft account list --json` 选择账户，用 `ft account show ID --json` 查看分币种余额。记账前确认账户已支持所需币种。`ft account create` 默认使用 CNY，多币种可重复传 `--currency`。需要追加时用 `ft account add-currency ID --currency CODE`，保留已有币种。用 `ft cash record ID --json` 查看单笔流水，ID 取自 `receipt.retained_transaction_id`。未收到明确结果时，命令在当前进程查一次原收据。若仍返回 `result_unknown`，保留 `error.operation_id`，先看账本，不要重新发起记账。
 
 | 用户任务 | CLI 入口 |
 |---|---|
-| 账户间转账 | `ft cash transfer`。指定转出和转入账户、两端币种、日期、时间；跨币种时提供实际到账金额 `--to-amount` |
-| 编辑、分类或删除收支 | `ft cash --help`。分类用 `ft cash categorize ID... --ledger-seq SEQ (--category ID 或 --clear) --json`，ID 为 `cash-entry:` 加 `ledger pages --section cash_entries` 返回的收支 ID。用 `ft cash delete ID... --ledger-seq SEQ --json` 查看删除影响，用户确认后加 `--confirm`。结果未知时先刷新列表 |
+| 编辑收支和处理关联 | 用 `ft cash candidates ID --json` 查看可关联流水。`ft cash edit --input FILE --json` 预览，`ft cash plan PLAN --json` 查看。用户确认后用 `ft cash commit PLAN --review N --json` 提交原版本。 |
+| 分类或删除收支 | 分类用 `ft cash categorize ID... --ledger-seq SEQ (--category ID 或 --clear) --json`，ID 为 `cash-entry:` 加 `ledger pages --section cash_entries` 返回的收支 ID。用 `ft cash delete ID... --ledger-seq SEQ --json` 查看删除影响，用户确认后加 `--confirm`。结果未知时先刷新列表 |
 | 查看或调整分类 | `ft category --help`。删除前用 `ft category impact ID --json` 查看引用影响，确认时传 `--revision`、`--category-revision`、`--usage` 和 `--confirm` |
 | 创建账户、管理工作区成员或邀请 | `ft account --help`、`ft workspace --help`。财务账户用账户 ID，成员操作用用户 ID |
 

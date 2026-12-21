@@ -16,13 +16,18 @@ pub struct Record {
     workspace: Option<String>,
 }
 
-type Fields = BTreeMap<String, Box<RawValue>>;
+pub(crate) type Fields = BTreeMap<String, Box<RawValue>>;
 
 // 只改协议中的整数标识。原文和待处理字段原样输出，不经浮点数解码。
-fn exact_record(record: &CashCurrentRecord) -> serde_json::Result<Fields> {
+pub(crate) fn exact_record(
+    record: &CashCurrentRecord,
+    candidate: bool,
+) -> serde_json::Result<Fields> {
     let mut fields: Fields = serde_json::from_str(to_raw_value(record)?.get())?;
-    for key in ["ledger_seq", "component_choices", "unavailable_reason"] {
-        fields.remove(key);
+    fields.remove("ledger_seq");
+    if !candidate {
+        fields.remove("component_choices");
+        fields.remove("unavailable_reason");
     }
     fields.insert(
         "row_revision".into(),
@@ -127,7 +132,7 @@ impl Output<'_> {
             print_value(&Response {
                 workspace_id: &self.state.active_workspace_id,
                 ledger_seq: seq.to_string(),
-                record: exact_record(&record).map_err(|_| "protocol_error")?,
+                record: exact_record(&record, false).map_err(|_| "protocol_error")?,
             })
         } else {
             let mut parts = vec![terminal(&record.transaction_id)];

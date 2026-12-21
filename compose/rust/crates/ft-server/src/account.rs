@@ -10,6 +10,9 @@ use ft_contracts::cash_ledger::{
 use ft_core::{json::canonical_digest, FtError, FtResult, LedgerTime};
 use serde_json::{json, Value};
 
+mod balances;
+pub use balances::details;
+
 pub(crate) const MAX_CURRENCY_BYTES: usize = 65_536;
 
 pub(crate) fn invalid() -> FtError {

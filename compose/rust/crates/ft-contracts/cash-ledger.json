@@ -313,6 +313,34 @@
       "has_business_writes": "bool",
       "reason_codes": "String[]"
     },
+    "CashAccountDirectory": {
+      "items": "AccountReference[]"
+    },
+    "CashAccountDetails": {
+      "account": "CashAccountView",
+      "balances": "CashAccountBalance[]"
+    },
+    "CashAccountView": {
+      "account_id": "String",
+      "name": "String",
+      "type": "String",
+      "active": "bool",
+      "currencies": "String[]",
+      "account_revision": "i64",
+      "deleted": "bool",
+      "capabilities": "CashAccountCapabilities"
+    },
+    "CashAccountCapabilities": {
+      "can_update": "bool",
+      "can_delete": "bool"
+    },
+    "CashAccountBalance": {
+      "name": "String",
+      "type": "String",
+      "currency": "String",
+      "active": "bool",
+      "balance": "String"
+    },
     "AccountReference": {
       "id": "i64",
       "name": "String",

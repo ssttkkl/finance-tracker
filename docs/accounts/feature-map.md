@@ -1,6 +1,6 @@
 # 账户模块
 
-Compose 记账表单通过 Rust 收支目录选择账户，可以直接新建账户并返回原表单。服务端按操作 ID 保存创建结果，表单按账户 ID 读取最新名称和币种。`ft account list` 和导入页面仍使用各自的账户读取入口。现金导入共用账户资格、补齐缺失币种和按原修订撤回的操作。`ft account show` 独立展示分币种余额。入口见[账本 CLI](../../compose/README.md#账本-cli)。
+Compose 记账表单通过 Rust 收支目录选择账户，可以直接新建账户并返回原表单。服务端按操作 ID 保存创建结果，表单按账户 ID 读取最新名称和币种。`ft account list` 读取完整现金账户目录。现金导入共用账户资格、补齐缺失币种和按原修订撤回的操作。`ft account show` 按账户 ID 展示分币种余额。Rust 汇总正式支付项，排除草稿和已删除流水。入口见[账本 CLI](../../compose/README.md#账本-cli)。
 
 
 [返回产品总览](../feature-map.md) · [跨端覆盖与待办](../feature-map.md#跨端覆盖与待办)
