@@ -174,7 +174,7 @@ struct FtError { status: StatusCode, code: &'static str, details: Option<Value> 
 
 ### 3.8 可观测
 
-- 请求日志：method、path 模板、status、耗时、请求 id、用户/工作区 id；不含载荷、不含令牌。
+- 请求日志只记录方法、路由模板、状态码、耗时、请求 ID 和构建版本，不记录用户或工作区标识、载荷和令牌。
 - 领域计数：导入批次各阶段耗时与行数、写集字节数、收据结果计数、弃用入口调用量（D12）。
 - 运行期读数：`GET /api/v1/diagnostics/deprecated-usage` 返回旧写集入口按天的调用计数（仅管理员），供判断下线时机。
 - 健康：`/healthz`（进程存活）、`/readyz`（依赖自检）。

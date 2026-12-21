@@ -45,7 +45,7 @@ async fn password_task<T: Send + 'static>(
 ) -> FtResult<T> {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
     let permit = SLOTS.acquire().await.map_err(|_| FtError::internal("auth_hash_failed"))?;
-    tokio::task::spawn_blocking(move || {
+    crate::diagnostics::blocking(move || {
         let _permit = permit;
         work()
     }).await.map_err(|_| FtError::internal("auth_hash_failed"))?

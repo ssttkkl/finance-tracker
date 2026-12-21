@@ -56,7 +56,7 @@ pub(super) async fn cash_members(
     let (mut tx, version) = access.begin_read(&state).await?;
     let data = Snapshot::load(&mut tx, &access.workspace).await?;
     tx.commit().await?;
-    let result = tokio::task::spawn_blocking(move || data.current_members(&body.projection_id, version))
+    let result = crate::diagnostics::blocking(move || data.current_members(&body.projection_id, version))
         .await
         .map_err(|_| snapshot::incomplete())??;
     access.recheck_read(&state).await?;
@@ -95,7 +95,7 @@ pub(super) async fn cash_page(
     scope.validate(&page)?;
     let data = Snapshot::load(&mut tx, &access.workspace).await?;
     tx.commit().await?;
-    let result = tokio::task::spawn_blocking(move || build(data, version, query, scope, page))
+    let result = crate::diagnostics::blocking(move || build(data, version, query, scope, page))
         .await
         .map_err(|_| FtError::internal("projection.incomplete"))??;
     access.recheck_read(&state).await?;
@@ -196,7 +196,7 @@ pub(crate) async fn import_projections(
     }
     let data = Snapshot::load(&mut tx, workspace).await?;
     tx.commit().await?;
-    tokio::task::spawn_blocking(move || {
+    crate::diagnostics::blocking(move || {
         let wanted = ids
             .iter()
             .copied()

@@ -114,7 +114,7 @@ pub(super) async fn read(
     let draft = row.fact.draft;
     let manual = origin == "manual";
     let pending = draft || row.fact.attention;
-    let projection_ref = tokio::task::spawn_blocking(move || {
+    let projection_ref = crate::diagnostics::blocking(move || {
         Ok::<_, FtError>(
             data.views()?
                 .into_iter()

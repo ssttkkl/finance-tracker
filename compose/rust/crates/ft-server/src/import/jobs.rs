@@ -67,7 +67,7 @@ where
     let queue = state.previews.clone();
     if let Ok(_slot) = queue.slots.clone().try_acquire_owned() {
         let work = start(state.clone(), access.clone());
-        let outcome = tokio::spawn(async move {
+        let outcome = crate::diagnostics::run_task(async move {
             let _permit = _slot;
             work.await
         })

@@ -20,7 +20,7 @@ pub(crate) async fn cash_evidence(
     let w = &access.workspace;
     let (mut tx, version) = access.begin_read(&state).await?;
     let snapshot = Snapshot::load(&mut tx, w).await?;
-    let (data, mut projection, group) = tokio::task::spawn_blocking(move || {
+    let (data, mut projection, group) = crate::diagnostics::blocking(move || {
         let view = snapshot.evidence_view(&request.projection_id)?;
         let rendered = view.render(version);
         let group = view.projection;

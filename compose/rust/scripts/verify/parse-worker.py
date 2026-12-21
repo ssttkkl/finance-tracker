@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as directory:
     base = "http://" + address
     env = dict(os.environ, FT_IMPORT_STAGING_BACKEND="memory", FT_IMPORT_STAGING_ALLOW_MEMORY="1",
                FT_CLI_STATE=str(root/"state.json"), FT_DATABASE_URL=f"sqlite://{root}/worker.db?mode=rwc",
-               FT_BIND=address, RUST_LOG="tower_http=debug,ft_server=error")
+               FT_BIND=address, RUST_LOG="ft_server=error,ft_server::diagnostics=info")
     missing = subprocess.run([server], env=dict(env, FT_PDFIUM_LIBRARY_PATH=str(root/"missing")),
                              capture_output=True, timeout=10)
     assert missing.returncode != 0 and b"pdfium_unavailable" in missing.stdout + missing.stderr
@@ -143,5 +143,6 @@ with tempfile.TemporaryDirectory() as directory:
             process.terminate()
             process.wait(timeout=10)
     log = (root/"server.log").read_bytes()
-    assert b"/files" in log and b"private-example" not in log and b"013958" not in log
+    assert b"http_request" in log and b"request_id=" in log and b"/files" in log
+    assert b"private-example" not in log and b"013958" not in log
 print("worker HTTP and CLI OK")

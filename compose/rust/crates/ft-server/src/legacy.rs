@@ -560,7 +560,8 @@ pub async fn receipt_by_key_path(state: &AppState, access: &crate::workspace_acc
 }
 
 fn storage(error: sqlx::Error) -> FtError {
-    tracing::error!(error = %error, constraint = ?error.as_database_error().map(|db| db.constraint().map(str::to_string)), "storage error");
+    let kind = error.as_database_error().map(|db| db.kind());
+    tracing::error!(?kind, "storage error");
     FtError::internal("storage_unavailable")
 }
 

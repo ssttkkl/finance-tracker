@@ -240,7 +240,7 @@ pub(crate) async fn targets(
         .collect();
     data.facts(&mut tx, w, None).await?;
     data.links(&mut tx, w, None).await?;
-    let (data, mut selected) = tokio::task::spawn_blocking(move || {
+    let (data, mut selected) = crate::diagnostics::blocking(move || {
         let targets = select(&data, anchor, origins, &criteria)?;
         Ok::<_, FtError>((data, targets))
     })

@@ -333,7 +333,7 @@ impl Addition {
         }
         let kind = self.kind.parse().map_err(|_| invalid())?;
         let (data, group, edge, amount) =
-            tokio::task::spawn_blocking(move || simulate(data, ids, kind))
+            crate::diagnostics::blocking(move || simulate(data, ids, kind))
                 .await
                 .map_err(|_| incomplete())??;
         let merge = merge::prepare(tx, w, &group, self.common_fields.as_ref()).await?;
@@ -510,7 +510,7 @@ async fn inspect(
     let rows = data
         .source_fields(tx, w, &data.members.keys().copied().collect::<Vec<_>>())
         .await?;
-    tokio::task::spawn_blocking(move||{
+    crate::diagnostics::blocking(move||{
         let mut groups=data.projections()?;
         let group=groups.pop().ok_or_else(changed)?;
         if !groups.is_empty() || !group.members.contains(&anchor) || group.members.len()!=data.members.len() { return Err(changed()); }

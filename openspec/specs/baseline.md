@@ -42,9 +42,9 @@
 
 ## 部署诊断
 
-[Web 认证诊断](../../compose/shared/src/wasmJsMain/kotlin/com/finance/tracker/data/BrowserAuthDiagnostics.kt)读取 `X-Request-ID`，[启动脚本](../../compose/webApp/src/wasmJsMain/resources/startup.js)仅记录符合格式的编号。[Rust 入口](../../compose/rust/crates/ft-server/src/main.rs)记录请求方法和路由模板，跨域显式暴露的响应头只有助手轮次头。[导入诊断](../../compose/rust/crates/ft-server/src/import/diagnostic.rs)单独采集调用帧。
+[Rust 请求诊断](../../compose/rust/crates/ft-server/src/diagnostics.rs)生成 `X-Request-ID`，允许跨域读取，按路由模板记录状态、耗时和版本。[Web 认证诊断](../../compose/shared/src/wasmJsMain/kotlin/com/finance/tracker/data/BrowserAuthDiagnostics.kt)和[启动脚本](../../compose/webApp/src/wasmJsMain/resources/startup.js)按同一请求编号定位登录结果。响应前未处理的 panic 返回固定 500，日志使用有界代码符号。独立后台任务、已经开始返回的流和进程终止不属于请求恢复范围。
 
-当前未见服务端统一生成和返回请求编号、按编号关联安全日志与异常帧、配置后上报未预期异常的完整实现。[部署诊断验收](shared/deployment-diagnostics/spec.md)需要同一次请求的浏览器和服务端证据，存活检查无法覆盖。部署层是否额外提供编号尚未实测。
+[部署诊断](shared/deployment-diagnostics/spec.md)中的服务端错误上报只用本机接收端验证。真实接收方和生产代理的响应头仍需部署时检查，见[排查步骤](../../compose/README.md#部署后排查)。
 
 ## 工作树中的在途行为
 

@@ -779,7 +779,7 @@ fn select_versions(entry: &Entry) -> FtResult<BatchRows> {
 async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResult<Plan> {
     let input = entry.clone();
     let BatchRows { mut plan, mut outcomes, first, mut excluded, by_source } =
-        tokio::task::spawn_blocking(move || select_versions(&input))
+        crate::diagnostics::blocking(move || select_versions(&input))
             .await
             .map_err(|_| FtError::internal("import_source_failed"))??;
     for (source, ids) in by_source {
@@ -885,7 +885,7 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
     bank::review(state, workspace, entry, &mut plan, &mut outcomes).await?;
     // 只为最终保存的流水提取来源信息。大账单的原文解析不能阻塞异步请求。
     let data = Arc::clone(&entry.data);
-    let plan = tokio::task::spawn_blocking(move || {
+    let plan = crate::diagnostics::blocking(move || {
         for planned in &mut plan {
             if planned.update.is_some() { continue; }
             let line = &data.scan.lines[planned.index];

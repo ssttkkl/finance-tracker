@@ -14,23 +14,23 @@ This is a Kotlin Multiplatform project targeting Android, iOS, Web.
 
 1. 在浏览器开发者工具的 Console 搜索 `[Finance Tracker runtime]`。启动记录包含 Git 提交 SHA、安全上下文、跨源隔离、`SharedArrayBuffer`、Web Locks 和 OPFS 能力。也可在 DevTools 的 Local Storage 读取 `finance-tracker:runtime-diagnostics`。记录包含当前页的启动和最近事件，刷新时重新开始。
 2. 找到 `auth_response`，检查 `operation`、`status` 和 `requestId`。也可以在 Network 的响应头查看 `X-Request-ID`。登录及会话返回 `200` 后若仍无法进入账本，先检查启动记录中的 `crossOriginIsolated` 和 `sharedArrayBuffer`，再查看 `[Finance Tracker diagnostic]` 中的应用错误码。
-3. 在 Render API 服务的 Logs 搜索 `request_id=<X-Request-ID>`。`http_request` 包含路由模板、状态、耗时和后端版本，`http_failure` 包含意外异常的异常类型及脱敏 JVM 调用帧。Web 记录全局异常类别及可识别的脚本位置。
+3. 在 Render API 服务的 Logs 搜索 `request_id=<X-Request-ID>`。`http_request` 包含路由模板、状态、耗时和后端版本，`http_failure` 包含响应前未处理的 panic 类型和脱敏 Rust 调用帧。Web 记录全局异常类别及可识别的脚本位置。
 4. 如果浏览器没有收到响应，先在 Network 检查请求目的地、跨源响应和连接状态。如果响应来自托管平台或代理，可能没有应用生成的请求 ID。
 
-Render 提供 Web 构建和后端运行所需的 `RENDER_GIT_COMMIT`。本地 Web 构建从 Git 读取提交 SHA，其他后端部署可在运行时设置 `FT_RELEASE` 为 40 位 Git SHA。诊断保存在浏览器或后端标准输出，无需第三方账号。Render 默认变量见 [Render 环境变量说明](https://render.com/docs/environment-variables)。
+Render 提供 Web 构建和后端运行所需的 `RENDER_GIT_COMMIT`。本地 Web 构建从 Git 读取提交 SHA，其他后端部署可在运行时设置 `FT_RELEASE` 为 40 位 Git SHA。默认在后端标准输出记录请求。自定义 `RUST_LOG` 时需启用 `ft_server::diagnostics=info`。诊断保存在浏览器或后端标准输出，无需第三方账号。Render 默认变量见 [Render 环境变量说明](https://render.com/docs/environment-variables)。
 
 ## Sentry 错误上报
 
-建议为 API（Java）和 Web（Browser JavaScript）各建一个 Sentry 项目。后端在 Render API 服务的运行环境设置 `FT_SENTRY_DSN`，Web 在 Render Static Site 的构建环境设置 `FT_WEB_SENTRY_DSN` 并重新构建。Web DSN 是公开的客户端密钥，可随静态产物发布。请使用项目的 DSN，API Token 用途不同。
+建议为 API（Rust）和 Web（Browser JavaScript）各建一个 Sentry 项目。后端在 Render API 服务的运行环境设置 `FT_SENTRY_DSN`，Web 在 Render Static Site 的构建环境设置 `FT_WEB_SENTRY_DSN` 并重新构建。Web DSN 是公开的客户端密钥，可随静态产物发布。请使用项目的 DSN，API Token 用途不同。
 
 | 来源 | 上报事件 | 可用定位信息 |
 | --- | --- | --- |
-| Kotlin API | 进入通用异常处理的意外服务端错误 | Git SHA、请求 ID、路由模板、状态码、脱敏 JVM 调用帧 |
+| Rust API | 响应前未处理的 panic | Git SHA、请求 ID、路由模板、状态码、脱敏 Rust 调用帧 |
 | Wasm Web | 启动能力缺失、脚本加载或全局运行错误、认证 5xx 及无 HTTP 状态的认证未知错误 | Git SHA、固定错误类别、可识别的脚本位置，以及认证响应中可读的请求 ID |
 
 在 Sentry Issues 查看事件后，用 `request_id` 到 API 服务日志查找同一次请求。Web 启动或本地缓存故障可能没有请求 ID。已知认证 4xx 可在原本地诊断和服务端访问日志中查看。
 
-配置留空时该端不上报。API 可撤掉变量并重启，Web 可撤掉变量并重新构建。接入停用用户信息和 IP 推断，也不采集请求内容、浏览器回放或性能追踪。网络接收方仍能看到连接来源 IP，可在 Sentry 项目隐私设置开启 **Prevent Storing of IP Addresses**。
+API 使用 HTTPS 项目 DSN。本机测试可使用 127.0.0.1 的 HTTP 接收端。发送队列满时丢弃事件，不阻塞响应。配置留空时该端不上报。API 可撤掉变量并重启，Web 可撤掉变量并重新构建。接入停用用户信息和 IP 推断，也不采集请求内容、浏览器回放或性能追踪。网络接收方仍能看到连接来源 IP，可在 Sentry 项目隐私设置开启 **Prevent Storing of IP Addresses**。
 
 Wasm 通过 Rust 服务上传账单、生成预览和确认导入。客户端不在 Worker 中解析账单或生成提交内容。发布时仍需保留 `cash-import-worker/`，投资展示和请求封装依赖此模块。带内容指纹的脚本和 Wasm 可长期缓存，`client.mjs` 每次加载时重新验证缓存。
 

@@ -109,7 +109,7 @@ async fn decode(
         Some("csv") => None,
         _ => return Err(FtError::bad_request("import_file_type_unsupported")),
     };
-    tokio::task::spawn_blocking(move || {
+    crate::diagnostics::blocking(move || {
         let document = match parsed {
             Some(doc) => doc,
             None => ft_import::csv_source::parse_bytes(&bytes)?,

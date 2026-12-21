@@ -278,7 +278,7 @@ pub(crate) async fn online_plan_summary(
 ) -> ApiResult<OnlinePlanSummary> {
     let input: OnlineSummaryRequest = request_body(request).await?;
     let (entry, writable) = load(&state, &access, &input.session_id, &input.plan_id).await?;
-    let summary = tokio::task::spawn_blocking(move || summarize(input, entry, writable))
+    let summary = crate::diagnostics::blocking(move || summarize(input, entry, writable))
         .await
         .map_err(|_| FtError::internal("summary_failed"))??;
     access.recheck_read(&state).await?;

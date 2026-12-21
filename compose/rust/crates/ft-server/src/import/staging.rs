@@ -172,7 +172,7 @@ impl Staging {
                 bytes: None,
             });
         }
-        tokio::task::spawn_blocking(move || {
+        crate::diagnostics::blocking(move || {
             let bytes = snapshot::encode(&entry)?;
             // 两库 staged_key 上限为 128 字符，远端只需要随机版本和完整摘要。
             let key = format!("{}/{}", uuid::Uuid::new_v4(), snapshot::digest(&bytes));
@@ -231,7 +231,7 @@ impl Staging {
     }
 
     async fn put(&self, key: &str, entry: Entry) -> FtResult<()> {
-        let (entry, bytes) = tokio::task::spawn_blocking(move || {
+        let (entry, bytes) = crate::diagnostics::blocking(move || {
             encoded_size(&entry, SESSION_LIMIT).map(|bytes| (entry, bytes))
         })
         .await
@@ -275,7 +275,7 @@ impl Staging {
             let bytes = remote.get(key).await?;
             let max = self.max_rows;
             let key = key.to_owned();
-            return tokio::task::spawn_blocking(move || {
+            return crate::diagnostics::blocking(move || {
                 let mut entry = snapshot::decode(&key, &bytes, max)?;
                 Arc::get_mut(&mut entry.data)
                     .ok_or_else(|| FtError::internal("import_staging_decode_failed"))?

@@ -1,5 +1,16 @@
 # 任务
 
+## HTTP 请求诊断
+
+- [x] 1. 思考。沿用 A 类迁移，按 shared/deployment-diagnostics 恢复请求关联和错误上报。响应已开始、独立队列任务和进程终止不在请求恢复范围。
+- [x] 2. 计划。由服务端生成编号，跨域暴露，路由只记模板。日志和上报仅保留允许字段，使用本机接收端验证。
+- [x] 3. 任务拆分。先复现浏览器登录没有请求头、会话预检缺编号、阻塞和嵌套任务无法归属请求、解析服务日志过滤不匹配。
+- [x] 4. 构建。生产构建允许栈展开，响应前的 panic 统一返回 500，业务错误沿用原合同。直接处理和等待中的阻塞、异步任务共用诊断上下文。上报队列有界，超时或失败不影响响应。
+- [x] 5. 审查。独立 5a、5b 检查安全、工程、契约和差异。修复旧日志过滤使敏感字段测试失效、数据库原始错误泄露、阻塞和预览任务异常漏报，复审无阻断。无 UI 改动，三端业务合同不变。
+- [x] 6. 验证。2026-12-22 00:07 CST，HEAD 与基线 6dc850e23。隔离本步内容 cargo build --locked、cargo test --workspace --locked 224 项通过，暂停的投资库 PostgreSQL 测试 1 项未运行。gen-routes.py、gen-entrypoints.py --check、scripts/verify/run-all.sh、parse-worker.py、session-expiry.py 通过。PostgreSQL 18 专用 _test 库 workspace-matrix.py、associations.py、cash-page.py 通过，后者覆盖排队预览，万笔分类删除 P95 528 ms。OpenSpec 43 项及 git diff --check 通过。
+- [x] 6. 浏览器。Chrome 390×844，http://127.0.0.1:29658，运行 compose-deployment-diagnostics.e2e.ts，密码错误及成功登录进入账本，401 与 200 的编号、构建版本及服务日志对应，控制台和网络无意外错误。截图 login-rejected.png、ledger.png 留在隔离测试输出。compose-startup-diagnostics.node-test.mjs 六项通过。
+- [x] 7. 收尾。更新部署说明、功能地图和实现边界。沿用既有诊断规则，无新增通用规范。回退服务与构建配置时一并还原，观察访问日志和错误事件。仅在本机验证事件投递，正式代理和真实接收端上线前验证。未部署，迁移变更未归档。
+
 ## 规格差异修复
 
 - [x] 1. 思考。按 A 类继续迁移。复查八项差异，投资暂停，优先修复导入财务事实、自动建议及访问边界。

@@ -1,8 +1,9 @@
 use super::{pages::refs, Entry};
+use crate::diagnostics::frames;
 use ft_core::{FtError, FtResult};
 use ft_import::SourcePosition;
 use serde_json::{json, Value};
-use std::{backtrace::Backtrace, cell::RefCell, future::Future};
+use std::{cell::RefCell, future::Future};
 
 struct Trace {
     kind: String,
@@ -11,30 +12,6 @@ struct Trace {
 
 tokio::task_local! {
     static FAILURE: RefCell<Option<Trace>>;
-}
-
-fn frames() -> String {
-    let mut output = String::new();
-    for line in Backtrace::force_capture()
-        .to_string()
-        .lines()
-        .map(str::trim)
-    {
-        if let Some(location) = line.strip_prefix("at ") {
-            if let Some((_, position)) = location.rsplit_once(".rs:") {
-                if position.bytes().all(|b| b.is_ascii_digit() || b == b':') {
-                    output.push(':');
-                    output.push_str(position);
-                }
-            }
-        } else if let Some((number, symbol)) = line.split_once(": ") {
-            if number.parse::<usize>().is_ok() && !symbol.contains(['/', '\\']) {
-                output.push('\n');
-                output.push_str(symbol);
-            }
-        }
-    }
-    output
 }
 
 fn temporary(error: &sqlx::Error) -> bool {

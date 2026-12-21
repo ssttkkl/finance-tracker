@@ -19,6 +19,7 @@ use import::{
 };
 mod catalog;
 mod config;
+mod diagnostics;
 mod import;
 mod plan_page;
 mod invest;
@@ -53,7 +54,6 @@ use ft_core::error::{FtError, FtResult};
 use ft_store::Db;
 use serde_json::{json, Value};
 use tower_http::cors::{AllowOrigin, CorsLayer};
-use tower_http::trace::TraceLayer;
 
 use crate::auth::Principal;
 use crate::config::Config;
@@ -691,7 +691,7 @@ fn cors(origins: &[String]) -> CorsLayer {
             axum::http::HeaderName::from_static("x-ft-read-page-bundle"),
             axum::http::HeaderName::from_static(ft_contracts::workspace::WORKSPACE_HEADER),
         ])
-        .expose_headers([axum::http::HeaderName::from_static(assistant::ROUND_HEADER)])
+        .expose_headers([axum::http::HeaderName::from_static(assistant::ROUND_HEADER), diagnostics::REQUEST_ID])
         .allow_credentials(true);
     if origins.is_empty() {
         return layer;
@@ -1329,12 +1329,11 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/funding-relations/{relation_id}", post(legacy_funding_decide))
         .route("/api/v1/funding-relations/{relation_id}/", post(legacy_funding_decide))
         .fallback(not_migrated)
+        .layer(axum::middleware::from_fn(diagnostics::recover))
         .layer(cors(&state.config.web_origins))
-        .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
-            let path = request.extensions().get::<axum::extract::MatchedPath>()
-                .map_or("unknown", |p| p.as_str());
-            tracing::debug_span!(target: "tower_http", "request", method = %request.method(), path)
-        }))
+        .layer(axum::middleware::from_fn_with_state(
+            diagnostics::Diagnostics::from_env(), diagnostics::observe,
+        ))
         .with_state(state)
 }
 
@@ -1365,8 +1364,11 @@ fn main() {
 
 #[tokio::main]
 async fn start_server() {
+    diagnostics::install_panic_hook();
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_ansi(false)
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "ft_server=info".into()))
         .init();
     if let Err(error) = run().await {
         tracing::error!(code = error.code, status = error.status, "启动失败");

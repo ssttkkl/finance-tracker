@@ -269,7 +269,7 @@ async fn create_online_plan_request(
     tx.commit().await?;
     let mut plan = build_plan(&state, &access.workspace, &entry).await?;
     let session = input.session_id.clone();
-    let entry = tokio::task::spawn_blocking(move || {
+    let entry = crate::diagnostics::blocking(move || {
         let mut choices = input.row_choices.unwrap_or_else(|| {
             previous
                 .online

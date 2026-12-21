@@ -222,7 +222,7 @@ pub(in crate::cash_page::draft) async fn options(
         choices,
         ..
     } = load(tx, access, command).await?;
-    tokio::task::spawn_blocking(move || {
+    crate::diagnostics::blocking(move || {
         let mut options = Vec::new();
         for choice in choices {
             match choice.split(&mut entries, None) {
@@ -261,7 +261,7 @@ pub(in crate::cash_page::draft) async fn prepare(
         .find(|c| c.key == decision.suggestion_id)
         .ok_or_else(changed)?;
     let inherit = decision.inherit_common_fields;
-    tokio::task::spawn_blocking(move||{
+    crate::diagnostics::blocking(move||{
         let Split{mut option,mut parts,differs}=choice.split(&mut entries,inherit)?;
         if differs && inherit.is_none(){return Err(FtError::new(422,"inheritance_required"))}
         if !differs && inherit.is_some(){return Err(invalid())}

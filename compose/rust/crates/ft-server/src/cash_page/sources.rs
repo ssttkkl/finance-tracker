@@ -19,7 +19,7 @@ pub(crate) async fn cash_sources(
     let w = &access.workspace;
     let (mut tx, version) = access.begin_read(&state).await?;
     let data = Snapshot::load(&mut tx, w).await?;
-    let (data, projection, ids) = tokio::task::spawn_blocking(move || {
+    let (data, projection, ids) = crate::diagnostics::blocking(move || {
         let view = data.view(&body.projection_id)?;
         let projection = view.render(version);
         let ids = view.projection.members;

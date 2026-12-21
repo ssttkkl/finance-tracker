@@ -19,7 +19,7 @@ pub(super) async fn prepare(
 ) -> FtResult<Group> {
     let data = Snapshot::load_entry(tx, w, entry).await?;
     let rows = data.source_rows(tx, w, entry).await?;
-    tokio::task::spawn_blocking(move || {
+    crate::diagnostics::blocking(move || {
         if rows.len() != data.members.len()
             || data.edges.values().any(|edge| {
                 !rows.contains_key(&edge.primary) || !rows.contains_key(&edge.secondary)
