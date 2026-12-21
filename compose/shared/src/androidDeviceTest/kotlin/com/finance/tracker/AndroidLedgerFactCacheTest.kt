@@ -6,18 +6,18 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.finance.tracker.data.AndroidLedgerDriverOpenCloseFailure
 import com.finance.tracker.data.AndroidLedgerKeyVault
 import com.finance.tracker.data.AndroidLedgerStorageLease
-import com.finance.tracker.data.SqlLedgerSnapshotStore
+import com.finance.tracker.data.SqlCashCreationJournal
+import com.finance.tracker.data.ledgerOfflineTokenDigest
 import com.finance.tracker.data.createAndroidLedgerFactCache
 import com.finance.tracker.data.ledgerStorageId
 import com.finance.tracker.data.openAndroidLedgerSqlDriver
 import com.finance.tracker.domain.LedgerCacheScope
-import com.finance.tracker.domain.LedgerFactCache
+import com.finance.tracker.data.LedgerStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.Json
 import net.zetetic.database.Logger
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,57 +43,51 @@ class AndroidLedgerFactCacheTest {
                 val actual = assertNotNull(vault(scope).read())
                 try { assertContentEquals(key, actual) } finally { actual.fill(0) }
                 val online = createAndroidLedgerFactCache(context, scope, root)
-                try { assertNull(online.read(scope)) } finally { online.clear(scope) }
+                try { assertNull(online.testJournal().read()) } finally { online.clear(scope) }
             } finally { key.fill(0) }
         }
     }
 
-    @Test fun existingOnlyNeverCreatesMissingFactsOrKeystoreMaterial() = runTest {
+    @Test fun existingOnlyNeverCreatesMissingStorageOrKeystoreMaterial() = runTest {
         withScope { root, scope ->
             repeat(2) { assertFails { createAndroidLedgerFactCache(context, scope, root, existingOnly = true) } }
             assertFalse(directory(root, scope).exists())
             assertNull(vault(scope).read())
-            val expected = localCashLedgerOwnerSnapshot().copy(workspaceId = scope.workspaceId)
+            val expected = pendingRecord()
             val created = createAndroidLedgerFactCache(context, scope, root)
-            try { created.replace(scope, expected) } finally { created.close() }
+            try { check(created.testJournal().swap(null, expected)) } finally { created.close() }
             val restored = createAndroidLedgerFactCache(context, scope, root, existingOnly = true)
-            try { assertEquals(expected, restored.read(scope)) } finally { restored.clear(scope) }
+            try { assertEquals(expected, restored.testJournal().read()) } finally { restored.clear(scope) }
             assertFails { createAndroidLedgerFactCache(context, scope, root, existingOnly = true) }
             assertFalse(directory(root, scope).exists())
             assertNull(vault(scope).read())
         }
     }
 
-    @Test fun exactFactsAreEncryptedAndClearRemovesOnlyTheirScope() = runTest {
+    @Test fun exactCommandsAreEncryptedAndClearRemovesOnlyTheirScope() = runTest {
         withScope { root, scope ->
             val other = scope.copy(workspaceId = "other")
             val first = createAndroidLedgerFactCache(context, scope, root)
             val second = createAndroidLedgerFactCache(context, other, root)
             try {
-                val expected = localCashLedgerOwnerSnapshot("9223372036854775807").let { snapshot ->
-                    snapshot.copy(workspaceId = scope.workspaceId, facts = snapshot.facts.copy(
-                        cashTransactions = snapshot.facts.cashTransactions.map {
-                            it.copy(amount = "-12345678901234567890.123456789012345678",
-                                sourcePayload = Json.parseToJsonElement("[9007199254740993,18446744073709551616,-0,1.2300,1e400]"))
-                        }))
-                }
-                assertNull(first.read(scope))
-                first.replace(scope, expected)
-                assertEquals(expected, first.read(scope))
-                val otherSnapshot = expected.copy(workspaceId = other.workspaceId)
-                second.replace(other, otherSnapshot)
+                val expected = pendingRecord()
+                assertNull(first.testJournal().read())
+                check(first.testJournal().swap(null, expected))
+                assertEquals(expected, first.testJournal().read())
+                val otherPending = pendingRecord("other")
+                check(second.testJournal().swap(null, otherPending))
                 assertFails { createAndroidLedgerFactCache(context, scope, root) }
-                assertFails { first.read(other) }
+                assertFails { first.canEraseScopeForToken(other, journalToken) }
                 val bytes = File(directory(root, scope), "ledger.db").readBytes()
                 assertFalse(bytes.take(16).toByteArray().contentEquals("SQLite format 3\u0000".toByteArray()))
                 first.clear(scope); first.clear(scope)
-                assertFails { first.read(scope) }
+                assertFails { first.testJournal().read() }
                 assertFalse(directory(root, scope).exists())
                 assertNull(vault(scope).read())
-                assertEquals(otherSnapshot, second.read(other))
+                assertEquals(otherPending, second.testJournal().read())
                 assertNotNull(vault(other).read()?.also { it.fill(0) })
                 val fresh = createAndroidLedgerFactCache(context, scope, root)
-                try { assertNull(fresh.read(scope)) } finally { fresh.clear(scope) }
+                try { assertNull(fresh.testJournal().read()) } finally { fresh.clear(scope) }
             } finally {
                 first.clear(scope); second.clear(other)
                 vault(other).erase()
@@ -101,17 +95,17 @@ class AndroidLedgerFactCacheTest {
         }
     }
 
-    @Test fun existingEncryptedSnapshotReopensWithItsOriginalKeystoreKey() = runTest {
+    @Test fun existingEncryptedJournalReopensWithItsOriginalKeystoreKey() = runTest {
         withScope { root, scope ->
             val key = vault(scope).create()
             val dir = directory(root, scope)
             assertTrue(dir.mkdirs()); Os.chmod(File(root, "facts").path, 0x1C0); Os.chmod(dir.path, 0x1C0)
-            val expected = localCashLedgerOwnerSnapshot().copy(workspaceId = scope.workspaceId)
+            val expected = pendingRecord()
             val driver = openAndroidLedgerSqlDriver(dir, key)
-            try { SqlLedgerSnapshotStore.open(driver).replace(scope, expected) } finally { driver.close() }
+            try { check(SqlCashCreationJournal.open(driver).swap(scope, ledgerOfflineTokenDigest(journalToken), null, expected)) } finally { driver.close() }
             val cache = createAndroidLedgerFactCache(context, scope, root)
             try {
-                assertEquals(expected, cache.read(scope))
+                assertEquals(expected, cache.testJournal().read())
                 val stored = assertNotNull(vault(scope).read())
                 try { assertContentEquals(key, stored) } finally { stored.fill(0) }
             } finally { key.fill(0); cache.clear(scope) }
@@ -124,7 +118,7 @@ class AndroidLedgerFactCacheTest {
             assertTrue(dir.mkdirs()); Os.chmod(File(root, "facts").path, 0x1C0); Os.chmod(dir.path, 0x1C0)
             val key = ByteArray(32) { (it + 3).toByte() }
             val driver = openAndroidLedgerSqlDriver(dir, key)
-            try { SqlLedgerSnapshotStore.open(driver) } finally { driver.close(); key.fill(0) }
+            try { SqlCashCreationJournal.open(driver) } finally { driver.close(); key.fill(0) }
             val before = File(dir, "ledger.db").readBytes()
             repeat(2) {
                 assertEquals("ledger_key_missing", assertFails { createAndroidLedgerFactCache(context, scope, root) }.message)
@@ -166,7 +160,7 @@ class AndroidLedgerFactCacheTest {
             try {
                 Os.chmod(facts.path, 0x140)
                 assertFails { cache.clear(scope) }
-                assertFails { cache.read(scope) }
+                assertFails { cache.testJournal().read() }
                 assertFails { createAndroidLedgerFactCache(context, scope, root) }
                 assertNotNull(vault(scope).read()?.also { it.fill(0) })
                 assertTrue(directory(root, scope).exists())
@@ -230,7 +224,7 @@ class AndroidLedgerFactCacheTest {
     @Test fun uncertainClearKeepsTheLeaseEvenAfterTheCallerDropsTheCache() = runTest {
         withScope { root, scope ->
             val closing = IllegalStateException("synthetic close acknowledgement failure")
-            var cache: LedgerFactCache? = createAndroidLedgerFactCache(context, scope, root) { dir, key ->
+            var cache: LedgerStorage? = createAndroidLedgerFactCache(context, scope, root) { dir, key ->
                 openAndroidLedgerSqlDriver(dir, key, closeDatabase = { it.close(); throw closing })
             }
             val weak = WeakReference(cache)
@@ -273,7 +267,7 @@ class AndroidLedgerFactCacheTest {
             assertNotNull(vault(scope).read()?.also { it.fill(0) })
             AndroidLedgerStorageLease.acquire(root, scope).release()
             val retried = createAndroidLedgerFactCache(context, scope, root)
-            try { assertNull(retried.read(scope)) } finally { retried.clear(scope) }
+            try { assertNull(retried.testJournal().read()) } finally { retried.clear(scope) }
         }
     }
 
@@ -284,7 +278,7 @@ class AndroidLedgerFactCacheTest {
             try {
                 assertTrue(File(dir, "ledger.db").isFile)
                 assertEquals(0, Os.lstat(dir.path).st_mode and 0x3F)
-                assertNull(cache.read(scope))
+                assertNull(cache.testJournal().read())
             } finally { cache.clear(scope) }
             assertFalse(dir.exists())
             assertNull(vault(scope).read())

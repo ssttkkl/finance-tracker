@@ -31,8 +31,7 @@ internal class SqlCashCreationJournal private constructor(private val driver: Sq
         """.trimIndent(), 4) { bindOwner(scope, tokenKey) }.await()
     }
 
-    suspend fun canErase(scope: LedgerCacheScope, tokenKey: String, identity: String?): Boolean {
-        if (identity != null && identity != tokenKey) return false
+    suspend fun canErase(scope: LedgerCacheScope, tokenKey: String): Boolean {
         return driver.executeQuery(null, """
             SELECT min(token_digest), max(token_digest) FROM (
                 SELECT token_digest FROM ledger_cash_creation_sessions
@@ -45,7 +44,7 @@ internal class SqlCashCreationJournal private constructor(private val driver: Sq
             check(cursor.next().value)
             val first = cursor.getString(0)
             val last = cursor.getString(1)
-            QueryResult.Value(if (first == null) identity == tokenKey else first == tokenKey && last == tokenKey)
+            QueryResult.Value(first == tokenKey && last == tokenKey)
         }, 6) {
             bindScope(scope, 0)
             bindScope(scope, 3)

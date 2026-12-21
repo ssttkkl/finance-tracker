@@ -238,9 +238,6 @@ compose.resources {
 
 // Actual Ktor response fixtures belong to the explicit database run.
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
-    val snapshotFixture = project(":shared").file("src/jvmTest/resources/ledger-snapshot-parity.json")
-    inputs.file(snapshotFixture).withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE)
-    systemProperty("ft.ledgerSnapshotFixture", snapshotFixture.absolutePath)
     outputs.upToDateWhen { System.getenv("FT_KOTLIN_CLIENT_CONTRACT_DIR") == null }
     outputs.cacheIf { System.getenv("FT_KOTLIN_CLIENT_CONTRACT_DIR") == null }
 }

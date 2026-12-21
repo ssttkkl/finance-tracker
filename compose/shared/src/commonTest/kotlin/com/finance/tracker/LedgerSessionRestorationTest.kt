@@ -4,8 +4,6 @@ import com.finance.tracker.business.contracts.SessionDto
 import com.finance.tracker.business.contracts.UserDto
 import com.finance.tracker.business.contracts.WorkspaceDto
 import com.finance.tracker.business.contracts.Role
-import com.finance.tracker.business.contracts.LedgerSnapshotDto
-import com.finance.tracker.business.contracts.LedgerVersionDto
 import com.finance.tracker.core.TokenStore
 import com.finance.tracker.data.*
 import com.finance.tracker.domain.LedgerCacheScope
@@ -41,8 +39,6 @@ class LedgerSessionRestorationTest {
 
     @Test fun onlineCreationRecoveryNeedsNoLedgerAndExpiresWithSession() = runTest {
         val f = fixture(disconnected = false, published = false)
-        f.storage.saved = null
-        f.storage.facts = null
         try {
             assertEquals(session, f.operation.restore())
             val journal = assertNotNull(f.operation.cashCreationJournal())
@@ -56,8 +52,6 @@ class LedgerSessionRestorationTest {
             assertEquals(listOf(false), f.modes)
             assertEquals(listOf(scope), f.directory.scopes(f.ticket))
             assertNull(f.directory.current(f.ticket))
-            assertNull(f.storage.facts)
-            assertEquals(0, f.storage.identityReads)
             assertEquals(1, f.requests)
             f.directory.begin(origin)
             assertFailsWith<CancellationException> { journal.read() }
@@ -372,14 +366,12 @@ class LedgerSessionRestorationTest {
     }
 
     private inner class Fixture(val disconnected: Boolean) {
-        val snapshot = localCashLedgerOwnerSnapshot()
-        val storage = Storage(snapshot, session)
+        val storage = Storage()
         var requests = 0
         var status = HttpStatusCode.OK
         var online = session
         var sessionBody: String? = null
         var beforeSession: (suspend () -> Unit)? = null
-        var beforeSnapshot: (suspend () -> Unit)? = null
         var beforeOpenReturn: (suspend () -> Unit)? = null
         var beforeErase: (suspend (LedgerCacheScope) -> Unit)? = null
         var beforeEraseAcquire: (suspend () -> Unit)? = null
@@ -408,8 +400,6 @@ class LedgerSessionRestorationTest {
                     if (disconnected) throw IOException("synthetic disconnected session transport")
                     respond(sessionBody ?: Json.encodeToString(online), status, headers)
                 }
-                "/api/v1/ledger/version" -> respond(Json.encodeToString(LedgerVersionDto(snapshot.ledgerSeq)), headers = headers)
-                "/api/v1/ledger/snapshot" -> { beforeSnapshot?.invoke(); respond(Json.encodeToString(snapshot), headers = headers) }
                 else -> error("Unexpected request: ${request.url.encodedPath}")
             }
         })
@@ -417,9 +407,8 @@ class LedgerSessionRestorationTest {
         lateinit var operation: LedgerSessionRestoration
     }
 
-    private class Storage(var facts: LedgerSnapshotDto?, var saved: SessionDto?) : LedgerStorage {
+    private class Storage : LedgerStorage {
         var closes = 0
-        var identityReads = 0
         var swaps = 0
         override fun cashCreationJournal(token: String): CashCreationJournal {
             assertEquals("original-token", token)
@@ -432,13 +421,9 @@ class LedgerSessionRestorationTest {
             }
         }
         var failClose = false
-        override suspend fun read(scope: LedgerCacheScope) = facts
-        override suspend fun replace(scope: LedgerCacheScope, snapshot: LedgerSnapshotDto) { facts = snapshot }
-        override suspend fun readOfflineSession(scope: LedgerCacheScope, token: String): SessionDto? {
-            identityReads++
-            return saved.takeIf { facts != null && token == "original-token" }
-        }
-        override suspend fun saveOfflineSession(scope: LedgerCacheScope, token: String, session: SessionDto) { check(facts != null); saved = session }
+        override suspend fun registerSession(token: String) = assertEquals("original-token", token)
+        override suspend fun canEraseScopeForToken(scope: LedgerCacheScope, token: String) = error("No erasure")
+        override suspend fun clearTokenRecords(token: String) = error("No token cleanup")
         override suspend fun close() { closes++; check(!failClose) { "synthetic unconfirmed close" } }
         override suspend fun clear(scope: LedgerCacheScope) = error("No implicit erasure")
     }

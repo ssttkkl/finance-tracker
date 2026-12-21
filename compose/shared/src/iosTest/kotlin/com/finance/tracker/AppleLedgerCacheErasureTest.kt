@@ -30,7 +30,7 @@ class AppleLedgerCacheErasureTest {
             val invalid = if (badPrincipal) scope.copy(principal = "synthetic-non-hash")
                 else scope.copy(apiOrigin = scope.apiOrigin + "/")
             val cache = createAppleLedgerFactCache(invalid, root)
-            try { cache.replace(invalid, localCashLedgerOwnerSnapshot()) } finally { cache.close() }
+            try { check(cache.testJournal().swap(null, pendingRecord())) } finally { cache.close() }
             val path = "$root/facts/" + ledgerStorageId(invalid) + "/ledger.db"
             val before = bytes(path)
             val invalidVault = AppleLedgerKeyVault(ledgerStorageId(invalid))
@@ -84,7 +84,7 @@ class AppleLedgerCacheErasureTest {
                 assertNull(vault.read())
                 assertEquals(other, directory.current(ticket))
                 assertEquals(listOf(other), directory.scopes(scope.apiOrigin))
-                assertNull(cache.read(other))
+                assertNull(cache.testJournal().read())
             } finally { cache.clear(other) }
         }
     }
@@ -105,14 +105,14 @@ class AppleLedgerCacheErasureTest {
                 erasure.clear()
                 assertTrue(directory.scopes(scope.apiOrigin).isEmpty())
                 val cache = createAppleLedgerFactCache(scope, root)
-                val expected = localCashLedgerOwnerSnapshot()
+                val expected = pendingRecord()
                 try {
-                    cache.replace(scope, expected)
+                    check(cache.testJournal().swap(null, expected))
                     val digest = keyDigest(vault)
                     erasure.clear()
                     assertTrue(files.fileExistsAtPath("$facts/ledger.db"))
                     assertEquals(digest, keyDigest(vault))
-                    assertEquals(expected, cache.read(scope))
+                    assertEquals(expected, cache.testJournal().read())
                 } finally { cache.clear(scope) }
             } finally { metadataFailure = null; erasure.clear() }
         }
@@ -123,7 +123,7 @@ class AppleLedgerCacheErasureTest {
             val ticket = directory.begin(scope.apiOrigin)
             val old = createAppleLedgerFactCache(scope, root,
                 registration = LedgerSessionRegistration(scope, directory, ticket))
-            old.replace(scope, localCashLedgerOwnerSnapshot())
+            check(old.testJournal().swap(null, pendingRecord()))
             afterMetadataWrite = {
                 afterMetadataWrite = null
                 // Deliberately close only this fixture's lease FD to force real EBADF on release.
@@ -145,16 +145,16 @@ class AppleLedgerCacheErasureTest {
             val freshTicket = directory.begin(scope.apiOrigin)
             val fresh = createAppleLedgerFactCache(scope, root,
                 registration = LedgerSessionRegistration(scope, directory, freshTicket))
-            val expected = localCashLedgerOwnerSnapshot("2")
+            val expected = pendingRecord("2")
             try {
-                fresh.replace(scope, expected)
+                check(fresh.testJournal().swap(null, expected))
                 directory.publish(freshTicket, scope)
                 val digest = keyDigest(vault)
                 assertSame(failure, assertFails { old.clear(scope) })
                 assertTrue(files.fileExistsAtPath("$facts/ledger.db"), "Old cleanup must not delete new files")
                 assertEquals(digest, keyDigest(vault))
                 assertEquals(scope, directory.current(freshTicket))
-                assertEquals(expected, fresh.read(scope))
+                assertEquals(expected, fresh.testJournal().read())
             } finally { fresh.clear(scope) }
         }
     }
@@ -181,7 +181,7 @@ class AppleLedgerCacheErasureTest {
             val ticket = directory.begin(scope.apiOrigin)
             val cache = createAppleLedgerFactCache(scope, root,
                 registration = LedgerSessionRegistration(scope, directory, ticket))
-            try { cache.replace(scope, localCashLedgerOwnerSnapshot()) } finally { cache.close() }
+            try { check(cache.testJournal().swap(null, pendingRecord())) } finally { cache.close() }
         }
         fun clean() {
             vault.erase()

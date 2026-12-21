@@ -1,6 +1,5 @@
 package com.finance.tracker
 
-import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import com.finance.tracker.data.*
 import com.finance.tracker.domain.*
 import kotlinx.coroutines.*
@@ -528,17 +527,12 @@ class SessionCacheRepositoryTest {
                 probes++
                 object : LedgerStorage {
                     val erasure by lazy { erasures.factory(scope, owner, ticket) }
-                    override suspend fun read(scope: LedgerCacheScope): LedgerSnapshotDto? = null
-                    override suspend fun replace(scope: LedgerCacheScope, snapshot: LedgerSnapshotDto) = error("read-only probe")
                     override suspend fun clear(scope: LedgerCacheScope) = erasure.clear()
                     override suspend fun close() {}
-                    override suspend fun readOfflineSession(scope: LedgerCacheScope, token: String): SessionDto? =
-                        if (bindings[scope] == token) SessionDto(
-                            UserDto("user@example.test"), scope.workspaceId,
-                            listOf(WorkspaceDto(scope.workspaceId, "Workspace", Role.ADMIN)),
-                        ) else null
-                    override suspend fun saveOfflineSession(scope: LedgerCacheScope, token: String, session: SessionDto) =
-                        error("read-only probe")
+                    override suspend fun registerSession(token: String) = error("Read-only probe")
+                    override suspend fun clearTokenRecords(token: String) {}
+                    override suspend fun canEraseScopeForToken(scope: LedgerCacheScope, token: String) =
+                        bindings[scope] == token
                 }
             },
         )

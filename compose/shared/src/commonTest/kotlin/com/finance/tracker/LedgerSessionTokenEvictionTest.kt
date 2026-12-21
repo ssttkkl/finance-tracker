@@ -1,10 +1,5 @@
 package com.finance.tracker
 
-import com.finance.tracker.business.contracts.LedgerSnapshotDto
-import com.finance.tracker.business.contracts.Role
-import com.finance.tracker.business.contracts.SessionDto
-import com.finance.tracker.business.contracts.UserDto
-import com.finance.tracker.business.contracts.WorkspaceDto
 import com.finance.tracker.data.*
 import com.finance.tracker.domain.LedgerCacheScope
 import kotlinx.coroutines.CancellationException
@@ -59,8 +54,6 @@ class LedgerSessionTokenEvictionTest {
                 object : LedgerStorage {
                     var selected = false
                     var terminated = false
-                    override suspend fun read(scope: LedgerCacheScope): LedgerSnapshotDto? = null
-                    override suspend fun replace(scope: LedgerCacheScope, snapshot: LedgerSnapshotDto) = error("read-only probe")
                     override suspend fun clearTokenRecords(token: String) {
                         clearedCommands += scope to token
                     }
@@ -71,15 +64,11 @@ class LedgerSessionTokenEvictionTest {
                         directory.forget(scope); erased += scope
                     }
                     override suspend fun close() { if (!terminated) { terminated = true; closes++ } }
-                    override suspend fun readOfflineSession(scope: LedgerCacheScope, token: String): SessionDto? {
+                    override suspend fun registerSession(token: String) = error("Read-only probe")
+                    override suspend fun canEraseScopeForToken(scope: LedgerCacheScope, token: String): Boolean {
                         readFailure?.let { throw it }
-                        return if (bindings[scope] == token) SessionDto(
-                            UserDto("user@example.test"), scope.workspaceId,
-                            listOf(WorkspaceDto(scope.workspaceId, "Workspace", Role.ADMIN)),
-                        ) else null
+                        return bindings[scope] == token
                     }
-                    override suspend fun saveOfflineSession(scope: LedgerCacheScope, token: String, session: SessionDto) =
-                        error("read-only probe")
                 }
             }
 
@@ -147,10 +136,8 @@ class LedgerSessionTokenEvictionTest {
             var released = false
             fun release() { if (!released) { released = true; lease.unlock() } }
             object : LedgerStorage {
-                override suspend fun read(scope: LedgerCacheScope): LedgerSnapshotDto? = null
-                override suspend fun replace(scope: LedgerCacheScope, snapshot: LedgerSnapshotDto) = error("No fact replacement")
-                override suspend fun saveOfflineSession(scope: LedgerCacheScope, token: String, session: SessionDto) = error("No identity save through probe")
-                override suspend fun readOfflineSession(scope: LedgerCacheScope, token: String): SessionDto? {
+                override suspend fun registerSession(token: String) = error("Read-only probe")
+                override suspend fun canEraseScopeForToken(scope: LedgerCacheScope, token: String): Boolean {
                     assertEquals("expired", binding)
                     writer = async {
                         writerStarted.complete(Unit)
@@ -160,9 +147,9 @@ class LedgerSessionTokenEvictionTest {
                         }
                     }
                     writerStarted.await(); yield(); assertFalse(checkNotNull(writer).isCompleted)
-                    return SessionDto(UserDto("first@example.test"), scope.workspaceId,
-                        listOf(WorkspaceDto(scope.workspaceId, "First", Role.ADMIN)))
+                    return binding == token
                 }
+                override suspend fun clearTokenRecords(token: String) = error("Full removal expected")
                 override suspend fun clear(scope: LedgerCacheScope) {
                     assertEquals("expired", binding)
                     assertFalse(checkNotNull(writer).isCompleted)

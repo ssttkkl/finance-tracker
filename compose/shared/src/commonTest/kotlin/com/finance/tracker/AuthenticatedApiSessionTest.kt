@@ -1,18 +1,14 @@
 package com.finance.tracker
 
 import com.finance.tracker.business.contracts.AuthResponseDto
-import com.finance.tracker.business.contracts.SessionDto
 import com.finance.tracker.business.contracts.UserDto
 import com.finance.tracker.core.TokenStore
 import com.finance.tracker.data.*
-import com.finance.tracker.domain.LedgerCacheScope
-import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -82,42 +78,6 @@ class AuthenticatedApiSessionTest {
             assertEquals(origin, verified.credentials.apiOrigin)
             assertEquals("later-token", store.value)
             assertEquals(1, store.reads)
-        } finally { api.close() }
-    }
-
-    @Test fun laterLoginCannotBindAnEarlierResponseToItsLedgerRecord() = runTest {
-        val store = Store()
-        val api = FinanceApiClient({ origin }, store, MockEngine {
-            respond(Json.encodeToString(response), headers = headers)
-        })
-        try {
-            val verified = api.loginWithCredentials("first@example.test", "synthetic")
-            api.writeToken("later-token")
-            val directory = LedgerSessionDirectory(object : LedgerSessionLocatorStorage {
-                var value: String? = null
-                override suspend fun read(key: String) = value
-                override suspend fun compareAndSet(key: String, expected: String?, replacement: String): Boolean {
-                    if (value != expected) return false
-                    value = replacement
-                    return true
-                }
-            })
-            val ticket = directory.begin(origin)
-            val scope = LedgerCacheScope(origin, ledgerOfflinePrincipal(response.user.email), "workspace")
-            directory.register(ticket, scope)
-            val storage = object : LedgerStorage {
-                override suspend fun read(scope: LedgerCacheScope): LedgerSnapshotDto? = error("Must reject before storage")
-                override suspend fun replace(scope: LedgerCacheScope, snapshot: LedgerSnapshotDto) = error("No facts write")
-                override suspend fun clear(scope: LedgerCacheScope) = error("No implicit cleanup")
-                override suspend fun close() = error("No implicit close")
-                override suspend fun readOfflineSession(scope: LedgerCacheScope, token: String): SessionDto? = error("Must reject before storage")
-                override suspend fun saveOfflineSession(scope: LedgerCacheScope, token: String, session: SessionDto) = error("Must reject before storage")
-            }
-            assertFailsWith<CancellationException> {
-                api.publishVerifiedLedgerSession(verified.credentials, directory, ticket, scope, storage, verified.session)
-            }
-            assertNull(directory.current(ticket))
-            assertEquals("later-token", store.value)
         } finally { api.close() }
     }
 

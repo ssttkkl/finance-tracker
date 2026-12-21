@@ -1,6 +1,5 @@
 package com.finance.tracker
 
-import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import com.finance.tracker.business.contracts.SessionDto
 import com.finance.tracker.business.contracts.Role
 import com.finance.tracker.business.contracts.UserDto
@@ -84,6 +83,7 @@ class LedgerSessionCacheOwnerTest {
             assertEquals(2, f.storage.closes)
             assertEquals(0, f.storage.clears)
             assertEquals(1, f.opens)
+            assertEquals(listOf("original-token"), f.storage.registrations)
         } finally { f.owner.close(); f.api.close() }
     }
 
@@ -128,14 +128,14 @@ class LedgerSessionCacheOwnerTest {
         var closes = 0
         var clears = 0
         var beforeClose: (suspend () -> Unit)? = null
-        override suspend fun read(scope: LedgerCacheScope): LedgerSnapshotDto? = error("unexpected snapshot")
-        override suspend fun replace(scope: LedgerCacheScope, snapshot: LedgerSnapshotDto) = error("unexpected snapshot")
-        override suspend fun onlineCashCreationJournal(token: String) = object : CashCreationJournal {
+        val registrations = mutableListOf<String>()
+        override suspend fun registerSession(token: String) { registrations += token }
+        override suspend fun canEraseScopeForToken(scope: LedgerCacheScope, token: String) = error("Unexpected erasure")
+        override suspend fun clearTokenRecords(token: String) = error("Unexpected token cleanup")
+        override fun cashCreationJournal(token: String) = object : CashCreationJournal {
             override suspend fun read() = null
             override suspend fun swap(previous: com.finance.tracker.domain.CashCreationRecovery?, next: com.finance.tracker.domain.CashCreationRecovery?) = error("unexpected swap")
         }
-        override suspend fun readOfflineSession(scope: LedgerCacheScope, token: String): SessionDto? = error("unexpected identity")
-        override suspend fun saveOfflineSession(scope: LedgerCacheScope, token: String, session: SessionDto) = error("unexpected identity")
         override suspend fun close() { closes++; beforeClose?.invoke() }
         override suspend fun clear(scope: LedgerCacheScope) { clears++ }
     }

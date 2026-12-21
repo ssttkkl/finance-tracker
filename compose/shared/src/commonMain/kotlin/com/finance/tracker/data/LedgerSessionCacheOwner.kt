@@ -23,14 +23,15 @@ internal class LedgerSessionCacheOwner(
     private val resourceMutex = Mutex()
     private val closing = MutableStateFlow(false)
     private var owned: LedgerStorage? = null
+    private var registered = false
 
     init {
         directory.validateScope(scope)
         require(credentials.apiOrigin == scope.apiOrigin && ticket.apiOrigin == scope.apiOrigin) { "ledger_session_scope_invalid" }
     }
 
-    private suspend fun LedgerStorage.journalForSession(): CashCreationJournal =
-        checkNotNull(onlineCashCreationJournal(token)) {
+    private fun LedgerStorage.journalForSession(): CashCreationJournal =
+        checkNotNull(cashCreationJournal(token)) {
             "cash_creation_storage_missing"
         }
 
@@ -88,6 +89,12 @@ internal class LedgerSessionCacheOwner(
             requireCurrent()
             requireOpen()
             currentCoroutineContext().ensureActive()
+            if (!registered) {
+                resource.registerSession(token)
+                registered = true
+                requireCurrent()
+                requireOpen()
+            }
             val result = action(resource)
             currentCoroutineContext().ensureActive()
             requireCurrent()

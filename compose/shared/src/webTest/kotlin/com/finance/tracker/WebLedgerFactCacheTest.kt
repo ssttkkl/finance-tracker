@@ -38,7 +38,7 @@ class WebLedgerFactCacheTest {
             assertUnchangedEmptyDatabase(scope.apiOrigin, scope.principal, scope.workspaceId).await()
             // A normal online owner can still explicitly initialize this synthetic empty file.
             val created = createWebLedgerFactCache(scope)
-            try { assertNull(created.read(scope)) } finally { created.clear(scope) }
+            try { assertNull(created.testJournal().read()) } finally { created.clear(scope) }
         } finally {
             clearEmptyDatabaseProbe()
             accidentallyOpened?.clear(scope)
@@ -46,67 +46,58 @@ class WebLedgerFactCacheTest {
         }
     }
 
-    @Test fun existingOnlyNeverCreatesMissingFactsOrKeyMaterial() = runTest {
+    @Test fun existingOnlyNeverCreatesMissingStorageOrKeyMaterial() = runTest {
         val scope = LedgerCacheScope("https://api.example.invalid", "existing-${Random.nextLong()}", "workspace")
         assertStorageMaterials(scope.apiOrigin, scope.principal, scope.workspaceId, false).await()
         repeat(2) { assertFails { createWebLedgerFactCache(scope, existingOnly = true) } }
         assertStorageMaterials(scope.apiOrigin, scope.principal, scope.workspaceId, false).await()
         val created = createWebLedgerFactCache(scope)
-        val expected = localCashLedgerOwnerSnapshot()
-        try { created.replace(scope, expected) } finally { created.close() }
+        val expected = pendingRecord()
+        try { check(created.testJournal().swap(null, expected)) } finally { created.close() }
         val restored = createWebLedgerFactCache(scope, existingOnly = true)
-        try { assertEquals(expected, restored.read(scope)) } finally { restored.clear(scope) }
+        try { assertEquals(expected, restored.testJournal().read()) } finally { restored.clear(scope) }
         assertStorageMaterials(scope.apiOrigin, scope.principal, scope.workspaceId, false).await()
         assertFails { createWebLedgerFactCache(scope, existingOnly = true) }
         assertStorageMaterials(scope.apiOrigin, scope.principal, scope.workspaceId, false).await()
     }
 
-    @Test fun encryptedSessionRecordRequiresCommittedFactsAndItsOriginalToken() = runTest {
+    @Test fun encryptedSessionRegistrationRequiresTheOriginalToken() = runTest {
         val session = SessionDto(UserDto("synthetic-${Random.nextLong()}@example.test"), "workspace",
             listOf(WorkspaceDto("workspace", "Synthetic workspace", Role.EDITOR)))
         val scope = LedgerCacheScope("https://api.example.invalid", ledgerOfflinePrincipal(session.user.email), "workspace")
         val token = "synthetic-private-token"
         val prepared = createWebLedgerFactCache(scope)
         try {
-            assertNull(prepared.readOfflineSession(scope, token))
-            assertFails { prepared.saveOfflineSession(scope, token, session) }
-            prepared.replace(scope, localCashLedgerOwnerSnapshot())
-            prepared.saveOfflineSession(scope, token, session)
+            assertFalse(prepared.canEraseScopeForToken(scope, token))
+            prepared.registerSession(token)
         } finally { prepared.close() }
         val cache = createWebLedgerFactCache(scope, existingOnly = true)
         try {
             assertFails { prepared.clear(scope) }
-            assertEquals(session, cache.readOfflineSession(scope, token))
-            assertNull(cache.readOfflineSession(scope, token + "changed"))
-            assertFails { cache.saveOfflineSession(scope, token, session.copy(user = UserDto("other@example.test"))) }
-            assertEquals(session, cache.readOfflineSession(scope, token))
+            assertTrue(cache.canEraseScopeForToken(scope, token))
+            assertFalse(cache.canEraseScopeForToken(scope, token + "changed"))
         } finally { cache.clear(scope) }
-        assertFails { cache.readOfflineSession(scope, token) }
+        assertFails { cache.canEraseScopeForToken(scope, token) }
         val fresh = createWebLedgerFactCache(scope)
-        try { assertNull(fresh.readOfflineSession(scope, token)) } finally { fresh.clear(scope) }
+        try { assertFalse(fresh.canEraseScopeForToken(scope, token)) } finally { fresh.clear(scope) }
     }
 
-    @Test fun actualEncryptedSqlDelightFactoryPreservesFactsAndClearsItsScope() = runTest {
+    @Test fun actualEncryptedSqlDelightFactoryPreservesCommandsAndClearsItsScope() = runTest {
         val scope = LedgerCacheScope("https://api.example.invalid", "synthetic-${Random.nextLong()}", "workspace")
         val cache = createWebLedgerFactCache(scope)
         println(browserInfo())
         try {
-            assertNull(cache.read(scope))
-            val base = localCashLedgerOwnerSnapshot(sequence = "9223372036854775807")
-            val tokens = Json.parseToJsonElement("""[9007199254740993,18446744073709551616,-0,1.2300,1e400]""")
-            val expected = base.copy(facts = base.facts.copy(cashTransactions = base.facts.cashTransactions.map {
-                it.copy(amount = "-12345678901234567890.123456789012345678", sourcePayload = tokens)
-            }))
-            cache.replace(scope, expected)
-            assertEquals(expected, cache.read(scope))
-            assertFailsWith<IllegalArgumentException> { cache.read(scope.copy(principal = "other")) }
-            assertFailsWith<IllegalArgumentException> { cache.replace(scope, expected.copy(workspaceId = "other")) }
-            assertEquals(expected, cache.read(scope))
+            assertNull(cache.testJournal().read())
+            val expected = pendingRecord()
+            check(cache.testJournal().swap(null, expected))
+            assertEquals(expected, cache.testJournal().read())
+            assertFailsWith<IllegalArgumentException> { cache.canEraseScopeForToken(scope.copy(principal = "other"), journalToken) }
+            assertEquals(expected, cache.testJournal().read())
         } finally { cache.clear(scope) }
         cache.clear(scope)
-        assertFails { cache.read(scope) }
+        assertFails { cache.testJournal().read() }
         val fresh = createWebLedgerFactCache(scope)
-        try { assertNull(fresh.read(scope)) } finally { fresh.clear(scope) }
+        try { assertNull(fresh.testJournal().read()) } finally { fresh.clear(scope) }
     }
 
     @Test fun cancellingWhileTheRealWorkerOpensDoesNotLeakItsScopeLease() = runTest {
@@ -120,7 +111,7 @@ class WebLedgerFactCacheTest {
             opening.join()
             assertTrue(opening.isCancelled)
             val recovered = createWebLedgerFactCache(scope)
-            try { assertNull(recovered.read(scope)) } finally { recovered.clear(scope) }
+            try { assertNull(recovered.testJournal().read()) } finally { recovered.clear(scope) }
         } finally { releaseHeldOpen(); opening.cancelAndJoin() }
     }
 
@@ -131,17 +122,17 @@ class WebLedgerFactCacheTest {
         catch (failure: Throwable) { restoreFaultWorker(); throw failure }
         var reading: Job? = null
         try {
-            cache.replace(scope, localCashLedgerOwnerSnapshot())
-            assertNotNull(cache.read(scope))
+            check(cache.testJournal().swap(null, pendingRecord()))
+            assertNotNull(cache.testJournal().read())
             val held = holdNextSqlRequest()
-            val active = async { runCatching { cache.read(scope) } }
+            val active = async { runCatching { cache.testJournal().read() } }
             reading = active
             held.await()
             crashActualWorker().await()
             actualBrowserBudget().await()
             assertTrue(active.isCompleted, "A Worker crash must reject the active read")
             assertTrue(active.await().isFailure)
-            val future = async { runCatching { cache.read(scope) } }
+            val future = async { runCatching { cache.testJournal().read() } }
             reading = future
             actualBrowserBudget().await()
             assertEquals(0, uncaughtWorkerErrors(), workerErrorSummary())

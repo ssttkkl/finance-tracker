@@ -859,7 +859,7 @@ Multipart 迁移必须累计实际原始请求流，不能只加文件正文或�
 
 标准转账、定向转账与个人购汇共用 `CashTransferMatchRules`，backend 仅桥接原 BigDecimal、时间及共享候选索引。金额差值按原表示 scale 输出；不能用数值归一化丢弃证据尾零。账号标识的内部空白剔除保留原 JVM ASCII 集，JS 正则 `\s` 更宽，不能直接替代。
 
-快照字段双库对照入口为 `LedgerSnapshotParityTest`，使用同一固定合成资源 `ledger-snapshot-parity.json` 与完整 HTTP 期望。分别设置 ledger／基础 contract 配置目录；PG 必须显式同目标 `_test` URL。不要用动态 ID／时间归一化替代逐字段等价，也不要把 `*LedgerReadContractTest` 的宽匹配误当作只运行现金用例。
+收支读取通过 Rust 在线页面和详情验证。使用 scripts/verify/cash-page.py 和实际 HTTP 响应分别覆盖 SQLite、显式指定的 PostgreSQL 专用测试库，验证工作区、版本、金额文本和权限。
 
 几何判断共用 `CashRelationGeometryRules`，backend 只保留 JVM 输入／UTC 日期与原时间差适配。业务日先取原字段优先级并保留小数点截断行为；纯日历短日期解析须先校验完整 yyyy-MM-dd，不能因 helper 更宽而放宽输入。卡尾的 ASCII 空白与 ending 的 `İ/ı` 需要显式保留 JVM 语义；几何黄金及旧 Java 差分见对应 common／jvm 测试。
 
@@ -951,11 +951,9 @@ Python Unicode 14 大小写表固化在 business-domain；原 ft 导出器已退
 
 `buildLocalCashProjections` 从一个完整快照派生，与当前 native source read＋projection 比完整结果。只确认关系子图要求组件完整；不让无关草稿／单流水被组件校验额外阻断。来源绑定优先级、accepted/active资金、问题及active draft attention保持原口径；confirmed边涉及删除端点时先报projection.incomplete，不一律包装invalid_relation。旧物化行标识测试的缺口与新端侧source-build对照分开记录，不能删旧断言或宣称完整类通过。
 
-缓存版本／快照请求使用显式预期workspace_id，两个GET只校验与当前鉴权选择一致，不按任意参数切换读取。版本回包仍只含ledger_seq；客户端非空scope及snapshot workspace核对不可省。后端原事务内与返回前Principal复核保留，客户端缓存发布还须结合会话生命周期，HTTP通过不代表落盘/清理已完成。
+在线读写使用当前会话和工作区，旧请求不得覆盖新登录状态。对账本版本和游标做一致性检查，跨工作区、跨版本的读取不得拼接。客户端不下载整本账、不保存离线身份或账本快照。
 
-`LedgerSnapshotSync` 每登录范围单实例，等待成功close后再重开或换凭据。网络不占用缓存发布锁；关闭先封闭并清理，成功清理一次，旧实例迟到401/403和重复close不得清新实例。ledger HTTP不直接清共享token，权限拒绝交所属同步/会话处理，旧请求不能擦新登录token；其他API认证默认行为不变。快照版本须不低于查询及原缓存，清理失败保诊断且可重试。端口测试替身只证明编排，不能充当加密落盘/keys清除/登录切区接线证据。
-
-`LedgerSnapshot.kt` 的开放 JsonElement 字段使用文件级专用 serializer：普通 encodeToString 与 encodeToJsonElement 都可能先把数字 token 经 Double／UInt 窄化，不能仅由树 API 推断保真。用完整实际 roundtrip 和真实双库 HTTP 保护 1e0／-0／尾零／大整数；合法数字递归 raw literal，非法裸值拒绝，不全局注册。`SqlLedgerSnapshotStore` 只做内部 SQL 保存，单条 TEXT UPSERT 原子发布完整 DTO，remove 仅删行；它不实现加密端口、不销毁文件／keys，也不代表索引或页面接线。引用后端外部 fixture 的 host Test 须同时声明 inputs.file 内容输入。Web SQLDelight Long 经过 Double，缓存身份／修订／版本／金额走 TEXT，不依赖 execute 的默认 rowCount 作 CAS。
+加密库按需保存未决记账和助手对话。每个访问者登记令牌摘要，令牌被拒时保留其他有效会话及其未决操作。验证关闭、重开、令牌失效和主动退出，分别检查存储租约、文件、密钥和会话登记。加密落盘及删除需用真实存储验证。
 
 PDF parse-only 复用原受限进程而不依赖会话/R2，完整归一文档字段与原 oracle 比较。文件预算在进程前拒绝，响应预算按实际 HTTP 默认字段和 UTF-8 计数；成功及密码失败都重查原权限。取消不进入普通错误转换；重查遮蔽原程序异常时保留内部诊断。新传输的迟到 401 不得清除新登录 token，须以真实请求交错回归，不能只断言状态码。
 
@@ -1033,7 +1031,7 @@ validateCashWriteSetConfirmedGraph 叠加最终流水／组成项／关系／绑
 validateCashWriteSetFixedRecords 从可信原 state/origin 比较身份、金融值与类型，不用客户端最终 draft/manual 放宽原正式来源的固定字段。按 ordinal 构造两侧组成项顺序，新引用用私有不可冒充存量 ID 的标记比较，计算标记不进入 DML。导入创建仍固定 import 且无 manual_transfer_id；本函数不处理人工意图、保护标记、状态迁移、账户或成对转账资格，不能当完整写命令验证。
 
 
-本地浏览 owner 与 LedgerSnapshotSync 共用同一关闭围栏，不能另存一份只在显式 close 更新的状态；401／403 后，即使清理等待或失败，已捕获缓存的分页也不得返回。同步网络不占派生锁，失败及正常取消保留旧完整缓存可读。用真实派生消费后暂停、并行撤权并进入清理、再放行的线程交错验证返回边界；普通 close／空库测试不覆盖该竞态。内部 owner 组合不代表平台加密驱动、登录生命周期或页面已接通。
+已发出的在线读取也受会话关闭约束。测试在返回结果前暂停读取，撤销权限并进入清理后放行，验证失效会话的结果不会返回。
 
 Apple 驱动须以固定 SQLDelight／SQLiter 与官方 SQLCipher 版本实测，不以系统 SQLite 或 JVM 加密模拟替代。SQLiter 创建连接失败可能发生在交付连接池之前，生命周期回调捕获的真实连接仍归平台适配器清理。其 closed 标志早于 C close，任何关闭异常都须持久保留为不确定；重复 close 无操作不能擦钥或允许删库。测试可在真实 manager 的关闭确认边界注入错误，明确这不等同于复现真实 C close 故障。SwiftPM 的生成包、锁文件、Xcode 最终动态库嵌入与许可一并核对；底层驱动不代表 Keychain、范围租约或应用离线能力已接通。
 

@@ -1,8 +1,6 @@
 package com.finance.tracker.data
 
 import app.cash.sqldelight.db.SqlDriver
-import com.finance.tracker.business.contracts.LedgerSnapshotDto
-import com.finance.tracker.business.contracts.SessionDto
 import com.finance.tracker.domain.LedgerCacheScope
 import com.finance.tracker.domain.CashCreationRecovery
 import kotlinx.coroutines.CancellationException
@@ -18,7 +16,7 @@ import kotlinx.coroutines.withContext
 internal class ScopedSqlLedgerFactCache private constructor(
     private val scope: LedgerCacheScope,
     private val driver: SqlDriver,
-    private val store: SqlLedgerSnapshotStore,
+    private val journal: SqlCashCreationJournal,
     private val closeDriver: suspend () -> Unit,
     private val eraseStorage: suspend () -> Unit,
     private val releaseStorage: suspend () -> Unit,
@@ -30,20 +28,16 @@ internal class ScopedSqlLedgerFactCache private constructor(
     private var released = false
     private enum class Termination { PRESERVE, ERASE }
     private var termination: Termination? = null // Access only while holding mutex.
-    private var sessions: SqlLedgerSessionStore? = null // Access only while holding mutex.
-    private var cashCreationStore: SqlCashCreationJournal? = null
     private var assistantStore: SqlLedgerAssistantConversations? = null
 
     override suspend fun clearTokenRecords(token: String) {
         withCashCreation {
-            sessionStore().removeMatching(scope, token)
             it.clear(scope, ledgerOfflineTokenDigest(token))
         }
     }
 
-    override suspend fun onlineCashCreationJournal(token: String): CashCreationJournal {
+    override suspend fun registerSession(token: String) {
         withCashCreation { it.register(scope, ledgerOfflineTokenDigest(token)) }
-        return cashCreationJournal(token)
     }
 
     override fun cashCreationJournal(token: String): CashCreationJournal {
@@ -94,8 +88,6 @@ internal class ScopedSqlLedgerFactCache private constructor(
     private suspend fun <T> withCashCreation(call: suspend (SqlCashCreationJournal) -> T): T = mutex.withLock {
         currentCoroutineContext().ensureActive()
         requireActive()
-        val journal = cashCreationStore ?: SqlCashCreationJournal.open(driver).also { cashCreationStore = it }
-        requireActive()
         val result = call(journal)
         requireActive()
         currentCoroutineContext().ensureActive()
@@ -107,9 +99,9 @@ internal class ScopedSqlLedgerFactCache private constructor(
         suspend fun open(scope: LedgerCacheScope, driver: SqlDriver, closeDriver: suspend () -> Unit,
             eraseStorage: suspend () -> Unit, releaseStorage: suspend () -> Unit = {},
             ): ScopedSqlLedgerFactCache = try {
-            val store = SqlLedgerSnapshotStore.open(driver)
+            val journal = SqlCashCreationJournal.open(driver)
             currentCoroutineContext().ensureActive()
-            ScopedSqlLedgerFactCache(scope, driver, store, closeDriver, eraseStorage, releaseStorage)
+            ScopedSqlLedgerFactCache(scope, driver, journal, closeDriver, eraseStorage, releaseStorage)
         } catch (failure: Throwable) {
             withContext(NonCancellable) {
                 try { closeDriver() }
@@ -119,59 +111,13 @@ internal class ScopedSqlLedgerFactCache private constructor(
         }
     }
 
-    override suspend fun read(scope: LedgerCacheScope): LedgerSnapshotDto? {
-        requireScope(scope)
-        return mutex.withLock {
-            requireActive()
-            val snapshot = store.read(scope)
-            requireActive()
-            snapshot
-        }
-    }
-
-    override suspend fun replace(scope: LedgerCacheScope, snapshot: LedgerSnapshotDto) {
-        requireScope(scope)
-        mutex.withLock {
-            requireActive()
-            store.replace(scope, snapshot)
-            requireActive()
-        }
-    }
-
     override suspend fun canEraseScopeForToken(scope: LedgerCacheScope, token: String): Boolean {
         requireScope(scope)
         val digest = ledgerOfflineTokenDigest(token)
         return withCashCreation { journal ->
-            journal.canErase(scope, digest, sessionStore().tokenDigest(scope))
+            journal.canErase(scope, digest)
         }
     }
-
-    override suspend fun readOfflineSession(scope: LedgerCacheScope, token: String): SessionDto? {
-        requireScope(scope)
-        return mutex.withLock {
-            requireActive()
-            val hasFacts = store.read(scope) != null
-            requireActive()
-            if (!hasFacts) return@withLock null
-            val session = sessionStore().read(scope, token)
-            requireActive()
-            session
-        }
-    }
-
-    override suspend fun saveOfflineSession(scope: LedgerCacheScope, token: String, session: SessionDto) {
-        requireScope(scope)
-        mutex.withLock {
-            requireActive()
-            check(store.read(scope) != null) { "ledger_cache_missing" }
-            requireActive()
-            sessionStore().save(scope, token, session)
-            requireActive()
-        }
-    }
-
-    private suspend fun sessionStore(): SqlLedgerSessionStore = sessions
-        ?: SqlLedgerSessionStore.open(driver).also { sessions = it }
 
     override suspend fun clear(scope: LedgerCacheScope) {
         requireScope(scope)
