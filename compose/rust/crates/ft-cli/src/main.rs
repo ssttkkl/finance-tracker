@@ -380,10 +380,10 @@ async fn run() -> Result<(), String> {
         Command::Cash(CashCommand::Show(args)) => maintenance.show_cash(args).await?,
         Command::Cash(CashCommand::Record(args)) => maintenance.record(args).await?,
         Command::Account(AccountCommand::Create { name, account_type, currencies }) => {
-            print_result(accounts::create(&client, &base, &state, name, account_type, currencies).await, cli.json)?;
+            maintenance.create_account(name, account_type, currencies).await?;
         }
         Command::Account(AccountCommand::AddCurrency { id, currency }) => {
-            print_result(currency::append(&client, &base, &state, id, currency).await, cli.json)?;
+            maintenance.append_currency(id, currency).await?;
         }
         Command::Account(AccountCommand::List { workspace }) => maintenance.account_list(workspace).await?,
         Command::Account(AccountCommand::Show { workspace, account_id }) => maintenance.account_details(workspace, account_id).await?,

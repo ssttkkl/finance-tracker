@@ -82,34 +82,48 @@ impl Output<'_> {
         request: RequestBuilder,
         decode: impl Fn(Value) -> Option<T>,
     ) -> Result<(String, T), String> {
-        let Some(token) = self.state.token.as_deref() else {
-            return self.fail(json!({"code":"authentication_required"}));
-        };
-        let key = uuid::Uuid::new_v4().to_string();
-        let response = request
-            .bearer_auth(token)
-            .header("idempotency-key", &key)
-            .send()
-            .await;
-        match read_response(response, &decode).await {
-            Ok(Some(receipt)) => return Ok((key, receipt)),
-            Err(mut error) => {
-                error["operation_id"] = json!(key);
-                return self.fail(error);
-            }
-            Ok(None) => {}
+        let key = crate::new_idempotency_key();
+        let request = request.header("idempotency-key", &key);
+        match self.submit_once(&key, request, &decode, &decode).await {
+            Ok(Some(receipt)) => Ok((key, receipt)),
+            Ok(None) => self.unknown_write(&key),
+            Err(error) => self.fail(error),
         }
+    }
 
+    pub(crate) async fn submit_once<T>(
+        &self,
+        key: &str,
+        request: RequestBuilder,
+        submitted: impl Fn(Value) -> Option<T>,
+        recovered: impl Fn(Value) -> Option<T>,
+    ) -> Result<Option<T>, Value> {
+        let token = self
+            .state
+            .token
+            .as_deref()
+            .ok_or_else(|| json!({"code":"authentication_required"}))?;
+        let response = request.bearer_auth(token).send().await;
+        let submitted = read_response(response, &submitted)
+            .await
+            .map_err(|mut error| {
+                error["operation_id"] = json!(key);
+                error
+            })?;
+        if let Some(receipt) = submitted {
+            return Ok(Some(receipt));
+        }
         // 查询被拒绝只说明读不到收据，不能证明第一次提交失败。
-        let lookup = receipt_request(self.client, self.base, token, &key)
+        let lookup = receipt_request(self.client, self.base, token, key)
             .send()
             .await;
-        if let Ok(Some(receipt)) = read_response(lookup, &decode).await {
-            return Ok((key, receipt));
-        }
+        Ok(read_response(lookup, &recovered).await.ok().flatten())
+    }
+
+    pub(crate) fn unknown_write<T>(&self, key: &str) -> Result<T, String> {
         if !self.machine {
             return Err(format!(
-                "写入结果未知，操作 ID 为 {key}。请先查看最新收支，避免重复记账。"
+                "写入结果未知，操作 ID 为 {key}。请先查看最新数据，避免重复提交。"
             ));
         }
         self.fail(json!({"code":"result_unknown","commit_state":"unknown","operation_id":key}))

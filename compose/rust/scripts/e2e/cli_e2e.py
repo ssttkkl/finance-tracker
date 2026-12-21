@@ -249,9 +249,14 @@ def interrupted_write(args, mode, other_batch=None):
 
         def forward(self):
             key = self.headers.get("Idempotency-Key")
+            payload = self.rfile.read(int(self.headers.get("Content-Length",0)))
+            currency = self.path == "/api/v1/cash-import/accounts/currency-requirements"
+            if currency:
+                key = json.loads(payload)["items"][0]["idempotency_key"]
             calls.append((self.command, self.path, key))
             lookup = self.path.startswith("/api/v1/cash-mutations/receipts/")
-            submit = self.path.endswith(("/confirm", "/commit", "/commands"))
+            account = self.command == "POST" and (self.path == "/api/v1/accounts" or currency)
+            submit = account or self.path.endswith(("/confirm", "/commit", "/commands"))
             if submit and mode in ("other_upload", "other_preview", "wrong_account", "private_details", "private_currency"):
                 self.send_error(503)
                 return
@@ -259,15 +264,40 @@ def interrupted_write(args, mode, other_batch=None):
                 self.send_error(404)
                 return
             conn = http.client.HTTPConnection(server.hostname,server.port,timeout=10)
-            conn.request(self.command,self.path,self.rfile.read(int(self.headers.get("Content-Length",0))),
-                         dict(self.headers))
+            conn.request(self.command,self.path,payload,dict(self.headers))
             response = conn.getresponse()
             data = response.read()
             conn.close()
+            if mode == "account_rejected":
+                self.send_response(response.status)
+                self.end_headers()
+                self.wfile.write(data)
+                return
             assert response.status == 200
-            if mode == "account_short":
+            if currency and mode in ("account_false","account_nested","account_wrong_id"):
                 body = json.loads(data)
-                data = json.dumps({field:body[field] for field in ("account_id","committed")}).encode()
+                if mode == "account_false":
+                    body["committed"] = False
+                elif mode == "account_nested":
+                    body["results"][0]["committed"] = False
+                else:
+                    body["results"][0]["receipt_id"] = "d6572431-27ba-4a67-9e26-a8ed7907b277"
+                data = json.dumps(body).encode()
+            if account and mode == "account_short":
+                data = b'{"committed":true}'
+            if mode in ("wrong_account_receipt","wrong_account_kind","wrong_account_data"):
+                if account:
+                    self.close_connection = True
+                    return
+                if lookup:
+                    body = json.loads(data)
+                    if mode == "wrong_account_receipt":
+                        body["receipt_id"] = "d6572431-27ba-4a67-9e26-a8ed7907b277"
+                    elif mode == "wrong_account_kind":
+                        body["operation_kind"] = "account_delete"
+                    else:
+                        body["account"]["currencies"] = ["JPY"]
+                    data = json.dumps(body).encode()
             if submit and mode in ("disconnect", "missing", "wrong_batch"):
                 self.close_connection = True
                 return
@@ -368,6 +398,44 @@ def interrupted_write(args, mode, other_batch=None):
             proxy.shutdown()
             thread.join()
     return calls, result
+
+
+def check_account_recovery():
+    def write(args, mode):
+        seq = int(cli_json("ledger","version")["ledger_seq"])
+        calls, result = interrupted_write(["account", *args],mode)
+        assert int(cli_json("ledger","version")["ledger_seq"]) == seq + 1
+        first = 1 if args[0] == "add-currency" else 0
+        key = calls[first][2]
+        assert key and calls[first][0] == "POST"
+        assert calls[first+1:] == [("GET","/api/v1/cash-mutations/receipts/by-key?key="+key,None)], (mode,calls)
+        value = json.loads(result.stdout)
+        if mode in ("disconnect","account_short","account_false","account_nested","account_wrong_id"):
+            assert result.returncode == 0 and "error" not in value, mode
+            return value
+        assert result.returncode and value == {"error":dict(code="result_unknown",commit_state="unknown",operation_id=key)}
+
+    modes = ("account_short","disconnect","wrong_account_kind","wrong_account_data","wrong_account_receipt","missing")
+    for n,mode in enumerate(modes):
+        name = "收据测试"+str(n)
+        created = write(["create","--name",name],mode)
+        if created:
+            account = str(created["id"])
+            assert created == dict(id=int(account),name=name,type="cash",active=True)
+    calls, denied = interrupted_write(["account","create","--name",name],"account_rejected")
+    assert len(calls)==1 and denied.returncode and json.loads(denied.stdout)["error"]["code"]=="account_name_unavailable"
+    record("account.create.recovery",True)
+    codes = ["CNY"]
+    append_modes = modes + ("account_false","account_nested","account_wrong_id")
+    for mode, code in zip(append_modes, ("USD","HKD","CAD","AUD","SGD","EUR","NZD","GBP","CHF")):
+        updated = write(["add-currency",account,"--currency",code],mode)
+        codes.append(code)
+        if updated:
+            assert updated["account_id"]==account and updated["currencies"]==codes and updated["committed"]
+            assert updated["account_revision"]==len(codes) and updated["receipt_id"]
+    current = cli_json("account","show",account,"--json")["account"]
+    assert current["currencies"] == codes and int(current["account_revision"]) == len(codes)
+    record("account.currency.recovery",True)
 
 
 def interrupted_commit(plan, mode):
@@ -574,9 +642,7 @@ def main():
     names = {a["name"] for a in account_list["accounts"]}
     record("account.list", {"支付宝", "微信", "建行"} <= names, str(sorted(names)))
 
-    calls, result = interrupted_write(["account","create","--name","异常回执"], "account_short")
-    record("account.create.incomplete", result.returncode != 0 and "protocol_error" in result.stderr and
-           len(calls) == 1 and bool(calls[0][2]))
+    check_account_recovery()
     foreign = cli_json("account","create","--name","外币卡","--currency","USD","--currency","HKD")["id"]
     sample = os.path.join(WORK,"currency.csv")
     with open(sample,"w",encoding="utf-8") as out:

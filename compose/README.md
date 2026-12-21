@@ -206,6 +206,8 @@ ft-cli cash transfer --from-account "$FROM" --to-account "$TO" \
 
 `ft-cli account create --name 零钱` 默认支持 CNY。多币种账户可用 `ft-cli account create --name 外币卡 --currency USD --currency HKD`，只启用列出的币种。已有账户用 `ft-cli account add-currency 12 --currency CNY` 追加，保留其他币种。CLI 和 Compose 创建普通账户时都会提交工作区和操作键，修改或删除还要提交当前账户修订。其他人先改过账户时，请重新读取再操作。
 
+创建普通账户或追加币种后，如果连接中断或响应不完整，CLI 会用原操作键查一次收据。确认已保存时返回原操作结果。若仍无法确定，命令以非零状态退出，`--json` 返回 `error.code=result_unknown` 和 `error.operation_id`。请保留操作 ID，用 `account list` 或 `account show ID` 查看当前账户和币种，避免重复提交。
+
 ```sh
 ft-cli cash add --account "$ACCOUNT_ID" --amount -12.30 --currency CNY \
   --occurred-at 2023-06-12T08:00:00Z --type consumption --counterparty 商店 --note 午餐 --json

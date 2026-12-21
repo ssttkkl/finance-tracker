@@ -62,7 +62,9 @@ ft cash add --workspace "$WORKSPACE_ID" --account "$ACCOUNT_ID" \
   --occurred-at '2026-11-12T04:00:00Z' --note '报销' --json
 ```
 
-用 `ft account list --json` 选择账户，用 `ft account show ID --json` 查看分币种余额。记账前确认账户已支持所需币种。`ft account create` 默认使用 CNY，多币种可重复传 `--currency`。需要追加时用 `ft account add-currency ID --currency CODE`，保留已有币种。用 `ft cash record ID --json` 查看单笔流水，ID 取自 `receipt.retained_transaction_id`。未收到明确结果时，命令在当前进程查一次原收据。若仍返回 `result_unknown`，保留 `error.operation_id`，先看账本，不要重新发起记账。
+用 `ft account list --json` 选择账户，用 `ft account show ID --json` 查看分币种余额。记账前确认账户已支持所需币种。`ft account create` 默认使用 CNY，多币种可重复传 `--currency`。需要追加时用 `ft account add-currency ID --currency CODE`，保留已有币种。创建普通账户和补币种如果返回 `result_unknown`，CLI 已按原键查询一次。保留 `error.operation_id`，重新读取账户及币种，不要自动重发。
+
+用 `ft cash record ID --json` 查看单笔流水，ID 取自 `receipt.retained_transaction_id`。未收到明确结果时，命令在当前进程查一次原收据。若仍返回 `result_unknown`，保留 `error.operation_id`，先看账本，不要重新发起记账。
 
 | 用户任务 | CLI 入口 |
 |---|---|

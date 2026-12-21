@@ -100,6 +100,12 @@ Rust CLI MUST 按原参数提供 cash list 和 cash summary，在服务端按工
 
 CLI MUST 在发送可恢复写入前固定原身份、工作区、操作身份和正文。独立发起的两笔相同收支仍是两笔业务。cash add、cash transfer 和 cash commit 结果未知时 MUST 在原进程按操作 ID 查询原收据，查不到确定结果时返回非零退出码及原操作 ID，MUST NOT 自动重发或提供跨进程恢复命令。其他可恢复操作仍按各自合同接续。
 
+#### Scenario: 普通账户创建或补币种后没有收到有效结果
+
+- **WHEN** account create 创建普通账户或 account add-currency 提交后连接中断，或响应无法证明结果
+- **THEN** CLI MUST 在原进程用同一身份、工作区和操作键查一次收据，禁止重发。收据与命令类型、账户及提交内容一致时返回正常结果，仍无法确定时以非零状态退出并返回 result_unknown 和原 operation_id
+- **AND** 请求发送前失败或服务端明确拒绝时保留原错误，不查询收据
+
 #### Scenario: 保存收支后客户端未收到响应
 
 - **WHEN** cash add 已发送但未收到明确结果

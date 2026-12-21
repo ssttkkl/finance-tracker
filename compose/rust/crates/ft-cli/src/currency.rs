@@ -1,117 +1,159 @@
-use crate::{maintenance::safe_code, new_idempotency_key, send};
-use ft_contracts::cash_ledger::{CurrencyRequirements, ImportCurrencyRequirement};
-use serde_json::Value;
+use crate::{
+    accounts::SavedAccount, cash::receipt::rejection, maintenance::Output, new_idempotency_key,
+    print_value,
+};
+use ft_contracts::cash_ledger::{CashAccountView, CurrencyRequirements, ImportCurrencyRequirement};
+use reqwest::StatusCode;
+use serde_json::{json, Value};
 
-const INVALID: &str = "account_response_invalid";
-
-fn current(account: &Value, id: &str) -> Result<(i64, Vec<String>), String> {
-    let revision = account["account_revision"]
-        .as_i64()
-        .filter(|v| *v > 0)
-        .ok_or(INVALID)?;
-    let currencies: Vec<String> =
-        serde_json::from_value(account["currencies"].clone()).map_err(|_| INVALID)?;
-    if account["account_id"] != id || account["deleted"] != false || currencies.len() > 100 {
-        return Err(INVALID.into());
-    }
-    Ok((revision, currencies))
+struct Append {
+    account: CashAccountView,
+    expected: Vec<String>,
 }
 
-fn updated<'a>(
-    response: &'a Value,
-    id: &str,
-    revision: i64,
-    expected: &[String],
-) -> Result<&'a Value, String> {
-    let [item] = response["results"].as_array().ok_or(INVALID)?.as_slice() else {
-        return Err(INVALID.into());
-    };
-    if item["account_id"] != id {
-        return Err(INVALID.into());
+impl Append {
+    fn prepare(value: Value, id: &str, code: &str) -> Option<Self> {
+        if !value["capabilities"].is_object() || value.get("error").is_some() {
+            return None;
+        }
+        let account: CashAccountView = serde_json::from_value(value).ok()?;
+        if account.account_id != id
+            || account.deleted
+            || account.currencies.len() > 100
+            || !(1..i64::MAX).contains(&account.account_revision)
+        {
+            return None;
+        }
+        let mut expected = account.currencies.clone();
+        if !expected.iter().any(|c| c == code) {
+            expected.push(code.into());
+        }
+        Some(Self { account, expected })
     }
-    if item["status"] == "failed" {
-        return Err(item["error"]["code"]
-            .as_str()
-            .filter(|s| safe_code(s))
-            .unwrap_or("account_update_failed")
-            .into());
+
+    fn check(&self, saved: SavedAccount) -> Option<SavedAccount> {
+        let after = &saved.account;
+        let before = &self.account;
+        (after.account_id == before.account_id
+            && after.account_revision == before.account_revision + 1
+            && after.name == before.name
+            && after.r#type == before.r#type
+            && after.active == before.active
+            && after.currencies == self.expected)
+            .then_some(saved)
     }
-    let account = &item["account"];
-    let (next, codes) = current(account, id)?;
-    if item["status"] != "updated"
-        || account["committed"] != true
-        || Some(next) != revision.checked_add(1)
-        || codes != expected
-        || account["receipt_id"].as_str().is_none_or(str::is_empty)
-    {
-        return Err(INVALID.into());
+
+    fn result(&self, body: Value) -> Option<Result<SavedAccount, String>> {
+        let [item] = body["results"].as_array()?.as_slice() else {
+            return None;
+        };
+        // 批量响应只有账户对象携带提交凭据。包装层的凭据不能替代或否定它。
+        if [&body, item].iter().any(|v| {
+            v.get("receipt_id").is_some()
+                || v.get("committed").is_some()
+                || v.get("commit_state").is_some()
+        }) || item["account_id"] != self.account.account_id
+        {
+            return None;
+        }
+        match item["status"].as_str()? {
+            "updated" if item.get("error").is_none() => self
+                .check(SavedAccount::decode(item["account"].clone())?)
+                .map(Ok),
+            "failed" if item.get("account").is_none() => {
+                let status = u16::try_from(item["error"]["status"].as_u64()?).ok()?;
+                rejection(StatusCode::from_u16(status).ok()?, item).map(|code| Err(code.into()))
+            }
+            _ => None,
+        }
     }
-    Ok(account)
 }
 
-pub async fn append(
-    client: &reqwest::Client,
-    base: &str,
-    state: &crate::State,
-    id: i64,
-    currency: String,
-) -> Result<Value, String> {
-    let token = crate::require_token(state)?;
-    let id = id.to_string();
-    let account = send(
-        client.get(format!("{base}/api/v1/accounts/by-id/{id}?view=cash")),
-        Some(&token),
-    )
-    .await?;
-    let (revision, mut expected) = current(&account, &id)?;
-    if revision == i64::MAX {
-        return Err(INVALID.into());
-    }
-    if !expected.contains(&currency) {
-        expected.push(currency.clone());
-    }
-    let command = ImportCurrencyRequirement {
-        account_id: id.clone(),
-        expected_revision: revision,
-        currencies: vec![currency],
-        idempotency_key: new_idempotency_key(),
-    };
-    let result = send(
-        client
+impl Output<'_> {
+    pub async fn append_currency(&self, id: i64, currency: String) -> Result<(), String> {
+        let id = id.to_string();
+        let read = self.client.get(format!(
+            "{}/api/v1/accounts/by-id/{id}?view=cash",
+            self.base
+        ));
+        let current = self.request(None, read, false).await?;
+        let Some(append) = Append::prepare(current, &id, &currency) else {
+            return self.fail(json!({"code":"account_response_invalid"}));
+        };
+        let key = new_idempotency_key();
+        let command = ImportCurrencyRequirement {
+            account_id: id,
+            expected_revision: append.account.account_revision,
+            currencies: vec![currency],
+            idempotency_key: key.clone(),
+        };
+        let request = self
+            .client
             .post(format!(
-                "{base}/api/v1/cash-import/accounts/currency-requirements"
+                "{}/api/v1/cash-import/accounts/currency-requirements",
+                self.base
             ))
             .json(&CurrencyRequirements {
                 items: vec![command],
-            }),
-        Some(&token),
-    )
-    .await?;
-    updated(&result, &id, revision, &expected).cloned()
+            });
+        let result = self
+            .submit_account(
+                &key,
+                request,
+                |v| append.result(v),
+                |v| {
+                    append
+                        .check(SavedAccount::recovered(v, "account_update")?)
+                        .map(Ok)
+                },
+            )
+            .await?;
+        match result {
+            Ok(account) => print_value(&account),
+            Err(code) => self.fail(json!({"code":code})),
+        }
+    }
 }
 
 #[test]
 fn check_currency_append_response() {
-    use serde_json::json;
-    let account = json!({"account_id":"7","account_revision":3,"committed":true,"receipt_id":"ok","deleted":false,"currencies":["USD","CNY"]});
-    assert!(current(&account, "8").is_err());
-    let mut response = json!({"results":[{"account_id":"7","status":"updated","account":account}]});
-    let check = |v: &Value| updated(v, "7", 2, &["USD".into(), "CNY".into()]).map(|_| ());
-    check(&response).unwrap();
-    let mut last = response.clone();
-    last["results"][0]["account"]["account_revision"] = json!(i64::MAX);
-    updated(&last, "7", i64::MAX - 1, &["USD".into(), "CNY".into()]).unwrap();
+    let mut account = json!({"account_id":"7","account_revision":2,"deleted":false,"currencies":["USD"],
+        "name":"外币卡","type":"cash","active":true,"capabilities":{"can_update":true,"can_delete":false}});
+    assert!(Append::prepare(account.clone(), "8", "CNY").is_none());
+    let append = Append::prepare(account.clone(), "7", "CNY").unwrap();
+    let mut near_limit = account.clone();
+    near_limit["account_revision"] = json!(i64::MAX);
+    assert!(Append::prepare(near_limit.clone(), "7", "CNY").is_none());
+    near_limit["account_revision"] = json!(i64::MAX - 1);
+    let last = Append::prepare(near_limit, "7", "CNY").unwrap();
+    account["account_revision"] = json!(3);
+    account["receipt_id"] = json!(uuid::Uuid::new_v4().to_string());
+    account["committed"] = json!(true);
+    account["currencies"] = json!(["USD", "CNY"]);
+    let response = json!({"results":[{"account_id":"7","status":"updated","account":account}]});
+    assert!(matches!(append.result(response.clone()), Some(Ok(_))));
+    let mut final_result = response.clone();
+    final_result["results"][0]["account"]["account_revision"] = json!(i64::MAX);
+    assert!(matches!(last.result(final_result), Some(Ok(_))));
     for (field, value) in [
         ("account_revision", json!(2)),
         ("committed", json!(false)),
         ("currencies", json!(["CNY"])),
         ("account_id", json!("8")),
+        ("name", json!("已变更")),
+        ("receipt_id", json!(" ")),
+        ("commit_state", json!("unknown")),
     ] {
         let mut bad = response.clone();
         bad["results"][0]["account"][field] = value;
-        assert!(check(&bad).is_err());
+        assert!(append.result(bad).is_none());
     }
-    response["results"][0]["status"] = json!("failed");
-    response["results"][0]["error"] = json!({"code":"error\nmessage"});
-    assert_eq!(check(&response).unwrap_err(), "account_update_failed");
+    let mut refused = json!({"results":[{"account_id":"7","status":"failed",
+        "error":{"status":409,"code":"account_changed","commit_state":"not_committed"}}]});
+    assert!(matches!(append.result(refused.clone()),Some(Err(code)) if code=="account_changed"));
+    let mut contradictory = refused.clone();
+    contradictory["committed"] = json!(true);
+    assert!(append.result(contradictory).is_none());
+    refused["results"][0]["error"]["code"] = json!("error\nmessage");
+    assert!(append.result(refused).is_none());
 }

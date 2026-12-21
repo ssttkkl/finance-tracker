@@ -6,63 +6,116 @@ use crate::{
 use ft_contracts::cash_ledger::{CashAccountDetails, CashAccountDirectory};
 use serde_json::{json, Value};
 
-pub(super) async fn create(
-    client: &reqwest::Client,
-    base: &str,
-    state: &crate::State,
-    name: String,
-    account_type: String,
-    currencies: Vec<String>,
-) -> Result<Value, String> {
-    if currencies.len() > 100 {
-        return Err("invalid_parameter --currency 每个账户最多支持 100 个币种".into());
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct SavedAccount {
+    receipt_id: String,
+    committed: bool,
+    #[serde(flatten)]
+    pub account: ft_contracts::cash_ledger::CashAccountView,
+}
+
+impl SavedAccount {
+    pub fn decode(value: Value) -> Option<Self> {
+        if !value["capabilities"].is_object()
+            || value.get("error").is_some()
+            || value.get("commit_state").is_some()
+        {
+            return None;
+        }
+        let saved: Self = serde_json::from_value(value).ok()?;
+        let a = &saved.account;
+        let id = a.account_id.parse::<i64>().ok()?;
+        (saved.committed
+            && uuid::Uuid::parse_str(&saved.receipt_id).is_ok()
+            && id > 0
+            && id.to_string() == a.account_id
+            && !a.deleted
+            && a.account_revision > 0)
+            .then_some(saved)
     }
-    let token = crate::require_token(state)?;
-    let request = client.post(format!("{base}/api/v1/accounts"));
-    if ft_contracts::investment::ACCOUNT_TYPES.contains(&account_type.as_str()) {
-        let body = ft_contracts::investment::CreateInvestmentAccount { name, account_type, currencies };
-        return crate::send(request.json(&body), Some(&token)).await;
+
+    pub fn recovered(mut value: Value, kind: &str) -> Option<Self> {
+        if value["operation_kind"] != kind || value["committed"] != true {
+            return None;
+        }
+        let saved = Self::decode(value.get_mut("account")?.take())?;
+        (value["receipt_id"] == saved.receipt_id
+            && value["account_id"] == saved.account.account_id
+            && value["account_revision"] == saved.account.account_revision)
+            .then_some(saved)
     }
-    let body = ft_contracts::cash_ledger::CreateCashAccount {
-        name,
-        r#type: account_type,
-        currencies,
-    };
-    let request = request.header("Idempotency-Key", crate::new_idempotency_key()).json(&body);
-    created(&body, crate::send(request, Some(&token)).await?)
+}
+
+impl Output<'_> {
+    pub(crate) async fn submit_account<T>(
+        &self,
+        key: &str,
+        request: reqwest::RequestBuilder,
+        submitted: impl Fn(Value) -> Option<T>,
+        recovered: impl Fn(Value) -> Option<T>,
+    ) -> Result<T, String> {
+        match self.submit_once(key, request, submitted, recovered).await {
+            Ok(Some(saved)) => Ok(saved),
+            Ok(None) => self.unknown_write(key),
+            Err(error) => self.fail(json!({"code":error["code"]})),
+        }
+    }
+
+    pub async fn create_account(
+        &self,
+        name: String,
+        account_type: String,
+        currencies: Vec<String>,
+    ) -> Result<(), String> {
+        if currencies.len() > 100 {
+            return crate::print_result(
+                Err("invalid_parameter --currency 每个账户最多支持 100 个币种".into()),
+                self.machine,
+            );
+        }
+        let request = self.client.post(format!("{}/api/v1/accounts", self.base));
+        if ft_contracts::investment::ACCOUNT_TYPES.contains(&account_type.as_str()) {
+            let body = ft_contracts::investment::CreateInvestmentAccount {
+                name,
+                account_type,
+                currencies,
+            };
+            let result = match crate::require_token(self.state) {
+                Ok(token) => crate::send(request.json(&body), Some(&token)).await,
+                Err(reason) => Err(reason),
+            };
+            return crate::print_result(result, self.machine);
+        }
+        let body = ft_contracts::cash_ledger::CreateCashAccount {
+            name,
+            r#type: account_type,
+            currencies,
+        };
+        let key = crate::new_idempotency_key();
+        let result = self
+            .submit_account(
+                &key,
+                request.header("Idempotency-Key", &key).json(&body),
+                |v| created(&body, SavedAccount::decode(v)?),
+                |v| created(&body, SavedAccount::recovered(v, "account_create")?),
+            )
+            .await?;
+        print_value(&result)
+    }
 }
 
 fn created(
     input: &ft_contracts::cash_ledger::CreateCashAccount,
-    value: Value,
-) -> Result<Value, String> {
-    #[derive(serde::Deserialize)]
-    struct Receipt {
-        committed: bool,
-        receipt_id: String,
-        #[serde(flatten)]
-        account: ft_contracts::cash_ledger::CashAccountView,
-    }
-
-    if !value["capabilities"].is_object() || value.get("error").is_some() {
-        return Err("protocol_error".into());
-    }
-    let receipt: Receipt = serde_json::from_value(value).map_err(|_| "protocol_error")?;
+    receipt: SavedAccount,
+) -> Option<Value> {
     let account = receipt.account;
-    let id: i64 = account.account_id.parse().map_err(|_| "protocol_error")?;
-    if !receipt.committed
-        || uuid::Uuid::parse_str(&receipt.receipt_id).is_err()
-        || id <= 0
-        || account.name != input.name.trim()
-        || account.r#type != input.r#type
-        || account.currencies != input.currencies
-        || account.deleted
-        || !account.active
-        || account.account_revision != 1
-    {
-        return Err("protocol_error".into());
-    }
-    Ok(json!({"id":id,"name":account.name,"type":account.r#type,"active":account.active}))
+    let id: i64 = account.account_id.parse().ok()?;
+    (account.name == input.name.trim()
+        && account.r#type == input.r#type
+        && account.currencies == input.currencies
+        && account.active
+        && account.account_revision == 1)
+        .then(|| json!({"id":id,"name":account.name,"type":account.r#type,"active":account.active}))
 }
 
 impl Output<'_> {
@@ -182,7 +235,8 @@ mod tests {
             "capabilities":{"can_delete":false, "can_update":true},
             "committed":true, "receipt_id":uuid::Uuid::new_v4().to_string()
         });
-        assert_eq!(created(&input, saved.clone()).unwrap()["id"], 42);
+        let check = |v| created(&input, SavedAccount::decode(v)?);
+        assert_eq!(check(saved.clone()).unwrap()["id"], 42);
         for (field, wrong) in [
             ("name", json!("工资卡")),
             ("type", json!("loan")),
@@ -195,7 +249,7 @@ mod tests {
         ] {
             let mut response = saved.clone();
             response[field] = wrong;
-            assert!(created(&input, response).is_err(), "{field}");
+            assert!(check(response).is_none(), "{field}");
         }
     }
 }
