@@ -148,6 +148,8 @@
 
 ## 4. 构建
 
+- [x] 移除 KtorCashCreationRepository 无会话绑定的构造与写入分支，记账、转账都传入工作区、身份、操作键和账户 ID。演示模式保留演示仓库。删除未调用的编辑计划路径反推。
+
 - [x] 移除离线身份恢复、本地收支查询和写入后刷新回调。会话只按需打开未决操作和助手对话存储，旧请求不能向新工作区发布结果。保留投资共享的存储与 Worker。
 
 - [x] D12 删除旧写集提交、状态、收据和临时诊断四个接口、Kotlin 写集模型及本地批次恢复。三端共用在线确认与收据恢复。拒绝版本 2 的本地批次引用和其他操作的收据，保留原操作键，不清理设备数据。确认前允许退出，提交后等待结果。HTTP 路由与入口清单共用方法提取，补齐 8 个串联方法，无运行时新增入口。
@@ -272,6 +274,8 @@
 - [ ] 投资计算与剩余存储依赖另行处理，当前范围排除投资。
 
 ## 5. 审查
+
+- [x] 5a 与 5b 独立复核三端共享写入及命令契约。正式链路缺失工作区时不能发送，用户切换时取消，原操作键和恢复记录保留。演示仓库单独处理本地样本。无新增 UI、文案或样式。未发现本步阻断。
 
 - [x] 在线会话独立 5a 和 5b 对照产品编码规范、契约与最终差异复核，未发现阻断。令牌、请求身份和代次保持隔离，关闭失败仍能清理原资源。无 UI 或持久化格式改动，UI 专项不适用。投资测试仅适配共用接口参数。
 
@@ -405,6 +409,8 @@
 - [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
 
 ## 6. 测试与 QA
+
+- [x] 2026-12-21 19:44 CST，基线 e9c0f0ca3，隔离副本。转账请求绑定测试先编译失败再通过。双库 cash-page.py 响应供 FT_PAGE_FIXTURES。Gradle 离线 business-domain、business-contracts、client-operations jvmTest 共 576 项，shared:testAndroidHostTest 959 项通过，排除独立投资响应集成。shared 两个 Web 目标测试编译、androidApp:compileDebugKotlin、webApp:wasmJsBrowserDevelopmentWebpack 通过。标准 shared:compileKotlinIosArm64 和 shared:iosSimulatorArm64Test 缺 Xcode iOS 26.2 目标，临时副本直接链接同版 SQLCipher 4.20.0 后通过 911 项，未改仓库构建。Chromium 127.0.0.1:29763 走通转账编辑、关闭浏览器后查原收据和在线导入。首笔记账 1280×720 固定滚动未定位备注，1440×1050 完成创建账户、记账、编辑和模拟 503 后查原收据。Web 和原生共用操作入口，无设备 QA。
 
 - [x] 2026-12-21 16:10 CST，HEAD 与基线 33ecc897a，暂存隔离。SessionCacheRepositoryTest 连续两次成员操作、连续记账在旧分支只发送一次，失败后转绿。compose 下 ./gradlew :business-domain:jvmTest :client-operations:jvmTest :business-contracts:jvmTest :shared:testAndroidHostTest :shared:compileTestKotlinWasmJs :shared:compileTestKotlinJs :webApp:wasmJsBrowserDevelopmentWebpack 通过，Android 主机 961 项。iOS 临时直接链接 SQLCipher 4.20.0，:shared:compileKotlinIosArm64 和 :shared:iosSimulatorArm64Test 913 项通过。排除投资真实响应集成，未跑真机。三端共享会话和在线请求，无界面改动。Chromium 127.0.0.1 端口 29763（1440×1050）、29764（1440×1100、960×900）7 项通过，覆盖登录、目录失败恢复、跨工作区、无效转账、响应中断查收据、Worker 和账户重试，无意外请求或控制台错误。身份生成检查、两项 change 严格校验、文档链接和差异检查通过。
 
@@ -565,6 +571,8 @@
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] 核查终端和客户端的转账入口，功能地图沿用同一在线合同。清理开发期直发接口，无需数据迁移或新增通用规则。
 
 - [x] 2026-12-21 18:05 CST，HEAD 与基线 7f9463049。对照目录与账户写入、双库收支和 Web 测试、用户已确认的导入与账单更新，更新非投资待办及总览。草稿列表保留“草稿待补充”，金额补齐后的详情显示“待确认”。已确认的展示与异常行规则保留在对应业务规格，没有新增跨模块规范。标准 iOS 工程环境、外部存储验证和投资范围仍单列，未归档或部署。
 

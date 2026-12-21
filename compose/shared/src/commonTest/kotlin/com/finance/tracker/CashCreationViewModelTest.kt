@@ -89,11 +89,11 @@ private class CreationRepo(override val supportsIdempotentSave: Boolean) : CashC
     val keyedSaves = mutableListOf<Triple<String, String, StructuredObject>>()
     val records = mutableListOf<StructuredObject>(); val transfers = mutableListOf<StructuredObject>()
     var gate: CompletableDeferred<Unit>? = null; var failure: DomainFailure? = null
-    override suspend fun createRecord(input: StructuredObject) { records += input; gate?.await(); failure?.let { throw it } }
-    override suspend fun createTransfer(input: StructuredObject) { transfers += input; gate?.await(); failure?.let { throw it } }
     override suspend fun save(mode: CashCreationMode, input: StructuredObject, key: String, accountIds: List<String>,
         workspaceId: String, principalEmail: String) {
-        keyedSaves += Triple(key, workspaceId, input)
-        super.save(mode, input, key, accountIds, workspaceId, principalEmail)
+        if (supportsIdempotentSave) keyedSaves += Triple(key, workspaceId, input)
+        if (mode == CashCreationMode.ORDINARY) records += input else transfers += input
+        gate?.await()
+        failure?.let { throw it }
     }
 }

@@ -28,12 +28,8 @@ interface CashCreationRepository {
     suspend fun acknowledgeRecovery(commandId: String, workspaceId: String, principalEmail: String) {}
 
     val supportsIdempotentSave: Boolean get() = false
-    suspend fun createRecord(input: StructuredObject)
-    suspend fun createTransfer(input: StructuredObject)
     suspend fun save(mode: CashCreationMode, input: StructuredObject, key: String, accountIds: List<String>,
-        workspaceId: String, principalEmail: String) {
-        if (mode == CashCreationMode.ORDINARY) createRecord(input) else createTransfer(input)
-    }
+        workspaceId: String, principalEmail: String)
     suspend fun resume(mode: CashCreationMode, input: StructuredObject, key: String, accountIds: List<String>,
         workspaceId: String, principalEmail: String) = save(mode, input, key, accountIds, workspaceId, principalEmail)
 }

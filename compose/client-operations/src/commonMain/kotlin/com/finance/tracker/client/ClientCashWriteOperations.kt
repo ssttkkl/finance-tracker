@@ -86,17 +86,6 @@ fun freezeCashTransfer(input: NewCashTransfer, from: String, to: String, key: St
         listOf(input.fromAccountId, input.toAccountId))
 }
 
-private val legacyMaintenancePath = Regex("/api/v1/cash-mutations/plans/(mp_[A-Za-z0-9_-]{43}\\.[A-Za-z0-9_-]{16})/commit")
-
-private fun withMaintenancePlan(command: ClientPendingCommand, encode: (String) -> String): ClientPendingCommand {
-    if (command.kind != "mutation") return command
-    val planId = command.planId ?: legacyMaintenancePath.matchEntire(command.path)?.groupValues?.get(1)
-    if (planId == null || command.path != "/api/v1/cash-mutations/plans/${encode(planId)}/commit" ||
-        command.method != "POST" || !com.finance.tracker.business.domain.isCashOperationKey(command.id))
-        throw ClientOperationFailure("result_unknown", commitState = "unknown", operationId = command.id)
-    return command.copy(planId = planId)
-}
-
 fun freezeMaintenanceCommand(planId: String, revision: Long, key: String, encode: (String) -> String): ClientPendingCommand {
     if (revision < 1 || revision == Long.MAX_VALUE || planId.isBlank() || !com.finance.tracker.business.domain.isCashOperationKey(key))
         throw ClientOperationFailure("plan_input_invalid")

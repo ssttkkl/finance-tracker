@@ -1,9 +1,7 @@
 package com.finance.tracker.data
 
 import com.finance.tracker.domain.*
-import io.ktor.http.HttpMethod
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
@@ -14,15 +12,11 @@ import com.finance.tracker.client.freezeCashRecord
 import com.finance.tracker.client.freezeCashTransfer
 import com.finance.tracker.client.ClientPendingCommand
 
-class KtorCashCreationRepository(private val api: FinanceApiClient) : CashCreationRepository {
-    private var operations: CashBusinessOperations? = null
-    private var journal: (suspend (FinanceApiClient) -> CashCreationJournal)? = null
-    internal constructor(api: FinanceApiClient, operations: CashBusinessOperations,
-        journal: (suspend (FinanceApiClient) -> CashCreationJournal)? = null) : this(api) {
-        this.operations = operations
-        this.journal = journal
-    }
-    override val supportsIdempotentSave: Boolean get() = operations != null
+internal class KtorCashCreationRepository(
+    private val operations: CashBusinessOperations,
+    private val journal: (suspend (FinanceApiClient) -> CashCreationJournal)? = null,
+) : CashCreationRepository {
+    override val supportsIdempotentSave = true
     override val supportsDurableRecovery: Boolean get() = journal != null
 
     override suspend fun pending(workspaceId: String, principalEmail: String): CashCreationRecovery? =
@@ -58,7 +52,6 @@ class KtorCashCreationRepository(private val api: FinanceApiClient) : CashCreati
 
     private suspend fun <T> bound(workspaceId: String, principalEmail: String, write: Boolean = false,
         action: suspend (FinanceApiClient) -> T): T {
-        val operations = checkNotNull(operations)
         return try {
             operations.run(write) { fixed ->
                 if (fixed.expectedWorkspace != workspaceId || fixed.expectedPrincipalEmail != principalEmail)
@@ -70,9 +63,6 @@ class KtorCashCreationRepository(private val api: FinanceApiClient) : CashCreati
     }
 
     private fun creationConflict(): Nothing = throw DomainFailure("operation_conflict", 409, FailureCategory.RECOVERABLE)
-
-    override suspend fun createRecord(input: StructuredObject) { send("/api/v1/cash-records", input) }
-    override suspend fun createTransfer(input: StructuredObject) { send("/api/v1/cashflow/transfer", input) }
 
     override suspend fun save(mode: CashCreationMode, input: StructuredObject, key: String, accountIds: List<String>,
         workspaceId: String, principalEmail: String) = save(mode, input, key, accountIds, workspaceId, principalEmail, lookupFirst = false)
@@ -86,18 +76,6 @@ class KtorCashCreationRepository(private val api: FinanceApiClient) : CashCreati
             val command = freezeComposeCashCreation(mode, input, key, accountIds)
             fixed.executeFixedCashCommand(command, lookupFirst)
         }
-    }
-    private suspend fun send(path: String, input: StructuredObject) {
-        val frozen = input.toJsonObject()
-        try {
-            val bound = operations
-            if (bound == null) {
-                api.request<JsonObject>(HttpMethod.Post, path, frozen)
-            } else bound.run(write = true) { fixed ->
-                fixed.request<JsonObject>(HttpMethod.Post, path, frozen)
-            }
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { throw failure.toDomainFailure() }
     }
 }
 

@@ -71,7 +71,7 @@ fun createFinanceTrackerGraph(apiOrigin: String, tokenStore: TokenStore): Financ
         sessionRepository = sessionRepository,
         financeRepository = KtorFinanceRepository(apiClient, cashOperations),
         cashMaintenanceRepository = KtorCashMaintenanceRepository(apiClient, cashOperations),
-        cashCreationRepository = KtorCashCreationRepository(apiClient, cashOperations, sessionRepository::captureCashCreationJournal),
+        cashCreationRepository = KtorCashCreationRepository(cashOperations, sessionRepository::captureCashCreationJournal),
         cashImportRepository = onlineImportRepository(cashOperations) { session ->
             onlineImportRepository(sessionRepository.accountOperations(apiClient, session))
         },

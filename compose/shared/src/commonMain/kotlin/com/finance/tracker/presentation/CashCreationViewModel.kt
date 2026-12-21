@@ -16,8 +16,8 @@ data class CashCreationState(val draft: CashCreationDraft? = null, val baseline:
     val fieldErrors: List<CashFormError> = emptyList()) {
     val dirty: Boolean get() = draft?.copy(mode = CashCreationMode.ORDINARY) != baseline?.copy(mode = CashCreationMode.ORDINARY)
 }
-class CashCreationViewModel(private val repository: CashCreationRepository, private val workspaceId: String? = null,
-    private val principalEmail: String? = null) : ViewModel() {
+class CashCreationViewModel(private val repository: CashCreationRepository, private val workspaceId: String?,
+    private val principalEmail: String) : ViewModel() {
     private data class Command(val mode: CashCreationMode, val input: StructuredObject?, val key: String, val accountIds: List<String>,
         val recovery: CashCreationRecovery? = null)
     private var original: Command? = null
@@ -37,12 +37,12 @@ class CashCreationViewModel(private val repository: CashCreationRepository, priv
             "counterparty_account_attrs" to "", "note" to "")),
             CashTransferInput(from?.id?.toString().orEmpty(), to?.id?.toString().orEmpty(), from?.currencies?.firstOrNull().orEmpty(),
                 to?.currencies?.firstOrNull().orEmpty(), occurredAt = occurredAt))
-        val durable = repository.supportsDurableRecovery && workspaceId != null && principalEmail != null
+        val durable = repository.supportsDurableRecovery && workspaceId != null
         mutableState.value = state.value.copy(draft = draft, baseline = draft, errorCode = null, unknown = false, visible = true,
             busy = durable, fieldErrors = emptyList())
         if (durable) viewModelScope.launch {
             try {
-                val saved = repository.pending(requireNotNull(workspaceId), requireNotNull(principalEmail))
+                val saved = repository.pending(requireNotNull(workspaceId), principalEmail)
                 if (saved == null) mutableState.value = state.value.copy(busy = false)
                 else {
                     val command = saved.command
@@ -90,7 +90,8 @@ class CashCreationViewModel(private val repository: CashCreationRepository, priv
     fun save(accounts: List<Account>, timeZoneId: String) {
         val draft = state.value.draft ?: return
         if (state.value.busy || state.value.unknown && !state.value.canResumeSave) return
-        val keyed = workspaceId != null && principalEmail != null && repository.supportsIdempotentSave
+        val workspace = workspaceId ?: return
+        val keyed = repository.supportsIdempotentSave
         val durable = keyed && repository.supportsDurableRecovery
         val transfer = draft.mode == CashCreationMode.TRANSFER
         val split = draft.ordinary.values["cash_granularity"] == "aggregate"
@@ -124,21 +125,19 @@ class CashCreationViewModel(private val repository: CashCreationRepository, priv
         viewModelScope.launch {
             try {
                 if (durable) {
-                    repository.saveRecovery(checkNotNull(command.recovery), requireNotNull(workspaceId),
-                        requireNotNull(principalEmail), lookupFirst = continuing)
+                    repository.saveRecovery(checkNotNull(command.recovery), workspace,
+                        principalEmail, lookupFirst = continuing)
                 } else {
                     val input = checkNotNull(command.input)
                     if (keyed && continuing) repository.resume(command.mode, input, command.key, command.accountIds,
-                        requireNotNull(workspaceId), requireNotNull(principalEmail))
-                    else if (keyed) repository.save(command.mode, input, command.key, command.accountIds,
-                        requireNotNull(workspaceId), requireNotNull(principalEmail))
-                    else if (command.mode == CashCreationMode.ORDINARY) repository.createRecord(input)
-                    else repository.createTransfer(input)
+                        workspace, principalEmail)
+                    else repository.save(command.mode, input, command.key, command.accountIds,
+                        workspace, principalEmail)
                 }
                 original = null
                 mutableState.value = CashCreationState(savedRevision = state.value.savedRevision + 1)
                 if (durable) {
-                    try { repository.acknowledgeRecovery(command.key, requireNotNull(workspaceId), requireNotNull(principalEmail)) }
+                    try { repository.acknowledgeRecovery(command.key, workspace, principalEmail) }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { }
                 }

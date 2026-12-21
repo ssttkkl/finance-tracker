@@ -11,44 +11,37 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class CashCreationApiTest {
-    @Test fun directCreationKeepsExactStringsAndDoesNotRequireMaintenanceReceipt() = runTest {
-        val paths = mutableListOf<String>(); val bodies = mutableListOf<JsonObject>()
+    @Test fun transfersOnlyUseTheScopedCommandWithTheOriginalAmount() = runTest {
+        val requests = mutableListOf<String>()
         val api = FinanceApiClient({ "https://api.example.test" }, CreationTokenStore(), MockEngine { request ->
-            paths += request.url.encodedPath
-            bodies += apiJson.parseToJsonElement((request.body as io.ktor.http.content.TextContent).text).jsonObject
-            respond("""{"ok":true,"rows":[],"data":{"amount":"12345678901234567890.0100"}}""", HttpStatusCode.Created,
-                headersOf(HttpHeaders.ContentType, "application/json"))
+            requests += request.url.encodedPath
+            assertEquals("transfer-key", request.headers["Idempotency-Key"])
+            assertEquals("1,2", request.headers["X-FT-Account-IDs"])
+            assertEquals("workspace", request.headers["X-FT-Workspace-ID"])
+            val body = apiJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            assertEquals("12345678901234567890.0100", body.getValue("amount").jsonPrimitive.content)
+            assertEquals("", body.getValue("note").jsonPrimitive.content)
+            respond("""{"error":{"code":"invalid_record","message":"invalid","details":{"commit_state":"not_committed"}}}""",
+                HttpStatusCode.UnprocessableEntity, headersOf(HttpHeaders.ContentType, "application/json"))
         })
-        val repo = KtorCashCreationRepository(api)
-        val input = StructuredObject(mapOf("amount" to StructuredText("12345678901234567890.0100"), "note" to StructuredText("")))
-        repo.createRecord(input); repo.createTransfer(input)
-        assertEquals(listOf("/api/v1/cash-records", "/api/v1/cashflow/transfer"), paths)
-        assertEquals(listOf(JsonPrimitive("12345678901234567890.0100"), JsonPrimitive("12345678901234567890.0100")), bodies.map { it["amount"] })
-        assertTrue(bodies.all { it["note"] == JsonPrimitive("") && "idempotency_key" !in it && "entry_id" !in it })
-        api.close()
-    }
-    @Test fun successfulCreationOnlySendsTheRequestedWrites() = runTest {
-        var requests = 0
-        val api = FinanceApiClient({ "https://api.example.test" }, CreationTokenStore(), MockEngine {
-            requests++
-            respond("""{"ok":true,"rows":[],"data":{}}""", HttpStatusCode.Created,
-                headersOf(HttpHeaders.ContentType, "application/json"))
-        })
-        val repo = KtorCashCreationRepository(api)
-        val input = StructuredObject(emptyMap())
-        repo.createRecord(input); repo.createTransfer(input)
-        assertEquals(2, requests)
-        api.close()
-    }
-    @Test fun rejectedDirectCommandPreservesServerFailureWithoutRetry() = runTest {
-        var calls = 0
-        val api = FinanceApiClient({ "https://api.example.test" }, CreationTokenStore(), MockEngine {
-            calls++; respond("""{"error":{"code":"invalid_record","message":"invalid"}}""", HttpStatusCode.UnprocessableEntity,
-                headersOf(HttpHeaders.ContentType, "application/json"))
-        })
-        val failure = assertFailsWith<DomainFailure> { KtorCashCreationRepository(api).createRecord(StructuredObject(emptyMap())) }
-        assertEquals("invalid_record", failure.code); assertEquals(422, failure.status); assertEquals(1, calls)
-        api.close()
+        try {
+            val fixed = api.boundTo(ApiCredentialSnapshot("token", "https://api.example.test"), "workspace", "owner@example.test")
+            val repo = KtorCashCreationRepository(object : CashBusinessOperations {
+                override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T = action(fixed)
+            })
+            val input = StructuredObject(mapOf(
+                "from_account" to "零钱", "to_account" to "储蓄", "amount" to "12345678901234567890.0100",
+                "from_currency" to "CNY", "to_currency" to "CNY", "date" to "2026-11-19", "time" to "12:00", "note" to "",
+            ).mapValues { StructuredText(it.value) })
+            val failure = assertFailsWith<DomainFailure> {
+                repo.save(CashCreationMode.TRANSFER, input, "transfer-key", listOf("1", "2"), "workspace", "owner@example.test")
+            }
+            assertEquals("invalid_record", failure.code)
+            assertEquals(422, failure.status)
+            assertEquals(listOf("/api/v1/cashflow/transfer/commands"), requests)
+        } finally {
+            api.close()
+        }
     }
 
     @Test fun keyedSaveNeverCrossesAUserInTheSameWorkspace() = runTest {
@@ -65,7 +58,7 @@ class CashCreationApiTest {
                 override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T =
                     action(bound)
             }
-            val repo = KtorCashCreationRepository(api, operations)
+            val repo = KtorCashCreationRepository(operations)
             val input = StructuredObject(mapOf(
                 "account_name" to StructuredText("Original account"), "amount" to StructuredText("-1.20"),
                 "currency" to StructuredText("CNY"), "occurred_at" to StructuredText("2026-11-19T12:00:00Z"),
@@ -116,7 +109,7 @@ class CashCreationApiTest {
                 override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T =
                     action(bound)
             }
-            val repo = KtorCashCreationRepository(api, operations) { journal }
+            val repo = KtorCashCreationRepository(operations) { journal }
             val draft = CashCreationDraft(CashOrdinaryInput(emptyMap()), CashTransferInput())
             val frozen = com.finance.tracker.client.freezeCashRecord(
                 com.finance.tracker.client.NewCashRecord("1", "-1.20", "CNY", "2026-11-19T12:00:00Z", "consumption"),

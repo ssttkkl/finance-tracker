@@ -60,7 +60,7 @@ internal suspend fun verifyCreationCommands(mode: CashCreationMode, fixture: Str
                         return action(fixed)
                     }
                 }
-                val repository = KtorCashCreationRepository(client, operations)
+                val repository = KtorCashCreationRepository(operations)
                 val form = input.toStructuredObject()
                 suspend fun send() = repository.save(mode, form, key, ids, workspace, principal)
                 suspend fun resume() = repository.resume(mode, form, key, ids, workspace, principal)
