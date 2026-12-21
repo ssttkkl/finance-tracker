@@ -75,6 +75,28 @@ class CashRecordTaskViewModelTest {
         assertEquals("source_update_pending", vm.state.value.pendingMembers.single().issues.single().code)
         assertEquals(listOf("11", "12"), repo.reads)
     } }
+    @Test fun openingStatementUpdateNeverCommitsEvenWithoutAdditionalEffects() = runTest { task { vm, repo, store ->
+        repo.grouped = true; repo.emptyEffects = true
+        vm.open("12"); advanceUntilIdle()
+        vm.resolveIssue("31", "apply_source"); advanceUntilIdle()
+        assertEquals(1, repo.previews.size)
+        assertTrue(repo.commits.isEmpty())
+        assertNotNull(vm.state.value.plan)
+        assertNull(store.pointer)
+        vm.dismissPlan()
+        assertNull(vm.state.value.plan)
+        assertTrue(repo.commits.isEmpty())
+    } }
+
+    @Test fun failedStatementDetailsDoNotPublishAnEmptyPreview() = runTest { task { vm, repo, _ ->
+        repo.grouped = true; repo.emptyEffects = true; repo.paged = true; repo.detailFailure = true
+        vm.open("12"); advanceUntilIdle()
+        vm.resolveIssue("31", "apply_source"); advanceUntilIdle()
+        assertTrue(repo.commits.isEmpty())
+        assertNotNull(vm.state.value.errorCode)
+        assertNull(vm.state.value.plan)
+    } }
+
     @Test fun memberIssueUsesItsOwnRevisionAndReceiptReadTarget() = runTest { task { vm, repo, store ->
         repo.grouped = true; repo.emptyEffects = true
         repo.commitReceipt = detailReceipt().copy(retainedTransactionId = null)
@@ -382,7 +404,7 @@ private class DetailRepo : CashMaintenanceRepository {
         state = if (grouped) "posted" else "draft",
         confirmationStatus = if (grouped && transactionId == "11") "confirmed" else "pending",
         projectionRef = if (grouped) CashCurrentProjectionRef(transactionId, "group-one", 1, 7) else null,
-        issues = if (grouped && transactionId == "12") listOf(CashRecordIssue("31", 4, "source_update_pending", "来源有更新", null, "posting", "open_record", listOf("keep_existing"), StructuredObject(emptyMap()), null, emptyList())) else emptyList()) }
+        issues = if (grouped && transactionId == "12") listOf(CashRecordIssue("31", 4, "source_update_pending", "来源有更新", null, "posting", "open_record", listOf("apply_source", "keep_existing"), StructuredObject(emptyMap()), null, emptyList())) else emptyList()) }
     override suspend fun saveDraft(transactionId: String, revision: Long, patch: StructuredObject, key: String): CashDraftSaveResult {
         draftPatch = patch; return CashDraftSaveResult(detailReceipt().copy(operationKind = "save_draft"), if (currentUnavailable) "unavailable" else "available", detailRecord().takeUnless { currentUnavailable })
     }

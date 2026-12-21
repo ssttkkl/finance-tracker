@@ -649,6 +649,15 @@
     <string name="cash_account_tail">账号尾号</string>
     <string name="cash_account_masked">已隐藏部分信息</string>
     <string name="cash_account_reconstructed">已补全号码</string>
+    <string name="cash_statement_update">账单更新</string>
+    <string name="cash_statement_supplied">账单补充了%1$s</string>
+    <string name="cash_statement_changed">账单修改了%1$s</string>
+    <string name="cash_statement_blank">未填写</string>
+    <string name="cash_statement_keep">不更新</string>
+    <string name="cash_statement_apply">使用账单信息</string>
+    <string name="cash_statement_apply_field">更新%1$s</string>
+    <string name="cash_statement_unchanged">收支信息不变</string>
+    <string name="cash_statement_source_only">仅更新账单原文</string>
     <string name="cash_statement_content">账单原文</string>
     <string name="cash_account_allocations">资金分配</string>
     <string name="cash_current_value">当前信息</string>

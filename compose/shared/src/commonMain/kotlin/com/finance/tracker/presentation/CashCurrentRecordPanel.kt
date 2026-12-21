@@ -69,7 +69,10 @@ internal fun CashCurrentRecordPanel(
     val canEditEntry = record != null && cashEntryEditableFields(record).isNotEmpty() && onSaveEntry != null
     // 问题处理、草稿保存等非编辑态也会生成待确认计划；编辑与关联流程各自渲染确认，其余在此统一承接。
     val planReady = state.plan != null && !state.unresolved
-    val planConfirmationVisible = planReady && !entryEditing && !associationOpen
+    val statement = if (planReady && record != null && !entryEditing && !associationOpen)
+        state.input?.statementUpdate(record) else null
+    val changes = if (statement != null) state.details.flatMap { it.fieldDiffs }.filter(::cashVisibleDifference).distinct() else emptyList()
+    val planConfirmationVisible = planReady && statement == null && !entryEditing && !associationOpen
     val requestClose = {
         val current = readTaskState()
         if (current.unresolved && !current.busy && onResolve == null) onClose()
@@ -85,9 +88,22 @@ internal fun CashCurrentRecordPanel(
             if (entryDirty) discardAction = cancelEntry else cancelEntry()
         }
     }
-    CashRecordModalPanel(sizeClass, localizedText(if (entryEditing) "cash_edit_entry" else "copy_8cb72a44a5"), compactFullScreen = true,
-        semanticStateKey = "current-record-${state.transactionId}", onDismiss = requestClose, onBack = if (entryEditing) requestCancelEntry else requestClose,
+    val title = when {
+        statement != null -> "cash_statement_update"
+        entryEditing -> "cash_edit_entry"
+        else -> "copy_8cb72a44a5"
+    }
+    CashRecordModalPanel(sizeClass, localizedText(title), compactFullScreen = true, showBack = statement != null,
+        semanticStateKey = "current-record-${state.transactionId}",
+        onDismiss = if (statement != null) onCancelPlan else requestClose,
+        onBack = when { statement != null -> onCancelPlan; entryEditing -> requestCancelEntry; else -> requestClose },
         footer = when {
+            statement != null -> ({
+                CashStatementActions(state, changes, connection.canSubmit && onResolveIssue != null,
+                    sizeClass == WindowSizeClass.COMPACT, onConfirmPlan) {
+                    onResolveIssue?.invoke(statement.issueId, "keep_existing", null, StructuredObject(emptyMap()))
+                }
+            })
             planConfirmationVisible -> ({
                 CashMaintenanceConfirmationActions(state, onConfirmPlan, onCancelPlan, sideSheet = sizeClass != WindowSizeClass.COMPACT)
             })
@@ -133,6 +149,10 @@ internal fun CashCurrentRecordPanel(
                 TextButton(onClick = onRetry, enabled = !state.busy) { Text(localizedText("copy_e2d53a6d3a")) }
             }
             if (waitingForProjection) CashSourceReadStatus(sourceError, state.canReloadRecord, onLoadSources)
+            if (statement != null && record != null) {
+                CashStatementChanges(record, projection, statement, changes, accounts, categories, options)
+                return@Column
+            }
             if (record != null) {
                 val editingFields = if (entryEditing) cashEntryEditableFields(record).toSet() +
                     (if (cashTransferEntryMembers(record, state.transferMembers) != null) cashTransferFinancialFields else emptyList()) else emptySet()
@@ -164,8 +184,15 @@ internal fun CashCurrentRecordPanel(
                         )
                     }
                     record.issues.filterNot { record.state == "draft" && it.nextAction == "edit" }.forEach { issue ->
-                        val process = if (issue.allowedResolutions.isNotEmpty() && onResolveIssue != null) ({ expandedIssue = if (expandedIssue == issue.issueId) null else issue.issueId })
-                            else onProcessIssue?.let { { it(issue) } }
+                        val process: (() -> Unit)? = when {
+                            issue.canPreviewStatement(record) && onResolveIssue != null -> ({
+                                onResolveIssue(issue.issueId, "apply_source", null, StructuredObject(emptyMap()))
+                            })
+                            issue.allowedResolutions.isNotEmpty() && onResolveIssue != null -> ({
+                                expandedIssue = if (expandedIssue == issue.issueId) null else issue.issueId
+                            })
+                            else -> onProcessIssue?.let { { it(issue) } }
+                        }
                         CashPendingCard(issue.issueId, issue.message, localizedText("cash_process_issue"), process, state.busy || state.unresolved)
                         if (expandedIssue == issue.issueId && onResolveIssue != null) CashIssueTreatment(record, issue, state.busy || state.unresolved || state.plan != null || draftPatch == null, connection.canSubmit, accounts, categories, options) { resolution, target ->
                             draftPatch?.let { onResolveIssue(issue.issueId, resolution, target, it) }

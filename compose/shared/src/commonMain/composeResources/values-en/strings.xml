@@ -649,6 +649,15 @@
     <string name="cash_account_tail">Account ending</string>
     <string name="cash_account_masked">Some information hidden</string>
     <string name="cash_account_reconstructed">Reconstructed number</string>
+    <string name="cash_statement_update">Statement update</string>
+    <string name="cash_statement_supplied">New %1$s from statement</string>
+    <string name="cash_statement_changed">Updated %1$s from statement</string>
+    <string name="cash_statement_blank">Not entered</string>
+    <string name="cash_statement_keep">Keep current</string>
+    <string name="cash_statement_apply">Use statement</string>
+    <string name="cash_statement_apply_field">Update %1$s</string>
+    <string name="cash_statement_unchanged">The entry will stay the same.</string>
+    <string name="cash_statement_source_only">Only the original statement will change</string>
     <string name="cash_statement_content">Statement content</string>
     <string name="cash_account_allocations">Account allocation</string>
     <string name="cash_current_value">Current details</string>

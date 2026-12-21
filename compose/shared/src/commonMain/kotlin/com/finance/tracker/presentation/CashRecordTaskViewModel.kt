@@ -197,7 +197,8 @@ class CashRecordTaskViewModel(
                 val plan = repository.preview(request)
                 currentCoroutineContext().ensureActive()
                 if (plan.additionalEffects == null || request.intent == "maintain_relations" && plan.invalidatedChoices.isNotEmpty()) invalid("plan_changed")
-                mutableState.value = state.value.copy(input = request, plan = plan)
+                val statement = request.statementUpdate(record)
+                if (statement == null && state.value.input?.statementUpdate(record) == null) mutableState.value = state.value.copy(input = request, plan = plan)
                 val items = plan.items.toMutableList()
                 val cursors = mutableSetOf<String>()
                 var cursor = plan.nextCursor
@@ -232,10 +233,10 @@ class CashRecordTaskViewModel(
                 } else if (forSelection) {
                     mutableState.value = state.value.copy(relationGroups = details.flatMap { it.relationChoices }.distinctBy { it.suggestionId }, relationRecords = affected)
                 }
-                if (!selection && input.intent != "maintain_relations" && plan.additionalEffects.isEmpty() && plan.canCommit && plan.invalidatedChoices.isEmpty()) sendPlan(plan, record.transactionId)
+                if (!selection && statement == null && input.intent != "maintain_relations" && plan.additionalEffects.isEmpty() && plan.canCommit && plan.invalidatedChoices.isEmpty()) sendPlan(plan, record.transactionId)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
-                if (input.intent == "maintain_relations" && !state.value.unresolved) cancelUnsentPlan()
+                if ((input.intent == "maintain_relations" || input.statementUpdate(record) != null) && !state.value.unresolved) cancelUnsentPlan()
                 throw error
             }
         }

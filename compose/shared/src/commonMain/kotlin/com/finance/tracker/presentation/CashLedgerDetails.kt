@@ -75,6 +75,7 @@ internal fun CashRecordModalPanel(
     onDismiss: () -> Unit,
     onBack: () -> Unit,
     footer: (@Composable () -> Unit)? = null,
+    showBack: Boolean = false,
     canAnimateDismiss: Boolean = true,
     webPopup: Boolean = false,
     contentHorizontalPadding: Dp = 24.dp,
@@ -92,7 +93,7 @@ internal fun CashRecordModalPanel(
                     onDismiss = onDismiss,
                     onBack = onBack,
                     compactFullScreen = fullScreen,
-                    canAnimateDismiss = canAnimateDismiss,
+                    showBack = showBack, canAnimateDismiss = canAnimateDismiss,
                     contentHorizontalPadding = contentHorizontalPadding,
                     footer = footer,
                     content = content,
@@ -113,7 +114,7 @@ internal fun CashRecordModalPanel(
                         onDismiss = onDismiss,
                         onBack = onBack,
                         compactFullScreen = fullScreen,
-                        canAnimateDismiss = canAnimateDismiss,
+                        showBack = showBack, canAnimateDismiss = canAnimateDismiss,
                         contentHorizontalPadding = contentHorizontalPadding,
                         footer = footer,
                         content = content,
@@ -137,7 +138,7 @@ internal fun CashRecordModalPanel(
                     onDismiss = onDismiss,
                     onBack = onBack,
                     compactFullScreen = fullScreen,
-                    canAnimateDismiss = canAnimateDismiss,
+                    showBack = showBack, canAnimateDismiss = canAnimateDismiss,
                     contentHorizontalPadding = contentHorizontalPadding,
                     footer = footer,
                     content = content,
@@ -154,6 +155,7 @@ private fun CashRecordModalOverlay(
     onDismiss: () -> Unit,
     onBack: () -> Unit,
     compactFullScreen: Boolean,
+    showBack: Boolean,
     canAnimateDismiss: Boolean,
     contentHorizontalPadding: Dp,
     footer: (@Composable () -> Unit)?,
@@ -241,6 +243,7 @@ private fun CashRecordModalOverlay(
                         ModalHeader(
                             variant = if (sideSheet) ModalHeaderVariant.SideSheet else ModalHeaderVariant.FullScreenDialog,
                             onClose = onDismiss,
+                            showBack = showBack,
                             titleSpacing = when {
                                 sideSheet -> 12.dp
                                 fullScreen -> 8.dp

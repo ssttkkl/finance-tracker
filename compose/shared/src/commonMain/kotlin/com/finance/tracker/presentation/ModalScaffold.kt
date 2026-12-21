@@ -1,6 +1,7 @@
 package com.finance.tracker.presentation
 
 import com.finance.tracker.resources.Res
+import com.finance.tracker.resources.ic_arrow_back
 import com.finance.tracker.resources.ic_close
 
 import androidx.compose.foundation.layout.Box
@@ -75,7 +76,8 @@ internal fun ModalHeader(
     headerTestTag: String? = null,
     closeTestTag: String? = null,
     closeEnabled: Boolean = true,
-    closeLabel: String = localizedText("copy_6c14bd7f6f"),
+    showBack: Boolean = false,
+    closeLabel: String = localizedText(if (showBack) "cash_detail_back" else "copy_6c14bd7f6f"),
     title: @Composable () -> Unit,
 ) {
     val spacing = titleSpacing ?: when (variant) {
@@ -102,7 +104,7 @@ internal fun ModalHeader(
                 .then(closeTestTag?.let { Modifier.testTag(it) } ?: Modifier)
                 .semantics { contentDescription = closeLabel },
         ) {
-            Icon(painterResource(Res.drawable.ic_close), contentDescription = null, modifier = Modifier.size(24.dp))
+            Icon(painterResource(if (showBack) Res.drawable.ic_arrow_back else Res.drawable.ic_close), contentDescription = null, modifier = Modifier.size(24.dp))
         }
         if (spacing > 0.dp) Spacer(Modifier.width(spacing))
         Box(Modifier.weight(1f)) { title() }
