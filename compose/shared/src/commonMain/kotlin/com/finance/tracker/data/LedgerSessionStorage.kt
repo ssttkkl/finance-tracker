@@ -12,7 +12,6 @@ import kotlinx.serialization.json.Json
 
 /** Local identity history, not a new server authorization. Its owner also owns the encrypted facts. */
 internal interface LedgerStorage : LedgerFactCache {
-    val imports: LedgerImportBatches
     fun assistantConversations(): LedgerAssistantConversations? = null
     fun cashCreationJournal(token: String): CashCreationJournal? = null
     suspend fun onlineCashCreationJournal(token: String): CashCreationJournal? = cashCreationJournal(token)

@@ -36,63 +36,8 @@ internal class ScopedSqlLedgerFactCache private constructor(
     private var sessions: SqlLedgerSessionStore? = null // Access only while holding mutex.
     private var cashCreationStore: SqlCashCreationJournal? = null
     private var assistantStore: SqlLedgerAssistantConversations? = null
-    private var importStore: SqlLedgerImportBatchStore? = null // Access only while holding mutex.
     private data class RetainedSnapshot(val text: String, val ledgerVersion: Long)
     private var retainedSnapshot: RetainedSnapshot? = null // Scoped owner and storage mutex.
-
-    override val imports: LedgerImportBatches = object : LedgerImportBatches {
-        override suspend fun list(): List<String> = withImports { it.list(scope) }
-        override suspend fun read(batchId: String): List<LocalCashImportFile>? = withImports { it.read(scope, batchId) }
-        override suspend fun readEncoded(batchId: String): List<String>? = withImports { it.readEncoded(scope, batchId) }
-        override suspend fun save(batchId: String, files: List<LocalCashImportFile>) {
-            val frozen = files.toList()
-            withImports { it.save(scope, batchId, frozen) }
-        }
-        override suspend fun append(batchId: String, files: List<LocalCashImportFile>) {
-            val frozen = files.toList()
-            withImports { it.append(scope, batchId, frozen) }
-        }
-        override suspend fun replaceFile(batchId: String, expected: LocalCashImportFile, replacement: LocalCashImportFile) =
-            withImports { it.replaceFile(scope, batchId, expected, replacement) }
-        override suspend fun removeFile(batchId: String, expected: LocalCashImportFile) =
-            withImports { it.removeFile(scope, batchId, expected) }
-        override suspend fun remove(batchId: String) = withImports { it.remove(scope, batchId) }
-        override suspend fun readReview(batchId: String): com.finance.tracker.business.domain.LocalCashImportReview? =
-            withImports { it.readReview(scope, batchId) }
-        override suspend fun readEncodedReview(batchId: String) = withImports { it.readEncodedReview(scope, batchId) }
-        override suspend fun saveReview(batchId: String, input: com.finance.tracker.business.domain.LocalCashImportReview) =
-            withImports { it.saveReview(scope, batchId, input) }
-        override suspend fun readSubmission(batchId: String): LocalCashImportSubmission? = withImports { it.readSubmission(scope, batchId) }
-        override suspend fun prepareSubmission(batchId: String, input: LocalCashImportSubmission) =
-            withImports { it.prepareSubmission(scope, batchId, input) }
-        override suspend fun recordTransport(batchId: String, expected: LocalCashImportSubmission, transport: String) =
-            withImports { it.recordTransport(scope, batchId, expected, transport) }
-        override suspend fun clearTransport(batchId: String, expected: LocalCashImportSubmission) =
-            withImports { it.clearTransport(scope, batchId, expected) }
-        override suspend fun discardUnprovableSubmission(batchId: String, expected: LocalCashImportSubmission) =
-            withImports { it.discardUnprovableSubmission(scope, batchId, expected) }
-        override suspend fun recordBaseRejection(batchId: String, expected: LocalCashImportSubmission) =
-            withImports { it.recordBaseRejection(scope, batchId, expected) }
-        override suspend fun retireRejectedSubmission(batchId: String, expected: LocalCashImportSubmission, newerBase: String, replacement: LocalCashImportSubmission?) =
-            withImports { it.retireRejectedSubmission(scope, batchId, expected, newerBase, replacement) }
-        override suspend fun recordReceipt(batchId: String, receipt: com.finance.tracker.business.contracts.CashMutationReceiptDto) =
-            withImports { it.recordReceipt(scope, batchId, receipt) }
-        override suspend fun archiveResult(batchId: String, serverItems: List<com.finance.tracker.business.contracts.CashMutationResultDto>?) = withImports { it.archiveResult(scope, batchId, serverItems) }
-        override suspend fun archivePreparedResult(batchId: String, result: LocalCashImportResult) = withImports { it.archivePreparedResult(scope, batchId, result) }
-        override suspend fun readResult(receiptId: String) = withImports { it.readResult(scope, receiptId) }
-        override suspend fun readResultByBatchId(batchId: String) = withImports { it.readResultByBatchId(scope, batchId) }
-        override suspend fun readResultByKey(key: String) = withImports { it.readResultByKey(scope, key) }
-        override suspend fun completeSubmission(batchId: String) = completeSubmission(batchId, null)
-        override suspend fun completeSubmission(batchId: String, archived: LocalCashImportResult?) = withImports { batches ->
-            val version = if (retainSnapshotText) {
-                currentSnapshotText()
-                retainedSnapshot?.ledgerVersion?.toString()
-            } else store.read(scope)?.ledgerSeq
-            currentCoroutineContext().ensureActive()
-            requireActive()
-            batches.completeSubmission(scope, batchId, version, archived)
-        }
-    }
 
     override suspend fun clearTokenRecords(token: String) {
         withCashCreation {
@@ -159,18 +104,6 @@ internal class ScopedSqlLedgerFactCache private constructor(
         val result = call(journal)
         requireActive()
         currentCoroutineContext().ensureActive()
-        result
-    }
-
-    private suspend fun <T> withImports(action: suspend (SqlLedgerImportBatchStore) -> T): T = mutex.withLock {
-        currentCoroutineContext().ensureActive()
-        requireActive()
-        val store = importStore ?: SqlLedgerImportBatchStore.open(driver).also { importStore = it }
-        currentCoroutineContext().ensureActive()
-        requireActive()
-        val result = action(store)
-        currentCoroutineContext().ensureActive()
-        requireActive()
         result
     }
 

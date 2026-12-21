@@ -292,35 +292,6 @@ class LedgerSessionCacheOwnerTest {
     }
 
     private class Storage : LedgerStorage {
-        val batches = linkedMapOf<String, List<LocalCashImportFile>>()
-        var importAccesses = 0
-        var afterImportRead: (suspend () -> Unit)? = null
-        override val imports = object : LedgerImportBatches {
-            override suspend fun list(): List<String> { importAccesses++; return batches.keys.toList() }
-            override suspend fun read(batchId: String): List<LocalCashImportFile>? {
-                importAccesses++
-                val result = batches[batchId]
-                afterImportRead?.invoke()
-                return result
-            }
-            override suspend fun save(batchId: String, files: List<LocalCashImportFile>) { importAccesses++; batches[batchId] = files }
-            override suspend fun append(batchId: String, files: List<LocalCashImportFile>) = error("No mutation in this fixture")
-            override suspend fun replaceFile(batchId: String, expected: LocalCashImportFile, replacement: LocalCashImportFile) = error("No mutation in this fixture")
-            override suspend fun removeFile(batchId: String, expected: LocalCashImportFile) = error("No mutation in this fixture")
-            override suspend fun remove(batchId: String) { importAccesses++; batches.remove(batchId) }
-            override suspend fun readReview(batchId: String): com.finance.tracker.business.domain.LocalCashImportReview? = error("No review access in this fixture")
-            override suspend fun saveReview(batchId: String, input: com.finance.tracker.business.domain.LocalCashImportReview) = error("No review access in this fixture")
-            override suspend fun readSubmission(batchId: String): LocalCashImportSubmission? = error("No submission access in this fixture")
-            override suspend fun prepareSubmission(batchId: String, input: LocalCashImportSubmission) = error("No submission access in this fixture")
-            override suspend fun recordBaseRejection(batchId: String, expected: LocalCashImportSubmission) = error("No submission access in this fixture")
-            override suspend fun retireRejectedSubmission(batchId: String, expected: LocalCashImportSubmission, newerBase: String, replacement: LocalCashImportSubmission?) = error("No submission access in this fixture")
-            override suspend fun recordReceipt(batchId: String, receipt: com.finance.tracker.business.contracts.CashMutationReceiptDto) = error("No submission access in this fixture")
-            override suspend fun archiveResult(batchId: String, serverItems: List<com.finance.tracker.business.contracts.CashMutationResultDto>?): LocalCashImportResult? = error("No import access")
-            override suspend fun readResult(receiptId: String): LocalCashImportResult? = error("No import access")
-            override suspend fun readResultByBatchId(batchId: String): LocalCashImportResult? = error("No import access")
-            override suspend fun readResultByKey(key: String): LocalCashImportResult? = error("No import access")
-            override suspend fun completeSubmission(batchId: String) = error("No submission access in this fixture")
-        }
         var facts: LedgerSnapshotDto? = null
         var saved: SessionDto? = null
         var savedToken: String? = "original-token"

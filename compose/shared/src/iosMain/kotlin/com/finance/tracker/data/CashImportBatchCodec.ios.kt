@@ -23,9 +23,6 @@ internal actual fun importSnapshotPreparation(source: LedgerSnapshotSource, work
 
 internal actual suspend fun validateCachedLedgerVersion(workspaceId: String, body: String): Long? = null
 
-internal actual suspend fun prepareCashImportView(batchId: String, source: CashImportPreviewSource, review: String?): CashImportSessionDto =
-    prepareCashImportLocally(batchId, source, review)
-
 internal actual suspend fun captureRemoteCashStatement(api: FinanceApiClient, input: CashImportUploadInput, bytes: ByteArray,
     format: com.finance.tracker.business.domain.CashStatementFormat, credentials: ApiCredentialSnapshot?): LocalCashImportFile? = null
 

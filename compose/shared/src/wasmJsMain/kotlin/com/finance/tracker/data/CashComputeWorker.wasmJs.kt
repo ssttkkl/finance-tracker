@@ -11,11 +11,8 @@ import kotlin.js.Promise
 internal external interface CashComputeWorkerClient : JsAny {
     fun startPreview(payload: String): ComputeWorkerRequest<JsString>
     fun startFile(metadata: String, file: JsAny, limit: Int): ComputeWorkerRequest<BrowserFileWorkerResult>
-    fun openCachedPreview(payload: String, files: JsAny, snapshot: String): ComputeWorkerRequest<PreviewHandleResponse>
     fun createSnapshotReader(): SnapshotReader
     fun createCashLedgerClient(): CashLedgerWorkerClient
-    fun readPreview(query: String, section: JsAny): ComputeWorkerRequest<PreviewSectionResponse>
-    fun freezeConfirmation(section: JsAny): ComputeWorkerRequest<ConfirmationWorkerResponse>
     fun assembleArchive(batchId: String, key: String, receipt: String, input: String, serverItems: String?): ComputeWorkerRequest<ImportArchiveResponse>
     fun createArchiveReader(): ArchiveReader
     fun inspectArchive(body: String): ComputeWorkerRequest<ImportArchiveResponse>

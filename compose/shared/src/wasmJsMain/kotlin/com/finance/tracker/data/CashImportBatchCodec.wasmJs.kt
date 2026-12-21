@@ -110,15 +110,6 @@ internal actual suspend fun validateCachedLedgerVersion(workspaceId: String, bod
     return checkNotNull(response.version?.toLongOrNull()?.takeIf { it >= 0 }) { "ledger_version_invalid" }
 }
 
-internal actual suspend fun prepareCashImportView(batchId: String, source: CashImportPreviewSource, review: String?): CashImportSessionDto {
-    val files = computeWorkerStringArray(source.encodedFiles())
-    val snapshot = source.encodedSnapshot()
-    val response = importComputeWorkerCall {
-        loadCashComputeWorkerClient().await().prepareImportAccounts(batchId, source.workspaceId, files, snapshot, review).awaitResult()
-    }
-    return Json.decodeFromString(response.requireBody())
-}
-
 internal actual suspend fun readValidatedCashImportFiles(files: List<String>): List<LocalCashImportFile> {
     if (files.isEmpty()) return emptyList()
     val input = computeWorkerStringArray(files)

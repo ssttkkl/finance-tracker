@@ -5,6 +5,8 @@ package com.finance.tracker.data
 import com.finance.tracker.core.LocalCashLedgerOwner
 import com.finance.tracker.core.awaitResult
 import kotlinx.coroutines.await
+import kotlinx.serialization.json.*
+import com.finance.tracker.business.domain.CashImportPlanError
 
 internal actual suspend fun captureCashImportRebaseSnapshot(ledger: LocalCashLedgerOwner): CashImportRebaseSnapshot? =
     ledger.preparedSnapshot()?.let { CashImportRebaseSnapshot.Encoded(it) }
@@ -27,4 +29,11 @@ internal actual suspend fun rebaseCashImport(source: CashImportRebaseInput, batc
 internal external interface ImportRebaseResponse : ImportComputeResponse {
     val request: String?
     val rejection: String?
+}
+
+private fun readPreviewJson(text: String): JsonObject = Json.parseToJsonElement(text).jsonObject.also { obj ->
+    obj["code"]?.let { code ->
+        throw CashImportPlanError(code.jsonPrimitive.content, obj["commitState"]?.jsonPrimitive?.content,
+            obj["diagnostic"]?.let { Json.decodeFromJsonElement(it) })
+    }
 }

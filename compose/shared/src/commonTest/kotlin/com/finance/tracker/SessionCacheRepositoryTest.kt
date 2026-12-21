@@ -651,7 +651,6 @@ class SessionCacheRepositoryTest {
                 probes++
                 object : LedgerStorage {
                     val erasure by lazy { erasures.factory(scope, owner, ticket) }
-                    override val imports: com.finance.tracker.data.LedgerImportBatches get() = error("No import file access in this fixture")
                     override suspend fun read(scope: LedgerCacheScope): LedgerSnapshotDto? = null
                     override suspend fun replace(scope: LedgerCacheScope, snapshot: LedgerSnapshotDto) = error("read-only probe")
                     override suspend fun clear(scope: LedgerCacheScope) = erasure.clear()

@@ -2,8 +2,11 @@
 from pathlib import Path
 
 compose = Path(__file__).resolve().parents[3]
-blocked = ("CASH_IMPORT_RECEIPT_PAGE_PATH", "cash-import/write-set", "LedgerSessionImports", "LocalCashImportLifecycleRepository",
-           "LocalCashImportTask(", "captureImportsFor(")
+blocked = (
+    "CASH_IMPORT_RECEIPT_PAGE_PATH", "cash-import/write-set", "LedgerSessionImports",
+    "LocalCashImportLifecycleRepository", "LocalCashImportTask(", "captureImportsFor(",
+    "LedgerImportBatches", "SqlLedgerImportBatchStore", "openCashImportPreview(",
+)
 violations = []
 for module in ("shared", "webApp", "client-operations"):
     for path in (compose/module/"src").glob("*Main/**/*.kt"):

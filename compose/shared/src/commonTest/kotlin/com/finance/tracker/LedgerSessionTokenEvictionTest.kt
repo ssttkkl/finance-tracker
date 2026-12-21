@@ -59,7 +59,6 @@ class LedgerSessionTokenEvictionTest {
                 object : LedgerStorage {
                     var selected = false
                     var terminated = false
-                    override val imports: com.finance.tracker.data.LedgerImportBatches get() = error("No import file access in this fixture")
                     override suspend fun read(scope: LedgerCacheScope): LedgerSnapshotDto? = null
                     override suspend fun replace(scope: LedgerCacheScope, snapshot: LedgerSnapshotDto) = error("read-only probe")
                     override suspend fun clearTokenRecords(token: String) {
@@ -148,7 +147,6 @@ class LedgerSessionTokenEvictionTest {
             var released = false
             fun release() { if (!released) { released = true; lease.unlock() } }
             object : LedgerStorage {
-                override val imports: LedgerImportBatches get() = error("No import access")
                 override suspend fun read(scope: LedgerCacheScope): LedgerSnapshotDto? = null
                 override suspend fun replace(scope: LedgerCacheScope, snapshot: LedgerSnapshotDto) = error("No fact replacement")
                 override suspend fun saveOfflineSession(scope: LedgerCacheScope, token: String, session: SessionDto) = error("No identity save through probe")

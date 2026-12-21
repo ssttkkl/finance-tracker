@@ -46,7 +46,6 @@ class WebLedgerCacheErasureTest {
                 try {
                     cache.saveOfflineSession(f.scope, token, SessionDto(UserDto("synthetic@example.test"), f.scope.workspaceId,
                         listOf(WorkspaceDto(f.scope.workspaceId, "Synthetic", Role.EDITOR))))
-                    cache.imports.save("batch", listOf(localCashImportFileFixture()))
                 } finally { cache.close() }
             }
             val current = fresh.lastTicket()
@@ -61,7 +60,6 @@ class WebLedgerCacheErasureTest {
                 LedgerSessionRegistration(fresh.scope, fresh.directory, current))
             try {
                 assertNotNull(reopened.readOfflineSession(fresh.scope, "new-token"))
-                assertEquals(localCashImportFileFixture().encode(), reopened.imports.read("batch")?.single()?.encode())
             } finally { reopened.close() }
             action.clear()
             state(fresh.scope, true, true, false).await()
