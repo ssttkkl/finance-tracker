@@ -20,7 +20,8 @@ const DEBIT_HEADER: &str = "收入/支出金额";
 
 /// 信用卡「摘要」词表（长词优先，避免把「刷卡金入账」拆成两段）。
 const CREDIT_SUMMARIES: &[&str] = &[
-    "刷卡金入账", "分期付款", "溢缴款", "境内汇入", "网上支付", "跨行汇款", "银联入账", "转账", "转帐",
+    "购汇", "结汇", "汇兑", "换汇",
+    "刷卡金入账", "分期付款", "溢缴款", "境内汇入", "网上支付", "银联入账", "转账", "转帐",
     "消费", "退货", "退款", "取现", "还款", "利息", "费用", "年费", "调账", "撤销", "代扣", "缴费",
 ];
 
@@ -168,6 +169,15 @@ fn parse_credit_row(line: usize, chunk: &str) -> Result<ParsedRow, RowIssue> {
 /// 信用卡行尾：`对方户名 对方账号 摘要 交易场所`。户名/账号多数为空，摘要按词表取。
 fn split_credit_tail(tail: &str) -> (String, String) {
     let tail = tail.trim();
+    // 汇款可附带汇兑或收费业务，完整摘要优先于较短的词条。
+    static REMITTANCE: OnceLock<regex_lite::Regex> = OnceLock::new();
+    let remittance = REMITTANCE.get_or_init(|| {
+        regex_lite::Regex::new(r"^(?:外币)?(?:跨境|跨行)?汇款(?:购汇|结汇|汇兑|换汇)?(?:手续费)?")
+            .expect("remittance summary")
+    });
+    if let Some(summary) = remittance.find(tail) {
+        return (summary.as_str().to_owned(), tail[summary.end()..].trim().to_owned());
+    }
     for summary in CREDIT_SUMMARIES {
         if let Some(rest) = tail.strip_prefix(summary) {
             return ((*summary).to_string(), rest.trim().to_string());
@@ -262,6 +272,21 @@ mod tests {
         for number in ["123456****7890", "1234******7890"] {
             let tail = format!("商户{number}网上银行");
             assert_eq!(split_debit_tail(&tail), ("商户", number, "网上银行"));
+        }
+    }
+
+    #[test]
+    fn credit_remittance_keeps_the_full_business_summary() {
+        for (summary, kind, subtype) in [
+            ("跨境汇款", "transfer_out", "cross_border_remittance"),
+            ("跨境汇款购汇", "fx_out", "currency_exchange"),
+            ("跨境汇款汇兑", "fx_out", "currency_exchange"),
+            ("外币跨境汇款手续费", "fee", "not_applicable"),
+        ] {
+            let rows = parse_credit(&format!("2025-01-0110:00:010000000000000101借人民币28.00人民币28.00-28.00{summary}测试甲"));
+            assert_eq!(rows[0].record_type, kind, "{summary}");
+            assert_eq!(rows[0].record_subtype, subtype, "{summary}");
+            assert_eq!(rows[0].counterparty, "测试甲");
         }
     }
 

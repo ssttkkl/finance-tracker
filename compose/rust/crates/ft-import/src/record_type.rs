@@ -101,8 +101,14 @@ fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Option<Class
             if has("手续费") || has("年费") || has("工本费") {
                 return Some(of("fee"));
             }
-            if has("购汇") || has("结汇") || has("外币") {
+            if has("购汇") || has("结汇") || has("汇兑") || has("换汇") {
                 return Some(of(if negative { "fx_out" } else { "fx_in" }));
+            }
+            if has("跨境汇款") {
+                return Some(Classification {
+                    record_type: if negative { "transfer_out" } else { "transfer_in" },
+                    record_subtype: "cross_border_remittance",
+                });
             }
             if has("银证转账") || has("银转证") || has("证转银") || has("基金") {
                 return Some(of(if negative { "investment_out" } else { "investment_in" }));
@@ -281,6 +287,24 @@ mod tests {
         assert_eq!(classify(SourceType::IcbcDebit, &row("利息", "利息", "1.88"), false).unwrap().record_type, "interest");
         assert_eq!(classify(SourceType::IcbcDebit, &row("银转证", "银转证", "-5000"), true).unwrap().record_type, "investment_out");
         assert_eq!(classify(SourceType::IcbcDebit, &row("退货", "", "28"), false).unwrap().record_type, "refund");
+    }
+
+    #[test]
+    fn remittance_uses_bank_summary_and_requires_explicit_exchange_evidence() {
+        for source in [SourceType::CcbDebit, SourceType::IcbcDebit] {
+            for (summary, amount, kind, subtype) in [
+                ("跨境汇款", "-28", "transfer_out", "cross_border_remittance"),
+                ("外币跨境汇款", "28", "transfer_in", "cross_border_remittance"),
+                ("跨境汇款手续费", "-2", "fee", "not_applicable"),
+                ("跨境汇款购汇", "-28", "fx_out", "currency_exchange"),
+                ("跨境汇款汇兑", "28", "fx_in", "currency_exchange"),
+                ("外币汇款", "-28", "transfer_out", "ordinary_transfer"),
+            ] {
+                let input = row(summary, "跨境汇款", amount);
+                let result = classify(source, &input, amount.starts_with('-')).unwrap();
+                assert_eq!((result.record_type, result.record_subtype), (kind, subtype), "{summary}");
+            }
+        }
     }
 
     #[test]

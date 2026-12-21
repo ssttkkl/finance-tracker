@@ -4241,6 +4241,21 @@ with tempfile.TemporaryDirectory() as temp:
         print("无编号银行流水文件内重复次数、单项选择、原文件重传和卡号隔离通过")
     bank_occurrences()
 
+    def bank_remittance():
+        card = str(cli("account","create","--name","跨境账户","--currency","USD")["id"])
+        path = Path(temp)/"remittance.csv"
+        path.write_text("""卡号：6222123456781135
+序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名
+1,跨境汇款,美元,汇,20260103,-37,,境外,99000001/汇款收款人
+""",encoding="utf-8")
+        result = cli("import","run",str(path),"--account-id",card)["confirm"]
+        assert (result["inserted"],result["drafts"]) == (1,0)
+        tid = sql(f"SELECT id FROM cash_transactions WHERE account_id={int(card)}")
+        fields = cli("cash","record",tid,"--json")["record"]["fields"]
+        assert (fields["record_type"],fields["record_subtype"]) == ("transfer_out","cross_border_remittance")
+        assert (fields["currency"],fields["amount"]) == ("USD","-37")
+    bank_remittance()
+
     def bank_currencies():
         card = str(cli("account","create","--name","建行多币种")["id"])
         path = Path(temp)/"currency.csv"
