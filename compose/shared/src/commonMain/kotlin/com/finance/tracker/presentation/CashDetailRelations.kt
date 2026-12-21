@@ -249,7 +249,7 @@ internal fun CashDetailRelations(
                             Text(localizedText("cash_detail_reject"))
                         }
                         Spacer(Modifier.weight(1f))
-                        if (canAssociate) OutlinedButton(onClick = { open("suggestion", group.suggestionId) }, enabled = !busy,
+                        if (canAssociate && !cashJointRejectOnly(group)) OutlinedButton(onClick = { open("suggestion", group.suggestionId) }, enabled = !busy,
                             border = financeInteractiveBorder(!busy)) {
                             Icon(painterResource(Res.drawable.ic_check), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
                             Spacer(Modifier.width(ButtonDefaults.IconSpacing))
@@ -323,6 +323,9 @@ private fun StatementValues(payload: StructuredObject?) {
     }
 }
 
+internal fun cashJointRejectOnly(group: ImportPairOption): Boolean =
+    cashRelationIsJoint(group) && "ignore" in group.allowedActions && "accept" !in group.allowedActions
+
 internal fun cashDetailAlternativeCount(group: ImportPairOption): Int =
     group.candidates.size.takeIf { it > 0 } ?: if ("accept" in group.allowedActions) 1 else 0
 
@@ -330,7 +333,8 @@ internal fun cashDetailAlternativeCount(group: ImportPairOption): Int =
 private fun SuggestionSummary(group: ImportPairOption, record: CashCurrentRecord, records: Map<String, CashCurrentRecord>,
     accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions) {
     val count = cashDetailAlternativeCount(group)
-    if (count > 1) Text(localizedText("cash_detail_alternatives", count), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (cashJointRejectOnly(group)) Text(localizedText("cash_detail_stale_title"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    else if (count > 1) Text(localizedText("cash_detail_alternatives", count), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     else if (count == 1) {
         val refs = group.candidates.singleOrNull()?.members ?: group.members
         refs.mapNotNull { records[it.transactionId] }.distinctBy { it.transactionId }.filterNot { it.transactionId == record.transactionId }.forEachIndexed { index, other ->

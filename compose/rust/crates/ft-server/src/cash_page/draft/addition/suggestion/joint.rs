@@ -26,7 +26,7 @@ pub(super) async fn groups(tx: &mut WorkspaceTx, w: &str, anchor: i64) -> FtResu
         let links = list(tx, w, anchor, Some(&name)).await?;
         if name.trim().is_empty()
             || links.len() as i64 != count
-            || links.iter().any(|s| s.endpoints.is_none())
+            || links.iter().any(|s| s.secondary.is_none())
         {
             continue;
         }
@@ -73,12 +73,14 @@ impl Group {
         tx: &mut WorkspaceTx,
         access: &WorkspaceAccess,
         command: &Change,
-    ) -> FtResult<Option<Value>> {
-        match self.project(tx, access, command, None).await {
-            Ok(_) => Ok(Some(self.choice("defer", true))),
-            Err(e) if matches!(e.status, 409 | 422) => Ok(None),
-            Err(e) => Err(e),
-        }
+    ) -> FtResult<Value> {
+        // 拒绝只要求完整的待决定组。接受还要验证候选证据和最终关系图。
+        let valid = match self.project(tx, access, command, None).await {
+            Ok(_) => true,
+            Err(e) if matches!(e.status, 409 | 422) => false,
+            Err(e) => return Err(e),
+        };
+        Ok(self.choice("defer", valid))
     }
 
     fn simulate(&self, mut data: Snapshot) -> FtResult<(Snapshot, Projection)> {
@@ -181,9 +183,6 @@ impl Group {
         let relations: Vec<_> = self.links.iter().map(|s| s.relation).collect();
         let mut option = self.choice(&decision.action, !decision.ignores());
         let (mut preview, merge, attention) = if decision.ignores() {
-            if self.option(tx, access, command).await?.is_none() {
-                return Err(changed());
-            }
             let anchor = id(&command.transaction_id)?;
             let (mut preview, attention) =
                 inspect(tx, access, anchor, command.expected_revision, &relations).await?;

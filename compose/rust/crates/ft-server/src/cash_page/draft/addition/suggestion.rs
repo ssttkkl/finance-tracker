@@ -404,7 +404,7 @@ pub(in crate::cash_page::draft) async fn prepare(
             options.push(option);
         }
         for joint in joints {
-            options.extend(joint.option(tx, access, command).await?);
+            options.push(joint.option(tx, access, command).await?);
         }
         options.extend(removal::options(tx, access, command).await?);
         preview.detail.first_mut().ok_or_else(incomplete)?["relation_choices"] = json!(options);

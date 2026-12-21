@@ -1006,7 +1006,13 @@ with tempfile.TemporaryDirectory() as temp:
     sql("UPDATE cash_relation_candidates SET validity='stale' WHERE candidate_transaction_id=1861")
     save(accepted,"joint-stale",409)
     preview(decide(1863,key),409)
-    assert not suggestions(1863)
+    preview(decide(1863,key,"ignore"),409)
+    stale, = suggestions(1863)
+    assert stale["allowed_actions"] == ["ignore"] and stale["suggestion_id"] != key
+    assert stale["member_refs"] == joint["member_refs"] and stale["relations"] == joint["relations"]
+    preview(decide(1863,stale["suggestion_id"]),409)
+    reject_stale = preview(decide(1863,stale["suggestion_id"],"ignore"))
+    assert reject_stale["can_commit"] and len(reject_stale["items"]) == 4
     assert sql("SELECT count(*) FROM transaction_relations WHERE decision_group_id='joint' AND state='draft'")=="3"
     sql("UPDATE transaction_relations SET row_revision=9223372036854775807 WHERE secondary_transaction_id=1861")
     sql("UPDATE cash_relation_candidates SET validity='valid' WHERE candidate_transaction_id=1861")
@@ -1015,6 +1021,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert not suggestions(1863)
     save(rejected,"joint-incomplete",409)
     sql("UPDATE transaction_relations SET active=true WHERE secondary_transaction_id=1861")
+    save(reject_stale,"joint-changed-back",409)
     receipt = capture_plan("joint-plan", accepted, [
         (decide(1863), inspect_joint), (decide(1863, key), accepted)
     ], "joint-accept")
@@ -1023,8 +1030,13 @@ with tempfile.TemporaryDirectory() as temp:
     assert sql("SELECT count(DISTINCT entry_id) FROM cash_entry_members WHERE transaction_id BETWEEN 1860 AND 1863")=="1"
     assert sql("SELECT count(*) FROM cash_relation_candidates WHERE candidate_transaction_id BETWEEN 1860 AND 1863 AND validity='valid'")=="0"
     seed_joint(1870,"reject-group")
+    sql("UPDATE cash_relation_candidates SET expected_row_revision=2 WHERE candidate_transaction_id=1872")
     choice,=suggestions(1871)
+    assert choice["allowed_actions"] == ["ignore"]
+    assert all(suggestions(i) == [choice] for i in range(1870,1874))
+    preview(decide(1871,choice["suggestion_id"]),409)
     rejected=preview(decide(1871,choice["suggestion_id"],"ignore"))
+    assert rejected["item_counts"] == dict(confirmed=4,pending=0)
     fail_receipt(rejected,"joint-ignore")
     assert sql("SELECT count(*) FROM transaction_relations WHERE decision_group_id='reject-group' AND state='draft'")=="3"
     ignored=save(rejected,"joint-ignore")
