@@ -1,6 +1,7 @@
 //! 环境配置与启动校验：一次解析，失败即拒绝启动。
 
-use std::net::SocketAddr;
+use axum::http::{uri::Authority, HeaderValue};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use ft_core::error::{FtError, FtResult};
 
@@ -20,7 +21,7 @@ pub struct Config {
     /// 单文件行数上限。
     pub max_rows: usize,
     /// 允许跨源访问的站点来源（逗号分隔）；为空表示不开启 CORS。
-    pub web_origins: Vec<String>,
+    pub web_origins: Vec<HeaderValue>,
     /// 助手推理后端；未配置时助手的两个入口都返回 503。
     pub assistant: Option<std::sync::Arc<crate::assistant::Assistant>>,
 }
@@ -101,19 +102,69 @@ impl Config {
             sweep_page_size,
             max_upload_bytes: max_upload_bytes as u64,
             max_rows: max_rows as usize,
-            web_origins: std::env::var("FT_WEB_ORIGIN")
-                .ok()
-                .map(|value| {
-                    value
-                        .split(',')
-                        .map(|item| item.trim().trim_end_matches('/').to_string())
-                        .filter(|item| !item.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default(),
+            web_origins: match std::env::var("FT_WEB_ORIGIN") {
+                Ok(value) if !value.trim().is_empty() => value.split(',').map(web_origin).collect::<FtResult<_>>()?,
+                Err(std::env::VarError::NotUnicode(_)) => return Err(invalid_origin()),
+                _ => Vec::new(),
+            },
             assistant: crate::assistant::Assistant::from_env()?,
         })
     }
+}
+
+fn invalid_origin() -> FtError {
+    FtError::new(500, "config_invalid_web_origin")
+}
+
+fn https_host(host: &str) -> bool {
+    if let Some(address) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return !address.contains('.') && address.parse::<Ipv6Addr>().is_ok();
+    }
+    let domain = host.strip_suffix('.').unwrap_or(host);
+    // 数字结尾的主机按浏览器规则属于 IPv4，只接受标准点分十进制。
+    let last = domain.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    if last.bytes().all(|b| b.is_ascii_digit())
+        || last.strip_prefix("0x").is_some_and(|n| n.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return host.parse::<Ipv4Addr>().is_ok();
+    }
+    domain.len() <= 253 && domain.split('.').all(|label| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-') && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn web_origin(raw: &str) -> FtResult<HeaderValue> {
+    let raw = raw.trim();
+    let origin = raw.strip_suffix('/').unwrap_or(raw);
+    let (scheme, address) = origin.split_once("://").ok_or_else(invalid_origin)?;
+    let authority = address.parse::<Authority>().map_err(|_| invalid_origin())?;
+    let host = authority.host();
+    let suffix = address.strip_prefix(host).ok_or_else(invalid_origin)?;
+    let port = match suffix {
+        "" => None,
+        _ => {
+            let value = suffix.strip_prefix(':').ok_or_else(invalid_origin)?;
+            let number = value.parse::<u16>().map_err(|_| invalid_origin())?;
+            if number == 0 || number.to_string() != value {
+                return Err(invalid_origin());
+            }
+            Some(number)
+        }
+    };
+    let allowed = match scheme.to_ascii_lowercase().as_str() {
+        "https" => https_host(host),
+        "http" if port.is_some() => host.eq_ignore_ascii_case("localhost")
+            || host.parse::<Ipv4Addr>().is_ok_and(|ip| ip == Ipv4Addr::LOCALHOST || ip.is_private()),
+        _ => false,
+    };
+    if !allowed {
+        return Err(invalid_origin());
+    }
+    // 浏览器发送的是序列化后的来源，域名转小写，省略默认端口。
+    let url = reqwest::Url::parse(origin).map_err(|_| invalid_origin())?;
+    url.origin().ascii_serialization().parse().map_err(|_| invalid_origin())
 }
 
 fn parse_i64(key: &str, default: i64) -> FtResult<i64> {

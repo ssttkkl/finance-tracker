@@ -8,7 +8,11 @@ This is a Kotlin Multiplatform project targeting Android, iOS, Web.
 
 在 Render 创建 Static Site 时，将 **Root Directory** 设为 `compose`，**Build Command** 设为 `./build-wasm-web.sh`，**Publish Directory** 设为 `webApp/build/dist/wasmJs/productionExecutable`。构建脚本会下载并校验 Azul Zulu JDK 21 GA 版本，再执行 Compose Web 的 Wasm 浏览器分发任务；下载的 JDK 缓存到 Render 提供的 `$XDG_CACHE_HOME`。
 
-在该 Static Site 的 **Environment** 中设置 `FT_API_ORIGIN`，值为后端公开的 HTTPS origin，例如 `https://finance-api.onrender.com`。共享模块会通过 BuildKonfig 在构建时把它编译进 Android、iOS 和 Web 客户端；它是公开配置，不要放 API 密钥或其他凭据。值只填写 origin，不带 `/api`、路径或查询参数。Compose Web 部署脚本在变量未设置或留空时会保留现有默认值 `http://127.0.0.1:18240`。部署到 Render 时，如果不设置该变量，站点访问者的浏览器会请求访问者自己设备上的 `127.0.0.1:18240`，而不是 Render 后端；线上使用时应设置后端的公开 HTTPS origin。后端服务还需设置 `FT_WEB_ORIGIN` 为 Compose 站点 origin（例如 `https://finance-tracker.onrender.com`），以允许该站点通过 CORS 访问 API。站点必须发送 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: require-corp`，加密缓存才能在跨源隔离环境中使用 OPFS 与 `SharedArrayBuffer`；Render Blueprint 在 `render.yaml` 声明这两个响应头，本地预览也发送相同的头。缺少隔离头时缓存初始化失败，登录与浏览会报错，不能把该配置当作可选优化。修改环境变量或响应头后选择重新构建并部署。
+在 Static Site 的 **Environment** 中设置 `FT_API_ORIGIN`，填写后端公开的 HTTPS 地址，例如 `https://finance-api.onrender.com`。共享模块通过 BuildKonfig 把它编译进客户端。不要填写 API 密钥或其他凭据。Web 部署脚本在变量未设置或留空时使用 `http://127.0.0.1:8000`，访问者的浏览器会请求自己设备上的服务。线上部署务必显式配置。
+
+后端用 `FT_WEB_ORIGIN` 列出允许访问 API 的站点，例如 `https://finance-tracker.onrender.com`。多站点用逗号分隔。未设置或留空时关闭跨源访问。任一地址不合法会阻止后端启动并报告 `config_invalid_web_origin`。两项配置都只接受来源地址，不能含用户信息、路径、查询或片段。HTTP 仅限带显式端口的 `localhost`、`127.0.0.1` 或 RFC1918 私有 IPv4 地址。局域网 Web 仍需使用 HTTPS。
+
+站点必须发送 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: require-corp`，加密缓存才能在跨源隔离环境中使用 OPFS 与 `SharedArrayBuffer`；Render Blueprint 在 `render.yaml` 声明这两个响应头，本地预览也发送相同的头。缺少隔离头时缓存初始化失败，登录与浏览会报错，不能把该配置当作可选优化。修改环境变量或响应头后选择重新构建并部署。
 
 ## 部署后排查
 

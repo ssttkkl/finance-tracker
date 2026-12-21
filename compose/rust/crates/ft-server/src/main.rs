@@ -683,7 +683,7 @@ async fn not_migrated(request: axum::http::request::Request<axum::body::Body>) -
 }
 
 /// 站点跨源：只放行 `FT_WEB_ORIGIN` 列出的来源，方法覆盖账本读写的全部动词。
-fn cors(origins: &[String]) -> CorsLayer {
+fn cors(origins: &[axum::http::HeaderValue]) -> CorsLayer {
     use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
     use axum::http::Method;
     let layer = CorsLayer::new()
@@ -706,11 +706,7 @@ fn cors(origins: &[String]) -> CorsLayer {
     if origins.is_empty() {
         return layer;
     }
-    let parsed = origins
-        .iter()
-        .filter_map(|origin| origin.parse::<axum::http::HeaderValue>().ok())
-        .collect::<Vec<_>>();
-    layer.allow_origin(AllowOrigin::list(parsed))
+    layer.allow_origin(AllowOrigin::list(origins.iter().cloned()))
 }
 
 

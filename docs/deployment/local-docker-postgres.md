@@ -38,7 +38,7 @@ FT_POSTGRES_USER=finance_tracker
 FT_POSTGRES_PASSWORD=<随机值>
 ```
 
-Compose 会用 `FT_WEB_HOST` 和 `FT_WEB_PORT` 派生 `FT_WEB_ORIGIN`，不要单独设置 `FT_WEB_ORIGIN`。请使用非 80/443 端口；默认端口会让浏览器在 `Origin` 中省略端口，导致与后端精确匹配不一致。
+Compose 会用 `FT_WEB_HOST` 和 `FT_WEB_PORT` 派生 `FT_WEB_ORIGIN`，不要单独设置 `FT_WEB_ORIGIN`。后端按浏览器发送的来源地址匹配，HTTPS 的默认端口 443 会自动省略。
 
 启动并等待四个服务健康：
 

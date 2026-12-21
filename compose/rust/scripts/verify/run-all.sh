@@ -17,6 +17,7 @@ if [ ! -x "$ROOT/target/debug/ft-server" ] || [ ! -x "$ROOT/target/debug/ft-cli"
     exit 1
 fi
 
+python3 -B "$ROOT/scripts/verify/web-origins.py" || exit 1
 mkdir -p "$WORK"
 PORT=18200
 FAILED=0

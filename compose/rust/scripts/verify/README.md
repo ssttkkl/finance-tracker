@@ -5,6 +5,8 @@
 ```bash
 cargo build --locked
 scripts/install-pdfium.sh target/debug
+# 对照 Web 构建配置、服务启动和跨源响应头
+python3 -B scripts/verify/web-origins.py
 # 在独立测试环境安装 pypdf[crypto] 后运行合成 PDF 测试
 python3 scripts/verify/parse-worker.py target/debug/ft-server
 scripts/verify/run-all.sh         # 只跑 SQLite
