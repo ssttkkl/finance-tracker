@@ -149,7 +149,7 @@ fn apply_rows(
         }
     }
     let mut actions = BTreeMap::new();
-    for (i, line) in entry.data.scan.lines.iter().enumerate() {
+    for (i, (_, identity)) in entry.identified().enumerate() {
         let row = super::pages::refs(entry, session, i).0;
         let Some(choice) = pending.remove(row.as_str()) else {
             continue;
@@ -166,10 +166,7 @@ fn apply_rows(
             ) => (),
             _ => return Err(invalid()),
         }
-        if actions
-            .insert(super::identity(entry, line), choice)
-            .is_some()
-        {
+        if actions.insert(identity, choice).is_some() {
             return Err(invalid());
         }
     }

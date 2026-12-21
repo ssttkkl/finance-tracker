@@ -197,14 +197,14 @@ async fn conditional_write_restart_and_expiry() {
     }));
     entry.expires_micros = future;
     entry.accounts = vec![Some(12)];
-    let line = &entry.data.scan.lines[1];
+    let (line, identity) = entry.identified().nth(1).unwrap();
     entry.plan = Arc::new(Plan {
         outcomes: vec![Outcome::MissingDirection, Outcome::Posted],
         rows: vec![PlannedRow {
             metadata: None,
             manual_parts: false,
             index: 1,
-            identity: import::identity(&entry, line),
+            identity,
             occurred_at_utc: "2023-02-01T04:00:00".into(),
             assigned: import::allocation(&entry, line).unwrap(),
         }],

@@ -241,9 +241,8 @@ pub async fn mapping(
     let account = entry.single();
     let mut items = Vec::new();
     let mut pending_category = 0;
-    for (index, line) in entry.data.scan.lines.iter().enumerate() {
+    for (index, (line, identity)) in entry.identified().enumerate() {
         let (_, row) = entry.row(line);
-        let identity = identity(&entry, line);
         let account = if entry.accounts.is_empty() {
             None
         } else {
@@ -498,26 +497,38 @@ fn allocation(entry: &Entry, line: &Line) -> FtResult<Allocation> {
     })
 }
 
-fn identity(entry: &Entry, line: &Line) -> String {
-    let (source, row) = entry.row(line);
-    if let Some(group) = line
-        .parts
-        .first()
-        .map(|part| &entry.data.scan.groups[part.group])
-    {
-        if !matches!(
-            group.source,
-            ft_import::SourceType::Alipay | ft_import::SourceType::Wechat
-        ) {
-            let digest = &entry.data.files[line.file].digest;
-            if group.identifier.is_none() && ft_import::identity::valid_provider_id(&row.provider_id).is_none() {
-                return ft_import::identity::file_occurrence(source, digest, row.line);
+impl Entry {
+    // 各文件独立计数。预览、分页和行选择都从第一行起读取，不能用页内序号标识流水。
+    fn identified(&self) -> impl Iterator<Item = (&Line, String)> {
+        let mut counts = HashMap::new();
+        let mut current_file = None;
+        self.data.scan.lines.iter().map(move |line| {
+            if current_file != Some(line.file) {
+                counts.clear();
+                current_file = Some(line.file);
+            }
+            let (source, row) = self.row(line);
+            let bank = line.parts.first().map(|p| &self.data.scan.groups[p.group])
+                .filter(|g| !matches!(g.source, ft_import::SourceType::Alipay | ft_import::SourceType::Wechat));
+            let Some(group) = bank else {
+                return (line, ft_import::identity::derive(source, row));
+            };
+            let digest = &self.data.files[line.file].digest;
+            let numbered = ft_import::identity::valid_provider_id(&row.provider_id).is_some();
+            if group.identifier.is_none() && !numbered {
+                return (line, ft_import::identity::file_occurrence(source, digest, row.line));
             }
             let scope = if group.identifier.is_some() { &group.key } else { digest };
-            return ft_import::identity::derive(&format!("{source}:{scope}"), row);
-        }
+            let key = ft_import::identity::derive(&format!("{source}:{scope}"), row);
+            if numbered {
+                return (line, key);
+            }
+            let count = counts.entry(key.clone()).or_insert(0);
+            let id = ft_import::identity::occurrence(key, *count);
+            *count += 1;
+            (line, id)
+        })
     }
-    ft_import::identity::derive(source, row)
 }
 
 async fn active_account(state: &AppState, workspace: &str, selected: i64) -> FtResult<Option<i64>> {
@@ -618,7 +629,7 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
     let mut excluded = HashMap::new();
     let mut outcomes = Vec::with_capacity(entry.data.scan.lines.len());
     let mut by_source: HashMap<&str, Vec<String>> = HashMap::new();
-    for (index, line) in entry.data.scan.lines.iter().enumerate() {
+    for (index, (line, identity)) in entry.identified().enumerate() {
         let (source, row) = entry.row(line);
         if row.missing_transfer_direction {
             outcomes.push(Outcome::MissingDirection);
@@ -628,7 +639,7 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
             metadata: None,
             manual_parts: false,
             index,
-            identity: identity(entry, line),
+            identity,
             occurred_at_utc: LedgerTime::local_wall_clock_to_utc(&row.occurred_at).ok_or_else(
                 || {
                     FtError::new(422, "import_row_time_invalid").with_details(json!({
@@ -730,11 +741,11 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
         }
     }
     if !excluded.is_empty() {
-        for (index, line) in entry.data.scan.lines.iter().enumerate() {
+        for (index, (_, identity)) in entry.identified().enumerate() {
             if matches!(outcomes[index], Outcome::MissingDirection) {
                 continue;
             }
-            if let Some(result) = excluded.get(&identity(entry, line)) {
+            if let Some(result) = excluded.get(&identity) {
                 outcomes[index] = *result;
             }
         }

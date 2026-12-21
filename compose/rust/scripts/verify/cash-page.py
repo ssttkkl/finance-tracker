@@ -3915,6 +3915,49 @@ with tempfile.TemporaryDirectory() as temp:
         assert card["_is_refund"] is True and card["_refund_signal"] == "icbc_credit_return"
     print("首次导入本方账户、支付方式和退款标记通过")
 
+    def bank_occurrences():
+        path = Path(temp) / "occurrences.csv"
+        text = """卡号：6222000100015555
+序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名
+1,消费,人民币,钞,20260103,-28,,茶馆,99000001/重复笔数
+2,消费,人民币,钞,20260103,-28,,茶馆,99000001/重复笔数
+"""
+        path.write_text(text, encoding="utf-8")
+        preview = cli("import","preview",str(path),"--account-id",account)
+        assert preview["total"] == 2 and len({i["identity"] for i in preview["items"]}) == 2
+        first_item, = cli("import","review",preview["batch_id"],"--limit","1")["items"]
+        assert first_item == preview["items"][0]
+        session = import_call("batches", {})["batch_id"]
+        import_call(f"batches/{session}/files?filename=bank.csv",path.read_bytes())
+        source, = import_call("context",dict(session_id=session))["source_accounts"]
+        body = dict(session_id=session,account_selections=[target(source,account)])
+        plan = import_call("plans",dict(body,expected_session_revision=2))
+        assert plan["posted_count"] == 2 and summary(plan)["duplicate_count"] == 0
+        first_row, second_row = online_page(plan,limit=2)["items"]
+        assert first_row["row_ref"] != second_row["row_ref"]
+        choice = dict(row_ref=second_row["row_ref"],action="defer",patch={})
+        revised = import_call("plans",dict(body,previous_plan_id=plan["plan_id"],
+            expected_session_revision=plan["session_revision"],row_choices=[choice]))
+        assert revised["posted_count"] == revised["draft_count"] == 1
+        assert online_page(revised,confirmation_status="pending")["items"][0]["row_ref"] == second_row["row_ref"]
+        receipt = submit(revised,"bank-occurrences")
+        assert receipt["posted_count"] == receipt["draft_count"] == 1
+        assert submit(revised,"bank-occurrences","resolve")["receipt"] == receipt
+        assert cli("import","run",str(path),"--account-id",account)["confirm"]["inserted"] == 0
+        stored = "FROM cash_transactions WHERE counterparty='重复笔数'"
+        assert sql("SELECT count(*) " + stored) == "2"
+        for selected, expected in ((first_row, "posted"), (second_row, "draft")):
+            assert sql(f"""SELECT t.state FROM cash_mutation_results r
+                JOIN cash_transactions t ON t.workspace_id=r.workspace_id AND CAST(t.id AS TEXT)=r.transaction_id
+                WHERE r.receipt_id='{receipt["receipt_id"]}' AND r.item_ref='{selected["row_ref"]}'""") == expected
+        path.write_text(text.replace("00015555","00025555"), encoding="utf-8")
+        other = cli("import","preview",str(path),"--account-id",account)
+        assert other["total"] == 2
+        assert cli("import","confirm",other["batch_id"])["inserted"] == 2
+        assert cli("import","run",str(path),"--account-id",account)["confirm"]["inserted"] == 0
+        print("无编号银行流水文件内重复次数、单项选择、原文件重传和卡号隔离通过")
+    bank_occurrences()
+
     cli("workspace", "create", "--name", "independent")
     workspace = sql("SELECT id FROM workspaces WHERE name='independent'")
     results(first,status=404)

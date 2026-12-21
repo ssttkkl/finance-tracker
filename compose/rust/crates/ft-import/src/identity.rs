@@ -28,7 +28,7 @@ pub fn derive(source_type: &str, row: &ParsedRow) -> String {
     hasher.update([0u8]);
     let provider_id = valid_provider_id(&row.provider_id);
     if provider_id.is_none() {
-        // 银行 PDF/XLS 没有订单号，只能按内容去重；余额必须参与，否则「同秒同额」的两行会被合成一条。
+        // 无编号银行流水的内容分组用于统计同文件内的出现次数。余额可以区分部分同秒同额的流水。
         for part in [
             row.occurred_at.as_str(),
             row.amount.as_str(),
@@ -42,6 +42,18 @@ pub fn derive(source_type: &str, row: &ParsedRow) -> String {
     } else {
         hasher.update(provider_id.unwrap_or_default().as_bytes());
     }
+    format!("{PROVIDER_PREFIX}{:x}", hasher.finalize())
+}
+
+/// 相同内容在同一份无编号账单中可以真实出现多次。首次出现沿用原标识。
+pub fn occurrence(first: String, ordinal: usize) -> String {
+    if ordinal == 0 {
+        return first;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"bank-occurrence-v1\0");
+    hasher.update(first.as_bytes());
+    hasher.update((ordinal as u64).to_be_bytes());
     format!("{PROVIDER_PREFIX}{:x}", hasher.finalize())
 }
 
