@@ -325,7 +325,7 @@ class OnlineImportFilesTest {
         files = listOf(view.files.single().copy(recognizedRowCount = 2)))
     private val wire = Json { encodeDefaults = true }
     private val totals = OnlineSummaryGroupDto(1, listOf(CashMonthlySummaryDto("2026-01", emptyList())))
-    private val summary = OnlinePlanSummaryDto("session", "new", "UTC", totals, OnlineSummaryGroupDto(0, emptyList()), totals, true, 1, 0, 0, 0)
+    private val summary = OnlinePlanSummaryDto("session", "new", "UTC", totals, OnlineSummaryGroupDto(0, emptyList()), totals, true, 1, 0, 0, 0, 0, 1)
     private val page = OnlineItemsPageDto("session","new",0,1,null,listOf(
         OnlinePlanRowDto("item","row","saved","pending","draft",false,"2026-01-03T00:00:00Z",
             "consumption","not_applicable","-3","CNY","店","餐费",emptyList(),listOf("account_missing"),null,false)))
@@ -913,7 +913,7 @@ class OnlineImportFilesTest {
                     kotlinx.serialization.json.buildJsonObject {
                         put("交易单号",kotlinx.serialization.json.JsonPrimitive("00001"))
                     },null,listOf(OnlinePlanComponentDto("src","零钱",null,null,"CNY",0),
-                        OnlinePlanComponentDto("src2","银行卡","13","-1.05","CNY",1)),emptyList())))
+                        OnlinePlanComponentDto("src2","银行卡","13","-1.05","CNY",1)),emptyList(),null)))
                 else -> error("unexpected request")
             }
         }

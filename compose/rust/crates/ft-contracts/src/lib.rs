@@ -37,6 +37,65 @@ pub mod workspace;
 pub use error::WireError;
 pub use page::{Page, PageCursor, Section};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportRelationAction {
+    Accept,
+    Defer,
+    Ignore,
+}
+
+impl std::str::FromStr for ImportRelationAction {
+    type Err = &'static str;
+
+    fn from_str(action: &str) -> Result<Self, Self::Err> {
+        match action {
+            "accept" => Ok(Self::Accept),
+            "defer" => Ok(Self::Defer),
+            "ignore" => Ok(Self::Ignore),
+            _ => Err("invalid relation action"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ImportRelationChoice {
+    pub suggestion_id: String,
+    pub action: ImportRelationAction,
+}
+
+// serde 默认还会接受按字段顺序排列的数组，写入决定只允许具名字段和字符串动作。
+impl<'de> serde::Deserialize<'de> for ImportRelationChoice {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        use serde::de::{value::MapAccessDeserializer, Deserialize, Error, MapAccess, Visitor};
+
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            suggestion_id: String,
+            action: String,
+        }
+
+        struct Choice;
+        impl<'de> Visitor<'de> for Choice {
+            type Value = ImportRelationChoice;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object with suggestion_id and action")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                let fields = Fields::deserialize(MapAccessDeserializer::new(map))?;
+                Ok(ImportRelationChoice {
+                    suggestion_id: fields.suggestion_id,
+                    action: fields.action.parse().map_err(M::Error::custom)?,
+                })
+            }
+        }
+        input.deserialize_map(Choice)
+    }
+}
+
 /// 生成预览前先选择账户。没有可靠匹配时须显式指定。
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +105,8 @@ pub struct ImportPreview {
     pub account_id: Option<i64>,
     #[serde(default)]
     pub mappings: Vec<(String, i64)>,
+    #[serde(default)]
+    pub relation_choices: Vec<ImportRelationChoice>,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]

@@ -1,5 +1,15 @@
 # 任务
 
+## 导入前明确处理关联建议
+
+- [x] 1. 思考。B 类。transaction-relations 要求 HTTP 或 Agent 在当前建议上决定，确认导入本身不表示接受。复用已验证的单对退款和转账建议，不涉及投资、自动合并、额外的 Compose 步骤或旧计划迁移。
+- [x] 2. 计划。用户已授权设计 CLI，沿用 preview，批次 ID 绑定选择和账本版本。选择时只暂存，确认时在导入事务里复用账本的关联校验和合并。
+- [x] 3. 拆分。先测明确接受、忽略、撤回至待处理，伪造或重复选择、旧预览、原收据和故障回滚。再接入参数、重算、存储和文档。
+- [x] 4. 构建。CLI 先复现缺少决定入口。Rust 在预览计算关联、分页和筛选前绑定候选，确认在事务内按实际成员复验、合并、写收据。在线协议分别传待确认状态和新增正式流水、草稿数量。三端按返回值读取，详情界面单列在 compose-online-client。
+- [x] 5. 审查。独立 5a 和 5b 按 codebase-degradation-review 调度 contract-design-review。修复已有流水建议缺少会话约束、HTTP 可接受位置数组和非字符串动作、预览时间缺时区。多组接受共用一次投影，复审无剩余阻断。核对产品、工程、权限、财务、错误反馈和最终差异。手工多备选和投资不在此步范围。
+- [x] 6. 验证。2026-12-22 02:47 CST，HEAD 与比较基线 96bd2df5c。隔离副本 cargo build --locked -p ft-server -p ft-cli、cargo test --workspace --locked（230 通过，跳过 1 项投资专项）、scripts/e2e/cli-e2e.sh（142 条断言）、scripts/verify/cash-page.py 在 SQLite 与显式 FT_TEST_POSTGRES_URL 指向的 PostgreSQL 18 pair_groups_test 通过。覆盖 72 小时边界、批量接受、延后、忽略、跨会话和过期拒绝、故障回滚、原收据、计数及同批和已有对侧。python3 -B scripts/gen-identity.py --check、openspec validate --all --strict、git diff --check 通过。共享请求 JVM、Android 主机测试和 JS、Wasm 编译通过。iOS 编译与相关模拟器单测随完整界面验证，未跑原生设备交互。真实 R2 依用户决定留到上线前。
+- [x] 7. 收尾。已更新命令技能、功能地图、合同与示例。明确选择仅适用于计划建议，未新增通用规范。服务和共享请求一同更新或回退，切换后重新预览。未部署，保留在途变更。
+
 ## 服务端和 Web 构建校验来源
 
 - [x] 1. 思考。C 类。local-docker-deployment 规定允许的来源范围，Rust 只按请求头格式解析，公网 HTTP 和路径错误未阻止启动。
@@ -19,7 +29,7 @@
 - [x] 5. 审查。独立工程和契约审查发现 CLI 预览与收据行引用不同，失败回归复现，统一沿用会话内行引用。密集转账改按目标账户或币种与精确金额索引。复审无阻断。当前小步未修改 UI。
 - [x] 6. 验证。2026-12-22 01:55，HEAD 与基线 b0e20068a，隔离副本 cargo build --locked -p ft-server -p ft-cli、cargo test --workspace --locked 通过 230 项，投资专用库测试忽略。scripts/e2e/cli-e2e.sh 的 SQLite 回归 142 条断言通过。scripts/verify/cash-page.py 在 SQLite 和本机 PostgreSQL frozen_pair_test 均通过，覆盖多文件、更新与退款、已有流水、72 小时与多 1 秒、来源引用、对侧修订改变后的整批回滚。SQLite 调试构建，3,000 笔同时间不同金额的合成转账，经 ft import prepare 后仅测 preview，索引前 1.326 秒，索引后 0.213、0.238 秒。非生产容量结论。OpenSpec 全部 43 项和 git diff --check 通过。
 - [x] 7. 收尾。更新 README、CLI 技能与功能地图，沿用既有关联验收。发布或回退须重做本次临时预览，不迁移旧暂存。真实 R2 仍留作上线前检查。
-- [ ] 后续。在线详情显示成员与待处理状态，显式决定、已接受关系的预览投影和确认应用尚未完成，不以 CLI 返回建议代替。
+- [x] 单对建议的显式决定、预览投影和确认应用见「导入前明确处理关联建议」。在线详情的待确认建议见 compose-online-client。
 
 ## 导入收据的关联结果
 

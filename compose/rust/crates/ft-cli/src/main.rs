@@ -204,6 +204,13 @@ fn parse_account_mapping(input: &str) -> Result<(String, i64), String> {
     Ok((source.to_owned(), id))
 }
 
+fn parse_relation_choice(value: &str) -> Result<ft_contracts::ImportRelationChoice, String> {
+    let (id, action) = value.split_once('=').filter(|(id, _)| !id.trim().is_empty())
+        .ok_or("请使用 建议ID=accept、建议ID=defer 或 建议ID=ignore")?;
+    let action = action.parse().map_err(|_| "请选择 accept、defer 或 ignore")?;
+    Ok(ft_contracts::ImportRelationChoice { suggestion_id: id.into(), action })
+}
+
 #[derive(Subcommand, Debug)]
 enum ImportCommand {
     /// 上传账单并列出需要选择的来源账户
@@ -218,6 +225,10 @@ enum ImportCommand {
         /// 返回已生成的预览，改选账户后重新预览
         #[arg(long, conflicts_with_all = ["path", "preparation_id"], value_parser = parse_preparation_id)]
         batch_id: Option<String>,
+        /// 接受、延后或忽略当前预览中的关联建议，可重复指定
+        #[arg(long = "decide", requires = "batch_id", conflicts_with_all = ["account_id", "mappings"],
+              value_name = "ID=accept|defer|ignore", value_parser = parse_relation_choice)]
+        relation_choices: Vec<ft_contracts::ImportRelationChoice>,
     },
     /// 生成预览并直接入账
     Run {
@@ -432,14 +443,14 @@ async fn run() -> Result<(), String> {
             let preparation = send(client.get(format!("{base}/api/v1/cash-import/batches/{id}/sources")), Some(&token)).await?;
             print_value(&preparation)?;
         }
-        Command::Import(ImportCommand::Preview { input, batch_id }) => {
+        Command::Import(ImportCommand::Preview { input, batch_id, relation_choices }) => {
             let token = require_token(&state)?;
-            let (_, page) = preview_import(&client, &base, &token, input, batch_id).await?;
+            let (_, page) = preview_import(&client, &base, &token, input, batch_id, relation_choices).await?;
             print_value(&page)?;
         }
         Command::Import(ImportCommand::Run { input, idempotency_key }) => {
             let token = require_token(&state)?;
-            let (mut uploaded, page) = preview_import(&client, &base, &token, input, None).await?;
+            let (mut uploaded, page) = preview_import(&client, &base, &token, input, None, Vec::new()).await?;
             let batch_id = &page.batch_id;
             let url = format!("{base}/api/v1/cash-import/batches/{batch_id}");
             let mapping = send(client.get(format!("{url}/mapping")), Some(&token)).await?;
@@ -641,21 +652,22 @@ async fn upload_files(client: &reqwest::Client, base: &str, token: &str, paths: 
 
 async fn preview_import(
     client: &reqwest::Client, base: &str, token: &str, input: ImportInput, edit: Option<String>,
+    relation_choices: Vec<ft_contracts::ImportRelationChoice>,
 ) -> Result<(Value, ft_contracts::ImportPage), String> {
     let reselect = edit.is_some();
     let (batch_id, uploaded) = match (input.path, input.preparation_id, edit) {
         (Some(path), None, None) => upload_files(client, base, token, vec![path]).await?,
         (None, Some(id), None) => (id, serde_json::json!({})),
         (None, None, Some(id)) => {
-            if input.account_id.is_none() && input.mappings.is_empty() {
-                return Err("请用 --map 或 --account-id 改选账户".into());
+            if input.account_id.is_none() && input.mappings.is_empty() && relation_choices.is_empty() {
+                return Err("请改选账户或使用 --decide 处理关联建议".into());
             }
             (id, serde_json::json!({}))
         }
         _ => return Err("请指定文件或 --preparation-id".into()),
     };
     let mut request = client.post(format!("{base}/api/v1/cash-import/batches/{batch_id}/preview"))
-        .json(&ft_contracts::ImportPreview { reselect, account_id: input.account_id, mappings: input.mappings });
+        .json(&ft_contracts::ImportPreview { reselect, account_id: input.account_id, mappings: input.mappings, relation_choices });
     let mut expected = None;
     let value = loop {
         let (status, value) = send_with_status(request, Some(token)).await?;

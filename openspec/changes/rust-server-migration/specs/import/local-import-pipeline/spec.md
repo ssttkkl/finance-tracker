@@ -32,6 +32,13 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 - **AND** CLI 的 preview 和 review MUST 为每笔将保存的流水返回字符串金额 `amount` 和对应的币种代码 `currency`，例如 `USD`。
 - **AND** `ft import confirm BATCH_ID` MUST 只使用预览中已选的账户，不接受账户或版本参数。`ft import run` MUST 保留一步导入
 
+#### Scenario: CLI 调整当前预览的关联建议
+
+- **WHEN** 调用方使用 `ft import preview --batch-id BATCH_ID --decide SUGGESTION_ID=accept`，或改用 `defer`、`ignore`
+- **THEN** 服务端 MUST 只处理当前工作区、用户及最新计划里的合法建议，返回新预览 ID 和实际选择，接受时给出预计合并结果。旧 ID 立即失效
+- **AND** `--decide` 可重复指定不同建议，重复、未知、过期的建议或同时改选账户 MUST 整批拒绝。确认前不改动账本
+- **AND** 最终确认 MUST 在同一事务中应用明确接受的关系、保留延后建议、关闭被忽略的建议，未选择的建议仍待确认。不得因确认导入自动接受转账或退款
+
 #### Scenario: Rust CLI 发起整批导入
 
 - **WHEN** CLI 创建批次并上传原文

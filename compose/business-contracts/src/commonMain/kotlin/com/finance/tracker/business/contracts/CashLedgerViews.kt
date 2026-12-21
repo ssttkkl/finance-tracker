@@ -118,6 +118,27 @@ data class OnlineSourceChangeDto(
 )
 
 @Serializable
+data class OnlinePlanPeerDto(
+    @SerialName("row_ref") val rowRef: String?,
+    @SerialName("transaction_id") val transactionId: String?,
+    @SerialName("account_id") val accountId: String,
+    val amount: String,
+    val currency: String,
+    @SerialName("occurred_at") val occurredAt: String,
+    val counterparty: String,
+    val note: String,
+)
+
+@Serializable
+data class OnlinePlanRelationDto(
+    @SerialName("suggestion_id") val suggestionId: String,
+    val kind: String,
+    val action: String,
+    @SerialName("is_primary") val isPrimary: Boolean,
+    val peer: OnlinePlanPeerDto,
+)
+
+@Serializable
 data class OnlinePlanDetailDto(
     @SerialName("session_id") val sessionId: String,
     @SerialName("plan_id") val planId: String,
@@ -133,6 +154,7 @@ data class OnlinePlanDetailDto(
     @SerialName("account_id") val accountId: String?,
     val components: List<OnlinePlanComponentDto>,
     val changes: List<OnlineSourceChangeDto>,
+    val relation: OnlinePlanRelationDto?,
 )
 
 @Serializable
@@ -161,6 +183,8 @@ data class OnlinePlanSummaryDto(
     @SerialName("skipped_count") val skippedCount: Int,
     @SerialName("updated_count") val updatedCount: Int,
     @SerialName("deferred_count") val deferredCount: Int,
+    @SerialName("posted_count") val postedCount: Int,
+    @SerialName("draft_count") val draftCount: Int,
 )
 
 @Serializable

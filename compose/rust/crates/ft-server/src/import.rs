@@ -959,12 +959,16 @@ pub async fn preview(
     let workspace = access.workspace.as_str();
     let user_id = access.user_id.as_str();
     let batch = batch_for_write(state, workspace, user_id, batch_id).await?;
+    let deciding = !input.relation_choices.is_empty();
+    let mapping = input.account_id.is_some() || !input.mappings.is_empty();
+    if deciding && (!input.reselect || mapping) {
+        return Err(FtError::bad_request("plan_input_invalid"));
+    }
     match batch["status"].as_str() {
         Some("expired") => return Err(FtError::new(410, "import_batch_expired")),
         Some("committed") => return Err(FtError::conflict("import_batch_already_committed")),
         Some("uploaded") if !input.reselect => {}
-        Some("reviewed")
-            if input.reselect && (input.account_id.is_some() || !input.mappings.is_empty()) => {}
+        Some("reviewed") if input.reselect && (mapping || deciding) => {}
         _ => return Err(FtError::conflict("plan_changed")),
     }
     let (key, mut entry) = staged(state, &batch).await?;
@@ -972,9 +976,21 @@ pub async fn preview(
         return Err(FtError::conflict("plan_changed"));
     }
     let seq = crate::ledger::version(state, access).await?.ledger_seq;
-    entry.accounts = resolve(state, workspace, batch_id, &entry, input).await?.into_iter().map(Some).collect();
+    let choices = if deciding {
+        entry.check_preview()?;
+        if batch["preview_ledger_seq"].as_i64() != Some(seq) {
+            return Err(FtError::conflict("ledger_version_mismatch"));
+        }
+        Some((entry.plan.clone(), input.relation_choices))
+    } else {
+        entry.accounts = resolve(state, workspace, batch_id, &entry, input).await?.into_iter().map(Some).collect();
+        None
+    };
     entry.plan = Arc::new(build_plan(state, workspace, &entry).await?);
-    pairing::prepare(state, access, seq, &mut entry).await?;
+    pairing::prepare(state, access, seq, &mut entry, &BTreeMap::new()).await?;
+    if let Some((previous, choices)) = choices {
+        pairing::choose(&mut entry, batch_session(&batch)?, &previous.relations, choices)?;
+    }
     let id = uuid::Uuid::new_v4().to_string();
     let page = page(&entry, batch_session(&batch)?, &id, 0, limit)?;
     publish_plan(state, access, batch_id, key, seq, &id, entry).await.map_err(|mut error| {
@@ -1088,7 +1104,7 @@ fn page(entry: &Entry, session: &str, batch_id: &str, after_index: usize, limit:
             item["note"] = json!(update.effective.note);
             item["counterparty"] = json!(update.effective.counterparty);
         }
-        pairing::describe(entry, session, planned, &mut item);
+        pairing::describe(entry, session, planned, &mut item)?;
         add_accounts(&mut item, assigned);
         if assigned.draft {
             item["issue"] = json!(entry.plan.outcomes[planned.index].describe().1);
@@ -1388,7 +1404,8 @@ async fn confirm_plan(
         .filter(|(p, _)| p.update.is_none())
         .map(|(_, &(index, id))| (id, index))
         .collect();
-    let relations = crate::relation::commit(&mut locked, workspace, &touched, &new_rows, &entry.plan.relations.pairs)
+    let suggestions = &entry.plan.relations;
+    let relations = crate::relation::commit(&mut locked, access, &touched, &new_rows, &suggestions.pairs, &suggestions.decisions)
         .await
         .map_err(|e| {
             diagnostic::related(

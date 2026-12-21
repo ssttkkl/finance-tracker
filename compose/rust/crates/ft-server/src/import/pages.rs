@@ -47,7 +47,7 @@ impl Index {
         let (pending, confirmed) = all
             .iter()
             .copied()
-            .partition(|i| entry.plan.rows[*i].assigned.draft || matches!(entry.plan.outcomes[entry.plan.rows[*i].index], Outcome::Later));
+            .partition(|i| entry.plan.pending(&entry.plan.rows[*i]));
         let skipped = entry
             .plan
             .outcomes
@@ -135,7 +135,7 @@ pub(super) fn refs(entry: &Entry, session: &str, index: usize) -> (String, Strin
     (canonical_digest(&json!([file, line.row])), file)
 }
 
-fn display_fields<'a>(entry: &'a Entry, planned: &'a super::PlannedRow) -> Option<&'a crate::cash::Standalone> {
+pub(super) fn display_fields<'a>(entry: &'a Entry, planned: &'a super::PlannedRow) -> Option<&'a crate::cash::Standalone> {
     entry.edit(planned.index).map(|edit| &edit.fields).or_else(|| {
         let update = planned.update.as_ref()?;
         Some(if matches!(entry.plan.outcomes[planned.index], Outcome::Later) {
@@ -144,6 +144,10 @@ fn display_fields<'a>(entry: &'a Entry, planned: &'a super::PlannedRow) -> Optio
             &update.effective
         })
     })
+}
+
+pub(super) fn preview_time(time: LedgerTime) -> String {
+    format!("{}+00:00", time.sqlite_text())
 }
 
 fn row(
@@ -167,14 +171,17 @@ fn row(
             }
         }
     }
-    let later = matches!(entry.plan.outcomes[planned.index], Outcome::Later);
+    let mut issue_codes = issues(entry, planned);
+    if entry.plan.relations.contains(planned.index) {
+        issue_codes.push("relation_pending".into());
+    }
     let fields = display_fields(entry, planned);
     Ok(OnlinePlanRow {
         preview_item_id: format!("{}.{}", position, canonical_digest(&json!([plan, row_ref]))),
         row_ref,
         file_ref,
         is_update: planned.update.is_some(),
-        confirmation_status: if assigned.draft || later {
+        confirmation_status: if entry.plan.pending(planned) {
             "pending"
         } else {
             "confirmed"
@@ -182,10 +189,7 @@ fn row(
         .into(),
         anticipated_state: assigned.state().into(),
         statistics_eligible: !assigned.draft && planned.update.is_none(),
-        occurred_at: format!(
-            "{}+00:00",
-            LedgerTime::parse_stored_text(&planned.occurred_at_utc)?.sqlite_text()
-        ),
+        occurred_at: preview_time(LedgerTime::parse_stored_text(&planned.occurred_at_utc)?),
         record_type: raw.record_type.clone(),
         record_subtype: raw.record_subtype.clone(),
         amount: raw.amount.clone(),
@@ -196,7 +200,7 @@ fn row(
         note: fields.map_or(&raw.note, |e| &e.note).clone(),
         accounts,
         category_id: fields.and_then(|e| e.category_id.clone()),
-        issue_codes: issues(entry, planned),
+        issue_codes,
     })
 }
 
@@ -303,8 +307,8 @@ fn summarize(
     let mut confirmed = Monthly::for_timezone(&input.timezone)?;
     for planned in &entry.plan.rows {
         let (_, raw) = entry.row(&entry.data.scan.lines[planned.index]);
-        let draft = planned.assigned.draft || matches!(entry.plan.outcomes[planned.index], Outcome::Later);
-        let eligible = !draft && planned.update.is_none();
+        let needs_attention = entry.plan.pending(planned);
+        let eligible = !planned.assigned.draft && planned.update.is_none();
         let amount = eligible
             .then(|| Amount::from_fact(&raw.amount))
             .transpose()?;
@@ -323,15 +327,18 @@ fn summarize(
             currency: Some(&raw.currency),
             amount: amount.as_ref(),
             eligible,
-            attention: usize::from(draft),
+            attention: usize::from(needs_attention),
         };
         all.add_preview(&row)?;
-        let filtered = if draft { &mut pending } else { &mut confirmed };
+        let filtered = if needs_attention { &mut pending } else { &mut confirmed };
         filtered.add_preview(&row)?;
     }
     let (duplicate_count, skipped_count) = entry.plan.excluded_counts();
     let (updated_count, deferred_count) = entry.plan.update_counts();
+    let (posted_count, draft_count) = entry.plan.creation_counts();
     Ok(OnlinePlanSummary {
+        posted_count,
+        draft_count,
         updated_count,
         deferred_count,
         session_id: input.session_id,
@@ -400,8 +407,10 @@ pub(crate) async fn online_plan_detail(
         counterparty_account_attrs: fields
             .map_or(&raw.counterparty_account_attrs, |e| &e.counterparty_account_attrs).clone(),
     };
+    let relation = super::pairing::detail(&state, &access, &entry, &input.session_id, planned).await?;
     access.recheck_read(&state).await?;
     Ok(Json(OnlinePlanDetail {
+        relation,
         changes: planned.update.as_ref().map(|u| u.changes.clone()).unwrap_or_default(),
         source_note: raw.note.clone(),
         source_counterparty: raw.counterparty.clone(),

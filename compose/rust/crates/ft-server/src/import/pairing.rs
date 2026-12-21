@@ -1,14 +1,23 @@
 //! 导入计划中的关联。来源行引用只在会话内使用，不向调用方暴露图的内部编号。
 use super::{AppState, Entry, Outcome, PlannedRow, WorkspaceAccess};
 use crate::relation::{self, Incoming, Proposal};
-use ft_core::{json::canonical_digest, FtError, FtResult};
+use ft_contracts::cash_ledger::{OnlinePlanPeer, OnlinePlanRelation};
+use ft_contracts::{ImportRelationAction as Action, ImportRelationChoice};
+use ft_core::{json::canonical_digest, FtError, FtResult, LedgerTime};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Suggestions {
     pub pairs: Vec<Proposal>,
-    by_row: BTreeMap<usize, usize>,
+    pub decisions: BTreeMap<usize, Action>,
+    by_row: BTreeMap<usize, (usize, Option<usize>)>,
+}
+
+impl Suggestions {
+    pub(super) fn contains(&self, index: usize) -> bool {
+        self.by_row.contains_key(&index)
+    }
 }
 
 pub(super) async fn prepare(
@@ -16,6 +25,7 @@ pub(super) async fn prepare(
     access: &WorkspaceAccess,
     seq: i64,
     entry: &mut Entry,
+    edits: &BTreeMap<usize, super::edits::Edit>,
 ) -> FtResult<()> {
     let mut rows = Vec::new();
     let mut updates = BTreeMap::new();
@@ -29,9 +39,10 @@ pub(super) async fn prepare(
             continue;
         }
         let (source, row) = entry.row(&entry.data.scan.lines[index]);
-        let fields = entry.edit(index).map(|edit| &edit.fields);
+        let fields = edits.get(&index).map(|edit| &edit.fields);
         let incoming = Incoming {
             index,
+            identity: &planned.identity,
             account,
             row,
             source,
@@ -58,24 +69,22 @@ pub(super) async fn prepare(
     tx.commit().await?;
     let mut by_row = BTreeMap::new();
     for (position, pair) in pairs.iter().enumerate() {
-        for endpoint in [&pair.primary, &pair.secondary] {
+        for (endpoint, peer) in [
+            (&pair.primary, &pair.secondary),
+            (&pair.secondary, &pair.primary),
+        ] {
             if let Some(index) = indices.get(&endpoint.transaction) {
-                by_row.insert(*index, position);
+                by_row.insert(*index, (position, indices.get(&peer.transaction).copied()));
             }
         }
     }
     Arc::get_mut(&mut entry.plan)
         .ok_or_else(|| FtError::internal("import_plan_failed"))?
-        .relations = Suggestions { pairs, by_row };
+        .relations = Suggestions { pairs, by_row, decisions: BTreeMap::new() };
     Ok(())
 }
 
-pub(super) fn describe(entry: &Entry, session: &str, planned: &PlannedRow, item: &mut Value) {
-    let suggestions = &entry.plan.relations;
-    let Some(&position) = suggestions.by_row.get(&planned.index) else {
-        return;
-    };
-    let pair = &suggestions.pairs[position];
+fn references(entry: &Entry, session: &str, pair: &Proposal) -> (String, [Value; 2]) {
     let reference = |index| super::pages::refs(entry, session, index).0;
     let member = |id: i64| {
         if id < 0 {
@@ -88,9 +97,144 @@ pub(super) fn describe(entry: &Entry, session: &str, planned: &PlannedRow, item:
         member(pair.primary.transaction),
         member(pair.secondary.transaction),
     ];
-    item["row_ref"] = json!(reference(planned.index));
+    (canonical_digest(&json!([session, members, pair])), members)
+}
+
+pub(super) fn choose(
+    entry: &mut Entry,
+    session: &str,
+    previous: &Suggestions,
+    choices: Vec<ImportRelationChoice>,
+) -> FtResult<()> {
+    let invalid = || FtError::bad_request("plan_input_invalid");
+    if entry.plan.relations.pairs != previous.pairs {
+        return Err(FtError::conflict("plan_changed"));
+    }
+    let mut requested = BTreeMap::new();
+    for choice in choices {
+        if requested.insert(choice.suggestion_id, choice.action).is_some() {
+            return Err(invalid());
+        }
+    }
+    let mut decisions = previous.decisions.clone();
+    for (index, pair) in previous.pairs.iter().enumerate() {
+        if requested.is_empty() {
+            break;
+        }
+        if let Some(action) = requested.remove(&references(entry, session, pair).0) {
+            if action == Action::Accept {
+                pair.projection()?;
+            }
+            decisions.insert(index, action);
+        }
+    }
+    if !requested.is_empty() {
+        return Err(invalid());
+    }
+    Arc::get_mut(&mut entry.plan)
+        .ok_or_else(|| FtError::internal("import_plan_failed"))?
+        .relations.decisions = decisions;
+    Ok(())
+}
+
+pub(super) fn describe(entry: &Entry, session: &str, planned: &PlannedRow, item: &mut Value) -> FtResult<()> {
+    let suggestions = &entry.plan.relations;
+    let Some(&(position, _)) = suggestions.by_row.get(&planned.index) else {
+        return Ok(());
+    };
+    let action = suggestions.decisions.get(&position).copied().unwrap_or(Action::Defer);
+    let pair = &suggestions.pairs[position];
+    let (id, members) = references(entry, session, pair);
+    item["row_ref"] = json!(super::pages::refs(entry, session, planned.index).0);
     item["relation"] = json!({
-        "suggestion_id":canonical_digest(&json!([members,pair])),
-        "kind":pair.kind, "action":"defer", "members":members
+        "suggestion_id":id, "kind":pair.kind, "action":action, "members":members
     });
+    if action == Action::Accept {
+        item["relation"]["projection"] = pair.projection()?;
+    }
+    Ok(())
+}
+
+pub(super) async fn detail(
+    state: &AppState,
+    access: &WorkspaceAccess,
+    entry: &Entry,
+    session: &str,
+    planned: &PlannedRow,
+) -> FtResult<Option<OnlinePlanRelation>> {
+    let suggestions = &entry.plan.relations;
+    let Some(&(position, peer_index)) = suggestions.by_row.get(&planned.index) else {
+        return Ok(None);
+    };
+    let changed = || FtError::conflict("plan_changed");
+    let pair = suggestions.pairs.get(position).ok_or_else(changed)?;
+    let transaction = planned.update.as_ref().map_or_else(
+        || relation::planned_id(planned.index),
+        |update| update.transaction,
+    );
+    let is_primary = pair.primary.transaction == transaction;
+    let peer = if is_primary {
+        &pair.secondary
+    } else {
+        &pair.primary
+    };
+    let (row_ref, transaction_id, counterparty, note) = if let Some(index) = peer_index {
+        let position = entry
+            .plan
+            .rows
+            .binary_search_by_key(&index, |p| p.index)
+            .map_err(|_| changed())?;
+        let other = &entry.plan.rows[position];
+        let (_, raw) = entry.row(&entry.data.scan.lines[index]);
+        let fields = super::pages::display_fields(entry, other);
+        (
+            Some(super::pages::refs(entry, session, index).0),
+            None,
+            fields
+                .map_or(&raw.counterparty, |e| &e.counterparty)
+                .clone(),
+            fields.map_or(&raw.note, |e| &e.note).clone(),
+        )
+    } else {
+        // 已在账本里的对侧只在打开详情时按当前工作区和原修订读取。
+        const SQL: &str = "SELECT e.counterparty, e.note FROM cash_transactions t
+            JOIN cash_entry_members m ON m.workspace_id=t.workspace_id AND m.transaction_id=t.id
+            JOIN cash_entries e ON e.workspace_id=m.workspace_id AND e.id=m.entry_id
+            WHERE t.workspace_id=$1 AND t.id=$2 AND t.row_revision=$3 AND t.deleted_at IS NULL";
+        let (mut tx, _) = access.begin_read(state).await?;
+        macro_rules! read {
+            ($db:expr) => {
+                sqlx::query_as::<_, (String, String)>(SQL)
+                    .bind(&access.workspace)
+                    .bind(peer.transaction)
+                    .bind(peer.revision)
+                    .fetch_optional(&mut **$db)
+                    .await
+                    .map_err(super::storage)?
+                    .ok_or_else(changed)?
+            };
+        }
+        let (party, note) = match &mut tx {
+            super::WorkspaceTx::Sqlite(db) => read!(db),
+            super::WorkspaceTx::Postgres(db) => read!(db),
+        };
+        tx.commit().await?;
+        (None, Some(peer.transaction.to_string()), party, note)
+    };
+    Ok(Some(OnlinePlanRelation {
+        suggestion_id: references(entry, session, pair).0,
+        kind: pair.kind.clone(),
+        action: "defer".into(),
+        is_primary,
+        peer: OnlinePlanPeer {
+            row_ref,
+            transaction_id,
+            counterparty,
+            note,
+            account_id: peer.account.to_string(),
+            currency: peer.currency.clone(),
+            amount: peer.amount.clone(),
+            occurred_at: super::pages::preview_time(LedgerTime::from_micros(peer.occurred)?),
+        },
+    }))
 }

@@ -1,5 +1,6 @@
 //! 导入预览与确认共用的单账户关联匹配。人工关联使用同一套端点校验。
-use crate::workspace_access::WorkspaceTx;
+use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
+use ft_contracts::ImportRelationAction;
 use ft_core::{
     cash::{
         graph::{self, Part},
@@ -18,6 +19,8 @@ pub(crate) use decision::{merge, set_state};
 
 struct Side {
     part: Part,
+    source: String,
+    record_id: String,
     revision: i64,
     account_number: String,
     account_attrs: String,
@@ -33,7 +36,7 @@ const ELIGIBLE: &str = "SELECT CAST(t.id AS BIGINT), t.row_revision, t.record_ty
     CAST(t.amount AS TEXT), t.counterparty, CAST(t.occurred_at AS TEXT),
     CAST(c.id AS BIGINT), CAST(c.account_id AS BIGINT), c.currency, CAST(c.amount AS TEXT), t.source_type,
       CASE WHEN t.record_type='refund' THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END,
-      t.counterparty_account, CAST(t.counterparty_account_attrs AS TEXT)
+      t.counterparty_account, CAST(t.counterparty_account_attrs AS TEXT), t.record_id
     FROM cash_transactions t JOIN cash_transaction_components c
       ON c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id AND c.ordinal=0
     JOIN accounts a ON a.workspace_id=t.workspace_id AND a.id=t.account_id AND a.active
@@ -65,6 +68,7 @@ type Row = (
     Option<String>,
     String,
     String,
+    String,
 );
 
 fn decode(row: Row, update: Option<&Incoming<'_>>) -> FtResult<Option<Side>> {
@@ -84,6 +88,7 @@ fn decode(row: Row, update: Option<&Incoming<'_>>) -> FtResult<Option<Side>> {
         meta,
         account_number,
         account_attrs,
+        record_id,
     ) = row;
     let (revision, counterparty, meta) = match update {
         Some(change) => (
@@ -115,6 +120,8 @@ fn decode(row: Row, update: Option<&Incoming<'_>>) -> FtResult<Option<Side>> {
         return Ok(None);
     };
     Ok(Some(Side {
+        source: source.unwrap_or_default(),
+        record_id,
         part: Part {
             id,
             parent,
@@ -203,6 +210,7 @@ impl Side {
 /// 新流水在计划内用来源行定位，写入时才分配正式主键。
 pub(crate) struct Incoming<'a> {
     pub index: usize,
+    pub identity: &'a str,
     pub account: i64,
     pub row: &'a ft_import::ParsedRow,
     pub occurred: &'a str,
@@ -238,6 +246,7 @@ impl Incoming<'_> {
                 Some(self.metadata.into()),
                 self.account_number.into(),
                 json!(self.attrs).to_string(),
+                self.identity.into(),
             ),
             None,
         )
@@ -430,18 +439,26 @@ pub(crate) async fn retire_suggestions(
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub(crate) struct Endpoint {
     pub transaction: i64,
+    source: String,
+    record_id: String,
+    record_type: String,
+    subtype: String,
     component: i64,
-    revision: i64,
-    account: i64,
-    amount: String,
-    currency: String,
-    occurred: i64,
+    pub revision: i64,
+    pub account: i64,
+    pub amount: String,
+    pub currency: String,
+    pub occurred: i64,
 }
 
 impl From<&Side> for Endpoint {
     fn from(side: &Side) -> Self {
         Self {
             transaction: side.part.parent,
+            source: side.source.clone(),
+            record_id: side.record_id.clone(),
+            record_type: side.part.record_type.clone(),
+            subtype: side.part.subtype.clone(),
             component: side.part.id,
             revision: side.revision,
             account: side.part.account,
@@ -461,6 +478,49 @@ pub(crate) struct Proposal {
 }
 
 impl Proposal {
+    /// 单对独立流水在局部图中用 1、2 标识。正式 ID 只在导入事务内分配。
+    pub(crate) fn projection(&self) -> FtResult<serde_json::Value> {
+        use ft_core::cash::projection::{self, Fact, Relation};
+
+        let member = |id, side: &Endpoint| -> FtResult<Fact> {
+            Ok(Fact {
+                id,
+                account: Some(side.account),
+                occurred: Some(LedgerTime::from_micros(side.occurred)?),
+                created: None,
+                amount: Some(Amount::from_fact(&side.amount)?),
+                currency: Some(side.currency.clone()),
+                source: side.source.clone(),
+                source_key: vec![side.source.clone(), side.record_id.clone()],
+                funding: None,
+                aggregate: false,
+                draft: false,
+                attention: false,
+                record_type: side.record_type.clone(),
+                subtype: side.subtype.clone(),
+            })
+        };
+        let kind = self.kind.parse()?;
+        let facts = [member(1, &self.primary)?, member(2, &self.secondary)?];
+        let edge = Relation {
+            id: 1,
+            kind,
+            primary: 1,
+            secondary: 2,
+            applied: (kind == Kind::RefundOffset).then(|| facts[1].amount.clone()).flatten(),
+            allocation: None,
+        };
+        let groups = projection::build(&facts, &[edge])?;
+        let [group] = groups.as_slice() else {
+            return Err(FtError::conflict("plan_changed"));
+        };
+        Ok(json!({
+            "economic_type":group.economic,
+            "amount":group.amount.as_ref().map(ToString::to_string),
+            "currency":self.primary.currency,
+        }))
+    }
+
     fn new(kind: &str, primary: &Side, secondary: &Side, roles: (String, String)) -> Self {
         Self {
             kind: kind.into(),
@@ -572,11 +632,13 @@ async fn discover(
 /// 在导入事务中用实际写入的事实重算。候选改变时整批失效，不改选其他流水。
 pub(crate) async fn commit(
     tx: &mut WorkspaceTx,
-    workspace: &str,
+    access: &WorkspaceAccess,
     ids: &[i64],
     new_rows: &BTreeMap<i64, usize>,
     expected: &[Proposal],
+    decisions: &BTreeMap<usize, ImportRelationAction>,
 ) -> FtResult<Vec<i64>> {
+    let workspace = &access.workspace;
     let mut sides = Vec::new();
     let mut bindings = BTreeMap::new();
     for row in stored(tx, workspace, ids, &[]).await? {
@@ -596,7 +658,8 @@ pub(crate) async fn commit(
         return Err(FtError::conflict("plan_changed"));
     }
     let mut created = Vec::with_capacity(actual.len());
-    for mut proposal in actual {
+    let mut targets = Vec::with_capacity(decisions.len());
+    for (index, mut proposal) in actual.into_iter().enumerate() {
         for end in [&mut proposal.primary, &mut proposal.secondary] {
             if end.transaction < 0 {
                 (end.transaction, end.component) = *bindings
@@ -604,8 +667,15 @@ pub(crate) async fn commit(
                     .ok_or_else(|| FtError::conflict("plan_changed"))?;
             }
         }
-        created.push(persist_relation(tx, workspace, proposal).await?);
+        let id = persist_relation(tx, workspace, proposal).await?;
+        match decisions.get(&index) {
+            Some(ImportRelationAction::Accept) => targets.push((id, "confirmed")),
+            Some(ImportRelationAction::Ignore) => targets.push((id, "ignored")),
+            Some(ImportRelationAction::Defer) | None => {}
+        }
+        created.push(id);
     }
+    decision::apply(tx, access, &targets).await?;
     Ok(created)
 }
 

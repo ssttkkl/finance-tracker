@@ -94,11 +94,23 @@ class OnlineCashLedgerTest {
             "category_id":null},
             "source_note":"来源说明","source_counterparty":"原交易方",
             "entry":{"edit_ref":"edit","editable_fields":["note"],"counterparty_account":"","counterparty_account_attrs":[],"note":"餐费","counterparty":"店","category_id":null},
-            "changes":[],"planned_action":"create_posted","allowed_actions":["apply","defer"],"editable_fields":[],"source_type":"wechat","source_payload":{"订单":"0001"},
+            "relation":null,"changes":[],"planned_action":"create_posted","allowed_actions":["apply","defer"],"editable_fields":[],"source_type":"wechat","source_payload":{"订单":"0001"},
             "account_id":"42","components":[{"source_account_ref":"src","ordinal":0,"label":"零钱","account_id":"42",
             "amount":"-3","currency":"CNY"}]}"""
         suspend fun read(body:String) = CashLedgerCalls { ClientHttpResponse(200,body) }.onlinePlanDetail("t","w",request)
         assertEquals("edit",read(json).entry.editRef)
+        val pending = json.replace("confirmed", "pending").replace(""""issue_codes":[]""", """"issue_codes":["relation_pending"]""")
+        val peer = """{"suggestion_id":"pair","kind":"refund_offset","action":"defer","is_primary":true,
+            "peer":{"row_ref":"other","transaction_id":null,"account_id":"42","currency":"CNY",
+            "amount":"3","occurred_at":"2026-01-03T01:00:00Z","counterparty":"店","note":""}}"""
+        val linked = pending.replace(""""relation":null""", """"relation":$peer""")
+        assertEquals("other", read(linked).relation?.peer?.rowRef)
+        for (bad in listOf(pending, linked.replace("pending\"", "confirmed\""),
+            linked.replace("other", "r"), linked.replace("other", " "),
+            linked.replace(""""transaction_id":null""", """"transaction_id":"42""""),
+            linked.replace("defer", "accept"))) {
+            assertFailsWith<ClientOperationFailure> { read(bad) }
+        }
         val update = json.replace("create_posted", "update_posted")
             .replace(""""statistics_eligible":true""", """"statistics_eligible":false""")
             .replace(""""is_update":false""", """"is_update":true""")
@@ -122,7 +134,7 @@ class OnlineCashLedgerTest {
     fun summaryRejectsAnotherPlanOrInconsistentCounts() = runBlocking {
         val input = com.finance.tracker.business.contracts.OnlineSummaryRequestDto("s","p","UTC")
         val group = """{"count":1,"months":[{"month":"2026-05","currencies":[]}]}"""
-        val json = """{"session_id":"s","plan_id":"p","timezone":"UTC","all":$group,"confirmed":{"count":0,"months":[]},"pending":$group,"can_commit":true,"duplicate_count":1,"skipped_count":0,"updated_count":0,"deferred_count":0}"""
+        val json = """{"session_id":"s","plan_id":"p","timezone":"UTC","all":$group,"confirmed":{"count":0,"months":[]},"pending":$group,"can_commit":true,"duplicate_count":1,"skipped_count":0,"updated_count":0,"deferred_count":0,"posted_count":0,"draft_count":1}"""
         suspend fun read(body:String) = CashLedgerCalls { ClientHttpResponse(200,body) }.onlinePlanSummary("t","w",input)
         assertEquals(1,read(json).all.count)
         for (bad in listOf(json.replace("UTC","Asia/Shanghai"),json.replace("plan_id","other_id"),

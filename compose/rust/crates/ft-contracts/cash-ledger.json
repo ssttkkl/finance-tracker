@@ -87,6 +87,23 @@
       "before": "String",
       "after": "String"
     },
+    "OnlinePlanPeer": {
+      "row_ref": "String?",
+      "transaction_id": "String?",
+      "account_id": "String",
+      "amount": "String",
+      "currency": "String",
+      "occurred_at": "String",
+      "counterparty": "String",
+      "note": "String"
+    },
+    "OnlinePlanRelation": {
+      "suggestion_id": "String",
+      "kind": "String",
+      "action": "String",
+      "is_primary": "bool",
+      "peer": "OnlinePlanPeer"
+    },
     "OnlinePlanDetail": {
       "session_id": "String",
       "plan_id": "String",
@@ -101,7 +118,8 @@
       "source_payload": "JsonObject",
       "account_id": "String?",
       "components": "OnlinePlanComponent[]",
-      "changes": "OnlineSourceChange[]"
+      "changes": "OnlineSourceChange[]",
+      "relation": "OnlinePlanRelation?"
     },
     "OnlineSummaryRequest": {
       "session_id": "String",
@@ -123,7 +141,9 @@
       "duplicate_count": "i32",
       "skipped_count": "i32",
       "updated_count": "i32",
-      "deferred_count": "i32"
+      "deferred_count": "i32",
+      "posted_count": "i32",
+      "draft_count": "i32"
     },
     "OnlineItemsRequest": {
       "session_id": "String",

@@ -44,8 +44,8 @@ private suspend fun FinanceApiClient.openOnlineImportPlan(
     }
     val processed = summary.all.count.toLong() + summary.duplicateCount + summary.skippedCount
     if (processed != context.files.sumOf { it.recognizedRowCount.toLong() }) invalidPlan()
-    if (created != null && (created.postedCount != summary.confirmed.count ||
-        created.draftCount != summary.pending.count ||
+    if (created != null && (created.postedCount != summary.postedCount ||
+        created.draftCount != summary.draftCount ||
         created.processingCount.toLong() != processed))
         invalidPlan()
     val groups = mapOf("all" to summary.all, "confirmed" to summary.confirmed, "pending" to summary.pending)
@@ -54,8 +54,8 @@ private suspend fun FinanceApiClient.openOnlineImportPlan(
             file.recognizedRowCount, emptyList(), null, false, sourceType = file.sourceType ?: invalidPlan())
     }
     val plan = ImportPlan(id, context.sessionId, context.sessionRevision, context.expiresAt,
-        summary = mapOf("create_posted" to (summary.confirmed.count - summary.updatedCount).toLong(),
-            "save_draft" to (summary.pending.count - summary.deferredCount).toLong(),
+        summary = mapOf("create_posted" to summary.postedCount.toLong(),
+            "save_draft" to summary.draftCount.toLong(),
             "update_posted" to summary.updatedCount.toLong(), "defer_update" to summary.deferredCount.toLong(),
             "duplicate" to summary.duplicateCount.toLong(), "skip" to summary.skippedCount.toLong()),
         itemCounts = groups.mapValues { it.value.count.toLong() }, canCommit = summary.canCommit,

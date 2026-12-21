@@ -4,7 +4,7 @@
 
 [部署诊断](../compose/README.md#部署后排查)按请求 ID 关联 Web 登录结果和 Rust 服务端日志。
 
-注册后直接登录，通过创建工作区或接受邀请进入账本。导入时保留跨境汇款方向，缺业务类型的有效流水保存为草稿，CLI 预览会列出待确认的转账和退款建议，导入收据保留提交时的关联状态。见[认证](authentication/feature-map.md)和[现金账本](cash-ledger/feature-map.md)。
+注册后直接登录，通过创建工作区或接受邀请进入账本。导入时保留跨境汇款方向，缺业务类型的有效流水保存为草稿，CLI 预览会列出待确认的转账和退款建议，可用 CLI 在确认前处理建议，导入收据保留提交时的关联状态。见[认证](authentication/feature-map.md)和[现金账本](cash-ledger/feature-map.md)。
 
 Rust 现金账单导入使用随包分发的 PDFium，PDF 和工作簿均在独立进程解析。解析结果和预览可暂存在内存或 R2，真实存储桶尚未联调。接入范围见[导入模块](import/feature-map.md)。
 

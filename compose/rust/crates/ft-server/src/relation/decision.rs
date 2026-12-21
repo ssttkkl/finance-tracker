@@ -63,15 +63,38 @@ pub async fn decide(
     if current != "draft" || valid != 2 || (target == "confirmed" && total != 2) {
         return Err(stale());
     }
-    set_state(&mut tx, access, relation, target).await?;
-    if target == "confirmed" {
-        let group = crate::cash_page::confirmed_group(&mut tx, w, relation).await?;
-        merge::apply(&mut tx, w, &group).await?;
-    }
-    if tx.execute("UPDATE cash_relation_candidates SET validity='stale'
-        WHERE workspace_id=$1 AND relation_id=CAST(CAST($2 AS TEXT) AS BIGINT) AND validity='valid'",&[w,&relation.to_string()]).await?!=2{return Err(stale())}
+    apply(&mut tx, access, &[(relation, target)]).await?;
     tx.publish(w).await?;
     Ok(json!({"id":relation,"state":target,"decided_by":access.user_id}))
+}
+
+pub(super) async fn apply(
+    tx: &mut WorkspaceTx,
+    access: &WorkspaceAccess,
+    decisions: &[(i64, &str)],
+) -> FtResult<()> {
+    let w = &access.workspace;
+    let mut confirmed = std::collections::BTreeSet::new();
+    for &(relation, target) in decisions {
+        set_state(tx, access, relation, target).await?;
+        if target == "confirmed" {
+            confirmed.insert(i128::from(relation));
+        }
+        let changed = tx.execute(
+            "UPDATE cash_relation_candidates SET validity='stale'
+             WHERE workspace_id=$1 AND relation_id=CAST(CAST($2 AS TEXT) AS BIGINT) AND validity='valid'",
+            &[w, &relation.to_string()],
+        ).await?;
+        if changed != 2 {
+            return Err(stale());
+        }
+    }
+    if !confirmed.is_empty() {
+        for group in crate::cash_page::confirmed_groups(tx, w, confirmed).await? {
+            merge::apply(tx, w, &group).await?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn set_state(

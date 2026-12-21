@@ -269,7 +269,7 @@ async fn create_online_plan_request(
     tx.commit().await?;
     let mut plan = build_plan(&state, &access.workspace, &entry).await?;
     let session = input.session_id.clone();
-    let mut entry = crate::diagnostics::blocking(move || {
+    let (mut entry, choices, edits) = crate::diagnostics::blocking(move || {
         let mut choices = input.row_choices.unwrap_or_else(|| {
             previous
                 .online
@@ -280,21 +280,25 @@ async fn create_online_plan_request(
         apply_rows(&entry, &session, &mut plan, &mut choices)?;
         entry.plan = std::sync::Arc::new(plan);
         let edits = super::edits::choices(&previous, &entry, &session, input.entry_choices)?;
-        entry.online = Some(std::sync::Arc::new(super::pages::Index::new(
-            &entry, choices, edits,
-        )?));
+        Ok::<_, FtError>((entry, choices, edits))
+    })
+    .await
+    .map_err(|_| FtError::internal("import_plan_failed"))??;
+    super::pairing::prepare(&state, &access, seq, &mut entry, &edits).await?;
+    let entry = crate::diagnostics::blocking(move || {
+        let index = super::pages::Index::new(&entry, choices, edits)?;
+        entry.online = Some(std::sync::Arc::new(index));
         Ok::<_, FtError>(entry)
     })
     .await
     .map_err(|_| FtError::internal("import_plan_failed"))??;
-    super::pairing::prepare(&state, &access, seq, &mut entry).await?;
-    let draft_count = entry.plan.rows.iter().filter(|p| p.assigned.draft || matches!(entry.plan.outcomes[p.index], super::Outcome::Later)).count() as i32;
+    let (posted_count, draft_count) = entry.plan.creation_counts();
     let result = OnlinePlanRef {
         session_id: input.session_id,
         session_revision: revision + 1,
         expires_at: expires.wire_text(),
         plan_id: uuid::Uuid::new_v4().to_string(),
-        posted_count: entry.plan.rows.len() as i32 - draft_count,
+        posted_count,
         draft_count,
         processing_count: entry.plan.outcomes.len() as i32,
     };

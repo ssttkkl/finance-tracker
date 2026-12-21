@@ -154,17 +154,26 @@ fn build(
     })
 }
 
-pub(crate) async fn confirmed_group(
+pub(crate) async fn confirmed_groups(
     tx: &mut crate::workspace_access::WorkspaceTx,
     workspace: &str,
-    relation: i64,
-) -> FtResult<ft_core::cash::projection::Projection> {
+    mut relations: std::collections::BTreeSet<i128>,
+) -> FtResult<Vec<ft_core::cash::projection::Projection>> {
     let data = Snapshot::load(tx, workspace).await?;
-    data.projections()
-        .map_err(|e| FtError::conflict(e.code))?
-        .into_iter()
-        .find(|p| p.relations.contains(&i128::from(relation)))
-        .ok_or_else(|| FtError::conflict("relation_endpoint_incomplete"))
+    let mut groups = Vec::new();
+    for projection in data.projections().map_err(|e| FtError::conflict(e.code))? {
+        let before = relations.len();
+        for id in &projection.relations {
+            relations.remove(id);
+        }
+        if before != relations.len() {
+            groups.push(projection);
+        }
+    }
+    if !relations.is_empty() {
+        return Err(FtError::conflict("relation_endpoint_incomplete"));
+    }
+    Ok(groups)
 }
 
 pub(crate) fn monthly_views(summaries: Vec<ft_core::cash::Summary>) -> Vec<CashMonthlySummary> {

@@ -2394,6 +2394,149 @@ with tempfile.TemporaryDirectory() as temp:
         assert sql(f"SELECT count(*) FROM cash_transaction_issues WHERE transaction_id={tid}") == "0"
         assert summary(start(incoming))["duplicate_count"] == 1
     check_statement_changes()
+    def check_pending_pair():
+        header = """微信支付账单明细
+交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+"""
+        purchase = "2025-02-12 08:00:00,商户消费,图书馆,图书,支出,¥18.00,零钱,已支付,paired01,P01,书\n"
+        refund = "2025-02-14 09:00:00,退款,图书馆,退款,收入,18.00,零钱,已退款,paired02,P02,\n"
+        session = import_call("batches", {})["batch_id"]
+        for revision, text in enumerate([purchase, refund], 1):
+            view = add_file(f"pair-{revision}", revision, session=session, payload=(header+text).encode())
+        preview = import_call("plans",dict(session_id=session,expected_session_revision=view["session_revision"],
+            account_selections=[target(s,account) for s in view["source_accounts"]]))
+        assert (preview["posted_count"],preview["draft_count"]) == (2,0)
+        totals = summary(preview)
+        assert totals["all"] == totals["pending"] and totals["confirmed"]["count"] == 0
+        assert (totals["posted_count"],totals["draft_count"]) == (2,0)
+        rows = online_page(preview,limit=2,confirmation_status="pending")["items"]
+        assert len(rows) == 2
+        for current in rows:
+            assert current["statistics_eligible"] and current["anticipated_state"] == "posted"
+            assert current["issue_codes"] == ["relation_pending"] and "relation" not in current
+            item = detail(preview,current)
+            assert item["planned_action"] == "create_posted"
+            peer = item["relation"]["peer"]
+            assert item["relation"]["kind"] == "refund_offset" and item["relation"]["action"] == "defer"
+            other = next(row for row in rows if row != current)
+            assert peer["row_ref"] == other["row_ref"] and peer["occurred_at"] == other["occurred_at"]
+            assert peer["account_id"] == account and Decimal(peer["amount"]) == -Decimal(current["amount"])
+        saved = submit(preview,"pending-refund")
+        assert saved["posted_count"] == 2 and saved["draft_count"] == 0
+        assert results(saved,kind="relation")["items"][0]["outcome"] == "draft"
+        assert pending_batch(saved["receipt_id"])["total_count"] == 2
+        assert sql("SELECT count(*) FROM cash_transaction_issues WHERE code='relation_pending'") == "0"
+
+        previous = purchase.replace("paired01","prev01").replace("图书馆","花店").replace("18.00","27.00")
+        returned = refund.replace("paired02","prev02").replace("图书馆","花店").replace("18.00","27.00")
+        path = Path(temp) / "existing-consumption.csv"
+        path.write_text(header+previous,encoding="utf-8")
+        assert cli("import","run",str(path),"--account-id",account)["confirm"]["inserted"] == 1
+        session = import_call("batches", {})["batch_id"]
+        view = add_file("pending-existing",1,session=session,payload=(header+returned).encode())
+        preview = import_call("plans",dict(session_id=session,expected_session_revision=view["session_revision"],
+            account_selections=[target(s,account) for s in view["source_accounts"]]))
+        current, = online_page(preview,limit=2,confirmation_status="pending")["items"]
+        peer = detail(preview,current)["relation"]["peer"]
+        assert peer["transaction_id"].isdigit() and peer["row_ref"] is None
+        assert peer["counterparty"] == "花店" and peer["note"] == "图书" and peer["account_id"] == account
+        detail(preview,current,status=403,scoped=False)
+    check_pending_pair()
+
+    def check_relation_decisions():
+        def rejected(*args):
+            result = subprocess.run(["target/debug/ft-cli","--server",base,"import",*args],
+                text=True,capture_output=True,timeout=15)
+            assert result.returncode, args[0]
+        def decide(batch, suggestion, action):
+            return cli("import","preview","--batch-id",batch,"--decide",f"{suggestion}={action}")
+        header = "微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"
+        def pair(key, amount):
+            return (f"2025-02-12 08:00:00,商户消费,书店,图书,支出,{amount},零钱,已支付,{key}01,P01,\n"
+                    f"2025-02-14 09:00:00,退款,书店,退款,收入,{amount},零钱,已退款,{key}02,P02,\n")
+        file = Path(temp) / "decisions.csv"
+        file.write_text(header + pair("aa",33) + pair("bb",34) + pair("cc",35) + pair("dd",36),encoding="utf-8")
+        def counts():
+            return [sql("SELECT count(*) FROM " + table) for table in
+                ("cash_transactions","transaction_relations","cash_entries","cash_mutation_receipts")]
+        before, seq = counts(), sql(f"SELECT ledger_seq FROM workspaces WHERE id='{workspace}'")
+        first = preview_files([str(file)])
+        batch = first["batch_id"]
+        a,b,c,d = [i["relation"]["suggestion_id"] for i in first["items"][::2]]
+        for bad in [[a,"accept"],dict(suggestion_id=a,action={"accept":None}),
+                    dict(suggestion_id=a,action="accept",transaction_id="123")]:
+            import_call(f"batches/{batch}/preview",dict(reselect=True,relation_choices=[bad]),400)
+        assert first == cli("import","review",batch)
+        accepted = cli("import","preview","--batch-id",batch,"--decide",a+"=accept","--decide",d+"=accept")
+        assert accepted["batch_id"] != batch
+        rejected("confirm",batch)
+        batch = accepted["batch_id"]
+        rejected("preview","--batch-id",batch,"--decide","unknown=accept")
+        rejected("preview","--batch-id",batch,"--decide",a+"=accept","--decide",a+"=ignore")
+        rejected("preview","--batch-id",batch,"--decide",b+"=accept","--account-id",account)
+        ignored = decide(batch,b,"ignore")
+        revised = decide(ignored["batch_id"],c,"accept")
+        final = decide(revised["batch_id"],c,"defer")
+        batch = final["batch_id"]
+        assert final == cli("import","review",batch)
+        actions = {a:"accept", b:"ignore", c:"defer", d:"accept"}
+        for row in final["items"]:
+            proposal = row["relation"]
+            assert proposal["action"] == actions[proposal["suggestion_id"]]
+            if proposal["action"] == "accept":
+                assert proposal["projection"] == {"economic_type":"expense","amount":"0","currency":"CNY"}
+            else:
+                assert "projection" not in proposal
+        assert counts() == before
+        assert sql(f"SELECT ledger_seq FROM workspaces WHERE id='{workspace}'") == seq
+        command = ("confirm",batch,"--idempotency-key","explicit-pairs")
+        sql("""CREATE FUNCTION reject_merge() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'relation merge'; END; $$;
+               CREATE TRIGGER reject_merge BEFORE UPDATE ON transaction_relations
+               FOR EACH ROW WHEN (NEW.state='confirmed') EXECUTE FUNCTION reject_merge();"""
+            if pg else """CREATE TRIGGER reject_merge BEFORE UPDATE ON transaction_relations
+               WHEN NEW.state='confirmed' BEGIN SELECT RAISE(ABORT,'relation merge'); END;""")
+        try:
+            rejected(*command)
+        finally:
+            sql("DROP TRIGGER reject_merge ON transaction_relations; DROP FUNCTION reject_merge();" if pg
+                else "DROP TRIGGER reject_merge;")
+        assert counts() == before
+        assert sql(f"SELECT ledger_seq FROM workspaces WHERE id='{workspace}'") == seq
+        receipt = cli("import",*command)
+        replay = cli("import",*command)
+        assert receipt["inserted"] == 8 and replay["replayed"] and replay["receipt_id"] == receipt["receipt_id"]
+        assert all(replay["result_summary"][k] == v for k,v in receipt.items() if k != "receipt_id")
+        states = results(receipt,kind="relation",limit=10)["items"]
+        assert sorted(item["outcome"] for item in states) == ["confirmed","confirmed","draft","ignored"]
+        for item in states:
+            if item["outcome"] == "confirmed":
+                assert sql(f"""SELECT count(DISTINCT entry_id) FROM cash_entry_members m JOIN transaction_relations r
+                    ON m.workspace_id=r.workspace_id AND m.transaction_id IN (r.primary_transaction_id,r.secondary_transaction_id)
+                    WHERE r.id={int(item["relation_id"])}""") == "1"
+        assert pending_batch(receipt["receipt_id"])["total_count"] == 2
+        assert int(sql(f"SELECT ledger_seq FROM workspaces WHERE id='{workspace}'")) == int(seq)+1
+        file.write_text(header + pair("cc",35).replace("图书","新书").replace("书店,退款","书店,退书"), encoding="utf-8")
+        one, two = preview_files([str(file)]), preview_files([str(file)])
+        old = one["items"][0]["relation"]["suggestion_id"]
+        current = two["items"][0]["relation"]["suggestion_id"]
+        assert current != old
+        rejected("preview","--batch-id",two["batch_id"],"--decide",old+"=accept")
+        assert two == cli("import","review",two["batch_id"])
+        file.write_text(header +
+            "2025-03-13 09:00:00,转账,本人,转账,支出,39.00,零钱,已支付,move01,X1,\n"
+            "2025-03-14 09:00:00,转账,本人,转账,收入,39.00,零钱,已收款,move02,X2,\n", encoding="utf-8")
+        transfer = preview_pair([str(file)],"transfer_pair")
+        suggestion = transfer["items"][0]["relation"]["suggestion_id"]
+        accepted = decide(transfer["batch_id"],suggestion,"accept")
+        assert accepted["items"][0]["relation"]["projection"] == {
+            "economic_type":"internal_transfer","amount":"0","currency":"CNY"}
+        receipt = cli("import","confirm",accepted["batch_id"])
+        assert results(receipt,kind="relation")["items"][0]["outcome"] == "confirmed"
+        assert pending_batch(receipt["receipt_id"])["total_count"] == 0
+        rejected("preview","--batch-id",two["batch_id"],"--decide",current+"=accept")
+    check_relation_decisions()
+
     def check_update_refund():
         header = """微信支付账单明细
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
@@ -2409,6 +2552,17 @@ with tempfile.TemporaryDirectory() as temp:
         other = Path(temp) / "refund-only.csv"
         path.write_text(header+updated,encoding="utf-8")
         other.write_text(header+refund,encoding="utf-8")
+        session = import_call("batches", {})["batch_id"]
+        view = add_file("update-with-refund",1,session=session,payload=(header+updated+refund).encode())
+        preview = import_call("plans",dict(session_id=session,expected_session_revision=view["session_revision"],
+            account_selections=[target(s,account) for s in view["source_accounts"]]))
+        totals = summary(preview)
+        assert totals["updated_count"] == totals["posted_count"] == 1
+        assert totals["pending"]["count"] == 2 and totals["deferred_count"] == totals["draft_count"] == 0
+        rows = online_page(preview,limit=2,confirmation_status="pending")["items"]
+        changed, = [row for row in rows if row["is_update"]]
+        assert changed["issue_codes"] == ["relation_pending"]
+        assert detail(preview,changed)["planned_action"] == "update_posted"
         plan = preview_files([str(path),str(other)])
         assert plan["items"][0]["relation"] == plan["items"][1]["relation"]
         saved = cli("import","confirm",plan["batch_id"])

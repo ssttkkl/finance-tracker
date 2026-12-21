@@ -58,7 +58,9 @@ internal fun readOnlineSummary(input: OnlineSummaryRequestDto, response: ClientH
     if (result.sessionId != input.sessionId || result.planId != input.planId || result.timezone != input.timezone ||
         result.sessionId.isBlank() || result.planId.isBlank() || result.timezone.isBlank() ||
         result.duplicateCount < 0 || result.skippedCount < 0 ||
-        result.updatedCount !in 0..result.confirmed.count || result.deferredCount !in 0..result.pending.count ||
+        result.postedCount < 0 || result.updatedCount < 0 || result.draftCount < 0 || result.deferredCount < 0 ||
+        result.draftCount.toLong() + result.deferredCount > result.pending.count ||
+        result.postedCount.toLong() + result.updatedCount + result.draftCount + result.deferredCount != result.all.count.toLong() ||
         result.all.count.toLong() != result.confirmed.count.toLong() + result.pending.count) invalid()
     for (group in listOf(result.all, result.confirmed, result.pending)) {
         if (group.months.size > group.count || group.months.isEmpty() != (group.count == 0)) invalid()
@@ -86,7 +88,9 @@ private fun checkPlanRow(item: OnlinePlanRowDto, status: String) {
         status != "all" && item.confirmationStatus != status ||
         item.anticipatedState !in setOf("posted","draft") ||
         item.isUpdate && (item.anticipatedState != "posted" || item.statisticsEligible ||
-            (item.confirmationStatus == "pending") != ("source_update_pending" in item.issueCodes)) ||
+            (item.confirmationStatus == "pending") != item.issueCodes.any { it == "source_update_pending" || it == "relation_pending" }) ||
+        "relation_pending" in item.issueCodes && (item.anticipatedState != "posted" ||
+            item.confirmationStatus != "pending" || "source_update_pending" in item.issueCodes) ||
         item.anticipatedState == "draft" && (item.statisticsEligible ||
             item.confirmationStatus != "pending" || item.issueCodes.isEmpty())) invalid()
 }
@@ -95,6 +99,16 @@ internal fun readOnlineDetail(input: OnlineDetailRequestDto, response: ClientHtt
     val detail = readClientResponse(OnlinePlanDetailDto.serializer(), response)
     val item = detail.item
     checkPlanRow(item, "all")
+    if ((detail.relation != null) != ("relation_pending" in item.issueCodes)) invalid()
+    detail.relation?.let { relation ->
+        val peer = relation.peer
+        if (relation.suggestionId.isBlank() || relation.action != "defer" ||
+            relation.kind !in setOf("transfer_pair", "refund_offset") ||
+            (peer.rowRef == null) == (peer.transactionId == null) ||
+            peer.rowRef?.isBlank() == true || peer.rowRef == item.rowRef ||
+            peer.transactionId?.isBlank() == true || peer.accountId.isBlank() ||
+            peer.currency.isBlank() || !moneyPattern.matches(peer.amount) || peer.occurredAt.isBlank()) invalid()
+    }
     val editable = detail.entry.editableFields
     if (editable.size != editable.toSet().size || editable.any {
         it !in com.finance.tracker.business.domain.commonCashFields
@@ -103,7 +117,7 @@ internal fun readOnlineDetail(input: OnlineDetailRequestDto, response: ClientHtt
     val action = when {
         !posted -> "save_draft"
         !item.isUpdate -> "create_posted"
-        item.confirmationStatus == "pending" -> "defer_update"
+        "source_update_pending" in item.issueCodes -> "defer_update"
         else -> "update_posted"
     }
     if (detail.changes.isNotEmpty() != item.isUpdate ||

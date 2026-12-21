@@ -422,6 +422,19 @@ async fn resolve(
 }
 
 impl super::Plan {
+    pub(super) fn pending(&self, row: &super::PlannedRow) -> bool {
+        row.assigned.draft || matches!(self.outcomes[row.index], Outcome::Later)
+            || self.relations.contains(row.index)
+    }
+
+    pub(super) fn creation_counts(&self) -> (i32, i32) {
+        let (mut posted, mut drafts) = (0, 0);
+        for row in self.rows.iter().filter(|row| row.update.is_none()) {
+            if row.assigned.draft { drafts += 1 } else { posted += 1 }
+        }
+        (posted, drafts)
+    }
+
     pub(super) fn update_counts(&self) -> (i32, i32) {
         let mut updated = 0;
         let mut deferred = 0;
