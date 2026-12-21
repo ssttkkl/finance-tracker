@@ -52,14 +52,15 @@ fn updated<'a>(
 pub async fn append(
     client: &reqwest::Client,
     base: &str,
-    token: &str,
+    state: &crate::State,
     id: i64,
     currency: String,
 ) -> Result<Value, String> {
+    let token = crate::require_token(state)?;
     let id = id.to_string();
     let account = send(
         client.get(format!("{base}/api/v1/accounts/by-id/{id}?view=cash")),
-        Some(token),
+        Some(&token),
     )
     .await?;
     let (revision, mut expected) = current(&account, &id)?;
@@ -83,7 +84,7 @@ pub async fn append(
             .json(&CurrencyRequirements {
                 items: vec![command],
             }),
-        Some(token),
+        Some(&token),
     )
     .await?;
     updated(&result, &id, revision, &expected).cloned()

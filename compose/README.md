@@ -177,6 +177,8 @@ cargo build --release -p ft-cli
 
 `ft-cli auth status` 查看会话。服务地址、登录令牌和当前工作区保存在本机明文文件 `~/.config/ft/cli.json`，可用 `FT_CLI_STATE` 指定仓库外的路径。Unix 下新写入的文件仅当前用户可读写。不要分享此文件。会话到期后请重新登录。
 
+脚本查询账本时使用 `--json` 并检查退出码。失败时读取标准输出中的 `error.code`。例如，另一进程切换工作区后，旧工作区的查询会返回 `workspace_access_denied`。先用 `ft-cli auth status --json` 查看当前选择，再决定是否切换。
+
 用 `ft-cli workspace list` 查看 ID，再用 `ft-cli workspace use ID` 切换工作区。可用 `current` 查看当前选择，用 `rename --name NAME` 改名，删除时需传 `delete --confirm-name NAME`。管理成员时使用 `workspace member list`、`set-role USER_ID --role ROLE` 或 `remove USER_ID`。管理员用 `workspace invite create --role viewer` 或 `--role editor` 创建邀请。受邀人用 `workspace invite preview TOKEN` 查看，登录后用 `workspace invite accept TOKEN` 加入。邀请令牌只交给受邀人。
 
 ```bash

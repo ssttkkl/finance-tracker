@@ -1,6 +1,6 @@
 //! 账本读取 DTO：版本与分页行。
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use crate::cash_ledger::OnlineLedgerVersion as LedgerVersion;
@@ -8,7 +8,7 @@ pub use crate::cash_ledger::OnlineLedgerVersion as LedgerVersion;
 /// 分页行：按分区原样携带字段（键序稳定），由后续按分区收紧为具体结构。
 pub type PageRow = Value;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PageQuery {
     pub section: String,
     pub ledger_seq: Option<i64>,

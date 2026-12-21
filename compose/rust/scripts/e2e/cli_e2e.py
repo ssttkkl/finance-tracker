@@ -48,6 +48,15 @@ def cli(*args, expect_ok=True):
     return result
 
 
+def expect_error(code, *args):
+    result = cli("--json", *args, expect_ok=False)
+    assert result.returncode != 0, args[:2]
+    assert result.stdout.strip(), (args[:2], "JSON 错误为空")
+    detail = json.loads(result.stdout)
+    assert detail["error"]["code"] == code, (args[:2], detail["error"]["code"])
+    return detail
+
+
 def cli_json(*args, expect_ok=True):
     result = cli(*args, expect_ok=expect_ok)
     if not result.stdout.strip():
@@ -461,11 +470,17 @@ def main():
     os.makedirs(WORK, exist_ok=True)
 
     check_identity()
+    for args in [("ledger", "version"), ("ledger", "pages", "--section", "accounts"),
+                 ("account", "create", "--name", "测试"), ("account", "add-currency", "1", "--currency", "USD"),
+                 ("assistant", "policy")]:
+        assert expect_error("authentication_required", *args) == {"error": {"code": "authentication_required"}}
+    record("json.authentication_required", True)
     # 1. 认证与工作区
     register = cli_json("auth", "register", "--email", "e2e@example.invalid", "--password", "E2ePass-1234")
     record("auth.register", register.get("user", {}).get("email") == "e2e@example.invalid", str(register)[:120])
     session = cli_json("auth", "session")
     record("auth.session", session.get("user", {}).get("email") == "e2e@example.invalid", "")
+    expect_error("workspace_not_selected", "ledger", "version")
     original = ENV["FT_CLI_STATE"]
     with open(original, encoding="utf-8") as source:
         unselected = source.read()
@@ -486,15 +501,33 @@ def main():
     with open(original, encoding="utf-8") as source:
         snapshot = source.read()
     cli_json("workspace", "create", "--name", "other")
+    ENV["FT_CLI_STATE"] = os.path.join(WORK, "invalid-workspace.json")
+    for bad in ("", "   ", " leading-space", "broken\nheader"):
+        with open(ENV["FT_CLI_STATE"], "w", encoding="utf-8") as target:
+            json.dump(dict(json.loads(snapshot), active_workspace_id=bad), target)
+        assert expect_error("workspace_id_invalid", "ledger", "version") == {"error": {"code": "workspace_id_invalid"}}
+    record("workspace.invalid_local_id", True)
     ENV["FT_CLI_STATE"] = os.path.join(WORK, "previous.json")
     with open(ENV["FT_CLI_STATE"], "w", encoding="utf-8") as target:
         target.write(snapshot)
-    stale = cli("account", "create", "--name", "旧工作区", expect_ok=False)
-    record("workspace.stale", stale.returncode != 0 and "workspace_access_denied" in stale.stderr)
+    for args in [("account", "create", "--name", "旧工作区"), ("ledger", "version"),
+                 ("ledger", "pages", "--section", "accounts")]:
+        assert expect_error("workspace_access_denied", *args) == {"error": {"code": "workspace_access_denied"}}
+    record("workspace.stale", True)
     ENV["FT_CLI_STATE"] = original
     record("workspace.no-wrong-write", not as_list(cli_json("account", "list"), "accounts"))
-    for n in range(3):
+    for n in range(2):
         cli_json("account", "create", "--name", f"工作账户{n}")
+    args = ("ledger", "pages", "--section", "accounts")
+    full = cli_json(*args, "--limit", "2", "--json")
+    assert len(full["items"]) == 2 and full["next"]
+    tail = cli_json(*args, "--cursor", full["next"], "--limit", "2", "--json")
+    assert tail["items"] == [] and tail["next"] is None
+    expect_error("ledger_cursor_invalid", "ledger", "pages", "--section", "cash_transactions", "--cursor", full["next"])
+    cli_json("account", "create", "--name", "工作账户2")
+    expect_error("ledger_version_mismatch", *args, "--ledger-seq", str(full["ledger_seq"]))
+    expect_error("ledger_cursor_invalid", *args, "--cursor", full["next"])
+    record("ledger.pages.boundaries", True)
     foreign_page = cli_json("ledger", "pages", "--section", "accounts", "--limit", "1")
     used = cli_json("workspace", "use", workspace_id)
     record("workspace.use", used.get("active_workspace_id") == workspace_id, str(used)[:120])
@@ -503,7 +536,7 @@ def main():
     accounts = {}
     for name in ("支付宝", "微信", "建行"):
         payload = cli_json("account", "create", "--name", name)
-        accounts[name] = payload.get("account_id") or payload.get("id")
+        accounts[name] = payload["id"]
         record("account.create[%s]" % name, bool(accounts[name]), str(payload)[:120])
     assert foreign_page["ledger_seq"] == cli_json("ledger", "version")["ledger_seq"]
     wrong_cursor = cli("ledger", "pages", "--section", "accounts", "--cursor", foreign_page["next"], expect_ok=False)

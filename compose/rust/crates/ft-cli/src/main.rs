@@ -349,36 +349,10 @@ async fn run() -> Result<(), String> {
         .or_else(|| state.server.clone())
         .unwrap_or_else(|| "http://127.0.0.1:8080".to_string());
     let base = server.trim_end_matches('/').to_string();
-    let authenticating = matches!(&cli.command, Command::Auth(AuthCommand::Register(_) | AuthCommand::Login(_)));
-    let preview = matches!(&cli.command, Command::Workspace(WorkspaceCommand::Invite(InviteCommand::Preview { .. })));
-    if !session::valid_server(&base) {
-        if cli.json { print_value(&serde_json::json!({"error":{"code":"invalid_parameter","parameter":"--server"}}))?; }
-        return Err("invalid_parameter --server".into());
-    }
-    if !authenticating && !preview && state.token.is_some() && state.server.as_deref() != Some(base.as_str()) {
-        if cli.json {
-            print_value(&serde_json::json!({"error":{"code":"authentication_required"}}))?;
-        }
-        return Err("authentication_required 请先登录指定服务".into());
-    }
-    let mut headers = reqwest::header::HeaderMap::new();
-    if !matches!(&cli.command, Command::Auth(_) | Command::Workspace(_)) {
-        if let Some(workspace) = &state.active_workspace_id {
-            headers.insert(ft_contracts::workspace::WORKSPACE_HEADER,
-                workspace.parse().map_err(|_| "工作区 ID 无效")?);
-        } else if state.token.is_some() {
-            if cli.json {
-                print_value(&serde_json::json!({"error":{"code":"workspace_not_selected"}}))?;
-            }
-            return Err("workspace_not_selected 请先用 ft workspace use 选择工作区".into());
-        }
-    }
-    let client = reqwest::Client::builder()
-        .default_headers(headers)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|error| error.to_string())?;
+    let client = match client_for(&cli.command, &state, &base) {
+        Ok(client) => client,
+        Err(reason) => return print_result(Err(reason), cli.json),
+    };
 
     let maintenance = maintenance::Output { client: &client, base: &base, state: &state, machine: cli.json };
     match cli.command {
@@ -391,49 +365,20 @@ async fn run() -> Result<(), String> {
         Command::Cash(CashCommand::Commit(args)) => maintenance.commit(args).await?,
         Command::Cash(CashCommand::Categorize(args)) => maintenance.categorize(args).await?,
         Command::Cash(CashCommand::Delete(args)) => maintenance.delete(args).await?,
-        Command::Auth(action) => session::output(session::authenticate(&client, &base, &mut state, action).await, cli.json)?,
-        Command::Workspace(action) => session::output(workspace::execute(&client, &base, &mut state, action).await, cli.json)?,
-        Command::Ledger(LedgerCommand::Version) => {
-            let token = require_token(&state)?;
-            let value = send(client.get(format!("{base}/api/v1/ledger/version")), Some(&token)).await?;
-            print_value(&value)?;
-        }
-        Command::Ledger(LedgerCommand::Pages { section, limit, cursor, ledger_seq }) => {
-            let token = require_token(&state)?;
-            let mut request = client.get(format!("{base}/api/v1/ledger/pages")).query(&[("section", section)]);
-            if let Some(limit) = limit {
-                request = request.query(&[("limit", limit.to_string())]);
-            }
-            if let Some(cursor) = cursor {
-                request = request.query(&[("cursor", cursor)]);
-            }
-            if let Some(ledger_seq) = ledger_seq {
-                request = request.query(&[("ledger_seq", ledger_seq.to_string())]);
-            }
-            let value = send(request, Some(&token)).await?;
-            print_value(&value)?;
+        Command::Auth(action) => print_result(session::authenticate(&client, &base, &mut state, action).await, cli.json)?,
+        Command::Workspace(action) => print_result(workspace::execute(&client, &base, &mut state, action).await, cli.json)?,
+        Command::Ledger(action) => {
+            print_result(read_ledger(&client, &base, &state, action).await, cli.json)?;
         }
         Command::Cash(CashCommand::Transfer(args)) => maintenance.transfer(args).await?,
         Command::Cash(CashCommand::Add(args)) => maintenance.add_cash(args).await?,
         Command::Cash(CashCommand::Show(args)) => maintenance.show_cash(args).await?,
         Command::Cash(CashCommand::Record(args)) => maintenance.record(args).await?,
         Command::Account(AccountCommand::Create { name, account_type, currencies }) => {
-            if currencies.len() > 100 { return Err("每个账户最多支持 100 个币种".into()); }
-            let token = require_token(&state)?;
-            let request = client.post(format!("{base}/api/v1/accounts"));
-            let value = if ft_contracts::investment::ACCOUNT_TYPES.contains(&account_type.as_str()) {
-                let body = ft_contracts::investment::CreateInvestmentAccount { name, account_type, currencies };
-                send(request.json(&body), Some(&token)).await?
-            } else {
-                let body = ft_contracts::cash_ledger::CreateCashAccount { name, r#type: account_type, currencies };
-                let response = send(request.header("Idempotency-Key", new_idempotency_key()).json(&body), Some(&token)).await?;
-                accounts::created(&body, response)?
-            };
-            print_value(&value)?;
+            print_result(accounts::create(&client, &base, &state, name, account_type, currencies).await, cli.json)?;
         }
         Command::Account(AccountCommand::AddCurrency { id, currency }) => {
-            let token = require_token(&state)?;
-            print_value(&currency::append(&client, &base, &token, id, currency).await?)?;
+            print_result(currency::append(&client, &base, &state, id, currency).await, cli.json)?;
         }
         Command::Account(AccountCommand::List { workspace }) => maintenance.account_list(workspace).await?,
         Command::Account(AccountCommand::Show { workspace, account_id }) => maintenance.account_details(workspace, account_id).await?,
@@ -503,13 +448,7 @@ async fn run() -> Result<(), String> {
             print_value(&value)?;
         }
         Command::Assistant(AssistantCommand::Policy) => {
-            let token = require_token(&state)?;
-            let value = send(
-                client.get(format!("{base}/api/v1/ledger-assistant/inference")),
-                Some(&token),
-            )
-            .await?;
-            print_value(&value)?;
+            print_result(assistant_policy(&client, &base, &state).await, cli.json)?;
         }
         Command::Import(ImportCommand::Status { batch_id }) => {
             let token = require_token(&state)?;
@@ -687,6 +626,59 @@ async fn preview_import(
     Ok((uploaded, page))
 }
 
+fn client_for(command: &Command, state: &State, base: &str) -> Result<reqwest::Client, String> {
+    if !session::valid_server(base) {
+        return Err("invalid_parameter --server".into());
+    }
+    let anonymous = matches!(
+        command,
+        Command::Auth(AuthCommand::Register(_) | AuthCommand::Login(_))
+            | Command::Workspace(WorkspaceCommand::Invite(InviteCommand::Preview { .. }))
+    );
+    if !anonymous && state.token.is_some() && state.server.as_deref() != Some(base) {
+        return Err("authentication_required 请先登录指定服务".into());
+    }
+    let mut headers = reqwest::header::HeaderMap::new();
+    if !matches!(command, Command::Auth(_) | Command::Workspace(_)) && state.token.is_some() {
+        let id = state.active_workspace_id.as_deref()
+            .ok_or("workspace_not_selected 请先用 ft workspace use 选择工作区")?;
+        if id.is_empty() || id.trim() != id {
+            return Err("workspace_id_invalid 工作区 ID 无效".into());
+        }
+        let value = id.parse().map_err(|_| "workspace_id_invalid 工作区 ID 无效")?;
+        headers.insert(ft_contracts::workspace::WORKSPACE_HEADER, value);
+    }
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|_| "client_init_failed".into())
+}
+
+async fn assistant_policy(client: &reqwest::Client, base: &str, state: &State) -> Result<Value, String> {
+    let token = require_token(state)?;
+    send(client.get(format!("{base}/api/v1/ledger-assistant/inference")), Some(&token)).await
+}
+
+async fn read_ledger(
+    client: &reqwest::Client,
+    base: &str,
+    state: &State,
+    action: LedgerCommand,
+) -> Result<Value, String> {
+    let token = require_token(state)?;
+    let request = match action {
+        LedgerCommand::Version => client.get(format!("{base}/api/v1/ledger/version")),
+        LedgerCommand::Pages { section, limit, cursor, ledger_seq } => {
+            client.get(format!("{base}/api/v1/ledger/pages")).query(&ft_contracts::ledger::PageQuery {
+                section, limit, cursor, ledger_seq,
+            })
+        }
+    };
+    send(request, Some(&token)).await
+}
+
 fn require_token(state: &State) -> Result<String, String> {
     state
         .token
@@ -791,6 +783,27 @@ async fn send_with_status(request: reqwest::RequestBuilder, token: Option<&str>)
         return Err(format!("{code} (HTTP {})", status.as_u16()));
     }
     Ok((status, value))
+}
+
+fn print_result(result: Result<Value, String>, machine: bool) -> Result<(), String> {
+    match result {
+        Ok(value) => print_value(&value),
+        Err(message) => {
+            if machine {
+                let mut parts = message.split_whitespace();
+                let code = parts
+                    .next()
+                    .filter(|c| maintenance::safe_code(c))
+                    .unwrap_or("request_failed");
+                let mut error = serde_json::json!({"code":code});
+                if let Some(flag) = parts.next().filter(|s| s.starts_with("--")) {
+                    error["parameter"] = serde_json::json!(flag)
+                }
+                print_value(&serde_json::json!({"error":error}))?;
+            }
+            Err(message)
+        }
+    }
 }
 
 fn print_value(value: &impl serde::Serialize) -> Result<(), String> {

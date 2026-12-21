@@ -182,27 +182,6 @@ pub(super) async fn authenticate(
     )
 }
 
-pub(super) fn output(result: Result<Value, String>, machine: bool) -> Result<(), String> {
-    match result {
-        Ok(value) => print_value(&value),
-        Err(message) => {
-            if machine {
-                let mut parts = message.split_whitespace();
-                let code = parts
-                    .next()
-                    .filter(|c| maintenance::safe_code(c))
-                    .unwrap_or("request_failed");
-                let mut error = json!({"code":code});
-                if let Some(flag) = parts.next().filter(|s| s.starts_with("--")) {
-                    error["parameter"] = json!(flag)
-                }
-                print_value(&json!({"error":error}))?;
-            }
-            Err(message)
-        }
-    }
-}
-
 pub(super) fn valid_server(base: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(base) else {
         return false;

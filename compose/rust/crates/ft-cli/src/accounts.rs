@@ -6,7 +6,33 @@ use crate::{
 use ft_contracts::cash_ledger::{CashAccountDetails, CashAccountDirectory};
 use serde_json::{json, Value};
 
-pub(crate) fn created(
+pub(super) async fn create(
+    client: &reqwest::Client,
+    base: &str,
+    state: &crate::State,
+    name: String,
+    account_type: String,
+    currencies: Vec<String>,
+) -> Result<Value, String> {
+    if currencies.len() > 100 {
+        return Err("invalid_parameter --currency 每个账户最多支持 100 个币种".into());
+    }
+    let token = crate::require_token(state)?;
+    let request = client.post(format!("{base}/api/v1/accounts"));
+    if ft_contracts::investment::ACCOUNT_TYPES.contains(&account_type.as_str()) {
+        let body = ft_contracts::investment::CreateInvestmentAccount { name, account_type, currencies };
+        return crate::send(request.json(&body), Some(&token)).await;
+    }
+    let body = ft_contracts::cash_ledger::CreateCashAccount {
+        name,
+        r#type: account_type,
+        currencies,
+    };
+    let request = request.header("Idempotency-Key", crate::new_idempotency_key()).json(&body);
+    created(&body, crate::send(request, Some(&token)).await?)
+}
+
+fn created(
     input: &ft_contracts::cash_ledger::CreateCashAccount,
     value: Value,
 ) -> Result<Value, String> {
