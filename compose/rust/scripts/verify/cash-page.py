@@ -2271,6 +2271,90 @@ with tempfile.TemporaryDirectory() as temp:
     draft_id = int(r1["items"][0]["transaction_id"])
     sql(f"UPDATE cash_transactions SET deleted_at=CURRENT_TIMESTAMP WHERE id={draft_id}")
     assert pending_batch(receipt)["total_count"] == 0
+    def check_statement_changes():
+        payload = bill.read_text().replace("mixed01","amend-source").replace("余额&花呗","余额")
+        def start(text):
+            session = import_call("batches", {})["batch_id"]
+            upload = add_file("amend",session=session,payload=text.encode())
+            source, = upload["source_accounts"]
+            return import_call("plans",dict(session_id=session,expected_session_revision=upload["session_revision"],
+                account_selections=[target(source,account)]))
+        def later(preview):
+            choice = dict(row_ref=only_detail(preview)["item"]["row_ref"],action="defer",patch={})
+            source, = import_call("context",dict(session_id=preview["session_id"]))["source_accounts"]
+            return import_call("plans",dict(session_id=preview["session_id"],expected_session_revision=preview["session_revision"],
+                previous_plan_id=preview["plan_id"],account_selections=[target(source,account)],row_choices=[choice]))
+        tid = results(submit(start(payload),"amend-first"))["items"][0]["transaction_id"]
+        sql(f"""UPDATE cash_entries SET manual_fields='["note"]',note='手填' WHERE root_transaction_id={tid}""")
+        incoming = payload.replace("商户,组合","咖啡店,咖啡两杯")
+        preview = start(incoming)
+        proposed = only_detail(preview)
+        assert proposed["entry"]["note"] == "手填" and proposed["entry"]["counterparty"] == "咖啡店"
+        assert {c["field"] for c in proposed["changes"]} == {"counterparty","source_payload"}
+        assert summary(preview)["all"]["months"][0]["currencies"] == []
+        deferred = later(preview)
+        assert only_detail(deferred)["planned_action"] == "defer_update"
+        submit(preview,"amend-old",status=409)
+        saved = submit(deferred,"amend-later")
+        assert saved["deferred_count"] == 1 and saved["posted_count"] == saved["updated_count"] == 0
+        assert results(saved)["items"][0]["transaction_id"] == tid
+        assert pending_batch(saved["receipt_id"])["pending_item_count"] == 1
+        assert sql(f"SELECT counterparty FROM cash_transactions WHERE id={tid}") == "商户"
+        again = submit(later(start(incoming)),"amend-again")
+        assert sql(f"SELECT count(*) FROM cash_transaction_issues WHERE transaction_id={tid}") == "1"
+        assert again["posted_count"] == 0
+        apply = start(incoming)
+        updated = submit(apply,"amend-apply")
+        assert updated["updated_count"] == 1 and updated["posted_count"] == updated["deferred_count"] == 0
+        assert submit(apply,"amend-apply") == updated
+        assert results(updated)["items"][0]["transaction_id"] == tid
+        assert sql(f"SELECT counterparty FROM cash_transactions WHERE id={tid}") == "咖啡店"
+        assert sql(f"SELECT note FROM cash_entries WHERE root_transaction_id={tid}") == "手填"
+        assert sql(f"SELECT count(*) FROM cash_transaction_issues WHERE transaction_id={tid}") == "0"
+        assert summary(start(incoming))["duplicate_count"] == 1
+    check_statement_changes()
+    def check_update_refund():
+        header = """微信支付账单明细
+交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+"""
+        purchase = "2025-02-12 08:00:00,商户消费,门店,咖啡,支出,¥29.00,零钱,已支付,amend01,merch01,咖啡\n"
+        refund = "2025-02-14 09:00:00,退款,分店,退款,收入,29.00,零钱,已退款,amend02,merch02,\n"
+        path = Path(temp) / "amend-refund.csv"
+        def run(rows):
+            path.write_text(header+rows,encoding="utf-8")
+            return cli("import","run",str(path),"--account-id",account)["confirm"]
+        assert run(purchase)["inserted"] == 1
+        updated = purchase.replace("门店","分店").replace("咖啡","拿铁")
+        path.write_text(header+updated+refund,encoding="utf-8")
+        plan = cli("import","preview",str(path),"--account-id",account)
+        saved = cli("import","confirm",plan["batch_id"])
+        assert saved["inserted"] == saved["updated"] == 1
+        def suggestion():
+            return sql("""SELECT r.id FROM transaction_relations r JOIN cash_transactions t
+                ON r.primary_transaction_id=t.id WHERE r.active AND r.state='draft' AND t.counterparty='分店'""")
+        assert suggestion(), "updated counterparty not used to match new refund"
+        assert "备注" in plan["items"][0]["changes"]["source_payload"]
+        # 任一需要写入的修订已到上限，整个确认必须回滚。
+        for table,field,where in [
+            ("transaction_relations","row_revision",f"id={suggestion()}"),
+            ("cash_entries","revision",f"root_transaction_id=(SELECT primary_transaction_id FROM transaction_relations WHERE id={suggestion()})"),
+        ]:
+            previous = sql(f"SELECT {field} FROM {table} WHERE {where}")
+            sql(f"UPDATE {table} SET {field}=9223372036854775807 WHERE {where}")
+            incoming = updated.replace("拿铁","美式")
+            session = import_call("batches", {})["batch_id"]
+            upload = add_file("max-revision",session=session,payload=(header+incoming).encode())
+            source, = upload["source_accounts"]
+            retry = import_call("plans",dict(session_id=session,expected_session_revision=upload["session_revision"],
+                account_selections=[target(source,account)]))
+            version = sql("SELECT ledger_seq FROM workspaces")
+            submit(retry,"limit-"+table,status=409)
+            assert version == sql("SELECT ledger_seq FROM workspaces")
+            assert sql("SELECT note FROM cash_transactions WHERE counterparty='分店' AND record_type='consumption'") == "拿铁"
+            sql(f"UPDATE {table} SET {field}={previous} WHERE {where}")
+        assert run(updated.replace("拿铁","美式"))["updated"] == 1
+        assert decide(suggestion(),"adopt")["state"] == "confirmed"
+    check_update_refund()
     # 只改账户名，两个入口的未提交预览都失效。已提交的操作仍能按原键恢复。
     def renamed_account_invalidates_previews():
         path = Path(temp) / "rename.csv"

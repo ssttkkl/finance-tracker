@@ -202,6 +202,7 @@ async fn conditional_write_restart_and_expiry() {
     entry.plan = Arc::new(Plan {
         outcomes: vec![Outcome::Skipped(ft_import::RowIssue::Direction), Outcome::Posted],
         rows: vec![PlannedRow {
+            update: None,
             coverage: None,
             metadata: None,
             manual_parts: false,

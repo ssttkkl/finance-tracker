@@ -47,7 +47,7 @@ impl Index {
         let (pending, confirmed) = all
             .iter()
             .copied()
-            .partition(|i| entry.plan.rows[*i].assigned.draft);
+            .partition(|i| entry.plan.rows[*i].assigned.draft || matches!(entry.plan.outcomes[entry.plan.rows[*i].index], Outcome::Later));
         let skipped = entry
             .plan
             .outcomes
@@ -156,19 +156,22 @@ fn row(
             }
         }
     }
-    let edited = entry.edit(planned.index);
+    let later = matches!(entry.plan.outcomes[planned.index], Outcome::Later);
+    let fields = entry.edit(planned.index).map(|e| &e.fields).or_else(||
+        planned.update.as_ref().map(|update| if later { &update.current } else { &update.effective }));
     Ok(OnlinePlanRow {
         preview_item_id: format!("{}.{}", position, canonical_digest(&json!([plan, row_ref]))),
         row_ref,
         file_ref,
-        confirmation_status: if assigned.draft {
+        is_update: planned.update.is_some(),
+        confirmation_status: if assigned.draft || later {
             "pending"
         } else {
             "confirmed"
         }
         .into(),
         anticipated_state: assigned.state().into(),
-        statistics_eligible: !assigned.draft,
+        statistics_eligible: !assigned.draft && planned.update.is_none(),
         occurred_at: format!(
             "{}+00:00",
             LedgerTime::parse_stored_text(&planned.occurred_at_utc)?.sqlite_text()
@@ -177,17 +180,17 @@ fn row(
         record_subtype: raw.record_subtype.clone(),
         amount: raw.amount.clone(),
         currency: raw.currency.clone(),
-        counterparty: edited
-            .map_or(&raw.counterparty, |e| &e.fields.counterparty)
+        counterparty: fields
+            .map_or(&raw.counterparty, |e| &e.counterparty)
             .clone(),
-        note: edited.map_or(&raw.note, |e| &e.fields.note).clone(),
+        note: fields.map_or(&raw.note, |e| &e.note).clone(),
         accounts,
-        category_id: edited.and_then(|e| e.fields.category_id.clone()),
-        counterparty_account: edited
-            .map(|e| e.fields.counterparty_account.clone())
+        category_id: fields.and_then(|e| e.category_id.clone()),
+        counterparty_account: fields
+            .map(|e| e.counterparty_account.clone())
             .unwrap_or_default(),
-        counterparty_account_attrs: edited
-            .map(|e| e.fields.counterparty_account_attrs.clone())
+        counterparty_account_attrs: fields
+            .map(|e| e.counterparty_account_attrs.clone())
             .unwrap_or_default(),
         issue_codes: issues(entry, planned),
     })
@@ -296,8 +299,9 @@ fn summarize(
     let mut confirmed = Monthly::for_timezone(&input.timezone)?;
     for planned in &entry.plan.rows {
         let (_, raw) = entry.row(&entry.data.scan.lines[planned.index]);
-        let draft = planned.assigned.draft;
-        let amount = (!draft)
+        let draft = planned.assigned.draft || matches!(entry.plan.outcomes[planned.index], Outcome::Later);
+        let eligible = !draft && planned.update.is_none();
+        let amount = eligible
             .then(|| Amount::from_fact(&raw.amount))
             .transpose()?;
         let economic = amount
@@ -314,7 +318,7 @@ fn summarize(
             economic,
             currency: Some(&raw.currency),
             amount: amount.as_ref(),
-            eligible: !draft,
+            eligible,
             attention: usize::from(draft),
         };
         all.add_preview(&row)?;
@@ -322,7 +326,10 @@ fn summarize(
         filtered.add_preview(&row)?;
     }
     let (duplicate_count, skipped_count) = entry.plan.excluded_counts();
+    let (updated_count, deferred_count) = entry.plan.update_counts();
     Ok(OnlinePlanSummary {
+        updated_count,
+        deferred_count,
         session_id: input.session_id,
         plan_id: input.plan_id,
         timezone: input.timezone,
@@ -375,7 +382,7 @@ pub(crate) async fn online_plan_detail(
         .collect();
     let common = OnlinePlanEntry {
         edit_ref: super::edits::reference(&input.session_id, &item.row_ref, planned),
-        editable_fields: if writable {
+        editable_fields: if writable && planned.update.is_none() {
             super::edits::FIELDS.map(String::from).to_vec()
         } else {
             vec![]
@@ -388,23 +395,30 @@ pub(crate) async fn online_plan_detail(
     };
     access.recheck_read(&state).await?;
     Ok(Json(OnlinePlanDetail {
+        changes: planned.update.as_ref().map(|u| u.changes.clone()).unwrap_or_default(),
         source_note: raw.note.clone(),
         source_counterparty: raw.counterparty.clone(),
         session_id: input.session_id,
         plan_id: input.plan_id,
         item,
         entry: common,
-        editable_fields: if writable && planned.assigned.parts.len() > 1 {
+        editable_fields: if writable && planned.update.is_none() && planned.assigned.parts.len() > 1 {
             vec!["components".into()]
         } else {
             vec![]
         },
-        allowed_actions: if writable {
-            vec!["apply".into(), "defer".into()]
-        } else {
+        allowed_actions: if !writable {
             vec![]
+        } else if planned.update.as_ref().is_some_and(|u| !u.can_defer) {
+            vec!["apply".into()]
+        } else {
+            vec!["apply".into(), "defer".into()]
         },
-        planned_action: if planned.assigned.draft {
+        planned_action: if matches!(entry.plan.outcomes[planned.index], Outcome::Later) {
+            "defer_update"
+        } else if planned.update.is_some() {
+            "update_posted"
+        } else if planned.assigned.draft {
             "save_draft"
         } else {
             "create_posted"
@@ -420,6 +434,9 @@ pub(crate) async fn online_plan_detail(
 pub(super) fn issues(entry: &Entry, planned: &super::PlannedRow) -> Vec<String> {
     let line = &entry.data.scan.lines[planned.index];
     let assigned = &planned.assigned;
+    if matches!(entry.plan.outcomes[planned.index], Outcome::Later) {
+        return vec!["source_update_pending".into()];
+    }
     let mut issues = Vec::new();
     if matches!(entry.plan.outcomes[planned.index], Outcome::Ambiguous) {
         issues.push("source_identity_ambiguous".into());

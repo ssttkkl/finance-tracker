@@ -71,6 +71,8 @@ data class OnlineImportReceiptDto(
     @SerialName("draft_count") val draftCount: Int,
     @SerialName("duplicate_count") val duplicateCount: Int,
     @SerialName("skipped_count") val skippedCount: Int,
+    @SerialName("updated_count") val updatedCount: Int,
+    @SerialName("deferred_count") val deferredCount: Int,
 )
 
 @Serializable
@@ -108,6 +110,14 @@ data class OnlinePlanEntryDto(
 )
 
 @Serializable
+data class OnlineSourceChangeDto(
+    val field: String,
+    @SerialName("source_field") val sourceField: String?,
+    val before: String,
+    val after: String,
+)
+
+@Serializable
 data class OnlinePlanDetailDto(
     @SerialName("session_id") val sessionId: String,
     @SerialName("plan_id") val planId: String,
@@ -122,6 +132,7 @@ data class OnlinePlanDetailDto(
     @SerialName("source_payload") val sourcePayload: kotlinx.serialization.json.JsonObject,
     @SerialName("account_id") val accountId: String?,
     val components: List<OnlinePlanComponentDto>,
+    val changes: List<OnlineSourceChangeDto>,
 )
 
 @Serializable
@@ -148,6 +159,8 @@ data class OnlinePlanSummaryDto(
     @SerialName("can_commit") val canCommit: Boolean,
     @SerialName("duplicate_count") val duplicateCount: Int,
     @SerialName("skipped_count") val skippedCount: Int,
+    @SerialName("updated_count") val updatedCount: Int,
+    @SerialName("deferred_count") val deferredCount: Int,
 )
 
 @Serializable
@@ -208,6 +221,7 @@ data class OnlinePlanRowDto(
     @SerialName("category_id") val categoryId: String?,
     @SerialName("counterparty_account") val counterpartyAccount: String,
     @SerialName("counterparty_account_attrs") val counterpartyAccountAttrs: List<String>,
+    @SerialName("is_update") val isUpdate: Boolean,
 )
 
 @Serializable

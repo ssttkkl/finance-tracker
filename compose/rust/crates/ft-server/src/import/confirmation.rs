@@ -76,6 +76,8 @@ pub(super) fn receipt(
     drafts: i64,
 ) -> Receipt {
     let (duplicate_count, skipped_count) = entry.plan.excluded_counts();
+    let (updated_count, deferred_count) = entry.plan.update_counts();
+    let written = inserted + i64::from(updated_count) + i64::from(deferred_count);
     Receipt {
         receipt_id: id.into(),
         session_id: command.session_id.clone(),
@@ -84,8 +86,10 @@ pub(super) fn receipt(
         created_at: now.wire_text(),
         operation_kind: "import_confirm".into(),
         committed: true,
-        status: display_status(inserted > 0, duplicate_count, skipped_count).into(),
-        commit_outcome: outcome(inserted),
+        updated_count,
+        deferred_count,
+        status: display_status(written > 0, duplicate_count, skipped_count).into(),
+        commit_outcome: outcome(written),
         posted_count: (inserted - drafts) as i32,
         draft_count: drafts as i32,
         duplicate_count,
@@ -106,6 +110,7 @@ pub(super) async fn save_rows(
         if planned.index != *index {
             return Err(invalid());
         }
+        if planned.update.is_some() { continue; }
         for code in super::pages::issues(entry, planned) {
             const SQL: &str = "INSERT INTO cash_transaction_issues
                 (workspace_id,transaction_id,issue_key,code,origin,created_at,updated_at)
@@ -135,7 +140,7 @@ pub(super) async fn save_rows(
             .next_if(|(i, _)| *i == index)
             .map(|(_, id)| id.to_string());
         let (action, code) = outcome.describe();
-        if target.is_some() != matches!(action, "posted" | "draft") {
+        if target.is_some() != matches!(action, "posted" | "draft" | "updated" | "deferred") {
             return Err(invalid());
         }
         let (reference, _) = refs(entry, session, index);
@@ -380,6 +385,19 @@ async fn resolve(
 }
 
 impl super::Plan {
+    pub(super) fn update_counts(&self) -> (i32, i32) {
+        let mut updated = 0;
+        let mut deferred = 0;
+        for outcome in &self.outcomes {
+            match outcome {
+                Outcome::Updated => updated += 1,
+                Outcome::Later => deferred += 1,
+                _ => {}
+            }
+        }
+        (updated, deferred)
+    }
+
     pub(super) fn excluded_counts(&self) -> (i32, i32) {
         let mut duplicate_count = 0;
         let mut skipped_count = 0;
@@ -434,6 +452,7 @@ async fn cli_receipt(
     struct Saved {
         batch_id: String,
         inserted: i32,
+        updated: i32,
         drafts: i32,
         ledger_seq: i64,
     }
@@ -463,7 +482,9 @@ async fn cli_receipt(
         created_at: LedgerTime::parse_stored_text(&created)?.wire_text(),
         ledger_seq: saved.ledger_seq.to_string(),
         status: String::new(),
-        commit_outcome: outcome(saved.inserted.into()),
+        commit_outcome: outcome(i64::from(saved.inserted) + i64::from(saved.updated)),
+        updated_count: 0,
+        deferred_count: 0,
         posted_count: 0,
         draft_count: 0,
         duplicate_count: 0,
@@ -473,6 +494,7 @@ async fn cli_receipt(
         let count = i32::try_from(count).map_err(|_| invalid())?;
         match outcome.as_str() {
             "posted" => result.posted_count = count,
+            "updated" => result.updated_count = count,
             "draft" => result.draft_count = count,
             "duplicate" | "batch_duplicate" => result.duplicate_count += count,
             "skipped" => result.skipped_count = count,
@@ -481,12 +503,13 @@ async fn cli_receipt(
     }
     if saved.batch_id != command.plan_id
         || saved.inserted != result.posted_count + result.draft_count
+        || saved.updated != result.updated_count
         || saved.drafts != result.draft_count
     {
         return Err(invalid());
     }
     result.status = display_status(
-        saved.inserted > 0,
+        saved.inserted > 0 || saved.updated > 0,
         result.duplicate_count,
         result.skipped_count,
     )
@@ -497,6 +520,8 @@ async fn cli_receipt(
 fn validate_count(receipt: &Receipt, expected: i64) -> FtResult<()> {
     let counts = [
         receipt.posted_count,
+        receipt.updated_count,
+        receipt.deferred_count,
         receipt.draft_count,
         receipt.duplicate_count,
         receipt.skipped_count,

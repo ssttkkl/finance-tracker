@@ -126,7 +126,9 @@ internal fun CashImportReviewList(
                         val relationshipSummary = pairLabels.distinct().joinToString("；")
                             .takeIf(String::isNotBlank)
                             ?.let { localizedText("cash_import_relationship_summary", it) }
-                        val attentionSummary = item.attentionReasons.map { it.message }
+                        val attentionSummary = if (item.isUpdate) {
+                            localizedText(if (item.confirmationStatus == "pending") "cash_import_defer" else "cash_import_apply_update")
+                        } else item.attentionReasons.map { it.message }
                             .filter(String::isNotBlank).distinct().joinToString("；")
                             .takeIf(String::isNotBlank)
                             ?.let { localizedText("cash_import_attention_summary", it) }
@@ -175,7 +177,7 @@ internal fun CashImportReviewList(
                                     onOpen = { onOpen(item) },
                                     showSelection = false,
                                     fieldLabels = true,
-                                    attentionAction = true,
+                                    attentionAction = !item.isUpdate,
                                 )
                             }
                         }

@@ -61,7 +61,7 @@ data class ImportDisplay(
 data class ImportProjectedItem(
     val itemId: String, val confirmationStatus: String, val anticipatedState: String, val display: ImportDisplay,
     val statisticsEligible: Boolean, val members: List<ImportMemberRef>, val attentionReasons: List<ImportIssue>, val detailAvailable: Boolean,
-    val fileRef: String? = null,
+    val fileRef: String? = null, val isUpdate: Boolean = false,
 )
 data class ImportPlanFile(
     val fileRef: String, val displayName: String?, val status: String, val recognizedRowCount: Int?,
@@ -92,7 +92,7 @@ data class ImportMemberDetail(
 )
 data class ImportFieldDiff(
     val rowRef: String?, val transactionId: String?, val field: String, val current: StructuredValue,
-    val incoming: StructuredValue, val effective: StructuredValue, val resolution: String,
+    val incoming: StructuredValue, val effective: StructuredValue, val resolution: String, val sourceField: String? = null,
 )
 data class ImportPairRelation(val kind: String, val members: List<ImportMemberRef>)
 data class ImportPairCandidate(val candidateId: String, val display: ImportDisplay?, val members: List<ImportMemberRef>, val code: String?,

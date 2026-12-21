@@ -51,7 +51,9 @@
       "posted_count": "i32",
       "draft_count": "i32",
       "duplicate_count": "i32",
-      "skipped_count": "i32"
+      "skipped_count": "i32",
+      "updated_count": "i32",
+      "deferred_count": "i32"
     },
     "OnlineImportResolution": {
       "status": "String",
@@ -79,6 +81,12 @@
       "note": "String",
       "category_id": "String?"
     },
+    "OnlineSourceChange": {
+      "field": "String",
+      "source_field": "String?",
+      "before": "String",
+      "after": "String"
+    },
     "OnlinePlanDetail": {
       "session_id": "String",
       "plan_id": "String",
@@ -92,7 +100,8 @@
       "source_type": "String",
       "source_payload": "JsonObject",
       "account_id": "String?",
-      "components": "OnlinePlanComponent[]"
+      "components": "OnlinePlanComponent[]",
+      "changes": "OnlineSourceChange[]"
     },
     "OnlineSummaryRequest": {
       "session_id": "String",
@@ -112,7 +121,9 @@
       "pending": "OnlineSummaryGroup",
       "can_commit": "bool",
       "duplicate_count": "i32",
-      "skipped_count": "i32"
+      "skipped_count": "i32",
+      "updated_count": "i32",
+      "deferred_count": "i32"
     },
     "OnlineItemsRequest": {
       "session_id": "String",
@@ -162,7 +173,8 @@
       "issue_codes": "String[]",
       "category_id": "String?",
       "counterparty_account": "String",
-      "counterparty_account_attrs": "String[]"
+      "counterparty_account_attrs": "String[]",
+      "is_update": "bool"
     },
     "OnlineSkippedRow": {
       "row_ref": "String",

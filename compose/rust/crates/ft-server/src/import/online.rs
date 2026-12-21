@@ -155,6 +155,7 @@ fn apply_rows(
             continue;
         };
         match (plan.outcomes[i], choice.action.as_str()) {
+            (Outcome::Updated, "apply" | "defer" | "keep_existing") if choice.patch.is_empty() => (),
             (Outcome::Existing, "keep_existing") if choice.patch.is_empty() => (),
             (
                 Outcome::Repeated
@@ -179,6 +180,15 @@ fn apply_rows(
             continue;
         };
         choice.row_ref = super::pages::refs(entry, session, row.index).0;
+        if let Some(update) = &row.update {
+            plan.outcomes[row.index] = match choice.action.as_str() {
+                "apply" if choice.patch.is_empty() => Outcome::Updated,
+                "defer" if update.can_defer && choice.patch.is_empty() => Outcome::Later,
+                "keep_existing" if choice.patch.is_empty() => Outcome::Existing,
+                _ => return Err(invalid()),
+            };
+            continue;
+        }
         if !choice.patch.is_empty() {
             let outcome = super::allocation::apply(entry, session, row, choice)?;
             if matches!(plan.outcomes[row.index], Outcome::Ambiguous) {
@@ -192,6 +202,7 @@ fn apply_rows(
             plan.outcomes[row.index] = Outcome::Deferred;
         }
     }
+    plan.rows.retain(|r| !matches!(plan.outcomes[r.index], Outcome::Existing));
     Ok(())
 }
 
@@ -275,7 +286,7 @@ async fn create_online_plan_request(
     })
     .await
     .map_err(|_| FtError::internal("import_plan_failed"))??;
-    let draft_count = entry.plan.rows.iter().filter(|p| p.assigned.draft).count() as i32;
+    let draft_count = entry.plan.rows.iter().filter(|p| p.assigned.draft || matches!(entry.plan.outcomes[p.index], super::Outcome::Later)).count() as i32;
     let result = OnlinePlanRef {
         session_id: input.session_id,
         session_revision: revision + 1,

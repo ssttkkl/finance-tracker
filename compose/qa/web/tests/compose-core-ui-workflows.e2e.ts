@@ -653,6 +653,82 @@ for (const { mixed, bank, credit } of [
   });
 }
 
+test("再次导入预览已入账订单的变化并切换处理方式", async ({ page, baseURL }, info) => {
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  const auth = await page.request.post(`${baseURL}/api/v1/auth/register`, {
+    data: { email: `import-${crypto.randomUUID()}@example.invalid`, password: "Synthetic test password" },
+  });
+  expect(auth.ok()).toBe(true);
+  const { token } = await auth.json();
+  const headers = { Authorization: `Bearer ${token}` };
+  const ws = await page.request.post(`${baseURL}/api/v1/auth/workspaces`, { headers, data: { name: "账单测试" } });
+  expect(ws.ok()).toBe(true);
+  const { active_workspace_id: workspace } = await ws.json();
+  const accounts = [];
+  for (const name of ["余额"]) {
+    const account = await page.request.post(`${baseURL}/api/v1/accounts`, {
+      headers: { ...headers, "X-FT-Workspace-ID": workspace, "Idempotency-Key": crypto.randomUUID() },
+      data: { name, type: "cash", currencies: ["CNY"] },
+    });
+    expect(account.ok()).toBe(true);
+    accounts.push(await account.json());
+  }
+  await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
+  const preview = async (party: string) => {
+    await page.goto(`/w/${workspace}/cash-import`);
+    const chooser = page.waitForEvent("filechooser");
+    await click(page, "cash.import.add-files");
+    const upload = page.waitForResponse(r => r.url().endsWith("/cash-import/files"));
+    await (await chooser).setFiles({ name: "支付宝.csv", mimeType: "text/csv", buffer: Buffer.from([
+      "支付宝账号：test@example.invalid",
+      "交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注",
+      `2025-01-02 12:00:00,购物,${party},咖啡两杯,支出,30,余额,交易成功,coffee01,,`,
+    ].join("\n")) });
+    expect((await upload).ok()).toBe(true);
+    await click(page, "cash.import.to-accounts");
+    const review = byId(page, "cash.import.review");
+    const bounds = await stableComposeBounds(page, review);
+    const picker = page.locator('[id^="cash.import.account-group-"]:visible [id^="cash.import.account-"]:visible').last();
+    await clickStableComposeTarget(page, picker);
+    const menu = byId(page, "choice-overlay-menu");
+    await clickStableComposeTarget(page, menu.getByRole("button", { name: "余额", exact: true }).last());
+    await page.waitForTimeout(450);
+    const items = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/items"));
+    await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    expect((await items).ok()).toBe(true);
+    await page.reload();
+    await expect(byId(page, "cash.import.confirm")).toBeEnabled();
+  };
+  const confirm = async () => {
+    const saved = page.waitForResponse(r => r.url().endsWith("/plans/confirm"));
+    await click(page, "cash.import.confirm");
+    await expect(byId(page, "cash.import.return")).toBeVisible();
+    const result = await (await saved).json();
+    await click(page, "cash.import.return");
+    await page.waitForURL(url => !url.pathname.includes("cash-import"));
+    return result;
+  };
+  await preview("");
+  expect(await confirm()).toMatchObject({ posted_count: 1 });
+  await preview("咖啡店");
+  const open = async (label: string) => {
+    const row = page.locator('[id^="ledger.record-import-"]:visible').first();
+    await expect(row).toContainText(label);
+    await clickStableComposeTarget(page, row);
+    await expect(byId(page, "cash.import.update-choice")).toBeEnabled();
+  };
+  await open("随导入更新");
+  await expect(byId(page, "cash.import.changes")).toContainText("咖啡店");
+  await expect(byId(page, "cash.import.changes")).not.toContainText("咖啡两杯");
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: info.outputPath("update-preview.png") });
+  await click(page, "cash.import.update-choice");
+  await open("稍后处理");
+  await click(page, "cash.import.update-choice");
+  await expect(byId(page, "cash.import.confirm")).toBeEnabled();
+  expect(await confirm()).toMatchObject({ posted_count: 0, updated_count: 1, deferred_count: 0 });
+});
+
 test("在线导入从选择文件到本次待处理收支", async ({ page, baseURL }, info) => {
   await page.setViewportSize({ width: 1440, height: 1050 });
   const auth = await page.request.post(`${baseURL}/api/v1/auth/register`, {

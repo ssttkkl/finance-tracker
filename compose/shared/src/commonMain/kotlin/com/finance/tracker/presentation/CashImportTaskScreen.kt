@@ -563,6 +563,11 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     val item = selectedItem
     if (item != null && state.plan != null) CashImportPreviewPanel(item, state.details[item.itemId], state.plan!!.planId, state.busy,
         sizeClass, currentAccounts, categories, options, state.errorCode, canRetry = !busy && canWrite,
+        onUpdateChoice = {
+            task.editRow(it)
+            selectedItem = null
+            if (task.state.value.previewDirty) task.preview()
+        },
         onRetry = { task.loadDetail(item.itemId) }, onClose = { selectedItem = null })
     accountForm?.let { id ->
         val current = accountState.currentAccounts[id]
@@ -671,7 +676,8 @@ private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSize
                     HorizontalDivider()
                     val metrics = listOf("created_posted" to "cash_import_result_created", "updated_posted" to "cash_import_result_updated",
                         "saved_draft" to "cash_import_result_drafts", "finalized_draft" to "cash_import_result_finalized",
-                        "duplicate" to "cash_import_result_duplicate", "skipped" to "cash_import_result_skipped")
+                        "duplicate" to "cash_import_result_duplicate", "skipped" to "cash_import_result_skipped") +
+                        listOfNotNull(("deferred_update" to "cash_import_defer").takeIf { (receipt.summary[it.first] ?: 0L) > 0 })
                     metrics.chunked(if (sizeClass == WindowSizeClass.COMPACT) 2 else 3).forEach { row ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             row.forEach { (field, label) -> Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -761,4 +767,4 @@ internal fun importTaskHasUnexpectedFailure(receipt: ImportReceipt): Boolean =
     receipt.commitOutcome?.hasNewFailures ?: (receipt.status == "failed")
 
 internal fun importTaskProcessedRows(receipt: ImportReceipt): Long =
-    listOf("created_posted", "updated_posted", "saved_draft", "finalized_draft", "duplicate", "skipped").sumOf { receipt.summary[it] ?: 0L }
+    listOf("created_posted", "updated_posted", "deferred_update", "saved_draft", "finalized_draft", "duplicate", "skipped").sumOf { receipt.summary[it] ?: 0L }

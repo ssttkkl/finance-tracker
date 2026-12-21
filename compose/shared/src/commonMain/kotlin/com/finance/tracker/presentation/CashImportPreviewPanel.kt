@@ -15,7 +15,7 @@ import com.finance.tracker.domain.*
 @Composable
 internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportItemDetail?, planId: String, busy: Boolean,
     sizeClass: WindowSizeClass, accounts: List<Account>, categories: List<CashCategory>, options: LedgerOptions,
-    errorCode: String?, canRetry: Boolean, onRetry: () -> Unit, onClose: () -> Unit) {
+    errorCode: String?, canRetry: Boolean, onUpdateChoice: (ImportRecordChoice) -> Unit, onRetry: () -> Unit, onClose: () -> Unit) {
     var expanded by remember(planId, item.itemId) { mutableStateOf<String?>(null) }
     var associationExpanded by remember(planId, item.itemId) { mutableStateOf(true) }
     CashRecordModalPanel(sizeClass, localizedText("copy_8cb72a44a5"), true,
@@ -26,7 +26,12 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
             SessionConnectionNotice()
             val recordType = detail?.members?.firstOrNull()?.fields?.fields?.get("record_type")?.cashText()
                 ?.let { cashRecordTypeLabel(it, options) }
-            CashRecordSummary(if (item.display.amount == null) localizedText("cash_import_amount_unknown") else cashAmountWithCurrencyLabel(item.display.amount, item.display.currency), item.display.amount?.startsWith("-") == true,
+            if (item.isUpdate) {
+                CashRecordSummary(cashAmountWithCurrencyLabel(item.display.amount, item.display.currency),
+                    item.display.amount?.startsWith("-") == true, null,
+                    listOfNotNull(item.display.accounts.joinToString("、"), localDateTimeDisplayLabel(item.display.occurredAt)).joinToString(" · "),
+                    emptyList(), amountTag = "cash.import.amount")
+            } else CashRecordSummary(if (item.display.amount == null) localizedText("cash_import_amount_unknown") else cashAmountWithCurrencyLabel(item.display.amount, item.display.currency), item.display.amount?.startsWith("-") == true,
                 item.display.counterparty, listOfNotNull(recordType, localDateTimeDisplayLabel(item.display.occurredAt)).joinToString(" · "),
                 buildList {
                     add("copy_c3d92b20c8" to item.display.accounts.joinToString("、").ifEmpty { localizedText("display_not_provided") })
@@ -35,6 +40,7 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
                 }, amountTag = "cash.import.amount")
             val issues = (detail?.issues.orEmpty() + item.attentionReasons).distinctBy { it.code to it.fieldPath }
             val statusTitle = when {
+                item.isUpdate -> null
                 item.anticipatedState == "draft" -> localizedText("cash_import_draft")
                 issues.isNotEmpty() || !item.statisticsEligible -> localizedText("cash_import_pending_title")
                 else -> null
@@ -58,25 +64,19 @@ internal fun CashImportPreviewPanel(item: ImportProjectedItem, detail: ImportIte
             if (detail == null) {
                 if (canRetry) TextButton(onClick = onRetry) { Text(localizedText("copy_e2d53a6d3a")) }
             } else {
-                val differences = detail.fieldDiffs.filter { it.current != it.incoming }.groupBy { ImportMemberRef(it.rowRef, it.transactionId) }
-                if (differences.isNotEmpty()) CashImportDetailSection(localizedText("cash_import_source_differences")) {
-                    differences.forEach { (reference, values) ->
-                        val key = "source:${reference.rowRef}:${reference.transactionId}"
-                        CashImportDisclosure(localizedText("cash_import_source_changed"), expanded == key,
-                            onClick = { expanded = if (expanded == key) null else key }) {
-                            values.forEach { difference ->
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    cashFieldLabel(difference.field)?.let { Text(localizedText(it), style = MaterialTheme.typography.titleSmall) }
-                                    if (difference.field in setOf("source_payload", "components")) {
-                                        Text(localizedText("cash_current_value"), style = MaterialTheme.typography.labelSmall)
-                                        CashSourcePatchValue(difference.field, difference.current, accounts)
-                                        Text(localizedText("cash_statement_value"), style = MaterialTheme.typography.labelSmall)
-                                        CashSourcePatchValue(difference.field, difference.incoming, accounts)
-                                    } else {
-                                        Text(localizedText("cash_import_current_value", cashBusinessFieldValue(difference.field, difference.current, accounts, categories, options)))
-                                        Text(localizedText("cash_import_incoming_value", cashBusinessFieldValue(difference.field, difference.incoming, accounts, categories, options)))
-                                    }
-                                }
+                if (item.isUpdate) {
+                    val member = detail.members.single()
+                    val later = member.plannedAction == "defer_update"
+                    val decision = if (later) ImportRowDecision.APPLY else ImportRowDecision.DEFER
+                    HorizontalDivider()
+                    Column(Modifier.fillMaxWidth().testTag("cash.import.changes"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(localizedText(if (later) "cash_import_defer" else "cash_import_apply_update"),
+                            style = MaterialTheme.typography.titleMedium)
+                        CashStatementFields(detail.fieldDiffs, accounts, categories, options, incoming = true)
+                        if (decision.name.lowercase() in member.allowedActions && member.rowRef != null) {
+                            TextButton(enabled = canRetry, modifier = Modifier.testTag("cash.import.update-choice"),
+                                onClick = { onUpdateChoice(ImportRecordChoice(member.rowRef, decision)) }) {
+                                Text(localizedText(if (later) "cash_import_apply_update" else "cash_import_defer"))
                             }
                         }
                     }

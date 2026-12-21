@@ -136,7 +136,7 @@ pub(crate) async fn changed_transactions(
     require_owner(tx, access, receipt).await?;
     const CHANGED: &str = "SELECT transaction_id FROM cash_mutation_results
         WHERE workspace_id=$1 AND receipt_id=$2 AND result_kind='row'
-        AND outcome IN ('posted','draft') AND transaction_id IS NOT NULL";
+        AND outcome IN ('posted','draft','updated','deferred') AND transaction_id IS NOT NULL";
     macro_rules! read {
         ($db:expr) => {{
             sqlx::query_scalar::<_, String>(CHANGED)

@@ -31,7 +31,7 @@ pub(super) fn reference(session: &str, row: &str, planned: &PlannedRow) -> Strin
 }
 
 fn targets<'a>(entry: &'a Entry, session: &'a str) -> impl Iterator<Item = (String, usize)> + 'a {
-    entry.plan.rows.iter().map(move |p| {
+    entry.plan.rows.iter().filter(|p| p.update.is_none()).map(move |p| {
         let (row, _) = refs(entry, session, p.index);
         (reference(session, &row, p), p.index)
     })

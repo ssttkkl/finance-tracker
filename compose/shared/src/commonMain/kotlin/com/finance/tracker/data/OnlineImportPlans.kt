@@ -54,7 +54,9 @@ private suspend fun FinanceApiClient.openOnlineImportPlan(
             file.recognizedRowCount, emptyList(), null, false, sourceType = file.sourceType ?: invalidPlan())
     }
     val plan = ImportPlan(id, context.sessionId, context.sessionRevision, context.expiresAt,
-        summary = mapOf("create_posted" to summary.confirmed.count.toLong(), "save_draft" to summary.pending.count.toLong(),
+        summary = mapOf("create_posted" to (summary.confirmed.count - summary.updatedCount).toLong(),
+            "save_draft" to (summary.pending.count - summary.deferredCount).toLong(),
+            "update_posted" to summary.updatedCount.toLong(), "defer_update" to summary.deferredCount.toLong(),
             "duplicate" to summary.duplicateCount.toLong(), "skip" to summary.skippedCount.toLong()),
         itemCounts = groups.mapValues { it.value.count.toLong() }, canCommit = summary.canCommit,
         items = emptyList(), files = files, nextCursor = null, invalidatedChoices = emptyList(),
@@ -102,7 +104,7 @@ private fun projected(row: OnlinePlanRowDto): ImportProjectedItem {
         try { cashImportIssue(code).toDomain() } catch (_: IllegalArgumentException) { invalidPlan() }
     }
     return ImportProjectedItem(row.previewItemId, row.confirmationStatus, row.anticipatedState, display,
-        row.statisticsEligible, listOf(ImportMemberRef(row.rowRef, null)), reasons, detailAvailable = true, fileRef = row.fileRef)
+        row.statisticsEligible, listOf(ImportMemberRef(row.rowRef, null)), reasons, detailAvailable = true, fileRef = row.fileRef, isUpdate = row.isUpdate)
 }
 
 internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selected: ImportProjectedItem): ImportItemDetail {
@@ -135,7 +137,13 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
     }
     val member = ImportMemberDetail(row.rowRef, null, detail.plannedAction, fields.toStructuredObject(),
         editableFields = detail.editableFields, allowedActions = detail.allowedActions, rowRevision = null)
-    return ImportItemDetail(selected.itemId, listOf(member), emptyList(), selected.attentionReasons,
+    val changes = detail.changes.map {
+        val before = StructuredText(it.before)
+        val after = StructuredText(it.after)
+        ImportFieldDiff(row.rowRef, null, it.field, before, after,
+            if (detail.plannedAction == "defer_update") before else after, detail.plannedAction, it.sourceField)
+    }
+    return ImportItemDetail(selected.itemId, listOf(member), changes, selected.attentionReasons,
         emptyList(), emptyList(), ImportEntryFields(common.toStructuredObject(), detail.entry.editableFields, detail.entry.editRef))
 }
 

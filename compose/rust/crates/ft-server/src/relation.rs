@@ -275,6 +275,49 @@ async fn scan(
     Ok((anchors, index))
 }
 
+/// 更新来源后，自动建议必须重新取证。已决定的关联与手工方案保持原样。
+pub(crate) async fn retire_suggestions(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    transaction: i64,
+) -> FtResult<()> {
+    const SQL: &str = "SELECT CAST(id AS BIGINT) FROM transaction_relations
+        WHERE workspace_id=$1 AND (primary_transaction_id=$2 OR secondary_transaction_id=$2)
+          AND active AND state='draft' AND created_by='matcher' AND decision_source='rule'
+          AND decision_group_id IS NULL";
+    macro_rules! suggestions {
+        ($db:expr) => {
+            sqlx::query_scalar::<_, i64>(SQL)
+                .bind(workspace)
+                .bind(transaction)
+                .fetch_all(&mut **$db)
+                .await
+                .map_err(storage)?
+        };
+    }
+    let ids = match tx {
+        WorkspaceTx::Sqlite(db) => suggestions!(db),
+        WorkspaceTx::Postgres(db) => suggestions!(db),
+    };
+    for id in ids {
+        let id = id.to_string();
+        let changed = tx.execute(
+            "UPDATE transaction_relations SET active=false,row_revision=row_revision+1
+             WHERE workspace_id=$1 AND id=CAST(CAST($2 AS TEXT) AS BIGINT) AND row_revision<9223372036854775807",
+            &[workspace, &id],
+        ).await?;
+        if changed != 1 {
+            return Err(FtError::conflict("plan_changed"));
+        }
+        tx.execute(
+            "UPDATE cash_relation_candidates SET validity='stale'
+             WHERE workspace_id=$1 AND relation_id=CAST(CAST($2 AS TEXT) AS BIGINT) AND validity='valid'",
+            &[workspace, &id],
+        ).await?;
+    }
+    Ok(())
+}
+
 pub async fn match_transactions(
     tx: &mut WorkspaceTx,
     workspace: &str,

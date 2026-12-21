@@ -58,6 +58,7 @@ internal fun readOnlineSummary(input: OnlineSummaryRequestDto, response: ClientH
     if (result.sessionId != input.sessionId || result.planId != input.planId || result.timezone != input.timezone ||
         result.sessionId.isBlank() || result.planId.isBlank() || result.timezone.isBlank() ||
         result.duplicateCount < 0 || result.skippedCount < 0 ||
+        result.updatedCount !in 0..result.confirmed.count || result.deferredCount !in 0..result.pending.count ||
         result.all.count.toLong() != result.confirmed.count.toLong() + result.pending.count) invalid()
     for (group in listOf(result.all, result.confirmed, result.pending)) {
         if (group.months.size > group.count || group.months.isEmpty() != (group.count == 0)) invalid()
@@ -82,6 +83,8 @@ private fun checkPlanRow(item: OnlinePlanRowDto, status: String) {
         item.confirmationStatus !in setOf("confirmed","pending") ||
         status != "all" && item.confirmationStatus != status ||
         item.anticipatedState !in setOf("posted","draft") ||
+        item.isUpdate && (item.anticipatedState != "posted" || item.statisticsEligible ||
+            (item.confirmationStatus == "pending") != ("source_update_pending" in item.issueCodes)) ||
         item.anticipatedState == "draft" && (item.statisticsEligible ||
             item.confirmationStatus != "pending" || item.issueCodes.isEmpty())) invalid()
 }
@@ -95,6 +98,22 @@ internal fun readOnlineDetail(input: OnlineDetailRequestDto, response: ClientHtt
         it !in com.finance.tracker.business.domain.commonCashFields
     }) invalid()
     val posted = item.anticipatedState == "posted"
+    val action = when {
+        !posted -> "save_draft"
+        !item.isUpdate -> "create_posted"
+        item.confirmationStatus == "pending" -> "defer_update"
+        else -> "update_posted"
+    }
+    if (detail.changes.isNotEmpty() != item.isUpdate ||
+        item.isUpdate && (editable.isNotEmpty() || detail.editableFields.isNotEmpty()) ||
+        detail.changes.distinctBy { it.field to it.sourceField }.size != detail.changes.size ||
+        detail.changes.any { change ->
+            change.before == change.after || when (change.field) {
+                "note", "counterparty" -> change.sourceField != null
+                "source_payload" -> change.sourceField.isNullOrBlank()
+                else -> true
+            }
+        }) invalid()
     if (detail.sessionId != input.sessionId || detail.planId != input.planId ||
         input.sessionId.isBlank() || input.planId.isBlank() || input.previewItemId != item.previewItemId ||
         detail.entry.categoryId != item.categoryId || detail.entry.counterpartyAccount != item.counterpartyAccount ||
@@ -104,7 +123,7 @@ internal fun readOnlineDetail(input: OnlineDetailRequestDto, response: ClientHtt
         detail.allowedActions.any { it != "apply" && it != "defer" } ||
         detail.sourceType.isBlank() || detail.sourcePayload.isEmpty() ||
         detail.sourcePayload.values.any { (it as? JsonPrimitive)?.isString != true } ||
-        detail.plannedAction != (if (posted) "create_posted" else "save_draft") ||
+        detail.plannedAction != action ||
         posted && detail.components.isEmpty()) invalid()
     val single = detail.components.singleOrNull()
     if (detail.accountId != single?.accountId || single != null && single.amount != item.amount) invalid()

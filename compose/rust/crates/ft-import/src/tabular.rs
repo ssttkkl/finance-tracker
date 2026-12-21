@@ -145,6 +145,18 @@ pub fn column(header: &[String], keywords: &[&str]) -> Option<usize> {
         .find_map(|keyword| normalized.iter().position(|cell| cell.contains(keyword)))
 }
 
+const PARTY_COLUMNS: &[&str] = &["对方户名", "交易对方", "对方账号与户名", "对方"];
+const NOTE_COLUMNS: &[&str] = &["商品说明", "商品", "摘要", "备注"];
+
+/// 保留展示值与来源列的对应关系。微信只读取固定列。
+pub fn display_columns<'a>(header: &'a [String], source: &str) -> (Option<&'a str>, Option<&'a str>) {
+    if source == "wechat" {
+        return (Some("交易对方"), Some("商品"));
+    }
+    let name = |keys| column(header, keys).map(|i| header[i].as_str());
+    (name(PARTY_COLUMNS), name(NOTE_COLUMNS))
+}
+
 pub struct Columns {
     time: usize,
     status: Option<usize>,
@@ -205,11 +217,11 @@ impl Columns {
                 &["交易时间", "付款时间", "创建时间", "入账日期", "交易日期"],
             )?,
             amount,
-            counterparty: column(header, &["对方户名", "交易对方", "对方账号与户名", "对方"]),
+            counterparty: column(header, PARTY_COLUMNS),
             // 备注按契约取来源的说明列，不回退「备注」：微信取「商品」、支付宝取「商品说明」、
             // 建行取「摘要」（docs/import/cash-import-redesign-contracts.md:361、
             // docs/import/cash-import-flow.md:115）。
-            note: column(header, &["商品说明", "商品", "摘要", "备注"]),
+            note: column(header, NOTE_COLUMNS),
             record_type: column(header, &["交易类型", "类型", "摘要"]),
             direction,
             status: column(header, &["交易状态", "当前状态"]),

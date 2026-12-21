@@ -40,7 +40,7 @@ class OnlineCashLedgerTest {
         val json = """{"session_id":"s","plan_id":"p","session_revision":3,"operation_kind":"import_confirm",
             "receipt_id":"receipt","created_at":"2026-01-01T00:00:00Z","ledger_seq":"5","committed":true,
             "status":"completed","commit_outcome":{"has_new_failures":false,"has_business_writes":true,"reason_codes":[]},
-            "posted_count":2,"draft_count":1,"duplicate_count":0,"skipped_count":0}"""
+            "posted_count":2,"draft_count":1,"duplicate_count":0,"skipped_count":0,"updated_count":0,"deferred_count":0}"""
         fun calls(body:String) = CashLedgerCalls {
             assertEquals("original",it.headers["idempotency-key"])
             assertEquals("w",it.headers["x-ft-workspace-id"])
@@ -50,6 +50,10 @@ class OnlineCashLedgerTest {
         suspend fun resolve(body:String) = calls(body).resolveOnlineImport("t","w","original",command)
         val other = json.replace(""":"p"""",""":"later"""").replace("revision\":3","revision\":5")
         assertEquals("receipt",confirm(json).receiptId)
+        val changesOnly = json.replace("posted_count\":2", "posted_count\":0").replace("draft_count\":1", "draft_count\":0")
+        assertFailsWith<ClientOperationFailure> { confirm(changesOnly) }
+        assertEquals(1, confirm(changesOnly.replace("updated_count\":0", "updated_count\":1")).updatedCount)
+        assertEquals(1, confirm(changesOnly.replace("deferred_count\":0", "deferred_count\":1")).deferredCount)
         for (bad in listOf(other,json.replace("completed","unexpected"),json.replace("true","false"),json.replace("count\":2","count\":-1"),
             json.replace("import_confirm","account_create"),json.replace("seq\":\"5\"","seq\":\"-1\""))) {
             assertFailsWith<ClientOperationFailure> { confirm(bad) }
@@ -74,15 +78,24 @@ class OnlineCashLedgerTest {
             "item":{"preview_item_id":"item","row_ref":"r","file_ref":"file","confirmation_status":"confirmed",
             "anticipated_state":"posted","statistics_eligible":true,"occurred_at":"2026-01-03T00:00:00Z",
             "record_type":"consumption","record_subtype":"not_applicable","amount":"-3","currency":"CNY",
-            "counterparty":"店","note":"餐费","accounts":["零钱"],"issue_codes":[],
+            "counterparty":"店","note":"餐费","accounts":["零钱"],"issue_codes":[],"is_update":false,
             "category_id":null,"counterparty_account":"","counterparty_account_attrs":[]},
             "source_note":"来源说明","source_counterparty":"原交易方",
             "entry":{"edit_ref":"edit","editable_fields":["note"],"counterparty_account":"","counterparty_account_attrs":[],"note":"餐费","counterparty":"店","category_id":null},
-            "planned_action":"create_posted","allowed_actions":["apply","defer"],"editable_fields":[],"source_type":"wechat","source_payload":{"订单":"0001"},
+            "changes":[],"planned_action":"create_posted","allowed_actions":["apply","defer"],"editable_fields":[],"source_type":"wechat","source_payload":{"订单":"0001"},
             "account_id":"42","components":[{"source_account_ref":"src","ordinal":0,"label":"零钱","account_id":"42",
             "amount":"-3","currency":"CNY"}]}"""
         suspend fun read(body:String) = CashLedgerCalls { ClientHttpResponse(200,body) }.onlinePlanDetail("t","w",request)
         assertEquals("edit",read(json).entry.editRef)
+        val update = json.replace("create_posted", "update_posted")
+            .replace(""""statistics_eligible":true""", """"statistics_eligible":false""")
+            .replace(""""is_update":false""", """"is_update":true""")
+            .replace("""["note"]""", "[]")
+        assertFailsWith<ClientOperationFailure> { read(update) }
+        val changes = """[{"field":"counterparty","source_field":null,"before":"","after":"店"}]"""
+        val changed = update.replace(""""changes":[]""", """"changes":$changes""")
+        assertEquals("店", read(changed).changes.single().after)
+        assertFailsWith<ClientOperationFailure> { read(changed.replace("\"before\":\"\"", "\"before\":\"店\"")) }
         assertEquals(listOf("apply","defer"),read(json).allowedActions)
         for (bad in listOf(json.replace("ordinal\":0","ordinal\":1"),json.replace("apply","defer"),json.replace("apply","keep_existing"),
             json.replace("edit_ref","other"),json.replace("""["note"]""","""["amount"]"""),json.replaceFirst("42","99"),
@@ -97,7 +110,7 @@ class OnlineCashLedgerTest {
     fun summaryRejectsAnotherPlanOrInconsistentCounts() = runBlocking {
         val input = com.finance.tracker.business.contracts.OnlineSummaryRequestDto("s","p","UTC")
         val group = """{"count":1,"months":[{"month":"2026-05","currencies":[]}]}"""
-        val json = """{"session_id":"s","plan_id":"p","timezone":"UTC","all":$group,"confirmed":{"count":0,"months":[]},"pending":$group,"can_commit":true,"duplicate_count":1,"skipped_count":0}"""
+        val json = """{"session_id":"s","plan_id":"p","timezone":"UTC","all":$group,"confirmed":{"count":0,"months":[]},"pending":$group,"can_commit":true,"duplicate_count":1,"skipped_count":0,"updated_count":0,"deferred_count":0}"""
         suspend fun read(body:String) = CashLedgerCalls { ClientHttpResponse(200,body) }.onlinePlanSummary("t","w",input)
         assertEquals(1,read(json).all.count)
         for (bad in listOf(json.replace("UTC","Asia/Shanghai"),json.replace("plan_id","other_id"),
@@ -116,7 +129,7 @@ class OnlineCashLedgerTest {
         val body = prefix + """{"preview_item_id":"i","row_ref":"r","file_ref":"f","confirmation_status":"confirmed",
             "anticipated_state":"posted","statistics_eligible":true,"occurred_at":"2025-01-01T08:00:00Z",
             "record_type":"expense","record_subtype":"ordinary","amount":"-28","currency":"CNY",
-            "counterparty":"商店","note":"咖啡","accounts":["零钱"],"issue_codes":[],
+            "counterparty":"商店","note":"咖啡","accounts":["零钱"],"issue_codes":[],"is_update":false,
             "category_id":null,"counterparty_account":"","counterparty_account_attrs":[]}]}"""
         suspend fun page(json:String) = CashLedgerCalls { ClientHttpResponse(200,json) }.onlinePlanItems("t","w",items)
         assertEquals("-28",page(body).items.single().amount)

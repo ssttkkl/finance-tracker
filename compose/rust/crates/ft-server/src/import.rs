@@ -29,6 +29,7 @@ pub(crate) mod online;
 pub(crate) mod pages;
 pub(crate) mod results;
 mod staging;
+mod updates;
 
 struct Prepared {
     _staging_read: Option<tokio::sync::OwnedSemaphorePermit>,
@@ -572,6 +573,8 @@ enum Outcome {
     Draft,
     Unrecognized,
     MissingAccount,
+    Updated,
+    Later,
     Existing,
     Repeated,
     Conflict,
@@ -588,6 +591,8 @@ impl Outcome {
             Self::MissingAccount => ("draft", Some("import_account_required")),
             Self::Ambiguous => ("draft", Some("source_identity_ambiguous")),
             Self::Draft => ("draft", Some("import_composite_payment_unresolved")),
+            Self::Updated => ("updated", None),
+            Self::Later => ("deferred", Some("source_update_pending")),
             Self::Existing => ("duplicate", Some("already_imported")),
             Self::Repeated => ("batch_duplicate", Some("same_batch")),
             Self::Skipped(issue) => ("skipped", Some(issue.code())),
@@ -599,6 +604,7 @@ impl Outcome {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PlannedRow {
+    update: Option<Box<updates::Update>>,
     coverage: Option<ft_import::Coverage>,
     metadata: Option<Box<serde_json::value::RawValue>>,
     manual_parts: bool,
@@ -689,6 +695,7 @@ fn select_versions(entry: &Entry) -> FtResult<BatchRows> {
             continue;
         }
         let candidate = PlannedRow {
+            update: None,
             coverage: None,
             metadata: None,
             manual_parts: false,
@@ -773,6 +780,7 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
             Option<String>,
             Option<String>,
             String,
+            i64, i64, Option<String>,
         );
         let existing: Vec<Existing> = match &state.db {
             Db::Sqlite(pool) => sqlx::query_as(
@@ -786,7 +794,8 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
                  SELECT hits.record_id, amount, occurred_at, account_id, record_type, record_subtype, currency,
                     (SELECT json_group_array(json_array(account_id,amount,currency)) FROM
                      (SELECT c.account_id,c.amount,c.currency FROM cash_transaction_components c
-                      WHERE c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id ORDER BY c.ordinal))
+                      WHERE c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id ORDER BY c.ordinal)),
+                    t.id,t.row_revision,CASE WHEN t.state='posted' AND t.record_id=hits.record_id THEN CAST(t.source_payload AS TEXT) END
                  FROM hits JOIN cash_transactions t ON t.id=hits.id WHERE t.workspace_id=?1 AND t.source_type=?2 AND t.deleted_at IS NULL"
             ).bind(workspace).bind(source).bind(json!(ids).to_string()).fetch_all(pool).await.map_err(storage)?,
             Db::Postgres(pool) => sqlx::query_as(
@@ -805,12 +814,14 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
                  )
                  SELECT hits.record_id, amount::text, occurred_at::text, account_id::bigint, record_type, record_subtype, currency,
                     (SELECT COALESCE(json_agg(json_build_array(c.account_id,c.amount,c.currency) ORDER BY c.ordinal)::text,'[]')
-                     FROM cash_transaction_components c WHERE c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id)
+                     FROM cash_transaction_components c WHERE c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id),
+                    t.id::bigint,t.row_revision,CASE WHEN t.state='posted' AND t.record_id=hits.record_id THEN t.source_payload::text END
                  FROM hits JOIN cash_transactions t ON t.id=hits.id WHERE t.workspace_id=$1 AND t.source_type=$2 AND t.deleted_at IS NULL"
             ).bind(workspace).bind(source).bind(ids).fetch_all(pool).await.map_err(storage)?,
         };
-        for (id, amount, time, account, kind, subtype, currency, parts) in existing {
-            let candidate = &plan[first[&id]];
+        for (id, amount, time, account, kind, subtype, currency, parts, tid, revision, original) in existing {
+            if excluded.contains_key(&id) { continue; }
+            let candidate = &mut plan[first[&id]];
             let row = entry.row(&entry.data.scan.lines[candidate.index]).1;
             let same = amount
                 .as_deref()
@@ -830,11 +841,21 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
                 && candidate
                     .assigned
                     .matches_components(&parts, &row.currency)?;
-            excluded.entry(id).or_insert(if same {
-                Outcome::Existing
+            if !same {
+                excluded.insert(id, Outcome::ExistingConflict);
+                continue;
+            }
+            if let Some(previous) = original.filter(|_| !candidate.assigned.draft
+                && ft_import::identity::valid_provider_id(&row.provider_id).is_some()) {
+                let outcome = updates::prepare(state, workspace, tid, revision, &previous, source, row, candidate).await?;
+                if matches!(outcome, Outcome::Updated) {
+                    outcomes[candidate.index] = outcome;
+                    continue;
+                }
+                excluded.insert(id, outcome);
             } else {
-                Outcome::ExistingConflict
-            });
+                excluded.insert(id, Outcome::Existing);
+            }
         }
     }
     if !excluded.is_empty() {
@@ -855,6 +876,7 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
     let data = Arc::clone(&entry.data);
     let plan = tokio::task::spawn_blocking(move || {
         for planned in &mut plan {
+            if planned.update.is_some() { continue; }
             let line = &data.scan.lines[planned.index];
             let document = &data.files[line.file].document;
             let provider = document.source_type
@@ -1035,6 +1057,12 @@ fn page(entry: &Entry, batch_id: &str, after_index: usize, limit: usize) -> FtRe
             "occurred_at":row.occurred_at,"amount":row.amount,"currency":row.currency,"counterparty":row.counterparty,"note":row.note,
             "state":assigned.state(),
         });
+        if let Some(update) = &planned.update {
+            item["changes"] = update.cli_changes();
+            item["transaction_id"] = json!(update.transaction.to_string());
+            item["note"] = json!(update.effective.note);
+            item["counterparty"] = json!(update.effective.counterparty);
+        }
         add_accounts(&mut item, assigned);
         if assigned.draft {
             item["issue"] = json!(entry.plan.outcomes[planned.index].describe().1);
@@ -1174,7 +1202,7 @@ async fn confirm_plan(
     let mut saved = Vec::new();
     let receipt_id = uuid::Uuid::new_v4().to_string();
     let now = LedgerTime::now();
-    let (inserted, drafts, ledger_seq, touched) = match &mut locked {
+    let (inserted, drafts, ledger_seq, mut touched) = match &mut locked {
         WorkspaceTx::Sqlite(tx) => {
             let seq: Option<i64> = sqlx::query_scalar("UPDATE workspaces SET ledger_seq = ledger_seq + ?3 WHERE id = ?1 AND ledger_seq = ?2 RETURNING ledger_seq")
                 .bind(workspace).bind(baseline).bind(increment)
@@ -1191,6 +1219,10 @@ async fn confirm_plan(
             let mut drafts = 0i64;
             let mut used = BTreeSet::new();
             for planned in entry.plan.rows.iter() {
+                if let Some(update) = &planned.update {
+                    saved.push((planned.index, update.transaction));
+                    continue;
+                }
                 let failed = |e| diagnostic::row(e, &entry, &session, planned.index);
                 let (source_type, row) = entry.row(&entry.data.scan.lines[planned.index]);
                 let assigned = &planned.assigned;
@@ -1257,6 +1289,10 @@ async fn confirm_plan(
             let mut drafts = 0i64;
             let mut used = BTreeSet::new();
             for planned in entry.plan.rows.iter() {
+                if let Some(update) = &planned.update {
+                    saved.push((planned.index, update.transaction));
+                    continue;
+                }
                 let failed = |e| diagnostic::row(e, &entry, &session, planned.index);
                 let (source_type, row) = entry.row(&entry.data.scan.lines[planned.index]);
                 let assigned = &planned.assigned;
@@ -1308,6 +1344,16 @@ async fn confirm_plan(
         }
     };
 
+    let mut updated = 0i64;
+    for row in &entry.plan.rows {
+        let Some(change) = &row.update else { continue };
+        change.save(&mut locked, workspace, &entry, row).await
+            .map_err(|e| diagnostic::row(e, &entry, &session, row.index))?;
+        if matches!(entry.plan.outcomes[row.index], Outcome::Updated) {
+            updated += 1;
+            touched.push(change.transaction);
+        }
+    }
     crate::relation::match_transactions(&mut locked, workspace, &touched)
         .await
         .map_err(|e| {
@@ -1335,7 +1381,7 @@ async fn confirm_plan(
             drafts
         ))
     } else {
-        json!({ "batch_id": batch_id, "inserted": inserted, "drafts": drafts, "entries": inserted, "ledger_seq": ledger_seq })
+        json!({ "batch_id": batch_id, "inserted": inserted, "updated": updated, "drafts": drafts, "entries": inserted, "ledger_seq": ledger_seq })
     };
     let summary = result.to_string();
     macro_rules! save_receipt {
@@ -1393,6 +1439,7 @@ async fn confirm_plan(
         "receipt_id": receipt_id,
         "batch_id": batch_id,
         "inserted": inserted,
+        "updated": updated,
         "drafts": drafts,
         "ledger_seq": ledger_seq,
     }))

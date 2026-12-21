@@ -701,14 +701,12 @@
     <string name="cash_import_no_pending">暂无待确认收支</string>
     <string name="cash_import_no_changes">没有新增或更新的收支</string>
     <string name="cash_import_more">加载更多</string>
-    <string name="cash_import_source_changed">账单内容有变化</string>
     <string name="cash_import_current_value">现有：%1$s</string>
     <string name="cash_import_incoming_value">账单中的值：%1$s</string>
     <string name="cash_import_apply_source">应用更新</string>
     <string name="cash_import_keep_source">保留现有</string>
     <string name="cash_import_review_relation">关联建议待处理</string>
     <string name="cash_import_related_entries">关联流水</string>
-    <string name="cash_import_source_differences">账单与现有信息的差异</string>
     <string name="cash_import_relation_candidates">关联流水候选</string>
     <string name="cash_relation_candidate_label">候选</string>
     <string name="cash_import_review_summary">共 %1$s 笔收支 · %2$s 笔待确认</string>
@@ -828,6 +826,9 @@
     <string name="cash_import_confirm_all">确认整份导入</string>
     <string name="cash_import_complete_attention">导入结果</string>
     <string name="cash_import_result_created">新增收支记录</string>
+    <string name="cash_import_apply_update">随导入更新</string>
+    <string name="cash_import_defer">稍后处理</string>
+    <string name="cash_import_statement_column">账单原文 · %1$s</string>
     <string name="cash_import_result_updated">更新收支记录</string>
     <string name="cash_import_result_drafts">保存为草稿</string>
     <string name="cash_import_result_finalized">补全并保存草稿</string>

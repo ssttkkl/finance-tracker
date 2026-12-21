@@ -878,6 +878,25 @@ def main():
     posted = [r["counterparty"] for r in dump("cash_transactions") if r.get("note") == "混合00"
               and r["counterparty"] in ("商户0", "商户1", "商户2")]
     record("preview.version.saved", saved["inserted"] == 1 and posted == ["商户2"])
+    # 可靠订单再次导入只刷新该笔来源信息，不能重记金额。
+    amended = os.path.join(WORK, "amended.csv")
+    with open(versions[2], encoding="utf-8") as source, open(amended, "w", encoding="utf-8") as out:
+        out.write(source.read().replace("商户2", "咖啡店").replace("混合00", "咖啡两杯"))
+    def amendment_preview():
+        return cli_json("import", "preview", amended, "--account-id", str(accounts["支付宝"]))
+    update = amendment_preview()
+    assert update["total"] == 1, "source change reported as duplicate"
+    assert update["items"][0]["changes"] == {
+        "counterparty": {"before":"商户2","after":"咖啡店"},
+        "note": {"before":"混合00","after":"咖啡两杯"}}
+    old = [r for r in dump("cash_transactions") if r["counterparty"] == "商户2"]
+    assert len(old) == 1
+    batch = update["batch_id"]
+    saved = cli_json("import", "confirm", batch)
+    replay = cli_json("import", "confirm", batch)
+    after = [r for r in dump("cash_transactions") if r.get("counterparty") == "咖啡店" and r.get("note") == "咖啡两杯"]
+    record("update.replayed", saved["receipt_id"] == replay["receipt_id"] and replay["result_summary"]["updated"] == 1 and saved["updated"] == 1 and saved["inserted"] == 0)
+    record("update.identity", len(after) == 1 and after[0]["id"] == old[0]["id"] and amendment_preview()["total"] == 0)
     check_transfer(workspace_id)
     check_edit(workspace_id)
     # 7. 投资 / 同步 / 助手

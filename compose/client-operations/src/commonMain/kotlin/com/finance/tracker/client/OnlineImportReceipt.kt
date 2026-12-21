@@ -11,7 +11,7 @@ private fun invalid(): Nothing = throw ClientOperationFailure("protocol_error")
 
 private fun OnlineImportReceiptDto.validate() {
     val written = commitOutcome.hasBusinessWrites
-    if (written != (postedCount > 0 || draftCount > 0) || commitOutcome.hasNewFailures ||
+    if (written != (postedCount > 0 || draftCount > 0 || updatedCount > 0 || deferredCount > 0) || commitOutcome.hasNewFailures ||
         commitOutcome.reasonCodes.isNotEmpty()) invalid()
     when (status) {
         "completed" -> if (!written || skippedCount != 0) invalid()
@@ -23,7 +23,7 @@ private fun OnlineImportReceiptDto.validate() {
     if (!committed || operationKind != "import_confirm" || sessionId.isBlank() ||
         receiptId.isBlank() || planId.isBlank() || createdAt.isBlank() || sessionRevision < 2 ||
         ledgerSeq.toLongOrNull()?.let { it >= 0 && it.toString() == ledgerSeq } != true ||
-        minOf(postedCount,draftCount,duplicateCount,skippedCount) < 0) invalid()
+        minOf(postedCount, draftCount, duplicateCount, skippedCount, updatedCount, deferredCount) < 0) invalid()
 }
 
 internal fun readSavedImportReceipt(input: OnlineReceiptRequestDto, response: ClientHttpResponse): OnlineImportReceiptDto {
@@ -69,7 +69,7 @@ internal fun readOnlineImportResults(input: OnlineResultsRequestDto, response: C
         if (row.itemRef.isBlank() || !refs.add(row.itemRef) || row.outcome.isBlank()) invalid()
         if (page.resultKind == "row") {
             when (row.outcome) {
-                "draft", "posted" -> {
+                "draft", "posted", "updated", "deferred" -> {
                     val id = row.transactionId ?: invalid()
                     if (id.toLongOrNull()?.let { it > 0 && it.toString() == id } != true || !targets.add(id)) invalid()
                 }

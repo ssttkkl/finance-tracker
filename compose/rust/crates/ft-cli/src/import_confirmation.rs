@@ -9,6 +9,7 @@ struct Confirmed {
     receipt_id: String,
     batch_id: String,
     inserted: u64,
+    updated: u64,
     drafts: u64,
     ledger_seq: u64,
 }
@@ -19,6 +20,7 @@ struct Summary {
     batch_id: String,
     entries: u64,
     inserted: u64,
+    updated: u64,
     drafts: u64,
     ledger_seq: u64,
 }
@@ -45,6 +47,7 @@ impl Summary {
             receipt_id,
             batch_id: self.batch_id,
             inserted: self.inserted,
+            updated: self.updated,
             drafts: self.drafts,
             ledger_seq: self.ledger_seq,
         })
@@ -159,7 +162,7 @@ pub(crate) async fn confirm_import(
                 {
                     return Ok(json!({
                         "receipt_id":result.receipt_id, "batch_id":result.batch_id,
-                        "inserted":result.inserted, "drafts":result.drafts, "ledger_seq":result.ledger_seq
+                        "inserted":result.inserted, "updated":result.updated, "drafts":result.drafts, "ledger_seq":result.ledger_seq
                     }));
                 }
             }
