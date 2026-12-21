@@ -1,7 +1,6 @@
 package com.finance.tracker.data
 
 import com.finance.tracker.business.contracts.LedgerAssistantBuiltinSkill
-import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_SKILLS_V2
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -44,12 +43,9 @@ class LedgerAssistantSkillResourcesTest {
     }
 
     @Test
-    fun legacyReadersCannotDiscoverDraftWorkflows() {
-        assertEquals("skill_not_found", assertFailsWith<LedgerAssistantScriptFailure> {
-            readLedgerAssistantSkill(arguments("""{"skill_id":"ledger-record"}"""), LEDGER_ASSISTANT_SKILLS_V2)
-        }.reason)
-        val manual = readLedgerAssistantSkill(arguments("""{"skill_id":"ft-api"}"""), LEDGER_ASSISTANT_SKILLS_V2)
-        assertTrue("proposeCreate" !in manual.getValue("text").jsonPrimitive.content)
+    fun currentManualIncludesDraftWorkflow() {
+        val manual = readLedgerAssistantSkill(arguments("""{"skill_id":"ft-api"}"""))
+        assertTrue("proposeCreate" in manual.getValue("text").jsonPrimitive.content)
     }
 
     @Test

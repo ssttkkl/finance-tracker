@@ -111,6 +111,10 @@ def exercise(env, state, model):
     assert ask("overflow", True) == [dict(type="error", value="assistant_provider_context_overflow")]
     assert "assistant_provider_context_overflow" in str(ask("overflow", expected=400))
     before = len(model.requests)
+    for version in ("assistant-skills-v1", "assistant-skills-v2"):
+        ask("x", expected=400, capabilities=[version])
+    ask("x", expected=400, capabilities=["assistant-skills-v2", "assistant-skills-v3"])
+    ask("x", expected=400, context_version=2)
     ask("x", expected=400, messages=[dict(role="system", content="unsafe")])
     ask("x" * 524288, expected=413)
     headers["X-FT-Workspace-ID"] = "other"

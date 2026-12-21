@@ -30,13 +30,13 @@ class LedgerAssistantAgentTest {
             val prepared = runLedgerAssistantAgent(
                 first, "script-chat", null, LedgerAssistantContinuation(question),
                 executeSkill = { _, _, _ -> LedgerAssistantSkillOutcome(JsonObject(emptyMap()), proposedDraft = proposed) },
-            ) { _, _ -> error("Unexpected ledger read") }
+            )
             assertEquals("script-draft", prepared.draft?.toolCallId)
             assertEquals(proposed, prepared.draft?.fields)
             assertEquals(LedgerAssistantToolStatus.WAITING, prepared.messages.single().toolTrace?.status)
             val input = "  改成 35 元\n".takeIf { status == "cancelled" }
             val resumed = ScriptedPromptExecutor { messages ->
-                val sent = assistantInferenceHistory(messages).filterIsInstance<JsonObject>()
+                val sent = messages.flatMap(::assistantWireMessages)
                 assertEquals(JsonPrimitive("script-draft"), sent[2]["tool_call_id"])
                 assertEquals(JsonPrimitive("""{"status":"$status"}"""), sent[2]["content"])
                 if (input != null) assertEquals(JsonPrimitive(input), sent[3]["content"])
@@ -46,7 +46,7 @@ class LedgerAssistantAgentTest {
                 resumed, "script-chat", prepared.checkpoint,
                 LedgerAssistantContinuation(input, "script-draft", buildJsonObject { put("status", status) }),
                 executeSkill = { _, _, _ -> error("A resolved draft must never replay its script") },
-            ) { _, _ -> error("Unexpected ledger read") }
+            )
             assertEquals(1, resumed.calls)
             assertNull(done.draft)
         }
@@ -56,10 +56,10 @@ class LedgerAssistantAgentTest {
     fun restoresCancelledCallBeforeOriginalInputInOneRequest() = runTest {
         val original = ScriptedPromptExecutor { messages ->
             assertEquals(listOf("午饭 38 元"), messages.textParts())
-            MessagePart.Tool.Call("call-1", CREATE_ASSISTANT_TRANSACTION, """{"amount":"38"}""")
+            MessagePart.Tool.Call("call-1", "run_script", """{"skill_id":"ledger-record","resource":"draft.js"}""")
         }
-        val prepared = runLedgerAssistantAgent(original, "chat-1", null, LedgerAssistantContinuation("午饭 38 元")) { _, _ ->
-            error("Unexpected ledger read")
+        val prepared = runLedgerAssistantAgent(original, "chat-1", null, LedgerAssistantContinuation("午饭 38 元")) { _, _, _ ->
+            LedgerAssistantSkillOutcome(JsonObject(emptyMap()), proposedDraft = buildJsonObject { put("amount","38") })
         }
         assertEquals(1, original.calls)
         assertEquals("call-1", prepared.draft?.toolCallId)
@@ -69,7 +69,7 @@ class LedgerAssistantAgentTest {
         assertEquals(JsonPrimitive("38"), trace?.parameters?.get("amount"))
         val correction = "  改成 36 元\n"
         val continuation = ScriptedPromptExecutor { messages ->
-            val ordered = assistantInferenceHistory(messages).filterIsInstance<JsonObject>()
+            val ordered = messages.flatMap(::assistantWireMessages)
             assertEquals(JsonPrimitive("tool"), ordered[2]["role"])
             assertEquals(JsonPrimitive("call-1"), ordered[2]["tool_call_id"])
             assertEquals(JsonPrimitive("""{"status":"cancelled"}"""), ordered[2]["content"])
@@ -79,62 +79,57 @@ class LedgerAssistantAgentTest {
         val delivered = runLedgerAssistantAgent(
             continuation, "chat-1", prepared.checkpoint,
             LedgerAssistantContinuation(correction, "call-1", buildJsonObject { put("status", "cancelled") }),
-        ) { _, _ -> error("Unexpected ledger read") }
+        ) { _, _, _ -> error("The cancelled script must not run again") }
         assertEquals(1, continuation.calls)
         assertEquals("请继续核对", delivered.messages.single().reply)
         assertNull(delivered.draft)
     }
 
     @Test
-    fun onlyReadsWhenModelRequestsKnownReadTool() = runTest {
-        val executor = ScriptedPromptExecutor { messages ->
-            if (messages.flatMap { it.parts }.none { it is MessagePart.Tool.Result }) {
-                MessagePart.Tool.Call("read-1", "list_accounts", "{}")
-            } else {
-                MessagePart.Text("找到一个账户")
-            }
+    fun removedWriteToolCannotStartConfirmation() {
+        val call = buildJsonObject {
+            put("id", "old")
+            put("type", "function")
+            put("function", buildJsonObject {
+                put("name", "create_transaction")
+                put("arguments", "{}")
+            })
         }
-        val round = runLedgerAssistantAgent(executor, "chat-2", null, LedgerAssistantContinuation("查账户")) { tool, args ->
-            assertEquals("list_accounts", tool)
-            assertEquals(0, args.size)
-            buildJsonObject { put("count", 1) }
+        kotlin.test.assertFailsWith<ApiFailure> {
+            assistantResponse(buildJsonObject {
+                put("role", "assistant")
+                put("tool_calls", JsonArray(listOf(call)))
+            })
         }
-        assertEquals(2, executor.calls)
-        assertEquals("list_accounts", round.messages.first().result?.tool)
-        assertEquals("找到一个账户", round.messages.last().reply)
     }
 
     @Test
     fun retainsReadTracesInOrderWithSafeResults() = runTest {
         val executor = ScriptedPromptExecutor { messages ->
             when (messages.flatMap { it.parts }.count { it is MessagePart.Tool.Result }) {
-                0 -> MessagePart.Tool.Call("read-1", "list_accounts", """{"credentials":"private"}""")
-                1 -> MessagePart.Tool.Call("read-2", "get_transaction", """{"projection_id":"missing","prompt":"private"}""")
+                0 -> MessagePart.Tool.Call("read-1", "read_skill", """{"skill_id":"ft-api","credentials":"private"}""")
+                1 -> MessagePart.Tool.Call("read-2", "run_script", """{"resource":"missing","prompt":"private"}""")
                 else -> MessagePart.Text("Done")
             }
         }
         val snapshots = mutableListOf<List<LedgerAssistantMessage>>()
-        val round = runLedgerAssistantAgent(executor, "chat-3", null, LedgerAssistantContinuation("Review"), { snapshots.add(it) }) { tool, _ ->
-            if (tool == "list_accounts") {
-                JsonObject(mapOf("accounts" to JsonArray(listOf(JsonObject(mapOf("private" to JsonPrimitive("value")))))))
-            } else {
-                JsonObject(mapOf("error" to JsonPrimitive("internal-details")))
-            }
+        val round = runLedgerAssistantAgent(executor, "chat-3", null, LedgerAssistantContinuation("Review"), { snapshots.add(it) }) { _, tool, _ ->
+            LedgerAssistantSkillOutcome(if (tool == "read_skill") {
+                buildJsonObject { put("skill_id", "ft-api"); put("text", "private") }
+            } else buildJsonObject { put("error", "skill_resource_not_found") })
         }
         val observed = snapshots.last().mapNotNull { it.toolTrace }
-        assertEquals(listOf("list_accounts", "get_transaction"), observed.map { it.tool })
+        assertEquals(listOf("read_skill", "run_script"), observed.map { it.tool })
         assertEquals(
             listOf(LedgerAssistantToolStatus.RUNNING, LedgerAssistantToolStatus.COMPLETED,
                 LedgerAssistantToolStatus.RUNNING, LedgerAssistantToolStatus.FAILED),
             snapshots.map { it.last().toolTrace?.status },
         )
         assertEquals(observed, round.messages.mapNotNull { it.toolTrace })
-        assertEquals(JsonObject(emptyMap()), observed[0].parameters)
-        assertEquals(JsonObject(mapOf("count" to JsonPrimitive(1))), observed[0].result)
-        assertEquals(setOf("projection_id"), observed[1].parameters.keys)
-        assertEquals(LedgerAssistantToolStatus.FAILED, observed[1].status)
-        assertNull(observed[1].result)
-        assertNull(round.messages[1].result)
+        assertEquals(setOf("skill_id"), observed[0].parameters.keys)
+        assertEquals(setOf("skill_id"), observed[0].result?.keys)
+        assertEquals(setOf("resource"), observed[1].parameters.keys)
+        assertEquals(setOf("error"), observed[1].result?.keys)
     }
 }
 

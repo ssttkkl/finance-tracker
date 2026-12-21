@@ -24,7 +24,6 @@ serde_json = { workspace = true, features = ["raw_value"] }
 chrono.workspace = true
 chrono-tz.workspace = true
 base64.workspace = true
-regex-lite = "0.1"
 ring = "0.17"
 tokio-stream = "0.1"
 argon2.workspace = true

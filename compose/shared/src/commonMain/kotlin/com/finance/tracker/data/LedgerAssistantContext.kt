@@ -130,7 +130,6 @@ internal class LedgerAssistantContext(
 
     private fun startsWriteExchange(index: Int): Boolean {
         val tool = toolName(history[index])
-        if (tool == CREATE_ASSISTANT_TRANSACTION) return true
         if (tool != RUN_ASSISTANT_SCRIPT) return false
         val result = history.getOrNull(index + 1)?.let(::toolText) ?: return false
         val output = try {

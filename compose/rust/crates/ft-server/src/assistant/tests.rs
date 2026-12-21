@@ -96,12 +96,10 @@ fn round_is_stable_across_midnight_and_scoped_to_the_question() {
 
 #[test]
 fn tools_match_capability_and_script_requires_one_source() {
-    for (cap, n) in [("", 6), (tools::V1, 9), (tools::V2, 9), (tools::V3, 3)] {
-        assert_eq!(tools::catalog(cap).len(), n);
-    }
-    let catalog = tools::catalog(tools::V3);
+    let catalog = tools::catalog();
+    assert_eq!(catalog.len(), 3);
     let valid = |name: &str, args: Value| {
-        tools::call(&json!([{"id":"call","type":"function","function":{"name":name,"arguments":args.to_string()}}]),&catalog,false).is_ok()
+        tools::call(&json!([{"id":"call","type":"function","function":{"name":name,"arguments":args.to_string()}}]),&catalog).is_ok()
     };
     assert!(valid("run_script", json!({"code":"return 1"})));
     assert!(valid(
@@ -121,20 +119,73 @@ fn tools_match_capability_and_script_requires_one_source() {
 }
 
 #[test]
-fn compaction_has_no_tools_and_filters_retired_calls() {
+fn rejects_old_protocols_and_unversioned_history() {
+    let service = load(&[]).unwrap();
+    let messages = json!([{"role":"user","content":"continue"}]);
+    for body in [
+        messages.clone(),
+        json!({"capabilities":["assistant-skills-v1"],"messages":messages}),
+        json!({"capabilities":["assistant-skills-v2"],"context_version":1,"messages":messages}),
+        json!({"capabilities":[tools::V3,"assistant-skills-v2"],"context_version":1,"messages":messages}),
+        json!({"capabilities":[tools::V3],"messages":messages}),
+        json!({"capabilities":[tools::V3],"context_version":2,"messages":messages}),
+    ] {
+        assert!(request::prepare(&service, body, "u", "w").is_err());
+    }
+}
+
+#[test]
+fn history_only_accepts_current_tools_even_during_compaction() {
+    let service = load(&[]).unwrap();
+    for name in [
+        "read_tool_result",
+        "create_transaction",
+        "list_accounts",
+        "get_transaction",
+    ] {
+        let mut body = json!({"context_version":1,"capabilities":[tools::V3],"messages":[
+            {"role":"assistant","content":null,"tool_calls":[{"id":"old","type":"function","function":{"name":name,"arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"old","content":"data"},
+            {"role":"user","content":"continue"}]});
+        assert!(request::prepare(&service, body.clone(), "u", "w").is_err());
+        body["purpose"] = json!("compaction");
+        assert!(request::prepare(&service, body, "u", "w").is_err());
+    }
+}
+
+#[test]
+fn history_rejects_detached_results_and_incomplete_calls() {
+    let service = load(&[]).unwrap();
+    let call = json!({"role":"assistant","tool_calls":[{"id":"read","type":"function",
+        "function":{"name":"read_skill","arguments":r#"{"skill_id":"ledger-summary"}"#}}]});
+    let wrong = json!({"role":"tool","tool_call_id":"other","content":"result"});
+    let next = json!({"role":"user","content":"continue"});
+    for messages in [
+        json!([wrong]),
+        json!([call]),
+        json!([call, wrong]),
+        json!([call, next]),
+    ] {
+        let body = json!({"context_version":1,"capabilities":[tools::V3],"messages":messages});
+        assert!(request::prepare(&service, body, "u", "w").is_err());
+    }
+}
+
+#[test]
+fn compaction_preserves_current_tools_and_does_not_offer_execution() {
     let service = load(&[]).unwrap();
     let mut body = json!({"purpose":"compaction","context_version":1,"capabilities":[tools::V3],"messages":[
-        {"role":"assistant","content":"result:a:1","tool_calls":[{"id":"legacy","type":"function","function":{"name":"read_tool_result","arguments":"{}"}}]},
-        {"role":"tool","tool_call_id":"legacy","content":"old text"},
+        {"role":"assistant","content":"result:a:1","tool_calls":[{"id":"read","type":"function","function":{"name":"read_skill","arguments":r#"{"skill_id":"ledger-summary"}"#}}]},
+        {"role":"tool","tool_call_id":"read","content":"summary"},
         {"role":"user","content":"continue"}]});
     let request = request::prepare(&service, body.clone(), "u", "w").unwrap();
     assert!(request.compact);
     assert!(request.payload.get("tools").is_none());
-    assert_eq!(
-        request.payload["messages"][1],
-        json!({"role":"assistant","content":"[earlier result]"})
-    );
-    assert_eq!(request.payload["messages"].as_array().unwrap().len(), 4);
+    let history = &request.payload["messages"];
+    assert_eq!(history[1]["content"], "result:a:1");
+    assert_eq!(history[1]["tool_calls"], body["messages"][0]["tool_calls"]);
+    assert_eq!(history[2], body["messages"][1]);
+    assert_eq!(history.as_array().unwrap().len(), 5);
     body["context"] = json!({});
     assert!(request::prepare(&service, body, "u", "w").is_err());
 }

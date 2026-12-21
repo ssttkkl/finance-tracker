@@ -117,7 +117,6 @@ import com.finance.tracker.data.LedgerAssistantConversation
 import com.finance.tracker.data.LedgerAssistantDraft
 import com.finance.tracker.data.LedgerAssistantFile
 import com.finance.tracker.data.LedgerAssistantMessage
-import com.finance.tracker.data.LedgerAssistantToolResult
 import com.finance.tracker.data.LedgerAssistantToolStatus
 import com.finance.tracker.data.LedgerAssistantToolTrace
 import com.finance.tracker.data.FinanceTransportFailure
@@ -392,24 +391,18 @@ internal fun assistantMessageRows(
         if (isEmpty()) add(files.toList()) else this[lastIndex] = last() + files
         files.clear()
     }
-    var hasReply = false
-    messages.forEachIndexed { index, item ->
-        if (index == 0 || item.delivery != null) {
-            finishTurn()
-            hasReply = messages.subList(index + 1, messages.size).asSequence().takeWhile { it.delivery == null }.any { !it.reply.isNullOrBlank() }
-        }
+    messages.forEach { item ->
+        if (item.delivery != null) finishTurn()
         item.attachment?.let { files.add(LedgerAssistantMessage(attachment = it)) }
-        val legacyWrite = item.result?.tool in setOf("saved_transaction", "cancelled_transaction")
-        val result = item.result.takeIf { !hasReply || legacyWrite }
-        val message = if (result == item.result && item.attachment == null) item else item.copy(result = result, attachment = null)
-        if (message.delivery == null && message.reply == null && message.result == null &&
-            message.toolTrace == null && message.confirmation == null) return@forEachIndexed
+        val message = if (item.attachment == null) item else item.copy(attachment = null)
+        if (message.delivery == null && message.reply == null &&
+            message.toolTrace == null && message.confirmation == null) return@forEach
         val previous = lastOrNull()
         val preceding = previous?.lastOrNull()
         val continuesTools = preceding?.toolTrace != null && message.toolTrace != null &&
-            preceding.confirmation == null && preceding.result == null && message.result == null
+            preceding.confirmation == null
         val followsTools = message.reply != null && previous?.firstOrNull()?.toolTrace != null &&
-            preceding?.confirmation == null && preceding?.result == null
+            preceding?.confirmation == null
         if (previous != null && (continuesTools || followsTools)) this[lastIndex] = previous + message
         else add(listOf(message))
     }
@@ -577,7 +570,7 @@ internal fun LedgerAssistantScreen(
                                 }
                             }
                         }
-                        if (row.any { it.toolTrace != null || it.reply != null || it.result != null || it.attachment != null || it.confirmation != null }) {
+                        if (row.any { it.toolTrace != null || it.reply != null || it.attachment != null || it.confirmation != null }) {
                             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (row.any { it.toolTrace != null }) {
                                     Column(Modifier.fillMaxWidth()) {
@@ -592,7 +585,6 @@ internal fun LedgerAssistantScreen(
                                 }
                                 row.forEach { item -> item.reply?.let { AssistantReply(it, markdownImages) } }
                                 row.forEach { item ->
-                                    item.result?.let { AssistantLegacyResult(it) }
                                     item.confirmation?.let { draft ->
                                         val currentDraft = current.draft?.localId == draft.localId
                                         AssistantDraftCard(
@@ -750,14 +742,7 @@ private data class AssistantToolSelection(val trace: LedgerAssistantToolTrace, v
 
 @Composable
 private fun assistantToolLabel(tool: String) = localizedText(when (tool) {
-    "list_accounts" -> "assistant_tool_accounts"
-    "list_categories" -> "assistant_tool_categories"
-    "list_transactions" -> "assistant_tool_transactions"
-    "summarize_transactions" -> "assistant_tool_summary"
-    "get_transaction" -> "assistant_tool_detail"
-    "create_transaction" -> "assistant_tool_create"
     "read_skill" -> "assistant_tool_skill"
-    com.finance.tracker.business.contracts.LEDGER_ASSISTANT_HISTORY_TOOL -> "assistant_tool_historical_result"
     "run_script" -> "assistant_tool_script"
     "send_file" -> "assistant_tool_send_file"
     else -> "assistant_tool_unknown"
@@ -958,42 +943,3 @@ private fun AssistantToolDetailSection(label: String, value: String) {
 internal fun AssistantGlyph(modifier: Modifier, color: androidx.compose.ui.graphics.Color) {
     Icon(painterResource(Res.drawable.ic_chat), contentDescription = null, modifier = modifier, tint = color)
 }
-
-@Composable
-private fun AssistantLegacyResult(result: LedgerAssistantToolResult) {
-    val payload = result.payload
-    fun JsonObject.rows(key: String) = (this[key] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
-    val missing = localizedText("assistant_no_records")
-    val lines = when (result.tool) {
-        "cancelled_transaction", "saved_transaction" -> listOf(
-            listOfNotNull(
-                localizedText(if (result.tool == "saved_transaction") "assistant_record_written" else "assistant_cancelled"),
-                payload.string("amount"), payload.string("currency"), payload.string("account_name"),
-            ).joinToString(" · "),
-        )
-        "list_accounts", "list_categories" -> payload.rows(if (result.tool == "list_accounts") "accounts" else "items")
-            .mapNotNull { it.string("name") }
-        "list_transactions", "get_transaction" -> {
-            val rows = if (result.tool == "get_transaction") listOfNotNull(payload["entry"] as? JsonObject) else payload.rows("items")
-            rows.map {
-                listOfNotNull(it.string("occurred_at"), it.string("counterparty") ?: it.string("note"),
-                    it.string("amount"), it.string("currency")).joinToString(" · ")
-            }
-        }
-        "summarize_transactions" -> {
-            val income = localizedText("assistant_income")
-            val expense = localizedText("assistant_expense")
-            payload.rows("months").flatMap { month ->
-                month.rows("currencies").map { totals ->
-                    listOfNotNull(month.string("month"), totals.string("currency"), totals.string("income")?.let { "$income $it" },
-                        totals.string("expense")?.let { "$expense $it" }).joinToString(" · ")
-                }
-            }
-        }
-        else -> return
-    }
-    Text(lines.filter(String::isNotBlank).ifEmpty { listOf(missing) }.joinToString("\n"), style = MaterialTheme.typography.bodyMedium)
-}
-
-private fun JsonObject.string(key: String): String? =
-    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content

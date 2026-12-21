@@ -992,7 +992,6 @@
     <string name="assistant_read_only">You have read-only access to this workspace</string>
     <string name="assistant_review_transaction">Review this transaction</string>
     <string name="assistant_unavailable">Ledger assistant is unavailable</string>
-    <string name="assistant_no_records">No matching transactions</string>
     <string name="assistant_details">View details</string>
     <string name="assistant_saved">Saved</string>
     <string name="assistant_cancelled">Cancelled</string>
@@ -1011,8 +1010,6 @@
     <string name="assistant_confirm">Save transaction</string>
     <string name="assistant_check_fields">Check this field</string>
     <string name="assistant_summary">Transaction summary</string>
-    <string name="assistant_income">Income</string>
-    <string name="assistant_expense">Expenses</string>
     <string name="assistant_categories">Categories</string>
     <string name="assistant_edit_fields">Edit details</string>
     <string name="assistant_hide_fields">Hide details</string>
@@ -1030,12 +1027,6 @@
     <string name="assistant_yuan">Chinese yuan</string>
     <string name="assistant_show_records">View %1$d transactions</string>
     <string name="assistant_short_date">%1$d/%2$d</string>
-    <string name="assistant_tool_accounts">Look up accounts</string>
-    <string name="assistant_tool_categories">Look up categories</string>
-    <string name="assistant_tool_transactions">Look up transactions</string>
-    <string name="assistant_tool_summary">Look up totals</string>
-    <string name="assistant_tool_detail">Look up transaction details</string>
-    <string name="assistant_tool_create">Add transaction</string>
     <string name="assistant_tool_unknown">Tool call</string>
     <string name="assistant_tool_completed">Completed</string>
     <string name="assistant_tool_failed">Failed</string>
@@ -1074,7 +1065,6 @@
     <string name="assistant_tool_skill">Read skill</string>
     <string name="assistant_tool_script">Run script</string>
     <string name="assistant_tool_send_file">Send file</string>
-    <string name="assistant_tool_historical_result">Review earlier result</string>
     <string name="assistant_attachment_export_failed">Could not export this file</string>
     <string name="assistant_attachment_save_named">Save %1$s</string>
     <string name="assistant_attachment_expiry">Expires %1$s</string>

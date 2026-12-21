@@ -4,7 +4,6 @@ import com.finance.tracker.client.LedgerAssistantDelivery
 import com.finance.tracker.client.LedgerAssistantDeliveryStatus
 import com.finance.tracker.data.LedgerAssistantFile
 import com.finance.tracker.data.LedgerAssistantMessage
-import com.finance.tracker.data.LedgerAssistantToolResult
 import com.finance.tracker.data.LedgerAssistantToolStatus
 import com.finance.tracker.data.LedgerAssistantToolTrace
 import kotlinx.serialization.json.JsonObject
@@ -17,7 +16,7 @@ class AssistantReplyCopyTest {
         val rows = listOf(
             listOf(delivery("first")),
             listOf(LedgerAssistantMessage(reply = "**第一段**")),
-            listOf(LedgerAssistantMessage(result = LedgerAssistantToolResult("list_accounts", JsonObject(emptyMap())))),
+            listOf(LedgerAssistantMessage(toolTrace = LedgerAssistantToolTrace("run_script", JsonObject(emptyMap()), LedgerAssistantToolStatus.COMPLETED))),
             listOf(LedgerAssistantMessage(reply = "[第二段](https://example.org)")),
             listOf(LedgerAssistantMessage(attachment = LedgerAssistantFile("a", "report.csv", "text/csv", 51, attached = true))),
             listOf(delivery("second", LedgerAssistantDeliveryStatus.SENDING)),
@@ -39,7 +38,7 @@ class AssistantReplyCopyTest {
             listOf(delivery("draft")),
             listOf(LedgerAssistantMessage(reply = "请核对")),
             listOf(LedgerAssistantMessage(toolTrace = LedgerAssistantToolTrace(
-                "create_transaction", JsonObject(emptyMap()), LedgerAssistantToolStatus.WAITING,
+                "run_script", JsonObject(emptyMap()), LedgerAssistantToolStatus.WAITING,
             ))),
         )
         assertEquals(emptyMap(), assistantReplyCopies(rows, latestPending = false))

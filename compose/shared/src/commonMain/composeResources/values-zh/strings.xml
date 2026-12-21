@@ -992,7 +992,6 @@
     <string name="assistant_read_only">此工作区仅可查看</string>
     <string name="assistant_review_transaction">收支确认</string>
     <string name="assistant_unavailable">暂时无法使用账本助手</string>
-    <string name="assistant_no_records">没有符合条件的收支</string>
     <string name="assistant_details">查看详情</string>
     <string name="assistant_saved">已记录</string>
     <string name="assistant_cancelled">已取消</string>
@@ -1011,8 +1010,6 @@
     <string name="assistant_confirm">确认记账</string>
     <string name="assistant_check_fields">请检查这项填写内容</string>
     <string name="assistant_summary">收支汇总</string>
-    <string name="assistant_income">收入</string>
-    <string name="assistant_expense">支出</string>
     <string name="assistant_categories">分类</string>
     <string name="assistant_edit_fields">编辑其他信息</string>
     <string name="assistant_hide_fields">收起其他信息</string>
@@ -1030,12 +1027,6 @@
     <string name="assistant_yuan">人民币</string>
     <string name="assistant_show_records">查看 %1$d 笔明细</string>
     <string name="assistant_short_date">%1$d 月 %2$d 日</string>
-    <string name="assistant_tool_accounts">查账户</string>
-    <string name="assistant_tool_categories">查分类</string>
-    <string name="assistant_tool_transactions">查收支</string>
-    <string name="assistant_tool_summary">查询收支汇总</string>
-    <string name="assistant_tool_detail">查收支详情</string>
-    <string name="assistant_tool_create">新增收支</string>
     <string name="assistant_tool_unknown">工具调用</string>
     <string name="assistant_tool_completed">已完成</string>
     <string name="assistant_tool_failed">未完成</string>
@@ -1074,7 +1065,6 @@
     <string name="assistant_tool_skill">读取技能</string>
     <string name="assistant_tool_script">运行脚本</string>
     <string name="assistant_tool_send_file">发送文件</string>
-    <string name="assistant_tool_historical_result">查阅先前结果</string>
     <string name="assistant_attachment_export_failed">无法导出此文件</string>
     <string name="assistant_attachment_save_named">保存 %1$s</string>
     <string name="assistant_attachment_expiry">到期日期 %1$s</string>

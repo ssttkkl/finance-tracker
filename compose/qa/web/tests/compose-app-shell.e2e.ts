@@ -497,7 +497,7 @@ test("assistant tool sheet dismisses without moving the conversation or issuing 
   await page.route("**/api/v1/ledger-assistant/inference", async route => {
     if (route.request().method() === "GET") {
       capabilityRequests += 1;
-      await route.fulfill({ json: { version: 1, skillCapability: "assistant-skills-v3" } });
+      await route.fulfill({ json: { version: 1, maxHistoryBytes: 491520, skillCapability: "assistant-skills-v3" } });
       return;
     }
     expect(route.request().method()).toBe("POST");

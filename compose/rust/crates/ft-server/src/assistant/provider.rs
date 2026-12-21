@@ -98,7 +98,6 @@ fn checked(input: &Input, mut message: Value, finish: &Value) -> FtResult<Value>
         tools::call(
             calls,
             input.payload["tools"].as_array().ok_or_else(unavailable)?,
-            false,
         )
         .map_err(|_| unavailable())?;
     } else if finish != "stop" || text.is_none() {

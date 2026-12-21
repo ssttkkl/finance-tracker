@@ -23,12 +23,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-internal const val CREATE_ASSISTANT_TRANSACTION = "create_transaction"
 internal const val RUN_ASSISTANT_SCRIPT = "run_script"
-internal val ledgerAssistantReadTools = listOf(
-    "list_accounts", "list_categories", "list_transactions", "summarize_transactions", "get_transaction",
-)
-
 internal class LedgerAssistantContinuation(
     val input: String?,
     val previousToolId: String? = null,
@@ -59,9 +54,8 @@ internal suspend fun runLedgerAssistantAgent(
     savedCheckpoint: String?,
     continuation: LedgerAssistantContinuation,
     onReadMessages: suspend (List<LedgerAssistantMessage>) -> Unit = {},
-    executeSkill: (suspend (String, String, JsonObject) -> LedgerAssistantSkillOutcome)? = null,
     persistSkill: (suspend (LedgerAssistantSkillCommit, List<LedgerAssistantMessage>) -> Unit)? = null,
-    readTool: suspend (String, JsonObject) -> JsonObject,
+    executeSkill: suspend (String, String, JsonObject) -> LedgerAssistantSkillOutcome,
 ): LedgerAssistantRound {
     var appendInitialInput = savedCheckpoint == null
     var resumePreviousResponse = savedCheckpoint != null
@@ -93,7 +87,7 @@ internal suspend fun runLedgerAssistantAgent(
                     appendPrompt {
                         if (toolId != null) {
                             val call = calls.single()
-                            check(call.id == toolId && call.tool in setOf(CREATE_ASSISTANT_TRANSACTION, RUN_ASSISTANT_SCRIPT))
+                            check(call.id == toolId && call.tool == RUN_ASSISTANT_SCRIPT)
                             toolResult(tool = call.tool, id = toolId, output = checkNotNull(continuation.previousToolResult).toString())
                         } else {
                             check(calls.isEmpty())
@@ -116,31 +110,17 @@ internal suspend fun runLedgerAssistantAgent(
                 null
             }
             val parameters = ledgerAssistantTraceParameters(call.tool, fields)
-            if (call.tool == CREATE_ASSISTANT_TRANSACTION && fields != null) {
-                val pending = LedgerAssistantDraft(newAssistantId(), id, fields)
-                draft = pending
-                messages += LedgerAssistantMessage(toolTrace = LedgerAssistantToolTrace(
-                    call.tool, parameters, LedgerAssistantToolStatus.WAITING, draftId = pending.localId,
-                ))
-                return@node false
-            }
-
             val readTrace = LedgerAssistantToolTrace(call.tool, parameters, LedgerAssistantToolStatus.RUNNING)
             messages += LedgerAssistantMessage(toolTrace = readTrace)
             onReadMessages(messages.toList())
-            var skill: LedgerAssistantSkillOutcome? = null
-            var output = try {
-                when {
-                    fields == null -> buildJsonObject { put("error", "invalid_tool_input") }
-                    call.tool in ledgerAssistantSkillToolNames && executeSkill != null ->
-                        executeSkill(id, call.tool, fields).also { skill = it }.output
-                    call.tool in ledgerAssistantReadTools -> readTool(call.tool, fields)
-                    else -> buildJsonObject { put("error", "invalid_tool_input") }
-                }
+            var skill = try {
+                if (fields == null || call.tool !in ledgerAssistantSkillToolNames) {
+                    LedgerAssistantSkillOutcome(buildJsonObject { put("error", "invalid_tool_input") })
+                } else executeSkill(id, call.tool, fields)
             } catch (_: DomainFailure) {
-                buildJsonObject { put("error", "ledger_read_unavailable") }
+                LedgerAssistantSkillOutcome(buildJsonObject { put("error", "ledger_read_unavailable") })
             }
-            val proposedDraft = skill?.proposedDraft
+            val proposedDraft = skill.proposedDraft
             if (proposedDraft != null) {
                 val pending = LedgerAssistantDraft(newAssistantId(), id, proposedDraft)
                 draft = pending
@@ -148,41 +128,36 @@ internal suspend fun runLedgerAssistantAgent(
                     toolTrace = readTrace.copy(
                         status = LedgerAssistantToolStatus.WAITING,
                         draftId = pending.localId,
-                        parameters = JsonObject(parameters + ledgerAssistantTraceParameters(CREATE_ASSISTANT_TRANSACTION, proposedDraft)),
+                        parameters = JsonObject(parameters + ledgerAssistantDraftParameters(proposedDraft)),
                     ),
                 )
                 return@node false
             }
             fun observeTool() {
-                val failed = "error" in output
-                val result = ledgerAssistantTraceResult(call.tool, output)
-                val trace = skill?.trace
+                val failed = "error" in skill.output
+                val result = ledgerAssistantTraceResult(call.tool, skill.output)
+                val trace = skill.trace
                 messages[messages.lastIndex] = LedgerAssistantMessage(
-                    result = if (failed || skill != null) null else LedgerAssistantToolResult(call.tool, output),
                     toolTrace = readTrace.copy(
                         status = if (failed) LedgerAssistantToolStatus.FAILED else LedgerAssistantToolStatus.COMPLETED,
                         result = if (trace == null) result else JsonObject(result.orEmpty() + trace),
                     ),
-                    attachment = skill?.attachment,
+                    attachment = skill.attachment,
                 )
             }
             observeTool()
-            val commit = skill?.commit
+            val commit = skill.commit
             if (commit == null) onReadMessages(messages.toList()) else {
                 try {
                     checkNotNull(persistSkill)(commit, messages.toList())
                 } catch (failure: LedgerAssistantScriptFailure) {
                     skill = LedgerAssistantSkillOutcome(buildJsonObject { put("error", failure.reason) })
-                    output = checkNotNull(skill).output
                     observeTool()
                     onReadMessages(messages.toList())
                 }
             }
             llm.writeSession {
-                val response = if (call.tool == "summarize_transactions") {
-                    JsonObject(output - "display_items" - "display_category")
-                } else output
-                appendPrompt { toolResult(tool = call.tool, id = id, output = response.toString()) }
+                appendPrompt { toolResult(tool = call.tool, id = id, output = skill.output.toString()) }
             }
             true
         }
@@ -197,8 +172,7 @@ internal suspend fun runLedgerAssistantAgent(
         llmModel = assistantAgentModel,
         strategy = agentStrategy,
         toolRegistry = ToolRegistry {
-            val enabledSkills = if (executeSkill == null) emptySet() else ledgerAssistantSkillToolNames
-            (ledgerAssistantReadTools + CREATE_ASSISTANT_TRANSACTION + enabledSkills).forEach { tool(LedgerAssistantHostTool(it)) }
+            ledgerAssistantSkillToolNames.forEach { tool(LedgerAssistantHostTool(it)) }
         },
         maxIterations = 24,
     ) {

@@ -11,6 +11,13 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LedgerAssistantConfirmationTest {
+    @Test fun topLevelDraftIsNotAnAuthorizedConversation() {
+        assertFailsWith<kotlinx.serialization.SerializationException> {
+            Json.decodeFromString<LedgerAssistantConversation>(
+                """{"id":"chat","updatedAt":"2026-12-07T00:00:00Z","draft":{"localId":"first","toolCallId":"tool1","fields":{}}}""",
+            )
+        }
+    }
     @Test fun accountAttributesDescribeOnlyWhatTheUserEntered() {
         assertTrue(validateAssistantCounterpartyAccount(null, emptyList()))
         assertTrue(validateAssistantCounterpartyAccount(" 1234 ", listOf("tail")))
@@ -38,11 +45,7 @@ class LedgerAssistantConfirmationTest {
     fun closingTheOriginalToolRetainsTheMessageAndOnlyReplacementExpiresIt() {
         val first = LedgerAssistantDraft("first", "tool1", JsonObject(emptyMap()))
         val second = LedgerAssistantDraft("second", "tool2", JsonObject(emptyMap()))
-        val legacy = Json.decodeFromString<LedgerAssistantConversation>(
-            """{"id":"chat","updatedAt":"2026-12-07T00:00:00Z","draft":{"localId":"first","toolCallId":"tool1","fields":{}}}""",
-        )
-        val restored = legacy.withConfirmation(first)
-        assertNull(restored.legacyDraft)
+        val restored = LedgerAssistantConversation("chat", "2026-12-07T00:00:00Z").withConfirmation(first)
         assertEquals(first, restored.draft)
         val cancelled = restored.withConfirmation(first.copy(cancelled = true, supersededByInput = true)).withConfirmation(null)
         assertNull(cancelled.draft)
@@ -54,22 +57,6 @@ class LedgerAssistantConfirmationTest {
         val reopened = Json.decodeFromString<LedgerAssistantConversation>(Json.encodeToString(installed))
         assertEquals(second, reopened.draft)
         assertTrue(reopened.messages.first().confirmation?.expired == true)
-    }
-
-    @Test
-    fun legacyRestoreReplacesOnlyTheStatusThatBelongsToTheDraft() {
-        val fields = JsonObject(emptyMap())
-        val legacy = Json.decodeFromString<LedgerAssistantConversation>(
-            """{"id":"chat","updatedAt":"2026-12-07T00:00:00Z","draft":{"localId":"current","toolCallId":"tool","fields":{},"cancelled":true}}""",
-        )
-        val prior = LedgerAssistantMessage(result = LedgerAssistantToolResult("cancelled_transaction", fields))
-        val trace = LedgerAssistantMessage(toolTrace = LedgerAssistantToolTrace(
-            "run_script", fields, LedgerAssistantToolStatus.CANCELLED, draftId = "current",
-        ))
-        val restored = legacy.copy(messages = listOf(prior, trace, prior)).restoreLegacyConfirmation()
-        assertEquals(2, restored.messages.size)
-        assertEquals(prior, restored.messages.first())
-        assertTrue(restored.messages.last().confirmation?.cancelled == true)
     }
 
     @Test

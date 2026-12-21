@@ -5,10 +5,8 @@ import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_CONTEXT_VERSION
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_HISTORY_BYTES
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_PROVIDER_OVERFLOW
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_ROUND_HEADER
-import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_SKILLS_V2
 import com.finance.tracker.business.contracts.LEDGER_ASSISTANT_SKILLS_V3
 import com.finance.tracker.business.contracts.LedgerAssistantContextPolicy
-import com.finance.tracker.business.contracts.withoutRetiredLedgerAssistantToolCalls
 import ai.koog.prompt.Prompt
 import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLModel
@@ -44,54 +42,41 @@ internal class LedgerAssistantPromptExecutor(
     private val api: FinanceApiClient,
     private val credentials: ApiCredentialSnapshot,
     private val checkScope: suspend () -> Unit,
-    private val skillsAvailable: Boolean = false,
     private val context: () -> LedgerAssistantDeviceContext? = { null },
     private val onRoundToken: suspend (String) -> Unit = {},
-    private val conversationContext: LedgerAssistantContext? = null,
+    private val conversationContext: LedgerAssistantContext,
     private val onPreview: suspend (String) -> Unit,
 ) : PromptExecutor() {
-    private var policyLoaded = false
     private var policy: LedgerAssistantContextPolicy? = null
-    val skillCapability: String
-        get() = if (policy?.skillCapability == LEDGER_ASSISTANT_SKILLS_V3) LEDGER_ASSISTANT_SKILLS_V3 else LEDGER_ASSISTANT_SKILLS_V2
 
     override suspend fun execute(prompt: Prompt, model: LLModel, tools: List<ToolDescriptor>): Message.Assistant {
-        val contextHistory = conversationContext
-        if (contextHistory == null || !skillsAvailable) return infer(assistantInferenceHistory(prompt.messages), false)
-        val activePolicy = contextPolicy() ?: return infer(assistantInferenceHistory(prompt.messages), false)
+        val activePolicy = policy ?: loadPolicy().also { policy = it }
         val original = prompt.messages.flatMap(::assistantWireMessages)
-        val history = contextHistory.project(original, activePolicy, summarize = ::summarize)
+        val history = conversationContext.project(original, activePolicy, summarize = ::summarize)
         return assistantRecoverExplicitOverflow(
             history,
-            { contextHistory.project(original, activePolicy, afterOverflow = true, summarize = ::summarize) },
-        ) { infer(it, true) }
+            { conversationContext.project(original, activePolicy, afterOverflow = true, summarize = ::summarize) },
+        ) { infer(it) }
     }
 
-    private suspend fun contextPolicy(): LedgerAssistantContextPolicy? {
-        if (!policyLoaded) {
-            policy = try {
-                api.request<LedgerAssistantContextPolicy>(
-                    HttpMethod.Get, assistantInferencePath, credentials = credentials,
-                    clearUnauthorizedToken = false, requireResponseBody = true,
-                    beforeSend = checkScope,
-                ).also {
-                    checkScope()
-                    if (it.version != LEDGER_ASSISTANT_CONTEXT_VERSION || it.maxHistoryBytes !in 1024..LEDGER_ASSISTANT_HISTORY_BYTES ||
-                        (it.triggerTokens?.let { trigger -> trigger <= (it.retainTokens ?: 0) } == true)
-                    ) throw unavailableAssistantResponse()
-                }
-            } catch (failure: ApiFailure) {
-                if (failure.status == 404 || failure.status == 405) null else throw failure
-            }
-            policyLoaded = true
-        }
-        return policy
+    private suspend fun loadPolicy(): LedgerAssistantContextPolicy {
+        val current = api.request<LedgerAssistantContextPolicy>(
+            HttpMethod.Get, assistantInferencePath, credentials = credentials,
+            clearUnauthorizedToken = false, requireResponseBody = true, beforeSend = checkScope,
+        )
+        checkScope()
+        if (current.skillCapability != LEDGER_ASSISTANT_SKILLS_V3 ||
+            current.version != LEDGER_ASSISTANT_CONTEXT_VERSION ||
+            current.maxHistoryBytes !in 1024..LEDGER_ASSISTANT_HISTORY_BYTES ||
+            current.triggerTokens?.let { it <= (current.retainTokens ?: 0) } == true
+        ) throw unavailableAssistantResponse()
+        return current
     }
 
     private suspend fun summarize(history: JsonArray): String {
         val body = buildJsonObject {
             put("messages", history)
-            put("capabilities", JsonArray(listOf(JsonPrimitive(skillCapability))))
+            put("capabilities", JsonArray(listOf(JsonPrimitive(LEDGER_ASSISTANT_SKILLS_V3))))
             put("context_version", LEDGER_ASSISTANT_CONTEXT_VERSION)
             put("purpose", "compaction")
         }
@@ -105,11 +90,11 @@ internal class LedgerAssistantPromptExecutor(
             ?: throw unavailableAssistantResponse()
     }
 
-    private suspend fun infer(history: JsonArray, hasContext: Boolean): Message.Assistant {
-        val body = if (!skillsAvailable) history else buildJsonObject {
+    private suspend fun infer(history: JsonArray): Message.Assistant {
+        val body = buildJsonObject {
             put("messages", history)
-            put("capabilities", JsonArray(listOf(JsonPrimitive(skillCapability))))
-            if (hasContext) put("context_version", LEDGER_ASSISTANT_CONTEXT_VERSION)
+            put("capabilities", JsonArray(listOf(JsonPrimitive(LEDGER_ASSISTANT_SKILLS_V3))))
+            put("context_version", LEDGER_ASSISTANT_CONTEXT_VERSION)
             context()?.let { device ->
                 put("context", buildJsonObject {
                     device.languageTag?.let { put("language_tag", it) }
@@ -164,7 +149,7 @@ internal class LedgerAssistantPromptExecutor(
                             }
                             JsonPrimitive("complete") -> complete = value as? JsonObject ?: throw unavailableAssistantResponse()
                             JsonPrimitive("error") -> {
-                                if (hasContext && text.isEmpty() && value == JsonPrimitive(LEDGER_ASSISTANT_PROVIDER_OVERFLOW)) {
+                                if (text.isEmpty() && value == JsonPrimitive(LEDGER_ASSISTANT_PROVIDER_OVERFLOW)) {
                                     throw ApiFailure(LEDGER_ASSISTANT_PROVIDER_OVERFLOW, 400)
                                 }
                                 throw unavailableAssistantResponse()
@@ -205,33 +190,6 @@ private fun unavailableAssistantResponse() = ApiFailure("assistant_unavailable",
 
 private fun parseAssistantObject(source: String): JsonObject =
     runCatching { Json.parseToJsonElement(source) as? JsonObject }.getOrNull() ?: throw unavailableAssistantResponse()
-
-internal fun assistantInferenceHistory(messages: List<Message>): JsonArray = JsonArray(
-    assistantHistoryWindow(withoutRetiredLedgerAssistantToolCalls(messages.flatMap(::assistantWireMessages)), LEDGER_ASSISTANT_HISTORY_BYTES),
-)
-
-internal fun assistantHistoryWindow(wire: List<JsonObject>, budgetBytes: Int): List<JsonObject> {
-    val activeStart = wire.indices.lastOrNull { assistantStartsRound(wire, it) } ?: 0
-
-    var start = activeStart
-    // One byte per comma and one extra byte account for the array delimiters.
-    var remaining = budgetBytes - 1 - wire.drop(activeStart).sumOf(::assistantHistoryItemBytes)
-    var turnBytes = 0
-    for (index in activeStart - 1 downTo 0) {
-        val item = wire[index]
-        turnBytes += assistantHistoryItemBytes(item)
-        if (turnBytes > remaining) break
-        if (assistantStartsRound(wire, index)) {
-            start = index
-            remaining -= turnBytes
-            turnBytes = 0
-        }
-    }
-    return wire.drop(start)
-}
-
-private fun assistantHistoryItemBytes(item: JsonObject): Int =
-    item.toString().encodeToByteArray().size + 1
 
 internal fun assistantWireMessages(message: Message): List<JsonObject> = when (message) {
     is Message.User -> message.parts.map { part ->
@@ -277,9 +235,11 @@ internal fun assistantResponse(response: JsonObject): Message.Assistant {
         (response["tool_calls"] as? JsonArray)?.forEach { raw ->
             val call = raw as JsonObject
             val function = call.getValue("function") as JsonObject
+            val name = function.requiredAssistantString("name")
+            if (name !in ledgerAssistantSkillToolNames) throw unavailableAssistantResponse()
             add(MessagePart.Tool.Call(
                 id = call.requiredAssistantString("id"),
-                tool = function.requiredAssistantString("name"),
+                tool = name,
                 args = function.requiredAssistantString("arguments"),
             ))
         }
