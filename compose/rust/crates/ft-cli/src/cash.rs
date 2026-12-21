@@ -1,7 +1,7 @@
 mod add;
 pub(crate) mod record;
 mod show;
-pub use add::Add;
+pub use add::{Add, Transfer};
 pub use record::Record;
 pub use show::Show;
 

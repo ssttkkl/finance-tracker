@@ -1969,6 +1969,10 @@
   },
   {
    "kind": "cli",
+   "command": "ft cash transfer"
+  },
+  {
+   "kind": "cli",
    "command": "ft category create"
   },
   {

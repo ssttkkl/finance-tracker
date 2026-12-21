@@ -139,6 +139,8 @@ enum CashCommand {
     Delete(maintenance::Delete),
     /// 新增一笔收入或支出
     Add(cash::Add),
+    /// 在两个账户间转账，跨币种时提供到账金额
+    Transfer(cash::Transfer),
     /// 按流水 ID 读取当前流水
     Record(cash::Record),
     /// 查看单笔收支、组成流水和关联依据
@@ -418,6 +420,7 @@ async fn run() -> Result<(), String> {
             let value = send(request, Some(&token)).await?;
             print_value(&value)?;
         }
+        Command::Cash(CashCommand::Transfer(args)) => maintenance.transfer(args).await?,
         Command::Cash(CashCommand::Add(args)) => maintenance.add_cash(args).await?,
         Command::Cash(CashCommand::Show(args)) => maintenance.show_cash(args).await?,
         Command::Cash(CashCommand::Record(args)) => maintenance.record(args).await?,

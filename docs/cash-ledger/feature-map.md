@@ -2,7 +2,7 @@
 
 [Rust CLI](../../compose/README.md#查询收支) 与 Compose 共用在线收支查询。终端用 `ft cash list` 分页读取，`ft cash summary` 按月和币种汇总。两者都按工作区和时区筛选。按位置续页可传账本版本，版本变化后重新读取。
 
-终端用 `cash add` 记账，用 `cash record ID` 查看流水。使用 `cash candidates` 查找关联目标，`cash edit` 预览修改，`cash plan` 再次查看，`cash commit` 按预览版本提交。用 `cash show ID` 查看一笔收支及其组成流水、关联和退款。响应丢失后只在当前进程查一次原收据，无法确定时显示操作 ID。见[记账与查看流水](../../compose/README.md#记账与查看流水)。
+终端用 `cash add` 记账，用 `cash transfer` 转账，用 `cash record ID` 查看流水。使用 `cash candidates` 查找关联目标，`cash edit` 预览修改，`cash plan` 再次查看，`cash commit` 按预览版本提交。用 `cash show ID` 查看一笔收支及其组成流水、关联和退款。响应丢失后只在当前进程查一次原收据，无法确定时显示操作 ID。见[记账与查看流水](../../compose/README.md#记账与查看流水)。
 
 收支页直接请求当前工作区的流水。在线账本可按本人导入收据筛选本批仍待确认的条目，按当前条目成员匹配本批实际新增流水。从导入结果查看本次待处理时传入收据 ID，切换状态后清除收据范围。刷新入口位于右下角菜单，发送失败时显示“网络异常”并提供重试。
 

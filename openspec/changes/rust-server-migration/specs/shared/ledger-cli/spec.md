@@ -14,14 +14,19 @@ CLI MUST 恢复 cash edit --input FILE、cash plan PLAN、cash candidates TRANSA
 - **WHEN** 用户查看修改预览后提交
 - **THEN** 内容或版本变化时拒绝旧计划。成功返回 operation_id 和 receipt。无效文件和缺少版本的修改不得写入账本
 
-### Requirement: 现金账户详情
+### Requirement: 现金账户详情与转账
 
-ft account list 和 ft account show ACCOUNT_ID MUST 沿用原命令及业务 JSON，接受 --workspace。list 返回 accounts，show 返回 account 和按币种排序的 balances。账户 ID 与修订为十进制字符串。
+ft account list 和 ft account show ACCOUNT_ID MUST 沿用原命令及业务 JSON，接受 --workspace。list 返回 accounts，show 返回 account 和按币种排序的 balances。账户 ID 与修订为十进制字符串。ft cash transfer MUST 保留 --from-account、--to-account、--amount、--from-currency、--to-currency、--date、--time、--to-amount、--note 和 --workspace，返回 operation_id 和 receipt。结果不明时沿用单笔记账的进程内收据查询。
 
 #### Scenario: 查询已入账的支付项
 
 - **WHEN** 同一账户有已入账的分摊项、尚待分摊的草稿和已删除的流水
 - **THEN** 仅按正式有效支付项汇总。无支付项时使用原单笔流水，导入的 transfer_in 和 transfer_out 按来源策略排除，手工记账和手工转账计入对应账户。无发生额时不虚构余额
+
+#### Scenario: 手工转账
+
+- **WHEN** 使用账户 ID 和时分或时分秒发起转账
+- **THEN** 同币种只能传 --amount，提供 --to-amount 一律拒绝，跨币种必须提供 --to-amount。失败不得写入，成功后按各自币种查询余额
 
 ### Requirement: 终端在线身份与工作区操作
 

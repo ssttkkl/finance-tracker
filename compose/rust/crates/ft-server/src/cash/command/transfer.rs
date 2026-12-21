@@ -58,10 +58,15 @@ pub async fn transfer(
         exchange,
         from_kind.as_deref() == Some("loan") || to_kind.as_deref() == Some("loan"),
     );
+    let time = if input.time.len() == 5 && input.time.as_bytes()[2] == b':' {
+        format!("{}:00", input.time)
+    } else {
+        input.time.clone()
+    };
     let leg = |account: &str, currency: &str, record_type: &str, value: String| ManualCashCommand {
         account_name: account.to_owned(),
         currency: currency.to_owned(),
-        occurred_at: format!("{}T{}Z", input.date, input.time),
+        occurred_at: format!("{}T{}Z", input.date, time),
         amount: value,
         record_type: record_type.to_owned(),
         record_subtype: Some(types.subtype.into()),

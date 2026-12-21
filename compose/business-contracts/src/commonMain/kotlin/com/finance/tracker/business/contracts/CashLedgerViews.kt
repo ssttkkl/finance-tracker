@@ -406,6 +406,44 @@ data class CashCreationOutcomeDto(
 )
 
 @Serializable
+data class CashAccountDirectoryDto(
+    val items: List<AccountReferenceDto>,
+)
+
+@Serializable
+data class CashAccountDetailsDto(
+    val account: CashAccountViewDto,
+    val balances: List<CashAccountBalanceDto>,
+)
+
+@Serializable
+data class CashAccountViewDto(
+    @SerialName("account_id") val accountId: String,
+    val name: String,
+    val type: String,
+    val active: Boolean,
+    val currencies: List<String>,
+    @SerialName("account_revision") val accountRevision: Long,
+    val deleted: Boolean,
+    val capabilities: CashAccountCapabilitiesDto,
+)
+
+@Serializable
+data class CashAccountCapabilitiesDto(
+    @SerialName("can_update") val canUpdate: Boolean,
+    @SerialName("can_delete") val canDelete: Boolean,
+)
+
+@Serializable
+data class CashAccountBalanceDto(
+    val name: String,
+    val type: String,
+    val currency: String,
+    val active: Boolean,
+    val balance: String,
+)
+
+@Serializable
 data class AccountReferenceDto(
     val id: Long,
     val name: String,

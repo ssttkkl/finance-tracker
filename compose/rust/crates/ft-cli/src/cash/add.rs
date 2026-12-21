@@ -2,7 +2,7 @@ use super::{terminal, Output};
 use crate::{maintenance::safe_code, print_value};
 use clap::Args;
 use ft_contracts::cash_ledger::{
-    CashCatalog, CashCreationReceipt, ManualCashCommand, CASH_CATALOG,
+    CashCatalog, CashCreationReceipt, ManualCashCommand, ManualTransferCommand, CASH_CATALOG,
 };
 use serde_json::{json, Value};
 
@@ -28,6 +28,30 @@ pub struct Add {
     note: Option<String>,
     #[arg(long)]
     category: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct Transfer {
+    #[arg(long)]
+    workspace: Option<String>,
+    #[arg(long)]
+    from_account: String,
+    #[arg(long)]
+    to_account: String,
+    #[arg(long)]
+    amount: String,
+    #[arg(long,value_parser=crate::currency_code)]
+    from_currency: String,
+    #[arg(long,value_parser=crate::currency_code)]
+    to_currency: String,
+    #[arg(long)]
+    date: String,
+    #[arg(long)]
+    time: String,
+    #[arg(long)]
+    to_amount: Option<String>,
+    #[arg(long)]
+    note: Option<String>,
 }
 
 fn receipt(value: Value, kind: &str) -> Option<CashCreationReceipt> {
@@ -101,6 +125,31 @@ impl Output<'_> {
                 }
             })
             .collect()
+    }
+
+    pub async fn transfer(&self, args: Transfer) -> Result<(), String> {
+        let mut names = self
+            .account_names(args.workspace, &[&args.from_account, &args.to_account])
+            .await?
+            .into_iter();
+        let input = ManualTransferCommand {
+            from_account: names.next().ok_or("account_not_available")?,
+            to_account: names.next().ok_or("account_not_available")?,
+            amount: args.amount,
+            from_currency: args.from_currency,
+            to_currency: args.to_currency,
+            date: args.date,
+            time: args.time,
+            to_amount: args.to_amount,
+            note: args.note,
+        };
+        self.create_cash(
+            "/api/v1/cashflow/transfer/commands",
+            "cash_create_transfer",
+            format!("{},{}", args.from_account, args.to_account),
+            json!(input),
+        )
+        .await
     }
 
     pub async fn add_cash(&self, args: Add) -> Result<(), String> {

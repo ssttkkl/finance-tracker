@@ -190,9 +190,17 @@ ft-cli ledger pages --section cash_transactions --limit 20
 ft-cli import preview ~/账单/微信.xlsx --account-id 1
 ```
 
-### 查看账户余额
+### 账户与转账
 
 用 `ft-cli account list --json` 查看账户 ID，用 `ft-cli account show "$ACCOUNT_ID" --json` 查看账户资料和分币种余额。余额只统计已入账且尚未删除的流水。多账户支付按各自分摊额计算，未发生交易的币种不列余额。
+
+```sh
+ft-cli cash transfer --from-account "$FROM" --to-account "$TO" \
+  --amount 5.80 --from-currency CNY --to-currency CNY \
+  --date 2026-11-26 --time 04:00 --workspace "$WORKSPACE_ID" --json
+```
+
+转出金额填正数，时间按 UTC 传入。跨币种时另传 `--to-amount` 指定实际到账金额。同币种传入此项会报错，不会入账。结果不明时按下方记账规则查看原收据。
 
 ### 记账与查看流水
 

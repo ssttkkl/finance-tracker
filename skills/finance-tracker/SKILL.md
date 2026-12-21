@@ -66,6 +66,7 @@ ft cash add --workspace "$WORKSPACE_ID" --account "$ACCOUNT_ID" \
 
 | 用户任务 | CLI 入口 |
 |---|---|
+| 账户间转账 | `ft cash transfer`。指定转出和转入账户、两端币种、日期和 UTC 时间。跨币种时必须提供实际到账金额 `--to-amount`，同币种禁止传入该参数 |
 | 编辑收支和处理关联 | 用 `ft cash candidates ID --json` 查看可关联流水。`ft cash edit --input FILE --json` 预览，`ft cash plan PLAN --json` 查看。用户确认后用 `ft cash commit PLAN --review N --json` 提交原版本。 |
 | 分类或删除收支 | 分类用 `ft cash categorize ID... --ledger-seq SEQ (--category ID 或 --clear) --json`，ID 为 `cash-entry:` 加 `ledger pages --section cash_entries` 返回的收支 ID。用 `ft cash delete ID... --ledger-seq SEQ --json` 查看删除影响，用户确认后加 `--confirm`。结果未知时先刷新列表 |
 | 查看或调整分类 | `ft category --help`。删除前用 `ft category impact ID --json` 查看引用影响，确认时传 `--revision`、`--category-revision`、`--usage` 和 `--confirm` |

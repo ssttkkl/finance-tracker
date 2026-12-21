@@ -338,6 +338,36 @@ def check_edit(workspace):
     record("cash.edit-plan-commit",True)
 
 
+def check_transfer(workspace):
+    source, target = [str(cli_json("account","create","--name",name,"--currency","USD",
+                                  "--currency","CNY")["id"]) for name in ["现金甲","现金乙"]]
+    def balances(account):
+        rows = cli_json("account","show",account,"--json")["balances"]
+        return [(r["currency"],r["balance"]) for r in rows]
+    assert balances(source) == balances(target) == []
+    assert cli_json("account","show",source,"--workspace","wrong","--json",
+                    expect_ok=False)["error"]["code"] == "workspace_conflict"
+    common = ["cash","transfer","--from-account",source,"--to-account",target,
+              "--from-currency","CNY","--amount","5.80","--date","2026-11-26",
+              "--note","转账","--workspace",workspace,"--json"]
+    cross = common + ["--to-currency"," usd ","--time","04:00:00"]
+    before = cli_json("ledger","version")
+    same = common + ["--to-currency"," cny ","--time","04:00"]
+    for invalid in [cross, same+["--to-amount","5.80"],same+["--to-amount","4.80"]]:
+        assert cli_json(*invalid,expect_ok=False)["error"]["code"] == "invalid_amount"
+        assert cli_json("ledger","version") == before
+        assert balances(source) == balances(target) == []
+    for args in [same,
+                 cross + ["--to-amount","0.800000000000000001"]]:
+        result = cli_json(*args)
+        assert set(result) == {"operation_id","receipt"} and result["operation_id"]
+        assert result["receipt"]["operation_kind"] == "cash_create_transfer"
+        assert result["receipt"]["committed"] and result["receipt"]["status"] == "success"
+    assert balances(source) == [("CNY","-11.60")]
+    assert balances(target) == [("CNY","5.80"),("USD","0.800000000000000001")]
+    record("cash.transfer-exact", True)
+
+
 def main():
     os.makedirs(WORK, exist_ok=True)
 
@@ -731,6 +761,7 @@ def main():
     mixed = cli_json("import", "run", wx, "--account-id", str(accounts["微信"]))
     record("processing.direction.mixed.pending", mixed["mapping"]["pending"]["category"] == 2, str(mixed))
 
+    check_transfer(workspace_id)
     check_edit(workspace_id)
     # 7. 投资 / 同步 / 助手
     broker = cli_json("account", "create", "--name", "证券账户", "--type", "security")
