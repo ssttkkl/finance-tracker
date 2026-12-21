@@ -88,6 +88,13 @@ impl<'a> SourceTable<'a> {
         }
         let mut row = self.columns.row(line, cells, id)?;
         if !matches!(self.source, SourceType::Alipay | SourceType::Wechat) {
+            if let Some(col) = exact_column(&self.header, "对方账号") {
+                row.read_counterparty_account(field(Some(col)));
+            } else if let Some(col) = exact_column(&self.header, "对方账号与户名") {
+                if let Some((number, _)) = field(Some(col)).split_once('/') {
+                    row.read_counterparty_account(number);
+                }
+            }
             row.currency = crate::bank_currency(field(self.currency)).unwrap_or_default().to_owned();
         }
         Ok(row)
@@ -145,7 +152,10 @@ pub fn column(header: &[String], keywords: &[&str]) -> Option<usize> {
         .find_map(|keyword| normalized.iter().position(|cell| cell.contains(keyword)))
 }
 
-const PARTY_COLUMNS: &[&str] = &["对方户名", "交易对方", "对方账号与户名", "对方"];
+fn party_column(header: &[String]) -> Option<usize> {
+    ["对方户名", "交易对方", "对方账号与户名", "对方"]
+        .iter().find_map(|name| exact_column(header, name))
+}
 const NOTE_COLUMNS: &[&str] = &["商品说明", "商品", "摘要", "备注"];
 
 /// 保留展示值与来源列的对应关系。微信只读取固定列。
@@ -154,7 +164,7 @@ pub fn display_columns<'a>(header: &'a [String], source: &str) -> (Option<&'a st
         return (Some("交易对方"), Some("商品"));
     }
     let name = |keys| column(header, keys).map(|i| header[i].as_str());
-    (name(PARTY_COLUMNS), name(NOTE_COLUMNS))
+    (party_column(header).map(|i| header[i].as_str()), name(NOTE_COLUMNS))
 }
 
 pub struct Columns {
@@ -217,7 +227,7 @@ impl Columns {
                 &["交易时间", "付款时间", "创建时间", "入账日期", "交易日期"],
             )?,
             amount,
-            counterparty: column(header, PARTY_COLUMNS),
+            counterparty: party_column(header),
             // 备注按契约取来源的说明列，不回退「备注」：微信取「商品」、支付宝取「商品说明」、
             // 建行取「摘要」（docs/import/cash-import-redesign-contracts.md:361、
             // docs/import/cash-import-flow.md:115）。
@@ -244,6 +254,8 @@ impl Columns {
         let occurred_at = crate::normalize_wall_clock(&get(Some(self.time))).ok_or(RowIssue::Time)?;
         Ok(ParsedRow {
             issue: None,
+            counterparty_account: String::new(),
+            counterparty_account_attrs: Vec::new(),
             original: Default::default(),
             line,
             occurred_at,

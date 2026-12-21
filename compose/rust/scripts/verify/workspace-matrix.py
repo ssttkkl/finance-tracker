@@ -141,6 +141,42 @@ def count(table, column, wid):
 if pg and not sql("SELECT current_database()").endswith("_test"):
     raise RuntimeError("PostgreSQL 必须使用专用 _test 库")
 assert sql("SELECT count(*) FROM users") == "0", "仅使用专用空库"
+sql("INSERT INTO workspaces(id,name,created_at) VALUES ('default','existing',CURRENT_TIMESTAMP)")
+signup = {"email": "Admin@ssttkkl.fun", "password": "password-123456"}
+registered = call(None, "POST", "register", body=signup)
+assert registered["workspaces"] == [] and registered.get("active_workspace_id") is None
+assert call(None, "GET", "session", registered["token"])["workspaces"] == []
+assert count("workspace_memberships", "workspace_id", "default") == 0
+for action, email, status, code in [
+    ("register", signup["email"].lower(), 409, "auth_email_unavailable"),
+    ("login", signup["email"], 401, "invalid_credentials"),
+    ("login", "unknown@example.invalid", 401, "invalid_credentials"),
+]:
+    try:
+        call(None, "POST", action, body={"email": email, "password": "different-password"})
+    except urllib.error.HTTPError as error:
+        assert error.code == status and json.load(error)["error"]["code"] == code
+    else:
+        raise AssertionError(action)
+assert sql("SELECT count(*) FROM user_sessions") == "1"
+
+# 会话写入失败时，注册及邮箱占用必须一并回滚。
+if pg:
+    sql("""CREATE FUNCTION reject_session() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'session failure'; END $$;
+           CREATE TRIGGER reject_session BEFORE INSERT ON user_sessions FOR EACH ROW EXECUTE FUNCTION reject_session();""")
+else:
+    sql("""CREATE TRIGGER reject_session BEFORE INSERT ON user_sessions
+           BEGIN SELECT RAISE(ABORT,'session failure'); END;""")
+try:
+    call(None,"POST","register",body={"email":"guest@example.invalid","password":"password-123456"})
+except urllib.error.HTTPError as error:
+    assert error.code == 503
+else:
+    raise AssertionError("会话写入失败时注册成功")
+sql("DROP TRIGGER reject_session ON user_sessions; DROP FUNCTION reject_session();" if pg else "DROP TRIGGER reject_session;")
+assert sql("SELECT count(*) FROM users") == "1"
+
 guest = call("register", "POST", "register", body={"email": "guest@example.invalid", "password": "password-123456"})
 for i in range(22):
     if i == 2:

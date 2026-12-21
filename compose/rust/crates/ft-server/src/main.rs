@@ -529,7 +529,7 @@ async fn list_members_record(
     Ok(Json(members::list_members(&state, &access).await?))
 }
 
-fn member_input<T: serde::de::DeserializeOwned>(body: &serde_json::value::RawValue) -> Option<T> {
+fn object_input<T: serde::de::DeserializeOwned>(body: &serde_json::value::RawValue) -> Option<T> {
     let text = body.get().trim_start();
     if !text.starts_with('{') {
         return None;
@@ -542,7 +542,7 @@ async fn add_member(
     admin: AdminWorkspace,
     Json(body): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<Value> {
-    let body: MemberBody = member_input(&body).ok_or_else(|| FtError::new(422, "payload_invalid"))?;
+    let body: MemberBody = object_input(&body).ok_or_else(|| FtError::new(422, "payload_invalid"))?;
     Ok(Json(
         members::add_member(&state, &admin, &body.email, &body.role).await?,
     ))
@@ -569,7 +569,7 @@ async fn create_invitation(
     admin: AdminWorkspace,
     Json(body): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<ft_contracts::auth::CreatedInvitation> {
-    let request = member_input(&body).ok_or_else(|| FtError::new(422, "payload_invalid"))?;
+    let request = object_input(&body).ok_or_else(|| FtError::new(422, "payload_invalid"))?;
     Ok(Json(members::create_invitation(&state, &admin, request).await?))
 }
 
@@ -1057,12 +1057,13 @@ async fn cash_resolve(
     Ok(Json(cash_page::draft::resolve(&state, &access, &body).await?))
 }
 
-async fn legacy_put_alias(
+async fn put_account_alias(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
-    Json(body): Json<Value>,
+    access: WorkspaceAccess,
+    Json(body): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<Value> {
-    Ok(Json(legacy_write::put_account_alias(&state, &workspace, &body).await?))
+    let body = object_input(&body).ok_or_else(account::invalid)?;
+    Ok(Json(account::register_alias(&state, &access, body).await?))
 }
 
 async fn deletion_impact(State(state): State<AppState>, access: WorkspaceAccess, body: axum::body::Body) -> ApiResult<Value> {
@@ -1096,7 +1097,7 @@ async fn set_member_role(
     Path(user_id): Path<String>,
     Json(body): Json<Box<serde_json::value::RawValue>>,
 ) -> ApiResult<ft_contracts::auth::UpdatedMember> {
-    let request = member_input(&body).ok_or_else(|| {
+    let request = object_input(&body).ok_or_else(|| {
         FtError::bad_request("payload_invalid").with_details(json!({"field": "role"}))
     })?;
     Ok(Json(members::set_member_role(&state, &admin, &user_id, request).await?))
@@ -1312,7 +1313,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-mutations/plans", post(cash_create_plan))
         .route("/api/v1/cash-mutations/plans/{plan_id}/commit", post(cash_commit_plan))
         .route("/api/v1/cash-mutations/resolve", post(cash_resolve))
-        .route("/api/v1/relations/aliases", post(legacy_put_alias))
+        .route("/api/v1/relations/aliases", post(put_account_alias))
         .route("/api/v1/cash-projections/delete-impact", post(deletion_impact))
         .route("/api/v1/cash-projections", delete(delete_entries))
         .route("/api/v1/cash-projections/categories", put(legacy_put_projection_categories))

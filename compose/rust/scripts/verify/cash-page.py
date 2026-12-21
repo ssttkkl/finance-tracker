@@ -1531,6 +1531,7 @@ with tempfile.TemporaryDirectory() as temp:
     preview_page = online_page(plan)
     assert preview_page["total_count"] == 1 and preview_page["next_cursor"] is None
     item = preview_page["items"][0]
+    assert {"counterparty_account", "counterparty_account_attrs"}.isdisjoint(item)
     assert item["occurred_at"] == "2025-01-01T04:00:00+00:00", item["occurred_at"]
     def detail(preview,row,status=200,scoped=True):
         return import_call("plans/detail",dict(session_id=preview["session_id"],plan_id=preview["plan_id"],
@@ -2084,7 +2085,9 @@ with tempfile.TemporaryDirectory() as temp:
     assert revised_detail["source_payload"] == initial["source_payload"]
     assert revised_detail["source_note"] == initial["item"]["note"]
     assert revised_detail["source_counterparty"] == initial["item"]["counterparty"]
-    assert all(revised_detail["item"][key] == value for key,value in fields.items())
+    assert {"counterparty_account", "counterparty_account_attrs"}.isdisjoint(revised_detail["item"])
+    for key in ("counterparty", "category_id", "note"):
+        assert revised_detail["item"][key] == fields[key]
     assert all(revised_detail["entry"][key] == value for key,value in fields.items())
     cleared_edit = replan(edited_plan,[dict(choice,patch={"note":"","category_id":None})])
     assert only_detail(cleared_edit)["entry"]["note"] == ""

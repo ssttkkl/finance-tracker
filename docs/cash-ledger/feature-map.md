@@ -1,5 +1,7 @@
 # 现金账本模块
 
+[转账建议](../../compose/rust/crates/ft-server/src/relation/transfers.rs)优先匹配已登记的本人账号。唯一命中时可在 7 天内跨币种匹配。没有可靠归属时只建议转出后 72 小时内同币种等额的合规流水。建议都需要本人确认。
+
 [Rust CLI](../../compose/README.md#查询收支) 与 Compose 共用在线收支查询。终端用 `ft cash list` 分页读取，`ft cash summary` 按月和币种汇总。两者都按工作区和时区筛选。按位置续页可传账本版本，版本变化后重新读取。
 
 终端用 `cash add` 记账，用 `cash transfer` 一次保存转账两端和关联，用 `cash record ID` 查看流水。使用 `cash candidates` 查找关联目标，`cash edit` 预览修改，`cash plan` 再次查看，`cash commit` 按预览版本提交。用 `cash show ID` 查看一笔收支及其组成流水、关联和退款。响应丢失后只在当前进程查一次原收据，无法确定时显示操作 ID。见[记账与查看流水](../../compose/README.md#记账与查看流水)。

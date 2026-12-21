@@ -77,9 +77,11 @@ internal fun readOnlineSummary(input: OnlineSummaryRequestDto, response: ClientH
 }
 
 private fun checkPlanRow(item: OnlinePlanRowDto, status: String) {
+    val missingType = item.anticipatedState == "draft" && "incomplete_record" in item.issueCodes &&
+        item.recordType.isEmpty() && item.recordSubtype.isEmpty()
     if (item.previewItemId.isBlank() || item.fileRef.isBlank() ||
         item.rowRef.isBlank() || item.amount.isBlank() || item.currency.isBlank() ||
-        item.occurredAt.isBlank() || item.recordType.isBlank() ||
+        item.occurredAt.isBlank() || (item.recordType.isBlank() && !missingType) ||
         item.confirmationStatus !in setOf("confirmed","pending") ||
         status != "all" && item.confirmationStatus != status ||
         item.anticipatedState !in setOf("posted","draft") ||
@@ -116,8 +118,7 @@ internal fun readOnlineDetail(input: OnlineDetailRequestDto, response: ClientHtt
         }) invalid()
     if (detail.sessionId != input.sessionId || detail.planId != input.planId ||
         input.sessionId.isBlank() || input.planId.isBlank() || input.previewItemId != item.previewItemId ||
-        detail.entry.categoryId != item.categoryId || detail.entry.counterpartyAccount != item.counterpartyAccount ||
-        detail.entry.counterpartyAccountAttrs != item.counterpartyAccountAttrs ||
+        detail.entry.categoryId != item.categoryId ||
         detail.entry.editRef.isBlank() || detail.entry.note != item.note || detail.entry.counterparty != item.counterparty ||
         detail.allowedActions.distinct().size != detail.allowedActions.size ||
         detail.allowedActions.any { it != "apply" && it != "defer" } ||

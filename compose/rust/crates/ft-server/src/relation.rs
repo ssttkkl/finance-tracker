@@ -12,25 +12,28 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 mod decision;
+mod transfers;
 pub use decision::decide;
 pub(crate) use decision::{merge, set_state};
 
 struct Side {
     part: Part,
     revision: i64,
+    account_number: String,
+    account_attrs: String,
     counterparty: String,
     occurred: LedgerTime,
 }
 
 const DAY: i64 = 86_400_000_000;
 const REFUND_WINDOW: i64 = 30 * DAY;
-const TRANSFER_WINDOW: i64 = 3 * DAY;
 
 // 这里只处理独立、完整的正式流水，已参与关联或投资划转的组成项不可再用。
 const ELIGIBLE: &str = "SELECT CAST(t.id AS BIGINT), t.row_revision, t.record_type, t.record_subtype,
     CAST(t.amount AS TEXT), t.counterparty, CAST(t.occurred_at AS TEXT),
     CAST(c.id AS BIGINT), CAST(c.account_id AS BIGINT), c.currency, CAST(c.amount AS TEXT), t.source_type,
-      CASE WHEN t.record_type='refund' THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END
+      CASE WHEN t.record_type='refund' THEN CAST(t.relation_metadata AS TEXT) ELSE NULL END,
+      t.counterparty_account, CAST(t.counterparty_account_attrs AS TEXT)
     FROM cash_transactions t JOIN cash_transaction_components c
       ON c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id AND c.ordinal=0
     JOIN accounts a ON a.workspace_id=t.workspace_id AND a.id=t.account_id AND a.active
@@ -57,6 +60,8 @@ type Row = (
     String,
     Option<String>,
     Option<String>,
+    String,
+    String,
 );
 
 fn decode(row: Row) -> FtResult<Option<Side>> {
@@ -74,6 +79,8 @@ fn decode(row: Row) -> FtResult<Option<Side>> {
         component,
         source,
         meta,
+        account_number,
+        account_attrs,
     ) = row;
     let amount = Amount::from_fact(&raw)?;
     if amount.is_zero()
@@ -105,6 +112,8 @@ fn decode(row: Row) -> FtResult<Option<Side>> {
             subtype,
         },
         revision,
+        account_number,
+        account_attrs,
         counterparty,
         occurred,
     }))
@@ -162,8 +171,8 @@ impl Side {
             {
                 Kind::RefundOffset
             }
-            ("transfer_in" | "withdrawal_in", false)
-            | ("transfer_out" | "withdrawal_out", true)
+            ("transfer_in" | "withdrawal_in" | "fx_in", false)
+            | ("transfer_out" | "withdrawal_out" | "fx_out", true)
             | ("repayment", _) => Kind::TransferPair,
             _ => return None,
         };
@@ -184,6 +193,7 @@ async fn scan(
     tx: &mut WorkspaceTx,
     workspace: &str,
     ids: &[i64],
+    transfers: &mut transfers::Transfers,
 ) -> FtResult<(BTreeMap<i64, (Key, i64)>, Index)> {
     let filter = match tx {
         WorkspaceTx::Sqlite(_) => "t.id IN (SELECT value FROM json_each($2))",
@@ -220,6 +230,10 @@ async fn scan(
         let time = side.occurred.micros();
         low = low.min(time);
         high = high.max(time);
+        if key.kind == Kind::TransferPair {
+            transfers.track(side, true);
+            continue;
+        }
         anchors.insert(side.part.parent, (key.clone(), time));
         index
             .entry(key.clone())
@@ -228,7 +242,7 @@ async fn scan(
         key.negative = !key.negative;
         index.entry(key).or_default();
     }
-    if anchors.is_empty() {
+    if low > high {
         return Ok((anchors, index));
     }
     // 两种落库时间格式允许带时区。数据库粗筛为时区偏移和日期分隔符各多留一天，精确窗口统一在 UTC 下判断。
@@ -264,7 +278,9 @@ async fn scan(
             last = row.0;
             let Some(side) = decode(row)? else { continue };
             let Some(key) = side.key() else { continue };
-            if let Some(bucket) = index.get_mut(&key) {
+            if key.kind == Kind::TransferPair {
+                transfers.track(side, false);
+            } else if let Some(bucket) = index.get_mut(&key) {
                 bucket.insert((side.occurred.micros(), last), side);
             }
         }
@@ -326,8 +342,9 @@ pub async fn match_transactions(
     if ids.is_empty() {
         return Ok(0);
     }
-    let (anchors, mut index) = scan(tx, workspace, ids).await?;
-    let mut count = 0;
+    let mut transfers = transfers::Transfers::default();
+    let (anchors, mut index) = scan(tx, workspace, ids, &mut transfers).await?;
+    let mut count = transfers.suggest(tx, workspace).await?;
     for id in ids {
         let Some((key, time)) = anchors.get(id) else {
             continue;
@@ -338,11 +355,7 @@ pub async fn match_transactions(
         };
         let mut opposite = key.clone();
         opposite.negative = !key.negative;
-        let (window, name) = match key.kind {
-            Kind::TransferPair => (TRANSFER_WINDOW, "transfer_pair"),
-            Kind::RefundOffset => (REFUND_WINDOW, "refund_offset"),
-            Kind::PaymentMirror => continue,
-        };
+        let window = REFUND_WINDOW;
         let (lo, hi) = if key.negative {
             (time, time + window)
         } else {
@@ -374,7 +387,7 @@ pub async fn match_transactions(
         persist_relation(
             tx,
             workspace,
-            name,
+            "refund_offset",
             primary,
             secondary,
             &edge.roles.0,
@@ -400,7 +413,6 @@ async fn persist_relation(
     let evidence = json!({
         "rule": kind,
         "amount": primary.part.amount.magnitude().to_string(),
-        "counterparty": primary.counterparty.trim(),
         "gap_days": (secondary.occurred.micros()-primary.occurred.micros()) / DAY,
     })
     .to_string();

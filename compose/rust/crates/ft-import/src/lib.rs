@@ -80,9 +80,11 @@ pub struct ParsedRow {
     /// 未识别的银行币种留空，校验时标记为异常行。
     pub currency: String,
     pub counterparty: String,
+    pub counterparty_account: String,
+    pub counterparty_account_attrs: Vec<String>,
     pub note: String,
+    /// 分类前是来源业务列，分类后与子类型一起保存标准值。缺少证据时两者均为空。
     pub record_type: String,
-    /// 落库用类型（`ParsedRow.record_type` 是来源原文，这里是判定结果）。
     pub record_subtype: String,
     pub category: String,
     /// 来源方订单号（微信「交易单号」、支付宝「交易订单号」等），空表示该来源没有稳定单号。
@@ -101,6 +103,24 @@ pub struct ParsedRow {
 }
 
 impl ParsedRow {
+    /// 仅接收银行表格明确标为对方账号的单元格。
+    pub(crate) fn read_counterparty_account(&mut self, value: &str) {
+        let value = value.trim();
+        if value.is_empty() || value.len() > 512 {
+            return;
+        }
+        let attr = if value.bytes().all(|b| b.is_ascii_digit()) {
+            if value.len() == 4 { "tail" } else { "full" }
+        } else if value.contains('*') && value.bytes().any(|b| b.is_ascii_digit())
+            && value.bytes().all(|b| b.is_ascii_digit() || b == b'*') {
+            "masked"
+        } else {
+            return;
+        };
+        self.counterparty_account = value.to_owned();
+        self.counterparty_account_attrs = vec![attr.into()];
+    }
+
     pub fn skip_reason(&self) -> Option<&'static str> {
         self.issue.map(RowIssue::code)
     }
@@ -259,20 +279,18 @@ mod tests {
     }
 }
 
-/// 建行「对方账号与户名」是 `账号/户名` 一格：对方要取户名，账号单独留在原串里没有意义。
-///
-/// 旧实现 `ccbCounterparty` / `ccbAcctCounterparty`（`CashStatementRowNormalizationRules`）：
-/// 优先用「交易地点/附言」并剥掉渠道前缀，没有附言时取 `/` 后的户名。这里做同一件事的后半段。
+/// 建行组合列只把明确的户名用于展示，原值保留在来源行。
 pub fn split_ccb_counterparty(source: SourceType, document: &mut ParsedDocument) {
     if source != SourceType::CcbDebit {
         return;
     }
     for row in &mut document.rows {
-        if let Some((_, name)) = row.counterparty.rsplit_once('/') {
-            let name = name.trim();
-            if !name.is_empty() && !name.chars().all(|ch| ch.is_ascii_digit() || ch == '*') {
-                row.counterparty = name.to_string();
-            }
+        let value = row.counterparty.trim();
+        let name = value.rsplit_once('/').map_or(value, |(_, name)| name.trim());
+        if name.chars().all(|ch| ch.is_ascii_digit() || ch == '*') {
+            row.counterparty.clear();
+        } else if name != row.counterparty {
+            row.counterparty = name.to_string();
         }
     }
 }
@@ -284,6 +302,8 @@ mod counterparty_tests {
     fn row(counterparty: &str) -> ParsedRow {
         ParsedRow {
             issue: None,
+            counterparty_account: String::new(),
+            counterparty_account_attrs: Vec::new(),
             original: Default::default(),
             line: 1,
             occurred_at: "2024-01-01 00:00:00".to_string(),
@@ -309,7 +329,7 @@ mod counterparty_tests {
             position: None,
             coverage: None,
             source_type: Some(SourceType::CcbDebit),
-            rows: vec![row("6222021001099998888/张三"), row("7399/***知非"), row("仅账号 6222")],
+            rows: vec![row("6222021001099998888/张三"), row("7399/***知非"), row("仅账号 6222"),row("12345678/"),row("1234/***")],
             warnings: Vec::new(),
             owner: None,
         };
@@ -317,5 +337,7 @@ mod counterparty_tests {
         assert_eq!(document.rows[0].counterparty, "张三");
         assert_eq!(document.rows[1].counterparty, "***知非");
         assert_eq!(document.rows[2].counterparty, "仅账号 6222");
+        assert!(document.rows[3..].iter().all(|r| r.counterparty.is_empty()));
+        assert_eq!(crate::tabular::display_columns(&["对方账号".into()], "icbc_debit").0, None);
     }
 }

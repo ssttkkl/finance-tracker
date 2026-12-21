@@ -92,9 +92,11 @@ pub(super) fn apply(
         return Err(invalid());
     }
     row.manual_parts = true;
-    assigned.draft = missing || missing_account;
+    assigned.draft = missing || missing_account || raw.record_type.is_empty();
     Ok(if missing_account {
         Outcome::MissingAccount
+    } else if raw.record_type.is_empty() {
+        Outcome::MissingType
     } else if missing {
         Outcome::Draft
     } else {

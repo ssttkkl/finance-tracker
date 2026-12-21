@@ -9,14 +9,14 @@
 1. 每份文件的原始行数与 oracle 一致（解析层）；
 2. 去重后总行数与按来源行数一致（身份层：有订单号按订单号，没有的按内容摘要）；
 3. 同一份文件重复导入 `inserted` 必须为 0（幂等）；
-4. 关系配对条数与 oracle 完全一致，且每条端点满足同对方/等额/反向（匹配层）。
+4. 关系配对条数与 oracle 完全一致，且本组无登记账号的转账在 72 小时内同币种等额反向，退款要求同对方（匹配层）。
 
 这里仅覆盖表格账单，不验证 PDF 抽取。
 
 用法：run_full_bills.py <服务端根 URL> <工作目录> [fixture 目录]
 """
 
-from fixture_mappings import canonical, mapped_inputs, matched_pairs, norm_time
+from fixture_mappings import canonical, mapped_inputs, matched_pairs, norm_time, relation_issues
 import json
 import os
 import subprocess
@@ -129,20 +129,8 @@ def main():
           "stored=%d oracle=%d" % (len(relations), len(expected)))
 
     by_id = {row["id"]: row for row in rows}
-    issues = []
-    for relation in relations:
-        primary = by_id.get(relation.get("primary_transaction_id"))
-        secondary = by_id.get(relation.get("secondary_transaction_id"))
-        if not primary or not secondary:
-            issues.append("关系 %s 端点缺失" % relation.get("id"))
-            continue
-        if primary["counterparty"].strip().lower() != secondary["counterparty"].strip().lower():
-            issues.append("关系 %s 对方不一致" % relation.get("id"))
-        if abs(Decimal(str(primary["amount"]))) != abs(Decimal(str(secondary["amount"]))):
-            issues.append("关系 %s 金额不等" % relation.get("id"))
-        if (Decimal(str(primary["amount"])) < 0) == (Decimal(str(secondary["amount"])) < 0):
-            issues.append("关系 %s 符号未反向" % relation.get("id"))
-    check("关系端点满足同对方/等额/反向", not issues, "；".join(issues[:3]))
+    issues = relation_issues(relations, by_id)
+    check("退款同对方，转账满足短窗口，金额等额反向", not issues, "；".join(issues[:3]))
 
     matched = matched_pairs(expected, relations, by_id)
     check("关系配对全部命中 oracle", matched == len(expected), "命中 %d / %d" % (matched, len(expected)))

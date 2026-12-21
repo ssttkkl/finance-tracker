@@ -97,9 +97,8 @@ internal suspend fun FinanceApiClient.onlineImportProcessing(
 
 private fun projected(row: OnlinePlanRowDto): ImportProjectedItem {
     val display = ImportDisplay(row.occurredAt, row.amount, row.currency, row.counterparty, row.note, row.accounts,
-        categoryId = row.categoryId, counterpartyAccount = row.counterpartyAccount,
-        counterpartyAccountAttrs = row.counterpartyAccountAttrs,
-        recordType = row.recordType, recordSubtype = row.recordSubtype)
+        categoryId = row.categoryId,
+        recordType = row.recordType.ifEmpty { null }, recordSubtype = row.recordSubtype.ifEmpty { null })
     val reasons = row.issueCodes.map { code ->
         try { cashImportIssue(code).toDomain() } catch (_: IllegalArgumentException) { invalidPlan() }
     }
@@ -122,8 +121,8 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
         put("currency", row.currency)
         put("counterparty", detail.sourceCounterparty)
         put("note", detail.sourceNote)
-        put("record_type", row.recordType)
-        put("record_subtype", row.recordSubtype)
+        put("record_type", selected.display.recordType)
+        put("record_subtype", selected.display.recordSubtype)
         put("account_id", detail.accountId)
         put("state", row.anticipatedState)
         put("components", Json.encodeToJsonElement(detail.components))

@@ -328,7 +328,7 @@ class OnlineImportFilesTest {
     private val summary = OnlinePlanSummaryDto("session", "new", "UTC", totals, OnlineSummaryGroupDto(0, emptyList()), totals, true, 1, 0, 0, 0)
     private val page = OnlineItemsPageDto("session","new",0,1,null,listOf(
         OnlinePlanRowDto("item","row","saved","pending","draft",false,"2026-01-03T00:00:00Z",
-            "consumption","not_applicable","-3","CNY","店","餐费",emptyList(),listOf("account_missing"),null,"",emptyList(),false)))
+            "consumption","not_applicable","-3","CNY","店","餐费",emptyList(),listOf("account_missing"),null,false)))
     private val names = mapOf("f1" to "账单.csv")
     private val choices = ImportChoiceSet(listOf(ImportAccountSelection("src",ImportAccountTarget("42",7))))
 
@@ -900,13 +900,14 @@ class OnlineImportFilesTest {
     }
 
     @Test fun previewDetailUsesSelectedRowAndPreservesOriginalText() = runTest {
-        var row = page.items.single()
+        val missing = page.items.single().copy(recordType = "", recordSubtype = "", issueCodes = listOf("incomplete_record"))
+        var row = missing
         val files = view.files + OnlineImportFileDto("second","f2","wechat",1, "ready", null)
         val client = api { request ->
             when (request.url.encodedPath.substringAfterLast('/')) {
                 "context" -> respond(wire.encodeToString(ready.copy(lastPlanId="new", files=files)))
                 "summary" -> respond(wire.encodeToString(summary))
-                "items" -> respond(wire.encodeToString(page))
+                "items" -> respond(wire.encodeToString(page.copy(items = listOf(missing))))
                 "detail" -> respond(wire.encodeToString(OnlinePlanDetailDto("session","new",row,
                     OnlinePlanEntryDto("edit",listOf("note"),"",emptyList(),"店","餐费",null),"来源说明","原交易方","save_draft",listOf("apply","defer"),listOf("components"),"wechat",
                     kotlinx.serialization.json.buildJsonObject {
@@ -924,6 +925,9 @@ class OnlineImportFilesTest {
             val item = plan.items.single()
             val detail = client.onlineImportDetail(plan,item)
             val member = detail.members.single()
+            assertEquals(null, item.display.recordType)
+            assertEquals(StructuredNull,member.fields.fields["record_type"])
+            assertEquals(StructuredNull,member.fields.fields["record_subtype"])
             assertEquals(listOf("components"),member.editableFields)
             val parts = (member.fields.fields.getValue("components") as StructuredArray).values.map { (it as StructuredObject).fields }
             assertEquals(StructuredNull,parts.first()["account_id"])

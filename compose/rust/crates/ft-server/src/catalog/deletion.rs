@@ -55,13 +55,15 @@ impl Impact {
 
 // 同一流水可能同时保留来源分类和当前收支分类。独立恢复值只阻止直接删除。
 // 先合并命中 ID，再排除已删除流水，避免新库缺统计信息时按工作区交叉连接收支和流水。
-macro_rules! impact_query { ($entries:literal) => {concat!("SELECT
+// 用子查询判断成员归属，让 PostgreSQL 可以把命中的收支 ID 建成哈希集合。
+const IMPACT: &str = "SELECT
     CAST(COALESCE(s.revision,0) AS BIGINT), CAST(c.revision AS BIGINT),
     (SELECT count(*) FROM cash_categories WHERE workspace_id=$1 AND parent_id=$2),
     (SELECT count(*) FROM (
         SELECT id FROM cash_transactions WHERE workspace_id=$1 AND category_id=$2
         UNION
-        SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND entry_id ",$entries,"
+        SELECT transaction_id FROM cash_entry_members WHERE workspace_id=$1 AND
+            (entry_id IN (SELECT id FROM cash_entries WHERE workspace_id=$1 AND category_id=$2)) IS TRUE
         EXCEPT
         SELECT id FROM cash_transactions WHERE workspace_id=$1 AND deleted_at IS NOT NULL
     ) AS affected),
@@ -70,10 +72,7 @@ macro_rules! impact_query { ($entries:literal) => {concat!("SELECT
      EXISTS (SELECT 1 FROM cash_entry_members WHERE workspace_id=$1 AND standalone_values ->> 'category_id'=$2) OR
      EXISTS (SELECT 1 FROM cash_transactions WHERE workspace_id=$1 AND manual_overrides ->> 'category_id'=$2))
     FROM cash_categories c LEFT JOIN cash_category_states s ON s.workspace_id=c.workspace_id
-    WHERE c.workspace_id=$1 AND c.id=$2")}; }
-
-const IMPACT: &str = impact_query!("IN (SELECT id FROM cash_entries WHERE workspace_id=$1 AND category_id=$2)");
-const PG_IMPACT: &str = impact_query!("= ANY(ARRAY(SELECT id FROM cash_entries WHERE workspace_id=$1 AND category_id=$2))");
+    WHERE c.workspace_id=$1 AND c.id=$2";
 
 async fn read(tx: &mut WorkspaceTx, workspace: &str, id: &str) -> FtResult<Impact> {
     let (revision, category_revision, children, used, referenced): (i64, i64, i64, i64, bool) =
@@ -86,7 +85,7 @@ async fn read(tx: &mut WorkspaceTx, workspace: &str, id: &str) -> FtResult<Impac
                     .await
             }
             WorkspaceTx::Postgres(db) => {
-                sqlx::query_as(PG_IMPACT)
+                sqlx::query_as(IMPACT)
                     .bind(workspace)
                     .bind(id)
                     .fetch_optional(&mut **db)

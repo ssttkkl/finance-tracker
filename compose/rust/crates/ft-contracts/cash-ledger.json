@@ -172,8 +172,6 @@
       "accounts": "String[]",
       "issue_codes": "String[]",
       "category_id": "String?",
-      "counterparty_account": "String",
-      "counterparty_account_attrs": "String[]",
       "is_update": "bool"
     },
     "OnlineSkippedRow": {

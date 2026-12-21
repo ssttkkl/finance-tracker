@@ -77,6 +77,8 @@ mod tests {
     fn row(note: &str) -> ParsedRow {
         ParsedRow {
             issue: None,
+            counterparty_account: String::new(),
+            counterparty_account_attrs: Vec::new(),
             original: Default::default(),
             line: 2,
             occurred_at: "2023-06-12 08:00:00".to_string(),

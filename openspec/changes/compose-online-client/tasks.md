@@ -1,5 +1,13 @@
 # Compose 在线迁移
 
+## 导入计划字段与详情
+
+- [x] 1–3. 思考、计划、任务拆分。沿用 A 类在线迁移。按 statement-import 和 cash-record-classification 区分空类型、异常行及按需读取的账号。三端复用生成合同，先测选中行和详情身份。
+- [x] 4. 构建。先复现客户端拒绝空类型、显示占位和预览返回账号。空类型仅用于缺类型待确认草稿，移除列表中的账号与属性，详情保留原值。
+- [x] 5. 审查。独立 5a、5b 契约审查发现列表泄露完整账号，修复后复审通过。无布局、交互和文案变化，沿用已有空值展示。Web、Android、iOS 同步生成 DTO。
+- [x] 6. 验证。2026-12-21 23:58 CST，基线与 HEAD 5904c80c2。隔离暂存范围运行 gen-identity.py --check、:client-operations:jvmTest、Android、Wasm、iOS 模拟器合同层编译、双库响应下 :shared:testAndroidHostTest（排除投资集成）、共享 JS、Wasm 编译和 :webApp:wasmJsBrowserProductionWebpack 通过。标准共享 iOS 编译受 Xcode 26.2 模拟器缺失阻塞，隔离副本直连已缓存的 SQLCipher，:shared:compileKotlinIosArm64 与 :shared:compileKotlinIosSimulatorArm64 通过。未做原生设备测试。登录浏览器验证随部署诊断执行。
+- [x] 7. 收尾。同步导入功能地图，合同双方一并发布或回退，观察草稿详情读取。沿用既有隐私与空值规范，无新增通用规则。未发布。
+
 ## 1. 思考
 - [x] A 类。三端共用账本和写入恢复流程。用户确认不探测网络，发送失败提示“网络异常”，全部切换后删除旧链路。
 - [x] 按功能地图和 FinanceTrackerGraph 盘点主要流程，入口与缺口见 design.md。每项切换前仍需按场景验证。

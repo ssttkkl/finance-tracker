@@ -1851,7 +1851,7 @@
    "kind": "http",
    "method": "POST",
    "path": "/api/v1/relations/aliases",
-   "handler": "legacy_put_alias"
+   "handler": "put_account_alias"
   },
   {
    "kind": "http",
@@ -2901,7 +2901,7 @@
    {
     "method": "POST",
     "path": "/api/v1/relations/aliases",
-    "handler": "legacy_put_alias"
+    "handler": "put_account_alias"
    },
    {
     "method": "GET",

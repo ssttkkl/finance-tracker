@@ -1,5 +1,7 @@
 # 导入模块
 
+[账单分类](../../compose/rust/crates/ft-import/src/record_type.rs)使用来源证据。有效交易缺少业务类型时保留金额和币种，保存为草稿，不参与统计。异常行跳过并在处理明细说明原因。完整对方账号仅在有权限的预览详情中读取。
+
 正式导入页一次读取账户、分类和账本选项。请求发不出去时显示“网络异常”，可以重试。账户恢复完成后才可确认导入。
 
 Rust 服务用[独立进程](../../compose/rust/crates/ft-server/src/worker.rs)解析工行 PDF 和 XLS、XLSX 账单。PDFium 随镜像分发。CLI 和在线文件请求复用同一解析逻辑，三端正式导入页共用[在线任务](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/OnlineImportWorkflow.kt)。

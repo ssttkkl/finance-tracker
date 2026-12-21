@@ -162,6 +162,7 @@ fn apply_rows(
                 | Outcome::Posted
                 | Outcome::Ambiguous
                 | Outcome::Draft
+                | Outcome::MissingType
                 | Outcome::Unrecognized
                 | Outcome::MissingAccount,
                 "defer" | "apply",

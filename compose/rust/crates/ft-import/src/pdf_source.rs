@@ -61,7 +61,7 @@ fn debit_row() -> &'static regex_lite::Regex {
 
 fn account_number() -> &'static regex_lite::Regex {
     static ACCOUNT: OnceLock<regex_lite::Regex> = OnceLock::new();
-    ACCOUNT.get_or_init(|| regex_lite::Regex::new(r"(\d{4}\*{4}\d{4}|\d{8,})$").expect("account"))
+    ACCOUNT.get_or_init(|| regex_lite::Regex::new(r"([0-9*]{8,})$").expect("account"))
 }
 
 pub fn parse_text(raw: &str) -> FtResult<ParsedDocument> {
@@ -140,6 +140,8 @@ fn parse_credit_row(line: usize, chunk: &str) -> Result<ParsedRow, RowIssue> {
     let signed = parse_amount(settled).ok_or(RowIssue::Amount)?;
     Ok(ParsedRow {
         issue: None,
+        counterparty_account: String::new(),
+        counterparty_account_attrs: Vec::new(),
         original: snapshot(&[
             ("入账日期",&format!("{date} {time}")),("交易卡号",&caps[3]),("收支",direction),
             ("交易币种",&caps[5]),("交易金额",&caps[6]),("入账币种",&caps[7]),
@@ -189,8 +191,10 @@ fn parse_debit_row(line: usize, chunk: &str) -> Result<ParsedRow, RowIssue> {
     let signed = parse_amount(amount).ok_or(RowIssue::Amount)?;
     let (name,account,channel) = split_debit_tail(row_tail(tail));
     let counterparty = if matches!(name,"（空）" | "(空)") {String::new()} else {name.to_owned()};
-    Ok(ParsedRow {
+    let mut row = ParsedRow {
         issue: None,
+        counterparty_account: String::new(),
+        counterparty_account_attrs: Vec::new(),
         original: snapshot(&[
             ("交易日期",&format!("{date} {time}")),("账号",&caps[3]),("储种",&caps[4]),
             ("序号",&caps[5]),("币种",&caps[6]),("钞汇",&caps[7]),("摘要",&caps[8]),
@@ -212,7 +216,9 @@ fn parse_debit_row(line: usize, chunk: &str) -> Result<ParsedRow, RowIssue> {
         status: String::new(),
         card: None,
         payment_method: String::new(),
-    })
+    };
+    row.read_counterparty_account(account);
+    Ok(row)
 }
 
 /// 借记卡行尾：`对方户名 对方账号 渠道`；`（空）` 视为空值。
@@ -250,6 +256,14 @@ fn chunks(text: &str) -> Vec<(usize, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masked_account_keeps_the_entire_suffix() {
+        for number in ["123456****7890", "1234******7890"] {
+            let tail = format!("商户{number}网上银行");
+            assert_eq!(split_debit_tail(&tail), ("商户", number, "网上银行"));
+        }
+    }
 
     fn parse_credit(text: &str) -> Vec<ParsedRow> {
         parse_text(&format!("中国工商银行交易卡号交易场所{text}")).unwrap().rows
@@ -352,6 +366,8 @@ mod tests {
     fn declared_page_counts_are_checked() {
         let rows = vec![ParsedRow {
             issue: None,
+            counterparty_account: String::new(),
+            counterparty_account_attrs: Vec::new(),
             original: Default::default(),
             line: 1,
             occurred_at: "2025-01-01 10:00:01".to_string(),

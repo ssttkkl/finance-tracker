@@ -56,7 +56,7 @@ def seed(i, amount, kind="consumption", subtype="not_applicable", currency="CNY"
          state="posted", origin="import", note="", parts=None, owner=None):
     owner = owner or account
     parent = "NULL" if parts else owner
-    when = "2020-01-01 16:00:00.000000"
+    when = "2020-01-01 16:00:00.000000+00:00"
     record = f"provider-v1:{i:064x}" if origin == "import" else f"r{i}"
     inserts = f"""INSERT INTO cash_transactions
         (id,workspace_id,account_id,source_type,record_id,amount,currency,occurred_at,created_at,
@@ -1161,3 +1161,75 @@ with tempfile.TemporaryDirectory() as temp:
                          for i in range(500)],account)
     assert sql("SELECT count(*) FROM cash_transactions WHERE counterparty='密集同商家'")=="500"
     print("同商家同向 500 笔耗时 ms",round((time.monotonic()-started)*1000,2))
+
+    cli("workspace","create","--name","账单证据")
+    workspace = sql("SELECT id FROM workspaces WHERE name='账单证据'")
+    cli("account","create","--name","转出账户")
+    cli("account","create","--name","转入账户")
+    account = sql("SELECT id FROM accounts WHERE name='转出账户'")
+    card = sql("SELECT id FROM accounts WHERE name='转入账户'")
+    bank_header = "序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名\n"
+    def bank_import(name, rows, chosen):
+        path = Path(temp) / (name + ".csv")
+        path.write_text(bank_header + "\n".join(rows) + "\n")
+        return cli("import", "run", str(path), "--account-id", chosen)["confirm"]
+
+    unknown = ["1,业务办理,人民币,钞,2026-08-01,-12,200,消费,未分类商家"]
+    assert bank_import("unspecified", unknown, account)["drafts"] == 1
+    assert bank_import("unspecified", unknown, account)["inserted"] == 0
+    tid = sql("SELECT id FROM cash_transactions WHERE state='draft' AND record_type IS NULL AND record_subtype IS NULL AND amount='-12'")
+    draft = cli("cash","record",tid,"--json")["record"]
+    assert draft["state"] == "draft" and not draft["fields"]["record_type"]
+    for intent,patch in [("save_draft",dict(note="手填")),("finalize_draft",dict(record_type="consumption",record_subtype="not_applicable"))]:
+        change = dict(intent=intent,transaction_id=tid,expected_revision=int(draft["row_revision"]),patch=patch)
+        save(preview(change), "type-"+intent)
+        draft = cli("cash","record",tid,"--json")["record"]
+    assert draft["state"] == "posted" and not draft["issues"]
+    print("缺类型草稿、原文件重传和补齐转正式通过")
+
+    def suggested(party):
+        return sql(f"""SELECT count(*) FROM transaction_relations r JOIN cash_transactions t
+            ON r.workspace_id=t.workspace_id AND r.primary_transaction_id=t.id
+            WHERE t.counterparty='{party}' AND r.active AND r.state='draft'""")
+
+    import_rows("different-names",[
+        "2026-08-01 08:00:00,转账,异名转出,转账,支出,117,零钱,已支付,AX11,M11,",
+        "2026-08-04 08:00:00,转账,异名入账,转账,收入,117,零钱,已收款,AX12,M12,",
+    ], account)
+    assert suggested("异名转出")=="1"
+    def post_alias(payload, expected):
+        conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
+        headers = {"Authorization":"Bearer "+token,"Content-Type":"application/json","x-ft-workspace-id":workspace}
+        conn.request("POST", "/api/v1/relations/aliases",
+            json.dumps(payload),headers)
+        response = conn.getresponse()
+        body = json.load(response)
+        conn.close()
+        assert response.status == expected, response.status
+        return body
+
+    version = int(sql(f"SELECT ledger_seq FROM workspaces WHERE id='{workspace}'"))
+    def register_alias(kind, value, expected=200):
+        return post_alias(dict(account_id=int(card),alias_type=kind,alias_value=value),expected)
+
+    post_alias([int(card),"card_tail","9876"],400)
+    invalid = post_alias(dict(account_id="sensitive-number",alias_type="card_tail",alias_value="9876"),400)
+    assert "sensitive-number" not in json.dumps(invalid)
+    assert int(sql(f"SELECT ledger_seq FROM workspaces WHERE id='{workspace}'")) == version
+    register_alias("card_tail","123",400)
+    register_alias("account_identifier","12**3456",400)
+    assert register_alias("account_identifier","1234567812345678")["created"]
+    assert not register_alias("account_identifier","1234567812345678")["created"]
+    assert int(sql(f"SELECT ledger_seq FROM workspaces WHERE id='{workspace}'")) == version + 1
+    bank_import("out-bank",[
+        "1,转账,人民币,钞,2026-08-01,-118,199,网银,1234567812345678/跨币种转出",
+        "2,转账,人民币,钞,2026-08-01,-119,80,网银,1234567812349999/已知不符",
+    ],account)
+    cli("account","add-currency",card,"--currency","USD")
+    bank_import("in-bank",[
+        "1,转账,美元,钞,2026-08-08,17,201,网银,收款人",
+        "2,转账,人民币,钞,2026-08-02,119,320,网银,已知不符",
+    ],card)
+    assert suggested("跨币种转出")=="1" and suggested("已知不符")=="0"
+    assert sql("SELECT count(*) FROM transaction_relations WHERE CAST(evidence AS TEXT) LIKE '%1234567812345678%'")=="0"
+    print("短窗口异名、唯一账号跨币种和已登记不匹配通过")

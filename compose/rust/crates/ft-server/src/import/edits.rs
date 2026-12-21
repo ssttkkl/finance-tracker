@@ -37,6 +37,14 @@ fn targets<'a>(entry: &'a Entry, session: &'a str) -> impl Iterator<Item = (Stri
     })
 }
 
+fn imported_fields(raw: &ft_import::ParsedRow) -> Standalone {
+    Standalone {
+        counterparty_account: raw.counterparty_account.clone(),
+        counterparty_account_attrs: raw.counterparty_account_attrs.clone(),
+        ..Standalone::new(&raw.note, &raw.counterparty)
+    }
+}
+
 pub(super) fn choices(
     previous: &Entry,
     current: &Entry,
@@ -79,7 +87,7 @@ pub(super) fn choices(
             return Err(invalid());
         }
         let (_, raw) = current.row(&current.data.scan.lines[index]);
-        let mut fields = Standalone::new(&raw.note, &raw.counterparty);
+        let mut fields = imported_fields(raw);
         let manual: Vec<String> = choice.patch.keys().cloned().collect();
         for (field, value) in choice.patch {
             macro_rules! read {
@@ -187,7 +195,7 @@ impl Entry {
         match self.edit(index) {
             Some(edit) => (std::borrow::Cow::Borrowed(&edit.fields), &edit.manual),
             None => (
-                std::borrow::Cow::Owned(Standalone::new(&row.note, &row.counterparty)),
+                std::borrow::Cow::Owned(imported_fields(row)),
                 &[],
             ),
         }

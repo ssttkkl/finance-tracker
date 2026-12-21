@@ -446,6 +446,14 @@ impl Allocation {
     }
 }
 
+fn classification(row: &ft_import::ParsedRow) -> (Option<&str>, Option<&str>) {
+    if row.record_type.is_empty() {
+        (None, None)
+    } else {
+        (Some(&row.record_type), Some(&row.record_subtype))
+    }
+}
+
 fn allocation(entry: &Entry, line: &Line) -> FtResult<Allocation> {
     let (source, row) = entry.row(line);
     let parent = Money::parse(&row.amount)?;
@@ -460,11 +468,11 @@ fn allocation(entry: &Entry, line: &Line) -> FtResult<Allocation> {
                 account: entry.accounts[group],
                 amount: Some(parent),
             }],
-            draft: entry.accounts[group].is_none(),
+            draft: row.record_type.is_empty() || entry.accounts[group].is_none(),
         });
     }
     let mut total = Money::zero().decimal();
-    let mut draft = line.parts.is_empty();
+    let mut draft = row.record_type.is_empty() || line.parts.is_empty();
     let mut parts = Vec::new();
     for item in &line.parts {
         draft |= entry.accounts[item.group].is_none();
@@ -572,6 +580,7 @@ enum Outcome {
     Ambiguous,
     Draft,
     Unrecognized,
+    MissingType,
     MissingAccount,
     Updated,
     Later,
@@ -588,6 +597,7 @@ impl Outcome {
             Self::Posted => ("posted", None),
             Self::Deferred => ("draft", Some("posting_incomplete")),
             Self::Unrecognized => ("draft", Some("funding_unrecognized")),
+            Self::MissingType => ("draft", Some("incomplete_record")),
             Self::MissingAccount => ("draft", Some("import_account_required")),
             Self::Ambiguous => ("draft", Some("source_identity_ambiguous")),
             Self::Draft => ("draft", Some("import_composite_payment_unresolved")),
@@ -714,6 +724,8 @@ fn select_versions(entry: &Entry) -> FtResult<BatchRows> {
             Outcome::Unrecognized
         } else if candidate.assigned.parts.iter().any(|p| p.account.is_none()) {
             Outcome::MissingAccount
+        } else if row.record_type.is_empty() {
+            Outcome::MissingType
         } else if candidate.assigned.draft {
             Outcome::Draft
         } else {
@@ -835,8 +847,7 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
                     .transpose()?
                     == Some(LedgerTime::parse_stored_text(&candidate.occurred_at_utc)?)
                 && account == candidate.assigned.account()
-                && kind.as_deref() == Some(row.record_type.as_str())
-                && subtype.as_deref() == Some(row.record_subtype.as_str())
+                && (kind.as_deref(), subtype.as_deref()) == classification(row)
                 && currency.as_deref() == Some(row.currency.as_str())
                 && candidate
                     .assigned
@@ -1229,13 +1240,15 @@ async fn confirm_plan(
                 let account_id = assigned.account();
                 let money = ft_core::money::Money::parse(&row.amount).map_err(failed)?;
                 // 类型由解析期按来源判据给出（含 transfer/withdrawal/repayment 等），不再按符号二分类。
-                let record_type = row.record_type.as_str();
-                let record_subtype = row.record_subtype.as_str();
+                let (record_type, record_subtype) = classification(row);
                 let amount = money.stored_text(state.db.dialect());
-                let transaction_id: i64 = sqlx::query_scalar("INSERT INTO cash_transactions (workspace_id, account_id, source_type, record_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, cash_granularity, state, row_revision, record_origin, source_payload, relation_metadata) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?15, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, 'import', ?14, ?16) RETURNING id")
+                let (fields, manual) = entry.standalone(planned.index, row);
+                let transaction_id: i64 = sqlx::query_scalar("INSERT INTO cash_transactions (workspace_id, account_id, source_type, record_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, cash_granularity, state, row_revision, record_origin, source_payload, relation_metadata, counterparty_account, counterparty_account_attrs) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?15, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, 'import', ?14, ?16, ?17, ?18) RETURNING id")
                     .bind(workspace).bind(account_id).bind(source_type).bind(&planned.identity)
                     .bind(&planned.occurred_at_utc).bind(&amount).bind(&row.counterparty).bind(&row.note)
-                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).bind(row.original.json().map_err(failed)?).bind(&row.currency).bind(planned.metadata()?).fetch_one(&mut **tx).await.map_err(storage).map_err(failed)?;
+                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).bind(row.original.json().map_err(failed)?).bind(&row.currency).bind(planned.metadata()?)
+                    .bind(&fields.counterparty_account).bind(json!(fields.counterparty_account_attrs).to_string()).fetch_one(&mut **tx).await.map_err(storage).map_err(failed)?;
+                crate::cash::standalone_sqlite(tx, workspace, transaction_id, &fields, manual).await.map_err(failed)?;
                 write_entry_sqlite(tx, workspace, transaction_id, row, planned, &entry)
                     .await
                     .map_err(failed)?;
@@ -1298,13 +1311,15 @@ async fn confirm_plan(
                 let assigned = &planned.assigned;
                 let account_id = assigned.account();
                 let money = ft_core::money::Money::parse(&row.amount).map_err(failed)?;
-                let record_type = row.record_type.as_str();
-                let record_subtype = row.record_subtype.as_str();
+                let (record_type, record_subtype) = classification(row);
                 let amount = money.stored_text(state.db.dialect());
-                let transaction_id: i64 = sqlx::query_scalar("INSERT INTO cash_transactions (workspace_id, account_id, source_type, record_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, cash_granularity, state, row_revision, record_origin, source_payload, relation_metadata) VALUES ($1, $2, $3, $4, $5::timestamptz, $6::numeric, $15, $7, $8, $9::timestamptz, $10, $11, $12, $13, 1, 'import', $14::json, $16::json) RETURNING id::bigint")
+                let (fields, manual) = entry.standalone(planned.index, row);
+                let transaction_id: i64 = sqlx::query_scalar("INSERT INTO cash_transactions (workspace_id, account_id, source_type, record_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, cash_granularity, state, row_revision, record_origin, source_payload, relation_metadata, counterparty_account, counterparty_account_attrs) VALUES ($1, $2, $3, $4, $5::timestamptz, $6::numeric, $15, $7, $8, $9::timestamptz, $10, $11, $12, $13, 1, 'import', $14::json, $16::json, $17, $18::json) RETURNING id::bigint")
                     .bind(workspace).bind(account_id).bind(source_type).bind(&planned.identity)
                     .bind(&planned.occurred_at_utc).bind(&amount).bind(&row.counterparty).bind(&row.note)
-                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).bind(row.original.json().map_err(failed)?).bind(&row.currency).bind(planned.metadata()?).fetch_one(&mut **tx).await.map_err(storage).map_err(failed)?;
+                    .bind(now.sqlite_text()).bind(record_type).bind(record_subtype).bind(assigned.granularity()).bind(assigned.state()).bind(row.original.json().map_err(failed)?).bind(&row.currency).bind(planned.metadata()?)
+                    .bind(&fields.counterparty_account).bind(json!(fields.counterparty_account_attrs).to_string()).fetch_one(&mut **tx).await.map_err(storage).map_err(failed)?;
+                crate::cash::standalone_postgres(tx, workspace, transaction_id, &fields, manual).await.map_err(failed)?;
                 write_entry_postgres(tx, workspace, transaction_id, row, planned, &entry)
                     .await
                     .map_err(failed)?;
@@ -1455,8 +1470,6 @@ async fn write_entry_sqlite(
     entry: &Entry,
 ) -> FtResult<()> {
     let assigned = &planned.assigned;
-    let (fields, manual) = entry.standalone(planned.index, row);
-    crate::cash::standalone_sqlite(tx, workspace, transaction_id, &fields, manual).await?;
     for (ordinal, part) in assigned.parts.iter().enumerate() {
         let group = &entry.data.scan.groups[part.group];
         sqlx::query("INSERT INTO cash_transaction_components (workspace_id, cash_transaction_id, account_id, amount, currency, ordinal, label, source_key, metadata_json) VALUES (?1, ?2, ?3, ?4, ?8, ?5, ?6, ?7, '{}')")
@@ -1477,8 +1490,6 @@ async fn write_entry_postgres(
     entry: &Entry,
 ) -> FtResult<()> {
     let assigned = &planned.assigned;
-    let (fields, manual) = entry.standalone(planned.index, row);
-    crate::cash::standalone_postgres(tx, workspace, transaction_id, &fields, manual).await?;
     for (ordinal, part) in assigned.parts.iter().enumerate() {
         let group = &entry.data.scan.groups[part.group];
         sqlx::query("INSERT INTO cash_transaction_components (workspace_id, cash_transaction_id, account_id, amount, currency, ordinal, label, source_key, metadata_json) VALUES ($1, $2, $3, $4, $8, $5, $6, $7, '{}')")

@@ -79,7 +79,7 @@ class OnlineCashLedgerTest {
             "anticipated_state":"posted","statistics_eligible":true,"occurred_at":"2026-01-03T00:00:00Z",
             "record_type":"consumption","record_subtype":"not_applicable","amount":"-3","currency":"CNY",
             "counterparty":"店","note":"餐费","accounts":["零钱"],"issue_codes":[],"is_update":false,
-            "category_id":null,"counterparty_account":"","counterparty_account_attrs":[]},
+            "category_id":null},
             "source_note":"来源说明","source_counterparty":"原交易方",
             "entry":{"edit_ref":"edit","editable_fields":["note"],"counterparty_account":"","counterparty_account_attrs":[],"note":"餐费","counterparty":"店","category_id":null},
             "changes":[],"planned_action":"create_posted","allowed_actions":["apply","defer"],"editable_fields":[],"source_type":"wechat","source_payload":{"订单":"0001"},
@@ -130,9 +130,17 @@ class OnlineCashLedgerTest {
             "anticipated_state":"posted","statistics_eligible":true,"occurred_at":"2025-01-01T08:00:00Z",
             "record_type":"expense","record_subtype":"ordinary","amount":"-28","currency":"CNY",
             "counterparty":"商店","note":"咖啡","accounts":["零钱"],"issue_codes":[],"is_update":false,
-            "category_id":null,"counterparty_account":"","counterparty_account_attrs":[]}]}"""
+            "category_id":null}]}"""
         suspend fun page(json:String) = CashLedgerCalls { ClientHttpResponse(200,json) }.onlinePlanItems("t","w",items)
         assertEquals("-28",page(body).items.single().amount)
+        val blank = body.replace("expense","").replace("ordinary","")
+        val draft = blank.replace("confirmed","pending").replace("posted","draft")
+            .replace("true","false").replace("issue_codes\":[]","issue_codes\":[\"incomplete_record\"]")
+        suspend fun pending(value: String) = CashLedgerCalls { ClientHttpResponse(200,value) }
+            .onlinePlanItems("t","w",items.copy(confirmationStatus = "pending"))
+        assertEquals("",pending(draft).items.single().recordType)
+        assertFailsWith<ClientOperationFailure> { page(blank) }
+        assertFailsWith<ClientOperationFailure> { pending(draft.replace("incomplete_record","account_missing")) }
         for (bad in listOf(body.replace("\"p\"", "\"q\""),body.replace("confirmed","pending"),
             body.replace("count\":1","count\":2"),body.replace("posted","draft"),body.replace("index\":0","index\":1"))) {
             assertEquals("protocol_error",assertFailsWith<ClientOperationFailure> {page(bad)}.code)

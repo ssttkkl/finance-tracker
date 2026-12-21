@@ -2,37 +2,27 @@
 
 [返回规格总览](README.md)
 
-本页依据 `rough-ostrich` 的 `e8c7e72e6` 和同一工作树。已确定的调整在对应变更中落实，未决定的差异保留主规格验收要求。实现差异和待定取舍分开列出，未提交内容见[在途行为](#工作树中的在途行为)。源码可见范围不代表已部署或通过实机验证。
+本页依据 `rough-ostrich` 分支与同一工作树。已确定的调整在对应变更中落实，未决定的差异保留主规格验收要求。实现差异和待定取舍分开列出，未提交内容见[在途行为](#工作树中的在途行为)。源码可见范围不代表已部署或通过实机验证。
 
 ## 账单与转账
 
 ### 现金流水类型
 
-[导入规则](import/statement-import/spec.md)要求跳过能定位到单行的数据异常，在处理明细中说明原因。[流水分类](cash-ledger/cash-record-classification/spec.md)另有一类有效交易，来源可辨认，但证据不足以确定业务类型。这类流水应保留为待确认草稿，排除统计。
-
-[来源分类](../../compose/rust/crates/ft-import/src/record_type.rs)先排除已标记异常的行。其余行未命中来源规则时，按负数判为消费，其他金额判为收入。该分支没有单独标记类型待确认。[导入计划](../../compose/rust/crates/ft-server/src/import.rs)若无其他草稿或跳过原因，可将其正式入账，影响收支汇总。验收时需分别检查异常行、类型待确认的有效行和来源明确的普通收支。
+[来源分类](../../compose/rust/crates/ft-import/src/record_type.rs)和[导入计划](../../compose/rust/crates/ft-server/src/import.rs)区分[异常行](import/statement-import/spec.md)和[缺少类型的有效交易](cash-ledger/cash-record-classification/spec.md)。前者跳过并说明原因，后者保留原金额和币种，类型留空，存为草稿且不计入统计。完整对方账号仅随预览详情返回。
 
 ### 转账建议与对方账号
 
-[对方账号匹配](cash-ledger/counterparty-account-transfer-matching/spec.md)要求先用转出方的合法账号证据限定候选，排除已登记但明确不匹配的账户。仅目标唯一时可使用最长 7 天的窗口，并按时间差全局分配。同币种精确等额，跨币种不比较面额。[人工关联](cash-ledger/transaction-relations/spec.md)另按关系的共同硬约束判断。
-
-[来源账户预选](../../compose/rust/crates/ft-server/src/import/context.rs)会查本人账号和尾号。[导入后的单对建议](../../compose/rust/crates/ft-server/src/relation.rs)没有读取这些登记信息或转出方的对方账号属性。它从未占用的正式单笔流水中，按转账、提现或还款角色、相反方向、同币种、等绝对金额和转出后 72 小时以内筛选。交易对方去掉首尾空白并转成小写后必须相同，双方为空也相同。每次从当前可选项中按时间就近取一笔，同一时刻按 ID 排序，结果仅为待确认建议。
-
-因此，已登记且明确不匹配的账户仍可能被推荐，唯一账号对应的异名、跨币种或较晚到账流水可能被遗漏。缺少可用账号证据时，已确定按 72 小时内同币种等额、方向和类型合规的条件，只给待确认建议。同名仅辅助排序，空白不加分。
+[自动建议](../../compose/rust/crates/ft-server/src/relation/transfers.rs)按[登记账号](cash-ledger/counterparty-account-transfer-matching/spec.md)排除明确不符的账户。唯一目标可在转出后 7 天内匹配，跨币种不比较面额。缺少可靠归属时仅在 72 小时内建议同币种等额、方向和类型合规的转账。非空同名只辅助排序。两种情况都要手动确认。[人工关联](cash-ledger/transaction-relations/spec.md)另按关系的共同约束判断。
 
 ## 认证与工作区
 
 ### 注册反馈
 
-[认证规格](authentication/user-workspace-access/spec.md)要求错误响应不泄露账户是否存在。[注册接口](../../compose/rust/crates/ft-server/src/auth.rs)成功时直接建立会话，重复邮箱返回 409 和 `auth_email_unavailable`，可据此识别已注册邮箱。已确定保留注册后直接登录，允许识别重复注册。
-
-未知邮箱和错误密码的登录响应均为 401 和 `auth_invalid_credentials`，未知邮箱路径跳过密码验证。[客户端提示](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/App.kt)匹配的是 `invalid_credentials`，真实登录失败可能显示通用错误。[Web 测试替身](../../compose/qa/web/tests/compose-fixtures.ts)使用后一个错误码，不能证明真实接口提示正确。
+[注册接口](../../compose/rust/crates/ft-server/src/auth.rs)在一个事务中创建用户和会话，成功后直接登录。重复邮箱返回 409 和 `auth_email_unavailable`，可识别已注册邮箱。未知邮箱和错误密码登录均返回 401 和 `invalid_credentials`。
 
 ### 默认工作区归属
 
-[归属规则](authentication/user-workspace-access/spec.md)要求指定管理员首次注册时原子地建立或保留既有 `default` 工作区的管理员关系。[注册流程](../../compose/rust/crates/ft-server/src/auth.rs)按规范化邮箱判定资格，未验证邮箱归属。已有该工作区时，先注册指定地址的人可能取得管理权限。
-
-用户、成员关系和会话分步写入，没有共同事务。成员写入失败可能留下已注册但没有权限的用户，重试注册受邮箱唯一性限制，登录不会补建成员。已确定删除指定邮箱授权，沿用工作区创建和邀请流程。
+[工作区归属](authentication/user-workspace-access/spec.md)取决于创建或接受邀请。注册不授予既有工作区权限，不修改既有成员。
 
 ## 投资相关接口
 

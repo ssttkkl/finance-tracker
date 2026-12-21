@@ -1,6 +1,7 @@
 """脱敏样本使用的账户选择和关联结果检查。"""
 from collections import Counter
 from decimal import Decimal
+from datetime import datetime, timedelta
 
 
 def check_columns(header, sensitive):
@@ -58,3 +59,32 @@ def matched_pairs(expected, relations, by_id):
                     canonical(relation.get("applied_amount") or "0"),
                     norm_time(debit["occurred_at"]), norm_time(credit["occurred_at"]))] += 1
     return sum((wanted & actual).values())
+
+
+def relation_issues(relations, by_id):
+    """测试工作区未登记本人账号，转账仅允许生成短窗口建议。"""
+    def instant(row):
+        return datetime.fromisoformat(norm_time(row["occurred_at"]).replace("Z", "+00:00"))
+
+    issues = []
+    for relation in relations:
+        primary = by_id.get(relation.get("primary_transaction_id"))
+        secondary = by_id.get(relation.get("secondary_transaction_id"))
+        if not primary or not secondary:
+            issues.append("关系 %s 端点缺失" % relation.get("id"))
+            continue
+        if relation["kind"] == "transfer_pair":
+            if primary["currency"] != secondary["currency"] or relation["state"] != "draft":
+                issues.append("转账建议的币种或状态不符")
+            if primary["record_type"] not in ("transfer_out","withdrawal_out","fx_out","repayment") or secondary["record_type"] not in ("transfer_in","withdrawal_in","fx_in","repayment"):
+                issues.append("转账角色不符")
+            gap = instant(secondary) - instant(primary)
+            if not timedelta() <= gap <= timedelta(days=3):
+                issues.append("转账超出短窗口")
+        elif primary["counterparty"].strip().lower() != secondary["counterparty"].strip().lower():
+            issues.append("关系 %s 对方不一致" % relation.get("id"))
+        if abs(Decimal(str(primary["amount"]))) != abs(Decimal(str(secondary["amount"]))):
+            issues.append("关系 %s 金额不等" % relation.get("id"))
+        if (Decimal(str(primary["amount"])) < 0) == (Decimal(str(secondary["amount"])) < 0):
+            issues.append("关系 %s 符号未反向" % relation.get("id"))
+    return issues

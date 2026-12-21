@@ -219,8 +219,6 @@ data class OnlinePlanRowDto(
     val accounts: List<String>,
     @SerialName("issue_codes") val issueCodes: List<String>,
     @SerialName("category_id") val categoryId: String?,
-    @SerialName("counterparty_account") val counterpartyAccount: String,
-    @SerialName("counterparty_account_attrs") val counterpartyAccountAttrs: List<String>,
     @SerialName("is_update") val isUpdate: Boolean,
 )
 

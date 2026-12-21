@@ -1,5 +1,7 @@
 # 认证模块
 
+[注册](../../compose/rust/crates/ft-server/src/auth.rs)成功后直接登录，重复邮箱返回冲突。注册不授予已有工作区权限。未知邮箱和密码错误返回同一登录错误。
+
 `ft-cli auth` 与 Compose 的注册、登录、读取会话和退出共用 [Rust 身份合同](../../compose/rust/crates/ft-contracts/identity.json)。登录响应缺少用户 ID 或工作区列表时，客户端拒绝替换令牌。终端安装和密码输入见[账本 CLI](../../compose/README.md#账本-cli)。
 
 

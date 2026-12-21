@@ -385,11 +385,11 @@ def relation_role(table, row):
             return "expense"
     else:
         summary = str(row[table.column("摘要")]).strip()
-        if summary in ("转账", "转帐"):
+        if "转账" in summary or summary in ("转帐", "银联入账", "汇款", "汇入"):
             return "transfer"
         if summary in ("退货", "消费退货"):
             return "refund"
-        if summary in ("消费", "无卡自助交易"):
+        if summary == "消费":
             return "expense"
     return None
 
@@ -409,17 +409,22 @@ def relation_expectations(batches):
     def group(entry):
         return entry["counterparty"].strip().lower(), abs(entry["amount"])
 
+    def bucket(entry):
+        party, amount = group(entry)
+        return (None if entry["role"] == "transfer" else party, amount, entry.get("currency", "CNY"))
+
     for batch in batches:
+        transfers = {}
         for entry in batch:
             if entry["role"] and entry["amount"] and identity(entry) not in seen:
                 seen.add(identity(entry))
-                buckets[group(entry)].append(entry)
+                buckets[bucket(entry)].append(entry)
         for entry in batch:
             if not entry["role"] or not entry["amount"]:
                 continue
             party, amount = group(entry)
             possible = []
-            for other in buckets[party, amount]:
+            for other in buckets[bucket(entry)]:
                 if (entry["amount"] < 0) == (other["amount"] < 0):
                     continue
                 debit, credit = (entry, other) if entry["amount"] < 0 else (other, entry)
@@ -433,16 +438,24 @@ def relation_expectations(batches):
                     kind = "refund_offset"
                 else:
                     continue
+                party = group(debit)[0]
                 pair = dict(counterparty=party, amount=canonical(amount),
                             gap_days=delay.days + int(bool(delay.seconds or delay.microseconds)), expected_kind=kind,
                             negative_at=utc_of(debit["local"]), positive_at=utc_of(credit["local"]))
                 candidates[party, amount, debit["local"], credit["local"]] = pair
-                if identity(other) not in paired:
+                if kind == "transfer_pair":
+                    same_name = bool(party) and party == group(credit)[0]
+                    transfers[identity(debit), identity(credit)] = (delay, not same_name, pair)
+                elif identity(other) not in paired:
                     possible.append((delay, other, pair))
             if possible and identity(entry) not in paired:
                 _, other, pair = min(possible, key=lambda item: item[0])
                 paired.update((identity(entry), identity(other)))
                 pairs.append(pair)
+        for (debit, credit), (_, _, pair) in sorted(transfers.items(), key=lambda x: x[1][:2]):
+            if debit not in paired and credit not in paired:
+                pairs.append(pair)
+                paired.update((debit, credit))
     # 按语料中对方与金额首次出现的顺序列出所有合格备选。
     order = {}
     for batch in batches:

@@ -10,6 +10,49 @@ use ft_contracts::cash_ledger::{
 use ft_core::{json::canonical_digest, FtError, FtResult, LedgerTime};
 use serde_json::{json, Value};
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alias {
+    account_id: i64,
+    alias_type: String,
+    alias_value: String,
+}
+
+pub async fn register_alias(
+    state: &AppState,
+    access: &WorkspaceAccess,
+    alias: Alias,
+) -> FtResult<Value> {
+    let value = alias.alias_value.trim();
+    let digits = value.bytes().all(|b| b.is_ascii_digit());
+    let valid = match alias.alias_type.as_str() {
+        "account_identifier" => digits,
+        "card_tail" => digits && value.len() == 4,
+        "counterparty" => true,
+        _ => false,
+    };
+    if !valid || value.is_empty() || value.chars().count() > 255 {
+        return Err(FtError::bad_request("alias_value_invalid"));
+    }
+    let mut tx = access.begin_write(state).await?;
+    let w = &access.workspace;
+    let (active, _) = catalog::require_account(&mut tx, w, alias.account_id).await?;
+    if !active {
+        return Err(FtError::conflict("account_unavailable"));
+    }
+    let created = tx.execute(
+        "INSERT INTO account_aliases (workspace_id,alias_type,alias_value,account_id,created_at,updated_at)
+         VALUES ($1,$2,$3,CAST(CAST($4 AS TEXT) AS BIGINT),CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+         ON CONFLICT(workspace_id,alias_type,alias_value,account_id) DO NOTHING",
+        &[w, &alias.alias_type, value, &alias.account_id.to_string()],
+    ).await? == 1;
+    if created {
+        tx.advance(w).await?;
+    }
+    tx.commit().await?;
+    Ok(json!({"account_id":alias.account_id, "alias_type":alias.alias_type, "alias_value":value, "created":created}))
+}
+
 mod balances;
 pub use balances::details;
 

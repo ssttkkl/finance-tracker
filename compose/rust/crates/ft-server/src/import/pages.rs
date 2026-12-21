@@ -135,6 +135,17 @@ pub(super) fn refs(entry: &Entry, session: &str, index: usize) -> (String, Strin
     (canonical_digest(&json!([file, line.row])), file)
 }
 
+fn display_fields<'a>(entry: &'a Entry, planned: &'a super::PlannedRow) -> Option<&'a crate::cash::Standalone> {
+    entry.edit(planned.index).map(|edit| &edit.fields).or_else(|| {
+        let update = planned.update.as_ref()?;
+        Some(if matches!(entry.plan.outcomes[planned.index], Outcome::Later) {
+            &update.current
+        } else {
+            &update.effective
+        })
+    })
+}
+
 fn row(
     entry: &Entry,
     index: &Index,
@@ -157,8 +168,7 @@ fn row(
         }
     }
     let later = matches!(entry.plan.outcomes[planned.index], Outcome::Later);
-    let fields = entry.edit(planned.index).map(|e| &e.fields).or_else(||
-        planned.update.as_ref().map(|update| if later { &update.current } else { &update.effective }));
+    let fields = display_fields(entry, planned);
     Ok(OnlinePlanRow {
         preview_item_id: format!("{}.{}", position, canonical_digest(&json!([plan, row_ref]))),
         row_ref,
@@ -186,12 +196,6 @@ fn row(
         note: fields.map_or(&raw.note, |e| &e.note).clone(),
         accounts,
         category_id: fields.and_then(|e| e.category_id.clone()),
-        counterparty_account: fields
-            .map(|e| e.counterparty_account.clone())
-            .unwrap_or_default(),
-        counterparty_account_attrs: fields
-            .map(|e| e.counterparty_account_attrs.clone())
-            .unwrap_or_default(),
         issue_codes: issues(entry, planned),
     })
 }
@@ -380,6 +384,7 @@ pub(crate) async fn online_plan_detail(
             }
         })
         .collect();
+    let fields = display_fields(&entry, planned);
     let common = OnlinePlanEntry {
         edit_ref: super::edits::reference(&input.session_id, &item.row_ref, planned),
         editable_fields: if writable && planned.update.is_none() {
@@ -390,8 +395,10 @@ pub(crate) async fn online_plan_detail(
         note: item.note.clone(),
         counterparty: item.counterparty.clone(),
         category_id: item.category_id.clone(),
-        counterparty_account: item.counterparty_account.clone(),
-        counterparty_account_attrs: item.counterparty_account_attrs.clone(),
+        counterparty_account: fields
+            .map_or(&raw.counterparty_account, |e| &e.counterparty_account).clone(),
+        counterparty_account_attrs: fields
+            .map_or(&raw.counterparty_account_attrs, |e| &e.counterparty_account_attrs).clone(),
     };
     access.recheck_read(&state).await?;
     Ok(Json(OnlinePlanDetail {
@@ -440,6 +447,9 @@ pub(super) fn issues(entry: &Entry, planned: &super::PlannedRow) -> Vec<String> 
     let mut issues = Vec::new();
     if matches!(entry.plan.outcomes[planned.index], Outcome::Ambiguous) {
         issues.push("source_identity_ambiguous".into());
+    }
+    if entry.row(line).1.record_type.is_empty() {
+        issues.push("incomplete_record".into());
     }
     if let Some(code) = line.issue {
         issues.push(code.to_string());

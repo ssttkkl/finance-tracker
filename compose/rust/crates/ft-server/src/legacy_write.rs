@@ -1,4 +1,4 @@
-//! 账户别名、投资同步与融资扫描。
+//! 投资同步与融资扫描。
 
 use ft_core::error::{FtError, FtResult};
 use ft_core::json::sha256_hex;
@@ -8,12 +8,6 @@ use serde_json::{json, Value};
 use crate::legacy::{exec, scalar_i64, select, Bind};
 use crate::state::AppState;
 use crate::workspace_access::WorkspaceAccess;
-
-fn required_str<'a>(body: &'a Value, field: &'a str) -> FtResult<&'a str> {
-    body.get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| FtError::bad_request("payload_invalid").with_details(json!({ "field": field })))
-}
 
 pub fn digest_of(body: &Value) -> String {
     sha256_hex(&ft_core::json::canonical_text(body))
@@ -76,62 +70,6 @@ async fn finish(
     }
     let receipt_id = insert_receipt(state, workspace, user_id, key, digest, kind, &summary).await?;
     Ok(json!({ "receipt_id": receipt_id, "result_summary": summary, "replayed": false }))
-}
-
-async fn require_account(state: &AppState, workspace: &str, account_id: i64) -> FtResult<()> {
-    let found = scalar_i64(
-        state,
-        "SELECT cast(count(*) AS BIGINT) AS value FROM accounts WHERE workspace_id = ? AND id = ?",
-        &[Bind::Text(workspace.to_string()), Bind::Int(account_id)],
-    )
-    .await?
-    .unwrap_or(0);
-    if found == 0 {
-        return Err(FtError::not_found("account_not_found"));
-    }
-    Ok(())
-}
-
-/// 账户别名：把来源文本绑定到账户，供导入匹配复用。
-pub async fn put_account_alias(state: &AppState, workspace: &str, body: &Value) -> FtResult<Value> {
-    let account_id = body
-        .get("account_id")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| FtError::bad_request("payload_invalid").with_details(json!({ "field": "account_id" })))?;
-    let alias_type = body.get("alias_type").and_then(Value::as_str).unwrap_or("counterparty");
-    let alias_value = required_str(body, "alias_value")?.trim().to_string();
-    if alias_value.is_empty() {
-        return Err(FtError::bad_request("alias_value_invalid"));
-    }
-    require_account(state, workspace, account_id).await?;
-    let existing = scalar_i64(
-        state,
-        "SELECT cast(count(*) AS BIGINT) AS value FROM account_aliases WHERE workspace_id = ? AND alias_type = ? AND alias_value = ? AND account_id = ?",
-        &[
-            Bind::Text(workspace.to_string()),
-            Bind::Text(alias_type.to_string()),
-            Bind::Text(alias_value.clone()),
-            Bind::Int(account_id),
-        ],
-    )
-    .await?
-    .unwrap_or(0);
-    if existing == 0 {
-        exec(
-            state,
-            "INSERT INTO account_aliases (workspace_id, alias_type, alias_value, account_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?{ts}, ?{ts})",
-            &[
-                Bind::Text(workspace.to_string()),
-                Bind::Text(alias_type.to_string()),
-                Bind::Text(alias_value.clone()),
-                Bind::Int(account_id),
-                Bind::Text(LedgerTime::now().sqlite_text()),
-                Bind::Text(LedgerTime::now().sqlite_text()),
-            ],
-        )
-        .await?;
-    }
-    Ok(json!({ "account_id": account_id, "alias_type": alias_type, "alias_value": alias_value, "created": existing == 0 }))
 }
 
 pub async fn operations_sync(

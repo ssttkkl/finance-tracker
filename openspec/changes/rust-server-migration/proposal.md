@@ -67,6 +67,9 @@
 
 ### Modified Capabilities
 
+- `cash-ledger/counterparty-account-transfer-matching` 以明确的账号归属筛选，缺少证据时只生成短窗口待确认建议。
+- `authentication/user-workspace-access` 保留注册直接登录与重复邮箱反馈，移除指定邮箱的管理员授权。
+
 - `import/statement-import`：CLI 按来源分组选择账户，缺失任何一组时整批停止。
 - `import/local-import-pipeline` 以服务端批次为准，移除旧写集入口。
 - `import/cash-import-session`：新链路的批次、选择集、预览与分页由服务端持有并有 TTL。

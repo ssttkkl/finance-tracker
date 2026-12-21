@@ -832,7 +832,10 @@ def main():
     record("bank.occurrences", [r["amount"] for r in pair["items"]] == ["-20","20","-20"] and
            len({r["identity"] for r in pair["items"]}) == 3)
     actions = cli_json("import", "processing", pair["batch_id"])
-    record("bank.reupload", [r["state"] for r in actions["items"]] == ["posted"]*3 + ["batch_duplicate"]*3)
+    # “货款”未说明资金用途，仅凭负号无法确定消费类型。
+    record("bank.reupload", [r["state"] for r in actions["items"]] ==
+           ["draft", "posted", "draft"] + ["batch_duplicate"]*3 and
+           all(actions["items"][i]["issue"] == "incomplete_record" for i in (0, 2)))
     confirmed = cli_json("import", "confirm", pair["batch_id"])
     record("bank.insert", confirmed["inserted"] == 3 and
            len([r for r in dump("cash_transactions") if r["note"] == "货款" and r["account_id"] == int(bank_account)]) == 2)

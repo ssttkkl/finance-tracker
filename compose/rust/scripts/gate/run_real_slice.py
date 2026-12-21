@@ -14,7 +14,7 @@
 退出码非 0 表示断言失败。
 """
 
-from fixture_mappings import canonical, mapped_inputs, matched_pairs, norm_time
+from fixture_mappings import relation_issues, canonical, mapped_inputs, matched_pairs, norm_time
 import json
 import os
 import subprocess
@@ -163,20 +163,8 @@ def main():
           "残留 %d 条" % len(stored_times & local))
 
     allowed = {"transfer_pair", "refund_offset"}
-    issues = []
-    for relation in relations:
-        primary = by_id.get(relation.get("primary_transaction_id"))
-        secondary = by_id.get(relation.get("secondary_transaction_id"))
-        if not primary or not secondary:
-            issues.append("关系 %s 端点缺失" % relation.get("id"))
-            continue
-        if str(primary.get("counterparty") or "").lower() != str(secondary.get("counterparty") or "").lower():
-            issues.append("关系 %s 对方不一致" % relation.get("id"))
-        if abs(Decimal(str(primary["amount"]))) != abs(Decimal(str(secondary["amount"]))):
-            issues.append("关系 %s 金额不等" % relation.get("id"))
-        if (Decimal(str(primary["amount"])) < 0) == (Decimal(str(secondary["amount"])) < 0):
-            issues.append("关系 %s 符号未反向" % relation.get("id"))
-    check("关系端点满足同对方/等额/反向", not issues, "；".join(issues[:3]))
+    issues = relation_issues(relations, by_id)
+    check("退款同对方，转账满足短窗口，金额等额反向", not issues, "；".join(issues[:3]))
     check("关系种类在登记集合内", {relation.get("kind") for relation in relations} <= allowed,
           str(sorted({relation.get("kind") for relation in relations})))
 

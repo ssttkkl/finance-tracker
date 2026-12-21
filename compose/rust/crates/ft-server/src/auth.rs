@@ -9,12 +9,10 @@ use ft_core::time::LedgerTime;
 use ft_store::{Db, Row};
 use sha2::{Digest, Sha256};
 
-use crate::state::AppState;
+use crate::{state::AppState, workspace_access::WorkspaceTx};
 
 pub const MIN_PASSWORD_CODE_POINTS: usize = 12;
 pub const MAX_PASSWORD_CODE_POINTS: usize = 256;
-pub const ADMIN_EMAIL: &str = "admin@ssttkkl.fun";
-pub const DEFAULT_WORKSPACE_ID: &str = "default";
 
 #[derive(Debug, Clone)]
 pub struct Principal {
@@ -160,8 +158,16 @@ where
     ))
 }
 
+async fn session_transaction(state: &AppState) -> FtResult<WorkspaceTx> {
+    Ok(match &state.db {
+        Db::Sqlite(pool) => WorkspaceTx::Sqlite(pool.begin().await.map_err(storage)?),
+        Db::Postgres(pool) => WorkspaceTx::Postgres(pool.begin().await.map_err(storage)?),
+    })
+}
+
 async fn insert_session(
     state: &AppState,
+    tx: &mut WorkspaceTx,
     user_id: &str,
     active_workspace: Option<&str>,
 ) -> FtResult<String> {
@@ -169,8 +175,8 @@ async fn insert_session(
     let now = LedgerTime::now();
     let expires = LedgerTime::from_micros(now.micros() + state.config.session_ttl_seconds * 1_000_000)?;
     let id = uuid::Uuid::new_v4().to_string();
-    match &state.db {
-        Db::Sqlite(pool) => {
+    match tx {
+        WorkspaceTx::Sqlite(db) => {
             sqlx::query("INSERT INTO user_sessions (id, user_id, token_digest, active_workspace_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
                 .bind(&id)
                 .bind(user_id)
@@ -178,11 +184,11 @@ async fn insert_session(
                 .bind(active_workspace)
                 .bind(now.sqlite_text())
                 .bind(expires.sqlite_text())
-                .execute(pool)
+                .execute(&mut **db)
                 .await
                 .map_err(storage)?;
         }
-        Db::Postgres(pool) => {
+        WorkspaceTx::Postgres(db) => {
             sqlx::query("INSERT INTO user_sessions (id, user_id, token_digest, active_workspace_id, created_at, expires_at) VALUES ($1, $2, $3, $4, $5::timestamptz, $6::timestamptz)")
                 .bind(&id)
                 .bind(user_id)
@@ -190,7 +196,7 @@ async fn insert_session(
                 .bind(active_workspace)
                 .bind(now.sqlite_text())
                 .bind(expires.sqlite_text())
-                .execute(pool)
+                .execute(&mut **db)
                 .await
                 .map_err(storage)?;
         }
@@ -205,95 +211,22 @@ pub async fn register(state: &AppState, body: Credentials) -> FtResult<SessionRe
     let user_id = uuid::Uuid::new_v4().to_string();
     let now = LedgerTime::now().sqlite_text();
 
-    match &state.db {
-        Db::Sqlite(pool) => {
-            let exists: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE email = ?1")
-                .bind(&email)
-                .fetch_one(pool)
-                .await
-                .map_err(storage)?;
-            if exists > 0 {
-                return Err(FtError::conflict("auth_email_unavailable"));
-            }
-            sqlx::query("INSERT INTO users (id, email, password_hash, created_at) VALUES (?1, ?2, ?3, ?4)")
-                .bind(&user_id)
-                .bind(&email)
-                .bind(&hash)
-                .bind(&now)
-                .execute(pool)
-                .await
-                .map_err(|error| {
-                    if is_unique_violation(&error) {
-                        FtError::conflict("auth_email_unavailable")
-                    } else {
-                        storage(error)
-                    }
-                })?;
-        }
-        Db::Postgres(pool) => {
-            sqlx::query("INSERT INTO users (id, email, password_hash, created_at) VALUES ($1, $2, $3, $4::timestamptz)")
-                .bind(&user_id)
-                .bind(&email)
-                .bind(&hash)
-                .bind(&now)
-                .execute(pool)
-                .await
-                .map_err(|error| {
-                    if is_unique_violation(&error) {
-                        FtError::conflict("auth_email_unavailable")
-                    } else {
-                        storage(error)
-                    }
-                })?;
-        }
+    let mut tx = session_transaction(state).await?;
+    let sql = match &tx {
+        WorkspaceTx::Sqlite(_) => "INSERT INTO users (id,email,password_hash,created_at) VALUES (?1,?2,?3,?4) ON CONFLICT(email) DO NOTHING",
+        WorkspaceTx::Postgres(_) => "INSERT INTO users (id,email,password_hash,created_at) VALUES ($1,$2,$3,$4::timestamptz) ON CONFLICT(email) DO NOTHING",
+    };
+    if tx.execute(sql, &[&user_id, &email, &hash, &now]).await? == 0 {
+        return Err(FtError::conflict("auth_email_unavailable"));
     }
-
-    if email == ADMIN_EMAIL {
-        join_default_workspace(state, &user_id).await?;
-    }
-
-    finish_session(state, user_id, email).await
-}
-
-async fn join_default_workspace(state: &AppState, user_id: &str) -> FtResult<()> {
-    let now = LedgerTime::now().sqlite_text();
-    match &state.db {
-        Db::Sqlite(pool) => {
-            let exists: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces WHERE id = ?1")
-                .bind(DEFAULT_WORKSPACE_ID)
-                .fetch_one(pool)
-                .await
-                .map_err(storage)?;
-            if exists == 0 {
-                return Ok(());
-            }
-            sqlx::query("INSERT INTO workspace_memberships (workspace_id, user_id, role, created_at) VALUES (?1, ?2, 'admin', ?3) ON CONFLICT DO NOTHING")
-                .bind(DEFAULT_WORKSPACE_ID)
-                .bind(user_id)
-                .bind(&now)
-                .execute(pool)
-                .await
-                .map_err(storage)?;
-        }
-        Db::Postgres(pool) => {
-            let exists: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces WHERE id = $1")
-                .bind(DEFAULT_WORKSPACE_ID)
-                .fetch_one(pool)
-                .await
-                .map_err(storage)?;
-            if exists == 0 {
-                return Ok(());
-            }
-            sqlx::query("INSERT INTO workspace_memberships (workspace_id, user_id, role, created_at) VALUES ($1, $2, 'admin', $3::timestamptz) ON CONFLICT DO NOTHING")
-                .bind(DEFAULT_WORKSPACE_ID)
-                .bind(user_id)
-                .bind(&now)
-                .execute(pool)
-                .await
-                .map_err(storage)?;
-        }
-    }
-    Ok(())
+    let token = insert_session(state, &mut tx, &user_id, None).await?;
+    tx.commit().await?;
+    Ok(SessionResponse {
+        token,
+        user: UserSummary { id: user_id, email },
+        active_workspace_id: None,
+        workspaces: Vec::new(),
+    })
 }
 
 pub async fn login(state: &AppState, body: Credentials) -> FtResult<SessionResponse> {
@@ -321,11 +254,13 @@ pub async fn login(state: &AppState, body: Credentials) -> FtResult<SessionRespo
         }
     };
     let Some((user_id, hash)) = found else {
-        return Err(FtError::unauthorized("auth_invalid_credentials"));
+        // 未知邮箱也执行一次相同成本的密码计算。
+        password_task(move || hash_password(&body.password)).await?;
+        return Err(FtError::unauthorized("invalid_credentials"));
     };
     let (user_id, hash) = (user_id?, hash?);
     if !password_task(move || Ok(verify_password(&hash, &body.password))).await? {
-        return Err(FtError::unauthorized("auth_invalid_credentials"));
+        return Err(FtError::unauthorized("invalid_credentials"));
     }
     finish_session(state, user_id, email).await
 }
@@ -333,7 +268,9 @@ pub async fn login(state: &AppState, body: Credentials) -> FtResult<SessionRespo
 async fn finish_session(state: &AppState, user_id: String, email: String) -> FtResult<SessionResponse> {
     let workspaces = workspaces_of(&state.db, &user_id).await?;
     let active = workspaces.first().map(|item| item.id.clone());
-    let token = insert_session(state, &user_id, active.as_deref()).await?;
+    let mut tx = session_transaction(state).await?;
+    let token = insert_session(state, &mut tx, &user_id, active.as_deref()).await?;
+    tx.commit().await?;
     Ok(SessionResponse {
         token,
         user: UserSummary { id: user_id, email },
@@ -405,15 +342,4 @@ pub async fn select_workspace(state: &AppState, token: &str, principal: &Princip
     let session = tx.activate(token, principal, workspace).await?;
     tx.commit().await?;
     Ok(session)
-}
-
-fn is_unique_violation(error: &sqlx::Error) -> bool {
-    match error {
-        sqlx::Error::Database(db) => {
-            let code = db.code().map(|code| code.to_string()).unwrap_or_default();
-            // SQLite: SQLITE_CONSTRAINT_UNIQUE(2067)；PostgreSQL: 23505
-            code == "2067" || code == "1555" || code == "23505"
-        }
-        _ => false,
-    }
 }
