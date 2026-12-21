@@ -2,6 +2,9 @@
 
 ## Purpose
 
+> **适用范围**　当前 Rust 批量入口接收[投资事件 JSON](../../investment/investment-event-model/spec.md)，未接入券商账单文件。下列文件解析场景仅作为对应适配器的验收条件。
+
+
 定义券商 CSV、PDF 和其他受支持文件导入为统一投资事件时的来源动作映射、核对、来源说明和安全处理行为。
 
 ## Requirements

@@ -388,7 +388,7 @@ Compose MUST 使用服务端会话和预览。客户端可以保存当前任务�
 
 保留期 MUST 由 `FT_IMPORT_STAGING_TTL_SECONDS` 控制，默认 1800 秒，合法区间 1–1800 秒，越界 MUST 在启动期拒绝。清理 MUST 按 `FT_IMPORT_STAGING_SWEEP_SECONDS`（默认 30）与 `FT_IMPORT_STAGING_SWEEP_PAGE_SIZE`（默认 100）执行。
 
-对象布局 MUST 保持 `{FT_R2_PREFIX:-cash-import}/parsed/{tokenDigest(id)}/session`，写入 MUST 使用条件写（`If-None-Match: *` 或 `If-Match`），不得无条件覆盖。暂存对象 MUST 不超过 128 MB，单份解析结果 MUST 不超过 25 MB，超限 MUST 以 `import_session_draft_too_large` 或存储不可用拒绝。`FT_R2_ENDPOINT` MUST 为 https 且不含路径、查询或片段，否则 MUST 在启动期拒绝。
+对象布局 MUST 保持 `{FT_R2_PREFIX:-cash-import}/parsed/{tokenDigest(id)}/session`，写入 MUST 使用条件写（`If-None-Match: *` 或 `If-Match`），不得无条件覆盖。暂存对象 MUST 不超过 128 MiB，单份解析结果 MUST 不超过 25 MiB，超限 MUST 以 `import_session_draft_too_large` 或存储不可用拒绝。`FT_R2_ENDPOINT` MUST 为 https 且不含路径、查询或片段，否则 MUST 在启动期拒绝。
 
 服务端 MUST 只暂存解析结果、逐行原文、文件摘要和继续导入所需的批次信息，MUST NOT 留存上传文件、密码或文件名。上述暂存内容 MUST 共用同一保留期。暂存内容是短寿临时状态，不承担跨版本兼容：格式变更时旧内容按过期处理，不写兼容读取分支。
 
@@ -409,5 +409,23 @@ Compose MUST 使用服务端会话和预览。客户端可以保存当前任务�
 
 #### Scenario: 超出体积上限
 
-- **WHEN** 单份解析结果超过 25 MB 或暂存对象超过 128 MB
+- **WHEN** 单份解析结果超过 25 MiB 或暂存对象超过 128 MiB
 - **THEN** 服务端 MUST 拒绝并返回 `import_session_draft_too_large`，既有批次状态保持不变
+
+### Requirement: 文件读取和服务端上传各自限制容量
+
+Compose MUST 使用有上限的文件读取方式，最多读取 100 MiB，拒绝文件名中的回车、换行和空字符，以及负的修改时间。服务端 `FT_IMPORT_MAX_UPLOAD_BYTES` 默认 64 MiB，可设 1 KiB 至 256 MiB。`FT_IMPORT_MAX_ROWS` 默认 100,000 行，可设 1 至 1,000,000 行。
+
+#### Scenario: 客户端可读取但服务端超限
+
+- **WHEN** 文件超过服务端配置的单文件上限，即使未超过客户端读取上限
+- **THEN** 服务端 MUST 拒绝超限上传
+
+### Requirement: 在线计划页的定位边界
+
+Compose 计划页每页 MUST 为 1 至 200 项。序号与游标不得同时指定。序号从 0 开始，可等于总数，此时返回空页。超界返回 `plan_page_invalid`。游标必须匹配计划和筛选，且起点严格小于总数。
+
+#### Scenario: 在另一筛选下复用旧游标
+
+- **WHEN** 请求的筛选与游标不符
+- **THEN** 服务端 MUST 返回 `plan_cursor_invalid`

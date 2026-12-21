@@ -1,7 +1,9 @@
 # shared/kotlin-backend-parity Specification
 
 ## Purpose
-定义 Kotlin 后端与当前后端在 HTTP、后台任务、数据库和安全方面的兼容验收边界，使运行时更换不改变既有客户端的任务流程、财务结果、身份权限和故障恢复方式，也不把局部移植当作全量完成。
+
+定义 Rust 服务端的入口、存储、安全与解析隔离合同。能力 ID 沿用原名称，具体接入范围见[规格总览](../../README.md)。
+
 ## Requirements
 ### Requirement: 后端运行时保持全部现有合同
 
@@ -61,7 +63,7 @@ Rust 后端 MUST 保持事务边界：一次写集应用 MUST 在单事务内完
 - **THEN** 服务端 MUST 明确拒绝或要求空库重建，不得尝试就地迁移
 ### Requirement: PDF 解码故障与服务进程隔离
 
-Kotlin 后端 MUST 通过 PDFBox 在每次新建的独立 JVM 中解码 PDF，限制服务级同时解析数量、单次堆内存、总执行时间和输入输出规模；密码不得进入参数、环境、日志或持久文件。失败或超限 MUST 丢弃全部结果并释放进程及准入名额。文件／网络沙箱本轮暂缓，不得将进程隔离声明为操作系统权限隔离。CSV 读取合同不因此改变。
+Rust 后端 MUST 通过 PDFium 在每次新建的独立工作进程中解码 PDF，限制服务级同时解析数量、单次堆内存、总执行时间和输入输出规模；密码不得进入参数、环境、日志或持久文件。失败或超限 MUST 丢弃全部结果并释放进程及准入名额。文件／网络沙箱本轮暂缓，不得将进程隔离声明为操作系统权限隔离。CSV 读取合同不因此改变。
 
 #### Scenario: 某租户提交难以解析的 PDF
 - **WHEN** PDF 工作进程超时、耗尽堆内存、异常退出或返回不完整结果
@@ -75,33 +77,19 @@ Kotlin 后端 MUST 通过 PDFBox 在每次新建的独立 JVM 中解码 PDF，�
 - **WHEN** 使用者提交加密 PDF，随后另一个请求开始解析
 - **THEN** 缺密码、错误密码和成功保持可区分；后续请求 MUST 使用全新工作进程，不复用前次密码或解析对象
 
-### Requirement: Kotlin 是唯一生产入口
+### Requirement: Rust 服务启动与探测
 
-系统 MUST 以 Kotlin 后端作为唯一生产运行时，并从仓库移除对 Python 后端、Alembic 和 Python 后端测试的启动、验证及部署依赖。后端 MUST 接受平台提供的端口与可配置绑定地址，使用显式数据库 URL 和 Web origin，并提供无需业务数据的健康检查；缺少必需配置时 MUST 失败关闭。
+容器 MUST 运行 `ft-server`。监听地址由 `FT_BIND` 指定，程序默认 `127.0.0.1:8080`，容器默认 `0.0.0.0:8080`。启动须通过[数据库检查](../runtime-database/spec.md)及[导入暂存配置检查](../../import/cash-import-session/spec.md)。
 
-#### Scenario: Render 启动
-- **WHEN** Render 通过环境变量提供端口、数据库 URL 和 Web origin
-- **THEN** Kotlin 后端 MUST 绑定公开地址、完成 schema 校验并接受现有客户端请求
+#### Scenario: 区分存活与就绪
 
-#### Scenario: 健康检查
-- **WHEN** 平台请求健康检查路径
-- **THEN** 后端 MUST 在不读取业务数据的情况下返回成功
+- **WHEN** 运维者查询 `/healthz` 与 `/readyz`
+- **THEN** 前者 MUST 返回进程存活状态 `ok`。后者必须先检查数据库连接和解析进程，成功才返回 `ready` 和当前结构版本
 
-#### Scenario: 缺少必需配置
-- **WHEN** 数据库 URL、端口或 Web origin 缺失或非法
-- **THEN** 后端 MUST 拒绝启动，不自动探测数据库或回退到其他事实源
+#### Scenario: 解析输入和时限
 
-#### Scenario: 仓库不再需要 Python
-- **WHEN** 开发者在干净检出中构建、测试或部署后端
-- **THEN** 流程 MUST 只使用 Kotlin、JVM、Node 与 Compose 工具链，不要求 Python、Alembic 或 Python 后端测试
-
-#### Scenario: 默认后端门禁独立运行
-- **WHEN** 开发者或 CI 在干净检出中执行默认 Kotlin 后端测试
-- **THEN** 系统 MUST 执行全部自包含测试，并使用显式 `_test` PostgreSQL 配置完成 schema 双后端验证，不依赖已删除的 Python 导出器或仓库外历史迁移夹具
-
-#### Scenario: 显式执行历史迁移证据
-- **WHEN** 开发者选择执行依赖外部夹具的历史迁移证据测试
-- **THEN** 系统 MUST 提供独立的显式任务并保留原断言；缺少必需夹具时 MUST 报告失败或未完成，不得冒称默认测试已执行这些历史证据
+- **WHEN** 服务端向工作进程提交 PDF
+- **THEN** PDF MUST 不超过 64 MiB，密码不得含空字符或超过 1,024 个字符。解析时限 `FT_PARSE_TIMEOUT_MS` 默认为 60,000 毫秒，可设 1 至 60,000 毫秒。超时返回 503 和 `worker_timeout`
 
 #### Scenario: PostgreSQL 连接安全参数
 - **WHEN** 显式 PostgreSQL URL 携带 `sslmode` 或 `channel_binding`

@@ -1,11 +1,11 @@
 # shared/local-docker-deployment Specification
 
 ## Purpose
-定义 Finance Tracker 在单台开发机上用容器运行 Kotlin 后端、Compose Web 与 PostgreSQL 的访问、持久化、安全边界和回滚合同，使局域网设备可以通过固定地址使用真实账本。
+定义 Finance Tracker 在单台开发机上用容器运行 Rust 后端、Compose Web 与 PostgreSQL 的访问、持久化、安全边界和回滚合同，使局域网设备可以通过固定地址使用真实账本。
 ## Requirements
 ### Requirement: 单机容器部署提供 Web、后端和 PostgreSQL
 
-部署 MUST 由同一份容器编排同时提供 PostgreSQL、Kotlin 后端、Compose Web 和 TLS 入口。PostgreSQL、后端与 Web MUST 只在容器内部网络可达，TLS 入口 MUST 是宿主机上唯一的业务入口。后端 MUST 在数据库可用且 schema 校验通过后才对外提供服务，TLS 入口 MUST 在后端与 Web 健康后才接收业务请求。
+部署 MUST 由同一份容器编排同时提供 PostgreSQL、Rust 后端、Compose Web 和 TLS 入口。PostgreSQL、后端与 Web MUST 只在容器内部网络可达，TLS 入口 MUST 是宿主机上唯一的业务入口。后端 MUST 在数据库可用且 schema 校验通过后才对外提供服务，TLS 入口 MUST 在后端与 Web 健康后才接收业务请求。
 
 #### Scenario: 首次启动完整栈
 - **WHEN** 维护者用仓库内的本地部署配置启动全部服务
@@ -41,7 +41,7 @@
 
 ### Requirement: PostgreSQL 数据持久化并受版本门禁
 
-PostgreSQL 数据 MUST 保存在仓库外的命名卷中。空数据库首次启动时 MUST 由 Kotlin 后端建立当前基线 schema；已有数据库 MUST 只校验完整表集合和版本，版本不符时 MUST 失败关闭，不得自动升级、重建或改写。停止、重启或重建容器 MUST NOT 丢失已提交数据，除非维护者显式删除专用卷。
+PostgreSQL 数据 MUST 保存在仓库外的命名卷中。空数据库首次启动时 MUST 由 Rust 后端建立当前基线 schema；已有数据库 MUST 按[运行时数据库](../runtime-database/spec.md)校验版本，版本不符时 MUST 失败关闭，不得自动升级、重建或改写。停止、重启或重建容器 MUST NOT 丢失已提交数据，除非维护者显式删除专用卷。
 
 #### Scenario: 空库首次启动
 - **WHEN** 后端连接到没有应用表的 PostgreSQL 数据库
@@ -52,7 +52,7 @@ PostgreSQL 数据 MUST 保存在仓库外的命名卷中。空数据库首次启
 - **THEN** 此前注册的账号、工作区和账本记录 MUST 仍可读取
 
 #### Scenario: 版本不匹配
-- **WHEN** 数据库版本不是当前基线或表集合不完整
+- **WHEN** 数据库版本不是当前基线或非空库缺少版本记录
 - **THEN** 后端 MUST 拒绝启动并返回脱敏的存储错误，不得修改现有表
 
 #### Scenario: 显式删除数据

@@ -77,15 +77,13 @@ Compose MUST 使用服务端会话和预览。客户端可以保存当前任务�
 - **WHEN** 预览后，一条未显式修改资金字段的流水所映射账户被删除、停用或移除所需币种
 - **THEN** 整次提交拒绝并提示重新核对，不发布部分成功收据或改变为另一种草稿结果
 
-## ADDED Requirements
-
 ### Requirement: 服务端暂存沿用既有配置约束
 
 服务端导入暂存的介质 MUST 由 `FT_IMPORT_STAGING_BACKEND` 显式选择 `memory` 或 `r2`，无默认值；`memory` MUST 要求 `FT_IMPORT_STAGING_ALLOW_MEMORY=1`。生产 MUST 使用 `r2`。
 
 保留期 MUST 由 `FT_IMPORT_STAGING_TTL_SECONDS` 控制，默认 1800 秒，合法区间 1–1800 秒，越界 MUST 在启动期拒绝。清理 MUST 按 `FT_IMPORT_STAGING_SWEEP_SECONDS`（默认 30）与 `FT_IMPORT_STAGING_SWEEP_PAGE_SIZE`（默认 100）执行。
 
-对象布局 MUST 保持 `{FT_R2_PREFIX:-cash-import}/parsed/{tokenDigest(id)}/session`，写入 MUST 使用条件写（`If-None-Match: *` 或 `If-Match`），不得无条件覆盖。暂存对象 MUST 不超过 128 MB，单份解析结果 MUST 不超过 25 MB，超限 MUST 以 `import_session_draft_too_large` 或存储不可用拒绝。`FT_R2_ENDPOINT` MUST 为 https 且不含路径、查询或片段，否则 MUST 在启动期拒绝。
+对象布局 MUST 保持 `{FT_R2_PREFIX:-cash-import}/parsed/{tokenDigest(id)}/session`，写入 MUST 使用条件写（`If-None-Match: *` 或 `If-Match`），不得无条件覆盖。暂存对象 MUST 不超过 128 MiB，单份解析结果 MUST 不超过 25 MiB，超限 MUST 以 `import_session_draft_too_large` 或存储不可用拒绝。`FT_R2_ENDPOINT` MUST 为 https 且不含路径、查询或片段，否则 MUST 在启动期拒绝。
 
 服务端 MUST 只暂存解析结果、逐行原文、文件摘要和继续导入所需的批次信息，MUST NOT 留存上传文件、密码或文件名。上述暂存内容 MUST 共用同一保留期。暂存内容是短寿临时状态，不承担跨版本兼容：格式变更时旧内容按过期处理，不写兼容读取分支。
 
@@ -106,5 +104,5 @@ Compose MUST 使用服务端会话和预览。客户端可以保存当前任务�
 
 #### Scenario: 超出体积上限
 
-- **WHEN** 单份解析结果超过 25 MB 或暂存对象超过 128 MB
+- **WHEN** 单份解析结果超过 25 MiB 或暂存对象超过 128 MiB
 - **THEN** 服务端 MUST 拒绝并返回 `import_session_draft_too_large`，既有批次状态保持不变

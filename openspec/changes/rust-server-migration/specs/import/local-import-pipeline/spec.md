@@ -79,9 +79,9 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 - **WHEN** 请求到达已移除的本地写集路径
 - **THEN** 服务端 MUST 拒绝请求，不产生业务写入、收据或账本版本变化
 
-### Requirement: 全部来源在服务端可解析
+### Requirement: 已接入的来源由服务端解析
 
-新链路中 CSV、XLSX、旧 XLS 与 PDF 账单 MUST 均在服务端解析。服务端 MUST 对上传施加行数上限、单文件字节上限、解压比上限与解析超时，超限 MUST 拒绝并可识别。
+Rust 现金导入接入支付宝、微信、建行借记卡、工行信用卡和工行借记卡，渠道标识依次为 `alipay`、`wechat`、`ccb_debit`、`icbc_credit` 和 `icbc_debit`。各渠道按各自格式识别。CSV、XLSX、旧 XLS 与 PDF 账单 MUST 均在服务端解析。服务端 MUST 对上传施加行数上限、单文件字节上限、解压比上限与解析超时，超限 MUST 拒绝并可识别。
 
 Compose 和 CLI MUST 向服务端上传账单进行解析，不在客户端保留另一套格式识别和归一化逻辑。
 

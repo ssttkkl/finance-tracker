@@ -1,6 +1,9 @@
 # shared/deployment-diagnostics Specification
 
 ## Purpose
+
+> **适用范围**　请求编号及异常调用帧属于诊断验收要求。当前 Rust 入口的证据缺口见[待核对差异](../../baseline.md)。
+
 让部署维护者通过同一次请求的编号关联浏览器和服务端证据，并按构建版本及浏览器运行能力区分服务端响应失败与 Web 本地运行故障。诊断仅使用排查所需的安全字段。
 ## Requirements
 ### Requirement: HTTP 请求能与安全服务端日志关联
@@ -64,16 +67,11 @@ Web MUST 在加载 Wasm 之前记录构建版本和浏览器运行能力，并�
 - **WHEN** 修改或清空 Web 的 Sentry DSN 后重新构建
 - **THEN** 分发包使用新 DSN，清空时不附带 Sentry SDK
 
-### Requirement: 后端安装分发兼容 Gradle 配置缓存
+### Requirement: 服务端镜像包含解析依赖
 
-启用 Gradle 配置缓存时，后端 `:backend:installDist` MUST 成功生成安装分发，并生成与各自运行时依赖一致的 XLS worker 与后端运行时清单。
+服务端镜像 MUST 同时分发 Rust 服务、CLI 与 PDFium。Web 分发的 Gradle 配置缓存要求只适用于 Web 构建。
 
-#### Scenario: 在相同依赖下重复构建
+#### Scenario: 验证服务端镜像
 
-- **WHEN** 使用仓库默认的配置缓存连续执行 `:backend:installDist`
-- **THEN** 首次构建保存配置缓存，再次构建复用缓存，两份运行时清单按 jar 名称排序生成
-
-#### Scenario: 运行时依赖变化
-
-- **WHEN** 后端或 XLS worker 的运行时依赖版本变化后重新构建
-- **THEN** 清单包含新的 jar 名称，不保留旧名称
+- **WHEN** 维护者核对镜像能否处理账单
+- **THEN** MUST 用[就绪探测](../kotlin-backend-parity/spec.md)检查数据库和解析进程，不能只凭进程存活判断

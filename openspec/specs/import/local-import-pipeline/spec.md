@@ -84,7 +84,7 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 #### Scenario: 单来源没有可靠的预选账户
 
 - **WHEN** 未指定账户且来源身份不能可靠匹配唯一可用账户
-- **THEN** CLI 的 preview 和 run MUST 停止并提示使用 `--account-id`，不得生成预览、写入流水或收据，不得按 ID 顺序选账户
+- **THEN** CLI 的 preview 和 run MUST 停止并提示补充 `--map`。单来源也可用 `--account-id`，两种参数互斥，不得生成预览、写入流水或收据，不得按 ID 顺序选账户
 
 #### Scenario: CLI 先选账户再预览
 
@@ -140,9 +140,9 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 - **WHEN** 请求到达已移除的本地写集路径
 - **THEN** 服务端 MUST 拒绝请求，不产生业务写入、收据或账本版本变化
 
-### Requirement: 全部来源在服务端可解析
+### Requirement: 已接入的来源由服务端解析
 
-新链路中 CSV、XLSX、旧 XLS 与 PDF 账单 MUST 均在服务端解析。服务端 MUST 对上传施加行数上限、单文件字节上限、解压比上限与解析超时，超限 MUST 拒绝并可识别。
+Rust 现金导入接入支付宝、微信、建行借记卡、工行信用卡和工行借记卡，渠道标识依次为 `alipay`、`wechat`、`ccb_debit`、`icbc_credit` 和 `icbc_debit`。各渠道按各自格式识别。CSV、XLSX、旧 XLS 与 PDF 账单 MUST 均在服务端解析。服务端 MUST 对上传施加行数上限、单文件字节上限、解压比上限与解析超时，超限 MUST 拒绝并可识别。
 
 Compose 和 CLI MUST 向服务端上传账单进行解析，不在客户端保留另一套格式识别和归一化逻辑。
 
@@ -160,3 +160,12 @@ Compose 和 CLI MUST 向服务端上传账单进行解析，不在客户端保�
 
 - **WHEN** 需要在 Compose 端侧新增一种账单来源或修改端侧解析规则
 - **THEN** 该需求 MUST 在服务端链路实现，端侧实现 MUST NOT 扩展
+
+### Requirement: 工作簿解压预算
+
+XLSX 声明的解压总量 MUST 不超过 64 MiB。解压总量超过 1 MiB 且压缩总量非零时，还要检查两者的整数商。
+
+#### Scenario: 压缩比过高
+
+- **WHEN** 声明解压总量超过 1 MiB，压缩总量非零且整数商大于 200
+- **THEN** 解析器 MUST 拒绝工作簿并返回 `import_archive_bomb`

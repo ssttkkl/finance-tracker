@@ -11,6 +11,7 @@
 | [工银亚洲活期账户导入](icbc-asia-current-account-import/spec.md) | `import/icbc-asia-current-account-import` |
 | [投资账单导入](investment-statement-import/spec.md) | `import/investment-statement-import` |
 | [投资连接器同步](investment-connector-sync/spec.md) | `import/investment-connector-sync` |
+| [在线现金导入流程](local-import-pipeline/spec.md) | `import/local-import-pipeline` |
 
 ## 相关能力
 

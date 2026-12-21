@@ -80,7 +80,7 @@ When a workspace is active, client-side navigation MUST keep the active workspac
 #### Scenario: Navigate from workspace ledger to a child page
 
 - **GIVEN** the active URL is `/w/workspace-1/`
-- **WHEN** the user opens cash category management
+- **WHEN** the user follows the cash category compatibility link
 - **THEN** the URL becomes `/w/workspace-1/cash-categories` and the page changes without a full document request
 
 ### Requirement: 会话恢复期间不展示登录表单
@@ -193,3 +193,12 @@ Compose Web、Android、iOS 和 KMP desktop 的工作区入口 MUST 保持既有
 
 - **WHEN** 工作区列表尚未加载完成或加载失败，但名称本身合法
 - **THEN** 客户端 MUST 允许按原流程提交创建，不得用未就绪的列表误判同名或阻塞创建
+
+### Requirement: 登录选择与会话恢复分别处理
+
+登录时，服务端 MUST 按加入时间升序排列可访问的工作区，同一时间按工作区 ID 升序，选取首项。恢复会话只保留仍有权限的活动工作区。
+
+#### Scenario: 原工作区权限丢失
+
+- **WHEN** 恢复会话时用户已失去原工作区权限
+- **THEN** 服务端 MUST 返回空的活动工作区，由客户端按入口规则选择可访问的页面
