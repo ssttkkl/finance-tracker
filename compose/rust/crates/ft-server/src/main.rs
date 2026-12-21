@@ -154,14 +154,14 @@ async fn select_workspace(
 
 async fn ledger_version(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
 ) -> ApiResult<LedgerVersion> {
-    Ok(Json(ledger::version(&state, &workspace).await?))
+    Ok(Json(ledger::version(&state, &access).await?))
 }
 
 async fn ledger_pages(
     State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
+    access: WorkspaceAccess,
     Query(query): Query<PageQuery>,
 ) -> ApiResult<Page<Value>> {
     let section = Section::parse(&query.section)
@@ -171,7 +171,7 @@ async fn ledger_pages(
         None => None,
     };
     let limit = query.limit.unwrap_or(state.config.page_limit);
-    Ok(Json(ledger::page(&state, &workspace, section, cursor, query.ledger_seq, limit).await?))
+    Ok(Json(ledger::page(&state, &access, section, cursor, query.ledger_seq, limit).await?))
 }
 
 fn account_key(headers: &HeaderMap) -> Result<String, ApiError> {
@@ -792,10 +792,6 @@ async fn legacy_ledger_options(State(state): State<AppState>, WorkspaceAccess { 
     Ok(Json(legacy::ledger_options(&state, &workspace).await?))
 }
 
-async fn legacy_ledger_snapshot(State(state): State<AppState>, WorkspaceAccess { workspace, .. }: WorkspaceAccess) -> ApiResult<Value> {
-    Ok(Json(legacy::ledger_snapshot(&state, &workspace).await?))
-}
-
 async fn legacy_investment_events(
     State(state): State<AppState>,
     WorkspaceAccess { workspace, .. }: WorkspaceAccess,
@@ -1300,7 +1296,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-categories", get(legacy_cash_categories))
         .route("/api/v1/cash-categories/{category_id}/deletion-impact", get(legacy_category_impact))
         .route("/api/v1/cash-ledger/options", get(legacy_ledger_options))
-        .route("/api/v1/ledger/snapshot", get(legacy_ledger_snapshot))
         .route("/api/v1/investment-events", get(legacy_investment_events))
         .route("/api/v1/investment-portfolio", get(legacy_investment_portfolio))
         .route("/api/v1/investment-portfolio/stream", get(legacy_investment_portfolio_stream))

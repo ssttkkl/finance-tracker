@@ -4,7 +4,7 @@
 //! 本实现尚未移植的入口，统一由兜底 handler 返回 501 `not_migrated`，不做静默 404。
 
 /// 旧后端声明中尚需支持的入口总数（含 `/openapi.json`）。
-pub const DECLARED_TOTAL: usize = 67;
+pub const DECLARED_TOTAL: usize = 66;
 
 pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("DELETE", "/api/v1/accounts/by-id/{account_id}"),
@@ -50,7 +50,6 @@ pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("GET", "/api/v1/investment-portfolio/stream"),
     ("GET", "/api/v1/ledger-assistant/inference"),
     ("GET", "/api/v1/ledger/pages"),
-    ("GET", "/api/v1/ledger/snapshot"),
     ("GET", "/api/v1/ledger/version"),
     ("GET", "/api/v1/portfolio/summary"),
     ("GET", "/api/v1/queries/accounts"),

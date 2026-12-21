@@ -127,13 +127,18 @@ def batch_one(account_id):
     status, payload, _ = call("GET", "/api/v1/cash-categories/nope/deletion-impact")
     check("删除影响不存在", (status, error_code(payload)), (404, "category_not_found"))
 
-    # 选项与快照
+    # 选项与账本分页
     status, payload, _ = call("GET", "/api/v1/cash-ledger/options")
     check("账本选项", (status, sorted(payload.keys())), (200, ["accounts", "categories", "currencies"]))
     check("选项币种", payload["currencies"], ["CNY"])
     status, payload, _ = call("GET", "/api/v1/ledger/snapshot")
-    check("整份快照含账户、流水和分类三次提交", (status, payload.get("ledger_seq")), (200, 3))
-    check("快照含账户与流水", (len(payload["accounts"]), len(payload["cash_transactions"])), (1, 1))
+    check("整份快照已删除", status, 501)
+    for section in ("accounts", "cash_transactions"):
+        path = "/api/v1/ledger/pages?section=" + section
+        status, page, _ = call("GET", path + "&ledger_seq=3")
+        check(section + " 按账本版本读取", (status, page["ledger_seq"], len(page["items"])), (200, 3, 1))
+        status, error, _ = call("GET", path + "&ledger_seq=2")
+        check(section + " 拒绝旧版本", (status, error_code(error)), (409, "ledger_version_mismatch"))
     status, payload, _ = call("GET", "/api/v1/queries/accounts")
     check("queries/accounts", (status, len(payload["items"])), (200, 1))
     status, payload, _ = call("GET", "/api/v1/queries/transactions")

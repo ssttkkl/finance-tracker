@@ -3,7 +3,7 @@
 use ft_contracts::ledger::LedgerVersion;
 use ft_contracts::page::{Page, PageCursor, Section};
 use ft_core::error::{FtError, FtResult};
-use ft_store::{Db, Row};
+use ft_store::Row;
 use serde_json::{json, Map, Value};
 
 use crate::sections::{self, Kind, SectionSpec};
@@ -12,39 +12,29 @@ use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 
 pub const RULES_VERSION: i32 = 1;
 
-pub async fn version(state: &AppState, workspace: &str) -> FtResult<LedgerVersion> {
-    let ledger_seq = match &state.db {
-        Db::Sqlite(pool) => sqlx::query_scalar::<_, i64>("SELECT ledger_seq FROM workspaces WHERE id = ?1")
-            .bind(workspace)
-            .fetch_optional(pool)
-            .await
-            .map_err(storage)?,
-        Db::Postgres(pool) => sqlx::query_scalar::<_, i64>("SELECT ledger_seq FROM workspaces WHERE id = $1")
-            .bind(workspace)
-            .fetch_optional(pool)
-            .await
-            .map_err(storage)?,
-    };
-    let ledger_seq = ledger_seq.ok_or_else(|| FtError::not_found("workspace_not_found"))?;
+pub async fn version(state: &AppState, access: &WorkspaceAccess) -> FtResult<LedgerVersion> {
+    let (tx, ledger_seq) = access.begin_read(state).await?;
+    tx.commit().await?;
     Ok(LedgerVersion { ledger_seq, rules_version: RULES_VERSION })
 }
 
 pub async fn page(
     state: &AppState,
-    workspace: &str,
+    access: &WorkspaceAccess,
     section: Section,
     cursor: Option<PageCursor>,
     ledger_seq: Option<i64>,
     limit: usize,
 ) -> FtResult<Page<Value>> {
-    let current = version(state, workspace).await?.ledger_seq;
+    let workspace = &access.workspace;
+    let (mut tx, current) = access.begin_read(state).await?;
     if let Some(expected) = ledger_seq {
         if expected != current {
             return Err(FtError::conflict("ledger_version_mismatch"));
         }
     }
     if let Some(cursor) = &cursor {
-        if cursor.ledger_seq != current || cursor.section != section.as_str() {
+        if cursor.workspace_id != *workspace || cursor.ledger_seq != current || cursor.section != section.as_str() {
             return Err(FtError::conflict("ledger_cursor_invalid"));
         }
     }
@@ -57,11 +47,11 @@ pub async fn page(
 
     let (rows, cursor_field) = match section {
         Section::Accounts => (
-            fetch_accounts(state, workspace, numeric_cursor(&after_raw)?, limit).await?,
+            fetch_accounts(&mut tx, workspace, numeric_cursor(&after_raw)?, limit).await?,
             "id".to_string(),
         ),
         Section::CashTransactions => (
-            fetch_cash_transactions(state, workspace, numeric_cursor(&after_raw)?, limit).await?,
+            fetch_cash_transactions(&mut tx, workspace, numeric_cursor(&after_raw)?, limit).await?,
             "id".to_string(),
         ),
         other => {
@@ -69,19 +59,12 @@ pub async fn page(
                 FtError::new(501, "section_not_migrated")
                     .with_details(serde_json::json!({ "section": other.as_str() }))
             })?;
-            let rows = fetch_section(state, workspace, &spec, &after_raw, limit).await?;
+            let rows = fetch_section(&mut tx, workspace, &spec, &after_raw, limit).await?;
             (rows, spec.cursor.to_string())
         }
     };
 
-    let payload = serde_json::to_vec(&rows).map(|bytes| bytes.len()).unwrap_or(0);
-    if payload > state.config.page_max_bytes {
-        return Err(FtError::new(413, "page_too_large").with_details(json!({
-            "bytes": payload,
-            "limit": state.config.page_max_bytes,
-            "hint": "降低 limit，或按 section 分开读取"
-        })));
-    }
+    tx.commit().await?;
     let last_id = rows
         .last()
         .and_then(|row| row.get(&cursor_field))
@@ -89,12 +72,22 @@ pub async fn page(
         .filter(|value| !value.is_empty());
     let next = match (rows.len() == limit, last_id) {
         (true, Some(id)) => Some(
-            PageCursor { ledger_seq: current, section: section.as_str().to_string(), after_id: id }
+            PageCursor { workspace_id: workspace.clone(), ledger_seq: current, section: section.as_str().to_string(), after_id: id }
                 .encode(),
         ),
         _ => None,
     };
-    Ok(Page { section: section.as_str().to_string(), ledger_seq: current, items: rows, next })
+    let page = Page { section: section.as_str().to_string(), ledger_seq: current, items: rows, next };
+    let payload = serde_json::to_vec(&page).map_err(|_| FtError::internal("ledger_page_invalid"))?.len();
+    if payload > state.config.page_max_bytes {
+        return Err(FtError::new(413, "page_too_large").with_details(json!({
+            "bytes": payload,
+            "limit": state.config.page_max_bytes,
+            "hint": "降低 limit，或按 section 分开读取"
+        })));
+    }
+    access.recheck_read(state).await?;
+    Ok(page)
 }
 
 fn push(map: &mut Map<String, Value>, key: &str, value: Value) {
@@ -168,16 +161,16 @@ pub(crate) async fn insert_account(tx:&mut WorkspaceTx,workspace:&str,name:&str,
     Ok(id)
 }
 
-async fn fetch_accounts(state: &AppState, workspace: &str, after_id: i64, limit: usize) -> FtResult<Vec<Value>> {
+async fn fetch_accounts(tx: &mut WorkspaceTx, workspace: &str, after_id: i64, limit: usize) -> FtResult<Vec<Value>> {
     const SQL: &str = "SELECT id, name, type, active, currencies, revision FROM accounts WHERE workspace_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3";
     const SQL_PG: &str = "SELECT id, name, type, active, currencies::text AS currencies, revision FROM accounts WHERE workspace_id = $1 AND id > $2 ORDER BY id LIMIT $3";
-    let rows = match &state.db {
-        Db::Sqlite(pool) => {
-            let rows = sqlx::query(SQL).bind(workspace).bind(after_id).bind(limit as i64).fetch_all(pool).await.map_err(storage)?;
+    let rows = match tx {
+        WorkspaceTx::Sqlite(pool) => {
+            let rows = sqlx::query(SQL).bind(workspace).bind(after_id).bind(limit as i64).fetch_all(&mut **pool).await.map_err(storage)?;
             rows.iter().map(map_account).collect::<FtResult<Vec<Value>>>()?
         }
-        Db::Postgres(pool) => {
-            let rows = sqlx::query(SQL_PG).bind(workspace).bind(after_id).bind(limit as i64).fetch_all(pool).await.map_err(storage)?;
+        WorkspaceTx::Postgres(pool) => {
+            let rows = sqlx::query(SQL_PG).bind(workspace).bind(after_id).bind(limit as i64).fetch_all(&mut **pool).await.map_err(storage)?;
             rows.iter().map(map_account).collect::<FtResult<Vec<Value>>>()?
         }
     };
@@ -205,16 +198,16 @@ where
     }
 }
 
-async fn fetch_cash_transactions(state: &AppState, workspace: &str, after_id: i64, limit: usize) -> FtResult<Vec<Value>> {
+async fn fetch_cash_transactions(tx: &mut WorkspaceTx, workspace: &str, after_id: i64, limit: usize) -> FtResult<Vec<Value>> {
     const SQL: &str = "SELECT id, account_id, occurred_at, amount, currency, counterparty, note, record_type, record_subtype, category_id, state, row_revision FROM cash_transactions WHERE deleted_at IS NULL AND workspace_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3";
     const SQL_PG: &str = "SELECT id, account_id, occurred_at::text AS occurred_at, amount::text AS amount, currency, counterparty, note, record_type, record_subtype, category_id, state, row_revision FROM cash_transactions WHERE deleted_at IS NULL AND workspace_id = $1 AND id > $2 ORDER BY id LIMIT $3";
-    let rows = match &state.db {
-        Db::Sqlite(pool) => {
-            let rows = sqlx::query(SQL).bind(workspace).bind(after_id).bind(limit as i64).fetch_all(pool).await.map_err(storage)?;
+    let rows = match tx {
+        WorkspaceTx::Sqlite(pool) => {
+            let rows = sqlx::query(SQL).bind(workspace).bind(after_id).bind(limit as i64).fetch_all(&mut **pool).await.map_err(storage)?;
             rows.iter().map(map_transaction).collect::<FtResult<Vec<Value>>>()?
         }
-        Db::Postgres(pool) => {
-            let rows = sqlx::query(SQL_PG).bind(workspace).bind(after_id).bind(limit as i64).fetch_all(pool).await.map_err(storage)?;
+        WorkspaceTx::Postgres(pool) => {
+            let rows = sqlx::query(SQL_PG).bind(workspace).bind(after_id).bind(limit as i64).fetch_all(&mut **pool).await.map_err(storage)?;
             rows.iter().map(map_transaction).collect::<FtResult<Vec<Value>>>()?
         }
     };
@@ -287,7 +280,7 @@ fn cursor_value(value: &Value) -> String {
 
 /// 通用分区读取：列全部 CAST 成文本，两个方言走同一套解码。
 async fn fetch_section(
-    state: &AppState,
+    tx: &mut WorkspaceTx,
     workspace: &str,
     spec: &SectionSpec,
     after: &str,
@@ -311,32 +304,34 @@ async fn fetch_section(
     };
     let build = |placeholder: &str| {
         format!(
-            "SELECT {columns} FROM {} WHERE workspace_id = {placeholder}1 {active} AND {} > CAST({placeholder}2 AS {cursor_cast}) ORDER BY {} LIMIT {placeholder}3",
-            spec.table, spec.cursor, spec.cursor
+            "SELECT {columns} FROM {table} WHERE workspace_id = {placeholder}1 {active}
+             AND {table}.{cursor} > CAST({placeholder}2 AS {cursor_cast})
+             ORDER BY {table}.{cursor} LIMIT {placeholder}3",
+            table = spec.table, cursor = spec.cursor
         )
     };
-    let after = if spec.cursor_kind == Kind::Int && after.is_empty() {
-        "0".to_string()
+    let after = if spec.cursor_kind == Kind::Int {
+        numeric_cursor(after)?.to_string()
     } else {
         after.to_string()
     };
-    match &state.db {
-        Db::Sqlite(pool) => {
+    match tx {
+        WorkspaceTx::Sqlite(pool) => {
             let rows = sqlx::query(sqlx::AssertSqlSafe(build("?")))
                 .bind(workspace)
                 .bind(&after)
                 .bind(limit as i64)
-                .fetch_all(pool)
+                .fetch_all(&mut **pool)
                 .await
                 .map_err(storage)?;
             rows.iter().map(|row| decode_section_row(row, spec)).collect()
         }
-        Db::Postgres(pool) => {
+        WorkspaceTx::Postgres(pool) => {
             let rows = sqlx::query(sqlx::AssertSqlSafe(build("$")))
                 .bind(workspace)
                 .bind(&after)
                 .bind(limit as i64)
-                .fetch_all(pool)
+                .fetch_all(&mut **pool)
                 .await
                 .map_err(storage)?;
             rows.iter().map(|row| decode_section_row(row, spec)).collect()

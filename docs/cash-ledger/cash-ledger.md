@@ -164,23 +164,21 @@ Compose 在当前详情内切换编辑，只列允许修改的字段，其余信
 
 ### 当前公开入口
 
-以下路径均以 `/api/v1` 为前缀：列表、详情、证据及定位来自同一规范快照，旧物化列表／详情／证据／定位和运维状态／重建方法已不可用；物化表及内部旧实现仍待专门退役。
+以下路径均以 `/api/v1` 为前缀。Compose 和 CLI 直接读取 Rust 返回的收支、明细与汇总。端上只保存当前页面所需的数据。分区读取使用 `GET /ledger/pages`，可通过 `GET /ledger/version` 查询账本版本。后续页原样传回游标，版本变化时从第一页重新读取。
 
 | 任务 | 入口与提交方式 |
 |---|---|
-| 列表、筛选汇总与分页 | `GET /ledger/version`、`GET /ledger/snapshot` 提供规范事实；端侧从同一完整快照派生结果，`hide_zero_amount` 默认 `true` |
-| 收支详情／来源证据 | 从本地同一完整快照和稳定条目索引读取，不调用旧投影详情或证据接口 |
-| 维护详情及重新定位 | Compose 使用本地完整详情及条目定位；`GET /cash-records/{transaction_id}` 服务端详情仍保留，旧物化定位接口已退役 |
-| 辅助搜索／手工新建 | `GET /cash-records`。Compose 保存使用 `POST /cash-records/commands`；旧调用方仍使用 `POST /cash-records` |
-| 保存草稿 | `save_draft` 维护计划及原命令核实；直接 `PATCH /cash-records/{transaction_id}/draft` 保持兼容，均需要期望行修订和补丁，保持草稿 |
-| 正式编辑、转正式、问题与关联维护 | `POST /cash-mutations/plans` → 读取或重预览 → `POST /cash-mutations/plans/{plan_id}/commit` |
-| 单项／批量分类 | `PUT /cash-projections/{projection_id}/category`／`PUT /cash-projections/categories`；`projection_id` 为稳定收支对象 ID（`cash-entry:<entry_id>`），版本化的原子直接命令 |
-| 单条或确认连通组删除 | `DELETE /cash-records/{transaction_id}`；明确删除模式 |
-| 按展示项删除 | `POST /cash-projections/delete-impact` → `DELETE /cash-projections`；携投影选择、发布版本及明确确认 |
-| 分类目录 | `/cash-categories` 及其当前管理子路径；独立目录操作 |
-| 转账及专用现金操作 | Compose 保存使用 `POST /cashflow/transfer/commands`。旧转账与专用现金操作沿用 `/cashflow/transfer`、`/cashflow/add`、`/cashflow/checkin` |
+| 列表、筛选汇总与分页 | `POST /cash-ledger/page`，用同一版本读取列表和月份汇总 |
+| 收支成员、来源和账单原文 | `POST /cash-ledger/members`、`POST /cash-ledger/sources`、`POST /cash-ledger/evidence` |
+| 流水详情 | `POST /cash-ledger/record` |
+| 记账与转账 | `POST /cash-records/commands`、`POST /cashflow/transfer/commands` |
+| 保存草稿 | `PATCH /cash-records/{transaction_id}/draft`，携带期望行修订和补丁 |
+| 正式编辑、转正式、问题与关联维护 | `POST /cash-mutations/plans` → 读取预览 → `POST /cash-mutations/plans/{plan_id}/commit` |
+| 收支分类 | `PUT /cash-projections/{projection_id}/category` 或 `PUT /cash-projections/categories`。按稳定收支标识和版本提交 |
+| 删除收支 | `POST /cash-projections/delete-impact` 查看影响，确认后调用 `DELETE /cash-projections` |
+| 分类目录 | `/cash-categories` 及其管理子路径 |
 
-Compose 新建和转账的保存请求携带 `Idempotency-Key`、`X-FT-Workspace-ID` 和 `X-FT-Account-IDs`。相同操作身份与内容返回原回执。账户或表单内容被拒绝时按服务器确认的错误处理，旧命令响应维持原合同。
+Compose 新建和转账的保存请求携带 `Idempotency-Key`、`X-FT-Workspace-ID` 和 `X-FT-Account-IDs`。相同操作身份与内容返回原收据。结果不明确时，先查询原收据。
 
 独立投资事件及现金—投资资金关联有各自的端点合同，不能用无类型整数 ID 混入普通现金关系。专用余额校准和明确转账不等于修改一条正式流水的固定金额。
 
@@ -205,11 +203,7 @@ Compose 新建和转账的保存请求携带 `Idempotency-Key`、`X-FT-Workspace
 
 投影维护只影响相关旧、新组，并在旧投影成员与新确认关系之间迭代到闭包稳定。闭包外不重建，未确认候选不引发全库重配。算法、配对提交组、最终统一发布失败的回滚边界及收据恢复见 [导入流程的一致性机制](../import/cash-import-flow.md#8-一致性机制只更新必要范围结果可以核实)，同一机制也支撑维护写入。
 
-旧类中仍存在的 `update_record/add_relation/cancel_relation/dissolve_relations` 等方法，不因代码存在而成为当前公共入口；运行时已限制可分发命令。旧 `/cash-facts/*` 及直接现金关系写入口不再作为当前操作合同。保留的专用现金、分类、删除及投资能力，不能随旧入口一起误删。
-
-Compose 已接入当前正式／草稿列表、维护详情、草稿保存／转正式、普通记账、转账及整笔编辑；来源问题和关系维护已接线，统一导入已接主内容区任务；来源／身份维护及消费／退款导入、重复账单原文差异已通过代表流程 Web 冒烟；用户已确认首版演示。旧全字段编辑、来源成员编辑和任意新增关联页面及其 HTTP 客户端已移除；演示夹具和历史截图不证明完整流程已验收。关联维护的核对显示保存后全部收支；公共冲突处理后可返回原选择。多现金部分选项标明两端流水、账户、名称与金额。拒绝／移除在各自确认页内先加载只读预览，最后一次确认才保存；真实拆分差异统一选择保留或恢复，无差异不询问。
-
-手工新建路径仍有独立的当前行为：账户查询检查工作区、账户类型和币种，未统一检查启用状态；规范条目在同一保存事务内协调，物化状态不参与保存。不能把导入或草稿转正式的全部账户资格与计划保护推及这个入口，准确实现见 [cash.rs](../../compose/rust/crates/ft-server/src/cash.rs)。
+Compose 的正式流水和草稿使用同一套在线查询。处理来源差异时只展示将发生的变化，用户保留的手工备注不会被覆盖。为一笔有多个付款组成的流水添加关联时，先选择对应的付款部分。拒绝或移除关联前可预览影响。
 
 ## 继续查阅
 

@@ -85,6 +85,55 @@ def check_member_read_after_logout(credentials, wid, path):
             raise AssertionError("已登出的会话仍可读取工作区成员")
 
 
+def check_ledger_read(credentials, wid):
+    login = call(None, "POST", "login", body=credentials)
+    token = login["token"]
+    call(None, "POST", f"workspaces/{wid}/select", token)
+    path = "/api/v1/ledger/pages?section=accounts"
+    request = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + token})
+
+    def fetch():
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.load(response)
+
+    before = fetch()
+    for logout in (False, True):
+        with ThreadPoolExecutor(max_workers=1) as pool, subprocess.Popen(
+                ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", url],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as writer:
+            writer.stdin.write("BEGIN; LOCK TABLE accounts IN ACCESS EXCLUSIVE MODE; SELECT 1;\n")
+            writer.stdin.flush()
+            assert writer.stdout.readline().strip() == "1"
+            pending = pool.submit(fetch)
+            try:
+                for _ in range(100):
+                    if sql("""SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+                              AND wait_event_type='Lock' AND query LIKE '%FROM accounts %'""") != "0":
+                        break
+                    time.sleep(0.02)
+                else:
+                    raise AssertionError("未观察到账户分页阻塞")
+                if logout:
+                    call(None, "POST", "logout", token)
+                else:
+                    writer.stdin.write(f"""UPDATE accounts SET name='renamed' WHERE workspace_id='{wid}' AND name='a1';
+                                           UPDATE workspaces SET ledger_seq=ledger_seq+1 WHERE id='{wid}';""")
+            finally:
+                writer.communicate("COMMIT;\n", timeout=10)
+            if not logout:
+                assert pending.result(timeout=10) == before, "同一版本返回了并发写入的数据"
+                after = fetch()
+                assert after["ledger_seq"] == before["ledger_seq"] + 1
+                assert any(account["name"] == "renamed" for account in after["items"])
+                continue
+            try:
+                pending.result(timeout=10)
+            except urllib.error.HTTPError as error:
+                assert error.code in (401, 403)
+            else:
+                raise AssertionError("已登出的会话仍可读取账本页")
+
+
 def count(table, column, wid):
     return int(sql(f"SELECT count(*) FROM {table} WHERE {column}='{wid}'"))
 
@@ -226,6 +275,8 @@ COMMIT;
     tables = [("user_sessions", "active_workspace_id"), ("accounts", "workspace_id"),
               ("cash_transactions", "workspace_id"), ("workspace_invitations", "workspace_id")]
     if i == 0:
+        if pg:
+            check_ledger_read(body, wid)
         # 让最后的工作区删除违反外键，前面的清理也必须回滚。
         sql(f"""CREATE TABLE deletion_guard (id varchar(64) REFERENCES workspaces(id) ON DELETE RESTRICT);
                 INSERT INTO deletion_guard VALUES ('{wid}');""")

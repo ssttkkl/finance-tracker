@@ -841,7 +841,7 @@ pub async fn preview(
     if entry.data.files.iter().any(|file| file.issue.is_some()) {
         return Err(FtError::conflict("plan_changed"));
     }
-    let seq = crate::ledger::version(state, workspace).await?.ledger_seq;
+    let seq = crate::ledger::version(state, access).await?.ledger_seq;
     entry.accounts = resolve(state, workspace, batch_id, &entry, input).await?.into_iter().map(Some).collect();
     entry.plan = Arc::new(build_plan(state, workspace, &entry).await?);
     let id = uuid::Uuid::new_v4().to_string();

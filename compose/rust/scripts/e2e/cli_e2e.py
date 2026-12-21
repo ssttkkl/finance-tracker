@@ -443,6 +443,9 @@ def main():
     record("workspace.stale", stale.returncode != 0 and "workspace_access_denied" in stale.stderr)
     ENV["FT_CLI_STATE"] = original
     record("workspace.no-wrong-write", not as_list(cli_json("account", "list"), "accounts"))
+    for n in range(3):
+        cli_json("account", "create", "--name", f"工作账户{n}")
+    foreign_page = cli_json("ledger", "pages", "--section", "accounts", "--limit", "1")
     used = cli_json("workspace", "use", workspace_id)
     record("workspace.use", used.get("active_workspace_id") == workspace_id, str(used)[:120])
 
@@ -452,6 +455,9 @@ def main():
         payload = cli_json("account", "create", "--name", name)
         accounts[name] = payload.get("account_id") or payload.get("id")
         record("account.create[%s]" % name, bool(accounts[name]), str(payload)[:120])
+    assert foreign_page["ledger_seq"] == cli_json("ledger", "version")["ledger_seq"]
+    wrong_cursor = cli("ledger", "pages", "--section", "accounts", "--cursor", foreign_page["next"], expect_ok=False)
+    record("ledger.pages.foreign_cursor", wrong_cursor.returncode != 0 and "ledger_cursor_invalid" in wrong_cursor.stderr)
     account_list = cli_json("account", "list", "--workspace", workspace_id, "--json")
     assert set(account_list) == {"accounts"}
     assert all(isinstance(a["id"], str) for a in account_list["accounts"])
@@ -737,6 +743,10 @@ def main():
     for section in sections:
         rows = dump(section, limit=5)
         record("ledger.pages[%s]" % section, rows is not None, "分区不可读")
+        if section in ("cash_transaction_components", "cash_entry_members"):
+            key = "id" if section == "cash_transaction_components" else "transaction_id"
+            expected = sorted(row[key] for row in dump(section, limit=1000))
+            record("ledger.order." + section, len(expected) > 10 and [row[key] for row in rows] == expected)
     unknown = cli("ledger", "pages", "--section", "not_a_section", expect_ok=False)
     record("ledger.pages.unknown_section",
            error_code(cli_json_of(unknown), unknown.stderr) == "ledger_section_unknown", unknown.stderr[-160:])

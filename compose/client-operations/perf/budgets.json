@@ -1820,12 +1820,6 @@
   {
    "kind": "http",
    "method": "GET",
-   "path": "/api/v1/ledger/snapshot",
-   "handler": "legacy_ledger_snapshot"
-  },
-  {
-   "kind": "http",
-   "method": "GET",
    "path": "/api/v1/ledger/version",
    "handler": "ledger_version"
   },
@@ -4296,7 +4290,7 @@
  },
  "routes": {
   "note": "Rust 服务端路由清单：implemented 来自 main.rs 和生成合同，not_migrated 来自旧 Kotlin 后端声明。",
-  "declaredTotal": 67,
+  "declaredTotal": 66,
   "implemented": [
    {
     "method": "GET",
@@ -4832,11 +4826,6 @@
     "method": "GET",
     "path": "/api/v1/ledger/pages",
     "handler": "ledger_pages"
-   },
-   {
-    "method": "GET",
-    "path": "/api/v1/ledger/snapshot",
-    "handler": "legacy_ledger_snapshot"
    },
    {
     "method": "GET",

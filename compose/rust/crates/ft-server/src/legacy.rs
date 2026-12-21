@@ -498,21 +498,6 @@ pub async fn pending_funding_relations(state: &AppState, workspace: &str) -> FtR
     Ok(json!({ "items": items, "count": items.len() }))
 }
 
-/// 旧整份快照：按分页读的同一批事实组装，避免另一条读取路径。
-pub async fn ledger_snapshot(state: &AppState, workspace: &str) -> FtResult<Value> {
-    let version = crate::ledger::version(state, workspace).await?;
-    let accounts = list_accounts(state, workspace, false).await?;
-    let categories = list_categories(state, workspace).await?;
-    let transactions = list_cash_records(state, workspace, None, 0, 500).await?;
-    Ok(json!({
-        "ledger_seq": version.ledger_seq,
-        "rules_version": version.rules_version,
-        "accounts": accounts.get("items").cloned().unwrap_or(json!([])),
-        "cash_categories": categories.get("items").cloned().unwrap_or(json!([])),
-        "cash_transactions": transactions.get("items").cloned().unwrap_or(json!([])),
-    }))
-}
-
 /// 收据子路径：`row` / `relation` / `file` / `account` 分结果行与整体结果。
 pub async fn receipt_path(
     state: &AppState,
@@ -601,7 +586,7 @@ pub async fn current_workspace(state: &AppState, workspace: &str) -> FtResult<Va
         "id": text_field(row, "id"),
         "name": text_field(row, "name"),
         "ledger_seq": row.get("ledger_seq").cloned().unwrap_or(Value::from(0)),
-        "rules_version": crate::ledger::version(state, workspace).await?.rules_version,
+        "rules_version": crate::ledger::RULES_VERSION,
         "created_at": text_field(row, "created_at"),
         "members": members,
     }))
