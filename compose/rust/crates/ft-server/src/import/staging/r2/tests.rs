@@ -192,6 +192,7 @@ async fn conditional_write_restart_and_expiry() {
     data.files.push(Arc::new(File {
         reference: "file".into(),
         digest: "digest".into(),
+        order: import::files::FileOrder { modified_at_ms: Some(123), selection_order: Some(7) },
         issue: None,
         document,
     }));
@@ -240,6 +241,8 @@ async fn conditional_write_restart_and_expiry() {
     };
     let (result, _) = tokio::join!(queued, release);
     let restored = result.unwrap();
+    assert_eq!(restored.data.files[0].order.modified_at_ms, Some(123));
+    assert_eq!(restored.data.files[0].order.selection_order, Some(7));
     assert!(restored.data.files[0].document.rows[0].issue == Some(ft_import::RowIssue::Direction));
     let page = import::page(&restored, "id", 0, 20).unwrap();
     assert_eq!(page.total, 1);

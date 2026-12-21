@@ -1242,9 +1242,9 @@ with tempfile.TemporaryDirectory() as temp:
     paused.close()
     assert import_call("context",dict(session_id=race_id))["files"][0]["client_file_ref"] == "winner"
     editable = import_call("batches", {})["batch_id"]
-    def add_file(ref, revision=1, replace=None, payload=None, status=200, scoped=True, extension="csv", password=None):
-        meta = dict(session_id=editable, client_file_ref=ref, expected_session_revision=revision, extension=extension,
-                    replacing_file_ref=replace,password=password)
+    def add_file(ref, revision=1, replace=None, payload=None, status=200, scoped=True, extension="csv", password=None, session=None, **order):
+        meta = dict(session_id=session or editable, client_file_ref=ref, expected_session_revision=revision, extension=extension,
+                    replacing_file_ref=replace,password=password,**order)
         content = bill.read_bytes().replace(b"mixed01", ref.encode()) if payload is None else payload
         body = (b'--ftBoundary\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n' + json.dumps(meta).encode()
                 + b'\r\n--ftBoundary\r\nContent-Disposition: form-data; name="file"; filename="statement.csv"\r\n'
@@ -1535,6 +1535,29 @@ with tempfile.TemporaryDirectory() as temp:
     def detail(preview,row,status=200,scoped=True):
         return import_call("plans/detail",dict(session_id=preview["session_id"],plan_id=preview["plan_id"],
             preview_item_id=row["preview_item_id"]),status,scoped)
+    # 模拟并发上传，选择靠后的文件先到达。修改时间优先于选择顺序。
+    def check_versions(first_time, second_time, expected):
+        session = import_call("batches", {})["batch_id"]
+        data = online_bill.replace(b"online-1", b"online-versions")
+        def version(order, stamp, status=200, **options):
+            payload = data.replace("商户".encode(), f"vendor{order}".encode())
+            return add_file(f"v{order}", session=session, payload=payload, selection_order=order, modified_at_ms=stamp, status=status, **options)
+        initial = version(2, second_time)
+        version(2, 8888, 400)
+        version(2, 8888, revision=2, replace=initial["files"][0]["file_ref"])
+        files = version(1, first_time)
+        assert [f["selection_order"] for f in files["files"]] == [2, 1]
+        sources = files["source_accounts"]
+        result = import_call("plans", dict(session_id=session, expected_session_revision=files["session_revision"],
+            account_selections=[target(sources[0],account),target(sources[1],credit)]))
+        page = online_page(result)
+        assert page["total_count"] == 1
+        payload = detail(result, page["items"][0])["source_payload"]
+        assert f"vendor{expected}" in payload.values()
+        import_call("cancel", dict(session_id=session))
+    check_versions(None, None, 2)
+    check_versions(2000, None, 2)
+    check_versions(2000, 1000, 1)
     parts = detail(plan,item)
     assert parts["item"] == item and parts["session_id"] == online and parts["plan_id"] == plan["plan_id"]
     assert parts["editable_fields"] == ["components"]

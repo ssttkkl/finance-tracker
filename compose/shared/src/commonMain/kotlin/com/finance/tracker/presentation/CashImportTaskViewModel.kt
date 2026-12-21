@@ -29,6 +29,7 @@ class CashImportTaskViewModel(
     private val uploadJobs = mutableSetOf<Job>()
     private val inFlightUploads = mutableSetOf<String>()
     private var uploadGeneration = 0
+    private var selectionOrder = 0L
 
     fun detach() {
         uploadGeneration++
@@ -110,7 +111,13 @@ class CashImportTaskViewModel(
             localFileFailures = state.value.localFileFailures.filterNot { it.clientFileRef in retryRefs },
             unprocessedFileRefs = state.value.unprocessedFileRefs.filterNot { it in retryRefs })
         val generation = uploadGeneration
-        uploadQueue.addAll(accepted.map { QueuedUpload(it, null) })
+        // 选择顺序在并发读取文件前确定，不能用上传完成顺序代替。
+        val savedOrder = state.value.context?.files?.maxOfOrNull { it.selectionOrder ?: 0L }
+        selectionOrder = maxOf(selectionOrder, savedOrder ?: 0L)
+        for (file in accepted) {
+            val ordered = ImportUpload(file.clientFileRef, file.file, file.password, file.sourceHint, ++selectionOrder)
+            uploadQueue.addLast(QueuedUpload(ordered, null))
+        }
         pumpUploads(generation)
     }
 

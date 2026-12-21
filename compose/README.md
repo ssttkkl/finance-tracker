@@ -308,7 +308,7 @@ ft-cli import review "$BATCH_ID" --limit 50 --after 0
 ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 ```
 
-`review` 只翻看预计保存的流水。账单中有异常行时，只跳过该行，其余正常导入。`processing` 在 `issue` 中说明原因，包括交易号、时间、金额、币种、收支方向或行结构异常。缺少必需列或文件无法读取时，需重新提供文件。要看跳过、重复或冲突的原因，用 `ft-cli import processing "$BATCH_ID" --limit 50 --after 0` 查看每一行的处理结果。两个列表各自用上一页的 `next` 作为下一页的 `--after`。
+`review` 只翻看预计保存的流水。同一订单出现在多份文件中，财务信息和原文字段集合一致时只导入一笔。文件修改时间齐全且互不相同时采用最后修改的文件，否则按 `prepare` 的文件参数顺序采用最后一份。账单中有异常行时，只跳过该行，其余正常导入。`processing` 在 `issue` 中说明原因，包括交易号、时间、金额、币种、收支方向或行结构异常。缺少必需列或文件无法读取时，需重新提供文件。要看跳过、重复或冲突的原因，用 `ft-cli import processing "$BATCH_ID" --limit 50 --after 0` 查看每一行的处理结果。两个列表各自用上一页的 `next` 作为下一页的 `--after`。
 
 返回改账户时用 `ft-cli import preview --batch-id "$BATCH_ID" --map s2=56`。只改指定来源，其余选择不变，无需重新上传。成功后请使用新的 `batch_id`，失败时原预览仍保留。准备 ID 和预览 ID 不能混用。
 

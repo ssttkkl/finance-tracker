@@ -233,7 +233,8 @@
       "source_type": "String?",
       "recognized_row_count": "i32",
       "status": "String",
-      "issue_code": "String?"
+      "issue_code": "String?",
+      "selection_order": "i64?"
     },
     "OnlineImportSource": {
       "source_account_ref": "String",
@@ -624,6 +625,7 @@
     }
   },
   "kotlin_defaults": {
+    "OnlineImportFile": { "selection_order": "null" },
     "CreateOnlinePlan": { "entry_choices": "null", "row_choices": "null" },
     "ManualTransferCommand": {"to_amount": "null", "note": "null"},
     "ManualCashCommand": {

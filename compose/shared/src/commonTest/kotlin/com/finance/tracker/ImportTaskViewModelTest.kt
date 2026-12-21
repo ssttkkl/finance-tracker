@@ -548,15 +548,33 @@ class ImportTaskViewModelTest {
         assertEquals(4, vm.state.value.context?.revision)
     } }
 
+    @Test fun restoredSessionContinuesAfterLastSelectionEvenWhenSomeLocalReadsFailed() = runTest { task { vm, repo, _ ->
+        repo.current = repo.current.copy(revision = 3, files = listOf(1L, 5L).map {
+            ImportContextFile("saved$it", "file$it", "file$it.csv", "alipay", "ready", 1,
+                emptyList(), false, selectionOrder = it)
+        })
+        vm.restore(); advanceUntilIdle()
+        var received: Long? = null
+        repo.uploadHandler = { files, _, _ ->
+            received = files.single().selectionOrder
+            ImportUploadBatch(repo.current, emptyList(), null)
+        }
+        vm.upload(listOf(ImportUpload("next", taskFile())))
+        advanceUntilIdle()
+        assertEquals(6L, received)
+    } }
+
     @Test fun concurrentUploadsStartAtMostThreeAndDrainQueue() = runTest { task { vm, repo, _ ->
         vm.restore(); advanceUntilIdle()
         val gate = CompletableDeferred<Unit>()
         var active = 0
         var maxActive = 0
         val started = mutableListOf<String>()
+        val orders = mutableListOf<Long?>()
         repo.uploadHandler = { files, _, onContext ->
             val upload = files.single()
             started += upload.clientFileRef
+            orders += upload.selectionOrder
             active++; maxActive = maxOf(maxActive, active)
             gate.await()
             val base = repo.current
@@ -574,6 +592,8 @@ class ImportTaskViewModelTest {
         gate.complete(Unit)
         advanceUntilIdle()
         assertEquals(4, started.distinct().size)
+        assertTrue(orders.filterNotNull().zipWithNext().all { (a, b) -> a < b })
+        assertEquals(4, orders.filterNotNull().size)
         assertEquals(6, vm.state.value.context?.revision)
         assertTrue(vm.state.value.canAddFiles)
     } }

@@ -129,7 +129,7 @@ internal class OnlineImportPreparation(
             ImportUploadBatch(latest.toOnlineImportContext(task.names), failures.toList(), interruption)
         }
         for ((index, file) in inputs.withIndex()) {
-            val input = CashImportUploadInput(file.clientFileRef, localImportFileSource(file.file), file.password, file.sourceHint)
+            val input = CashImportUploadInput(file.clientFileRef, localImportFileSource(file.file), file.password, file.sourceHint, file.selectionOrder)
             view = try {
                 online(true) { uploadOnlineImportFile(view, input, replacingFileRef) }
             } catch (failure: LocalImportFileReadFailure) {

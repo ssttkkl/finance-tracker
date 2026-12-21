@@ -610,7 +610,11 @@ async fn upload_files(client: &reqwest::Client, base: &str, token: &str, paths: 
     let mut uploaded = Value::Null;
     for (index, path) in paths.iter().enumerate() {
         let filename = path.file_name().and_then(|name| name.to_str()).ok_or("无效文件路径")?;
-        let bytes = std::fs::read(path).map_err(|_| "读取账单文件失败")?;
+        let mut source = std::fs::File::open(path).map_err(|_| "读取账单文件失败")?;
+        let modified = source.metadata().and_then(|m| m.modified()).ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut source, &mut bytes).map_err(|_| "读取账单文件失败")?;
         let extension = path.extension().and_then(|v| v.to_str()).unwrap_or_default().to_ascii_lowercase();
         let upload_name = match extension.as_str() {
             "csv" | "pdf" | "xls" | "xlsx" => format!("upload.{extension}"),
@@ -619,6 +623,9 @@ async fn upload_files(client: &reqwest::Client, base: &str, token: &str, paths: 
         let mut request = client.post(format!("{base}/api/v1/cash-import/batches/{id}/files"))
             .query(&[("filename", upload_name.as_str()), ("append", if index > 0 {"true"} else {"false"})])
             .header("content-type", "application/octet-stream");
+        if let Some(time) = modified {
+            request = request.header("x-ft-modified-at-ms", time.as_millis().to_string());
+        }
         if extension == "pdf" {
             if let Some(password) = password_from_filename(filename) {
                 let mut value = reqwest::header::HeaderValue::from_str(&password).map_err(|_| "账单密码无效")?;

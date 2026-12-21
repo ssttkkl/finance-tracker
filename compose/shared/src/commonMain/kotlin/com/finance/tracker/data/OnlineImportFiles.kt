@@ -45,6 +45,8 @@ internal suspend fun FinanceApiClient.uploadOnlineImportFile(
         put("expected_session_revision", context.sessionRevision)
         put("client_file_ref", input.clientFileRef)
         put("extension", extension)
+        input.file.lastModifiedAtMillis?.let { put("modified_at_ms", it) }
+        input.selectionOrder?.let { put("selection_order", it) }
         replacing?.let { put("replacing_file_ref", it) }
         input.password?.let { put("password", it) }
     }

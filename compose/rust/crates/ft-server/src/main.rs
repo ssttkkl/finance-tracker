@@ -272,7 +272,12 @@ async fn upload_file(
         Some("true") => true,
         _ => return Err(FtError::bad_request("import_append_invalid").into()),
     };
-    Ok(Json(import::files::upload(&state, &access, &batch_id, filename, password, body, append, query.get("client_file_ref").cloned()).await?))
+    let modified_at_ms = headers.get("x-ft-modified-at-ms")
+        .map(|value| value.to_str().ok().and_then(|s| s.parse::<u64>().ok())
+            .ok_or_else(|| FtError::bad_request("import_files_invalid")))
+        .transpose()?;
+    Ok(Json(import::files::upload(&state, &access, &batch_id, filename, password, body,
+        append, query.get("client_file_ref").cloned(), modified_at_ms).await?))
 }
 
 async fn get_batch(

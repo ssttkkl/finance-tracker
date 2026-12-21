@@ -27,7 +27,7 @@ data class ImportContextFile(
     val fileRef: String, val clientFileRef: String, val displayName: String?,
     val sourceType: String?, val status: String,
     val recognizedRowCount: Int?, val issues: List<ImportIssue>, val canRetry: Boolean,
-    val diagnostic: ImportDiagnostic? = null,
+    val diagnostic: ImportDiagnostic? = null, val selectionOrder: Long? = null,
 )
 data class ImportSourceAccount(
     val sourceAccountRef: String, val sourceType: String, val displayName: String,
@@ -45,6 +45,7 @@ data class ImportContext(
 class ImportUpload(
     val clientFileRef: String, val file: FileSource, val password: String? = null,
     val sourceHint: String? = null,
+    val selectionOrder: Long? = null,
 )
 data class ImportLocalFileFailure(val clientFileRef: String, val code: String)
 data class ImportUploadInterruption(val code: String, val status: Int, val receiptId: String?, val unprocessedFileRefs: List<String>, val diagnostic: ImportDiagnostic? = null)

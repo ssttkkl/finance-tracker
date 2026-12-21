@@ -30,6 +30,7 @@ class OnlineImportFilesTest {
         private val readAction: () -> Unit = {},
     ) : BoundedFileSource {
         override val mediaType: String? = null
+        override val lastModifiedAtMillis = 1700000000123L
         override suspend fun read(): ByteArray = error("unbounded")
         override suspend fun readBounded(maxBytes: Int): ByteArray {
             assertEquals(100 * 1024 * 1024, maxBytes)
@@ -1015,6 +1016,8 @@ class OnlineImportFilesTest {
                 "context" -> respond(Json.encodeToString(empty))
                 "files" -> {
                     assertTrue("statement.pdf" in body && "pass-word" in body)
+                    assertTrue("\"modified_at_ms\":1700000000123" in body)
+                    assertEquals(paths.size == 3, "\"selection_order\":9" in body)
                     assertEquals(paths.size == 4, "replacing_file_ref" in body)
                     respond(Json.encodeToString(if (paths.size == 3) view else view.copy(
                         sessionRevision = 3, files = listOf(OnlineImportFileDto("new", "f2", "icbc", 1, "ready", null)))))
@@ -1025,7 +1028,7 @@ class OnlineImportFilesTest {
         }
         try {
             assertEquals(empty, client.createOnlineImport())
-            assertEquals(view, client.uploadOnlineImportFile(empty, CashImportUploadInput("f1", File(), "pass-word")))
+            assertEquals(view, client.uploadOnlineImportFile(empty, CashImportUploadInput("f1", File(), "pass-word", selectionOrder = 9)))
             val replaced = client.uploadOnlineImportFile(view, CashImportUploadInput("f2", File(), "pass-word"), "saved")
             assertEquals(4L, client.removeOnlineImportFile(replaced, "new").sessionRevision)
             assertEquals(listOf("batches", "context", "files", "files", "files/remove"), paths)

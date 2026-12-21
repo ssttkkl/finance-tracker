@@ -98,6 +98,7 @@ impl Serialize for Entry {
                 (
                     &file.reference,
                     &file.digest,
+                    file.order,
                     file.issue,
                     document(&file.document),
                 )

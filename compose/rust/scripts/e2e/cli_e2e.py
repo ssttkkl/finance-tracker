@@ -559,6 +559,39 @@ def main():
     partial = cli_json("import", "processing", duplicate["batch_id"], "--after", "2", "--limit", "2")
     record("processing.page", partial["next"] == 4 and partial["total"] == 6
            and all(i["file"] == 2 and i["state"] == "batch_duplicate" for i in partial["items"]))
+    # 确认前重新打开预览也应看到同一份来源原文。
+    versions = []
+    with open(paths[0], encoding="utf-8") as original:
+        lines = original.readlines()[:3]
+    for index in range(3):
+        filename = os.path.join(WORK, f"version-{index}.csv")
+        with open(filename, "w", encoding="utf-8") as output:
+            output.write("".join(lines).replace("商户", f"商户{index}").replace("mixed00", "same-order"))
+        versions.append(filename)
+    for case, times, selected in [("newest-first", [3, 1, 2], 0), ("newest-middle", [1, 3, 2], 1),
+                                  ("tie", [2, 2, 2], 2), ("partial-tie", [3, 3, 1], 2)]:
+        for path, stamp in zip(versions, times):
+            os.utime(path, (1700000000, 1700000000 + stamp))
+        prepared = cli_json("import", "prepare", *versions)
+        preview = cli_json("import", "preview", "--preparation-id", prepared["preparation_id"],
+                           "--account-id", str(accounts["支付宝"]))
+        review = cli_json("import", "review", preview["batch_id"])
+        details = cli_json("import", "processing", preview["batch_id"])
+        record("preview.version." + case, preview["total"] == 1 and preview["items"] == review["items"]
+               and preview["items"][0]["counterparty"] == f"商户{selected}"
+               and [r["state"] for r in details["items"]] ==
+               ["posted" if i == selected else "batch_duplicate" for i in range(3)])
+    with open(versions[0], encoding="utf-8") as source:
+        repeated = source.readlines()[-1]
+    with open(versions[0], "a", encoding="utf-8") as output:
+        output.write(repeated)
+    os.utime(versions[0], (1700000000, 1700000004))
+    group = cli_json("import", "prepare", versions[0], versions[1])
+    chosen = cli_json("import", "preview", "--preparation-id", group["preparation_id"],
+                      "--account-id", str(accounts["支付宝"]))
+    record("preview.version.repeated-in-file", chosen["total"] == 1 and
+           chosen["items"][0]["counterparty"] == "商户0")
+    os.utime(versions[0], (1700000000, 1700000003))
     version_before = cli_json("ledger", "version")["ledger_seq"]
     plan = cli_json("import", "prepare", *paths)
     record("prepare.groups", [(g["ref"], g["count"]) for g in plan["sources"]] == [("s1", 3), ("s2", 3)])
@@ -838,6 +871,13 @@ def main():
     mixed = cli_json("import", "run", wx, "--account-id", str(accounts["微信"]))
     record("processing.direction.mixed.pending", mixed["mapping"]["pending"]["category"] == 2, str(mixed))
 
+    selected = cli_json("import", "prepare", *versions)
+    preview = cli_json("import", "preview", "--preparation-id", selected["preparation_id"],
+                       "--account-id", str(accounts["支付宝"]))
+    saved = cli_json("import", "confirm", preview["batch_id"])
+    posted = [r["counterparty"] for r in dump("cash_transactions") if r.get("note") == "混合00"
+              and r["counterparty"] in ("商户0", "商户1", "商户2")]
+    record("preview.version.saved", saved["inserted"] == 1 and posted == ["商户2"])
     check_transfer(workspace_id)
     check_edit(workspace_id)
     # 7. 投资 / 同步 / 助手

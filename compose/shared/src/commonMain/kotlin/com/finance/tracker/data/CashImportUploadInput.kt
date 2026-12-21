@@ -9,6 +9,7 @@ class CashImportUploadInput(
     val file: FileSource,
     val password: String? = null,
     val sourceHint: String? = null,
+    val selectionOrder: Long? = null,
 )
 
 internal val localFileInputFailures = setOf("import_payload_invalid", "import_file_unsupported_type", "import_file_size_unavailable", "import_file_too_large", "import_file_read_failed", "cash_import_file_worker_failed")

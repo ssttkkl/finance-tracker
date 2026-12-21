@@ -19,7 +19,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct FileOrder {
+    pub modified_at_ms: Option<u64>,
+    pub selection_order: Option<u32>,
+}
+
 pub(super) struct File {
+    pub order: FileOrder,
     pub reference: String,
     pub digest: String,
     pub issue: Option<&'static str>,
@@ -61,14 +68,16 @@ struct Metadata {
     expected_session_revision: i64,
     client_file_ref: String,
     extension: String,
+    modified_at_ms: Option<u64>,
+    selection_order: Option<u32>,
     password: Option<String>,
     replacing_file_ref: Option<String>,
 }
 
 enum Change {
-    Append(Arc<File>),
-    Reset(Arc<File>, Option<String>),
-    Replace(String, Arc<File>),
+    Append(File),
+    Reset(File, Option<String>),
+    Replace(String, File),
     Remove(String),
 }
 
@@ -79,7 +88,8 @@ async fn decode(
     password: Option<String>,
     bytes: Bytes,
     reference: String,
-) -> FtResult<Arc<File>> {
+    order: FileOrder,
+) -> FtResult<File> {
     if reference.is_empty()
         || reference.len() > 128
         || !reference
@@ -109,12 +119,13 @@ async fn decode(
         }
         ft_import::funding::bank_owner(&document)?;
         super::staging::check_document(&document)?;
-        Ok(Arc::new(File {
+        Ok(File {
             reference,
+            order,
             issue: None,
             document,
             digest: format!("{:x}", Sha256::digest(&bytes)),
-        }))
+        })
     })
     .await
     .map_err(|_| FtError::internal("import_parse_failed"))?
@@ -129,6 +140,7 @@ pub async fn upload(
     body: Body,
     append: bool,
     reference: Option<String>,
+    modified_at_ms: Option<u64>,
 ) -> FtResult<Value> {
     let original = super::batch_for_write(state, &access.workspace, &access.user_id, batch).await?;
     let input = crate::worker::Input::reserve()?;
@@ -140,6 +152,7 @@ pub async fn upload(
         password,
         bytes,
         reference.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        FileOrder { modified_at_ms, selection_order: None },
     )
     .await?;
     let warnings = file.document.warnings.clone();
@@ -217,6 +230,10 @@ async fn upload_import_file_request(
         return Err(invalid().into());
     }
     let content = content.ok_or_else(invalid)?;
+    let order = FileOrder {
+        modified_at_ms: meta.modified_at_ms,
+        selection_order: meta.selection_order,
+    };
     if meta.replacing_file_ref.is_none() {
         let mut tx = access.begin_write(&state).await?;
         let current = lock(&mut tx, &access, &meta.session_id, true).await?;
@@ -231,7 +248,7 @@ async fn upload_import_file_request(
                 .iter()
                 .find(|file| file.reference == meta.client_file_ref)
             {
-                if original.digest != format!("{:x}", Sha256::digest(&content)) {
+                if original.order.modified_at_ms != order.modified_at_ms || original.digest != format!("{:x}", Sha256::digest(&content)) {
                     return Err(invalid().into());
                 }
                 let view = current.view(&mut tx, &access, Some(&old)).await?;
@@ -248,6 +265,7 @@ async fn upload_import_file_request(
         meta.password,
         content.clone(),
         meta.client_file_ref.clone(),
+        order,
     )
     .await
     .or_else(|error| {
@@ -268,12 +286,13 @@ async fn upload_import_file_request(
             | "import_pdf_rows_empty" => "statement_unreadable",
             _ => return Err(error),
         };
-        Ok(Arc::new(File {
+        Ok(File {
             reference: meta.client_file_ref,
+            order,
             digest: format!("{:x}", Sha256::digest(&content)),
             document: ft_import::ParsedDocument::default(),
             issue: Some(issue),
-        }))
+        })
     })?;
     let change = match meta.replacing_file_ref {
         Some(target) => Change::Replace(target, file),
@@ -493,7 +512,7 @@ fn change_files(files: &mut Vec<Arc<File>>, session: &str, change: Change) -> Ft
             let at = index(&target)?;
             files.remove(at);
         }
-        Change::Replace(target, file) => {
+        Change::Replace(target, mut file) => {
             let at = index(&target)?;
             if files
                 .iter()
@@ -502,18 +521,25 @@ fn change_files(files: &mut Vec<Arc<File>>, session: &str, change: Change) -> Ft
             {
                 return Err(invalid());
             }
-            files[at] = file;
+            // 密码重试沿用文件在原会话中的选择位置。
+            let original = &files[at];
+            if file.reference == original.reference && file.digest == original.digest {
+                file.order = original.order;
+            } else {
+                file.order.selection_order = original.order.selection_order;
+            }
+            files[at] = Arc::new(file);
         }
         Change::Reset(file, _) => {
             files.clear();
-            files.push(file);
+            files.push(Arc::new(file));
         }
         Change::Append(file) => {
             if let Some(original) = files
                 .iter()
                 .find(|original| original.reference == file.reference)
             {
-                return if original.digest == file.digest {
+                return if original.digest == file.digest && original.order.modified_at_ms == file.order.modified_at_ms {
                     Ok(false)
                 } else {
                     Err(invalid())
@@ -522,7 +548,7 @@ fn change_files(files: &mut Vec<Arc<File>>, session: &str, change: Change) -> Ft
             if files.len() >= 20 {
                 return Err(FtError::new(422, "import_files_too_many"));
             }
-            files.push(file);
+            files.push(Arc::new(file));
         }
     }
     Ok(true)

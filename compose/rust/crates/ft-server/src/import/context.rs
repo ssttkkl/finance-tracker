@@ -244,6 +244,7 @@ pub(super) async fn render(
             view.files.push(OnlineImportFile {
                 file_ref: stored.handle(&view.session_id),
                 client_file_ref: stored.reference.clone(),
+                selection_order: stored.order.selection_order.map(i64::from),
                 source_type: file.source_type.map(|source| source.as_str().to_owned()),
                 status: match stored.issue {
                     None => "ready",

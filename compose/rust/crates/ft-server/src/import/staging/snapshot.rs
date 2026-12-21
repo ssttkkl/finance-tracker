@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 
 pub(super) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -31,7 +31,7 @@ pub(super) fn encode(entry: &Entry) -> FtResult<Vec<u8>> {
 }
 
 // 与 Entry 的私有序列化顺序一致。修改结构时同时更换版本。
-type StoredFile = (String, String, Option<String>, Document);
+type StoredFile = (String, String, crate::import::files::FileOrder, Option<String>, Document);
 type StoredGroup = (SourceType, String, String, usize, bool, Option<String>);
 type StoredLine = (usize, usize, Option<String>, Vec<(usize, Option<String>)>);
 type StoredEntry = (
@@ -63,7 +63,7 @@ pub(super) fn decode(key: &str, bytes: &[u8], max_rows: usize) -> FtResult<Entry
     let mut remaining = max_rows;
     let files = files
         .into_iter()
-        .map(|(reference, digest, issue, doc)| {
+        .map(|(reference, digest, order, issue, doc)| {
             let issue = match issue.as_deref() {
                 None => None,
                 Some("import_password_required") => Some("import_password_required"),
@@ -81,6 +81,7 @@ pub(super) fn decode(key: &str, bytes: &[u8], max_rows: usize) -> FtResult<Entry
             Ok(Arc::new(File {
                 reference,
                 digest,
+                order,
                 issue,
                 document,
             }))
@@ -170,7 +171,7 @@ mod tests {
         assert_eq!(entry.expires_micros, copy.expires_micros);
         assert!(decode("id/other", &encoded, 100).is_err());
         assert!(decode(&key, &encoded[1..], 100).is_err());
-        let old = serde_json::to_vec(&(3u8, &entry)).unwrap();
+        let old = serde_json::to_vec(&(VERSION - 1, &entry)).unwrap();
         assert!(decode(&format!("id/{}", digest(&old)), &old, 100).is_err());
         entry.expires_micros = 1;
         let expired = encode(&entry).unwrap();

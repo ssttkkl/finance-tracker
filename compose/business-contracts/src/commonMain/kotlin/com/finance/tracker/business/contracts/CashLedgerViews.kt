@@ -301,6 +301,7 @@ data class OnlineImportFileDto(
     @SerialName("recognized_row_count") val recognizedRowCount: Int,
     val status: String,
     @SerialName("issue_code") val issueCode: String?,
+    @SerialName("selection_order") val selectionOrder: Long? = null,
 )
 
 @Serializable

@@ -171,7 +171,8 @@ internal fun OnlineImportContextDto.toOnlineImportContext(names: Map<String,Stri
                 cashImportIssue(code, blockingScope = "file").toDomain()
             }
             ImportContextFile(file.fileRef, file.clientFileRef, names[file.clientFileRef],
-                file.sourceType, file.status, file.recognizedRowCount, listOfNotNull(issue), issue != null)
+                file.sourceType, file.status, file.recognizedRowCount, listOfNotNull(issue), issue != null,
+                selectionOrder = file.selectionOrder)
         },
         sources, choices, lastPlanId, canPreview, receiptId = null)
 }

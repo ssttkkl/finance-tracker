@@ -499,6 +499,12 @@ fn allocation(entry: &Entry, line: &Line) -> FtResult<Allocation> {
 }
 
 impl Entry {
+    fn version_order(&self, index: usize) -> (Option<u64>, u64, usize) {
+        let file = self.data.scan.lines[index].file;
+        let order = self.data.files[file].order;
+        (order.modified_at_ms, order.selection_order.map(u64::from).unwrap_or(file as u64), file)
+    }
+
     // 各文件独立计数。预览、分页和行选择都从第一行起读取，不能用页内序号标识流水。
     fn identified(&self) -> impl Iterator<Item = (&Line, String)> {
         let mut counts = HashMap::new();
@@ -626,10 +632,53 @@ impl PlannedRow {
     }
 }
 
-// 先校验整批再分页。确认只遍历这份计划，账本变化由版本条件更新拒绝。
-async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResult<Plan> {
+struct BatchRows {
+    plan: Vec<PlannedRow>,
+    outcomes: Vec<Outcome>,
+    first: HashMap<String, usize>,
+    excluded: HashMap<String, Outcome>,
+    by_source: HashMap<&'static str, Vec<String>>,
+}
+
+// 原文相同只展示一次。只要缺一个时间或时间重复，就按整组的选择顺序决定。
+fn preferred_version(entry: &Entry, indices: &[usize]) -> FtResult<Option<usize>> {
+    let first = indices[0];
+    let original = |i: usize| &entry.row(&entry.data.scan.lines[i]).1.original;
+    let fields = |i| {
+        serde_json::from_str::<BTreeMap<String, serde::de::IgnoredAny>>(original(i).json()?)
+            .map_err(|_| FtError::internal("import_source_invalid"))
+    };
+    let mut baseline = None;
+    let mut files = BTreeMap::new();
+    for &index in indices {
+        let file = entry.data.scan.lines[index].file;
+        files.entry(file).or_insert(index);
+        if original(index) != original(first) {
+            // 同组只需解析一次基准行，缺列不能解释为清空已有值。
+            let keys = match &baseline {
+                Some(keys) => keys,
+                None => baseline.insert(fields(first)?),
+            };
+            if !keys.keys().eq(fields(index)?.keys()) {
+                return Ok(None);
+            }
+        }
+    }
+    if baseline.is_none() {
+        return Ok(Some(first));
+    }
+    let times: BTreeSet<_> = files.values().filter_map(|&i| entry.version_order(i).0).collect();
+    let use_time = times.len() == files.len();
+    Ok(files.into_values().max_by_key(|&index| {
+        let (time, selection, file) = entry.version_order(index);
+        (time.filter(|_| use_time), selection, file)
+    }))
+}
+
+fn select_versions(entry: &Entry) -> FtResult<BatchRows> {
     let mut plan: Vec<PlannedRow> = Vec::new();
     let mut first: HashMap<String, usize> = HashMap::new();
+    let mut versions: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut excluded = HashMap::new();
     let mut outcomes = Vec::with_capacity(entry.data.scan.lines.len());
     let mut by_source: HashMap<&str, Vec<String>> = HashMap::new();
@@ -654,14 +703,7 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
             )?,
             assigned: allocation(entry, line)?,
         };
-        if let Some(&previous) = first.get(&candidate.identity) {
-            if !candidate.matches(&plan[previous], entry) {
-                excluded.insert(candidate.identity, Outcome::Conflict);
-            }
-            outcomes.push(Outcome::Repeated);
-            continue;
-        }
-        outcomes.push(if line.issue == Some("funding_unrecognized") {
+        let outcome = if line.issue == Some("funding_unrecognized") {
             Outcome::Unrecognized
         } else if candidate.assigned.parts.iter().any(|p| p.account.is_none()) {
             Outcome::MissingAccount
@@ -669,7 +711,19 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
             Outcome::Draft
         } else {
             Outcome::Posted
-        });
+        };
+        outcomes.push(outcome);
+        if let Some(&previous) = first.get(&candidate.identity) {
+            let selected = &plan[previous];
+            if !candidate.matches(selected, entry) {
+                excluded.insert(candidate.identity, Outcome::Conflict);
+            } else if ft_import::identity::valid_provider_id(&row.provider_id).is_some() {
+                versions.entry(previous).or_insert_with(|| vec![selected.index]).push(index);
+            } else {
+                outcomes[index] = Outcome::Repeated;
+            }
+            continue;
+        }
         first.insert(candidate.identity.clone(), plan.len());
         by_source
             .entry(source)
@@ -677,6 +731,38 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
             .push(candidate.identity.clone());
         plan.push(candidate);
     }
+    for (position, indices) in versions {
+        let selected = &mut plan[position];
+        if excluded.contains_key(&selected.identity) {
+            continue;
+        }
+        match preferred_version(entry, &indices)? {
+            Some(index) => {
+                for other in indices {
+                    if other != index {
+                        outcomes[other] = Outcome::Repeated;
+                    }
+                }
+                if index != selected.index {
+                    selected.index = index;
+                    selected.assigned = allocation(entry, &entry.data.scan.lines[index])?;
+                }
+            }
+            None => {
+                excluded.insert(selected.identity.clone(), Outcome::Conflict);
+            }
+        }
+    }
+    Ok(BatchRows { plan, outcomes, first, excluded, by_source })
+}
+
+// 先校验整批再分页。确认只遍历这份计划，账本变化由版本条件更新拒绝。
+async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResult<Plan> {
+    let input = entry.clone();
+    let BatchRows { mut plan, mut outcomes, first, mut excluded, by_source } =
+        tokio::task::spawn_blocking(move || select_versions(&input))
+            .await
+            .map_err(|_| FtError::internal("import_source_failed"))??;
     for (source, ids) in by_source {
         type Existing = (
             String,
@@ -762,6 +848,8 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
         }
         plan.retain(|row| !excluded.contains_key(&row.identity));
     }
+    // 更换版本后，分页和行编辑仍按选中行的原始顺序定位。
+    plan.sort_unstable_by_key(|row| row.index);
     bank::review(state, workspace, entry, &mut plan, &mut outcomes).await?;
     // 只为最终保存的流水提取来源信息。大账单的原文解析不能阻塞异步请求。
     let data = Arc::clone(&entry.data);
