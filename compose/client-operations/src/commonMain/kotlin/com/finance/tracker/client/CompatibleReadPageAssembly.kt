@@ -1,7 +1,6 @@
 package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.*
-import com.finance.tracker.business.domain.requireCashWriteSetReceipt
 import kotlin.io.encoding.Base64
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
@@ -216,86 +215,8 @@ class LedgerSnapshotAssembly(
     private data class SnapshotPageMetadata(val ledgerSeq: String, val rulesVersion: String, val categoryDirectoryRevision: String)
 }
 
-class CashImportReceiptAssembly(private val workspace: String) {
-    private var header: CashMutationReceiptDto? = null
-    private var hasPendingIds = false
-    private val transactions = ReadPageRows(CashWriteSetTransactionResultDto.serializer())
-    private val bindings = ReadPageRows(CashWriteSetIdentityDto.serializer())
-    private val issues = ReadPageRows(CashWriteSetIdentityDto.serializer())
-    private val mappings = ReadPageRows(CashWriteSetIdentityDto.serializer())
-    private val relations = ReadPageRows(CashWriteSetIdentityDto.serializer())
-    private val entries = ReadPageRows(CashWriteSetEntryResultDto.serializer())
-    private val resolvedIssues = mutableListOf<String>()
-    private val retiredEntries = mutableListOf<String>()
-    private val pendingIds = mutableListOf<String>()
-    private var metadata: ReceiptPageMetadata? = null
-    private val pages = ReadPageAssembly(CashImportReceiptSection.entries.map { it.wireName }, ::consume)
-    val position: ReadPagePosition? get() = pages.expected
-    val receiptId: String? get() = metadata?.id
-
-    fun append(page: CashImportReceiptReadPage) {
-        val presented = ReceiptPageMetadata(page.receiptId, page.ledgerSeq)
-        if (page.workspaceId != workspace || page.receiptId.isBlank() ||
-            metadata?.let { it != presented } == true) invalidReadPage()
-        readPageSequence(page.ledgerSeq)
-        metadata = presented
-        pages.appendBundle(page.chunk, page.moreChunks)
-    }
-
-    fun complete(): CashMutationReceiptDto {
-        if (position != null || !hasPendingIds && pendingIds.isNotEmpty()) invalidReadPage()
-        val base = header ?: invalidReadPage()
-        if (hasPendingIds) {
-            val count = base.pendingItemCount ?: invalidReadPage()
-            if (count !in 0..pendingIds.size.toLong() || (count == 0L) != pendingIds.isEmpty() ||
-                pendingIds.toSet().size != pendingIds.size) invalidReadPage()
-        }
-        val typed = base.copy(writeSetResult = CashWriteSetResultDto(transactions.values, bindings.values,
-            issues.values, mappings.values, relations.values, entries.values, resolvedIssues, retiredEntries),
-            pendingTransactionIds = pendingIds.takeIf { hasPendingIds })
-        try { requireCashWriteSetReceipt(typed) }
-        catch (_: IllegalStateException) { invalidReadPage() }
-        return typed
-    }
-
-    private fun consume(field: String, value: JsonElement) {
-        when (CashImportReceiptSection.entries.single { it.wireName == field }) {
-            CashImportReceiptSection.HEADER -> {
-                if (header != null) invalidReadPage()
-                val envelope = value as? JsonObject ?: invalidReadPage()
-                if (envelope.keys != setOf("receipt", "has_pending_transaction_ids")) invalidReadPage()
-                val base = try { clientJson.decodeFromJsonElement(CashMutationReceiptDto.serializer(), envelope.getValue("receipt")) }
-                catch (_: SerializationException) { invalidReadPage() }
-                if (base.receiptId != metadata?.id || base.ledgerSeq != metadata?.ledgerSeq || base.planId != null ||
-                    base.operationKind != "cash_write_set" || !base.committed ||
-                    base.writeSetResult != null || base.pendingTransactionIds != null) invalidReadPage()
-                val pending = envelope["has_pending_transaction_ids"] as? JsonPrimitive ?: invalidReadPage()
-                hasPendingIds = pending.takeUnless { it.isString }?.booleanOrNull ?: invalidReadPage()
-                header = base
-            }
-            CashImportReceiptSection.TRANSACTIONS -> transactions.add(value)
-            CashImportReceiptSection.SOURCE_BINDINGS -> bindings.add(value)
-            CashImportReceiptSection.ISSUES -> issues.add(value)
-            CashImportReceiptSection.STATEMENT_ACCOUNT_MAPPINGS -> mappings.add(value)
-            CashImportReceiptSection.RELATIONS -> relations.add(value)
-            CashImportReceiptSection.ENTRIES -> entries.add(value)
-            CashImportReceiptSection.RESOLVED_ISSUE_IDS -> resolvedIssues += positiveReadPageId(value)
-            CashImportReceiptSection.RETIRED_ENTRY_IDS -> retiredEntries += readPageText(value)
-            CashImportReceiptSection.PENDING_TRANSACTION_IDS -> pendingIds += positiveReadPageId(value)
-        }
-    }
-
-    private data class ReceiptPageMetadata(val id: String, val ledgerSeq: String)
-}
-
 private fun readPageSequence(text: String): Long =
     text.toLongOrNull()?.takeIf { it >= 0 && it.toString() == text } ?: invalidReadPage()
-
-private fun readPageText(value: JsonElement): String =
-    (value as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() } ?: invalidReadPage()
-
-private fun positiveReadPageId(value: JsonElement): String =
-    readPageText(value).also { if (readPageSequence(it) == 0L) invalidReadPage() }
 
 fun pagePositionQuery(position: ReadPagePosition, pinName: String, pin: String?, encodeComponent: (String) -> String): String {
     if (pin == null) return ""

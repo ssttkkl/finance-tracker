@@ -107,7 +107,6 @@ internal class OnlineImportPreparation(
         files: List<ImportUpload>, context: ImportContext?, replacingFileRef: String?,
         onContext: suspend (ImportContext) -> Unit,
     ): ImportUploadBatch {
-        if (context != null && context.origin != ImportContextOrigin.REMOTE) reject("import_payload_invalid", 422)
         return sendFiles(files, context?.sessionId, context?.revision, replacingFileRef, onContext)
     }
 

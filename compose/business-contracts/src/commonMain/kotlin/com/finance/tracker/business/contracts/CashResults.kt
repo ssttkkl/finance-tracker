@@ -55,9 +55,6 @@ data class CashMutationReceiptDto(
     @Serializable(with = ReceiptLedgerSequenceSerializer::class)
     @SerialName("ledger_seq") val ledgerSeq: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
-    @Serializable(with = ReceiptWriteSetResultSerializer::class)
-    @SerialName("write_set_result") val writeSetResult: CashWriteSetResultDto? = null,
-    @EncodeDefault(EncodeDefault.Mode.NEVER)
     @SerialName("pending_transaction_ids") val pendingTransactionIds: List<String>? = null,
 )
 @Serializable

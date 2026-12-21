@@ -5,40 +5,10 @@ import com.finance.tracker.domain.*
 import com.finance.tracker.presentation.*
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.PermanentDrawerSheet
-import androidx.compose.material3.PermanentNavigationDrawer
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberDrawerState
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -50,12 +20,7 @@ import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,7 +29,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @Composable
 fun App(apiOrigin: String = getConfiguredApiOrigin(), demoMode: Boolean = false) {
@@ -83,8 +47,6 @@ internal data class DestinationState(
     val registerImportExit: (((() -> Unit) -> Unit)?) -> Unit,
     val onImportDone: () -> Unit,
     val onImportRecovered: () -> Unit = {},
-    val importCompletionPending: Boolean = false,
-    val onImportCompletionPending: () -> Unit = {},
     val onReviewImportPending: (CashFilters) -> Unit = {},
     val importPendingFilters: CashFilters? = null,
     val onImportPendingFiltersApplied: () -> Unit = {},
@@ -201,7 +163,6 @@ private fun FinanceTrackerAppContent(
     val currentRoute = navigationState.currentRoute
     val routeHistory = navigationState.backStack
     var importCompletedAwaitingReturn by remember(session?.user?.email, session?.activeWorkspaceId) { mutableStateOf(false) }
-    var importCompletionPending by remember(session?.user?.email, session?.activeWorkspaceId) { mutableStateOf(false) }
     var importPendingFilters by remember(session?.user?.email, session?.activeWorkspaceId) { mutableStateOf<CashFilters?>(null) }
     var cashLedgerReloadRevision by remember { mutableStateOf(0) }
     LaunchedEffect(currentRoute.page) {
@@ -550,10 +511,7 @@ private fun FinanceTrackerAppContent(
                         bookingAccountRecovery = importStores.third,
                         registerImportExit = registerImportExit,
                         onImportDone = { importCompletedAwaitingReturn = true },
-                        importCompletionPending = importCompletionPending,
-                        onImportCompletionPending = { importCompletionPending = true },
                         onImportRecovered = {
-                            importCompletionPending = false
                             if (currentRoute.page == AppPage.CASH_LEDGER) cashLedgerReloadRevision += 1
                             else importCompletedAwaitingReturn = true
                         },

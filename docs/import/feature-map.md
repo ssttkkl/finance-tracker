@@ -14,7 +14,7 @@ Compose 共享层的在线准备接口支持逐个上传文件、改选账户、
 
 [返回产品总览](../feature-map.md) · [跨端覆盖与待办](../feature-map.md#跨端覆盖与待办)
 
-正式入口在[应用依赖配置](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)按登录会话创建在线任务，演示仍使用合成数据。Web 的 Worker 不再解析账单、生成预览或组装导入结果。共享客户端按服务返回的来源和处理结果展示，不自行生成导入计划，见[在线流程](cash-import-flow.md)。共享存储不再读写本地导入批次，投资展示仍依赖 Worker。在线预览对已有流水仅支持保留。完整验收范围见[在线客户端任务](../../openspec/changes/compose-online-client/tasks.md)。
+正式入口在[应用依赖配置](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)按登录会话创建在线任务，演示仍使用合成数据。Web 的 Worker 不再解析账单、生成预览或组装导入结果。共享客户端按服务返回的来源和处理结果展示，不自行生成导入计划，见[在线流程](cash-import-flow.md)。确认前可以退出。确认后等待服务端返回收据，中断后按原操作查询。共享存储只保留在线导入恢复引用，不再读写本地导入批次。投资展示仍依赖 Worker。在线预览对已有流水仅支持保留。完整验收范围见[在线客户端任务](../../openspec/changes/compose-online-client/tasks.md)。
 
 ## F-05 现金账单导入
 

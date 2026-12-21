@@ -13,7 +13,7 @@ import com.finance.tracker.business.contracts.ImportCurrencyRequirementsViewDto
 import com.finance.tracker.business.contracts.LedgerAccountFactDto
 import com.finance.tracker.business.contracts.UpdateCashAccountDto
 import com.finance.tracker.business.domain.buildLocalCashAccountReferences
-import com.finance.tracker.business.domain.isCashWriteSetKey
+import com.finance.tracker.business.domain.isCashOperationKey
 import com.finance.tracker.business.domain.pythonWhitespace
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.Json
@@ -106,7 +106,7 @@ private fun requireReference(value: String) {
 }
 
 private fun requireKey(key: String) {
-    if (!isCashWriteSetKey(key)) invalidAccountInput()
+    if (!isCashOperationKey(key)) invalidAccountInput()
 }
 
 private fun requireRevision(revision: Long) {

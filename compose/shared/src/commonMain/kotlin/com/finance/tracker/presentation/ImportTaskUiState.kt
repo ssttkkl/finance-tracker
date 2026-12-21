@@ -1,8 +1,6 @@
 package com.finance.tracker.presentation
 
 import com.finance.tracker.domain.*
-import com.finance.tracker.business.contracts.CashImportConfirmation
-import com.finance.tracker.business.contracts.CashImportConfirmationStatus
 import kotlin.random.Random
 
 enum class ImportTaskPhase { PREPARE, REVIEW, RESULT }
@@ -34,7 +32,6 @@ data class ImportTaskUiState(
     val resultProjectionVersionFloor: Long = 0,
     val receiptToFetch: String? = null,
     val frozenCommand: ImportFrozenCommand? = null,
-    val recoveryBatchId: String? = null,
     val submission: ImportSubmissionState = ImportSubmissionState.IDLE,
     val previewDirty: Boolean = false,
     val previewContentRejected: Boolean = false,
@@ -47,24 +44,14 @@ data class ImportTaskUiState(
     val errorCode: String? = null,
     val errorDiagnostic: ImportDiagnostic? = null,
     val internalFailure: Throwable? = null,
-    val completionRetryExhausted: Boolean = false,
     val workStage: ImportWorkStage? = null,
-    val observedConfirmation: CashImportConfirmation? = null,
-    val cancellationError: String? = null,
-    val requestingCancellation: Boolean = false,
 ) {
-    val activelyImporting: Boolean get() = busy && activeRequest != null && !confirmationCancelled && internalFailure == null &&
+    val activelyImporting: Boolean get() = busy && activeRequest != null && internalFailure == null &&
         (hasSubmission || workStage != null)
-    val confirmationStatus: CashImportConfirmationStatus? get() = observedConfirmation?.status
-    val confirmationCancelled: Boolean get() = confirmationStatus == CashImportConfirmationStatus.CANCELLED
-    val canCancelConfirmation: Boolean get() = !requestingCancellation && hasCancellableOperation
-    val hasCancellableOperation: Boolean get() = activelyImporting && recoveryBatchId != null && receipt == null &&
-        confirmationStatus in setOf(CashImportConfirmationStatus.ACCEPTED, CashImportConfirmationStatus.RUNNING)
-    val hasSubmission: Boolean get() = frozenCommand != null || recoveryBatchId != null
+    val hasSubmission: Boolean get() = frozenCommand != null
     val needsNewLedgerPreview: Boolean get() = receipt == null && frozenCommand != null &&
         errorCode == "ledger_version_mismatch" && submission == ImportSubmissionState.UNKNOWN
-    val showRecoveryAction: Boolean get() = if (confirmationCancelled) false else if (receipt != null) recoveryBatchId != null && internalFailure == null &&
-        submission in setOf(ImportSubmissionState.COMPLETE, ImportSubmissionState.CHECKING) else
+    val showRecoveryAction: Boolean get() = receipt == null &&
         (internalFailure == null || submission != ImportSubmissionState.RETRY_ORIGINAL) && hasSubmission
 
     private val canEditIgnoringBusy: Boolean get() = internalFailure == null && recoveryReady && submission == ImportSubmissionState.IDLE &&
@@ -85,7 +72,7 @@ data class ImportTaskUiState(
     private fun requestStarted(): ImportTaskUiState = copy(requestSequence = requestSequence + 1,
         activeRequest = ImportTaskRequest(taskId, requestSequence + 1), busy = true)
 
-    fun beginCancellation(): ImportTaskUiState = if (recoveryBatchId != null || !recoveryReady || busy || receipt != null || receiptToFetch != null ||
+    fun beginCancellation(): ImportTaskUiState = if (!recoveryReady || busy || receipt != null || receiptToFetch != null ||
         hasSubmission && submission != ImportSubmissionState.RETRY_ORIGINAL) this
         else requestStarted().copy(needsContextRefresh = true)
 
@@ -237,31 +224,27 @@ data class ImportTaskUiState(
         if (!key.matches(Regex("[A-Za-z0-9_:.~-]{1,255}"))) invalidTaskChoice()
         val current = plan ?: return this
         return requestStarted().copy(frozenCommand = ImportFrozenCommand(current.planId, current.sessionRevision, key),
-            recoveryBatchId = context?.takeIf { it.origin == ImportContextOrigin.LOCAL }?.sessionId,
             submission = ImportSubmissionState.SAVING, busy = true, errorCode = null, errorDiagnostic = null,
-            completionRetryExhausted = false, observedConfirmation = null, cancellationError = null, workStage = ImportWorkStage.PREPARING)
+            workStage = ImportWorkStage.PREPARING)
     }
 
     fun confirmationFailed(request: ImportTaskRequest, failure: DomainFailure, requiresResolution: Boolean = false): ImportTaskUiState {
         if (activeRequest != request || !hasSubmission) return this
-        if (failure.code == "import_cancelled" && confirmationCancelled && receipt == null) return copy(
-            cancellationError = null, busy = false, errorCode = null, errorDiagnostic = null)
-        if (receipt != null) return if (recoveryBatchId == null) this else copy(submission = ImportSubmissionState.COMPLETE,
-            busy = false, errorCode = failure.code, errorDiagnostic = failure.diagnostic)
+        if (receipt != null) return this
         return copy(submission = if (!requiresResolution && failure.commitState == "not_committed") ImportSubmissionState.RETRY_ORIGINAL else ImportSubmissionState.UNKNOWN,
             busy = false, errorCode = failure.code, errorDiagnostic = failure.diagnostic, receiptToFetch = failure.receiptId.takeIf { failure.code == "session_committed" })
     }
 
     fun beginResolution(): ImportTaskUiState {
-        if (!hasSubmission || busy || receipt != null && (recoveryBatchId == null || internalFailure != null)) return this
+        if (!hasSubmission || busy || receipt != null) return this
         return requestStarted().copy(submission = ImportSubmissionState.CHECKING, busy = true, errorCode = null, errorDiagnostic = null,
-            observedConfirmation = null, workStage = ImportWorkStage.VERIFYING)
+            workStage = ImportWorkStage.VERIFYING)
     }
 
     fun retryOriginal(): ImportTaskUiState {
         if (submission != ImportSubmissionState.RETRY_ORIGINAL || !hasSubmission || busy || internalFailure != null) return this
         return requestStarted().copy(submission = ImportSubmissionState.SAVING, busy = true, errorCode = null, errorDiagnostic = null,
-            observedConfirmation = null, workStage = ImportWorkStage.VERIFYING)
+            workStage = ImportWorkStage.VERIFYING)
     }
 
     fun acceptResolution(request: ImportTaskRequest, value: ImportResolveResult, originalCommand: ImportFrozenCommand? = null, sessionId: String? = null): ImportTaskUiState {
@@ -272,10 +255,9 @@ data class ImportTaskUiState(
                     originalCommand == frozenCommand && it.planId != null &&
                     (if (it.planId == frozenCommand.planId) it.importSessionRevision == frozenCommand.revision
                      else (it.importSessionRevision ?: 0) > frozenCommand.revision) ||
-                    it.operationKind == "import" && sameImportSession(frozenCommand.planId, it.planId) ||
-                    it.isWriteSetReceipt() && originalCommand == frozenCommand) }?.let {
-                copy(receiptToFetch = it.receiptId, plan = plan.takeIf { old -> it.operationKind == "cash_write_set" || old?.planId == it.planId },
-                    resultFiles = resultFiles.takeIf { _ -> it.operationKind == "cash_write_set" || frozenCommand.planId == it.planId }.orEmpty())
+                    it.operationKind == "import" && sameImportSession(frozenCommand.planId, it.planId)) }?.let {
+                copy(receiptToFetch = it.receiptId, plan = plan.takeIf { old -> old?.planId == it.planId },
+                    resultFiles = resultFiles.takeIf { _ -> frozenCommand.planId == it.planId }.orEmpty())
                     .acceptReceipt(request, it, originalCommand)
             }
                 ?: copy(submission = ImportSubmissionState.UNKNOWN, busy = false, errorCode = "request_failed", errorDiagnostic = null)
@@ -289,42 +271,21 @@ data class ImportTaskUiState(
         }
     }
 
-    fun acceptReceipt(request: ImportTaskRequest, value: ImportReceipt, originalCommand: ImportFrozenCommand? = null, originalBatchId: String? = null): ImportTaskUiState {
+    fun acceptReceipt(request: ImportTaskRequest, value: ImportReceipt, originalCommand: ImportFrozenCommand? = null): ImportTaskUiState {
         if (activeRequest != request) return this
-        if (receipt != null) {
-            if (!receipt.acceptsCompletedLocalView(value) || recoveryBatchId == null || originalBatchId != recoveryBatchId ||
-                !value.committed || !value.isWriteSetReceipt()) return this
-            return copy(receipt = value, recoveryBatchId = null, frozenCommand = null, submission = ImportSubmissionState.COMPLETE,
-                errorCode = null, errorDiagnostic = null, needsContextRefresh = false, completionRetryExhausted = false)
-        }
+        if (receipt != null) return this
         val restored = receiptToFetch == value.receiptId
         val correlated = frozenCommand != null && originalCommand == frozenCommand
-        val batchCorrelated = recoveryBatchId != null && originalBatchId == recoveryBatchId
-        val accepted = if (value.operationKind == "cash_write_set") value.isWriteSetReceipt() && (correlated || batchCorrelated || restored)
-            else (frozenCommand != null && frozenCommand.planId == value.planId || restored) &&
-                (originalCommand == null || correlated) && originalBatchId == null && recoveryBatchId == null
+        val accepted = value.committed && value.receiptId.isNotBlank() && value.operationKind in setOf("import", "import_confirm") &&
+            (frozenCommand != null && frozenCommand.planId == value.planId || restored) &&
+            (originalCommand == null || correlated)
         if (!accepted) {
             return copy(submission = ImportSubmissionState.UNKNOWN, busy = false, errorCode = "request_failed", errorDiagnostic = null)
         }
-        if (!value.committed) return copy(submission = ImportSubmissionState.UNKNOWN, busy = false, errorCode = "request_failed", errorDiagnostic = null)
-        return copy(phase = ImportTaskPhase.RESULT, resultFiles = plan?.files ?: resultFiles, plan = null, receipt = value, receiptToFetch = null, frozenCommand = null, recoveryBatchId = null,
+        return copy(phase = ImportTaskPhase.RESULT, resultFiles = plan?.files ?: resultFiles, plan = null, receipt = value, receiptToFetch = null, frozenCommand = null,
             submission = ImportSubmissionState.COMPLETE, busy = false, errorCode = null, errorDiagnostic = null,
             items = emptyList(), nextCursor = null, itemsInitialized = false, details = emptyMap(),
             processingItems = emptyList(), processingNextCursor = null, processingInitialized = false)
-    }
-
-    internal fun acceptCompletionFailure(request: ImportTaskRequest, value: ImportReceipt, batchId: String,
-        originalBatchId: String?, failure: DomainFailure): ImportTaskUiState {
-        if (activeRequest != request || originalBatchId != batchId || !value.committed || !value.isWriteSetReceipt()) return this
-        val displayed = when {
-            receipt == null || receipt.acceptsCompletedLocalView(value) -> value
-            value.acceptsCompletedLocalView(receipt) -> receipt
-            else -> return this
-        }
-        val accepted = if (receipt == null) acceptReceipt(request, value, originalBatchId = batchId) else this
-        if (accepted.receipt == null) return this
-        return accepted.copy(receipt = displayed, recoveryBatchId = batchId, frozenCommand = null, submission = ImportSubmissionState.COMPLETE,
-            errorCode = failure.code, errorDiagnostic = failure.diagnostic, needsContextRefresh = true)
     }
 }
 
@@ -361,19 +322,4 @@ private fun sameImportSession(expected: String, actual: String?): Boolean {
     val pattern = Regex("ip_([A-Za-z0-9_-]{43})\\.([A-Za-z0-9_-]{16})")
     val first = pattern.matchEntire(expected)?.groupValues?.get(1) ?: return false
     return actual?.let { pattern.matchEntire(it)?.groupValues?.get(1) } == first
-}
-
-private fun ImportReceipt.isWriteSetReceipt(): Boolean {
-    val sequence = ledgerSeq?.toLongOrNull() ?: return false
-    return receiptId.isNotBlank() && operationKind == "cash_write_set" && planId == null && writeSetResult != null &&
-        sequence >= 0 && sequence.toString() == ledgerSeq
-}
-
-private fun ImportReceipt.acceptsCompletedLocalView(value: ImportReceipt): Boolean {
-    if (copy(status = value.status, summary = value.summary) != value) return false
-    val localCounts = setOf("duplicate", "skipped", "relations_failed")
-    if (summary.filterKeys { it !in localCounts } != value.summary.filterKeys { it !in localCounts } ||
-        !value.summary.keys.containsAll(summary.keys)) return false
-    if (localCounts.any { (summary[it] ?: 0L) < 0 || (value.summary[it] ?: 0L) < (summary[it] ?: 0L) }) return false
-    return value.status == status || status !in setOf("partial", "failed") && value.status in setOf("partial", "failed")
 }

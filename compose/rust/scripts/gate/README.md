@@ -17,59 +17,9 @@
 
 原始 `/tmp/ft-fuzz-sqlite`、`/tmp/ft-fuzz-pg` 是最近一次运行的工作目录；fixture 由 seed 重放，不入库。
 
-## 已登记偏离：Kotlin 侧字节 oracle 不可重放
+## 在线导入的一致性
 
-写集门禁原设计以 Kotlin 侧产出的写集字节作为 oracle 逐字节比对。当前分支上该 oracle 不可用，原因：
-
-1. 在线优先改造后，写集只由服务端产出（`write_set` 集合 + `cash-import/batches/{id}/confirm`），Kotlin CLI 侧的写集组装代码已随 `POST /cash-import/write-set` 一起进入弃用窗口，不再产生可比对的字节。
-2. 即使保留该路径，Kotlin 侧需要 Gradle + Kotlin/JS + Node 全链构建，且其输出含客户端生成的 `batch_id`/`plan_id`，字段随会话变化，无法作为稳定 oracle。
-
-因此双端等价改用「同一批 fixture 由 Rust 服务端在 SQLite 与 PostgreSQL 上各落一遍库，比较规范化事实摘要」的方式取证；Kotlin 侧的语义由 `scripts/corpus/` 的语料重放（对照设计文档的字段集合与错误分类）覆盖。这一偏离已写进 `openspec/changes/rust-server-migration/tasks.md` 第 6 阶段。
-
-# 真实切片门禁（脱敏真实账单）
-
-`real-slice-gate.sh <工作目录> <数据库URL> <端口>`（`scripts/verify/real-slice.sh` 是 run-all 入口，
-已接进 `run-all.sh`；PG 模式同样跑一遍即为双端矩阵）
-
-语料是 `fixtures-real/`：**脱敏后的真实账单切片**，由 `python3 make-fixtures-real.py` 生成。
-
-- 脱敏口径：只处理身份相关字段（账户、卡号、邮箱、订单号、对方假名）；`交易对方`、`备注`、
-  `金额`、`日期` 保持原值，所以关系配对（同一对方 + 等额 + 反向 + 时间窗）按真实语义触发。
-- 身份一致性：真实切片里同一笔交易在不同文件被打成不同假名（同一 `交易单号` 在 wechat-01 是
-  `测试对象000120`、在 02/03 是 `测试对象000175`），生成器按订单号对齐并写出 `aliases.json`；
-  对照真实数据时按这份表折算。
-- oracle 由 `make-fixtures-real.py` 用 Decimal 独立算出，不经过 Rust 实现。
-
-覆盖面（每条都对应一次真实踩坑）：
-
-| 坑 | 语料 |
-|---|---|
-| 支付宝 CSV 是 GB18030、首部 6 行说明、末尾空列 | `alipay-01..03.csv`（75 / 39 / 36 行，02+03 与 01 重叠） |
-| 建行 XLS 是 BIFF8，日期 `20260501`，金额为两位小数文本 | `ccb-debit-01.xls`（11 行） |
-| 微信 XLSX 三份互相覆盖、含「无秒」时间 | `wechat-01..03.xlsx`（102 / 67 / 51 行，去重后 102） |
-| 备注取来源说明列（微信「商品」、支付宝「商品说明」），不回退「备注」 | 全部 |
-| 账单本地墙钟（Asia/Shanghai）转 UTC | 全部 |
-| PDF 尚未移植 | `icbc-debit-01.pdf`（断言返回登记错误码） |
-
-驱动只用 `ft-cli`（注册 → 工作区 → 账户 → 导入 → 分页读回），断言 24 条：每来源行数等于去重后
-oracle、事实集合（UTC 时间 + 规范化金额 + 对方 + 备注）双侧相等、备注非空行数一致、`occurred_at`
-不残留本地墙钟、关系端点满足同对方/等额/反向、关系种类在登记集合内、oracle 里的配对全部命中。
-
-# 全量账单门禁（本机全量真实账单的脱敏版）
-
-`full-bills-gate.sh <工作目录> <数据库URL> <端口>`（`scripts/verify/full-bills.sh` 是 run-all 入口，
-已接进 `run-all.sh`；PG 模式跑一遍即双端矩阵）。脚本**先审语料再审实现**：`audit-corpus.py` 不通过
-就直接失败，不允许「语料没脱干净但导入结果对」蒙过门禁。
-
-语料 `fixtures-full/` 由 `python3 make-fixtures-full.py [输出目录] [真实账单目录]` 从本机
-`~/.ft/bills/账单流水` 生成，包含**全部 14 份表格账单**：微信 6 份 xlsx、支付宝 6 份 csv、建行 2 份 xls。
-
-| 来源 | 文件 | 解析行 | 去重后 |
-|---|---|---|---|
-| 微信 | 6 份 xlsx（2023-06 ~ 2026-09，后三份与前三份重叠） | 3,974 | 3,549 |
-| 支付宝 | 6 份 csv（同上，GB18030 + 6 行说明 + 末尾空列；关闭/未付款流水按设计丢弃） | 3,763 | 3,395 |
-| 建行 | 2 份 xls（BIFF8，两张卡，日期 `20260501`，金额两位小数文本） | 953 | 953 |
-| 合计 | 14 份 | 8,690 | 7,897 |
+按同一份脱敏输入对比 Rust 服务写入的事实和收据。原客户端生成的请求不再用于导入。命令和验证范围见[回归说明](../verify/README.md)。
 
 ## 脱敏口径：城市是地板，逐格双射
 

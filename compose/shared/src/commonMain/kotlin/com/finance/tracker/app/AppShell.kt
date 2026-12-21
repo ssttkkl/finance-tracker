@@ -42,13 +42,11 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -72,7 +70,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -80,7 +77,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -97,7 +93,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.contentDescription
@@ -1017,24 +1012,9 @@ internal fun DestinationScaffold(
         initializer { CashImportTaskViewModel(state.cashImportRepository, state.importRecovery) }
     })
     val importTaskState by importTask.state.collectAsStateWithLifecycle()
-    val connection = LocalSessionConnection.current
-    LaunchedEffect(importTask, state.importCompletionPending, state.route.page, connection.ready, connection.offline) {
-        if (state.importCompletionPending && state.route.page != AppPage.CASH_IMPORT && connection.ready && !connection.offline) {
-            while (importTask.state.value.receipt == null && importTask.state.value.internalFailure == null) {
-                importTask.restoreCommittedReceipt()
-                kotlinx.coroutines.delay(30_000)
-            }
-        }
-    }
-    LaunchedEffect(importTask, importTaskState.completionRetryExhausted, connection.ready, connection.offline) {
-        if (importTaskState.completionRetryExhausted && connection.ready && !connection.offline) {
-            kotlinx.coroutines.delay(30_000)
-            importTask.resumeCompletionWhenReady()
-        }
-    }
-    LaunchedEffect(importTask, importTaskState.receipt?.receiptId, importTaskState.recoveryBatchId, importTaskState.busy, state.route.page) {
+    LaunchedEffect(importTask, importTaskState.receipt?.receiptId, importTaskState.busy, state.route.page) {
         if (state.route.page != AppPage.CASH_IMPORT && importTaskState.receipt != null &&
-            importTaskState.recoveryBatchId == null && !importTaskState.busy) {
+            !importTaskState.busy) {
             state.onImportRecovered()
             importTask.startNew()
         }
@@ -1176,7 +1156,7 @@ internal fun DestinationScaffold(
         CashImportTaskScreen(state.cashImportRepository, state.financeRepository,
             importTask, accounts, state.session.activeWorkspaceId.orEmpty(),
             state.sizeClass, canWrite, state.registerImportExit, state.onCloseSecondaryPage, state.onImportDone,
-            state.onReviewImportPending, state.onImportCompletionPending, state.demoStatement)
+            state.onReviewImportPending, state.demoStatement)
     }
 }
 

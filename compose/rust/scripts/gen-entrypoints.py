@@ -12,30 +12,15 @@ import os
 import re
 import sys
 
+from rust_routes import http_entries, implemented
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 BUDGETS = os.path.abspath(os.path.join(ROOT, "..", "client-operations", "perf", "budgets.json"))
-SERVER = os.path.join(ROOT, "crates", "ft-server", "src", "main.rs")
 CLI = os.path.join(ROOT, "crates", "ft-cli", "src", "main.rs")
 
-ROUTE = re.compile(r'\.route\(\s*"([^"]+)"\s*,\s*(get|post|put|patch|delete)\((\w+)\)')
 ENUM = re.compile(r"enum (\w+)\s*\{(.*?)\n\}", re.S)
 VARIANT = re.compile(r"^\s{4}([A-Z]\w*)", re.M)
-
-
-def http_entries():
-    text = open(SERVER, encoding="utf-8").read()
-    operations = {}
-    for schema in ("identity.json", "cash-ledger.json", "investment.json"):
-        with open(os.path.join(ROOT, "crates/ft-contracts", schema), encoding="utf-8") as source:
-            operations.update(json.load(source)["operations"])
-    seen = {(op[0], op[1]): name for name, op in operations.items()}
-    for path, method, handler in ROUTE.findall(text):
-        seen[(method.upper(), path)] = handler
-    return [
-        {"kind": "http", "method": method, "path": path, "handler": handler}
-        for (method, path), handler in sorted(seen.items(), key=lambda item: (item[0][1], item[0][0]))
-    ]
 
 
 def cli_name(variant):
@@ -75,7 +60,7 @@ def cli_entries():
 
 def main():
     check = "--check" in sys.argv
-    generated = http_entries() + cli_entries()
+    generated = [dict(kind="http", **entry) for entry in http_entries(implemented())] + cli_entries()
     budgets = json.load(open(BUDGETS, encoding="utf-8"))
 
     if check:

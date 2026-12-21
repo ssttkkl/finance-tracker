@@ -125,4 +125,4 @@ flowchart TD
 
 后端和 CLI 使用 Rust，见[运行说明](../compose/README.md)和[服务端变更](../openspec/changes/rust-server-migration/tasks.md)。Compose Web、Android、iOS 通过[应用入口](../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)绑定当前会话。收支查询、记账、账户、分类与批量删除请求在线服务。现金账单由 Rust 解析、生成预览和确认，见[导入模块](import/feature-map.md)。
 
-旧端侧计算、写集和本地存储仍有代码或调用方。Web 启动不再预加载导入 Worker。关联、维护、投资和助手的覆盖及旧链路清理进度见[客户端变更](../openspec/changes/compose-online-client/tasks.md)。尚未完成三端整体验收。
+现金导入从准备文件到确认都通过 Rust 服务处理，确认后等待结果，连接中断后查原操作。Web 启动不再预加载导入 Worker。关联、维护、投资和助手的覆盖及旧链路清理进度见[客户端变更](../openspec/changes/compose-online-client/tasks.md)。尚未完成三端整体验收。

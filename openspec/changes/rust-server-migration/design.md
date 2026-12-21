@@ -126,7 +126,7 @@ ft-market 将行情与汇率分开注入，估值时刻统一换算为 UTC 日�
 
 ## 永久收据与明细翻页
 
-`GET /api/v1/cash-mutations/receipts/{receipt_id}` 对正式命令沿用原操作键的响应，只允许当前工作区的原操作者读取。保留旧写集摘要的现有行为。下级 `rows` 与 `relations` 分别按流水和关联结果 ID 升序翻页，after 是已读的最后一项，默认 0，limit 默认 50，范围 1 至 200。未读完才返回下一页游标。结果 ID 和游标使用十进制字符串。收据结果保持原样，跳转目标从同一读事务中仍有效的流水和收支成员获取，同时返回当前账本版本。按 ID、操作键及新旧明细路径均在读取结束后以新事务复验当前会话和工作区，禁止在等待读取期间切换工作区后取得原结果。同工作区其他成员返回 403，工作区外返回 404。独立的在线导入结果接口保持原合同。本步不改 CLI、界面或存储结构。
+`GET /api/v1/cash-mutations/receipts/{receipt_id}` 对正式命令沿用原操作键的响应，只允许当前工作区的原操作者读取。下级 `rows` 与 `relations` 分别按流水和关联结果 ID 升序翻页，after 是已读的最后一项，默认 0，limit 默认 50，范围 1 至 200。未读完才返回下一页游标。结果 ID 和游标使用十进制字符串。收据结果保持原样，跳转目标从同一读事务中仍有效的流水和收支成员获取，同时返回当前账本版本。按 ID、操作键及新旧明细路径均在读取结束后以新事务复验当前会话和工作区，禁止在等待读取期间切换工作区后取得原结果。同工作区其他成员返回 403，工作区外返回 404。独立的在线导入结果接口保持原合同。本步不改 CLI、界面或存储结构。
 
 ## 身份草稿合并到已有流水
 
@@ -375,7 +375,7 @@ crates/ft-core        领域：金额/时间/python 兼容原语、行规范化�
 crates/ft-store       26 表 DDL（由 32 精简，见 design-backend.md §5）、sqlx 双后端、仓储与事务边界
 crates/ft-server      axum 路由，覆盖现有 68 个入口
 crates/ft-cli         clap 入口，在线优先，仅保留只读缓存
-（Compose 客户端不改动代码：shared/presentation 与 cashImportWorker 保留但冻结，后续变更接入在线优先）
+（Compose 在线客户端由独立变更接入，现金导入不再依赖本机计算）
 ```
 
 现有 Kotlin 模块与目标模块的对应关系：
@@ -384,12 +384,12 @@ crates/ft-cli         clap 入口，在线优先，仅保留只读缓存
 |---|---|---|
 | `business-domain` | 29,629 | `ft-core` |
 | `business-contracts` | 1,994 | `ft-contracts` + 生成 TS |
-| `client-operations` | 6,939 | Compose 侧保留原实现并冻结（过渡到在线优先）；Rust CLI 侧只保留传输与校验 |
-| `shared/data` | 12,984 | 解析与规则进 `ft-core` 供新链路使用；Compose 侧原实现保留 |
+| `client-operations` | 6,939 | Compose 保留在线传输与校验，CLI 由 Rust 实现 |
+| `shared/data` | 12,984 | 现金导入由 Rust 解析和计算，Compose 展示服务端结果 |
 | `shared/presentation` | 18,736 | **不变**（本变更不改前端） |
 | `backend` | 28,809 | `ft-server` + `ft-store` |
 | `cli` + `cli/npm` | 4,305 | `ft-cli` |
-| `cashImportWorker` | 521 | **保留且冻结**（Compose 端侧预览；不得新增能力，随 Compose 迁移退役） |
+| `cashImportWorker` | 521 | 停止本地现金导入，保留其他业务使用的 Worker |
 
 ## 2. 共享领域的边界
 
@@ -397,7 +397,7 @@ crates/ft-cli         clap 入口，在线优先，仅保留只读缓存
 
 不允许进入：HTTP、鉴权、会话、遥测、对象存储、UI 文案与格式化展示。
 
-Kotlin 侧的 `business-domain` 实现**保留**，作为 Compose 客户端在迁移窗口内的过渡路径与语料/参考实现，但**冻结**：不新增来源格式、不新增或修改导入规则、不放宽校验。两条实现的等价性由同一份语料与字节级门禁一次性验收（D10），不是长期并存承诺；`ft-core` 是唯一演进方向。本变更不得为压缩代码量而先删 Kotlin 实现，也不得让 Kotlin 侧继续接收新规则。
+Kotlin 的 `business-domain` 不再生成现金导入计划与写集。服务端处理上传、预览、确认和结果读取。保留其他流程仍使用的快照和输入辅助函数。
 
 ### 非投资 CLI 契约
 
@@ -407,34 +407,9 @@ Kotlin 侧的 `business-domain` 实现**保留**，作为 Compose 客户端在�
 
 收支维护沿用当前 Rust 计划、关联候选与收据接口。CLI 按旧参数读取有界文件，缺 intent 时不得落入通用计划。编辑正式流水的 edit_record 在准备预览时读取该流水所在收支的 ID 和修订，连同用户指定的流水版本交给 edit_entry。服务端在预览与提交分别验证两种版本。关联搜索复用流水的原始 JSON 输出，保留支付项候选。
 
-## 3. 导入链路：目标单链路 + 弃用窗口
+## 3. 在线导入链路
 
-目标链路（Rust CLI，以及后续迁移过去的 Compose 与其他客户端）：
-
-```
-CLI                            ft-server                         存储
-  │  POST batches                 │ 建批次（TTL）                    │ staging
-  │  POST batches/{id}/files ────►│ 解析+规范化+身份派生（ft-core）   │ 原文与解析结果
-  │  GET  batches/{id}           │ 源账户汇总                        │
-  │  POST map / review ─────────►│ 账户映射 → 关系匹配 → 计划        │ 选择集与版本
-  │  GET  items?cursor= ────────►│ 分页读取（不下发整份显示块）       │
-  │  POST confirm ──────────────►│ 冻结 → 应用写集 → 收据（幂等键）   │ 26 表事实
-  │  GET  receipt ──────────────►│ 收据与原键重放                     │
-```
-
-弃用窗口内的过渡链路（Compose 现状，本变更不改其代码）：
-
-```
-Compose ── 端侧解析/映射/匹配/计划/写集（现有 Kotlin 实现，冻结） ──► POST /cash-import/write-set ──► 服务端校验并应用
-```
-
-要点：
-
-- 两条路径的**出口相同**：都落到同一次「校验 → 单事务应用 → 收据」，因此弃用窗口内不需要第二套写入逻辑。
-- 过渡链路 MUST 保持语义不变（状态码、错误码、幂等收据），MUST NOT 新增字段或能力，调用量按调用方与时间窗计数（D12）。
-- 同一份账单经两条路径 MUST 产出一致的写集与结论（已验证：1,000 行 4,787,623 字节逐字节相同）；该比对是一次性迁移验收，不是并存承诺。
-- 目标链路的分页读取消除了现状 2.3 MB 显示块的生成与传输（占现状核对耗时 15.6%）。
-- 移除条件：观测窗口内过渡链路调用量为零且 Compose 已迁移到批次链路，移除由后续变更执行。
+D12 的迁移窗口限于未发布的开发客户端。三端已改用在线导入，Rust CLI 不使用客户端写集。测试服务的用量计数为空，浏览器验证没有请求旧入口，正式源码不再发出写集请求。移除旧写集提交、状态、收据及用量诊断路由，同时清除请求与结果模型、离线恢复分支、测试和语料。无数据库迁移，保留通用操作收据。回退需要一并恢复原客户端、服务端和入口清单。
 
 ## 3.1 导入暂存介质与保留期
 
@@ -460,15 +435,12 @@ Compose ── 端侧解析/映射/匹配/计划/写集（现有 Kotlin 实现�
 | Rust 只做 CLI、后端继续 Kotlin | 拒绝：后端已重复实现导入计划构造器，规则仍在两处漂移 |
 | 后端沿用 jOOQ 风格的强类型查询（如 diesel/sqlx 宏） | 拒绝：两套方言的编译期校验成本高于收益，改为运行期查询 + 双后端集成矩阵 |
 | 导入预览继续返回整份显示块 | 拒绝：显示生成占现状核对耗时 15.6%，分页读取可整体消除 |
-| 旧写集入口与批次链路长期同级并存 | 拒绝（D5/D12）：两条链路要各自保持等价就是第二条规则口径；改为弃用表面 + 可观测移除门禁 |
+| 旧写集入口与批次链路长期同级并存 | 拒绝。按 D5 和 D12 清除过渡入口，保留服务端批次链路 |
 | 双跑迁移期（新旧实现并行对流量） | 拒绝（D6）：验收改用录制语料重放 + 语义不变量（字节级对照仅作 oracle），避免长期双份维护 |
 
 ## 5. 接口要点
 
-沿用既有路径与方法；新增的批次入口与既有 `cash-mutations/plans` 协议同构（TTL、revision、幂等键、按页读取），不新造状态机：
-
-- 新链路：`POST /api/v1/cash-import/batches`、`POST .../files`、`GET .../{id}`、`POST .../map`、`POST .../review`、`GET .../items?cursor=`、`POST .../confirm`、`GET .../receipt`
-- 旧链路（**弃用**，D12）：`POST /api/v1/cash-import/write-set` 及其状态/收据读取在迁移窗口内保持可用，不返回弃用错误、不降级校验、不新增字段或能力；每次调用计入按调用方与时间窗的用量计数，`MAY` 通过响应头标注弃用但 `MUST NOT` 改变状态码与正文。**Compose 迁移完成即删除该路由及其校验入口、DTO、语料与测试**，删除前只需确认观测为零。
+导入采用[在线批次和计划接口](../../../docs/import/cash-import-flow.md#api)。客户端只提交选择及确认引用，账本版本变化后重新预览。
 
 ### 5.1 接口偏离清单（D10）
 
@@ -482,11 +454,8 @@ Compose ── 端侧解析/映射/匹配/计划/写集（现有 Kotlin 实现�
 | 字段命名 | 允许统一为 snake_case；同一响应内不得混用风格 |
 | 分页游标形态 | 允许改为不透明游标；不得改变分页语义 |
 | 写集/结论的 JSON 键顺序 | MUST 保持稳定（结论哈希依赖它），不属于可偏离项 |
-| 弃用写集入口的关系集合 | `relations` / `relation_groups` / `statement_account_mappings` / `source_empty_pages` / `deleted_transactions` 已落地：引用（`existing.id` / 本次 `new.ref`）必须可达（否则 410 `write_set_reference_missing`）、`expected_revision` 与 `row_revision` 不符 409 `write_set_revision_mismatch`、锚点与已确认形状按 DDL 约束预校验（422 `invalid_field`）。**服务端不再重算关系图**：`applied_amount`、角色、锚点按客户端声明落库，不再校验金额一致性（旧实现的 `relation_amount_invalid` / `relation_role_unproven` 不再触发）。`relation_groups.common_fields` 只覆盖 `applied_amount` / `rule_id` / `decision_reason`，`decision_group_id` 形态为 `<receipt_id>:<组序号>`（不透明）。`entry_split_choices`、`entry_dependencies` 只做字段校验、不落表（端侧合成提示）；`issues` / `resolved_issues` / `issue_resolutions` 仍未移植，非空即 422 `write_set_scope_unsupported`  **判定：接受**（5a）。理由：`applied_amount` 在服务端只被 `sections.rs` 按文本读出用于呈现，不参与余额、聚合或投影计算，写错的金额不会造成财务错误；关系结构性约束仍由 DDL CHECK 与写入前预校验覆盖（锚点归属、已确认形状、引用可达、修订一致）；而该入口本身是弃用路径，Compose 迁移完成后整块删除，重算关系图的移植成本与即将删除的代码不匹配。若后续需要把关系决策迁移到在线主链路，必须先补「金额与角色重算」再迁移。 |
-| 弃用写集入口的移植范围 | 只接受「新建交易 + 组成项」一种写法：`changes` 里出现 `relations`/`entries`/`source_bindings` 等未移植集合时返回 422 `write_set_scope_unsupported`，出现集合外的键返回 422 `write_set_field_unsupported`；`target` 只支持 `new`，`values.state` 只支持 `posted`，`cash_granularity` 只支持 `atomic`。入口同步返回最终收据（不模拟 `accepted → running` 的异步状态机），压缩请求体（`Content-Encoding: gzip`）未移植 |
 | 组合聚合的求和精度 | **已修**：SQL 只取 `月份 × 币种 × 记录类型 × 金额`，求和在 Rust 侧用 `Money`（`Decimal`）相加，两端都不做浮点求和；`fin.sh` 的 `portfolio precision` 断言钉住 `-0.1 + -0.2 = -0.3`（双端一致） |
 | 助手入口 | 按 shared/ledger-assistant 恢复 Kotlin 的 HTTPS Chat Completions 配置、上下文预算、摘要、工具目录、回合时区及 SSE。GET 和 POST 都在未配置时返回 503，已配置时绑定当前工作区。CLI 仅保留 `ft assistant policy`，删除 `ft assistant infer`。推理只返回文本或工具请求。客户端校验工具和工作区，写入仍需用户授权及收据。 |
-| 弃用写集入口的幂等上下文 | 收据 `context_kind` 取 `write_set`（DDL 的 CHECK 同步加了该取值，`SCHEMA_VERSION` 升到 3） |
 | 账单编码与时间口径 | 解析入口先按 UTF-8 解码，失败回退 GB18030 并在文档 `warnings` 里带 `encoding_fallback:gb18030`（不静默）；墙钟文本规范化为 `YYYY-MM-DD HH:MM:SS`（无秒补 `:00`、纯日期补零点、`YYYYMMDD` 展开）；入库统一转 UTC（Asia/Shanghai → UTC），PostgreSQL 连接显式 `SET TIME ZONE 'UTC'`，两端绝对时刻一致；读接口返回带 `Z` 的 UTC 线格式，本地时区渲染交给客户端（CLI 输出保持 UTC 以便对账）。 |
 | PDF 解析入口 | 按 D17，上传及独立解析共用 ft-server worker。PDF 只由子进程通过 pdfium-render 0.9.7 加载同目录 libpdfium 或 FT_PDFIUM_LIBRARY_PATH 指定的动态库。工作簿解压与解析也在隔离进程执行。服务启动和就绪检查验证动态库可加载。CLI 仍允许工行文件名携带数字密码，本地只保留扩展名发送到查询串，密码通过敏感请求头 X-FT-PDF-Password 传递，禁止上传重定向。在线文件仍用 multipart 传递密码。HTTP 追踪只记方法及路由模板。上传和独立解析在读取文件前共用四个解析名额，正文读取限时 60 秒，超负荷立即以 503 worker_busy 拒绝，不修改暂存。就绪探测独享一个名额。这里限制文件读取和子进程开销，既有计划重算的排队与进度另按现金导入会话规格处理。|
 

@@ -31,7 +31,7 @@ for corpus in "$ROOT/scripts/gate/fixtures-full" "$ROOT/scripts/gate/fixtures-re
     echo "=== audit: $(basename "$corpus") ==="
     python3 "$ROOT/scripts/gate/audit-corpus.py" "$corpus" || FAILED=$((FAILED + 1))
 done
-for script in ws cat inv rel mb fin chain legacy deprecated upload-limits fault real-slice full-bills cli-e2e; do
+for script in cat inv rel mb fin chain legacy upload-limits fault real-slice full-bills cli-e2e; do
     PORT=$((PORT + 1))
     echo "=== sqlite: $script ==="
     "$ROOT/scripts/verify/$script.sh" "$WORK/$script-sqlite" "sqlite://$WORK/$script-sqlite/l.db" "$PORT" \

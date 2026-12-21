@@ -11,41 +11,20 @@
 import json
 import os
 import pathlib
-import re
 import sys
+
+from rust_routes import http_entries, implemented
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 REPO = os.path.abspath(os.path.join(ROOT, "..", ".."))
 DECLARED = pathlib.Path(ROOT, "scripts", "declared-routes.json")
-RUST = pathlib.Path(ROOT, "crates", "ft-server", "src", "main.rs")
 TARGET = pathlib.Path(ROOT, "crates", "ft-server", "src", "route_inventory.rs")
 BUDGETS = pathlib.Path(REPO, "compose", "client-operations", "perf", "budgets.json")
-
-ROUTE_LINE = re.compile(r'\.route\(\s*"([^"]+)"\s*,\s*(.+)$')
-METHOD_CALL = re.compile(r'\b(get|post|put|patch|delete)\((\w+)\)')
-
 
 def declared():
     document = json.loads(DECLARED.read_text(encoding="utf-8"))
     return {(row["method"].upper(), row["path"]): row.get("source", "") for row in document["entries"]}
-
-
-def implemented():
-    """一条 `.route(path, get(a).patch(b))` 里的每个方法都算一个入口。"""
-    operations = {}
-    for schema in ("identity.json", "cash-ledger.json", "investment.json"):
-        with open(os.path.join(ROOT, "crates/ft-contracts", schema), encoding="utf-8") as source:
-            operations.update(json.load(source)["operations"])
-    found = {(op[0], op[1]): name for name, op in operations.items()}
-    for line in RUST.read_text(encoding="utf-8").splitlines():
-        match = ROUTE_LINE.search(line)
-        if not match:
-            continue
-        path, handlers = match.group(1), match.group(2)
-        for method, handler in METHOD_CALL.findall(handlers):
-            found[(method.upper(), path)] = handler
-    return found
 
 
 def shape(path: str) -> str:
@@ -88,6 +67,15 @@ def main():
     extra = sorted((method, path) for (method, path) in implemented_rows if (method, shape(path)) not in declared_shapes)
     text = render(sorted(implemented_rows), missing, len(declared_rows))
 
+    budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))
+    routes = {
+        "note": "Rust 服务端路由清单：implemented 来自 main.rs 和生成合同，not_migrated 来自旧 Kotlin 后端声明。",
+        "declaredTotal": len(declared_rows),
+        "implemented": http_entries(implemented_rows),
+        "notMigrated": [{"method": method, "path": path} for method, path in missing],
+        "extra": [{"method": method, "path": path} for method, path in extra],
+    }
+
     if check:
         current = TARGET.read_text(encoding="utf-8") if TARGET.exists() else ""
         print(
@@ -97,22 +85,16 @@ def main():
         if current != text:
             print("  ! route_inventory.rs 与源码不一致，重跑 gen-routes.py")
             return 1
+        http = [dict(kind="http", **entry) for entry in routes["implemented"]]
+        if budgets.get("routes") != routes or [e for e in budgets["entrypoints"] if e["kind"] == "http"] != http:
+            print("  ! budgets.json 与源码不一致，重跑 gen-routes.py 和 gen-entrypoints.py")
+            return 1
         for method, path in extra[:10]:
             print("  新增未在旧实现声明 %s %s" % (method, path))
         return 0
 
     TARGET.write_text(text, encoding="utf-8")
-    budgets = json.loads(BUDGETS.read_text(encoding="utf-8"))
-    budgets["routes"] = {
-        "note": "Rust 服务端路由清单：implemented 来自 main.rs 和生成合同，not_migrated 来自旧 Kotlin 后端声明。",
-        "declaredTotal": len(declared_rows),
-        "implemented": [
-            {"method": method, "path": path, "handler": handler}
-            for (method, path), handler in sorted(implemented_rows.items(), key=lambda item: (item[0][1], item[0][0]))
-        ],
-        "notMigrated": [{"method": method, "path": path} for method, path in missing],
-        "extra": [{"method": method, "path": path} for method, path in extra],
-    }
+    budgets["routes"] = routes
     BUDGETS.write_text(json.dumps(budgets, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     print(
         "写入 %s：已实现 %d，未移植 %d（旧入口共 %d）"

@@ -657,6 +657,7 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   const errors: string[] = [];
   page.on("console", msg => {
     if (msg.type() !== "error" || msg.text().startsWith("Accessing `memory` via `wasmExports` is deprecated.")) return;
+    if (msg.location().url.endsWith("/cash-import/plans/confirm") && msg.text().includes("net::ERR_CONNECTION_RESET")) return;
     if (!msg.text().includes("status of 409") || !msg.location().url.endsWith("/cash-import/plans/confirm"))
       errors.push(msg.text().slice(0, 100));
   });
@@ -770,11 +771,39 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   await page.screenshot({ path: info.outputPath("renamed.png") });
   await click(page, "cash.import.review");
   await expect(byId(page, "cash.import.confirm")).toBeEnabled();
-  const saved = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/confirm"), { timeout: 12000 });
-  await click(page, "cash.import.confirm");
-  const response = await saved;
-  expect(response.ok()).toBe(true);
-  const receipt = await response.json();
+  // 服务端完成入账后丢弃响应，客户端只能按原操作读取结果。
+  let releaseConfirmation!: () => void;
+  const confirmationGate = new Promise<void>(resolve => { releaseConfirmation = resolve; });
+  let committedReceipt: { receipt_id: string, posted_count: number, draft_count: number } | undefined;
+  await page.route("**/cash-import/plans/confirm", async route => {
+    const saved = await route.fetch();
+    expect(saved.ok()).toBe(true);
+    committedReceipt = await saved.json();
+    await confirmationGate;
+    await route.abort("connectionreset");
+  }, { times: 1 });
+  try {
+    await click(page, "cash.import.confirm");
+    await expect(byId(page, "cash.import.waiting")).toBeVisible();
+    await expect(byId(page, "cash.import.close")).toBeDisabled();
+    await expect(byId(page, "cash.import.cancel-confirmation")).toHaveCount(0);
+    await expect(page.getByText("取消导入", { exact: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(byId(page, "cash.import.waiting")).toBeVisible();
+    await expect.poll(() => committedReceipt?.receipt_id).toBeTruthy();
+    await page.waitForTimeout(450);
+    await page.screenshot({ path: info.outputPath("waiting.png") });
+  } finally {
+    releaseConfirmation();
+  }
+  await expect(byId(page, "cash.import.resolve")).toBeEnabled();
+  const lookup = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/resolve"));
+  await click(page, "cash.import.resolve");
+  const recovered = await (await lookup).json();
+  expect(recovered.status).toBe("committed");
+  const receipt = committedReceipt!;
+  expect(recovered.receipt.receipt_id).toBe(receipt.receipt_id);
+  await expect(byId(page, "cash.import.review-pending")).toBeVisible();
   expect(receipt.posted_count).toBe(1);
   expect(receipt.draft_count).toBe(1);
   await page.waitForTimeout(650);

@@ -1,6 +1,5 @@
 package com.finance.tracker.data
 
-import com.finance.tracker.business.contracts.CashImportConfirmation
 import com.finance.tracker.domain.*
 import kotlinx.coroutines.CancellationException
 
@@ -27,11 +26,11 @@ private class OnlineImportWorkflow(
 
     override suspend fun confirm(planId: String, revision: Long, idempotencyKey: String): ImportReceipt {
         val (session, _) = preparation.reference(planId)
-        return confirmInSession(session, ImportFrozenCommand(planId, revision, idempotencyKey), {}, {}, {})
+        return confirmInSession(session, ImportFrozenCommand(planId, revision, idempotencyKey), {}, {})
     }
 
     override suspend fun confirmInSession(
-        sessionId: String, command: ImportFrozenCommand, onStatus: suspend (CashImportConfirmation) -> Unit,
+        sessionId: String, command: ImportFrozenCommand,
         onStage: suspend (ImportWorkStage) -> Unit, onCommitted: suspend (ImportReceipt) -> Unit,
     ): ImportReceipt {
         onStage(ImportWorkStage.SUBMITTING)

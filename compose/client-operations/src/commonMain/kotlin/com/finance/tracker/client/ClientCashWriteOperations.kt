@@ -92,13 +92,13 @@ private fun withMaintenancePlan(command: ClientPendingCommand, encode: (String) 
     if (command.kind != "mutation") return command
     val planId = command.planId ?: legacyMaintenancePath.matchEntire(command.path)?.groupValues?.get(1)
     if (planId == null || command.path != "/api/v1/cash-mutations/plans/${encode(planId)}/commit" ||
-        command.method != "POST" || !com.finance.tracker.business.domain.isCashWriteSetKey(command.id))
+        command.method != "POST" || !com.finance.tracker.business.domain.isCashOperationKey(command.id))
         throw ClientOperationFailure("result_unknown", commitState = "unknown", operationId = command.id)
     return command.copy(planId = planId)
 }
 
 fun freezeMaintenanceCommand(planId: String, revision: Long, key: String, encode: (String) -> String): ClientPendingCommand {
-    if (revision < 1 || revision == Long.MAX_VALUE || planId.isBlank() || !com.finance.tracker.business.domain.isCashWriteSetKey(key))
+    if (revision < 1 || revision == Long.MAX_VALUE || planId.isBlank() || !com.finance.tracker.business.domain.isCashOperationKey(key))
         throw ClientOperationFailure("plan_input_invalid")
     return ClientPendingCommand(key, "mutation", "/api/v1/cash-mutations/plans/${encode(planId)}/commit",
         buildJsonObject { put("expected_plan_revision", revision) }.toString(), emptyList(), planId = planId)

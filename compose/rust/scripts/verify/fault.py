@@ -194,36 +194,19 @@ def main():
                            dict(auth, **{"idempotency-key": "fault-rec-1", "content-type": "application/json"}))
     check("同键异摘要", (status, code(payload)), (409, "mutation_idempotency_conflict"))
 
-    # 5. 事务中断：写集基线过期不得留下半笔
+    # 5. 旧接口不能提交计算结果或读取收据。
     status, version = call("GET", "/api/v1/ledger/version", None, auth)
-    before_seq = version["ledger_seq"]
-    body = {
-        "base_ledger_seq": str(before_seq - 1),
-        "rules_version": str(version.get("rules_version", 1)),
-        "changes": {
-            "transactions": [
-                {
-                    "target": {"new": {"ref": "t1"}},
-                    "values": {
-                        "account_id": str(account_id), "state": "posted", "record_origin": "import",
-                        "cash_granularity": "atomic", "source_type": "wechat", "record_id": "fault-ws-1",
-                        "occurred_at": "2023-06-21T08:00:00Z", "amount": "-5.00", "currency": "CNY",
-                        "counterparty": "中断", "note": "", "record_type": "consumption",
-                        "record_subtype": "not_applicable",
-                    },
-                    "components": [],
-                }
-            ]
-        },
-    }
-    status, payload = call("POST", "/api/v1/cash-import/write-set", json.dumps(body).encode(),
-                           dict(auth, **{"idempotency-key": "fault-ws-stale", "content-type": "application/json"}))
-    check("写集基线过期", (status, code(payload)), (409, "write_set_base_ledger_stale"))
+    for method, path in (
+        ("POST", "cash-import/write-set"),
+        ("GET", "cash-import/write-set/status"),
+        ("GET", "cash-import/write-set/receipt"),
+        ("GET", "diagnostics/deprecated-usage"),
+    ):
+        status, payload = call(method, "/api/v1/" + path, b"{}" if method == "POST" else None,
+                               dict(auth, **{"idempotency-key": "retired-route", "content-type": "application/json"}))
+        check(path, (status, code(payload)), (501, "not_migrated"))
     status, after = call("GET", "/api/v1/ledger/version", None, auth)
-    check("中断后版本未推进", after["ledger_seq"], before_seq)
-    status, page = call("GET", "/api/v1/ledger/pages?section=cash_transactions&limit=200", None, auth)
-    records = [item.get("record_id") for item in (page.get("items") or [])] if isinstance(page, dict) else []
-    check("中断后无残留交易", "fault-ws-1" in records, False)
+    check("旧接口未推进账本版本", after["ledger_seq"], version["ledger_seq"])
 
     batch = new_batch()
     with ThreadPoolExecutor(max_workers=3) as pool:

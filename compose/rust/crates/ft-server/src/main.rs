@@ -35,7 +35,6 @@ mod workspace_management;
 use workspace_management::{delete_workspace, rename_workspace};
 mod parsed_document;
 mod worker;
-mod write_set;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -375,42 +374,6 @@ async fn import_confirm(
         .ok_or_else(|| ApiError(FtError::bad_request("mutation_idempotency_key_required")))?;
     let Json(_) = body.map_err(|_| ApiError(FtError::bad_request("import_confirm_invalid")))?;
     Ok(Json(import::confirm(&state, &access, &batch_id, &key).await?))
-}
-
-async fn write_set_submit(
-    State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> ApiResult<Value> {
-    let key = idempotency_key(&headers)?;
-    Ok(Json(write_set::submit(&state, &workspace, &actor, &key, &body).await?))
-}
-
-async fn write_set_status(
-    State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
-    headers: HeaderMap,
-) -> ApiResult<Value> {
-    let key = idempotency_key(&headers)?;
-    Ok(Json(write_set::status(&state, &workspace, &actor, &key).await?))
-}
-
-async fn write_set_receipt(
-    State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
-    headers: HeaderMap,
-) -> ApiResult<Value> {
-    let key = idempotency_key(&headers)?;
-    let receipt = cash::receipt_by_key(&state, &workspace, &actor, &key)
-        .await?
-        .ok_or_else(|| ApiError(FtError::not_found("receipt_not_found")))?;
-    Ok(Json(receipt))
-}
-
-async fn deprecated_usage(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
-    principal(&state, &headers).await?;
-    Ok(Json(write_set::usage_report()))
 }
 
 /// 路由清单：已实现与未移植分开列，未移植的入口由兜底 handler 返回 501。
@@ -1382,10 +1345,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-import/batches/{batch_id}/processing", get(import_processing))
         .route("/api/v1/cash-import/batches/{batch_id}/review", get(import_review))
         .route("/api/v1/cash-import/batches/{batch_id}/confirm", post(import_confirm))
-        .route("/api/v1/cash-import/write-set", post(write_set_submit))
-        .route("/api/v1/cash-import/write-set/status", get(write_set_status))
-        .route("/api/v1/cash-import/write-set/receipt", get(write_set_receipt))
-        .route("/api/v1/diagnostics/deprecated-usage", get(deprecated_usage))
         .route("/api/v1/diagnostics/routes", get(diagnostics_routes))
         .route("/api/v1/investment-events", post(create_investment_event))
         .route("/api/v1/investment-events/{event_id}", patch(update_investment_event))

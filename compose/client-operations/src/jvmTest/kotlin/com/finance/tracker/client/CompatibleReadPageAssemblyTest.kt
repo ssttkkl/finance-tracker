@@ -210,42 +210,4 @@ class CompatibleReadPageAssemblyTest {
         }
     }
 
-    @Test
-    fun receiptPagesAndBundlesRequireTheSameCompleteVersion() {
-        val names = CashImportReceiptSection.entries.map { it.wireName }
-        val receipt = CashMutationReceiptDto("original-receipt", operationKind = "cash_write_set", committed = true,
-            createdAt = "2026-11-27T01:00:00Z", ledgerSeq = "9007199254740993", pendingItemCount = 0)
-        val transaction = CashWriteSetTransactionResultDto("9007199254740993", Long.MAX_VALUE.toString(), listOf("2"))
-        val chunks = names.mapIndexed { index, name ->
-            val items = when (index) {
-                0 -> listOf(buildJsonObject {
-                    put("receipt", Json.encodeToJsonElement(receipt))
-                    put("has_pending_transaction_ids", true)
-                })
-                1 -> listOf(Json.encodeToJsonElement(transaction))
-                else -> emptyList()
-            }
-            ReadPageChunk(ReadPagePosition(name, 0), items.size, items, null,
-                names.getOrNull(index + 1)?.let { ReadPagePosition(it, 0) })
-        }
-        val pages = chunks.map { CashImportReceiptReadPage("workspace", receipt.receiptId, checkNotNull(receipt.ledgerSeq), it) }
-        val expected = receipt.copy(writeSetResult = CashWriteSetResultDto(listOf(transaction), emptyList(),
-            emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList()), pendingTransactionIds = emptyList())
-        fun assemble(parts: List<CashImportReceiptReadPage>): CashMutationReceiptDto {
-            val assembly = CashImportReceiptAssembly("workspace")
-            parts.forEach(assembly::append)
-            return assembly.complete()
-        }
-        assertEquals(expected, assemble(pages))
-        assertEquals(expected, assemble(listOf(pages.first().copy(moreChunks = chunks.drop(1)))))
-        for (parts in listOf(
-            pages.drop(1), pages.take(1),
-            listOf(pages.first(), pages[1].copy(receiptId = "other")) + pages.drop(2),
-            listOf(pages.first(), pages[1].copy(ledgerSeq = "9007199254740994")) + pages.drop(2),
-            listOf(pages.first(), pages[1].copy(chunk = chunks[1].copy(next = null))),
-            listOf(pages.first().copy(moreChunks = chunks.drop(2))),
-        )) {
-            assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> { assemble(parts) }.code)
-        }
-    }
 }

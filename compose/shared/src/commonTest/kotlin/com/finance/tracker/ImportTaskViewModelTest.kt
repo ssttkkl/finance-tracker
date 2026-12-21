@@ -1,7 +1,5 @@
 package com.finance.tracker
 
-import com.finance.tracker.business.contracts.CashImportConfirmation
-import com.finance.tracker.business.contracts.CashImportConfirmationStatus
 import com.finance.tracker.core.*
 import com.finance.tracker.domain.*
 import com.finance.tracker.data.*
@@ -13,518 +11,20 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ImportTaskViewModelTest {
-    @Test fun finishingCancelledConfirmationKeepsTheOriginalRecoveryOnFailure() = runTest { task { vm, repo, store ->
-        val pointer = ImportRecoveryPointer.LocalBatch("batch")
-        store.pointer = pointer
-        repo.resumeStatus = CashImportConfirmation("original", CashImportConfirmationStatus.CANCELLED)
-        repo.batchHandler = { _, _ -> throw DomainFailure("cash_import_confirmation_cancelled", 409, FailureCategory.RECOVERABLE) }
-        vm.restore(); advanceUntilIdle()
-        assertTrue(vm.state.value.confirmationCancelled)
-
-        var exits = 0
-        val failure = DomainFailure("plan_changed", 409, FailureCategory.RECOVERABLE)
-        repo.finishCancelledFailure = failure
-        vm.finishCancelledConfirmation { exits++ }; advanceUntilIdle()
-        assertEquals("plan_changed", vm.state.value.cancellationError)
-        assertFalse(vm.state.value.requestingCancellation)
-        assertEquals(pointer, store.pointer)
-        assertEquals(0, exits)
-
-        val fault = IllegalStateException("synthetic local storage failure")
-        repo.finishCancelledFailure = fault
-        vm.finishCancelledConfirmation { exits++ }; advanceUntilIdle()
-        assertSame(fault, vm.state.value.internalFailure)
-        assertFalse(vm.state.value.requestingCancellation)
-        assertEquals(pointer, store.pointer)
-        assertEquals(0, exits)
-
-        repo.finishCancelledFailure = null
-        vm.finishCancelledConfirmation { exits++ }; advanceUntilIdle()
-        assertEquals(1, exits)
-        assertNull(store.pointer)
-    } }
-
-    @Test fun aProgramFaultPreparingARetiredReviewPreservesItsCauseAndStopsRetrying() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val cause = IllegalStateException("synthetic review storage fault")
-        val failure = ImportReviewRequired("batch", null,
-            DomainFailure("unknown_error", 0, FailureCategory.UNKNOWN, cause = cause))
-        repo.batchHandler = { _, _ -> throw failure }
-        vm.restore(); advanceUntilIdle()
-        assertSame(failure, vm.state.value.internalFailure)
-        assertSame(cause, vm.state.value.internalFailure?.cause?.cause)
-        assertEquals("batch", vm.state.value.recoveryBatchId)
-        assertFalse(vm.state.value.showRecoveryAction)
-        vm.retryOriginal(); vm.confirm(); advanceUntilIdle()
-        assertEquals(listOf("batch"), repo.batchCalls)
-        assertTrue(repo.confirmations.isEmpty())
-        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-    } }
-
-    @Test fun restoringARetiredRequestAdoptsItsActualContextAndKeepsTheBatchPointer() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val choices = ImportChoiceSet(rows = listOf(ImportRecordChoice("stable-row", ImportRowDecision.DEFER)))
-        val context = repo.current.copy(sessionId = "batch", origin = ImportContextOrigin.LOCAL, lastChoices = choices)
-        repo.batchHandler = { batch, _ -> throw ImportReviewRequired(batch, context,
-            DomainFailure("plan_changed", 0, FailureCategory.RECOVERABLE, commitState = "not_committed")) }
-        vm.restore(); advanceUntilIdle()
-        assertNull(vm.state.value.internalFailure)
-        assertEquals(context, vm.state.value.context)
-        assertEquals(choices, vm.state.value.choices)
-        assertEquals("plan_changed", vm.state.value.errorCode)
-        assertTrue(vm.state.value.canEdit)
-        assertFalse(vm.state.value.hasSubmission)
-        assertFalse(vm.state.value.canConfirm)
-        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-        assertTrue(repo.confirmations.isEmpty())
-    } }
-
-    @Test fun restoringAnExplicitSizeRefusalLetsTheUserAdjustTheSameBatch() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val context = repo.current.copy(sessionId = "batch", origin = ImportContextOrigin.LOCAL)
-        repo.batchHandler = { batch, _ -> throw ImportReviewRequired(batch, context,
-            DomainFailure("payload_too_large", 413, FailureCategory.RECOVERABLE, commitState = "not_committed")) }
-        vm.restore(); advanceUntilIdle()
-        assertEquals(context, vm.state.value.context)
-        assertEquals("import_session_draft_too_large", vm.state.value.errorCode)
-        assertTrue(vm.state.value.canAdjustRejectedPreviewFiles)
-        assertFalse(vm.state.value.canConfirm)
-        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-    } }
-
-    @Test fun aRetiredRequestForAnotherBatchCannotUnlockTheCurrentSubmission() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val context = repo.current.copy(sessionId = "other", origin = ImportContextOrigin.LOCAL)
-        repo.batchHandler = { _, _ -> throw ImportReviewRequired("other", context,
-            DomainFailure("plan_changed", 0, FailureCategory.RECOVERABLE)) }
-        vm.restore(); advanceUntilIdle()
-        assertNotNull(vm.state.value.internalFailure)
-        assertEquals("batch", vm.state.value.recoveryBatchId)
-        assertTrue(vm.state.value.hasSubmission)
-        assertFalse(vm.state.value.canEdit)
-        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-        assertNull(vm.state.value.context)
-    } }
-
-    @Test fun aDetachedRetirementCannotPublishOrReplaceALaterBatchPointer() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
-        repo.batchHandler = { batch, _ ->
-            entered.complete(Unit)
-            withContext(NonCancellable) {
-                release.await()
-                throw ImportReviewRequired(batch, repo.current.copy(sessionId = batch, origin = ImportContextOrigin.LOCAL),
-                    DomainFailure("plan_changed", 0, FailureCategory.RECOVERABLE))
-            }
-        }
-        vm.restore(); runCurrent(); entered.await()
-        vm.detach(); store.pointer = ImportRecoveryPointer.LocalBatch("later-batch")
-        release.complete(Unit); advanceUntilIdle()
-        assertNull(vm.state.value.context)
-        assertNull(vm.state.value.internalFailure)
-        assertFalse(vm.state.value.recoveryReady)
-        assertEquals(ImportRecoveryPointer.LocalBatch("later-batch"), store.pointer)
-    } }
-
-    @Test fun completionCannotChangeAuthorityOrDecreasePreviouslyDisplayedLocalCounts() = runTest {
-        val original = taskWriteSetReceipt().copy(summary = mapOf("created_posted" to 2L, "duplicate" to 3L, "skipped" to 1L), status = "partial")
-        val invalid = listOf(original.copy(ledgerSeq = "8"), original.copy(createdAt = "another-time"),
-            original.copy(summary = original.summary + ("created_posted" to 3L)),
-            original.copy(summary = original.summary + ("duplicate" to 2L)),
-            original.copy(summary = original.summary - "skipped"), original.copy(status = "complete"),
-            original.copy(writeSetResult = original.writeSetResult?.copy(retiredEntryIds = listOf("other-entry"))))
-        for (changed in invalid) task { vm, repo, store ->
-            store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-            val unavailable = DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE)
-            repo.batchHandler = { batch, _ -> throw ImportCompletionFailure(batch, original, unavailable) }
-            vm.restore(); advanceUntilIdle()
-            repo.batchHandler = { batch, deliver ->
-                deliver(changed)
-                repo.current.copy(sessionId = batch, origin = ImportContextOrigin.LOCAL, state = "committed")
-            }
-            vm.resolve(); advanceUntilIdle()
-            assertEquals(original, vm.state.value.receipt)
-            assertEquals("batch", vm.state.value.recoveryBatchId)
-            assertNotNull(vm.state.value.internalFailure)
-            assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-        }
-    }
-
-    @Test fun localConfirmationCompletionFailureKeepsTheOriginalBatchWithoutAnotherPost() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch(TASK_SESSION)
-        repo.current = repo.current.copy(origin = ImportContextOrigin.LOCAL)
-        repo.batchHandler = { _, _ -> repo.current }
-        vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
-        val unavailable = DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE)
-        repo.beforeConfirm = { throw ImportCompletionFailure(TASK_SESSION, taskWriteSetReceipt(), unavailable) }
-        vm.confirm(); advanceUntilIdle()
-        assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
-        assertEquals(TASK_SESSION, vm.state.value.recoveryBatchId)
-        assertEquals(ImportRecoveryPointer.LocalBatch(TASK_SESSION), store.pointer)
-        assertEquals(listOf(ImportFrozenCommand(TASK_PLAN, 3, TASK_SESSION)), repo.confirmations)
-        vm.confirm(); advanceUntilIdle()
-        assertEquals(1, repo.confirmations.size)
-    } }
-
-    @Test fun backgroundRestoreAfterReconnectingOnlyOpensACommittedReceipt() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        repo.batchHandler = { _, _ -> fail("Automatic recovery must not open a batch without a receipt") }
-        vm.restoreCommittedReceipt(); advanceUntilIdle()
-        assertNull(vm.state.value.receipt)
-
+    @Test fun reopeningAReceiptAfterNetworkFailureDoesNotResubmit() = runTest { task { vm, repo, store ->
         store.pointer = ImportRecoveryPointer.Receipt("receipt1")
         repo.receiptFailure = DomainFailure("request_failed", 503, FailureCategory.RECOVERABLE)
-        vm.restoreCommittedReceipt(); advanceUntilIdle()
+        vm.restore(); advanceUntilIdle()
         assertEquals("receipt1", vm.state.value.receiptToFetch)
         repo.receiptFailure = null
-        vm.restoreCommittedReceipt(); advanceUntilIdle()
+        vm.refresh(); advanceUntilIdle()
         assertEquals("receipt1", vm.state.value.receipt?.receiptId)
         assertNull(vm.state.value.receiptToFetch)
         assertTrue(repo.confirmations.isEmpty())
     } }
 
-    @Test fun backgroundRestoreUsesAProofStoredBeforeArchivingTheReceipt() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        repo.storedCommittedReceipt = taskWriteSetReceipt()
-        vm.restoreCommittedReceipt(); advanceUntilIdle()
-        assertEquals("receipt1", vm.state.value.receipt?.receiptId)
-        assertNull(vm.state.value.recoveryBatchId)
-        assertEquals(ImportRecoveryPointer.Receipt("receipt1"), store.pointer)
-        assertTrue(repo.confirmations.isEmpty())
-    } }
-
-    @Test fun aCommittedBatchCanFinishAutomaticallyAfterTheViewCloses() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val unavailable = DomainFailure("request_failed", 503, FailureCategory.RECOVERABLE)
-        repo.batchHandler = { batch, deliver ->
-            deliver(taskWriteSetReceipt())
-            throw ImportCompletionFailure(batch, taskWriteSetReceipt(), unavailable)
-        }
-        vm.restore(); advanceUntilIdle()
-        assertTrue(vm.state.value.completionRetryExhausted)
-        vm.closeView()
-        assertEquals("batch", vm.state.value.recoveryBatchId)
-        repo.batchHandler = { batch, deliver ->
-            deliver(taskWriteSetReceipt())
-            repo.current.copy(sessionId = batch, origin = ImportContextOrigin.LOCAL, state = "committed")
-        }
-        vm.resumeCompletionWhenReady(); advanceUntilIdle()
-        assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
-        assertNull(vm.state.value.recoveryBatchId)
-        assertTrue(repo.confirmations.isEmpty())
-    } }
-
-    @Test fun refreshFailureAfterDeliveryKeepsTheBatchPointerForCleanupAfterReopening() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        var saves = 0
-        store.beforeSave = { if (it is ImportRecoveryPointer.Receipt) saves++ }
-        val unavailable = DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE)
-        repo.batchHandler = { batch, deliver ->
-            deliver(taskWriteSetReceipt())
-            throw ImportCompletionFailure(batch, taskWriteSetReceipt(), unavailable)
-        }
-        vm.restore(); advanceUntilIdle()
-        assertEquals(0, saves)
-        assertTrue(vm.state.value.completionRetryExhausted)
-        assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
-        assertEquals("batch", vm.state.value.recoveryBatchId)
-        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-        repo.batchHandler = { _, _ -> throw unavailable }
-        vm.resolve(); advanceUntilIdle()
-        assertEquals(ImportSubmissionState.COMPLETE, vm.state.value.submission)
-        assertEquals("request_failed", vm.state.value.errorCode)
-        assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
-        assertEquals("batch", vm.state.value.recoveryBatchId)
-        assertTrue(vm.state.value.showRecoveryAction)
-        assertEquals(0, saves)
-        vm.detach()
-        repo.batchHandler = { batch, deliver ->
-            deliver(taskWriteSetReceipt())
-            repo.current.copy(sessionId = batch, origin = ImportContextOrigin.LOCAL, state = "committed")
-        }
-        vm.restore(); advanceUntilIdle()
-        assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
-        assertNull(vm.state.value.recoveryBatchId)
-        assertEquals(ImportRecoveryPointer.Receipt("receipt1"), store.pointer)
-        assertEquals(1, saves)
-    } }
-
-    @Test fun malformedCompletionCannotPublishAnUncorrelatedReceipt() = runTest {
-        val good = taskWriteSetReceipt()
-        val invalid = listOf(good.copy(committed = false), good.copy(planId = "old-plan"),
-            good.copy(operationKind = "import"), good.copy(ledgerSeq = "07"), good.copy(writeSetResult = null))
-        for (receipt in invalid) task { vm, repo, store ->
-            store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-            repo.batchHandler = { batch, _ -> throw ImportCompletionFailure(batch, receipt, IllegalStateException("bad receipt")) }
-            vm.restore(); advanceUntilIdle()
-            assertNull(vm.state.value.receipt)
-            assertNotNull(vm.state.value.internalFailure)
-            assertEquals("batch", vm.state.value.recoveryBatchId)
-            assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-        }
-        task { vm, repo, store ->
-            store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-            repo.batchHandler = { _, _ -> throw ImportCompletionFailure("another-batch", good, IllegalStateException("bad scope")) }
-            vm.restore(); advanceUntilIdle()
-            assertNull(vm.state.value.receipt)
-            assertNotNull(vm.state.value.internalFailure)
-            assertEquals("batch", vm.state.value.recoveryBatchId)
-        }
-    }
-
-    @Test fun anotherReceiptCannotReplaceKnownCompletionWhileResumingTheSameBatch() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val unavailable = DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE)
-        repo.batchHandler = { batch, _ -> throw ImportCompletionFailure(batch, taskWriteSetReceipt(), unavailable) }
-        vm.restore(); advanceUntilIdle()
-        repo.batchHandler = { batch, _ -> throw ImportCompletionFailure(batch, taskWriteSetReceipt().copy(receiptId = "other"), unavailable) }
-        vm.resolve(); advanceUntilIdle()
-        assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
-        assertEquals("batch", vm.state.value.recoveryBatchId)
-        assertNotNull(vm.state.value.internalFailure)
-        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-    } }
-
-    @Test fun detachedCompletionDoesNotPublishIntoTheNextTask() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
-        repo.batchHandler = { batch, _ ->
-            entered.complete(Unit)
-            withContext(NonCancellable) { release.await() }
-            throw ImportCompletionFailure(batch, taskWriteSetReceipt(), IllegalStateException("late failure"))
-        }
-        vm.restore(); entered.await(); vm.detach(); release.complete(Unit); advanceUntilIdle()
-        assertNull(vm.state.value.receipt)
-        assertNull(vm.state.value.internalFailure)
-        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-    } }
-
-    @Test fun localCompletionFailureKeepsKnownSuccessAndResumesOnlyTheOriginalBatch() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val unavailable = DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE)
-        repo.batchHandler = { batch, _ -> throw ImportCompletionFailure(batch, taskWriteSetReceipt(), unavailable) }
-        vm.restore(); advanceUntilIdle()
-        assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
-        assertEquals(ImportTaskPhase.RESULT, vm.state.value.phase)
-        assertEquals(ImportSubmissionState.COMPLETE, vm.state.value.submission)
-        assertEquals("batch", vm.state.value.recoveryBatchId)
-        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-        assertEquals("request_failed", vm.state.value.errorCode)
-        assertNull(vm.state.value.internalFailure)
-        assertFalse(vm.state.value.canEdit)
-        assertFalse(vm.state.value.canConfirm)
-        assertTrue(vm.state.value.showRecoveryAction)
-        vm.cancel(); vm.confirm(); vm.refresh(); advanceUntilIdle()
-        assertEquals(0, repo.cancelCalls)
-        repo.batchHandler = { batch, deliver ->
-            deliver(taskWriteSetReceipt())
-            repo.current.copy(sessionId = batch, origin = ImportContextOrigin.LOCAL, state = "committed")
-        }
-        vm.resolve(); advanceUntilIdle()
-        assertEquals(listOf("batch", "batch", "batch", "batch", "batch"), repo.batchCalls)
-        assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
-        assertNull(vm.state.value.recoveryBatchId)
-        assertNull(vm.state.value.errorCode)
-        assertEquals(ImportRecoveryPointer.Receipt("receipt1"), store.pointer)
-        assertTrue(repo.confirmations.isEmpty())
-    } }
-
-    @Test fun localCompletionProgramErrorPreservesSuccessAndStopsRecovery() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val bug = IllegalStateException("archive failure")
-        repo.batchHandler = { batch, _ -> throw ImportCompletionFailure(batch, taskWriteSetReceipt(), bug) }
-        vm.restore(); advanceUntilIdle()
-        assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
-        assertSame(bug, vm.state.value.internalFailure)
-        assertEquals("batch", vm.state.value.recoveryBatchId)
-        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-        assertFalse(vm.state.value.showRecoveryAction)
-        vm.resolve(); vm.retryOriginal(); vm.confirm(); vm.cancel(); advanceUntilIdle()
-        assertEquals(listOf("batch"), repo.batchCalls)
-        assertTrue(repo.confirmations.isEmpty())
-        assertEquals(0, repo.cancelCalls)
-    } }
-
-    @Test fun failedCompletionDeliveryIsNotRepeatedUntilExplicitRecovery() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val unavailable = DomainFailure("import_recovery_unavailable", 0, FailureCategory.RECOVERABLE)
-        var saves = 0
-        store.beforeSave = { if (it is ImportRecoveryPointer.LocalBatch) { saves++; throw unavailable } }
-        repo.batchHandler = { batch, deliver ->
-            try { deliver(taskWriteSetReceipt()) }
-            catch (failure: Exception) { throw ImportCompletionFailure(batch, taskWriteSetReceipt(), failure) }
-            repo.current.copy(sessionId = batch, origin = ImportContextOrigin.LOCAL, state = "committed")
-        }
-        vm.restore(); advanceUntilIdle()
-        assertEquals(4, saves)
-        assertTrue(vm.state.value.completionRetryExhausted)
-        assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
-        assertEquals("batch", vm.state.value.recoveryBatchId)
-        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-        assertTrue(vm.state.value.showRecoveryAction)
-        store.beforeSave = { if (it is ImportRecoveryPointer.LocalBatch) saves++ }
-        vm.resolve(); advanceUntilIdle()
-        assertEquals(5, saves)
-        assertNull(vm.state.value.recoveryBatchId)
-        assertEquals(ImportRecoveryPointer.Receipt("receipt1"), store.pointer)
-    } }
-
-    @Test fun localBatchRestoreReturnsToPreparationWithoutRestoringAnOldRuntimePlan() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        repo.current = repo.current.copy(sessionId = "batch", origin = ImportContextOrigin.LOCAL, lastPlanId = null)
-        repo.batchHandler = { _, _ -> repo.current }
-        vm.restore(); advanceUntilIdle()
-        assertEquals(listOf("batch"), repo.batchCalls)
-        assertTrue(vm.state.value.canEdit)
-        assertNull(vm.state.value.recoveryBatchId)
-        assertNull(vm.state.value.plan)
-        assertNull(vm.state.value.frozenCommand)
-        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-        assertEquals(0, repo.contextReads)
-        assertTrue(repo.resolveCalls.isEmpty())
-        val reopened = CashImportTaskViewModel(repo, store)
-        reopened.restore(); advanceUntilIdle()
-        assertEquals(listOf("batch", "batch"), repo.batchCalls)
-        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-        assertTrue(reopened.state.value.canEdit)
-    } }
-
-    @Test fun unknownLocalBatchUsesOnlyTheOriginalBatchRecoveryAndCannotStartAnotherCommand() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        repo.batchHandler = { _, _ -> throw DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE) }
-        vm.restore(); advanceUntilIdle()
-        assertEquals(ImportSubmissionState.UNKNOWN, vm.state.value.submission)
-        assertEquals("batch", vm.state.value.recoveryBatchId)
-        assertNull(vm.state.value.frozenCommand)
-        assertFalse(vm.state.value.canAddFiles)
-        assertFalse(vm.state.value.canEdit)
-        vm.confirm(); vm.cancel(); vm.refresh(); advanceUntilIdle()
-        assertEquals(0, repo.cancelCalls)
-        assertTrue(repo.confirmations.isEmpty())
-        repo.batchHandler = { batch, deliver ->
-            deliver(taskWriteSetReceipt())
-            assertEquals(ImportRecoveryPointer.LocalBatch(batch), store.pointer)
-            repo.current.copy(sessionId = batch, origin = ImportContextOrigin.LOCAL, state = "committed")
-        }
-        vm.resolve(); advanceUntilIdle()
-        assertEquals(listOf("batch", "batch"), repo.batchCalls)
-        assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
-        assertNull(vm.state.value.recoveryBatchId)
-        assertEquals(ImportRecoveryPointer.Receipt("receipt1"), store.pointer)
-        assertTrue(repo.resolveCalls.isEmpty())
-    } }
-
-    @Test fun localBatchReceiptDeliveryFailureRetainsTheBatchAndKnownSuccessForReopen() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val bug = IllegalStateException("receipt pointer failure")
-        store.beforeSave = { if (it is ImportRecoveryPointer.Receipt) throw bug }
-        repo.batchHandler = { batch, deliver ->
-            deliver(taskWriteSetReceipt())
-            repo.current.copy(sessionId = batch, origin = ImportContextOrigin.LOCAL, state = "committed")
-        }
-        vm.restore(); advanceUntilIdle()
-        assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
-        assertSame(bug, vm.state.value.internalFailure)
-        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-        store.beforeSave = {}
-        val reopened = CashImportTaskViewModel(repo, store)
-        reopened.restore(); advanceUntilIdle()
-        assertEquals(taskWriteSetReceipt(), reopened.state.value.receipt)
-        assertEquals(ImportRecoveryPointer.Receipt("receipt1"), store.pointer)
-        assertEquals(listOf("batch", "batch"), repo.batchCalls)
-        assertTrue(repo.confirmations.isEmpty())
-    } }
-
-    @Test fun localBatchKnownRejectionRetriesRecoveryWithoutAuthorizingCancellation() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        repo.batchHandler = { _, _ -> throw DomainFailure("commit_failed", 503, FailureCategory.RECOVERABLE, commitState = "not_committed") }
-        vm.restore(); advanceUntilIdle()
-        assertEquals(ImportSubmissionState.RETRY_ORIGINAL, vm.state.value.submission)
-        assertEquals(ImportTaskExitAction.KEEP_RECOVERY, importTaskExitAction(vm.state.value, ImportAccountUiState(ready = true)))
-        vm.cancel(); advanceUntilIdle(); assertEquals(0, repo.cancelCalls)
-        repo.batchHandler = { batch, deliver ->
-            deliver(taskWriteSetReceipt())
-            repo.current.copy(sessionId = batch, origin = ImportContextOrigin.LOCAL, state = "committed")
-        }
-        vm.retryOriginal(); advanceUntilIdle()
-        assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
-        assertEquals(listOf("batch", "batch"), repo.batchCalls)
-        assertTrue(repo.confirmations.isEmpty())
-    } }
-
-    @Test fun detachDuringLocalBatchDeliveryCannotReleaseItsRecoveryInputs() = runTest { task { vm, repo, store ->
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
-        var completions = 0
-        store.beforeSave = { if (it is ImportRecoveryPointer.LocalBatch) { entered.complete(Unit); withContext(NonCancellable) { release.await() } } }
-        repo.batchHandler = { batch, deliver ->
-            deliver(taskWriteSetReceipt()); completions++
-            repo.current.copy(sessionId = batch, origin = ImportContextOrigin.LOCAL, state = "committed")
-        }
-        vm.restore(); entered.await(); vm.detach(); release.complete(Unit); advanceUntilIdle()
-        assertEquals(0, completions)
-        assertNull(vm.state.value.receipt)
-        assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-    } }
-
-    @Test fun aLocalBatchCannotPublishAnotherBatchOrARemotePreparation() = runTest {
-        for (context in listOf(TaskRepository().current, TaskRepository().current.copy(origin = ImportContextOrigin.LOCAL))) task { vm, repo, store ->
-            store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-            repo.batchHandler = { _, _ -> context }
-            vm.restore(); advanceUntilIdle()
-            assertNull(vm.state.value.context)
-            assertNotNull(vm.state.value.internalFailure)
-            assertEquals(ImportRecoveryPointer.LocalBatch("batch"), store.pointer)
-            assertEquals("batch", vm.state.value.recoveryBatchId)
-        }
-    }
-
-    @Test fun localConfirmationWithNoPreparedRequestReturnsToReviewThroughBatchRecovery() = runTest { task { vm, repo, store ->
-        repo.current = repo.current.copy(origin = ImportContextOrigin.LOCAL)
-        vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
-        repo.beforeConfirm = { throw DomainFailure("commit_failed", 503, FailureCategory.RECOVERABLE, commitState = "not_committed") }
-        vm.confirm(); advanceUntilIdle()
-        assertNotNull(vm.state.value.frozenCommand)
-        assertEquals(repo.current.sessionId, vm.state.value.recoveryBatchId)
-        vm.cancel(); advanceUntilIdle(); assertEquals(0, repo.cancelCalls)
-        repo.batchHandler = { _, _ -> repo.current.copy(lastPlanId = null) }
-        vm.retryOriginal(); advanceUntilIdle()
-        assertNull(vm.state.value.frozenCommand)
-        assertNull(vm.state.value.recoveryBatchId)
-        assertNull(vm.state.value.plan)
-        assertTrue(vm.state.value.canEdit)
-        assertEquals(1, repo.confirmations.size)
-        assertEquals(ImportRecoveryPointer.LocalBatch(repo.current.sessionId), store.pointer)
-    } }
-
-    @Test fun localPreparationAndConfirmationKeepOnlyABatchPointerBeforeTheRequest() = runTest { task { vm, repo, store ->
-        repo.current = repo.current.copy(origin = ImportContextOrigin.LOCAL)
-        vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
-        assertEquals(ImportRecoveryPointer.LocalBatch(repo.current.sessionId), store.pointer)
-        repo.confirmationReceipt = taskWriteSetReceipt()
-        repo.beforeConfirm = { command ->
-            assertEquals(repo.current.sessionId, command.idempotencyKey)
-            assertEquals(repo.current.sessionId, vm.state.value.recoveryBatchId)
-            assertEquals(ImportRecoveryPointer.LocalBatch(repo.current.sessionId), store.pointer)
-        }
-        vm.confirm(); advanceUntilIdle()
-        assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
-    } }
-
-    @Test fun writeSetReceiptFromTheOriginalConfirmationCompletesWithoutALegacyPlanId() = runTest { task { vm, repo, store ->
-        repo.confirmationReceipt = taskWriteSetReceipt()
-        vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
-        assertTrue(vm.state.value.canConfirm)
-        vm.confirm(); advanceUntilIdle()
-        assertEquals(ImportTaskPhase.RESULT, vm.state.value.phase)
-        assertEquals(repo.confirmationReceipt, vm.state.value.receipt)
-        assertNull(vm.state.value.receipt?.planId)
-        assertNull(vm.state.value.frozenCommand)
-        assertEquals(ImportRecoveryPointer.Receipt("receipt1"), store.pointer)
-    } }
-
-    @Test fun confirmationWaitsForTheReceiptPointerBeforeCompletingLocalCleanup() = runTest { task { vm, repo, store ->
-        repo.confirmationReceipt = taskWriteSetReceipt()
+    @Test fun confirmationWaitsForTheReceiptPointer() = runTest { task { vm, repo, store ->
+        repo.confirmationReceipt = taskReceipt()
         val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
         store.beforeSave = { if (it is ImportRecoveryPointer.Receipt) { entered.complete(Unit); release.await() } }
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
@@ -538,8 +38,8 @@ class ImportTaskViewModelTest {
         assertNull(vm.state.value.internalFailure)
     } }
 
-    @Test fun failedReceiptDeliveryKeepsSuccessAndTheOriginalSubmissionWithoutCompletingCleanup() = runTest { task { vm, repo, store ->
-        repo.confirmationReceipt = taskWriteSetReceipt()
+    @Test fun failedReceiptDeliveryKeepsSuccessAndTheOriginalSubmission() = runTest { task { vm, repo, store ->
+        repo.confirmationReceipt = taskReceipt()
         val bug = IllegalStateException("recovery save failed")
         store.beforeSave = { if (it is ImportRecoveryPointer.Receipt) throw bug }
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
@@ -554,13 +54,13 @@ class ImportTaskViewModelTest {
         assertEquals(1, repo.confirmations.size)
     } }
 
-    @Test fun originalSubmissionRecoveryDeliversTheWriteSetReceiptBeforeCleanup() = runTest { task { vm, repo, store ->
+    @Test fun originalSubmissionRecoveryDeliversTheReceiptBeforeReturning() = runTest { task { vm, repo, store ->
         val command = ImportFrozenCommand(TASK_PLAN, 2, "original")
         store.pointer = ImportRecoveryPointer.Submission(TASK_SESSION, command)
-        repo.resolutions.add(ImportResolveResult("committed", taskWriteSetReceipt()))
+        repo.resolutions.add(ImportResolveResult("committed", taskReceipt()))
         repo.afterResolutionDelivery = {
             assertEquals(ImportRecoveryPointer.Receipt("receipt1"), store.pointer)
-            assertEquals(taskWriteSetReceipt(), vm.state.value.receipt)
+            assertEquals(taskReceipt(), vm.state.value.receipt)
         }
         vm.restore(); advanceUntilIdle()
         assertEquals(listOf(TASK_PLAN to "original"), repo.resolveCalls)
@@ -570,7 +70,7 @@ class ImportTaskViewModelTest {
     } }
 
     @Test fun repeatedDeliverySavesTheSameReceiptWithoutRepeatingTheConfirmation() = runTest { task { vm, repo, store ->
-        repo.confirmationReceipt = taskWriteSetReceipt()
+        repo.confirmationReceipt = taskReceipt()
         repo.deliverTwice = true
         var deliveries = 0
         store.beforeSave = { if (it is ImportRecoveryPointer.Receipt) deliveries++ }
@@ -583,8 +83,8 @@ class ImportTaskViewModelTest {
         assertNull(vm.state.value.internalFailure)
     } }
 
-    @Test fun malformedReceiptCannotAuthorizeLocalCleanup() = runTest { task { vm, repo, store ->
-        repo.confirmationReceipt = taskWriteSetReceipt().copy(writeSetResult = null)
+    @Test fun malformedReceiptCannotClearAnUnresolvedCommand() = runTest { task { vm, repo, store ->
+        repo.confirmationReceipt = taskReceipt().copy(operationKind = "account_create")
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
         vm.confirm(); advanceUntilIdle()
         assertNull(vm.state.value.receipt)
@@ -595,8 +95,8 @@ class ImportTaskViewModelTest {
         assertEquals(1, repo.confirmations.size)
     } }
 
-    @Test fun detachDuringReceiptDeliveryDoesNotAuthorizeCleanup() = runTest { task { vm, repo, store ->
-        repo.confirmationReceipt = taskWriteSetReceipt()
+    @Test fun detachDuringReceiptDeliveryDoesNotPublishToAnotherTask() = runTest { task { vm, repo, store ->
+        repo.confirmationReceipt = taskReceipt()
         val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
         store.beforeSave = { if (it is ImportRecoveryPointer.Receipt) { entered.complete(Unit); withContext(NonCancellable) { release.await() } } }
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
@@ -1720,23 +1220,6 @@ private class TaskRecovery : ImportRecoveryStore {
 }
 
 internal class TaskRepository : CashImportLifecycleRepository {
-    val batchCalls = mutableListOf<String>()
-    var batchHandler: suspend (String, suspend (ImportReceipt) -> Unit) -> ImportContext = { _, _ -> error("unused") }
-    override suspend fun resumeBatch(batchId: String, onCommitted: suspend (ImportReceipt) -> Unit): ImportContext {
-        batchCalls += batchId
-        return batchHandler(batchId, onCommitted)
-    }
-    var resumeStatus: CashImportConfirmation? = null
-    var finishCancelledFailure: Exception? = null
-    override suspend fun resumeBatchWithStatus(batchId: String, onStatus: suspend (CashImportConfirmation) -> Unit,
-        onStage: suspend (ImportWorkStage) -> Unit,
-        onCommitted: suspend (ImportReceipt) -> Unit): ImportContext {
-        resumeStatus?.let { onStatus(it) }
-        return resumeBatch(batchId, onCommitted)
-    }
-    override suspend fun finishCancelledConfirmation(batchId: String, key: String) {
-        finishCancelledFailure?.let { throw it }
-    }
     var current = ImportContext(TASK_SESSION, 2, "future", "open", emptyList(), emptyList(), ImportChoiceSet(), null, true, null)
     var contextReads = 0
     var pageFailure: DomainFailure? = null
@@ -1804,10 +1287,6 @@ internal class TaskRepository : CashImportLifecycleRepository {
     override suspend fun resolve(planId: String, idempotencyKey: String): ImportResolveResult {
         resolveCalls += planId to idempotencyKey; return resolutions.removeFirst()
     }
-    var storedCommittedReceipt: ImportReceipt? = null
-    override suspend fun restoreCommittedBatch(batchId: String, onCommitted: suspend (ImportReceipt) -> Unit) {
-        storedCommittedReceipt?.let { onCommitted(it) }
-    }
     override suspend fun receipt(receiptId: String): ImportReceipt { receiptFailure?.let { throw it }; return taskReceipt() }
     override suspend fun createSession(): ImportContext? {
         sessionCreateCalls++
@@ -1861,7 +1340,3 @@ internal class TaskRepository : CashImportLifecycleRepository {
     override suspend fun ensureAccountCurrencies(requirements: List<ImportCurrencyRequirement>): List<ImportCurrencyRequirementResult> = error("unused")
     override suspend fun deleteAccount(accountId: String, revision: Long, idempotencyKey: String): ImportAccount = error("unused")
 }
-
-internal fun taskWriteSetReceipt() = taskReceipt().copy(planId = null, operationKind = "cash_write_set", ledgerSeq = "7",
-    writeSetResult = com.finance.tracker.business.contracts.CashWriteSetResultDto(emptyList(), emptyList(), emptyList(),
-        emptyList(), emptyList(), emptyList(), emptyList(), emptyList()))

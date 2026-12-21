@@ -75,7 +75,7 @@ class ClientCashMaintenanceOperations(
         request(workspace, "GET", "/api/v1/cash-mutations/plans/${encodeComponent(id)}")
 
     suspend fun resolve(workspace: String?, planId: String, key: String): CashMutationResolveDto {
-        if (!com.finance.tracker.business.domain.isCashWriteSetKey(key) || planId.isBlank()) invalidMaintenanceInput()
+        if (!com.finance.tracker.business.domain.isCashOperationKey(key) || planId.isBlank()) invalidMaintenanceInput()
         val resolved = request<CashMutationResolveDto>(workspace, "POST", "/api/v1/cash-mutations/resolve", buildJsonObject {
             put("plan_id", planId)
             put("idempotency_key", key)

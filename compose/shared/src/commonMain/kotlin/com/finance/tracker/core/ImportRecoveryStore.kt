@@ -17,7 +17,6 @@ import kotlinx.serialization.json.*
 data class ImportRecoveryScope(val apiOrigin: String, val principal: String, val workspaceId: String)
 
 sealed interface ImportRecoveryPointer {
-    data class LocalBatch(val batchId: String) : ImportRecoveryPointer
     data class Session(val sessionId: String) : ImportRecoveryPointer
     data class Submission(val sessionId: String, val command: ImportFrozenCommand) : ImportRecoveryPointer
     data class Receipt(val receiptId: String) : ImportRecoveryPointer
@@ -56,7 +55,6 @@ class ScopedImportRecoveryStore(
 
     override suspend fun save(value: ImportRecoveryPointer) = mutex.withLock {
         val stored = when (value) {
-            is ImportRecoveryPointer.LocalBatch -> StoredImportPointer(2, "local_batch", batchId = value.batchId)
             is ImportRecoveryPointer.Session -> StoredImportPointer(pointerVersion(value.sessionId), "session", sessionId = value.sessionId)
             is ImportRecoveryPointer.Submission -> StoredImportPointer(pointerVersion(value.sessionId), "submission", sessionId = value.sessionId,
                 planId = value.command.planId, revision = value.command.revision, key = value.command.idempotencyKey)
@@ -87,15 +85,10 @@ private fun pointerVersion(sessionId: String) = if (rustImportId.matches(session
 @Serializable(with = StoredImportPointerSerializer::class)
 private data class StoredImportPointer(
     val version: Int, val kind: String, val sessionId: String? = null, val planId: String? = null,
-    val revision: Long? = null, val key: String? = null, val receiptId: String? = null, val batchId: String? = null,
+    val revision: Long? = null, val key: String? = null, val receiptId: String? = null,
 ) {
     fun toPointer(): ImportRecoveryPointer {
-        if (version == 2) {
-            if (kind != "local_batch" || sessionId != null || planId != null || revision != null || key != null || receiptId != null)
-                invalidRecovery()
-            return ImportRecoveryPointer.LocalBatch(batchId?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,128}")) } ?: invalidRecovery())
-        }
-        if (version !in setOf(1,3) || batchId != null) invalidRecovery()
+        if (version !in setOf(1, 3)) invalidRecovery()
         val online = version == 3
         fun session(): String = sessionId?.takeIf {
             if (online) rustImportId.matches(it) else it.matches(Regex("[A-Za-z0-9_-]{43}"))
@@ -127,7 +120,7 @@ private data class StoredImportPointer(
 }
 
 private object StoredImportPointerSerializer : KSerializer<StoredImportPointer> {
-    private val names = listOf("version", "kind", "sessionId", "planId", "revision", "key", "receiptId", "batchId")
+    private val names = listOf("version", "kind", "sessionId", "planId", "revision", "key", "receiptId")
     override val descriptor = buildClassSerialDescriptor("StoredImportPointer") {
         names.forEachIndexed { index, name -> element<JsonElement>(name, isOptional = index > 1) }
     }
@@ -150,7 +143,7 @@ private object StoredImportPointerSerializer : KSerializer<StoredImportPointer> 
             primitive.content.toLongOrNull() ?: invalidRecovery()
         }
         val version = number(0)?.takeIf { it in 1L..3L }?.toInt() ?: invalidRecovery()
-        return StoredImportPointer(version, text(1) ?: invalidRecovery(), text(2), text(3), number(4), text(5), text(6), text(7))
+        return StoredImportPointer(version, text(1) ?: invalidRecovery(), text(2), text(3), number(4), text(5), text(6))
     }
     override fun serialize(encoder: Encoder, value: StoredImportPointer) {
         encoder.encodeSerializableValue(JsonObject.serializer(), buildJsonObject {
@@ -160,7 +153,6 @@ private object StoredImportPointerSerializer : KSerializer<StoredImportPointer> 
             value.revision?.let { put("revision", it) }
             value.key?.let { put("key", it) }
             value.receiptId?.let { put("receiptId", it) }
-            value.batchId?.let { put("batchId", it) }
         })
     }
 }

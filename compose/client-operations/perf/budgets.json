@@ -1189,9 +1189,21 @@
   },
   {
    "kind": "http",
+   "method": "DELETE",
+   "path": "/api/v1/accounts/by-id/{account_id}",
+   "handler": "legacy_delete_account"
+  },
+  {
+   "kind": "http",
    "method": "GET",
    "path": "/api/v1/accounts/by-id/{account_id}",
    "handler": "legacy_account"
+  },
+  {
+   "kind": "http",
+   "method": "PATCH",
+   "path": "/api/v1/accounts/by-id/{account_id}",
+   "handler": "legacy_patch_account"
   },
   {
    "kind": "http",
@@ -1303,6 +1315,12 @@
   },
   {
    "kind": "http",
+   "method": "POST",
+   "path": "/api/v1/auth/workspaces/{workspace_id}/members",
+   "handler": "add_member"
+  },
+  {
+   "kind": "http",
    "method": "DELETE",
    "path": "/api/v1/auth/workspaces/{workspace_id}/members/{user_id}",
    "handler": "remove_member"
@@ -1324,6 +1342,12 @@
    "method": "POST",
    "path": "/api/v1/cash-categories",
    "handler": "create_category"
+  },
+  {
+   "kind": "http",
+   "method": "DELETE",
+   "path": "/api/v1/cash-categories/{category_id}",
+   "handler": "legacy_delete_category"
   },
   {
    "kind": "http",
@@ -1496,24 +1520,6 @@
   {
    "kind": "http",
    "method": "POST",
-   "path": "/api/v1/cash-import/write-set",
-   "handler": "write_set_submit"
-  },
-  {
-   "kind": "http",
-   "method": "GET",
-   "path": "/api/v1/cash-import/write-set/receipt",
-   "handler": "write_set_receipt"
-  },
-  {
-   "kind": "http",
-   "method": "GET",
-   "path": "/api/v1/cash-import/write-set/status",
-   "handler": "write_set_status"
-  },
-  {
-   "kind": "http",
-   "method": "POST",
    "path": "/api/v1/cash-import/xls/parse",
    "handler": "legacy_parse_xls"
   },
@@ -1669,6 +1675,12 @@
   },
   {
    "kind": "http",
+   "method": "DELETE",
+   "path": "/api/v1/cash-records/{transaction_id}",
+   "handler": "legacy_delete_cash_record"
+  },
+  {
+   "kind": "http",
    "method": "GET",
    "path": "/api/v1/cash-records/{transaction_id}",
    "handler": "legacy_cash_record"
@@ -1702,12 +1714,6 @@
    "method": "POST",
    "path": "/api/v1/cashflow/transfer/commands",
    "handler": "legacy_transfer_commands"
-  },
-  {
-   "kind": "http",
-   "method": "GET",
-   "path": "/api/v1/diagnostics/deprecated-usage",
-   "handler": "deprecated_usage"
   },
   {
    "kind": "http",
@@ -1772,6 +1778,12 @@
   {
    "kind": "http",
    "method": "POST",
+   "path": "/api/v1/investment-funding-relations",
+   "handler": "create_funding_relation"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
    "path": "/api/v1/investment-funding-relations/{relation_id}/decision",
    "handler": "decide_funding_relation"
   },
@@ -1804,6 +1816,12 @@
    "method": "GET",
    "path": "/api/v1/ledger-assistant/inference",
    "handler": "assistant_policy"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
+   "path": "/api/v1/ledger-assistant/inference",
+   "handler": "assistant_inference"
   },
   {
    "kind": "http",
@@ -1858,6 +1876,12 @@
    "method": "GET",
    "path": "/api/v1/sync-cursors",
    "handler": "list_sync_cursors"
+  },
+  {
+   "kind": "http",
+   "method": "PUT",
+   "path": "/api/v1/sync-cursors",
+   "handler": "put_sync_cursor"
   },
   {
    "kind": "http",
@@ -4577,21 +4601,6 @@
    },
    {
     "method": "POST",
-    "path": "/api/v1/cash-import/write-set",
-    "handler": "write_set_submit"
-   },
-   {
-    "method": "GET",
-    "path": "/api/v1/cash-import/write-set/receipt",
-    "handler": "write_set_receipt"
-   },
-   {
-    "method": "GET",
-    "path": "/api/v1/cash-import/write-set/status",
-    "handler": "write_set_status"
-   },
-   {
-    "method": "POST",
     "path": "/api/v1/cash-import/xls/parse",
     "handler": "legacy_parse_xls"
    },
@@ -4754,11 +4763,6 @@
     "method": "POST",
     "path": "/api/v1/cashflow/transfer/commands",
     "handler": "legacy_transfer_commands"
-   },
-   {
-    "method": "GET",
-    "path": "/api/v1/diagnostics/deprecated-usage",
-    "handler": "deprecated_usage"
    },
    {
     "method": "GET",
@@ -4961,19 +4965,7 @@
    },
    {
     "method": "GET",
-    "path": "/api/v1/cash-import/write-set/receipt"
-   },
-   {
-    "method": "GET",
-    "path": "/api/v1/cash-import/write-set/status"
-   },
-   {
-    "method": "GET",
     "path": "/api/v1/cash-ledger/catalog"
-   },
-   {
-    "method": "GET",
-    "path": "/api/v1/diagnostics/deprecated-usage"
    },
    {
     "method": "GET",
@@ -5098,10 +5090,6 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-import/results"
-   },
-   {
-    "method": "POST",
-    "path": "/api/v1/cash-import/write-set"
    },
    {
     "method": "POST",

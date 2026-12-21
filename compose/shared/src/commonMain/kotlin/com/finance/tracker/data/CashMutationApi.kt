@@ -46,6 +46,6 @@ internal fun cashPageQuery(cursor: String?, limit: Int): List<Pair<String, Strin
     return listOf("cursor" to cursor, "limit" to limit.toString())
 }
 internal fun cashKeyHeaders(key: String): Map<String, String> {
-    if (!com.finance.tracker.business.domain.isCashWriteSetKey(key)) invalidCashInput()
+    if (!com.finance.tracker.business.domain.isCashOperationKey(key)) invalidCashInput()
     return mapOf("Idempotency-Key" to key)
 }
