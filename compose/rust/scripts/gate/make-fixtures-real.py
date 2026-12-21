@@ -193,7 +193,8 @@ def write_icbc(table, path):
 def entries_icbc(table):
     time_column = table.column("入账日期", "交易日期")
     if table.source == "icbc_credit":
-        amount_column = table.column("交易金额")
+        currency_column = table.column("入账币种")
+        amount_column = table.column("入账金额")
         direction_column = table.column("收支")
         counterparty_column = table.column("对方户名")
         note_column = table.column("摘要")
@@ -206,6 +207,7 @@ def entries_icbc(table):
             elif direction.startswith("贷"):
                 amount = abs(amount)
             rows.append({"local": parse_local(str(row[time_column]).replace("\n", " ")), "amount": amount,
+                         "currency": {"人民币": "CNY", "美元": "USD"}[str(row[currency_column]).strip()],
                          "counterparty": str(row[counterparty_column] or "").strip(),
                          "note": str(row[note_column] or "").strip(), "order": table.order_of(row)})
         return rows

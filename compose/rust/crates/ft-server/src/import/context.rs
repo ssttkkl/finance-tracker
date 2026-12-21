@@ -186,7 +186,7 @@ pub(super) fn can_preview(entry: &super::Entry) -> bool {
         && !lines.is_empty()
         && lines
             .iter()
-            .all(|line| matches!(line.issue, None | Some("funding_unrecognized" | "direction_unrecognized" | "currency_unrecognized")))
+            .all(|line| matches!(line.issue, None | Some("funding_unrecognized")))
 }
 
 pub(super) fn source_handle(session: &str, group: &Group) -> String {

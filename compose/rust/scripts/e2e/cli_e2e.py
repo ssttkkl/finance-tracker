@@ -466,19 +466,20 @@ def main():
     with open(paths[1],encoding="utf-8") as source, open(invalid_file,"w",encoding="utf-8") as invalid:
         invalid.write(source.read().replace(",mixed11,,",",--,merchant-secret,"))
     version = cli_json("ledger","version")["ledger_seq"]
-    for action in ("prepare","preview","run"):
-        options = [] if action == "prepare" else ["--map",f"s1={accounts['支付宝']}","--map",f"s2={accounts['建行']}"]
-        files = [paths[0],invalid_file] if action == "prepare" else [invalid_file]
-        result = cli("import",action,*files,*options,expect_ok=False)
-        record("import.invalid-order."+action,result.returncode != 0 and
-               error_code(cli_json_of(result),result.stderr)=="import_parse_failed" and
-               "merchant-secret" not in result.stdout+result.stderr)
+    prepared = cli_json("import","prepare",invalid_file)
+    record("import.invalid-order.prepare",len(prepared["sources"]) == 1 and prepared["sources"][0]["count"] == 1)
+    preview = cli_json("import","preview","--preparation-id",prepared["preparation_id"],"--account-id",str(accounts["建行"]))
+    processing = cli_json("import","processing",preview["batch_id"])
+    record("import.invalid-order.preview",preview["total"] == 1 and
+           [i["issue"] for i in processing["items"] if i["state"] == "skipped"] == ["provider_id_invalid"]
+           and "merchant-secret" not in str(processing))
     for stamp in ("20230229", "20230229150201", "20240229120060", "00000101000000", "00010101000000"):
         with open(paths[0], encoding="utf-8") as source, open(invalid_file, "w", encoding="utf-8") as invalid:
             invalid.write(source.read().replace("2025-01-01 12:00:01", stamp).replace("余额&花呗", "余额").replace("mixed0", "badtime"))
-        result = cli("import", "run", invalid_file, "--account-id", str(accounts["支付宝"]), expect_ok=False)
-        record("import.invalid-time." + stamp, result.returncode != 0 and
-               error_code(cli_json_of(result), result.stderr) == "import_row_time_invalid", result.stderr)
+        preview = cli_json("import","preview",invalid_file,"--account-id",str(accounts["支付宝"]))
+        items = cli_json("import","processing",preview["batch_id"])["items"]
+        record("import.invalid-time." + stamp, preview["total"] == 1 and
+               [i["issue"] for i in items if i["state"] == "skipped"] == ["import_row_time_invalid"])
     invalid_wechat = os.path.join(WORK,"invalid-wechat.csv")
     with open(invalid_wechat,"w",encoding="utf-8") as invalid:
         invalid.write("交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易订单号,商户单号,备注\n"

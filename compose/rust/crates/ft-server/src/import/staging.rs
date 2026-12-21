@@ -346,7 +346,7 @@ impl Staging {
             .files
             .iter()
             .flat_map(|file| &file.document.rows)
-            .filter(|row| row.skip_reason().is_none())
+            .filter(|row| row.issue.is_none())
             .map(|row| row.currency.as_str())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -424,9 +424,9 @@ mod tests {
         let mut doc = ft_import::csv_source::parse_bytes(text.as_bytes()).unwrap();
         doc.position = Some(ft_import::SourcePosition::WorksheetRow(12));
         doc.rows[0].card = Some("6225****1234".into());
-        assert!(doc.rows[0].missing_transfer_direction);
+        assert!(doc.rows[0].issue == Some(ft_import::RowIssue::Direction));
         let public = serde_json::to_value(&doc.rows[0]).unwrap();
-        for key in ["original", "card", "missing_transfer_direction"] {
+        for key in ["original", "card", "issue"] {
             assert!(public.get(key).is_none());
         }
         let bytes = serde_json::to_vec(&document(&doc)).unwrap();
@@ -444,7 +444,7 @@ mod tests {
             copy.position,
             Some(ft_import::SourcePosition::WorksheetRow(12))
         ));
-        assert!(copy.rows[0].missing_transfer_direction);
+        assert!(copy.rows[0].issue == Some(ft_import::RowIssue::Direction));
         assert_eq!(copy.rows[0].card, doc.rows[0].card);
         assert_eq!(copy.rows[0].original, doc.rows[0].original);
         assert_eq!(serde_json::to_vec(&document(&copy)).unwrap(), bytes);

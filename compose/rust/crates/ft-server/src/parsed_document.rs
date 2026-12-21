@@ -33,7 +33,7 @@ impl Serialize for Rows<'_> {
                 .original
                 .json()
                 .map_err(|_| serde::ser::Error::custom("missing original"))?;
-            seq.serialize_element(&(row, original, &row.card, row.missing_transfer_direction))?;
+            seq.serialize_element(&(row, original, &row.card, row.issue))?;
         }
         seq.end()
     }
@@ -46,7 +46,7 @@ pub(crate) struct Document {
     coverage: Option<ft_import::Coverage>,
     owner: Option<String>,
     warnings: Vec<String>,
-    rows: Vec<(ParsedRow, String, Option<String>, bool)>,
+    rows: Vec<(ParsedRow, String, Option<String>, Option<ft_import::RowIssue>)>,
 }
 
 impl Document {
@@ -55,8 +55,8 @@ impl Document {
             return Err(FtError::new(422, "import_rows_too_large"));
         }
         let mut rows = Vec::with_capacity(self.rows.len());
-        for (mut row, original, card, missing_direction) in self.rows {
-            row.missing_transfer_direction = missing_direction;
+        for (mut row, original, card, issue) in self.rows {
+            row.issue = issue;
             row.original = OriginalRow::from_worker(original)?;
             row.card = card;
             rows.push(row);

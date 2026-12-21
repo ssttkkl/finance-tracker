@@ -386,7 +386,7 @@ impl super::Plan {
         for outcome in &self.outcomes {
             match outcome {
                 Outcome::Existing | Outcome::Repeated => duplicate_count += 1,
-                Outcome::MissingDirection | Outcome::MissingCurrency | Outcome::Conflict | Outcome::ExistingConflict => skipped_count += 1,
+                Outcome::Skipped(_) | Outcome::Conflict | Outcome::ExistingConflict => skipped_count += 1,
                 _ => {}
             }
         }

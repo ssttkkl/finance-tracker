@@ -87,7 +87,7 @@ pub fn parse(kind: u8, bytes: &[u8]) -> FtResult<ParsedDocument> {
         let Some(offset) = crate::tabular::header_offset(&sheet) else { continue };
         let header: Vec<_> = sheet[offset].iter().map(|name| name.trim().to_owned()).collect();
         let Some(source_type) = csv_source::detect(&header)? else { continue };
-        let Some(columns) = Columns::locate(&header) else { continue };
+        let Some(columns) = Columns::locate(&header, source_type) else { continue };
         let mut table = crate::tabular::SourceTable::new(&header, source_type, columns)?;
         let mut document = ParsedDocument { position: Some(crate::SourcePosition::WorksheetRow(start)), source_type: Some(source_type), owner: crate::funding::header_owner(source_type, &sheet[..offset]), ..Default::default() };
         for (index, row) in sheet.iter().enumerate().skip(offset + 1) {
@@ -141,6 +141,21 @@ mod guard_tests {
             writer.finish().unwrap();
         }
         buffer
+    }
+
+    #[test]
+    fn credit_workbook_uses_settlement_even_with_reordered_columns() {
+        let mut book = rust_xlsxwriter::Workbook::new();
+        let sheet = book.add_worksheet();
+        sheet.write_row(0, 0, ["入账日期", "交易卡号", "收\n支", "交易金额", "入账币种", "交易币种", "入账金额"]).unwrap();
+        sheet.write_row(1, 0, ["20250101", "0000000000000101", "借", "70.07", "美元", "人民币", "10.01"]).unwrap();
+        sheet.write_row(2, 0, ["20250102", "0000000000000101", "贷", "2.50", "人民币", "美元", "17.51"]).unwrap();
+        let doc = parse(0, &book.save_to_buffer().unwrap()).unwrap();
+        assert_eq!(doc.rows.iter().map(|r| (r.amount.as_str(), r.currency.as_str())).collect::<Vec<_>>(),
+            [("-10.01", "USD"), ("17.51", "CNY")]);
+        let original: serde_json::Value = serde_json::from_str(doc.rows[0].original.json().unwrap()).unwrap();
+        assert_eq!(original["交易金额"], "70.07");
+        assert_eq!(original["入账币种"], "美元");
     }
 
     #[test]

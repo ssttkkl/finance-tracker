@@ -131,13 +131,47 @@ pub fn classify(source: SourceType, row: &ParsedRow, negative: bool) -> Classifi
     of(if negative { "consumption" } else { "income" })
 }
 
-/// 金额已经按收支列规范化。中性行还需要按渠道和交易类型补方向。
+/// 先检查可独立判定的账单事实，再处理渠道业务类型。借记流水自带符号。
+fn normalize_row(source: SourceType, row: &mut ParsedRow) -> Result<(), crate::RowIssue> {
+    use crate::RowIssue;
+    if ft_core::LedgerTime::local_wall_clock_to_utc(&row.occurred_at).is_none() {
+        return Err(RowIssue::Time);
+    }
+    if row.currency.is_empty() {
+        return Err(RowIssue::Currency);
+    }
+    let direction = row.direction.trim();
+    let negative = row.amount.starts_with('-');
+    match direction {
+        "借" | "支" | "支出" | "付款" | "转出" => {
+            if !negative && row.amount != "0" {
+                row.amount.insert(0, '-');
+            }
+        }
+        "贷" | "收" | "收入" | "收款" | "转入" => {
+            if negative {
+                return Err(RowIssue::DirectionConflict);
+            }
+        }
+        _ if matches!(source, SourceType::CcbDebit | SourceType::IcbcDebit) => (),
+        "不计收支" if source == SourceType::Alipay => (),
+        "/" | "中性" | "不计收支" if source == SourceType::Wechat && row.record_type.trim() != "转账" => (),
+        _ => return Err(RowIssue::Direction),
+    }
+    if source == SourceType::Alipay {
+        row.amount = crate::tabular::apply_account_transfer(
+            std::mem::take(&mut row.amount), &row.category, &row.note,
+        );
+    }
+    Ok(())
+}
+
 pub fn classify_document(source: SourceType, document: &mut crate::ParsedDocument) {
     for row in &mut document.rows {
-        if source == SourceType::Wechat && row.record_type.trim() == "转账"
-            && !matches!(row.direction.trim(), "收入" | "收款" | "转入" | "支出" | "付款" | "转出")
-        {
-            row.missing_transfer_direction = true;
+        if row.issue.is_none() {
+            row.issue = normalize_row(source, row).err();
+        }
+        if row.issue.is_some() {
             row.record_type.clear();
             continue;
         }
@@ -168,7 +202,7 @@ mod tests {
 
     fn row(record_type: &str, note: &str, amount: &str) -> ParsedRow {
         ParsedRow {
-            missing_transfer_direction: false,
+            issue: None,
             original: Default::default(),
             line: 1,
             occurred_at: "2024-01-01 00:00:00".to_string(),
@@ -180,7 +214,7 @@ mod tests {
             record_subtype: String::new(),
             category: String::new(),
             provider_id: String::new(),
-            direction: String::new(),
+            direction: "/".into(),
             status: String::new(),
             card: None,
             payment_method: String::new(),
@@ -206,7 +240,7 @@ mod tests {
         assert_eq!(document.rows[0].amount, "-1000");
         assert_eq!(document.rows[0].record_type, "withdrawal_in");
         assert_eq!(document.rows[1].amount, "500");
-        assert!(document.rows[1].missing_transfer_direction);
+        assert_eq!(document.rows[1].issue, Some(crate::RowIssue::Direction));
         assert!(document.rows[1].record_type.is_empty());
         assert_eq!(document.rows[2].record_type, "repayment");
         assert_eq!(document.rows[2].record_subtype, "credit_repayment");

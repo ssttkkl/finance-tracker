@@ -39,19 +39,45 @@ impl SourceType {
     }
 }
 
+/// 行错误随解析结果暂存，处理明细只公开稳定代码与安全说明。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RowIssue {
+    Structure,
+    ProviderId,
+    Time,
+    Amount,
+    Currency,
+    Direction,
+    DirectionConflict,
+}
+
+impl RowIssue {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Structure => "row_invalid",
+            Self::ProviderId => "provider_id_invalid",
+            Self::Time => "import_row_time_invalid",
+            Self::Amount => "amount_invalid",
+            Self::Currency => "currency_unrecognized",
+            Self::Direction => "direction_unrecognized",
+            Self::DirectionConflict => "direction_conflict",
+        }
+    }
+}
+
 /// 解析出的一行账单事实（尚未映射到账户，也未派生身份）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParsedRow {
     /// 只在解析和入账之间传递，不出现在预览、哈希或调试日志中。
     #[serde(skip)]
     pub original: OriginalRow,
-    /// 只用于处理明细，不对缺少收支方向的普通转账推断正负号。
+    /// 异常行只出现在处理明细。
     #[serde(skip)]
-    pub missing_transfer_direction: bool,
+    pub issue: Option<RowIssue>,
     pub line: usize,
     pub occurred_at: String,
     pub amount: String,
-    /// 银行借记行未提供可识别的币种时留空，只能进入处理明细。
+    /// 未识别的银行币种留空，校验时标记为异常行。
     pub currency: String,
     pub counterparty: String,
     pub note: String,
@@ -76,14 +102,18 @@ pub struct ParsedRow {
 
 impl ParsedRow {
     pub fn skip_reason(&self) -> Option<&'static str> {
-        if self.missing_transfer_direction {
-            Some("direction_unrecognized")
-        } else if self.currency.is_empty() {
-            Some("currency_unrecognized")
-        } else {
-            None
+        self.issue.map(RowIssue::code)
+    }
+
+    pub(crate) fn rejected(line: usize, issue: RowIssue) -> Self {
+        Self {
+            line,
+            issue: Some(issue),
+            original: OriginalRow::from_fields([]),
+            ..Self::default()
         }
     }
+
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -134,7 +164,7 @@ pub fn classify_rows(source: SourceType, document: &mut ParsedDocument) {
 
 pub fn drop_unpaid(source: SourceType, document: &mut ParsedDocument) {
     let before = document.rows.len();
-    document.rows.retain(|row| !skip_unpaid_row(source, row));
+    document.rows.retain(|row| row.issue.is_some() || !skip_unpaid_row(source, row));
     let dropped = before - document.rows.len();
     if dropped > 0 {
         document.warnings.push(format!("skipped_unpaid_rows:{dropped}"));
@@ -175,7 +205,7 @@ pub fn normalize_wall_clock(text: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    // 先展开格式，非法日期仍交给预览报错。解析阶段返回 None 会丢弃该行。
+    // 先展开格式，再统一校验日期和时间。
     if matches!(trimmed.len(), 8 | 14) && trimmed.bytes().all(|b| b.is_ascii_digit()) {
         let date = format!("{}-{}-{}", &trimmed[..4], &trimmed[4..6], &trimmed[6..8]);
         return Some(if trimmed.len() == 14 {
@@ -184,46 +214,24 @@ pub fn normalize_wall_clock(text: &str) -> Option<String> {
             format!("{date} 00:00:00")
         });
     }
-    let normalized = trimmed.replace('/', "-").replace('T', " ");
-    let mut parts = normalized.split_whitespace();
-    let date = parts.next()?;
-    let clock = parts.next();
-    let date_parts: Vec<&str> = date.split('-').collect();
-    if date_parts.len() != 3 || date_parts.iter().any(|part| part.is_empty()) {
-        return None;
-    }
-    let year = date_parts[0].parse::<i32>().ok()?;
-    let month = date_parts[1].parse::<u32>().ok()?;
-    let day = date_parts[2].parse::<u32>().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let clock = clock.unwrap_or("00:00:00");
-    let mut clock_parts = clock.split(':');
-    let hour = clock_parts.next().and_then(|value| value.parse::<u32>().ok()).unwrap_or(0);
-    let minute = clock_parts.next().and_then(|value| value.parse::<u32>().ok()).unwrap_or(0);
-    let second = clock_parts
-        .next()
-        .and_then(|value| value.split('.').next())
-        .and_then(|value| value.parse::<u32>().ok())
-        .unwrap_or(0);
-    if hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-    Some(format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"))
+    static DATE: std::sync::OnceLock<regex_lite::Regex> = std::sync::OnceLock::new();
+    let fields = DATE.get_or_init(|| regex_lite::Regex::new(
+        r"^([0-9]{4})[-/]([0-9]{1,2})[-/]([0-9]{1,2})(?:(?:T|\s+)([0-9]{1,2}):([0-9]{1,2})(?::([0-9]{1,2})(?:\.[0-9]+)?)?)?$",
+    ).expect("statement date")).captures(trimmed)?;
+    let part = |i| fields.get(i).map(|v| v.as_str()).unwrap_or("0");
+    Some(format!("{}-{:0>2}-{:0>2} {:0>2}:{:0>2}:{:0>2}",
+        &fields[1], &fields[2], &fields[3], part(4), part(5), part(6)))
 }
 
 /// 账单金额：`¥1,234.56` / `-12.30` / `12.30元` 统一成 `Money` 的规范文本。
 pub fn parse_amount(text: &str) -> Option<String> {
-    let cleaned: String = text
-        .chars()
-        .filter(|ch| !matches!(ch, '¥' | '￥' | '$' | ',' | ' ' | '\u{feff}'))
-        .collect();
-    let trimmed = cleaned.trim().trim_end_matches('元');
-    if trimmed.is_empty() {
-        return None;
-    }
-    Money::parse(trimmed).ok().map(|money| money.canonical_text())
+    static AMOUNT: std::sync::OnceLock<regex_lite::Regex> = std::sync::OnceLock::new();
+    let raw = text.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
+    // 先验证整格，避免把数字之间的空格、币种符号或错误分组删除后拼成新金额。
+    let fields = AMOUNT.get_or_init(|| regex_lite::Regex::new(
+        r"^(?:[¥￥$]\s*)?([+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\s*元?$",
+    ).expect("statement amount")).captures(raw)?;
+    Money::parse(&fields[1].replace(',', "")).ok().map(|money| money.canonical_text())
 }
 
 #[cfg(test)]
@@ -275,7 +283,7 @@ mod counterparty_tests {
 
     fn row(counterparty: &str) -> ParsedRow {
         ParsedRow {
-            missing_transfer_direction: false,
+            issue: None,
             original: Default::default(),
             line: 1,
             occurred_at: "2024-01-01 00:00:00".to_string(),

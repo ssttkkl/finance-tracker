@@ -244,13 +244,13 @@ pub async fn mapping(
     let mut pending_category = 0;
     for (index, (line, identity)) in entry.identified().enumerate() {
         let (_, row) = entry.row(line);
-        let account = if entry.accounts.is_empty() {
+        let account = if row.issue.is_some() || entry.accounts.is_empty() {
             None
         } else {
             allocation(&entry, line)?.account()
         };
         let category = if row.category.trim().is_empty() {
-            if row.skip_reason().is_none() {
+            if row.issue.is_none() {
                 pending_category += 1;
             }
             Value::Null
@@ -371,7 +371,7 @@ async fn resolve(
         .scan
         .lines
         .iter()
-        .filter(|l| l.issue.is_some() && entry.row(l).1.skip_reason().is_none())
+        .filter(|l| l.issue.is_some())
         .map(|l| json!({"file":l.file + 1,"line":entry.row(l).1.line,"code":l.issue}))
         .collect();
     if !missing.is_empty() || !unresolved.is_empty() || entry.data.scan.lines.is_empty() {
@@ -570,8 +570,7 @@ enum Outcome {
     Repeated,
     Conflict,
     ExistingConflict,
-    MissingDirection,
-    MissingCurrency,
+    Skipped(ft_import::RowIssue),
 }
 
 impl Outcome {
@@ -585,8 +584,7 @@ impl Outcome {
             Self::Draft => ("draft", Some("import_composite_payment_unresolved")),
             Self::Existing => ("duplicate", Some("already_imported")),
             Self::Repeated => ("batch_duplicate", Some("same_batch")),
-            Self::MissingCurrency => ("skipped", Some("currency_unrecognized")),
-            Self::MissingDirection => ("skipped", Some("direction_unrecognized")),
+            Self::Skipped(issue) => ("skipped", Some(issue.code())),
             Self::Conflict => ("skipped", Some("batch_identity_conflict")),
             Self::ExistingConflict => ("skipped", Some("existing_identity_conflict")),
         }
@@ -637,12 +635,8 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
     let mut by_source: HashMap<&str, Vec<String>> = HashMap::new();
     for (index, (line, identity)) in entry.identified().enumerate() {
         let (source, row) = entry.row(line);
-        if row.skip_reason().is_some() {
-            outcomes.push(if row.missing_transfer_direction {
-                Outcome::MissingDirection
-            } else {
-                Outcome::MissingCurrency
-            });
+        if let Some(issue) = row.issue {
+            outcomes.push(Outcome::Skipped(issue));
             continue;
         }
         let candidate = PlannedRow {
@@ -753,7 +747,7 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
     }
     if !excluded.is_empty() {
         for (index, (_, identity)) in entry.identified().enumerate() {
-            if matches!(outcomes[index], Outcome::MissingDirection | Outcome::MissingCurrency) {
+            if matches!(outcomes[index], Outcome::Skipped(_)) {
                 continue;
             }
             if let Some(result) = excluded.get(&identity) {
@@ -806,10 +800,11 @@ pub async fn processing(
         let line = &entry.data.scan.lines[index];
         let (source, row) = entry.row(line);
         let (state, issue) = entry.plan.outcomes[index].describe();
-        let assigned = allocation(&entry, line)?;
         let mut item = json!({"index":index, "file":line.file+1, "line":row.line, "source_type":source,
             "occurred_at":row.occurred_at, "amount":row.amount, "counterparty":row.counterparty, "state":state, "issue":issue});
-        add_accounts(&mut item, &assigned);
+        if row.issue.is_none() {
+            add_accounts(&mut item, &allocation(&entry, line)?);
+        }
         items.push(item);
     }
     Ok(

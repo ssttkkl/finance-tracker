@@ -38,11 +38,17 @@ assert parse(pdf)["code"] == "import_pdf_password_required"
 assert parse(pdf, "wrong-example")["code"] == "import_pdf_password_invalid"
 doc = parse(pdf, "synthetic-only")
 assert doc["source_type"] == "icbc_credit" and len(doc["rows"]) == 1
-row, original, card, missing_direction = doc["rows"][0]
-assert missing_direction is False
-assert not {"original", "card", "missing_transfer_direction"}.intersection(row)
+row, original, card, issue = doc["rows"][0]
+assert issue is None
+assert not {"original", "card", "issue"}.intersection(row)
 assert row["amount"] == "-70.07" and json.loads(original) and card
 assert parse(statement(CREDIT, "synthetic-only", "RC4-128"), "synthetic-only") == doc
+foreign = [*CREDIT[:2],
+           "2025-01-0510:00:010000000000000101借人民币70.07美元10.01-10.01消费合成商户",
+           "2025-01-0610:00:010000000000000101贷USD2.50CNY17.5117.51退货合成商户"]
+settled = parse(statement(foreign, "synthetic-only"), "synthetic-only")["rows"]
+assert [(item[0]["amount"],item[0]["currency"]) for item in settled] == [("-10.01","USD"),("17.51","CNY")]
+assert json.loads(settled[0][1])["交易金额"] == "70.07"
 assert parse(statement(DEBIT))["rows"][0][0]["amount"] == "12345.67"
 assert parse(b"%PDF-1.4 stub")["code"] == "import_pdf_unreadable"
 assert parse(b"bad", kind="xls")["code"] == "import_parse_failed"

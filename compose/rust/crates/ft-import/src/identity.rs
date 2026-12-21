@@ -76,7 +76,7 @@ mod tests {
 
     fn row(note: &str) -> ParsedRow {
         ParsedRow {
-            missing_transfer_direction: false,
+            issue: None,
             original: Default::default(),
             line: 2,
             occurred_at: "2023-06-12 08:00:00".to_string(),

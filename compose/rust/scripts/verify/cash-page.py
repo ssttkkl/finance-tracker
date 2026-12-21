@@ -3915,6 +3915,49 @@ with tempfile.TemporaryDirectory() as temp:
         assert card["_is_refund"] is True and card["_refund_signal"] == "icbc_credit_return"
     print("首次导入本方账户、支付方式和退款标记通过")
 
+    def credit_settlement():
+        card = str(cli("account","create","--name","信用卡结算")["id"])
+        path = Path(temp)/"credit.csv"
+        path.write_text("""入账日期,交易卡号,收支,交易币种,交易金额,入账币种,入账金额,账户余额,对方户名,对方账号,摘要,交易场所
+2025-01-03 10:00:00,0000000000000101,贷,美元,1.00,人民币,1$2,0,,,退货,甲
+2025-01-03 10:xx:01,0000000000000101,贷,美元,1.00,人民币,7.00,0,,,退货,甲
+2025-01-03 10:00:01,0000000000000101,,美元,1.00,人民币,7.00,-7.00,,,消费,甲
+2025-01-03 10:00:02,0000000000000101,贷,美元,2.00,人民币,-14.00,-21.00,,,退货,乙
+2025-01-04 10:00:01,0000000000000202,借,人民币,70.07,美元,10.01,-10.01,,,消费,测试甲
+2025-01-05 10:00:01,0000000000000202,贷,美元,2.50,人民币,17.51,17.51,,,退货,测试乙
+""",encoding="utf-8")
+        out = subprocess.run(["target/debug/ft-cli","--server",base,"import","preview",str(path),"--account-id",card],
+                             capture_output=True,text=True,timeout=15)
+        assert out.returncode and json.loads(out.stdout)["missing_currencies"] == [
+            dict(account_id=int(card),name="信用卡结算",currencies=["USD"])],out.stdout
+        cli("account","add-currency",card,"--currency","USD")
+        preview = cli("import","preview",str(path),"--account-id",card)
+        assert [(i["amount"],i["currency"]) for i in preview["items"]] == [("-10.01","USD"),("17.51","CNY")]
+        details = cli("import","processing",preview["batch_id"])["items"]
+        assert len(details)==6 and all("account_id" not in r for r in details[:4])
+        assert [r["issue"] for r in details if r["state"]=="skipped"] == ["amount_invalid","import_row_time_invalid","direction_unrecognized","direction_conflict"]
+        saved = cli("import","confirm",preview["batch_id"],"--idempotency-key","credit-settlement")
+        assert (saved["inserted"], saved["drafts"]) == (2,0), saved
+        balances = cli("account","show",card,"--json")["balances"]
+        assert [(b["currency"],b["balance"]) for b in balances] == [("CNY","17.51"),("USD","-10.01")]
+        original = json.loads(sql(f"SELECT source_payload FROM cash_transactions WHERE account_id={card} AND currency='USD'"))
+        assert [original[k] for k in ("交易币种","交易金额","入账币种","入账金额")] == ["人民币","70.07","美元","10.01"]
+        if os.environ.get("FT_TEST_PDF") == "1":
+            from synthetic_pdf import CREDIT, statement
+            pdf = Path(temp)/"settled.pdf"
+            pdf.write_bytes(statement([*CREDIT[:2],
+                "2025-01-0610:00:010000000000000202借人民币70.07美元10.01-20.02消费测试甲"]))
+            session = import_call("batches",{})["batch_id"]
+            import_call(f"batches/{session}/files?filename=settled.pdf",pdf.read_bytes())
+            source, = import_call("context",dict(session_id=session))["source_accounts"]
+            assert source["currencies"] == ["USD"]
+            result = cli("import","run",str(pdf),"--account-id",card)
+            assert result["confirm"]["inserted"] == 1
+            balances = cli("account","show",card,"--json")["balances"]
+            assert [(b["currency"],b["balance"]) for b in balances] == [("CNY","17.51"),("USD","-20.02")]
+        print("工行信用卡双币消费、退款、账户余额与两组原文通过")
+    credit_settlement()
+
     def bank_occurrences():
         path = Path(temp) / "occurrences.csv"
         text = """卡号：6222000100015555

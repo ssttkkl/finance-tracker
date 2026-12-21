@@ -569,8 +569,13 @@ test("在线导入从目录请求失败恢复并切换工作区", async ({ page,
   await expect(page.getByText(/原账本.csv|仅原账本可见/)).toHaveCount(0);
 });
 
-for (const { mixed, bank } of [{mixed:false, bank:false},{mixed:true, bank:false},{mixed:false, bank:true}]) {
-  test(`在线导入从${bank ? "建行账单跳过未知币种" : "微信账单跳过缺少方向的转账"}（${mixed ? "同单号有效消费" : "只有非法行"}）`, async ({ page, baseURL }, info) => {
+for (const { mixed, bank, credit } of [
+  { mixed: false, bank: false, credit: false },
+  { mixed: true, bank: false, credit: false },
+  { mixed: false, bank: true, credit: false },
+  { mixed: false, bank: false, credit: true },
+]) {
+  test(`在线导入从${credit ? "工行信用卡显示异常行原因" : bank ? "建行账单跳过未知币种" : "微信账单跳过缺少方向的转账"}（${mixed ? "同单号有效消费" : "只有非法行"}）`, async ({ page, baseURL }, info) => {
     await page.setViewportSize({ width: 1440, height: 1050 });
     const { token, workspace } = await setupTransfer(page.request, baseURL, "USD");
     await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
@@ -578,7 +583,13 @@ for (const { mixed, bank } of [{mixed:false, bank:false},{mixed:true, bank:false
     const chooser = page.waitForEvent("filechooser");
     await click(page, "cash.import.add-files");
     const upload = page.waitForResponse(r => r.url().endsWith("/cash-import/files"));
-    await (await chooser).setFiles({ name: bank ? "建行.csv" : "微信.csv", mimeType: "text/csv", buffer: Buffer.from(bank ? [
+    await (await chooser).setFiles({ name: "statement.csv", mimeType: "text/csv", buffer: Buffer.from(credit ? [
+      "入账日期,交易卡号,收支,交易币种,交易金额,入账币种,入账金额,账户余额,对方户名,对方账号,摘要,交易场所",
+      "2025-01-03 10:00:00,0000000000000101,贷,美元,1.00,人民币,1$2,0,,,退货,甲",
+      "2025-01-03 10:xx:01,0000000000000101,贷,美元,1.00,人民币,7.00,0,,,退货,甲",
+      "2025-01-03 10:00:01,0000000000000101,,美元,1.00,人民币,7.00,-7.00,,,消费,甲",
+      "2025-01-03 10:00:02,0000000000000101,贷,美元,2.00,人民币,-14.00,-21.00,,,退货,乙",
+    ].join("\n") : bank ? [
       "卡号：6222123456781234",
       "序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名",
       "1,消费,,汇,20260103,-28,,茶馆,99000001/原币",
@@ -629,10 +640,16 @@ for (const { mixed, bank } of [{mixed:false, bank:false},{mixed:true, bank:false
     await page.reload();
     await click(page, "cash.import.processing");
     const details = byId(page, "cash.import.processing-details");
-    await expect(details).toContainText(bank ? "账单币种缺失或无法识别，已跳过" : "微信转账缺少收支方向，已跳过");
-    await expect(details).toContainText(bank ? "建设银行" : "微信支付");
+    await expect(details).toContainText(bank ? "账单币种缺失或无法识别，已跳过" : "收支方向缺失或无法识别，已跳过");
+    if (credit) {
+      await expect(details).toContainText("金额缺失或无效，已跳过");
+      await expect(details).toContainText("交易时间缺失或无效，已跳过");
+      await expect(details).toContainText("收支方向与金额符号矛盾，已跳过");
+    } else {
+      await expect(details).toContainText(bank ? "建设银行" : "微信支付");
+    }
     await page.waitForTimeout(550);
-    await page.screenshot({ path: info.outputPath(bank ? "bank-unknown.png" : mixed ? "wechat-skipped.png" : "wechat-empty.png") });
+    await page.screenshot({ path: info.outputPath(credit ? "credit-errors.png" : bank ? "bank-unknown.png" : mixed ? "wechat-skipped.png" : "wechat-empty.png") });
   });
 }
 

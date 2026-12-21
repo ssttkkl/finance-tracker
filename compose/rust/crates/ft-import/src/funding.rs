@@ -200,9 +200,9 @@ pub fn scan_files<'a>(files: impl Iterator<Item=(String,&'a ParsedDocument)>, co
             .ok_or_else(|| FtError::bad_request("import_source_unknown"))?;
         let bank_owner = bank_owner(doc)?;
         for (row, item) in doc.rows.iter().enumerate() {
-            if let Some(issue) = item.skip_reason() {
+            if item.issue.is_some() {
                 scan.lines.push(Line {
-                    file, row, parts: Vec::new(), issue: Some(issue),
+                    file, row, parts: Vec::new(), issue: None,
                 });
                 continue;
             }

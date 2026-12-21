@@ -301,6 +301,8 @@ ft-cli category delete "$ID" --revision "$REVISION" --category-revision "$CATEGO
 
 本地内存暂存的序列化内容总计最多 256 MiB。发布新版本时短暂保留旧版本，两份都占用容量。收到 `import_session_capacity_exceeded` 时可以稍后重试。
 
+工行信用卡按银行实际入账的金额和币种导入。例如交易为人民币、入账为美元，账户只需支持这笔入账对应的美元，预览和余额也按美元显示。交易和入账两组字段都保留在账单原文里。
+
 账户缺少币种时，预览和一步导入都会停止。`missing_currencies` 按账户列出 `account_id`、`name` 和缺少的 `currencies`。用 `account add-currency` 补齐后，重新传入 `--preparation-id` 及账户映射。改选账户时继续使用原来的 `--batch-id`。
 
 按实际返回的引用和账本账户 ID 填写映射。明确选择优先于可靠预选。`--account-id` 仅限一个来源。缺少映射时命令以非零状态退出，标准输出含 `preparation_id`、`missing_sources` 和无法识别来源的 `unresolved_rows`。补齐映射可用同一准备 ID 重试，整批不会提前入账。
@@ -312,7 +314,7 @@ ft-cli import review "$BATCH_ID" --limit 50 --after 0
 ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 ```
 
-`review` 只翻看预计保存的流水。建行账单的币别为空或无法识别时只跳过该行，原因是 `currency_unrecognized`。要看跳过、重复或冲突的原因，用 `ft-cli import processing "$BATCH_ID" --limit 50 --after 0` 查看每一行的处理结果。两个列表各自用上一页的 `next` 作为下一页的 `--after`。
+`review` 只翻看预计保存的流水。账单中有异常行时，只跳过该行，其余正常导入。`processing` 在 `issue` 中说明原因，包括交易号、时间、金额、币种、收支方向或行结构异常。缺少必需列或文件无法读取时，需重新提供文件。要看跳过、重复或冲突的原因，用 `ft-cli import processing "$BATCH_ID" --limit 50 --after 0` 查看每一行的处理结果。两个列表各自用上一页的 `next` 作为下一页的 `--after`。
 
 返回改账户时用 `ft-cli import preview --batch-id "$BATCH_ID" --map s2=56`。只改指定来源，其余选择不变，无需重新上传。成功后请使用新的 `batch_id`，失败时原预览仍保留。准备 ID 和预览 ID 不能混用。
 

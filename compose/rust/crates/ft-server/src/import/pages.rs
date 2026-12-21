@@ -80,16 +80,19 @@ fn skip_reason(outcome: Outcome) -> Option<(&'static str, &'static str, &'static
     match outcome {
         Outcome::Repeated => Some(("duplicate_in_batch", "same_batch", "本次导入中已有相同订单")),
         Outcome::Existing => Some(("duplicate", "already_imported", "账本中已有这笔流水")),
-        Outcome::MissingCurrency => Some((
-            "skip",
-            "currency_unrecognized",
-            "账单币种缺失或无法识别，已跳过",
-        )),
-        Outcome::MissingDirection => Some((
-            "skip",
-            "direction_unrecognized",
-            "微信转账缺少收支方向，已跳过",
-        )),
+        Outcome::Skipped(issue) => {
+            use ft_import::RowIssue;
+            let message = match issue {
+                RowIssue::Structure => "账单行格式有误，已跳过",
+                RowIssue::ProviderId => "交易单号缺失或无效，已跳过",
+                RowIssue::Time => "交易时间缺失或无效，已跳过",
+                RowIssue::Amount => "金额缺失或无效，已跳过",
+                RowIssue::Currency => "账单币种缺失或无法识别，已跳过",
+                RowIssue::Direction => "收支方向缺失或无法识别，已跳过",
+                RowIssue::DirectionConflict => "收支方向与金额符号矛盾，已跳过",
+            };
+            Some(("skip", issue.code(), message))
+        }
         Outcome::Conflict => Some((
             "skip",
             "batch_identity_conflict",

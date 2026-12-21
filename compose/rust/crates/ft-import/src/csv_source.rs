@@ -30,7 +30,7 @@ pub(crate) fn detect(header: &[String]) -> FtResult<Option<SourceType>> {
     if wechat || wechat_id || joined.contains("微信支付") {
         return Ok(Some(SourceType::Wechat));
     }
-    // 工行信用卡：入账日期 + 交易卡号 + 入账金额/交易金额；工行借记：交易日期 + 收入/支出金额
+    // 工行信用卡：入账日期 + 交易卡号；工行借记：交易日期 + 收入/支出金额
     if joined.contains("入账日期") && joined.contains("交易卡号") {
         return Ok(Some(SourceType::IcbcCredit));
     }
@@ -69,7 +69,7 @@ pub fn parse(text: &str) -> FtResult<ParsedDocument> {
         .map(|cell| cell.trim().to_string())
         .collect();
     let source_type = detect(&header)?.ok_or_else(|| FtError::bad_request("import_source_unknown"))?;
-    let columns = Columns::locate(&header)
+    let columns = Columns::locate(&header, source_type)
         .ok_or_else(|| FtError::bad_request("import_parse_failed"))?;
 
     let mut table = crate::tabular::SourceTable::new(&header, source_type, columns)?;
@@ -91,6 +91,17 @@ pub fn parse(text: &str) -> FtResult<ParsedDocument> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn credit_csv_never_substitutes_transaction_columns() {
+        let csv = "入账日期,交易卡号,收支,交易币种,交易金额,入账金额,入账币种\n20250101,0000000000000101,借,人民币,70.07,10.01,USD";
+        for column in ["入账金额", "入账币种"] {
+            assert!(super::parse(&csv.replace(column, "其他")).is_err());
+        }
+        let doc = super::parse(csv).unwrap();
+        assert_eq!(doc.rows[0].currency, "USD");
+        assert_eq!(doc.rows[0].amount, "-10.01");
+    }
+
     use super::*;
 
     const WECHAT: &str = "微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n\

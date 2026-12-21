@@ -66,6 +66,11 @@ async function prepareWorkspace(page: Page) {
 for (const { source, initial, input } of [
   { source: "微信", initial: "USD", input: feedbackCsv },
   {
+    source: "工行信用卡",
+    initial: "CNY",
+    input: "入账日期,交易卡号,收支,交易币种,交易金额,入账币种,入账金额,账户余额,对方户名,对方账号,摘要,交易场所\n2025-01-04 10:00:01,0000000000000202,借,人民币,70.07,美元,10.01,-10.01,,,消费,测试甲\n",
+  },
+  {
     source: "建行",
     initial: "CNY",
     input: "卡号：6222123456781234\n序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名\n1,消费,美元,汇,20260103,-28,,茶馆,99000001/原币\n",
