@@ -97,6 +97,8 @@ ft import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 确认不能改变账户或传入版本。账本变化或预览失效时，重新上传文件并预览。明确要求一步导入时，可执行 `ft import run "$FILE" --account-id "$ACCOUNT_ID"`，该命令会直接入账。
 
+无交易编号的银行账单中，若无法确认多出的消费是否重复，预览会返回 `state=draft` 和 `issue=source_identity_ambiguous`。确认后这笔草稿不计入收支，可从流水详情单独保留或合并。
+
 ## 中断后继续
 
 用 `ft import status "$BATCH_ID"` 查看批次。确认结果未知时，在批次有效期内使用原 ID 和原幂等键重试。不要重新执行 `import run` 创建新批次。批次过期或缺少原参数时，先查证入账结果。

@@ -128,6 +128,7 @@ pub(super) async fn save_rows(
             }
         }
     }
+    super::bank::persist(tx, workspace, entry, saved).await?;
     let mut saved = saved.iter().peekable();
     for (index, outcome) in entry.plan.outcomes.iter().enumerate() {
         let target = saved

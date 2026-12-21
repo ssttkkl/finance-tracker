@@ -159,6 +159,7 @@ fn apply_rows(
             (
                 Outcome::Repeated
                 | Outcome::Posted
+                | Outcome::Ambiguous
                 | Outcome::Draft
                 | Outcome::Unrecognized
                 | Outcome::MissingAccount,
@@ -179,7 +180,12 @@ fn apply_rows(
         };
         choice.row_ref = super::pages::refs(entry, session, row.index).0;
         if !choice.patch.is_empty() {
-            plan.outcomes[row.index] = super::allocation::apply(entry, session, row, choice)?;
+            let outcome = super::allocation::apply(entry, session, row, choice)?;
+            if matches!(plan.outcomes[row.index], Outcome::Ambiguous) {
+                row.assigned.draft = true;
+            } else {
+                plan.outcomes[row.index] = outcome;
+            }
         }
         if choice.action == "defer" && !row.assigned.draft {
             row.assigned.draft = true;

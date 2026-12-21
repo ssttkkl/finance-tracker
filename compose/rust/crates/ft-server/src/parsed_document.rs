@@ -7,6 +7,7 @@ use serde::{ser::SerializeSeq, Deserialize, Serialize, Serializer};
 struct DocumentRef<'a> {
     source_type: Option<SourceType>,
     position: Option<SourcePosition>,
+    coverage: &'a Option<ft_import::Coverage>,
     owner: &'a Option<String>,
     warnings: &'a [String],
     rows: Rows<'a>,
@@ -16,6 +17,7 @@ pub(crate) fn document(doc: &ParsedDocument) -> impl Serialize + '_ {
     DocumentRef {
         source_type: doc.source_type,
         position: doc.position,
+        coverage: &doc.coverage,
         owner: &doc.owner,
         warnings: &doc.warnings,
         rows: Rows(&doc.rows),
@@ -41,6 +43,7 @@ impl Serialize for Rows<'_> {
 pub(crate) struct Document {
     source_type: Option<SourceType>,
     position: Option<SourcePosition>,
+    coverage: Option<ft_import::Coverage>,
     owner: Option<String>,
     warnings: Vec<String>,
     rows: Vec<(ParsedRow, String, Option<String>, bool)>,
@@ -61,6 +64,7 @@ impl Document {
         Ok(ParsedDocument {
             source_type: self.source_type,
             position: self.position,
+            coverage: self.coverage,
             owner: self.owner,
             warnings: self.warnings,
             rows,

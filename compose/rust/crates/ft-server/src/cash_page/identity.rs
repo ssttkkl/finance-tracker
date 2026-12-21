@@ -215,12 +215,17 @@ async fn snapshot(
     if !compatible(source, &bindings) {
         return Ok(None);
     }
-    // 完整身份键在工作区内唯一。另查其他活动流水是否占用了相同稳定证据。
+    // 无编号银行账单的同组特征允许多次真实支付。仅同一候选策略的弱证据可重复。
     if !rows!(tx,w,(i64,),
         "SELECT CAST(b.transaction_id AS BIGINT) FROM cash_source_bindings a
          JOIN cash_source_bindings b ON b.workspace_id=a.workspace_id AND b.stable_evidence_key=a.stable_evidence_key
          JOIN cash_transactions t ON t.workspace_id=b.workspace_id AND t.id=b.transaction_id
          WHERE a.workspace_id=$1 AND a.transaction_id IN ($2,$3) AND a.stable_evidence_key<>''
+         AND NOT (a.strategy_version='bank-occurrences-v1' AND a.strategy_version=b.strategy_version
+             AND a.identity_kind='file_occurrence' AND a.identity_kind=b.identity_kind
+             AND a.identity_strength='file_local' AND a.identity_strength=b.identity_strength
+             AND a.source_type=b.source_type AND a.source_scope_kind='account' AND a.source_scope_kind=b.source_scope_kind
+             AND a.source_scope_key=b.source_scope_key)
          AND b.transaction_id NOT IN ($2,$3) AND t.deleted_at IS NULL LIMIT 1", id,target).is_empty() {return Ok(None);}
     let candidates = rows!(tx,w,(i64,i64,i64,i64),
         "SELECT CAST(c.id AS BIGINT),CAST(c.issue_id AS BIGINT),CAST(c.candidate_transaction_id AS BIGINT),c.expected_row_revision

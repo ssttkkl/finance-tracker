@@ -1,6 +1,8 @@
 //! 导入链路的解析与规范化：只产出结构化的 `ParsedDocument`，不产出写集。
 
 pub mod csv_source;
+mod coverage;
+pub use coverage::Coverage;
 pub mod funding;
 pub mod identity;
 mod original;
@@ -80,6 +82,7 @@ pub enum SourcePosition {
 #[derive(Debug, Clone, Default)]
 pub struct ParsedDocument {
     pub position: Option<SourcePosition>,
+    pub coverage: Option<Coverage>,
     pub owner: Option<String>,
     pub source_type: Option<SourceType>,
     pub rows: Vec<ParsedRow>,
@@ -271,6 +274,7 @@ mod counterparty_tests {
     fn ccb_account_and_name_split_to_name_only() {
         let mut document = ParsedDocument {
             position: None,
+            coverage: None,
             source_type: Some(SourceType::CcbDebit),
             rows: vec![row("6222021001099998888/张三"), row("7399/***知非"), row("仅账号 6222")],
             warnings: Vec::new(),

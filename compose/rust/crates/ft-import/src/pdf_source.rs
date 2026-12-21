@@ -81,6 +81,7 @@ pub fn parse_text(raw: &str) -> FtResult<ParsedDocument> {
     }
     let mut document = ParsedDocument {
         position: None,
+        coverage: None,
         source_type: Some(source),
         owner: crate::funding::pdf_owner(source, raw),
         rows,

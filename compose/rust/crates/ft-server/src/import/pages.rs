@@ -413,6 +413,9 @@ pub(super) fn issues(entry: &Entry, planned: &super::PlannedRow) -> Vec<String> 
     let line = &entry.data.scan.lines[planned.index];
     let assigned = &planned.assigned;
     let mut issues = Vec::new();
+    if matches!(entry.plan.outcomes[planned.index], Outcome::Ambiguous) {
+        issues.push("source_identity_ambiguous".into());
+    }
     if let Some(code) = line.issue {
         issues.push(code.to_string());
     }

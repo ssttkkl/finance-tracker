@@ -96,6 +96,7 @@ pub fn parse(kind: u8, bytes: &[u8]) -> FtResult<ParsedDocument> {
         crate::classify_rows(source_type, &mut document);
         crate::split_ccb_counterparty(source_type, &mut document);
         crate::drop_unpaid(source_type, &mut document);
+        crate::coverage::verify(&mut document, &sheet[..offset]);
         return Ok(document);
     }
     Err(FtError::bad_request("import_source_unknown"))

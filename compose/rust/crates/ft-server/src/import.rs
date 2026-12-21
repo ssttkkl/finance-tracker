@@ -18,6 +18,7 @@ use ft_import::funding::{Group, Line, Scan};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod allocation;
+mod bank;
 pub(crate) mod jobs;
 pub(crate) mod confirmation;
 pub(crate) mod context;
@@ -561,6 +562,7 @@ struct Plan {
 enum Outcome {
     Posted,
     Deferred,
+    Ambiguous,
     Draft,
     Unrecognized,
     MissingAccount,
@@ -578,6 +580,7 @@ impl Outcome {
             Self::Deferred => ("draft", Some("posting_incomplete")),
             Self::Unrecognized => ("draft", Some("funding_unrecognized")),
             Self::MissingAccount => ("draft", Some("import_account_required")),
+            Self::Ambiguous => ("draft", Some("source_identity_ambiguous")),
             Self::Draft => ("draft", Some("import_composite_payment_unresolved")),
             Self::Existing => ("duplicate", Some("already_imported")),
             Self::Repeated => ("batch_duplicate", Some("same_batch")),
@@ -590,6 +593,7 @@ impl Outcome {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PlannedRow {
+    coverage: Option<ft_import::Coverage>,
     metadata: Option<Box<serde_json::value::RawValue>>,
     manual_parts: bool,
     index: usize,
@@ -636,6 +640,7 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
             continue;
         }
         let candidate = PlannedRow {
+            coverage: None,
             metadata: None,
             manual_parts: false,
             index,
@@ -751,6 +756,7 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
         }
         plan.retain(|row| !excluded.contains_key(&row.identity));
     }
+    bank::review(state, workspace, entry, &mut plan, &mut outcomes).await?;
     // 只为最终保存的流水提取来源信息。大账单的原文解析不能阻塞异步请求。
     let data = Arc::clone(&entry.data);
     let plan = tokio::task::spawn_blocking(move || {
@@ -936,7 +942,7 @@ fn page(entry: &Entry, batch_id: &str, after_index: usize, limit: usize) -> FtRe
         });
         add_accounts(&mut item, assigned);
         if assigned.draft {
-            item["issue"] = json!("import_composite_payment_unresolved");
+            item["issue"] = json!(entry.plan.outcomes[planned.index].describe().1);
         }
         items.push(item);
     }

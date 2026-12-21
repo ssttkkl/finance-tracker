@@ -3955,6 +3955,121 @@ with tempfile.TemporaryDirectory() as temp:
         assert other["total"] == 2
         assert cli("import","confirm",other["batch_id"])["inserted"] == 2
         assert cli("import","run",str(path),"--account-id",account)["confirm"]["inserted"] == 0
+        def make_statement(card, names, complete=False):
+            header = (f"中国建设银行个人活期账户全部交易明细\n卡号/账号：{card} 起始日期：20260101 结束日期：20260131\n"
+                      if complete else f"卡号：{card}\n")
+            rows = "".join(f"{i},消费,人民币,钞,20260103,-28,,茶馆,99000001/{name}\n"
+                           for i,name in enumerate(names,1))
+            path.write_text(header + text.splitlines()[1] + "\n" + rows,encoding="utf-8")
+
+        def run_bank():
+            return cli("import","run",str(path),"--account-id",account)["confirm"]
+
+        for i, (before, after, complete) in enumerate((
+            (["饮品"]*2, ["饮品"]*3, False),
+            (["饮品"]*2, ["饮品"]*3, True),
+            (["甲","乙"], ["乙","丙"], True),
+        )):
+            card = f"62220001000{i}6777"
+            make_statement(card,before,complete)
+            original = run_bank()
+            assert (original["inserted"],original["drafts"]) == (2,0)
+            make_statement(card,after,complete)
+            preview = cli("import","preview",str(path),"--account-id",account)
+            item, = preview["items"]
+            assert preview["total"] == 1
+            ambiguous = i != 1
+            if ambiguous:
+                assert item["state"] == "draft" and item["issue"] == "source_identity_ambiguous", item
+            else:
+                assert item["state"] == "posted" and "issue" not in item
+            saved = cli("import","confirm",preview["batch_id"])
+            assert (saved["inserted"],saved["drafts"]) == (1,int(ambiguous)), saved
+            assert run_bank()["inserted"] == 0
+            if not ambiguous:
+                continue
+            tid = sql(f"SELECT id FROM cash_transactions WHERE record_id='{item['identity']}'")
+            current = record(tid)
+            issue, = current["issues"]
+            assert current["state"] == "draft" and issue["code"] == "source_identity_ambiguous"
+            assert len(issue["candidates"]) == 2 and "create_independent" in issue["allowed_resolutions"], issue
+            choice = dict(issue_id=issue["issue_id"],expected_issue_revision=issue["revision"],resolution="create_independent")
+            command = dict(intent="resolve_issue",transaction_id=tid,expected_revision=current["row_revision"],
+                           patch={},issue_resolutions=[choice])
+            save(mutation("plans",command),f"bank-independent-{i}")
+            assert not record(tid)["issues"]
+            assert run_bank()["inserted"] == 0
+        make_statement("6222000100046777",["饮品"]*2)
+        run_bank()
+        make_statement("6222000100046777",["饮品"]*4)
+        expanded = cli("import","preview",str(path),"--account-id",account)
+        assert cli("import","confirm",expanded["batch_id"])["drafts"] == 2
+        for item in expanded["items"]:
+            tid = sql(f"SELECT id FROM cash_transactions WHERE record_id='{item['identity']}'")
+            issue, = record(tid)["issues"]
+            assert [c["state"] for c in issue["candidates"]] == ["posted","posted"], issue
+
+        # 从 Compose 的在线预览打开草稿，合并到已有流水后用 CLI 再次提交同文件。
+        make_statement("6222000100056777",["茶馆"]*2)
+        assert run_bank()["inserted"] == 2
+        make_statement("6222000100056777",["茶馆"]*3)
+        session = import_call("batches", {})["batch_id"]
+        import_call(f"batches/{session}/files?filename=bank.csv",path.read_bytes())
+        source, = import_call("context",dict(session_id=session))["source_accounts"]
+        body = dict(session_id=session,account_selections=[target(source,account)])
+        plan = import_call("plans",dict(body,expected_session_revision=2))
+        pending, = online_page(plan,confirmation_status="pending")["items"]
+        assert pending["issue_codes"] == ["source_identity_ambiguous"] and not pending["statistics_eligible"], pending
+        assert summary(plan)["confirmed"] == dict(count=0,months=[])
+        assert summary(plan)["duplicate_count"] == 2
+        receipt = submit(plan,"bank-repeat-online")
+        assert receipt["posted_count"] == 0 and receipt["draft_count"] == 1
+        tid = sql(f"""SELECT transaction_id FROM cash_mutation_results
+            WHERE receipt_id='{receipt["receipt_id"]}' AND item_ref='{pending["row_ref"]}'""")
+        current = record(tid)
+        issue, = current["issues"]
+        assert "merge_into" in issue["allowed_resolutions"],issue
+        old = issue["candidates"][0]
+        choice = dict(issue_id=issue["issue_id"],expected_issue_revision=issue["revision"],
+                      resolution="merge_into",target_transaction_id=old["transaction_id"],expected_target_revision=old["row_revision"])
+        command = dict(intent="resolve_issue",transaction_id=tid,expected_revision=current["row_revision"],
+                       patch={},issue_resolutions=[choice])
+        save(mutation("plans",command),"bank-merge")
+        assert run_bank()["inserted"] == 0
+        assert record(old["transaction_id"])["state"] == "posted"
+
+        short = path.with_name("short.csv")
+        for index,(complete,reverse) in enumerate(((False,False),(False,True),(True,False),(True,True))):
+            card = f"622200010009{index}777"
+            make_statement(card,["饮品"]*2,complete)
+            short.write_bytes(path.read_bytes())
+            make_statement(card,["饮品"]*3,complete)
+            paths = [str(short),str(path)]
+            prepared = cli("import","prepare",*(paths[::-1] if reverse else paths))
+            result = cli("import","run","--preparation-id",prepared["preparation_id"],"--account-id",account)["confirm"]
+            assert (result["inserted"],result["drafts"]) == (3,int(not complete)), result
+        for reverse in (False,True):
+            card = "622200010006677"+str(int(reverse))
+            make_statement(card,["甲"],True)
+            run_bank()
+            make_statement(card,["甲","乙"],True)
+            short.write_bytes(path.read_bytes())
+            make_statement(card,["丙","乙"],True)
+            prepared = cli("import","prepare",*(paths[::-1] if reverse else paths))
+            result = cli("import","run","--preparation-id",prepared["preparation_id"],"--account-id",account)["confirm"]
+            assert (result["inserted"],result["drafts"]) == (2,2), result
+
+            card = "622200010007677"+str(int(reverse))
+            make_statement(card,["饮品"]*2,True)
+            short.write_bytes(path.read_bytes())
+            make_statement(card,["饮品"]*2,False)
+            prepared = cli("import","prepare",*(paths[::-1] if reverse else paths))
+            result = cli("import","run","--preparation-id",prepared["preparation_id"],"--account-id",account)["confirm"]
+            assert (result["inserted"],result["drafts"]) == (2,0), result
+            make_statement(card,["饮品"]*3,True)
+            assert run_bank()["drafts"] == 1
+        print("无编号账单同批正反顺序与多笔待处理候选隔离通过")
+        print("无编号账单完整范围、疑似重复、候选和单独保留通过")
         print("无编号银行流水文件内重复次数、单项选择、原文件重传和卡号隔离通过")
     bank_occurrences()
 
