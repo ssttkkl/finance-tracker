@@ -174,8 +174,13 @@ def batch_one(account_id):
     status, payload, _ = call("GET", "/api/v1/cash-mutations/receipts/by-key?key=legacy-b1-1")
     check("收据按 key（查询参数）", (status, payload.get("receipt_id")), (200, receipt_id))
     status, payload, _ = call("GET", "/api/v1/cash-mutations/receipts/by-key/legacy-b1-1")
-    check("收据按 key（路径）", (status, payload.get("receipt_id")), (200, receipt_id))
-    status, payload, _ = call("GET", "/api/v1/cash-mutations/receipts/by-key/missing")
+    check("路径不再接受操作键", status, 404)
+    for query in ("", "key=", "key=missing&key=legacy-b1-1", "idempotency_key=legacy-b1-1",
+                  "key=legacy-b1-1&other=1", "key=%20legacy-b1-1", "key=a%00b",
+                  "key=a%09b", "key=" + "a" * 256):
+        status, _, _ = call("GET", "/api/v1/cash-mutations/receipts/by-key?" + query)
+        check("拒绝无效收据查询 " + query[:32], status, 400)
+    status, payload, _ = call("GET", "/api/v1/cash-mutations/receipts/by-key?key=missing")
     check("收据按 key 不存在", (status, error_code(payload)), (404, "receipt_not_found"))
 
     headers = {"x-ft-workspace-id": WORKSPACE}
@@ -312,7 +317,7 @@ def batch_two(account_id):
         check("拒绝旧写入 " + path, status, expected)
         if path == "operations/sync":
             check("先拒绝转账再处理投资", error_code(payload), "invalid_sync_operation")
-        status, _, _ = call("GET", "/api/v1/cash-mutations/receipts/by-key/" + key)
+        status, _, _ = call("GET", "/api/v1/cash-mutations/receipts/by-key?key=" + key)
         check("未生成收据 " + path, status, 404)
     status, after, _ = call("GET", "/api/v1/ledger/version")
     check("拒绝写入后账本版本不变", (status, after["ledger_seq"]), (200, before["ledger_seq"]))
@@ -436,6 +441,10 @@ def batch_three():
     check("读回批次", (status, payload.get("row_count"), payload.get("source_type"), payload.get("staged_rows")),
           (200, 2, "wechat", 2))
     check("批次有有效期", payload.get("expires_at") is not None, True)
+    status, payload, _ = json_call("POST", "/api/v1/cash-import/batches/%s/confirm" % batch_id, {},
+                                   {"idempotency-key": "import\tkey"})
+    check("导入确认拒绝含制表符的操作键", (status, error_code(payload)),
+          (400, "mutation_idempotency_key_required"))
 
     status, payload, _ = json_call("POST", "/api/v1/cash-import/accounts/currency-requirements", {"batch_id": batch_id})
     check("币种需求", (status, payload.get("required")), (200, ["CNY"]))

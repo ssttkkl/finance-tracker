@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 from decimal import Decimal
+from urllib.parse import urlencode
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -337,7 +338,7 @@ def interrupted_commit(plan, mode):
     calls, result = interrupted_write(["cash", "commit", plan["plan_id"], "--review", plan["plan_revision"]], mode)
     key = calls[0][2]
     assert key and calls == [("POST","/api/v1/cash-mutations/plans/"+plan["plan_id"]+"/commit",key),
-                            ("GET","/api/v1/cash-mutations/receipts/by-key/"+key,None)]
+                            ("GET","/api/v1/cash-mutations/receipts/by-key?key="+key,None)]
     output = json.loads(result.stdout)
     if mode in ('missing','both_incomplete','both_conflicting','unproved_missing'):
         assert result.returncode and output["error"]==dict(code="result_unknown",operation_id=key,commit_state="unknown")
@@ -444,7 +445,7 @@ def check_transfer(workspace):
         submitted = [call for call in calls if call[0] == "POST"]
         assert len(submitted) == 1
         key = submitted[0][2]
-        assert key and calls[-2:] == [submitted[0],("GET","/api/v1/cash-mutations/receipts/by-key/"+key,None)]
+        assert key and calls[-2:] == [submitted[0],("GET","/api/v1/cash-mutations/receipts/by-key?key="+key,None)]
         output = json.loads(completed.stdout)
         if mode in ("both_conflicting", "bad_outcome"):
             assert completed.returncode and output["error"] == dict(code="result_unknown",operation_id=key,commit_state="unknown")
@@ -761,13 +762,14 @@ def main():
     for mode in ("disconnect", "incomplete", "wrong_batch", "missing", "unknown", "malformed",
                  "blank", "conflicting", "false_replay", "nested_unknown", "array", "array_replay", "array_lookup"):
         args = mapped_inputs("wechat-02.xlsx", accounts["微信"])
-        calls, result = interrupted_write(["import", "run", *args], mode)
+        options = ["--idempotency-key", "import +/?&="] if mode == "disconnect" else []
+        calls, result = interrupted_write(["import", "run", *args, *options], mode)
         posted = [call for call in calls if call[1].endswith("/confirm")]
         assert len(posted) == 1 and posted[0][2], calls
         batch = posted[0][1].split("/")[-2]
-        assert calls[-1][1].startswith("/api/v1/cash-mutations/receipts/by-key"), calls
+        assert calls[-1] == ("GET", "/api/v1/cash-mutations/receipts/by-key?" + urlencode({"key": posted[0][2]}), None)
         payload = json.loads(result.stdout)
-        replay = cli_json("import", "confirm", batch)
+        replay = cli_json("import", "confirm", batch, *options)
         assert replay["replayed"] and replay["result_summary"]["batch_id"] == batch
         if mode in ("wrong_batch", "missing", "array_lookup"):
             assert result.returncode != 0

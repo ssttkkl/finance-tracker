@@ -96,7 +96,7 @@ def lost_add_response(account, hide_receipt, blank=False):
         key = calls[1][2]
         assert key and calls == [("GET","/api/v1/cash-ledger/catalog",None),
                     ("POST","/api/v1/cash-records/commands",key),
-                    ("GET","/api/v1/cash-mutations/receipts/by-key/"+key,None)]
+                    ("GET","/api/v1/cash-mutations/receipts/by-key?key="+key,None)]
         assert int(sql("SELECT ledger_seq FROM workspaces")) == before+1
         if hide_receipt:
             assert result.returncode and value["error"] == dict(code="result_unknown",operation_id=key,commit_state="unknown")
@@ -884,7 +884,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert saved_members() == saved
         before = int(sql("SELECT ledger_seq FROM workspaces"))
         receipt = save_merged(plan)
-        assert receipt == save_merged(plan) == mutation("receipts/by-key/merged-note")
+        assert receipt == save_merged(plan) == mutation("receipts/by-key?key=merged-note")
         assert receipt["retained_transaction_id"] == secondary and receipt["summary"] == {"updated_posted":1}
         assert int(sql("SELECT ledger_seq FROM workspaces")) == before+1
         after = record(root)
@@ -2495,7 +2495,7 @@ with tempfile.TemporaryDirectory() as temp:
     draft_sample = plan_sample(plan, update)
     with ThreadPoolExecutor(max_workers=2) as executor:
         saved, replayed = executor.map(save,[plan,plan])
-    assert saved == replayed == mutation("receipts/by-key/maintain-draft")
+    assert saved == replayed == mutation("receipts/by-key?key=maintain-draft")
     capture_response("draft-plan", key="maintain-draft", receipt=saved, **draft_sample)
     assert saved["plan_id"] == plan["plan_id"] and saved["operation_kind"] == "mutation" and saved["committed"]
     assert check_save(plan) == dict(status="committed",receipt=saved)
@@ -2572,7 +2572,7 @@ with tempfile.TemporaryDirectory() as temp:
         receipt = original["receipt"]
         assert receipt["committed"] and receipt["operation_kind"] == "save_draft" and receipt.get("plan_id") is None
         assert int(receipt["ledger_seq"]) == before_direct+1 == int(sql("SELECT ledger_seq FROM workspaces"))
-        assert mutation("receipts/by-key/direct-save") == receipt
+        assert mutation("receipts/by-key?key=direct-save") == receipt
         assert sql("SELECT outcome FROM cash_mutation_results WHERE receipt_id='"+receipt["receipt_id"]+"'") == "saved_draft"
         saved_record = record(after["transaction_id"])
         assert original["current_record"] == saved_record and saved_record["row_revision"] == after["row_revision"]+1
@@ -2911,7 +2911,7 @@ with tempfile.TemporaryDirectory() as temp:
             sql("DROP TRIGGER abort_keep ON cash_mutation_results; DROP FUNCTION abort_keep();" if pg else "DROP TRIGGER abort_keep;")
         assert current == record(tid) and int(sql("SELECT ledger_seq FROM workspaces")) == before
         receipt = save(plan,key)
-        assert receipt == save(plan,key) == mutation("receipts/by-key/"+key)
+        assert receipt == save(plan,key) == mutation("receipts/by-key?key="+key)
         assert receipt["status"]=="completed" and receipt["summary"] == {"duplicate":1,"resolved_issues":1}
         assert receipt["pending_item_count"] == receipt["needs_attention_count"] == 1 and int(receipt["ledger_seq"]) == before+1
         assert "账单更新甲" not in str(receipt)
@@ -3050,7 +3050,7 @@ with tempfile.TemporaryDirectory() as temp:
                 else "DROP TRIGGER abort_edit;")
         assert record(tid) == before and int(sql("SELECT ledger_seq FROM workspaces")) == seq
         receipt = save(plan,"edit-public")
-        assert receipt == save(plan,"edit-public") == mutation("receipts/by-key/edit-public")
+        assert receipt == save(plan,"edit-public") == mutation("receipts/by-key?key=edit-public")
         assert receipt["summary"] == {"updated_posted":1} and int(receipt["ledger_seq"]) == seq+1
         save(older,"stale-public",409)
         mutation("plans",cmd,status=409)
@@ -3112,7 +3112,7 @@ with tempfile.TemporaryDirectory() as temp:
             assert result == save(plan,key)
             assert record(endpoint)["relations"] == linked["relations"]
         sql("DELETE FROM transaction_relations WHERE decision_group_id='public-pair'")
-        assert duplicate["status"] == "no_changes" and duplicate == mutation("receipts/by-key/edit-unchanged")
+        assert duplicate["status"] == "no_changes" and duplicate == mutation("receipts/by-key?key=edit-unchanged")
         print("正式收支公共属性、人工清空和来源保留通过")
     def verify_clear_source(tid,label):
         meta = '{"card_number":"1234","_source_account_identifier":"source-user","_is_refund":true,"txn_id":"旧号"}'
@@ -3396,7 +3396,7 @@ with tempfile.TemporaryDirectory() as temp:
         rid = receipt["receipt_id"]
         root = "receipts/"+rid
         assert mutation(root)==receipt
-        assert mutation("receipts/by-key/"+key)==mutation("receipts/by-key?key="+key)==receipt
+        assert mutation("receipts/by-key?key="+key)==receipt
         sql(f"""INSERT INTO cash_mutation_results(workspace_id,receipt_id,result_kind,item_ref,outcome,transaction_id,relation_id,code)
                VALUES('{workspace}','{rid}','row','ignored','skipped',NULL,NULL,'source_update_pending'),
                      ('{workspace}','{rid}','row','another','updated','{tid}',NULL,NULL),
@@ -3878,7 +3878,7 @@ with tempfile.TemporaryDirectory() as temp:
                 else "DROP TRIGGER abort_final;")
         assert record(target) == saved_draft and int(sql("SELECT ledger_seq FROM workspaces")) == before_seq
         posted = save(plan,"finalize")
-        assert posted == save(plan,"finalize") == mutation("receipts/by-key/finalize")
+        assert posted == save(plan,"finalize") == mutation("receipts/by-key?key=finalize")
         assert posted["pending_item_count"] == posted["needs_attention_count"] == 0
         assert posted["summary"] == {"finalized_draft":1} and posted["retained_transaction_id"] == target
         assert int(posted["ledger_seq"]) == before_seq+1 == int(sql("SELECT ledger_seq FROM workspaces"))
@@ -4328,6 +4328,8 @@ with tempfile.TemporaryDirectory() as temp:
     initial = page(start_index=0)["projection_version"]
     positional = [data.get(k) for k in ("account_name","amount","currency","occurred_at","record_type",
                   "record_subtype","counterparty","counterparty_account","counterparty_account_attrs","note","category_id")]
+    manual(data, key="bad\tkey", status=400)
+    assert sql("SELECT count(*) FROM cash_mutation_receipts WHERE idempotency_key='bad\tkey'") == "0"
     manual(positional,key="positional",status=400)
     manual(dict(data,commands=[]),key="positional",status=400)
     assert page(start_index=0)["projection_version"] == initial
@@ -4579,7 +4581,7 @@ COMMIT;
         transfer_sample = plan_sample(plan, cmd)
         receipt = save(plan,"pair-edit")
         capture_response("transfer-plan", key="pair-edit", receipt=receipt, **transfer_sample)
-        assert receipt == save(plan,"pair-edit") == mutation("receipts/by-key/pair-edit")
+        assert receipt == save(plan,"pair-edit") == mutation("receipts/by-key?key=pair-edit")
         assert receipt["summary"] == {"updated_posted":2} and receipt["retained_transaction_id"] == inc
         assert sql("SELECT count(*) FROM cash_mutation_results WHERE receipt_id='"+receipt["receipt_id"]+"'") == "2"
         a1,b1,rev1,seq1 = graph_state()

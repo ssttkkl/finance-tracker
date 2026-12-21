@@ -1,5 +1,5 @@
 use crate::maintenance::{safe_code, Output};
-use reqwest::{RequestBuilder, Response, StatusCode};
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde_json::{json, Value};
 
 // 只有明确拒绝才结束本次写入。任意一层的未知状态都优先于错误码。
@@ -64,6 +64,18 @@ async fn read_response<T>(
     Ok(decode(body))
 }
 
+pub(crate) fn receipt_request(
+    client: &Client,
+    base: &str,
+    token: &str,
+    key: &str,
+) -> RequestBuilder {
+    client
+        .get(format!("{base}/api/v1/cash-mutations/receipts/by-key"))
+        .bearer_auth(token)
+        .query(&[("key", key)])
+}
+
 impl Output<'_> {
     pub(crate) async fn submit_cash<T>(
         &self,
@@ -89,13 +101,7 @@ impl Output<'_> {
         }
 
         // 查询被拒绝只说明读不到收据，不能证明第一次提交失败。
-        let lookup = self
-            .client
-            .get(format!(
-                "{}/api/v1/cash-mutations/receipts/by-key/{key}",
-                self.base
-            ))
-            .bearer_auth(token)
+        let lookup = receipt_request(self.client, self.base, token, &key)
             .send()
             .await;
         if let Ok(Some(receipt)) = read_response(lookup, &decode).await {

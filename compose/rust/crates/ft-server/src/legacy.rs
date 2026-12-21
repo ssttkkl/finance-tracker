@@ -549,16 +549,6 @@ pub async fn receipt_path(
     }
 }
 
-pub async fn receipt_by_key_path(state: &AppState, access: &crate::workspace_access::WorkspaceAccess, key: &str) -> FtResult<Value> {
-    let (mut tx, _) = access.begin_read(state).await?;
-    let receipt = crate::cash::replay(&mut tx, &access.workspace, &access.user_id, key, crate::cash::Replay::Lookup)
-        .await?
-        .ok_or_else(|| FtError::not_found("receipt_not_found"))?;
-    tx.commit().await?;
-    access.recheck_read(state).await?;
-    Ok(receipt)
-}
-
 fn storage(error: sqlx::Error) -> FtError {
     let kind = error.as_database_error().map(|db| db.kind());
     tracing::error!(?kind, "storage error");

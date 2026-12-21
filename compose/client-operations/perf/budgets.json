@@ -1605,13 +1605,7 @@
    "kind": "http",
    "method": "GET",
    "path": "/api/v1/cash-mutations/receipts/by-key",
-   "handler": "legacy_receipt_by_key"
-  },
-  {
-   "kind": "http",
-   "method": "GET",
-   "path": "/api/v1/cash-mutations/receipts/by-key/{key}",
-   "handler": "legacy_receipt_by_key_path"
+   "handler": "receipt_by_key"
   },
   {
    "kind": "http",
@@ -2336,7 +2330,7 @@
  },
  "routes": {
   "note": "Rust 服务端路由清单：implemented 来自 main.rs 和生成合同，not_migrated 来自旧 Kotlin 后端声明。",
-  "declaredTotal": 66,
+  "declaredTotal": 65,
   "implemented": [
    {
     "method": "GET",
@@ -2696,12 +2690,7 @@
    {
     "method": "GET",
     "path": "/api/v1/cash-mutations/receipts/by-key",
-    "handler": "legacy_receipt_by_key"
-   },
-   {
-    "method": "GET",
-    "path": "/api/v1/cash-mutations/receipts/by-key/{key}",
-    "handler": "legacy_receipt_by_key_path"
+    "handler": "receipt_by_key"
    },
    {
     "method": "GET",

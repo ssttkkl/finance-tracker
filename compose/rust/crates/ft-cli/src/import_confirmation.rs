@@ -1,4 +1,7 @@
-use crate::{cash::receipt::rejection, print_value};
+use crate::{
+    cash::receipt::{receipt_request, rejection},
+    print_value,
+};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -128,12 +131,7 @@ pub(crate) async fn confirm_import(
     }
 
     // 请求已发出，只有同一用户、工作区与批次的原收据能证明提交结果。
-    let lookup = client
-        .get(format!("{base}/api/v1/cash-mutations/receipts/by-key"))
-        .bearer_auth(token)
-        .query(&[("key", &key)])
-        .send()
-        .await;
+    let lookup = receipt_request(client, base, token, &key).send().await;
     if let Ok(response) = lookup {
         if response.status().is_success() {
             let saved = response

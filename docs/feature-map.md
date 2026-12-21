@@ -1,6 +1,6 @@
 # Compose 功能地图
 
-[收支写入](cash-ledger/feature-map.md)结果不明时，终端按原操作 ID 查询一次收据。三端应用保留原操作，恢复时先查收据。
+[收支写入](cash-ledger/feature-map.md)结果不明时，终端和三端应用都用原操作 ID 查询收据。终端自动查询一次，应用在恢复原操作时先查收据。
 
 [部署诊断](../compose/README.md#部署后排查)按请求 ID 关联 Web 登录结果和 Rust 服务端日志。
 

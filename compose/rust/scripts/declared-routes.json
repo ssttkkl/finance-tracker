@@ -100,6 +100,7 @@
   {
    "method": "GET",
    "path": "/api/v1/cash-mutations/receipts/by-key/{key}",
+   "retired": true,
    "source": "FinanceModule.kt"
   },
   {

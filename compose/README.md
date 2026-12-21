@@ -89,7 +89,7 @@ Use the run configurations provided by the run widget in your IDE's toolbar. You
 
 导入时用 `POST /api/v1/cash-import/accounts/currency-requirements` 补齐币种。请求体至多 65,536 字节，`items` 包含 1 至 100 项，每项传独立的 `idempotency_key`、字符串 `account_id`、`expected_revision` 和 `currencies`。账户和操作键各自唯一。格式错误整批拒绝，修订过期只影响该账户。
 
-普通记账用 `POST /api/v1/cash-records/commands`。工作区、账户和操作分别由 `x-ft-workspace-id`、`X-FT-Account-IDs` 和 `Idempotency-Key` 指定。账户需已启用并支持所选币种，建账户时可用 `currencies` 指定币种列表。响应中断后，按原键查询 `GET /api/v1/cash-mutations/receipts/by-key?key=...`。收据的 `status` 为 `failed` 时没有入账，账户恢复后仍需重新发起保存。
+普通记账用 `POST /api/v1/cash-records/commands`。工作区、账户和操作分别由 `x-ft-workspace-id`、`X-FT-Account-IDs` 和 `Idempotency-Key` 指定。账户需已启用并支持所选币种，建账户时可用 `currencies` 指定币种列表。响应中断后，按原键查询 `GET /api/v1/cash-mutations/receipts/by-key?key=...`。只传一次 `key`，按查询参数编码。操作键限 1 至 255 个可见 ASCII 字符，可含内部空格。收据的 `status` 为 `failed` 时没有入账，账户恢复后仍需重新发起保存。
 
 `POST /api/v1/cash-records/commands` 只接收单笔记账。直接保存独立草稿用 `PATCH /api/v1/cash-records/{transaction_id}/draft`，携带 `x-ft-workspace-id` 和 `Idempotency-Key`，请求体可写为 `{"expected_revision":1,"patch":{"note":"午餐"}}`。使用相同操作键重试时保持流水、修订和补丁不变。收据表示原操作结果，`current_record_status` 表示当前详情可用、已删除或暂时无法获取。正式 Compose 通过维护计划保存草稿或转正式。直接保存不能更改草稿状态。
 

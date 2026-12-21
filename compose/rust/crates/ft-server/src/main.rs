@@ -242,6 +242,18 @@ async fn create_investment_cash_record(
     Ok(Json(cash::create_investment(&state, &access, &key, body).await?))
 }
 
+async fn receipt_by_key(
+    State(state): State<AppState>,
+    access: WorkspaceAccess,
+    Query(query): Query<Vec<(String, String)>>,
+) -> ApiResult<Value> {
+    let key = match query.as_slice() {
+        [(name, key)] if name == "key" && normalized_idempotency_key(key) == Some(key.as_str()) => key,
+        _ => return Err(FtError::bad_request("receipt_key_required").into()),
+    };
+    Ok(Json(cash::receipt_by_key(&state, &access, key).await?))
+}
+
 async fn receipt_by_id(
     State(state): State<AppState>,
     access: WorkspaceAccess,
@@ -360,12 +372,7 @@ async fn import_confirm(
     Path(batch_id): Path<String>,
     body: Result<Json<ft_contracts::ImportConfirm>, axum::extract::rejection::JsonRejection>,
 ) -> ApiResult<Value> {
-    let key = headers
-        .get("idempotency-key")
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty() && value.len() <= 255)
-        .ok_or_else(|| ApiError(FtError::bad_request("mutation_idempotency_key_required")))?;
+    let key = idempotency_key(&headers)?;
     let Json(_) = body.map_err(|_| ApiError(FtError::bad_request("import_confirm_invalid")))?;
     Ok(Json(import::confirm(&state, &access, &batch_id, &key).await?))
 }
@@ -397,7 +404,10 @@ async fn diagnostics_routes(State(state): State<AppState>, headers: HeaderMap) -
 
 fn normalized_idempotency_key(value: &str) -> Option<&str> {
     let key = value.trim();
-    (!key.is_empty() && key.len() <= 255 && !key.contains('\0')).then_some(key)
+    (!key.is_empty()
+        && key.len() <= 255
+        && key.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+    .then_some(key)
 }
 
 fn idempotency_key(headers: &HeaderMap) -> Result<String, ApiError> {
@@ -860,26 +870,6 @@ async fn cash_edit_context_plan(
     Ok(Json(cash_page::draft::get(&state, &access, &edit_context_id, true).await?))
 }
 
-async fn legacy_receipt_by_key(
-    State(state): State<AppState>,
-    access: WorkspaceAccess,
-    Query(query): Query<HashMap<String, String>>,
-) -> ApiResult<Value> {
-    let key = query
-        .get("key")
-        .or_else(|| query.get("idempotency_key"))
-        .ok_or_else(|| ApiError(FtError::bad_request("receipt_key_required")))?;
-    Ok(Json(legacy::receipt_by_key_path(&state, &access, key).await?))
-}
-
-async fn legacy_receipt_by_key_path(
-    State(state): State<AppState>,
-    access: WorkspaceAccess,
-    Path(key): Path<String>,
-) -> ApiResult<Value> {
-    Ok(Json(legacy::receipt_by_key_path(&state, &access, &key).await?))
-}
-
 async fn legacy_receipt_path(
     State(state): State<AppState>,
     access: WorkspaceAccess,
@@ -1301,8 +1291,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-mutations/plans/{plan_id}/items", get(cash_plan_items))
         .route("/api/v1/cash-mutations/plans/{plan_id}/items/{preview_item_id}", get(cash_plan_item))
         .route("/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan", get(cash_edit_context_plan))
-        .route("/api/v1/cash-mutations/receipts/by-key", get(legacy_receipt_by_key))
-        .route("/api/v1/cash-mutations/receipts/by-key/{key}", get(legacy_receipt_by_key_path))
+        .route("/api/v1/cash-mutations/receipts/by-key", get(receipt_by_key))
         .route("/api/v1/cash-mutations/receipts/{receipt_id}/{*path}", get(legacy_receipt_path))
         .route("/openapi.json", get(openapi_document))
         .route("/api/v1/accounts/by-id/{account_id}", get(legacy_account).patch(patch_account).delete(delete_account))

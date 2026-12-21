@@ -1,7 +1,7 @@
 //! 手工记账在同一事务内保存流水、条目、关联候选、版本与收据。
 
 mod receipts;
-pub(crate) use receipts::{receipt_by_id, result_page};
+pub(crate) use receipts::{receipt_by_id, receipt_by_key, result_page};
 mod batch;
 pub(crate) use batch::Batch;
 mod command;
