@@ -48,8 +48,6 @@ enum Command {
     #[command(subcommand)]
     Investment(InvestmentCommand),
     #[command(subcommand)]
-    Sync(SyncCommand),
-    #[command(subcommand)]
     Assistant(AssistantCommand),
 }
 
@@ -67,16 +65,6 @@ enum InvestmentCommand {
     Refresh,
     /// 投资事件列表
     Events,
-}
-
-#[derive(Subcommand, Debug)]
-enum SyncCommand {
-    /// 提交运营同步 JSON（`{ "operations": [...] }`）
-    Run {
-        path: PathBuf,
-        #[arg(long)]
-        idempotency_key: Option<String>,
-    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -506,22 +494,6 @@ async fn run() -> Result<(), String> {
             let token = require_token(&state)?;
             let value = send(client.get(format!("{base}/api/v1/investment-events")), Some(&token)).await?;
             print_value(&value)?;
-        }
-        Command::Sync(SyncCommand::Run { path, idempotency_key }) => {
-            let token = require_token(&state)?;
-            let key = idempotency_key.unwrap_or_else(new_idempotency_key);
-            let body = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
-            let value: Value = serde_json::from_str(&body)
-                .map_err(|error| format!("无效 JSON（{}）: {error}", path.display()))?;
-            let result = send(
-                client
-                    .post(format!("{base}/api/v1/operations/sync"))
-                    .header("idempotency-key", key)
-                    .json(&value),
-                Some(&token),
-            )
-            .await?;
-            print_value(&result)?;
         }
         Command::Assistant(AssistantCommand::Policy) => {
             let token = require_token(&state)?;

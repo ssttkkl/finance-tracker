@@ -334,19 +334,6 @@ pub(crate) async fn replay(
     }
 }
 
-fn decode_receipt<R>(row: R) -> FtResult<(String, String, String)>
-where
-    R: sqlx::Row,
-    for<'a> String: sqlx::Decode<'a, R::Database> + sqlx::Type<R::Database>,
-    for<'a> &'a str: sqlx::ColumnIndex<R>,
-{
-    Ok((
-        ft_store::rows::get_str(&row, "id")?,
-        ft_store::rows::get_str(&row, "request_digest")?,
-        ft_store::rows::get_str(&row, "result_summary")?,
-    ))
-}
-
 /// 同键须匹配操作类型和摘要，避免将其他操作的结果作为本次收据。
 pub async fn replay_by_context(
     state: &AppState,
@@ -378,26 +365,6 @@ pub async fn replay_by_context(
     let summary: Value = serde_json::from_str(&summary_text)
         .map_err(|_| FtError::internal("storage_decode_failed"))?;
     Ok(Some(json!({ "receipt_id": receipt_id, "result_summary": summary, "replayed": true })))
-}
-
-/// 按幂等键读收据（不比对摘要）：弃用入口的状态读取用。
-pub async fn receipt_by_key(
-    state: &AppState,
-    workspace: &str,
-    user_id: &str,
-    key: &str,
-) -> FtResult<Option<Value>> {
-    const SQL: &str = "SELECT id, request_digest, result_summary FROM cash_mutation_receipts WHERE workspace_id = ?1 AND user_id = ?2 AND idempotency_key = ?3 ORDER BY created_at DESC LIMIT 1";
-    const SQL_PG: &str = "SELECT id, request_digest, result_summary::text AS result_summary FROM cash_mutation_receipts WHERE workspace_id = $1 AND user_id = $2 AND idempotency_key = $3 ORDER BY created_at DESC LIMIT 1";
-    let found = match &state.db {
-        Db::Sqlite(pool) => sqlx::query(SQL).bind(workspace).bind(user_id).bind(key).fetch_optional(pool).await.map_err(storage)?.map(decode_receipt).transpose()?,
-        Db::Postgres(pool) => sqlx::query(SQL_PG).bind(workspace).bind(user_id).bind(key).fetch_optional(pool).await.map_err(storage)?.map(decode_receipt).transpose()?,
-    };
-    let Some((receipt_id, digest, summary_text)) = found else {
-        return Ok(None);
-    };
-    let summary: Value = serde_json::from_str(&summary_text).unwrap_or(Value::Null);
-    Ok(Some(json!({ "receipt_id": receipt_id, "request_digest": digest, "result_summary": summary })))
 }
 
 pub(crate) fn storage(error: sqlx::Error) -> FtError {

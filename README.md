@@ -80,7 +80,7 @@ Rust 命令行程序名为 `ft-cli`。构建、会话、在线查询、现金导
 | 编辑收支、处理草稿与关联 | `/cash-mutations/*`、`/cash-records/{transaction_id}/draft` |
 | 批量分类、查看删除影响和删除 | `/cash-projections/categories`、`/cash-projections/delete-impact`、`/cash-projections` |
 | 投资查询与事件 | `/investment-events`、`/investment-portfolio` |
-| 同步 | `/operations/sync` |
+| 投资同步 | `/operations/sync` 仅用于投资，普通转账使用 `ft cash transfer` |
 
 金额、数量、汇率和成本按对应接口传递十进制字符串。写请求遵守各自的版本与操作键要求。提交后断开连接时，先查询原操作结果，避免重复记账。
 

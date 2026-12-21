@@ -829,64 +829,45 @@ async fn legacy_pending_funding(State(state): State<AppState>, WorkspaceAccess {
     Ok(Json(legacy::pending_funding_relations(&state, &workspace).await?))
 }
 
-async fn legacy_plan(
+async fn cash_plan(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
     Path(plan_id): Path<String>,
 ) -> ApiResult<Value> {
-    if cash_page::draft::ours(&plan_id) {
-        cash_page::draft::scope(&headers)?;
-        return Ok(Json(cash_page::draft::get(&state, &access, &plan_id, false).await?));
-    }
-    let WorkspaceAccess { workspace, user_id: actor, .. } = access;
-    Ok(Json(legacy::get_plan(&state, &workspace, &actor, &plan_id).await?))
+    cash_page::draft::scope(&headers)?;
+    Ok(Json(cash_page::draft::get(&state, &access, &plan_id, false).await?))
 }
 
-async fn legacy_plan_items(
+async fn cash_plan_items(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
     Path(plan_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Value> {
-    if cash_page::draft::ours(&plan_id) {
-        cash_page::draft::scope(&headers)?;
-        return Ok(Json(cash_page::draft::items(&state, &access, &plan_id, &query).await?));
-    }
-    let WorkspaceAccess { workspace, user_id: actor, .. } = access;
-    Ok(Json(legacy::plan_items(&state, &workspace, &actor, &plan_id).await?))
+    cash_page::draft::scope(&headers)?;
+    Ok(Json(cash_page::draft::items(&state, &access, &plan_id, &query).await?))
 }
 
-async fn legacy_plan_item(
+async fn cash_plan_item(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
     Path((plan_id, item_id)): Path<(String, String)>,
 ) -> ApiResult<Value> {
-    if cash_page::draft::ours(&plan_id) {
-        cash_page::draft::scope(&headers)?;
-        return Ok(Json(cash_page::draft::item(&state, &access, &plan_id, &item_id).await?));
-    }
-    let WorkspaceAccess { workspace, user_id: actor, .. } = access;
-    Ok(Json(legacy::plan_item(&state, &workspace, &actor, &plan_id, &item_id).await?))
+    cash_page::draft::scope(&headers)?;
+    Ok(Json(cash_page::draft::item(&state, &access, &plan_id, &item_id).await?))
 }
 
-async fn legacy_edit_context_plan(
+async fn cash_edit_context_plan(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
     Path(edit_context_id): Path<String>,
 ) -> ApiResult<Value> {
-    if cash_page::draft::context_id(&edit_context_id) {
-        cash_page::draft::scope(&headers)?;
-        return Ok(Json(cash_page::draft::get(&state, &access, &edit_context_id, true).await?));
-    }
-    let WorkspaceAccess { workspace, .. } = access;
-    let id = edit_context_id
-        .parse()
-        .map_err(|_| ApiError(FtError::not_found("cash_record_not_found")))?;
-    Ok(Json(legacy::edit_context_plan(&state, &workspace, id).await?))
+    cash_page::draft::scope(&headers)?;
+    Ok(Json(cash_page::draft::get(&state, &access, &edit_context_id, true).await?))
 }
 
 async fn legacy_receipt_by_key(
@@ -1016,19 +997,6 @@ async fn legacy_reorder_category(
     Ok(Json(cash_page::category_write::reorder(&state, &access, &category_id, body).await?))
 }
 
-async fn legacy_delete_cash_record(
-    State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
-    headers: HeaderMap,
-    Path(transaction_id): Path<String>,
-) -> ApiResult<Value> {
-    let key = idempotency_key(&headers)?;
-    let id: i64 = transaction_id
-        .parse()
-        .map_err(|_| ApiError(FtError::not_found("cash_record_not_found")))?;
-    Ok(Json(legacy_write::delete_cash_record(&state, &workspace, &actor, id, &key).await?))
-}
-
 async fn save_cash_draft(
     State(state): State<AppState>,
     access: WorkspaceAccess,
@@ -1054,52 +1022,30 @@ async fn manual_cash_command(
     Ok(Json(cash::command(&state, &access, &headers, &key, body).await?))
 }
 
-async fn legacy_transfer(
-    State(state): State<AppState>,
-    WorkspaceAccess { workspace, user_id: actor, .. }: WorkspaceAccess,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> ApiResult<Value> {
-    let key = idempotency_key(&headers)?;
-    Ok(Json(legacy_write::transfer(&state, &workspace, &actor, &body, &key).await?))
-}
-
-async fn legacy_transfer_commands(
+async fn transfer_command(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    let key = idempotency_key(&headers)?;
-    if headers.contains_key("x-ft-account-ids") || body.get("from_account").is_some() {
-        return Ok(Json(cash::transfer(&state, &access, &headers, &key, body).await?));
+    if !body.is_object() {
+        return Err(ApiError(FtError::bad_request("invalid_record")));
     }
-    let WorkspaceAccess { workspace, user_id: actor, .. } = access;
-    let command = body
-        .get("commands")
-        .and_then(Value::as_array)
-        .and_then(|commands| commands.first())
-        .cloned()
-        .unwrap_or_else(|| body.clone());
-    Ok(Json(legacy_write::transfer(&state, &workspace, &actor, &command, &key).await?))
+    let key = idempotency_key(&headers)?;
+    Ok(Json(cash::transfer(&state, &access, &headers, &key, body).await?))
 }
 
-async fn legacy_create_plan(
+async fn cash_create_plan(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    if body.get("intent").is_some() {
-        cash_page::draft::scope(&headers)?;
-        return Ok(Json(cash_page::draft::preview(&state, &access, body).await?));
-    }
-    let WorkspaceAccess { workspace, user_id: actor, .. } = access;
-    let key = idempotency_key(&headers)?;
-    Ok(Json(legacy_write::create_plan(&state, &workspace, &actor, &body, &key).await?))
+    cash_page::draft::scope(&headers)?;
+    Ok(Json(cash_page::draft::preview(&state, &access, body).await?))
 }
 
-async fn legacy_commit_plan(
+async fn cash_commit_plan(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
@@ -1107,26 +1053,18 @@ async fn legacy_commit_plan(
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     let key = idempotency_key(&headers)?;
-    if cash_page::draft::ours(&plan_id) {
-        cash_page::draft::scope(&headers)?;
-        return Ok(Json(cash_page::draft::commit(&state, &access, &plan_id, &body, &key).await?));
-    }
-    let WorkspaceAccess { workspace, user_id: actor, .. } = access;
-    Ok(Json(legacy_write::commit_plan(&state, &workspace, &actor, &plan_id, &body, &key).await?))
+    cash_page::draft::scope(&headers)?;
+    Ok(Json(cash_page::draft::commit(&state, &access, &plan_id, &body, &key).await?))
 }
 
-async fn legacy_resolve(
+async fn cash_resolve(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    if body["plan_id"].as_str().is_some_and(cash_page::draft::ours) {
-        cash_page::draft::scope(&headers)?;
-        return Ok(Json(cash_page::draft::resolve(&state, &access, &body).await?));
-    }
-    let WorkspaceAccess { workspace, user_id: actor, .. } = access;
-    Ok(Json(legacy_write::resolve(&state, &workspace, &actor, &body).await?))
+    cash_page::draft::scope(&headers)?;
+    Ok(Json(cash_page::draft::resolve(&state, &access, &body).await?))
 }
 
 async fn legacy_put_alias(
@@ -1357,7 +1295,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/ledger/pages", get(ledger_pages))
         .route("/api/v1/accounts", get(legacy_accounts))
         .route("/api/v1/cash-records", get(legacy_cash_records))
-        .route("/api/v1/cash-records/{transaction_id}", get(legacy_cash_record).delete(legacy_delete_cash_record))
+        .route("/api/v1/cash-records/{transaction_id}", get(legacy_cash_record))
         .route("/api/v1/cash-records/{transaction_id}/association-targets", get(legacy_association_targets))
         .route("/api/v1/cash-categories", get(legacy_cash_categories))
         .route("/api/v1/cash-categories/{category_id}/deletion-impact", get(legacy_category_impact))
@@ -1369,10 +1307,10 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/funding-relations/pending", get(legacy_pending_funding))
         .route("/api/v1/queries/accounts", get(legacy_accounts))
         .route("/api/v1/queries/transactions", get(legacy_cash_records))
-        .route("/api/v1/cash-mutations/plans/{plan_id}", get(legacy_plan))
-        .route("/api/v1/cash-mutations/plans/{plan_id}/items", get(legacy_plan_items))
-        .route("/api/v1/cash-mutations/plans/{plan_id}/items/{preview_item_id}", get(legacy_plan_item))
-        .route("/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan", get(legacy_edit_context_plan))
+        .route("/api/v1/cash-mutations/plans/{plan_id}", get(cash_plan))
+        .route("/api/v1/cash-mutations/plans/{plan_id}/items", get(cash_plan_items))
+        .route("/api/v1/cash-mutations/plans/{plan_id}/items/{preview_item_id}", get(cash_plan_item))
+        .route("/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan", get(cash_edit_context_plan))
         .route("/api/v1/cash-mutations/receipts/by-key", get(legacy_receipt_by_key))
         .route("/api/v1/cash-mutations/receipts/by-key/{key}", get(legacy_receipt_by_key_path))
         .route("/api/v1/cash-mutations/receipts/{receipt_id}/{*path}", get(legacy_receipt_path))
@@ -1381,11 +1319,10 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-categories/{category_id}/reorder", post(legacy_reorder_category))
         .route("/api/v1/cash-records/{transaction_id}/draft", patch(save_cash_draft))
         .route("/api/v1/cash-records/commands", post(manual_cash_command))
-        .route("/api/v1/cashflow/transfer", post(legacy_transfer))
-        .route("/api/v1/cashflow/transfer/commands", post(legacy_transfer_commands))
-        .route("/api/v1/cash-mutations/plans", post(legacy_create_plan))
-        .route("/api/v1/cash-mutations/plans/{plan_id}/commit", post(legacy_commit_plan))
-        .route("/api/v1/cash-mutations/resolve", post(legacy_resolve))
+        .route("/api/v1/cashflow/transfer/commands", post(transfer_command))
+        .route("/api/v1/cash-mutations/plans", post(cash_create_plan))
+        .route("/api/v1/cash-mutations/plans/{plan_id}/commit", post(cash_commit_plan))
+        .route("/api/v1/cash-mutations/resolve", post(cash_resolve))
         .route("/api/v1/relations/aliases", post(legacy_put_alias))
         .route("/api/v1/cash-projections/delete-impact", post(deletion_impact))
         .route("/api/v1/cash-projections", delete(delete_entries))

@@ -1569,37 +1569,37 @@
    "kind": "http",
    "method": "GET",
    "path": "/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan",
-   "handler": "legacy_edit_context_plan"
+   "handler": "cash_edit_context_plan"
   },
   {
    "kind": "http",
    "method": "POST",
    "path": "/api/v1/cash-mutations/plans",
-   "handler": "legacy_create_plan"
+   "handler": "cash_create_plan"
   },
   {
    "kind": "http",
    "method": "GET",
    "path": "/api/v1/cash-mutations/plans/{plan_id}",
-   "handler": "legacy_plan"
+   "handler": "cash_plan"
   },
   {
    "kind": "http",
    "method": "POST",
    "path": "/api/v1/cash-mutations/plans/{plan_id}/commit",
-   "handler": "legacy_commit_plan"
+   "handler": "cash_commit_plan"
   },
   {
    "kind": "http",
    "method": "GET",
    "path": "/api/v1/cash-mutations/plans/{plan_id}/items",
-   "handler": "legacy_plan_items"
+   "handler": "cash_plan_items"
   },
   {
    "kind": "http",
    "method": "GET",
    "path": "/api/v1/cash-mutations/plans/{plan_id}/items/{preview_item_id}",
-   "handler": "legacy_plan_item"
+   "handler": "cash_plan_item"
   },
   {
    "kind": "http",
@@ -1629,7 +1629,7 @@
    "kind": "http",
    "method": "POST",
    "path": "/api/v1/cash-mutations/resolve",
-   "handler": "legacy_resolve"
+   "handler": "cash_resolve"
   },
   {
    "kind": "http",
@@ -1675,12 +1675,6 @@
   },
   {
    "kind": "http",
-   "method": "DELETE",
-   "path": "/api/v1/cash-records/{transaction_id}",
-   "handler": "legacy_delete_cash_record"
-  },
-  {
-   "kind": "http",
    "method": "GET",
    "path": "/api/v1/cash-records/{transaction_id}",
    "handler": "legacy_cash_record"
@@ -1706,14 +1700,8 @@
   {
    "kind": "http",
    "method": "POST",
-   "path": "/api/v1/cashflow/transfer",
-   "handler": "legacy_transfer"
-  },
-  {
-   "kind": "http",
-   "method": "POST",
    "path": "/api/v1/cashflow/transfer/commands",
-   "handler": "legacy_transfer_commands"
+   "handler": "transfer_command"
   },
   {
    "kind": "http",
@@ -2070,10 +2058,6 @@
   {
    "kind": "cli",
    "command": "ft ledger version"
-  },
-  {
-   "kind": "cli",
-   "command": "ft sync run"
   },
   {
    "kind": "cli",
@@ -4312,7 +4296,7 @@
  },
  "routes": {
   "note": "Rust 服务端路由清单：implemented 来自 main.rs 和生成合同，not_migrated 来自旧 Kotlin 后端声明。",
-  "declaredTotal": 69,
+  "declaredTotal": 67,
   "implemented": [
    {
     "method": "GET",
@@ -4642,32 +4626,32 @@
    {
     "method": "GET",
     "path": "/api/v1/cash-mutations/edit-contexts/{edit_context_id}/plan",
-    "handler": "legacy_edit_context_plan"
+    "handler": "cash_edit_context_plan"
    },
    {
     "method": "POST",
     "path": "/api/v1/cash-mutations/plans",
-    "handler": "legacy_create_plan"
+    "handler": "cash_create_plan"
    },
    {
     "method": "GET",
     "path": "/api/v1/cash-mutations/plans/{plan_id}",
-    "handler": "legacy_plan"
+    "handler": "cash_plan"
    },
    {
     "method": "POST",
     "path": "/api/v1/cash-mutations/plans/{plan_id}/commit",
-    "handler": "legacy_commit_plan"
+    "handler": "cash_commit_plan"
    },
    {
     "method": "GET",
     "path": "/api/v1/cash-mutations/plans/{plan_id}/items",
-    "handler": "legacy_plan_items"
+    "handler": "cash_plan_items"
    },
    {
     "method": "GET",
     "path": "/api/v1/cash-mutations/plans/{plan_id}/items/{preview_item_id}",
-    "handler": "legacy_plan_item"
+    "handler": "cash_plan_item"
    },
    {
     "method": "GET",
@@ -4692,7 +4676,7 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-mutations/resolve",
-    "handler": "legacy_resolve"
+    "handler": "cash_resolve"
    },
    {
     "method": "DELETE",
@@ -4730,11 +4714,6 @@
     "handler": "manual_cash_command"
    },
    {
-    "method": "DELETE",
-    "path": "/api/v1/cash-records/{transaction_id}",
-    "handler": "legacy_delete_cash_record"
-   },
-   {
     "method": "GET",
     "path": "/api/v1/cash-records/{transaction_id}",
     "handler": "legacy_cash_record"
@@ -4756,13 +4735,8 @@
    },
    {
     "method": "POST",
-    "path": "/api/v1/cashflow/transfer",
-    "handler": "legacy_transfer"
-   },
-   {
-    "method": "POST",
     "path": "/api/v1/cashflow/transfer/commands",
-    "handler": "legacy_transfer_commands"
+    "handler": "transfer_command"
    },
    {
     "method": "GET",

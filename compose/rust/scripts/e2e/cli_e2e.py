@@ -788,9 +788,8 @@ def main():
     record("investment.events", len(as_list(events_list, "items")) >= 1, str(events_list)[:160])
     record("investment.portfolio", "error" not in json.dumps(cli_json("investment", "portfolio"))[:40], "")
     record("investment.refresh", "refreshed_at" in cli_json("investment", "refresh"), "")
-    sync_path = os.path.join(WORK, "sync.json")
-    json.dump({"operations": [{"kind": "account_refresh", "account_id": accounts["微信"]}]}, open(sync_path, "w"))
-    record("sync.run", "error" not in json.dumps(cli_json("sync", "run", sync_path))[:40], "")
+    removed = cli("sync", "run", "--help", expect_ok=False)
+    record("sync.removed", removed.returncode != 0 and "unrecognized subcommand" in removed.stderr)
     # CLI 只能查询助手策略。
     policy = cli("assistant", "policy", expect_ok=False)
     record("assistant.policy.unconfigured",

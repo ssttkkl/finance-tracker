@@ -15,7 +15,7 @@
 | 导入分步命令 | `preview` 先选账户、不入账，`review` 翻页，`confirm` 按 ID 确认和重放，`status` 查批次，`processing` 分页看重复和冲突，`preview --batch-id` 改选账户并使原预览失效 |
 | 账本读路径 | `version` + 8 个分区可翻页、未知分区 400 `ledger_section_unknown` |
 | 投资 | `import` / `events` / `portfolio` / `refresh` |
-| 同步 | `sync run` |
+| 转账 | `cash transfer` 按账户和币种转账，移除的 `sync run` 命令无法调用 |
 | 助手 | 仅提供 `ft assistant policy`，未配置时返回 503 `assistant_unavailable` |
 
 `--report <file>` 落一份机器可读结果（断言明细），供 CI 归档与新旧对照。

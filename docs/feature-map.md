@@ -10,7 +10,7 @@ Compose Web、Android 和 iOS 登录后在线读取工作区和收支账本。�
 
 ## 产品总览
 
-[收支账本](cash-ledger/feature-map.md)支持从终端记账、查询单笔流水、收支列表、收支详情和月度汇总。
+[收支账本](cash-ledger/feature-map.md)支持从终端记账、转账、查询单笔流水、收支列表、收支详情和月度汇总。
 
 [导入页](import/feature-map.md)按当前工作区加载账户。加载失败时可手动重试。三端和 CLI 共用 Rust 的来源识别、预览和确认逻辑，客户端不再将账单批次存入本地数据库，Web 也不在 Worker 里解析账单。预览排队时页面保持处理中，CLI 自动等待最终结果。
 

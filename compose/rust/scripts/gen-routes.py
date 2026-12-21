@@ -24,7 +24,7 @@ BUDGETS = pathlib.Path(REPO, "compose", "client-operations", "perf", "budgets.js
 
 def declared():
     document = json.loads(DECLARED.read_text(encoding="utf-8"))
-    return {(row["method"].upper(), row["path"]): row.get("source", "") for row in document["entries"]}
+    return {(row["method"].upper(), row["path"]): row.get("source", "") for row in document["entries"] if not row.get("retired")}
 
 
 def shape(path: str) -> str:
@@ -45,7 +45,7 @@ def render(implemented_rows, missing_rows, total):
         "//! `IMPLEMENTED` 与 `main.rs` 里的 `.route()` 一一对应；`NOT_MIGRATED` 是旧 Kotlin 后端声明过、",
         "//! 本实现尚未移植的入口，统一由兜底 handler 返回 501 `not_migrated`，不做静默 404。",
         "",
-        "/// 旧后端声明的入口总数（含 `/openapi.json`）。",
+        "/// 旧后端声明中尚需支持的入口总数（含 `/openapi.json`）。",
         "pub const DECLARED_TOTAL: usize = %d;" % total,
         "",
         "pub const IMPLEMENTED: &[(&str, &str)] = &[",

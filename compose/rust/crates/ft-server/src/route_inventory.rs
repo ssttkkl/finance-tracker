@@ -3,8 +3,8 @@
 //! `IMPLEMENTED` 与 `main.rs` 里的 `.route()` 一一对应；`NOT_MIGRATED` 是旧 Kotlin 后端声明过、
 //! 本实现尚未移植的入口，统一由兜底 handler 返回 501 `not_migrated`，不做静默 404。
 
-/// 旧后端声明的入口总数（含 `/openapi.json`）。
-pub const DECLARED_TOTAL: usize = 69;
+/// 旧后端声明中尚需支持的入口总数（含 `/openapi.json`）。
+pub const DECLARED_TOTAL: usize = 67;
 
 pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("DELETE", "/api/v1/accounts/by-id/{account_id}"),
@@ -13,7 +13,6 @@ pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("DELETE", "/api/v1/auth/workspaces/{workspace_id}/members/{user_id}"),
     ("DELETE", "/api/v1/cash-categories/{category_id}"),
     ("DELETE", "/api/v1/cash-projections"),
-    ("DELETE", "/api/v1/cash-records/{transaction_id}"),
     ("GET", "/api/v1/accounts"),
     ("GET", "/api/v1/accounts/by-id/{account_id}"),
     ("GET", "/api/v1/auth/invitations/{invitation_token}"),
@@ -111,7 +110,6 @@ pub const IMPLEMENTED: &[(&str, &str)] = &[
     ("POST", "/api/v1/cash-records"),
     ("POST", "/api/v1/cash-records/commands"),
     ("POST", "/api/v1/cash-relations/{relation_id}/decision"),
-    ("POST", "/api/v1/cashflow/transfer"),
     ("POST", "/api/v1/cashflow/transfer/commands"),
     ("POST", "/api/v1/funding-relations/scan"),
     ("POST", "/api/v1/funding-relations/{relation_id}"),

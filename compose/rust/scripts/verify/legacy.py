@@ -163,12 +163,11 @@ def batch_one(account_id):
     status, payload, _ = call("GET", "/api/v1/cash-mutations/receipts/by-key/missing")
     check("收据按 key 不存在", (status, error_code(payload)), (404, "receipt_not_found"))
 
-    # 计划（批次 2 之前只有 404 与编辑上下文）
-    status, payload, _ = call("GET", "/api/v1/cash-mutations/plans/missing-plan")
-    check("计划不存在", (status, error_code(payload)), (404, "mutation_plan_not_found"))
-    status, payload, _ = call("GET", "/api/v1/cash-mutations/edit-contexts/%d/plan" % transaction_id)
-    check("编辑上下文计划", (status, payload.get("kind")), (200, "edit"))
-    check("编辑计划带目标", payload["items"][0]["transaction_id"], transaction_id)
+    headers = {"x-ft-workspace-id": WORKSPACE}
+    status, payload, _ = call("GET", "/api/v1/cash-mutations/plans/missing-plan", headers=headers)
+    check("无效计划", (status, error_code(payload)), (409, "plan_changed"))
+    status, payload, _ = call("GET", "/api/v1/cash-mutations/edit-contexts/%d/plan" % transaction_id, headers=headers)
+    check("流水编号不能代替编辑上下文", (status, error_code(payload)), (410, "plan_expired"))
 
     # 工作区与成员
     status, payload, _ = call("GET", "/api/v1/auth/workspace")
@@ -234,65 +233,42 @@ def batch_two():
     check("拒绝临时命令数组", status, 400)
     status, payload, _ = call("GET", "/api/v1/cash-records/%d" % draft_id)
     check("正式流水保持不变", (status,payload.get("state")), (200,"posted"))
-    # 流水软删
-    status, payload, _ = call("DELETE", "/api/v1/cash-records/%d" % draft_id, headers={"idempotency-key": "legacy-b2-del"})
-    check("流水软删", status, 200)
-    status, payload, _ = call("GET", "/api/v1/cash-records/%d" % draft_id)
-    check("软删后不可见", (status, error_code(payload)), (404, "cash_record_not_found"))
-
-    # 转账
     status, target, _ = json_call("POST", "/api/v1/accounts", {"name": "储蓄"})
     check("准备转入账户", status, 200)
-    status, payload, _ = json_call(
-        "POST",
-        "/api/v1/cashflow/transfer",
-        {"from_account_id": 1, "to_account_id": target["id"], "amount": "100.00", "currency": "CNY", "occurred_at": "2023-07-02T08:00:00Z"},
-        {"idempotency-key": "legacy-b2-transfer"},
-    )
-    check("转账", status, 200)
-    out_id = payload.get("result_summary", {}).get("transfer_out_id")
-    in_id = payload.get("result_summary", {}).get("transfer_in_id")
-    check("转账两条流水", (isinstance(out_id, int), isinstance(in_id, int)), (True, True))
-    status, out_row, _ = call("GET", "/api/v1/cash-records/%d" % out_id)
-    check("转出金额为负", (status, out_row.get("amount"), out_row.get("record_type")), (200, "-100", "transfer_out"))
-    status, payload, _ = json_call(
-        "POST",
-        "/api/v1/cashflow/transfer/commands",
-        {"commands": [{"from_account_id": target["id"], "to_account_id": 1, "amount": "10.00", "currency": "CNY", "occurred_at": "2023-07-03T08:00:00Z"}]},
-        {"idempotency-key": "legacy-b2-transfer-cmd"},
-    )
-    check("转账批量命令", status, 200)
-
-    # 计划
-    status, payload, _ = json_call(
-        "POST",
-        "/api/v1/cash-mutations/plans",
-        {"kind": "cash", "items": [{"id": "item-1", "action": "create", "amount": "-1.00"}]},
-        {"idempotency-key": "legacy-b2-plan"},
-    )
-    check("建计划", status, 200)
-    plan_id = payload.get("result_summary", {}).get("plan_id")
-    check("计划 id", isinstance(plan_id, str), True)
-    status, payload, _ = call("GET", "/api/v1/cash-mutations/plans/%s" % plan_id)
-    check("读计划", (status, payload.get("status"), payload.get("kind")), (200, "open", "cash"))
-    status, payload, _ = call("GET", "/api/v1/cash-mutations/plans/%s/items" % plan_id)
-    check("计划条目", (status, payload.get("count")), (200, 1))
-    status, payload, _ = call("GET", "/api/v1/cash-mutations/plans/%s/items/item-1" % plan_id)
-    check("计划单条", (status, payload.get("id")), (200, "item-1"))
-    status, payload, _ = json_call("POST", "/api/v1/cash-mutations/plans/%s/commit" % plan_id, {}, {"idempotency-key": "legacy-b2-commit"})
-    check("提交计划", status, 200)
-    status, payload, _ = call("GET", "/api/v1/cash-mutations/plans/%s" % plan_id)
-    check("计划已提交", (status, payload.get("status")), (200, "committed"))
-    status, payload, _ = json_call("POST", "/api/v1/cash-mutations/plans/%s/commit" % plan_id, {}, {"idempotency-key": "legacy-b2-commit-2"})
-    check("重复提交拒绝", (status, error_code(payload)), (409, "mutation_plan_already_committed"))
-
-    # 结算
-    status, payload, _ = json_call("POST", "/api/v1/cash-mutations/resolve", {"plan_id": plan_id})
-    check("结算按计划", (status, payload.get("status")), (200, "committed"))
-    status, payload, _ = json_call("POST", "/api/v1/cash-mutations/resolve", {"idempotency_key": "legacy-b2-transfer"})
-    check("结算按幂等键", (status, bool(payload.get("receipt_id"))), (200, True))
-    status, payload, _ = json_call("POST", "/api/v1/cash-mutations/resolve", {"idempotency_key": "missing"})
-    check("结算不存在", (status, error_code(payload)), (404, "receipt_not_found"))
+    transfer = {"from_account_id": 1, "to_account_id": target["id"], "amount": "100.00",
+                "currency": "CNY", "occurred_at": "2023-07-02T08:00:00Z"}
+    status, before, _ = call("GET", "/api/v1/ledger/version")
+    check("读取写入前版本", status, 200)
+    status, _, _ = call("DELETE", "/api/v1/cash-records/%d" % draft_id,
+                        headers={"idempotency-key": "removed-delete"})
+    check("单条删除已下线", status, 405)
+    status, payload, _ = call("GET", "/api/v1/cash-records/%d" % draft_id)
+    check("原流水仍有效", (status, payload.get("state")), (200, "posted"))
+    cases = [
+        ("cashflow/transfer", transfer, 501),
+        ("cashflow/transfer/commands", {"commands": [transfer]}, 400),
+        ("cashflow/transfer/commands", ["零钱", "储蓄", "10", "CNY", "CNY", "2023-07-02",
+                                       "08:00:00", None, "备注"], 400),
+        ("cashflow/transfer/commands", transfer, 400),
+        ("cash-mutations/plans", {"kind": "cash", "items": [{"action": "create"}]}, 400),
+        ("cash-mutations/plans/invalid/commit", {}, 400),
+        ("cash-mutations/resolve", {"idempotency_key": "legacy-b2-draft"}, 400),
+        ("operations/sync", {"operations": [{"type": "investment_import", "events": []},
+                                           dict(transfer, type="transfer")]}, 400),
+    ]
+    for index, (path, body, expected) in enumerate(cases):
+        key = "removed-%d" % index
+        headers = {"idempotency-key": key, "x-ft-workspace-id": WORKSPACE}
+        if path == "cashflow/transfer/commands":
+            headers["x-ft-account-ids"] = "1,%s" % target["id"]
+        status, payload, _ = json_call("POST", "/api/v1/" + path, body, headers)
+        check("拒绝旧写入 " + path, status, expected)
+        if path == "operations/sync":
+            check("先拒绝转账再处理投资", error_code(payload), "invalid_sync_operation")
+        status, _, _ = call("GET", "/api/v1/cash-mutations/receipts/by-key/" + key)
+        check("未生成收据 " + path, status, 404)
+    status, after, _ = call("GET", "/api/v1/ledger/version")
+    check("拒绝写入后账本版本不变", (status, after["ledger_seq"]), (200, before["ledger_seq"]))
 
     # 别名与投影
     status, payload, _ = json_call("POST", "/api/v1/relations/aliases", {"account_id": 1, "alias_type": "counterparty", "alias_value": "星巴克"})

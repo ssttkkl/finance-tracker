@@ -489,12 +489,14 @@ D5、D12 以 Rust 在线批次为唯一现金导入链路，客户端退出写�
 - [x] `ft-cli` 使用 clap、reqwest 与 tokio。身份和工作区选择保存在 `~/.config/ft/cli.json`（可用 FT_CLI_STATE 覆盖）。收支用 cash add 记账，cash record ID 只读。
 - [x] `ft-cli` 导入主流程与 Compose 三步对应。prepare 选择文件，preview 选择对应账户并返回预计流水，confirm 确认并返回收据。review 仅分页，status 查批次，processing 查来源行处理结果，run 可直接导入。
 
-- [x] `ft-cli`：其余命令面补齐——`investment import|portfolio|refresh|events`、`sync run`、`assistant policy`（未配置模型时返回 503 `assistant_unavailable`）。`ft-contracts` 目前是手写 DTO 而非代码生成，CLI 只做传输与 JSON 呈现；写集入口**不**在 CLI 暴露（弃用中，Compose 迁移后删除）。实测（SQLite + 真实服务端）：`investment import` 返回 `inserted:1, ledger_seq:1`，`investment portfolio|refresh|events` 读回同一事件，`sync run` 返回 `applied:1` 且内层收据 `inserted:1, ledger_seq:2`，未配置模型时 `assistant policy` 返回 503。
+- [x] ft cash transfer 是终端转账入口。移除 ft sync run、单条流水删除、无版本转账和任意计划直提。按用户决定，投资 HTTP 同步保留投资导入，含普通转账的请求整批拒绝。助手只查策略。
 - [x] 三端入口由 compose-online-client 切换，原本地现金导入退出。
 - [x] 以开发客户端过渡用量、三端源码检查和 Web 网络请求验证无旧调用。
 - [x] 移除旧路由、请求模型、写集语料及专用测试，主规格同步处理。
 
 ## 5. 审查
+
+- [x] 收支和同步分模块 5a、5b 独立复核。修复旧删除绕过关联清理、转账缺少组成和收据原子性、无业务写入的计划提交推进版本。位置数组在合法账户头下可绕过对象约束，已补回归并复审。保留正式收据、计划和投资 HTTP，未引入兼容窗口。
 
 - [x] 5a 独立工程、安全和最终差异复核。清理失败重试、拒绝非本机与仓库内路径、错误输出不得含原文、同键收据身份与草稿计数、重复敏感列防漏改均已修复并复审。5b 独立契约审查确认不改产品 CLI，覆盖参数组合、跨侧计数和 CSV 字段换行，无界面改动。
 
@@ -584,7 +586,7 @@ D5、D12 以 Rust 在线批次为唯一现金导入链路，客户端退出写�
 
 - [x] 投资详情独立 5a 工程、产品、安全、DX 和最终差异、5b 契约复核通过。补充来源与原编号矛盾、账户缺少 active 的拒绝测试，更新 Web 夹具和架构 §8.3。无页面变更，不涉及 UI 复用或演示。列表尚未接通。
 
-- [x] 投资批次独立 5a 产品、工程、安全、DX、最终差异及 5b 契约复审通过。修复同步重放撤权后仍响应、交易方向缺失与正费用缺资产、同键同前缀并发续写。无 UI 变化。同步中不同位置、无重叠子项或旧转账路径仍不能保证整次请求一致性，单独跟踪。
+- [x] 同步接口保留投资批次的操作键隔离和撤权检查，已删除旧转账写入路径。投资批次不同位置的并发一致性仍由投资范围跟踪。
 
 - [x] 成员读取独立 5a 安全、产品与工程审查，5b 防劣化与契约复核无阻断。错误响应同时检查不含 members 和 items。无 UI 改动。
 
@@ -709,6 +711,8 @@ D5、D12 以 Rust 在线批次为唯一现金导入链路，客户端退出写�
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 2026-12-21 19:43 CST，基线 0c3947c51，隔离候选源码。旧写入回归先失败 16 条，位置数组另有 2 条失败。cargo build 和 test --workspace --locked 通过 217 项，投资 1 项忽略。gen-routes.py、gen-entrypoints.py --check 通过，120 个 HTTP 操作、53 个终端命令。SQLite scripts/verify/run-all.sh 全过。PostgreSQL 18 显式 _test 库 real-slice 39、corpus 115、fault 120、cli-e2e 117、legacy 122、分类与删除、双库会话到期通过。双库 cash-page.py 含 PDF、investment-evidence.py 通过。
 
 - [x] 2026-12-21 18:02 CST，基线与 HEAD e978c4a2e 加工行信用卡结算与统一异常行处理。方向、无效时间、金额、交易号、PDF 打印时间、工作簿、旧暂存拒绝先红后绿。cargo build --locked、cargo test --workspace --locked 217 通过，投资 PG 忽略 1 项。parse-worker.py 隔离、密码及双币通过。SQLite run-all.sh 与 PG18 显式专用测试库切片 39、语料 115、故障 120、CLI 117、旧入口 119、分类和过期验证通过。双库 cash-page.py 完整通过，6 行混合账单跳过 4 行，保存消费与退款各 1 笔，核实余额与原文。14 份脱敏账单双库各 7897 笔、156 组关联。两份脱敏工行信用卡文件均为同币种，双币使用合成账单。Chromium 127.0.0.1 端口 29763 和 29764，1440×1050、1440×1100、960×900，在线导入 6 项、账户与 Worker 5 项通过，未见阻断性网络或控制台错误。截图 /var/folders/5y/hbb2ddtn1ss6jbvl5f30wyh80000gn/T/tmp.gEq7ci3vpJ/credit-errors.png。三端共用现有 DTO、处理明细和账户流程，无 Compose 产品代码变更，本步未重跑原生构建。
 
@@ -953,6 +957,8 @@ D5、D12 以 Rust 在线批次为唯一现金导入链路，客户端退出写�
 - [x] 退役门禁使用 fault.py 请求四个旧路径，验证不再注册且账本版本不变。
 
 ## 7. 发布
+
+- [x] 用户确认删除终端同步与旧转账。README、入口清单、终端验收和收支功能地图已同步。投资 HTTP 仅保留原投资用途。适用范围限本业务，未新增通用规则。需回退时同步回退服务和 CLI。
 
 - [x] 原始账单仅用于本机授权对比，未提交原文、映射或临时库。生成和对比依赖见 scripts/gate/README.md。用户决定真实 R2 联调留作上线前检查，不以本机测试代替。无需新增跨业务规则。
 

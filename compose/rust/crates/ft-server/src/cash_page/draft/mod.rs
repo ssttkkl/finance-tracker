@@ -235,9 +235,6 @@ pub fn ours(s: &str) -> bool {
     // 内部标记也不能交给通用计划接口处理。
     s.starts_with("mp_") || s.starts_with("ed-")
 }
-pub fn context_id(s: &str) -> bool {
-    s.len() == 43 && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
 pub fn scope(headers: &axum::http::HeaderMap) -> FtResult<()> {
     if !headers.contains_key(ft_contracts::workspace::WORKSPACE_HEADER) {
         return Err(FtError::forbidden("workspace_access_denied"));

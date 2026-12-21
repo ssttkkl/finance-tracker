@@ -24,7 +24,8 @@
   {
    "method": "DELETE",
    "path": "/api/v1/cash-records/{fact_id}",
-   "source": "FinanceModule.kt"
+   "source": "FinanceModule.kt",
+   "retired": true
   },
   {
    "method": "GET",
@@ -284,7 +285,8 @@
   {
    "method": "POST",
    "path": "/api/v1/cashflow/transfer",
-   "source": "FinanceModule.kt"
+   "source": "FinanceModule.kt",
+   "retired": true
   },
   {
    "method": "POST",

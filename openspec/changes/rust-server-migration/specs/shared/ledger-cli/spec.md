@@ -23,6 +23,11 @@ ft account list 和 ft account show ACCOUNT_ID MUST 沿用原命令及业务 JSO
 - **WHEN** 同一账户有已入账的分摊项、尚待分摊的草稿和已删除的流水
 - **THEN** 仅按正式有效支付项汇总。无支付项时使用原单笔流水，导入的 transfer_in 和 transfer_out 按来源策略排除，手工记账和手工转账计入对应账户。无发生额时不虚构余额
 
+#### Scenario: 仅通过转账命令记转账
+
+- **WHEN** 查看终端帮助或尝试运行 ft sync run
+- **THEN** 帮助 MUST 不列出 sync，调用该命令 MUST 在本地返回非零退出码且不提交操作。ft cash transfer 保留独立的操作键和收据
+
 #### Scenario: 手工转账
 
 - **WHEN** 使用账户 ID 和时分或时分秒发起转账

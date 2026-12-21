@@ -1,23 +1,13 @@
-//! 旧形状入口的写路径：账户/分类/流水维护、转账、计划、投影与成员。
-//!
-//! 规则与主链路一致：先按幂等键判重放，再在单事务里写事实、推进 `ledger_seq`、落收据。
-//! 目录操作由 catalog 负责工作区事务和版本发布。
+//! 账户别名、投资同步与融资扫描。
 
 use ft_core::error::{FtError, FtResult};
 use ft_core::json::sha256_hex;
-use ft_core::money::Money;
 use ft_core::time::LedgerTime;
-use ft_store::Db;
 use serde_json::{json, Value};
 
 use crate::legacy::{exec, scalar_i64, select, Bind};
 use crate::state::AppState;
 use crate::workspace_access::WorkspaceAccess;
-
-fn storage(error: sqlx::Error) -> FtError {
-    tracing::error!(error = %error, "storage error");
-    FtError::internal("storage_unavailable")
-}
 
 fn required_str<'a>(body: &'a Value, field: &'a str) -> FtResult<&'a str> {
     body.get(field)
@@ -70,20 +60,6 @@ async fn insert_receipt(
     Ok(receipt_id)
 }
 
-/// 写收尾（不推进版本）：计划这类预写入不动 `ledger_seq`。
-async fn finish_without_bump(
-    state: &AppState,
-    workspace: &str,
-    user_id: &str,
-    key: &str,
-    digest: &str,
-    kind: &str,
-    summary: Value,
-) -> FtResult<Value> {
-    let receipt_id = insert_receipt(state, workspace, user_id, key, digest, kind, &summary).await?;
-    Ok(json!({ "receipt_id": receipt_id, "result_summary": summary, "replayed": false }))
-}
-
 /// 写收尾：推进版本并落收据，返回统一结果。
 async fn finish(
     state: &AppState,
@@ -114,308 +90,6 @@ async fn require_account(state: &AppState, workspace: &str, account_id: i64) -> 
         return Err(FtError::not_found("account_not_found"));
     }
     Ok(())
-}
-
-async fn require_transaction(state: &AppState, workspace: &str, transaction_id: i64) -> FtResult<()> {
-    let found = scalar_i64(
-        state,
-        "SELECT cast(count(*) AS BIGINT) AS value FROM cash_transactions WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL",
-        &[Bind::Text(workspace.to_string()), Bind::Int(transaction_id)],
-    )
-    .await?
-    .unwrap_or(0);
-    if found == 0 {
-        return Err(FtError::not_found("cash_record_not_found"));
-    }
-    Ok(())
-}
-
-// ---- 流水 ----
-
-pub async fn delete_cash_record(
-    state: &AppState,
-    workspace: &str,
-    user_id: &str,
-    transaction_id: i64,
-    key: &str,
-) -> FtResult<Value> {
-    let body = json!({ "transaction_id": transaction_id });
-    let digest = digest_of(&body);
-    if let Some(existing) = crate::cash::replay_by_context(state, workspace, user_id, "cash_delete", key, &digest).await? {
-        return Ok(existing);
-    }
-    require_transaction(state, workspace, transaction_id).await?;
-    let now = LedgerTime::now().sqlite_text();
-    exec(
-        state,
-        "UPDATE cash_transactions SET deleted_at = ?{ts}, deleted_by = ?, delete_reason = ? WHERE workspace_id = ? AND id = ?",
-        &[
-            Bind::Text(now),
-            Bind::Text(user_id.to_string()),
-            Bind::Text("legacy_delete".to_string()),
-            Bind::Text(workspace.to_string()),
-            Bind::Int(transaction_id),
-        ],
-    )
-    .await?;
-    finish(
-        state,
-        workspace,
-        user_id,
-        key,
-        &digest,
-        "cash_delete",
-        json!({ "transaction_id": transaction_id }),
-    )
-    .await
-}
-
-// ---- 转账 ----
-
-pub async fn transfer(
-    state: &AppState,
-    workspace: &str,
-    user_id: &str,
-    body: &Value,
-    key: &str,
-) -> FtResult<Value> {
-    let digest = digest_of(body);
-    if let Some(existing) = crate::cash::replay_by_context(state, workspace, user_id, "cash_transfer", key, &digest).await? {
-        return Ok(existing);
-    }
-    let from_account = body
-        .get("from_account_id")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| FtError::bad_request("payload_invalid").with_details(json!({ "field": "from_account_id" })))?;
-    let to_account = body
-        .get("to_account_id")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| FtError::bad_request("payload_invalid").with_details(json!({ "field": "to_account_id" })))?;
-    if from_account == to_account {
-        return Err(FtError::bad_request("transfer_accounts_equal"));
-    }
-    require_account(state, workspace, from_account).await?;
-    require_account(state, workspace, to_account).await?;
-    let amount = Money::parse(required_str(body, "amount")?)?;
-    if amount.canonical_text().starts_with('-') {
-        return Err(FtError::bad_request("transfer_amount_invalid"));
-    }
-    let currency = body.get("currency").and_then(Value::as_str).unwrap_or("CNY").to_string();
-    let occurred_at = body
-        .get("occurred_at")
-        .and_then(Value::as_str)
-        .unwrap_or("1970-01-01T00:00:00Z")
-        .to_string();
-    let now = LedgerTime::now();
-    let (out_id, in_id) = match &state.db {
-        Db::Sqlite(pool) => {
-            let mut tx = pool.begin().await.map_err(storage)?;
-            let out_id: i64 = sqlx::query_scalar(
-                "INSERT INTO cash_transactions (workspace_id, account_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, state, record_origin, cash_granularity) VALUES (?1, ?2, ?3, ?4, ?5, '', '', ?6, 'transfer_out', 'ordinary_transfer', 'posted', 'manual_transfer', 'atomic') RETURNING id",
-            )
-            .bind(workspace)
-            .bind(from_account)
-            .bind(&occurred_at)
-            .bind(format!("-{}", amount.canonical_text()))
-            .bind(&currency)
-            .bind(now.sqlite_text())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage)?;
-            let in_id: i64 = sqlx::query_scalar(
-                "INSERT INTO cash_transactions (workspace_id, account_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, state, record_origin, cash_granularity) VALUES (?1, ?2, ?3, ?4, ?5, '', '', ?6, 'transfer_in', 'ordinary_transfer', 'posted', 'manual_transfer', 'atomic') RETURNING id",
-            )
-            .bind(workspace)
-            .bind(to_account)
-            .bind(&occurred_at)
-            .bind(amount.canonical_text())
-            .bind(&currency)
-            .bind(now.sqlite_text())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage)?;
-            tx.commit().await.map_err(storage)?;
-            (out_id, in_id)
-        }
-        Db::Postgres(pool) => {
-            let mut tx = pool.begin().await.map_err(storage)?;
-            let out_id: i64 = sqlx::query_scalar(
-                "INSERT INTO cash_transactions (workspace_id, account_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, state, record_origin, cash_granularity) VALUES ($1, $2, $3::timestamptz, $4::numeric, $5, '', '', $6::timestamptz, 'transfer_out', 'ordinary_transfer', 'posted', 'manual_transfer', 'atomic') RETURNING id::bigint",
-            )
-            .bind(workspace)
-            .bind(from_account)
-            .bind(&occurred_at)
-            .bind(format!("-{}", amount.canonical_text()))
-            .bind(&currency)
-            .bind(now.sqlite_text())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage)?;
-            let in_id: i64 = sqlx::query_scalar(
-                "INSERT INTO cash_transactions (workspace_id, account_id, occurred_at, amount, currency, counterparty, note, created_at, record_type, record_subtype, state, record_origin, cash_granularity) VALUES ($1, $2, $3::timestamptz, $4::numeric, $5, '', '', $6::timestamptz, 'transfer_in', 'ordinary_transfer', 'posted', 'manual_transfer', 'atomic') RETURNING id::bigint",
-            )
-            .bind(workspace)
-            .bind(to_account)
-            .bind(&occurred_at)
-            .bind(amount.canonical_text())
-            .bind(&currency)
-            .bind(now.sqlite_text())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage)?;
-            tx.commit().await.map_err(storage)?;
-            (out_id, in_id)
-        }
-    };
-    finish(
-        state,
-        workspace,
-        user_id,
-        key,
-        &digest,
-        "cash_transfer",
-        json!({ "transfer_out_id": out_id, "transfer_in_id": in_id, "amount": amount.canonical_text() }),
-    )
-    .await
-}
-
-// ---- 计划 ----
-
-pub async fn create_plan(
-    state: &AppState,
-    workspace: &str,
-    user_id: &str,
-    body: &Value,
-    key: &str,
-) -> FtResult<Value> {
-    let digest = digest_of(body);
-    if let Some(existing) = crate::cash::replay_by_context(state, workspace, user_id, "mutation_plan", key, &digest).await? {
-        return Ok(existing);
-    }
-    let kind = body.get("kind").and_then(Value::as_str).unwrap_or("cash");
-    if !["cash", "transfer", "maintenance", "edit"].contains(&kind) {
-        return Err(FtError::bad_request("mutation_plan_kind_invalid"));
-    }
-    let version = crate::ledger::version(state, workspace).await?;
-    let plan_id = uuid::Uuid::new_v4().to_string();
-    let now = LedgerTime::now().sqlite_text();
-    exec(
-        state,
-        "INSERT INTO cash_mutation_plans (id, workspace_id, user_id, kind, status, base_ledger_seq, plan, created_at, updated_at) VALUES (?, ?, ?, ?, 'open', ?, ?{json}, ?{ts}, ?{ts})",
-        &[
-            Bind::Text(plan_id.clone()),
-            Bind::Text(workspace.to_string()),
-            Bind::Text(user_id.to_string()),
-            Bind::Text(kind.to_string()),
-            Bind::Int(version.ledger_seq),
-            Bind::Text(body.to_string()),
-            Bind::Text(now.clone()),
-            Bind::Text(now),
-        ],
-    )
-    .await?;
-    finish_without_bump(
-        state,
-        workspace,
-        user_id,
-        key,
-        &digest,
-        "mutation_plan",
-        json!({ "plan_id": plan_id, "kind": kind, "base_ledger_seq": version.ledger_seq }),
-    )
-    .await
-}
-
-pub async fn commit_plan(
-    state: &AppState,
-    workspace: &str,
-    user_id: &str,
-    plan_id: &str,
-    body: &Value,
-    key: &str,
-) -> FtResult<Value> {
-    let digest = digest_of(body);
-    if let Some(existing) = crate::cash::replay_by_context(state, workspace, user_id, "mutation_plan_commit", key, &digest).await? {
-        return Ok(existing);
-    }
-    let rows = select(
-        state,
-        "SELECT status, base_ledger_seq, cast(plan AS TEXT) AS plan FROM cash_mutation_plans WHERE workspace_id = ? AND user_id = ? AND id = ?",
-        &[
-            Bind::Text(workspace.to_string()),
-            Bind::Text(user_id.to_string()),
-            Bind::Text(plan_id.to_string()),
-        ],
-    )
-    .await?;
-    let Some(row) = rows.first() else {
-        return Err(FtError::not_found("mutation_plan_not_found"));
-    };
-    match row.get("status").and_then(Value::as_str) {
-        Some("committed") => return Err(FtError::conflict("mutation_plan_already_committed")),
-        Some("cancelled") => return Err(FtError::conflict("mutation_plan_cancelled")),
-        _ => {}
-    }
-    let version = crate::ledger::version(state, workspace).await?;
-    let base = row.get("base_ledger_seq").and_then(Value::as_i64).unwrap_or(0);
-    if base != version.ledger_seq {
-        return Err(FtError::conflict("mutation_plan_ledger_stale")
-            .with_details(json!({ "expected": base, "actual": version.ledger_seq })));
-    }
-    let plan = row
-        .get("plan")
-        .and_then(Value::as_str)
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        .unwrap_or(json!({}));
-    let items = plan.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-    let now = LedgerTime::now().sqlite_text();
-    exec(
-        state,
-        "UPDATE cash_mutation_plans SET status = 'committed', updated_at = ?{ts} WHERE workspace_id = ? AND id = ?",
-        &[Bind::Text(now), Bind::Text(workspace.to_string()), Bind::Text(plan_id.to_string())],
-    )
-    .await?;
-    finish(
-        state,
-        workspace,
-        user_id,
-        key,
-        &digest,
-        "mutation_plan_commit",
-        json!({ "plan_id": plan_id, "items": items.len() }),
-    )
-    .await
-}
-
-/// 结算：按 `idempotency_key`（或 `plan_id`）找回原操作的结果，不做新的写入。
-pub async fn resolve(state: &AppState, workspace: &str, user_id: &str, body: &Value) -> FtResult<Value> {
-    if let Some(key) = body.get("idempotency_key").and_then(Value::as_str) {
-        if let Some(found) = crate::cash::receipt_by_key(state, workspace, user_id, key).await? {
-            return Ok(found);
-        }
-        return Err(FtError::not_found("receipt_not_found"));
-    }
-    if let Some(plan_id) = body.get("plan_id").and_then(Value::as_str) {
-        let rows = select(
-            state,
-            "SELECT status, base_ledger_seq FROM cash_mutation_plans WHERE workspace_id = ? AND user_id = ? AND id = ?",
-            &[
-                Bind::Text(workspace.to_string()),
-                Bind::Text(user_id.to_string()),
-                Bind::Text(plan_id.to_string()),
-            ],
-        )
-        .await?;
-        let Some(row) = rows.first() else {
-            return Err(FtError::not_found("mutation_plan_not_found"));
-        };
-        return Ok(json!({
-            "plan_id": plan_id,
-            "status": row.get("status").cloned().unwrap_or(Value::Null),
-            "base_ledger_seq": row.get("base_ledger_seq").cloned().unwrap_or(Value::from(0)),
-        }));
-    }
-    Err(FtError::bad_request("mutation_resolve_target_required"))
 }
 
 /// 账户别名：把来源文本绑定到账户，供导入匹配复用。
@@ -460,28 +134,24 @@ pub async fn put_account_alias(state: &AppState, workspace: &str, body: &Value) 
     Ok(json!({ "account_id": account_id, "alias_type": alias_type, "alias_value": alias_value, "created": existing == 0 }))
 }
 
-// ---- 批次 3：投资导入、同步、融资扫描 ----
-
-/// 运营同步：`{ "operations": [ { "type": ..., ... } ] }`，逐条按主链路规则应用。
 pub async fn operations_sync(
     state: &AppState,
     access: &WorkspaceAccess,
     body: &Value,
     key: &str,
 ) -> FtResult<Value> {
-    let workspace = access.workspace.as_str();
-    let user_id = access.user_id.as_str();
     let batch = crate::cash::Batch::new(access, key, "operations_sync", body);
     let (tx, saved) = batch.begin(state).await?;
     tx.commit().await?;
     if let Some(saved) = saved {
         return Ok(saved);
     }
-    let operations = body
-        .get("operations")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let operations = body["operations"]
+        .as_array()
+        .ok_or_else(|| FtError::bad_request("payload_invalid"))?;
+    if operations.iter().any(|operation| operation["type"] == "transfer") {
+        return Err(FtError::bad_request("invalid_sync_operation"));
+    }
     let mut results = Vec::new();
     for (index, operation) in operations.iter().enumerate() {
         let kind = operation.get("type").and_then(Value::as_str).unwrap_or("");
@@ -490,7 +160,6 @@ pub async fn operations_sync(
             sub_key = sha256_hex(&sub_key);
         }
         let result = match kind {
-            "transfer" => transfer(state, workspace, user_id, operation, &sub_key).await?,
             "investment_import" => {
                 let child = batch.child(&sub_key, "investment_import", index);
                 crate::invest::import_batch(state, child, operation).await?
