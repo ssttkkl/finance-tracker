@@ -29,7 +29,7 @@ class ImportTaskStateTest {
         val request = assertNotNull(checking.activeRequest)
         assertNull(checking.acceptReceipt(request, receipt().copy(planId = "other")).receipt)
         assertNull(checking.acceptReceipt(request.copy(sequence = request.sequence + 1), receipt()).receipt)
-        val accepted = checking.acceptReceipt(request, receipt(), state.frozenCommand)
+        val accepted = checking.acceptReceipt(request, receipt(), state.frozenCommand, "s1")
         assertEquals(receipt(), accepted.receipt)
         assertFalse(accepted.hasSubmission)
     }
@@ -141,20 +141,21 @@ class ImportTaskStateTest {
     }
 
     @Test fun authoritativeSameSessionReceiptDropsOldPlanButOrdinaryReceiptCannotBypassBinding() {
-        val session = "a".repeat(43)
-        val first = "ip_$session.${"b".repeat(16)}"
-        val other = "ip_$session.${"c".repeat(16)}"
+        val session = "s1"
+        val first = "first"
+        val other = "other"
         val oldFile = ImportPlanFile("old", "synthetic.csv", "failed", null, emptyList(), "row_unreadable", true)
         val prepared = prepared().let { it.copy(context = it.context!!.copy(sessionId = session),
             plan = it.plan!!.copy(planId = first, sessionId = session, files = listOf(oldFile)), resultFiles = listOf(oldFile)) }
         val pending = prepared.beginConfirmation("original").failed(DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE))
-        val receipt = receipt().copy(planId = other)
+        val receipt = receipt().copy(planId = other, importSessionRevision = 5)
         assertNull(pending.received(receipt).receipt)
         val completed = pending.resolved(ImportResolveResult("committed", receipt))
         assertEquals(receipt, completed.receipt)
         assertTrue(completed.resultFiles.isEmpty())
         assertNull(completed.plan)
-        for (invalid in listOf(receipt.copy(planId = "ip_${"z".repeat(43)}.${"c".repeat(16)}"), receipt.copy(planId = first, operationKind = "account_create"))) {
+        for (invalid in listOf(receipt.copy(importSessionId = "other"), receipt.copy(importSessionRevision = 4),
+            receipt.copy(planId = first, operationKind = "account_create"))) {
             val rejected = pending.resolved(ImportResolveResult("committed", invalid))
             assertNull(rejected.receipt)
             assertEquals(ImportSubmissionState.UNKNOWN, rejected.submission)
@@ -270,7 +271,7 @@ class ImportTaskStateTest {
         val rejected = saving.acceptReceipt(request, unrelated, command)
         assertNull(rejected.receipt)
         assertEquals(command, rejected.frozenCommand)
-        val result = receipt().copy(operationKind = "import_confirm")
+        val result = receipt()
         assertEquals(result, saving.acceptReceipt(request, result, command).receipt)
     }
 
@@ -350,7 +351,7 @@ class ImportTaskStateTest {
     @Test fun committedResultRejectsLatePreviewPagesDetailsAndProcessing() {
         val sending = prepared().beginConfirmation("original")
         val request = assertNotNull(sending.activeRequest)
-        val done = sending.acceptReceipt(request, receipt())
+        val done = sending.acceptReceipt(request, receipt(), sending.frozenCommand)
         assertNull(done.plan)
         assertEquals(done, done.acceptItemPage(request, "ip_one", "all", ImportItemPage(plan().items, null), false))
         assertEquals(done, done.acceptDetail(request, "ip_one", detail()))
@@ -384,6 +385,18 @@ class ImportTaskStateTest {
         assertEquals(second.frozenCommand, wrong.frozenCommand)
     }
 
+    @Test fun wrongSessionOrRevisionCannotCompleteEvenWhenPlanMatches() {
+        val sending = prepared().beginConfirmation("original")
+        val token = assertNotNull(sending.activeRequest)
+        val command = assertNotNull(sending.frozenCommand)
+        val current = receipt().copy(operationKind = "import_confirm", importSessionId = "s1", importSessionRevision = command.revision)
+        for (wrong in listOf(current.copy(importSessionId = "other"), current.copy(importSessionRevision = command.revision + 1),
+            current.copy(operationKind = "import"), current.copy(importSessionId = null))) {
+            assertNull(sending.acceptReceipt(token, wrong, command).receipt)
+            assertNull(sending.acceptResolution(token, ImportResolveResult("committed", wrong), command, "s1").receipt)
+        }
+    }
+
     @Test fun importReceiptRejectsAnotherOperationOrMismatchedRestoredId() {
         val sending = prepared().beginConfirmation("original")
         val request = assertNotNull(sending.activeRequest)
@@ -399,6 +412,9 @@ class ImportTaskStateTest {
         val restoreRequest = assertNotNull(restored.activeRequest)
         assertEquals(receipt, restored.acceptReceipt(restoreRequest, receipt).receipt)
         assertNull(restored.acceptReceipt(restoreRequest, receipt.copy(receiptId = "different")).receipt)
+        val reopened = restored.copy(context = context(ImportChoiceSet()).copy(state = "committed", receiptId = receipt.receiptId))
+        assertNull(reopened.acceptReceipt(restoreRequest, receipt.copy(importSessionId = "other")).receipt)
+        assertEquals(receipt, reopened.acceptReceipt(restoreRequest, receipt).receipt)
     }
 
     @Test fun malformedSuccessCannotCompleteConfirmationOrRestoredReceipt() {
@@ -438,12 +454,12 @@ class ImportTaskStateTest {
     }
     private fun ImportTaskUiState.resolved(value: ImportResolveResult): ImportTaskUiState {
         val requested = beginResolution(); val token = assertNotNull(requested.activeRequest)
-        return requested.acceptResolution(token, value).finishRequest(token)
+        return requested.acceptResolution(token, value, requested.frozenCommand).finishRequest(token)
     }
     private fun ImportTaskUiState.received(value: ImportReceipt): ImportTaskUiState {
         val requested = if (activeRequest != null) this else beginResolution()
         val token = assertNotNull(requested.activeRequest)
-        return requested.acceptReceipt(token, value).finishRequest(token)
+        return requested.acceptReceipt(token, value, requested.frozenCommand).finishRequest(token)
     }
 
     @Test fun olderUploadedContextCannotReplaceNewerRevision() {
@@ -486,6 +502,6 @@ class ImportTaskStateTest {
     private fun detail() = ImportItemDetail("item1", listOf(ImportMemberDetail("f:r1", null, "create_posted", StructuredObject(emptyMap()),
         listOf("note"), listOf("apply", "defer"), null)), emptyList(), emptyList(), emptyList(), emptyList())
     private fun processing() = ImportProcessingDetail("f:r2", null, "f", "skip", null, null, "row_unreadable", "未能读取", null, null, null)
-    private fun receipt() = ImportReceipt("receipt1", "ip_one", "import", true, "2026-01-01", "partial", emptyMap(),
-        1, 1, 9, null, null, null, null)
+    private fun receipt() = ImportReceipt("receipt1", "ip_one", "import_confirm", true, "2026-01-01", "partial", emptyMap(),
+        1, 1, 9, null, null, null, null, importSessionId = "s1", importSessionRevision = 4)
 }

@@ -8,9 +8,25 @@ import kotlinx.coroutines.CancellationException
 import kotlin.test.*
 
 class ImportRecoveryStoreTest {
-    private val session = "a".repeat(43)
-    private val plan = "ip_$session.${"b".repeat(16)}"
+    private val session = "b22756f7-bdf3-4315-92b3-79fd14a4abd7"
+    private val plan = "61aae347-16c4-4970-9897-9861c2be53fa"
     private val scope = ImportRecoveryScope("https://one.test", "person@one.test", "workspace1")
+
+    @Test fun oldSessionAndPlanCannotReplaceAnOnlineSubmission() = runTest {
+        val memory = RecoveryMemoryStorage()
+        val store = ScopedImportRecoveryStore(scope, memory, online = true)
+        val original = ImportRecoveryPointer.Submission("b22756f7-bdf3-4315-92b3-79fd14a4abd7",
+            ImportFrozenCommand("61aae347-16c4-4970-9897-9861c2be53fa", 3, "original"))
+        store.save(original)
+        val old = "a".repeat(43)
+        assertFailsWith<DomainFailure> { store.save(ImportRecoveryPointer.Session(old)) }
+        assertFailsWith<DomainFailure> {
+            store.save(ImportRecoveryPointer.Submission(old, ImportFrozenCommand("ip_$old.${"b".repeat(16)}", 3, "old")))
+        }
+        assertEquals(original, store.load())
+        memory.values[memory.values.keys.single()] = """{"version":1,"kind":"session","sessionId":"$old"}"""
+        assertFailsWith<DomainFailure> { store.load() }
+    }
 
     @Test fun onlineImportNeverResumesOrOverwritesDemoSessions() = runTest {
         val storage = RecoveryMemoryStorage()
@@ -46,7 +62,7 @@ class ImportRecoveryStoreTest {
         store.save(submission)
         assertEquals(submission,ScopedImportRecoveryStore(scope,memory).load())
         assertNull(ScopedImportRecoveryStore(scope.copy(workspaceId="other"),memory).load())
-        for (bad in listOf(command.copy(planId=sid),command.copy(planId=plan),command.copy(revision=1),
+        for (bad in listOf(command.copy(planId=sid),command.copy(planId="not-a-plan"),command.copy(revision=1),
             command.copy(planId=pid.uppercase()),command.copy(planId="unsafe"),command.copy(idempotencyKey=""))) {
             assertFailsWith<DomainFailure> { store.save(submission.copy(command=bad)) }
             assertEquals(submission,store.load())
@@ -54,7 +70,7 @@ class ImportRecoveryStoreTest {
         val raw = memory.values.values.single()
         val key = memory.values.keys.single()
         for (invalid in listOf(raw.replace("submission","local_batch"),raw.replace("submission","receipt"),
-            raw.replace(sid,session),raw.replace(pid,plan),raw.dropLast(1)+""","password":"bad"}""")) {
+            raw.replace(sid,"a".repeat(43)),raw.replace(pid,"old-plan"),raw.dropLast(1)+""","password":"bad"}""")) {
             memory.values[key] = invalid
             assertFailsWith<DomainFailure> { store.load() }
         }
@@ -82,16 +98,6 @@ class ImportRecoveryStoreTest {
         assertFailsWith<CancellationException> { store.clear() }
     }
 
-    @Test fun publicPlanIdentifierRoundTripsAndBelongsToTheSameSession() = runTest {
-        val storage = RecoveryMemoryStorage()
-        val store = ScopedImportRecoveryStore(scope, storage)
-        val sessionId = "a".repeat(43)
-        val pointer = ImportRecoveryPointer.Submission(sessionId, ImportFrozenCommand("ip_$sessionId.${"b".repeat(16)}", 2, "original"))
-        store.save(pointer)
-        assertEquals(pointer, store.load())
-        assertFailsWith<DomainFailure> { store.save(pointer.copy(sessionId = "c".repeat(43))) }
-    }
-
     @Test fun savesOnlyReferencesAndRestoresFrozenRequestExactly() = runTest {
         val storage = RecoveryMemoryStorage()
         val store = ScopedImportRecoveryStore(scope, storage)
@@ -114,10 +120,10 @@ class ImportRecoveryStoreTest {
     @Test fun serverPrincipalAndWorkspaceEachIsolateRecovery() = runTest {
         val storage = RecoveryMemoryStorage()
         val scopes = listOf(scope, scope.copy(apiOrigin = "https://two.test"), scope.copy(principal = "other@one.test"), scope.copy(workspaceId = "workspace2"))
-        scopes.forEachIndexed { index, value -> ScopedImportRecoveryStore(value, storage).save(ImportRecoveryPointer.Session("a".repeat(42) + index)) }
-        scopes.forEachIndexed { index, value -> assertEquals(ImportRecoveryPointer.Session("a".repeat(42) + index), ScopedImportRecoveryStore(value, storage).load()) }
+        scopes.forEachIndexed { index, value -> ScopedImportRecoveryStore(value, storage).save(ImportRecoveryPointer.Session(session.dropLast(1) + index)) }
+        scopes.forEachIndexed { index, value -> assertEquals(ImportRecoveryPointer.Session(session.dropLast(1) + index), ScopedImportRecoveryStore(value, storage).load()) }
         ScopedImportRecoveryStore(scopes[1], storage).clear()
-        assertEquals(ImportRecoveryPointer.Session("a".repeat(42) + 0), ScopedImportRecoveryStore(scope, storage).load())
+        assertEquals(ImportRecoveryPointer.Session(session.dropLast(1) + 0), ScopedImportRecoveryStore(scope, storage).load())
         assertNull(ScopedImportRecoveryStore(scopes[1], storage).load())
     }
 
@@ -172,7 +178,7 @@ class ImportRecoveryStoreTest {
         val store = ScopedImportRecoveryStore(scope, storage)
         for (pointer in listOf(ImportRecoveryPointer.Session("../private"), ImportRecoveryPointer.Receipt(""),
             ImportRecoveryPointer.Submission(session, ImportFrozenCommand(plan, -1, "key")),
-            ImportRecoveryPointer.Submission(session, ImportFrozenCommand(plan, 1, "x".repeat(256))))) {
+            ImportRecoveryPointer.Submission(session, ImportFrozenCommand(plan, 2, "x".repeat(256))))) {
             assertFailsWith<DomainFailure> { store.save(pointer) }
         }
         assertTrue(storage.values.isEmpty())

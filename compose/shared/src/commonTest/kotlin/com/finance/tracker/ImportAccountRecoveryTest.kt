@@ -16,7 +16,7 @@ class ImportAccountRecoveryTest {
         val accounts = ScopedImportAccountRecovery(scope, storage)
         val main = ScopedImportRecoveryStore(scope, storage)
         accounts.add("first-key"); accounts.add("second-key")
-        main.save(ImportRecoveryPointer.Session("a".repeat(43)))
+        main.save(ImportRecoveryPointer.Session("b22756f7-bdf3-4315-92b3-79fd14a4abd7"))
         main.clear()
         assertEquals(setOf("first-key", "second-key"), accounts.keys().toSet())
         for (other in listOf(scope.copy(apiOrigin = "https://other.test"), scope.copy(principal = "other@test"), scope.copy(workspaceId = "other"))) {

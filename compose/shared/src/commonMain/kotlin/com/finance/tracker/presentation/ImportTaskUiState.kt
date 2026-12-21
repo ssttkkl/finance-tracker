@@ -239,20 +239,19 @@ data class ImportTaskUiState(
             workStage = ImportWorkStage.VERIFYING)
     }
 
-    fun acceptResolution(request: ImportTaskRequest, value: ImportResolveResult, originalCommand: ImportFrozenCommand? = null, sessionId: String? = null): ImportTaskUiState {
+    fun acceptResolution(request: ImportTaskRequest, value: ImportResolveResult, originalCommand: ImportFrozenCommand? = null, sessionId: String? = context?.sessionId): ImportTaskUiState {
         if (activeRequest != request || frozenCommand == null || receipt != null) return this
         return when (value.status) {
-            "committed" -> value.receipt?.takeIf { it.committed &&
-                (it.operationKind == "import_confirm" && sessionId != null && it.importSessionId == sessionId &&
-                    originalCommand == frozenCommand && it.planId != null &&
-                    (if (it.planId == frozenCommand.planId) it.importSessionRevision == frozenCommand.revision
-                     else (it.importSessionRevision ?: 0) > frozenCommand.revision) ||
-                    it.operationKind == "import" && sameImportSession(frozenCommand.planId, it.planId)) }?.let {
-                copy(receiptToFetch = it.receiptId, plan = plan.takeIf { old -> old?.planId == it.planId },
-                    resultFiles = resultFiles.takeIf { _ -> frozenCommand.planId == it.planId }.orEmpty())
-                    .acceptReceipt(request, it, originalCommand)
+            "committed" -> {
+                val saved = value.receipt
+                if (originalCommand != frozenCommand || saved == null || sessionId == null ||
+                    saved.importSessionId != sessionId) return unknownReceipt()
+                val samePlan = saved.planId == frozenCommand.planId
+                val revision = saved.importSessionRevision ?: return unknownReceipt()
+                if (samePlan && revision != frozenCommand.revision || !samePlan && revision <= frozenCommand.revision)
+                    return unknownReceipt()
+                completed(saved, keepFiles = samePlan)
             }
-                ?: copy(submission = ImportSubmissionState.UNKNOWN, busy = false, errorCode = "request_failed", errorDiagnostic = null)
             "pending" -> copy(submission = ImportSubmissionState.UNKNOWN, busy = false, errorCode = null, errorDiagnostic = null)
             "retry_original" -> copy(submission = ImportSubmissionState.RETRY_ORIGINAL, busy = false, errorCode = null, errorDiagnostic = null)
             "not_committed" -> copy(phase = ImportTaskPhase.PREPARE, submission = ImportSubmissionState.IDLE,
@@ -263,18 +262,30 @@ data class ImportTaskUiState(
         }
     }
 
-    fun acceptReceipt(request: ImportTaskRequest, value: ImportReceipt, originalCommand: ImportFrozenCommand? = null): ImportTaskUiState {
-        if (activeRequest != request) return this
-        if (receipt != null) return this
-        val restored = receiptToFetch == value.receiptId
-        val correlated = frozenCommand != null && originalCommand == frozenCommand
-        val accepted = value.committed && value.receiptId.isNotBlank() && value.operationKind in setOf("import", "import_confirm") &&
-            (frozenCommand != null && frozenCommand.planId == value.planId || restored) &&
-            (originalCommand == null || correlated)
-        if (!accepted) {
-            return copy(submission = ImportSubmissionState.UNKNOWN, busy = false, errorCode = "request_failed", errorDiagnostic = null)
+    fun acceptReceipt(
+        request: ImportTaskRequest, value: ImportReceipt, originalCommand: ImportFrozenCommand? = null,
+        sessionId: String? = context?.sessionId,
+    ): ImportTaskUiState {
+        if (activeRequest != request || receipt != null) return this
+        if (frozenCommand == null) {
+            if (originalCommand != null || receiptToFetch != value.receiptId ||
+                sessionId != null && sessionId != value.importSessionId) return unknownReceipt()
+        } else if (originalCommand != frozenCommand || value.planId != frozenCommand.planId ||
+            value.importSessionRevision != frozenCommand.revision || value.importSessionId != sessionId) {
+            return unknownReceipt()
         }
-        return copy(phase = ImportTaskPhase.RESULT, resultFiles = plan?.files ?: resultFiles, plan = null, receipt = value, receiptToFetch = null, frozenCommand = null,
+        return completed(value, keepFiles = plan?.planId == value.planId)
+    }
+
+    private fun unknownReceipt() = copy(submission = ImportSubmissionState.UNKNOWN, busy = false,
+        errorCode = "request_failed", errorDiagnostic = null)
+
+    private fun completed(value: ImportReceipt, keepFiles: Boolean): ImportTaskUiState {
+        if (!value.committed || value.operationKind != "import_confirm" || value.receiptId.isBlank() ||
+            value.planId.isNullOrBlank() || value.importSessionId.isNullOrBlank() ||
+            (value.importSessionRevision ?: 0) < 2) return unknownReceipt()
+        return copy(phase = ImportTaskPhase.RESULT, resultFiles = if (keepFiles) plan?.files ?: resultFiles else emptyList(),
+            plan = null, receipt = value, receiptToFetch = null, frozenCommand = null,
             submission = ImportSubmissionState.COMPLETE, busy = false, errorCode = null, errorDiagnostic = null,
             items = emptyList(), nextCursor = null, itemsInitialized = false, details = emptyMap(),
             processingItems = emptyList(), processingNextCursor = null, processingInitialized = false)
@@ -308,10 +319,3 @@ private fun normalizeMergedAccountSelections(
 }
 
 private fun invalidTaskChoice(): Nothing = throw DomainFailure("import_input_invalid", 0, FailureCategory.RECOVERABLE)
-
-private fun sameImportSession(expected: String, actual: String?): Boolean {
-    if (expected == actual) return true
-    val pattern = Regex("ip_([A-Za-z0-9_-]{43})\\.([A-Za-z0-9_-]{16})")
-    val first = pattern.matchEntire(expected)?.groupValues?.get(1) ?: return false
-    return actual?.let { pattern.matchEntire(it)?.groupValues?.get(1) } == first
-}

@@ -50,6 +50,9 @@ class DemoCashImportLifecycleTest {
         val plan = repo.preview(context.sessionId, context.revision!!, null, choices)
         assertEquals(2L, plan.itemCounts["pending"])
         val receipt = repo.confirm(plan.planId, plan.sessionRevision, "draft-import")
+        assertEquals("import_confirm", receipt.operationKind)
+        assertEquals(context.sessionId, receipt.importSessionId)
+        assertEquals(plan.sessionRevision, receipt.importSessionRevision)
         assertEquals(2L, receipt.pendingItemCount)
         val rows = graph.financeRepository.fetchCashPage(CashFilters(state = "draft")).items
         assertEquals(2, rows.size)

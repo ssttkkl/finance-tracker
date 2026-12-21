@@ -55,7 +55,7 @@ class ImportTaskViewModelTest {
     } }
 
     @Test fun originalSubmissionRecoveryDeliversTheReceiptBeforeReturning() = runTest { task { vm, repo, store ->
-        val command = ImportFrozenCommand(TASK_PLAN, 2, "original")
+        val command = ImportFrozenCommand(TASK_PLAN, 3, "original")
         store.pointer = ImportRecoveryPointer.Submission(TASK_SESSION, command)
         repo.resolutions.add(ImportResolveResult("committed", taskReceipt()))
         repo.afterResolutionDelivery = {
@@ -295,7 +295,7 @@ class ImportTaskViewModelTest {
         vm.restore(); advanceUntilIdle(); vm.preview(); advanceUntilIdle()
         repo.beforeConfirm = { throw DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE) }
         vm.confirm(); advanceUntilIdle()
-        repo.current = repo.current.copy(lastPlanId = "ip_$TASK_SESSION.${"z".repeat(16)}", revision = 4)
+        repo.current = repo.current.copy(lastPlanId = "newer", revision = 4)
         repo.resolutions.add(ImportResolveResult("not_committed", null))
         vm.resolve(); advanceUntilIdle()
         assertEquals("open", vm.state.value.context?.state)
@@ -1029,7 +1029,7 @@ class ImportTaskViewModelTest {
 
     @Test fun anotherPlanCommittedInSameSessionIsAuthoritativeDuringResolution() = runTest { task { _, repo, store ->
         store.pointer = ImportRecoveryPointer.Submission(TASK_SESSION, ImportFrozenCommand(TASK_PLAN, 3, "original"))
-        val other = taskReceipt().copy(planId = "ip_$TASK_SESSION.${"c".repeat(16)}")
+        val other = taskReceipt().copy(planId = "newer", importSessionRevision = 4)
         repo.resolutions.add(ImportResolveResult("committed", other))
         val vm = CashImportTaskViewModel(repo, store)
         vm.restore(); advanceUntilIdle()
@@ -1203,9 +1203,10 @@ class ImportTaskViewModelTest {
     }
 }
 
-private val TASK_SESSION = "a".repeat(43)
-private val TASK_PLAN = "ip_$TASK_SESSION.${"b".repeat(16)}"
-private fun taskReceipt() = ImportReceipt("receipt1", TASK_PLAN, "import", true, "2026-10-23T00:00:00Z", "complete", emptyMap(), 0, 0, 1, null, null, null, null)
+private const val TASK_SESSION = "b22756f7-bdf3-4315-92b3-79fd14a4abd7"
+private const val TASK_PLAN = "61aae347-16c4-4970-9897-9861c2be53fa"
+private fun taskReceipt() = ImportReceipt("receipt1", TASK_PLAN, "import_confirm", true, "2026-10-23T00:00:00Z", "complete", emptyMap(), 0, 0, 1, null, null, null, null,
+    importSessionId = TASK_SESSION, importSessionRevision = 3)
 private fun taskFile() = object : FileSource {
     override val name = "synthetic.csv"
     override val mediaType: String? = null

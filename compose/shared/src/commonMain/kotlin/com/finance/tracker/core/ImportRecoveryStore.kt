@@ -55,10 +55,10 @@ class ScopedImportRecoveryStore(
 
     override suspend fun save(value: ImportRecoveryPointer) = mutex.withLock {
         val stored = when (value) {
-            is ImportRecoveryPointer.Session -> StoredImportPointer(pointerVersion(value.sessionId), "session", sessionId = value.sessionId)
-            is ImportRecoveryPointer.Submission -> StoredImportPointer(pointerVersion(value.sessionId), "submission", sessionId = value.sessionId,
+            is ImportRecoveryPointer.Session -> StoredImportPointer(SESSION_VERSION, "session", sessionId = value.sessionId)
+            is ImportRecoveryPointer.Submission -> StoredImportPointer(SESSION_VERSION, "submission", sessionId = value.sessionId,
                 planId = value.command.planId, revision = value.command.revision, key = value.command.idempotencyKey)
-            is ImportRecoveryPointer.Receipt -> StoredImportPointer(1, "receipt", receiptId = value.receiptId)
+            is ImportRecoveryPointer.Receipt -> StoredImportPointer(RECEIPT_VERSION, "receipt", receiptId = value.receiptId)
         }
         stored.toPointer()
         access { storage.write(key, Json.encodeToString(stored)) }
@@ -80,7 +80,8 @@ internal fun importRecoveryNamespace(scope: ImportRecoveryScope): String {
 }
 
 private val rustImportId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
-private fun pointerVersion(sessionId: String) = if (rustImportId.matches(sessionId)) 3 else 1
+private const val SESSION_VERSION = 3
+private const val RECEIPT_VERSION = 1
 
 @Serializable(with = StoredImportPointerSerializer::class)
 private data class StoredImportPointer(
@@ -88,30 +89,22 @@ private data class StoredImportPointer(
     val revision: Long? = null, val key: String? = null, val receiptId: String? = null,
 ) {
     fun toPointer(): ImportRecoveryPointer {
-        if (version !in setOf(1, 3)) invalidRecovery()
-        val online = version == 3
-        fun session(): String = sessionId?.takeIf {
-            if (online) rustImportId.matches(it) else it.matches(Regex("[A-Za-z0-9_-]{43}"))
-        } ?: invalidRecovery()
+        fun session(): String = sessionId?.takeIf { version == SESSION_VERSION && rustImportId.matches(it) }
+            ?: invalidRecovery()
         return when (kind) {
             "session" -> {
                 if (planId != null || revision != null || key != null || receiptId != null) invalidRecovery()
                 ImportRecoveryPointer.Session(session())
             }
             "submission" -> {
-                if (receiptId != null || revision == null || revision <= 0 || key == null ||
-                    !key.matches(Regex("[A-Za-z0-9_:.~-]{1,255}"))) invalidRecovery()
                 val source = session()
-                if (online) {
-                    if (revision < 2 || planId == null || !rustImportId.matches(planId) || planId == source) invalidRecovery()
-                    return ImportRecoveryPointer.Submission(source, ImportFrozenCommand(planId, revision, key))
-                }
-                val match = planId?.let { Regex("ip_([A-Za-z0-9_-]{43})\\.([A-Za-z0-9_-]{16})").matchEntire(it) } ?: invalidRecovery()
-                if (match.groupValues[1] != source) invalidRecovery()
+                if (receiptId != null || revision == null || revision < 2 || key == null ||
+                    !key.matches(Regex("[A-Za-z0-9_:.~-]{1,255}")) || planId == null ||
+                    !rustImportId.matches(planId) || planId == source) invalidRecovery()
                 ImportRecoveryPointer.Submission(source, ImportFrozenCommand(planId, revision, key))
             }
             "receipt" -> {
-                if (online || sessionId != null || planId != null || revision != null || key != null) invalidRecovery()
+                if (version != RECEIPT_VERSION || sessionId != null || planId != null || revision != null || key != null) invalidRecovery()
                 ImportRecoveryPointer.Receipt(receiptId?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,36}")) } ?: invalidRecovery())
             }
             else -> invalidRecovery()
@@ -142,7 +135,7 @@ private object StoredImportPointerSerializer : KSerializer<StoredImportPointer> 
             if (primitive.isString || !primitive.content.matches(Regex("[0-9]+"))) invalidRecovery()
             primitive.content.toLongOrNull() ?: invalidRecovery()
         }
-        val version = number(0)?.takeIf { it in 1L..3L }?.toInt() ?: invalidRecovery()
+        val version = number(0)?.takeIf { it == SESSION_VERSION.toLong() || it == RECEIPT_VERSION.toLong() }?.toInt() ?: invalidRecovery()
         return StoredImportPointer(version, text(1) ?: invalidRecovery(), text(2), text(3), number(4), text(5), text(6))
     }
     override fun serialize(encoder: Encoder, value: StoredImportPointer) {

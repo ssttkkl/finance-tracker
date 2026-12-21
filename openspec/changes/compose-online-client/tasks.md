@@ -1,5 +1,15 @@
 # Compose 在线迁移
 
+## 导入恢复只接收当前会话的结果
+
+- [x] 1. 思考。B 类。恢复存储能保存旧会话引用，状态层按旧计划 ID 的前缀推断会话并接受旧操作类型。与 Rust 会话、计划独立和原操作查询要求不符。
+- [x] 2. 计划。在线及演示使用相互独立的 UUID 和 import_confirm。保持存储隔离和线上未决提交，拒绝旧会话或计划格式。收据仍只按收据 ID 恢复。直接提交须匹配原会话、计划和修订，原键查询才允许同会话更新的计划。
+- [x] 3. 拆分。旧格式不能覆盖未决提交，错会话、错修订与旧操作不得完成。覆盖原操作查询、确认后重启及演示。
+- [x] 4. 构建。旧会话可覆盖未决提交、同计划错会话可完成两条回归先失败再转绿。拒绝从旧前缀识别会话，演示与正式共享收据规则。会话与未决提交仅使用版本 3，已保存的收据 ID 沿用其独立格式。
+- [x] 5. 审查。独立 5a、5b 工程和契约审查无阻断。补已提交会话取回相同收据 ID 但不同会话的反例及演示收据断言。原命令不因错误收据丢失。无页面、交互或文案变化。
+- [x] 6. 验证。2026-12-22 04:19 CST，HEAD 与基线 3b36d6fe3。隔离副本含待确认页面。Gradle :shared:compileKotlinWasmJs、:shared:compileKotlinJs、:shared:testAndroidHostTest（排除投资集成，877 通过）、:shared:compileKotlinIosArm64、:shared:compileKotlinIosSimulatorArm64、:shared:iosSimulatorArm64Test（导入、恢复及演示 213 通过）。Chrome 1440×1050，http://127.0.0.1:29658/w/{workspace}/cash-import，compose-core-ui-workflows 两项通过。复导切换处理方式，断开确认响应后查回同一收据，重载后进入待处理。预期连接中断和版本拒绝，未见额外错误，截图 waiting.png、confirmed.png、receipt.png 由测试生成。未做真机交互。online-client.py、OpenSpec 全量严格校验 43 项和 diff 检查通过。
+- [x] 7. 收尾。同步设计和功能地图，现行 README、命令示例及术语无变化。原键恢复和移除旧格式属于已定范围，无新增规范。回退客户端时保留线上未决操作及收据，无需改变账本。
+
 ## 移除 Compose 旧导入请求和关联改选状态
 
 - [x] 1. 思考。B 类。线上计划只读展示关联，HTTP 与 CLI 的选择入口独立。Compose 仍有仅测试调用的旧会话、请求、计划映射及改选方法。流水详情复用的成员、候选、分组等响应保持不变。

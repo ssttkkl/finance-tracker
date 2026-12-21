@@ -560,8 +560,7 @@ class CashImportTaskViewModel(
         val sessionId = state.value.context?.sessionId ?: recoverySessionId ?: invalidTask()
         val result = repository.resolveInSession(sessionId, command) { receipt ->
             if (!current(request)) throw CancellationException("import_task_detached")
-            mutableState.value = state.value.acceptResolution(request, ImportResolveResult("committed", receipt), command, sessionId).copy(busy = true)
-            publishReceipt(request, receipt, command)
+            publishReceipt(request, receipt, command, resolved = true)
         }
         if (!current(request)) return
         mutableState.value = state.value.acceptResolution(request, result, command, sessionId).copy(busy = true)
@@ -595,12 +594,20 @@ class CashImportTaskViewModel(
         }
     }
 
-    private suspend fun publishReceipt(request: ImportTaskRequest, receipt: ImportReceipt, originalCommand: ImportFrozenCommand? = null) {
+    private suspend fun publishReceipt(
+        request: ImportTaskRequest, receipt: ImportReceipt, originalCommand: ImportFrozenCommand? = null,
+        resolved: Boolean = false,
+    ) {
         if (!current(request)) {
             if (originalCommand != null) throw CancellationException("import_task_detached")
             return
         }
-        mutableState.value = state.value.acceptReceipt(request, receipt, originalCommand).copy(busy = true)
+        val before = state.value
+        val sessionId = before.context?.sessionId ?: recoverySessionId
+        val accepted = if (resolved) {
+            before.acceptResolution(request, ImportResolveResult("committed", receipt), originalCommand, sessionId)
+        } else before.acceptReceipt(request, receipt, originalCommand, sessionId)
+        mutableState.value = accepted.copy(busy = true)
         if (originalCommand != null) check(state.value.receipt == receipt) { "import_receipt_not_accepted" }
         if (state.value.receipt?.receiptId == receipt.receiptId) {
             recovery.save(ImportRecoveryPointer.Receipt(receipt.receiptId))

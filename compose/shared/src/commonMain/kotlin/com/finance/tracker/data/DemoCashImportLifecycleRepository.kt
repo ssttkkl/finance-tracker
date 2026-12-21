@@ -2,11 +2,16 @@ package com.finance.tracker.data
 
 import com.finance.tracker.domain.*
 import com.finance.tracker.core.getLocalDateForInstant
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
+
+@OptIn(ExperimentalUuidApi::class)
+private fun demoImportId() = Uuid.random().toString()
 
 /** Synthetic, process-local data for the real import task UI. */
 class DemoCashImportLifecycleRepository(private val finance: DemoFinanceRepository) : CashImportLifecycleRepository {
     override suspend fun createSession(): ImportContext {
-        val id = "demo${++next}".padEnd(43, 'x')
+        val id = demoImportId()
         val value = ImportContext(id, 0, "2099-01-01T00:00:00Z", "open", emptyList(), emptyList(),
             ImportChoiceSet(), null, false, null)
         contexts[id] = value
@@ -28,7 +33,7 @@ class DemoCashImportLifecycleRepository(private val finance: DemoFinanceReposito
         val old = context?.let { this.context(it.sessionId) }
         if (old != null && old.state != "open") fail("session_closed")
         if (files.any { it.file !is DemoStatementFileSource }) fail("demo_statement_only", 400)
-        val id = old?.sessionId ?: "demo${++next}".padEnd(43, 'x')
+        val id = old?.sessionId ?: demoImportId()
         val kept = old?.files.orEmpty().filterNot { it.fileRef == replacingFileRef }
         val added = files.map { file ->
             val ref = replacingFileRef ?: "demo-file-${++next}"
@@ -70,7 +75,7 @@ class DemoCashImportLifecycleRepository(private val finance: DemoFinanceReposito
     override suspend fun preview(sessionId: String, revision: Long, previousPlanId: String?, choices: ImportChoiceSet): ImportPlan {
         val old = open(sessionId, revision)
         val version = revision + 1
-        val id = "ip_$sessionId." + (++next).toString().padEnd(16, 'x')
+        val id = demoImportId()
         val details = old.files.flatMap { file -> sourceRows.getValue(file.fileRef).map { source ->
             "${file.fileRef}-${source.id}" to source
         } }.associate { (row, source) ->
@@ -130,8 +135,9 @@ class DemoCashImportLifecycleRepository(private val finance: DemoFinanceReposito
             val transactionId = finance.insertImported(fields[planId]!![item.itemId]!!, item.anticipatedState)
             choices[planId]?.entries?.firstOrNull { it.editRef == "demo-edit-${item.itemId}" }?.let { finance.saveCommonFields(transactionId, it.patch.fields) }
         }
-        val receipt = ImportReceipt("demo-import-receipt-${++next}", planId, "import", true, "2026-10-24T00:00:00Z", "completed",
-            mapOf("created_posted" to plan.items.size.toLong() - pending, "saved_draft" to pending), pending, pending, 1, null, null, null, null, ImportCommitOutcome(false, plan.items.isNotEmpty(), emptyList()))
+        val receipt = ImportReceipt(demoImportId(), planId, "import_confirm", true, "2026-10-24T00:00:00Z", "completed",
+            mapOf("created_posted" to plan.items.size.toLong() - pending, "saved_draft" to pending), pending, pending, 1, null, null, null, null, ImportCommitOutcome(false, plan.items.isNotEmpty(), emptyList()),
+            importSessionId = plan.sessionId, importSessionRevision = revision)
         receipts[idempotencyKey] = receipt
         contexts[plan.sessionId] = contexts[plan.sessionId]!!.copy(state = "committed", receiptId = receipt.receiptId, canPreview = false)
         return receipt
