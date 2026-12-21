@@ -1390,6 +1390,19 @@ class ImportTaskViewModelTest {
         assertEquals(2, repo.uploadCalls.size)
     } }
 
+    @Test fun missingCurrencyAtPreviewKeepsAccountSelectionAndAllowsFileChanges() = runTest { task { vm, repo, _ ->
+        repo.current = repo.current.copy(sourceAccounts = listOf(ImportSourceAccount("src", "wechat", "零钱", listOf("CNY"), 1, null, "none", null)))
+        vm.restore(); advanceUntilIdle()
+        vm.selectAccount("src", ImportAccountTarget("2", 1))
+        repo.previewFailure = DomainFailure("import_account_currency_required", 422, FailureCategory.RECOVERABLE)
+        vm.preview(); advanceUntilIdle()
+        assertTrue(vm.state.value.canEdit)
+        assertEquals("2", vm.state.value.choices.accountSelections.single().target.accountId)
+        assertTrue(vm.state.value.canAdjustRejectedPreviewFiles)
+        vm.upload(listOf(ImportUpload("queued", taskFile()))); advanceUntilIdle()
+        assertEquals(1, repo.uploadCalls.size)
+    } }
+
     @Test fun failedChoiceValidationStopsQueueWithoutRetry() = runTest { task { vm, repo, _ ->
         repo.current = repo.current.copy(sourceAccounts = listOf(ImportSourceAccount("src", "wechat", "零钱", listOf("CNY"), 1, null, "none", null)))
         vm.restore(); advanceUntilIdle()

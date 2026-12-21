@@ -7,7 +7,7 @@ import { activeSession, clickStableComposeTarget, installComposeApiFixtures, sta
 const byId = (page: Page, id: string) => page.locator(`[id="${id}"]:visible`).last();
 const click = (page: Page, id: string) => clickStableComposeTarget(page, byId(page, id));
 
-async function setupTransfer(request: APIRequestContext, baseURL: string | undefined) {
+async function setupTransfer(request: APIRequestContext, baseURL: string | undefined, currency = "CNY") {
   const email = `cash-recovery-${crypto.randomUUID()}@example.invalid`;
   const authentication = await request.post(`${baseURL}/api/v1/auth/register`, {
     data: { email, password: "Synthetic recovery password" },
@@ -24,7 +24,7 @@ async function setupTransfer(request: APIRequestContext, baseURL: string | undef
   for (const name of ["转出账户", "转入账户"]) {
     const account = await request.post(`${baseURL}/api/v1/accounts`, {
       headers: { ...headers, "X-FT-Workspace-ID": workspace, "Idempotency-Key": crypto.randomUUID() },
-      data: { name, type: "cash", currencies: ["CNY"] },
+      data: { name, type: "cash", currencies: [currency] },
     });
     expect(account.ok()).toBe(true);
     accounts.push(await account.json());
@@ -572,7 +572,7 @@ test("在线导入从目录请求失败恢复并切换工作区", async ({ page,
 for (const mixed of [false, true]) {
   test(`在线导入从微信账单跳过缺少方向的转账（${mixed ? "同单号有效消费" : "只有非法行"}）`, async ({ page, baseURL }, info) => {
     await page.setViewportSize({ width: 1440, height: 1050 });
-    const { token, workspace } = await setupTransfer(page.request, baseURL);
+    const { token, workspace } = await setupTransfer(page.request, baseURL, "USD");
     await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
     await page.goto(`/w/${workspace}/cash-import`);
     const chooser = page.waitForEvent("filechooser");
@@ -594,6 +594,11 @@ for (const mixed of [false, true]) {
       await page.waitForTimeout(450);
       await clickStableComposeTarget(page, byId(page, "choice-overlay-menu").getByRole("button", { name: "转出账户", exact: true }).last());
     }
+    const currencies = mixed ? page.waitForResponse(r => r.url().includes("/accounts/currency-requirements"), {timeout: 10000}) : null;
+    if (mixed) {
+      await page.waitForTimeout(600);
+      await page.screenshot({ path: info.outputPath("automatic-currency.png") });
+    }
     // 真实服务生成预览，模拟已经占满计算名额的传输过程。
     if (mixed) {
       const job = { job_id: "04cdb04e-967a-4fc6-96f7-752e119b823c" };
@@ -614,6 +619,7 @@ for (const mixed of [false, true]) {
     const planned = page.waitForResponse(r => r.url().endsWith(mixed ? "/cash-import/preview-jobs" : "/cash-import/plans"));
     await page.waitForTimeout(450);
     await page.mouse.click(review.x + review.width / 2, review.y + review.height / 2);
+    if (currencies) expect((await (await currencies).json()).results[0].account.currencies).toEqual(["USD","CNY"]);
     expect(await (await planned).json()).toMatchObject({ posted_count: mixed ? 1 : 0, draft_count: 0 });
     // 重新打开同一预览，验证跳过原因也能恢复。
     await page.reload();

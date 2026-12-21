@@ -392,8 +392,10 @@ class CashImportTaskViewModel(
         mutableState.value = before.copy(needsContextRefresh = true)
         val plan = try { repository.preview(context.sessionId, context.revision ?: invalidTask(), before.plan?.planId ?: context.lastPlanId, choices) }
         catch (failure: DomainFailure) {
-            if (failure.status == 422 && failure.code == "import_session_draft_too_large" || failure.isRejectedWriteSetSize()) {
-                if (current(request)) mutableState.value = state.value.rejectOversizedPreview()
+            val missingCurrency = failure.status == 422 && failure.code == "import_account_currency_required"
+            if (missingCurrency || failure.status == 422 && failure.code == "import_session_draft_too_large" || failure.isRejectedWriteSetSize()) {
+                val code = if (missingCurrency) failure.code else "import_session_draft_too_large"
+                if (current(request)) mutableState.value = state.value.rejectPreviewContent(code)
                 return
             }
             if (failure.code !in setOf("plan_input_invalid", "import_payload_invalid")) throw failure
@@ -794,7 +796,7 @@ class CashImportTaskViewModel(
         mutableState.value = state.value.copy(recoveryBatchId = null, frozenCommand = null, submission = ImportSubmissionState.IDLE,
             completionRetryExhausted = false)
         adoptContext(request, context)
-        if (current(request)) mutableState.value = if (failure.reason.isRejectedWriteSetSize()) state.value.rejectOversizedPreview()
+        if (current(request)) mutableState.value = if (failure.reason.isRejectedWriteSetSize()) state.value.rejectPreviewContent("import_session_draft_too_large")
             else state.value.copy(errorCode = failure.reason.code, errorDiagnostic = failure.reason.diagnostic)
     }
 

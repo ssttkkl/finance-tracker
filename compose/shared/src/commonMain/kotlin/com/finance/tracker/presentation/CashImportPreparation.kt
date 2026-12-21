@@ -440,6 +440,7 @@ internal fun cashImportTaskErrorText(code: String): String = when (code) {
     "category_unavailable" -> localizedText("cash_import_category_unavailable")
     "account_name_unavailable" -> localizedText("cash_import_account_name_unavailable")
     "account_in_use" -> localizedText("cash_import_account_in_use")
+    "import_account_currency_required" -> localizedText("cash_import_currency_changed")
     "account_changed" -> localizedText("cash_import_account_changed")
     "account_directory_refresh_failed" -> localizedText("cash_import_account_directory_refresh_failed")
     "network_unavailable" -> localizedText("copy_e0a1c9fd69")

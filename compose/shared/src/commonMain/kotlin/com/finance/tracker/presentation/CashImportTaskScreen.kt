@@ -146,6 +146,12 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
     var rejectedFileToken by remember(state.taskId) { mutableStateOf<String?>(null) }
     val previewTooLarge = rejectedFileToken != null && rejectedFileToken == fileToken
     LaunchedEffect(state.taskId, state.requestSequence, state.activeRequest, state.errorCode, fileToken) {
+        if (state.activeRequest == null && state.errorCode == "import_account_currency_required") {
+            mappingStep = true
+            selectedItem = null
+            processingOpen = false
+            account.refreshAccounts()
+        }
         if (state.activeRequest == null && state.errorCode == "import_session_draft_too_large" && state.previewContentRejected) {
             mappingStep = false
             selectedItem = null
@@ -541,7 +547,11 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
                         val accountId = selections[group.sourceAccountRef]?.target?.accountId ?: continue
                         currenciesByAccount.getOrPut(accountId) { linkedSetOf() }.addAll(group.currencies)
                     }
-                    val suggestedSnapshots = groups.mapNotNull { group -> group.suggestedAccount?.let { it.accountId to it } }.toMap()
+                    val suggestedSnapshots = groups.mapNotNull { group ->
+                        group.suggestedAccount?.takeIf { suggested ->
+                            accountState.accounts.any { it.id == suggested.accountId && it.currencies == suggested.currencies }
+                        }?.let { it.accountId to it }
+                    }.toMap()
                     account.ensureCurrencies(currenciesByAccount.mapValues { it.value.toList() }, suggestedSnapshots,
                         canSubmit = { canContinueWrite }) { latestAccounts ->
                         for (group in groups) {
@@ -831,7 +841,7 @@ private fun CashImportTaskSteps(current: Int, modifier: Modifier = Modifier) {
 }
 
 internal fun cashImportAccountsReadyForConfirmation(catalogReady: Boolean, accounts: ImportAccountUiState): Boolean =
-    catalogReady && accounts.ready && !accounts.busy && accounts.pendingKeys.isEmpty() && accounts.internalFailure == null
+    catalogReady && accounts.ready && !accounts.busy && (accounts.pendingKeys.isEmpty() || accounts.verifiedWithoutWrite) && accounts.internalFailure == null
 
 internal fun cashImportLoadMessageCode(failure: Throwable?, accounts: ImportAccountUiState): String? {
     if (accounts.internalFailure != null) return null

@@ -183,12 +183,12 @@ data class ImportTaskUiState(
         choices = choices.copy(rows = emptyList(), entries = emptyList(), relations = emptyList()),
         previewDirty = true, needsContextRefresh = false, errorCode = code, errorDiagnostic = null)
 
-    fun rejectOversizedPreview(): ImportTaskUiState = copy(
+    fun rejectPreviewContent(code: String): ImportTaskUiState = copy(
         phase = ImportTaskPhase.PREPARE, plan = null,
         items = emptyList(), nextCursor = null, itemsInitialized = false, details = emptyMap(),
         processingItems = emptyList(), processingNextCursor = null, processingInitialized = false,
         previewDirty = true, previewContentRejected = true, needsContextRefresh = false,
-        errorCode = "import_session_draft_too_large", errorDiagnostic = null)
+        errorCode = code, errorDiagnostic = null)
 
     fun editEntry(choice: ImportEntryChoice): ImportTaskUiState {
         if (!canEdit) return this

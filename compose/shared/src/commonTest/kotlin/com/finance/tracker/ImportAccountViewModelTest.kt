@@ -82,8 +82,8 @@ class ImportAccountViewModelTest {
     } }
 
     @Test fun goingOfflineWhileSavingTheFirstCurrencyKeyLeavesNoUnsentBatch() = runTest { accountTask { vm, repo, recovery ->
-        vm.restore(); advanceUntilIdle()
         repo.second = accountValue().copy(accountId = "2")
+        vm.restore(); advanceUntilIdle()
         val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
         var online = true
         val saved = mutableListOf<String>()
@@ -217,8 +217,8 @@ class ImportAccountViewModelTest {
     } }
 
     @Test fun nextStepReusesTheSelectedSnapshotAndBatchesEveryAccountOnce() = runTest { accountTask { vm, repo, _ ->
-        vm.restore(); advanceUntilIdle()
         repo.second = accountValue(name = "Second", revision = 1).copy(accountId = "2")
+        vm.restore(); advanceUntilIdle()
         vm.loadAccount("1"); advanceUntilIdle()
         vm.loadAccount("2"); advanceUntilIdle()
         val reads = repo.accountReads
@@ -270,8 +270,8 @@ class ImportAccountViewModelTest {
     } }
 
     @Test fun partialBatchConflictKeepsSuccessfulItemsAndLeavesNoRecoveryKey() = runTest { accountTask { vm, repo, recovery ->
-        vm.restore(); advanceUntilIdle()
         repo.second = accountValue(name = "Second").copy(accountId = "2")
+        vm.restore(); advanceUntilIdle()
         vm.loadAccount("1"); advanceUntilIdle()
         vm.loadAccount("2"); advanceUntilIdle()
         repo.currencyResults = { requirement ->
@@ -307,8 +307,8 @@ class ImportAccountViewModelTest {
     } }
 
     @Test fun unknownBatchItemKeepsItsKeyWhileLaterSuccessfulItemsAreAdopted() = runTest { accountTask { vm, repo, recovery ->
-        vm.restore(); advanceUntilIdle()
         repo.second = accountValue(name = "Second").copy(accountId = "2")
+        vm.restore(); advanceUntilIdle()
         vm.loadAccount("1"); advanceUntilIdle()
         vm.loadAccount("2"); advanceUntilIdle()
         repo.currencyResults = { requirement ->
@@ -408,6 +408,42 @@ class ImportAccountViewModelTest {
         assertEquals(2, repo.writes.size)
         assertEquals(listOf(original.key), restored.state.value.pendingKeys)
         assertTrue(recovery.keys().contains(original.key))
+    } }
+
+    @Test fun accountMissingFromInitialDirectoryRequiresShowingItBeforeAddingCurrency() = runTest { accountTask { vm, repo, _ ->
+        vm.restore(); advanceUntilIdle()
+        repo.second = accountValue().copy(accountId = "2")
+        vm.ensureCurrencies(mapOf("2" to listOf("USD"))) { fail("Account was not shown") }
+        advanceUntilIdle()
+        assertTrue(repo.currencyCalls.isEmpty())
+        assertEquals("2", vm.state.value.accounts.last().id)
+        assertEquals("import_account_currency_required", vm.state.value.errorCode)
+    } }
+
+    @Test fun newlyMissingCurrencyMustBeShownBeforeItCanBeAdded() = runTest { accountTask { vm, repo, _ ->
+        vm.restore(); advanceUntilIdle()
+        repo.current = repo.current.copy(currencies = listOf("USD"), revision = 2)
+        vm.ensureCurrencies(mapOf("1" to listOf("CNY"))) { fail("Not yet shown") }
+        advanceUntilIdle()
+        assertTrue(repo.currencyCalls.isEmpty())
+        assertEquals(listOf("USD"), vm.state.value.accounts.single().currencies)
+        vm.ensureCurrencies(mapOf("1" to listOf("CNY"))) {}
+        advanceUntilIdle()
+        assertEquals(listOf("CNY"), repo.currencyCalls.single().single().currencies)
+    } }
+
+    @Test fun restoredUnknownKeyDoesNotBlockAlreadySupportedAccountsOrAuthorizeNewWrites() = runTest { accountTask { vm, repo, recovery ->
+        recovery.add("prior-key")
+        vm.restore(); advanceUntilIdle()
+        var allowed = false
+        vm.ensureCurrencies(mapOf("1" to listOf("CNY"))) { allowed = true }
+        advanceUntilIdle()
+        assertTrue(allowed)
+        assertTrue(cashImportAccountsReadyForConfirmation(true, vm.state.value))
+        vm.ensureCurrencies(mapOf("1" to listOf("USD"))) { fail("Unknown key must not trigger a new write") }
+        advanceUntilIdle()
+        assertTrue(repo.currencyCalls.isEmpty())
+        assertEquals(listOf("prior-key"), recovery.keys())
     } }
 
     @Test fun knownReceiptIsFollowedByCurrentReadAndDoesNotInventUndoHistory() = runTest { accountTask { vm, repo, recovery ->
@@ -699,7 +735,7 @@ private class AccountRepository : CashImportLifecycleRepository by TaskRepositor
     override suspend fun refreshAccounts() = accounts()
     override suspend fun accounts(): List<ImportAccountListItem> {
         directoryReads++
-        return if (accountFailure?.code == "account_not_found" && accountFailure?.status == 404) emptyList() else listOf(ImportAccountListItem(current.accountId, current.name, current.type, current.active, current.currencies))
+        return if (accountFailure?.code == "account_not_found" && accountFailure?.status == 404) emptyList() else listOfNotNull(current, second).map { ImportAccountListItem(it.accountId, it.name, it.type, it.active, it.currencies) }
     }
     override suspend fun account(accountId: String): ImportAccount {
         beforeAccount()

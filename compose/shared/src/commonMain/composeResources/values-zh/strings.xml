@@ -808,7 +808,7 @@
     <string name="cash_import_target_account">对应账户</string>
     <string name="cash_import_source_rows">%1$s 条账单明细 · %2$s</string>
     <string name="cash_import_suggested_group">建议</string>
-    <string name="cash_import_currency_will_add">将为目标账户新增币种：%1$s</string>
+    <string name="cash_import_currency_will_add">将自动添加币种 %1$s</string>
     <string name="cash_import_create_account_option">＋新建账户</string>
     <string name="cash_import_account_currency_missing">无法为所选账户添加币种：%1$s</string>
     <string name="cash_import_confirmation_cancelled">导入已取消</string>
@@ -955,7 +955,8 @@
     <string name="action_facts_refreshed">列表已刷新，请以当前内容为准。</string>
     <string name="workspace_delete_name_changed">工作区名称已变化，请刷新后输入当前名称</string>
     <string name="cash_continue_pending_save">保存遇到问题，请重试。</string>
-    <string name="cash_import_account_save_incomplete">账户保存尚未完成，请先完成保存再导入。</string>
+    <string name="cash_import_account_save_incomplete">上次账户修改结果未明，可选择已支持所需币种的账户继续。</string>
+    <string name="cash_import_currency_changed">账户币种已变化，请查看所选账户后再继续。</string>
     <string name="cash_action_back">返回</string>
     <string name="cash_import_account_directory_refresh_failed">未能刷新账户列表。</string>
     <string name="ledger_quick_all_types">全部类型</string>

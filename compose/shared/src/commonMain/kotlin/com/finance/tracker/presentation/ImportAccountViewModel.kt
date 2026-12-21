@@ -39,6 +39,7 @@ data class ImportAccountUiState(
     val ready: Boolean = false, val busy: Boolean = false,
     val accounts: List<ImportAccountListItem> = emptyList(),
     val currentAccounts: Map<String, ImportAccount> = emptyMap(),
+    val verifiedWithoutWrite: Boolean = false,
     val pendingKeys: List<String> = emptyList(), val changedAccountIds: Set<String> = emptySet(),
     val undoFailures: Map<String, String> = emptyMap(), val errorCode: String? = null,
     val internalFailure: Throwable? = null,
@@ -207,28 +208,27 @@ class ImportAccountViewModel(
         canSubmit: () -> Boolean = { true },
         onComplete: (Map<String, ImportAccount>) -> Unit) {
         if (!available()) return
+        val displayed = state.value.accounts.associate { it.id to it.currencies }
         execute { token ->
             val absent = resolveKnownPending(token)
             if (!current(token)) return@execute
             val retries = pending.filterKeys { it in absent }.values.mapNotNull { it.command?.currencyRequirement }.associateBy { it.accountId }
-            if (retries.size != pending.size || retries.values.any { retry ->
-                    !requiredByAccount[retry.accountId].orEmpty().containsAll(retry.currencies)
-                }) {
-                mutableState.value = state.value.copy(errorCode = "account_result_unknown")
-                return@execute
+            val readOnly = retries.size != pending.size || retries.values.any { retry ->
+                !requiredByAccount[retry.accountId].orEmpty().containsAll(retry.currencies)
             }
             val ready = linkedMapOf<String, ImportAccount>()
             val prepared = mutableListOf<Command>()
             for ((accountId, required) in requiredByAccount.entries.sortedBy { it.key }.map { it.key to it.value }) {
                 if (!current(token)) return@execute
-                val retry = retries[accountId]
+                val retry = retries[accountId].takeUnless { readOnly }
                 if (retry != null) {
                     prepared += requireNotNull(pending[retry.idempotencyKey]?.command)
                     continue
                 }
                 // 选择账户或导入建议已提供快照时不再读账户；只有都缺失时才补读。
-                val cached = state.value.currentAccounts[accountId]
-                val suggested = if (cached == null) suggestedSnapshots[accountId] else null
+                val shown = displayed[accountId]
+                val cached = state.value.currentAccounts[accountId].takeUnless { readOnly }
+                val suggested = if (cached == null && !readOnly) suggestedSnapshots[accountId] else null
                 val snapshot = when {
                     cached != null -> cached
                     suggested != null -> { adoptCurrent(token, suggested, accountId); suggested }
@@ -246,6 +246,14 @@ class ImportAccountViewModel(
                 }
                 val missing = missingCashAccountCurrencies(operationAccount, required)
                 if (missing.isEmpty()) { ready[accountId] = snapshot; continue }
+                if (shown == null || missing.any { it in shown }) {
+                    mutableState.value = state.value.copy(errorCode = "import_account_currency_required")
+                    return@execute
+                }
+                if (readOnly) {
+                    mutableState.value = state.value.copy(errorCode = "account_result_unknown")
+                    return@execute
+                }
                 if (!canSubmit()) {
                     mutableState.value = state.value.copy(errorCode = "network_unavailable")
                     return@execute
@@ -267,7 +275,10 @@ class ImportAccountViewModel(
                 )
             }
             if (prepared.isEmpty()) {
-                if (current(token) && state.value.errorCode == null) onComplete(ready)
+                if (current(token) && state.value.errorCode == null) {
+                    mutableState.value = state.value.copy(verifiedWithoutWrite = readOnly)
+                    onComplete(ready)
+                }
                 return@execute
             }
             // 先完成全部预检，再统一持久化恢复键；避免“键已保存但请求从未发出”。
@@ -648,7 +659,7 @@ class ImportAccountViewModel(
     private fun execute(action: suspend (Long) -> Unit) {
         if (state.value.busy) return
         val token = generation
-        mutableState.value = state.value.copy(busy = true, errorCode = null)
+        mutableState.value = state.value.copy(busy = true, errorCode = null, verifiedWithoutWrite = false)
         job = viewModelScope.launch {
             try { action(token) }
             catch (cancelled: CancellationException) { throw cancelled }

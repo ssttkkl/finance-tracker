@@ -808,7 +808,7 @@
     <string name="cash_import_target_account">Ledger account</string>
     <string name="cash_import_source_rows">%1$s source records · %2$s</string>
     <string name="cash_import_suggested_group">Suggested</string>
-    <string name="cash_import_currency_will_add">Will add currencies to the target account: %1$s</string>
+    <string name="cash_import_currency_will_add">Currencies added automatically on Next: %1$s</string>
     <string name="cash_import_create_account_option">＋ Create account</string>
     <string name="cash_import_account_currency_missing">This account does not support: %1$s</string>
     <string name="cash_import_confirmation_cancelled">Import cancelled</string>
@@ -955,7 +955,8 @@
     <string name="action_facts_refreshed">The list has been refreshed. It shows the current state.</string>
     <string name="workspace_delete_name_changed">The workspace name changed. Refresh and enter the current name.</string>
     <string name="cash_continue_pending_save">There was a problem saving. Please try again.</string>
-    <string name="cash_import_account_save_incomplete">Finish saving the account before importing.</string>
+    <string name="cash_import_account_save_incomplete">A previous account change is unconfirmed. Select an account that already supports the currencies and continue.</string>
+    <string name="cash_import_currency_changed">Account currencies changed. Review your account selection and continue.</string>
     <string name="cash_action_back">Back</string>
     <string name="cash_import_account_directory_refresh_failed">Could not refresh the account list.</string>
     <string name="ledger_quick_all_types">All types</string>
