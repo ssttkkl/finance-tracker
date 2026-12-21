@@ -11,6 +11,7 @@ use std::{collections::BTreeMap, sync::Arc};
 pub(super) struct Suggestions {
     pub pairs: Vec<Proposal>,
     pub decisions: BTreeMap<usize, Action>,
+    conflicts: BTreeMap<usize, Vec<String>>,
     by_row: BTreeMap<usize, (usize, Option<usize>)>,
 }
 
@@ -66,6 +67,7 @@ pub(super) async fn prepare(
         return Err(FtError::conflict("plan_changed"));
     }
     let pairs = relation::preview(&mut tx, &access.workspace, &rows, &updates).await?;
+    let conflicts = relation::merge::import_conflicts(&mut tx, &access.workspace, &pairs).await?;
     tx.commit().await?;
     let mut by_row = BTreeMap::new();
     for (position, pair) in pairs.iter().enumerate() {
@@ -80,7 +82,7 @@ pub(super) async fn prepare(
     }
     Arc::get_mut(&mut entry.plan)
         .ok_or_else(|| FtError::internal("import_plan_failed"))?
-        .relations = Suggestions { pairs, by_row, decisions: BTreeMap::new() };
+        .relations = Suggestions { pairs, by_row, conflicts, decisions: BTreeMap::new() };
     Ok(())
 }
 
@@ -107,7 +109,7 @@ pub(super) fn choose(
     choices: Vec<ImportRelationChoice>,
 ) -> FtResult<()> {
     let invalid = || FtError::bad_request("plan_input_invalid");
-    if entry.plan.relations.pairs != previous.pairs {
+    if entry.plan.relations.pairs != previous.pairs || entry.plan.relations.conflicts != previous.conflicts {
         return Err(FtError::conflict("plan_changed"));
     }
     let mut requested = BTreeMap::new();
@@ -123,6 +125,9 @@ pub(super) fn choose(
         }
         if let Some(action) = requested.remove(&references(entry, session, pair).0) {
             if action == Action::Accept {
+                if entry.plan.relations.conflicts.contains_key(&index) {
+                    return Err(FtError::conflict("common_field_conflict"));
+                }
                 pair.projection()?;
             }
             decisions.insert(index, action);
@@ -149,6 +154,9 @@ pub(super) fn describe(entry: &Entry, session: &str, planned: &PlannedRow, item:
     item["relation"] = json!({
         "suggestion_id":id, "kind":pair.kind, "action":action, "members":members
     });
+    if let Some(fields) = suggestions.conflicts.get(&position) {
+        item["relation"]["conflict_fields"] = json!(fields);
+    }
     if action == Action::Accept {
         item["relation"]["projection"] = pair.projection()?;
     }

@@ -14,6 +14,104 @@ struct Entry {
     size: i64,
 }
 
+fn fields(
+    category: Option<String>,
+    note: String,
+    party: String,
+    account: String,
+    attrs: String,
+) -> FtResult<Value> {
+    let attrs: Vec<Value> = serde_json::from_str(&attrs).map_err(|_| stale())?;
+    Ok(
+        json!({"category_id":category,"note":note,"counterparty":party,
+        "counterparty_account":account,"counterparty_account_attrs":attrs}),
+    )
+}
+
+#[derive(Default)]
+struct Candidates(BTreeMap<String, Vec<Value>>);
+
+impl Candidates {
+    fn add(&mut self, manual: &[String], values: &Value) -> FtResult<()> {
+        let mut keys: BTreeSet<_> = manual.iter().map(String::as_str).collect();
+        // 账号和属性必须来自同一条记录。读取配套字段不改变手填标记。
+        if keys.contains("counterparty_account") || keys.contains("counterparty_account_attrs") {
+            keys.extend(["counterparty_account", "counterparty_account_attrs"]);
+        }
+        for key in keys {
+            let value = values.get(key).ok_or_else(stale)?;
+            let options = self.0.entry(key.to_string()).or_default();
+            if !options.contains(value) {
+                options.push(value.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 来源更新保留手填值。一次读取涉及的旧收支，预览只留冲突字段名。
+pub(crate) async fn import_conflicts(
+    tx: &mut WorkspaceTx,
+    w: &str,
+    pairs: &[crate::relation::Proposal],
+) -> FtResult<BTreeMap<usize, Vec<String>>> {
+    let stored = pairs.iter().enumerate().filter_map(|(index, pair)| {
+        let ids = [pair.primary.transaction, pair.secondary.transaction];
+        ids.iter().all(|id| *id > 0).then_some((index, ids))
+    });
+    let ids: Vec<_> = stored.clone().flat_map(|(_, ids)| ids).collect();
+    let mut conflicts = BTreeMap::new();
+    if ids.is_empty() {
+        return Ok(conflicts);
+    }
+    let filter = match tx {
+        WorkspaceTx::Sqlite(_) => "SELECT value FROM json_each($2)",
+        WorkspaceTx::Postgres(_) => {
+            "SELECT CAST(value AS BIGINT) FROM json_array_elements_text($2::json)"
+        }
+    };
+    let sql = format!("SELECT CAST(m.transaction_id AS BIGINT), CAST(e.manual_fields AS TEXT),
+        e.category_id, e.note, e.counterparty, e.counterparty_account, CAST(e.counterparty_account_attrs AS TEXT)
+        FROM cash_entry_members m JOIN cash_entries e ON e.workspace_id=m.workspace_id AND e.id=m.entry_id
+        WHERE m.workspace_id=$1 AND m.transaction_id IN ({filter})");
+    type Row = (i64, String, Option<String>, String, String, String, String);
+    macro_rules! read {
+        ($db:expr) => {
+            sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql))
+                .bind(w)
+                .bind(json!(ids).to_string())
+                .fetch_all(&mut **$db)
+                .await
+                .map_err(storage)?
+        };
+    }
+    let rows = match tx {
+        WorkspaceTx::Sqlite(db) => read!(db),
+        WorkspaceTx::Postgres(db) => read!(db),
+    };
+    let mut entries = BTreeMap::new();
+    for (id, flags, category, note, party, account, attrs) in rows {
+        let manual: Vec<String> = serde_json::from_str(&flags).map_err(|_| stale())?;
+        entries.insert(id, (manual, fields(category, note, party, account, attrs)?));
+    }
+    for (index, members) in stored {
+        let mut candidates = Candidates::default();
+        for member in members {
+            let (manual, values) = entries.get(&member).ok_or_else(stale)?;
+            candidates.add(manual, values)?;
+        }
+        let names: Vec<_> = candidates
+            .0
+            .into_iter()
+            .filter_map(|(name, values)| (values.len() > 1).then_some(name))
+            .collect();
+        if !names.is_empty() {
+            conflicts.insert(index, names);
+        }
+    }
+    Ok(conflicts)
+}
+
 async fn entry(tx: &mut WorkspaceTx, w: &str, member: i64) -> FtResult<(Entry, Value)> {
     type Text = Option<String>;
     type Row = (
@@ -73,19 +171,6 @@ async fn entry(tx: &mut WorkspaceTx, w: &str, member: i64) -> FtResult<(Entry, V
         WorkspaceTx::Postgres(db) => get!(db),
     }
     .ok_or_else(stale)?;
-    fn fields(
-        category: Text,
-        note: String,
-        party: String,
-        account: String,
-        attrs: String,
-    ) -> FtResult<Value> {
-        let attrs: Vec<Value> = serde_json::from_str(&attrs).map_err(|_| stale())?;
-        Ok(
-            json!({"category_id":category,"note":note,"counterparty":party,
-            "counterparty_account":account,"counterparty_account_attrs":attrs}),
-        )
-    }
     let values = fields(category, note, party, account, attrs)?;
     Ok((
         Entry {
@@ -150,26 +235,15 @@ pub(crate) async fn prepare(
         .min_by_key(|e| (!group.roots.contains(&e.identity), &e.id))
         .ok_or_else(stale)?;
     let mut fields = values.ok_or_else(stale)?;
-    let mut candidates: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let account = "counterparty_account";
     let attrs = "counterparty_account_attrs";
     let mut manual = BTreeSet::new();
+    let mut candidates = Candidates::default();
     for old in previous.values() {
         manual.extend(old.manual.iter().cloned());
-        let mut fields: BTreeSet<_> = old.manual.iter().map(String::as_str).collect();
-        // 账号和属性必须来自同一条记录。保留原来的手填标记，不因读取配套字段增加保护。
-        if fields.contains(account) || fields.contains(attrs) {
-            fields.extend([account, attrs]);
-        }
-        for key in fields {
-            let value = old.values.get(key).ok_or_else(stale)?;
-            let values = candidates.entry(key.to_string()).or_default();
-            if !values.contains(value) {
-                values.push(value.clone());
-            }
-        }
+        candidates.add(&old.manual, &old.values)?;
     }
-
+    let candidates = candidates.0;
     let mut conflicts = BTreeMap::new();
     let invalid = || FtError::new(422, "common_field_conflict");
     let clear_account = candidates

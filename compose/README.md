@@ -318,6 +318,10 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 同一订单再次导入，若金额、币种、账户、时间、类型及支付组成一致，预览会列出实际变化。更新行带原流水的 `transaction_id`，`changes` 按字段给出 `before` 和 `after`，账单原文的独有变化按列名放在 `changes.source_payload`。确认后 `updated` 统计更新笔数，`inserted` 只统计新增。收支保留手填内容，金额不重复计算。
 
+预览中有关联建议的行带有 `relation`。使用 `ft-cli import preview --batch-id "$BATCH_ID" --decide "$SUGGESTION_ID=accept"` 查看预计合并结果。`defer` 保留待确认建议，`ignore` 关闭建议。可以重复传入 `--decide` 处理不同建议。
+
+两笔已有收支的手填值不同时，`relation.conflict_fields` 列出冲突字段名。此时接受建议会返回 `common_field_conflict`。仍可确认原批次，导入后在流水详情选择保留的值。
+
 返回改账户时用 `ft-cli import preview --batch-id "$BATCH_ID" --map s2=56`。只改指定来源，其余选择不变，无需重新上传。成功后请使用新的 `batch_id`，失败时原预览仍保留。准备 ID 和预览 ID 不能混用。
 
 确认时不能换账户或传入账本版本。文件、账本变化或预览过期时，重新准备并预览。确认响应中断或收据不完整时，CLI 会按原操作键查询一次。仍无法确定时，错误结果中会列出 `batch_id` 和 `operation_id`。使用 `ft-cli import confirm "$BATCH_ID" --idempotency-key "$OPERATION_ID"` 继续。未指定操作键时，同一批次默认使用同一个键。

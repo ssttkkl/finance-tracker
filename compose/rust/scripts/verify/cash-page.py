@@ -2536,6 +2536,45 @@ with tempfile.TemporaryDirectory() as temp:
         assert results(receipt,kind="relation")["items"][0]["outcome"] == "confirmed"
         assert pending_batch(receipt["receipt_id"])["total_count"] == 0
         rejected("preview","--batch-id",two["batch_id"],"--decide",current+"=accept")
+        def manual_conflict():
+            # 两个独立条目各自保留手填备注。来源变化会重算建议，不改变人工值。
+            file.write_text(header + pair("manual", 48), encoding="utf-8")
+            source = cli("import", "run", str(file), "--account-id", account)["confirm"]
+            ids = [int(row["transaction_id"]) for row in results(source,limit=2)["items"]]
+            assert len(ids) == 2
+            purchase, refund = ids
+            sql(f"""UPDATE cash_entries SET manual_fields='["note"]',
+                note=CASE WHEN root_transaction_id={purchase} THEN '保留手填' ELSE '' END
+                WHERE root_transaction_id IN ({purchase},{refund})""")
+            update = pair("manual", 48).replace("图书", "书单")
+            extra = "2025-02-14 10:00:00,商户消费,菜场,菜,支出,16,零钱,已支付,extra01,P03,\n"
+            file.write_text(header + update + extra, encoding="utf-8")
+            initial = preview_files([str(file)])
+            change, = [row for row in initial["items"] if "changes" in row]
+            relation = change["relation"]
+            assert relation["action"] == "defer" and "projection" not in relation
+            assert "保留手填" not in str(relation)
+            key = initial["batch_id"]
+            blocked = subprocess.run(["target/debug/ft-cli","--server",base,"import","preview","--batch-id",key,
+                                      "--decide",relation["suggestion_id"]+"=accept"], capture_output=True, text=True, timeout=15)
+            assert blocked.returncode and "common_field_conflict" in blocked.stderr
+            assert relation["conflict_fields"] == ["note"]
+            assert cli("import","review",key) == initial
+            receipt = cli("import","confirm",key)
+            assert receipt["inserted"] == receipt["updated"] == 1
+            assert results(receipt,kind="relation")["items"][0]["outcome"] == "draft"
+            assert sql(f"SELECT note FROM cash_entries WHERE root_transaction_id={purchase}") == "保留手填"
+            assert sql(f"SELECT note FROM cash_entries WHERE root_transaction_id={refund}") == ""
+            sql(f"UPDATE cash_entries SET note='保留手填' WHERE root_transaction_id={refund}")
+            file.write_text(header + update.replace("书单", "书刊"), encoding="utf-8")
+            fresh = preview_files([str(file)])
+            choice = fresh["items"][0]["relation"]
+            assert "conflict_fields" not in choice
+            accepted = decide(fresh["batch_id"], choice["suggestion_id"], "accept")
+            saved = cli("import","confirm",accepted["batch_id"])
+            assert results(saved,kind="relation")["items"][0]["outcome"] == "confirmed"
+            print("来源更新的手填值冲突、同批其他流水及相同手填值通过")
+        manual_conflict()
     check_relation_decisions()
 
     def check_update_refund():

@@ -32,6 +32,12 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 - **AND** CLI 的 preview 和 review MUST 为每笔将保存的流水返回字符串金额 `amount` 和对应的币种代码 `currency`，例如 `USD`。
 - **AND** `ft import confirm BATCH_ID` MUST 只使用预览中已选的账户，不接受账户或版本参数。`ft import run` MUST 保留一步导入
 
+#### Scenario: 账单更新后两端的手填值冲突
+
+- **WHEN** 当前预览中的关联两端已有不同的手填公共值
+- **THEN** CLI 和批次 HTTP 预览 MUST 保留待确认建议，`relation.conflict_fields` 只列出冲突字段名。请求接受该建议 MUST 返回 `common_field_conflict`，不发布替代预览
+- **AND** 原预览仍可确认，其他合法流水照常导入。冲突双方仍独立，使用者可在流水详情选择公共值
+
 #### Scenario: CLI 调整当前预览的关联建议
 
 - **WHEN** 调用方使用 `ft import preview --batch-id BATCH_ID --decide SUGGESTION_ID=accept`，或改用 `defer`、`ignore`
