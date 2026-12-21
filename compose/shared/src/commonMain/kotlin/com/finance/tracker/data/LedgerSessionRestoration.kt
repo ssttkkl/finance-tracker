@@ -106,17 +106,6 @@ internal class LedgerSessionRestoration(
     }
     override suspend fun assistantConversations() = readReady(needsLedger = false) { it.assistantConversations(online) }
 
-    override suspend fun imports(): LedgerSessionImports? = readReady { owner ->
-        LedgerSessionImports(owner, { _ ->
-            requireCurrent()
-            if (phase.value != Phase.Ready) superseded()
-        }, {
-            requireCurrent()
-            if (phase.value != Phase.Ready) superseded()
-            if (offline.value) throw DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
-        })
-    }
-
     override suspend fun currentGroup(projectionId: String) = readReady { it.currentGroup(projectionId) }
     override suspend fun record(transactionId: String) = readReady { it.record(transactionId) }
     override suspend fun sourceRecords(projectionId: String) = readReady { it.sourceRecords(projectionId) }

@@ -13,6 +13,8 @@
 
 ## 3. 任务拆分
 
+- [x] 现金导入旧入口。先检查三个平台是否仍可通过共享会话提交旧写集，再移除旧导入会话、提交和恢复请求。保留投资展示共用的 Worker、记账日志和助手会话。验证各端编译、单测、真实浏览器在线导入与旧调用计数。
+
 - [x] 核实 Kotlin CLI 已无调用方后删除其专用操作与测试，保留设备消费的请求、收据和工作区授权合同。以 JVM 共享模块测试、三端编译和在线导入验证调用边界。
 
 
@@ -136,6 +138,8 @@
 
 ## 4. 构建
 
+- [x] 移除 Compose 共享会话的本地导入任务、写集提交、结果拼装及平台压缩。旧归档读写和投资展示依赖暂留。三端共用在线导入，Web 另修正 JS 编译器无法解析的时区回退表达式，未改界面。
+
 - [x] 移除旧 Kotlin CLI 的快照会话、导入账户操作、写入队列及专用恢复入口和测试。保留 Compose 依赖的传输、确认卡、收据及导入文件输入，旧写集服务端和设备端模块仍待清理。
 
 - [x] 账本助手直接读取 Rust 目录、收支、汇总与详情。三端复用本地对话和脚本沙箱，读账与保存脚本结果前检查账本版本。确认卡将带偏移时间按原时刻转换为 UTC，通过原操作键和收据记账。打开助手和刷新不触发旧快照。
@@ -248,6 +252,8 @@
 - [ ] 迁移投资及其余计算。核实三端调用清零后删除端侧引擎及旧写集入口。
 
 ## 5. 审查
+
+- [x] 独立 5a 复核发现原导入夹具中还包含三项认证与退出并发测试。移至 SessionCacheRepositoryTest，覆盖原令牌、认证拒绝与清理期间同用户重新登录，重审通过。5b 契约审查确认正式入口无旧提交调用，检查脚本同时阻止旧路径常量。无 UI 变化，不涉及新组件和视觉复核。
 
 - [x] Kotlin CLI 清理独立 5a、5b 通过。复审发现原收据续页回归仍有共享价值，已改为直接验证组装器的整包、多页、缺片、错收据及大整数版本。未改 UI 和 Rust 契约。
 
@@ -369,6 +375,8 @@
 - [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
 
 ## 6. 测试与 QA
+
+- [x] 2026-12-21 14:32 CST，HEAD 和基线 35d0a74ed，隔离暂存。python3 scripts/verify/online-client.py 先报 13 处再通过。Gradle :shared:compileKotlinJs、:shared:compileKotlinWasmJs、:webApp:wasmJsBrowserDevelopmentWebpack 通过。Android 主机初跑仅 4 项投资响应环境缺失，排除对应投资集成类，:shared:testAndroidHostTest 1108 项通过。以同版 SQLCipher 4.20 直接链接的副本 :shared:compileKotlinIosArm64、:shared:iosSimulatorArm64Test 1030 项通过，标准 SwiftPM 仍需 Xcode 26.2 可用目标。Chromium 127.0.0.1 端口 29761 导入 4 项、29762 助手 1 项通过，1440 宽，涵盖网络中断重试、换工作区、跳过非法行、确认后查看待处理和模拟模型授权。隔离环境 diagnostics/deprecated-usage 为空，未观测生产流量。
 
 - [x] 2026-12-21 13:29 CST，基线 e1c3ef5c6。隔离副本以同一助手和清理后的源码验证 :client-operations:jvmTest 46 项、:webApp:wasmJsBrowserDevelopmentWebpack、:shared:testAndroidHostTest 812 项、:shared:compileKotlinIosArm64 和 :shared:iosSimulatorArm64Test 743 项，原生筛选 *Cash*、*Workspace*、*Assistant*、*Session*，iOS 沿用同版 SQLCipher 独立链接。Chromium 127.0.0.1:29761 在线导入 4 例及 29762 助手查账授权通过，导入测试期间 diagnostics/deprecated-usage 为零。非生产用量。
 
@@ -515,6 +523,8 @@
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] 同步在线导入流程、功能地图和收据说明。回退须配套恢复原平台适配及服务端路由。用户选择仅限定现有导入和在线模式，无需新增通用规则。
 
 - [x] 旧 CLI 宿主已删除，本步只清除其专用路径。客户端能力与对外命令未变，功能地图与入口示例在该范围无需修改。回退可还原该模块与对应测试，无数据迁移。
 

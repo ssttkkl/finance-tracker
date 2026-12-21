@@ -73,35 +73,6 @@ class LedgerSyncApiTest {
         } finally { client.close() }
     }
 
-    @Test fun missingReceiptContinuationCannotBeReportedAsAMissingOriginalKey() = runTest {
-        var calls = 0
-        val client = api { request ->
-            if (request.url.encodedPath == "/api/v1/auth/session")
-                respond("""{"user":{"id":"user-1","email":"user@example.test"},"active_workspace_id":null,"workspaces":[]}""",
-                    headers = headersOf(COMPATIBLE_READ_PAGES_HEADER, COMPATIBLE_READ_PAGES_VERSION))
-            else {
-                assertEquals(CASH_IMPORT_RECEIPT_PAGE_PATH, request.url.encodedPath)
-                assertEquals("original", request.headers["Idempotency-Key"])
-                if (++calls == 1) {
-                    val chunk = ReadPageChunk(ReadPagePosition("header", 0), 0, emptyList(), null,
-                        ReadPagePosition("transactions", 0))
-                    respond(Json.encodeToString(CashImportReceiptReadPage("workspace", "receipt", "2", chunk)))
-                } else {
-                    assertEquals("receipt", request.url.parameters["receipt_id"])
-                    respond("""{"error":{"code":"receipt_not_found"}}""", HttpStatusCode.NotFound)
-                }
-            }
-        }
-        try {
-            client.session()
-            val error = assertFailsWith<ApiFailure> {
-                client.readCashImportWriteSetReceiptByKey("workspace", "original", client.captureCredentials())
-            }
-            assertEquals("request_failed", error.code)
-            assertEquals(2, calls)
-        } finally { client.close() }
-    }
-
     @Test fun readsAlwaysCarryTheirCacheWorkspaceAndKeepExactVersions() = runTest {
         val workspace = "work space/账本?"
         val seen = mutableListOf<String>()

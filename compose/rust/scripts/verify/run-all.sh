@@ -7,6 +7,7 @@
 # 前置：`cargo build` 产出 target/debug/{ft-server,ft-cli}；PG 模式需要 docker。
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+python3 "$ROOT/scripts/verify/online-client.py" || exit 1
 WORK=${VERIFY_WORK_DIR:-/tmp/ft-verify}
 PG_MODE=0
 [ "${1:-}" = "--pg" ] && PG_MODE=1

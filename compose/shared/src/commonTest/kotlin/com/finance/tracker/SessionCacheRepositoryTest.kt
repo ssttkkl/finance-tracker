@@ -13,6 +13,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlin.test.*
 import io.ktor.client.engine.mock.respond
+import io.ktor.http.*
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
+import com.finance.tracker.business.contracts.AuthResponseDto
 
 class SessionCacheRepositoryTest {
     @Test fun rejectedWorkspaceDetailsRetireTheSamePublicationAsLedgerReads() = runTest {
@@ -375,9 +379,11 @@ class SessionCacheRepositoryTest {
     private val secondUserScope = firstScope.copy(principal = secondUser)
 
     private class Locator : LedgerSessionLocatorStorage {
+        var beforeWrite: (suspend () -> Unit)? = null
         private val values = mutableMapOf<String, String>()
         override suspend fun read(key: String) = values[key]
         override suspend fun compareAndSet(key: String, expected: String?, replacement: String): Boolean {
+            beforeWrite?.invoke()
             if (values[key] != expected) return false
             values[key] = replacement
             return true
@@ -463,7 +469,6 @@ class SessionCacheRepositoryTest {
         var categories: CategoryDirectoryDto? = null
         var options: LedgerOptionsDto? = null
 
-        override suspend fun imports(): LedgerSessionImports? = null
 
         override suspend fun restore(): SessionDto {
             restores++
@@ -496,11 +501,112 @@ class SessionCacheRepositoryTest {
         override suspend fun accounts(): List<AccountReferenceDto>? { beforeRead(); return accounts }
     }
 
+    private inner class HttpSession {
+        val fixture = Fixture()
+        val tokens = MemoryTokenStore("first-token")
+        var reject = false
+        var onLogout: suspend (String?) -> Unit = {}
+        val api = FinanceApiClient({ origin }, tokens, io.ktor.client.engine.mock.MockEngine { request ->
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            if (request.method == HttpMethod.Options) return@MockEngine respond("{}", HttpStatusCode.NotFound, headers)
+            when (request.url.encodedPath) {
+                "/api/v1/auth/login", "/api/v1/auth/register" -> {
+                    val user = fixture.local.session
+                    if (reject) respond("""{"error":{"code":"invalid_credentials"}}""", HttpStatusCode.Unauthorized, headers)
+                    else respond(Json.encodeToString(AuthResponseDto("new-token", user.user,
+                        user.activeWorkspaceId, user.workspaces)), headers = headers)
+                }
+                "/api/v1/auth/logout" -> {
+                    onLogout(request.headers[HttpHeaders.Authorization])
+                    respond("""{"ok":true}""", headers = headers)
+                }
+                else -> error("Unexpected request")
+            }
+        })
+        val remote = KtorSessionRepository(api)
+        val repository = SessionCacheRepository(
+            remote, origin,
+            diagnosticLogger = fixture.diagnostics,
+            authenticate = { email, password, registering, owner, ticket ->
+                if (registering) api.registerWithCredentials(email, password, owner, ticket)
+                else api.loginWithCredentials(email, password, owner, ticket)
+            },
+            bindSession = remote::boundTo,
+            captureCredentials = { api.captureCredentials() },
+            clearRejectedToken = { api.clearTokenIfCurrent(it) },
+            directory = { fixture.directory },
+            createErasure = fixture.erasures.factory,
+            openCache = { _, _, _ -> error("No cache probe expected") },
+            createRestoration = { _, _, credentials ->
+                FakeLocal(fixture.local.session, fixture.events, token = credentials.token)
+            },
+        )
+    }
+
+    @Test fun logoutPinsTheOriginalTokenBeforePreparingItsCacheCleanup() = runTest {
+        val f = HttpSession()
+        try {
+            f.fixture.seedScopes()
+            f.repository.restoreSession()
+            var authorization: String? = null
+            f.fixture.locator.beforeWrite = {
+                f.fixture.locator.beforeWrite = null
+                f.api.writeToken("new-token")
+            }
+            f.onLogout = { authorization = it }
+            f.repository.logout()
+            assertEquals("Bearer first-token", authorization)
+            assertEquals("new-token", f.tokens.value)
+        } finally { f.api.close() }
+    }
+
+    @Test fun rejectedAuthenticationPreservesTheStoredTokenAndCache() = runTest {
+        for (registering in listOf(false, true)) {
+            val f = HttpSession()
+            try {
+                f.fixture.seedScopes()
+                f.repository.restoreSession()
+                f.reject = true
+                val failure = assertFailsWith<ApiFailure> {
+                    if (registering) f.repository.register("first@example.test", "wrong")
+                    else f.repository.login("first@example.test", "wrong")
+                }
+                assertEquals(401, failure.status)
+                assertEquals("first-token", f.tokens.value)
+                assertNull(failure.rejectedToken)
+                assertTrue(f.fixture.erasures.erased.isEmpty())
+            } finally { f.api.close() }
+        }
+    }
+
+    @Test fun anOlderLogoutCannotCloseOrEraseANewLoginPublishedDuringItsHttpRequest() = runTest {
+        val f = HttpSession()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        try {
+            f.fixture.seedScopes()
+            f.repository.restoreSession()
+            f.onLogout = { entered.complete(Unit); release.await() }
+            val signingOut = async { runCatching { f.repository.logout() } }
+            entered.await()
+            f.repository.login("first@example.test", "synthetic")
+            val current = assertNotNull(f.repository.localReader())
+            release.complete(Unit)
+            assertEquals("sign_out_incomplete", assertIs<DomainFailure>(signingOut.await().exceptionOrNull()).code)
+            assertEquals("new-token", f.tokens.value)
+            assertTrue(f.repository.ledgerSessionReady.first())
+            assertNotNull(f.repository.localReader())
+            current.accounts()
+            assertTrue(f.fixture.erasures.erased.isEmpty())
+        } finally { release.complete(Unit); f.api.close() }
+    }
+
     private inner class Fixture {
         val diagnostics = RecordingDiagnosticLogger()
         val events = mutableListOf<String>()
         val delegate = Delegate(events)
-        val directory = LedgerSessionDirectory(Locator())
+        val locator = Locator()
+        val directory = LedgerSessionDirectory(locator)
         val erasures = Erasures(events)
         val bindings = mutableMapOf<LedgerCacheScope, String>()
         var probes = 0

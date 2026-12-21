@@ -14,7 +14,7 @@ Compose 共享层的在线准备接口支持逐个上传文件、改选账户、
 
 [返回产品总览](../feature-map.md) · [跨端覆盖与待办](../feature-map.md#跨端覆盖与待办)
 
-正式入口在[应用依赖配置](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)按登录会话创建在线任务，演示仍使用合成数据。Web 启动不预加载账单计算 Worker。原本地导入与写集代码尚未清理。在线预览对已有流水仅支持保留，多成员关联和更新已有流水尚未完成迁移。完整验收范围见[在线客户端任务](../../openspec/changes/compose-online-client/tasks.md)。
+正式入口在[应用依赖配置](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)按登录会话创建在线任务，演示仍使用合成数据。Web 启动不预加载账单计算 Worker。共享会话不再读取本地批次或提交客户端写集，见[在线流程](cash-import-flow.md)。旧归档存储和投资展示所依赖的 Worker 仍在工程中。在线预览对已有流水仅支持保留。完整验收范围见[在线客户端任务](../../openspec/changes/compose-online-client/tasks.md)。
 
 ## F-05 现金账单导入
 
@@ -88,7 +88,7 @@ Web 用合成账单验证多账户选择、预览、刷新恢复、整批确认�
 | 预览 | [生成预览](../../compose/rust/crates/ft-server/src/import/online.rs)并返回[按条件分页的预计流水](../../compose/rust/crates/ft-server/src/import/pages.rs)和处理明细 | 默认先显示待确认流水，没有时显示全部。返回后可修改账户 |
 | 写入与恢复 | [确认](../../compose/rust/crates/ft-server/src/import/confirmation.rs)按原操作查询结果，[收据明细](../../compose/rust/crates/ft-server/src/import/results.rs)只读取本次新增的流水 | 刷新后可读取结果，按收据打开本次待处理范围。没有逐项失败处理入口 |
 | 账户准备 | 账户命令即时保存并可按操作键查询 | 账户恢复与目录加载完成前禁止首次确认。账本版本变化后按原操作查结果，未提交时重新生成预览 |
-| 后续维护 | 详情、来源、分类及删除已接在线服务 | 草稿补齐、收支修改与关联维护尚未完成迁移，见[收支账本](../cash-ledger/feature-map.md) |
+| 后续维护 | 详情、来源、分类及删除已接在线服务 | 草稿补齐、收支修改与关联维护的支持范围见[收支账本](../cash-ledger/feature-map.md) |
 
 ## 无独立页面的能力
 

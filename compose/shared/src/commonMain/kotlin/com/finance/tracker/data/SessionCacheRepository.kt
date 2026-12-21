@@ -219,58 +219,6 @@ internal class SessionCacheRepository(
         }
     }
 
-    /** Bind the importer once; every operation keeps the original publication and owner. */
-    internal suspend fun captureImports(): LedgerSessionImports? = captureImportsFor(null)
-
-    internal suspend fun captureImportsFor(session: Session?): LedgerSessionImports? {
-        val (active, generation) = mutex.withLock {
-            if (session != null && local?.session !== session) throw CancellationException("ledger_session_operation_superseded")
-            local to (local?.generation ?: this.generation)
-        }
-        if (active == null) return null
-        suspend fun checkActive(requiresFacts: Boolean) = mutex.withLock {
-            if (local !== active || this.generation != generation) throw CancellationException("ledger_session_operation_superseded")
-            check(!requiresFacts || active.readable) { "ledger_cache_refresh_required" }
-        }
-        val imports = active.local.imports()
-        checkActive(false)
-        return imports?.guardedBy(::checkActive, recover = { recover ->
-            val epoch = mutex.withLock {
-                if (local !== active || this.generation != generation) throw CancellationException("ledger_session_operation_superseded")
-                active.readable = false
-                ++active.refreshEpoch
-            }
-            val result = recover()
-            recordTransportFailure(active, result.recoveryFailure)
-            mutex.withLock {
-                if (local === active && this.generation == generation && active.refreshEpoch == epoch) {
-                    active.readable = result.recoveryFailure == null
-                }
-            }
-            result
-        }, onFailure = { failure -> withRejectionCleanup(active) { throw failure } },
-            afterAccountWrite = refreshFor(active, generation), prepareFacts = {
-                val needsRefresh = mutex.withLock {
-                    if (local !== active || this.generation != generation) throw CancellationException("ledger_session_operation_superseded")
-                    !active.readable
-                }
-                if (needsRefresh) refreshCurrentFacts(active, generation, null)
-            }, readProjectionRefs = refs@ { read ->
-                val epoch = mutex.withLock {
-                    if (local !== active || this.generation != generation) throw CancellationException("ledger_session_operation_superseded")
-                    if (!active.readable) return@refs null
-                    active.refreshEpoch
-                }
-                val result = read()
-                mutex.withLock {
-                    if (local !== active || this.generation != generation) throw CancellationException("ledger_session_operation_superseded")
-                    result.takeIf { active.readable && active.refreshEpoch == epoch }
-                }
-            }, refreshFacts = {
-                if (!refreshBrowsingFacts(active)) throw DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
-            })
-    }
-
     /** Capture before the write; a late response cannot select a newer login or workspace. */
     internal suspend fun captureRefresh(): suspend (String?) -> Unit {
         val (active, generation) = mutex.withLock { local to (local?.generation ?: this.generation) }
