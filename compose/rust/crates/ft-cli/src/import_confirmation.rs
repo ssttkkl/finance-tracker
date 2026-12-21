@@ -1,8 +1,8 @@
 use crate::{
     cash::receipt::{receipt_request, rejection},
-    print_value,
+    import::Failure,
 };
-use reqwest::{Client, StatusCode};
+use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -86,23 +86,13 @@ fn valid_confirmation(value: &Value, batch: &str) -> bool {
             .is_some_and(|r| r.matches(batch))
 }
 
-fn rejected(status: StatusCode, code: &str) -> String {
-    let subject = match code {
-        "plan_changed" => "账单内容",
-        "ledger_version_mismatch" => "账本",
-        _ => return format!("{code} (HTTP {})", status.as_u16()),
-    };
-    format!("{subject}已发生变化，请重新预览后再导入（{code}，HTTP 409）\nft import prepare FILE...\nft import preview --preparation-id ID --map s1=12 --map s2=34")
-}
-
 pub(crate) async fn confirm_import(
     client: &Client,
     base: &str,
     token: &str,
     batch: &str,
     key: Option<String>,
-) -> Result<Value, String> {
-    crate::parse_preparation_id(batch)?;
+) -> Result<Value, Failure> {
     let key = key.unwrap_or_else(|| format!("import-confirm-{batch}"));
     if key.trim() != key
         || key.is_empty()
@@ -125,7 +115,7 @@ pub(crate) async fn confirm_import(
                 return Ok(value);
             }
             if let Some(code) = rejection(status, &value) {
-                return Err(rejected(status, code));
+                return Err(Failure::rejected(code, &value["error"]["details"]));
             }
         }
     }
@@ -154,9 +144,8 @@ pub(crate) async fn confirm_import(
             }
         }
     }
-    print_value(&json!({"error": {
-        "code":"result_unknown", "commit_state":"unknown",
-        "batch_id":batch, "operation_id":key
-    }}))?;
-    Err("导入结果未知，请用原批次 ID 和操作键再次执行 ft import confirm".into())
+    Err(Failure::Unknown {
+        batch: batch.into(),
+        operation: key,
+    })
 }

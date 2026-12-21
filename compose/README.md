@@ -292,8 +292,6 @@ ft-cli category delete "$ID" --revision "$REVISION" --category-revision "$CATEGO
 | 选择对应账户 | `ft-cli import preview --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34` | 返回预览 ID 和将保存的流水 |
 | 预览后确认整份导入 | `ft-cli import confirm "$BATCH_ID"` | 返回收据和保存结果 |
 
-`import preview` 和 `import review` 在有建议的行返回 `row_ref` 和 `relation`。同一建议共用 `suggestion_id`，`kind` 为 `refund_offset` 或 `transfer_pair`。`members` 用 `row_ref` 指向本次新增行，用字符串 `transaction_id` 指向已有流水。`action` 为 `defer` 时，确认导入只保存建议，不抵扣退款或合并转账。建议变化后需要重新预览。
-
 新导入的流水随附账单原文，预览不会返回整行原文。表格有同名列时整批停止。单个上传文件与整批解析后原文各自受 `FT_IMPORT_MAX_UPLOAD_BYTES` 限制，默认 64 MiB。单份解析结果最多 25 MiB，包含文件、账户选择和预览在内的整个会话最多 128 MiB。超过任一限制时请减少文件或缩短单份账单的日期范围后重试。原预览保持不变。
 
 服务端按 `FT_IMPORT_STAGING_BACKEND` 选择暂存方式。两种方式都保留解析结果、账户选择和预览，不保留上传文件的完整字节、文件名或密码。会话默认保留 1800 秒，可用 `FT_IMPORT_STAGING_TTL_SECONDS` 设置为 1 到 1800 秒。追加文件和重新预览沿用原到期时间。后台默认每 30 秒按每页 100 份清理过期内容，分别由 `FT_IMPORT_STAGING_SWEEP_SECONDS` 和 `FT_IMPORT_STAGING_SWEEP_PAGE_SIZE` 设置。
@@ -320,7 +318,9 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 同一订单再次导入，若金额、币种、账户、时间、类型及支付组成一致，预览会列出实际变化。更新行带原流水的 `transaction_id`，`changes` 按字段给出 `before` 和 `after`，账单原文的独有变化按列名放在 `changes.source_payload`。确认后 `updated` 统计更新笔数，`inserted` 只统计新增。收支保留手填内容，金额不重复计算。
 
-预览中有关联建议的行带有 `relation`。使用 `ft-cli import preview --batch-id "$BATCH_ID" --decide "$SUGGESTION_ID=accept"` 查看预计合并结果。`defer` 保留待确认建议，`ignore` 关闭建议。可以重复传入 `--decide` 处理不同建议。
+`import preview` 和 `import review` 在有建议的行返回 `row_ref` 和 `relation`。同一建议共用 `suggestion_id`，`kind` 为 `refund_offset` 或 `transfer_pair`。`members` 用 `row_ref` 指向本次新增行，用字符串 `transaction_id` 指向已有流水。`action` 为 `defer` 时，确认导入只保存建议，不抵扣退款或合并转账。建议变化后需要重新预览。
+
+使用 `ft-cli import preview --batch-id "$BATCH_ID" --decide "$SUGGESTION_ID=accept"` 查看预计合并结果。`defer` 保留待确认建议，`ignore` 关闭建议。可以重复传入 `--decide` 处理不同建议。
 
 两笔已有收支的手填值不同时，`relation.conflict_fields` 列出冲突字段名。此时接受建议会返回 `common_field_conflict`。仍可确认原批次，导入后在流水详情选择保留的值。
 
@@ -328,7 +328,11 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 确认时不能换账户或传入账本版本。文件、账本变化或预览过期时，重新准备并预览。确认响应中断或收据不完整时，CLI 会按原操作键查询一次。仍无法确定时，错误结果中会列出 `batch_id` 和 `operation_id`。使用 `ft-cli import confirm "$BATCH_ID" --idempotency-key "$OPERATION_ID"` 继续。未指定操作键时，同一批次默认使用同一个键。
 
-`ft-cli import run ~/账单/微信.xlsx --account-id 1` 会直接确认入账。也可以用 `ft-cli import run --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34` 直接导入准备好的文件。Rust 服务端使用版本 6 的空库结构，拒绝旧库，不自动删除或迁移数据。
+`ft-cli import run ~/账单/微信.xlsx --account-id 1` 会直接确认入账。也可以用 `ft-cli import run --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34` 直接导入准备好的文件。命令会在确认前检查预览对应的准备 ID、账户选择和批次状态。检查失败时停止，不能把返回的批次直接用于确认。
+
+脚本可用 `ft-cli --json import preview "$FILE"` 获取结构化结果。失败时命令以非零状态退出，标准输出只有一个 JSON 对象。`error.code` 表示原因，`error.parameter` 提示缺少的参数，`error.next_action` 给出可用的处理方法。缺映射或缺币种的详情保留在顶层。若错误码为 `result_unknown`，请按上文的方法用原批次和原操作键查询，避免再次执行一步导入。
+
+Rust 服务端使用版本 6 的空库结构，拒绝旧库，不自动删除或迁移数据。
 
 Compose 通过 `:client-operations` 读取在线收支目录、列表和详情。Rust 的 `POST /api/v1/cash-import/context` 接受创建批次时的 `session_id` 和工作区请求头，返回当前文件、来源和建议账户。文件或预览变化后仍使用同一会话，但确认只能使用最新预览的批次 ID。`selected_account_id` 表示上次选择，`suggested_account_id` 表示当前建议。共享导入任务读取摘要的 `can_commit` 判断是否允许确认。提交前保存会话、计划、修订和原操作键，重启时先向服务端查询结果，只有明确允许重试时才能重发原请求。导入任务绑定当前会话，切换用户或工作区后重新创建。
 

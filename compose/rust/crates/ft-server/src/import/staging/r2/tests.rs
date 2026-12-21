@@ -200,6 +200,7 @@ async fn conditional_write_restart_and_expiry() {
     entry.accounts = vec![Some(12)];
     let (line, identity) = entry.identified().nth(1).unwrap();
     entry.plan = Arc::new(Plan {
+        preview_input_id: None,
         relations: Default::default(),
         outcomes: vec![Outcome::Skipped(ft_import::RowIssue::Direction), Outcome::Posted],
         rows: vec![PlannedRow {

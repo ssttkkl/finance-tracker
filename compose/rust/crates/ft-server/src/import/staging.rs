@@ -464,6 +464,7 @@ mod tests {
         let mut item = entry();
         let empty = encoded_size(&item, SESSION_LIMIT).unwrap();
         item.plan = Arc::new(Plan {
+            preview_input_id: None,
             relations: Default::default(),
             rows: vec![],
             outcomes: vec![super::super::Outcome::Repeated],

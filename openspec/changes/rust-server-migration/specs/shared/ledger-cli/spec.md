@@ -1,5 +1,19 @@
 ## ADDED Requirements
 
+### Requirement: 导入失败的机器可读结果
+
+使用 `--json` 时，导入失败 MUST 非零退出，标准输出只包含一个 JSON 对象。普通拒绝提供 `error.code`，缺少参数时指出所需输入。错误不得包含文件路径、密码、原文或服务端原始异常。确认结果未知时仍按原操作查询，不得因错误输出而再次提交。
+
+#### Scenario: 映射或账户币种不足
+
+- **WHEN** 脚本请求生成预览，来源账户未选齐或目标账户缺少币种
+- **THEN** CLI MUST 返回对应错误码，顶层保留服务端给出的准备或预览 ID、缺失来源、无法识别的行或缺少的币种，方便继续同一批次
+
+#### Scenario: 无法确认预览有效
+
+- **WHEN** 服务端返回错误、预览批次标识无效，或一步导入得到的映射与本次准备 ID、预览账户不一致
+- **THEN** CLI MUST 停止，不能据此发起确认。容量或版本冲突时提示下一步操作
+
 ### Requirement: 编辑收支和处理关联
 
 CLI MUST 恢复 cash edit --input FILE、cash plan PLAN、cash candidates TRANSACTION_ID 和 cash commit PLAN --review N，均接受 --workspace，并返回 Kotlin 命令的业务 JSON。编辑和查询不得提交财务变动。提交 MUST 绑定预览 ID 和版本，结果不明时仅在当前进程查询原收据，不自动重发。

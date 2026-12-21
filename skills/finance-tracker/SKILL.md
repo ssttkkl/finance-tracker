@@ -81,7 +81,7 @@ ft import prepare "$FILE1" "$FILE2"
 ft import preview --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34
 ```
 
-缺映射会整批停止。读取标准输出的 `missing_sources`，补齐后复用准备 ID。若 `unresolved_rows` 非空，先检查对应文件中的来源信息。不要用一个账户覆盖多组。
+脚本使用 `ft --json import preview "$FILE"` 时，失败后从唯一的 JSON 结果读取 `error.code`，按可用的 `error.next_action` 处理。缺映射会整批停止。读取标准输出的 `missing_sources`，补齐后复用准备 ID。若 `unresolved_rows` 非空，先检查对应文件中的来源信息。不要用一个账户覆盖多组。
 
 预览不入账。从 `batch_id` 取预览 ID，检查 `account_id` 或 `mappings`。预计保存的流水共 `total` 笔，明细 `items` 包含待分摊草稿和已有流水的更新，排除重复及跳过项。带 `transaction_id` 的更新行用 `changes` 列出变化，确认后计入 `updated`，不增加 `inserted`。按需选择以下操作。
 
@@ -96,7 +96,7 @@ ft import preview --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34
 ft import confirm "$BATCH_ID" --idempotency-key "$KEY"
 ```
 
-确认不能改变账户或传入版本。账本变化或预览失效时，重新上传文件并预览。明确要求一步导入时，可执行 `ft import run "$FILE" --account-id "$ACCOUNT_ID"`，该命令会直接入账。
+确认不能改变账户或传入版本。账本变化或预览失效时，重新上传文件并预览。明确要求一步导入时，可执行 `ft import run "$FILE" --account-id "$ACCOUNT_ID"`，该命令会直接入账。若返回 `import_preview_invalid`，请重新准备并查看预览，不要直接确认响应中的批次。
 
 无交易编号的银行账单中，若无法确认多出的消费是否重复，预览会返回 `state=draft` 和 `issue=source_identity_ambiguous`。确认后这笔草稿不计入收支，可从流水详情单独保留或合并。
 

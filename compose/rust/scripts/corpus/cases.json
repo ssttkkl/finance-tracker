@@ -342,7 +342,9 @@
           "status": "uploaded"
         },
         "present": [
-          "expires_at",
+          "expires_at"
+        ],
+        "absent": [
           "staged_key"
         ]
       }

@@ -659,8 +659,10 @@ async fn modify(
     } else {
         session.id.clone()
     };
-    let response = |key:Option<&str>| json!({"batch_id":batch,"status":status,"source_type":source,"row_count":count,
-        "staged_key":key,"expires_at":session.expires.wire_text()});
+    let response = json!({
+        "batch_id":batch, "status":status, "source_type":source,
+        "row_count":count, "expires_at":session.expires.wire_text()
+    });
     if !changed {
         let view = if expected.is_some() {
             Some(session.view(&mut tx, access, old.as_ref()).await?)
@@ -668,7 +670,7 @@ async fn modify(
             None
         };
         tx.commit().await?;
-        return Ok((response(session.key.as_deref()), view));
+        return Ok((response, view));
     }
     let data = prepare(state, files, old.as_ref())?;
     let started = Instant::now();
@@ -705,7 +707,6 @@ async fn modify(
         None=>None,
     };
     let key=pending.as_ref().map(|item|item.key.as_str());
-    let response=response(key);
     const SQL:&str="UPDATE cash_import_batches SET id=$1,session_revision=session_revision+1,source_type=$2,
         row_count=CAST($3 AS INTEGER),status=$4,staged_key=$5,preview_account_id=NULL,preview_ledger_seq=NULL
         WHERE id=$6 AND workspace_id=$7 AND user_id=$8 AND session_revision=$9";

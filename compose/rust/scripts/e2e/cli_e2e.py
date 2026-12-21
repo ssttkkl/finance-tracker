@@ -234,7 +234,7 @@ def check_identity():
     record("auth.stdin-atomic-workspace", True)
 
 
-def interrupted_write(args, mode):
+def interrupted_write(args, mode, other_batch=None):
     import http.client
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from pathlib import Path
@@ -252,6 +252,9 @@ def interrupted_write(args, mode):
             calls.append((self.command, self.path, key))
             lookup = self.path.startswith("/api/v1/cash-mutations/receipts/")
             submit = self.path.endswith(("/confirm", "/commit", "/commands"))
+            if submit and mode in ("other_upload", "other_preview", "wrong_account", "private_details", "private_currency"):
+                self.send_error(503)
+                return
             if lookup and mode in ("missing", "unproved_missing"):
                 self.send_error(404)
                 return
@@ -269,7 +272,31 @@ def interrupted_write(args, mode):
                 self.close_connection = True
                 return
             status = 200
-            if submit and mode in ("unproved", "unproved_missing"):
+            if self.path.endswith("/preview") and mode == "invalid_preview":
+                data = json.dumps(dict(json.loads(data), batch_id="bad-reference")).encode()
+            elif "/files?" in self.path and mode == "other_upload":
+                data = json.dumps(dict(json.loads(data), batch_id=other_batch)).encode()
+            elif self.path.endswith("/preview") and mode == "other_preview":
+                data = json.dumps(dict(json.loads(data), batch_id=other_batch)).encode()
+            elif self.path.endswith("/preview") and mode == "wrong_account":
+                data = json.dumps(dict(json.loads(data), account_id=999999)).encode()
+            elif self.path.endswith("/preview") and mode in ("private_details", "private_currency"):
+                status = 422
+                details = dict(preparation_id=self.path.split("/")[-2], path="private-debug")
+                if mode == "private_details":
+                    code = "import_account_required"
+                    details.update(missing_sources=[dict(ref="s1",name="卡",count=1,raw="private-debug")],
+                                   unresolved_rows=[dict(file=1,line=2,code="funding_unrecognized",password="private-debug")])
+                else:
+                    code = "import_account_currency_required"
+                    details.update(missing_currencies=[dict(account_id=1,name="卡",currencies=["USD"],raw="private-debug")])
+                data = json.dumps(dict(error=dict(code=code,details=details))).encode()
+            elif self.path.endswith("/mapping") and mode == "wrong_mapping":
+                data = json.dumps(dict(json.loads(data), batch_id="another")).encode()
+            elif self.path.endswith("/preview") and mode == "queue_full":
+                status = 429
+                data = b'{"error":{"code":"import_preview_queue_full","message":"private-debug"}}'
+            elif submit and mode in ("unproved", "unproved_missing"):
                 status = 409
                 data = b'{"error":{"code":"proxy_error"}}'
             elif (submit or lookup) and mode == "bad_outcome":
@@ -556,14 +583,50 @@ def main():
         out.write("交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号\n"
                   "2026-05-21 10:00:00,商户消费,店,餐费,支出,18,零钱,已支付,currency-1,m1\n")
     before = cli_json("ledger","version")["ledger_seq"]
+    for action in ("run", "preview"):
+        error = expect_error("missing_parameter", "import", action)
+        assert "FILE" in error["error"]["parameter"] and "--preparation-id" in error["error"]["parameter"]
+    expect_error("import_file_read_failed", "import", "prepare", os.path.join(WORK, "absent.csv"))
+    for action in ("review", "processing", "status", "confirm"):
+        expect_error("invalid_parameter", "import", action, "bad-reference")
+    for mode, code in [("invalid_preview", "import_preview_invalid"), ("queue_full", "import_preview_queue_full"),
+                       ("wrong_mapping", "import_preview_invalid")]:
+        calls, failed = interrupted_write(["import", "run", sample, "--account-id", str(accounts["微信"])], mode)
+        assert failed.returncode and calls[-1][1].endswith("/mapping" if mode == "wrong_mapping" else "/preview")
+        assert not any(path.endswith("/confirm") for _, path, _ in calls)
+        detail = json.loads(failed.stdout)["error"]
+        assert detail["code"] == code and "private-debug" not in failed.stdout + failed.stderr
+        if mode == "queue_full":
+            assert "稍后" in detail["next_action"]
+    record("import.reject-before-confirm", True)
     for action in ("preview","run"):
         failed = cli("import",action,sample,"--account-id",str(foreign),expect_ok=False)
         details = cli_json_of(failed)
         assert failed.returncode and details["missing_currencies"] == [
             dict(account_id=foreign,name="外币卡",currencies=["CNY"])], details
         assert "--currency" in failed.stderr
+        machine = expect_error("import_account_currency_required", "import", action, sample, "--account-id", str(foreign))
+        assert machine["missing_currencies"] == details["missing_currencies"]
+        assert machine["preparation_id"] and "--currency" in machine["error"]["next_action"]
         assert cli_json("ledger","version")["ledger_seq"] == before
+    other = cli_json("import","prepare",sample)
+    calls, failed = interrupted_write(["import","run",sample,"--account-id",str(accounts["微信"])],
+                                      "other_upload",other["preparation_id"])
+    assert "/files?" in calls[-1][1] and failed.returncode
+    assert json.loads(failed.stdout)["error"]["code"] == "protocol_error"
     prior = cli_json("import","preview",sample,"--account-id",str(accounts["微信"]))
+    for mode, code in [("other_preview","import_preview_invalid"), ("wrong_account","import_preview_invalid"),
+                       ("private_details","import_account_required"), ("private_currency","import_account_currency_required")]:
+        calls, failed = interrupted_write(["import","run",sample,"--account-id",str(accounts["微信"])],mode,prior["batch_id"])
+        assert not any(path.endswith("/confirm") for _,path,_ in calls), mode
+        assert failed.returncode and json.loads(failed.stdout)["error"]["code"] == code
+        assert "private-debug" not in failed.stdout + failed.stderr, mode
+    assert "staged_key" not in cli_json("import","status",prior["batch_id"])
+    assert cli_json("ledger","version")["ledger_seq"] == before
+    record("import.original-input", True)
+    for action in ("prepare", "review", "processing", "status", "confirm"):
+        expected = "FILES" if action == "prepare" else "BATCH_ID"
+        assert expect_error("missing_parameter", "import", action)["error"]["parameter"] == expected
     rejected = cli("import","preview","--batch-id",prior["batch_id"],"--account-id",str(foreign),expect_ok=False)
     assert rejected.returncode and "--batch-id" in rejected.stderr
     assert cli_json_of(rejected)["batch_id"] == prior["batch_id"]
@@ -685,6 +748,8 @@ def main():
     for action in ("run", "preview"):
         err = cli("import", action, *args, *first_map, expect_ok=False)
         detail = cli_json_of(err)
+        machine = expect_error("import_account_required", "import", action, *args, *first_map)
+        assert "--map" in machine.pop("error")["next_action"] and machine == detail
         record("missing." + action, err.returncode != 0 and detail.get("preparation_id") == plan["preparation_id"]
                and [g["ref"] for g in detail.get("missing_sources", [])] == ["s2"], err.stderr)
     for kind, bad in [("whole", ["--account-id", "1"]), ("duplicate", both + first_map),
@@ -762,7 +827,7 @@ def main():
            [accounts["支付宝"], accounts["建行"]])
     repeated = cli_json("import", "run", "--preparation-id", next_plan["preparation_id"])
     record("map.repeat", repeated["confirm"]["inserted"] == 0 and repeated["review_total"] == 0
-           and repeated["upload"]["row_count"] == 4)
+           and repeated["upload"]["row_count"] == 4 and "staged_key" not in repeated["upload"])
     outcomes = cli_json("import", "processing", repeated["batch_id"])
     record("processing.repeat", [i["state"] for i in outcomes["items"]] == ["duplicate"] * 4)
     original = cli_json("import", "prepare", *paths)
@@ -851,6 +916,8 @@ def main():
     record("import.confirm.by-id", confirmed["ledger_seq"] == baseline + 1)
 
     stale = cli("import", "confirm", second["batch_id"], expect_ok=False)
+    failure = expect_error("ledger_version_mismatch", "import", "confirm", second["batch_id"])
+    assert "ft import prepare" in failure["error"]["next_action"]
     record("import.confirm.stale", stale.returncode != 0 and
            "账本已发生变化，请重新预览后再导入" in stale.stderr and
            "ft import prepare FILE" in stale.stderr and "--map" in stale.stderr, stale.stderr[:160])
@@ -944,6 +1011,7 @@ def main():
     record("processing.direction.only", len(ignored) == 1 and ignored[0]["state"] == "skipped"
            and ignored[0]["issue"] == "direction_unrecognized" and ignored[0]["amount"] == "7.4")
     only = cli_json("import", "run", wx)
+    assert "staged_key" not in only["upload"]
     record("processing.direction.pending", only["mapping"]["pending"]["category"] == 0
            and only["confirm"]["inserted"] == 0, str(only))
     with open(wx, "a", encoding="utf-8") as output:

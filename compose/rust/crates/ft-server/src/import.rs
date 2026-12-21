@@ -67,6 +67,15 @@ impl Entry {
         }
     }
 
+    fn mappings(&self) -> BTreeMap<String, i64> {
+        if self.single().is_some() {
+            return BTreeMap::new();
+        }
+        self.accounts.iter().enumerate()
+            .filter_map(|(i, id)| id.map(|id| (source_ref(i), id)))
+            .collect()
+    }
+
     fn check_preview(&self) -> FtResult<()> {
         if self.online.is_some() || self.plan.outcomes.is_empty()
             || self.plan.outcomes.len() != self.data.scan.lines.len()
@@ -150,6 +159,7 @@ pub async fn fetch_batch(
     };
     if let Some(fields) = batch.as_object_mut() {
         fields.remove("session_id");
+        fields.remove("staged_key");
     }
     batch["staged_rows"] = json!(rows);
     Ok(batch)
@@ -280,6 +290,8 @@ pub async fn mapping(
         "source_type": source_type,
         "row_count": items.len(),
         "account_id": account,
+        "mappings": entry.mappings(),
+        "preview_input_id": entry.plan.preview_input_id,
         "pending": { "rows": 0, "category": pending_category },
         "items": items,
     }))
@@ -575,6 +587,7 @@ async fn active_account(state: &AppState, workspace: &str, selected: i64) -> FtR
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Plan {
+    preview_input_id: Option<String>,
     relations: pairing::Suggestions,
     rows: Vec<PlannedRow>,
     outcomes: Vec<Outcome>,
@@ -911,6 +924,7 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
     .map_err(|_| FtError::internal("import_source_failed"))??;
 
     Ok(Plan {
+        preview_input_id: None,
         relations: Default::default(),
         rows: plan,
         outcomes,
@@ -985,7 +999,9 @@ pub async fn preview(
         entry.accounts = resolve(state, workspace, batch_id, &entry, input).await?.into_iter().map(Some).collect();
         None
     };
-    entry.plan = Arc::new(build_plan(state, workspace, &entry).await?);
+    let mut plan = build_plan(state, workspace, &entry).await?;
+    plan.preview_input_id = Some(batch_id.to_owned());
+    entry.plan = Arc::new(plan);
     pairing::prepare(state, access, seq, &mut entry, &BTreeMap::new()).await?;
     if let Some((previous, choices)) = choices {
         pairing::choose(&mut entry, batch_session(&batch)?, &previous.relations, choices)?;
@@ -1110,20 +1126,10 @@ fn page(entry: &Entry, session: &str, batch_id: &str, after_index: usize, limit:
         }
         items.push(item);
     }
-    let mappings = if entry.single().is_none() {
-        entry
-            .accounts
-            .iter()
-            .enumerate()
-            .filter_map(|(i, id)| id.map(|id| (source_ref(i), id)))
-            .collect()
-    } else {
-        BTreeMap::new()
-    };
     Ok(ImportPage {
         batch_id: batch_id.into(),
         account_id: entry.single(),
-        mappings,
+        mappings: entry.mappings(),
         total: lines.len(),
         items,
         next: (end < lines.len()).then_some(end),
