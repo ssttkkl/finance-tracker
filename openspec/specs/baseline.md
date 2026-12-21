@@ -21,13 +21,14 @@
 
 | 入口 | 工作树可见范围 | 尚不能作为已交付行为的部分 |
 |---|---|---|
-| [账单更新](../changes/rust-server-migration/specs/import/statement-import/spec.md) | 未提交的[来源更新](../../compose/rust/crates/ft-server/src/import/)（`updates.rs`）区分新增、更新和稍后处理。可靠交易号与关键事实一致时才考虑更新，保留手工修改的备注和交易对方。 | 单成员且没有补丁的更新才可稍后处理。来源列变化会影响冲突判定，不能推广为任意同号覆盖。 |
 | [在线客户端](../changes/compose-online-client/proposal.md) | 未提交的[关联详情](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/CashDetailRelations.kt)在双方和已选组成项可确定时显示新增关联，仅在任一侧有多个组成项时显示选择摘要。 | 未确认所有平台的交互表现。在线接入不等于全部旧离线场景均可用。 |
 | [投资组合](investment/portfolio-valuation/spec.md) | [行情模块](../../compose/rust/crates/ft-market/src/)含未提交的证券、加密资产及预测市场报价代码，其中 `prediction.rs` 和同名子目录尚未跟踪。 | 组合刷新未接通估值。行情查询不代表投资活动已同步。 |
 
 [客户端性能变更](../changes/add-client-operations-performance-gate/proposal.md)仍以 CLI 加密 SQLite、整份快照及本地增量刷新为前提，与当前在线读取方式不同。其离线场景不适用于当前 CLI，归档前需要重新确定性能验证对象。
 
 ## 查阅已接入的路径
+
+- [账单更新](../changes/rust-server-migration/specs/import/statement-import/spec.md)已接入 Rust、CLI 和 Compose。[来源更新](../../compose/rust/crates/ft-server/src/import/updates.rs)只在可靠交易号、固定入账事实和来源列一致时比较变化。确认后更新原流水，保留手工修改的收支内容。独立流水可在 Compose 选择稍后处理。
 
 - [服务端启动](shared/kotlin-backend-parity/spec.md)与[数据库版本](shared/runtime-database/spec.md)适用于当前 Rust 镜像。[部署配置](../../render.yaml)与[本地编排](../../compose.yaml)使用同一服务端构建。
 - [账本分区读取](shared/ledger-snapshot-sync/spec.md)、[收支列表](cash-ledger/cash-ledger-browser/spec.md)和[命令行](shared/ledger-cli/spec.md)分别约束原始分区、收支投影和终端操作。各入口的游标和数量限制不能混用。
