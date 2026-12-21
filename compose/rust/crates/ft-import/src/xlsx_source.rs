@@ -144,6 +144,18 @@ mod guard_tests {
     }
 
     #[test]
+    fn debit_workbook_uses_currency_from_each_row() {
+        let mut book = rust_xlsxwriter::Workbook::new();
+        let sheet = book.add_worksheet();
+        sheet.write_row(0, 0, ["序号", "币别", "交易日期", "交易金额", "账户余额", "对方账号与户名"]).unwrap();
+        for (index, name) in ["人民币元", "美元", "港币", "日元"].iter().enumerate() {
+            sheet.write_row(index as u32 + 1, 0, ["1", *name, "20260103", "-28", "", "9900/茶馆"]).unwrap();
+        }
+        let doc = parse(0, &book.save_to_buffer().unwrap()).unwrap();
+        assert_eq!(doc.rows.iter().map(|r| r.currency.as_str()).collect::<Vec<_>>(), ["CNY", "USD", "HKD", "JPY"]);
+    }
+
+    #[test]
     fn worksheet_location_keeps_leading_blank_rows() {
         let doc = parse(0, &workbook_at(9)).unwrap();
         assert!(matches!(doc.position, Some(crate::SourcePosition::WorksheetRow(9))));

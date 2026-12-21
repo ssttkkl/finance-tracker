@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 
 pub(super) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -110,6 +110,7 @@ pub(super) fn decode(key: &str, bytes: &[u8], max_rows: usize) -> FtResult<Entry
             }
             let issue = match issue.as_deref() {
                 None => None,
+                Some("currency_unrecognized") => Some("currency_unrecognized"),
                 Some("direction_unrecognized") => Some("direction_unrecognized"),
                 Some("funding_unrecognized") => Some("funding_unrecognized"),
                 _ => return Err(expired()),
@@ -171,6 +172,8 @@ mod tests {
         assert_eq!(entry.expires_micros, copy.expires_micros);
         assert!(decode("id/other", &encoded, 100).is_err());
         assert!(decode(&key, &encoded[1..], 100).is_err());
+        let old = serde_json::to_vec(&(2u8, &entry)).unwrap();
+        assert!(decode(&format!("id/{}", digest(&old)), &old, 100).is_err());
         entry.expires_micros = 1;
         let expired = encode(&entry).unwrap();
         assert_eq!(

@@ -305,14 +305,14 @@ ft-cli category delete "$ID" --revision "$REVISION" --category-revision "$CATEGO
 
 按实际返回的引用和账本账户 ID 填写映射。明确选择优先于可靠预选。`--account-id` 仅限一个来源。缺少映射时命令以非零状态退出，标准输出含 `preparation_id`、`missing_sources` 和无法识别来源的 `unresolved_rows`。补齐映射可用同一准备 ID 重试，整批不会提前入账。
 
-预览返回 `batch_id`、`total`、`items`、`next` 和单来源的 `account_id` 或多来源的 `mappings`。列表排除重复和跳过项。组合支付账户已选好但金额无法分摊时，保留一笔待分摊草稿。用返回的预览 ID 翻页或确认。
+预览返回 `batch_id`、`total`、`items`、`next` 和单来源的 `account_id` 或多来源的 `mappings`。预览和 `review` 的每一项用字符串 `amount` 和币种代码 `currency` 表示金额，例如 `{"amount":"-28","currency":"USD"}`。列表排除重复和跳过项。组合支付账户已选好但金额无法分摊时，保留一笔待分摊草稿。用返回的预览 ID 翻页或确认。
 
 ```bash
 ft-cli import review "$BATCH_ID" --limit 50 --after 0
 ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 ```
 
-`review` 只翻看预计保存的流水。要看重复或冲突的原因，用 `ft-cli import processing "$BATCH_ID" --limit 50 --after 0` 查看每一行的处理结果。两个列表各自用上一页的 `next` 作为下一页的 `--after`。
+`review` 只翻看预计保存的流水。建行账单的币别为空或无法识别时只跳过该行，原因是 `currency_unrecognized`。要看跳过、重复或冲突的原因，用 `ft-cli import processing "$BATCH_ID" --limit 50 --after 0` 查看每一行的处理结果。两个列表各自用上一页的 `next` 作为下一页的 `--after`。
 
 返回改账户时用 `ft-cli import preview --batch-id "$BATCH_ID" --map s2=56`。只改指定来源，其余选择不变，无需重新上传。成功后请使用新的 `batch_id`，失败时原预览仍保留。准备 ID 和预览 ID 不能混用。
 

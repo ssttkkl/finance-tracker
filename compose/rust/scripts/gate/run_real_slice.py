@@ -80,7 +80,7 @@ def dump(section):
 
 def identity(row):
     return (norm_time(row["occurred_at"]), canonical(row["amount"]),
-            str(row.get("counterparty") or ""), str(row.get("note") or ""))
+            str(row.get("counterparty") or ""), str(row.get("note") or ""), row["currency"])
 
 
 def main():
@@ -91,7 +91,10 @@ def main():
     accounts = {}
     for source, label in (("alipay", "支付宝"), ("wechat", "微信"), ("ccb_debit", "建行储蓄卡"),
                           ("icbc_credit", "工行信用卡"), ("icbc_debit", "工行借记卡")):
-        created = cli_json("account", "create", "--name", label)
+        currencies = sorted({entry["currency"] for doc in oracle["documents"] if doc["source"] == source
+                             for entry in doc.get("entries", [])})
+        created = cli_json("account", "create", "--name", label,
+                           *(arg for code in currencies for arg in ("--currency", code)))
         accounts[source] = created.get("account_id") or created["id"]
 
     imported = {}
@@ -137,7 +140,7 @@ def main():
                 continue
             for entry in document["entries"]:
                 expected.add((entry["occurred_at"], canonical(entry["amount"]),
-                              entry["counterparty"], entry["note"]))
+                              entry["counterparty"], entry["note"], entry["currency"]))
         expected_notes = sum(1 for key in expected if key[3])
         stored = Counter(identity(row) for row in stored_rows)
         check("%s 行数等于去重后 oracle" % source, len(stored_rows) == len(expected),

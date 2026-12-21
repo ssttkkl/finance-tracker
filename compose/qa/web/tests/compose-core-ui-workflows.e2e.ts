@@ -569,8 +569,8 @@ test("在线导入从目录请求失败恢复并切换工作区", async ({ page,
   await expect(page.getByText(/原账本.csv|仅原账本可见/)).toHaveCount(0);
 });
 
-for (const mixed of [false, true]) {
-  test(`在线导入从微信账单跳过缺少方向的转账（${mixed ? "同单号有效消费" : "只有非法行"}）`, async ({ page, baseURL }, info) => {
+for (const { mixed, bank } of [{mixed:false, bank:false},{mixed:true, bank:false},{mixed:false, bank:true}]) {
+  test(`在线导入从${bank ? "建行账单跳过未知币种" : "微信账单跳过缺少方向的转账"}（${mixed ? "同单号有效消费" : "只有非法行"}）`, async ({ page, baseURL }, info) => {
     await page.setViewportSize({ width: 1440, height: 1050 });
     const { token, workspace } = await setupTransfer(page.request, baseURL, "USD");
     await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
@@ -578,7 +578,11 @@ for (const mixed of [false, true]) {
     const chooser = page.waitForEvent("filechooser");
     await click(page, "cash.import.add-files");
     const upload = page.waitForResponse(r => r.url().endsWith("/cash-import/files"));
-    await (await chooser).setFiles({ name: "微信.csv", mimeType: "text/csv", buffer: Buffer.from([
+    await (await chooser).setFiles({ name: bank ? "建行.csv" : "微信.csv", mimeType: "text/csv", buffer: Buffer.from(bank ? [
+      "卡号：6222123456781234",
+      "序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名",
+      "1,消费,,汇,20260103,-28,,茶馆,99000001/原币",
+    ].join("\n") : [
       "微信支付账单明细",
       "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注",
       "2023-01-31 18:47:09,转账,朋友,午饭,,7.40,银行卡,转账成功,WX01,M01,",
@@ -625,10 +629,10 @@ for (const mixed of [false, true]) {
     await page.reload();
     await click(page, "cash.import.processing");
     const details = byId(page, "cash.import.processing-details");
-    await expect(details).toContainText("微信转账缺少收支方向，已跳过");
-    await expect(details).toContainText("微信支付");
+    await expect(details).toContainText(bank ? "账单币种缺失或无法识别，已跳过" : "微信转账缺少收支方向，已跳过");
+    await expect(details).toContainText(bank ? "建设银行" : "微信支付");
     await page.waitForTimeout(550);
-    await page.screenshot({ path: info.outputPath(mixed ? "wechat-skipped.png" : "wechat-empty.png") });
+    await page.screenshot({ path: info.outputPath(bank ? "bank-unknown.png" : mixed ? "wechat-skipped.png" : "wechat-empty.png") });
   });
 }
 

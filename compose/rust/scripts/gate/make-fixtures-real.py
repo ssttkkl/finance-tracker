@@ -209,6 +209,7 @@ def entries_icbc(table):
                          "counterparty": str(row[counterparty_column] or "").strip(),
                          "note": str(row[note_column] or "").strip(), "order": table.order_of(row)})
         return rows
+    currency_column = table.column("币种")
     amount_column = table.column("收入/支出金额")
     counterparty_column = table.column("对方户名")
     note_column = table.column("摘要")
@@ -216,6 +217,7 @@ def entries_icbc(table):
     for row in table.rows:
         amount = Decimal(str(row[amount_column]).replace(",", "").replace("+", "").strip())
         rows.append({"local": parse_local(str(row[time_column]).replace("\n", " ")), "amount": amount,
+                     "currency": {"人民币": "CNY", "美元": "USD"}[str(row[currency_column]).strip()],
                      "counterparty": str(row[counterparty_column] or "").strip(),
                      "note": str(row[note_column] or "").strip(), "order": table.order_of(row)})
     return rows
@@ -489,7 +491,7 @@ def main():
             "entries": [{
                 "occurred_at": utc_of(entry["local"]),
                 "amount": canonical(entry["amount"]),
-                "currency": "CNY",
+                "currency": entry.get("currency", "CNY"),
                 "counterparty": ccb_counterparty(table.source, entry["counterparty"]),
                 "note": entry["note"],
             } for entry in entries],

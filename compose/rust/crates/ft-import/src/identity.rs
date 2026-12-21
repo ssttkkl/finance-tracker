@@ -29,6 +29,10 @@ pub fn derive(source_type: &str, row: &ParsedRow) -> String {
     let provider_id = valid_provider_id(&row.provider_id);
     if provider_id.is_none() {
         // 无编号银行流水的内容分组用于统计同文件内的出现次数。余额可以区分部分同秒同额的流水。
+        if row.currency != "CNY" {
+            hasher.update(row.currency.as_bytes());
+            hasher.update([0u8]);
+        }
         for part in [
             row.occurred_at.as_str(),
             row.amount.as_str(),

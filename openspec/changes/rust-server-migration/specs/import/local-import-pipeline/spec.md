@@ -29,6 +29,7 @@ Rust CLI、Compose Web、Android、iOS MUST 使用服务端生成的预览和确
 
 - **WHEN** 用户执行 `ft import preview FILE [--account-id ID]`
 - **THEN** 服务端 MUST 在生成预览前确定工作区内的有效账户，返回 `batch_id`、`account_id`、`total`、`items`、`next`，不得修改账本或生成入账收据
+- **AND** CLI 的 preview 和 review MUST 为每笔将保存的流水返回字符串金额 `amount` 和对应的币种代码 `currency`，例如 `USD`。
 - **AND** `ft import confirm BATCH_ID` MUST 只使用预览中已选的账户，不接受账户或版本参数。`ft import run` MUST 保留一步导入
 
 #### Scenario: Rust CLI 发起整批导入

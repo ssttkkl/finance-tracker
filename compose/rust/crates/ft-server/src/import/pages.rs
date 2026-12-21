@@ -80,6 +80,11 @@ fn skip_reason(outcome: Outcome) -> Option<(&'static str, &'static str, &'static
     match outcome {
         Outcome::Repeated => Some(("duplicate_in_batch", "same_batch", "本次导入中已有相同订单")),
         Outcome::Existing => Some(("duplicate", "already_imported", "账本中已有这笔流水")),
+        Outcome::MissingCurrency => Some((
+            "skip",
+            "currency_unrecognized",
+            "账单币种缺失或无法识别，已跳过",
+        )),
         Outcome::MissingDirection => Some((
             "skip",
             "direction_unrecognized",

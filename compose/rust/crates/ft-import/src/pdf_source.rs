@@ -53,7 +53,7 @@ fn debit_row() -> &'static regex_lite::Regex {
     static ROW: OnceLock<regex_lite::Regex> = OnceLock::new();
     ROW.get_or_init(|| {
         regex_lite::Regex::new(
-            r"(\d{4}-\d{2}-\d{2})(\d{2}:\d{2}:\d{2})(\d{10,20})(活期|定期)([0-9]{2,6})(人民币|美元|欧元|港币|日元|英镑)(钞|汇)(.*?)([0-9]{4})([+-][0-9,]+\.\d{2})([0-9,]+\.\d{2})(.*)",
+            r"(\d{4}-\d{2}-\d{2})(\d{2}:\d{2}:\d{2})(\d{10,20})(活期|定期)([0-9]{2,6})([^钞汇0-9]{0,16})(钞|汇)(.*?)([0-9]{4})([+-][0-9,]+\.\d{2})([0-9,]+\.\d{2})(.*)",
         )
         .expect("debit row")
     })
@@ -208,7 +208,7 @@ fn parse_debit(text: &str) -> Vec<ParsedRow> {
             line,
             occurred_at,
             amount: signed,
-            currency: "CNY".to_string(),
+            currency: crate::bank_currency(&caps[6]).unwrap_or_default().into(),
             counterparty,
             note: summary.to_string(),
             record_type: summary.to_string(),
@@ -307,6 +307,28 @@ mod tests {
         assert_eq!(debit[0].counterparty, "中国工商银行股份有限公司");
         assert!(debit[0].original.json().unwrap().contains("0000****0301"));
         assert!(!debit[0].original.json().unwrap().contains("电子版"));
+    }
+
+    #[test]
+    fn debit_currency_and_signed_amount_are_a_pair() {
+        let text = "2025-02-0111:00:010000000000000000201活期00000美元汇银联入账0001+12,345.6713,345.67商户0000****0301网上银行";
+        let debit = parse_debit(text);
+        assert_eq!(debit[0].currency, "USD");
+        assert_eq!(debit[0].amount, "12345.67");
+    }
+
+    #[test]
+    fn debit_currency_codes_and_invalid_lines_are_preserved() {
+        let text = ["USD", "人民币元", "", "未知"].map(|currency| {
+            format!("2025-02-0111:00:010000000000000000201活期00000{currency}汇消费0001-19.8090.20商户手机银行")
+        }).concat();
+        let rows = parse_debit(&text);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].currency, "USD");
+        assert_eq!(rows[1].currency, "CNY");
+        for row in &rows[2..] {
+            assert_eq!(row.skip_reason(), Some("currency_unrecognized"));
+        }
     }
 
     #[test]

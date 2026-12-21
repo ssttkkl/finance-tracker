@@ -4073,6 +4073,52 @@ with tempfile.TemporaryDirectory() as temp:
         print("无编号银行流水文件内重复次数、单项选择、原文件重传和卡号隔离通过")
     bank_occurrences()
 
+    def bank_currencies():
+        card = str(cli("account","create","--name","建行多币种")["id"])
+        path = Path(temp)/"currency.csv"
+        header = """卡号：6222123456781234
+序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名
+"""
+        rows = ["1,消费,美元,汇,20260103,-28,,茶馆,99000001/原币\n",
+                "2,消费,人民币,钞,20260103,-28,,茶馆,99000001/原币\n"]
+        path.write_text(header+"".join(rows),encoding="utf-8")
+        invalid = rows[0].replace("美元","") + rows[0].replace("美元","不明")
+        path.write_text(header+invalid,encoding="utf-8")
+        empty = cli("import","preview",str(path))
+        assert empty["total"] == 0
+        skipped = cli("import","processing",empty["batch_id"])["items"]
+        assert [(i["state"],i["issue"]) for i in skipped] == [("skipped","currency_unrecognized")]*2
+        path.write_text(header+invalid+"".join(rows),encoding="utf-8")
+        version = cli("ledger","version")["ledger_seq"]
+        for action in ("preview","run"):
+            out = subprocess.run(["target/debug/ft-cli","--server",base,"import",action,str(path),"--account-id",card],
+                                 capture_output=True,text=True,timeout=15)
+            assert out.returncode and json.loads(out.stdout)["missing_currencies"] == [
+                dict(account_id=int(card),name="建行多币种",currencies=["USD"])],out.stdout
+            assert cli("ledger","version")["ledger_seq"] == version
+        session = import_call("batches",{})["batch_id"]
+        import_call(f"batches/{session}/files?filename=currency.csv",path.read_bytes())
+        source, = import_call("context",dict(session_id=session))["source_accounts"]
+        assert sorted(source["currencies"]) == ["CNY","USD"]
+        assert source["row_count"]==2
+        cli("account","add-currency",card,"--currency","USD")
+        preview = cli("import","preview",str(path),"--account-id",card)
+        assert [(i["amount"],i["currency"]) for i in preview["items"]] == [("-28","USD"),("-28","CNY")]
+        assert cli("import","review",preview["batch_id"])["items"]==preview["items"]
+        processed = cli("import","processing",preview["batch_id"])["items"]
+        assert [i["state"] for i in processed] == ["skipped","skipped","posted","posted"]
+        result = cli("import","run",str(path),"--account-id",card)["confirm"]
+        assert (result["inserted"],result["drafts"]) == (2,0)
+        balances = cli("account","show",card,"--json")["balances"]
+        assert [(b["currency"],b["balance"]) for b in balances] == [("CNY","-28.00"),("USD","-28.00")], balances
+        path.write_text(header+"".join(reversed(rows)),encoding="utf-8")
+        again = cli("import","preview",str(path),"--account-id",card)
+        assert again["total"] == 0
+        reasons = cli("import","processing",again["batch_id"])["items"]
+        assert len(reasons)==2 and all(r["issue"]=="already_imported" for r in reasons),reasons
+        print("建行逐行原币、账户缺币、余额与逆序重传通过")
+    bank_currencies()
+
     cli("workspace", "create", "--name", "independent")
     workspace = sql("SELECT id FROM workspaces WHERE name='independent'")
     results(first,status=404)

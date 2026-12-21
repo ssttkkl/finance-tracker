@@ -63,62 +63,71 @@ async function prepareWorkspace(page: Page) {
   return { workspace, headers: { ...headers, "X-FT-Workspace-ID": workspace } };
 }
 
-test("导入补币种后按原修订撤销账户改动", async ({ page, baseURL }, info) => {
-  await page.setViewportSize({ width: 1440, height: 1100 });
-  const { workspace, headers } = await prepareWorkspace(page);
-  const seeded = await page.request.post(`${baseURL}/api/v1/accounts`, {
-    headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
-    data: { name: "本地外币账户", type: "cash", currencies: ["USD"] },
-  });
-  expect(seeded.ok()).toBe(true);
-  const account = await seeded.json();
-  await page.goto(`/w/${workspace}/cash-import`);
-  const tagged = (id: string) => page.locator(`[id="${id}"]:visible`).last();
-  const click = (id: string) => clickStableComposeTarget(page, tagged(id));
-  const chooser = page.waitForEvent("filechooser");
-  await click("cash.import.add-files");
-  await (await chooser).setFiles({ name: "account-undo.csv", mimeType: "text/csv", buffer: Buffer.from(feedbackCsv) });
-  const review = await openImportAccountStep(page, tagged("cash.import.to-accounts"));
-  const group = page.locator('[id^="cash.import.account-group-"]:visible').last();
-  const bounds = await stableComposeBounds(page, review);
-  const closeBounds = (await tagged("cash.import.close").boundingBox())!;
-  await clickStableComposeTarget(page, group.locator('[id^="cash.import.account-"]:visible').last());
-  const menu = page.locator('[id="choice-overlay-menu"]:visible').last();
-  await clickStableComposeTarget(page, menu.getByRole("button", { name: "本地外币账户", exact: true }).last());
-  await waitForCanvasToSettle(page);
-  const ensure = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/cash-import/accounts/currency-requirements");
-  await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-  const expanded = await ensure;
-  expect(expanded.ok()).toBe(true);
-  const updated = (await expanded.json()).results[0].account;
-  expect(updated.currencies.slice().sort()).toEqual(["CNY", "USD"]);
+for (const { source, initial, input } of [
+  { source: "微信", initial: "USD", input: feedbackCsv },
+  {
+    source: "建行",
+    initial: "CNY",
+    input: "卡号：6222123456781234\n序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名\n1,消费,美元,汇,20260103,-28,,茶馆,99000001/原币\n",
+  },
+]) {
+  test(source + "导入补币种后按原修订撤销账户改动", async ({ page, baseURL }, info) => {
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    const { workspace, headers } = await prepareWorkspace(page);
+    const seeded = await page.request.post(`${baseURL}/api/v1/accounts`, {
+      headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
+      data: { name: "本地外币账户", type: "cash", currencies: [initial] },
+    });
+    expect(seeded.ok()).toBe(true);
+    const account = await seeded.json();
+    await page.goto(`/w/${workspace}/cash-import`);
+    const tagged = (id: string) => page.locator(`[id="${id}"]:visible`).last();
+    const click = (id: string) => clickStableComposeTarget(page, tagged(id));
+    const chooser = page.waitForEvent("filechooser");
+    await click("cash.import.add-files");
+    await (await chooser).setFiles({ name: "account-undo.csv", mimeType: "text/csv", buffer: Buffer.from(input) });
+    const review = await openImportAccountStep(page, tagged("cash.import.to-accounts"));
+    const group = page.locator('[id^="cash.import.account-group-"]:visible').last();
+    const bounds = await stableComposeBounds(page, review);
+    const closeBounds = (await tagged("cash.import.close").boundingBox())!;
+    await clickStableComposeTarget(page, group.locator('[id^="cash.import.account-"]:visible').last());
+    const menu = page.locator('[id="choice-overlay-menu"]:visible').last();
+    await clickStableComposeTarget(page, menu.getByRole("button", { name: "本地外币账户", exact: true }).last());
+    await waitForCanvasToSettle(page);
+    const ensure = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/cash-import/accounts/currency-requirements");
+    await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    const expanded = await ensure;
+    expect(expanded.ok()).toBe(true);
+    const updated = (await expanded.json()).results[0].account;
+    expect(updated.currencies.slice().sort()).toEqual(["CNY", "USD"]);
 
-  const writes: Array<{ method: string; revision: number; patch: unknown }> = [];
-  const path = `/api/v1/accounts/by-id/${account.account_id}`;
-  page.on("request", request => {
-    if (new URL(request.url()).pathname !== path || !["PATCH", "DELETE"].includes(request.method())) return;
-    const body = request.postDataJSON();
-    writes.push({ method: request.method(), revision: body.expected_revision, patch: body.patch });
-  });
-  await waitForCanvasToSettle(page);
-  await page.screenshot({ path: info.outputPath("currency-requirement-completed.png") });
-  await page.mouse.click(closeBounds.x + closeBounds.width / 2, closeBounds.y + closeBounds.height / 2);
-  await waitForCanvasToSettle(page);
-  await page.screenshot({ path: info.outputPath("currency-requirement-exit.png") });
-  // The disposed picker can remain in the accessibility overlay. Use the
-  // rendered dialog controls in the fixed 1440 × 1100 viewport.
-  expect(writes).toHaveLength(0);
-  await page.mouse.click(500, 539);
-  await waitForCanvasToSettle(page);
-  const update = page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === "PATCH");
-  await page.mouse.click(910, 615);
-  expect((await update).ok()).toBe(true);
-  expect(writes).toEqual([{ method: "PATCH", revision: updated.account_revision, patch: { currencies: ["USD"] } }]);
-  const restored = await page.request.get(`${baseURL}${path}?view=cash`, { headers });
-  expect(restored.ok()).toBe(true);
-  expect((await restored.json()).currencies).toEqual(["USD"]);
+    const writes: Array<{ method: string; revision: number; patch: unknown }> = [];
+    const path = `/api/v1/accounts/by-id/${account.account_id}`;
+    page.on("request", request => {
+      if (new URL(request.url()).pathname !== path || !["PATCH", "DELETE"].includes(request.method())) return;
+      const body = request.postDataJSON();
+      writes.push({ method: request.method(), revision: body.expected_revision, patch: body.patch });
+    });
+    await waitForCanvasToSettle(page);
+    await page.screenshot({ path: info.outputPath("currency-requirement-completed.png") });
+    await page.mouse.click(closeBounds.x + closeBounds.width / 2, closeBounds.y + closeBounds.height / 2);
+    await waitForCanvasToSettle(page);
+    await page.screenshot({ path: info.outputPath("currency-requirement-exit.png") });
+    // The disposed picker can remain in the accessibility overlay. Use the
+    // rendered dialog controls in the fixed 1440 × 1100 viewport.
+    expect(writes).toHaveLength(0);
+    await page.mouse.click(500, 539);
+    await waitForCanvasToSettle(page);
+    const update = page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === "PATCH");
+    await page.mouse.click(910, 615);
+    expect((await update).ok()).toBe(true);
+    expect(writes).toEqual([{ method: "PATCH", revision: updated.account_revision, patch: { currencies: [initial] } }]);
+    const restored = await page.request.get(`${baseURL}${path}?view=cash`, { headers });
+    expect(restored.ok()).toBe(true);
+    expect((await restored.json()).currencies).toEqual([initial]);
 
-});
+  });
+}
 
 test("新建账户重试沿用原保存，返回时刷新账户列表", async ({ page }, info) => {
   await page.setViewportSize({ width: 960, height: 900 });

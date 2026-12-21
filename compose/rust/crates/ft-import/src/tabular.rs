@@ -8,6 +8,7 @@ pub(crate) struct SourceTable<'a> {
     source: SourceType,
     columns: Columns,
     order: Option<usize>,
+    currency: Option<usize>,
     remaining: u64,
 }
 
@@ -47,6 +48,11 @@ impl<'a> SourceTable<'a> {
             source,
             columns,
             order,
+            currency: match source {
+                SourceType::CcbDebit => header.iter().position(|s| s == "币别"),
+                SourceType::IcbcDebit => header.iter().position(|s| s == "币种"),
+                _ => None,
+            },
             remaining: crate::xlsx_source::MAX_UNCOMPRESSED_BYTES,
         })
     }
@@ -77,7 +83,15 @@ impl<'a> SourceTable<'a> {
             _ => raw.trim(),
         };
         match self.columns.row(line, cells, id) {
-            Ok(row) => document.rows.push(self.capture(row, cells)?),
+            Ok(mut row) => {
+                if matches!(self.source, SourceType::CcbDebit | SourceType::IcbcDebit) {
+                    row.currency = self.currency
+                        .and_then(|i| cells.get(i))
+                        .and_then(|s| crate::bank_currency(s))
+                        .unwrap_or_default().to_owned();
+                }
+                document.rows.push(self.capture(row, cells)?);
+            }
             Err(reason) => document.warnings.push(reason),
         }
         Ok(())

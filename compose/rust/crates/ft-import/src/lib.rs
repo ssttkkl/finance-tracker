@@ -51,6 +51,7 @@ pub struct ParsedRow {
     pub line: usize,
     pub occurred_at: String,
     pub amount: String,
+    /// 银行借记行未提供可识别的币种时留空，只能进入处理明细。
     pub currency: String,
     pub counterparty: String,
     pub note: String,
@@ -71,6 +72,18 @@ pub struct ParsedRow {
     pub card: Option<String>,
     /// 行内余额（银行流水才有）：同一秒同额的两行只能靠它区分。
     pub balance: String,
+}
+
+impl ParsedRow {
+    pub fn skip_reason(&self) -> Option<&'static str> {
+        if self.missing_transfer_direction {
+            Some("direction_unrecognized")
+        } else if self.currency.is_empty() {
+            Some("currency_unrecognized")
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -139,6 +152,18 @@ pub fn decode_text(bytes: &[u8]) -> (String, bool) {
             let (decoded, _, _) = encoding_rs::GB18030.decode(body);
             (decoded.into_owned(), true)
         }
+    }
+}
+
+pub(crate) fn bank_currency(raw: &str) -> Option<&'static str> {
+    match ft_core::cash::trim(raw) {
+        "人民币" | "人民币元" | "CNY" => Some("CNY"),
+        "美元" | "USD" => Some("USD"),
+        "港币" | "HKD" => Some("HKD"),
+        "日元" | "JPY" => Some("JPY"),
+        "欧元" | "EUR" => Some("EUR"),
+        "英镑" | "GBP" => Some("GBP"),
+        _ => None,
     }
 }
 

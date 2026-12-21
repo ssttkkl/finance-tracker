@@ -346,6 +346,7 @@ impl Staging {
             .files
             .iter()
             .flat_map(|file| &file.document.rows)
+            .filter(|row| row.skip_reason().is_none())
             .map(|row| row.currency.as_str())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()

@@ -18,7 +18,7 @@ $CLI workspace create --name CAT >/dev/null
 T=$(python3 -c "import json;print(json.load(open('$D/cli.json'))['token'])")
 send() { curl -s -X "$1" "$B$2" -H "authorization: Bearer $T" -H 'content-type: application/json' --data-binary @"$3"; }
 
-printf '{"name":"微信零钱"}' > $D/a1.json
+printf '{"name":"微信零钱","currencies":["CNY"]}' > $D/a1.json
 echo "account create: $(send POST /accounts $D/a1.json)"
 printf '{"name":"微信零钱-改","active":true}' > $D/a2.json
 echo "account patch: $(send PATCH /accounts/1 $D/a2.json)"
@@ -43,7 +43,11 @@ echo "empty patch: $(send PATCH /cash-categories/$CHILD $D/c5.json)"
 printf '{"expected_revision":4,"parent_id":null}' > $D/c6.json
 echo "no name create: $(send POST /cash-categories $D/c6.json)"
 
-$CLI import run $D/w.csv --account-id 1 | python3 -c 'import json,sys;print("confirm:",json.load(sys.stdin)["confirm"])'
+$CLI import run "$D/w.csv" --account-id 1 | python3 -c 'import json,sys;print("confirm:",json.load(sys.stdin)["confirm"])' || {
+  kill "$SRV"
+  wait "$SRV"
+  exit 1
+}
 if [ -n "$PG" ]; then
   echo "mapping: $($PGB -c "select source_type||'|'||identity_kind||'|'||source_account_key||'|'||account_id||'|'||revision from statement_account_mappings")"
   echo "categories: $($PGB -c "select name||'|'||category_path||'|'||depth from cash_categories order by depth, name" | tr '\n' ' ')"

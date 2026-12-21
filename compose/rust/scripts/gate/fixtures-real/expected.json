@@ -5231,14 +5231,14 @@
         {
           "occurred_at": "2026-05-02T09:36:56Z",
           "amount": "7000",
-          "currency": "CNY",
+          "currency": "USD",
           "counterparty": "测试对象000041",
           "note": "个人购汇"
         },
         {
           "occurred_at": "2026-05-02T09:39:56Z",
           "amount": "-7000",
-          "currency": "CNY",
+          "currency": "USD",
           "counterparty": "测试对象000112",
           "note": "跨境汇款"
         },
@@ -5364,14 +5364,14 @@
         {
           "occurred_at": "2026-05-02T09:36:56Z",
           "amount": "7000",
-          "currency": "CNY",
+          "currency": "USD",
           "counterparty": "测试对象000041",
           "note": "个人购汇"
         },
         {
           "occurred_at": "2026-05-02T09:39:56Z",
           "amount": "-7000",
-          "currency": "CNY",
+          "currency": "USD",
           "counterparty": "测试对象000112",
           "note": "跨境汇款"
         },

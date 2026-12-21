@@ -200,9 +200,9 @@ pub fn scan_files<'a>(files: impl Iterator<Item=(String,&'a ParsedDocument)>, co
             .ok_or_else(|| FtError::bad_request("import_source_unknown"))?;
         let bank_owner = bank_owner(doc)?;
         for (row, item) in doc.rows.iter().enumerate() {
-            if item.missing_transfer_direction {
+            if let Some(issue) = item.skip_reason() {
                 scan.lines.push(Line {
-                    file, row, parts: Vec::new(), issue: Some("direction_unrecognized"),
+                    file, row, parts: Vec::new(), issue: Some(issue),
                 });
                 continue;
             }
