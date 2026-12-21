@@ -178,9 +178,10 @@
       "name": "cash-record.missing-idempotency-key",
       "auth": "primary",
       "method": "POST",
-      "path": "/api/v1/cash-records",
+      "path": "/api/v1/cash-records/commands",
+      "headers": {"x-ft-workspace-id":"${workspace_id}", "x-ft-account-ids":"1"},
       "body": {
-        "account_id": 1,
+        "account_name": "零钱",
         "amount": "-12.30",
         "currency": "CNY",
         "occurred_at": "2023-06-12T08:00:00Z",
@@ -195,12 +196,14 @@
       "name": "cash-record.create",
       "auth": "primary",
       "method": "POST",
-      "path": "/api/v1/cash-records",
+      "path": "/api/v1/cash-records/commands",
       "headers": {
+        "x-ft-workspace-id": "${workspace_id}",
+        "x-ft-account-ids": "1",
         "idempotency-key": "corpus-cash-1"
       },
       "body": {
-        "account_id": 1,
+        "account_name": "零钱",
         "amount": "-12.30",
         "currency": "CNY",
         "occurred_at": "2023-06-12T08:00:00Z",
@@ -210,30 +213,31 @@
         "status": 200,
         "present": [
           "receipt_id",
-          "transaction_id"
+          "retained_transaction_id"
         ],
         "equals": {
-          "ledger_seq": 2
+          "ledger_seq": "2"
         },
         "absent": [
           "replayed"
         ]
       },
       "capture": {
-        "receipt_id": "receipt_id",
-        "transaction_id": "transaction_id"
+        "receipt_id": "receipt_id"
       }
     },
     {
       "name": "cash-record.replay",
       "auth": "primary",
       "method": "POST",
-      "path": "/api/v1/cash-records",
+      "path": "/api/v1/cash-records/commands",
       "headers": {
+        "x-ft-workspace-id": "${workspace_id}",
+        "x-ft-account-ids": "1",
         "idempotency-key": "corpus-cash-1"
       },
       "body": {
-        "account_id": 1,
+        "account_name": "零钱",
         "amount": "-12.30",
         "currency": "CNY",
         "occurred_at": "2023-06-12T08:00:00Z",
@@ -242,7 +246,6 @@
       "expect": {
         "status": 200,
         "equals": {
-          "replayed": true,
           "receipt_id": "${receipt_id}"
         }
       }
@@ -251,12 +254,14 @@
       "name": "cash-record.conflict-digest",
       "auth": "primary",
       "method": "POST",
-      "path": "/api/v1/cash-records",
+      "path": "/api/v1/cash-records/commands",
       "headers": {
+        "x-ft-workspace-id": "${workspace_id}",
+        "x-ft-account-ids": "1",
         "idempotency-key": "corpus-cash-1"
       },
       "body": {
-        "account_id": 1,
+        "account_name": "零钱",
         "amount": "-99.00",
         "currency": "CNY",
         "occurred_at": "2023-06-12T08:00:00Z",
@@ -274,10 +279,15 @@
       "expect": {
         "status": 200,
         "present": [
-          "request_digest",
-          "result_summary"
+          "created_at"
         ],
+        "absent": ["request_digest", "result_summary"],
         "equals": {
+          "operation_kind": "cash_create_manual",
+          "committed": true,
+          "status": "success",
+          "retained_transaction_id": "1",
+          "ledger_seq": "2",
           "receipt_id": "${receipt_id}"
         }
       }

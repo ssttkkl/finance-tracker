@@ -5,216 +5,62 @@ pub(crate) use receipts::{receipt_by_id, result_page};
 mod batch;
 pub(crate) use batch::Batch;
 mod command;
+mod investment;
+pub(crate) use investment::create as create_investment;
 pub(crate) use command::check_category;
 pub use command::{command, transfer};
 use ft_core::error::{FtError, FtResult};
-use ft_core::json::{canonical_digest, object};
-use ft_core::money::Money;
-use ft_core::time::LedgerTime;
 use ft_store::Db;
-use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::state::AppState;
 use crate::workspace_access::{WorkspaceAccess, WorkspaceTx};
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct CreateCashRecord {
-    pub account_id: i64,
-    pub amount: String,
-    pub currency: String,
-    pub occurred_at: String,
-    pub record_type: String,
-    #[serde(default)]
-    pub note: String,
+struct ActiveAccount {
+    name: String,
+    kind: String,
+    currencies: Vec<String>,
 }
 
-/// 记录类型与子类型必须成对出现（DDL 有 CHECK），这里由类型推出规范子类型。
-fn record_subtype_for(record_type: &str) -> &'static str {
-    match record_type {
-        "transfer_in" | "transfer_out" => "ordinary_transfer",
-        "fx_in" | "fx_out" => "currency_exchange",
-        "repayment" => "credit_repayment",
-        "withdrawal_in" | "withdrawal_out" => "withdraw_to_bank",
-        _ => "not_applicable",
+impl ActiveAccount {
+    fn supports(&self, currency: &str) -> bool {
+        self.currencies.iter().any(|c| c == currency)
+            || (self.currencies.is_empty()
+                && ft_contracts::investment::ACCOUNT_TYPES.contains(&self.kind.as_str()))
     }
 }
 
-pub async fn create(
-    state: &AppState,
-    access: &WorkspaceAccess,
-    idempotency_key: &str,
-    body: &CreateCashRecord,
-) -> FtResult<Value> {
-    let workspace = access.workspace.as_str();
-    let user_id = access.user_id.as_str();
-    let amount = Money::parse(&body.amount)?;
-    let occurred_at = LedgerTime::parse_stored_text(&body.occurred_at)?;
-    let subtype = record_subtype_for(&body.record_type);
-    let currency = body.currency.trim().to_uppercase();
-    if currency.chars().count() != 3 {
-        return Err(FtError::bad_request("cash_currency_invalid"));
-    }
-    if body.note.chars().count() > 4096 {
-        return Err(FtError::bad_request("cash_note_too_long"));
-    }
-    let digest = canonical_digest(&object([
-        ("account_id", json!(body.account_id)),
-        ("amount", json!(amount.canonical_text())),
-        ("currency", json!(currency)),
-        ("occurred_at", json!(occurred_at.wire_text())),
-        ("record_type", json!(body.record_type)),
-        ("note", json!(body.note)),
-    ]));
-
-    let mut locked = access.begin_write(state).await?;
-    if let Some(existing) = replay(&mut locked, workspace, user_id, idempotency_key, Replay::Manual(&digest)).await? {
-        return Ok(existing);
-    }
-
-    let receipt_id = uuid::Uuid::new_v4().to_string();
-    let now = LedgerTime::now();
-    let amount_text = amount.stored_text(state.db.dialect());
-
-    let (transaction_id, ledger_seq) = match &mut locked {
-        WorkspaceTx::Sqlite(tx) => {
-            let owned: i64 = sqlx::query_scalar("SELECT count(*) FROM accounts WHERE workspace_id = ?1 AND id = ?2 AND active = 1")
-                .bind(workspace)
-                .bind(body.account_id)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(storage)?;
-            if owned == 0 {
-                return Err(FtError::bad_request("cash_account_invalid"));
-            }
-            let id: i64 = sqlx::query_scalar(
-                "INSERT INTO cash_transactions (workspace_id, account_id, occurred_at, amount, currency, counterparty, note, created_at, deleted_by, delete_reason, record_type, counterparty_account, record_subtype, counterparty_account_attrs, cash_granularity, state, row_revision, record_origin) VALUES (?1, ?2, ?3, ?4, ?5, '', ?6, ?7, '', '', ?8, '', ?9, '[]', 'atomic', 'posted', 1, 'manual') RETURNING id",
-            )
-            .bind(workspace)
-            .bind(body.account_id)
-            .bind(occurred_at.sqlite_text())
-            .bind(&amount_text)
-            .bind(&currency)
-            .bind(&body.note)
-            .bind(now.sqlite_text())
-            .bind(&body.record_type)
-            .bind(subtype)
-            .fetch_one(&mut **tx)
+async fn active_account(
+    tx: &mut WorkspaceTx,
+    w: &str,
+    id: i64,
+) -> FtResult<Option<ActiveAccount>> {
+    const QUERY: &str = "SELECT name, CAST(currencies AS TEXT),type FROM accounts
+        WHERE workspace_id=$1 AND id=$2 AND active";
+    type Account = (String, Option<String>, String);
+    let account = match tx {
+        WorkspaceTx::Sqlite(db) => sqlx::query_as::<_, Account>(QUERY)
+            .bind(w)
+            .bind(id)
+            .fetch_optional(&mut **db)
             .await
-            .map_err(storage)?;
-            sqlx::query("INSERT INTO cash_transaction_components (workspace_id, cash_transaction_id, account_id, amount, currency, ordinal, label, source_key, metadata_json) VALUES (?1, ?2, ?3, ?4, ?5, 0, '', '', '{}')")
-                .bind(workspace).bind(id).bind(body.account_id).bind(&amount_text).bind(&currency)
-                .execute(&mut **tx).await.map_err(storage)?;
-            standalone_sqlite(tx, workspace, id, &Standalone::new(&body.note, ""), &[]).await?;
-            let seq: i64 = sqlx::query_scalar("UPDATE workspaces SET ledger_seq = ledger_seq + 1 WHERE id = ?1 RETURNING ledger_seq")
-                .bind(workspace)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(storage)?;
-            insert_receipt_sqlite(tx, &receipt_id, workspace, user_id, idempotency_key, &digest, id, seq, now).await?;
-            (id, seq)
-        }
-        WorkspaceTx::Postgres(tx) => {
-            let owned = sqlx::query("SELECT id FROM accounts WHERE workspace_id = $1 AND id = $2 AND active = true FOR SHARE")
-                .bind(workspace)
-                .bind(body.account_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(storage)?;
-            if owned.is_none() {
-                return Err(FtError::bad_request("cash_account_invalid"));
-            }
-            let id: i64 = sqlx::query_scalar(
-                "INSERT INTO cash_transactions (workspace_id, account_id, occurred_at, amount, currency, counterparty, note, created_at, deleted_by, delete_reason, record_type, counterparty_account, record_subtype, counterparty_account_attrs, cash_granularity, state, row_revision, record_origin) VALUES ($1, $2, $3::timestamptz, $4::numeric, $5, '', $6, $7::timestamptz, '', '', $8, '', $9, '[]'::json, 'atomic', 'posted', 1, 'manual') RETURNING id::bigint",
-            )
-            .bind(workspace)
-            .bind(body.account_id)
-            .bind(occurred_at.sqlite_text())
-            .bind(&amount_text)
-            .bind(&currency)
-            .bind(&body.note)
-            .bind(now.sqlite_text())
-            .bind(&body.record_type)
-            .bind(subtype)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(storage)?;
-            sqlx::query("INSERT INTO cash_transaction_components (workspace_id, cash_transaction_id, account_id, amount, currency, ordinal, label, source_key, metadata_json) VALUES ($1, $2, $3, $4::numeric, $5, 0, '', '', '{}'::json)")
-                .bind(workspace).bind(id).bind(body.account_id).bind(&amount_text).bind(&currency)
-                .execute(&mut **tx).await.map_err(storage)?;
-            standalone_postgres(tx, workspace, id, &Standalone::new(&body.note, ""), &[]).await?;
-            let seq: i64 = sqlx::query_scalar("UPDATE workspaces SET ledger_seq = ledger_seq + 1 WHERE id = $1 RETURNING ledger_seq")
-                .bind(workspace)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(storage)?;
-            insert_receipt_postgres(tx, &receipt_id, workspace, user_id, idempotency_key, &digest, id, seq, now).await?;
-            (id, seq)
-        }
+            .map_err(storage)?,
+        WorkspaceTx::Postgres(db) => sqlx::query_as::<_, Account>(
+            "SELECT name, CAST(currencies AS TEXT),type FROM accounts
+        WHERE workspace_id=$1 AND id=$2 AND active FOR SHARE",
+        )
+        .bind(w)
+        .bind(id)
+        .fetch_optional(&mut **db)
+        .await
+        .map_err(storage)?,
     };
-
-    // 普通手工记录不能参与外部配对。
-    locked.commit().await?;
-
-    Ok(json!({
-        "receipt_id": receipt_id,
-        "transaction_id": transaction_id,
-        "ledger_seq": ledger_seq,
-    }))
-}
-
-fn summary(transaction_id: i64, ledger_seq: i64) -> String {
-    json!({ "transaction_id": transaction_id, "ledger_seq": ledger_seq }).to_string()
-}
-
-async fn insert_receipt_sqlite(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    receipt_id: &str,
-    workspace: &str,
-    user_id: &str,
-    key: &str,
-    digest: &str,
-    transaction_id: i64,
-    ledger_seq: i64,
-    now: LedgerTime,
-) -> FtResult<()> {
-    sqlx::query("INSERT INTO cash_mutation_receipts (id, workspace_id, user_id, idempotency_key, request_digest, operation_kind, result_summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'manual_create', ?6, ?7)")
-        .bind(receipt_id)
-        .bind(workspace)
-        .bind(user_id)
-        .bind(key)
-        .bind(digest)
-        .bind(summary(transaction_id, ledger_seq))
-        .bind(now.sqlite_text())
-        .execute(&mut **tx)
-        .await
-        .map_err(storage)?;
-    Ok(())
-}
-
-async fn insert_receipt_postgres(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    receipt_id: &str,
-    workspace: &str,
-    user_id: &str,
-    key: &str,
-    digest: &str,
-    transaction_id: i64,
-    ledger_seq: i64,
-    now: LedgerTime,
-) -> FtResult<()> {
-    sqlx::query("INSERT INTO cash_mutation_receipts (id, workspace_id, user_id, idempotency_key, request_digest, operation_kind, result_summary, created_at) VALUES ($1, $2, $3, $4, $5, 'manual_create', $6::json, $7::timestamptz)")
-        .bind(receipt_id)
-        .bind(workspace)
-        .bind(user_id)
-        .bind(key)
-        .bind(digest)
-        .bind(summary(transaction_id, ledger_seq))
-        .bind(now.sqlite_text())
-        .execute(&mut **tx)
-        .await
-        .map_err(storage)?;
-    Ok(())
+    let Some((name, raw, kind)) = account else {
+        return Ok(None);
+    };
+    let currencies = serde_json::from_str(raw.as_deref().unwrap_or("[]"))
+        .map_err(|_| FtError::internal("storage_decode_failed"))?;
+    Ok(Some(ActiveAccount { name, kind, currencies }))
 }
 
 /// 手工记账绑定请求摘要，导入确认绑定唯一的预览批次。
@@ -223,7 +69,7 @@ pub(crate) enum Replay<'a> {
     Account(&'a str, &'a str),
     Creation(&'a str, &'a str),
     Batch(&'a str, &'a str),
-    Manual(&'a str),
+    InvestmentCash(&'a str),
     Import(&'a str),
     OnlineImport(String),
 }
@@ -306,7 +152,7 @@ pub(crate) async fn replay(
                 "receipt_id": id, "result_summary": summary, "replayed": true
             })))
         }
-        Replay::Manual(expected) if operation == "manual_create" && digest == expected => {
+        Replay::InvestmentCash(expected) if operation == "manual_create" && digest == expected => {
             Ok(Some(json!({
                 "receipt_id": id, "transaction_id": summary["transaction_id"],
                 "ledger_seq": summary["ledger_seq"], "replayed": true

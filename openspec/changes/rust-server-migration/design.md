@@ -20,6 +20,8 @@ PATCH /api/v1/cash-records/{transaction_id}/draft 只接受 expected_revision �
 
 POST /api/v1/cash-records/commands 只用于单笔记账。拒绝临时 commands 数组，避免通过子命令绕过修订、权限及原子写入。正式 Compose 草稿流程沿用维护计划入口。
 
+POST /api/v1/cash-records 只接受投资资金流入和流出（investment_in、investment_out）。普通记账和转账必须使用各自的命令，拒绝通过此入口写入单边流水或绕过账户、币种校验。拒绝时不生成收据、不推进账本版本。 投资资金流入为正、流出为负，币种为三位英文字母。写入事务检查账户仍启用并支持该币种。投资账户未设置币种限制时沿用其原有范围。
+
 ## 保存草稿
 
 对外计划 ID 沿用 Compose 恢复指针所需的 mp_ 格式。数据库只用计划摘要定位标记。预览发布失败释放新预留，确认失效时仅在本用户标记删除成功后释放对应正文。流水、条目或账本修订达到有符号 64 位整数上限时拒绝提交。

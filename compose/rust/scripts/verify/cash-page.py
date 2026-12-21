@@ -940,7 +940,7 @@ with tempfile.TemporaryDirectory() as temp:
 
     for kind, value in [("transfer_out", -400), ("transfer_in", 400)]:
         write("cash-records",dict(account_id=int(account),currency="CNY",amount=str(value),
-                                  occurred_at="2023-07-01T00:00:00Z",record_type=kind))
+                                  occurred_at="2023-07-01T00:00:00Z",record_type=kind), status=400)
     assert page(start_index=0)["pending_item_count"] == 0
     assert sql("SELECT count(*) FROM transaction_relations WHERE state='draft'") == "0"
     for pair, action in [(500, "reject"), (600, "adopt")]:

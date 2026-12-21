@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
+import uuid
 
 if not __debug__:
     raise RuntimeError("测试需要启用断言")
@@ -43,13 +44,14 @@ def cli(*args, fail=None):
 
 
 def cash_http(account_id, amount, day, kind, key, note="", fail=None):
-    """直接验证旧 HTTP 写入口的固定操作键、事务和锁。"""
+    """直接验证单笔记账命令的固定操作键、事务和锁。"""
     session = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())
     conn = http.client.HTTPConnection("127.0.0.1", urllib.parse.urlsplit(base).port, timeout=12)
-    conn.request("POST", "/api/v1/cash-records",
-                 json.dumps(dict(account_id=int(account_id),amount=amount,occurred_at=day,
+    conn.request("POST", "/api/v1/cash-records/commands",
+                 json.dumps(dict(account_name="零钱",amount=amount,occurred_at=day,
                                  currency="CNY",record_type=kind,note=note)),
                  {"Authorization":"Bearer "+session["token"], "Content-Type":"application/json",
+                  "x-ft-account-ids":str(account_id),
                   "x-ft-workspace-id":session["active_workspace_id"], "Idempotency-Key":key})
     response = conn.getresponse()
     value = json.loads(response.read())
@@ -67,7 +69,7 @@ def counts():
     return [int(sql(f"SELECT count(*) FROM {table}")) for table in tables] + [int(sql("SELECT ledger_seq FROM workspaces"))]
 
 
-def rollback_and_retry(command, increase, table="cash_relation_candidates"):
+def rollback_and_retry(command, increase, table, failure):
     before = counts()
     if pg:
         sql(f"""CREATE FUNCTION fail_candidate() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -78,7 +80,7 @@ def rollback_and_retry(command, increase, table="cash_relation_candidates"):
         sql(f"""CREATE TRIGGER fail_candidate BEFORE INSERT ON {table}
                BEGIN SELECT RAISE(ABORT,'candidate failure'); END;""")
     try:
-        command(fail="storage_unavailable")
+        command(fail=failure)
         after = counts()
         assert before == after, (command, before, after)
     finally:
@@ -103,14 +105,14 @@ with tempfile.TemporaryDirectory() as temp:
     cli("workspace", "create", "--name", "atomic")
     cli("account", "create", "--name", "零钱")
     account = sql("SELECT id FROM accounts")
-    cash_http(account, "-500", "2023-07-01T02:00:00Z", "transfer_out", "out", "转出")
+    cash_http(account, "-500", "2023-07-01T02:00:00Z", "consumption", "out", "餐费")
     def incoming(fail=None):
-        return cash_http(account, "500", "2023-07-02T02:00:00Z", "transfer_in", "in", fail=fail)
+        return cash_http(account, "500", "2023-07-02T02:00:00Z", "income", "in", fail=fail)
     rollback_and_retry(incoming,
-                       [1, 1, 1, 1, 0, 0, 1, 1], "cash_entry_members")
+                       [1, 1, 1, 1, 0, 0, 1, 1], "cash_entry_members", "storage_unavailable")
     assert sql("""SELECT count(*) FROM cash_entries e JOIN cash_entry_members m ON
                e.workspace_id=m.workspace_id AND e.id=m.entry_id AND e.root_transaction_id=m.transaction_id
-               WHERE e.note='转出'""") == "1"
+               WHERE e.note='餐费'""") == "1"
     bill = Path(temp) / "refund.csv"
     bill.write_text("""微信支付账单明细
 交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
@@ -142,34 +144,38 @@ with tempfile.TemporaryDirectory() as temp:
     assert "source_payload" not in str(preview)
     batch = preview["batch_id"]
     rollback_and_retry(lambda fail=None: cli("import", "confirm", batch, "--idempotency-key", "refund", fail=fail),
-                       [2, 2, 2, 2, 1, 2, 1, 1])
+                       [2, 2, 2, 2, 1, 2, 1, 1], "cash_relation_candidates", "导入结果未知")
     before = counts()
     sql("UPDATE cash_import_batches SET expires_at='2000-01-01T00:00:00', staged_key=NULL")
     replay = cli("import", "confirm", batch, "--idempotency-key", "refund")
     assert sql("SELECT count(*) FROM cash_transactions WHERE source_payload IS NOT NULL") == "2"
     assert replay["receipt_id"] == sql("SELECT id FROM cash_mutation_receipts WHERE idempotency_key='refund'")
     cli("import", "confirm", batch, "--idempotency-key", "expired", fail="import_batch_expired")
-    cli("import", "confirm", batch + "x", "--idempotency-key", "refund", fail="mutation_idempotency_conflict")
+    cli("import", "confirm", str(uuid.uuid4()), "--idempotency-key", "refund", fail="mutation_idempotency_conflict")
     assert counts() == before
-    for table, column in [("cash_entries", "manual_fields"), ("cash_entries", "counterparty_account_attrs"),
-                          ("cash_entry_members", "standalone_manual_fields")]:
-        assert sql(f"SELECT count(*) FROM {table} WHERE cast({column} as text)='[]'") == "4"
+    assert sql("SELECT count(*) FROM cash_entries WHERE cast(counterparty_account_attrs as text)='[]'") == "4"
+    for table, column in [("cash_entries", "manual_fields"), ("cash_entry_members", "standalone_manual_fields")]:
+        assert sql(f"SELECT count(*) FROM {table} WHERE cast({column} as text)='[]'") == "2"
+        assert sql(f"""SELECT count(*) FROM {table} WHERE cast({column} as text)='["note"]'""") == "2"
     ids = sql("SELECT " + ("string_agg(id::text, ',')" if pg else "group_concat(id)") + " FROM cash_transactions")
     for transaction in map(int, ids.split(",")):
         row = json.loads(sql(f"SELECT standalone_values FROM cash_entry_members WHERE transaction_id={transaction}"))
         assert row == {"category_id": None, "note": sql(f"SELECT note FROM cash_transactions WHERE id={transaction}"),
                        "counterparty": sql(f"SELECT counterparty FROM cash_transactions WHERE id={transaction}"),
                        "counterparty_account": "", "counterparty_account_attrs": []}
-    cash_http(account, "500", "2023-07-02T02:00:00Z", "transfer_in", "refund", fail="mutation_idempotency_conflict")
+    cash_http(account, "500", "2023-07-02T02:00:00Z", "income", "refund", fail="mutation_idempotency_conflict")
     assert counts() == before
     # 让服务端先读取请求头，收齐正文前撤销写权限。
-    token = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())["token"]
-    body = json.dumps({"account_id": int(account), "amount": "3", "occurred_at": "2023-07-02T02:00:00Z",
+    session = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())
+    token = session["token"]
+    body = json.dumps({"account_name": "零钱", "amount": "3", "occurred_at": "2023-07-02T02:00:00Z",
                        "record_type": "income", "currency": "CNY"}).encode()
     conn = http.client.HTTPConnection("127.0.0.1", urllib.parse.urlsplit(base).port, timeout=10)
-    conn.putrequest("POST", "/api/v1/cash-records")
+    conn.putrequest("POST", "/api/v1/cash-records/commands")
     conn.putheader("Authorization", "Bearer " + token)
     conn.putheader("Content-Type", "application/json")
+    conn.putheader("X-FT-Workspace-ID", session["active_workspace_id"])
+    conn.putheader("X-FT-Account-IDs", account)
     conn.putheader("Idempotency-Key", "changed-role")
     conn.putheader("Content-Length", str(len(body)))
     conn.putheader("Expect", "100-continue")
@@ -212,7 +218,10 @@ COMMIT;
 """)
             lock.stdin.close()
             assert lock.stdout.readline().strip() == "locked"
-            cash_http(account, "4", "2023-07-02T02:00:00Z", "income", "disabled", fail="cash_account_invalid")
+            result = cash_http(account, "4", "2023-07-02T02:00:00Z", "income", "disabled")
+            assert result["status"] == "failed" and not result["commit_outcome"]["has_business_writes"]
+            assert result["commit_outcome"]["reason_codes"] == ["account_changed"]
             assert lock.wait(timeout=5) == 0
+        before[-2] += 1  # 失败收据
         assert counts() == before
     print("现金手工记账、导入关联、条目、版本、回滚和重放通过", "PostgreSQL" if pg else "SQLite")

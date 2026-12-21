@@ -1665,7 +1665,7 @@
    "kind": "http",
    "method": "POST",
    "path": "/api/v1/cash-records",
-   "handler": "create_cash_record"
+   "handler": "create_investment_cash_record"
   },
   {
    "kind": "http",
@@ -4698,7 +4698,7 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-records",
-    "handler": "create_cash_record"
+    "handler": "create_investment_cash_record"
    },
    {
     "method": "POST",

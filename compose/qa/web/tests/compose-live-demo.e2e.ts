@@ -83,9 +83,9 @@ test("Compose 登录、创建工作区、恢复收支页与请求失败重试直
   };
   const account = await page.request.post("/api/v1/accounts", { headers: { ...headers, "Idempotency-Key": crypto.randomUUID() }, data: { type: "cash", currencies: ["CNY"], name: "零钱" } });
   expect(account.status()).toBe(200);
-  const created = await page.request.post("/api/v1/cash-records", {
-    headers: { ...headers, "idempotency-key": "online-detail" },
-    data: { account_id: Number((await account.json()).account_id), amount: "-28", currency: "CNY",
+  const created = await page.request.post("/api/v1/cash-records/commands", {
+    headers: { ...headers, "idempotency-key": "online-detail", "X-FT-Account-IDs": (await account.json()).account_id },
+    data: { account_name: "零钱", amount: "-28", currency: "CNY",
       occurred_at: "2026-12-10T10:45:00Z", record_type: "consumption", note: "早餐" },
   });
   expect(created.status()).toBe(200);

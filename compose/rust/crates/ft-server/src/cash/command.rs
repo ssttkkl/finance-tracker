@@ -223,35 +223,14 @@ async fn eligible_account_kind(
     name: &str,
     currency: &str,
 ) -> FtResult<Option<String>> {
-    const QUERY: &str = "SELECT name, CAST(currencies AS TEXT),type FROM accounts
-        WHERE workspace_id=$1 AND id=$2 AND active AND type IN ('cash','loan','lend')";
-    type Account = (String, Option<String>, String);
-    let account = match tx {
-        WorkspaceTx::Sqlite(db) => sqlx::query_as::<_, Account>(QUERY)
-            .bind(w)
-            .bind(id)
-            .fetch_optional(&mut **db)
-            .await
-            .map_err(storage)?,
-        WorkspaceTx::Postgres(db) => sqlx::query_as::<_, Account>(
-            "SELECT name, CAST(currencies AS TEXT),type FROM accounts
-        WHERE workspace_id=$1 AND id=$2 AND active AND type IN ('cash','loan','lend') FOR SHARE",
-        )
-        .bind(w)
-        .bind(id)
-        .fetch_optional(&mut **db)
-        .await
-        .map_err(storage)?,
-    };
-    let Some((_, raw, kind)) = account.filter(|(actual, ..)| actual == name) else {
-        return Ok(None);
-    };
-    let codes: Vec<String> = serde_json::from_str(raw.as_deref().unwrap_or("[]"))
-        .map_err(|_| FtError::internal("storage_decode_failed"))?;
-    Ok(codes
-        .iter()
-        .any(|code| code.eq_ignore_ascii_case(currency))
-        .then_some(kind))
+    Ok(super::active_account(tx, w, id)
+        .await?
+        .filter(|a| {
+            matches!(a.kind.as_str(), "cash" | "loan" | "lend")
+                && a.name == name
+                && a.supports(currency)
+        })
+        .map(|a| a.kind))
 }
 
 pub(crate) async fn check_category(tx: &mut WorkspaceTx, w: &str, category: &str) -> FtResult<()> {

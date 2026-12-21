@@ -24,10 +24,11 @@ echo "import confirm: $($CLI import run $D/refund.csv --account-id 1 | python3 -
 echo "relations after import: $(curl -s "$B/ledger/pages?section=transaction_relations&limit=5" -H "authorization: Bearer $T")"
 
 # 转账配对：同额一出一进、对方相同、间隔 1 天、类型是转账
-printf '{"account_id":1,"amount":"-500","currency":"CNY","occurred_at":"2023-07-01T02:00:00Z","record_type":"transfer_out"}' > $D/t1.json
-curl -s -X POST $B/cash-records -H "authorization: Bearer $T" -H 'idempotency-key: tr-1' -H 'content-type: application/json' --data-binary @$D/t1.json >/dev/null
-printf '{"account_id":1,"amount":"500","currency":"CNY","occurred_at":"2023-07-02T02:00:00Z","record_type":"transfer_in"}' > $D/t2.json
-curl -s -X POST $B/cash-records -H "authorization: Bearer $T" -H 'idempotency-key: tr-2' -H 'content-type: application/json' --data-binary @$D/t2.json >/dev/null
+for row in '2023-07-01 10:00:00,转账,银行,转账,支出,500.00,零钱,已支付,T1,M3,' \
+           '2023-07-02 10:00:00,转账,银行,转账,收入,500.00,零钱,已收款,T2,M4,'; do
+  { head -2 "$D/refund.csv"; echo "$row"; } > "$D/transfer.csv"
+  $CLI import run "$D/transfer.csv" --account-id 1 >/dev/null || exit 1
+done
 echo "decide adopt: $(curl -s -X POST "$B/cash-relations/1/decision" -H "authorization: Bearer $T" -H 'content-type: application/json' -d '{"decision":"adopt"}')"
 echo "decide reject: $(curl -s -X POST "$B/cash-relations/2/decision" -H "authorization: Bearer $T" -H 'content-type: application/json' -d '{"decision":"reject"}')"
 echo "decide invalid: $(curl -s -X POST "$B/cash-relations/1/decision" -H "authorization: Bearer $T" -H 'content-type: application/json' -d '{"decision":"maybe"}')"

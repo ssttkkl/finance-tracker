@@ -192,22 +192,21 @@ def main():
           ["plan_changed"] * 3)
 
     # 4. 响应丢失后的重放：同键同摘要重放，同键异摘要冲突
-    record = {"account_id": account_id, "amount": "-9.90", "currency": "CNY",
+    command_headers = dict(json_auth, **{"x-ft-workspace-id": workspace["id"], "x-ft-account-ids": str(account_id),
+                                         "idempotency-key": "fault-rec-1"})
+    record = {"account_name": "零钱", "amount": "-9.90", "currency": "CNY",
               "occurred_at": "2023-06-20T08:00:00Z", "record_type": "consumption"}
-    status, first = call("POST", "/api/v1/cash-records", json.dumps(record).encode(),
-                         dict(auth, **{"idempotency-key": "fault-rec-1", "content-type": "application/json"}))
+    status, first = call("POST", "/api/v1/cash-records/commands", json.dumps(record).encode(), command_headers)
     check("首次提交", status, 200)
     status, payload = confirm(selected["batch_id"], "old-ledger")
     check("预览后账本变化", (status, code(payload)), (409, "ledger_version_mismatch"))
     _, version = call("GET", "/api/v1/ledger/version", None, auth)
-    check("过期确认不推进版本", version["ledger_seq"], first["ledger_seq"])
-    status, replay = call("POST", "/api/v1/cash-records", json.dumps(record).encode(),
-                          dict(auth, **{"idempotency-key": "fault-rec-1", "content-type": "application/json"}))
-    check("同键同摘要重放", (status, replay.get("replayed") if isinstance(replay, dict) else None), (200, True))
+    check("过期确认不推进版本", version["ledger_seq"], int(first["ledger_seq"]))
+    status, replay = call("POST", "/api/v1/cash-records/commands", json.dumps(record).encode(), command_headers)
+    check("同键同摘要重放", (status, replay), (200, first))
     check("重放收据一致", replay.get("receipt_id"), first.get("receipt_id"))
     changed = dict(record, amount="-19.90")
-    status, payload = call("POST", "/api/v1/cash-records", json.dumps(changed).encode(),
-                           dict(auth, **{"idempotency-key": "fault-rec-1", "content-type": "application/json"}))
+    status, payload = call("POST", "/api/v1/cash-records/commands", json.dumps(changed).encode(), command_headers)
     check("同键异摘要", (status, code(payload)), (409, "mutation_idempotency_conflict"))
 
     # 5. 旧接口不能提交计算结果或读取收据。

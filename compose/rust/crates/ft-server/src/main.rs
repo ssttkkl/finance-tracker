@@ -232,14 +232,14 @@ async fn update_category(
     Ok(Json(cash_page::category_write::save(&state, &access, Some(&category_id), body).await?))
 }
 
-async fn create_cash_record(
+async fn create_investment_cash_record(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     headers: HeaderMap,
-    Json(body): Json<cash::CreateCashRecord>,
+    Json(body): Json<Value>,
 ) -> ApiResult<Value> {
     let key = idempotency_key(&headers)?;
-    Ok(Json(cash::create(&state, &access, &key, &body).await?))
+    Ok(Json(cash::create_investment(&state, &access, &key, body).await?))
 }
 
 async fn receipt_by_id(
@@ -1255,7 +1255,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/accounts/{account_id}", patch(update_investment_account))
         .route("/api/v1/cash-categories", post(create_category))
         .route("/api/v1/cash-categories/{category_id}", patch(update_category).delete(legacy_delete_category))
-        .route("/api/v1/cash-records", post(create_cash_record))
+        .route("/api/v1/cash-records", post(create_investment_cash_record))
         .route("/api/v1/cash-mutations/receipts/{receipt_id}", get(receipt_by_id))
         .route("/api/v1/cash-import/files", post(upload_import_file).layer(axum::extract::DefaultBodyLimit::disable()))
         .route("/api/v1/cash-import/batches", post(create_batch))

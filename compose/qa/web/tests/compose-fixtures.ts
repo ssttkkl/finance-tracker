@@ -746,11 +746,6 @@ export async function installComposeApiFixtures(
       projectionDeletes.push(values);
       return json({ projection_count: 1, transaction_count: 1, relation_group_count: 0, deleted: true, projection_version: 2 });
     }
-    if (pathname === "/api/v1/cash-records" && method === "POST") {
-      const values = JSON.parse(body ?? "{}");
-      writes.push(values);
-      return json({ record: { ...cashRecord, ...values, id: "record-created" } });
-    }
     if (["/api/v1/cash-records/commands", "/api/v1/cashflow/transfer/commands"].includes(pathname) && method === "POST") {
       writes.push(JSON.parse(body ?? "{}"));
       return json({

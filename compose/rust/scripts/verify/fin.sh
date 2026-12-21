@@ -38,10 +38,8 @@ echo "funding stale decide: $(send POST /investment-funding-relations/1/decision
 printf '{"account_id":1,"amount":"1000","currency":"CNY","occurred_at":"2023-07-05T02:00:00Z","record_type":"investment_in"}' > $D/c2.json
 curl -s -X POST $B/cash-records -H "authorization: Bearer $T" -H 'idempotency-key: fin-2' -H 'content-type: application/json' --data-binary @$D/c2.json >/dev/null
 echo "portfolio: $(curl -s "$B/portfolio/summary?from=2023-01-01T00:00:00Z&to=2023-12-31T00:00:00Z" -H "authorization: Bearer $T")"
-printf '{"account_id":1,"amount":"-0.10","currency":"CNY","occurred_at":"2023-08-01T02:00:00Z","record_type":"consumption"}' > $D/c3.json
-curl -s -X POST $B/cash-records -H "authorization: Bearer $T" -H 'idempotency-key: fin-3' -H 'content-type: application/json' --data-binary @$D/c3.json >/dev/null
-printf '{"account_id":1,"amount":"-0.20","currency":"CNY","occurred_at":"2023-08-02T02:00:00Z","record_type":"consumption"}' > $D/c4.json
-curl -s -X POST $B/cash-records -H "authorization: Bearer $T" -H 'idempotency-key: fin-4' -H 'content-type: application/json' --data-binary @$D/c4.json >/dev/null
+$CLI cash add --account 1 --amount=-0.10 --currency CNY --type consumption --occurred-at 2023-08-01T02:00:00Z >/dev/null || exit 1
+$CLI cash add --account 1 --amount=-0.20 --currency CNY --type consumption --occurred-at 2023-08-02T02:00:00Z >/dev/null || exit 1
 echo "portfolio precision: $(curl -s "$B/portfolio/summary?from=2023-01-01T00:00:00Z&to=2023-12-31T00:00:00Z" -H "authorization: Bearer $T" | python3 -c 'import json,sys;d=json.load(sys.stdin);print([b["total"] for b in d["buckets"] if b["record_type"]=="consumption" and b["month"]=="2023-08"])')"
 echo "assistant policy: $(curl -s $B/ledger-assistant/inference -H "authorization: Bearer $T")"
 echo "assistant infer: $(curl -s -X POST $B/ledger-assistant/inference -H "authorization: Bearer $T" -d '{}' -H 'content-type: application/json')"

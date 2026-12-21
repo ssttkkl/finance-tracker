@@ -25,10 +25,16 @@ $CLI workspace create --name CHAIN >/dev/null
 $CLI account create --name 零钱 >/dev/null
 T=$(python3 -c "import json;print(json.load(open('$D/cli.json'))['token'])")
 
-printf '{"account_id":1,"amount":"-12.30","currency":"CNY","occurred_at":"2023-06-12T08:00:00Z","record_type":"consumption"}' > "$D/c1.json"
-echo "record: $(curl -s -X POST "$B/cash-records" -H "authorization: Bearer $T" -H 'idempotency-key: chain-1' -H 'content-type: application/json' --data-binary @"$D/c1.json")"
-echo "replay: $(curl -s -X POST "$B/cash-records" -H "authorization: Bearer $T" -H 'idempotency-key: chain-1' -H 'content-type: application/json' --data-binary @"$D/c1.json")"
-RID=$(curl -s -X POST "$B/cash-records" -H "authorization: Bearer $T" -H 'idempotency-key: chain-1' -H 'content-type: application/json' --data-binary @"$D/c1.json" | python3 -c 'import json,sys;print(json.load(sys.stdin)["receipt_id"])')
+W=$(python3 -c 'import json,os;print(json.load(open(os.environ["FT_CLI_STATE"]))["active_workspace_id"])')
+record() {
+  curl -fsS "$B/cash-records/commands" -H "authorization: Bearer $T" -H "x-ft-workspace-id: $W" \
+    -H 'x-ft-account-ids: 1' -H 'idempotency-key: chain-1' -H 'content-type: application/json' \
+    -d '{"account_name":"零钱","amount":"-12.30","currency":"CNY","occurred_at":"2023-06-12T08:00:00Z","record_type":"consumption"}'
+}
+first=$(record) || exit 1
+replay=$(record) || exit 1
+[[ "$first" == "$replay" ]] || exit 1
+RID=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["receipt_id"])' <<< "$first") || exit 1
 echo "receipt: $(curl -s "$B/cash-mutations/receipts/$RID" -H "authorization: Bearer $T")"
 
 printf '微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n2023-06-12 08:00:00,商户消费,星巴克,咖啡,支出,¥28.00,零钱,已支付,W1,M1,\n2023-06-14 09:00:00,退款,星巴克,退款,收入,28.00,零钱,已退款,W2,M2,\n' > "$D/w.csv"

@@ -100,19 +100,19 @@ def batch_one(account_id):
     # 流水
     status, record, _ = json_call(
         "POST",
-        "/api/v1/cash-records",
+        "/api/v1/cash-records/commands",
         {
-            "account_id": account_id,
+            "account_name": "零钱",
             "amount": "-12.30",
             "currency": "CNY",
             "occurred_at": "2023-06-12T08:00:00Z",
             "record_type": "consumption",
             "note": "batch1",
         },
-        {"idempotency-key": "legacy-b1-1"},
+        {"idempotency-key": "legacy-b1-1", "x-ft-workspace-id": WORKSPACE, "x-ft-account-ids": str(account_id)},
     )
     check("记一笔", status, 200)
-    transaction_id = record["transaction_id"]
+    transaction_id = int(record["retained_transaction_id"])
     globals()["transaction_id_global"] = transaction_id
     status, payload, _ = call("GET", "/api/v1/cash-records")
     check("流水列表", status, 200)
@@ -205,9 +205,26 @@ def batch_one(account_id):
     check("openapi 方法", sorted(payload["paths"]["/api/v1/accounts"].keys()), ["get", "post"])
 
 
-def batch_two():
+def batch_two(account_id):
     # 账户：改名、删除（有流水时拒绝）
     spare_id = create_cash_account("备用", "spare")
+    before = call("GET", "/api/v1/ledger/version")[1]
+    for kind, amount, currency, expected in [
+        ("consumption", "-5", "CNY", "cash_record_type_invalid"),
+        ("transfer_out", "-5", "CNY", "cash_record_type_invalid"),
+        ("investment_out", "-5", "USD", "cash_currency_invalid"),
+        ("investment_out", "-5", "123", "cash_currency_invalid"),
+        ("investment_out", "5", "CNY", "invalid_amount"),
+        ("investment_in", "-5", "CNY", "invalid_amount"),
+        ("investment_in", "0", "CNY", "invalid_amount"),
+    ]:
+        key = f"invalid-{kind}-{amount}-{currency}"
+        data = {"account_id":spare_id, "amount":amount, "currency":currency,
+                "occurred_at":"2023-07-01T08:00:00Z", "record_type":kind}
+        status, payload, _ = json_call("POST", "/api/v1/cash-records", data, {"idempotency-key":key})
+        check("拒绝直接写入 " + key, (status, error_code(payload)), (400, expected))
+        check("无收据 " + key, call("GET", "/api/v1/cash-mutations/receipts/by-key?key="+key)[0], 404)
+    check("拒绝写入不改变账本版本", call("GET", "/api/v1/ledger/version")[1], before)
     path = f"/api/v1/accounts/by-id/{spare_id}"
     status, payload, _ = account_command("rename", {"expected_revision":1,"patch":{"name":"备用-改"}}, "PATCH", path)
     check("账户改名", (status, payload.get("name")), (200, "备用-改"))
@@ -249,12 +266,12 @@ def batch_two():
     # 正式流水写入保护
     status, record, _ = json_call(
         "POST",
-        "/api/v1/cash-records",
-        {"account_id": 1, "amount": "-5.00", "currency": "CNY", "occurred_at": "2023-07-01T08:00:00Z", "record_type": "consumption"},
-        {"idempotency-key": "legacy-b2-draft"},
+        "/api/v1/cash-records/commands",
+        {"account_name": "零钱", "amount": "-5.00", "currency": "CNY", "occurred_at": "2023-07-01T08:00:00Z", "record_type": "consumption"},
+        {"idempotency-key": "legacy-b2-draft", "x-ft-workspace-id": WORKSPACE, "x-ft-account-ids": str(account_id)},
     )
     check("准备正式流水", status, 200)
-    draft_id = record["transaction_id"]
+    draft_id = int(record["retained_transaction_id"])
     headers = {"idempotency-key":"legacy-b2-patch","x-ft-workspace-id":WORKSPACE}
     status, payload, _ = json_call("PATCH", "/api/v1/cash-records/%d/draft" % draft_id,
         {"expected_revision":1,"patch":{"note":"草稿"}}, headers)
@@ -525,7 +542,7 @@ def main():
     account_id = bootstrap()
     batch_one(account_id)
     batch_three()
-    batch_two()
+    batch_two(account_id)
     print("断言 %d 条，失败 %d 条" % (CHECKS, len(FAILURES)))
     for message in FAILURES:
         print("  ! " + message)
