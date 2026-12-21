@@ -11,6 +11,16 @@ import com.finance.tracker.business.domain.localCashImportFailureCodes
 import com.finance.tracker.business.domain.localCashImportPasswordCodes
 import com.finance.tracker.business.domain.parseCashStatementLocally
 
+class CashImportFileInput(
+    val ref: String,
+    val name: String,
+    val modifiedAtMillis: Long?,
+    val bytes: ByteArray,
+    val source: String? = null,
+    val password: String? = null,
+    val mediaType: String? = null,
+)
+
 sealed interface CashImportFileCapture {
     data class Prepared(val file: StoredCashImportFile) : CashImportFileCapture
     data class RequiresRemoteParser(val format: CashStatementFormat) : CashImportFileCapture

@@ -61,9 +61,6 @@ class ClientCashMaintenanceOperations(
     private val transport: ClientCashWorkspaceTransport,
     private val encodeComponent: (String) -> String,
 ) {
-    constructor(session: ClientSessionOperations) :
-        this(session, session::component)
-
     private suspend inline fun <reified T> request(
         workspace: String?, method: String, path: String, body: JsonObject? = null,
         write: Boolean = false, mutates: Boolean = false,
