@@ -635,7 +635,13 @@ def rewrite_preamble_value(text: str, holder_names, person_tokens) -> str:
                    lambda m: "%s:fixture-user" % m.group(1), value)
     value = re.sub(r"(支付宝账号|账号)\s*[:：]\s*[^\s]+",
                    lambda m: "%s:%s" % (m.group(1), fake_account(m.group(0).split(":")[-1].strip())), value)
-    return scrub_free_text(value, holder_names, person_tokens) if value.strip() else value
+    # 固定标题和账号标签属于表格结构。“中国”或“/”也可能出现在交易对方集合中。
+    if value.strip() == "中国建设银行个人活期账户全部交易明细":
+        return value
+    field = re.fullmatch(r"(卡号/账号|卡号|账号):([0-9]+)", value.strip())
+    if field:
+        return field.group(1) + ":" + scrub_free_text(field.group(2), holder_names, person_tokens)
+    return scrub_free_text(value, holder_names, person_tokens)
 
 
 def raw_field(table, row, *names) -> str:

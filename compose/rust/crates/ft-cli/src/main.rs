@@ -781,7 +781,11 @@ async fn send_with_status(request: reqwest::RequestBuilder, token: Option<&str>)
             return Err(format!("请先用 ft account add-currency ID --currency CODE 补齐账户币种，再用 {flag} 重试（{code}）"));
         }
         if code == "import_account_required" {
-            print_value(&value["error"]["details"])?;
+            let details = &value["error"]["details"];
+            print_value(details)?;
+            if details["unresolved_rows"].as_array().is_some_and(|rows| !rows.is_empty()) {
+                return Err(format!("有流水无法识别来源账户，请检查列出的行并重新导入文件（{code}）"));
+            }
             return Err(format!("请用 --map 指定缺失的账户，单来源也可用 --account-id（{code}）"));
         }
         return Err(format!("{code} (HTTP {})", status.as_u16()));

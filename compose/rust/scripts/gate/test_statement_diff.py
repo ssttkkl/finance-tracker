@@ -9,6 +9,20 @@ gate = runpy.run_path(str(Path(__file__).with_name("real-vs-desensitized.py")))
 
 
 class StatementDiffTest(unittest.TestCase):
+    def test_bank_headers_keep_structure_but_never_the_account_number(self):
+        generator = runpy.run_path(str(Path(__file__).with_name("make-fixtures-full.py")))
+        rewrite = generator["rewrite_preamble_value"]
+        tokens = {"中国", "/", "甲某"}
+        title = "中国建设银行个人活期账户全部交易明细"
+        self.assertEqual(rewrite(title, set(), tokens), title)
+        number = "6222000012345678901"
+        field = rewrite("卡号/账号：" + number, set(), tokens)
+        self.assertRegex(field, r"^卡号/账号:9900[0-9]{15}$")
+        self.assertNotIn(number, field)
+        extra = rewrite("卡号/账号：" + number + " 甲某", set(), tokens)
+        self.assertNotIn("甲某", extra)
+        self.assertNotIn(number, extra)
+
     def test_only_explicit_local_test_database(self):
         for url in ("", "postgresql://localhost/ledger", "postgresql://example.org/ledger_test",
                     "postgresql://localhost/ledger_test?host=example.org", "postgresql:///ledger_test"):

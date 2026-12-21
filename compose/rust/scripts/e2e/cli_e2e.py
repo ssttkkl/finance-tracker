@@ -877,6 +877,7 @@ def main():
     missing = cli("import", "run", debit_file, expect_ok=False)
     rejected = cli_json_of(missing)
     record("bank.missing-owner", missing.returncode != 0 and not rejected.get("missing_sources") and
+           "来源账户" in missing.stderr and "--map" not in missing.stderr and
            [row["code"] for row in rejected.get("unresolved_rows", [])] == ["funding_unrecognized"] * 3)
     with open(debit_file, "w", encoding="utf-8") as bill:
         bill.write("卡号：6222020012345689\n" + debit)
