@@ -2,14 +2,9 @@
 
 本文件记录本轮迁移讨论中已确认的决策，供后续实施、审查与归档时引用。编号与 proposal.md 的 Decisions 表一致。
 
-## D1 前端本次不改（原「Web 改 React」撤回）
+## D1 三端保留 Compose
 
-- **现状**：Web 呈现仍由 Compose Multiplatform（Wasm）承担，188 个 UI 文件、18,736 行。
-- **原决定**：Web 改用 React 19 + TS + Vite + TanStack Query + Tailwind。
-- **更新（本轮）**：**撤回**。本次不动 Compose 端；Compose 的呈现层与导入流程改造由后续独立变更完成，目标形态为在线优先（D4），React 与否届时再定。
-- **依据**：前端与后端迁移解耦，同时改两处会把「财务语义等价」与「UI 重写」两类风险混在一起；本变更先把服务端与 CLI 立起来，Compose 才有可接入的新流程。
-- **影响**：`shared/presentation` 与 `shared/cross-platform-presentation` 无规格变更；React 方案、TS 类型生成、设计 token 转译推迟到独立变更。
-- **撤销条件**：Compose 后续变更若决定继续用 Compose 实现呈现层，则 React 方案不再启动。
+Rust 服务端与 CLI 在本变更中迁移。[Compose 在线客户端](../compose-online-client/proposal.md)按业务流程切换 Web、Android 和 iOS，验证后删除旧入口。
 
 ## D2 后端与 CLI 改为 Rust
 
@@ -25,27 +20,15 @@
 
 ## D3 领域规则只保留一份 Rust 实现
 
-- **背景**：现在 Web（client-operations）、CLI（client-operations + node host）、后端（backend 计划构造器）各持一份导入规则，口径漂移已是日常成本。
-- **决定**：金额/时间/python 兼容原语、规范化、身份派生、关系匹配、计划与写集、结论哈希只存在 `ft-core` 一份；TS 只消费由 `ft-contracts` 生成的类型与校验。
-- **依据**：写集字节级等价已被验证可行（4,787,623 字节一致），说明单份实现可被严格校验。
-- **影响**：禁止在 TS 中手写领域规则；新增规则必须改 `ft-core` 并同步生成物。
-- **撤销条件**：无。
+金额、时间与收支投影由 `ft-core` 处理。`ft-import` 解析账单、规范化来源并判定流水类型。`ft-server` 结合当前工作区完成匹配、预览和确认。CLI 和 Compose 使用同一服务端结果，不在展示层另写财务规则。
 
-## D4 在线优先是全部客户端的目标形态
+## D4 全部正式客户端在线请求
 
-- **背景**：现状浏览器经由 `cashImportWorker`（521 行 wasm）在端侧解析与核对，并为离线保留加密本地库与显示块。
-- **决定**：在线优先是**全部客户端**（Rust CLI、Compose Web/移动端、后续新客户端）的目标形态：服务端承担导入全链路，客户端只负责上传、提交选择集与呈现结果。Compose 客户端**本次不切换**，其改动由后续变更完成；切换前沿用现有端侧计算，但端侧导入能力**冻结**——不得新增能力、不得新增或修改导入规则、不得放宽校验。
-- **依据**：目标形态由端侧计算的实测代价决定（P0 超标项全部来自端侧重算）；但一次性砍掉端侧引擎会直接让尚未切换的 Compose 用户失去导入能力，所以冻结而非删除。
-- **影响**：`cashImportWorker` 与浏览器加密工作区在本变更内保留且冻结；Rust CLI 不引入端侧引擎；Compose 迁移完成后端侧引擎按独立变更退役。
-- **撤销条件**：无（目标形态已定，只余执行顺序）。
+收支查询、筛选、分页和汇总由服务端完成。Compose 保留交互状态、助手对话与记账恢复记录。CLI 的会话文件只记录服务地址、令牌和当前工作区。请求发不出去时提示“网络异常”，不探测网络、不离线排队，也不将未知结果视为写入失败。
 
-## D5 导入的解析、匹配与计划全部收口服务端，旧写集入口弃用
+## D5 账单导入统一由服务端计算
 
-- **背景**：现状 CSV/XLSX 在端侧解析（XLS/PDF 已在服务端），账户映射、关系匹配、计划构造也在端侧；端侧重算是 P0 超标项（`import.map` 3.97x、`import.review.multi` 2.73x / 3.99x）的直接原因。
-- **决定**：服务端实现完整导入链路（批次、上传、解析、规范化、映射、匹配、计划、分页、确认），并成为**唯一**目标链路。「端侧计算 + `POST /cash-import/write-set`」**弃用**：迁移窗口内保持可用，Compose 迁移完成即**删除代码下线**（D12），不设长期共存。
-- **依据**：收口是消重而非新增（服务端已有计划构造器），且能一次性消掉全部 P0；弃用而非并存，避免第三条规则口径。
-- **影响**：算力从客户端集中到服务端，需要并发准入、配额与暂存（D11）；旧入口只剩“服务未发布的 Compose 直到它迁移”这一段生命期，删除是计划内收尾动作，不是可选优化。
-- **撤销条件**：无（弃用单向）。
+上传、解析、规范化、来源映射、匹配、预览和确认使用同一套服务端规则。CLI 与 Compose 只提交文件和用户选择。服务端限制批次大小、解析并发与暂存时间，确认时按原预览和账本版本写入。
 
 ## D6 一次性迁移，不设双跑迁移期
 
@@ -83,43 +66,17 @@
 - **影响**：门禁从「必须逐字节相同」改为「语义不变量相同 + 偏离清单为空或已记录」；语料与差分模糊保留，它们抓的是语义回归而非兼容回归。
 - **撤销条件**：无。
 
-## D11 导入暂存介质与保留期沿用既有配置
+## D11 导入暂存
 
-- **背景**：新链路的批次、解析结果与预览需要暂存；此前阻塞项为“介质（对象存储 / 本地目录）与 TTL 取多长”。
-- **决定**：**完全沿用现有 `ParsedImportSettings` / `ParsedImportStore` 的配置语义，不新增开关、不改默认值**：
+只暂存解析结果、逐行原文、文件摘要及继续预览所需的批次信息，不保存上传文件字节、文件名或密码。内存和 R2 使用相同的到期规则。
 
-| 项 | 取值（现网既有） | 出处 |
-|---|---|---|
-| 介质选择 | `FT_IMPORT_STAGING_BACKEND` 必须显式为 `memory` 或 `r2`，无默认值 | `ParsedImportConfig.kt:43-44` |
-| 内存后端许可 | `memory` 必填 `FT_IMPORT_STAGING_ALLOW_MEMORY=1` | `ParsedImportConfig.kt:45-46`、`compose.yaml:32-33` |
-| 生产后端 | `r2`（`FT_R2_ENDPOINT/BUCKET/ACCESS_KEY_ID/SECRET_ACCESS_KEY`，`FT_R2_REGION=auto`） | `render.yaml:15-25` |
-| 保留期 | `FT_IMPORT_STAGING_TTL_SECONDS` 默认 **1800 s**，允许 **1–1800**（硬上限 30 分钟） | `ParsedImportConfig.kt:47-49`、`MutationPlanStore.kt:93-97` |
-| 清理 | `FT_IMPORT_STAGING_SWEEP_SECONDS` 默认 30，`FT_IMPORT_STAGING_SWEEP_PAGE_SIZE` 默认 100 | `ParsedImportConfig.kt:24-25` |
-| 对象键 | `{FT_R2_PREFIX 默认 cash-import}/parsed/{tokenDigest(id)}/session` | `R2ParsedImportStore.kt:27` |
-| 并发控制 | 对象条件写 `If-None-Match: *` / `If-Match: <etag>`（CAS） | `R2ParsedImportStore.kt:53` |
-| 体积上限 | 暂存对象 128 MB（`maxBytes`），单份解析结果 25 MB（`maxParsedBytes`）；超限 `import_session_draft_too_large` / 存储不可用 | `ParsedImportCodec.kt:25,32-34,62` |
-| 端点约束 | `FT_R2_ENDPOINT` 必须 https、无 path/query/fragment | `ParsedImportConfig.kt:66-70` |
+- [服务配置](../../../compose/rust/crates/ft-server/src/config.rs)要求显式指定 `FT_IMPORT_STAGING_BACKEND` 为 `memory` 或 `r2`。内存模式还须设置 `FT_IMPORT_STAGING_ALLOW_MEMORY=1`。
+- `FT_IMPORT_STAGING_TTL_SECONDS` 默认 1800，范围 1 至 1800 秒。`FT_IMPORT_STAGING_SWEEP_SECONDS` 默认 30，`FT_IMPORT_STAGING_SWEEP_PAGE_SIZE` 默认 100。[暂存层](../../../compose/rust/crates/ft-server/src/import/staging.rs)限制单份解析结果为 25 MiB，单个会话为 128 MiB。
+- [R2 后端](../../../compose/rust/crates/ft-server/src/import/staging/r2.rs)使用 HTTPS 端点、专用桶和条件写入。对象键使用配置前缀、`parsed`、标识摘要和 `session`。真实桶读写和清理保留为上线前检查。
 
-- **依据**：这些是已上线并被测试覆盖的约束（含 TTL 上限 30 分钟的硬限制）；新链路对暂存的语义没有新需求，重新设计会引入第二套配置面与第二套过期语义。
-- **Rust 侧实现要求**：读取同一批环境变量名、同样的默认值与合法区间、同样的对象键布局与 CAS 语义；不引入新的配置项。内存后端与 `r2` 后端的选择逻辑保持一致（本地 compose 用 memory，生产用 r2）。
-- **留存范围**：导入只暂存解析结果、逐行原文、文件摘要以及继续预览所需的批次信息。不得暂存上传文件字节、文件名或密码。内存和 R2 使用同一到期时间。
+## D12 删除旧写集入口
 
-## D12 旧写集入口的弃用机制
-
-- **背景**：D5 把「端侧计算 + `POST /cash-import/write-set`」定为弃用。弃用必须有终点，否则“弃用”等于永久并存。
-- **决定**：`POST /api/v1/cash-import/write-set` 及其状态/收据读取在迁移窗口内保持可用，**Compose 迁移完成即删除代码下线**（路由、校验入口、DTO、语料与测试一并移除）：
-
-| 项 | 约束 |
-|---|---|
-| 窗口内可用性 | 保持行为正确（唯一消费方是我方未发布的 Compose 客户端），不返回弃用错误，不改写校验强度 |
-| 能力演进 | MUST NOT 新增字段或能力，只接受缺陷修复 |
-| 观测 | 按调用方与时间窗计数，仅用于确认 Compose 已停止使用，不作为“可以继续留着”的依据 |
-| 弃用信号 | MAY 在响应头标注弃用，MUST NOT 改变状态码与正文 |
-| 下线 | Compose 迁移完成后 MUST 删除实现与相关测试；删除前只需确认观测为零，不需要额外审批窗口 |
-
-- **依据**：没有删除动作的弃用会变成永久并存，而并存正是 `ft-core` 单一实现的敌人。
-- **影响**：Rust 服务端要实现一份**有明确死期**的入口；`tasks.md` 把“删除旧入口”写成收尾必做项，与 Compose 迁移同批完成。
-- **撤销条件**：无。
+确认三端和 CLI 不再调用客户端写集后，删除 `POST /api/v1/cash-import/write-set`、对应状态和收据查询、过渡诊断、请求模型和本地计算。在线批次确认、原操作收据查询与结果恢复继续使用服务端合同。
 
 ## D13 不承担兼容性负担
 
@@ -132,7 +89,7 @@
 ## D14 后端选型：axum + sqlx（双池） + 自研领域类型
 
 - **背景**：后端要从 Ktor/jOOQ 换掉，需要定 HTTP、运行时、数据库、金额、JSON、解析与部署的具体 crate。
-- **决定**：HTTP 用 `axum 0.8` + tower 栈；运行时 `tokio`；数据库 `sqlx 0.9` 且**显式两个池**（`SqlitePool` / `PgPool`）而不是 `Any`，查询用运行期 SQL 不用 `query!` 宏；金额用 `rust_decimal`（`Decimal`）加一层领域包装 `ft_core::Money`；JSON 用 `serde_json` + `preserve_order`；解析用 `calamine`/`csv`/`encoding_rs`/`pdfium-render`；契约用 `serde` + `utoipa` 单源导出。完整表见 `design-backend.md` §2。
+- **决定**：HTTP 用 `axum 0.8` + tower 栈；运行时 `tokio`；数据库 `sqlx 0.9` 且**显式两个池**（`SqlitePool` / `PgPool`）而不是 `Any`，查询用运行期 SQL 不用 `query!` 宏；金额用 `rust_decimal`（`Decimal`）加一层领域包装 `ft_core::Money`；JSON 用 `serde_json` + `preserve_order`；解析用 `calamine`/`csv`/`encoding_rs`/`pdfium-render`；三端与 CLI 共用的类型和操作由 [ft-contracts](../../../compose/rust/crates/ft-contracts/) 定义。完整表见 `design-backend.md` §2。
 - **依据**：`Any` 会丢掉方言类型（`numeric`/`json`），金额被迫走字符串转换；`query!` 宏要求编译期连库，双后端 CI 会退化成数据库驱动；金额自研一套十进制只换来 38 位上限，而 28 位（`rust_decimal` 的 96 位尾数）对账单场景绰绰有余。
 - **影响**：金额与时间只在领域层运算，SQL 不做金额聚合（现状即如此）；精度上限由 NUMERIC(38,18) 收紧到 28 位有效数字，超限拒绝（`cash_amount_out_of_range`），已在 `design.md` §5.1 登记；新增依赖需走同一份表格登记版本与拒绝理由。
 - **撤销条件**：无（若某 crate 停维护，按同一表格替换单项）。
@@ -140,7 +97,7 @@
 ## D15 读路径改为服务端分页，删除整份快照与增量变更流
 
 - **背景**：现状读放大严重——一次 `/ledger/snapshot` 就是 5.34 MB 全量事实；`/ledger/version?changes=1` 与 PG 专用增量流是为离线镜像服务的。
-- **决定**：删除 `/ledger/snapshot`、`/ledger/changes`、`?changes=1` 与读页多 chunk 兼容包；唯一读模型是 `/ledger/pages?section=&cursor=&ledger_seq=`，游标是不透明 base64，页有字节与条数双上限，读一致性靠 `ledger_seq` 版本校验（PG 只读 `REPEATABLE READ`，SQLite 单写事务）。
+- **决定**：删除 `/ledger/snapshot`、`/ledger/changes`、`?changes=1` 与读页多 chunk 兼容包；通用账本读取用 `/ledger/pages?section=&cursor=&ledger_seq=`，收支浏览用 `POST /cash-ledger/page`，游标是不透明 base64，页有字节与条数双上限，读一致性靠 `ledger_seq` 版本校验（PG 只读 `REPEATABLE READ`，SQLite 单写事务）。
 - **依据**：在线优先没有离线镜像，差量流与整份快照都没有消费者；分页把 5.34 MB 单次传输降为按需页。
 - **影响**：`ledger_change_*` 3 表 + 1 触发器 + 5 个 PL/pgSQL 函数随之下线；Compose 迁移后其读路径同步改为分页。
 - **撤销条件**：无。
@@ -165,10 +122,10 @@
 
 | 候选 | 结论 |
 |---|---|
-| 本次同步改 Web 前端（React） | 放弃/推迟（D1）：先只迁后端与 CLI，Compose 迁移由后续变更接入新链路 |
-| 直接把端侧导入引擎与 wasm 预览退役 | 本变更不做（D4）：Compose 未切换前退役等于砍功能，改为冻结 |
-| 浏览器保留 local-first（wasm + IndexedDB） | 目标形态废弃（D4），本变更保留但冻结，退役随 Compose 迁移 |
-| 旧写集入口长期并存、与批次链路同为一级表面 | 放弃（D5/D12）：改为弃用表面，仅保留到 Compose 迁移完成 |
+| Web 改为 React | 保留 Compose，三端共用在线流程（D1） |
+| 提前删除客户端导入 | 各端验证在线流程后移除本地计算（D4） |
+| 浏览器保留离线账本 | 删除本地全量账本，保留加密的会话相关记录（D4） |
+| 旧写集入口与批次链路并存 | 删除旧写集入口，保留在线批次链路（D5、D12） |
 | 语料对照期双写数据库 | 放弃（D6/D7：会破坏收据与幂等语义） |
 | 继续维护 Kotlin 后端作为对照服务 | 放弃，仅作为参考实现取语料 |
 | 立即把全部 68 条路由一次移植完 | 放弃一次性大爆炸，按能力分批提交但同一变更内推进 |

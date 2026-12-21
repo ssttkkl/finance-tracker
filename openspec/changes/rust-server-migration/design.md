@@ -470,38 +470,21 @@ Web、Android 和 iOS 共用原有分类表单。创建、编辑和同级排序�
 
 沿用收支分类管理主规格。分类树由工作区和父子 ID 确定，账本按 ID 路径筛选。存储路径由根到本级的 ID 组成，首尾带斜线。目录、筛选器和账本按父子 ID 读取当前可见名称。改名不重写已有的正确 ID 路径，保留 ID、父级、顺序和所有流水引用。为避免旧名称拼入新分类路径，在创建子分类和改名事务内按工作区从父子关系修正不符合 ID 链的旧路径。分类目录和账本各发布一次版本，重名或发布失败整笔回滚。删除仍独立检查子分类。
 
-## 1. 目标结构
+## 1. 非投资模块分工
 
-```
-crates/ft-contracts   DTO、canonical JSON、契约导出（197 个现有 @Serializable 的等价物）
-crates/ft-core        领域：金额/时间/python 兼容原语、行规范化、身份派生、关系匹配、
-                      计划构造、写集组装、结论哈希、账本投影与分页
-crates/ft-store       26 表 DDL（由 32 精简，见 design-backend.md §5）、sqlx 双后端、仓储与事务边界
-crates/ft-server      axum 路由，覆盖现有 68 个入口
-crates/ft-cli         clap 入口，在线优先，仅保留只读缓存
-（Compose 在线客户端由独立变更接入，现金导入不再依赖本机计算）
-```
-
-现有 Kotlin 模块与目标模块的对应关系：
-
-| 现有 | 行数（生产） | 目标 |
-|---|---|---|
-| `business-domain` | 29,629 | `ft-core` |
-| `business-contracts` | 1,994 | `ft-contracts` + 生成 TS |
-| `client-operations` | 6,939 | Compose 保留在线传输与校验，CLI 由 Rust 实现 |
-| `shared/data` | 12,984 | 现金导入由 Rust 解析和计算，Compose 展示服务端结果 |
-| `shared/presentation` | 18,736 | **不变**（本变更不改前端） |
-| `backend` | 28,809 | `ft-server` + `ft-store` |
-| `cli` + `cli/npm` | 4,305 | `ft-cli` |
-| `cashImportWorker` | 521 | 停止本地现金导入，保留其他业务使用的 Worker |
+| 模块 | 职责 |
+|---|---|
+| `ft-contracts` | 请求、响应、共享操作及其 Rust 与 Kotlin 类型 |
+| `ft-core` | 金额、时间、流水、收支投影与分页规则 |
+| `ft-import` | 账单解析、行规范化、来源标识与流水类型判定 |
+| `ft-store` | SQLite 和 PostgreSQL 的建表、连接与事务 |
+| `ft-server` | HTTP、鉴权、工作区隔离、关联匹配、预览与提交 |
+| `ft-cli` | 在线命令及结果展示，会话文件只保存服务地址、令牌和当前工作区 |
+| Compose | Web、Android 和 iOS 共用请求与展示逻辑，按会话隔离助手对话和记账恢复记录 |
 
 ## 2. 共享领域的边界
 
-只允许会决定财务结果的逻辑进入 `ft-core`：Decimal 文本与四则、时区与本地日期、python 兼容语义（casefold/NFC/GB18030、时间戳与浮点文本）、行规范化、来源身份派生（`provider-v1:`/`binding:`/`occurrence`/`virtual id`）、关系判定、计划与写集、结论规范文本与 SHA-256、账本投影与分页。
-
-不允许进入：HTTP、鉴权、会话、遥测、对象存储、UI 文案与格式化展示。
-
-Kotlin 的 `business-domain` 不再生成现金导入计划与写集。服务端处理上传、预览、确认和结果读取。保留其他流程仍使用的快照和输入辅助函数。
+金额运算、本地日期、来源标识、流水类型、关联、账本投影和分页规则在 Rust 中各维护一份。HTTP、鉴权、会话、遥测、对象存储和界面格式化留在领域规则之外。客户端可以校验用户输入和组装请求，不生成导入计划或写集。
 
 ### 非投资 CLI 契约
 

@@ -12,7 +12,7 @@ Rust 已接管服务端与 CLI。Compose 的正式客户端在三个平台逐项
 
 ### Modified Capabilities
 
-- `shared/offline-ledger-cache` 规定在线记账恢复记录的会话隔离和密钥清理时机。
+- `shared/offline-ledger-cache` 移除全量账本缓存、本地汇总与离线访问，保留记账恢复记录和助手对话的隔离、加密与清理要求。
 
 - `shared/client-operations` 规定 Compose 在线请求、计算归属及失败边界。
 
