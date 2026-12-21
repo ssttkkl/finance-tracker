@@ -176,6 +176,11 @@ pub(crate) async fn replay(
                 "receipt_id": id, "result_summary": summary, "replayed": true
             })))
         }
+        // 按批次确认时，已占用的键排除了本次写入。在线查收据时不能推断整个计划的状态。
+        Replay::Import(batch) if operation != "import_confirm" || plan.as_deref() != Some(batch) => {
+            Err(FtError::conflict("mutation_idempotency_conflict")
+                .with_details(json!({"commit_state":"not_committed"})))
+        }
         _ => Err(FtError::conflict("mutation_idempotency_conflict")),
     }
 }

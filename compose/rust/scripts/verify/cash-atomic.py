@@ -151,7 +151,18 @@ with tempfile.TemporaryDirectory() as temp:
     assert sql("SELECT count(*) FROM cash_transactions WHERE source_payload IS NOT NULL") == "2"
     assert replay["receipt_id"] == sql("SELECT id FROM cash_mutation_receipts WHERE idempotency_key='refund'")
     cli("import", "confirm", batch, "--idempotency-key", "expired", fail="import_batch_expired")
-    cli("import", "confirm", str(uuid.uuid4()), "--idempotency-key", "refund", fail="mutation_idempotency_conflict")
+    other_batch = str(uuid.uuid4())
+    session = json.loads(Path(os.environ["FT_CLI_STATE"]).read_text())
+    conn = http.client.HTTPConnection("127.0.0.1", urllib.parse.urlsplit(base).port, timeout=10)
+    conn.request("POST", f"/api/v1/cash-import/batches/{other_batch}/confirm", b"{}",
+                 {"Content-Type":"application/json", "Authorization":"Bearer "+session["token"],
+                  "x-ft-workspace-id":session["active_workspace_id"], "Idempotency-Key":"refund"})
+    response = conn.getresponse()
+    rejected = json.loads(response.read())
+    conn.close()
+    assert response.status == 409 and rejected["error"]["code"] == "mutation_idempotency_conflict"
+    assert rejected.get("commit_state") == "not_committed"
+    cli("import", "confirm", other_batch, "--idempotency-key", "refund", fail="mutation_idempotency_conflict")
     assert counts() == before
     assert sql("SELECT count(*) FROM cash_entries WHERE cast(counterparty_account_attrs as text)='[]'") == "4"
     for table, column in [("cash_entries", "manual_fields"), ("cash_entry_members", "standalone_manual_fields")]:

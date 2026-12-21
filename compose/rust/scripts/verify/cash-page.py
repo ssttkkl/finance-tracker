@@ -1964,6 +1964,10 @@ with tempfile.TemporaryDirectory() as temp:
     receipt = first["receipt_id"]
     assert int(sql(f"SELECT count(*) FROM cash_mutation_results WHERE receipt_id='{receipt}' AND result_kind='row' AND transaction_id IS NOT NULL")) == 2
     assert sql(f"SELECT count(*) FROM cash_transaction_issues i JOIN cash_mutation_results r ON CAST(i.transaction_id AS TEXT)=r.transaction_id WHERE r.receipt_id='{receipt}' AND i.code='funding_unrecognized'") == "1"
+    conflict = submit(partial,"zero","resolve",409)
+    assert conflict["error"]["code"] == "mutation_idempotency_conflict"
+    assert "commit_state" not in conflict and "commit_state" not in (conflict["error"].get("details") or {})
+    assert submit(known,"zero","resolve")["receipt"] == zero
     assert submit(partial,"mixed","resolve")["receipt"] == first
     submit(partial,"mixed",status=409,session_id=online)
     submit(partial,"mixed",status=409,expected_session_revision=99)

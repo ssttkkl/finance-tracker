@@ -1,5 +1,15 @@
 # 任务
 
+## 导入操作键冲突
+
+- [x] 1. 思考。C 类。SQLite 和 PostgreSQL 的 cash-atomic.py 都复现用已提交操作键确认另一批次时，CLI 把明确的 mutation_idempotency_conflict 误报成结果未知。服务端已在写入前读到原收据，但未返回这次请求未提交的证据。
+- [x] 2. 计划。只对写锁内读取到不同导入请求的原收据返回 not_committed。不改变数据库写失败、收据读取失败、提交中断和无法验证响应的处理。保留同批次过期后查回原收据。
+- [x] 3. 拆分。先用原命令和 HTTP 检查拒绝码、提交状态及零新增，再验证原收据重放和断网恢复。
+- [x] 4. 构建。HTTP 复现 409 缺 commit_state。仅在批次确认读取原收据后，由其他操作或批次占用的键返回 not_committed。CLI 使用已有的明确拒绝处理，数据库提交失败和原键恢复保持不变。
+- [x] 5. 审查。独立 5a 和 5b 发现在查询已提交计划时误用另一操作键也会给出未提交。双键交叉查询复现后缩小到批次确认。在线 resolve 只报告冲突，两份收据各自可查。相同批次摘要异常仍按原规则处理。复审无阻断，无 UI 或原生接口变更。
+- [x] 6. 验证。2026-12-22 05:03 CST，HEAD 和比较基线 dd32bb001。cargo build --locked -p ft-server、cargo test --workspace --locked 232 通过，忽略投资专库一项。SQLite、显式 FT_TEST_POSTGRES_URL 的 PostgreSQL 18 专用 _test 库均通过 cash-atomic.py、cash-page.py、workspace-matrix.py、cli-e2e.sh 148 条和 run-corpus.sh 121 条。web-origins.py 通过。临时 PostgreSQL 实例已停止，未连接外部服务。
+- [x] 7. 收尾。更新设计与 README。沿用原操作键和收据规则，命令参数、功能地图、术语与配置无变化，不增通用规范。回退仅影响明确拒绝的报告，保留账本和收据。
+
 ## 导入会话和收支分类场景
 
 - [x] 1. 思考。C 类测试补充。按 8937a3963 的主规格检查普通追加、独立账户、转账短窗口和删除影响。现有测试分别覆盖部分条件，分类用两笔独立收支，短窗口使用同名样本。
