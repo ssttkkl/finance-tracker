@@ -1,5 +1,15 @@
 # Compose 在线迁移
 
+## 收支详情标识精度
+
+- [x] 1. 思考。C 类回归。cash-ledger-browser 要求来源中的流水和组成项均保留字符串标识，打开流水使用流水 ID。
+- [x] 2. 计划。在线响应和共享映射使用同一对超出 JavaScript 精确整数范围的值，不改变接口或页面。
+- [x] 3. 拆分。检查原始响应、领域映射及流水请求路径。
+- [x] 4. 构建。在线来源与共享模型使用字符串 9007199254740993 和 9007199254740995。保留独立的不透明 ID 用例和按流水 ID 请求的断言。
+- [x] 5. 审查。独立复核来源响应、Ktor 仓库映射及请求路径，补足在线响应原来空白的组成项。终审未发现阻断。未修改契约或页面。
+- [x] 6. 验证。2026-12-22 03:22 CST，比较基线 cdd08562e，HEAD 8094a4880 的银行分组修改未影响共享模型。隔离工作区 :shared:testAndroidHostTest 非投资 885 项通过，:shared:compileKotlinWasmJs 和 :shared:compileKotlinJs 通过。使用同版本本地 SQLCipher，:shared:compileKotlinIosArm64、:shared:compileKotlinIosSimulatorArm64 和 :shared:iosSimulatorArm64Test 的 FinanceModelMapperTest、FinanceApiClientTest、CashMaintenanceApiTest 共 45 项通过。标准 Xcode 26.2 目标仍待安装。
+- [x] 7. 收尾。仅替换测试样例，复核功能地图和协议，无文案、页面、配置或规范变化。不需浏览器或设备交互。可单独回退测试。
+
 ## 在线收据复查
 
 - [x] 1. 思考。B 类，复核收据数据模型、已用操作键和未决命令，三端共用。

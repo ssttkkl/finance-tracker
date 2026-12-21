@@ -33,23 +33,23 @@ class FinanceModelMapperTest {
             {
               "projection_version": 7,
               "projection": {
-                "projection_id": "cash:1001",
+                "projection_id": "cash:9007199254740993",
                 "occurred_at": "2026-10-19T10:30:00Z",
                 "amount": "-12.345678",
                 "currency": "CNY",
                 "economic_type": "expense",
-                "record_id": "source-1001",
-                "transaction_id": "1001"
+                "record_id": "source-9007199254740993",
+                "transaction_id": "9007199254740993"
               },
               "root_record": {
-                "id": "1001",
+                "id": "9007199254740993",
                 "occurred_at": "2026-10-19T10:30:00Z",
                 "amount": "-12.345678",
                 "currency": "CNY",
                 "record_type": "expense",
-                "components": [{"id":"456","cash_transaction_id":"123","amount":"-12.345678","currency":"CNY","ordinal":0}]
+                "components": [{"id":"9007199254740995","cash_transaction_id":"9007199254740993","amount":"-12.345678","currency":"CNY","ordinal":0}]
               },
-              "members": [{"id":"1001","occurred_at":"2026-10-19T10:30:00Z","amount":"-12.345678","currency":"CNY","record_type":"expense","components":[{"id":"456","cash_transaction_id":"123","amount":"-12.345678","currency":"CNY","ordinal":0}],"roles":["root"]}],
+              "members": [{"id":"9007199254740993","occurred_at":"2026-10-19T10:30:00Z","amount":"-12.345678","currency":"CNY","record_type":"expense","components":[{"id":"9007199254740995","cash_transaction_id":"9007199254740993","amount":"-12.345678","currency":"CNY","ordinal":0}],"roles":["root"]}],
               "accepted_relations": [],
               "inactive_relation_hints": [],
               "refund_timeline": []
@@ -59,11 +59,11 @@ class FinanceModelMapperTest {
         val evidence = json.decodeFromString<EvidenceDto>(payload)
         val domain = evidence.toDomain()
 
-        assertEquals("1001", evidence.rootRecord.id)
-        assertEquals("1001", domain.rootRecord.id)
-        assertEquals("456", domain.rootRecord.components?.single()?.id)
-        assertEquals("123", domain.rootRecord.components?.single()?.cashTransactionId)
-        assertEquals("1001", domain.members.single().id)
+        assertEquals("9007199254740993", evidence.rootRecord.id)
+        assertEquals("9007199254740993", domain.rootRecord.id)
+        assertEquals("9007199254740995", domain.rootRecord.components?.single()?.id)
+        assertEquals("9007199254740993", domain.rootRecord.components?.single()?.cashTransactionId)
+        assertEquals("9007199254740993", domain.members.single().id)
     }
 
     @Test
