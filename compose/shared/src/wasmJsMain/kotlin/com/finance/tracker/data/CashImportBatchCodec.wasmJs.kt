@@ -2,51 +2,14 @@
 
 package com.finance.tracker.data
 
-import com.finance.tracker.business.contracts.StoredImportBatch
 import com.finance.tracker.core.awaitResult
 import com.finance.tracker.domain.DomainFailure
 import com.finance.tracker.domain.FailureCategory
 import com.finance.tracker.domain.LedgerSnapshotSource
 import com.finance.tracker.domain.PreparedLedgerSnapshot
 import kotlinx.coroutines.await
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.CancellationException
 import kotlin.js.JsAny
-
-internal actual suspend fun readStoredImportBatch(body: String): StoredImportBatch {
-    val response = importComputeWorkerCall { loadCashComputeWorkerClient().await().inspectBatch(body).awaitResult() }
-    response.checkHandler()
-    val files = checkNotNull(response.files) { "cash_import_worker_batch_invalid" }
-    return StoredImportBatch(1, List(fileCount(files)) { fileAt(files, it) }, response.submission, response.review, response.attempt)
-}
-
-internal actual suspend fun encodeStoredImportBatch(batch: StoredImportBatch): String {
-    val response = importComputeWorkerCall {
-        loadCashComputeWorkerClient().await()
-            .encodeBatch(computeWorkerStringArray(batch.files), batch.review, batch.submission, batch.attempt)
-            .awaitResult()
-    }
-    return response.requireBody()
-}
-
-internal actual suspend fun encodeStoredImportSubmission(submission: LocalCashImportSubmission): String {
-    val stored = submission.storageValue()
-    val response = importComputeWorkerCall {
-        loadCashComputeWorkerClient().await()
-            .encodeSubmission(stored.key, stored.request, stored.receipt, stored.baseRejected, stored.resultInput, stored.transport)
-            .awaitResult()
-    }
-    return response.requireBody()
-}
-
-private fun fileCount(files: JsAny): Int = js("files.length")
-private fun fileAt(files: JsAny, index: Int): String = js("files[index]")
-
-internal external interface StoredBatchResponse : ImportComputeResponse {
-    val files: JsAny?
-    val submission: String?
-    val review: String?
-    val attempt: Int
-}
 
 internal external interface EncodedImportResponse : ImportComputeResponse {
     val rejection: String?
@@ -61,11 +24,6 @@ internal external interface ImportComputeResponse : JsAny {
 
 internal fun ImportComputeResponse.checkHandler() {
     check(code == null) { "cash_import_worker_handler_failed:${phase ?: "unknown"}:${kind ?: "runtime"}" }
-}
-
-private fun EncodedImportResponse.requireBody(): String {
-    checkHandler()
-    return checkNotNull(body) { "cash_import_worker_response_invalid" }
 }
 
 internal actual fun importSnapshotPreparation(source: LedgerSnapshotSource, workspaceId: String): (suspend () -> PreparedLedgerSnapshot)? {
@@ -110,32 +68,10 @@ internal actual suspend fun validateCachedLedgerVersion(workspaceId: String, bod
     return checkNotNull(response.version?.toLongOrNull()?.takeIf { it >= 0 }) { "ledger_version_invalid" }
 }
 
-internal actual suspend fun readValidatedCashImportFiles(files: List<String>): List<LocalCashImportFile> {
-    if (files.isEmpty()) return emptyList()
-    val input = computeWorkerStringArray(files)
-    val result = importComputeWorkerCall { loadCashComputeWorkerClient().await().inspectFiles(input).awaitResult() }
-    val refs = Json.decodeFromString<List<String>>(result.requireBody())
-    check(refs.size == files.size) { "cash_import_worker_response_invalid" }
-    return files.zip(refs, LocalCashImportFile::fromBrowserCapture)
-}
-
-internal actual suspend fun readCashImportArchivePage(archive: LocalCashImportResult, kind: String, offset: Int, limit: Int):
-    com.finance.tracker.business.contracts.CashImportArchivePage {
-    val result = importComputeWorkerCall {
-        loadCashComputeWorkerClient().await().readArchivePage(archive.encode(), kind, offset, limit).awaitResult()
-    }
-    result.rejection?.let { throw DomainFailure(it, 0, FailureCategory.RECOVERABLE) }
-    return Json.decodeFromString(result.requireBody())
-}
-
-internal actual suspend fun encodeInitialImportFiles(files: List<String>): String {
-    val input = computeWorkerStringArray(files)
-    return importComputeWorkerCall { loadCashComputeWorkerClient().await().encodeFiles(input).awaitResult() }.requireBody()
-}
-
-internal actual suspend fun summarizeCashImportFiles(files: List<LocalCashImportFile>): List<CashImportContextFileDto> {
-    if (files.isEmpty()) return emptyList()
-    val input = computeWorkerStringArray(files.map { it.encode() })
-    val response = importComputeWorkerCall { loadCashComputeWorkerClient().await().summarizeFiles(input).awaitResult() }
-    return Json.decodeFromString(response.requireBody())
+internal suspend fun <T> importComputeWorkerCall(call: suspend () -> T): T = try {
+    call()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (cause: Exception) {
+    throw DomainFailure("cash_import_worker_failed", 0, FailureCategory.RECOVERABLE, cause = cause)
 }

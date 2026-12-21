@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+test("the browser worker entry is a valid ES module", () => {
+  const entry = new URL("../../../webApp/src/wasmJsMain/worker/entry.mjs", import.meta.url);
+  execFileSync(process.execPath, ["--check", fileURLToPath(entry)]);
+});
 
 test("compute requests correlate replies and keep pooled and ledger workers isolated", async () => {
   const workers = [];
@@ -26,68 +33,45 @@ test("compute requests correlate replies and keep pooled and ledger workers isol
   const originalWorker = globalThis.Worker;
   globalThis.Worker = WorkerStub;
   try {
-    const { startPreview, startFile, openCachedPreview, createCashLedgerClient, freezeConfirmation, inspectBatch, rebaseImport } =
-      await import("../../../webApp/src/wasmJsMain/worker/client.mjs");
-    const selected = new Blob(["synthetic statement"]);
-    const capture = startFile("file metadata", selected, 100);
+    const client = await import("../../../webApp/src/wasmJsMain/worker/client.mjs");
+    for (const name of ["startFile", "startPreview", "openCachedPreview", "freezeConfirmation",
+      "assembleArchive", "inspectBatch", "encodeSubmission", "rebaseImport"]) {
+      assert.equal(name in client, false, name);
+    }
+    const { createCashLedgerClient, inspectSnapshot } = client;
+    const start = (text) => inspectSnapshot("workspace", text);
+    const capture = start("initial");
     workers[0].ready();
-    assert.deepEqual(workers[0].message, { requestId: 1, operation: "captureFile",
-      payload: { metadata: "file metadata", file: selected, limit: 100 } });
+    assert.deepEqual(workers[0].message, { requestId: 1, operation: "inspectSnapshot",
+      payload: { workspace: "workspace", text: "initial" } });
     workers[0].ready();
     assert.equal(workers[0].messages.length, 1);
-    workers[0].complete({ captured: "prepared" });
-    assert.deepEqual(await capture.result, { captured: "prepared" });
+    workers[0].complete({ version: "8" });
+    assert.deepEqual(await capture.result, { version: "8" });
 
-    const first = startPreview("first");
-    const finishedPreview = workers[0].message.requestId;
+    const first = start("first");
+    const finishedRequest = workers[0].message.requestId;
     workers[0].complete();
-    assert.equal(await first.result, "first");
+    assert.equal((await first.result).text, "first");
 
-    const second = startPreview("second");
+    const second = start("second");
     first.cancel();
-    workers[0].complete("late", finishedPreview);
+    workers[0].complete({ text: "late" }, finishedRequest);
     workers[0].complete();
-    assert.equal(await second.result, "second");
+    assert.equal((await second.result).text, "second");
 
-    const cancelled = startPreview("cancelled");
+    const cancelled = start("cancelled");
     cancelled.cancel();
     await assert.rejects(cancelled.result, /cash_import_worker_failed/);
     assert.equal(workers[0].terminated, true);
 
-    const retry = startPreview("retry");
+    const retry = start("retry");
     assert.equal(workers[1].message, undefined);
     workers[1].ready();
     workers[1].complete();
-    assert.equal(await retry.result, "retry");
+    assert.equal((await retry.result).text, "retry");
 
-    const files = ['{"fileRef":"one"}'];
     const snapshot = '{"ledgerSeq":"9007199254740993"}';
-    const batch = inspectBatch('{"files":[]}');
-    assert.equal(workers[1].message.operation, "inspectBatch");
-    workers[1].complete({ files });
-    assert.deepEqual(await batch.result, { files });
-
-    const rebase = rebaseImport("workspace", "9007199254740993", "review body", files, snapshot);
-    assert.equal(workers[1].message.operation, "rebaseImport");
-    assert.deepEqual(workers[1].message.payload, {
-      workspace: "workspace", base: "9007199254740993", review: "review body", files, snapshot,
-    });
-    workers[1].complete({ request: "frozen replacement" });
-    assert.deepEqual(await rebase.result, { request: "frozen replacement" });
-
-    const preview = openCachedPreview('{"planId":"p"}', files, snapshot);
-    assert.equal(workers[1].message.operation, "openCachedPreview");
-    assert.deepEqual(workers[1].message.payload, { preview: '{"planId":"p"}', files, snapshot });
-    workers[1].complete({ header: "{}" });
-    assert.deepEqual(await preview.result, { header: "{}" });
-
-    const material = { metadata: new SharedArrayBuffer(8), body: new SharedArrayBuffer(32) };
-    const confirmation = freezeConfirmation(material);
-    assert.equal(workers[1].message.operation, "freezeConfirmation");
-    assert.equal(workers[1].message.payload, material);
-    workers[1].complete({ body: "{}" });
-    assert.deepEqual(await confirmation.result, { body: "{}" });
-
     const ledger = createCashLedgerClient();
     const firstPage = ledger.page("first", snapshot);
     workers[2].ready();
@@ -100,7 +84,7 @@ test("compute requests correlate replies and keep pooled and ledger workers isol
     workers[2].complete({ payload: "{}" });
     await nextPage.result;
     const pendingPage = ledger.page("close");
-    const independent = startPreview("independent");
+    const independent = start("independent");
     const replacementLedger = createCashLedgerClient();
     const replacementPage = replacementLedger.page("another workspace", "{}");
     ledger.close();
@@ -113,9 +97,9 @@ test("compute requests correlate replies and keep pooled and ledger workers isol
     replacementLedger.close();
 
     workers[1].complete();
-    assert.equal(await independent.result, "independent");
+    assert.equal((await independent.result).text, "independent");
 
-    const badReply = startPreview("bad reply");
+    const badReply = start("bad reply");
     workers[1].complete("unexpected", workers[1].message.requestId + 1);
     await assert.rejects(badReply.result, /cash_import_worker_failed:response_contract/);
   } finally {
@@ -149,7 +133,7 @@ test("ledger details reuse the same scoped compute slot as pages", async () => {
   } finally { globalThis.Worker = original; }
 });
 
-test("compressed request and persisted transport contracts keep their explicit flags", async () => {
+test("request compression keeps its explicit flag", async () => {
   const workers = [];
   class WorkerStub {
     constructor() { workers.push(this); this.messages = []; }
@@ -161,7 +145,7 @@ test("compressed request and persisted transport contracts keep their explicit f
   const original = globalThis.Worker;
   globalThis.Worker = WorkerStub;
   try {
-    const { packJsonRequest, encodeSubmission } = await import("../../../webApp/src/wasmJsMain/worker/client.mjs");
+    const { packJsonRequest } = await import("../../../webApp/src/wasmJsMain/worker/client.mjs");
     const packed = packJsonRequest('{"a":1}', true);
     workers[0].ready();
     assert.deepEqual(workers[0].message, { requestId: 1, operation: "packJsonRequest",
@@ -173,11 +157,5 @@ test("compressed request and persisted transport contracts keep their explicit f
     assert.equal((await identity.result).compressed, false);
     assert.deepEqual(workers[0].message.payload, { body: '{"a":1}', compress: false });
 
-    const encoded = encodeSubmission("batch", "{}", null, false, null, "{\"command_version\":2}");
-    assert.deepEqual(workers[0].message, { requestId: 3, operation: "encodeSubmission",
-      payload: { key: "batch", request: "{}", receipt: null, rejected: false, resultInput: null,
-        transport: "{\"command_version\":2}" } });
-    workers[0].complete({ body: "stored" });
-    assert.equal(await encoded.result.then((value) => value.body), "stored");
   } finally { globalThis.Worker = original; }
 });

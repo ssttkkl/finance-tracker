@@ -126,54 +126,6 @@ class ImportTaskViewModelTest {
         assertEquals(ImportRecoveryPointer.LocalBatch("later-batch"), store.pointer)
     } }
 
-    @Test fun laterCompletionFailureWithRawAuthorityKeepsTheAlreadyArchivedDisplay() = runTest { task { vm, repo, store ->
-        val raw = localCashWriteSetReceiptFixture().copy(status = "completed", summary = mapOf("created_posted" to 2L))
-        val submission = LocalCashImportSubmission.freeze("batch", localCashWriteSetFixture(), localCashImportResultInputFixture()).withReceipt(raw)
-        val displayed = assertNotNull(LocalCashImportResult.from("batch", submission)).displayReceipt().toDomain()
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val unavailable = DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE)
-        repo.batchHandler = { batch, _ -> throw ImportCompletionFailure(batch, displayed, unavailable) }
-        vm.restore(); advanceUntilIdle()
-        repo.batchHandler = { batch, _ -> throw ImportCompletionFailure(batch, raw.toDomain(), unavailable) }
-        vm.resolve(); advanceUntilIdle()
-        assertEquals(displayed, vm.state.value.receipt)
-        assertEquals("batch", vm.state.value.recoveryBatchId)
-        assertEquals("request_failed", vm.state.value.errorCode)
-        assertNull(vm.state.value.internalFailure)
-        assertTrue(vm.state.value.showRecoveryAction)
-        repo.batchHandler = { batch, deliver ->
-            deliver(displayed)
-            repo.current.copy(sessionId = batch, origin = ImportContextOrigin.LOCAL, state = "committed")
-        }
-        vm.resolve(); advanceUntilIdle()
-        assertEquals(displayed, vm.state.value.receipt)
-        assertNull(vm.state.value.recoveryBatchId)
-        assertEquals(ImportRecoveryPointer.Receipt(displayed.receiptId), store.pointer)
-    } }
-
-    @Test fun originalRawReceiptCanFinishWithOnlyTheRealArchivedLocalResultAdditions() = runTest { task { vm, repo, store ->
-        val raw = localCashWriteSetReceiptFixture().copy(status = "complete", summary = mapOf("created_posted" to 2L))
-        val submission = LocalCashImportSubmission.freeze("batch", localCashWriteSetFixture(), localCashImportResultInputFixture()).withReceipt(raw)
-        val result = assertNotNull(LocalCashImportResult.from("batch", submission))
-        val displayed = result.displayReceipt().toDomain()
-        assertNotEquals(raw.toDomain(), displayed)
-        store.pointer = ImportRecoveryPointer.LocalBatch("batch")
-        val unavailable = DomainFailure("request_failed", 0, FailureCategory.RECOVERABLE)
-        repo.batchHandler = { batch, _ -> throw ImportCompletionFailure(batch, raw.toDomain(), unavailable) }
-        vm.restore(); advanceUntilIdle()
-        assertEquals(raw.toDomain(), vm.state.value.receipt)
-        repo.batchHandler = { batch, deliver ->
-            deliver(displayed)
-            repo.current.copy(sessionId = batch, origin = ImportContextOrigin.LOCAL, state = "committed")
-        }
-        vm.resolve(); advanceUntilIdle()
-        assertEquals(displayed, vm.state.value.receipt)
-        assertEquals("partial", displayed.status)
-        assertNull(vm.state.value.recoveryBatchId)
-        assertNull(vm.state.value.internalFailure)
-        assertEquals(ImportRecoveryPointer.Receipt(displayed.receiptId), store.pointer)
-    } }
-
     @Test fun completionCannotChangeAuthorityOrDecreasePreviouslyDisplayedLocalCounts() = runTest {
         val original = taskWriteSetReceipt().copy(summary = mapOf("created_posted" to 2L, "duplicate" to 3L, "skipped" to 1L), status = "partial")
         val invalid = listOf(original.copy(ledgerSeq = "8"), original.copy(createdAt = "another-time"),

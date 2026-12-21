@@ -669,13 +669,30 @@ test("在线导入从选择文件到本次待处理收支", async ({ page, baseU
   await page.goto(`/w/${workspace}/cash-import`);
   const chooser = page.waitForEvent("filechooser");
   await click(page, "cash.import.add-files");
-  const upload = page.waitForResponse(r => r.url().endsWith("/cash-import/files"), { timeout: 12000 });
-  await (await chooser).setFiles({ name: "支付宝.csv", mimeType: "text/csv", buffer: Buffer.from([
-    "支付宝账号：test@example.invalid",
-    "交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注",
-    "2025-01-01 00:01:00,购物,商户,组合,支出,100,余额&花呗,交易成功,mixed01,,",
-    "2025-01-02 12:00:00,购物,商户,午餐,支出,28,余额,交易成功,single01,,",
-  ].join("\n")) });
+  let release!: () => void;
+  const uploadGate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/cash-import/files", async route => {
+    await uploadGate;
+    await route.continue();
+  }, { times: 1 });
+  const started = page.waitForRequest(r => r.url().endsWith("/cash-import/files"));
+  const upload = page.waitForResponse(r => r.url().endsWith("/cash-import/files"));
+  try {
+    await (await chooser).setFiles({ name: "支付宝.csv", mimeType: "text/csv", buffer: Buffer.from([
+      "支付宝账号：test@example.invalid",
+      "交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注",
+      "2025-01-01 00:01:00,购物,商户,组合,支出,100,余额&花呗,交易成功,mixed01,,",
+      "2025-01-02 12:00:00,购物,商户,午餐,支出,28,余额,交易成功,single01,,",
+    ].join("\n")) });
+    await started;
+    await click(page, "cash.import.close");
+    const notice = byId(page, "cash.import.file-notice").getByText("请等待当前操作完成。");
+    await expect(notice).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(notice).toHaveCount(1);
+  } finally {
+    release();
+  }
   expect((await upload).ok()).toBe(true);
   await click(page, "cash.import.to-accounts");
   await expect(byId(page,"cash.import.review")).toBeVisible();

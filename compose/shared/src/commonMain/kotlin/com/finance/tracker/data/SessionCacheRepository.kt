@@ -569,7 +569,6 @@ internal class SessionCacheRepository(
         is com.finance.tracker.client.ClientOperationFailure ->
             failure.code == "result_unknown" && hasTransportSource(failure.cause)
         is DomainFailure -> failure.code == "network_unavailable" && failure.status == 0 && hasTransportSource(failure.cause)
-        is LocalCashImportParseTransportFailure -> hasTransportSource(failure.cause)
         else -> false
     }
 

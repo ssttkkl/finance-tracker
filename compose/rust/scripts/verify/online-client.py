@@ -5,6 +5,7 @@ compose = Path(__file__).resolve().parents[3]
 blocked = (
     "CASH_IMPORT_RECEIPT_PAGE_PATH", "cash-import/write-set", "LedgerSessionImports",
     "LocalCashImportLifecycleRepository", "LocalCashImportTask(", "captureImportsFor(",
+    "LocalCashImportSubmission", "executeCashImportPreview(", "captureLocalCashImportFile",
     "LedgerImportBatches", "SqlLedgerImportBatchStore", "openCashImportPreview(",
 )
 violations = []
