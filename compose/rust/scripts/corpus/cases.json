@@ -51,7 +51,8 @@
       "path": "/api/v1/accounts",
       "auth": "primary",
       "body": {
-        "name": "零钱"
+        "name": "零钱",
+        "currencies": ["CNY"]
       },
       "expect": {
         "status": 200,

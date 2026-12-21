@@ -84,7 +84,7 @@ def main():
     _, selected = call("POST", "/api/v1/auth/workspaces/%s/select" % workspace["id"], None, auth)
     check("切换返回用户", selected.get("user"), payload["user"])
     check("切换返回工作区", len(selected.get("workspaces", [])), 1)
-    status, account = call("POST", "/api/v1/accounts", json.dumps({"name": "零钱"}).encode(), json_auth)
+    status, account = call("POST", "/api/v1/accounts", json.dumps({"name": "零钱", "currencies": ["CNY"]}).encode(), json_auth)
     assert status == 200, account
     account_id = account["id"]
 
@@ -157,7 +157,7 @@ def main():
     check("更换文件生成新 ID", old["batch_id"] != current["batch_id"], True)
     status, payload = confirm(old["batch_id"], "old-file")
     check("旧预览失效", (status, code(payload)), (409, "plan_changed"))
-    status, other = call("POST", "/api/v1/accounts", json.dumps({"name": "现金"}).encode(), json_auth)
+    status, other = call("POST", "/api/v1/accounts", json.dumps({"name": "现金", "currencies": ["CNY"]}).encode(), json_auth)
     assert status == 200, other
     status, selected = preview(current["batch_id"], other["id"], reselect=True)
     assert status == 200, selected

@@ -442,7 +442,7 @@ Compose ── 端侧解析/映射/匹配/计划/写集（现有 Kotlin 实现�
 | 体积 | 暂存对象 ≤ 128 MB，单份解析结果 ≤ 25 MB | 超限 `import_session_draft_too_large` / 存储不可用 |
 | 端点 | `FT_R2_ENDPOINT` 必须 https、无 path/query/fragment | 同样启动期校验并拒绝 |
 
-新链路新增的原始上传文件与新批次元数据放在同一前缀下的新键位，与解析结果共用同一 TTL；不引入第二套过期语义。
+按 D11 只保留解析结果、逐行原文、摘要和预览所需的批次信息。不得保留上传文件、密码或文件名。
 
 ## 4. 备选方案与取舍
 
@@ -640,9 +640,13 @@ Compose 沿用现有逐文件上传。POST /api/v1/cash-import/files 在 multipa
 
 Compose 用 POST /api/v1/cash-import/cancel 提交 session_id，服务端在工作区写事务内读取本人会话的最新修订并有条件关闭。复用 expired 表示已结束，清空文件和预览索引，修订加一。事务提交后释放暂存。同一会话再次取消返回相同的 session_id、session_revision 和 state=closed，已过期的会话也允许清理。已提交的会话即使已到暂存期限也必须返回 import_batch_already_committed，由客户端恢复收据。关闭不改账本，不代为删除账户。沿用主规格的取消流程，无 CLI 变更。
 
+### 账户币种与导入
+
+ft account create 省略 --currency 时提交 CNY，重复指定时只提交所选币种。ft account add-currency ID --currency CODE 读当前工作区账户详情，复用按修订追加币种的命令，返回更新后的账户。并发修改拒绝覆盖。预览以实际入账分摊为准，按账户汇总缺失币种，返回 422 import_account_currency_required 和 missing_currencies，每项含 account_id、name、currencies。CLI 首次预览失败返回 preparation_id，改选失败返回 batch_id，分别提示沿用原参数重试。改选账户失败时旧预览仍然有效。确认在写事务内再查，失效时须重新预览。
+
 ### R2 中的解析结果
 
-按 D11 接入已解析的文件和预览。原始上传文件的留存另行决定，本步不把上传字节、密码或文件名写入 R2。通过 [R2 的 S3 接口](https://developers.cloudflare.com/r2/api/s3/api/)发出带签名的 HTTPS 请求，禁用重定向，使用 [R2 静态加密](https://developers.cloudflare.com/r2/reference/data-security/)。凭据只用于服务端对象客户端。限定对象前缀和完整键形状，日志不输出请求、配置、对象键和账单内容。
+按 D11 接入已解析的文件和预览。内存和 R2 都不保留上传字节、密码或文件名。通过 [R2 的 S3 接口](https://developers.cloudflare.com/r2/api/s3/api/)发出带签名的 HTTPS 请求，禁用重定向，使用 [R2 静态加密](https://developers.cloudflare.com/r2/reference/data-security/)。凭据只用于服务端对象客户端。限定对象前缀和完整键形状，日志不输出请求、配置、对象键和账单内容。
 
 每次发布创建新对象，使用 If-None-Match 条件。数据库中的暂存引用包含随机版本与内容摘要，读取前先限制字节数，再校验摘要和格式。账本只采用数据库事务已选定的版本。冲突、存储不可用和到期分别处理。提交不明时保留两份对象，明确回滚时清理新对象，成功后清理旧对象。删除失败由后台按页重试。过期以原会话为准，清理时取 expires-at 和对象最后修改后 1800 秒两者的较早值。对象版本不兼容时重新准备。回滚前停接新批次，等待暂存过期并完成清理，不切换到内存继续处理未完成的批次。
 

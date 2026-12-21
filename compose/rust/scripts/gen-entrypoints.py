@@ -38,6 +38,10 @@ def http_entries():
     ]
 
 
+def cli_name(variant):
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", variant).lower()
+
+
 def cli_entries():
     text = open(CLI, encoding="utf-8").read()
     groups = {}
@@ -47,11 +51,11 @@ def cli_entries():
         with open(os.path.join(os.path.dirname(CLI), module + ".rs"), encoding="utf-8") as source:
             sources.append(source.read())
     for name, body in ENUM.findall("\n".join(sources)):
-        groups[name] = [variant.lower() for variant in VARIANT.findall(body)]
+        groups[name] = [cli_name(variant) for variant in VARIANT.findall(body)]
     root = groups.get("Command", [])
     # 一级命令名到子命令 enum 的映射：Cli 里是 `Auth(AuthCommand)` 这种
     pairs = re.findall(r"^\s{4}(\w+)\((\w+Command)\)", text, re.M)
-    mapping = {variant.lower(): enum for variant, enum in pairs}
+    mapping = {cli_name(variant): enum for variant, enum in pairs}
     entries = []
     for name in root:
         # 带工作区选项的命令组可把子命令放在同名模块的 XxxCommand 中。

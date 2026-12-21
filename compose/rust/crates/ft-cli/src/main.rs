@@ -1,6 +1,7 @@
 //! ft-cli：在线优先客户端。只做传输与呈现——不解析账单、不计算计划或写集。
 
 mod maintenance;
+mod currency;
 mod cash;
 
 use std::path::PathBuf;
@@ -132,6 +133,16 @@ enum AccountCommand {
         name: String,
         #[arg(long = "type", default_value = "cash")]
         account_type: String,
+        /// 支持的币种，可重复传入，省略时使用 CNY
+        #[arg(long = "currency", value_name = "CODE", default_value = "CNY", value_parser = currency_code)]
+        currencies: Vec<String>,
+    },
+    /// 为已有账户追加币种，保留已有币种
+    AddCurrency {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        id: i64,
+        #[arg(long, value_name = "CODE", value_parser = currency_code)]
+        currency: String,
     },
     List {
         #[arg(long, default_value_t = 50)]
@@ -152,6 +163,15 @@ struct ImportInput {
     /// 指定来源引用和账户 ID，可重复传入
     #[arg(long = "map", value_name = "s1=12", value_parser = parse_account_mapping)]
     mappings: Vec<(String, i64)>,
+}
+
+fn currency_code(input: &str) -> Result<String, String> {
+    let code = input.trim().to_ascii_uppercase();
+    if code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase()) {
+        Ok(code)
+    } else {
+        Err("请填写三位币种代码，例如 CNY".into())
+    }
 }
 
 fn parse_preparation_id(input: &str) -> Result<String, String> {
@@ -440,16 +460,21 @@ async fn run() -> Result<(), String> {
         Command::Cash(CashCommand::Add(args)) => maintenance.add_cash(args).await?,
         Command::Cash(CashCommand::Show(args)) => maintenance.show_cash(args).await?,
         Command::Cash(CashCommand::Record(args)) => maintenance.record(args).await?,
-        Command::Account(AccountCommand::Create { name, account_type }) => {
+        Command::Account(AccountCommand::Create { name, account_type, currencies }) => {
+            if currencies.len() > 100 { return Err("每个账户最多支持 100 个币种".into()); }
             let token = require_token(&state)?;
             let value = send(
                 client
                     .post(format!("{base}/api/v1/accounts"))
-                    .json(&serde_json::json!({ "name": name, "account_type": account_type })),
+                    .json(&serde_json::json!({ "name": name, "account_type": account_type, "currencies": currencies })),
                 Some(&token),
             )
             .await?;
             print_value(&value)?;
+        }
+        Command::Account(AccountCommand::AddCurrency { id, currency }) => {
+            let token = require_token(&state)?;
+            print_value(&currency::append(&client, &base, &token, id, currency).await?)?;
         }
         Command::Account(AccountCommand::List { limit }) => {
             let token = require_token(&state)?;
@@ -795,7 +820,14 @@ async fn send(request: reqwest::RequestBuilder, token: Option<&str>) -> Result<V
             .get("error")
             .and_then(|error| error.get("code"))
             .and_then(Value::as_str)
+            .filter(|code| maintenance::safe_code(code))
             .unwrap_or("request_failed");
+        if code == "import_account_currency_required" {
+            let details = &value["error"]["details"];
+            let flag = if details.get("batch_id").is_some() { "--batch-id" } else { "--preparation-id" };
+            print_value(details)?;
+            return Err(format!("请先用 ft account add-currency ID --currency CODE 补齐账户币种，再用 {flag} 重试（{code}）"));
+        }
         if code == "import_account_required" {
             print_value(&value["error"]["details"])?;
             return Err(format!("请用 --map 指定缺失的账户，单来源也可用 --account-id（{code}）"));

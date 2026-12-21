@@ -821,7 +821,15 @@ pub async fn preview(
     entry.plan = Arc::new(build_plan(state, workspace, &entry).await?);
     let id = uuid::Uuid::new_v4().to_string();
     let page = page(&entry, &id, 0, limit)?;
-    publish_plan(state, access, batch_id, key, seq, &id, entry).await?;
+    publish_plan(state, access, batch_id, key, seq, &id, entry).await.map_err(|mut error| {
+        if error.code == "import_account_currency_required" {
+            if let Some(details) = &mut error.details {
+                let field = if batch["status"] == "reviewed" { "batch_id" } else { "preparation_id" };
+                details[field] = json!(batch_id);
+            }
+        }
+        error
+    })?;
     Ok(page)
 }
 
@@ -838,8 +846,8 @@ async fn publish_plan(
     let user_id = &access.user_id;
     let account = entry.single();
     let mut tx = access.begin_write(state).await?;
+    let names = online::check_accounts(&mut tx, workspace, &entry, true).await?;
     if entry.online.is_some() {
-        let names = online::check_accounts(&mut tx, workspace, &entry, true).await?;
         entry
             .online
             .as_mut()
@@ -1021,18 +1029,18 @@ async fn confirm_plan(
             return Err(FtError::conflict("plan_changed"));
         }
         edits::categories(&mut locked, workspace, &entry, true).await?;
-        online::check_accounts(&mut locked, workspace, &entry, false)
-            .await
-            .map_err(|err| {
-                if err.status == 422 || err.code == "plan_input_invalid" {
-                    FtError::conflict("plan_changed")
-                } else {
-                    err
-                }
-            })?;
     } else {
         entry.check_preview()?;
     }
+    online::check_accounts(&mut locked, workspace, &entry, false)
+        .await
+        .map_err(|err| {
+            if err.status == 422 || err.code == "plan_input_invalid" {
+                FtError::conflict("plan_changed")
+            } else {
+                err
+            }
+        })?;
     let baseline = baseline.ok_or_else(|| FtError::conflict("plan_changed"))?;
     // 获取账户锁时也可能等待，真正占用批次前再检查数据库和暂存期限。
     let ensure_live = || {

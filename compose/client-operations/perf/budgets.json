@@ -1879,6 +1879,10 @@
   },
   {
    "kind": "cli",
+   "command": "ft account add-currency"
+  },
+  {
+   "kind": "cli",
    "command": "ft account create"
   },
   {

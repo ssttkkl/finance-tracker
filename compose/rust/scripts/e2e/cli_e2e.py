@@ -156,10 +156,35 @@ def main():
     names = {a.get("name") for a in as_list(account_list, "items")}
     record("account.list", {"支付宝", "微信", "建行"} <= names, str(sorted(names)))
 
+    foreign = cli_json("account","create","--name","外币卡","--currency","USD","--currency","HKD")["id"]
+    sample = os.path.join(WORK,"currency.csv")
+    with open(sample,"w",encoding="utf-8") as out:
+        out.write("交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号\n"
+                  "2026-05-21 10:00:00,商户消费,店,餐费,支出,18,零钱,已支付,currency-1,m1\n")
+    before = cli_json("ledger","version")["ledger_seq"]
+    for action in ("preview","run"):
+        failed = cli("import",action,sample,"--account-id",str(foreign),expect_ok=False)
+        details = cli_json_of(failed)
+        assert failed.returncode and details["missing_currencies"] == [
+            dict(account_id=foreign,name="外币卡",currencies=["CNY"])], details
+        assert "--currency" in failed.stderr
+        assert cli_json("ledger","version")["ledger_seq"] == before
+    prior = cli_json("import","preview",sample,"--account-id",str(accounts["微信"]))
+    rejected = cli("import","preview","--batch-id",prior["batch_id"],"--account-id",str(foreign),expect_ok=False)
+    assert rejected.returncode and "--batch-id" in rejected.stderr
+    assert cli_json_of(rejected)["batch_id"] == prior["batch_id"]
+    assert cli_json("import","review",prior["batch_id"])["items"] == prior["items"]
+    for _ in range(2):
+        added = cli_json("account","add-currency",str(foreign),"--currency","CNY")
+        assert added["currencies"] == ["USD","HKD","CNY"],added
+    retry = cli_json("import","preview","--preparation-id",details["preparation_id"],"--account-id",str(foreign))
+    changed = cli_json("import","preview","--batch-id",prior["batch_id"],"--account-id",str(foreign))
+    record("account.currency.retry",retry["total"]==1 and changed["account_id"]==foreign)
+
     # 普通记账须有配置币种的账户，不能用临时写法绕过校验。
     before = cli_json("ledger","version")["ledger_seq"]
     for command, option, expected in [("add","--account","account_changed"),("record","--account-id","unknown_option")]:
-        failed = cli("cash",command,option,str(accounts["支付宝"]),"--amount","-12.30","--currency","CNY",
+        failed = cli("cash",command,option,str(accounts["支付宝"]),"--amount","-12.30","--currency","USD",
                      "--occurred-at","2026-05-20T03:00:00Z","--type","consumption","--json",expect_ok=False)
         assert failed.returncode and cli_json_of(failed)["error"]["code"] == expected
     record("cash.invalid_account_no_write",cli_json("ledger","version")["ledger_seq"]==before)

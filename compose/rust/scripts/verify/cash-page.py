@@ -340,7 +340,7 @@ with tempfile.TemporaryDirectory() as temp:
     page(400, limit=0)
     page(400, filters={"unknown": 1})
     # 已配置账户币种。原临时命令不再接受写入参数。
-    sql("""UPDATE accounts SET currencies='["CNY"]'""")
+    assert first_catalog["accounts"][0]["currencies"] == ["CNY"]
     seq_before = int(sql("SELECT ledger_seq FROM workspaces"))
     bad = subprocess.run(["target/debug/ft-cli","--server",base,"cash","record","--account-id",account,
                           "--currency","CNY","--amount=-1","--type","consumption","--occurred-at","2023-01-01T00:00:00Z",
@@ -364,7 +364,6 @@ with tempfile.TemporaryDirectory() as temp:
         assert one["row_revision"] == one["entry"]["revision"] == "1"
         assert one["projection_ref"]["projection_version"] == receipt["ledger_seq"]
         assert "unavailable_reason" not in one and "component_choices" not in one
-    sql("""UPDATE accounts SET currencies='[]'""")
     grandchild = write("cash-categories", {"name":"面条","parent_id":child})["id"]
     cousin = write("cash-categories", {"name":"早餐","parent_id":other_category})["id"]
     sql(f"UPDATE cash_entries SET category_id='{grandchild}' WHERE note='门店'")
@@ -2133,7 +2132,10 @@ with tempfile.TemporaryDirectory() as temp:
     assert only_detail(reset_split)["components"] == split_detail["components"]
     split_sources = import_call("context",dict(session_id=split_session))["source_accounts"]
     reverse = [target(split_sources[0],foreign_card),target(split_sources[1],account)]
-    assert allocate(reset_split,[dict(left,account_id=foreign_card),right],400)["error"]["code"] == "plan_input_invalid"
+    blocked = allocate(reset_split,[dict(left,account_id=foreign_card),right],422)["error"]
+    assert blocked["code"] == "import_account_currency_required"
+    assert blocked["details"]["missing_currencies"] == [dict(account_id=int(foreign_card),name="外币卡",currencies=["CNY"])]
+    assert only_detail(reset_split)["components"] == split_detail["components"]
     complete = allocate(reset_split,[left,right],account_selections=reverse)
     complete = import_call("plans",dict(split_base,previous_plan_id=complete["plan_id"],
         expected_session_revision=complete["session_revision"]))

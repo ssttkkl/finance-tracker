@@ -188,7 +188,7 @@ ft-cli import preview ~/账单/微信.xlsx --account-id 1
 
 ### 记账与查看流水
 
-选择已支持记账币种的账户。当前 `account create` 不设置币种，若账户未启用所需币种，请先在账户管理中添加。
+`ft-cli account create --name 零钱` 默认支持 CNY。多币种账户可用 `ft-cli account create --name 外币卡 --currency USD --currency HKD`，只启用列出的币种。已有账户用 `ft-cli account add-currency 12 --currency CNY` 追加，保留其他币种。
 
 ```sh
 ft-cli cash add --account "$ACCOUNT_ID" --amount -12.30 --currency CNY \
@@ -259,6 +259,8 @@ ft-cli category delete "$ID" --revision "$REVISION" --category-revision "$CATEGO
 - 生产用 `r2`。设置 `FT_R2_ENDPOINT` 为不带路径、查询或片段的 HTTPS 地址，另设 `FT_R2_BUCKET`、`FT_R2_ACCESS_KEY_ID` 和 `FT_R2_SECRET_ACCESS_KEY`。`FT_R2_REGION` 默认为 `auto`，`FT_R2_PREFIX` 默认为 `cash-import`。凭据需要能列出该前缀下的对象，读取对象及元数据，条件创建和删除对象。不同环境使用独立的桶或前缀。重启后连接原数据库和存储桶即可在原期限内继续。暂存格式变化时需要重新上传。
 
 本地内存暂存的序列化内容总计最多 256 MiB。发布新版本时短暂保留旧版本，两份都占用容量。收到 `import_session_capacity_exceeded` 时可以稍后重试。
+
+账户缺少币种时，预览和一步导入都会停止。`missing_currencies` 按账户列出 `account_id`、`name` 和缺少的 `currencies`。用 `account add-currency` 补齐后，重新传入 `--preparation-id` 及账户映射。改选账户时继续使用原来的 `--batch-id`。
 
 按实际返回的引用和账本账户 ID 填写映射。明确选择优先于可靠预选。`--account-id` 仅限一个来源。缺少映射时命令以非零状态退出，标准输出含 `preparation_id`、`missing_sources` 和无法识别来源的 `unresolved_rows`。补齐映射可用同一准备 ID 重试，整批不会提前入账。
 

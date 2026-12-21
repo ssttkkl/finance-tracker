@@ -98,17 +98,22 @@ pub(super) async fn check_accounts(
         WorkspaceTx::Sqlite(db) => load!(db),
         WorkspaceTx::Postgres(db) => load!(db),
     };
+    let mut missing = BTreeMap::new();
     for (id, raw, name) in accounts {
         if let Some(codes) = required.remove(&id) {
-            names.insert(id, name);
             let available: BTreeSet<String> = serde_json::from_str(raw.as_deref().unwrap_or("[]"))
                 .map_err(|_| FtError::internal("storage_decode_failed"))?;
-            if codes.iter().any(|code| !available.contains(*code)) {
-                if explicit.contains(&id) {
-                    return Err(invalid());
-                }
-                return Err(FtError::new(422, "import_account_currency_required"));
+            let absent: Vec<_> = codes
+                .into_iter()
+                .filter(|code| !available.contains(*code))
+                .collect();
+            if !absent.is_empty() {
+                missing.insert(
+                    id,
+                    serde_json::json!({"account_id":id,"name":name,"currencies":absent}),
+                );
             }
+            names.insert(id, name);
         }
     }
     if required.keys().any(|id| explicit.contains(id)) {
@@ -116,6 +121,13 @@ pub(super) async fn check_accounts(
     }
     if !required.is_empty() {
         return Err(FtError::new(422, "import_account_unavailable"));
+    }
+    if !missing.is_empty() {
+        return Err(
+            FtError::new(422, "import_account_currency_required").with_details(
+                serde_json::json!({"missing_currencies":missing.into_values().collect::<Vec<_>>()}),
+            ),
+        );
     }
     Ok(names)
 }
