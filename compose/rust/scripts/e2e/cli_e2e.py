@@ -735,6 +735,8 @@ def main():
     record("import.invalid-order.prepare",len(prepared["sources"]) == 1 and prepared["sources"][0]["count"] == 1)
     preview = cli_json("import","preview","--preparation-id",prepared["preparation_id"],"--account-id",str(accounts["建行"]))
     processing = cli_json("import","processing",preview["batch_id"])
+    record("import.source-records", [i["line"] for i in preview["items"]] == [3]
+           and [i["line"] for i in processing["items"]] == [3, 4])
     record("import.invalid-order.preview",preview["total"] == 1 and
            [i["issue"] for i in processing["items"] if i["state"] == "skipped"] == ["provider_id_invalid"]
            and "merchant-secret" not in str(processing))
@@ -1046,12 +1048,13 @@ def main():
              "2,汇入,人民币,钞,20250509,20,100,公司,本地汇入\n"
              "3,货款,人民币,钞,20250509,-20,80,店铺,本地测试\n")
     with open(debit_file, "w", encoding="utf-8") as bill:
-        bill.write(debit)
+        bill.write("建设银行交易明细\n" + debit)
     bank_account = str(accounts["建行"])
     missing = cli("import", "run", debit_file, expect_ok=False)
     rejected = cli_json_of(missing)
     record("bank.missing-owner", missing.returncode != 0 and not rejected.get("missing_sources") and
            "来源账户" in missing.stderr and "--map" not in missing.stderr and
+           [row["line"] for row in rejected.get("unresolved_rows", [])] == [3, 4, 5] and
            [row["code"] for row in rejected.get("unresolved_rows", [])] == ["funding_unrecognized"] * 3)
     with open(debit_file, "w", encoding="utf-8") as bill:
         bill.write("卡号：6222020012345689\n" + debit)

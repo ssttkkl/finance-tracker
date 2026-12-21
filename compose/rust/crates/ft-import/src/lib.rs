@@ -107,6 +107,16 @@ pub struct ParsedRow {
 }
 
 impl ParsedRow {
+    /// 工作表行或 CSV 记录从原文件起点计数。无位置证据时仅保留解析顺序。
+    pub fn source_line(&self, position: Option<SourcePosition>) -> usize {
+        match position {
+            Some(SourcePosition::CsvRecord(offset) | SourcePosition::WorksheetRow(offset)) => {
+                self.line + offset
+            }
+            None => self.line,
+        }
+    }
+
     /// 仅接收银行表格明确标为对方账号的单元格。
     pub(crate) fn read_counterparty_account(&mut self, value: &str) {
         let value = value.trim();

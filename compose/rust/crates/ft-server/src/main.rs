@@ -14,6 +14,7 @@ use import::{
     context::import_context,
     files::{cancel_import, remove_import_file, upload_import_file},
     jobs::poll_preview,
+    parse::{parse_pdf, parse_workbook, pdf_password},
     online::create_online_plan,
     pages::{online_plan_detail, online_plan_items, online_plan_processing, online_plan_summary},
 };
@@ -1086,42 +1087,7 @@ async fn delete_member(
     Ok(Json(members::remove_member(&state, &admin, &user_id).await?))
 }
 
-// ---- 批次 3：解析入口、投资导入、同步与融资扫描 ----
-
-async fn legacy_parse_xls(
-    State(state): State<AppState>,
-    _access: WorkspaceAccess,
-    Query(query): Query<HashMap<String, String>>,
-    body: axum::body::Body,
-) -> ApiResult<Value> {
-    let kind = match query.get("kind").map(String::as_str) {
-        Some("xlsx") | None => worker::Kind::Xlsx,
-        Some("xls") => worker::Kind::Xls,
-        _ => return Err(FtError::bad_request("import_file_type_unsupported").into()),
-    };
-    parse_statement(&state, kind, None, body).await
-}
-
-async fn legacy_pdf_parse(
-    State(state): State<AppState>,
-    _access: WorkspaceAccess,
-    headers: HeaderMap,
-    body: axum::body::Body,
-) -> ApiResult<Value> {
-    parse_statement(&state, worker::Kind::Pdf, pdf_password(&headers)?, body).await
-}
-
-fn pdf_password(headers: &HeaderMap) -> FtResult<Option<String>> {
-    headers.get("x-ft-pdf-password").map(|v| v.to_str().map(str::to_owned)
-        .map_err(|_|FtError::bad_request("import_files_invalid"))).transpose()
-}
-
-async fn parse_statement(state: &AppState, kind: worker::Kind, password: Option<String>, body: axum::body::Body) -> ApiResult<Value> {
-    let input = worker::Input::reserve()?;
-    let bytes = input.read(body, state.config.max_upload_bytes as usize).await?;
-    let doc = input.parse(kind, &bytes, password, state.config.max_rows).await?;
-    Ok(Json(legacy::parsed_statement(doc)?))
-}
+// ---- 投资导入、同步与融资扫描 ----
 
 async fn legacy_investment_import(
     State(state): State<AppState>,
@@ -1256,8 +1222,8 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-projections/categories", put(legacy_put_projection_categories))
         .route("/api/v1/cash-projections/{projection_id}/category", put(legacy_put_projection_category))
         .route("/api/v1/auth/workspace", get(legacy_current_workspace))
-        .route("/api/v1/cash-import/xls/parse", post(legacy_parse_xls))
-        .route("/api/v1/cash-import/pdf/parse", post(legacy_pdf_parse))
+        .route("/api/v1/cash-import/xls/parse", post(parse_workbook))
+        .route("/api/v1/cash-import/pdf/parse", post(parse_pdf))
         .route("/api/v1/cash-import/accounts/currency-requirements", post(ensure_account_currencies))
         .route("/api/v1/investment-import", post(legacy_investment_import))
         .route("/api/v1/investment-portfolio/refresh", post(legacy_portfolio_refresh))

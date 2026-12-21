@@ -386,6 +386,7 @@ mod guard_tests {
         let doc = parse_xlsx(&workbook_at(9)).unwrap();
         assert!(matches!(doc.position, Some(crate::SourcePosition::WorksheetRow(9))));
         assert_eq!(doc.rows[0].line, 2);
+        assert_eq!(doc.rows[0].source_line(doc.position), 11);
     }
 
     #[test]

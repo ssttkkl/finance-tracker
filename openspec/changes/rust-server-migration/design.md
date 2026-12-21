@@ -586,7 +586,7 @@ D12 的迁移窗口限于未发布的开发客户端。三端已改用在线导�
 | 组合聚合的求和精度 | **已修**：SQL 只取 `月份 × 币种 × 记录类型 × 金额`，求和在 Rust 侧用 `Money`（`Decimal`）相加，两端都不做浮点求和；`fin.sh` 的 `portfolio precision` 断言钉住 `-0.1 + -0.2 = -0.3`（双端一致） |
 | 助手入口 | 按 shared/ledger-assistant 恢复 Kotlin 的 HTTPS Chat Completions 配置、上下文预算、摘要、工具目录、回合时区及 SSE。GET 和 POST 都在未配置时返回 503，已配置时绑定当前工作区。CLI 仅保留 `ft assistant policy`，删除 `ft assistant infer`。推理只返回文本或工具请求。客户端校验工具和工作区，写入仍需用户授权及收据。 |
 | 账单编码与时间口径 | 解析入口先按 UTF-8 解码，失败回退 GB18030 并在文档 `warnings` 里带 `encoding_fallback:gb18030`（不静默）；墙钟文本规范化为 `YYYY-MM-DD HH:MM:SS`（无秒补 `:00`、纯日期补零点、`YYYYMMDD` 展开）；入库统一转 UTC（Asia/Shanghai → UTC），PostgreSQL 连接显式 `SET TIME ZONE 'UTC'`，两端绝对时刻一致；读接口返回带 `Z` 的 UTC 线格式，本地时区渲染交给客户端（CLI 输出保持 UTC 以便对账）。 |
-| PDF 解析入口 | 按 D17，上传及独立解析共用 ft-server worker。PDF 只由子进程通过 pdfium-render 0.9.7 加载同目录 libpdfium 或 FT_PDFIUM_LIBRARY_PATH 指定的动态库。工作簿解压与解析也在隔离进程执行。服务启动和就绪检查验证动态库可加载。CLI 仍允许工行文件名携带数字密码，本地只保留扩展名发送到查询串，密码通过敏感请求头 X-FT-PDF-Password 传递，禁止上传重定向。在线文件仍用 multipart 传递密码。HTTP 追踪只记方法及路由模板。上传和独立解析在读取文件前共用四个解析名额，正文读取限时 60 秒，超负荷立即以 503 worker_busy 拒绝，不修改暂存。就绪探测独享一个名额。这里限制文件读取和子进程开销，既有计划重算的排队与进度另按现金导入会话规格处理。|
+| PDF 解析入口 | 按 D17，上传及独立解析共用 ft-server worker。独立解析只读取文件，返回规范化的有效行，row_count 按有效行计数。沿用异常行代码，以“错误代码:行号”加入 warnings。导入流程仍在处理明细显示跳过原因。解析提示、CLI 预览和处理明细按工作表原行或 CSV 记录定位，PDF 使用解析顺序。文件内身份继续用原有相对位置。PDF 只由子进程通过 pdfium-render 0.9.7 加载同目录 libpdfium 或 FT_PDFIUM_LIBRARY_PATH 指定的动态库。工作簿解压与解析也在隔离进程执行。服务启动和就绪检查验证动态库可加载。CLI 仍允许工行文件名携带数字密码，本地只保留扩展名发送到查询串，密码通过敏感请求头 X-FT-PDF-Password 传递，禁止上传重定向。在线文件仍用 multipart 传递密码。HTTP 追踪只记方法及路由模板。上传和独立解析在读取文件前共用四个解析名额，正文读取限时 60 秒，超负荷立即以 503 worker_busy 拒绝，不修改暂存。就绪探测独享一个名额。这里限制文件读取和子进程开销，既有计划重算的排队与进度另按现金导入会话规格处理。|
 
 初始为空；每次新增偏离在同一变更内补一行，评审时对照。
 

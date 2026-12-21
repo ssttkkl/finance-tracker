@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
+import sqlite3
 import socket
 import http.client
 import urllib.request
@@ -127,21 +129,49 @@ with tempfile.TemporaryDirectory() as directory:
                 assert error.code == 400
             logs.flush()
             assert b"013958" not in (root/"server.log").read_bytes()
+            # 独立解析不创建批次、收据或流水。错误密码可以重试。
+            with closing(sqlite3.connect(root/"worker.db")) as db:
+                def counts():
+                    return [db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
+                            for table in ("cash_import_batches", "cash_mutation_receipts", "cash_transactions")]
+                before = counts()
+                endpoint = base + "/api/v1/cash-import/pdf/parse"
+                for password, code in [(None, "import_pdf_password_required"), ("wrong-example", "import_pdf_password_invalid")]:
+                    request = urllib.request.Request(endpoint, data=pdf, headers=headers)
+                    if password:
+                        request.add_header("X-FT-PDF-Password", password)
+                    try:
+                        urllib.request.urlopen(request, timeout=10)
+                        raise AssertionError("加密 PDF 应要求正确密码")
+                    except urllib.error.HTTPError as error:
+                        assert error.code == 422 and json.load(error)["error"]["code"] == code
+                request = urllib.request.Request(endpoint, data=pdf, headers=dict(headers, **{"X-FT-PDF-Password":"synthetic-only"}))
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    data = response.read()
+                    assert card.encode() not in data and b"synthetic-only" not in data and b"original" not in data
+                    result = json.loads(data)
+                    assert result["row_count"] == 1 and result["rows"][0]["amount"] == "-70.07"
+                assert counts() == before
             # 四份尚未读取完的请求占满解析名额。就绪检查仍可用，第五份不能继续读入内存。
+            batch_request = urllib.request.Request(base+"/api/v1/cash-import/batches", data=b"", headers=headers)
+            with urllib.request.urlopen(batch_request, timeout=3) as response:
+                batch = json.load(response)["batch_id"]
+            upload = f"/api/v1/cash-import/batches/{batch}/files?filename=upload."
             blocked = []
             try:
                 for _ in range(4):
                     conn = http.client.HTTPConnection(address, timeout=4)
-                    conn.request("POST","/api/v1/cash-import/pdf/parse",b"x",dict(headers, **{"Content-Length":"8","Expect":"100-continue"}))
+                    conn.request("POST",upload+"pdf",b"x",dict(headers, **{"Content-Length":"8","Expect":"100-continue"}))
                     blocked.append(conn)
                     assert conn.sock.recv(100).startswith(b"HTTP/1.1 100")
                 assert urllib.request.urlopen(base+"/readyz",timeout=3).status == 200
-                extra = urllib.request.Request(base+"/api/v1/cash-import/xls/parse", data=b"bad", headers=headers)
-                try:
-                    urllib.request.urlopen(extra,timeout=3)
-                    raise AssertionError("并发超过上限应拒绝")
-                except urllib.error.HTTPError as error:
-                    assert error.code == 503 and json.load(error)["error"]["code"] == "worker_busy"
+                for url in (base+upload+"xlsx", endpoint, base+"/api/v1/cash-import/xls/parse"):
+                    extra = urllib.request.Request(url, data=b"bad", headers=headers)
+                    try:
+                        urllib.request.urlopen(extra,timeout=3)
+                        raise AssertionError("并发超过上限应拒绝")
+                    except urllib.error.HTTPError as error:
+                        assert error.code == 503 and json.load(error)["error"]["code"] == "worker_busy"
             finally:
                 for conn in blocked:
                     conn.close()
@@ -159,5 +189,5 @@ with tempfile.TemporaryDirectory() as directory:
             process.wait(timeout=10)
     log = (root/"server.log").read_bytes()
     assert b"http_request" in log and b"request_id=" in log and b"/files" in log
-    assert b"private-example" not in log and b"013958" not in log
+    assert not any(word in log for word in (b"private-example", b"013958", b"synthetic-only", b"wrong-example"))
 print("worker HTTP and CLI OK")

@@ -430,34 +430,3 @@ pub async fn current_workspace(state: &AppState, workspace: &str) -> FtResult<Va
         "members": members,
     }))
 }
-
-// ---- 批次 3：解析、导入与同步 ----
-
-/// 独立解析入口只返回规范化行，来源原文与本方卡号留在服务端。
-pub fn parsed_statement(document: ft_import::ParsedDocument) -> FtResult<Value> {
-    let source_type = document
-        .source_type
-        .map(|value| value.as_str().to_string())
-        .ok_or_else(|| FtError::bad_request("import_channel_unrecognized"))?;
-    let rows: Vec<Value> = document
-        .rows
-        .iter()
-        .map(|row| {
-            json!({
-                "occurred_at": row.occurred_at,
-                "amount": row.amount,
-                "currency": row.currency,
-                "counterparty": row.counterparty,
-                "note": row.note,
-                "record_type": row.record_type,
-                "category": row.category,
-            })
-        })
-        .collect();
-    Ok(json!({
-        "source_type": source_type,
-        "row_count": rows.len(),
-        "rows": rows,
-        "warnings": document.warnings,
-    }))
-}

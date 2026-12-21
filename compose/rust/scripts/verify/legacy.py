@@ -397,11 +397,15 @@ def wechat_xlsx():
     sheet = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
-        + _row(1, {0: "微信支付账单明细"})
-        + _row(2, dict(enumerate(WECHAT_HEADER)))
-        + _row(3, {
+        + _row(10, {0: "微信支付账单明细"})
+        + _row(11, dict(enumerate(WECHAT_HEADER)))
+        + _row(12, {
             0: "2023-06-12 08:00:00", 1: "商户消费", 2: "星巴克", 3: "咖啡",
             4: "支出", 5: "¥28.00", 6: "零钱", 7: "已支付", 8: "W1", 9: "M1",
+        })
+        + _row(13, {
+            0: "2023-06-12 08:01:00", 1: "转账", 2: "跳过商户", 3: "午餐",
+            4: "", 5: "¥7.40", 6: "零钱", 7: "转账成功", 8: "W2", 9: "M2",
         })
         + "</sheetData></worksheet>"
     )
@@ -442,7 +446,7 @@ WECHAT_CSV = (
 ).encode()
 
 
-def batch_three():
+def batch_three(account_id):
     # 批次与暂存
     status, payload, _ = json_call("POST", "/api/v1/cash-import/batches")
     check("建批次", (status, payload.get("status"), payload.get("row_count")), (200, "created", 0))
@@ -465,18 +469,41 @@ def batch_three():
         status, payload, _ = json_call("POST", url, data, scope)
         check("补币种不提供批次读取", (status, error_code(payload)), (400, "account_payload_invalid"))
 
-    # 解析入口
-    status, payload, _ = call("POST", "/api/v1/cash-import/xls/parse?kind=xlsx", wechat_xlsx(),
-                              {"content-type": "application/octet-stream"})
-    row = (payload.get("rows") or [{}])[0]
-    check("xlsx 解析来源", (status, payload.get("source_type"), payload.get("row_count")), (200, "wechat", 1))
-    check("xlsx 列对位", row.get("counterparty"), "星巴克")
-    check("xlsx 金额规范化", row.get("amount"), "-28")
-    check("xlsx 发生时间", row.get("occurred_at"), "2023-06-12 08:00:00")
-    status, payload, _ = call("POST", "/api/v1/cash-import/xls/parse?kind=docx", wechat_xlsx())
-    check("xls 类型拒绝", (status, error_code(payload)), (400, "import_file_type_unsupported"))
-    status, payload, _ = call("POST", "/api/v1/cash-import/pdf/parse", b"%PDF-1.4 stub")
+    # 通过正式上传和预览检查解析结果。
+    sheet = wechat_xlsx()
+    broken = b"%PDF-1.4 stub"
+    version = call("GET", "/api/v1/ledger/version")[1]
+    status, parsed, _ = call("POST", "/api/v1/cash-import/xls/parse?kind=xlsx", sheet)
+    check("独立解析只返回有效行", (status, parsed.get("row_count"), len(parsed["rows"])), (200, 1, 1))
+    check("跳过原因和原始行号", parsed["warnings"], ["direction_unrecognized:13"])
+    check("异常行内容不对外返回", "跳过商户" in json.dumps(parsed, ensure_ascii=False), False)
+    status, error, _ = call("POST", "/api/v1/cash-import/xls/parse?kind=docx", sheet)
+    check("xls 类型拒绝", (status, error_code(error)), (400, "import_file_type_unsupported"))
+    status, error, _ = call("POST", "/api/v1/cash-import/pdf/parse", broken)
+    check("损坏的独立 PDF", (status, error_code(error)), (422, "import_pdf_unreadable"))
+    check("独立解析不推进账本", call("GET", "/api/v1/ledger/version")[1], version)
+
+    status, batch, _ = json_call("POST", "/api/v1/cash-import/batches")
+    check("创建表格批次", status, 200)
+    base = "/api/v1/cash-import/batches/" + batch["batch_id"]
+    upload = base + "/files?filename=statement."
+    status, payload, _ = call("POST", upload + "docx", sheet)
+    check("不支持的扩展名", (status, error_code(payload)), (400, "import_file_type_unsupported"))
+    status, payload, _ = call("POST", upload + "pdf", broken)
     check("损坏的 PDF", (status, error_code(payload)), (422, "import_pdf_unreadable"))
+    status, payload, _ = call("POST", upload + "xlsx", sheet)
+    check("xlsx 解析来源", (status, payload.get("source_type"), payload.get("row_count")), (200, "wechat", 2))
+    status, preview, _ = json_call("POST", base + "/preview", {"account_id": account_id})
+    check("xlsx 预览", (status, preview.get("total")), (200, 1))
+    row = preview["items"][0]
+    fields = ["occurred_at", "amount", "currency", "counterparty", "note"]
+    check("独立文档和预览一致", [parsed["rows"][0][k] for k in fields], [row[k] for k in fields])
+    check("预览使用原工作表行号", row["line"], 12)
+    status, detail, _ = call("GET", "/api/v1/cash-import/batches/" + preview["batch_id"] + "/processing")
+    check("处理明细使用原工作表行号", (status, [item["line"] for item in detail["items"]]), (200, [12, 13]))
+    check("xlsx 列对位", row.get("counterparty"), "星巴克")
+    check("xlsx 金额规范化", (row.get("amount"), row.get("currency")), ("-28", "CNY"))
+    check("xlsx 发生时间", row.get("occurred_at"), "2023-06-12 08:00:00")
 
     # 投资导入与组合
     status, session, _ = call("GET", "/api/v1/auth/session")
@@ -598,7 +625,7 @@ def main():
     global transaction_id_global
     account_id = bootstrap()
     batch_one(account_id)
-    batch_three()
+    batch_three(account_id)
     currency_command()
     batch_two(account_id)
     print("断言 %d 条，失败 %d 条" % (CHECKS, len(FAILURES)))

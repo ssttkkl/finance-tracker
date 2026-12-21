@@ -72,6 +72,10 @@ CLI 只在有可靠建议时预选账户。多来源分别用 `--map` 指定，�
 | 查看处理明细 | `plans/processing` | `batches/{id}/processing` |
 | 确认 | `plans/confirm` | `batches/{id}/confirm` |
 
+单独解析文件可调用 `POST pdf/parse` 或 `POST xls/parse?kind=xls`、`POST xls/parse?kind=xlsx`。这些请求只返回规范化的有效行，不创建导入会话。需要密码的 PDF 使用 `X-FT-PDF-Password` 请求头。异常行只在 `warnings` 中标明错误代码和位置。工作表按原行号定位，PDF 使用解析顺序，无法据此判断物理页码。
+
+导入预览、处理明细和无法识别来源账户时返回的 `line` 使用原工作表行号、CSV 记录序号或 PDF 解析顺序。文件开头的说明记录也计入 CSV 序号。
+
 每个服务进程最多同时生成 4 个预览。排队时返回 HTTP 202 和任务 ID，客户端通过 `preview-jobs` 等待结果。Compose 显示处理中，CLI 只输出最终 JSON。
 
 <a id="recovery"></a>

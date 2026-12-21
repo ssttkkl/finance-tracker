@@ -28,6 +28,7 @@ mod edits;
 pub(crate) mod files;
 pub(crate) mod online;
 pub(crate) mod pages;
+pub(crate) mod parse;
 pub(crate) mod results;
 mod staging;
 mod updates;
@@ -58,6 +59,11 @@ impl Entry {
                 .as_str(),
             &file.rows[line.row],
         )
+    }
+
+    fn source_line(&self, line: &Line) -> usize {
+        let document = &self.data.files[line.file].document;
+        document.rows[line.row].source_line(document.position)
     }
 
     fn single(&self) -> Option<i64> {
@@ -392,7 +398,7 @@ async fn resolve(
         .lines
         .iter()
         .filter(|l| l.issue.is_some())
-        .map(|l| json!({"file":l.file + 1,"line":entry.row(l).1.line,"code":l.issue}))
+        .map(|l| json!({"file":l.file + 1,"line":entry.source_line(l),"code":l.issue}))
         .collect();
     if !missing.is_empty() || !unresolved.is_empty() || entry.data.scan.lines.is_empty() {
         return Err(
@@ -734,7 +740,7 @@ fn select_versions(entry: &Entry) -> FtResult<BatchRows> {
             occurred_at_utc: LedgerTime::local_wall_clock_to_utc(&row.occurred_at).ok_or_else(
                 || {
                     FtError::new(422, "import_row_time_invalid").with_details(json!({
-                        "line": row.line, "occurred_at":row.occurred_at
+                        "line": entry.source_line(line), "occurred_at":row.occurred_at
                     }))
                 },
             )?,
@@ -949,7 +955,7 @@ pub async fn processing(
         let line = &entry.data.scan.lines[index];
         let (source, row) = entry.row(line);
         let (state, issue) = entry.plan.outcomes[index].describe();
-        let mut item = json!({"index":index, "file":line.file+1, "line":row.line, "source_type":source,
+        let mut item = json!({"index":index, "file":line.file+1, "line":entry.source_line(line), "source_type":source,
             "occurred_at":row.occurred_at, "amount":row.amount, "counterparty":row.counterparty, "state":state, "issue":issue});
         if row.issue.is_none() {
             add_accounts(&mut item, &allocation(&entry, line)?);
@@ -1109,7 +1115,7 @@ fn page(entry: &Entry, session: &str, batch_id: &str, after_index: usize, limit:
         let (source, row) = entry.row(line);
         let assigned = &planned.assigned;
         let mut item = json!({
-            "index":index, "line":row.line, "source_type":source, "identity":planned.identity,
+            "index":index, "line":entry.source_line(line), "source_type":source, "identity":planned.identity,
             "occurred_at":row.occurred_at,"amount":row.amount,"currency":row.currency,"counterparty":row.counterparty,"note":row.note,
             "state":assigned.state(),
         });

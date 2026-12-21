@@ -113,12 +113,12 @@ fn location(entry: &Entry, session: &str, index: usize) -> Value {
     let mut value = json!({"row_ref":row,"file_ref":file});
     let line = &entry.data.scan.lines[index];
     if let Some(origin) = entry.data.files[line.file].document.position {
-        let (kind, offset) = match origin {
-            SourcePosition::CsvRecord(n) => ("csv_record", n),
-            SourcePosition::WorksheetRow(n) => ("worksheet_row", n),
+        let kind = match origin {
+            SourcePosition::CsvRecord(_) => "csv_record",
+            SourcePosition::WorksheetRow(_) => "worksheet_row",
         };
         value["position_kind"] = json!(kind);
-        value["row_number"] = json!(entry.row(line).1.line + offset);
+        value["row_number"] = json!(entry.source_line(line));
     }
     value
 }

@@ -112,11 +112,12 @@ mod tests {
     }
 
     #[test]
-    fn location_counts_records_before_header_without_changing_cli_lines() {
+    fn source_position_counts_records_before_header_and_preserves_relative_line() {
         let bill = format!("\"first\nsecond\"\n{WECHAT}");
         let doc = parse(&bill).unwrap();
         assert!(matches!(doc.position, Some(crate::SourcePosition::CsvRecord(2))));
         assert_eq!(doc.rows[0].line, 2);
+        assert_eq!(doc.rows[0].source_line(doc.position), 4);
     }
 
     #[test]

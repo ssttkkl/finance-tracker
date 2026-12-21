@@ -12,8 +12,9 @@ Compose 和 CLI MUST 把 CSV、XLSX、PDF 与旧 XLS 上传到当前工作区的
 
 #### Scenario: 独立解析请求
 
-- **WHEN** 单独调用 PDF 或旧 XLS 解析接口
+- **WHEN** 单独调用 PDF、XLS 或 XLSX 解析接口
 - **THEN** 服务端 MUST 只返回解析文档，不建立导入会话、不读取账本且不写入业务数据
+- **AND** 有效行数 MUST 与返回的有效行一致。异常行 MUST 跳过，提示只说明错误代码和行号，不返回异常行原文。
 
 #### Scenario: 确认前离开导入
 
