@@ -1127,22 +1127,27 @@ internal fun DestinationScaffold(
                     state.sizeClass,
                     state.diagnosticLogger,
                 )
-                AppPage.WORKSPACE_MANAGEMENT -> androidx.compose.runtime.key(sessionOwner) {
-                  CompositionLocalProvider(LocalViewModelStoreOwner provides sessionOwner) {
-                    WorkspaceManagementScreen(
-                    repository = state.sessionRepository,
-                    categoryRepository = state.financeRepository,
-                    workspaceId = state.session.activeWorkspaceId.orEmpty(),
-                    session = state.session,
-                    initialSection = initialManagementSection(state.route.page),
-                    directoryOpen = directoryOpen,
-                    onCloseDirectory = closeDirectory,
-                    sizeClass = state.sizeClass,
-                    onSessionUpdated = state.onSessionUpdated,
-                    onWorkspaceDeleted = state.onWorkspaceDeleted,
-                    diagnostics = state.diagnosticLogger,
-                )
-                  }
+                AppPage.WORKSPACE_MANAGEMENT -> {
+                    val workspaceId = state.session.activeWorkspaceId.orEmpty()
+                    val pendingNameNotice = remember(workspaceId, state.session.user.email) { mutableStateOf(false) }
+                    key(sessionOwner) {
+                        CompositionLocalProvider(LocalViewModelStoreOwner provides sessionOwner) {
+                            WorkspaceManagementScreen(
+                                repository = state.sessionRepository,
+                                categoryRepository = state.financeRepository,
+                                workspaceId = workspaceId,
+                                pendingNameNotice = pendingNameNotice,
+                                session = state.session,
+                                initialSection = initialManagementSection(state.route.page),
+                                directoryOpen = directoryOpen,
+                                onCloseDirectory = closeDirectory,
+                                sizeClass = state.sizeClass,
+                                onSessionUpdated = state.onSessionUpdated,
+                                onWorkspaceDeleted = state.onWorkspaceDeleted,
+                                diagnostics = state.diagnosticLogger,
+                            )
+                        }
+                    }
                 }
                 AppPage.INVITATION -> InvitationScreen(
                     repository = state.sessionRepository,

@@ -22,6 +22,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -161,6 +162,7 @@ internal fun WorkspaceManagementScreen(
     directoryOpen: Boolean,
     onCloseDirectory: (Boolean) -> Unit,
     workspaceId: String,
+    pendingNameNotice: MutableState<Boolean>,
     session: Session,
     sizeClass: WindowSizeClass,
     onSessionUpdated: (Session) -> Unit,
@@ -192,10 +194,16 @@ internal fun WorkspaceManagementScreen(
     val connection = LocalSessionConnection.current
     val isAdmin = activeWorkspace?.role == WorkspaceRole.ADMIN
     val canSubmit = isAdmin && connection.canSubmit
-    LaunchedEffect(viewModel) { viewModel.load() }
+    LaunchedEffect(viewModel) {
+        if (pendingNameNotice.value) {
+            pendingNameNotice.value = false
+            notice = savedMessage
+        }
+        viewModel.load()
+    }
     LaunchedEffect(state.updatedSession) {
         state.updatedSession?.let {
-            if (state.nameSaved) notice = savedMessage
+            if (state.nameSaved) pendingNameNotice.value = true
             onSessionUpdated(it)
             viewModel.consumeUpdatedSession()
         }
@@ -219,8 +227,9 @@ internal fun WorkspaceManagementScreen(
     val deleteError = deleteFailure?.let { workspaceErrorText(it.code) }
     val deleting = state.deleting
     val pageNoticeVisible = !deleteDialog && memberDecision == null && !directoryOpen && !categoryModalOpen
-    LaunchedEffect(notice, pageNoticeVisible) {
-        val message = notice?.takeIf { pageNoticeVisible } ?: return@LaunchedEffect
+    val visibleNotice = notice?.takeIf { pageNoticeVisible }
+    LaunchedEffect(visibleNotice) {
+        val message = visibleNotice ?: return@LaunchedEffect
         try {
             snackbar.showSnackbar(message)
         } finally {

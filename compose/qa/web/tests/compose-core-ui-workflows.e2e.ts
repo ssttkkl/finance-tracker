@@ -33,6 +33,27 @@ async function setupTransfer(request: APIRequestContext, baseURL: string | undef
   return { token, headers, workspace, accounts };
 }
 
+test("工作区改名后会话刷新仍显示保存反馈", async ({ page, request, baseURL }, info) => {
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  const { token, workspace } = await setupTransfer(request, baseURL);
+  await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
+  await page.goto(`/w/${workspace}/workspace-management`);
+  await expect(byId(page, "workspace-management.name")).toBeVisible();
+  await typeIntoComposeInput(page, '[id="workspace-management.name"]', "日常账本", { replace: true });
+  const saved = page.waitForResponse(r => r.request().method() === "PUT" &&
+    new URL(r.url()).searchParams.get("workspace_id") === workspace);
+  await click(page, "management.save-name");
+  expect((await saved).status()).toBe(200);
+  const message = byId(page, "workspace-management.snackbar").getByText("已保存。");
+  await expect(message).toBeVisible();
+  await expect(byId(page, "workspace-management.name")).toHaveText("日常账本");
+  await page.screenshot({ path: info.outputPath("workspace-renamed.png") });
+  await expect(message).toHaveCount(0, { timeout: 8000 });
+  await page.reload();
+  await expect(byId(page, "workspace-management.name")).toHaveText("日常账本");
+  await expect(message).toHaveCount(0);
+});
+
 test("修改手工转账金额一次保存两端", async ({ page, request, baseURL }, info) => {
   await page.setViewportSize({ width: 1440, height: 1050 });
   const { token, workspace, accounts, headers } = await setupTransfer(request, baseURL);

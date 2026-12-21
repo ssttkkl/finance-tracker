@@ -63,6 +63,8 @@
 
 - [x] 邀请预览和接受从 Rust 身份合同生成。先复现接受后没有活动工作区却成功、无效预览和已使用链接仍可重试，再验证匿名预览、登录接受、令牌编码和一次性消费。
 
+- [x] 工作区改名成功显示一次保存提示。验证自动消失和刷新不重放，保留已有编辑及删除操作。
+
 - [x] 创建或切换后按原工作区 ID 改名、删除并校验响应。验证无工作区、切换后的旧请求、非对象确认、响应与操作不一致、确认名称、回滚和删除性能。
 
 - [x] 生成创建和切换工作区的请求及响应。先验证错误活动工作区被误接收，再验证路径编码、名称、会话、真实服务、命令和三端构建。
@@ -124,6 +126,8 @@
 - [x] 生成收支查询合同，覆盖两端字段、分页标识、权限、错误和生成过期检查，再接入真实读事务与三端页面。
 
 ## 4. 构建
+
+- [x] 工作区改名后，三端共享管理页按用户和工作区保留一次提示，其他页面状态仍随原会话销毁。
 
 - [x] 正式导入在当前会话中用 Rust 的文件、预览、处理明细、收据和结果接口。确认前保存提交引用。账本版本变化时，先查询原操作，确定未提交后重新读取目录和来源，刷新预览。重新读取的目录替换旧名称、清除旧账户详情，保留未决操作和撤销记录。
 
@@ -227,6 +231,8 @@
 - [ ] 迁移投资及其余计算。核实三端调用清零后删除端侧引擎及旧写集入口。
 
 ## 5. 审查
+
+- [x] 工作区改名反馈的 5a 工程、范围和独立设计复核、5b 组件复用复核无阻断。Hallmark audit 检查原有 Snackbar 层次、可读性、计时和位置。只复用“已保存。”，未改文案、协议或数据。
 
 - [x] 在线导入及草稿经独立 5a 产品、工程、安全、最终差异和 5b codebase-degradation-review 调度的契约、UI 复用复审。已修正账户改名后仍提示原样确认、重新加载忽略新目录、过时账户详情仍可参与币种判断及提交后提示更新本机账本等问题。目录替换保留未决操作和撤销记录。页面复用原有导入步骤、错误区、明细、按钮和渠道名称。复审未发现剩余阻断。多份同渠道文件恢复后可能同名，仍按各自文件引用操作，未覆盖同名移除交互。
 
@@ -389,6 +395,8 @@
 
 - [x] 邀请预览和接受，2026-12-17 23:19 CST，HEAD 与比较基线 a0a6deb7d。隔离暂存区，compose/rust 下 cargo build --locked、cargo test --workspace --locked（104 项）、三个生成检查、scripts/verify/run-all.sh 通过。SQLite 和显式 PostgreSQL 18 专库 _test 跑 corpus、fault、cli-e2e、legacy、session-expiry 和 workspace-matrix.py，匿名预览、限时、并发消费、重复使用和本人会话通过。20 轮预览 p95 为 2.14／2.20 ms，接受为 7.46／9.99 ms。三端共用数据映射，无界面组件或文案改动。compose 下 ./gradlew -Pkotlin.incremental=false --offline 跑 business-contracts、business-domain、client-operations 的 jvmTest，合同及客户端的 compileKotlinIosArm64、iosSimulatorArm64Test，shared:testAndroidHostTest（FinanceApi、Workspace、Access、Session、ApiContracts、Invitation），webApp:wasmJsBrowserDistribution 通过。Chromium 1440×1050 在 http://127.0.0.1:29745 注册、创建工作区、匿名预览、接受另一工作区邀请、进入对应账本，再访问原链接及不存在的邀请，分别收到 409 和 404 并提示索取新链接，控制台和网络无非预期错误。390×844 夹具覆盖换账号、预览和接受时已使用、接受时过期。OpenSpec 双 change 严格校验及 diff 检查。
 
+- [x] 2026-12-21 12:23 CST，HEAD 与基线 5207e65dd。改名反馈演示通过用户确认。隔离暂存区 :webApp:wasmJsBrowserDevelopmentWebpack 和 :shared:testAndroidHostTest --tests '*Workspace*' 通过。Chromium 1440×1050 在 http://127.0.0.1:29761 注册登录并改名，PUT 200，新名与提示同时显示，8 秒内消失，刷新不重放，截图 workspace-renamed.png。Xcode 缺 iOS 26.2 平台，标准 SwiftPM 失败。隔离副本链接已有 SQLCipher 4.20.0 后 :shared:compileKotlinIosArm64、:shared:iosSimulatorArm64Test --tests '*Workspace*' 通过。未跑设备交互和提示期间切换工作区。
+
 - [x] 2026-12-17 22:52 CST，HEAD 和基线 119e5f565，工作区改名、删除独立暂存快照。cargo build --locked、cargo test --workspace --locked、生成合同、路由和入口 150 项通过。SQLite run-all.sh、PostgreSQL 18 测试库 corpus 131、fault 118、cli-e2e 87、legacy 119 和双库会话过期及工作区预检通过。workspace-matrix.py 两库各 20 次含权限、错误工作区、非对象确认、长度、回滚。每次 1000 活动会话、1000 流水、50 账户，删除 p95 分别 50.40 / 124.85 ms。共享请求影响三端。Gradle 增量编译无法解析 Role，隔离副本以 -Pkotlin.incremental=false 通过业务合同、领域与客户端 jvmTest，合同与客户端 compileKotlinIosArm64、iosSimulatorArm64Test，shared:testAndroidHostTest 的 FinanceApi、Workspace、Session、Access 和 ApiContracts，以及 webApp:wasmJsBrowserDistribution。未运行原生设备交互。Chromium 1440×1050 http://127.0.0.1:29745 登录、创建和切换两工作区、管理页改名、按完整新名称删除，刷新回原账本，CLI workspace list 验证剩余工作区。请求与控制台无异常。已保存的名称正确，原有管理页未显示短暂反馈，单列下步，截图在仓库外 workspace-renamed.png。
 
 - [x] 2026-12-17 22:34 CST，HEAD 和基线 60c05e4a1，工作区创建与切换隔离索引。通过 python3 rust/scripts/gen-identity.py --check、路由和 148 项入口检查、cargo build --locked、cargo test --workspace --locked、SQLite run-all.sh 与 PostgreSQL 18 测试库 corpus 131、fault 118、cli-e2e 87、legacy 119 和双库会话过期及工作区预检。临时 HTTP 服务返回数组时两条实际 CLI 命令从错误改写状态转为 protocol_error，状态文件不变。共享客户端影响三端，Gradle :business-contracts、:business-domain、:client-operations 的 jvmTest，合同和客户端 compileKotlinIosArm64、iosSimulatorArm64Test，:shared:testAndroidHostTest 身份、会话、工作区和合同用例及 :webApp:wasmJsBrowserDistribution 通过。Chromium http://127.0.0.1:29745 1440×1050 注册、创建、CLI 登录创建另一本账、浏览器切换和刷新，账本范围正确，截图在仓库外 workspace-current.png。compose-access.e2e.ts 中英文首次创建 390×844 至 768×900 通过。无异常请求或控制台错误。未运行原生设备交互，未构建 iOS 应用包。
@@ -474,6 +482,8 @@
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] 改名提示已核对功能地图与 workspace-management。用户确认沿用现有反馈，无新增通用规范。回滚仅还原共享管理页及其会话提示状态。
 
 - [x] 导入页面接线已同步功能地图、README 和账本 delta。账本变化一律重新预览、非法微信转账只跳过该行、草稿列表统一而详情按实际缺项展示，均限定在本业务，不增加通用规则。三端共用恢复流程，演示走合成数据。回退须同步恢复装配与相应服务，保留现有操作键和收据，不能重发结果未知的导入。用户确认保留在线导入和草稿展示。未清理旧写集或归档，未发布。
 
