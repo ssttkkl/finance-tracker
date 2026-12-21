@@ -102,23 +102,22 @@ class CashRecordTaskViewModel(
         val record = state.value.record ?: return
         val key = record.transactionId to record.rowRevision
         if (state.value.busy || state.value.unresolved || state.value.plan != null || inspectedRelation == key ||
-            record.recordOrigin in setOf("manual", "manual_transfer")) return
+            !record.isImported) return
         inspectedRelation = key
         prepare(CashMaintenanceRequest("maintain_relations", record.transactionId, record.rowRevision), forSelection = true, inspection = true)
     }
     fun beginRelations(patch: StructuredObject) {
         val record = state.value.record ?: return
-        if (record.recordOrigin in setOf("manual", "manual_transfer")) return
         prepare(CashMaintenanceRequest("maintain_relations", record.transactionId, record.rowRevision, patch), forSelection = true)
     }
     suspend fun associationTargets(search: CashAssociationSearch): CashAssociationPage {
         val record = state.value.record ?: invalid("record_changed")
-        if (record.recordOrigin !in setOf("import", "legacy")) invalid("choice_invalid")
+        if (!record.isImported) invalid("choice_invalid")
         return repository.associationTargets(record.transactionId, search)
     }
     fun addRelation(addition: CashRelationAddition, replacingSuggestionId: String? = null) {
         val record = state.value.record ?: return
-        if (state.value.busy || state.value.unresolved || record.recordOrigin !in setOf("import", "legacy")) return
+        if (state.value.busy || state.value.unresolved || !record.isImported) return
         val choices = replacingSuggestionId?.let { id ->
             val option = state.value.details.flatMap { it.relationChoices }.distinctBy { it.suggestionId }.singleOrNull { it.suggestionId == id }
             if (option == null || "ignore" !in option.allowedActions || cashRelationIsJoint(option)) {
@@ -185,7 +184,8 @@ class CashRecordTaskViewModel(
     fun prepare(input: CashMaintenanceRequest, forSelection: Boolean = false, inspection: Boolean = false) {
         val record = (listOfNotNull(state.value.record) + state.value.pendingMembers).firstOrNull { it.transactionId == input.transactionId } ?: return
         if (state.value.busy || state.value.unresolved) return
-        if (input.transactionId != record.transactionId || input.expectedRevision != record.rowRevision) {
+        if (input.intent == "maintain_relations" && !record.isImported) return
+        if (input.expectedRevision != record.rowRevision) {
             mutableState.value = state.value.copy(errorCode = "record_changed"); return
         }
         mutableState.value = state.value.copy(previewDirty = true)

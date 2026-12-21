@@ -29,9 +29,15 @@ class CashRelationInputTest {
         val choice = CashRelationDecision("group", "accept", "candidate", clear)
         assertEquals(clear, cashRelationRequest(record(), listOf(choice), listOf(option().copy(commonFieldConflicts = conflicts))).relationChoices.single().commonFields)
     }
-    @Test fun manualEntriesCannotOpenExternalRelationMaintenance() {
-        assertFailsWith<DomainFailure> { cashRelationRequest(record().copy(recordOrigin="manual"), listOf(CashRelationDecision("group", "defer")), listOf(option())) }
+    @Test fun onlyImportsCanSubmitRelationChoices() {
+        val choices = listOf(CashRelationDecision("group", "remove"))
+        for (origin in listOf("manual", "manual_transfer", "legacy", "unknown")) {
+            assertFailsWith<DomainFailure> {
+                cashRelationRequest(record().copy(recordOrigin = origin), choices, listOf(option()))
+            }
+        }
     }
+
     @Test fun acceptingRequiresEveryActualCandidateMemberToBeLoaded() {
         val options = listOf(option().copy(commonFieldConflicts = emptyMap()))
         val choice = listOf(CashRelationDecision("group", "accept", "candidate"))

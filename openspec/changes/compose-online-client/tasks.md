@@ -1,5 +1,16 @@
 # Compose 在线迁移
 
+## 三端账单关联的来源限制
+
+- [x] 1. 思考。C 级修复。服务端和演示端要求关联对象来自账单，三端的部分入口却只排除手工来源，或额外接受旧来源。
+- [x] 2. 计划。统一按导入流水判断，保持现有状态、选项、组合付款展示及交互不变。Web、Android 和 iOS 共用判断，正式服务的合法响应没有可见变化。
+- [x] 3. 拆分。用有效操作验证手工与不支持的来源在选择、搜索和提交前都被拒绝，保留导入行为。
+- [x] 4. 构建。两个测试先失败，改为共享 isImported 判断，维护预览和关联选择都要求明确的导入来源。
+- [x] 5. 审查。独立 5a 与 5b 契约和 UI 复用复核通过。保留手工转账双端编辑，合法行为和组件无变化，没有视觉、文案或布局改动。暂缓的付款组成展示不在本步。
+- [x] 6. 验证。2026-12-22 07:23 CST，HEAD 和基线 80f748228。隔离副本含其他待确认共享代码，不含付款组成和金额筛选的界面改动。Gradle :shared:testAndroidHostTest 非投资 879 通过，:shared:compileKotlinJs、:shared:compileKotlinWasmJs 和 :webApp:wasmJsBrowserDistribution 通过。iOS Arm64 及模拟器编译，:shared:iosSimulatorArm64Test 的 CashRecordTaskViewModelTest 和 CashRelationInputTest 共 50 通过。沿用同版 SQLCipher 直接链接，本机标准 iOS 构建目标仍缺失。
+- [x] 6. 浏览器。Chromium 151，1440×1050，http://127.0.0.1:29658，临时 SQLite 版本 7。用 ft import run 导入微信消费，打开流水详情，搜索关联、关闭、再次点击搜索，两次查询均 200。手工转账不开放外部关联，编辑金额并保存两端通过。无 HTTP 或页面异常。保留已知 Wasm 内存访问弃用提示和关闭弹层后无障碍树不恢复问题，后者用截图和再次实际点击验证。
+- [x] 7. 收尾。与版本 7 来源限制一致，未改变现有页面、命令、部署和术语。无需新增规则。可单独撤回三端判断，服务端仍拒绝无效来源。
+
 ## 清除旧流水查询
 
 [七阶段记录](../rust-server-migration/tasks.md#清除旧流水查询)。Web、Android、iOS 共用在线详情请求。移除未使用的旧读取方法和 Web 模拟路由，界面与交互不变。

@@ -199,7 +199,7 @@ internal fun CashDetailRelations(
     val groups = state.relationGroups.ifEmpty { state.details.flatMap { it.relationChoices }.distinctBy { it.suggestionId } }
     val suggestions = groups.filter { "ignore" in it.allowedActions }
     val members = evidence?.members.orEmpty()
-    val canAssociate = onBegin != null && record.recordOrigin in setOf("import", "legacy") && record.state == "posted"
+    val canAssociate = onBegin != null && record.isImported && record.state == "posted"
     val busy = state.busy || state.unresolved
     fun open(mode: String, id: String? = null, relationIds: List<String> = emptyList()) {
         dialog = mode; suggestionId = id; targetRelationIds = relationIds

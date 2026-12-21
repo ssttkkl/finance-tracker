@@ -207,7 +207,7 @@ internal fun CashLedgerScreen(
         val record = currentState.record ?: return@LaunchedEffect
         val hasPendingRelations = record.relations.any { it.active && it.state == "draft" }
         if (!currentState.busy && currentState.plan == null && hasPendingRelations &&
-            record.recordOrigin !in setOf("manual", "manual_transfer")) {
+            record.isImported) {
             currentTask.beginRelations()
         }
     }

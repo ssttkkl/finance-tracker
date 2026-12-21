@@ -238,6 +238,17 @@ class CashRecordTaskViewModelTest {
         assertTrue(repo.commits.isEmpty()); assertNotNull(vm.state.value.plan)
         vm.confirmPlan(); advanceUntilIdle(); assertEquals(1, repo.commits.size)
     } }
+    @Test fun unsupportedOriginCannotStartRelationMaintenance() = runTest { task { vm, repo, _ ->
+        repo.origin = "legacy"
+        vm.open("11"); advanceUntilIdle()
+        vm.beginRelations(); advanceUntilIdle()
+        vm.beginRelations(StructuredObject(emptyMap())); advanceUntilIdle()
+        vm.addRelation(CashRelationAddition("12", 1, "1", "2", "payment_mirror")); advanceUntilIdle()
+        vm.prepare(CashMaintenanceRequest("maintain_relations", "11", 3)); advanceUntilIdle()
+        assertTrue(repo.previews.isEmpty())
+        val failure = assertFailsWith<DomainFailure> { vm.associationTargets(CashAssociationSearch()) }
+        assertEquals("choice_invalid", failure.code)
+    } }
     @Test fun automaticRelationDiscoveryCannotHideEditingOrRepeatAfterFailure() = runTest { task { vm, repo, _ ->
         vm.open("11"); advanceUntilIdle(); repo.emptyEffects = true
         vm.beginRelations(); advanceUntilIdle(); assertNull(vm.state.value.plan)
@@ -376,6 +387,7 @@ private class DetailStore : CashMaintenanceRecoveryStore {
     override suspend fun clear() { pointer = null }
 }
 private class DetailRepo : CashMaintenanceRepository {
+    var origin = "import"
     var transferPair = false; var transferCapability = true
     var delayPreview: CompletableDeferred<Unit>? = null
     var grouped = false; var failGroupRead = false; var groupVersion = 7L; var memberRevision = 3L
@@ -400,7 +412,7 @@ private class DetailRepo : CashMaintenanceRepository {
             fields = StructuredObject(mapOf("amount" to StructuredText(if (transactionId == "11") "-1.00" else "1.00"),
                 "manual_transfer_id" to StructuredText("pair-one"), "currency" to StructuredText("CNY"))),
             projectionRef = CashCurrentProjectionRef(transactionId, "group-one", 0, 7))
-        return detailRecord().copy(transactionId = transactionId,
+        return detailRecord().copy(transactionId = transactionId, recordOrigin = origin,
         state = if (grouped) "posted" else "draft",
         confirmationStatus = if (grouped && transactionId == "11") "confirmed" else "pending",
         projectionRef = if (grouped) CashCurrentProjectionRef(transactionId, "group-one", 1, 7) else null,

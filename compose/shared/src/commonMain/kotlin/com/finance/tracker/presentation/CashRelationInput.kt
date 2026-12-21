@@ -5,7 +5,7 @@ import com.finance.tracker.domain.*
 internal fun cashRelationRequest(record: CashCurrentRecord, choices: List<CashRelationDecision>, options: List<ImportPairOption>,
     patch: StructuredObject = StructuredObject(emptyMap())): CashMaintenanceRequest {
     fun invalid(): Nothing = throw DomainFailure("choice_invalid", 0, FailureCategory.RECOVERABLE)
-    if (record.recordOrigin in setOf("manual", "manual_transfer") || choices.isEmpty() || choices.map { it.suggestionId }.distinct().size != choices.size) invalid()
+    if (!record.isImported || choices.isEmpty() || choices.map { it.suggestionId }.distinct().size != choices.size) invalid()
     if (patch.fields.keys.any { it !in record.editableFields }) invalid()
     val groups = options.groupBy { it.suggestionId }.mapValues { (_, values) -> values.distinct().singleOrNull() ?: invalid() }
     for (choice in choices) {
