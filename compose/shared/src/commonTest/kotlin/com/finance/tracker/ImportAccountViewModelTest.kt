@@ -22,6 +22,23 @@ class ImportAccountViewModelTest {
         }
     }
 
+    @Test fun reloadedCatalogReplacesOldDetailsWithoutLosingUndo() = runTest {
+        accountTask { vm, repo, _ ->
+            vm.restore()
+            advanceUntilIdle()
+            vm.update(repo.current, accountPatch("Temporary"))
+            advanceUntilIdle()
+            vm.loadAccount("1")
+            advanceUntilIdle()
+            assertTrue("1" in vm.state.value.currentAccounts)
+            vm.restore(listOf(Account(1, "日常余额", "cash", true, listOf("CNY"))))
+            advanceUntilIdle()
+            assertEquals("日常余额", vm.state.value.accounts.single().name)
+            assertTrue(vm.state.value.currentAccounts.isEmpty())
+            assertEquals(setOf("1"), vm.state.value.changedAccountIds)
+        }
+    }
+
     @Test fun onlineFrozenUndoSurvivesGoingOfflineBeforeItsFirstRequest() = runTest {
         for (pausedSave in listOf(1, 2)) accountTask { vm, repo, recovery ->
             vm.restore(); advanceUntilIdle()

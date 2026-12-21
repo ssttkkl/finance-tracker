@@ -6,7 +6,7 @@ import com.finance.tracker.client.CashLedgerCalls
 import com.finance.tracker.domain.*
 import kotlinx.serialization.json.*
 
-private suspend fun <T> FinanceApiClient.planRequest(
+internal suspend fun <T> FinanceApiClient.planRequest(
     request: suspend CashLedgerCalls.(String, String) -> T,
 ): T = withOnlineCredentials { credentials, token, workspace ->
     CashLedgerCalls(clientHttp(credentials, clearUnauthorizedToken = false,
@@ -17,11 +17,15 @@ private fun invalidPlan(): Nothing = throw ApiFailure("protocol_error", 200)
 
 internal suspend fun FinanceApiClient.previewOnlineImport(
     context: OnlineImportContextDto, choices: ImportChoiceSet, timezone: String, names: Map<String, String>,
+    replaceEntryChoices: Boolean = false, replaceRowChoices: Boolean = false,
 ): ImportPlan {
-    if (choices.rows.isNotEmpty() || choices.entries.isNotEmpty() || choices.relations.isNotEmpty())
+    if (choices.rows.any { row -> row.patch.fields.keys.any { it != "components" } } || choices.relations.isNotEmpty())
         throw ApiFailure("import_choices_unsupported", 422)
     val input = CreateOnlinePlanDto(context.sessionId, context.sessionRevision, context.lastPlanId,
-        choices.accountSelections.map { OnlineAccountSelectionDto(it.sourceAccountRef, it.target.accountId, it.target.revision) })
+        choices.accountSelections.map { OnlineAccountSelectionDto(it.sourceAccountRef, it.target.accountId, it.target.revision) },
+        choices.entries.map { OnlineEntryChoiceDto(it.editRef, it.patch.toJsonObject()) }.takeIf { replaceEntryChoices || it.isNotEmpty() },
+        choices.rows.map { OnlineRowChoiceDto(it.rowRef, it.action.name.lowercase(), it.patch.toJsonObject()) }
+            .takeIf { replaceRowChoices || it.isNotEmpty() })
     val ref = planRequest { token, workspace -> createOnlinePlan(token, workspace, input) }
     return openOnlineImportPlan(context.copy(lastPlanId = ref.planId, sessionRevision = ref.sessionRevision,
         expiresAt = ref.expiresAt), timezone, names, ref)
@@ -46,13 +50,13 @@ private suspend fun FinanceApiClient.openOnlineImportPlan(
         invalidPlan()
     val groups = mapOf("all" to summary.all, "confirmed" to summary.confirmed, "pending" to summary.pending)
     val files = context.files.map { file ->
-        ImportPlanFile(file.fileRef, names[file.clientFileRef] ?: file.sourceType, "parsed",
-            file.recognizedRowCount, emptyList(), null, false)
+        ImportPlanFile(file.fileRef, names[file.clientFileRef], file.status,
+            file.recognizedRowCount, emptyList(), null, false, sourceType = file.sourceType ?: invalidPlan())
     }
     val plan = ImportPlan(id, context.sessionId, context.sessionRevision, context.expiresAt,
         summary = mapOf("create_posted" to summary.confirmed.count.toLong(), "save_draft" to summary.pending.count.toLong(),
             "duplicate" to summary.duplicateCount.toLong(), "skip" to summary.skippedCount.toLong()),
-        itemCounts = groups.mapValues { it.value.count.toLong() }, canCommit = false,
+        itemCounts = groups.mapValues { it.value.count.toLong() }, canCommit = summary.canCommit,
         items = emptyList(), files = files, nextCursor = null, invalidatedChoices = emptyList(),
         monthlySummaries = groups.mapValues { (_, group) -> group.months.map { it.toDomain() } })
     val first = onlineImportItems(plan, null, 50, "all", null)
@@ -91,6 +95,8 @@ internal suspend fun FinanceApiClient.onlineImportProcessing(
 
 private fun projected(row: OnlinePlanRowDto): ImportProjectedItem {
     val display = ImportDisplay(row.occurredAt, row.amount, row.currency, row.counterparty, row.note, row.accounts,
+        categoryId = row.categoryId, counterpartyAccount = row.counterpartyAccount,
+        counterpartyAccountAttrs = row.counterpartyAccountAttrs,
         recordType = row.recordType, recordSubtype = row.recordSubtype)
     val reasons = row.issueCodes.map { code ->
         try { cashImportIssue(code).toDomain() } catch (_: IllegalArgumentException) { invalidPlan() }
@@ -112,8 +118,8 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
         put("occurred_at", row.occurredAt)
         put("amount", row.amount)
         put("currency", row.currency)
-        put("counterparty", row.counterparty)
-        put("note", row.note)
+        put("counterparty", detail.sourceCounterparty)
+        put("note", detail.sourceNote)
         put("record_type", row.recordType)
         put("record_subtype", row.recordSubtype)
         put("account_id", detail.accountId)
@@ -124,9 +130,48 @@ internal suspend fun FinanceApiClient.onlineImportDetail(plan: ImportPlan, selec
         put("note", detail.entry.note)
         put("counterparty", detail.entry.counterparty)
         put("category_id", detail.entry.categoryId)
+        put("counterparty_account", detail.entry.counterpartyAccount)
+        put("counterparty_account_attrs", Json.encodeToJsonElement(detail.entry.counterpartyAccountAttrs))
     }
     val member = ImportMemberDetail(row.rowRef, null, detail.plannedAction, fields.toStructuredObject(),
-        editableFields = emptyList(), allowedActions = emptyList(), rowRevision = null)
+        editableFields = detail.editableFields, allowedActions = detail.allowedActions, rowRevision = null)
     return ImportItemDetail(selected.itemId, listOf(member), emptyList(), selected.attentionReasons,
-        emptyList(), emptyList(), ImportEntryFields(common.toStructuredObject(), emptyList(), detail.entry.editRef))
+        emptyList(), emptyList(), ImportEntryFields(common.toStructuredObject(), detail.entry.editableFields, detail.entry.editRef))
+}
+
+internal fun OnlineImportContextDto.toOnlineImportContext(names: Map<String,String>): ImportContext {
+    val sources = sourceAccounts.map { source ->
+        val suggestion = source.suggestedAccountId?.let { ImportAccountTarget(it, source.expectedAccountRevision) }
+        val selection = if (source.selectionRecorded)
+            ImportAccountTarget(source.selectedAccountId, source.selectedAccountRevision) else null
+        ImportSourceAccount(source.sourceAccountRef, source.sourceType, source.displayName,
+            source.currencies, source.rowCount, suggestion, source.basis, selection)
+    }
+    val choices = lastPlanId?.let {
+        ImportChoiceSet(
+            accountSelections = sources.mapNotNull { source ->
+                source.selection?.let { ImportAccountSelection(source.sourceAccountRef, it) }
+            },
+            rows = rowChoices.map { row ->
+                ImportRecordChoice(row.rowRef, ImportRowDecision.valueOf(row.action.uppercase()), row.patch.toStructuredObject())
+            },
+            entries = entryChoices.map { ImportEntryChoice(it.editRef, it.patch.toStructuredObject()) },
+        )
+    }
+    return ImportContext(sessionId, sessionRevision, expiresAt, state,
+        files.map { file ->
+            val issue = file.issueCode?.let {
+                val code = when (it) {
+                    "import_password_required" -> "password_required"
+                    "import_password_invalid" -> "password_incorrect"
+                    "import_source_unknown" -> "statement_source_unsupported"
+                    "statement_unreadable", "import_source_account_invalid" -> it
+                    else -> invalidPlan()
+                }
+                cashImportIssue(code, blockingScope = "file").toDomain()
+            }
+            ImportContextFile(file.fileRef, file.clientFileRef, names[file.clientFileRef],
+                file.sourceType, file.status, file.recognizedRowCount, listOfNotNull(issue), issue != null)
+        },
+        sources, choices, lastPlanId, canPreview, receiptId = null)
 }

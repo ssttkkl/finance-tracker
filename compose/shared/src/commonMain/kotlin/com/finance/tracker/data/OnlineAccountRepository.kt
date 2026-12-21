@@ -1,6 +1,7 @@
 package com.finance.tracker.data
 
 import com.finance.tracker.domain.CashImportLifecycleRepository
+import com.finance.tracker.domain.CashImportWorkflow
 import com.finance.tracker.domain.ImportAccount
 import com.finance.tracker.domain.ImportCurrencyRequirementResult
 import com.finance.tracker.domain.ImportAccountListItem
@@ -11,10 +12,14 @@ import io.ktor.http.HttpMethod
 import kotlinx.coroutines.CancellationException
 
 internal class OnlineAccountRepository(
-    private val imports: CashImportLifecycleRepository,
+    imports: CashImportWorkflow,
     private val operations: CashBusinessOperations,
-) : CashImportLifecycleRepository by imports {
-    override fun forSession(session: Session) = imports.forSession(session)
+    private val bind: ((Session) -> CashImportLifecycleRepository)? = null,
+) : CashImportLifecycleRepository, CashImportWorkflow by imports {
+    constructor(imports: CashImportLifecycleRepository, operations: CashBusinessOperations) :
+        this(imports, operations, imports::forSession)
+
+    override fun forSession(session: Session) = bind?.invoke(session) ?: this
 
     override suspend fun accounts() = online {
         onlineCashCatalog().accounts.map { ImportAccountListItem(it.id.toString(), it.name, it.type, it.active, it.currencies) }

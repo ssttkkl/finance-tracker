@@ -108,8 +108,9 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
                                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(file.displayName, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                                    RemoveCashImportFileButton(file.displayName, enabled = removeEnabled,
+                                    val name = file.displayName ?: cashImportSourceChannelLabel(file.sourceType.orEmpty())
+                                    Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                    RemoveCashImportFileButton(name, enabled = removeEnabled,
                                         tag = "cash.import.remove-file-${file.fileRef}", onClick = { onRemove(file.fileRef) })
                                 }
                                 val statusLabel = when (file.status) {
@@ -286,7 +287,7 @@ internal fun CashImportPreparation(state: ImportTaskUiState, accountState: Impor
 }
 
 @Composable
-private fun cashImportSourceChannelLabel(sourceType: String): String = when (sourceType.lowercase()) {
+internal fun cashImportSourceChannelLabel(sourceType: String): String = when (sourceType.lowercase()) {
     "alipay" -> localizedText("cash_source_alipay")
     "wechat", "wechatpay", "wechat_pay" -> localizedText("cash_source_wechat")
     "bank" -> localizedText("cash_source_bank")
@@ -430,7 +431,7 @@ internal fun cashImportTaskErrorText(code: String): String = when (code) {
     "import_file_too_many" -> localizedText("copy_2ea314ef4c")
     "import_file_read_failed" -> localizedText("copy_7265b90625")
     "import_file_picker_failed" -> localizedText("copy_cb28b5a6f2")
-    "plan_changed", "session_changed", "entry_changed", "record_changed", "relation_context_changed", "rules_version_changed" -> localizedText("cash_import_changed")
+    "ledger_version_mismatch", "plan_changed", "session_changed", "entry_changed", "record_changed", "relation_context_changed", "rules_version_changed" -> localizedText("cash_import_changed")
     "plan_expired", "session_expired" -> localizedText("cash_import_expired")
     "plan_input_invalid" -> localizedText("cash_import_input_invalid")
     "import_payload_invalid" -> localizedText("cash_import_payload_invalid")

@@ -6,7 +6,9 @@ enum class ImportContextOrigin { REMOTE, LOCAL }
 enum class ImportRowDecision { APPLY, KEEP_EXISTING, DEFER }
 enum class ImportPairDecision { ACCEPT, DEFER, IGNORE }
 enum class ImportResultKind { ROW, RELATION }
-data class ImportFrozenCommand(val planId: String, val revision: Long, val idempotencyKey: String)
+data class ImportFrozenCommand(val planId: String, val revision: Long, val idempotencyKey: String) {
+    override fun toString(): String = "ImportFrozenCommand(<redacted>)"
+}
 
 /** The ledger has committed; only completion of this original local batch failed. */
 internal class ImportCompletionFailure(
@@ -39,7 +41,7 @@ data class ImportIssue(
     val nextAction: String, val afterImportAction: String? = null,
 )
 data class ImportContextFile(
-    val fileRef: String, val clientFileRef: String, val displayName: String,
+    val fileRef: String, val clientFileRef: String, val displayName: String?,
     val sourceType: String?, val status: String,
     val recognizedRowCount: Int?, val issues: List<ImportIssue>, val canRetry: Boolean,
     val diagnostic: ImportDiagnostic? = null,
@@ -79,9 +81,9 @@ data class ImportProjectedItem(
     val fileRef: String? = null,
 )
 data class ImportPlanFile(
-    val fileRef: String, val displayName: String, val status: String, val recognizedRowCount: Int?,
+    val fileRef: String, val displayName: String?, val status: String, val recognizedRowCount: Int?,
     val issues: List<ImportIssue>, val code: String?, val canRetry: Boolean,
-    val diagnostic: ImportDiagnostic? = null,
+    val diagnostic: ImportDiagnostic? = null, val sourceType: String? = null,
 )
 data class ImportInvalidatedChoice(val kind: String, val reference: String, val code: String)
 data class ImportPlan(
@@ -145,7 +147,16 @@ data class ImportReceipt(
     val ledgerSeq: String? = null,
     val writeSetResult: CashWriteSetResultDto? = null,
     val pendingTransactionIds: List<String>? = null,
+    val importSessionId: String? = null,
+    val importSessionRevision: Long? = null,
 )
+internal fun ImportReceipt.pendingCashFilters() = CashFilters(
+    confirmationStatus = "pending",
+    hideZeroAmount = false,
+    importReceiptId = receiptId.takeIf { importSessionId != null },
+    importTransactionIds = pendingTransactionIds?.toSet()?.takeIf { importSessionId == null },
+)
+
 data class ImportResultItem(
     val resultId: String, val resultKind: String, val itemRef: String, val outcome: String, val code: String?,
     val message: String?, val operationRef: String?, val transactionId: String?, val relationId: String?, val accountId: String?,
@@ -158,15 +169,7 @@ data class ImportCurrencyRequirementResult(val accountId: String, val account: I
 
 enum class ImportWorkStage { PREPARING, SUBMITTING, RECHECKING, ARCHIVING, REFRESHING, VERIFYING }
 
-interface CashImportLifecycleRepository {
-    /** Bind an application's task instance to the authenticated identity and workspace. */
-    fun forSession(session: Session): CashImportLifecycleRepository = this
-    /** Recover only this batch's encrypted request, or return its editable local preparation. */
-    suspend fun resumeBatch(batchId: String, onCommitted: suspend (ImportReceipt) -> Unit): ImportContext =
-        throw DomainFailure("import_recovery_invalid", 0, FailureCategory.RECOVERABLE)
-    suspend fun resumeBatchWithStatus(batchId: String, onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit,
-        onStage: suspend (ImportWorkStage) -> Unit = {},
-        onCommitted: suspend (ImportReceipt) -> Unit): ImportContext = resumeBatch(batchId, onCommitted)
+interface CashImportPreparation {
     /**
      * Create an empty import session before any file is read. Implementations that
      * still create a session inside upload may return null; the caller then uses
@@ -181,14 +184,24 @@ interface CashImportLifecycleRepository {
     suspend fun context(sessionId: String): ImportContext
     suspend fun removeFile(sessionId: String, fileRef: String, revision: Long): ImportContext
     suspend fun cancel(sessionId: String): ImportContext
-    suspend fun cancelConfirmation(batchId: String, operationId: String): com.finance.tracker.business.contracts.CashImportConfirmation =
-        throw DomainFailure("import_cancel_not_recorded", 409, FailureCategory.RECOVERABLE)
-    suspend fun finishCancelledConfirmation(batchId: String, key: String) = Unit
     suspend fun preview(sessionId: String, revision: Long, previousPlanId: String?, choices: ImportChoiceSet): ImportPlan
     suspend fun plan(planId: String): ImportPlan
     suspend fun items(planId: String, cursor: String? = null, limit: Int = 50, confirmationStatus: String = "all", startIndex: Int? = null): ImportItemPage
     suspend fun item(planId: String, itemId: String): ImportItemDetail
     suspend fun processing(planId: String, cursor: String? = null, limit: Int = 50): ImportProcessingPage
+}
+
+interface CashImportWorkflow : CashImportPreparation {
+    val requiresResolutionBeforeRetry: Boolean get() = false
+    /** Recover only this batch's encrypted request, or return its editable local preparation. */
+    suspend fun resumeBatch(batchId: String, onCommitted: suspend (ImportReceipt) -> Unit): ImportContext =
+        throw DomainFailure("import_recovery_invalid", 0, FailureCategory.RECOVERABLE)
+    suspend fun resumeBatchWithStatus(batchId: String, onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit,
+        onStage: suspend (ImportWorkStage) -> Unit = {},
+        onCommitted: suspend (ImportReceipt) -> Unit): ImportContext = resumeBatch(batchId, onCommitted)
+    suspend fun cancelConfirmation(batchId: String, operationId: String): com.finance.tracker.business.contracts.CashImportConfirmation =
+        throw DomainFailure("import_cancel_not_recorded", 409, FailureCategory.RECOVERABLE)
+    suspend fun finishCancelledConfirmation(batchId: String, key: String) = Unit
     suspend fun confirm(planId: String, revision: Long, idempotencyKey: String): ImportReceipt
     /** Delivery must finish before a local implementation releases its original recovery inputs. */
     suspend fun confirm(command: ImportFrozenCommand, onCommitted: suspend (ImportReceipt) -> Unit): ImportReceipt =
@@ -203,13 +216,24 @@ interface CashImportLifecycleRepository {
     /** Continue local cleanup only when this batch already has a durable positive receipt. */
     suspend fun restoreCommittedBatch(batchId: String, onCommitted: suspend (ImportReceipt) -> Unit) {}
     suspend fun receiptByKey(key: String): ImportReceipt
-    suspend fun accountReceiptByKey(key: String): ImportReceipt = receiptByKey(key)
     suspend fun results(receiptId: String, kind: ImportResultKind, after: String = "0", limit: Int = 50): ImportResultPage
     suspend fun resolve(planId: String, idempotencyKey: String): ImportResolveResult
     suspend fun resolve(command: ImportFrozenCommand, onCommitted: suspend (ImportReceipt) -> Unit): ImportResolveResult =
         resolve(command.planId, command.idempotencyKey).also { result ->
             if (result.status == "committed") result.receipt?.let { onCommitted(it) }
         }
+    suspend fun resolveInSession(sessionId: String, command: ImportFrozenCommand,
+        onCommitted: suspend (ImportReceipt) -> Unit): ImportResolveResult = resolve(command, onCommitted)
+    suspend fun confirmInSession(sessionId: String, command: ImportFrozenCommand,
+        onStatus: suspend (com.finance.tracker.business.contracts.CashImportConfirmation) -> Unit,
+        onStage: suspend (ImportWorkStage) -> Unit, onCommitted: suspend (ImportReceipt) -> Unit): ImportReceipt =
+        confirmWithStatus(command, onStatus, onStage, onCommitted)
+}
+
+interface CashImportLifecycleRepository : CashImportWorkflow {
+    /** Bind an application's task instance to the authenticated identity and workspace. */
+    fun forSession(session: Session): CashImportLifecycleRepository = this
+    suspend fun accountReceiptByKey(key: String): ImportReceipt = receiptByKey(key)
     suspend fun accounts(): List<ImportAccountListItem>
     suspend fun refreshAccounts(): List<ImportAccountListItem> = accounts()
     suspend fun selectionAccount(accountId: String): ImportAccount = account(accountId)

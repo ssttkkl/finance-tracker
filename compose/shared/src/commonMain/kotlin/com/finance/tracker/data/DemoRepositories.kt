@@ -236,7 +236,7 @@ class DemoFinanceRepository : FinanceRepository {
     private var nextRelationNumber = 1
 
     override suspend fun fetchCashPage(filters: CashFilters, cursor: String?, startIndex: Int?, projectionVersion: Long?, limit: Int, expectedSnapshot: String?): CashPage {
-        if (listOfNotNull(filters.amountMin, filters.amountMax).any { !isExactDecimalString(it) }) {
+        if (filters.importReceiptId != null || listOfNotNull(filters.amountMin, filters.amountMax).any { !isExactDecimalString(it) }) {
             throw demoFailure("invalid_filter", 400)
         }
         val filtered = records.filter { transferRoot(it.id) == it.id }.filter { row ->

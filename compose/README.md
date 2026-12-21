@@ -54,7 +54,7 @@ Android、iOS 和 Web 都从共享模块的 BuildKonfig 读取 `FT_COMPOSE_DEMO_
 
 UI 页面结构和样式以共享 Compose 实现为准；业务行为与验收位于 `openspec/specs/`，token 位于 `openspec/specs/shared/design-system/tokens/`。Compose Web 及其 QA 工具位于 `compose/webApp` 和 `compose/qa/web/`。
 
-iOS 的 SQLCipher 4.20.0 由 Kotlin SwiftPM 导入及 Xcode 的本地 `KotlinMultiplatformLinkedPackage` 链接；首次构建需下载官方 XCFramework。版本固定在 Gradle catalog、生成包和 `compose/.swiftpm-locks/`，不需要 CocoaPods。修改 Swift 包依赖后，在 `compose/` 执行 `XCODEPROJ_PATH="$PWD/iosApp/iosApp.xcodeproj" ./gradlew :shared:integrateLinkagePackage`，核对生成包、Xcode 工程及锁文件一并提交。当前 Kotlin 2.4.20 的 SwiftPM 集成仍为 Alpha，升级时须重跑真实驱动测试和最终 Xcode 构建。该依赖用于内部加密驱动，Apple 缓存工厂已完成组件组合验证，应用会话、原生索引和页面尚未接线，详见[离线账本任务](../openspec/changes/offline-first-ledger-import/tasks.md)。
+iOS 的 SQLCipher 4.20.0 由 Kotlin SwiftPM 导入及 Xcode 的本地 `KotlinMultiplatformLinkedPackage` 链接；首次构建需下载官方 XCFramework。版本固定在 Gradle catalog、生成包和 `compose/.swiftpm-locks/`，不需要 CocoaPods。修改 Swift 包依赖后，在 `compose/` 执行 `XCODEPROJ_PATH="$PWD/iosApp/iosApp.xcodeproj" ./gradlew :shared:integrateLinkagePackage`，核对生成包、Xcode 工程及锁文件一并提交。当前 Kotlin 2.4.20 的 SwiftPM 集成仍为 Alpha，升级时须重跑真实驱动测试和最终 Xcode 构建。该依赖用于内部加密驱动。三端接入情况与构建验证见[在线客户端任务](../openspec/changes/compose-online-client/tasks.md)。
 Compose Web 在应用脚本与 Wasm 加载期间先显示居中 Logo 呼吸动画，首个 Compose 内容帧绘制后自动撤下；减少动态效果时显示静止 Logo。Wasm 启动前按实际能力检查运行要求，不支持时显示浏览器升级提示、四种主流浏览器的最低版本和 iPhone/iPad 系统要求，不继续下载应用包；版本依据见 [Kotlin 官方兼容说明](https://kotlinlang.org/docs/wasm-configuration.html#browser-versions)。JS 开发目标不要求 WasmGC。启动层不提供下载百分比，也不改变应用内字体和会话恢复加载态。
 
 * [/iosApp](./iosApp/iosApp) contains an iOS application. Even if you’re sharing your UI with Compose Multiplatform,
@@ -119,11 +119,11 @@ Android 内部缓存工厂已组合范围租约、Keystore、SQLCipher 和完整
 
 内部 `LedgerStorage` 将恢复身份与完整事实保存在同一加密库，复用 `SessionDto`，只保存原令牌的单向摘要。读出身份须同时匹配原令牌、服务地址、使用者和工作区，并已有完整快照。普通 `close()` 确认关库后保留材料并释放租约；`clear(scope)` 才擦除。同一旧实例只能重试首次选定的终结动作。三端 `existingOnly` 打开拒绝缺失或零字节主库，不创建替代数据库或密钥。
 
-内部 `LedgerSessionDirectory` 只保存范围引用、current 与发布代次，原生限定当前单应用进程，Web 通过同源短锁执行 CAS。登录结果固定同次响应身份及凭据；内部绑定操作 ticket 的登录／注册入口在请求前核服务地址和代次，响应后在原凭据互斥内重验代次及请求令牌，再保存响应令牌，避免旧响应覆盖后来已成功的登录。身份发布在原凭据互斥内保存绑定记录，再发布 current 并读回核对。工厂在真实范围租约内登记／移除引用；独立 `LedgerCacheErasure` 处理无需成功开库的坏材料清理，失败须保留同一资源所有者重试。应用默认清理入口强制原操作 ticket，在取得真实租约后核对代次；过期操作只释放原租约，已完成擦除的旧对象只重试释放。内部 `LedgerSessionCacheCleanup` 按原操作、使用者及仍可访问的工作区选取固定目标，失败保留原擦除对象；不会清理其他使用者，也不会在重试时加入新登记范围。具体协议及平台边界见[缓存设计](../openspec/changes/offline-first-ledger-import/design.md#d10-缓存加密与登出清理)。
+内部 `LedgerSessionDirectory` 只保存范围引用、current 与发布代次，原生限定当前单应用进程，Web 通过同源短锁执行 CAS。登录结果固定同次响应身份及凭据；内部绑定操作 ticket 的登录／注册入口在请求前核服务地址和代次，响应后在原凭据互斥内重验代次及请求令牌，再保存响应令牌，避免旧响应覆盖后来已成功的登录。身份发布在原凭据互斥内保存绑定记录，再发布 current 并读回核对。工厂在真实范围租约内登记／移除引用；独立 `LedgerCacheErasure` 处理无需成功开库的坏材料清理，失败须保留同一资源所有者重试。应用默认清理入口强制原操作 ticket，在取得真实租约后核对代次；过期操作只释放原租约，已完成擦除的旧对象只重试释放。内部 `LedgerSessionCacheCleanup` 按原操作、使用者及仍可访问的工作区选取固定目标，失败保留原擦除对象；不会清理其他使用者，也不会在重试时加入新登记范围。在线记账按登录会话清理恢复记录，详见[在线记账的中断恢复](../openspec/changes/compose-online-client/design.md#在线记账的中断恢复)。
 
-正式客户端启动时通过服务端恢复身份，校验工作区并清理已失去权限的本地范围。发送失败时显示“网络异常”。进入收支列表不下载完整账本，只有尚未迁移的导入、记账恢复和助手在实际访问时初始化旧资源。这些流程的旧快照合同与 Rust 不一致，尚不能据此版本完成全部记账流程。
+正式客户端启动时通过服务端恢复身份，校验工作区并清理已失去权限的本地范围。发送失败时显示“网络异常”。收支列表、记账恢复和正式账单导入均不下载完整账本。导入预览和确认通过 Rust 服务执行。账本助手仍依赖旧账本读取，Rust 推理入口当前不可用。
 
-`createFinanceTrackerGraph` 的真实会话仓库记录最近一次经服务端核验的使用者摘要。退出时先按发起时的令牌快照撤销会话，再推进原服务地址的目录代次以封闭迟到恢复、关闭当前恢复对象释放租约，最后按空保留集合清除该使用者的全部本地范围；未核验过身份时不删除任何范围。令牌撤销与缓存清理分别执行，缓存失败保留原擦除对象供同一使用者再次退出重试，并以带原令牌错误的退出失败保留诊断。会话类请求（启动恢复、刷新、工作区选择与创建等）返回 401 时，按该请求实际使用的令牌清除恢复记录绑定一致的全部本地范围；摘要匹配不猜测使用者，冷启动也可清除，新登录范围不会被旧拒绝选中。在线收支读取遇到令牌失效时退出旧会话，失去工作区权限时清空原列表并刷新可访问工作区。
+`createFinanceTrackerGraph` 的真实会话仓库记录最近一次经服务端核验的使用者摘要。退出时先按发起时的令牌快照撤销会话，再推进原服务地址的目录代次以封闭迟到恢复、关闭当前恢复对象释放租约，最后按空保留集合清除该使用者的全部本地范围；未核验过身份时不删除任何范围。令牌撤销与缓存清理分别执行，缓存失败保留原擦除对象供同一使用者再次退出重试，并以带原令牌错误的退出失败保留诊断。会话类请求（启动恢复、刷新、工作区选择与创建等）返回 401 时，只清除该请求所用令牌的在线记账恢复记录。同一加密库仍有其他会话时保留其数据和密钥，最后一个会话清空后再删除密钥。在线收支读取遇到令牌失效时退出旧会话，失去工作区权限时清空原列表并刷新可访问工作区。
 
 旧离线恢复和本地查询仍保留独立测试，正式客户端不使用离线身份恢复。
 
@@ -243,7 +243,7 @@ ft-cli category delete "$ID" --revision "$REVISION" --category-revision "$CATEGO
 
 ### 导入账单
 
-单来源可直接指定账户。多文件或多来源导入与 Compose 的三个步骤对应。CLI 要求全部来源都已选择账户。面向 Compose 的在线预览可保留缺少账户的草稿，不能用 CLI 确认。在线预览只列预计保存项，重复和跳过项单独分页。服务端按显示时区汇总整批预览的逐月收支。单笔详情按需返回原始行、资金分摊和可编辑字段。已识别组合支付的新流水可逐项填写金额和账户，金额填齐后合计必须与原流水一致。在原会话重新打开预览时可恢复账户选择、分摊和整笔修改。在线预览可将新流水留作草稿，也可撤销这项选择。仅含一条流水的条目可按整笔编辑引用重新预览，修改不会覆盖来源原文。账本版本变化后，即使只是账户改名，也需要重新预览。在线计划按操作键确认，原会话可查询实际收据。会话过期后，本人仍可在同一工作区用收据 ID 或原操作键读取已保存的收据。收据按正式流水、草稿、重复、跳过分别计数，刷新账本只更新当前待确认数量。本人可按收据分页读取逐行结果。读取本次待确认时，账本分页请求的 filters 传入 `import_receipt_id`、`confirmation_status="pending"` 和 `hide_zero_amount="false"`，不再传流水 ID 列表。正式页面仍使用原导入流程。
+单来源可直接指定账户。多文件或多来源导入与 Compose 的三个步骤对应。CLI 要求全部来源都已选择账户。面向 Compose 的在线预览可保留缺少账户的草稿，不能用 CLI 确认。在线预览只列预计保存项，重复和跳过项单独分页。服务端按显示时区汇总整批预览的逐月收支。单笔详情按需返回原始行、资金分摊和可编辑字段。已识别组合支付的新流水可逐项填写金额和账户，金额填齐后合计必须与原流水一致。在原会话重新打开预览时可恢复账户选择、分摊和整笔修改。在线预览可将新流水留作草稿，也可撤销这项选择。仅含一条流水的条目可按整笔编辑引用重新预览，修改不会覆盖来源原文。账本版本变化后，即使只是账户改名，也需要重新预览。在线计划按操作键确认，原会话可查询实际收据。会话过期后，本人仍可在同一工作区用收据 ID 或原操作键读取已保存的收据。收据按正式流水、草稿、重复、跳过分别计数，刷新账本只更新当前待确认数量。本人可按收据分页读取逐行结果。读取本次待确认时，账本分页请求的 filters 传入 `import_receipt_id`、`confirmation_status="pending"` 和 `hide_zero_amount="false"`，不再传流水 ID 列表。三端导入入口使用在线任务，演示仍使用合成数据。已有流水修改和多成员关联尚未完成迁移。
 
 | 页面动作 | 命令 | 结果 |
 |---|---|---|
@@ -277,7 +277,7 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 `ft-cli import run ~/账单/微信.xlsx --account-id 1` 会直接确认入账。也可以用 `ft-cli import run --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34` 直接导入准备好的文件。Rust 服务端使用版本 6 的空库结构，拒绝旧库，不自动删除或迁移数据。
 
-Compose 通过 `:client-operations` 读取在线收支目录、列表和详情。Rust 的 `POST /api/v1/cash-import/context` 接受创建批次时的 `session_id` 和工作区请求头，返回当前文件、来源和建议账户。文件或预览变化后仍使用同一会话，但确认只能使用最新预览的批次 ID。`selected_account_id` 表示上次选择，`suggested_account_id` 表示当前建议。正式导入页面尚未切换到该接口。
+Compose 通过 `:client-operations` 读取在线收支目录、列表和详情。Rust 的 `POST /api/v1/cash-import/context` 接受创建批次时的 `session_id` 和工作区请求头，返回当前文件、来源和建议账户。文件或预览变化后仍使用同一会话，但确认只能使用最新预览的批次 ID。`selected_account_id` 表示上次选择，`suggested_account_id` 表示当前建议。共享导入任务读取摘要的 `can_commit` 判断是否允许确认。提交前保存会话、计划、修订和原操作键，重启时先向服务端查询结果，只有明确允许重试时才能重发原请求。导入任务绑定当前会话，切换用户或工作区后重新创建。
 
 追加或替换单个文件使用 `POST /api/v1/cash-import/files`，以 multipart 提交 `metadata` 和 `file`。元数据包含 `session_id`、`expected_session_revision`、`client_file_ref` 和 `extension`。密码放在正文的 `password` 字段，替换时增加 `replacing_file_ref`。移除用 `POST /api/v1/cash-import/files/remove`，传会话、当前修订和 `file_ref`。最多保留 20 份文件。追加可并发，替换和移除要使用最新修订。
 

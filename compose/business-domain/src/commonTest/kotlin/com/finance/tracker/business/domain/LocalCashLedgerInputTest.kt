@@ -8,6 +8,12 @@ class LocalCashLedgerInputTest {
     private val utc: (String?, String?, String?) -> CashLedgerDateBounds = { _, _, _ ->
         CashLedgerDateBounds(null, null, "UTC", null, null) }
     private fun input(value: CashFiltersDto = CashFiltersDto()) = normalizeLocalCashLedgerQueryInput(value, null, utc)
+    @Test fun localQueryCannotDropAnOnlineReceiptScope() {
+        assertEquals("invalid_filter", assertFailsWith<CashProjectionDomainFailure> {
+            input(CashFiltersDto(confirmationStatus = "pending", importReceiptId = "receipt"))
+        }.code)
+    }
+
     @Test fun amountFiltersRejectExcessDigitsBeforeExpandingTheExponent() {
         // First rejection is deliberately small, so the red test never allocates a huge string.
         for (raw in listOf("1e20", "1e-19", "1e2147483647", "1e-2147483647", "0e-2147483647",

@@ -86,8 +86,13 @@ class ImportAccountViewModel(
     }
 
     fun restore(initialAccounts: List<Account>? = null) {
-        if (state.value.ready || state.value.busy) return
+        if (state.value.busy || state.value.ready && initialAccounts == null) return
         execute { token ->
+            if (state.value.ready && initialAccounts != null) {
+                loadAccounts(token, initialAccounts.directoryItems())
+                mutableState.value = state.value.copy(currentAccounts = emptyMap())
+                return@execute
+            }
             val keys = recovery.keys()
             if (!current(token)) return@execute
             absorbKeys(keys)
@@ -102,7 +107,7 @@ class ImportAccountViewModel(
             absorbRemaining(token)
             if (!current(token)) return@execute
             val directory = if (initialAccounts == null || keys.isNotEmpty()) repository.accounts()
-                else initialAccounts.map { ImportAccountListItem(it.id.toString(), it.name, it.type, it.active, it.currencies) }
+                else initialAccounts.directoryItems()
             loadAccounts(token, directory)
             if (current(token)) mutableState.value = state.value.copy(ready = true)
         }
@@ -609,6 +614,9 @@ class ImportAccountViewModel(
         val keys = recovery.keys()
         if (current(token)) { absorbKeys(keys); publish() }
     }
+
+    private fun List<Account>.directoryItems() =
+        map { ImportAccountListItem(it.id.toString(), it.name, it.type, it.active, it.currencies) }
 
     private fun loadAccounts(token: Long, accounts: List<ImportAccountListItem>) {
         if (accounts.any { it.id.toLongOrNull()?.let { id -> id > 0 } != true }) invalidAccount()

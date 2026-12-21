@@ -4,7 +4,7 @@ import com.finance.tracker.core.TokenStore
 import com.finance.tracker.core.DiagnosticLogger
 import com.finance.tracker.core.createDiagnosticLogger
 import com.finance.tracker.core.NoOpDiagnosticLogger
-import com.finance.tracker.data.LocalCashImportLifecycleRepository
+import com.finance.tracker.data.onlineImportRepository
 import com.finance.tracker.data.LedgerAssistantWorkspace
 import com.finance.tracker.domain.Session
 import com.finance.tracker.data.DemoCashImportLifecycleRepository
@@ -73,9 +73,9 @@ fun createFinanceTrackerGraph(apiOrigin: String, tokenStore: TokenStore): Financ
         financeRepository = KtorFinanceRepository(apiClient, cashOperations),
         cashMaintenanceRepository = KtorCashMaintenanceRepository(apiClient, cashOperations),
         cashCreationRepository = KtorCashCreationRepository(apiClient, cashOperations, sessionRepository::captureCashCreationJournal),
-        cashImportRepository = LocalCashImportLifecycleRepository(sessionRepository::captureImports,
-            accountOperations = { sessionRepository.accountOperations(apiClient, it) },
-            captureSessionImports = sessionRepository::captureImportsFor),
+        cashImportRepository = onlineImportRepository(cashOperations) { session ->
+            onlineImportRepository(sessionRepository.accountOperations(apiClient, session))
+        },
         diagnosticLogger = diagnosticLogger,
     ).withAssistant { sessionRepository.openAssistantWorkspace(apiClient, it) }
 }

@@ -77,6 +77,7 @@ fun normalizeLocalCashLedgerQueryInput(input: CashFiltersDto, timeZoneId: String
         "amount_min" to minimumText, "amount_max" to maximumText, "economic_type" to economic, "business_label" to businessLabel,
         "composition" to composition, "timezone" to bounds.timeZoneId, "state" to state, "confirmation_status" to confirmation,
         "hide_zero_amount" to if (hideZero) "True" else "False")
+    if (input.importReceiptId != null) invalid()
     val transactionIds = input.importTransactionIds?.toSet()
     if (transactionIds != null) {
         if (transactionIds.any { id -> id.toLongOrNull()?.let { it > 0 && it.toString() == id } != true }) invalid()

@@ -38,9 +38,13 @@ interface ImportRecoveryStorage {
 
 expect fun createPlatformImportRecoveryStorage(): ImportRecoveryStorage
 
-class ScopedImportRecoveryStore(scope: ImportRecoveryScope, private val storage: ImportRecoveryStorage) : ImportRecoveryStore {
+class ScopedImportRecoveryStore(
+    scope: ImportRecoveryScope,
+    private val storage: ImportRecoveryStorage,
+    online: Boolean = false,
+) : ImportRecoveryStore {
     private val mutex = Mutex()
-    private val key = importRecoveryNamespace(scope)
+    private val key = importRecoveryNamespace(scope) + if (online) ":online" else ""
 
     override suspend fun load(): ImportRecoveryPointer? = mutex.withLock {
         val text = access { storage.read(key) } ?: return@withLock null
@@ -53,8 +57,8 @@ class ScopedImportRecoveryStore(scope: ImportRecoveryScope, private val storage:
     override suspend fun save(value: ImportRecoveryPointer) = mutex.withLock {
         val stored = when (value) {
             is ImportRecoveryPointer.LocalBatch -> StoredImportPointer(2, "local_batch", batchId = value.batchId)
-            is ImportRecoveryPointer.Session -> StoredImportPointer(1, "session", sessionId = value.sessionId)
-            is ImportRecoveryPointer.Submission -> StoredImportPointer(1, "submission", sessionId = value.sessionId,
+            is ImportRecoveryPointer.Session -> StoredImportPointer(pointerVersion(value.sessionId), "session", sessionId = value.sessionId)
+            is ImportRecoveryPointer.Submission -> StoredImportPointer(pointerVersion(value.sessionId), "submission", sessionId = value.sessionId,
                 planId = value.command.planId, revision = value.command.revision, key = value.command.idempotencyKey)
             is ImportRecoveryPointer.Receipt -> StoredImportPointer(1, "receipt", receiptId = value.receiptId)
         }
@@ -77,6 +81,9 @@ internal fun importRecoveryNamespace(scope: ImportRecoveryScope): String {
     return "finance-tracker:cash-import:v1:" + hex(sha256(namespace.encodeToByteArray()))
 }
 
+private val rustImportId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+private fun pointerVersion(sessionId: String) = if (rustImportId.matches(sessionId)) 3 else 1
+
 @Serializable(with = StoredImportPointerSerializer::class)
 private data class StoredImportPointer(
     val version: Int, val kind: String, val sessionId: String? = null, val planId: String? = null,
@@ -88,8 +95,11 @@ private data class StoredImportPointer(
                 invalidRecovery()
             return ImportRecoveryPointer.LocalBatch(batchId?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,128}")) } ?: invalidRecovery())
         }
-        if (version != 1 || batchId != null) invalidRecovery()
-        fun session(): String = sessionId?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{43}")) } ?: invalidRecovery()
+        if (version !in setOf(1,3) || batchId != null) invalidRecovery()
+        val online = version == 3
+        fun session(): String = sessionId?.takeIf {
+            if (online) rustImportId.matches(it) else it.matches(Regex("[A-Za-z0-9_-]{43}"))
+        } ?: invalidRecovery()
         return when (kind) {
             "session" -> {
                 if (planId != null || revision != null || key != null || receiptId != null) invalidRecovery()
@@ -99,12 +109,16 @@ private data class StoredImportPointer(
                 if (receiptId != null || revision == null || revision <= 0 || key == null ||
                     !key.matches(Regex("[A-Za-z0-9_:.~-]{1,255}"))) invalidRecovery()
                 val source = session()
+                if (online) {
+                    if (revision < 2 || planId == null || !rustImportId.matches(planId) || planId == source) invalidRecovery()
+                    return ImportRecoveryPointer.Submission(source, ImportFrozenCommand(planId, revision, key))
+                }
                 val match = planId?.let { Regex("ip_([A-Za-z0-9_-]{43})\\.([A-Za-z0-9_-]{16})").matchEntire(it) } ?: invalidRecovery()
                 if (match.groupValues[1] != source) invalidRecovery()
                 ImportRecoveryPointer.Submission(source, ImportFrozenCommand(planId, revision, key))
             }
             "receipt" -> {
-                if (sessionId != null || planId != null || revision != null || key != null) invalidRecovery()
+                if (online || sessionId != null || planId != null || revision != null || key != null) invalidRecovery()
                 ImportRecoveryPointer.Receipt(receiptId?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,36}")) } ?: invalidRecovery())
             }
             else -> invalidRecovery()
@@ -135,7 +149,7 @@ private object StoredImportPointerSerializer : KSerializer<StoredImportPointer> 
             if (primitive.isString || !primitive.content.matches(Regex("[0-9]+"))) invalidRecovery()
             primitive.content.toLongOrNull() ?: invalidRecovery()
         }
-        val version = number(0)?.takeIf { it == 1L || it == 2L }?.toInt() ?: invalidRecovery()
+        val version = number(0)?.takeIf { it in 1L..3L }?.toInt() ?: invalidRecovery()
         return StoredImportPointer(version, text(1) ?: invalidRecovery(), text(2), text(3), number(4), text(5), text(6), text(7))
     }
     override fun serialize(encoder: Encoder, value: StoredImportPointer) {

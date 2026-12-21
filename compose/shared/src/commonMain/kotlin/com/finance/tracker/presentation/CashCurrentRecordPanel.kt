@@ -153,7 +153,7 @@ internal fun CashCurrentRecordPanel(
                         val problems = cashDraftEditingIssues(record)
                         CashRecordStatusBanner(
                             title = localizedText("cash_import_draft"),
-                            message = cashDraftIncompleteMessage(
+                            message = if (problems.isEmpty()) localizedText("cash_confirmation_pending") else cashDraftIncompleteMessage(
                                 problems.filter { it.code in setOf("incomplete_record", "posting_incomplete") }.map { it.fieldPath },
                                 problems.map { it.message },
                             ),

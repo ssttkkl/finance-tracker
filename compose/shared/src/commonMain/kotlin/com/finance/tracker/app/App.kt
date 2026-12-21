@@ -85,7 +85,7 @@ internal data class DestinationState(
     val onImportRecovered: () -> Unit = {},
     val importCompletionPending: Boolean = false,
     val onImportCompletionPending: () -> Unit = {},
-    val onReviewImportPending: (List<String>?) -> Unit = {},
+    val onReviewImportPending: (CashFilters) -> Unit = {},
     val importPendingFilters: CashFilters? = null,
     val onImportPendingFiltersApplied: () -> Unit = {},
     val cashMaintenanceRecovery: CashMaintenanceRecoveryStore,
@@ -479,7 +479,8 @@ private fun FinanceTrackerAppContent(
                     val importStores = remember(apiOrigin, demoMode, currentSession.user.email, currentSession.activeWorkspaceId) {
                         val storage = if (demoMode) InMemoryImportRecoveryStorage() else createPlatformImportRecoveryStorage()
                         val recoveryScope = ImportRecoveryScope(apiOrigin, currentSession.user.email, currentSession.activeWorkspaceId.orEmpty())
-                        Triple(ScopedImportRecoveryStore(recoveryScope, storage), ScopedImportAccountRecovery(recoveryScope, storage),
+                        Triple(ScopedImportRecoveryStore(recoveryScope, storage, online = !demoMode),
+                            ScopedImportAccountRecovery(recoveryScope, storage),
                             ScopedImportAccountRecovery(recoveryScope, storage, forManualBooking = true))
                     }
                     val importRepository = remember(graph, importStores, SessionInstance(currentSession)) {
@@ -556,8 +557,8 @@ private fun FinanceTrackerAppContent(
                             if (currentRoute.page == AppPage.CASH_LEDGER) cashLedgerReloadRevision += 1
                             else importCompletedAwaitingReturn = true
                         },
-                        onReviewImportPending = { importTransactionIds ->
-                            importPendingFilters = CashFilters(confirmationStatus = "pending", hideZeroAmount = false, importTransactionIds = importTransactionIds?.toSet())
+                        onReviewImportPending = { filters ->
+                            importPendingFilters = filters
                             closeSecondaryPage()
                         },
                         importPendingFilters = importPendingFilters,

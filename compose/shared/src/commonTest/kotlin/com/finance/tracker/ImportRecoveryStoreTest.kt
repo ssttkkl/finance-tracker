@@ -12,6 +12,53 @@ class ImportRecoveryStoreTest {
     private val plan = "ip_$session.${"b".repeat(16)}"
     private val scope = ImportRecoveryScope("https://one.test", "person@one.test", "workspace1")
 
+    @Test fun onlineImportNeverResumesOrOverwritesLocalBatches() = runTest {
+        val storage = RecoveryMemoryStorage()
+        val local = ScopedImportRecoveryStore(scope, storage)
+        val batch = ImportRecoveryPointer.LocalBatch("batch-01")
+        local.save(batch)
+        fun online() = ScopedImportRecoveryStore(scope, storage, online = true)
+        assertNull(online().load())
+        val submission = ImportRecoveryPointer.Submission(
+            "b22756f7-bdf3-4315-92b3-79fd14a4abd7",
+            ImportFrozenCommand("61aae347-16c4-4970-9897-9861c2be53fa", 3, "key-original"),
+        )
+        online().save(submission)
+        assertEquals(submission, online().load())
+        assertEquals(batch, local.load())
+        online().clear()
+        assertNull(online().load())
+        assertEquals(batch, local.load())
+    }
+
+    @Test fun rustRecoveryKeepsIndependentSessionAndPlanIds() = runTest {
+        val sid = "b22756f7-bdf3-4315-92b3-79fd14a4abd7"
+        val pid = "61aae347-16c4-4970-9897-9861c2be53fa"
+        val memory = RecoveryMemoryStorage()
+        val store = ScopedImportRecoveryStore(scope,memory)
+        store.save(ImportRecoveryPointer.Session(sid))
+        assertEquals(ImportRecoveryPointer.Session(sid),ScopedImportRecoveryStore(scope,memory).load())
+        val command = ImportFrozenCommand(pid,3,"key-original")
+        val submission = ImportRecoveryPointer.Submission(sid,command)
+        store.save(submission)
+        assertEquals(submission,ScopedImportRecoveryStore(scope,memory).load())
+        assertNull(ScopedImportRecoveryStore(scope.copy(workspaceId="other"),memory).load())
+        for (bad in listOf(command.copy(planId=sid),command.copy(planId=plan),command.copy(revision=1),
+            command.copy(planId=pid.uppercase()),command.copy(planId="unsafe"),command.copy(idempotencyKey=""))) {
+            assertFailsWith<DomainFailure> { store.save(submission.copy(command=bad)) }
+            assertEquals(submission,store.load())
+        }
+        val raw = memory.values.values.single()
+        val key = memory.values.keys.single()
+        for (invalid in listOf(raw.replace("submission","local_batch"),raw.replace("submission","receipt"),
+            raw.replace(sid,session),raw.replace(pid,plan),raw.dropLast(1)+""","password":"bad"}""")) {
+            memory.values[key] = invalid
+            assertFailsWith<DomainFailure> { store.load() }
+        }
+        store.save(ImportRecoveryPointer.Receipt(pid))
+        assertFalse("key-original" in memory.values.values.single())
+    }
+
     @Test fun localBatchRecoveryReopensWithoutAStoredRuntimePlanOrRequestCopy() = runTest {
         val storage = RecoveryMemoryStorage()
         val store = ScopedImportRecoveryStore(scope, storage)

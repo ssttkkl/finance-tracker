@@ -822,7 +822,7 @@
     <string name="cash_import_wait_saving">正在保存收支记录</string>
     <string name="cash_import_wait_rechecking">正在重新生成预览</string>
     <string name="cash_import_wait_archiving">账单已保存，正在整理结果</string>
-    <string name="cash_import_wait_refreshing">账单已保存，正在更新本机账本</string>
+    <string name="cash_import_wait_refreshing">账单已保存，正在获取导入结果</string>
     <string name="cash_import_wait_verifying">正在确认导入结果</string>
     <string name="cash_import_cancel_sending">正在申请取消</string>
     <string name="cash_import_cancel_question">取消这次导入？</string>

@@ -822,7 +822,7 @@
     <string name="cash_import_wait_saving">Saving transactions</string>
     <string name="cash_import_wait_rechecking">Checking your statement again</string>
     <string name="cash_import_wait_archiving">Statement saved. Preparing the results.</string>
-    <string name="cash_import_wait_refreshing">Statement saved. Updating your local ledger.</string>
+    <string name="cash_import_wait_refreshing">Statement saved. Loading import results.</string>
     <string name="cash_import_wait_verifying">Checking the import result</string>
     <string name="cash_import_cancel_sending">Requesting cancellation</string>
     <string name="cash_import_cancel_question">Cancel this import?</string>

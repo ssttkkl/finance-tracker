@@ -55,7 +55,7 @@ private data class ImportTaskNotice(val source: String, val textKey: String, val
 internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, finance: FinanceRepository,
     task: CashImportTaskViewModel, account: ImportAccountViewModel, workspaceId: String,
     sizeClass: WindowSizeClass, canWrite: Boolean, registerExit: (((() -> Unit) -> Unit)?) -> Unit,
-    onBack: () -> Unit, onDone: () -> Unit, onReviewPending: (List<String>?) -> Unit,
+    onBack: () -> Unit, onDone: () -> Unit, onReviewPending: (CashFilters) -> Unit,
     onCompletionPending: () -> Unit, demoStatement: FileSource? = null) {
     val connection = LocalSessionConnection.current
     val currentConnection by rememberUpdatedState(connection)
@@ -392,9 +392,12 @@ internal fun CashImportTaskScreen(repository: CashImportLifecycleRepository, fin
             requestExit(onBack)
         })
         else if (result) key(state.receipt?.receiptId, state.submission) { CashImportTaskResult(state, sizeClass, canWrite,
-            onContinue = { task.continueSubmission { canContinueWrite } },
+            onContinue = {
+                if (state.needsNewLedgerPreview) auxiliaryAttempt++
+                task.continueSubmission { canContinueWrite }
+            },
             onReturn = { requestExit(onBack) },
-            onReviewPending = { importTransactionIds -> requestExit { onReviewPending(importTransactionIds) } }, enabled = !busy) }
+            onReviewPending = { filters -> requestExit { onReviewPending(filters) } }, enabled = !busy) }
         else if (cashImportLoadBlocked(auxiliaryFailed, accountState) || state.internalFailure != null || accountState.internalFailure != null) {
             val code = if (state.internalFailure == null) cashImportLoadMessageCode(auxiliaryFailure, accountState) else null
             val retryable = state.internalFailure == null && accountState.internalFailure == null &&
@@ -711,7 +714,7 @@ private fun CashImportWaiting(state: ImportTaskUiState, canCancel: Boolean, focu
 @Composable
 private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSizeClass, canWrite: Boolean,
     onContinue: () -> Unit, onReturn: () -> Unit,
-    onReviewPending: (List<String>?) -> Unit, enabled: Boolean) {
+    onReviewPending: (CashFilters) -> Unit, enabled: Boolean) {
     val connection = LocalSessionConnection.current
     val receipt = state.receipt
     val failed = receipt?.let(::importTaskHasUnexpectedFailure) == true ||
@@ -781,7 +784,7 @@ private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSize
                     modifier = Modifier.testTag("cash.import.resolve")) {
                     Icon(painterResource(Res.drawable.ic_check), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
                     Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                    Text(localizedText("cash_import_confirm_all"))
+                    Text(localizedText(if (state.needsNewLedgerPreview) "cash_import_restart_review" else "cash_import_confirm_all"))
                 }
             } else if (receipt != null) {
                 val canReview = !failed && state.recoveryBatchId == null && (receipt.pendingItemCount ?: 0) > 0
@@ -789,6 +792,7 @@ private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSize
                 val ledgerLabel = localizedText(if (state.recoveryBatchId == null && !failed) "cash_import_view_ledger" else "cash_import_back_ledger")
                 PlatformControlAccessibility("cash.import.return", ControlAccessibilityState.Button(canOpen))
                 if (canReview) {
+                    val filters = receipt.pendingCashFilters()
                     PlatformControlAccessibility("cash.import.review-pending", ControlAccessibilityState.Button(canOpen))
                     TextButton(onClick = onReturn, enabled = canOpen,
                         modifier = Modifier.testTag("cash.import.return")) {
@@ -796,9 +800,9 @@ private fun CashImportTaskResult(state: ImportTaskUiState, sizeClass: WindowSize
                         Spacer(Modifier.width(ButtonDefaults.IconSpacing))
                         Text(ledgerLabel)
                     }
-                    Button(onClick = { onReviewPending(receipt.pendingTransactionIds) }, enabled = canOpen,
+                    Button(onClick = { onReviewPending(filters) }, enabled = canOpen,
                         modifier = Modifier.testTag("cash.import.review-pending")) {
-                        Text(localizedText(if (receipt.pendingTransactionIds == null) "cash_import_view_all_pending" else "cash_import_review_pending"))
+                        Text(localizedText(if (filters.hasImportScope) "cash_import_review_pending" else "cash_import_view_all_pending"))
                     }
                 } else Button(onClick = onReturn, enabled = canOpen,
                     modifier = Modifier.testTag("cash.import.return")) {

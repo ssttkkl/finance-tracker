@@ -2247,6 +2247,12 @@ with tempfile.TemporaryDirectory() as temp:
     item, = initial["items"]
     assert item["anticipated_state"] == "draft" and item["display"]["note"] == "两种支付方式"
     assert item["display"]["accounts"] == ["零钱","花呗"] and not item["statistics_eligible"]
+    assert [reason["code"] for reason in item["attention_reasons"]] == ["source_update_pending"]
+    for patch in (dict(note="仅备注"),dict(components=[parts[0],dict(parts[1],amount=None)])):
+        incomplete = mutation("plans",dict(change,patch=patch))
+        reasons = [r["code"] for r in incomplete["items"][0]["attention_reasons"]]
+        assert "source_update_pending" in reasons and len(reasons) == 2, reasons
+        assert any(code in ("allocation_missing", "allocation_amount_missing") for code in reasons), reasons
     def path_of(plan):
         return "plans/"+plan["plan_id"]
     assert mutation(path_of(initial)) == initial

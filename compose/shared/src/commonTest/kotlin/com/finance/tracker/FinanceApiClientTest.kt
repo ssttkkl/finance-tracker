@@ -129,6 +129,26 @@ class FinanceApiClientTest {
         } finally { api.close() }
     }
 
+    @Test fun pendingImportKeepsReceiptAcrossIndexedReads() = runTest {
+        val requests = mutableListOf<CashPageRequestDto>()
+        val engine = MockEngine { request ->
+            requests += Json.decodeFromString<CashPageRequestDto>(request.body.toByteArray().decodeToString())
+            if (requests.size == 2) respond("""{"error":{"code":"read_snapshot_changed"}}""", HttpStatusCode.Conflict)
+            else respondJson(onlinePage.replace("{}", """{"import_receipt_id":"receipt","confirmation_status":"pending"}"""))
+        }
+        val api = FinanceApiClient({ "https://test.invalid" }, MemoryTokenStore("token"), engine)
+        try {
+            val fixed = api.boundTo(ApiCredentialSnapshot("token", "https://test.invalid"), "w")
+            val filters = CashFilters(importReceiptId = "receipt", confirmationStatus = "pending", hideZeroAmount = false)
+            val source = CashProjectionPagingSource(KtorFinanceRepository(fixed), filters,
+                onSnapshotInvalidated = {}) { _, _ -> }
+            assertTrue(source.load(PagingSource.LoadParams.Refresh<Int>(null, 20, true)) is PagingSource.LoadResult.Page)
+            assertTrue(source.load(PagingSource.LoadParams.Append(20, 20, true)) is PagingSource.LoadResult.Invalid)
+            assertEquals(listOf(null, "first"), requests.map { it.expectedSnapshot })
+            assertTrue(requests.all { it.filters.importReceiptId == "receipt" && it.filters.importTransactionIds == null })
+        } finally { api.close() }
+    }
+
     @Test fun indexedReadsBindWorkspaceAndReuseOnlyThisPagingSourceSnapshot() = runTest {
         val requests = mutableListOf<CashPageRequestDto>()
         val engine = MockEngine { request ->

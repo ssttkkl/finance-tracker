@@ -472,7 +472,7 @@ test("从分类更多操作可以一次移到指定同级分类前", async ({ pa
   await page.screenshot({ path: info.outputPath("category-deleted.png") });
 });
 
-test("在线导入目录请求失败后可重试", async ({ page, baseURL }, info) => {
+test("在线导入从目录请求失败恢复并切换工作区", async ({ page, baseURL }, info) => {
   await page.setViewportSize({ width: 1440, height: 1050 });
   const auth = await page.request.post(`${baseURL}/api/v1/auth/register`, {
     data: { email: `switch-${crypto.randomUUID()}@example.invalid`, password: "Synthetic test password" },
@@ -480,9 +480,17 @@ test("在线导入目录请求失败后可重试", async ({ page, baseURL }, inf
   expect(auth.ok()).toBe(true);
   const { token } = await auth.json();
   const headers = { Authorization: `Bearer ${token}` };
-  const ws = await page.request.post(`${baseURL}/api/v1/auth/workspaces`, { headers, data: { name: "当前账本" } });
-  expect(ws.ok()).toBe(true);
-  const { active_workspace_id: first } = await ws.json();
+  const create = async (name: string) => {
+    const response = await page.request.post(`${baseURL}/api/v1/auth/workspaces`, { headers, data: { name } });
+    expect(response.ok()).toBe(true);
+    return (await response.json()).active_workspace_id;
+  };
+  const second = await create("另一本账");
+  const first = await create("当前账本");
+  const account = await page.request.post(`${baseURL}/api/v1/accounts`, {
+    headers: { ...headers, "X-FT-Workspace-ID": first }, data: { name: "仅原账本可见", currencies: ["CNY"] },
+  });
+  expect(account.ok()).toBe(true);
   await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
   await page.goto(`/w/${first}/`);
   await expect(byId(page, "ledger.empty-import")).toBeVisible();
@@ -493,8 +501,320 @@ test("在线导入目录请求失败后可重试", async ({ page, baseURL }, inf
   await page.screenshot({ path: info.outputPath("import-offline.png") });
   expect(reads).toBe(1);
   await click(page, "cash.import.load-retry");
-  await expect(byId(page, "cash.import.add-files")).toBeVisible();
+  const addFiles = await stableComposeBounds(page, byId(page, "cash.import.add-files"));
+  const chooser = page.waitForEvent("filechooser");
+  await click(page, "cash.import.add-files");
+  const uploaded = page.waitForResponse(r => r.url().endsWith("/cash-import/files"));
+  await (await chooser).setFiles({ name: "原账本.csv", mimeType: "text/csv", buffer: Buffer.from([
+    "支付宝账号：switch@example.invalid",
+    "交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注",
+    "2025-01-02 12:00:00,购物,商户,午餐,支出,28,余额,交易成功,single01,,",
+  ].join("\n")) });
+  expect((await uploaded).ok()).toBe(true);
+  await expect(byId(page, "cash.import.to-accounts")).toBeEnabled();
   expect(reads).toBe(2);
+  await click(page, "workspace.switcher");
+  const next = page.waitForResponse(r => r.url().endsWith("/cash-ledger/catalog") &&
+    r.request().headers()["x-ft-workspace-id"] === second);
+  await clickStableComposeTarget(page, page.getByRole("button", { name: /另一本账/ }).last());
+  expect((await (await next).json()).accounts).toEqual([]);
+  await expect(page).toHaveURL(`/w/${second}/cash-import`);
+  await page.mouse.move(720, 460);
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(650);
+  await page.screenshot({ path: info.outputPath("import-switched.png") });
+  // 工作区菜单关闭后，浏览器的无障碍树可能仍停留在菜单层。用切换前的按钮位置选文件。
+  const fresh = page.waitForEvent("filechooser", { timeout: 8000 });
+  await page.mouse.click(addFiles.x + addFiles.width / 2, addFiles.y + addFiles.height / 2);
+  const newUpload = page.waitForResponse(r => r.url().endsWith("/cash-import/files"), { timeout: 10000 });
+  await (await fresh).setFiles({ name: "新账本.csv", mimeType: "text/csv", buffer: Buffer.from([
+    "支付宝账号：switch@example.invalid",
+    "交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注",
+    "2025-01-02 12:00:00,购物,商户,午餐,支出,10,余额,交易成功,single02,,",
+  ].join("\n")) });
+  const response = await newUpload;
+  expect(response.request().headers()["x-ft-workspace-id"]).toBe(second);
+  expect(response.ok()).toBe(true);
+  const current = await response.json();
+  expect(current.session_id).not.toBe((await (await uploaded).json()).session_id);
+  expect(current.files).toHaveLength(1);
+  expect(current.files[0].recognized_row_count).toBe(1);
+  await page.reload();
+  await click(page, "cash.import.to-accounts");
+  const group = page.locator('[id^="cash.import.account-group-"]:visible');
+  await expect(group).toHaveCount(1);
+  await clickStableComposeTarget(page, group.locator('[id^="cash.import.account-"]:visible').last());
+  await expect(byId(page, "choice-overlay-menu")).toBeVisible();
+  await expect(page.getByText(/原账本.csv|仅原账本可见/)).toHaveCount(0);
+});
+
+for (const mixed of [false, true]) {
+  test(`在线导入从微信账单跳过缺少方向的转账（${mixed ? "同单号有效消费" : "只有非法行"}）`, async ({ page, baseURL }, info) => {
+    await page.setViewportSize({ width: 1440, height: 1050 });
+    const { token, workspace } = await setupTransfer(page.request, baseURL);
+    await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
+    await page.goto(`/w/${workspace}/cash-import`);
+    const chooser = page.waitForEvent("filechooser");
+    await click(page, "cash.import.add-files");
+    const upload = page.waitForResponse(r => r.url().endsWith("/cash-import/files"));
+    await (await chooser).setFiles({ name: "微信.csv", mimeType: "text/csv", buffer: Buffer.from([
+      "微信支付账单明细",
+      "交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注",
+      "2023-01-31 18:47:09,转账,朋友,午饭,,7.40,银行卡,转账成功,WX01,M01,",
+      ...(mixed ? ["2023-02-01 12:00:00,商户消费,商户,午餐,支出,18,零钱,已支付,WX01,M02,"] : []),
+    ].join("\n")) });
+    expect((await upload).ok()).toBe(true);
+    await click(page, "cash.import.to-accounts");
+    const group = page.locator('[id^="cash.import.account-group-"]:visible');
+    await expect(group).toHaveCount(mixed ? 1 : 0);
+    const review = await stableComposeBounds(page, byId(page, "cash.import.review"));
+    if (mixed) {
+      await clickStableComposeTarget(page, group.locator('[id^="cash.import.account-"]:visible').last());
+      await page.waitForTimeout(450);
+      await clickStableComposeTarget(page, byId(page, "choice-overlay-menu").getByRole("button", { name: "转出账户", exact: true }).last());
+    }
+    const planned = page.waitForResponse(r => r.url().endsWith("/cash-import/plans"));
+    await page.waitForTimeout(450);
+    await page.mouse.click(review.x + review.width / 2, review.y + review.height / 2);
+    expect(await (await planned).json()).toMatchObject({ posted_count: mixed ? 1 : 0, draft_count: 0 });
+    // 重新打开同一预览，验证跳过原因也能恢复。
+    await page.reload();
+    await click(page, "cash.import.processing");
+    const details = byId(page, "cash.import.processing-details");
+    await expect(details).toContainText("微信转账缺少收支方向，已跳过");
+    await expect(details).toContainText("微信支付");
+    await page.waitForTimeout(550);
+    await page.screenshot({ path: info.outputPath(mixed ? "wechat-skipped.png" : "wechat-empty.png") });
+  });
+}
+
+test("在线导入从选择文件到本次待处理收支", async ({ page, baseURL }, info) => {
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  const auth = await page.request.post(`${baseURL}/api/v1/auth/register`, {
+    data: { email: `import-${crypto.randomUUID()}@example.invalid`, password: "Synthetic test password" },
+  });
+  expect(auth.ok()).toBe(true);
+  const { token } = await auth.json();
+  const headers = { Authorization: `Bearer ${token}` };
+  const ws = await page.request.post(`${baseURL}/api/v1/auth/workspaces`, { headers, data: { name: "账单测试" } });
+  expect(ws.ok()).toBe(true);
+  const { active_workspace_id: workspace } = await ws.json();
+  const accounts = [];
+  for (const name of ["余额", "花呗"]) {
+    const account = await page.request.post(`${baseURL}/api/v1/accounts`, {
+      headers: { ...headers, "X-FT-Workspace-ID": workspace, "Idempotency-Key": crypto.randomUUID() },
+      data: { name, type: "cash", currencies: ["CNY"] },
+    });
+    expect(account.ok()).toBe(true);
+    accounts.push(await account.json());
+  }
+  const legacy: string[] = [];
+  const writes: string[] = [];
+  const errors: string[] = [];
+  page.on("console", msg => {
+    if (msg.type() !== "error" || msg.text().startsWith("Accessing `memory` via `wasmExports` is deprecated.")) return;
+    if (!msg.text().includes("status of 409") || !msg.location().url.endsWith("/cash-import/plans/confirm"))
+      errors.push(msg.text().slice(0, 100));
+  });
+  page.on("request", r => {
+    const path = new URL(r.url()).pathname;
+    if (path.endsWith("/plans/confirm") || path.endsWith("/cash-import/files")) writes.push(path);
+    if (/\/ledger\/(pages|snapshot)|\/write-set|\/cash-import-worker\//.test(path)) legacy.push(path);
+  });
+  await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
+  await page.goto(`/w/${workspace}/cash-import`);
+  const chooser = page.waitForEvent("filechooser");
+  await click(page, "cash.import.add-files");
+  const upload = page.waitForResponse(r => r.url().endsWith("/cash-import/files"), { timeout: 12000 });
+  await (await chooser).setFiles({ name: "支付宝.csv", mimeType: "text/csv", buffer: Buffer.from([
+    "支付宝账号：test@example.invalid",
+    "交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注",
+    "2025-01-01 00:01:00,购物,商户,组合,支出,100,余额&花呗,交易成功,mixed01,,",
+    "2025-01-02 12:00:00,购物,商户,午餐,支出,28,余额,交易成功,single01,,",
+  ].join("\n")) });
+  expect((await upload).ok()).toBe(true);
+  await click(page, "cash.import.to-accounts");
+  await expect(byId(page,"cash.import.review")).toBeVisible();
+  await page.waitForTimeout(450);
+  const reviewBounds = await stableComposeBounds(page, byId(page, "cash.import.review"));
+  const groups = page.locator('[id^="cash.import.account-group-"]:visible');
+  await expect(groups).toHaveCount(2);
+  const pickers = await Promise.all([0, 1].map(index =>
+    stableComposeBounds(page, groups.nth(index).locator('[id^="cash.import.account-"]:visible').last())));
+  for (const [index, name] of ["余额", "花呗"].entries()) {
+    const picker = pickers[index];
+    await page.mouse.click(picker.x + picker.width / 2, picker.y + picker.height / 2);
+    const menu = byId(page, "choice-overlay-menu");
+    await page.waitForTimeout(450);
+    await clickStableComposeTarget(page, menu.getByRole("button", { name, exact: true }).last());
+    await page.waitForTimeout(450);
+  }
+  await page.screenshot({ path: info.outputPath("accounts.png") });
+  const planned = page.waitForResponse(r => r.url().endsWith("/cash-import/plans"));
+  const items = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/items") &&
+    r.request().postDataJSON().confirmation_status === "pending");
+  await page.mouse.click(reviewBounds.x + reviewBounds.width / 2, reviewBounds.y + reviewBounds.height / 2);
+  expect((await planned).request().postDataJSON().account_selections).toHaveLength(2);
+  expect(await (await planned).json()).toMatchObject({ posted_count: 1, draft_count: 1 });
+  const preview = (await (await items).json()).items;
+  expect(preview).toMatchObject([{ occurred_at: "2024-12-31T16:01:00+00:00", amount: "-100" }]);
+  await page.waitForTimeout(650);
+  await page.screenshot({path:info.outputPath("preview.png")});
+  // 恢复预览期间让目录请求保持挂起，避免遗漏尚未读取的账户操作。
+  let releaseCatalog!: () => void;
+  const gate = new Promise<void>(resolve => { releaseCatalog = resolve; });
+  const catalogUrl = "**/api/v1/cash-ledger/catalog";
+  await page.route(catalogUrl, async route => {
+    await gate;
+    await route.continue();
+  });
+  const reopened = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/items"));
+  await page.reload();
+  try {
+    expect((await reopened).ok()).toBe(true);
+    await expect(byId(page, "cash.import.confirm")).toBeVisible();
+    await page.waitForTimeout(450);
+    await expect(byId(page, "cash.import.confirm")).toBeDisabled({ timeout: 1500 });
+  } finally {
+    releaseCatalog();
+  }
+  await expect(byId(page, "cash.import.confirm")).toBeEnabled();
+  const [balance] = accounts;
+  const renamed = await page.request.patch(`${baseURL}/api/v1/accounts/by-id/${balance.account_id}?workspace_id=${workspace}`, {
+    headers: { ...headers, "X-FT-Workspace-ID": workspace, "Idempotency-Key": crypto.randomUUID() },
+    data: { expected_revision: balance.account_revision, patch: { name: "日常余额" } },
+  });
+  expect(renamed.ok(), await renamed.text()).toBe(true);
+  const rejected = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/confirm"));
+  await click(page, "cash.import.confirm");
+  expect((await rejected).status()).toBe(409);
+  expect(await (await rejected).json()).toMatchObject({ error: { code: "ledger_version_mismatch" } });
+  await expect(byId(page, "cash.import.resolve")).toContainText("重新生成预览");
+  await expect(page.getByText("数据已变化，请重新生成预览。")).toBeVisible();
+  await page.waitForTimeout(650);
+  await page.screenshot({ path: info.outputPath("changed.png") });
+  const resolved = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/resolve"));
+  const fresh = page.waitForResponse(r => r.url().endsWith("/cash-import/plans"));
+  await click(page, "cash.import.resolve");
+  expect(await (await resolved).json()).toMatchObject({ status: "not_committed" });
+  expect((await fresh).ok()).toBe(true);
+  expect((await (await fresh).json()).plan_id).not.toBe((await (await planned).json()).plan_id);
+  await expect(byId(page, "cash.import.confirm")).toBeEnabled();
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: info.outputPath("replanned.png") });
+  await click(page, "cash.import.back-accounts");
+  await expect(groups).toHaveCount(2);
+  await expect(groups.first()).toContainText("日常余额");
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: info.outputPath("renamed.png") });
+  await click(page, "cash.import.review");
+  await expect(byId(page, "cash.import.confirm")).toBeEnabled();
+  const saved = page.waitForResponse(r => r.url().endsWith("/cash-import/plans/confirm"), { timeout: 12000 });
+  await click(page, "cash.import.confirm");
+  const response = await saved;
+  expect(response.ok()).toBe(true);
+  const receipt = await response.json();
+  expect(receipt.posted_count).toBe(1);
+  expect(receipt.draft_count).toBe(1);
+  await page.waitForTimeout(650);
+  await page.screenshot({ path: info.outputPath("confirmed.png") });
+  // 重新打开结果时只读取同一张收据，不能再次提交。
+  const restored = page.waitForResponse(r => r.url().endsWith("/cash-import/receipt"), { timeout: 12000 });
+  await page.reload();
+  expect((await (await restored).json()).receipt_id).toBe(receipt.receipt_id);
+  await expect(byId(page,"cash.import.review-pending")).toBeVisible();
+  await page.screenshot({path:info.outputPath("receipt.png")});
+  const pending = page.waitForResponse(r => r.url().endsWith("/cash-ledger/page") &&
+      r.request().postDataJSON().filters.import_receipt_id === receipt.receipt_id);
+  await click(page,"cash.import.review-pending");
+  expect((await pending).ok()).toBe(true);
+  await expect(byId(page,"ledger.filter.pending")).toBeVisible();
+  await page.waitForTimeout(450);
+  await expect(page.getByRole("button", { name: /2025年1月1日 00:01 日常余额、花呗.*草稿待补充.*-100 CNY/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /2025年1月2日 12:00 日常余额.*-28 CNY/ })).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("pending.png") });
+  const all = page.waitForResponse(r => r.url().endsWith("/cash-ledger/page") &&
+    !r.request().postDataJSON().filters.import_receipt_id);
+  await click(page,"ledger.filter.pending");
+  expect((await all).ok()).toBe(true);
+  await expect(page.getByRole("button", { name: /2025年1月2日 12:00 日常余额.*-28 CNY/ })).toBeVisible();
+  const draft = page.getByRole("button", { name: /2025年1月1日 00:01 日常余额、花呗.*草稿待补充.*-100 CNY/ });
+  const pageErrors: string[] = [];
+  page.on("pageerror", () => pageErrors.push("pageerror"));
+  page.on("response", response => {
+    if (response.status() >= 400 && response.url().includes("/api/")) pageErrors.push(String(response.status()));
+  });
+  const current = page.waitForResponse(r => r.url().endsWith("/cash-ledger/record"));
+  await clickStableComposeTarget(page, draft);
+  expect((await current).ok()).toBe(true);
+  await expect(byId(page, "cash.current.pending-draft")).toBeVisible();
+  await page.waitForTimeout(450);
+  await clickStableComposeTarget(page, page.getByText("补充信息", {exact: true}).last());
+  await expect(byId(page, "cash.draft.editor")).toBeVisible();
+  await page.waitForTimeout(500);
+  const amounts = page.locator('[id^="cash.draft.allocation-"][id$="-amount"]');
+  await expect(amounts).toHaveCount(2);
+  await page.mouse.move(1200, 780);
+  await page.mouse.wheel(0, 925);
+  await page.waitForTimeout(650);
+  await page.screenshot({ path: info.outputPath("editing.png") });
+  for (const [index, value] of ["-40", "-60"].entries()) {
+    const id = await amounts.nth(index).getAttribute("id");
+    await typeIntoComposeInput(page, `[id="${id}"]`, value);
+  }
+  await page.mouse.move(1200, 780);
+  await page.mouse.wheel(0, 370);
+  await page.waitForTimeout(550);
+  await page.screenshot({ path: info.outputPath("filled.png") });
+  const saveDraft = page.waitForResponse(r => r.url().endsWith("/commit"), {timeout: 10000});
+  await click(page, "cash.draft.save");
+  expect((await (await saveDraft).json()).summary.saved_draft).toBe(1);
+  await page.waitForTimeout(900);
+  await page.screenshot({ path: info.outputPath("saved-draft.png") });
+  await expect(byId(page, "cash.current.pending-draft")).toContainText("待确认", {timeout:2500});
+  await expect(byId(page, "cash.current.pending-draft")).not.toContainText("尚未补齐");
+  await expect(draft).toBeVisible();
+  await clickStableComposeTarget(page, page.getByText("补充信息", {exact: true}).last());
+  await expect(byId(page, "cash.draft.editor")).toBeVisible();
+  await page.waitForTimeout(500);
+  await page.mouse.move(1200, 780);
+  await page.mouse.wheel(0, 925);
+  await page.waitForTimeout(650);
+  await typeIntoComposeInput(page, '[id="cash.draft.allocation-1-amount"]', "", {replace: true});
+  await page.mouse.move(1200, 780);
+  await page.mouse.wheel(0, 370);
+  await page.waitForTimeout(550);
+  const extra = page.waitForResponse(r => r.url().includes("/items/") && r.url().includes("cash-mutations"));
+  await click(page, "cash.draft.save");
+  expect((await extra).ok()).toBe(true);
+  await page.waitForTimeout(650);
+  await page.mouse.move(1200, 780);
+  await page.mouse.wheel(0, -2600);
+  await page.waitForTimeout(650);
+  await page.screenshot({ path: info.outputPath("attention.png") });
+  const restore = page.waitForResponse(r => r.url().endsWith("/commit"), {timeout: 10000});
+  await click(page, "cash.maintenance.confirm");
+  expect((await (await restore).json()).summary.saved_draft).toBe(1);
+  await expect(byId(page, "cash.current.pending-draft")).toContainText("尚未补齐各账户金额");
+  await clickStableComposeTarget(page, page.getByText("补充信息", {exact: true}).last());
+  await page.waitForTimeout(550);
+  await page.mouse.move(1200, 780);
+  await page.mouse.wheel(0, 925);
+  await page.waitForTimeout(650);
+  await typeIntoComposeInput(page, '[id="cash.draft.allocation-1-amount"]', "-60");
+  await page.mouse.move(1200, 780);
+  await page.mouse.wheel(0, 370);
+  await page.waitForTimeout(550);
+  const finalized = page.waitForResponse(r => r.url().endsWith("/commit"), {timeout: 10000});
+  await click(page, "cash.draft.finalize");
+  expect((await (await finalized).json()).summary.finalized_draft).toBe(1);
+  await page.waitForTimeout(900);
+  await page.screenshot({ path: info.outputPath("finalized.png") });
+  await expect(byId(page, "cash.current.pending-draft")).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+  expect(writes).toEqual(["/api/v1/cash-import/files", "/api/v1/cash-import/plans/confirm", "/api/v1/cash-import/plans/confirm"]);
+  expect(errors).toEqual([]);
+  expect(legacy).toEqual([]);
 });
 
 test("批量设置分类只刷新在线收支列表", async ({ page, baseURL }, info) => {

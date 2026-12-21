@@ -23,7 +23,10 @@ internal fun CashImportProcessingPanel(state: ImportTaskUiState, sizeClass: Wind
                 state.errorCode?.let { item { Text(cashImportTaskErrorText(it), color = MaterialTheme.colorScheme.error) } }
                 itemsIndexed(state.processingItems) { _, item ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        state.plan?.files?.firstOrNull { it.fileRef == item.fileRef }?.let { Text(it.displayName, style = MaterialTheme.typography.titleSmall) }
+                        state.plan?.files?.firstOrNull { it.fileRef == item.fileRef }?.let { file ->
+                            Text(file.displayName ?: cashImportSourceChannelLabel(file.sourceType.orEmpty()),
+                                style = MaterialTheme.typography.titleSmall)
+                        }
                         Text(localizedText(if (item.plannedAction in setOf("duplicate", "duplicate_in_batch")) "cash_import_duplicate" else "cash_import_not_imported"), style = MaterialTheme.typography.titleSmall)
                         item.message?.takeIf(String::isNotBlank)?.let { Text(it) }
                             ?: item.code?.let { Text(cashImportTaskErrorText(it)) }

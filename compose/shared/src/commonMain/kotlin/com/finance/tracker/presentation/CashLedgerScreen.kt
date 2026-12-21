@@ -195,14 +195,7 @@ internal fun CashLedgerScreen(
     )
     val currentState by currentTask.state.collectAsStateWithLifecycle()
     var showCurrentDetail by remember(currentTask) { mutableStateOf(false) }
-    val ref = currentState.record?.projectionRef
     var openedProjection by remember(currentTask) { mutableStateOf<CashProjection?>(null) }
-    var currentEvidence by remember(currentTask, ref, currentState.savedRevision, currentState.readRevision) { mutableStateOf<CashSourceEvidence?>(null) }
-    var sourceError by remember(currentTask, ref, currentState.savedRevision, currentState.readRevision) { mutableStateOf<String?>(null) }
-    var sourceRetry by remember(currentTask) { mutableStateOf(0) }
-    val currentProjection = currentEvidence?.projection ?: openedProjection?.takeIf {
-        ref != null && it.projectionId == ref.projectionId && it.projectionVersion == ref.projectionVersion
-    }
     LaunchedEffect(currentTask) { currentTask.restore() }
     LaunchedEffect(currentState.recoveryReady) { if (currentState.unresolved) showCurrentDetail = true }
     LaunchedEffect(currentState.savedRevision) {
@@ -216,25 +209,6 @@ internal fun CashLedgerScreen(
         if (!currentState.busy && currentState.plan == null && hasPendingRelations &&
             record.recordOrigin !in setOf("manual", "manual_transfer")) {
             currentTask.beginRelations()
-        }
-    }
-    LaunchedEffect(currentTask, ref, currentState.savedRevision, currentState.readRevision, sourceRetry) {
-        if (ref == null) return@LaunchedEffect
-        sourceError = null
-        try {
-            val evidence = maintenanceRepository.sources(ref.projectionId)
-            if (evidence.projectionVersion != ref.projectionVersion || evidence.projection.projectionId != ref.projectionId) {
-                throw DomainFailure("record_changed", 409, FailureCategory.RECOVERABLE)
-            }
-            currentEvidence = evidence
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            sourceError = when (val code = (failure as? DomainFailure)?.code) {
-                "projection_not_found" -> "record_changed"
-                null -> "request_failed"
-                else -> code
-            }
         }
     }
     val pagedRows = viewModel.cashProjections.collectAsLazyPagingItems()
@@ -456,7 +430,7 @@ internal fun CashLedgerScreen(
                         val filtersActive = state.filters.hasActiveFilters
                         StateMessage(
                             localizedText(when {
-                                state.filters.importTransactionIds != null -> "ledger_import_pending_empty"
+                                state.filters.hasImportScope -> "ledger_import_pending_empty"
                                 filtersActive -> "copy_8eb3d2788b"
                                 else -> "ledger_empty_no_records"
                             }),
@@ -675,6 +649,32 @@ internal fun CashLedgerScreen(
     }
 
     if (showCurrentDetail) CashLedgerTaskOverlay {
+        val ref = currentState.record?.projectionRef
+        var currentEvidence by remember(currentTask, ref, currentState.savedRevision, currentState.readRevision) { mutableStateOf<CashSourceEvidence?>(null) }
+        var sourceError by remember(currentTask, ref, currentState.savedRevision, currentState.readRevision) { mutableStateOf<String?>(null) }
+        var sourceRetry by remember(currentTask) { mutableStateOf(0) }
+        val currentProjection = currentEvidence?.projection ?: openedProjection?.takeIf {
+            ref != null && it.projectionId == ref.projectionId && it.projectionVersion == ref.projectionVersion
+        }
+        LaunchedEffect(currentTask, ref, currentState.savedRevision, currentState.readRevision, sourceRetry) {
+            if (ref == null) return@LaunchedEffect
+            sourceError = null
+            try {
+                val evidence = maintenanceRepository.sources(ref.projectionId)
+                if (evidence.projectionVersion != ref.projectionVersion || evidence.projection.projectionId != ref.projectionId) {
+                    throw DomainFailure("record_changed", 409, FailureCategory.RECOVERABLE)
+                }
+                currentEvidence = evidence
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                sourceError = when (val code = (failure as? DomainFailure)?.code) {
+                    "projection_not_found" -> "record_changed"
+                    null -> "request_failed"
+                    else -> code
+                }
+            }
+        }
         CashCurrentRecordPanel(currentState, currentProjection, sizeClass, currentEvidence, sourceError,
             onLoadSources = {
                 if (sourceError == "record_changed") {
@@ -1067,10 +1067,10 @@ private fun CashFilterPanel(
                         FilterChip(
                             selected = value.confirmationStatus == "pending",
                             onClick = {
-                                onChange(value.copy(confirmationStatus = "pending".takeUnless { value.confirmationStatus == it }, importTransactionIds = null))
+                                onChange(value.withConfirmationStatus("pending".takeUnless { value.confirmationStatus == it }))
                             },
                             label = { Text(when {
-                                value.importTransactionIds != null -> localizedText("ledger_import_pending")
+                                value.hasImportScope -> localizedText("ledger_import_pending")
                                 pendingItemCount > 0 -> localizedText("cash_pending_count", pendingItemCount.toString())
                                 else -> localizedText("cash_confirmation_pending")
                             }) },
@@ -1435,7 +1435,7 @@ private fun CashDetailedFilters(
                 categoryFilter(Modifier.fillMaxWidth())
                 ChoicePicker(localizedText("cash_confirmation_filter"), value.confirmationStatus.orEmpty(),
                     listOf("" to localizedText("ledger_quick_all"), "pending" to localizedText("cash_confirmation_pending"), "confirmed" to localizedText("cash_confirmation_confirmed")),
-                    { onChange(value.copy(confirmationStatus = it.ifEmpty { null }, importTransactionIds = value.importTransactionIds.takeIf { _ -> it == "pending" })) }, modifier = Modifier.fillMaxWidth(), semanticId = "ledger.filter.confirmation")
+                    { onChange(value.withConfirmationStatus(it.ifEmpty { null })) }, modifier = Modifier.fillMaxWidth(), semanticId = "ledger.filter.confirmation")
                 ChoicePicker(localizedText("cash_record_state"), value.state.orEmpty(),
                     listOf("" to localizedText("ledger_quick_all"), "draft" to localizedText("cash_state_draft"), "posted" to localizedText("cash_state_posted")),
                     { onChange(value.copy(state = it.ifEmpty { null })) }, modifier = Modifier.fillMaxWidth(), semanticId = "ledger.filter.state")

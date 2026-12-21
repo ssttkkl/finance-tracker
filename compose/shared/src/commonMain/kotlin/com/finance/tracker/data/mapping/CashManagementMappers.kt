@@ -26,6 +26,7 @@ fun CashFiltersDto.toDomain(): CashFilters = CashFilters(
     state = state, confirmationStatus = confirmationStatus,
     hideZeroAmount = hideZeroAmount?.toBooleanStrictOrNull() ?: true,
     importTransactionIds = importTransactionIds,
+    importReceiptId = importReceiptId,
 )
 
 fun CashFilters.toDto(): CashFiltersDto = CashFiltersDto(
@@ -44,6 +45,7 @@ fun CashFilters.toDto(): CashFiltersDto = CashFiltersDto(
     state = state, confirmationStatus = confirmationStatus,
     hideZeroAmount = hideZeroAmount.toString(),
     importTransactionIds = importTransactionIds,
+    importReceiptId = importReceiptId,
 )
 
 fun AccountListDto.toDomain(): AccountList = AccountList(

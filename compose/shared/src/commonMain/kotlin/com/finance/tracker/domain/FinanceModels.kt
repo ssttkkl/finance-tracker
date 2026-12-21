@@ -331,7 +331,16 @@ data class CashFilters(
     val confirmationStatus: String? = null,
     val hideZeroAmount: Boolean = true,
     val importTransactionIds: Set<String>? = null,
-)
+    val importReceiptId: String? = null,
+) {
+    val hasImportScope: Boolean get() = importReceiptId != null || importTransactionIds != null
+
+    fun withConfirmationStatus(status: String?) = copy(
+        confirmationStatus = status,
+        importTransactionIds = importTransactionIds.takeIf { status == "pending" },
+        importReceiptId = importReceiptId.takeIf { status == "pending" },
+    )
+}
 
 data class AccountList(
     val items: List<Account> = emptyList(),
