@@ -5267,3 +5267,45 @@ COMMIT;
     account_call(update, "disable", original["account_id"], 403, "PATCH")
     assert not account_call(account_id=new_id)["capabilities"]["can_update"]
     account_call(dict(loan, name="无权限"), key="viewer", status=403)
+
+    def check_cash_dates():
+        cli("workspace", "create", "--name", "时区")
+        wallet = str(cli("account", "create", "--name", "现金")["id"])
+
+        def add(instant):
+            saved = cli("cash", "add", "--account", wallet, "--currency", "CNY", "--amount=-1",
+                        "--occurred-at", instant, "--type", "consumption", "--subtype", "not_applicable", "--json")
+            return saved["receipt"]["retained_transaction_id"]
+
+        def check_day(zone, day, expected):
+            args = ("--timezone", zone, "--date-from", day, "--date-to", day, "--json")
+            listing = cli("cash", "list", "--start-index", "0", *args)["page"]
+            assert listing["total_count"] == len(expected)
+            assert {item["transaction_id"] for item in listing["items"]} == set(expected)
+            months = cli("cash", "summary", *args)["months"]
+            assert months == listing["monthly_summaries"]
+            if expected:
+                month, = months
+                assert month["month"] == day[:7]
+                assert month["currencies"][0]["expense"] == str(-len(expected))
+            else:
+                assert not months
+
+        same = add("2026-08-31T17:00:00Z")
+        check_day("UTC", "2026-08-31", [same])
+        check_day("Asia/Shanghai", "2026-08-31", [])
+        check_day("Asia/Shanghai", "2026-09-01", [same])
+
+        add("2026-03-08T04:59:59.999999Z")
+        spring = [add("2026-03-08T05:00:00Z"), add("2026-03-09T03:59:59.999999Z")]
+        add("2026-03-09T04:00:00Z")
+        check_day("America/New_York", "2026-03-08", spring)
+
+        add("2026-11-01T03:59:59.999999Z")
+        autumn = [add("2026-11-01T04:00:00Z"), add("2026-11-01T05:30:00Z"),
+                  add("2026-11-01T06:30:00Z"), add("2026-11-02T04:59:59.999999Z")]
+        add("2026-11-02T05:00:00Z")
+        check_day("America/New_York", "2026-11-01", autumn)
+        print("收支列表及汇总跨月、夏令时起止日通过")
+
+    check_cash_dates()
