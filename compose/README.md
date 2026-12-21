@@ -175,10 +175,14 @@ cargo build --release -p ft-cli
 ./target/release/ft-cli --help
 ```
 
-全局 `--server URL`（或 `FT_SERVER_URL`）指定服务端地址；令牌与当前工作区存在状态文件里，路径由 `FT_CLI_STATE` 覆盖，默认 `~/.config/ft/cli.json`。如果尚未选择工作区，运行 `ft-cli workspace list` 查看 ID，再运行 `ft-cli workspace use ID`。账本请求会携带本地选择。另一个进程切换了同一会话的工作区时，旧选择会被拒绝。会话到期后请重新登录。
+通过 `--server URL` 或 `FT_SERVER_URL` 指定服务地址。远端使用 HTTPS，本机环回地址也支持 HTTP。注册和登录时，建议从标准输入读取密码。也可用 `--password`，但参数可能出现在进程列表或命令历史中。
+
+`ft-cli auth status` 查看会话。服务地址、登录令牌和当前工作区保存在本机明文文件 `~/.config/ft/cli.json`，可用 `FT_CLI_STATE` 指定仓库外的路径。Unix 下新写入的文件仅当前用户可读写。不要分享此文件。会话到期后请重新登录。
+
+用 `ft-cli workspace list` 查看 ID，再用 `ft-cli workspace use ID` 切换工作区。可用 `current` 查看当前选择，用 `rename --name NAME` 改名，删除时需传 `delete --confirm-name NAME`。管理成员时使用 `workspace member list`、`set-role USER_ID --role ROLE` 或 `remove USER_ID`。管理员用 `workspace invite create --role viewer` 或 `--role editor` 创建邀请。受邀人用 `workspace invite preview TOKEN` 查看，登录后用 `workspace invite accept TOKEN` 加入。邀请令牌只交给受邀人。
 
 ```bash
-ft-cli auth register --email me@example.com --password password-123456
+ft-cli auth register --email me@example.com --password-stdin < "$PASSWORD_FILE"
 ft-cli workspace create --name 我的账本
 ft-cli account create --name 零钱
 ft-cli ledger version

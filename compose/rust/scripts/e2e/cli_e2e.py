@@ -108,9 +108,126 @@ def dump(section, limit=200):
     return rows
 
 
+def check_concurrent_login(other_login=True):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from pathlib import Path
+    from threading import Thread, Event
+
+    started, finish = Event(), Event()
+
+    class Deferred(BaseHTTPRequestHandler):
+        def do_POST(self):
+            started.set()
+            finish.wait(10)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"ok":false}')
+
+        def log_message(self, *_):
+            pass
+
+    path = Path(WORK) / "race.json"
+    env = dict(ENV, FT_CLI_STATE=str(path))
+    with HTTPServer(("127.0.0.1", 0), Deferred) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        original = json.dumps(dict(server=base, token="first"))
+        path.write_text(original)
+        Thread(target=server.handle_request, daemon=True).start()
+        slow = subprocess.Popen([CLI, "--server", base, "--json", "auth", "logout"],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            assert started.wait(5)
+            if other_login:
+                subprocess.run([CLI, "auth", "register", "--email", "race@example.invalid",
+                                "--password-stdin"], env=env, input=b"Test-race-1234",
+                               stdout=subprocess.DEVNULL, timeout=5, check=True)
+            else:
+                path.write_text(json.dumps(dict(server=base, token="first", active_workspace_id="other")))
+            new = path.read_text()
+        finally:
+            finish.set()
+            out, _ = slow.communicate(timeout=5)
+        assert slow.returncode != 0
+        if other_login:
+            assert new == path.read_text() and json.loads(out)["error"]["code"] == "session_changed"
+        else:
+            assert not json.loads(path.read_text()).get("token")
+            assert json.loads(out)["error"]["code"] == "protocol_error"
+    path.write_text(original)
+    for code in ("network_unavailable", "authentication_required"):
+        result = subprocess.run([CLI, "--server", base, "--json", "auth", "logout"],
+                                env=env, capture_output=True)
+        assert result.returncode and json.loads(result.stdout)["error"]["code"] == code
+        assert not json.loads(path.read_text()).get("token")
+
+
+def check_identity():
+    check_concurrent_login()
+    check_concurrent_login(False)
+    from pathlib import Path
+    import stat
+    def invoke(name, *args, password=None, ok=True):
+        path = Path(WORK) / (name + ".json")
+        env = dict(ENV, FT_CLI_STATE=str(path))
+        result = subprocess.run([CLI, "--json", *args], input=password, text=True, capture_output=True, env=env)
+        assert (result.returncode == 0) == ok, (args[:2], result.returncode)
+        data = json.loads(result.stdout)
+        if name != "anonymous" and path.exists():
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+            token = json.loads(path.read_text()).get("token")
+            if token:
+                assert token not in result.stdout + result.stderr
+        if not ok:
+            assert data["error"]["code"]
+        return data
+
+    email = "owner@example.invalid"
+    secret = "  Test-login-1234 "
+    for value in ("", "x" * 8193):
+        invoke("owner", "auth", "register", "--email", email, "--password-stdin", password=value, ok=False)
+    invoke("owner", "auth", "register", "--email", email, "--password-stdin", "--password", secret, ok=False)
+    created = invoke("owner", "auth", "register", "--email", email, "--password-stdin", password=secret + "\r\n")
+    assert created == {"user": {"email": email}, "active_workspace_id": None, "workspaces": []}
+    handle = (Path(WORK) / "owner.json").open()
+    with handle:
+        invoke("owner", "auth", "logout")
+        assert json.load(handle)["token"]
+    invoke("owner", "auth", "login", "--email", email, "--password-stdin", password=secret)
+    owner = lambda *args, **opts: invoke("owner", "workspace", *args, **opts)
+    guest = lambda *args, **opts: invoke("guest", "workspace", *args, **opts)
+    first = owner("create", "--name", "First")
+    wid = first["active_workspace_id"]
+    assert first == owner("list") == invoke("owner", "auth", "status")
+    assert owner("current")["id"] == wid
+    owner("rename", "--name", "Wrong", "--workspace", "other", ok=False)
+    assert owner("rename", "--name", "Family", "--workspace", wid)["workspaces"][0]["name"] == "Family"
+    invitation = owner("invite", "create", "--role", "viewer")
+    assert set(invitation) == {"token", "role", "expires_in_days"}
+    token = invitation["token"]
+    preview = invoke("anonymous", "workspace", "invite", "preview", token)
+    assert preview["workspace"]["name"] == "Family" and preview["role"] == "viewer"
+    invoke("guest", "auth", "register", "--email", "guest@example.invalid",
+                 "--password", "Test-guest-1234")
+    assert guest("invite", "accept", token)["active_workspace_id"] == wid
+    assert guest("current")["role"] == "viewer"
+    guest("rename", "--name", "blocked", ok=False)
+    listing = owner("member", "list")
+    assert set(listing) == {"workspace", "members"} and len(listing["members"]) == 2
+    assert listing["workspace"] == {"id": wid, "name": "Family"}
+    assert all(set(m) == {"user_id", "email", "role", "is_self"} for m in listing["members"])
+    uid = next(m["user_id"] for m in listing["members"] if m["email"] == "guest@example.invalid")
+    updated = owner("member", "set-role", uid, "--role", "editor", "--workspace", wid)
+    assert any(m["user_id"] == uid and m["role"] == "editor" for m in updated["members"])
+    assert owner("member", "remove", uid) == {"ok": True}
+    owner("delete", "--confirm-name", "Wrong", ok=False)
+    assert not owner("delete", "--confirm-name", "Family")["workspaces"]
+    record("auth.stdin-atomic-workspace", True)
+
+
 def main():
     os.makedirs(WORK, exist_ok=True)
 
+    check_identity()
     # 1. 认证与工作区
     register = cli_json("auth", "register", "--email", "e2e@example.invalid", "--password", "E2ePass-1234")
     record("auth.register", register.get("user", {}).get("email") == "e2e@example.invalid", str(register)[:120])

@@ -64,7 +64,12 @@ def cli_entries():
             entries.append({"kind": "cli", "command": "ft " + name})
             continue
         for sub in groups.get(enum, []):
-            entries.append({"kind": "cli", "command": "ft %s %s" % (name, sub)})
+            nested = groups.get(mapping.get(sub, "")) if name == "workspace" else None
+            if nested:
+                for action in nested:
+                    entries.append({"kind": "cli", "command": f"ft {name} {sub} {action}"})
+            else:
+                entries.append({"kind": "cli", "command": f"ft {name} {sub}"})
     return sorted(entries, key=lambda item: item["command"])
 
 

@@ -1917,6 +1917,10 @@
   },
   {
    "kind": "cli",
+   "command": "ft auth status"
+  },
+  {
+   "kind": "cli",
    "command": "ft cash add"
   },
   {
@@ -2029,7 +2033,43 @@
   },
   {
    "kind": "cli",
+   "command": "ft workspace current"
+  },
+  {
+   "kind": "cli",
+   "command": "ft workspace delete"
+  },
+  {
+   "kind": "cli",
+   "command": "ft workspace invite accept"
+  },
+  {
+   "kind": "cli",
+   "command": "ft workspace invite create"
+  },
+  {
+   "kind": "cli",
+   "command": "ft workspace invite preview"
+  },
+  {
+   "kind": "cli",
    "command": "ft workspace list"
+  },
+  {
+   "kind": "cli",
+   "command": "ft workspace member list"
+  },
+  {
+   "kind": "cli",
+   "command": "ft workspace member remove"
+  },
+  {
+   "kind": "cli",
+   "command": "ft workspace member set-role"
+  },
+  {
+   "kind": "cli",
+   "command": "ft workspace rename"
   },
   {
    "kind": "cli",

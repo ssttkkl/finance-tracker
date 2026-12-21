@@ -7,36 +7,38 @@ description: 使用 Finance Tracker 的 ft CLI 操作个人账本、运维后端
 
 ## 连接服务与选择工作区
 
-先运行 `ft --version`。如未安装，在 Node.js 26.2.0 或更高版本的环境中，从项目 **Ledger CLI** 工作流的成功运行下载 artifact，解压后安装其中的 npm 包。以下命令假设当前目录中是 0.1.0 版本。[CLI 构建产物](https://github.com/ssttkkl/finance-tracker/actions/workflows/ledger-cli.yml)
+先运行 `ft --version`。若尚未安装，在仓库根目录构建 Rust CLI，将可执行文件安装为 `ft`。以下示例假定 `~/.local/bin` 已加入 PATH。
 
 ```sh
-npm install --global ./finance-tracker-cli-0.1.0.tgz
+(cd compose/rust && cargo build --locked --release -p ft-cli)
+mkdir -p "$HOME/.local/bin"
+install -m 755 compose/rust/target/release/ft-cli "$HOME/.local/bin/ft"
 ft --help
 ```
 
-将 `FT_CLI_SERVER` 设为用户的服务地址，也可以逐次传 `--server URL`。远端使用 HTTPS，本机环回地址可用 HTTP。先执行 `ft auth status --json`；需要登录时，通过标准输入提供密码，例如从用户指定的凭据文件读取。已有会话可直接选择工作区。
+将 `FT_SERVER_URL` 设为服务地址，也可以逐次传 `--server URL`。远端使用 HTTPS，本机环回地址可用 HTTP。先执行 `ft auth status --json`。需要登录时，从用户指定的凭据文件通过标准输入提供密码，避免使用可能留在命令历史中的 `--password`。
 
 ```sh
 ft auth login --email "$EMAIL" --password-stdin --json < "$PASSWORD_FILE"
 ft workspace list --json
 ft workspace use "$WORKSPACE_ID" --json
-ft account list --workspace "$WORKSPACE_ID" --json
+ft workspace member list --workspace "$WORKSPACE_ID" --json
 ```
 
-从返回值选择工作区和账户的 ID。后续命令带上 `--workspace "$WORKSPACE_ID"`，防止同一会话在另一进程切换工作区后写错账本。macOS 默认使用登录钥匙串；无交互环境可由密钥管理器为各次调用注入同一 `FT_CLI_STORAGE_KEY`（32 字节密钥的 Base64）。跨进程恢复需沿用原服务、身份和状态目录（默认 `~/.finance-tracker-cli`）。
+从返回值选择工作区和账户 ID。支持 `--workspace` 的命令应传入预期工作区 ID。登录令牌和当前工作区以明文保存到 `~/.config/ft/cli.json`，Unix 下写入权限为 0600。自动化脚本通过 `FT_CLI_STATE` 指定仓库外独立的状态文件，不共享文件或输出令牌。
 
 ## 后端运维与业务测试
 
-先用 `ft --help` 和对应命令组的帮助确定覆盖范围。用 `ft auth session` 查看当前会话，带上工作区 ID 查询收支，避免读取其他账本。
-
-在源码仓库测试后端业务时，优先从实际安装的 CLI 发起操作并核对结果。以下命令从仓库根目录执行，使用 JDK 21 和 CLI 所需的 Node.js：
+优先通过实际 CLI 复现业务问题。以下命令在独立 SQLite 库中验证真实请求，使用合成数据，端口须空闲。
 
 ```sh
-(cd compose && ./gradlew :backend:installDist :cli:stageNpm)
-node --test compose/cli/test/server.test.cjs
+cd compose/rust
+cargo build --locked
+work=$(mktemp -d)
+scripts/verify/cli-e2e.sh "$work/qa" "sqlite://$work/cli.db?mode=rwc" 29871
 ```
 
-该测试用合成数据、临时状态目录和独立 SQLite 库启动后端，打包安装 `ft` 后验证真实请求与收据恢复。要验证 PostgreSQL，先准备专用、库名以 `_test` 结尾的数据库，显式配置 `FT_TEST_POSTGRES_URL` 后运行同一命令。服务启动、部署、数据库迁移及 CLI 尚未覆盖的能力使用对应的运维入口；定位 HTTP 协议、存储或内部逻辑问题时运行相应专项测试。
+验证 PostgreSQL 时，准备专用空库，库名以 `_test` 结尾。显式设置 `FT_TEST_POSTGRES_URL`，执行 `scripts/verify/cli-e2e.sh "$work/pg" "$FT_TEST_POSTGRES_URL" 29871 pg`。服务启动、部署、迁移及 CLI 未覆盖的流程使用对应的运维入口。
 
 ## 查账与记账
 

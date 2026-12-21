@@ -1,5 +1,29 @@
 ## ADDED Requirements
 
+### Requirement: 终端在线身份与工作区操作
+
+Rust CLI MUST 支持 auth register、login、status、logout。注册与登录 MUST 接受 --password-stdin 或 --password，不能同时使用。标准输入按 UTF-8 读取，最多 8192 字节，去掉末尾换行。会话状态 MUST 以当前用户私有权限原子保存，输出会话仅含用户、活动工作区 ID 与工作区列表，MUST NOT 打印登录令牌。
+
+#### Scenario: 登录并选择工作区
+
+- **WHEN** 用户通过标准输入登录，使用 workspace list、current、use 或 create 查看和选择工作区
+- **THEN** list、use 和 create 返回会话，current 返回活动工作区。命令沿用原有 Kotlin 业务字段，未选工作区不得尝试操作其他工作区
+
+#### Scenario: 并发登录和退出
+
+- **WHEN** 一个终端请求尚未完成，另一个终端在同一状态文件登录新会话
+- **THEN** 旧响应不得覆盖或清除新会话。退出时须清除原会话，远端退出失败须返回失败，未登录时不得宣称成功
+
+#### Scenario: 管理工作区
+
+- **WHEN** 用户执行 workspace rename、delete、member list、set-role、remove 或 invite create
+- **THEN** CLI 绑定当前工作区并检查显式 --workspace，删除要求 --confirm-name，按原命令返回会话、成员列表、移除结果或邀请，冲突不改写其他工作区
+
+#### Scenario: 受邀加入
+
+- **WHEN** 用户先用 workspace invite preview TOKEN 查看邀请，再登录执行 workspace invite accept TOKEN
+- **THEN** 预览无需登录，接受后返回新会话，后续操作绑定实际加入的工作区和授予的角色
+
 ### Requirement: CLI 管理账户币种
 
 ft account create MUST 支持多次传 --currency，省略时只设置 CNY。ft account add-currency ID --currency CODE MUST 在当前工作区按账户修订追加币种并保留已有币种。预览和一步导入缺少币种时 MUST 非零退出，返回原准备 ID 和按账户汇总的缺少币种。改选账户失败 MUST 返回原 batch_id，允许用 --batch-id 重试。

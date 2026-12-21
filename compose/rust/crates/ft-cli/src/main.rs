@@ -3,6 +3,9 @@
 mod maintenance;
 mod currency;
 mod cash;
+mod session;
+mod workspace;
+use workspace::{MemberCommand, InviteCommand};
 
 use std::path::PathBuf;
 
@@ -12,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Parser, Debug)]
-#[command(name = "ft", about = "财务账本客户端（在线优先）")]
+#[command(name = "ft", version, about = "财务账本客户端（在线优先）")]
 struct Cli {
     /// 服务端地址（默认取 FT_SERVER_URL，其次状态文件，最后 http://127.0.0.1:8080）
     #[arg(long, global = true, env = "FT_SERVER_URL")]
@@ -82,8 +85,9 @@ enum AssistantCommand {
 
 #[derive(Subcommand, Debug)]
 enum AuthCommand {
-    Register { #[arg(long)] email: String, #[arg(long)] password: String },
-    Login { #[arg(long)] email: String, #[arg(long)] password: String },
+    Register(session::Login),
+    Login(session::Login),
+    Status,
     Logout,
     Session,
 }
@@ -93,6 +97,13 @@ enum WorkspaceCommand {
     List,
     Create { #[arg(long)] name: String },
     Use { workspace_id: String },
+    Current,
+    Rename { #[arg(long)] name: String, #[arg(long)] workspace: Option<String> },
+    Delete { #[arg(long)] confirm_name: String, #[arg(long)] workspace: Option<String> },
+    #[command(subcommand)]
+    Member(MemberCommand),
+    #[command(subcommand)]
+    Invite(InviteCommand),
 }
 
 #[derive(Subcommand, Debug)]
@@ -236,7 +247,7 @@ enum ImportCommand {
     },
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct State {
     #[serde(default)]
     server: Option<String>,
@@ -259,21 +270,6 @@ fn load_state() -> State {
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
-}
-
-fn save_state(state: &State) -> Result<(), String> {
-    let path = state_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let text = serde_json::to_string_pretty(state).map_err(|error| error.to_string())?;
-    std::fs::write(&path, text).map_err(|error| error.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
 }
 
 fn new_idempotency_key() -> String {
@@ -307,7 +303,7 @@ async fn run() -> Result<(), String> {
             } else {
                 error
             };
-            if matches!(error.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand) {
+            if matches!(error.kind(), ErrorKind::DisplayVersion | ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand) {
                 println!("{}", serde_json::json!({"help":error.to_string()}));
                 std::process::exit(0);
             }
@@ -343,8 +339,13 @@ async fn run() -> Result<(), String> {
         .or_else(|| state.server.clone())
         .unwrap_or_else(|| "http://127.0.0.1:8080".to_string());
     let base = server.trim_end_matches('/').to_string();
-    let authenticating = matches!(&cli.command, Command::Auth(AuthCommand::Register { .. } | AuthCommand::Login { .. }));
-    if !authenticating && state.token.is_some() && state.server.as_deref() != Some(base.as_str()) {
+    let authenticating = matches!(&cli.command, Command::Auth(AuthCommand::Register(_) | AuthCommand::Login(_)));
+    let preview = matches!(&cli.command, Command::Workspace(WorkspaceCommand::Invite(InviteCommand::Preview { .. })));
+    if !session::valid_server(&base) {
+        if cli.json { print_value(&serde_json::json!({"error":{"code":"invalid_parameter","parameter":"--server"}}))?; }
+        return Err("invalid_parameter --server".into());
+    }
+    if !authenticating && !preview && state.token.is_some() && state.server.as_deref() != Some(base.as_str()) {
         if cli.json {
             print_value(&serde_json::json!({"error":{"code":"authentication_required"}}))?;
         }
@@ -376,65 +377,8 @@ async fn run() -> Result<(), String> {
         Command::Cash(CashCommand::Summary(filters)) => maintenance.read_cash(filters, None).await?,
         Command::Cash(CashCommand::Categorize(args)) => maintenance.categorize(args).await?,
         Command::Cash(CashCommand::Delete(args)) => maintenance.delete(args).await?,
-        Command::Auth(AuthCommand::Register { email, password }) => {
-            let credentials = auth::Credentials { email, password };
-            let session = identity(&client, &base, auth::REGISTER, Some(&credentials), None).await?;
-            state.server = Some(base.clone());
-            state.token = Some(session.token.clone());
-            state.active_workspace_id = session.active_workspace_id.clone();
-            save_state(&state)?;
-            print_value(&session)?;
-        }
-        Command::Auth(AuthCommand::Login { email, password }) => {
-            let credentials = auth::Credentials { email, password };
-            let session = identity(&client, &base, auth::LOGIN, Some(&credentials), None).await?;
-            state.server = Some(base.clone());
-            state.token = Some(session.token.clone());
-            state.active_workspace_id = session.active_workspace_id.clone();
-            save_state(&state)?;
-            print_value(&session)?;
-        }
-        Command::Auth(AuthCommand::Logout) => {
-            if let Some(token) = state.token.clone() {
-                let _ = identity(&client, &base, auth::LOGOUT, None, Some(&token)).await;
-            }
-            state.token = None;
-            state.active_workspace_id = None;
-            save_state(&state)?;
-            println!("{{\"ok\":true}}");
-        }
-        Command::Auth(AuthCommand::Session) => {
-            let token = require_token(&state)?;
-            let value = identity(&client, &base, auth::SESSION, None, Some(&token)).await?;
-            print_value(&value)?;
-        }
-        Command::Workspace(WorkspaceCommand::List) => {
-            let token = require_token(&state)?;
-            let value = send(client.get(format!("{base}/api/v1/auth/workspaces")), Some(&token)).await?;
-            print_value(&value)?;
-        }
-        Command::Workspace(WorkspaceCommand::Create { name }) => {
-            let token = require_token(&state)?;
-            let request = auth::CreateWorkspaceRequest { name };
-            let value = identity(&client, &base, auth::CREATE_WORKSPACE, Some(&request), Some(&token)).await?;
-            let id = created_workspace_id(&value)?;
-            state.active_workspace_id = Some(id.to_owned());
-            save_state(&state)?;
-            print_value(&serde_json::json!({"active_workspace_id": id}))?;
-        }
-        Command::Workspace(WorkspaceCommand::Use { workspace_id }) => {
-            let token = require_token(&state)?;
-            let url = workspace_selection_url(&base, &workspace_id)?;
-            let value = identity_at(&client, url, auth::SELECT_WORKSPACE, None, Some(&token)).await?;
-            if value.active_workspace_id.as_deref() != Some(&workspace_id)
-                || value.workspaces.iter().filter(|w| w.id == workspace_id).count() != 1
-            {
-                return Err("protocol_error".into());
-            }
-            state.active_workspace_id = Some(workspace_id);
-            save_state(&state)?;
-            print_value(&serde_json::json!({"active_workspace_id": state.active_workspace_id}))?;
-        }
+        Command::Auth(action) => session::output(session::authenticate(&client, &base, &mut state, action).await, cli.json)?,
+        Command::Workspace(action) => session::output(workspace::execute(&client, &base, &mut state, action).await, cli.json)?,
         Command::Ledger(LedgerCommand::Version) => {
             let token = require_token(&state)?;
             let value = send(client.get(format!("{base}/api/v1/ledger/version")), Some(&token)).await?;
@@ -625,6 +569,17 @@ mod workspace_tests {
     use super::*;
 
     #[test]
+    fn identity_rejects_positional_members_and_workspaces() {
+        for value in [
+            serde_json::json!({"workspace":["a","家庭"]}),
+            serde_json::json!({"members":[["uid","mail","viewer",true,"date"]]}),
+            serde_json::json!({"items":[["uid","mail","viewer",true,"date"]]}),
+        ] {
+            assert!(decode_identity::<Value>(value).is_err());
+        }
+    }
+
+    #[test]
     fn array_response_cannot_activate_a_workspace() {
         let user = serde_json::json!({"email":"u@example.invalid","id":"u"});
         let list = serde_json::json!([{"id":"a","name":"家庭","role":"admin"}]);
@@ -747,7 +702,7 @@ fn require_token(state: &State) -> Result<String, String> {
     state
         .token
         .clone()
-        .ok_or_else(|| "尚未登录，先执行 ft auth login".to_string())
+        .ok_or_else(|| "authentication_required 请先执行 ft auth login".to_string())
 }
 
 async fn identity<I: Serialize, O: serde::de::DeserializeOwned>(
@@ -797,8 +752,10 @@ async fn identity_at<I: Serialize, O: serde::de::DeserializeOwned>(
 }
 
 fn decode_identity<O: serde::de::DeserializeOwned>(value: Value) -> Result<O, String> {
-    if !value.is_object() || value.get("user").is_some_and(|user| !user.is_object())
-        || value.get("workspaces").and_then(Value::as_array).is_some_and(|list| list.iter().any(|w| !w.is_object()))
+    if !value.is_object()
+        || ["user", "workspace"].iter().any(|k| value.get(*k).is_some_and(|v| !v.is_object()))
+        || ["workspaces", "members", "items"].iter().any(|k| value.get(*k)
+            .is_some_and(|v| v.as_array().is_none_or(|list| list.iter().any(|w| !w.is_object()))))
     {
         return Err("protocol_error".into());
     }
@@ -814,11 +771,11 @@ async fn send_with_status(request: reqwest::RequestBuilder, token: Option<&str>)
         Some(token) => request.bearer_auth(token),
         None => request,
     };
-    let response = request.send().await.map_err(|error| error.to_string())?;
+    let response = request.send().await.map_err(|_| "network_unavailable 网络异常")?;
     let batch = response.url().path().strip_prefix("/api/v1/cash-import/batches/")
         .and_then(|path| path.strip_suffix("/confirm")).map(str::to_owned);
     let status = response.status();
-    let text = response.text().await.map_err(|error| error.to_string())?;
+    let text = response.text().await.map_err(|_| "network_unavailable 网络异常")?;
     let value: Value = serde_json::from_str(&text).unwrap_or_else(|_| Value::String(text.clone()));
     if !status.is_success() {
         let code = value
