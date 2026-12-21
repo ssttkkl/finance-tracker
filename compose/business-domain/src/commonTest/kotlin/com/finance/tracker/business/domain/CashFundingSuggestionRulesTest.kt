@@ -2,8 +2,15 @@ package com.finance.tracker.business.domain
 
 import com.finance.tracker.business.contracts.*
 import kotlin.test.*
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 
 class CashFundingSuggestionRulesTest {
+    private fun source() = LedgerSnapshotDto("w", "0", CASH_RULES_VERSION,
+        LedgerFactsDto(listOf(LedgerAccountFactDto("10", "现金", "cash", true, JsonArray(listOf(JsonPrimitive("CNY"))), "1")),
+            emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(),
+            emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), "0"))
+
     private fun group(ref: String = "ref", source: String = "ccb_debit", kind: String = "file_account", identity: String = "123456") =
         CashFundingGroup(ref, source, kind, "owner", identity, "Synthetic", currencies = listOf("CNY"), rowRefs = listOf("a:r1"))
     private class Reads {
@@ -83,7 +90,7 @@ class CashFundingSuggestionRulesTest {
     }
 
     @Test fun localSuggestionsReadTheSameSnapshotAndDoNotApplyCurrencyOrCardTailFallbacks() {
-        val initial = LocalCashImportBusinessPlanTest().source()
+        val initial = source()
         val time = "2026-10-01T00:00:00Z"
         val alias = LedgerAccountAliasFactDto("1", "account_identifier", "123456", "10", time, time)
         val mapping = LedgerStatementMappingFactDto("1", "ccb_debit", "funding_group_v1", "ref", null, "user", "1", time, time)
@@ -96,7 +103,7 @@ class CashFundingSuggestionRulesTest {
         assertEquals(none, suggestLocalCashFundingAccounts(listOf(group()), tailOnly).getValue("ref"))
     }
     @Test fun preparationFactsPreserveOldMappingKeysAndExactRevisions() {
-        val initial = LocalCashImportBusinessPlanTest().source()
+        val initial = source()
         val time = "2026-10-01T00:00:00Z"
         val account = initial.facts.accounts.first().copy(id = "9007199254740993", revision = "9007199254740995")
         val alias = LedgerAccountAliasFactDto("1", "account_identifier", "123456", account.id, time, time)

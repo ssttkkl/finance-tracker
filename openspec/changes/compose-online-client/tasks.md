@@ -13,6 +13,8 @@
 
 ## 3. 任务拆分
 
+- [x] 清理共享领域模块和请求模块的旧导入执行代码。先拦截离线计算依赖，再按声明检查调用方，保留仍被使用的辅助函数。写集请求与收据协议随 D12 路由删除。
+
 - [x] 移除 Web Worker 在浏览器本地计算现金导入的导出函数，三端删除对应计算、原文件捕获、归档装配与重算适配。保留同一模块实际使用的快照、HTTP 请求、账本与投资展示，验证 Worker 调用隔离、取消及重建。
 
 - [x] D12 旧导入提交类型仍由本地批次归档、离线预览和 Worker 使用。先用源码门禁复现存储依赖，拆除 SQL 归档与会话访问，再清理计算与旧服务接口。既有存储不迁移，不删除个人文件。
@@ -142,6 +144,8 @@
 
 ## 4. 构建
 
+- [x] 删除 KMP 旧导入计划、关系发现、账户映射计算、写集构造与离线重试。单独保留共用的快照摘要、数词解析与上传上限。三端客户端只读取在线预览和结果。
+
 - [x] 移除浏览器 Worker 的本地账单解析、预览、确认材料组装、按原文件重算及结果归档，删除三端对应适配。保留 HTTP、快照、账本和投资展示调用。旧界面测试迁至 Rust 服务，原生端共用同一上传逻辑，无界面变化。
 
 - [x] 移除共享会话的 LedgerImportBatches、旧归档 SQL、离线预览及平台适配。三端均不再保存本地账单批次。Worker 的账单计算实现和结果类型待清理。
@@ -260,6 +264,8 @@
 - [ ] 迁移投资及其余计算。核实三端调用清零后删除端侧引擎及旧写集入口。
 
 ## 5. 审查
+
+- [x] 5a 与 5b 独立复核通过，抽出的共用函数与原实现一致，现有资金来源建议测试恢复所需的快照夹具。没有新增 DTO 或 UI。原写集请求和结果 DTO 随 Rust 路由下线。
 
 - [x] 独立 5a 与 5b 契约复核指出 Worker JS 入口的多行导入被错误删除，导致保留的模块无法启动。恢复声明，补入口语法与真实浏览器重建检查，重审通过。账户重试验证补充目录刷新成功断言。无视觉或组件改动。
 
@@ -387,6 +393,8 @@
 - [ ] 独立范围、工程、契约、UI 复用、设计、安全和最终差异复核。
 
 ## 6. 测试与 QA
+
+- [x] 2026-12-21 15:04 CST，基线和 HEAD 86f915674，暂存副本。online-client.py 先报 3 处再通过。Gradle :business-contracts:jvmTest 35、:business-domain:jvmTest 525、:client-operations:jvmTest 42、:shared:testAndroidHostTest 除缺环境的投资集成类外 1040 项通过。:shared:compileTestKotlinJs、:shared:compileTestKotlinWasmJs、:webApp:wasmJsBrowserDevelopmentWebpack 通过。同版 SQLCipher 直接链接副本 :shared:compileKotlinIosArm64、:shared:iosSimulatorArm64Test 992 项通过。Chromium 127.0.0.1 端口 29763、29764，同 Worker 清理视口和场景，首次检测到 ERR_NETWORK_CHANGED，保持断言重跑 7 项均通过。无存储或服务端变化。
 
 - [x] 2026-12-21 14:54 CST，基线与 HEAD 0d78664c4，隔离暂存。online-client.py 先报 19 处再通过，Worker 导出与入口语法检查均先失败再通过。qa/web 下 npm run test:node 45 项通过。Gradle :shared:compileTestKotlinJs、:shared:compileTestKotlinWasmJs、:webApp:wasmJsBrowserDevelopmentWebpack 通过，:shared:testAndroidHostTest 排除缺投资环境的集成类后 1040 项通过，直接链接同版 SQLCipher 副本 :shared:compileKotlinIosArm64 和 :shared:iosSimulatorArm64Test 992 项通过。Chromium 127.0.0.1 端口 29763、29764，1440×1050、1440×1100、960×900 和默认视口，共 7 项通过。验证共享 Worker 取消重建、账户重试复用原键并刷新目录、补币种再撤销、导入失败恢复、非法行、上传时关闭、预览和确认。主流程监测无意外控制台错误或旧接口调用，故障分支按测试注入。
 
@@ -539,6 +547,8 @@
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] 导入流程与接口文档改为共享 Rust 预览与确认，功能地图已同步。不再调用的 Kotlin 计算可由原提交恢复，不触及已保存数据。属于用户已定的端与服务分工，无新增跨业务规则。
 
 - [x] 更新 Compose 运行说明与功能地图。旧静态目录仍承载投资展示等请求，发布时保留整套匹配资源，回退也须整体替换。业务决定已落入在线导入规格，不新增通用规则。
 

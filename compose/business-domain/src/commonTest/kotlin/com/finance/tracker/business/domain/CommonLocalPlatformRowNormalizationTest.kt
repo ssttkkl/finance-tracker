@@ -85,7 +85,7 @@ class CommonLocalPlatformRowNormalizationTest {
         }
     }
 
-    @Test fun fusedAlipayEvidenceUsesTheCompleteEnrichedDescription() {
+    @Test fun alipayEvidenceUsesTheCompleteEnrichedDescription() {
         val refund = "😀".repeat(78) + "退款" + "尾"
         val transfer = "转出到银行卡余额宝"
         val funds = "字".repeat(80 - transfer.length) + transfer + "尾"
@@ -100,19 +100,10 @@ class CommonLocalPlatformRowNormalizationTest {
             }),
         )
         val document = alipayDocument(rows)
-        val bytes = byteArrayOf(1, 2, 3)
         val original = normalizeLocalCashStatement(document)
         assertEquals("alipay_desc", original.rows[0].sourceExplanation["_refund_signal"])
         assertEquals("余额宝", original.rows[1].paymentMethod)
         assertEquals("unpaid_closed", original.rows[3].errorCode)
-        val capture = captureCashStatement("test", "alipay.csv", null, 5L, null, bytes, original)
-        val fused = assertNotNull(streamPrepareCashStatement("test", "alipay.csv", null, 5L, null, bytes, document))
-        val encoded = fused.pieces.joinToString("")
-        assertEquals(Json { encodeDefaults = true }.encodeToString(capture), encoded)
-        val decoded = decodeStoredCashImportFile(encoded).toParsedImportFile()
-        assertEquals(buildLocalCashImportContextFiles(listOf(decoded)).single(), fused.preparation.view.getOrThrow())
-        assertEquals(localCashFundingScan.groupsForPreparation(decoded).map { it.copy(rowRefs = emptyList()) to it.rowRefs.size },
-            fused.preparation.funding.getOrThrow())
     }
 
     @Test fun publicObserverCanChangeTheLaterAlipayEvidenceWithoutChangingItsNativeSnapshot() {
