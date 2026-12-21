@@ -54,7 +54,7 @@
 #### Scenario: 展示变化不阻止保存
 
 - **WHEN** 选择账户后，仅账户名称、纯修订或无关币种发生变化，当前所需资格仍满足
-- **THEN** 新流水、草稿转正式及人工资金补丁均可继续预览和提交，不要求用户重新选择
+- **THEN** 系统 MUST 重新校验当前资格，保留仍有效的选择。如果账本版本也改变，须重新预览后再提交，不要求重新选择账户
 
 #### Scenario: 最终分摊账户失效
 
@@ -190,19 +190,23 @@
 
 ### Requirement: 并发文件追加按合并处理
 
-现金导入会话 MUST 允许并发追加文件。追加请求的 `expected_session_revision` MUST 只作为下界校验：不得领先当前会话修订即可合并；服务端 MUST 在最新 open 会话上合并新增文件，并在暂存 CAS 冲突时自动重读重试，不得把并发追加之间的冲突暴露为 `session_changed`。合并后 MUST 保持每个文件独立结果、当前文件集合完整且会话修订单调递增。SQLite 与 PostgreSQL MUST 通过同一 Application Service 表现一致，不得产生部分合并或丢文件。
+现金导入会话 MUST 允许并发追加文件。追加请求的 `expected_session_revision` MUST 介于 1 和当前会话修订之间，含两端；服务端 MUST 在最新 open 会话上合并新增文件，并在暂存 CAS 冲突时自动重读重试，不得把并发追加之间的冲突暴露为 `session_changed`。合并后 MUST 保持每个文件独立结果、当前文件集合完整且会话修订单调递增。SQLite 与 PostgreSQL MUST 通过同一 Application Service 表现一致，不得产生部分合并或丢文件。
 
 #### Scenario: 两个并发追加都保留
 
-- **WHEN** 两个追加请求携带相同的 `expected_session_revision`，并各自提交一个不同的 `client_file_ref`
+- **WHEN** 会话保持开放，两个追加请求携带同一有效修订和不同的新文件引用，合并后未超限且暂存可用
 - **THEN** 最终会话 MUST 同时包含两个文件
 - **AND** 会话修订 MUST 至少增加两次，且两个请求都返回成功或幂等的当前会话，不得丢失任一文件
 
 #### Scenario: 不领先的旧修订仍可追加
 
-- **WHEN** 追加请求携带的 `expected_session_revision` 小于当前会话修订
+- **WHEN** 会话仍开放，追加请求的预期修订至少为 1 且小于当前修订，新增文件合法且未超限
 - **THEN** 服务端 MUST 在最新会话上合并新增文件并返回合并结果
-- **AND** 携带领先于当前修订的未来值 MUST 被拒绝
+
+#### Scenario: 追加使用越界修订
+
+- **WHEN** 追加请求的预期修订为 0 或领先当前会话修订
+- **THEN** 服务端 MUST 拒绝追加，文件集合及修订不变
 
 #### Scenario: CAS 冲突自动重试
 
@@ -212,9 +216,13 @@
 
 #### Scenario: 重复 client_file_ref 幂等
 
-- **WHEN** 追加请求包含已存在的 `client_file_ref`
-- **THEN** 内容摘要相同 MUST 视为已成功并返回当前会话，不得重复添加
-- **AND** 内容摘要不同 MUST 返回 `import_files_invalid`
+- **WHEN** 普通追加复用同会话已有文件引用，内容摘要和修改时间均相同
+- **THEN** 服务端 MUST 返回当前会话，不重复添加文件
+
+#### Scenario: 追加复用引用但文件信息不同
+
+- **WHEN** 普通追加复用已有文件引用，内容摘要改变，或摘要相同但修改时间改变
+- **THEN** 服务端 MUST 返回 `import_files_invalid`，不得隐式替换原文件
 
 #### Scenario: 合并后超过文件上限
 
@@ -282,7 +290,7 @@ Compose 和 CLI MUST 把 CSV、XLSX、PDF 与旧 XLS 上传到当前工作区的
 
 ### Requirement: 导入会话创建与文件上传分离且上传按文件引用幂等
 
-首次导入 MUST 先创建一个空的导入会话，再向已知会话上传文件；创建会话 MUST NOT 接收文件、发布预览或写入业务账本。创建成功 MUST 返回稳定的 `session_id` 和修订；空会话 MUST 不持久化，或带 TTL/等效清理，过期后不可上传。文件上传 MUST 以 `(workspace, session_id, client_file_ref)` 幂等：重复引用 MUST 返回已有文件状态，不重复写入或创建第二个会话。客户端 MUST 能在上传失败后按已知 `session_id` 查询会话及文件状态，并只重试未完成的文件；网络错误 MUST 直接暴露给用户，由用户显式重试，不得自动重建会话或自动重复上传。建会话失败/响应丢失时 MUST NOT 留下含文件或财务数据的会话；本地优先实现不持久化空会话，用户重试 MUST 允许新建。会话及文件 MUST 按工作区/用户隔离，跨工作区或跨用户访问 MUST 拒绝。既有会话追加文件的并发合并、预览、容量和最终提交规则不变。
+首次导入 MUST 先创建一个空的导入会话，再向已知会话上传文件；创建会话 MUST NOT 接收文件、发布预览或写入业务账本。创建成功 MUST 返回稳定的 `session_id` 和修订；空会话 MUST 不持久化，或带 TTL/等效清理，过期后不可上传。文件上传 MUST 以 `(workspace, session_id, client_file_ref)` 幂等：普通追加重复引用且内容摘要和修改时间均相同，MUST 返回已有文件状态，不重复写入或创建第二个会话。客户端 MUST 能在上传失败后按已知 `session_id` 查询会话及文件状态，并只重试未完成的文件；网络错误 MUST 直接暴露给用户，由用户显式重试，不得自动重建会话或自动重复上传。建会话失败/响应丢失时 MUST NOT 留下含文件或财务数据的会话；本地优先实现不持久化空会话，用户重试 MUST 允许新建。会话及文件 MUST 按工作区/用户隔离，跨工作区或跨用户访问 MUST 拒绝。既有会话追加文件的并发合并、预览、容量和最终提交规则不变。
 
 #### Scenario: 创建空会话
 
@@ -310,7 +318,7 @@ Compose 和 CLI MUST 把 CSV、XLSX、PDF 与旧 XLS 上传到当前工作区的
 
 #### Scenario: 重复文件引用
 
-- **WHEN** 同一 `session_id` 下重复提交相同 `client_file_ref`
+- **WHEN** 同一会话内按原文件引用重试普通追加，内容摘要和修改时间均未变化
 - **THEN** 服务端 MUST 返回已有文件状态并视为已应用，不得创建重复文件
 
 #### Scenario: 网络错误不自动重试

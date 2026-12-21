@@ -16,13 +16,13 @@
 
 #### Scenario: 无效登录
 
-- **WHEN** 使用者提交未知邮箱或错误密码
-- **THEN** 系统 MUST 返回相同的未授权错误，且不得创建会话
+- **WHEN** 登录时使用格式有效但未注册的邮箱，或使用已注册邮箱和错误密码
+- **THEN** 两种登录请求 MUST 均返回 401 和 `invalid_credentials`，不得创建会话
 
 #### Scenario: 重复注册
 
-- **WHEN** 提交已注册的规范化邮箱和符合规则的密码
-- **THEN** 返回邮箱不可用的冲突错误，不建立新会话
+- **WHEN** 再次注册已使用的规范化邮箱，且密码符合注册规则
+- **THEN** 注册接口 MUST 返回 409 和 `auth_email_unavailable`，不建立新会话
 
 ### Requirement: 既有 default 工作区安全归属
 

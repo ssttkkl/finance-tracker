@@ -24,7 +24,7 @@
 浏览器入口 MUST 使用 HTTPS，并由持久化的本地 CA 为固定局域网 IPv4 签发证书。浏览器 MUST 获得安全上下文和跨源隔离，`isSecureContext`、`crossOriginIsolated` MUST 为真，`SharedArrayBuffer` MUST 可用；任一条件不满足时 MUST NOT 宣称部署可用。明文 HTTP MUST NOT 作为本部署的 Web 入口发布。根证书 MUST 可由维护者导出并安装到受信设备；未安装根证书的设备 MUST 看到证书错误，不得静默降级到 HTTP。
 
 #### Scenario: 首次打开 HTTPS 入口
-- **WHEN** 浏览器打开本部署的固定 HTTPS 地址
+- **WHEN** 设备已信任本地根证书，未保存登录令牌的浏览器打开本部署的固定 HTTPS 地址
 - **THEN** 页面 MUST 加载 Compose Wasm 应用，`isSecureContext`、`crossOriginIsolated` MUST 为真，`SharedArrayBuffer` MUST 可用，登录页 MUST 可交互
 
 #### Scenario: 设备尚未信任根证书
@@ -44,7 +44,7 @@
 PostgreSQL 数据 MUST 保存在仓库外的命名卷中。空数据库首次启动时 MUST 由 Rust 后端建立当前基线 schema；已有数据库 MUST 按[运行时数据库](../runtime-database/spec.md)校验版本，版本不符时 MUST 失败关闭，不得自动升级、重建或改写。停止、重启或重建容器 MUST NOT 丢失已提交数据，除非维护者显式删除专用卷。
 
 #### Scenario: 空库首次启动
-- **WHEN** 后端连接到没有应用表的 PostgreSQL 数据库
+- **WHEN** 后端连接的 PostgreSQL 数据库在 `public` 下没有版本表和其他普通表
 - **THEN** 后端 MUST 建立当前基线 schema 并开始提供现有 HTTP 合同，数据库版本 MUST 等于该基线版本
 
 #### Scenario: 重启后数据仍在
@@ -72,12 +72,12 @@ PostgreSQL 数据 MUST 保存在仓库外的命名卷中。空数据库首次启
 - **THEN** 后端和 Web 构建 MUST 接受该 HTTP origin
 
 #### Scenario: 拒绝公网明文 HTTP
-- **WHEN** origin 是 `http://8.8.8.8:8080` 或任何非私有 IPv4 的 HTTP 地址
+- **WHEN** HTTP 来源使用公网 IPv4 地址，例如 `http://8.8.8.8:8080`
 - **THEN** 后端 MUST 拒绝启动，Web 构建 MUST 失败并给出可操作错误
 
 #### Scenario: 保持 HTTPS 与本机行为
-- **WHEN** origin 是任意 HTTPS origin，或 `http://127.0.0.1`、`http://localhost` 加端口
-- **THEN** 既有允许行为 MUST 保持不变
+- **WHEN** 来源是格式合法的 HTTPS 站点，或使用 `http://127.0.0.1:8080`、`http://localhost:8080`，不含用户信息、路径、查询或片段
+- **THEN** 服务端与 Web 构建 MUST 接受该来源配置。该配置不改变本地容器只发布 HTTPS 入口的要求
 
 #### Scenario: 拒绝非法 origin 形状
 - **WHEN** origin 包含用户信息、路径、查询参数、片段或非 IPv4 的私有主机名

@@ -65,7 +65,7 @@ Compose 页面 MUST 在调用位置直接使用 Material 3 按钮和文本输入
 - **AND** 页面 MUST 继续直接使用 Material 3 控件完成按钮和输入任务
 
 ### Requirement: Compose dialogs follow Material 3 task and interaction guidance
-Compose modal dialogs MUST open in response to a user action and stay focused on one task. Short decisions and focused input MUST use a basic dialog; workflows explicitly presented as modal tasks with a sequence of steps MUST use a full-screen dialog at compact breakpoints and a basic dialog at regular or wide breakpoints, except where a more specific product contract below requires a different presentation. Cash record detail and editing MUST share a full-screen task at compact breakpoints and a right-side detached modal Side Sheet at regular and wide breakpoints. Side Sheets MUST retain their previously approved outer width bounds; when detached, they MUST have 16 dp margins at the viewport top, bottom, and logical end. Basic dialogs MUST not exceed 560 dp in width. Cash import MUST use its dedicated main-content task page, and current cash maintenance MUST follow its module contract for allowed actions, busy/unknown exit, errors, relation choices and unsaved work. No independent relationship composer is provided. Dialog titles and actions MUST communicate the task and its outcome. Custom dialog containers MUST expose their task title as an accessible pane title. A dialog MUST preserve staged values when dismissed or cancelled, except that live query controls such as ledger filters apply their selections immediately and closing their container does not roll back those filters. Dialogs MUST keep the background unavailable while open and MUST offer a clear way to leave when the task permits dismissal. All task operation buttons MUST remain in a bottom action area. Full-screen and basic dialogs MUST keep their existing action order; a modal Side Sheet MUST align its bottom actions to the left and place its primary action first (leftmost), as specified by the approved product contract. Every non-AlertDialog modal MUST expose a close button on the left side of its header; AlertDialog MUST retain its component-provided actions without action icons. A full-screen task's body MAY scroll while its title and close affordance remain fixed. A compact full-screen dialog MAY present a basic dialog above it for a nested focused task such as editing, discard confirmation, or acknowledgement of a failed submission; a basic dialog MUST NOT present another basic dialog above itself.
+Compose modal dialogs MUST open in response to a user action and stay focused on one task. Short decisions and focused input MUST use a basic dialog; workflows explicitly presented as modal tasks with a sequence of steps MUST use a full-screen dialog at compact breakpoints and a basic dialog at regular or wide breakpoints, except where a more specific product contract below requires a different presentation. Cash record detail and editing MUST share a full-screen task at compact breakpoints and a right-side detached modal Side Sheet at regular and wide breakpoints. Side Sheets MUST retain their previously approved outer width bounds; when detached, they MUST have 16 dp margins at the viewport top, bottom, and logical end. Basic dialogs MUST not exceed 560 dp in width. Cash import MUST use its dedicated full-screen task at every breakpoint, and current cash maintenance MUST follow its module contract for allowed actions, busy/unknown exit, errors, relation choices and unsaved work. Cash details may open the association workflow for permitted actions. Dialog titles and actions MUST communicate the task and its outcome. Custom dialog containers MUST expose their task title as an accessible pane title. Dismissal MUST follow the task contract. Detailed ledger filters change the query only after Apply. Dialogs MUST keep the background unavailable while open and MUST offer a clear way to leave when the task permits dismissal. All task operation buttons MUST remain in a bottom action area. Full-screen and basic dialogs MUST keep their existing action order; a modal Side Sheet MUST align its bottom actions to the left and place its primary action first (leftmost), as specified by the approved product contract. Every non-AlertDialog modal MUST expose a close button on the left side of its header; AlertDialog MUST retain its component-provided actions without action icons. A full-screen task's body MAY scroll while its title and close affordance remain fixed. A compact full-screen dialog MAY present a basic dialog above it for a nested focused task such as editing, discard confirmation, or acknowledgement of a failed submission; a basic dialog MUST NOT present another basic dialog above itself.
 
 #### Scenario: A user cancels a staged value selection
 - **WHEN** a user changes a staged value in a dialog and chooses cancel, presses Back/Escape, or dismisses the dialog without confirming
@@ -77,13 +77,13 @@ Compose modal dialogs MUST open in response to a user action and stay focused on
 - **THEN** the application MUST apply the selected value through the existing screen state update
 - **AND** the dialog MUST close after the confirming action is accepted
 
-#### Scenario: Live query filters are changed in a modal filter surface
-- **WHEN** a user selects a detailed ledger filter value
-- **THEN** the selected filter MUST apply immediately to the ledger query
-- **AND** closing the filter surface MUST preserve the applied filter values
+#### Scenario: 编辑详细筛选后取消
+
+- **WHEN** 用户在详细筛选中更改条件，未点击“应用”就关闭
+- **THEN** 账本 MUST 保留原查询及结果，再次打开时从已应用的条件开始
 
 #### Scenario: A multi-step task is presented at each breakpoint
-- **WHEN** a user starts a task that requires moving through multiple stages, explicitly presented as a modal workflow
+- **WHEN** a user starts a task that requires moving through multiple stages, explicitly presented as a modal workflow that has no dedicated presentation rule
 - **THEN** compact presentation MUST use a full-screen dialog
 - **AND** regular and wide presentation MUST use a basic dialog no wider than 560 dp
 - **AND** any scrollable content MUST keep the title and final actions visible
@@ -149,15 +149,15 @@ Compose modal dialogs MUST open in response to a user action and stay focused on
 - **AND** dismissing the notice MUST preserve the task and MUST NOT cancel or repeat the request
 - **AND** after processing the module's actual result or unknown-result exit contract MUST apply
 
-#### Scenario: A required field in an edit dialog is empty
-- **WHEN** a user clears a required account name in the new-account editor
-- **THEN** the apply action MUST be disabled in compact, regular, and wide presentations
-- **AND** the disabled state MUST be exposed through the action's accessibility semantics
-- **AND** restoring a non-empty name MUST enable the apply action without discarding the draft
+#### Scenario: 导入中新建账户时遗漏名称
+
+- **WHEN** 有写入权限、连接正常且无进行中的操作，用户清空账户名后点击保存
+- **THEN** 表单 MUST 定位到缺失的名称并提示补填，不发送创建请求，保留其他输入
+
 #### Scenario: Current cash commands keep their task-specific guards
 - **WHEN** a current cash import or maintenance command is busy, unknown or rejected
 - **THEN** the owning module MUST retain its current confirmation, safe retry, exit and error contract
-- **AND** generic modal guidance MUST NOT restore removed relation creation or old cash write paths
+- **AND** authorised association changes MUST use the detail workflow and its preview and confirmation steps
 
 #### Scenario: A relationship composer is an independent modal task
 - **WHEN** a user opens the relationship composer from cash record detail
@@ -174,14 +174,14 @@ Compose modal dialogs MUST open in response to a user action and stay focused on
 
 #### Scenario: A confirmation request is in progress
 - **WHEN** a dialog's confirm action has started an asynchronous save, import, or relation operation
-- **THEN** the confirm action MUST remain available and communicate the in-progress state
-- **AND** the dialog's dismissive action MUST remain available
+- **THEN** the task MUST show progress and prevent duplicate submission
+- **AND** dismissal MUST follow the task’s exit rules, including the protected import state
 - **AND** repeated confirmation MUST NOT start a duplicate operation
 - **AND** dismissing the dialog MUST NOT imply that an accepted operation was rolled back
 - **AND** the owning task MUST apply the post-dismissal feedback rule when a later result arrives
 
 ### Requirement: Custom Compose dialog containers use Material 3 surface and structure
-Custom Compose basic dialogs MUST provide an inner Material surface container, use the current `MaterialTheme` shape and surface color roles, and render above one scrim without drawing a second competing scrim. The container MUST remain within the available window, MUST not exceed the basic dialog maximum width of 560 dp, and MUST keep its title and primary actions visible when its body scrolls. Custom-positioned basic dialogs on wide windows MUST respect at least 56 dp of screen-edge margin. Every non-AlertDialog modal MUST put its close button at the top-left; task operations MUST remain in a bottom action area with the primary action rightmost. AlertDialog action buttons MUST contain text without icons. Read-only details and short confirmation tasks SHOULD use a basic dialog, except where a more specific product contract requires a full-screen task or right-side panel. A full-screen dialog MAY host a basic dialog above it for a focused nested task; a basic dialog MUST NOT host another basic dialog, and MUST instead use an in-place state unless a more specific product contract requires a separate M3 AlertDialog as the sole active modal. Standard Material 3 dialogs and pickers MUST retain their component-provided structure and defaults unless a documented product requirement requires an override.
+Custom Compose basic dialogs MUST provide an inner Material surface container, use the current `MaterialTheme` shape and surface color roles, and render above one scrim without drawing a second competing scrim. The container MUST remain within the available window, MUST not exceed the basic dialog maximum width of 560 dp, and MUST keep its title and primary actions visible when its body scrolls. Custom-positioned basic dialogs on wide windows MUST respect at least 56 dp of screen-edge margin. Every non-AlertDialog modal MUST put its close button at the top-left; task operations MUST remain in a bottom action area with the primary action rightmost in basic and compact full-screen dialogs and leftmost in modal Side Sheets. AlertDialog action buttons MUST contain text without icons. Read-only details and short confirmation tasks SHOULD use a basic dialog, except where a more specific product contract requires a full-screen task or right-side panel. A full-screen dialog MAY host a basic dialog above it for a focused nested task; a basic dialog MUST NOT host another basic dialog, and MUST instead use an in-place state unless a more specific product contract requires a separate M3 AlertDialog as the sole active modal. Standard Material 3 dialogs and pickers MUST retain their component-provided structure and defaults unless a documented product requirement requires an override.
 
 #### Scenario: A custom basic dialog contains scrollable content
 - **WHEN** dialog content is taller than its available viewport
@@ -195,7 +195,7 @@ Custom Compose basic dialogs MUST provide an inner Material surface container, u
 - **AND** it MUST NOT fill the remaining screen height with unused space
 
 #### Scenario: A record detail body is scrollable
-- **WHEN** a cash record detail is open and its facts or related-record section exceeds the visible body area
+- **WHEN** an editable compact full-screen cash record detail is open and its facts or related-record section exceeds the visible body area
 - **THEN** the detail body MUST scroll independently
 - **AND** the primary edit action and more-actions menu MUST remain fixed in the bottom action area, with Edit rightmost and More actions to its left
 - **AND** the two direct actions MUST NOT be repeated inside the scrolling body
@@ -203,7 +203,7 @@ Custom Compose basic dialogs MUST provide an inner Material surface container, u
 #### Scenario: A compact full-screen dialog contains a long task
 - **WHEN** a compact full-screen task's body exceeds the visible viewport
 - **THEN** the body MUST scroll independently
-- **AND** the header MUST retain its title, dismissive action, and confirming action
+- **AND** the header MUST retain its title and close control. The confirming action MUST stay in the bottom action area
 
 #### Scenario: A dialog is rendered in light or dark theme
 - **WHEN** the same dialog is shown under either FinanceTheme color scheme
@@ -260,9 +260,9 @@ A dialog action area MUST present at most one confirming action and one dismissi
 
 #### Scenario: An asynchronous action is already running
 - **WHEN** a user confirms a save, import, relation, classification, or deletion request
-- **THEN** the confirming action MUST remain available and show its in-progress state
+- **THEN** the task MUST show the in-progress state
 - **AND** a request guard MUST prevent a second confirmation from starting duplicate work
-- **AND** the dismissive action MUST remain available
+- **AND** dismissal MUST remain available only when permitted by the task’s exit rules
 
 #### Scenario: A user confirms a task in a compact full-screen dialog
 - **WHEN** a compact full-screen dialog for a staged edit or relationship-creation task has a valid result that can be committed

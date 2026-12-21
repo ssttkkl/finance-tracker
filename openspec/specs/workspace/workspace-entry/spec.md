@@ -6,21 +6,21 @@
 ## Requirements
 ### Requirement: 已有工作区的认证会话必须进入可用工作区
 
-登录或恢复会话返回至少一个工作区时，Web 界面 MUST 使用会话提供的活动工作区；如果活动工作区为空，界面 MUST 选择返回列表中的第一个可访问工作区后进入账本，不得把该账户当作无工作区用户展示创建页。
+未打开邀请链接且 URL 未指定工作区时，登录或恢复会话返回至少一个工作区，Web 界面 MUST 使用会话提供的活动工作区；如果活动工作区为空，界面 MUST 选择返回列表中的第一个可访问工作区后进入账本，不得把该账户当作无工作区用户展示创建页。
 
 #### Scenario: 登录已有工作区的账户
 
-- **WHEN** 登录响应包含至少一个工作区且 `active_workspace_id` 为空
+- **WHEN** 从普通入口登录，未指定目标工作区，响应包含至少一个工作区且 `active_workspace_id` 为空
 - **THEN** 界面 MUST 选择列表中的第一个工作区并显示该工作区的账本页面
 
 #### Scenario: 恢复已有工作区的会话
 
-- **WHEN** 页面刷新后会话包含至少一个工作区且 `active_workspace_id` 为空
+- **WHEN** 从未指定工作区的非邀请页面刷新后会话包含至少一个工作区且 `active_workspace_id` 为空
 - **THEN** 界面 MUST 选择列表中的第一个工作区并显示账本页面
 
 #### Scenario: 自动选择工作区失败
 
-- **WHEN** 会话包含至少一个工作区且 `active_workspace_id` 为空，但选择第一个工作区的请求失败
+- **WHEN** 普通入口未指定目标工作区，会话包含至少一个工作区且 `active_workspace_id` 为空，但选择第一个工作区的请求失败
 - **THEN** 界面 MUST 显示可重试的工作区访问错误，且不得显示创建工作区表单
 
 ### Requirement: 无工作区时创建页不得提供无效返回操作
@@ -71,7 +71,7 @@ The web application MUST parse the workspace ID from a workspace-prefixed URL, s
 
 - **GIVEN** selecting the requested workspace is rejected by the access boundary
 - **WHEN** the application starts at a URL for that workspace
-- **THEN** it does not bypass access control, shows an actionable error, and normalizes to the current valid workspace URL
+- **THEN** 客户端 MUST 拒绝展示目标工作区数据。有可访问的当前工作区时回到其有效地址，否则显示可操作的工作区访问错误，不得构造无权访问的地址
 
 ### Requirement: Workspace navigation preserves URL scope
 
@@ -94,7 +94,7 @@ Web MUST 根据本机是否存在登录令牌区分直接登录和会话恢复�
 
 #### Scenario: 没有登录令牌时启动
 
-- **WHEN** 使用者打开页面且浏览器没有登录令牌
+- **WHEN** 使用者打开非邀请页面且浏览器没有登录令牌
 - **THEN** Web MUST 直接展示登录表单，且不得为恢复会话发起请求
 
 #### Scenario: 登录令牌无效
@@ -118,7 +118,7 @@ Compose Web、Android、iOS 和 KMP desktop 的工作区入口 MUST 保持既有
 
 #### Scenario: Restore an existing workspace on Compose
 
-- **WHEN** Compose 客户端恢复会话并收到至少一个可访问工作区
+- **WHEN** Compose 客户端从未指定工作区的非邀请入口恢复会话，收到至少一个可访问工作区
 - **THEN** 客户端 MUST 使用活动工作区或按现有规则选择第一个工作区后进入收支账本
 - **AND** 选择失败时 MUST 显示可重试的工作区访问错误
 

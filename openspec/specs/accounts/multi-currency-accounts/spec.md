@@ -133,4 +133,9 @@
 #### Scenario: 账户仍启用且有引用
 
 - **WHEN** 用户删除仍有引用的启用账户
-- **THEN** 服务端 MUST 优先返回 `account_in_use`，无引用但仍启用时返回 `account_active`
+- **THEN** 服务端 MUST 优先返回 `account_in_use`，保留账户及引用
+
+#### Scenario: 启用账户没有引用
+
+- **WHEN** 有权操作的用户以当前修订删除没有引用的启用账户
+- **THEN** 服务端 MUST 返回 `account_active`，保留账户

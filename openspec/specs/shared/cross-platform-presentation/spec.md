@@ -32,7 +32,7 @@
 
 ### Requirement: Responsive classes map logical window sizes across platforms
 
-系统 MUST 按逻辑窗口宽度而不是设备型号划分布局等级：小于 `600` 的宽度为 `compact`，`600` 至小于 `1024` 为 `regular`，`1024` 及以上为 `wide`。Web `compact` MUST 对应 Native phone，Web `regular` MUST 对应 Native tablet portrait 或窄窗口，Web `wide` MUST 对应 Native tablet landscape 或大窗口。收支账本 MUST 在 Web compact/regular/wide 与 Native phone/regular/wide 中保持相同的信息区域顺序、状态语义和操作关系。
+系统 MUST 按逻辑窗口宽度而不是设备型号划分布局等级：小于 `600` 的宽度为 `compact`，`600` 至小于 `1024` 为 `regular`，`1024` 及以上为 `wide`。Web 与 Native MUST 按同一宽度规则切换。收支账本在三种宽度等级下保持相同的信息区域顺序、状态语义和操作关系。
 
 #### Scenario: Android runs on multiple device forms
 
@@ -40,10 +40,10 @@
 - **THEN** Native MUST 根据当前窗口宽度切换布局等级，不得读取或分支具体设备型号
 - **AND** 内容 MUST 保持单列、双列或大屏关系与对应 Web 等级一致，不能出现页面级横向滚动
 
-#### Scenario: iPad uses a large window
+#### Scenario: iPad 窗口宽度跨越断点
 
-- **WHEN** iPad 以 portrait、landscape 或分屏窗口显示第一阶段页面
-- **THEN** Native MUST 根据当前窗口宽度使用 `regular` 或 `wide` presentation
+- **WHEN** 用户调整 iPad 分屏宽度，逻辑宽度依次为 599、600、1,023 和 1,024 dp
+- **THEN** 界面 MUST 依次使用 `compact`、`regular`、`regular` 和 `wide`，不按设备型号固定布局
 - **AND** `wide` 页面 MUST 保留 Web 的导航层级、信息块顺序、筛选/详情/操作区域关系和相近密度
 
 #### Scenario: 收支账本在不同窗口等级保持区域关系
@@ -125,22 +125,27 @@ Web 与 Native MUST 对保存的登录令牌使用相同的会话恢复结果语
 
 #### Scenario: 两端没有保存令牌
 
-- **WHEN** Web 或 Native 启动时没有保存的登录令牌
+- **WHEN** Web 或 Native 启动时没有保存的登录令牌，且当前入口没有邀请令牌
 - **THEN** 对应平台 MUST 直接进入登录页面，且不得发起会话恢复请求
 
 ### Requirement: 多文件导入选择保持跨端语义一致
 
-Web、Android、iOS MUST 支持同次最多 20 文件、每份 100 MB、追加移除及按内容摘要去重。选择完成才发起解析；逐文件显示状态和密码重传。单文件失败不阻止可用文件继续；原文件和密码不得长期留存，需密码重试必须重新传该文件。客户端读取 MUST 有明确上限，不整批缓存原字节；本地文件失败保留安全原因且不阻断其他文件，请求结果未知时先核实。
+Web、Android、iOS MUST 支持同次最多 20 份文件、追加移除及按内容摘要去重。单文件本地读取上限为 100 MiB，上传仍受[服务端容量限制](../../import/cash-import-session/spec.md)约束。选择完成才发起解析；逐文件显示状态和密码重传。单文件失败不阻止可用文件继续；原文件和密码不得长期留存，需密码重试必须重新传该文件。客户端读取 MUST 有明确上限，不整批缓存原字节；本地文件失败保留安全原因且不阻断其他文件，请求结果未知时先核实。
 
 #### Scenario: 文件名相同内容不同
 
 - **WHEN** 追加同名但内容不同文件
-- **THEN** 两份均保留；内容摘要相同只保留第一次
+- **THEN** 两份均保留，不能仅凭文件名判重
+
+#### Scenario: 同一文件改名后追加
+
+- **WHEN** 用户在同一会话追加改名后的文件，内容摘要与已有文件相同
+- **THEN** 文件列表 MUST 仅保留第一次选择的文件
 
 #### Scenario: 部分文件失败
 
 - **WHEN** 一个文件无法识别，另一个可用
-- **THEN** 两端都允许处理可用部分并显示错误
+- **THEN** 三端 MUST 保留可用文件的解析结果并指明失败文件。重试成功或移除失败文件后才可继续下一步
 
 #### Scenario: 本地文件失败不阻断其他文件
 
@@ -151,12 +156,12 @@ Web、Android、iOS MUST 支持同次最多 20 文件、每份 100 MB、追加�
 #### Scenario: 普通微信账单无需账号输入
 
 - **WHEN** 用户导入没有本人微信号的普通微信账单
-- **THEN** 使用稳定默认单一来源，不要求补微信号或额外来源标识；多账号时才按需进入文件设置区分
+- **THEN** 使用工作区内固定的微信交易身份范围，不要求补微信号或进入文件设置。资金账户仍按来源组分别映射
 
 #### Scenario: 密码状态不重复显示原因
 
 - **WHEN** 文件状态已显示“需要文件密码”，文件问题明细包含同一密码要求文案
-- **THEN** 只显示状态、密码输入和文件重新选择操作，不重复显示问题明细中的同一句提示
+- **THEN** 该文件行 MUST 提供密码输入和“提交”操作，同一密码提示只显示一次
 
 ### Requirement: 多文件导入使用相同的聚合状态和操作顺序
 
@@ -213,62 +218,70 @@ Compose 登录与注册的首个描边输入框 MUST 在同一响应式等级中
 
 ### Requirement: Compose authentication modes share a responsive shell
 
-Compose 登录与注册 MUST 共用一个适用于 compact、regular 和 wide 的内部响应式表单结构，`COMPACT`、`REGULAR` 和 `WIDE` 均 MUST 使用宽度受限的居中白色表单卡片；`COMPACT` MUST 保留纵向滚动和窄屏边距。
+Compose 登录与注册 MUST 共用一个适用于 compact、regular 和 wide 的内部响应式表单结构，`COMPACT`、`REGULAR` 和 `WIDE` 均 MUST 使用宽度受限的水平居中表单卡片；`COMPACT` MUST 保留纵向滚动和窄屏边距。
 
 #### Scenario: 不同响应式等级打开认证页
 
 - **WHEN** 登录或注册页面在 compact、regular 或 wide 窗口中呈现
-- **THEN** 两种模式 MUST 使用相同的响应式表单结构与居中白色卡片；`COMPACT` MUST 可纵向滚动且不得发生横向溢出
+- **THEN** 两种模式 MUST 使用相同的响应式表单结构与水平居中卡片；`COMPACT` MUST 可纵向滚动且不得发生横向溢出
 
 ### Requirement: 登录与注册认证表单保持跨端一致
 
-Web、Android 与 iOS 的登录和注册表单 MUST 不显示「Finance Tracker」品牌标识、「工作区访问」标签或邮箱占位文字。认证页 MUST 按 Compose `WindowSizeClass` 响应布局：`COMPACT`、`REGULAR` 与 `WIDE` 均使用灰色页面背景和居中的白色表单卡片；卡片宽度 MUST 不超过 `440` dp，`COMPACT` MUST 保持可纵向滚动。Native 启动器名称和认证后页面品牌不受影响。登录页标题 MUST 为「登录」，注册页标题 MUST 为「创建账户」。注册页标题左侧 MUST 提供仅显示左箭头的返回登录按钮，无障碍名称 MUST 为「返回登录」，沿用 Material 3 图标按钮默认尺寸与触控目标；注册页 MUST 不显示底部「已有账户？登录」入口，登录页继续显示「还没有账户？注册」入口。浅色和深色主题 MUST 使用相同信息层级与布局，深色主题沿用现有颜色角色。
+Web、Android 与 iOS 的登录和注册表单 MUST 不显示「Finance Tracker」品牌标识、「工作区访问」标签或邮箱占位文字。认证页 MUST 按 Compose `WindowSizeClass` 响应布局：`COMPACT`、`REGULAR` 与 `WIDE` 均使用主题的 `background` 页面背景和 `surface` 表单卡片；卡片宽度 MUST 不超过 `440` dp，`COMPACT` MUST 保持可纵向滚动。Native 启动器名称和认证后页面品牌不受影响。登录页标题 MUST 为「登录」，注册页标题 MUST 为「创建账户」。注册页标题左侧 MUST 提供仅显示左箭头的返回登录按钮，无障碍名称 MUST 为「返回登录」，沿用 Material 3 图标按钮默认尺寸与触控目标；注册页 MUST 不显示底部「已有账户？登录」入口，登录页继续显示「还没有账户？注册」入口。浅色和深色主题 MUST 使用相同信息层级与布局，深色主题沿用现有颜色角色。
 
 #### Scenario: 在 compact 窗口打开登录页
 
 - **WHEN** 未认证使用者在 `COMPACT` 窗口打开登录页
-- **THEN** 登录表单 MUST 位于居中的白色表单卡片中，页面 MUST 使用灰色背景并保持可纵向滚动
+- **THEN** 表单卡片 MUST 在内容区顶部水平居中，页面使用当前主题背景并保持可纵向滚动
 - **AND** 卡片宽度 MUST 不超过 `440` dp，窄视口 MUST 保留可见的水平边距
 - **AND** 页面 MUST 不显示品牌、邮箱占位文字或工作区标签
 
 #### Scenario: 在 regular 或 wide 窗口打开登录页
 
 - **WHEN** 未认证使用者在 `REGULAR` 或 `WIDE` 窗口打开登录页
-- **THEN** 页面 MUST 保持灰色背景，白色登录表单卡片在可用视口中居中
+- **THEN** 登录卡片 MUST 在可用视口中居中，页面和卡片分别使用当前主题的背景与表面颜色
 - **AND** 页面 MUST 不显示品牌、邮箱占位文字或工作区标签
 
 ### Requirement: 注册表单展示实时、可区分的凭据校验项
 
-注册表单 MUST 按邮箱、密码、确认密码的顺序呈现字段。字段校验反馈 MUST 位于字段标题下方、输入框上方，并与字段标题使用不同的次级文字样式。即使字段为空，强提示也 MUST 以灰色中性文案显示；弱提示在字段为空时 MUST 隐藏文案、图形符号及占位反馈，输入后才显示校验结果。通过状态 MUST 同时显示绿色对勾与文案；失败状态 MUST 同时显示红色叉号与文案，不得只依赖颜色。输入变化时 MUST 即时重新计算相关校验。
+注册表单 MUST 按邮箱、密码、确认密码的顺序呈现字段，实时反馈位于对应输入框下方。首次提交前，空邮箱和空确认密码不显示校验结果，空密码显示中性长度提示。输入后逐字段更新，成功显示主题主色对勾和文字，错误显示错误色叉号和文字，不得只靠颜色区分。
 
 - 邮箱格式和确认密码一致性属于弱提示；密码至少 12 个字符属于强提示。
 - 邮箱 MUST 使用现有共享格式规则校验；为空时隐藏反馈，非空且格式错误时显示失败状态。
-- 密码为空或不足 12 个字符时 MUST 显示灰色中性强提示；满足规则后显示通过状态。
+- 密码为空且尚未提交时 MUST 显示中性长度提示，非空但不足 12 个字符时显示失败状态，满足长度要求后显示通过状态。
 - 确认密码非空时 MUST 与当前密码完全匹配并即时显示结果；密码或确认密码变化时均 MUST 重新判断。
 - 登录模式 MUST 不显示注册校验项或确认密码字段。
 
 #### Scenario: 注册字段为空
 
-- **WHEN** 注册表单中的邮箱、密码或确认密码为空
+- **WHEN** 注册表单首次打开，三个字段都为空，尚未提交
 - **THEN** 邮箱格式与确认密码一致性弱提示 MUST 隐藏
-- **AND** 密码字段 MUST 显示灰色「至少 12 个字符」强提示，且任何字段不得呈现红色失败状态
+- **AND** 密码字段 MUST 显示中性提示「至少 12 个字符」，不显示校验失败
+
+#### Scenario: 一个字段为空时独立校验其他字段
+
+- **WHEN** 用户输入格式无效的非空邮箱，密码和确认密码为空，尚未提交
+- **THEN** 只有邮箱 MUST 显示格式错误。密码保留中性提示，确认密码不显示匹配结果
 
 #### Scenario: 输入有效邮箱和符合规则的密码
 
-- **WHEN** 使用者输入符合现有格式规则的邮箱且密码达到至少 12 个字符
-- **THEN** 对应字段 MUST 即时显示绿色对勾及通过状态
+- **WHEN** 使用者输入符合格式规则的邮箱和 12 个英文字母组成的密码
+- **THEN** 对应字段 MUST 即时显示主题主色对勾及通过状态
 
 #### Scenario: 输入格式错误的邮箱或过短密码
 
-- **WHEN** 使用者输入非空但格式无效的邮箱，或输入少于 12 个字符的密码
-- **THEN** 对应字段 MUST 即时显示红色叉号及失败状态
+- **WHEN** 使用者输入非空但格式无效的邮箱，或输入非空且少于 12 个字符的密码
+- **THEN** 对应字段 MUST 即时显示错误色叉号及失败状态
 
 #### Scenario: 确认密码与密码不一致
 
 - **WHEN** 确认密码非空且与当前密码不一致
-- **THEN** 确认密码字段 MUST 即时显示红色叉号及失败状态
-- **WHEN** 使用者继续输入直至两次密码完全一致
-- **THEN** 确认密码字段 MUST 即时切换为绿色对勾及通过状态
+- **THEN** 确认密码字段 MUST 即时显示错误色叉号及失败状态
+
+#### Scenario: 修正确认密码
+
+- **WHEN** 用户修改非空确认密码，使其与已填写的密码完全一致
+- **THEN** 确认密码字段 MUST 即时切换为主题主色对勾及通过状态
 
 #### Scenario: 密码变化时更新确认密码状态
 
@@ -277,13 +290,18 @@ Web、Android 与 iOS 的登录和注册表单 MUST 不显示「Finance Tracker�
 
 ### Requirement: 注册确认密码和表单级错误保持安全语义
 
-注册提交 MUST 要求邮箱、密码和确认密码均通过现有校验；确认密码 MUST NOT 发送至认证服务。提交校验错误及认证服务错误 MUST 显示在表单级通用错误位置，不得伪装成实时字段规则结果。密码和确认密码 MUST 保持隐藏输入语义。
+注册提交 MUST 要求邮箱、密码和确认密码均通过现有校验；确认密码 MUST NOT 发送至认证服务。确认密码不匹配的提交提示及认证服务错误 MUST 显示在表单级通用错误位置，不得伪装成实时字段规则结果。密码和确认密码 MUST 保持隐藏输入语义。
 
 #### Scenario: 注册确认密码不一致时提交
 
-- **WHEN** 使用者提交两次密码不一致或缺少必需注册字段的表单
+- **WHEN** 邮箱和密码通过校验，使用者提交两次密码不一致的注册表单
 - **THEN** 客户端 MUST 阻止认证请求
-- **AND** 表单 MUST 在通用错误位置提供提交校验反馈
+- **AND** 表单 MUST 在通用错误位置说明两次密码不一致
+
+#### Scenario: 注册时遗漏邮箱
+
+- **WHEN** 邮箱为空，密码及确认密码均已合法填写，使用者提交注册
+- **THEN** 客户端 MUST 在邮箱字段提示必填，不发送注册请求
 
 #### Scenario: 注册信息校验通过
 
@@ -385,11 +403,11 @@ Compose 登录/注册、工作区选择或创建、未登录邀请页面 MUST �
 
 ### Requirement: Secondary page container is shared across window sizes
 
-所有页面级二级目的地 MUST 通过共用二级页面容器承载。`REGULAR` 和 `WIDE` MUST 使用隔离背景的模态浮层，并提供可访问的标题及关闭按钮；浮层宽、高 MUST 各占可用视口约 90%，同时保留视口边距和内部滚动空间。`COMPACT` MUST 使用全屏页面，并提供返回按钮和唯一标题。容器 MUST 管理背景不可交互、键盘焦点进入与返回，以及离开时由当前页面合同定义的未完成状态清理。新建的页面级二级目的地 MUST 复用同一容器，不得各自实现不一致的尺寸切换模式。
+除各尺寸均全屏的现金导入任务外，页面级二级目的地 MUST 通过共用二级页面容器承载。`REGULAR` 和 `WIDE` MUST 使用隔离背景的模态浮层，并提供可访问的标题及关闭按钮；浮层宽、高 MUST 各占可用视口约 90%，同时保留视口边距和内部滚动空间。`COMPACT` MUST 使用全屏页面，并提供返回按钮和唯一标题。容器 MUST 管理背景不可交互、键盘焦点进入与返回，以及离开时由当前页面合同定义的未完成状态清理。新建的页面级二级目的地 MUST 复用同一容器，不得各自实现不一致的尺寸切换模式。
 
 #### Scenario: 二级页面按窗口尺寸呈现
 
-- **WHEN** 使用者从一级目的地打开页面级二级目的地
+- **WHEN** 使用者从一级目的地打开使用共用容器的二级目的地
 - **THEN** `REGULAR` 和 `WIDE` MUST 显示带关闭按钮的模态浮层，`COMPACT` MUST 显示带返回按钮的全屏页面
 - **AND** 三种尺寸 MUST 保持相同的页面标题、内容顺序、业务动作、状态和结果语义
 - **AND** `REGULAR` / `WIDE` 模态浮层的宽、高 MUST 约占可用视口的 90%，`COMPACT` MUST 铺满窗口
@@ -493,19 +511,19 @@ Compose Web 主导航 MUST 能通过键盘 Tab 导航访问。键盘焦点位于
 
 ### Requirement: Code-first UI changes use Compose demo review
 
-UI changes MUST record the user task, information architecture, acceptance criteria, and redundant content to remove in the corresponding OpenSpec change. A-class or major UI changes MUST also record Hallmark's design direction and self-review before implementation. Pen files and standalone HTML prototypes MUST NOT be required deliverables; Compose implementation MUST be the source of truth for page structure and appearance, and screenshots MUST serve as QA evidence only. Every UI change MUST receive a final design review against its OpenSpec acceptance criteria; when Hallmark is available, that review MUST use Hallmark audit, and when it is unavailable, the change MUST record that fact and complete an equivalent manual review. Major UI changes MUST be reviewed in the Compose demo after implementation and MUST NOT be marked complete until the user confirms the demonstrated result.
+UI 变更 MUST 按 [AGENTS.md](../../../../AGENTS.md) 和 [UI 设计规范](../../../../docs/shared/ui-design-rules.md) 执行设计、演示和验收。Compose 实现定义页面结构与外观，原型用于实施前确认，截图仅用于验证。
 
 #### Scenario: Plan a major UI change
 
 - **WHEN** a major UI change enters implementation planning
 - **THEN** its OpenSpec design record MUST contain the user task, information architecture, content to remove, acceptance criteria, and Hallmark direction/self-review
-- **AND** planning MUST NOT require a `.pen` file, Pen node mapping, or `prototype/index.html`
+- **AND** 重大 UI 重构 MUST 在实施前提供 HTML 原型并取得用户确认，不要求固定的原型路径或 Pen 节点映射
 
 #### Scenario: Review a completed major UI change
 
 - **WHEN** implementation is complete and the affected pages run in a Compose development/QA demo build
-- **THEN** the change MUST be reviewed at the affected `COMPACT`, `REGULAR`, and `WIDE` layouts, with responsive screenshots and interaction evidence recorded in `tasks.md`
-- **AND** the change MUST receive the final design review and remain incomplete until the user confirms the demonstrated result
+- **THEN** MUST 在代表性 Web 视口走通受影响的流程并记录证据，涉及断点时核对相应布局切换。原生端验证范围遵循仓库约定
+- **AND** 演示确认不能代替最终设计审查和适用的验证
 
 ### Requirement: Compose 单值选择字段使用锚定弹出菜单
 
