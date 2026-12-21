@@ -1022,10 +1022,8 @@ class ImportTaskViewModelTest {
         assertEquals(listOf(null to "pending", "opaque/+" to "pending"), repo.pageCalls)
         vm.loadDetail("one"); advanceUntilIdle()
         vm.editRow(ImportRecordChoice("f:r1", ImportRowDecision.APPLY, StructuredObject(mapOf("note" to StructuredNull))))
-        vm.editPair(ImportPairChoice("sg_one", ImportPairDecision.DEFER))
         vm.preview(); advanceUntilIdle()
         assertEquals(StructuredNull, repo.lastChoices?.rows?.single()?.patch?.fields?.get("note"))
-        assertEquals(ImportPairDecision.DEFER, repo.lastChoices?.relations?.single()?.action)
         assertTrue(vm.state.value.details.isEmpty())
     } }
 

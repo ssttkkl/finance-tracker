@@ -19,7 +19,7 @@ internal suspend fun FinanceApiClient.previewOnlineImport(
     context: OnlineImportContextDto, choices: ImportChoiceSet, timezone: String, names: Map<String, String>,
     replaceEntryChoices: Boolean = false, replaceRowChoices: Boolean = false,
 ): ImportPlan {
-    if (choices.rows.any { row -> row.patch.fields.keys.any { it != "components" } } || choices.relations.isNotEmpty())
+    if (choices.rows.any { row -> row.patch.fields.keys.any { it != "components" } })
         throw ApiFailure("import_choices_unsupported", 422)
     val input = CreateOnlinePlanDto(context.sessionId, context.sessionRevision, context.lastPlanId,
         choices.accountSelections.map { OnlineAccountSelectionDto(it.sourceAccountRef, it.target.accountId, it.target.revision) },

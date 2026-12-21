@@ -1,7 +1,6 @@
 package com.finance.tracker.domain
 
 enum class ImportRowDecision { APPLY, KEEP_EXISTING, DEFER }
-enum class ImportPairDecision { ACCEPT, DEFER, IGNORE }
 enum class ImportResultKind { ROW, RELATION }
 data class ImportFrozenCommand(val planId: String, val revision: Long, val idempotencyKey: String) {
     override fun toString(): String = "ImportFrozenCommand(<redacted>)"
@@ -10,13 +9,10 @@ data class ImportFrozenCommand(val planId: String, val revision: Long, val idemp
 data class ImportAccountTarget(val accountId: String?, val revision: Long?)
 data class ImportAccountSelection(val sourceAccountRef: String, val target: ImportAccountTarget)
 data class ImportRecordChoice(val rowRef: String, val action: ImportRowDecision, val patch: StructuredObject = StructuredObject(emptyMap()))
-data class ImportPairChoice(val suggestionId: String, val action: ImportPairDecision, val candidateId: String? = null,
-    val commonFields: StructuredObject? = null, val inheritCommonFields: Boolean? = null)
 data class ImportEntryChoice(val editRef: String, val patch: StructuredObject)
 data class ImportChoiceSet(
     val accountSelections: List<ImportAccountSelection> = emptyList(),
     val rows: List<ImportRecordChoice> = emptyList(),
-    val relations: List<ImportPairChoice> = emptyList(),
     val entries: List<ImportEntryChoice> = emptyList(),
 )
 data class ImportIssue(

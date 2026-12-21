@@ -56,51 +56,6 @@ class CashImportPlanApiTest {
         assertEquals(listOf("row_save_failed"), outcome.reasonCodes)
     }
 
-    @Test fun optionalCommonDecisionsAreOmittedWhileExplicitClearsAndFalseArePreserved() {
-        val omittedPlan = choicesJson(ImportChoiceSet(emptyList(), emptyList(), listOf(ImportPairChoice("sg", ImportPairDecision.DEFER))), 3, null)
-        val omitted = omittedPlan["relation_choices"]!!.jsonArray.single().jsonObject
-        assertFalse("common_fields" in omitted)
-        assertFalse("inherit_common_fields" in omitted)
-        assertEquals(JsonNull, omittedPlan["previous_plan_id"])
-        val explicitPlan = choicesJson(ImportChoiceSet(emptyList(), emptyList(), listOf(ImportPairChoice("sg", ImportPairDecision.ACCEPT,
-            commonFields = StructuredObject(mapOf("category_id" to StructuredNull, "note" to StructuredText(""))), inheritCommonFields = false))), 3, null)
-        val explicit = explicitPlan["relation_choices"]!!.jsonArray.single().jsonObject
-        assertEquals(JsonNull, explicit["common_fields"]!!.jsonObject["category_id"])
-        assertEquals("", explicit["common_fields"]!!.jsonObject["note"]!!.jsonPrimitive.content)
-        assertEquals(false, explicit["inherit_common_fields"]!!.jsonPrimitive.boolean)
-    }
-
-    @Test fun firstPreviewEncodesRequiredNullAndAllReplacementArrays() {
-        val body = choicesJson(ImportChoiceSet(emptyList(), emptyList(), emptyList()), 3, null)
-        assertEquals(setOf("expected_session_revision", "previous_plan_id", "account_selections", "row_choices", "relation_choices", "entry_choices", "timezone_name"), body.keys)
-        assertTrue(body["timezone_name"]!!.jsonPrimitive.content.isNotBlank())
-        assertEquals(JsonNull, body["previous_plan_id"])
-        for (key in listOf("account_selections", "row_choices", "relation_choices", "entry_choices")) assertEquals(JsonArray(emptyList()), body[key])
-        val plan = apiJson.decodeFromString<CashImportPlanDto>(PLAN)
-        assertEquals(4L, plan.sessionRevision)
-        assertTrue(plan.canCommit)
-        assertEquals("0.00", plan.items.single().display.amount)
-    }
-
-    @Test fun repreviewPreservesExplicitClearsAndWholeGroupChoices() {
-        val value = choicesJson(ImportChoiceSet(listOf(
-            ImportAccountSelection("source-a", ImportAccountTarget("9007199254740993", 7)), ImportAccountSelection("source-b", ImportAccountTarget(null, null))),
-            listOf(ImportRecordChoice("f1:r1", ImportRowDecision.APPLY, StructuredObject(mapOf("note" to StructuredNull,
-                "category_id" to StructuredNull, "amount" to StructuredText("12345678901234567890.0100"))))),
-            listOf(ImportPairChoice("whole-group", ImportPairDecision.DEFER, null))), 4, "ip_old")
-        assertEquals("ip_old", value["previous_plan_id"]!!.jsonPrimitive.content)
-        val accounts = value["account_selections"]!!.jsonArray
-        assertEquals("9007199254740993", accounts[0].jsonObject["account_id"]!!.jsonPrimitive.content)
-        assertEquals(JsonNull, accounts[1].jsonObject["account_id"])
-        val row = value["row_choices"]!!.jsonArray.single().jsonObject
-        assertEquals("apply", row["action"]!!.jsonPrimitive.content)
-        assertEquals(JsonNull, row["patch"]!!.jsonObject["note"])
-        assertEquals("12345678901234567890.0100", row["patch"]!!.jsonObject["amount"]!!.jsonPrimitive.content)
-        val relation = value["relation_choices"]!!.jsonArray.single().jsonObject
-        assertEquals("defer", relation["action"]!!.jsonPrimitive.content)
-        assertEquals(JsonNull, relation["candidate_id"])
-    }
-
     @Test fun detailRetainsUnknownFactsDiffsAndCompleteRelationChoices() {
         val detail = apiJson.decodeFromString<CashPlanItemDetailDto>(DETAIL)
         assertNull(detail.members.single().transactionId)
@@ -261,9 +216,6 @@ class CashImportPlanApiTest {
         receipts.close()
     }
 
-    private fun choicesJson(choices: ImportChoiceSet, revision: Long, previousPlanId: String?) =
-        Json { encodeDefaults = true }.encodeToJsonElement(choices.toDto(revision, previousPlanId)).jsonObject
-
     private fun client(response: String, inspect: suspend (HttpRequestData) -> Unit) = FinanceApiClient({ "https://api.example.test" }, PlanTokenStore(), MockEngine {
         inspect(it)
         respond(response, headers = headersOf(HttpHeaders.ContentType, "application/json"))
@@ -275,9 +227,7 @@ private class PlanTokenStore : TokenStore {
     override suspend fun set(value: String) = Unit
     override suspend fun clear() = Unit
 }
-private const val PLAN = """{"plan_id":"ip_one","session_id":"s1","session_revision":4,"expires_at":"2099-01-01T00:00:00Z","summary":{"created_posted":1},"item_counts":{"all":1,"confirmed":1,"pending":0},"can_commit":true,"items":[{"preview_item_id":"item:1","confirmation_status":"confirmed","anticipated_state":"posted","display":{"occurred_at":"2026-01-01T01:00:00Z","amount":"0.00","currency":"CNY","counterparty":null,"note":null,"accounts":["账户"]},"statistics_eligible":true,"member_refs":[{"row_ref":"f1:r1","transaction_id":null}],"attention_reasons":[],"detail_available":true}],"file_results":[],"pages":{"items":null,"processing_details":null},"invalidated_choices":[]}"""
 private const val DETAIL = """{"preview_item_id":"item:1","members":[{"row_ref":"f1:r1","transaction_id":null,"planned_action":"save_draft","fields":{"amount":null,"note":"来源备注"},"editable_fields":["note","record_type"],"allowed_actions":["apply","defer"],"row_revision":null}],"field_diffs":[{"row_ref":"f1:r1","transaction_id":null,"field":"note","current":"人工备注","incoming":"来源备注","effective":null,"resolution":"protected"}],"issues":[{"code":"account_required","message":"请补充账户","field_path":"account_id","blocking_scope":"row","next_action":"edit","after_import_action":"open_home_item"}],"relation_choices":[{"suggestion_id":"sg_group","kind":"refund_offset","action":"defer","candidate_id":null,"candidates":[],"member_refs":[{"row_ref":"f1:r1"},{"transaction_id":"t2"}],"allowed_actions":["accept","defer","ignore"],"code":null}],"relation_effects":[]}"""
 private const val RECEIPT = """{"receipt_id":"receipt1","plan_id":"ip_one","operation_kind":"import","committed":true,"created_at":"2026-01-01T00:00:00Z","status":"partial","summary":{"created_posted":1,"skipped":1},"needs_attention_count":2,"pending_item_count":2,"projection_version":7}"""
 private const val RESULT_PAGE = """{"items":[{"result_id":"9007199254740993","result_kind":"relation","item_ref":"sg_group","outcome":"failed","code":"pairing_failed","message":"配对未完成","transaction_id":"t1"}],"next_after":"9007199254740994","projection_refs":[{"transaction_id":"t1","projection_id":"p1"}],"projection_version":7}"""
 private const val ACCOUNT = """{"account_id":"9007199254740993","name":"账户","type":"cash","active":true,"currencies":["CNY"],"account_revision":7,"deleted":false,"capabilities":{"can_delete":false}}"""
-private const val SESSION = """{"session_id":"s_retry","session_revision":1,"expires_at":"2099-01-01T00:00:00Z","state":"open","files":[],"source_accounts":[],"last_preview_input":null,"last_plan_id":null,"receipt_id":null,"can_preview":true}"""

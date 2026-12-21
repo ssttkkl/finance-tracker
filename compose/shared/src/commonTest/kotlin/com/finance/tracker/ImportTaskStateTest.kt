@@ -163,8 +163,7 @@ class ImportTaskStateTest {
 
     @Test fun restoresFullChoicesAndNeverReplacesExplicitClearWithSuggestion() {
         val clear = ImportAccountSelection("src", ImportAccountTarget(null, null))
-        val choices = ImportChoiceSet(listOf(clear), listOf(ImportRecordChoice("f:r1", ImportRowDecision.DEFER)),
-            listOf(ImportPairChoice("stale", ImportPairDecision.IGNORE)))
+        val choices = ImportChoiceSet(listOf(clear), listOf(ImportRecordChoice("f:r1", ImportRowDecision.DEFER)))
         val state = ImportTaskUiState().loadedContext(context(choices))
         assertEquals(choices, state.choices)
         assertNull(state.choices.accountSelections.single().target.accountId)
@@ -285,8 +284,8 @@ class ImportTaskStateTest {
         assertFalse(done.canEdit)
     }
 
-    @Test fun newPlanKeepsOldAndNewGroupChoicesButClearsOldDetailAndPages() {
-        val choices = ImportChoiceSet(relations = listOf(ImportPairChoice("old", ImportPairDecision.ACCEPT), ImportPairChoice("fresh", ImportPairDecision.IGNORE)))
+    @Test fun newPlanKeepsRowChoicesButClearsOldDetailAndPages() {
+        val choices = ImportChoiceSet(rows = listOf(ImportRecordChoice("f:r1", ImportRowDecision.DEFER)))
         val state = prepared().copy(choices = choices, processingItems = listOf(processing()))
         val latest = state.loadedPlan(plan("ip_two", 5), choices)
         assertEquals(choices, latest.choices)

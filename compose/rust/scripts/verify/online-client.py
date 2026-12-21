@@ -11,6 +11,8 @@ blocked = (
     "LocalCashImportLifecycleRepository", "LocalCashImportTask(", "captureImportsFor(",
     "LocalCashImportSubmission", "executeCashImportPreview(", "captureLocalCashImportFile",
     "class LocalCashImportReview", "fun prepareLocalCashImportOperations(", "fun captureCashStatement(",
+    "class CashImportSessionDto", "class CashImportPreviewInput", "class CashImportPlanDto",
+    "class ImportPairChoice", "class CashImportRelationInput",
     "LedgerImportBatches", "SqlLedgerImportBatchStore", "openCashImportPreview(",
 )
 violations = []

@@ -167,7 +167,7 @@ data class ImportTaskUiState(
     }
 
     fun rejectInvalidPreviewInput(code: String): ImportTaskUiState = copy(
-        choices = choices.copy(rows = emptyList(), entries = emptyList(), relations = emptyList()),
+        choices = choices.copy(rows = emptyList(), entries = emptyList()),
         previewDirty = true, needsContextRefresh = false, errorCode = code, errorDiagnostic = null)
 
     fun rejectPreviewContent(code: String): ImportTaskUiState = copy(
@@ -185,14 +185,6 @@ data class ImportTaskUiState(
         val updated = choice.copy(patch = StructuredObject(previous + choice.patch.fields))
         return copy(choices = choices.copy(entries = choices.entries.filterNot { it.editRef == choice.editRef } + updated),
             previewDirty = true, errorCode = null, errorDiagnostic = null)
-    }
-
-    fun editPair(choice: ImportPairChoice): ImportTaskUiState {
-        if (!canEdit) return this
-        val group = details.values.flatMap { it.relationChoices }.firstOrNull { it.suggestionId == choice.suggestionId } ?: invalidTaskChoice()
-        if (choice.action.name.lowercase() !in group.allowedActions || choice.candidateId != null && group.candidates.none { it.candidateId == choice.candidateId }) invalidTaskChoice()
-        // 保留旧失效决定供服务端阻止复活；当前合法新决定由服务端按组重验。
-        return copy(choices = choices.copy(relations = choices.relations.filterNot { it.suggestionId == choice.suggestionId } + choice), previewDirty = true, errorCode = null, errorDiagnostic = null)
     }
 
     fun changeFilter(value: String): ImportTaskUiState {

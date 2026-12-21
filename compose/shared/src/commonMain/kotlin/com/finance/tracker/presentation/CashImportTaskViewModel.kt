@@ -309,7 +309,6 @@ class CashImportTaskViewModel(
     fun selectReviewFilter(value: String) = edit { it.changeFilter(value) }
     fun editRow(choice: ImportRecordChoice) = edit { it.editRow(choice) }
     fun editEntry(choice: ImportEntryChoice) = edit { it.editEntry(choice) }
-    fun editPair(choice: ImportPairChoice) = edit { it.editPair(choice) }
 
     fun restartPreview() {
         val before = state.value
@@ -322,7 +321,7 @@ class CashImportTaskViewModel(
             }
             loadContext(request, sessionId)
             if (current(request) && state.value.receipt == null && state.value.context?.state == "open" && state.value.context?.canPreview == true) {
-                mutableState.value = state.value.copy(choices = state.value.choices.copy(entries = emptyList(), relations = emptyList()))
+                mutableState.value = state.value.copy(choices = state.value.choices.copy(entries = emptyList()))
                 buildPlan(request)
             }
         }
