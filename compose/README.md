@@ -346,6 +346,8 @@ Compose 通过 `:client-operations` 读取在线收支目录、列表和详情�
 
 Docker 镜像已包含 PDFium。直接运行二进制时，在 `compose/rust` 执行 `scripts/install-pdfium.sh target/debug`，发布构建改用 `target/release`。分发时将动态库与 `pdfium-notices` 一起放在 `ft-server` 旁。脚本校验固定版本的 SHA-256，支持 Linux 和 macOS 的 ARM64、x86-64。也可通过 `FT_PDFIUM_LIBRARY_PATH` 指定可信动态库的绝对路径。启动前和访问 `/readyz` 时都会检查能否加载该库。
 
+服务先通过表格开头或工行 PDF 首页识别渠道。没有匹配或同时匹配多个渠道时返回 `import_channel_unrecognized`，请重新选择银行或支付平台导出的原始账单。表头探测最多查看前 128 行，CSV 和工作表的表头预算为 256 KiB。旧 XLS 的目录与表头引用的共享字符串也有 256 KiB 读取上限，非标准导出可能无法识别。PDF 只在首页前 65,536 个字符内识别，确定渠道后继续解析所有页面。
+
 PDF、XLS、XLSX 在独立进程解析，`FT_PARSE_TIMEOUT_MS` 默认 60000，范围为 1 至 60000 毫秒。超时返回 `worker_timeout`。在线文件的密码随正文传递。CLI 自动从工行文件名提取“密码”后的数字，上传时用 `X-FT-PDF-Password` 传递，不转发原文件名或跟随上传重定向。反向代理应隐藏该请求头，禁止记录上传正文。
 
 服务端与命令行位于 `compose/rust/`。Rust CLI 使用本机状态文件保存令牌和工作区信息。Kotlin 侧保留 Compose 客户端和尚在迁移的业务计算。

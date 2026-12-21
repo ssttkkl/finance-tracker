@@ -10,7 +10,9 @@ ft-core = { path = "../ft-core" }
 csv = "1.4"
 encoding_rs = "0.8"
 calamine = { version = "0.40", features = ["dates"] }
-zip = { version = "4", default-features = false }
+cfb = "0.17"
+quick-xml = "0.42"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 sha2.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

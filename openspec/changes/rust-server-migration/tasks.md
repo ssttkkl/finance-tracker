@@ -1,5 +1,18 @@
 # 任务
 
+## 先识别账单渠道再解析
+
+- [x] 1. 思考。B 类，恢复 statement-import 的快速格式探测。现有 PDF 合并所有页后判断渠道，CSV 构建整份行列副本，工作簿忽略工作表读取错误并优先采用首个来源。误把其他渠道当成当前渠道会影响导入。仅调整识别和失败传递，不改记账规则、账户选择或界面。
+- [x] 2. 计划。隔离进程先验证文件和预算，表格读有界表头，PDF 读首页，唯一匹配后完整解析。保留密码、损坏和超限错误。对多个渠道不按顺序取第一个。同步 Compose 错误合同并使旧暂存失效。
+- [x] 3. 拆分。覆盖后页标志、无匹配、来源冲突、工作簿和文件重试，再检查 CLI、三端和临时存储。
+- [x] 4. 构建。失败测试复现第二页才有渠道标志的 PDF 被接受、CSV 第 1025 行才出现表头仍被识别、多个渠道按顺序选取、旧 XLS 在识别前读到损坏记录、XLSX 接受错误结束标签及客户端拒绝规格错误码。改用受限探测、单一渠道解析与整份校验。渠道错误为 import_channel_unrecognized，缺少已识别渠道必需列仍为 import_parse_failed。暂存版本升为 13。
+- [x] 5. 审查。独立 5a 范围、工程、安全及 5b 防劣化和契约复审通过。首次实现对正文单独判断编码导致 GB18030 的“雪”改变，缩进表头被当成重复空列，工作簿含图表时可能拒绝，旧 XLS 的首行数值不能结束表头探测。逐项先红后绿，恢复整份编码、按表头固定列位置、忽略图表页、按有坐标的单元格分行。增加 BIFF 共享字符串跨记录及字节上限测试。cfb、quick-xml 和 zip 使用已有锁定版本。无新增 UI、交互和文案，复用已有重选动作。
+- [x] 6. 验证。2026-12-22 05:48 CST，HEAD 和基线 0593b0dbd 加本步。在隔离副本 cargo build --locked -p ft-server -p ft-cli、cargo test --workspace --locked 通过 241 项，投资 1 项忽略。parse-worker.py 验证 PDFium 首页、两页、密码、行数上限、隔离进程、HTTP 和 CLI，SQLite upload-limits.sh 4 项通过。SQLite 和 PostgreSQL 18 专用测试库分别通过 cash-page.py、cli-e2e.sh 149 条、run-corpus.sh 122 条、full-bills.sh 36 条。命令行同时覆盖单文件缺必要列和混合渠道失败，两者都不入账。
+  - 本机只读 real-vs-desensitized.py，14 份账单，种子 20261214，两库各一轮。每轮两侧各 7897 行、165 条关联、账本版本 18、15 张收据，事实、关联、收据结构和版本轨迹一致。原文件与映射未复制到测试工作树，临时库已清理。
+  - :client-operations:jvmTest 31 项、:shared:testAndroidHostTest 排除投资专用集后 878 项通过，复用双库样本。:shared:compileKotlinJs、:shared:compileKotlinWasmJs、:webApp:wasmJsBrowserDistribution、online-client.py 通过。iOS 临时直连同版 SQLCipher，:shared:compileKotlinIosArm64、:shared:compileKotlinIosSimulatorArm64 和 :shared:iosSimulatorArm64Test 的 OnlineImportFilesTest 39 项通过。标准构建仍需安装 iOS 26.2 目标，未做设备 QA。
+  - Chromium 151，1440 × 1050，访问 http://127.0.0.1:29658/w/{id}/cash-import，连接临时 Rust 服务，注册、创建工作区和账户，上传无法识别的 CSV，响应和页面均可重选，移除后文件按钮恢复。截图位于隔离副本 qa/web/channel-reselect.png。无业务控制台错误，忽略既有 Wasm 弃用提示。openspec validate --all --strict 43 项及 git diff --check 通过。
+- [x] 7. 收尾。核对命令、配置、词表和规格，更新 Compose 说明及导入功能地图。按既有自动识别和错误处理规则恢复，未新增通用约定。旧 XLS 共享字符串索引超出受限读取范围时可能无法识别，需导出标准格式。回退须同步服务端和三端，未完成导入重新选文件，已入账数据不转换。真实 R2 仍按用户要求留待上线前联调。
+
 ## 成员列表只返回一份
 
 - [x] 1. 思考。B 类。查询成员和修改角色时，身份合同让 Rust 复制一遍成员列表，客户端还要展开两份列表并逐项比较。成员邮箱、权限和本人信息重复传输。主规格要求维护成员、识别本人及校验工作区，没有第二套成员数据。沿用户不保留旧格式的决定清理重复字段。

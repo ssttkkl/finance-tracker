@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u8 = 12;
+const VERSION: u8 = 13;
 
 pub(super) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -69,7 +69,7 @@ pub(super) fn decode(key: &str, bytes: &[u8], max_rows: usize) -> FtResult<Entry
                 Some("import_password_required") => Some("import_password_required"),
                 Some("import_password_invalid") => Some("import_password_invalid"),
                 Some("import_source_account_invalid") => Some("import_source_account_invalid"),
-                Some("import_source_unknown") => Some("import_source_unknown"),
+                Some("import_channel_unrecognized") => Some("import_channel_unrecognized"),
                 Some("statement_unreadable") => Some("statement_unreadable"),
                 _ => return Err(expired()),
             };

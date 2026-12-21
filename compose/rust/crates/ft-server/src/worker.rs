@@ -65,14 +65,12 @@ fn worker_error(code: &str) -> FtError {
     const ERRORS: &[(u16, &str)] = &[
         (400, "import_parse_failed"),
         (400, "import_archive_bomb"),
-        (400, "import_source_unknown"),
+        (400, "import_channel_unrecognized"),
         (413, "import_file_too_large"),
         (422, "import_pdf_password_required"),
         (422, "import_pdf_password_invalid"),
         (422, "import_pdf_invalid"),
         (422, "import_pdf_unreadable"),
-        (422, "import_pdf_source_unsupported"),
-        (422, "import_pdf_header_invalid"),
         (422, "import_pdf_rows_empty"),
         (422, "import_rows_too_large"),
         (422, "import_session_draft_too_large"),
@@ -329,11 +327,8 @@ fn encode(
 fn process(header: Header, data: &[u8]) -> FtResult<ParsedDocument> {
     let doc = match header.kind {
         Kind::Pdf | Kind::Probe => pdf(&header, data)?,
-        Kind::Xls => ft_import::xlsx_source::parse(1, data)?,
-        Kind::Xlsx => {
-            ft_import::xlsx_source::guard_archive(data)?;
-            ft_import::xlsx_source::parse(0, data)?
-        }
+        Kind::Xls => ft_import::xlsx_source::parse_xls(data)?,
+        Kind::Xlsx => ft_import::xlsx_source::parse_xlsx(data)?,
     };
     if doc.rows.len() > header.max_rows {
         return Err(too_many());
@@ -376,21 +371,17 @@ fn pdf(header: &Header, data: &[u8]) -> FtResult<ParsedDocument> {
             }
             _ => unreadable(),
         })?;
-    let mut raw = String::new();
-    for index in 0..doc.pages().len() {
+    let mut remaining = OUTPUT;
+    ft_import::pdf_source::parse_pages((0..doc.pages().len()).map(|index| {
         let page = doc.pages().get(index).map_err(|_| unreadable())?;
         let text = page.text().map_err(|_| unreadable())?;
-        if text.len() < 0 || text.len() as usize > OUTPUT - raw.len() {
+        if text.len() < 0 || text.len() as usize >= remaining {
             return Err(too_large());
         }
         let content = text.all();
-        if content.len() >= OUTPUT - raw.len() {
-            return Err(too_large());
-        }
-        raw.push_str(&content);
-        raw.push('\n');
-    }
-    ft_import::pdf_source::parse_text(&raw)
+        remaining = remaining.checked_sub(content.len() + 1).ok_or_else(too_large)?;
+        Ok(content)
+    }))
 }
 
 #[cfg(test)]

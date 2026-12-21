@@ -197,7 +197,7 @@ pub fn scan_files<'a>(files: impl Iterator<Item=(String,&'a ParsedDocument)>, co
     for (file, (reference,doc)) in files.enumerate() {
         let source = doc
             .source_type
-            .ok_or_else(|| FtError::bad_request("import_source_unknown"))?;
+            .ok_or_else(|| FtError::bad_request("import_channel_unrecognized"))?;
         let bank_owner = bank_owner(doc)?;
         for (row, item) in doc.rows.iter().enumerate() {
             if item.issue.is_some() {

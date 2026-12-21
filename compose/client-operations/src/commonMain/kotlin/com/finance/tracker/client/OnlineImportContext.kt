@@ -65,7 +65,7 @@ fun validateOnlineImportContext(sessionId: String, view: OnlineImportContextDto)
             "password_required", "failed" -> {
                 if (view.canPreview || view.lastPlanId != null || file.recognizedRowCount != 0 || file.sourceType != null) invalid()
                 val allowed = if (file.status == "password_required") setOf("import_password_required", "import_password_invalid")
-                    else setOf("statement_unreadable", "import_source_unknown", "import_source_account_invalid")
+                    else setOf("statement_unreadable", "import_channel_unrecognized", "import_source_account_invalid")
                 if (file.issueCode !in allowed) invalid()
             }
             else -> invalid()

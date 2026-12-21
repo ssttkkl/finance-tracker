@@ -115,7 +115,7 @@ async fn decode(
             None => ft_import::csv_source::parse_bytes(&bytes)?,
         };
         if document.source_type.is_none() {
-            return Err(FtError::bad_request("import_source_unknown"));
+            return Err(FtError::bad_request("import_channel_unrecognized"));
         }
         ft_import::funding::bank_owner(&document)?;
         super::staging::check_document(&document)?;
@@ -277,12 +277,10 @@ async fn upload_import_file_request(
         let issue = match error.code {
             "import_pdf_password_required" => "import_password_required",
             "import_pdf_password_invalid" => "import_password_invalid",
-            "import_source_account_invalid" => error.code,
-            "import_source_unknown" | "import_pdf_source_unsupported" => "import_source_unknown",
+            "import_source_account_invalid" | "import_channel_unrecognized" => error.code,
             "import_parse_failed"
             | "import_pdf_invalid"
             | "import_pdf_unreadable"
-            | "import_pdf_header_invalid"
             | "import_pdf_rows_empty" => "statement_unreadable",
             _ => return Err(error),
         };

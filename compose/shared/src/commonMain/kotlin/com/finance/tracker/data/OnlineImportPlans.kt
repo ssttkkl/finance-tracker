@@ -171,8 +171,7 @@ internal fun OnlineImportContextDto.toOnlineImportContext(names: Map<String,Stri
                 val code = when (it) {
                     "import_password_required" -> "password_required"
                     "import_password_invalid" -> "password_incorrect"
-                    "import_source_unknown" -> "statement_source_unsupported"
-                    "statement_unreadable", "import_source_account_invalid" -> it
+                    "import_channel_unrecognized", "statement_unreadable", "import_source_account_invalid" -> it
                     else -> invalidPlan()
                 }
                 cashImportIssue(code, blockingScope = "file").toDomain()

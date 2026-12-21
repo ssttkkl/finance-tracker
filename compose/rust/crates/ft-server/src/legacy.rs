@@ -590,7 +590,7 @@ pub fn parsed_statement(document: ft_import::ParsedDocument) -> FtResult<Value> 
     let source_type = document
         .source_type
         .map(|value| value.as_str().to_string())
-        .ok_or_else(|| FtError::bad_request("import_source_unknown"))?;
+        .ok_or_else(|| FtError::bad_request("import_channel_unrecognized"))?;
     let rows: Vec<Value> = document
         .rows
         .iter()

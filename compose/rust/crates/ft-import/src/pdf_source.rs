@@ -30,11 +30,6 @@ const DEBIT_CHANNELS: &[&str] = &[
     "快捷支付", "网上银行", "手机银行", "批量业务", "自助设备", "第三方支付", "柜面", "其他", "ATM", "POS",
 ];
 
-fn pdf_error(code: &'static str) -> ft_core::error::FtError {
-    let status = if code == "import_file_too_large" { 413 } else { 422 };
-    ft_core::error::FtError::new(status, code)
-}
-
 fn record_start() -> &'static regex_lite::Regex {
     static START: OnceLock<regex_lite::Regex> = OnceLock::new();
     START.get_or_init(|| regex_lite::Regex::new(r"\d{4}-\d{2}-\d{2}\d{2}:\d{2}:\d{2}").expect("record start"))
@@ -65,30 +60,38 @@ fn account_number() -> &'static regex_lite::Regex {
     ACCOUNT.get_or_init(|| regex_lite::Regex::new(r"([0-9*]{8,})$").expect("account"))
 }
 
-pub fn parse_text(raw: &str) -> FtResult<ParsedDocument> {
-    let text: String = raw.chars().filter(|ch| *ch != '\n' && *ch != '\r').collect();
-    if !text.contains("中国工商银行") {
-        return Err(pdf_error("import_pdf_source_unsupported"));
+/// 只有首页唯一匹配后才会请求下一页，首页文本也参与正式解析。
+pub fn parse_pages(mut pages: impl Iterator<Item = FtResult<String>>) -> FtResult<ParsedDocument> {
+    let unknown = || ft_core::FtError::bad_request("import_channel_unrecognized");
+    let mut raw = pages.next().ok_or_else(unknown)??;
+    let first: String = raw.chars().take(64 * 1024).filter(|ch| !matches!(ch, '\n' | '\r')).collect();
+    if !first.contains("中国工商银行") {
+        return Err(unknown());
     }
-    let credit = text.contains(CREDIT_HEADER) && text.contains("交易场所");
-    let debit = text.contains(DEBIT_HEADER) && text.contains("渠道");
+    let credit = first.contains(CREDIT_HEADER) && first.contains("交易场所");
+    let debit = first.contains(DEBIT_HEADER) && first.contains("渠道");
     let source = match (credit, debit) {
         (true, false) => SourceType::IcbcCredit,
         (false, true) => SourceType::IcbcDebit,
-        _ => return Err(pdf_error("import_pdf_header_invalid")),
+        _ => return Err(unknown()),
     };
+    for page in pages {
+        raw.push('\n');
+        raw.push_str(&page?);
+    }
+    let text: String = raw.chars().filter(|ch| !matches!(ch, '\n' | '\r')).collect();
     let parse = if credit { parse_credit_row } else { parse_debit_row };
     let rows: Vec<_> = chunks(&text).into_iter()
         .map(|(line, chunk)| parse(line, chunk).unwrap_or_else(|issue| ParsedRow::rejected(line, issue)))
         .collect();
     if rows.is_empty() {
-        return Err(pdf_error("import_pdf_rows_empty"));
+        return Err(ft_core::FtError::new(422, "import_pdf_rows_empty"));
     }
     let mut document = ParsedDocument {
         position: None,
         coverage: None,
         source_type: Some(source),
-        owner: crate::funding::pdf_owner(source, raw),
+        owner: crate::funding::pdf_owner(source, &raw),
         rows,
         warnings: Vec::new(),
     };
@@ -291,11 +294,11 @@ mod tests {
     }
 
     fn parse_credit(text: &str) -> Vec<ParsedRow> {
-        parse_text(&format!("中国工商银行交易卡号交易场所{text}")).unwrap().rows
+        parse_pages(std::iter::once(Ok(format!("中国工商银行交易卡号交易场所{text}")))).unwrap().rows
     }
 
     fn parse_debit(text: &str) -> Vec<ParsedRow> {
-        parse_text(&format!("中国工商银行收入/支出金额渠道{text}")).unwrap().rows
+        parse_pages(std::iter::once(Ok(format!("中国工商银行收入/支出金额渠道{text}")))).unwrap().rows
     }
 
     #[test]

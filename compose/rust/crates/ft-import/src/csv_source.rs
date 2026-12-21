@@ -2,90 +2,77 @@
 
 use ft_core::error::{FtError, FtResult};
 
-use crate::tabular::Columns;
-use crate::{ParsedDocument, SourceType};
+use crate::tabular::{detect, unrecognized, Columns, SourceTable, HEADER_BYTES, HEADER_ROWS};
+use crate::{ParsedDocument, SourcePosition};
 
-pub(crate) fn detect(header: &[String]) -> FtResult<Option<SourceType>> {
-    let joined = header.join(",");
-    // 建行借记卡导出：`序号,摘要,币别,钞汇,交易日期,交易金额,账户余额,交易地点/附言,对方账号与户名`。
-    // 工行借记的表头里也有「钞汇」，所以不能只凭它判建行，必须凑齐建行的必填列。
-    let has_all = |names: &[&str]| names.iter().all(|name| joined.contains(name));
-    if has_all(&["序号", "交易日期", "交易金额", "账户余额", "对方账号与户名"]) {
-        return Ok(Some(SourceType::CcbDebit));
-    }
-    // 先识别渠道，再由 SourceTable 校验该渠道的交易号。错列不能改变整份账单的来源。
-    let has = |name: &str| header.iter().any(|cell| cell == name);
-    let alipay = ["交易分类", "商品说明", "收/付款方式", "商家订单号"]
-        .iter().filter(|name| has(name)).count() >= 2;
-    let wechat = has("交易时间") && (has("金额(元)")
-        || (has("商品") && (has("交易类型") || has("支付方式") || has("商户单号"))));
-    let alipay_id = has("交易订单号");
-    let wechat_id = has("交易单号");
-    if (alipay || alipay_id) && (wechat || wechat_id) {
-        return Err(FtError::bad_request("import_parse_failed"));
-    }
-    if alipay || alipay_id {
-        return Ok(Some(SourceType::Alipay));
-    }
-    if wechat || wechat_id || joined.contains("微信支付") {
-        return Ok(Some(SourceType::Wechat));
-    }
-    // 工行信用卡：入账日期 + 交易卡号；工行借记：交易日期 + 收入/支出金额
-    if joined.contains("入账日期") && joined.contains("交易卡号") {
-        return Ok(Some(SourceType::IcbcCredit));
-    }
-    if joined.contains("收入/支出金额") || (joined.contains("交易日期") && joined.contains("储种")) {
-        return Ok(Some(SourceType::IcbcDebit));
-    }
-    Ok(None)
+pub fn parse(text: &str) -> FtResult<ParsedDocument> {
+    parse_bytes(text.as_bytes())
 }
 
-/// 字节入口：先解码（UTF-8 → GB18030 回退），再解析。
-pub fn parse_bytes(bytes: &[u8]) -> ft_core::error::FtResult<ParsedDocument> {
+pub fn parse_bytes(bytes: &[u8]) -> FtResult<ParsedDocument> {
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    let probe = &bytes[..bytes.len().min(HEADER_BYTES)];
+    let mut reader = csv::ReaderBuilder::new()
+        .flexible(true)
+        .has_headers(false)
+        .from_reader(probe);
+    let invalid = || FtError::bad_request("import_parse_failed");
+    let mut found = None;
+    let mut record = csv::ByteRecord::new();
+    for index in 0..HEADER_ROWS {
+        if !reader.read_byte_record(&mut record).map_err(|_| invalid())?
+            || (probe.len() < bytes.len() && reader.position().byte() as usize == probe.len())
+        {
+            break;
+        }
+        let row: Vec<_> = record.iter().map(|cell| crate::decode_text(cell).0).collect();
+        if let Some(source) = detect(&row)? {
+            found = Some((index, source));
+            break;
+        }
+    }
+    let (offset, source_type) = found.ok_or_else(unrecognized)?;
+    // 表头和业务行必须使用相同编码。部分 GB18030 词语的字节恰好也是有效 UTF-8。
     let (text, fallback) = crate::decode_text(bytes);
-    let mut document = parse(&text)?;
+    let mut reader = csv::ReaderBuilder::new()
+        .flexible(true)
+        .has_headers(false)
+        .from_reader(text.as_bytes());
+    let mut records = reader.records();
+    let mut prefix = Vec::with_capacity(offset);
+    for record in records.by_ref().take(offset) {
+        prefix.push(record.map_err(|_| invalid())?.iter().map(str::to_string).collect());
+    }
+    let header: Vec<_> = records
+        .next()
+        .ok_or_else(invalid)?
+        .map_err(|_| invalid())?
+        .iter()
+        .map(|cell| cell.trim().to_owned())
+        .collect();
+    if detect(&header)? != Some(source_type) {
+        return Err(invalid());
+    }
+    let columns = Columns::locate(&header, source_type).ok_or_else(invalid)?;
+    let mut table = SourceTable::new(&header, source_type, columns)?;
+    let mut document = ParsedDocument {
+        position: Some(SourcePosition::CsvRecord(prefix.len())),
+        source_type: Some(source_type),
+        owner: crate::funding::header_owner(source_type, &prefix),
+        ..Default::default()
+    };
     if fallback {
         document.warnings.push("encoding_fallback:gb18030".to_string());
     }
-    Ok(document)
-}
-
-/// 解析 CSV 文本；首部说明行与末尾说明行都不参与事实提取。
-pub fn parse(text: &str) -> FtResult<ParsedDocument> {
-    let text = text.trim_start_matches('\u{feff}');
-    let lines: Vec<Vec<String>> = text
-        .lines()
-        .map(|line| line.split(',').map(str::to_string).collect())
-        .collect();
-    // 找不到特征表头时回退到第一行，让 `detect` 判定来源（未知来源报 import_source_unknown）。
-    let offset = crate::tabular::header_offset(&lines).unwrap_or(0);
-    let body = &text[text.split_inclusive('\n').take(offset).map(str::len).sum::<usize>()..];
-
-    let mut reader = csv::ReaderBuilder::new().flexible(true).from_reader(body.as_bytes());
-    let header: Vec<String> = reader
-        .headers()
-        .map_err(|_| FtError::bad_request("import_parse_failed"))?
-        .iter()
-        .map(|cell| cell.trim().to_string())
-        .collect();
-    let source_type = detect(&header)?.ok_or_else(|| FtError::bad_request("import_source_unknown"))?;
-    let columns = Columns::locate(&header, source_type)
-        .ok_or_else(|| FtError::bad_request("import_parse_failed"))?;
-
-    let mut table = crate::tabular::SourceTable::new(&header, source_type, columns)?;
-    let prefix = &text[..text.len() - body.len()];
-    let records = csv::ReaderBuilder::new().flexible(true).has_headers(false)
-        .from_reader(prefix.as_bytes()).byte_records().count();
-    let mut document = ParsedDocument { position: Some(crate::SourcePosition::CsvRecord(records)), source_type: Some(source_type), owner: crate::funding::header_owner(source_type, &lines[..offset]), ..Default::default() };
-    for (index, record) in reader.records().enumerate() {
-        let record = record.map_err(|_| FtError::bad_request("import_parse_failed"))?;
-        let cells: Vec<String> = record.iter().map(str::to_string).collect();
-        table.push(&mut document, index + 2, &cells)?;
+    for (index, record) in records.enumerate() {
+        let record = record.map_err(|_| invalid())?;
+        let cells: Vec<_> = record.iter().map(str::to_string).collect();
+        table.push(&mut document, index + 2, &cells, 0)?;
     }
     crate::classify_rows(source_type, &mut document);
     crate::split_ccb_counterparty(source_type, &mut document);
     crate::drop_unpaid(source_type, &mut document);
-    crate::coverage::verify(&mut document, &lines[..offset]);
+    crate::coverage::verify(&mut document, &prefix);
     Ok(document)
 }
 
@@ -103,6 +90,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::SourceType;
 
     const WECHAT: &str = "微信支付账单明细\n交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n\
 2023-06-12 08:00:00,商户消费,星巴克,咖啡,支出,¥28.00,零钱,已支付,W1,M1,\n\
@@ -147,7 +135,7 @@ mod tests {
     #[test]
     fn rejects_unknown_source() {
         let err = parse("a,b,c\n1,2,3\n").unwrap_err();
-        assert_eq!(err.code, "import_source_unknown");
+        assert_eq!(err.code, "import_channel_unrecognized");
     }
 }
 
@@ -187,8 +175,8 @@ mod original_fields_tests {
         let body = "交易时间,交易单号,金额,交易对方,商品,备注,\n2025-10-31 11:00:00,T1,28, 店 , 茶 ,A,B";
         let doc = parse(body).unwrap();
         let original: serde_json::Value = serde_json::from_str(doc.rows[0].original.json().unwrap()).unwrap();
-        assert_eq!(original[""],"B");
-        assert_eq!(original["备注"],"A");
+        assert_eq!(original[""], "B");
+        assert_eq!(original["备注"], "A");
         assert!(!serde_json::to_string(&doc.rows[0]).unwrap().contains("备注"));
         assert_eq!(doc.rows[0].counterparty, " 店 ");
         assert_eq!(doc.rows[0].note, " 茶 ");

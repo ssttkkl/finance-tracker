@@ -22,7 +22,7 @@ fn compact_date_error_is_reported_in_processing() {
         let invalid = format!("{stamp},消费,午饭,33,P2,M2");
         for doc in [
             csv_source::parse(&[ALIPAY, VALID, &invalid].join("\n")).unwrap(),
-            xlsx_source::parse(0, &sheet(&[ALIPAY, VALID, &invalid])).unwrap(),
+            xlsx_source::parse_xlsx(&sheet(&[ALIPAY, VALID, &invalid])).unwrap(),
         ] {
             assert_eq!(doc.rows.len(), 2);
             assert_eq!(doc.rows[1].skip_reason(), Some("import_row_time_invalid"));
@@ -42,7 +42,7 @@ fn merchant_or_similarly_named_column_cannot_supply_platform_identity() {
                 "{invalid}"
             );
             assert!(
-                xlsx_source::parse(0, &sheet(&[&invalid, VALID])).is_err(),
+                xlsx_source::parse_xlsx(&sheet(&[&invalid, VALID])).is_err(),
                 "{invalid}"
             );
         }
@@ -70,7 +70,7 @@ fn invalid_second_id_only_skips_that_row() {
                 let text = format!("{header}\n{valid}\n{row}");
                 for doc in [
                     csv_source::parse(&text).unwrap(),
-                    xlsx_source::parse(0, &sheet(&[header, valid, &row])).unwrap(),
+                    xlsx_source::parse_xlsx(&sheet(&[header, valid, &row])).unwrap(),
                 ] {
                     assert_eq!(doc.rows[0].skip_reason(), None);
                     assert_eq!(doc.rows[1].skip_reason(), Some("provider_id_invalid"));
@@ -93,7 +93,7 @@ fn exact_platform_column_preserves_original_text_and_unicode_limit() {
             .json()
             .unwrap()
             .contains(&format!(" {value} ")));
-        let parsed = xlsx_source::parse(0, &sheet(&[&header, "", &row])).unwrap();
+        let parsed = xlsx_source::parse_xlsx(&sheet(&[&header, "", &row])).unwrap();
         assert_eq!(parsed.rows[0].provider_id, value);
     }
 }
@@ -112,7 +112,7 @@ fn another_platforms_order_column_cannot_switch_the_source() {
             ),
         ] {
             assert!(csv_source::parse(&format!("{h}\n{row}")).is_err(), "{h}");
-            assert!(xlsx_source::parse(0, &sheet(&[&h, &row])).is_err(), "{h}");
+            assert!(xlsx_source::parse_xlsx(&sheet(&[&h, &row])).is_err(), "{h}");
         }
     }
 }
@@ -123,7 +123,7 @@ fn unpaid_order_must_still_provide_valid_platform_id() {
     let row = format!("{},交易关闭,不计收支", VALID.replace("P1", "-"));
     for doc in [
         csv_source::parse(&format!("{header}\n{row}")).unwrap(),
-        xlsx_source::parse(0, &sheet(&[&header, &row])).unwrap(),
+        xlsx_source::parse_xlsx(&sheet(&[&header, &row])).unwrap(),
     ] {
         assert_eq!(doc.rows[0].skip_reason(), Some("provider_id_invalid"));
     }
@@ -141,7 +141,7 @@ fn invalid_rows_never_supply_accounts_or_replace_valid_rows() {
     ];
     let extra = csv_source::parse(&format!("{}\n{},多余", lines[0], lines[5])).unwrap();
     assert_eq!(extra.rows[0].skip_reason(), Some("row_invalid"));
-    for doc in [csv_source::parse(&lines.join("\n")).unwrap(), xlsx_source::parse(0, &sheet(&lines)).unwrap()] {
+    for doc in [csv_source::parse(&lines.join("\n")).unwrap(), xlsx_source::parse_xlsx(&sheet(&lines)).unwrap()] {
         let reasons: Vec<_> = doc.rows.iter().map(|r| r.skip_reason()).collect();
         assert_eq!(reasons, [Some("direction_unrecognized"), Some("direction_conflict"),
             Some("direction_unrecognized"), Some("amount_invalid"), None]);
@@ -170,8 +170,63 @@ fn invalid_cells_are_not_repaired_into_other_transactions() {
 
 #[test]
 fn pdf_print_time_is_not_an_invalid_row() {
-    let doc = ft_import::pdf_source::parse_text("中国工商银行交易卡号交易场所\
+    let text = "中国工商银行交易卡号交易场所\
         2025-01-0110:00:010000000000000101借人民币70.07美元10.01-10.01消费测试甲\
-        打印时间：2025-01-0412:00:00").unwrap();
+        打印时间：2025-01-0412:00:00";
+    let doc = ft_import::pdf_source::parse_pages(std::iter::once(Ok(text.into()))).unwrap();
     assert_eq!(doc.rows.len(), 1);
+}
+
+#[test]
+fn no_channel_or_multiple_channels_never_select_the_first_parser() {
+    for header in ["无来源", &format!("{ALIPAY},交易单号"),
+                   &format!("{WECHAT},序号,交易日期,交易金额,账户余额,对方账号与户名")] {
+        for result in [csv_source::parse(header), xlsx_source::parse_xlsx(&sheet(&[header]))] {
+            assert_eq!(result.unwrap_err().code, "import_channel_unrecognized");
+        }
+    }
+    let mut book = Workbook::new();
+    for header in [WECHAT, ALIPAY] {
+        let tab = book.add_worksheet();
+        for (col, field) in header.split(',').enumerate() {
+            tab.write_string(0, col as u16, field).unwrap();
+        }
+    }
+    assert_eq!(xlsx_source::parse_xlsx(&book.save_to_buffer().unwrap()).unwrap_err().code,
+               "import_channel_unrecognized");
+}
+
+#[test]
+fn a_header_in_the_body_is_not_a_format_signature() {
+    let mut rows = vec!["说明"; 1024];
+    rows.extend([WECHAT, VALID]);
+    for result in [csv_source::parse(&rows.join("\n")), xlsx_source::parse_xlsx(&sheet(&rows))] {
+        assert_eq!(result.unwrap_err().code, "import_channel_unrecognized");
+    }
+}
+
+#[test]
+fn encoding_and_channel_are_properties_of_the_statement() {
+    let csv = "交易时间,金额,交易单号,商品\n2026-01-01 01:02:03,28,T1,雪\n";
+    let bytes = encoding_rs::GB18030.encode(csv).0;
+    assert_eq!(csv_source::parse_bytes(&bytes).unwrap().rows[0].note, "雪");
+    let preamble = format!("交易单号\n{csv}");
+    assert_eq!(csv_source::parse(&preamble).unwrap().rows[0].note, "雪");
+}
+
+#[test]
+fn columns_keep_their_positions_when_the_header_is_indented() {
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    sheet.write_row(3, 2, WECHAT.split(',')).unwrap();
+    sheet.write_row(4, 2, VALID.split(',')).unwrap();
+    sheet.write_string(5, 2, "2025-04-03 00:01:02").unwrap();
+    sheet.write_string(5, 5, "22").unwrap();
+    sheet.write_string(5, 6, "P2").unwrap();
+    sheet.write_string(6, 0, "不属于表头").unwrap();
+    sheet.write_row(6, 2, VALID.split(',')).unwrap();
+    let doc = xlsx_source::parse_xlsx(&book.save_to_buffer().unwrap()).unwrap();
+    assert_eq!(doc.rows[0].provider_id, "P1");
+    assert_eq!(doc.rows[1].provider_id, "P2");
+    assert_eq!(doc.rows[2].skip_reason(), Some("row_invalid"));
 }

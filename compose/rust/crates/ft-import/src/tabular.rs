@@ -62,15 +62,21 @@ impl<'a> SourceTable<'a> {
         &mut self,
         document: &mut crate::ParsedDocument,
         line: usize,
-        cells: &[String],
+        row: &[String],
+        first_column: usize,
     ) -> FtResult<()> {
-        if cells
+        if row
             .iter()
             .all(|cell| ft_core::cash::trim(cell).is_empty())
         {
             return Ok(());
         }
-        let row = self.parse_row(line, cells).unwrap_or_else(|issue| ParsedRow::rejected(line, issue));
+        let (leading, cells) = row.split_at(first_column.min(row.len()));
+        let row = if leading.iter().any(|cell| !cell.is_empty()) {
+            ParsedRow::rejected(line, RowIssue::Structure)
+        } else {
+            self.parse_row(line, cells).unwrap_or_else(|issue| ParsedRow::rejected(line, issue))
+        };
         document.rows.push(self.capture(row, cells)?);
         Ok(())
     }
@@ -127,16 +133,34 @@ impl<'a> SourceTable<'a> {
     }
 }
 
-/// 表头行：含「交易时间」「商品说明」「入账日期」，或「交易日期」配金额列的第一行。
-pub fn header_offset(rows: &[Vec<String>]) -> Option<usize> {
-    rows.iter().position(|row| {
-        row.iter().any(|cell| {
-            cell.contains("交易时间") || cell.contains("商品说明") || cell.contains("入账日期")
-        }) || (row.iter().any(|cell| cell.contains("交易日期"))
-            && row
-                .iter()
-                .any(|cell| cell.contains("交易金额") || cell.contains("收入/支出金额")))
-    })
+pub(crate) const HEADER_ROWS: usize = 128;
+pub(crate) const HEADER_BYTES: usize = 256 * 1024;
+
+pub(crate) fn unrecognized() -> FtError {
+    FtError::bad_request("import_channel_unrecognized")
+}
+
+/// 每种渠道独立匹配同一表头。交易号缺失交给 SourceTable 拒绝，不能改用另一渠道。
+pub(crate) fn detect(header: &[String]) -> FtResult<Option<SourceType>> {
+    let has = |name: &str| header.iter().any(|cell| cell.trim() == name);
+    let all = |names: &[&str]| names.iter().all(|name| has(name));
+    let platform = has("交易时间") || has("付款时间") || has("创建时间");
+    let alipay = has("交易订单号") || ["交易分类", "商品说明", "收/付款方式", "商家订单号"]
+        .iter().filter(|name| has(name)).count() >= 2;
+    let wechat = has("交易单号") || has("交易时间") && (has("金额(元)")
+        || has("商品") && (has("交易类型") || has("支付方式") || has("商户单号")));
+    let mut matches = [
+        (SourceType::Alipay, platform && alipay),
+        (SourceType::Wechat, platform && wechat),
+        (SourceType::CcbDebit, all(&["序号", "交易日期", "交易金额", "账户余额", "对方账号与户名"])),
+        (SourceType::IcbcCredit, all(&["入账日期", "交易卡号"])),
+        (SourceType::IcbcDebit, has("收入/支出金额") || all(&["交易日期", "储种"])),
+    ].into_iter().filter_map(|(source, matched)| matched.then_some(source));
+    let source = matches.next();
+    if matches.next().is_some() {
+        return Err(unrecognized());
+    }
+    Ok(source)
 }
 
 /// 按关键词优先级找列：先找第一个关键词，命中即用。

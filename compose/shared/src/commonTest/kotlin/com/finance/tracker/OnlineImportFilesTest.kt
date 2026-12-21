@@ -24,6 +24,18 @@ class OnlineImportFilesTest {
     private val view = OnlineImportContextDto("session", 2, "expires", "open",
         listOf(OnlineImportFileDto("saved", "f1", "icbc", 1, "ready", null)), emptyList(), false, null, emptyList(), emptyList())
     private val empty = view.copy(sessionRevision = 1, files = emptyList())
+
+    @Test
+    fun unrecognizedChannelCanBeRetriedWithoutAPlan() {
+        val failed = view.copy(files = listOf(OnlineImportFileDto("saved", "f1", null, 0, "failed", "import_channel_unrecognized")))
+        val context = com.finance.tracker.client.validateOnlineImportContext("session", failed).toOnlineImportContext(emptyMap())
+        val file = context.files.single()
+        assertFalse(context.canPreview)
+        assertTrue(file.canRetry)
+        assertEquals("import_channel_unrecognized", file.issues.single().code)
+        assertEquals("reselect_file", file.issues.single().nextAction)
+    }
+
     private class File(
         override val name: String = "private-path/secret.PDF",
         override val size: Long = 4L,

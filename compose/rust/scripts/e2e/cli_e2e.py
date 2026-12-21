@@ -653,6 +653,11 @@ def main():
         error = expect_error("missing_parameter", "import", action)
         assert "FILE" in error["error"]["parameter"] and "--preparation-id" in error["error"]["parameter"]
     expect_error("import_file_read_failed", "import", "prepare", os.path.join(WORK, "absent.csv"))
+    unsupported = os.path.join(WORK, "unsupported.csv")
+    with open(unsupported, "w", encoding="utf-8") as out:
+        out.write("交易时间,金额,交易订单号,交易单号\n")
+    expect_error("import_channel_unrecognized", "import", "prepare", sample, unsupported)
+    assert cli_json("ledger", "version")["ledger_seq"] == before
     for action in ("review", "processing", "status", "confirm"):
         expect_error("invalid_parameter", "import", action, "bad-reference")
     for mode, code in [("invalid_preview", "import_preview_invalid"), ("queue_full", "import_preview_queue_full"),
@@ -746,7 +751,10 @@ def main():
                       "2025-01-02 12:00:00,商户消费,商户,商品,支出,28,零钱,支付成功,other-channel-id,merchant-secret,\n")
     result = cli("import","prepare",invalid_wechat,expect_ok=False)
     record("import.invalid-order.channel",result.returncode != 0 and
-           error_code(cli_json_of(result),result.stderr)=="import_parse_failed")
+           error_code(cli_json_of(result),result.stderr)=="import_channel_unrecognized")
+    with open(invalid_wechat, "w", encoding="utf-8") as invalid:
+        invalid.write("交易时间,交易类型,商品,收/支,金额(元),支付方式,商户单号\n")
+    expect_error("import_parse_failed", "import", "prepare", invalid_wechat)
     record("import.invalid-order.no-write",cli_json("ledger","version")["ledger_seq"]==version)
     # 重叠账期的订单只进入预计流水一次，跨页也不能重复。
     overlap = cli_json("import", "prepare", paths[0], paths[0], paths[1])

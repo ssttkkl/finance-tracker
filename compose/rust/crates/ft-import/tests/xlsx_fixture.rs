@@ -31,7 +31,7 @@ fn build_fixture() -> Vec<u8> {
 #[test]
 fn parses_wechat_xlsx_fixture() {
     let bytes = build_fixture();
-    let document: ParsedDocument = ft_import::xlsx_source::parse(0, &bytes).unwrap();
+    let document: ParsedDocument = ft_import::xlsx_source::parse_xlsx(&bytes).unwrap();
     assert_eq!(document.source_type, Some(SourceType::Wechat));
     assert_eq!(document.row_count(), 1);
     let row = &document.rows[0];
@@ -39,4 +39,35 @@ fn parses_wechat_xlsx_fixture() {
     assert_eq!(row.counterparty, "星巴克", "列对位（交易对方）");
     assert_eq!(row.occurred_at, "2023-06-12 08:00:00", "日期单元格转真实时间");
     assert!(document.warnings.is_empty(), "{:?}", document.warnings);
+}
+
+#[test]
+fn binary_probe_rejects_a_late_header_before_decoding_the_rest() {
+    use std::io::{Cursor, Write};
+    let mut archive = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+    {
+        let mut stream = archive.create_stream("/Workbook").unwrap();
+        // BoundSheet8，工作表从偏移 18 开始。首个文本单元格位于第 1025 行。
+        stream.write_all(&[0x85,0,10,0, 18,0,0,0, 0,0,1,0,65,0, 10,0,0,0]).unwrap();
+        stream.write_all(&[0xfd,0,10,0, 0,4,0,0,0,0,0,0,0,0]).unwrap();
+        // 表头预算以外的损坏记录不能触发正式解析。
+        stream.write_all(&[0xfd,0,10,0, 1]).unwrap();
+    }
+    let bytes = archive.into_inner().into_inner();
+    let err = ft_import::xlsx_source::parse_xls(&bytes).unwrap_err();
+    assert_eq!(err.code, "import_channel_unrecognized");
+}
+
+#[test]
+fn chart_pages_do_not_compete_with_the_statement() {
+    use rust_xlsxwriter::{Workbook, Chart, ChartType};
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    sheet.write_row(0, 0, ["交易时间", "金额", "交易单号"]).unwrap();
+    sheet.write_row(1, 0, ["2025-10-31 11:00:00", "28", "W1"]).unwrap();
+    let mut chart = Chart::new(ChartType::Column);
+    chart.add_series().set_values("Sheet1!$B$2:$B$2");
+    book.add_chartsheet().insert_chart(0, 0, &chart).unwrap();
+    let doc = ft_import::xlsx_source::parse_xlsx(&book.save_to_buffer().unwrap()).unwrap();
+    assert_eq!(doc.rows[0].provider_id, "W1");
 }

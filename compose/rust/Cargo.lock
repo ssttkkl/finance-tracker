@@ -924,16 +924,18 @@ name = "ft-import"
 version = "0.1.0"
 dependencies = [
  "calamine",
+ "cfb",
  "chrono",
  "csv",
  "encoding_rs",
  "ft-core",
+ "quick-xml",
  "regex-lite",
  "rust_xlsxwriter",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "zip 4.6.1",
+ "zip 9.9.0",
 ]
 
 [[package]]

@@ -10,6 +10,8 @@ import time
 import socket
 import http.client
 import urllib.request
+from io import BytesIO
+from pypdf import PdfWriter
 from synthetic_pdf import CREDIT, DEBIT, statement
 
 server = Path(sys.argv[1]).resolve()
@@ -34,6 +36,19 @@ def parse(data, password=None, kind="pdf"):
     return json.loads(p.stdout[4:])
 
 
+def pages(*sheets):
+    writer = PdfWriter()
+    for lines in sheets:
+        writer.append(BytesIO(statement(lines)))
+    data = BytesIO()
+    writer.write(data)
+    return data.getvalue()
+
+
+assert parse(pages(["封面"], CREDIT))["code"] == "import_channel_unrecognized"
+assert parse(statement(CREDIT + DEBIT))["code"] == "import_channel_unrecognized"
+assert parse(pages(CREDIT, [DEBIT[1]]))["source_type"] == "icbc_credit"
+assert len(parse(pages(DEBIT, DEBIT))["rows"]) == 2
 assert parse(pdf)["code"] == "import_pdf_password_required"
 assert parse(pdf, "wrong-example")["code"] == "import_pdf_password_invalid"
 doc = parse(pdf, "synthetic-only")

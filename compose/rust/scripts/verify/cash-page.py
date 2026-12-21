@@ -1372,7 +1372,7 @@ with tempfile.TemporaryDirectory() as temp:
     editable = import_call("batches", {})["batch_id"]
     bad = add_file("bad",payload=b"not-a-statement")
     invalid_file = bad["files"][0]
-    assert invalid_file["status"] == "failed" and invalid_file["issue_code"] == "import_source_unknown"
+    assert invalid_file["status"] == "failed" and invalid_file["issue_code"] == "import_channel_unrecognized"
     assert not invalid_file.get("source_type") and invalid_file["recognized_row_count"] == 0
     assert not bad["can_preview"] and not bad["source_accounts"]
     mixed = add_file("good")
