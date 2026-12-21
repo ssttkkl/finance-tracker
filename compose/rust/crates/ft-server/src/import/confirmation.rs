@@ -98,6 +98,43 @@ pub(super) fn receipt(
     }
 }
 
+/// 收据保留本次提交的关联状态，后续接受或拒绝建议不会改写原结果。
+pub(super) async fn save_relations(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    receipt: &str,
+    relations: &[i64],
+) -> FtResult<()> {
+    if relations.is_empty() {
+        return Ok(());
+    }
+    let ids = json!(relations).to_string();
+    macro_rules! save {
+        ($filter:literal) => {
+            tx.execute(
+                concat!(
+                    "INSERT INTO cash_mutation_results
+                    (workspace_id, receipt_id, result_kind, item_ref, outcome, relation_id)
+                    SELECT workspace_id, $2, 'relation', CAST(id AS TEXT), state,
+                           CAST(id AS TEXT)
+                    FROM transaction_relations WHERE workspace_id=$1 AND id IN (",
+                    $filter,
+                    ") ORDER BY id"
+                ),
+                &[workspace, receipt, &ids],
+            ).await?
+        };
+    }
+    let count = match tx {
+        WorkspaceTx::Sqlite(_) => save!("SELECT value FROM json_each($3)"),
+        WorkspaceTx::Postgres(_) => save!("SELECT value::bigint FROM json_array_elements_text($3::text::json)"),
+    };
+    if count != relations.len() as u64 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub(super) async fn save_rows(
     tx: &mut WorkspaceTx,
     workspace: &str,

@@ -334,17 +334,17 @@ pub(crate) async fn retire_suggestions(
     Ok(())
 }
 
-pub async fn match_transactions(
+pub(crate) async fn match_transactions(
     tx: &mut WorkspaceTx,
     workspace: &str,
     ids: &[i64],
-) -> FtResult<usize> {
+) -> FtResult<Vec<i64>> {
     if ids.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     let mut transfers = transfers::Transfers::default();
     let (anchors, mut index) = scan(tx, workspace, ids, &mut transfers).await?;
-    let mut count = transfers.suggest(tx, workspace).await?;
+    let mut created = transfers.suggest(tx, workspace).await?;
     for id in ids {
         let Some((key, time)) = anchors.get(id) else {
             continue;
@@ -384,7 +384,7 @@ pub async fn match_transactions(
         let Ok(edge) = graph::propose(key.kind, &primary.part, &secondary.part) else {
             continue;
         };
-        persist_relation(
+        let relation = persist_relation(
             tx,
             workspace,
             "refund_offset",
@@ -396,9 +396,9 @@ pub async fn match_transactions(
         .await?;
         index.get_mut(key).and_then(|b| b.remove(&(time, *id)));
         index.get_mut(&opposite).and_then(|b| b.remove(&position));
-        count += 1;
+        created.push(relation);
     }
-    Ok(count)
+    Ok(created)
 }
 
 async fn persist_relation(

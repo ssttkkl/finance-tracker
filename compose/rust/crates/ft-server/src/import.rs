@@ -1369,7 +1369,7 @@ async fn confirm_plan(
             touched.push(change.transaction);
         }
     }
-    crate::relation::match_transactions(&mut locked, workspace, &touched)
+    let relations = crate::relation::match_transactions(&mut locked, workspace, &touched)
         .await
         .map_err(|e| {
             diagnostic::related(
@@ -1429,6 +1429,9 @@ async fn confirm_plan(
         WorkspaceTx::Sqlite(tx) => save_receipt!(tx,"INSERT INTO cash_mutation_receipts (id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,context_kind,context_digest,result_summary,created_at,plan_id) VALUES (?1,?2,?3,?4,?5,'import_confirm','import_batch',?6,?7,?8,?9)"),
         WorkspaceTx::Postgres(tx) => save_receipt!(tx,"INSERT INTO cash_mutation_receipts (id,workspace_id,user_id,idempotency_key,request_digest,operation_kind,context_kind,context_digest,result_summary,created_at,plan_id) VALUES ($1,$2,$3,$4,$5,'import_confirm','import_batch',$6,$7::json,$8::timestamptz,$9)"),
     };
+    confirmation::save_relations(&mut locked, workspace, &receipt_id, &relations)
+        .await
+        .map_err(|error| diagnostic::stage(error, "relation_save"))?;
     confirmation::save_rows(
         &mut locked,
         workspace,

@@ -577,6 +577,28 @@ with tempfile.TemporaryDirectory() as temp:
             return json.loads(data)
         for suffix in ("", "/sources", "/mapping", "/processing", "/review", "currencies"):
             deny_during_read("cash_import_batches", lambda: batch_read(suffix))
+    def fail_relation_result():
+        # 单独让关联结果写入失败，确认流水、建议、版本与收据都回滚。
+        before = sql("SELECT ledger_seq FROM workspaces")
+        def counts():
+            return [sql("SELECT count(*) FROM " + table) for table in
+                    ("cash_transactions", "transaction_relations", "cash_mutation_receipts")]
+        original = counts()
+        sql("""CREATE FUNCTION fail_relation() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'relation result'; END; $$;
+               CREATE TRIGGER fail_relation BEFORE INSERT ON cash_mutation_results
+               FOR EACH ROW WHEN (NEW.result_kind='relation') EXECUTE FUNCTION fail_relation();"""
+            if pg else """CREATE TRIGGER fail_relation BEFORE INSERT ON cash_mutation_results
+               WHEN NEW.result_kind='relation' BEGIN SELECT RAISE(ABORT,'relation result'); END;""")
+        try:
+            failed = subprocess.run(["target/debug/ft-cli","--server",base,"import","run",str(bill),
+                                     "--account-id",account],capture_output=True,text=True,timeout=15)
+            assert failed.returncode and json.loads(failed.stdout)["error"]["code"] == "result_unknown"
+        finally:
+            sql("DROP TRIGGER fail_relation ON cash_mutation_results; DROP FUNCTION fail_relation();" if pg
+                else "DROP TRIGGER fail_relation;")
+        assert counts() == original and sql("SELECT ledger_seq FROM workspaces") == before
+    fail_relation_result()
     imported = cli("import", "run", str(bill), "--account-id", account)
     assert "仅保存原文" not in str(imported)
     assert "wechat_status" not in str(imported) and "relation_metadata" not in str(imported)
@@ -594,6 +616,13 @@ with tempfile.TemporaryDirectory() as temp:
         return page(status, start_index=0,
             filters={"confirmation_status":"pending","hide_zero_amount":"false","import_receipt_id":receipt_id}, **options)
     relation_receipt = sql("SELECT id FROM cash_mutation_receipts WHERE operation_kind='import_confirm' ORDER BY created_at DESC LIMIT 1")
+    def relation_result(receipt):
+        where = f"FROM cash_mutation_results WHERE receipt_id='{receipt}' AND result_kind='relation'"
+        assert sql("SELECT count(*) " + where) == "1"
+        row = sql("SELECT relation_id " + where)
+        assert row == sql("SELECT id FROM transaction_relations WHERE state='draft'")
+        return row
+    relation_history = [(relation_receipt, relation_result(relation_receipt))]
     related = pending_batch(relation_receipt,limit=20)
     assert related["total_count"] == 2 and related["filters"]["import_receipt_id"] == relation_receipt
     pending = page(start_index=0, limit=20, filters={"confirmation_status": "pending"})
@@ -955,6 +984,8 @@ with tempfile.TemporaryDirectory() as temp:
         sql("UPDATE cash_transactions SET row_revision=3 WHERE id=(SELECT max(id) FROM cash_transactions)")
         bill.write_text("\n".join((header, columns, incoming)) + "\n")
         cli("import", "run", str(bill), "--account-id", account)
+        transfer_receipt = sql("SELECT id FROM cash_mutation_receipts WHERE operation_kind='import_confirm' ORDER BY created_at DESC LIMIT 1")
+        relation_history.append((transfer_receipt, relation_result(transfer_receipt)))
         assert sql("SELECT max(expected_row_revision) FROM cash_relation_candidates WHERE validity='valid'") == "3"
         before = page(start_index=0, filters={"hide_zero_amount": "false"})
         assert before["pending_item_count"] == 2
@@ -1896,6 +1927,12 @@ with tempfile.TemporaryDirectory() as temp:
     def results(saved, after="0", kind="row", limit=1, status=200, scoped=True):
         return import_call("results",dict(receipt_id=saved["receipt_id"],result_kind=kind,
             after=after,limit=limit),status,scoped)
+    for rid, expected_relation in relation_history:
+        history = results(dict(receipt_id=rid),kind="relation")
+        result, = history["items"]
+        assert result["relation_id"] == expected_relation and result["outcome"] == "draft"
+        assert history["next_after"] is None and history["projection_refs"] == []
+        assert result["transaction_id"] is None
     pending = pending_batch(receipt)
     assert pending["pending_item_count"] == pending["total_count"] == 1
     assert pending["items"][0]["projection_id"] == results(first)["projection_refs"][0]["projection_id"]

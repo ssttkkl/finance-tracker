@@ -123,9 +123,9 @@ impl Transfers {
         &mut self,
         tx: &mut WorkspaceTx,
         workspace: &str,
-    ) -> FtResult<usize> {
+    ) -> FtResult<Vec<i64>> {
         if self.incoming.is_empty() || self.outgoing.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
         let directory = Directory::load(tx, workspace).await?;
         let mut queue = BTreeSet::new();
@@ -135,7 +135,7 @@ impl Transfers {
             }
         }
         // 队列只保存每笔转出的首选，避免同额密集流水产生全部组合。
-        let mut count = 0;
+        let mut created = Vec::new();
         while let Some(candidate) = queue.pop_first() {
             let i = candidate.index;
             let out = &self.outgoing[i];
@@ -145,7 +145,7 @@ impl Transfers {
                 }
                 continue;
             };
-            persist_relation(
+            let relation = persist_relation(
                 tx,
                 workspace,
                 "transfer_pair",
@@ -155,9 +155,9 @@ impl Transfers {
                 "incoming",
             )
             .await?;
-            count += 1;
+            created.push(relation);
         }
-        Ok(count)
+        Ok(created)
     }
 
     fn best(

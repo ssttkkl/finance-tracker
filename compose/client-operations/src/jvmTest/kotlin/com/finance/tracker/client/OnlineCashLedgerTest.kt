@@ -16,6 +16,18 @@ class OnlineCashLedgerTest {
     )
 
     @Test
+    fun relationResultDoesNotRequireARowProjection() = runBlocking {
+        val input = com.finance.tracker.business.contracts.OnlineResultsRequestDto("receipt", "relation", "0", 1)
+        val json = """{"receipt_id":"receipt","result_kind":"relation","next_after":null,"projection_version":5,
+            "items":[{"result_id":"47","item_ref":"9007199254740993","outcome":"draft","transaction_id":null,
+            "operation_ref":null,"account_id":null,"relation_id":"9007199254740993","code":null}],
+            "projection_refs":[]}"""
+        val page = CashLedgerCalls { ClientHttpResponse(200, json) }.onlineImportResults("t", "w", input)
+        assertEquals("9007199254740993", page.items.single().relationId)
+        assertEquals("draft", page.items.single().outcome)
+    }
+
+    @Test
     fun resultPageRejectsForeignReceiptCursorAndTargets() = runBlocking {
         val input = com.finance.tracker.business.contracts.OnlineResultsRequestDto("receipt","row","0",1)
         val json = """{"receipt_id":"receipt","result_kind":"row","next_after":"47","projection_version":5,
