@@ -11,6 +11,16 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LedgerAssistantConfirmationTest {
+    @Test fun accountAttributesDescribeOnlyWhatTheUserEntered() {
+        assertTrue(validateAssistantCounterpartyAccount(null, emptyList()))
+        assertTrue(validateAssistantCounterpartyAccount(" 1234 ", listOf("tail")))
+        assertTrue(validateAssistantCounterpartyAccount("尾号＊1234", listOf("masked")))
+        assertTrue(validateAssistantCounterpartyAccount("12345", listOf("full")))
+        assertTrue(!validateAssistantCounterpartyAccount("1234", listOf("full")))
+        assertTrue(!validateAssistantCounterpartyAccount("12345", listOf("masked", "reconstructed")))
+        assertTrue(!validateAssistantCounterpartyAccount("****1234", listOf("full")))
+    }
+
     @Test
     fun ordinaryRecordSendsTheSameInstantInUtcAcrossTheDateBoundary() {
         val accounts = listOf(AccountReferenceDto(1, "Cash", "cash", currencies = listOf("CNY")))

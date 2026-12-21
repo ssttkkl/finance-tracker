@@ -1,7 +1,6 @@
 package com.finance.tracker.data
 
 import com.finance.tracker.business.domain.CashAmount
-import com.finance.tracker.business.domain.validateCashCounterpartyAccount
 import com.finance.tracker.client.ClientPendingCommand
 import com.finance.tracker.client.NewCashTransfer
 import com.finance.tracker.client.freezeCashRecord
@@ -34,8 +33,17 @@ private fun assistantMagnitude(field: String, positive: Boolean): String {
 internal fun assistantAccountAttributes(fields: JsonObject): List<String>? =
     fields.assistantRecordField("counterparty_account_attrs")?.split(',')
 
-internal fun validateAssistantCounterpartyAccount(account: String?, format: List<String>): Boolean =
-    "reconstructed" !in format && validateCashCounterpartyAccount(account, format)
+internal fun validateAssistantCounterpartyAccount(account: String?, format: List<String>): Boolean {
+    val text = account.orEmpty().trim()
+    if (text.isEmpty()) return format.isEmpty()
+    val masked = '*' in text || '＊' in text
+    return when (format.singleOrNull()) {
+        "tail" -> text.length == 4 && text.all { it in '0'..'9' }
+        "masked" -> masked
+        "full" -> !masked && (text.length > 4 || text.any { it !in '0'..'9' })
+        else -> false
+    }
+}
 
 internal fun assistantProposalAccounts(fields: JsonObject): List<Pair<String, String?>> {
     val kind = fields.requiredAssistantField("record_type")

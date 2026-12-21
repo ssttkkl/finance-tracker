@@ -3,7 +3,6 @@ package com.finance.tracker
 import com.finance.tracker.core.TokenStore
 import com.finance.tracker.data.*
 import com.finance.tracker.domain.ImportFrozenCommand
-import com.finance.tracker.data.mapping.toStructuredObject
 import io.ktor.client.engine.mock.*
 import io.ktor.client.request.HttpRequestData
 import io.ktor.http.*
@@ -177,20 +176,6 @@ class CashMaintenanceApiTest {
         assertEquals("", choice.commonFields!!["note"]!!.jsonPrimitive.content)
         assertEquals(false, choice.inheritCommonFields)
     }
-    @Test fun localSourceAssemblyUsesTheSameMemberChecksAndExactOriginalPayload() {
-        val snapshot = localCashLedgerOwnerSnapshot()
-        val payload = apiJson.parseToJsonElement("""{"original":9007199254740993123,"decimal":1.2300}""")
-        val current = snapshot.copy(facts = snapshot.facts.copy(cashTransactions = snapshot.facts.cashTransactions.map {
-            if (it.id == "1") it.copy(sourcePayload = payload) else it
-        }))
-        val capture = com.finance.tracker.core.LocalCashLedgerReader(current).sourceRecords("cash-entry:entry:1", true)
-        val source = capture.toDomain().members.single()
-        assertEquals(payload.jsonObject.toStructuredObject(), source.sourcePayload)
-        assertEquals("1", source.transactionId)
-        val wrong = capture.copy(records = capture.records.mapValues { (_, record) -> record.copy(rowRevision = 99) })
-        assertEquals("record_changed", assertFailsWith<ApiFailure> { wrong.toDomain() }.code)
-    }
-
     @Test fun boundFactoriesFreezeSelectionsAndPatchesWithoutDownloadingLedger() = runTest {
         val ids = mutableListOf("cash-entry:original")
         val patch = linkedMapOf<String, com.finance.tracker.domain.StructuredValue>("note" to com.finance.tracker.domain.StructuredText("original"))

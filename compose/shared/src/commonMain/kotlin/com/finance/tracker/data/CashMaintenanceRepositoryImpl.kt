@@ -1,7 +1,6 @@
 package com.finance.tracker.data
 
 import com.finance.tracker.domain.*
-import com.finance.tracker.core.LocalCashSourceRecords
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -87,17 +86,3 @@ internal fun CashMaintenanceRequest.toDto() = CashMaintenanceInput(intent, trans
     editContextId, previousPlanId, expectedPlanRevision,
     relationAdditions.map { CashRelationAdditionInput(it.targetTransactionId, it.expectedTargetRevision, it.anchorComponentId,
         it.targetComponentId, it.kind, it.commonFields?.toJsonObject()) }, restoreNoteToken)
-
-internal fun LocalCashSourceRecords.toDomain() = CashSourceEvidence(evidence.projectionVersion,
-    evidence.projection.toDomain().copy(projectionVersion = evidence.projectionVersion), evidence.members.map { member ->
-        member.toDomain(records.getValue(member.id), evidence.projection.projectionId, evidence.projectionVersion)
-    })
-
-private fun CashSourceMemberDto.toDomain(source: CashCurrentRecordDto, projectionId: String, version: Long): CashSourceMember {
-    if (source.transactionId != id || source.rowRevision != rowRevision || source.projectionRef?.projectionId != projectionId ||
-        source.projectionRef?.projectionVersion != version) throw ApiFailure("record_changed", 409)
-    return CashSourceMember(id, occurredAt, amount, currency, counterparty, note, counterpartyAccount,
-        account?.name ?: accountName, components.map { part -> CashSourceComponent(part.id, part.amount, part.currency, part.account?.name ?: part.accountName, part.label) },
-        source.fields["source_payload"]?.toStructuredValue() as? StructuredObject,
-        source.fields.toStructuredObject(), source.toDomain().relations)
-}

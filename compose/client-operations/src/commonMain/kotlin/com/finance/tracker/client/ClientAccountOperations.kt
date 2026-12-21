@@ -1,7 +1,6 @@
 package com.finance.tracker.client
 
 import com.finance.tracker.business.contracts.AccountCommandViewDto
-import com.finance.tracker.business.contracts.AccountReferenceDto
 import com.finance.tracker.business.contracts.CashAccountPatchDto
 import com.finance.tracker.business.contracts.CashMutationReceiptDto
 import com.finance.tracker.business.contracts.CreateCashAccountDto
@@ -10,9 +9,7 @@ import com.finance.tracker.business.contracts.DeleteCashAccountDto
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementDto
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementResultDto
 import com.finance.tracker.business.contracts.ImportCurrencyRequirementsViewDto
-import com.finance.tracker.business.contracts.LedgerAccountFactDto
 import com.finance.tracker.business.contracts.UpdateCashAccountDto
-import com.finance.tracker.business.domain.buildLocalCashAccountReferences
 import com.finance.tracker.business.domain.isCashOperationKey
 import com.finance.tracker.business.domain.pythonWhitespace
 import kotlinx.serialization.DeserializationStrategy
@@ -114,18 +111,6 @@ private fun requireRevision(revision: Long) {
 }
 
 private fun invalidAccountInput(): Nothing = throw ClientOperationFailure("plan_input_invalid", 400)
-
-fun cashAccountSelection(account: LedgerAccountFactDto, canWrite: Boolean): AccountCommandViewDto {
-    val reference = buildLocalCashAccountReferences(listOf(account)).single()
-    return AccountCommandViewDto(account.id, account.name, account.type, account.active, reference.currencies.orEmpty(),
-        account.revision.toLong(), false, mapOf("can_update" to canWrite, "can_delete" to false))
-}
-
-fun cashAccountDirectory(accounts: List<LedgerAccountFactDto>): List<AccountReferenceDto> =
-    buildLocalCashAccountReferences(accounts)
-
-fun cashAccountFact(accounts: List<LedgerAccountFactDto>, accountId: String): LedgerAccountFactDto? =
-    accounts.singleOrNull { it.id == accountId && it.type in setOf("cash", "loan", "lend") }
 
 fun isSelectableCashAccount(account: AccountCommandViewDto): Boolean =
     !account.deleted && account.active && account.type in setOf("cash", "loan", "lend")

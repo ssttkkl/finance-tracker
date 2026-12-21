@@ -56,7 +56,7 @@ Compose 发送 save_draft 和当前流水修订，预览无需操作键。Rust �
 
 ## Context
 
-原变更 D1 将 Compose 单独迁移，D4 确定在线目标。当前 FinanceTrackerGraph 注入 LocalCashImportLifecycleRepository，LocalFirstFinanceRepository 依赖本地快照。已有路由不足以证明行为一致。
+原变更 D1 将 Compose 单独迁移，D4 确定在线目标。正式应用依赖由 FinanceTrackerGraph 装配。导入任务和收支查询请求 Rust 在线服务。非投资客户端移除账单解析、去重、自动关联、快照查询和汇总计算及其专用 DTO、算法测试和依赖。账单与关联按 Rust 双库样本回归。保留表单输入、金额展示、助手工具的 CSV 读写和投资展示使用的公共代码。
 
 ## 正式导入入口与本次待处理收支
 

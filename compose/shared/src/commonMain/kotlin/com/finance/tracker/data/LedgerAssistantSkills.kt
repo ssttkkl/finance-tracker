@@ -35,7 +35,7 @@ internal class LedgerAssistantSkillCommit(
 )
 
 internal class LedgerAssistantSkills(
-    private val reader: LedgerLocalReader,
+    private val reader: AssistantLedgerReader,
     private val store: LedgerAssistantConversations,
     private val workspaceId: String,
     private val conversationId: String,

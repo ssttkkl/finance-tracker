@@ -2,8 +2,7 @@
 """从源码生成 Rust 入口清单，替代 Kotlin ABI 清单（D13）。
 
 用法：gen-entrypoints.py [--check]
-  （无参数）写入 `compose/client-operations/perf/budgets.json` 的 `entrypoints`，
-            旧 Kotlin ABI 清单移到 `entrypointsKotlin` 留痕
+  （无参数）写入 `compose/client-operations/perf/budgets.json` 的 `entrypoints`
   `--check` 只比对，不一致则退出码 1
 """
 
@@ -77,11 +76,6 @@ def main():
             print("  已消失 " + item)
         return 1 if missing or stale else 0
 
-    if "entrypointsKotlin" not in budgets:
-        budgets["entrypointsKotlin"] = {
-            "note": "Kotlin/JS 客户端 ABI 清单，随 Kotlin 模块删除而退役；保留作迁移留痕。",
-            "entrypoints": budgets.get("entrypoints", []),
-        }
     budgets["entrypoints"] = generated
     with open(BUDGETS, "w", encoding="utf-8") as handle:
         json.dump(budgets, handle, ensure_ascii=False, indent=1)

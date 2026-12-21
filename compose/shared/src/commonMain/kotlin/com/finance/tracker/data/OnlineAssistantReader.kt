@@ -7,13 +7,12 @@ import com.finance.tracker.business.contracts.CashSourceEvidenceDto
 import com.finance.tracker.business.contracts.CashSourceMemberDto
 import com.finance.tracker.business.contracts.CategoryDirectoryDto
 import com.finance.tracker.business.contracts.CategoryDirectoryItemDto
-import com.finance.tracker.core.LocalCashSourceRecords
 import com.finance.tracker.core.getLocalTimeZoneId
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
 /** 工具和记账确认卡共用当前会话的在线读接口。 */
-internal class OnlineAssistantReader(private val operations: CashBusinessOperations) : LedgerLocalReader {
+internal class OnlineAssistantReader(private val operations: CashBusinessOperations) : AssistantLedgerReader {
     private suspend fun <T> read(block: suspend FinanceApiClient.() -> T): T =
         operations.run { api -> api.block() }
 
@@ -58,7 +57,7 @@ internal class OnlineAssistantReader(private val operations: CashBusinessOperati
                 },
             )
         }
-        LocalCashSourceRecords(CashSourceEvidenceDto(source.projectionVersion, source.projection, members), emptyMap())
+        CashSourceEvidenceDto(source.projectionVersion, source.projection, members)
     }
 }
 

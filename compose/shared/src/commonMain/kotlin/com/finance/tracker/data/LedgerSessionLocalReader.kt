@@ -3,7 +3,7 @@ package com.finance.tracker.data
 import com.finance.tracker.business.contracts.AccountReferenceDto
 import com.finance.tracker.business.contracts.CashCurrentMembersDto
 import com.finance.tracker.business.contracts.CashCurrentRecordDto
-import com.finance.tracker.core.LocalCashSourceRecords
+import com.finance.tracker.business.contracts.CashSourceEvidenceDto
 import com.finance.tracker.business.contracts.CashFiltersDto
 import com.finance.tracker.business.contracts.CashPageDto
 import com.finance.tracker.business.contracts.CategoryDirectoryDto
@@ -11,14 +11,14 @@ import com.finance.tracker.business.contracts.LedgerOptionsDto
 import com.finance.tracker.business.contracts.SessionDto
 
 /** 助手按需读取当前工作区的在线数据。 */
-internal interface LedgerLocalReader {
+internal interface AssistantLedgerReader {
     suspend fun page(filters: CashFiltersDto = CashFiltersDto(), timeZoneId: String? = null,
         cursor: String? = null, startIndex: Int? = null, expectedLedgerSeq: Long? = null, limit: Int = 20): CashPageDto?
     suspend fun ledgerVersion(): Long? = page(limit = 1)?.projectionVersion
 
     suspend fun currentGroup(projectionId: String): CashCurrentMembersDto?
     suspend fun record(transactionId: String): CashCurrentRecordDto?
-    suspend fun sourceRecords(projectionId: String): LocalCashSourceRecords?
+    suspend fun sourceRecords(projectionId: String): CashSourceEvidenceDto?
 
     suspend fun categories(): CategoryDirectoryDto?
     suspend fun options(): LedgerOptionsDto?

@@ -168,11 +168,7 @@ kotlin {
             implementation(libs.kotlinx.datetime)
             implementation(libs.sqldelight.native.driver)
         }
-        wasmJsMain.dependencies {
-            implementation(npm("@js-temporal/polyfill", libs.versions.temporalPolyfill.get()))
-        }
         jsMain.dependencies {
-            implementation(npm("@js-temporal/polyfill", libs.versions.temporalPolyfill.get()))
             implementation(libs.wrappers.browser)
         }
     }
