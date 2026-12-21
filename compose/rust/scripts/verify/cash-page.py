@@ -999,6 +999,7 @@ with tempfile.TemporaryDirectory() as temp:
         header, columns, outgoing, incoming = bill.read_text().splitlines()
         bill.write_text("\n".join((header, columns, outgoing)) + "\n")
         inbound = Path(temp) / "incoming.csv"
+        incoming = incoming.replace("转账,银行,", "转账,收款人,")
         def incoming_at(time):
             inbound.write_text("\n".join((header, columns, incoming.replace("2023-07-02 09:00:00", time))) + "\n")
         incoming_at("2023-07-04 08:00:01")
@@ -1180,6 +1181,23 @@ with tempfile.TemporaryDirectory() as temp:
     assert json.loads(sql("SELECT manual_overrides FROM cash_transactions WHERE record_id='perf-6'")) == dict(note="保留",category_id=None)
     sql("UPDATE cash_transactions SET category_id=NULL,manual_overrides=NULL WHERE record_id='perf-6'")
     assert record(sql("SELECT id FROM cash_transactions WHERE record_id='perf-5'"))["entry"]["fields"].get("category_id") is None
+
+    # 同一笔收支包含消费和退款。消费还直接引用分类，已删流水只参与清理。
+    def merged_category_impact():
+        leaf = write("cash-categories", {"name": "合并分类"})["id"]
+        entry = record(root)["entry"]["entry_id"]
+        members = sql(f"SELECT count(*) FROM cash_entry_members WHERE entry_id='{entry}'")
+        assert members == "2"
+        sql(f"""UPDATE cash_entries SET category_id='{leaf}' WHERE id='{entry}';
+                UPDATE cash_transactions SET category_id='{leaf}' WHERE id={root} OR record_id='perf-2'""")
+        impact = cli("category","impact",leaf,"--json")
+        assert impact["direct_usage_count"] == 2
+        cleared = cli("category","delete",leaf,"--revision",impact["revision"],
+                      "--category-revision",impact["category_revision"],"--usage","2","--confirm","--json")
+        assert cleared["cleared_transaction_count"] == 2
+        assert sql(f"SELECT count(*) FROM cash_transactions WHERE category_id='{leaf}'") == "0"
+        assert sql(f"SELECT count(*) FROM cash_entries WHERE id='{entry}' AND category_id IS NULL") == "1"
+    merged_category_impact()
 
     sql('''WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1003)
            INSERT INTO accounts (workspace_id,name,type,active,metadata_json,created_at,updated_at,currencies)
@@ -1402,7 +1420,10 @@ with tempfile.TemporaryDirectory() as temp:
     fail_staging(lambda: add_file("one",status=500),"file_read")
     assert current_files()["session_revision"] == 1
     add_file("one", scoped=False, status=403)
-    add_file("future", revision=2, status=409)
+    for revision in (0, 2):
+        assert add_file("future", revision=revision, status=409)["error"]["code"] == "session_changed"
+    unchanged = current_files()
+    assert unchanged["session_revision"] == 1 and not unchanged["files"]
     with ThreadPoolExecutor(4) as pool:
         additions = list(pool.map(add_file, ["one","two","three","four"]))
     combined = current_files()
@@ -1410,6 +1431,8 @@ with tempfile.TemporaryDirectory() as temp:
     refs = {f["client_file_ref"]:f["file_ref"] for f in combined["files"]}
     assert set(refs) == {"one","two","three","four"}
     assert add_file("one") == combined
+    assert add_file("one", modified_at_ms=123, status=400)["error"]["code"] == "import_files_invalid"
+    assert current_files() == combined
     assert add_file("one", extension="pdf") == combined
     assert add_file("one", payload=b"broken", status=400)["error"]["code"] == "import_files_invalid"
     import_call("files/remove", {"file_ref":"x"*20000},413)
@@ -1467,6 +1490,8 @@ with tempfile.TemporaryDirectory() as temp:
     import_call("cancel", close, 403, False)
     import_call("cancel", {**close, "expected_session_revision":1}, 400)
     import_call("cancel", {"session_id":"other"}, 404)
+    independent = str(cli("account","create","--name","独立账户","--currency","USD")["id"])
+    cli("account","add-currency",independent,"--currency","CNY")
     seq = sql("SELECT ledger_seq FROM workspaces")
     closed = import_call("cancel", close)
     assert closed == dict(session_id=editable, session_revision=full["session_revision"]+1, state="closed")
@@ -1475,6 +1500,8 @@ with tempfile.TemporaryDirectory() as temp:
     add_file("after", status=410)
     assert sql("SELECT count(*) FROM cash_import_batches WHERE staged_key IS NULL AND status='expired' AND row_count=0 AND session_id='"+editable+"'") == "1"
     assert sql("SELECT ledger_seq FROM workspaces") == seq
+    surviving = cli("account","show",independent,"--json")["account"]
+    assert surviving["account_id"] == independent and set(surviving["currencies"]) == {"USD","CNY"}
     prepared = cli("import", "prepare", str(bill))
     cli("import", "run", "--preparation-id", prepared["preparation_id"], "--map", f"s1={account}", "--map", f"s2={credit}")
     composite = source_info("alipay","mixed01")
