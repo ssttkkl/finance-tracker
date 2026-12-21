@@ -115,7 +115,7 @@ impl Entry {
              FROM cash_entry_members WHERE workspace_id=$1 AND entry_id=$2 ORDER BY transaction_id",&id){
             let row=sources.get(&member).ok_or_else(changed)?;
             let read=|key:&str|->FtResult<Value>{serde_json::from_str(row.fields.get(key).ok_or_else(changed)?.get()).map_err(|_|changed())};
-            if !matches!(read("record_origin")?.as_str(),Some("legacy"|"import")) {return Err(incompatible());}
+            if read("record_origin")?.as_str() != Some("import") {return Err(incompatible());}
             versions.insert(member,row.row_revision);
             let mut source=Map::new();
             for key in KEYS {source.insert(key.into(),read(key)?);}

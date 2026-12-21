@@ -95,9 +95,9 @@ async fn list(
         WHERE r.workspace_id=$1 AND r.state='draft' AND r.active
         AND ((CAST($3 AS TEXT) IS NULL AND r.decision_group_id IS NULL AND (a.id=$2 OR b.id=$2))
           OR r.decision_group_id=$3) AND a.deleted_at IS NULL
-        AND a.record_origin IN ('legacy','import') AND a.state='posted'
+        AND a.record_origin='import' AND a.state='posted'
         AND (r.secondary_transaction_id IS NULL OR (a.id<>b.id AND b.deleted_at IS NULL
-            AND b.record_origin IN ('legacy','import') AND b.state='posted' AND y.id IS NOT NULL))
+            AND b.record_origin='import' AND b.state='posted' AND y.id IS NOT NULL))
         ORDER BY r.id",anchor,group);
     let mut choices = vec![];
     for (
@@ -354,7 +354,7 @@ async fn candidate_draft(
            JOIN cash_relation_candidates c ON c.workspace_id=t.workspace_id AND c.candidate_transaction_id=t.id
            JOIN transaction_relations r ON r.workspace_id=c.workspace_id AND r.id=c.relation_id
            WHERE t.workspace_id=$1 AND t.id=$2 AND t.deleted_at IS NULL AND t.state='draft'
-             AND t.record_origin IN ('import','legacy') AND r.active AND r.state='draft'
+             AND t.record_origin='import' AND r.active AND r.state='draft'
              AND c.validity='valid' AND c.expected_row_revision=t.row_revision
              AND NOT EXISTS(SELECT 1 FROM transaction_relations d WHERE d.workspace_id=t.workspace_id
                 AND d.active AND t.id IN (d.primary_transaction_id,d.secondary_transaction_id,d.anchor_transaction_id)))",

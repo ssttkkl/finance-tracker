@@ -1,5 +1,5 @@
--- 权威 DDL（PostgreSQL 方言）。由 compose/rust/crates/ft-store 在启动与 `ft-store migrate` 时幂等执行。
--- 26 张表；与 sqlite.sql 逐表对应，结构差异只允许出现在方言绑定层（见 design-backend.md §5.6）。
+-- postgresql 空库结构。ft-store 初始化空库并校验已有库版本。
+-- 业务表与另一种数据库逐表对应，结构差异仅限数据库方言。
 
 CREATE TABLE ft_schema_version (
     version INTEGER NOT NULL,
@@ -181,7 +181,7 @@ CREATE TABLE cash_transactions (
     relation_metadata json,
     cash_granularity VARCHAR(16) DEFAULT 'atomic' NOT NULL,
     state VARCHAR(16) DEFAULT 'posted' NOT NULL,
-    row_revision BIGINT DEFAULT '1' NOT NULL, record_origin VARCHAR(24) DEFAULT 'legacy' NOT NULL CONSTRAINT ck_cash_transactions_record_origin CHECK (record_origin IN ('import', 'manual', 'manual_transfer', 'legacy')), manual_transfer_id VARCHAR(64),
+    row_revision BIGINT DEFAULT '1' NOT NULL, record_origin VARCHAR(24) NOT NULL CONSTRAINT ck_cash_transactions_record_origin CHECK (record_origin IN ('import', 'manual', 'manual_transfer')), manual_transfer_id VARCHAR(64),
     CONSTRAINT ck_cash_transactions_record_type CHECK (record_type IN ('consumption', 'refund', 'reversal', 'transfer_reversal', 'withdrawal_in', 'withdrawal_out', 'transfer_in', 'transfer_out', 'repayment', 'income', 'investment_in', 'investment_out', 'interest', 'fee', 'fx_in', 'fx_out', 'other')),
     CONSTRAINT ck_cash_transactions_state CHECK (state IN ('draft', 'posted')),
     CONSTRAINT ck_cash_transactions_posted_complete CHECK (state <> 'posted' OR (amount IS NOT NULL AND occurred_at IS NOT NULL AND currency IS NOT NULL AND record_type IS NOT NULL AND record_subtype IS NOT NULL AND ((cash_granularity = 'aggregate' AND account_id IS NULL) OR (cash_granularity = 'atomic' AND account_id IS NOT NULL)))),
@@ -445,7 +445,7 @@ CREATE TABLE cash_mutation_receipts (
     CONSTRAINT uq_cash_mutation_receipt_workspace_id UNIQUE (workspace_id, id),
     CONSTRAINT uq_cash_mutation_receipt_user_key UNIQUE (workspace_id, user_id, idempotency_key),
     CONSTRAINT ck_cash_mutation_receipt_request CHECK (length(idempotency_key) > 0 AND length(request_digest) = 64),
-    CONSTRAINT ck_cash_mutation_receipt_context_kind CHECK (context_kind IS NULL OR context_kind IN ('import_batch', 'write_set', 'edit')),
+    CONSTRAINT ck_cash_mutation_receipt_context_kind CHECK (context_kind IS NULL OR context_kind IN ('import_batch', 'edit')),
     CONSTRAINT ck_cash_mutation_receipt_context_digest CHECK (context_digest IS NULL OR length(context_digest) = 64),
     CONSTRAINT ck_cash_mutation_receipt_context_pair CHECK ((context_kind IS NULL) = (context_digest IS NULL)),
     FOREIGN KEY(workspace_id) REFERENCES workspaces (id) ON DELETE CASCADE
@@ -467,29 +467,6 @@ CREATE TABLE cash_mutation_results (
     CONSTRAINT fk_cash_mutation_result_receipt FOREIGN KEY(workspace_id, receipt_id) REFERENCES cash_mutation_receipts (workspace_id, id) ON DELETE CASCADE,
     CONSTRAINT uq_cash_mutation_result_item UNIQUE (workspace_id, receipt_id, result_kind, item_ref),
     CONSTRAINT ck_cash_mutation_result_kind CHECK (result_kind IN ('row', 'relation', 'file', 'account'))
-);
-
-CREATE TABLE cash_import_confirmations (
-    workspace_id VARCHAR(64) NOT NULL,
-    user_id VARCHAR(36) NOT NULL,
-    operation_key VARCHAR(255) NOT NULL,
-    authorization_session_id VARCHAR(36) NOT NULL,
-    request_digest VARCHAR(64) NOT NULL,
-    base_ledger_seq VARCHAR(24) NOT NULL,
-    rules_version VARCHAR(128) NOT NULL,
-    state VARCHAR(24) NOT NULL,
-    payload TEXT,
-    generation BIGINT NOT NULL DEFAULT 0,
-    lease_until_ms BIGINT,
-    accepted_at_ms BIGINT NOT NULL,
-    failure_code VARCHAR(96),
-    failure_status INTEGER,
-    PRIMARY KEY (workspace_id, user_id, operation_key),
-    CONSTRAINT ck_cash_import_confirmation_state CHECK (state IN ('accepted', 'running', 'cancel_requested', 'cancelled', 'rejected', 'committed')),
-    CONSTRAINT ck_cash_import_confirmation_payload CHECK ((payload IS NOT NULL) = (state IN ('accepted', 'running', 'cancel_requested'))),
-    CONSTRAINT ck_cash_import_confirmation_failure CHECK ((failure_code IS NOT NULL AND failure_status IS NOT NULL) = (state = 'rejected')),
-    FOREIGN KEY(workspace_id) REFERENCES workspaces (id) ON DELETE CASCADE,
-    FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
 );
 
 CREATE INDEX ix_account_aliases_workspace_value ON account_aliases (workspace_id, alias_type, alias_value);
@@ -585,8 +562,6 @@ CREATE UNIQUE INDEX uq_cash_relation_pair ON transaction_relations (workspace_id
 CREATE UNIQUE INDEX uq_cash_relation_open_anchor ON transaction_relations (workspace_id, kind, anchor_transaction_id, coalesce(anchor_component_id,0)) WHERE active AND secondary_transaction_id IS NULL;
 
 CREATE UNIQUE INDEX uq_cash_mutation_receipt_context ON cash_mutation_receipts (workspace_id, user_id, context_kind, context_digest) WHERE context_digest IS NOT NULL;
-
-CREATE INDEX ix_cash_import_confirmation_ready ON cash_import_confirmations (state, lease_until_ms, accepted_at_ms);
 
 CREATE INDEX ix_accounts_workspace_id ON accounts (workspace_id, id);
 

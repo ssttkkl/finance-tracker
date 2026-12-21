@@ -41,7 +41,7 @@ Rust 服务端与 CLI 在本变更中迁移。[Compose 在线客户端](../compo
 ## D7 数据库结构不作为兼容约束
 
 - **背景**：早先的决定是「28 表 DDL 与迁移序号原样沿用」，理由是「既有库与收据是既有事实」。产品未正式发布、没有需要保护的生产数据与外部用户，该前提不成立。
-- **决定**：以现有 32 表结构作为**建模起点**（并按 D16 精简为 26 表）（字段与约束已覆盖财务语义，直接复用省掉一轮设计），但 Rust 侧 MAY 调整 DDL、索引、外键与约束命名；**不**保留 `alembic_version` 序号连续性，也**不**承担“直接打开历史 Kotlin 库”的义务。本地与预发库按需重建，初始化路径 MUST 幂等可重跑。
+- **决定**：以现有 32 表结构作为**建模起点**（按 D16 精简）（字段与约束已覆盖财务语义，直接复用省掉一轮设计），但 Rust 侧 MAY 调整 DDL、索引、外键与约束命名；**不**保留 `alembic_version` 序号连续性，也**不**承担“直接打开历史 Kotlin 库”的义务。本地与预发库按需重建，初始化路径 MUST 幂等可重跑。
 - **依据**：迁就一份没人使用的库，会把历史包袱永久固化；重建空库的成本接近于零。数据可用性已确认按丢弃处理，不存在需要保留的账本。
 - **影响**：允许在迁移中顺手修正命名、补上缺失的外键与索引；但 DDL 改动必须在同一变更内同步快照查询、事务边界与双后端测试。**既有开发与预发数据一律按丢弃处理**：不导出、不重建、不留迁移脚本，切换时清空并以空库初始化。
 - **撤销条件**：发布后本条失效，届时 schema 变更重回常规迁移纪律。
@@ -102,10 +102,10 @@ Rust 服务端与 CLI 在本变更中迁移。[Compose 在线客户端](../compo
 - **影响**：`ledger_change_*` 3 表 + 1 触发器 + 5 个 PL/pgSQL 函数随之下线；Compose 迁移后其读路径同步改为分页。
 - **撤销条件**：无。
 
-## D16 数据层由 32 表精简为 26 表，删掉三处影子状态
+## D16 精简数据表
 
 - **背景**：D7 已放弃 schema 兼容，可以在迁移时直接做对。逐表盘点发现三处状态不是财务事实，而是为端侧形态服务的影子结构。
-- **决定**：删除 `alembic_version`、`cash_relation_migration_audit`、`ledger_change_*`（3 表）与 `ledger_snapshots`；`cash_mutation_receipts` 的双上下文列（`session_digest`/`edit_context_digest` + 两个部分唯一索引）合并为 `context_kind` + `context_digest` + 单个唯一索引。余额与在用判断改为按需查询，版本统一到 `workspaces.ledger_seq`。逐表判定见 `design-backend.md` §5.2/§5.3。
+- **决定**：删除 `alembic_version`、`cash_relation_migration_audit`、`ledger_change_*`（3 表）、`ledger_snapshots` 和不用的 `cash_import_confirmations`；`cash_mutation_receipts` 的双上下文列（`session_digest`/`edit_context_digest` + 两个部分唯一索引）合并为 `context_kind` + `context_digest` + 单个唯一索引。余额与在用判断改为按需查询，版本统一到 `workspaces.ledger_seq`。逐表判定见 `design-backend.md` §5.2/§5.3。
 - **依据**：`ledger_snapshots.payload` 是「名称键控、每次写入增量维护」的余额文档，`version` 还被投资读取当第二版本号——一处状态承担两套职责，正是端侧计算留下的痕迹；在线优先后两者都有更直接的来源。
 - **影响**：每次现金写入不再改写余额文档，写路径变短；余额读取改为聚合查询，需索引覆盖并逐 (账户 × 币种) 对照旧实现验证。
 - **撤销条件**：无。

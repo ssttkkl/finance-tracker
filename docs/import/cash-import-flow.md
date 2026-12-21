@@ -158,7 +158,7 @@ erDiagram
 | `workspace_id` | `String(64)` | 非空 | 所属工作区 |
 | `account_id` | `ID` | 非空 | 目标资金账户 |
 | `state` | `String(16)` | 默认 `'posted'` | 入账状态，`draft` 或 `posted` |
-| `record_origin` | `String(24)` | 默认 `'legacy'` | 创建方式：`import`、`manual`、`manual_transfer`、`legacy` |
+| `record_origin` | `String(24)` | 必填，无默认值 | 账单导入 `import`、手工记账 `manual`、手工转账 `manual_transfer` |
 | `manual_transfer_id` | `String(64)` | 可空 | 手工资金调拨的共同标识；普通导入不使用 |
 | `row_revision` | `BigInteger` | 默认 `1` | 本流水修订号 |
 | `cash_granularity` | `String(16)` | 默认 `'atomic'` | `atomic` 为单账户，`aggregate` 为多组成项聚合父记录 |
@@ -167,7 +167,7 @@ erDiagram
 | `source_payload` | `JSON` | 可空 | 来源行快照，保留渠道解释所需字段 |
 | `relation_metadata` | `JSON` | 可空 | 关系计算使用的派生元数据 |
 | `source_fingerprint` | `String(64)` | 可空 | 来源指纹 |
-| `manual_overrides` | `JSON` | 默认 `{}` | 字段级人工保护信息 |
+| `manual_overrides` | `JSON` | 可空 | 字段级人工保护信息 |
 | `occurred_at` | `UTC` | 可空 | 业务发生时间 |
 | `amount` | `Decimal` | 可空 | 带方向的精确金额，单位为对应币种的主单位 |
 | `currency` | `String(3)` | 可空 | 币种代码 |
@@ -328,7 +328,7 @@ erDiagram
 
 ### 6.11 `transaction_relations`：当前现金流水关系
 
-导入可创建、确认、延后或忽略关系。关系连接父记录及其具体支付组成项；未完成候选选择时允许只有一个端点。当前治理工作树已移除关系 `subtype`，来源分类保留在流水，业务标签由读模型派生；双后端迁移及性能复验已通过，Compose 已切换新合同并完成首版演示确认，真实数据未迁移；迁移步骤见 [现金关系模型迁移](../cash-ledger/cash-relation-migration.md)。
+关联连接父流水及具体支付组成项。建议在用户确认前不改变收支结果，单纯确认导入不能接受转账建议。来源分类保留在流水上，展示时按关联及流水类型生成标签。
 
 | 字段 | 类型 | 可空性与默认值 | 业务含义 |
 |---|---|---|---|

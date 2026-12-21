@@ -42,7 +42,7 @@ async fn endpoint(tx: &mut WorkspaceTx, w: &str, id: i64, expected: i64) -> FtRe
     if rev != expected {
         return Err(FtError::conflict("record_changed"));
     }
-    if !matches!(origin.as_str(), "legacy" | "import") || state != "posted" {
+    if origin != "import" || state != "posted" {
         return Err(incompatible());
     }
     entry.ok_or_else(changed)

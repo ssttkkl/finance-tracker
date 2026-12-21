@@ -327,8 +327,6 @@ impl Snapshot {
             }else if origin=="import" && record_id.strip_prefix(ft_import::identity::PROVIDER_PREFIX)
                 .is_some_and(|digest|digest.len()==64 && digest.bytes().all(|b| b.is_ascii_hexdigit())){
                 vec![source.clone().filter(|s|!s.is_empty()).ok_or_else(incomplete)?,"provider-v1".into(),record_id.clone()]
-            }else if matches!(origin.as_str(),"manual"|"legacy") && !record_id.is_empty() && !record_id.starts_with("import-v1:"){
-                vec![source.as_deref().filter(|v|!v.is_empty()).unwrap_or("manual").into(),"legacy_source_record".into(),record_id.clone()]
             }else{vec![]};
             let fact=Fact{id,account,source:source.clone().unwrap_or_default(),source_key,occurred:occurred.as_deref().map(time).transpose()?,
                 created:Some(time(&created)?),amount,currency,record_type:record_type.unwrap_or_default(),subtype:subtype.unwrap_or_default(),

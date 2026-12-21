@@ -31,7 +31,7 @@ fn fact(v: &Value) -> ft_core::FtResult<Fact> {
         source: text(v, "source_type").into(),
         source_key: vec![
             text(v, "source_type").into(),
-            "legacy_source_record".into(),
+            "provider-v1".into(),
             text(v, "record_id").into(),
         ],
         funding: v["funding_relation_id"].as_i64(),

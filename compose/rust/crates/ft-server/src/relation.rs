@@ -40,7 +40,7 @@ const ELIGIBLE: &str = "SELECT CAST(t.id AS BIGINT), t.row_revision, t.record_ty
     FROM cash_transactions t JOIN cash_transaction_components c
       ON c.workspace_id=t.workspace_id AND c.cash_transaction_id=t.id AND c.ordinal=0
     JOIN accounts a ON a.workspace_id=t.workspace_id AND a.id=t.account_id AND a.active
-    WHERE t.workspace_id=$1 AND t.deleted_at IS NULL AND t.record_origin IN ('legacy','import')
+    WHERE t.workspace_id=$1 AND t.deleted_at IS NULL AND t.record_origin='import'
       AND t.state='posted' AND t.cash_granularity='atomic' AND t.account_id=c.account_id
       AND upper(c.currency)=upper(t.currency) AND t.amount IS NOT NULL AND c.amount IS NOT NULL
       AND t.occurred_at IS NOT NULL

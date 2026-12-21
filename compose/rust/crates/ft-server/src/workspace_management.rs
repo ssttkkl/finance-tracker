@@ -107,7 +107,6 @@ const WORKSPACE_PURGE_ORDER: &[&str] = &[
     "cash_mutation_results",
     "cash_mutation_receipts",
     "cash_mutation_plans",
-    "cash_import_confirmations",
     "cash_import_batches",
     "account_aliases",
 ];

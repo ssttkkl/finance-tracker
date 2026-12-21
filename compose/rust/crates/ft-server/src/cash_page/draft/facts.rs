@@ -643,10 +643,7 @@ async fn load(tx: &mut WorkspaceTx, w: &str, change: &Change) -> FtResult<Prepar
         display["record_type"] = json!(primary.kind);
         display["record_subtype"] = json!(primary.subtype);
     }
-    if source_edit.is_none()
-        && draft_funds.is_some()
-        && matches!(origin.as_str(), "import" | "legacy")
-    {
+    if source_edit.is_none() && draft_funds.is_some() && origin == "import" {
         source_edit = source::SourceEdit::draft(tx, w, tid, patch).await?;
     }
     let original_digest = source_edit.as_ref().map(|r| &r.digest);

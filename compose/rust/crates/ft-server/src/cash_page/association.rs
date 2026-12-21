@@ -12,7 +12,7 @@ use ft_core::{
     FtError, FtResult,
 };
 use serde::Serialize;
-use std::collections::BTreeMap as Map;
+use std::collections::{BTreeMap as Map, BTreeSet};
 
 mod query;
 pub(crate) use query::Search;
@@ -25,39 +25,40 @@ pub(crate) struct Page {
 }
 
 // 按原始字段做字面匹配，避免把 % 和 _ 当成通配符。账单正文只读取当前页。
-async fn origins(
+async fn import_ids(
     tx: &mut WorkspaceTx,
     w: &str,
     anchor: i64,
     criteria: &Criteria,
-) -> FtResult<Map<i64, String>> {
+) -> FtResult<BTreeSet<i64>> {
     let text = &criteria.text;
     if text.is_empty() {
         return Ok(rows!(
             tx,
             w,
-            (i64, String),
-            "SELECT CAST(id AS BIGINT),record_origin FROM cash_transactions WHERE workspace_id=$1
-             AND deleted_at IS NULL AND record_origin IN ('import','legacy') AND (id=$2 OR id>$3)",
+            (i64,),
+            "SELECT CAST(id AS BIGINT) FROM cash_transactions WHERE workspace_id=$1
+             AND deleted_at IS NULL AND record_origin='import' AND (id=$2 OR id>$3)",
             anchor,
             criteria.after
         )
         .into_iter()
+        .map(|(id,)| id)
         .collect());
     }
-    let matches=rows!(tx,w,(i64,String,String,String,String,Option<String>),
-        "SELECT CAST(id AS BIGINT),record_origin,counterparty,note,record_id,relation_metadata ->> 'txn_id'
+    let matches=rows!(tx,w,(i64,String,String,String,Option<String>),
+        "SELECT CAST(id AS BIGINT),counterparty,note,record_id,relation_metadata ->> 'txn_id'
          FROM cash_transactions WHERE workspace_id=$1 AND deleted_at IS NULL
-         AND record_origin IN ('import','legacy') AND (id=$2 OR id>$3)",anchor,criteria.after);
+         AND record_origin='import' AND (id=$2 OR id>$3)",anchor,criteria.after);
     Ok(matches
         .into_iter()
-        .filter_map(|(id, origin, party, note, record_id, order)| {
+        .filter_map(|(id, party, note, record_id, order)| {
             (id == anchor
                 || party.contains(text)
                 || note.contains(text)
                 || record_id.contains(text)
                 || order.is_some_and(|v| v.contains(text)))
-            .then_some((id, origin))
+            .then_some(id)
         })
         .collect())
 }
@@ -153,27 +154,26 @@ pub(super) fn eligible(data: &Snapshot, record: &Record) -> FtResult<Vec<Part>> 
 
 struct Target {
     id: i64,
-    origin: String,
     choices: Vec<Choice>,
 }
 
 fn select(
     data: &Snapshot,
     anchor: i64,
-    origins: Map<i64, String>,
+    import_ids: BTreeSet<i64>,
     criteria: &Criteria,
 ) -> FtResult<Vec<Target>> {
     let source = data
         .records
         .get(&anchor)
         .ok_or_else(|| FtError::not_found("record_not_found"))?;
-    if source.fact.draft || !origins.contains_key(&anchor) {
+    if source.fact.draft || !import_ids.contains(&anchor) {
         return Err(FtError::new(422, "relation_endpoint_incompatible"));
     }
     let left = eligible(data, source)?;
     let groups = Groups::new(data);
     let mut result = vec![];
-    for (id, origin) in origins {
+    for id in import_ids {
         if groups.key(id) == groups.key(anchor) {
             continue;
         }
@@ -206,11 +206,7 @@ fn select(
             }
         }
         if !choices.is_empty() {
-            result.push(Target {
-                id,
-                origin,
-                choices,
-            });
+            result.push(Target { id, choices });
             if result.len() > criteria.limit {
                 break;
             }
@@ -231,7 +227,7 @@ pub(crate) async fn targets(
     let w = &access.workspace;
     let (mut tx, version) = access.begin_read(state).await?;
     let mut data = Snapshot::default();
-    let origins = origins(&mut tx, w, anchor, &criteria).await?;
+    let import_ids = import_ids(&mut tx, w, anchor, &criteria).await?;
     data.accounts = Snapshot::directory_rows(&mut tx, w)
         .await?
         .1
@@ -241,7 +237,7 @@ pub(crate) async fn targets(
     data.facts(&mut tx, w, None).await?;
     data.links(&mut tx, w, None).await?;
     let (data, mut selected) = crate::diagnostics::blocking(move || {
-        let targets = select(&data, anchor, origins, &criteria)?;
+        let targets = select(&data, anchor, import_ids, &criteria)?;
         Ok::<_, FtError>((data, targets))
     })
     .await
@@ -255,7 +251,7 @@ pub(crate) async fn targets(
     for target in selected {
         let row = fields.remove(&target.id).ok_or_else(incomplete)?;
         items.push(CashCurrentRecord {
-            record_origin: target.origin,
+            record_origin: "import".into(),
             entry: None,
             transaction_id: row.id,
             state: "posted".into(),

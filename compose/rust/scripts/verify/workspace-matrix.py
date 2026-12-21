@@ -304,8 +304,8 @@ COMMIT;
     INSERT INTO accounts(workspace_id,name,type,metadata_json,created_at,updated_at)
     SELECT '{wid}','a'||n,'cash','{{}}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM ids;
     WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<20)
-    INSERT INTO cash_transactions(workspace_id,account_id,record_id,amount,currency,occurred_at,created_at)
-    SELECT '{wid}',a.id,'r'||a.id||'-'||n,'10','CNY',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
+    INSERT INTO cash_transactions(workspace_id,account_id,record_origin,amount,currency,occurred_at,created_at)
+    SELECT '{wid}',a.id,'manual','10','CNY',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
     FROM accounts a CROSS JOIN ids WHERE a.workspace_id='{wid}';
     COMMIT;""")
     tables = [("user_sessions", "active_workspace_id"), ("accounts", "workspace_id"),

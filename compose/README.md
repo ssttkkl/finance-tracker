@@ -334,7 +334,7 @@ ft-cli import confirm "$BATCH_ID" --idempotency-key "$KEY"
 
 脚本可用 `ft-cli --json import preview "$FILE"` 获取结构化结果。失败时命令以非零状态退出，标准输出只有一个 JSON 对象。`error.code` 表示原因，`error.parameter` 提示缺少的参数，`error.next_action` 给出可用的处理方法。缺映射或缺币种的详情保留在顶层。若错误码为 `result_unknown`，请按上文的方法用原批次和原操作键查询，避免再次执行一步导入。
 
-Rust 服务端使用版本 6 的空库结构，拒绝旧库，不自动删除或迁移数据。
+Rust 服务端使用版本 7 的空库结构。现金流水必须明确记录为账单导入、手工记账或手工转账。启动时拒绝其他版本，不自动删除或迁移数据。
 
 Compose 通过 `:client-operations` 读取在线收支目录、列表和详情。Rust 的 `POST /api/v1/cash-import/context` 接受创建批次时的 `session_id` 和工作区请求头，返回当前文件、来源和建议账户。文件或预览变化后仍使用同一会话，但确认只能使用最新预览的批次 ID。`selected_account_id` 表示上次选择，`suggested_account_id` 表示当前建议。共享导入任务读取摘要的 `can_commit` 判断是否允许确认。提交前保存会话、计划、修订和原操作键，重启时先向服务端查询结果，只有明确允许重试时才能重发原请求。导入任务绑定当前会话，切换用户或工作区后重新创建。
 

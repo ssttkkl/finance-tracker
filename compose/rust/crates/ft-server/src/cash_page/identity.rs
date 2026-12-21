@@ -186,7 +186,7 @@ pub(super) async fn pair(
          JOIN cash_transactions b ON b.workspace_id=a.workspace_id
          WHERE a.workspace_id=$1 AND a.id=$2 AND b.id=$3 AND a.id<>b.id AND a.state='draft'
          AND a.deleted_at IS NULL AND b.deleted_at IS NULL AND a.source_type IS NOT DISTINCT FROM b.source_type
-         AND a.record_origin IN ('import','legacy') AND b.record_origin IN ('import','legacy')",id,target).pop()
+         AND a.record_origin='import' AND b.record_origin='import'",id,target).pop()
     else {return Ok(None)};
     snapshot(tx, w, id, target, &source).await
 }

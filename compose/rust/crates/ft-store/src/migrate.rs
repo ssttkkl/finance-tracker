@@ -8,7 +8,7 @@ use ft_core::time::LedgerTime;
 
 use crate::{Db, Row};
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA_SQLITE: &str = include_str!("../../../schema/sqlite.sql");
 const SCHEMA_POSTGRES: &str = include_str!("../../../schema/postgresql.sql");
@@ -144,10 +144,10 @@ mod tests {
                 .into_iter()
                 .filter(|s| s.starts_with("CREATE TABLE"))
                 .collect();
-            // 27 张业务表 + ft_schema_version
-            assert_eq!(tables.len(), 29, "{name} 表数");
+            assert!(!sql.contains("cash_import_confirmations"), "{name} 不能创建旧确认队列");
+            assert_eq!(tables.len(), 28, "{name} 表数");
             let business = tables.iter().filter(|s| !s.contains("ft_schema_version")).count();
-            assert_eq!(business, 28, "{name} 业务表数");
+            assert_eq!(business, 27, "{name} 业务表数");
         }
     }
 }

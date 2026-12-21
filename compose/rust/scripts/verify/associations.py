@@ -90,9 +90,31 @@ with tempfile.TemporaryDirectory() as temp:
     card = sql("SELECT max(id) FROM accounts")
     sql("""UPDATE accounts SET currencies='["CNY","USD"]'""")
     seq = int(sql("SELECT ledger_seq FROM workspaces"))
+    try:
+        sql(f"""INSERT INTO cash_mutation_receipts(id,workspace_id,user_id,idempotency_key,request_digest,
+                operation_kind,context_kind,context_digest,result_summary,created_at)
+            SELECT 'receipt','{workspace}',id,'retired','{'a'*64}','import','write_set','{'b'*64}','{{}}',CURRENT_TIMESTAMP
+            FROM users""")
+    except (sqlite3.IntegrityError, subprocess.CalledProcessError) as error:
+        detail = error.stderr if pg else str(error)
+        assert "ck_cash_mutation_receipt_context_kind" in detail, detail
+    else:
+        raise AssertionError("数据库接受了客户端写集收据")
     seed(1099, "-100", origin="manual")
     seed(1100, "-100", state="draft")
     seed(1101, "-100")
+    # 复制一笔合法流水的必填字段，只改变写入来源。
+    for column, value in [("", ""), (",record_origin", ",'legacy'")]:
+        try:
+            sql(f"""INSERT INTO cash_transactions(workspace_id,account_id,amount,currency,occurred_at,
+                    created_at,record_type,record_subtype{column})
+                SELECT workspace_id,account_id,amount,currency,occurred_at,created_at,record_type,record_subtype{value}
+                FROM cash_transactions WHERE id=1101""")
+        except (sqlite3.IntegrityError, subprocess.CalledProcessError) as error:
+            detail = error.stderr if pg else str(error)
+            assert "record_origin" in detail, detail
+        else:
+            raise AssertionError(f"数据库接受了不受支持的流水来源 {value or '缺省'}")
     seed(1102, "-100", note="原始账单备注%_")
     seed(1103, "-100", owner=card)
     seed(1104, "-100.000000000000000001")
@@ -179,9 +201,9 @@ with tempfile.TemporaryDirectory() as temp:
     if os.environ.get("FT_ASSOCIATION_PERF_LOG"):
         sql(f"""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
            INSERT INTO cash_transactions(id,workspace_id,account_id,record_id,source_type,amount,currency,
-              occurred_at,created_at,record_type,record_origin)
-           SELECT 20000+i,'{workspace}',{account},'cost-'||i,'bank','-100','CNY',CURRENT_TIMESTAMP,
-              CURRENT_TIMESTAMP,'consumption','legacy' FROM n;
+              occurred_at,created_at,record_type,record_origin,note)
+           SELECT 20000+i,'{workspace}',{account},'provider-v1:{'0'*59}'||(20000+i),
+              'bank','-100','CNY',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'consumption','import','cost-'||i FROM n;
            INSERT INTO cash_transaction_components(id,workspace_id,cash_transaction_id,account_id,amount,currency,ordinal)
            SELECT 40000+id,workspace_id,id,account_id,amount,currency,0 FROM cash_transactions WHERE id>20000;""")
         samples = []

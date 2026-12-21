@@ -234,7 +234,7 @@ Web、Android、iOS 和 CLI 都由 Rust 服务解析文件、计算预览并确�
 
 ### 4.1 通用类型、关系与权威数据
 
-下文概括持久化的业务约束，不复制完整 DDL。准确结构以 Rust 服务端的 [PostgreSQL](../../compose/rust/schema/postgresql.sql)／[SQLite](../../compose/rust/schema/sqlite.sql) 基线、`ft-store` 的 schema 版本校验为准。PostgreSQL 发布迁移遵循[服务端部署说明](../../compose/README.md#render-部署)。旧关系状态和原文件会话不作为当前导入合同，历史事实不能通过默认值伪造成已核验内容。
+下文概括持久化的业务约束，不复制完整 DDL。准确结构以 Rust 服务端的 [PostgreSQL](../../compose/rust/schema/postgresql.sql)／[SQLite](../../compose/rust/schema/sqlite.sql) 基线、`ft-store` 的 schema 版本校验为准。已有数据库版本不匹配时拒绝启动，参见[部署限制](../../README.md#部署限制)。旧关系状态和原文件会话不作为当前导入合同，历史事实不能通过默认值伪造成已核验内容。
 
 所有业务表带 `workspace_id`；内部主键继续使用现有代理键，新独立标识可用 UUID。被引用实体提供 `(workspace_id,id)` 唯一键，关联表用复合外键防跨工作区。前端字符串标识在适配层转换。金额沿用精确十进制适配器：PostgreSQL `NUMERIC(38,18)`、SQLite 无损十进制文本；两端写入前统一拒绝超过 20 位整数或 18 位小数的值，不允许数据库静默舍入。时间按 UTC 保存并保留明确解析时区语义。
 
@@ -260,15 +260,15 @@ erDiagram
 |---|---|---|
 | `id/workspace_id/created_at` | 沿用，非空 | 系统维护 |
 | `state` | `draft/posted`，非空 | 只能由对应命令转换 |
-| `record_origin/manual_transfer_id` | 固定创建方式／可空内部转账标识 | 服务端设置 `import/manual/manual_transfer/legacy`；手工转账双端共用标识，缺证历史保守限制权限 |
+| `record_origin/manual_transfer_id` | 固定创建方式／可空内部转账标识 | 服务端必须明确写入 `import`、`manual` 或 `manual_transfer`。手工转账双端共用转账标识 |
 | `row_revision` | 正整数，非空 | 来源字段、组成项或身份对应变化时推进；公共对象编辑不推进父修订；问题和关系分别使用各自实例／修订，维护计划联合校验 |
 | `source_type/record_id` | 导入记录非空；手工记录沿用现状 | 活动记录业务身份唯一；无编号时一次生成合成标识，不能使用会变化的描述哈希 |
 | `source_payload` | JSON，可空 | 导入记录保存当前原始来源列；手工记录可空；正式来源正文只通过来源更新写入 |
 | `source_fingerprint` | 文本，可空 | 当前来源内容摘要，不是完整记录版本 |
 | `relation_metadata` | JSON，可空 | 当前逐行来源解释，跨行选择放关系／候选中 |
-| `manual_overrides` | JSON，非空，默认 `{}` | 保留草稿及迁移所需来源侧标记；正式公共人工值权威为 `cash_entries.manual_fields`，客户端不可直接写 |
-| `occurred_at/amount/currency` | 草稿可空 | 正式必须完整；导入／缺证历史正式后固定，普通手工及完整手工转账按对应命令校验更新；未知金额不写 `0` |
-| `cash_granularity` | `atomic/aggregate`，非空，默认 `atomic` | 正式 `atomic` 对应唯一组成项和一致账户；导入／缺证历史正式后固定 |
+| `manual_overrides` | 可空 JSON | 保存草稿的人工修改标记。正式公共人工值权威为 `cash_entries.manual_fields`，客户端不可直接写 |
+| `occurred_at/amount/currency` | 草稿可空 | 正式必须完整；导入流水转正式后固定，普通手工及完整手工转账按对应命令校验更新；未知金额不写 `0` |
+| `cash_granularity` | `atomic/aggregate`，非空，默认 `atomic` | 正式 `atomic` 对应唯一组成项和一致账户；导入流水转正式后固定 |
 | `account_id` | 可空 | 草稿可尚未确定账户；正式 `atomic` 必填，`aggregate` 不填伪造的单一账户 |
 | `record_type/record_subtype` | 草稿可空 | 正式非空且组合合法；已填草稿值同样必须合法，原始非法输入保留在来源行和问题中 |
 | `counterparty/counterparty_account/note` | 文本，非空默认 `""` | 来源当前值，备注不截断或合成；微信交易对方取 `交易对方`，备注取 `商品`，不回退 `备注`；用户公共值另存稳定对象 |
@@ -286,7 +286,7 @@ erDiagram
 
 `cash_entry_members` 以 `(workspace_id,transaction_id)` 唯一，引用同工作区的来源父记录及收支对象；`standalone_values/standalone_manual_fields` 保存该成员的一份当前独立恢复值。它不是历史版本；未保护字段随来源刷新，明确继承时将整笔人工值写入拆出的恢复值。来源成员不接受公共属性批量回写。
 
-展示代表 `root_transaction_id` 与持久身份锚 `identity_transaction_id` 分开。合并优先保留经济根成员的既有对象，并以稳定对象 ID 决胜；拆分让包含身份锚的结果保留原 ID，其他结果创建对象。删除身份锚但保留成员时重新确定锚；代表改变只更新根引用，不换对象 ID。全量派生替换不删除稳定对象；实际流水删除时清理成员及空对象。迁移保留当前展示公共值和各成员已有不同人工值，缺证创建方式保持 `legacy`；有损降级拒绝，使用升级前备份恢复。
+展示代表 `root_transaction_id` 与持久身份锚 `identity_transaction_id` 分开。合并优先保留经济根成员的既有对象，并以稳定对象 ID 决胜；拆分让包含身份锚的结果保留原 ID，其他结果创建对象。删除身份锚但保留成员时重新确定锚；代表改变只更新根引用，不换对象 ID。全量派生替换不删除稳定对象；实际流水删除时清理成员及空对象。
 
 ### 4.3 `cash_transaction_components`
 
@@ -294,7 +294,7 @@ erDiagram
 
 组成项不另存 `state`，继承父记录状态。正式父记录至少一个完整组成项，与父流水同币种、同方向且精确合计正确；零父金额的组成项均为零。`atomic` 恰一个，`aggregate` 按已确认分摊保存。跨表约束由共享服务在锁内校验；余额查询必须连接活动正式父记录，不能只看组成项金额非空。
 
-导入／缺证历史正式组成项字段固定；普通手工可改，完整手工转账在同一操作更新双端并校验最终图。草稿删除组成项前，清理对应候选，关联草稿退回父锚点；禁止通过级联删除留下错误关系。调整顺序不替换组成项主键。
+导入流水转正式后组成项字段固定；普通手工可改，完整手工转账在同一操作更新双端并校验最终图。草稿删除组成项前，清理对应候选，关联草稿退回父锚点；禁止通过级联删除留下错误关系。调整顺序不替换组成项主键。
 
 ### 4.4 `cash_source_bindings`
 
@@ -383,8 +383,6 @@ erDiagram
 | `refund_offset`，`expense/refund` | 负向 `consumption/refund/investment_out` → 正向 `refund`；同账户、同币种 | 订单、商户、时间窗口；现金投资出账退款的专用硬键 |
 | `refund_offset`，`p2p_out/p2p_in` | 负向、正向 `transfer_reversal`；同账户、同币种，允许部分退回 | 明确原交易标识、精确全额及时间顺序 |
 | `transfer_pair`，`outgoing/incoming` | 转出类型家族 `transfer_out/withdrawal_out/repayment/fx_out` 为负；转入家族 `transfer_in/withdrawal_in/repayment/fx_in` 为正，可跨家族搭配、可同账户；同币种精确等额，跨币种不比较面额 | 普通转账、提现、还款、换汇、跨境及内部调拨各自的来源分类、账户指向、窗口和证据 |
-
-`cash_relation_migration_audit` 仅保存 `relation_id/workspace_id/legacy_subtype/migration_version`，用于保留删除字段前的分类依据；不参与当前关系确认和展示，不提供业务写入入口。该记录随工作区删除，单条关系解除或删除不清除迁移依据。只读预检、核验报告与受支持升级步骤见 [现金关系模型迁移](../cash-ledger/cash-relation-migration.md)。
 
 角色通过不能替代完整图校验。确认关系要求同工作区、活动正式端点，手工记录不对外配对；手工转账只维护自身双端关系，聚合父记录不能作为转账端点。镜像须完整等额，现金部分等价映射在每个父记录内保持单射，并有一个父记录覆盖全部实际现金部分；未镜像部分仍计入。
 

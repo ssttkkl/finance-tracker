@@ -1,5 +1,11 @@
 # 设计：Rust 服务端（前端不改）
 
+## 现金流水来源
+
+两种数据库的 `cash_transactions.record_origin` 均要求写入方显式给出 `import`、`manual` 或 `manual_transfer`。仅导入流水可进入账单关联搜索和来源更新。导入行的来源账户未明确时仍可按账单规则保存草稿，不能用手工流水的编号补造账单身份。
+
+按 D7、D12 和 D13 采用版本 7 空库。确认导入直接提交事务，移除异步取消队列和旧写集收据类型。保留批次、原操作收据和结果明细。启动时拒绝其他版本，不修改现有库，不提供自动迁移。回退须使用配套版本的服务端和数据库，不能靠改版本号打开其他版本的账本。
+
 ## 补币种只接受账户命令
 
 在 POST /api/v1/cash-import/context 中按来源读取当前用户在所选工作区的账单币种。POST /api/v1/cash-import/accounts/currency-requirements 只接收绑定工作区的 items 写入，正文和各项都必须是带字段名的对象，查询参数只允许与请求头一致的 workspace_id。拒绝位置数组、重复或多余字段。删除按 batch_id 推断读取、按 items 推断写入的分支。验证完整批次后再逐项执行普通账户修改，不改变操作键、权限、版本和部分成功规则。
@@ -581,7 +587,7 @@ D12 的迁移窗口限于未发布的开发客户端。三端已改用在线导�
 - 幂等：`cash_mutation_receipts.idempotency_key` 唯一约束为准；重复提交返回原收据，不重复写入。
 - 双后端差异：金额以文本绑定并在 PostgreSQL 侧 `::numeric` 转换；时间戳 PostgreSQL 用 `timestamptz`，SQLite 存 ISO 文本；JSON 列 PostgreSQL 用 `::json`；标识符序列在 SQLite 用 `MAX(id)+1` 事务内分配。所有差异集中在 `ft-store` 的方言层，领域层不得感知。
 - 隔离级别：SQLite 使用单写事务；PostgreSQL 使用默认隔离 + 行级 `SELECT ... FOR UPDATE`。
-- Schema 演进（D7/D16）：现有 32 表结构作为建模起点，按 `design-backend.md` §5 精简为 26 表；允许调整字段命名、补外键与索引；不写旧库迁移脚本，不保留 `alembic_version` 序号连续性；初始化路径 MUST 幂等，重复执行不报错。
+- Schema 演进（D7/D16）：现有 32 表结构作为建模起点，按 `design-backend.md` §5 统一双库结构；允许调整字段命名、补外键与索引；不写旧库迁移脚本，不保留 `alembic_version` 序号连续性；初始化路径 MUST 幂等，重复执行不报错。
 
 ## 7. 性能预算（重写后重跑，不沿用旧数值）
 

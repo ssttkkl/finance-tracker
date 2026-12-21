@@ -10,7 +10,7 @@
 |---|---|---|
 | 后端体量 | Kotlin 28,809 行生产代码 | 一次性重写，必须按能力面切片而不是按文件直译 |
 | HTTP 入口 | 68 条路由声明（`/api/v1/**` + `/openapi.json`） | 路由表显式登记，未实现入口按可识别状态返回 |
-| 表 | 28 张基表 + `cash_import_confirmations` + 3 张 PG 专用变更流表 = 32 | 在线优先后可去掉 6 张（§5.2） |
+| 表 | 28 张基表 + `cash_import_confirmations` + 3 张 PG 专用变更流表 = 32 | 双库统一初始化（§5.2） |
 | 读放大 | `/ledger/snapshot` 单次 5.34 MB 全量事实；`GET /ledger/version?changes=1` 走增量流 | 分页读取代整份快照，增量流整体删除 |
 | 写放大 | 写集 5.70 MB；`review` 2,781 ms / 662 MB 峰值（1,000 行） | 服务端解析+匹配后写集在进程内流转，不进出客户端 |
 | 解析 | CSV/XLSX 在客户端；XLS/PDF 已在服务端，但用 JVM 子进程（POI + PDFBox） | 全部收进服务端，保留「隔离 worker 子进程」形态（§3.9） |
@@ -196,7 +196,6 @@ ft-server worker --kind pdf|xls    ← 主进程 spawn，stdin/stdout 长度前�
 | 任务 | 周期 | 语义 |
 |---|---|---|
 | 暂存清理 | `FT_IMPORT_STAGING_SWEEP_SECONDS`（默认 30） | 按前缀分页扫描过期对象，单次 `PAGE_SIZE` 条 |
-| 确认任务推进 | 事件驱动 + 1s 轮询兜底 | 领取 `cash_import_confirmations` 的租约，执行 confirm，写回状态 |
 | 行情刷新 | 按 `FT_QUOTE_REFRESH_SECONDS` | 只刷新被引用标的 |
 | 会话过期清理 | 每小时 | 删除过期 `user_sessions` / `workspace_invitations` |
 
@@ -356,13 +355,13 @@ polymarket.rs 现有 Polymarket 接口
 | `investment_events` | 保留 | |
 | `cash_mutation_receipts` | **改造** | 见 §5.3 |
 | `cash_mutation_results` | 保留 | 幂等重放的分页结果 |
-| `cash_import_confirmations` | 保留 | 异步确认状态机（服务端链路继续用） |
+| `cash_import_confirmations` | 删除 | 确认导入直接在事务内写入并生成收据，无异步取消队列 |
 | `alembic_version` | **删除** | D7：不再维护迁移序号 |
 | `ledger_snapshots` | **删除** | 它不是缓存而是影子账本：`payload` 是「账户名 → 类型 → 币种 → 余额」文档，每次现金写入都由 `CashSnapshotRepository` 增量改写，`version` 还被投资读取当成第二个版本号；账户在用判断也依赖这份名称桶。在线优先后余额按需聚合、版本统一到 `workspaces.ledger_seq`、在用判断直接查引用（替代路径见 §5.7） |
 | `cash_relation_migration_audit` | **删除** | 一次性关系迁移的审计台账，无读点 |
 | `ledger_change_heads` / `ledger_change_versions` / `ledger_change_keys` | **删除** | 增量变更流只服务离线镜像；连同 1 个触发器与 5 个 PL/pgSQL 函数一起删除，顺带减少每次写入的触发器开销 |
 
-结果：26 张表；PostgreSQL 不再有 SQLite 缺失的功能面（变更流是 PG 独有，删除后两端结构对齐）。
+版本 7 包含 27 张业务表和一张结构版本表。SQLite 与 PostgreSQL 使用相同的业务约束。
 
 ### 5.3 字段级变化
 
@@ -375,7 +374,6 @@ polymarket.rs 现有 Polymarket 接口
 | `cash_transaction_issues.pending_source_payload` / `pending_fields` | 保留 | 记录待用户处理的行级问题，服务端产出 |
 | `cash_mutation_receipts.plan_id` | 保留（可空） | 手动编辑仍走 TTL 计划；导入批次用 `context_digest` |
 | `workspaces.ledger_seq` | 保留（非空、单调） | 每次提交自增，读页版本锚点 |
-| `cash_import_confirmations.payload` | 保留，内容改为批次句柄（token，不含写集） | 服务端链路里确认所需的输入是批次引用而非客户端算好的写集 |
 
 新增列只有一个：`context_kind`。不新增表——批次与解析结果按 D11 存在暂存层（R2/memory），不在数据库落行；批次列表靠对象前缀分页与内存配额维持（单实例部署的既定取舍，见 §7）。
 
@@ -383,7 +381,6 @@ polymarket.rs 现有 Polymarket 接口
 
 - 删除 `ledger_change_*` 的 3 个主键 + 外键级联与触发器，PostgreSQL 每次写入不再触发 `ledger_changes_barrier`。
 - 分页读需要 keyset 索引：`cash_transactions (workspace_id, id)`、`cash_entries (workspace_id, id)`、`cash_transaction_components (workspace_id, cash_transaction_id, ordinal)` 等；现有索引已覆盖大部分，补齐 entries 与 components 的 keyset 缺项。
-- `cash_import_confirmations (state, lease_until_ms, accepted_at_ms)` 保留：确认任务领取依赖它。
 
 ### 5.5 读模型对表
 
@@ -447,7 +444,7 @@ polymarket.rs 现有 Polymarket 接口
 
 | 阶段 | 内容 | 出口 |
 |---|---|---|
-| G0 | 工作区搭建、`ft_schema_version`、26 表权威 DDL、迁移幂等 | 空库初始化双后端通过；历史库被拒绝 |
+| G0 | 工作区搭建、`ft_schema_version`、双库建表脚本、迁移幂等 | 空库初始化双后端通过；历史库被拒绝 |
 | G1 | `ft-contracts` + `ft-core`（金额/时间/文本/规范化/身份/关系/计划/写集/结论） | 语料重放的写集与结论哈希与 oracle 一致 |
 | G2 | `ft-store` 读路径（分页 + 版本）+ `ft-server` 认证/工作区/账本页 | CLI 能注册、登录、读页 |
 | G3 | 写路径（命令、计划、收据、幂等）+ 手动现金/分类/转账 | 双后端矩阵通过；幂等重放通过 |

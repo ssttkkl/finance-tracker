@@ -3152,12 +3152,12 @@ with tempfile.TemporaryDirectory() as temp:
             assert evidence()["location"]=="新门店" and evidence()["_refund_signal"]=="ccb_debit_refund"
             assert evidence()["_source_account_identifier"]=="6222000100005678"
             assert record(tid)["entry"]["fields"]["note"]=="保留此备注"
-            sql(f"UPDATE cash_transactions SET record_origin='legacy' WHERE id={tid}")
-            update(dict(amount=None),"refund-legacy-clear")
+            assert get("record_origin") == "import"
+            update(dict(amount=None),"refund-import-clear")
             assert "_refund_signal" not in evidence()
             final=mutation("plans",dict(transaction_id=tid,expected_revision=int(get("row_revision")),
                                         intent="finalize_draft",patch=dict(amount="15")))
-            save(final,"refund-legacy-final")
+            save(final,"refund-import-final")
             assert get("state")=="posted" and evidence()["_refund_signal"]=="ccb_debit_refund"
             assert evidence()["location"]=="新门店" and get("note")=="保留此备注"
             print("金额变动重算退款标记、来源原文保护和回滚通过")
