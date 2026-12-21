@@ -1,17 +1,28 @@
-import { test, expect } from "@playwright/test";
-import { installComposeApiFixtures, captureBrowserDiagnostics, clickStableComposeTarget, buildLedgerSnapshot, stableComposeBounds, typeIntoComposeInput } from "./compose-fixtures";
+import { test, expect, type Page, type Locator } from "@playwright/test";
+import { captureBrowserDiagnostics, clickStableComposeTarget, openCashLedger, stableComposeBounds, typeIntoComposeInput } from "./compose-fixtures";
+
+const coffee = {
+  occurred_at: "2026-10-01T02:00:00Z", amount: "-28.50", currency: "CNY",
+  counterparty: "咖啡店", note: "拿铁", record_type: "consumption" as const,
+};
+
+async function expectAccountTypeEditor(page: Page, panel: Locator) {
+  const bounds = await stableComposeBounds(page, panel);
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await page.mouse.wheel(0, 900);
+  await expect(panel.getByRole("textbox", { name: "账号记录类型", exact: true })).toBeVisible();
+}
 
 test("cash detail shows the record type next to the counterparty account", async ({ page }, info) => {
   const diagnostics = captureBrowserDiagnostics(page);
-  const snapshot = buildLedgerSnapshot("workspace-1", [
-    { transactionId: "11", entryId: "1101", occurredAt: "2026-10-01T02:00:00Z", amount: "-20", currency: "CNY",
-      counterparty: "示例交易对方", note: "", counterpartyAccount: "wzh***@qq.com", counterpartyAccountAttrs: ["masked"] },
-    { transactionId: "12", entryId: "1201", occurredAt: "2026-10-01T03:00:00Z", amount: "-10", currency: "CNY",
+  await openCashLedger(page, [
+    { occurred_at: "2026-10-01T02:00:00Z", amount: "-20", currency: "CNY", record_type: "consumption",
+      counterparty: "示例交易对方", note: "", counterparty_account: "wzh***@qq.com", counterparty_account_attrs: ["masked"] },
+    { occurred_at: "2026-10-01T03:00:00Z", amount: "-10", currency: "CNY", record_type: "consumption",
       counterparty: "无对方账户", note: "" },
   ]);
-  await installComposeApiFixtures(page, { snapshot });
-  await page.goto("/w/workspace-1/");
-  await clickStableComposeTarget(page, page.locator('[id="ledger.record-cash-entry:1101"]:visible').last());
+  const row = (name: string) => page.locator('[id^="ledger.record-"]:visible').filter({ hasText: name }).last();
+  await clickStableComposeTarget(page, row("示例交易对方"));
   const detail = page.locator('[id="cash.current.detail"]:visible').last();
   const panel = page.locator('[id="ledger.record-panel"]:visible').last();
   await expect(detail.getByText("对方账户", { exact: true })).toBeVisible();
@@ -21,13 +32,13 @@ test("cash detail shows the record type next to the counterparty account", async
   await expect(detail.getByText("账号记录类型", { exact: true })).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("counterparty-account.png") });
   await clickStableComposeTarget(page, page.locator('[id="cash.current.edit"]:visible').last());
-  await expect(detail.getByRole("textbox", { name: "账号记录类型", exact: true })).toBeVisible();
+  await expectAccountTypeEditor(page, panel);
   expect((await panel.boundingBox())!.y).toBeCloseTo(0, 0);
   await page.screenshot({ path: info.outputPath("cash-detail-editor-compact.png") });
   await clickStableComposeTarget(page, page.locator('[id="cash.entry.cancel"]:visible').last());
   await expect(detail.getByText("wzh***@qq.com（已隐藏部分信息）", { exact: true })).toBeVisible();
   await clickStableComposeTarget(page, page.locator('[id="ledger.record-panel.close"]:visible').last());
-  await clickStableComposeTarget(page, page.locator('[id="ledger.record-cash-entry:1201"]:visible').last());
+  await clickStableComposeTarget(page, row("无对方账户"));
   await expect(detail).toContainText("无对方账户");
   await expect(detail.getByText("对方账户", { exact: true })).toHaveCount(0);
   await diagnostics.settle();
@@ -37,8 +48,7 @@ test("cash detail shows the record type next to the counterparty account", async
 
 test("cash creation uses one group and keeps both forms when switching", async ({ page }, info) => {
   const diagnostics = captureBrowserDiagnostics(page);
-  await installComposeApiFixtures(page);
-  await page.goto("/w/workspace-1/");
+  await openCashLedger(page, [coffee]);
   const click = (id: string) => clickStableComposeTarget(page, page.locator(`[id="${id}"]:visible`).last());
   await click("ledger.actions-fab");
   await click("ledger.add");
@@ -127,8 +137,7 @@ test("cash creation uses one group and keeps both forms when switching", async (
 
 test("wide cash panels overlay the toolbar and dismiss from their backdrop", async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await installComposeApiFixtures(page);
-  await page.goto("/w/workspace-1/");
+  await openCashLedger(page, [coffee]);
   const toolbarTitle = page.locator('[id="destination.top-bar-title"]:visible').last();
   await expect(toolbarTitle).toBeVisible();
   const toolbarBounds = (await toolbarTitle.boundingBox())!;
@@ -139,20 +148,22 @@ test("wide cash panels overlay the toolbar and dismiss from their backdrop", asy
   expect((await panel.boundingBox())!.y).toBeCloseTo(16, 0);
   expect((await page.locator('[id="cash.create.currency"]').boundingBox())!.width).toBeCloseTo(112, 0);
   await page.screenshot({ path: info.outputPath("cash-creation-toolbar-wide.png") });
+  await stableComposeBounds(page, panel);
   await page.mouse.click(toolbarBounds.x + toolbarBounds.width / 2, toolbarBounds.y + toolbarBounds.height / 2);
   await expect(panel).toHaveCount(0);
   await expect(toolbarTitle).toBeVisible();
 
-  await clickStableComposeTarget(page, page.locator('[id="ledger.record-cash-entry:2001"]:visible').last());
+  await clickStableComposeTarget(page, page.locator('[id^="ledger.record-"]:visible').filter({ hasText: "拿铁" }).last());
   const detail = page.locator('[id="cash.current.detail"]:visible').last();
   await expect(detail).toContainText("拿铁");
   expect((await panel.boundingBox())!.y).toBeCloseTo(16, 0);
   await page.screenshot({ path: info.outputPath("cash-detail-toolbar-wide.png") });
   await clickStableComposeTarget(page, page.locator('[id="cash.current.edit"]:visible').last());
-  await expect(page.getByRole("textbox", { name: "账号记录类型", exact: true })).toBeVisible();
+  await expectAccountTypeEditor(page, panel);
   expect((await panel.boundingBox())!.y).toBeCloseTo(16, 0);
   await clickStableComposeTarget(page, page.locator('[id="cash.entry.cancel"]:visible').last());
   await expect(detail).toContainText("拿铁");
+  await stableComposeBounds(page, panel);
   await page.mouse.click(toolbarBounds.x + toolbarBounds.width / 2, toolbarBounds.y + toolbarBounds.height / 2);
   await expect(panel).toHaveCount(0);
   await expect(toolbarTitle).toBeVisible();
@@ -161,8 +172,7 @@ test("wide cash panels overlay the toolbar and dismiss from their backdrop", asy
 test("cash creation opens one picker for the date and time", async ({ page }, info) => {
   const diagnostics = captureBrowserDiagnostics(page);
   await page.clock.setFixedTime(new Date("2026-10-01T16:42:00Z"));
-  await installComposeApiFixtures(page);
-  await page.goto("/w/workspace-1/");
+  await openCashLedger(page, [coffee]);
   const byId = (id: string) => page.locator(`[id="${id}"]:visible`).last();
   const click = (id: string) => clickStableComposeTarget(page, byId(id));
   await click("ledger.actions-fab");

@@ -1,7 +1,7 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { activeSession, buildLedgerSnapshot, installComposeApiFixtures, typeIntoComposeInput, captureBrowserDiagnostics, clickStableComposeTarget, stableComposeBounds } from './compose-fixtures';
+import { activeSession, installComposeApiFixtures, typeIntoComposeInput, captureBrowserDiagnostics, clickStableComposeTarget, stableComposeBounds } from './compose-fixtures';
 
 const root = '/w/workspace-1';
 const id = (page: Page, value: string) => page.locator(`[id="${value}"]`).last();
@@ -187,15 +187,16 @@ for (const role of ['editor', 'viewer'] as const) {
   });
 }
 
-test('管理分类空状态和请求错误不阻断工作区', async ({ page }) => {
-  await installComposeApiFixtures(page, { snapshot: buildLedgerSnapshot('workspace-1', []) });
+test('管理分类空状态不阻断工作区', async ({ page }) => {
+  const { state } = await installComposeApiFixtures(page);
+  state.categoryItems = [];
   await page.setViewportSize({ width: 768, height: 900 });
   await page.goto(`${root}/cash-categories`);
   await expect(id(page, 'cash-categories.screen')).toContainText('还没有分类');
   await expect(id(page, 'cash-category-create')).toBeEnabled();
   await section(page, 'workspace');
   await expect(id(page, 'workspace-management.name')).toBeEnabled();
-  await page.screenshot({ path: path.join(evidence, 'compose-category-error-768.png') });
+  await page.screenshot({ path: path.join(evidence, 'compose-category-empty-768.png') });
 });
 
 test('管理目录随手动滚动高亮，工作区失败不阻断分类', async ({ page }) => {
@@ -241,7 +242,7 @@ test('分类保存失败保留当前任务，保存中阻止退出和重复提�
     await click(page, id(page, 'cash-category.save'));
     expect(saving).toBe(1);
     release();
-    await expect(id(page, 'cash-category.editor')).toContainText('网络连接失败');
+    await expect(id(page, 'cash-category.editor')).toContainText('网络异常');
     await expect(id(page, 'cash-category.name')).toContainText('未保存分类');
     await page.screenshot({ path: path.join(evidence, 'compose-category-save-error-768.png') });
     expect(api.calls.filter(call => call.method === 'PATCH')).toHaveLength(0);
