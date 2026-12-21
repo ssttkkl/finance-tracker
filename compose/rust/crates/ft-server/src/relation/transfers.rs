@@ -1,5 +1,5 @@
 //! 账号证据只在本次扫描中使用。先按唯一目标分配，再处理短窗口待确认建议。
-use super::{graph, persist_relation, storage, Kind, Side, WorkspaceTx, DAY};
+use super::{graph, storage, Kind, Proposal, Side, WorkspaceTx, DAY};
 use ft_core::{FtError, FtResult};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -97,10 +97,22 @@ impl Directory {
     }
 }
 
+type Position = (i64, i64);
+type AmountKey = (String, ft_core::cash::Amount);
+
+fn amount_key(side: &Side) -> AmountKey {
+    (
+        side.part.currency.to_ascii_uppercase(),
+        side.part.amount.magnitude(),
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Transfers {
     outgoing: Vec<Side>,
-    incoming: BTreeMap<(i64, i64), Side>,
+    incoming: BTreeMap<Position, Side>,
+    by_account: BTreeMap<i64, BTreeSet<Position>>,
+    by_amount: BTreeMap<AmountKey, BTreeSet<Position>>,
     touched: BTreeSet<i64>,
 }
 
@@ -114,8 +126,16 @@ impl Transfers {
         if side.part.amount.negative() {
             self.outgoing.push(side);
         } else {
-            self.incoming
-                .insert((side.occurred.micros(), side.part.parent), side);
+            let position = (side.occurred.micros(), side.part.parent);
+            self.by_account
+                .entry(side.part.account)
+                .or_default()
+                .insert(position);
+            self.by_amount
+                .entry(amount_key(&side))
+                .or_default()
+                .insert(position);
+            self.incoming.insert(position, side);
         }
     }
 
@@ -123,7 +143,7 @@ impl Transfers {
         &mut self,
         tx: &mut WorkspaceTx,
         workspace: &str,
-    ) -> FtResult<Vec<i64>> {
+    ) -> FtResult<Vec<Proposal>> {
         if self.incoming.is_empty() || self.outgoing.is_empty() {
             return Ok(Vec::new());
         }
@@ -145,17 +165,18 @@ impl Transfers {
                 }
                 continue;
             };
-            let relation = persist_relation(
-                tx,
-                workspace,
+            if let Some(bucket) = self.by_account.get_mut(&incoming.part.account) {
+                bucket.remove(&candidate.destination);
+            }
+            if let Some(bucket) = self.by_amount.get_mut(&amount_key(&incoming)) {
+                bucket.remove(&candidate.destination);
+            }
+            created.push(Proposal::new(
                 "transfer_pair",
                 out,
                 &incoming,
-                "outgoing",
-                "incoming",
-            )
-            .await?;
-            created.push(relation);
+                ("outgoing".into(), "incoming".into()),
+            ));
         }
         Ok(created)
     }
@@ -170,12 +191,25 @@ impl Transfers {
         let attrs: Vec<String> = serde_json::from_str(&out.account_attrs)
             .map_err(|_| FtError::internal("storage_decode_failed"))?;
         let matches = directory.matches(&out.account_number, &attrs);
-        let unique = matches.as_ref().is_some_and(|ids| ids.len() == 1);
+        // 账号唯一时可跨币种；其他候选必须同币种且精确等额。
+        let target = matches
+            .as_ref()
+            .filter(|ids| ids.len() == 1)
+            .and_then(|ids| ids.first());
+        let bucket = match target {
+            Some(account) => self.by_account.get(account),
+            None => self.by_amount.get(&amount_key(out)),
+        };
+        let Some(bucket) = bucket else {
+            return Ok(None);
+        };
+        let unique = target.is_some();
         let start = out.occurred.micros();
         let end = start + if unique { 7 * DAY } else { 3 * DAY };
         let name = out.counterparty.trim().to_lowercase();
         let mut best: Option<Candidate> = None;
-        for (&pos, incoming) in self.incoming.range((from, 0)..=(end, i64::MAX)) {
+        for &pos in bucket.range((from, i64::MIN)..=(end, i64::MAX)) {
+            let incoming = &self.incoming[&pos];
             if best
                 .as_ref()
                 .is_some_and(|candidate| candidate.destination.0 != pos.0)
@@ -189,14 +223,6 @@ impl Transfers {
             if matches.as_ref().is_some_and(|ids| {
                 !ids.contains(&account) && (unique || directory.registered.contains(&account))
             }) {
-                continue;
-            }
-            if !unique
-                && !out
-                    .part
-                    .currency
-                    .eq_ignore_ascii_case(&incoming.part.currency)
-            {
                 continue;
             }
             if graph::propose(Kind::TransferPair, &out.part, &incoming.part).is_err() {
@@ -227,7 +253,7 @@ struct Candidate {
     gap: i64,
     no_name_match: bool,
     source: i64,
-    destination: (i64, i64),
+    destination: Position,
     index: usize,
 }
 

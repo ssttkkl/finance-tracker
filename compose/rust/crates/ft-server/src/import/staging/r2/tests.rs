@@ -200,6 +200,7 @@ async fn conditional_write_restart_and_expiry() {
     entry.accounts = vec![Some(12)];
     let (line, identity) = entry.identified().nth(1).unwrap();
     entry.plan = Arc::new(Plan {
+        relations: Default::default(),
         outcomes: vec![Outcome::Skipped(ft_import::RowIssue::Direction), Outcome::Posted],
         rows: vec![PlannedRow {
             update: None,
@@ -245,7 +246,7 @@ async fn conditional_write_restart_and_expiry() {
     assert_eq!(restored.data.files[0].order.modified_at_ms, Some(123));
     assert_eq!(restored.data.files[0].order.selection_order, Some(7));
     assert!(restored.data.files[0].document.rows[0].issue == Some(ft_import::RowIssue::Direction));
-    let page = import::page(&restored, "id", 0, 20).unwrap();
+    let page = import::page(&restored, "session", "id", 0, 20).unwrap();
     assert_eq!(page.total, 1);
     assert_eq!(page.items[0]["amount"], "18");
     drop(restored);

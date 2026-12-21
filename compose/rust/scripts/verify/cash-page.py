@@ -577,6 +577,24 @@ with tempfile.TemporaryDirectory() as temp:
             return json.loads(data)
         for suffix in ("", "/sources", "/mapping", "/processing", "/review", "currencies"):
             deny_during_read("cash_import_batches", lambda: batch_read(suffix))
+    def preview_files(files):
+        prepared = cli("import", "prepare", *files)
+        mappings = [arg for source in prepared["sources"] for arg in ("--map", f"{source['ref']}={account}")]
+        return cli("import", "preview", "--preparation-id", prepared["preparation_id"], *mappings)
+
+    def preview_pair(files, kind):
+        before = sql("SELECT count(*) FROM transaction_relations")
+        preview = preview_files(files)
+        assert cli("import", "review", preview["batch_id"])["items"] == preview["items"]
+        assert sql("SELECT count(*) FROM transaction_relations") == before
+        pair = preview["items"][0]["relation"]
+        assert all(item["relation"] == pair for item in preview["items"])
+        assert pair["kind"] == kind and pair["action"] == "defer" and pair["suggestion_id"]
+        assert {item["row_ref"] for item in preview["items"]} == {
+            member["row_ref"] for member in pair["members"] if "row_ref" in member}
+        return preview
+    preview_pair([str(bill)], "refund_offset")
+
     def fail_relation_result():
         # 单独让关联结果写入失败，确认流水、建议、版本与收据都回滚。
         before = sql("SELECT ledger_seq FROM workspaces")
@@ -980,12 +998,35 @@ with tempfile.TemporaryDirectory() as temp:
 """, encoding="utf-8")
         header, columns, outgoing, incoming = bill.read_text().splitlines()
         bill.write_text("\n".join((header, columns, outgoing)) + "\n")
+        inbound = Path(temp) / "incoming.csv"
+        def incoming_at(time):
+            inbound.write_text("\n".join((header, columns, incoming.replace("2023-07-02 09:00:00", time))) + "\n")
+        incoming_at("2023-07-04 08:00:01")
+        outside = preview_files([str(bill),str(inbound)])
+        assert outside["total"] == 2 and all("relation" not in item for item in outside["items"])
+        incoming_at("2023-07-04 08:00:00")
+        preview_pair([str(bill),str(inbound)], "transfer_pair")
         cli("import", "run", str(bill), "--account-id", account)
         sql("UPDATE cash_transactions SET row_revision=3 WHERE id=(SELECT max(id) FROM cash_transactions)")
         bill.write_text("\n".join((header, columns, incoming)) + "\n")
-        cli("import", "run", str(bill), "--account-id", account)
+        preview = preview_pair([str(bill)], "transfer_pair")
+        existing, = [m["transaction_id"] for m in preview["items"][0]["relation"]["members"] if "transaction_id" in m]
+        assert existing == sql("SELECT max(id) FROM cash_transactions")
+        # 独立验证对侧变化的重验路径，保持账本版本不变。
+        before = sql("SELECT ledger_seq FROM workspaces")
+        sql(f"UPDATE cash_transactions SET row_revision=4 WHERE id={existing}")
+        stale = subprocess.run(["target/debug/ft-cli", "--server", base, "import", "confirm", preview["batch_id"]],
+                               capture_output=True, text=True, timeout=15)
+        assert stale.returncode and "plan_changed" in stale.stderr
+        assert existing == sql("SELECT max(id) FROM cash_transactions")
+        assert before == sql("SELECT ledger_seq FROM workspaces")
+        assert sql("SELECT count(*) FROM transaction_relations WHERE state='draft'") == "0"
+        sql(f"UPDATE cash_transactions SET row_revision=3 WHERE id={existing}")
+        cli("import","confirm",preview["batch_id"])
         transfer_receipt = sql("SELECT id FROM cash_mutation_receipts WHERE operation_kind='import_confirm' ORDER BY created_at DESC LIMIT 1")
         relation_history.append((transfer_receipt, relation_result(transfer_receipt)))
+        assert preview["items"][0]["row_ref"] == sql(f"""SELECT item_ref FROM cash_mutation_results
+            WHERE receipt_id='{transfer_receipt}' AND result_kind='row'""")
         assert sql("SELECT max(expected_row_revision) FROM cash_relation_candidates WHERE validity='valid'") == "3"
         before = page(start_index=0, filters={"hide_zero_amount": "false"})
         assert before["pending_item_count"] == 2
@@ -2365,10 +2406,17 @@ with tempfile.TemporaryDirectory() as temp:
             return cli("import","run",str(path),"--account-id",account)["confirm"]
         assert run(purchase)["inserted"] == 1
         updated = purchase.replace("门店","分店").replace("咖啡","拿铁")
-        path.write_text(header+updated+refund,encoding="utf-8")
-        plan = cli("import","preview",str(path),"--account-id",account)
+        other = Path(temp) / "refund-only.csv"
+        path.write_text(header+updated,encoding="utf-8")
+        other.write_text(header+refund,encoding="utf-8")
+        plan = preview_files([str(path),str(other)])
+        assert plan["items"][0]["relation"] == plan["items"][1]["relation"]
         saved = cli("import","confirm",plan["batch_id"])
         assert saved["inserted"] == saved["updated"] == 1
+        receipt_id = saved["receipt_id"]
+        for item in plan["items"]:
+            assert sql(f"""SELECT count(*) FROM cash_mutation_results WHERE receipt_id='{receipt_id}'
+                AND result_kind='row' AND item_ref='{item["row_ref"]}'""") == "1"
         def suggestion():
             return sql("""SELECT r.id FROM transaction_relations r JOIN cash_transactions t
                 ON r.primary_transaction_id=t.id WHERE r.active AND r.state='draft' AND t.counterparty='分店'""")

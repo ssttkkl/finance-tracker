@@ -269,7 +269,7 @@ async fn create_online_plan_request(
     tx.commit().await?;
     let mut plan = build_plan(&state, &access.workspace, &entry).await?;
     let session = input.session_id.clone();
-    let entry = crate::diagnostics::blocking(move || {
+    let mut entry = crate::diagnostics::blocking(move || {
         let mut choices = input.row_choices.unwrap_or_else(|| {
             previous
                 .online
@@ -287,6 +287,7 @@ async fn create_online_plan_request(
     })
     .await
     .map_err(|_| FtError::internal("import_plan_failed"))??;
+    super::pairing::prepare(&state, &access, seq, &mut entry).await?;
     let draft_count = entry.plan.rows.iter().filter(|p| p.assigned.draft || matches!(entry.plan.outcomes[p.index], super::Outcome::Later)).count() as i32;
     let result = OnlinePlanRef {
         session_id: input.session_id,

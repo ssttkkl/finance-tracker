@@ -18,6 +18,7 @@ use ft_import::funding::{Group, Line, Scan};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod allocation;
+mod pairing;
 mod bank;
 pub(crate) mod jobs;
 pub(crate) mod confirmation;
@@ -147,6 +148,9 @@ pub async fn fetch_batch(
     } else {
         state.staging.row_count(batch["staged_key"].as_str()).await?
     };
+    if let Some(fields) = batch.as_object_mut() {
+        fields.remove("session_id");
+    }
     batch["staged_rows"] = json!(rows);
     Ok(batch)
 }
@@ -157,8 +161,8 @@ pub(crate) async fn batch_metadata(
     user_id: &str,
     batch_id: &str,
 ) -> FtResult<Value> {
-    const SQL: &str = "SELECT id, source_type, row_count, status, staged_key, preview_account_id, preview_ledger_seq, expires_at FROM cash_import_batches WHERE id = ?1 AND workspace_id = ?2 AND user_id = ?3";
-    const SQL_PG: &str = "SELECT id, source_type, row_count, status, staged_key, preview_account_id, preview_ledger_seq, expires_at::text AS expires_at FROM cash_import_batches WHERE id = $1 AND workspace_id = $2 AND user_id = $3";
+    const SQL: &str = "SELECT id, session_id, source_type, row_count, status, staged_key, preview_account_id, preview_ledger_seq, expires_at FROM cash_import_batches WHERE id = ?1 AND workspace_id = ?2 AND user_id = ?3";
+    const SQL_PG: &str = "SELECT id, session_id, source_type, row_count, status, staged_key, preview_account_id, preview_ledger_seq, expires_at::text AS expires_at FROM cash_import_batches WHERE id = $1 AND workspace_id = $2 AND user_id = $3";
     let found = match &state.db {
         Db::Sqlite(pool) => sqlx::query(SQL)
             .bind(batch_id)
@@ -179,7 +183,7 @@ pub(crate) async fn batch_metadata(
             .map(decode_batch)
             .transpose()?,
     };
-    let Some((id, source_type, row_count, status, staged_key, expires_at, account_id, ledger_seq)) =
+    let Some((id, session, source_type, row_count, status, staged_key, expires_at, account_id, ledger_seq)) =
         found
     else {
         return Err(FtError::not_found("import_batch_not_found"));
@@ -187,6 +191,7 @@ pub(crate) async fn batch_metadata(
     let expired = LedgerTime::parse_stored_text(&expires_at)? <= LedgerTime::now();
     Ok(json!({
         "batch_id": id,
+        "session_id": session,
         "account_id": account_id,
         "preview_ledger_seq": ledger_seq,
         "status": if expired { "expired".to_string() } else { status },
@@ -200,6 +205,7 @@ pub(crate) async fn batch_metadata(
 fn decode_batch<R>(
     row: R,
 ) -> FtResult<(
+    String,
     String,
     Option<String>,
     i64,
@@ -220,6 +226,7 @@ where
 {
     Ok((
         ft_store::rows::get_str(&row, "id")?,
+        ft_store::rows::get_str(&row, "session_id")?,
         ft_store::rows::get_opt_str(&row, "source_type")?,
         ft_store::rows::get_i64(&row, "row_count")?,
         ft_store::rows::get_str(&row, "status")?,
@@ -569,6 +576,7 @@ async fn active_account(state: &AppState, workspace: &str, selected: i64) -> FtR
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Plan {
+    relations: pairing::Suggestions,
     rows: Vec<PlannedRow>,
     outcomes: Vec<Outcome>,
 }
@@ -904,6 +912,7 @@ async fn build_plan(state: &AppState, workspace: &str, entry: &Entry) -> FtResul
     .map_err(|_| FtError::internal("import_source_failed"))??;
 
     Ok(Plan {
+        relations: Default::default(),
         rows: plan,
         outcomes,
     })
@@ -965,8 +974,9 @@ pub async fn preview(
     let seq = crate::ledger::version(state, access).await?.ledger_seq;
     entry.accounts = resolve(state, workspace, batch_id, &entry, input).await?.into_iter().map(Some).collect();
     entry.plan = Arc::new(build_plan(state, workspace, &entry).await?);
+    pairing::prepare(state, access, seq, &mut entry).await?;
     let id = uuid::Uuid::new_v4().to_string();
-    let page = page(&entry, &id, 0, limit)?;
+    let page = page(&entry, batch_session(&batch)?, &id, 0, limit)?;
     publish_plan(state, access, batch_id, key, seq, &id, entry).await.map_err(|mut error| {
         if error.code == "import_account_currency_required" {
             if let Some(details) = &mut error.details {
@@ -1038,7 +1048,7 @@ pub async fn review(
 ) -> FtResult<ImportPage> {
     let batch = batch_metadata(state, workspace, user_id, batch_id).await?;
     let (_, entry) = staged(state, &batch).await?;
-    page(&entry, batch_id, after_index, limit)
+    page(&entry, batch_session(&batch)?, batch_id, after_index, limit)
 }
 
 fn add_accounts(item: &mut Value, assigned: &Allocation) {
@@ -1052,7 +1062,11 @@ fn add_accounts(item: &mut Value, assigned: &Allocation) {
     }
 }
 
-fn page(entry: &Entry, batch_id: &str, after_index: usize, limit: usize) -> FtResult<ImportPage> {
+fn batch_session(batch: &Value) -> FtResult<&str> {
+    batch["session_id"].as_str().ok_or_else(|| FtError::internal("storage_decode_failed"))
+}
+
+fn page(entry: &Entry, session: &str, batch_id: &str, after_index: usize, limit: usize) -> FtResult<ImportPage> {
     entry.check_preview()?;
     let lines = &entry.plan.rows;
     let end = after_index
@@ -1074,6 +1088,7 @@ fn page(entry: &Entry, batch_id: &str, after_index: usize, limit: usize) -> FtRe
             item["note"] = json!(update.effective.note);
             item["counterparty"] = json!(update.effective.counterparty);
         }
+        pairing::describe(entry, session, planned, &mut item);
         add_accounts(&mut item, assigned);
         if assigned.draft {
             item["issue"] = json!(entry.plan.outcomes[planned.index].describe().1);
@@ -1369,7 +1384,11 @@ async fn confirm_plan(
             touched.push(change.transaction);
         }
     }
-    let relations = crate::relation::match_transactions(&mut locked, workspace, &touched)
+    let new_rows = entry.plan.rows.iter().zip(&saved)
+        .filter(|(p, _)| p.update.is_none())
+        .map(|(_, &(index, id))| (id, index))
+        .collect();
+    let relations = crate::relation::commit(&mut locked, workspace, &touched, &new_rows, &entry.plan.relations.pairs)
         .await
         .map_err(|e| {
             diagnostic::related(

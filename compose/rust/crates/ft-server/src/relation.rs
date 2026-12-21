@@ -1,4 +1,4 @@
-//! 在导入事务内为单账户流水生成待处理建议。人工关联使用同一套端点校验。
+//! 导入预览与确认共用的单账户关联匹配。人工关联使用同一套端点校验。
 use crate::workspace_access::WorkspaceTx;
 use ft_core::{
     cash::{
@@ -42,7 +42,10 @@ const ELIGIBLE: &str = "SELECT CAST(t.id AS BIGINT), t.row_revision, t.record_ty
       AND upper(c.currency)=upper(t.currency) AND t.amount IS NOT NULL AND c.amount IS NOT NULL
       AND t.occurred_at IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM transaction_relations r WHERE r.workspace_id=t.workspace_id
-          AND r.active AND (r.primary_transaction_id=t.id OR r.secondary_transaction_id=t.id))
+          AND r.active AND (r.primary_transaction_id=t.id OR r.secondary_transaction_id=t.id)
+          AND NOT COALESCE((r.state='draft' AND r.created_by='matcher' AND r.decision_source='rule'
+              AND r.decision_group_id IS NULL AND (r.primary_transaction_id IN (SELECT id FROM changed)
+                  OR r.secondary_transaction_id IN (SELECT id FROM changed))), false))
       AND NOT EXISTS (SELECT 1 FROM cash_investment_funding_relations f WHERE f.workspace_id=c.workspace_id
           AND f.cash_transaction_component_id=c.id AND f.status='accepted' AND f.active_slot='active')";
 
@@ -64,7 +67,7 @@ type Row = (
     String,
 );
 
-fn decode(row: Row) -> FtResult<Option<Side>> {
+fn decode(row: Row, update: Option<&Incoming<'_>>) -> FtResult<Option<Side>> {
     let (
         parent,
         revision,
@@ -82,6 +85,16 @@ fn decode(row: Row) -> FtResult<Option<Side>> {
         account_number,
         account_attrs,
     ) = row;
+    let (revision, counterparty, meta) = match update {
+        Some(change) => (
+            revision
+                .checked_add(1)
+                .ok_or_else(|| FtError::conflict("plan_changed"))?,
+            change.row.counterparty.clone(),
+            Some(change.metadata.to_owned()),
+        ),
+        None => (revision, counterparty, meta),
+    };
     let amount = Amount::from_fact(&raw)?;
     if amount.is_zero()
         || amount != Amount::from_fact(&component)?
@@ -187,27 +200,74 @@ impl Side {
     }
 }
 
-// 只保留本批可能用到的方向和金额，在有序时间范围内查找对侧。
-type Index = BTreeMap<Key, BTreeMap<(i64, i64), Side>>;
-async fn scan(
+/// 新流水在计划内用来源行定位，写入时才分配正式主键。
+pub(crate) struct Incoming<'a> {
+    pub index: usize,
+    pub account: i64,
+    pub row: &'a ft_import::ParsedRow,
+    pub occurred: &'a str,
+    pub source: &'a str,
+    pub metadata: &'a str,
+    pub account_number: &'a str,
+    pub attrs: &'a [String],
+}
+
+pub(crate) fn planned_id(index: usize) -> i64 {
+    // 来源行从 0 开始。负数仅用于内存图，和正式流水的正数主键分开。
+    i64::MIN + index as i64
+}
+
+impl Incoming<'_> {
+    fn side(&self) -> FtResult<Option<Side>> {
+        let id = planned_id(self.index);
+        let row = self.row;
+        decode(
+            (
+                id,
+                1,
+                row.record_type.clone(),
+                row.record_subtype.clone(),
+                row.amount.clone(),
+                row.counterparty.clone(),
+                self.occurred.into(),
+                id,
+                self.account,
+                row.currency.clone(),
+                row.amount.clone(),
+                Some(self.source.into()),
+                Some(self.metadata.into()),
+                self.account_number.into(),
+                json!(self.attrs).to_string(),
+            ),
+            None,
+        )
+    }
+}
+
+async fn stored(
     tx: &mut WorkspaceTx,
     workspace: &str,
     ids: &[i64],
-    transfers: &mut transfers::Transfers,
-) -> FtResult<(BTreeMap<i64, (Key, i64)>, Index)> {
+    replacing: &[i64],
+) -> FtResult<Vec<Row>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let filter = match tx {
         WorkspaceTx::Sqlite(_) => "t.id IN (SELECT value FROM json_each($2))",
         WorkspaceTx::Postgres(_) => {
             "t.id IN (SELECT CAST(value AS BIGINT) FROM json_array_elements_text($2::json))"
         }
     };
-    let sql = format!("{ELIGIBLE} AND {filter}");
+    let sql = format!("{} AND {filter} ORDER BY t.id", eligible(tx, 3));
     let raw = json!(ids).to_string();
+    let changes = json!(replacing).to_string();
     let rows = match tx {
         WorkspaceTx::Sqlite(db) => {
             sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql))
                 .bind(workspace)
                 .bind(&raw)
+                .bind(&changes)
                 .fetch_all(&mut **db)
                 .await
         }
@@ -215,17 +275,40 @@ async fn scan(
             sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql))
                 .bind(workspace)
                 .bind(&raw)
+                .bind(&changes)
                 .fetch_all(&mut **db)
                 .await
         }
     }
     .map_err(storage)?;
+    Ok(rows)
+}
+
+// 来源更新会撤下相关的规则建议。读取预览时排除同一批将撤下的边，不修改账本。
+fn eligible(tx: &WorkspaceTx, parameter: usize) -> String {
+    let changed = match tx {
+        WorkspaceTx::Sqlite(_) => format!("SELECT value AS id FROM json_each(${parameter})"),
+        WorkspaceTx::Postgres(_) => {
+            format!("SELECT value::bigint AS id FROM json_array_elements_text(${parameter}::json)")
+        }
+    };
+    format!("WITH changed AS ({changed}) {ELIGIBLE}")
+}
+
+type Index = BTreeMap<Key, BTreeMap<(i64, i64), Side>>;
+async fn scan(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    sides: Vec<Side>,
+    excluded: &std::collections::BTreeSet<i64>,
+    replacing: &[i64],
+    transfers: &mut transfers::Transfers,
+) -> FtResult<(BTreeMap<i64, (Key, i64)>, Index)> {
     let mut index = Index::new();
     let mut anchors = BTreeMap::new();
     let mut low = i64::MAX;
     let mut high = i64::MIN;
-    for row in rows {
-        let Some(side) = decode(row)? else { continue };
+    for side in sides {
         let Some(mut key) = side.key() else { continue };
         let time = side.occurred.micros();
         low = low.min(time);
@@ -254,7 +337,11 @@ async fn scan(
         WorkspaceTx::Sqlite(_) => "t.occurred_at BETWEEN $3 AND $4",
         WorkspaceTx::Postgres(_) => "t.occurred_at BETWEEN $3::timestamptz AND $4::timestamptz",
     };
-    let sql = format!("{ELIGIBLE} AND t.id>$2 AND {range} ORDER BY t.id LIMIT 512");
+    let sql = format!(
+        "{} AND t.id>$2 AND {range} ORDER BY t.id LIMIT 512",
+        eligible(tx, 5)
+    );
+    let changes = json!(replacing).to_string();
     let mut last = 0i64;
     loop {
         macro_rules! page {
@@ -264,6 +351,7 @@ async fn scan(
                     .bind(last)
                     .bind(&start)
                     .bind(&end)
+                    .bind(&changes)
                     .fetch_all(&mut **$db)
                     .await
             };
@@ -276,7 +364,12 @@ async fn scan(
         let done = rows.len() < 512;
         for row in rows {
             last = row.0;
-            let Some(side) = decode(row)? else { continue };
+            if excluded.contains(&last) {
+                continue;
+            }
+            let Some(side) = decode(row, None)? else {
+                continue;
+            };
             let Some(key) = side.key() else { continue };
             if key.kind == Kind::TransferPair {
                 transfers.track(side, false);
@@ -334,18 +427,98 @@ pub(crate) async fn retire_suggestions(
     Ok(())
 }
 
-pub(crate) async fn match_transactions(
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(crate) struct Endpoint {
+    pub transaction: i64,
+    component: i64,
+    revision: i64,
+    account: i64,
+    amount: String,
+    currency: String,
+    occurred: i64,
+}
+
+impl From<&Side> for Endpoint {
+    fn from(side: &Side) -> Self {
+        Self {
+            transaction: side.part.parent,
+            component: side.part.id,
+            revision: side.revision,
+            account: side.part.account,
+            amount: side.part.amount.to_string(),
+            currency: side.part.currency.clone(),
+            occurred: side.occurred.micros(),
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(crate) struct Proposal {
+    pub kind: String,
+    pub primary: Endpoint,
+    pub secondary: Endpoint,
+    roles: (String, String),
+}
+
+impl Proposal {
+    fn new(kind: &str, primary: &Side, secondary: &Side, roles: (String, String)) -> Self {
+        Self {
+            kind: kind.into(),
+            primary: primary.into(),
+            secondary: secondary.into(),
+            roles,
+        }
+    }
+}
+
+pub(crate) async fn preview(
     tx: &mut WorkspaceTx,
     workspace: &str,
-    ids: &[i64],
-) -> FtResult<Vec<i64>> {
-    if ids.is_empty() {
+    rows: &[Incoming<'_>],
+    updates: &BTreeMap<i64, Incoming<'_>>,
+) -> FtResult<Vec<Proposal>> {
+    let ids: Vec<_> = updates.keys().copied().collect();
+    let mut sides = Vec::new();
+    for row in rows {
+        if let Some(side) = row.side()? {
+            sides.push(side);
+        }
+    }
+    for row in stored(tx, workspace, &ids, &ids).await? {
+        let change = updates
+            .get(&row.0)
+            .ok_or_else(|| FtError::conflict("plan_changed"))?;
+        if let Some(side) = decode(row, Some(change))? {
+            sides.push(side);
+        }
+    }
+    discover(tx, workspace, sides, &ids, &ids).await
+}
+
+async fn discover(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    mut sides: Vec<Side>,
+    exclude: &[i64],
+    replacing: &[i64],
+) -> FtResult<Vec<Proposal>> {
+    if sides.is_empty() {
         return Ok(Vec::new());
     }
+    sides.sort_unstable_by_key(|side| side.part.parent);
+    let ids: Vec<_> = sides.iter().map(|s| s.part.parent).collect();
     let mut transfers = transfers::Transfers::default();
-    let (anchors, mut index) = scan(tx, workspace, ids, &mut transfers).await?;
+    let (anchors, mut index) = scan(
+        tx,
+        workspace,
+        sides,
+        &exclude.iter().copied().collect(),
+        replacing,
+        &mut transfers,
+    )
+    .await?;
     let mut created = transfers.suggest(tx, workspace).await?;
-    for id in ids {
+    for id in &ids {
         let Some((key, time)) = anchors.get(id) else {
             continue;
         };
@@ -364,14 +537,14 @@ pub(crate) async fn match_transactions(
         let Some(bucket) = index.get(&opposite) else {
             continue;
         };
-        let mut candidates = bucket.range((lo, 0)..=(hi, i64::MAX));
+        let mut candidates = bucket.range((lo, i64::MIN)..=(hi, i64::MAX));
         // 延续单对建议的先后顺序。相同时间只按 ID 稳定排序，不据此自动确认。
         let candidate = if key.negative {
             candidates.next()
         } else {
             candidates
                 .next_back()
-                .and_then(|((at, _), _)| bucket.range((*at, 0)..).next())
+                .and_then(|((at, _), _)| bucket.range((*at, i64::MIN)..).next())
         };
         let Some((&position, other)) = candidate else {
             continue;
@@ -384,19 +557,54 @@ pub(crate) async fn match_transactions(
         let Ok(edge) = graph::propose(key.kind, &primary.part, &secondary.part) else {
             continue;
         };
-        let relation = persist_relation(
-            tx,
-            workspace,
+        created.push(Proposal::new(
             "refund_offset",
             primary,
             secondary,
-            &edge.roles.0,
-            &edge.roles.1,
-        )
-        .await?;
+            edge.roles,
+        ));
         index.get_mut(key).and_then(|b| b.remove(&(time, *id)));
         index.get_mut(&opposite).and_then(|b| b.remove(&position));
-        created.push(relation);
+    }
+    Ok(created)
+}
+
+/// 在导入事务中用实际写入的事实重算。候选改变时整批失效，不改选其他流水。
+pub(crate) async fn commit(
+    tx: &mut WorkspaceTx,
+    workspace: &str,
+    ids: &[i64],
+    new_rows: &BTreeMap<i64, usize>,
+    expected: &[Proposal],
+) -> FtResult<Vec<i64>> {
+    let mut sides = Vec::new();
+    let mut bindings = BTreeMap::new();
+    for row in stored(tx, workspace, ids, &[]).await? {
+        let Some(mut side) = decode(row, None)? else {
+            continue;
+        };
+        if let Some(index) = new_rows.get(&side.part.parent) {
+            let local = planned_id(*index);
+            bindings.insert(local, (side.part.parent, side.part.id));
+            side.part.parent = local;
+            side.part.id = local;
+        }
+        sides.push(side);
+    }
+    let actual = discover(tx, workspace, sides, ids, &[]).await?;
+    if actual != expected {
+        return Err(FtError::conflict("plan_changed"));
+    }
+    let mut created = Vec::with_capacity(actual.len());
+    for mut proposal in actual {
+        for end in [&mut proposal.primary, &mut proposal.secondary] {
+            if end.transaction < 0 {
+                (end.transaction, end.component) = *bindings
+                    .get(&end.transaction)
+                    .ok_or_else(|| FtError::conflict("plan_changed"))?;
+            }
+        }
+        created.push(persist_relation(tx, workspace, proposal).await?);
     }
     Ok(created)
 }
@@ -404,16 +612,19 @@ pub(crate) async fn match_transactions(
 async fn persist_relation(
     tx: &mut WorkspaceTx,
     workspace: &str,
-    kind: &str,
-    primary: &Side,
-    secondary: &Side,
-    primary_role: &str,
-    secondary_role: &str,
+    proposal: Proposal,
 ) -> FtResult<i64> {
+    let Proposal {
+        kind,
+        primary,
+        secondary,
+        roles: (primary_role, secondary_role),
+    } = proposal;
+    let amount = Amount::from_fact(&primary.amount)?.magnitude().to_string();
     let evidence = json!({
         "rule": kind,
-        "amount": primary.part.amount.magnitude().to_string(),
-        "gap_days": (secondary.occurred.micros()-primary.occurred.micros()) / DAY,
+        "amount": &amount,
+        "gap_days": (secondary.occurred-primary.occurred) / DAY,
     })
     .to_string();
     let now = LedgerTime::now();
@@ -423,13 +634,13 @@ async fn persist_relation(
         )
         .bind(workspace)
         .bind(kind)
-        .bind(primary.part.parent)
-        .bind(secondary.part.parent)
-        .bind(primary.part.id)
-        .bind(secondary.part.id)
+        .bind(primary.transaction)
+        .bind(secondary.transaction)
+        .bind(primary.component)
+        .bind(secondary.component)
         .bind(primary_role)
         .bind(secondary_role)
-        .bind(primary.part.amount.magnitude().to_string())
+        .bind(&amount)
         .bind(now.sqlite_text())
         .bind(&evidence)
         .fetch_one(&mut **conn)
@@ -440,13 +651,13 @@ async fn persist_relation(
         )
         .bind(workspace)
         .bind(kind)
-        .bind(primary.part.parent)
-        .bind(secondary.part.parent)
-        .bind(primary.part.id)
-        .bind(secondary.part.id)
+        .bind(primary.transaction)
+        .bind(secondary.transaction)
+        .bind(primary.component)
+        .bind(secondary.component)
         .bind(primary_role)
         .bind(secondary_role)
-        .bind(primary.part.amount.magnitude().to_string())
+        .bind(&amount)
         .bind(now.sqlite_text())
         .bind(&evidence)
         .fetch_one(&mut **conn)
@@ -459,8 +670,8 @@ async fn persist_relation(
                 sqlx::query("INSERT INTO cash_relation_candidates (workspace_id, relation_id, candidate_transaction_id, candidate_component_id, expected_row_revision, evidence, validity) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'valid')")
                     .bind(workspace)
                     .bind(relation_id)
-                    .bind(side.part.parent)
-                    .bind(side.part.id)
+                    .bind(side.transaction)
+                    .bind(side.component)
                     .bind(side.revision)
                     .bind(&evidence)
                     .execute(&mut **conn)
@@ -471,8 +682,8 @@ async fn persist_relation(
                 sqlx::query("INSERT INTO cash_relation_candidates (workspace_id, relation_id, candidate_transaction_id, candidate_component_id, expected_row_revision, evidence, validity) VALUES ($1, $2, $3, $4, $5, $6::json, 'valid')")
                     .bind(workspace)
                     .bind(relation_id)
-                    .bind(side.part.parent)
-                    .bind(side.part.id)
+                    .bind(side.transaction)
+                    .bind(side.component)
                     .bind(side.revision)
                     .bind(&evidence)
                     .execute(&mut **conn)

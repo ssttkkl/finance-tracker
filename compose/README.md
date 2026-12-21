@@ -286,6 +286,8 @@ ft-cli category delete "$ID" --revision "$REVISION" --category-revision "$CATEGO
 | 选择对应账户 | `ft-cli import preview --preparation-id "$PREPARATION_ID" --map s1=12 --map s2=34` | 返回预览 ID 和将保存的流水 |
 | 预览后确认整份导入 | `ft-cli import confirm "$BATCH_ID"` | 返回收据和保存结果 |
 
+`import preview` 和 `import review` 在有建议的行返回 `row_ref` 和 `relation`。同一建议共用 `suggestion_id`，`kind` 为 `refund_offset` 或 `transfer_pair`。`members` 用 `row_ref` 指向本次新增行，用字符串 `transaction_id` 指向已有流水。`action` 为 `defer` 时，确认导入只保存建议，不抵扣退款或合并转账。建议变化后需要重新预览。
+
 新导入的流水随附账单原文，预览不会返回整行原文。表格有同名列时整批停止。单个上传文件与整批解析后原文各自受 `FT_IMPORT_MAX_UPLOAD_BYTES` 限制，默认 64 MiB。单份解析结果最多 25 MiB，包含文件、账户选择和预览在内的整个会话最多 128 MiB。超过任一限制时请减少文件或缩短单份账单的日期范围后重试。原预览保持不变。
 
 服务端按 `FT_IMPORT_STAGING_BACKEND` 选择暂存方式。两种方式都保留解析结果、账户选择和预览，不保留上传文件的完整字节、文件名或密码。会话默认保留 1800 秒，可用 `FT_IMPORT_STAGING_TTL_SECONDS` 设置为 1 到 1800 秒。追加文件和重新预览沿用原到期时间。后台默认每 30 秒按每页 100 份清理过期内容，分别由 `FT_IMPORT_STAGING_SWEEP_SECONDS` 和 `FT_IMPORT_STAGING_SWEEP_PAGE_SIZE` 设置。
