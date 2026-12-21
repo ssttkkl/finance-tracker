@@ -61,7 +61,8 @@ def bootstrap():
     if status != 200:
         raise SystemExit("选工作区失败 %s %s" % (status, selected))
     status, account = call(
-        "POST", "/api/v1/accounts", json.dumps({"name": "fuzz-account", "currencies": ["CNY"]}).encode(), {"content-type": "application/json"}
+        "POST", "/api/v1/accounts", json.dumps({"name":"fuzz-account","type":"cash","currencies":["CNY"]}).encode(),
+        {"content-type":"application/json","x-ft-workspace-id":workspace_id,"idempotency-key":"fuzz-create"}
     )
     if status != 200:
         raise SystemExit("建账户失败 %s %s" % (status, account))

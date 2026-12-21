@@ -6,6 +6,39 @@ use crate::{
 use ft_contracts::cash_ledger::{CashAccountDetails, CashAccountDirectory};
 use serde_json::{json, Value};
 
+pub(crate) fn created(
+    input: &ft_contracts::cash_ledger::CreateCashAccount,
+    value: Value,
+) -> Result<Value, String> {
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        committed: bool,
+        receipt_id: String,
+        #[serde(flatten)]
+        account: ft_contracts::cash_ledger::CashAccountView,
+    }
+
+    if !value["capabilities"].is_object() || value.get("error").is_some() {
+        return Err("protocol_error".into());
+    }
+    let receipt: Receipt = serde_json::from_value(value).map_err(|_| "protocol_error")?;
+    let account = receipt.account;
+    let id: i64 = account.account_id.parse().map_err(|_| "protocol_error")?;
+    if !receipt.committed
+        || uuid::Uuid::parse_str(&receipt.receipt_id).is_err()
+        || id <= 0
+        || account.name != input.name.trim()
+        || account.r#type != input.r#type
+        || account.currencies != input.currencies
+        || account.deleted
+        || !account.active
+        || account.account_revision != 1
+    {
+        return Err("protocol_error".into());
+    }
+    Ok(json!({"id":id,"name":account.name,"type":account.r#type,"active":account.active}))
+}
+
 impl Output<'_> {
     pub(crate) async fn read_directory<T: serde::de::DeserializeOwned>(
         &self,
@@ -102,6 +135,41 @@ impl Output<'_> {
                 println!("{}  {}", terminal(&b.currency), terminal(&b.balance));
             }
             Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_matches_the_requested_account() {
+        let input = ft_contracts::cash_ledger::CreateCashAccount {
+            name: " 零钱 ".into(),
+            r#type: "cash".into(),
+            currencies: vec!["CNY".into()],
+        };
+        let saved = json!({
+            "account_id":"42", "name":"零钱", "type":"cash", "active":true,
+            "currencies":["CNY"], "account_revision":1, "deleted":false,
+            "capabilities":{"can_delete":false, "can_update":true},
+            "committed":true, "receipt_id":uuid::Uuid::new_v4().to_string()
+        });
+        assert_eq!(created(&input, saved.clone()).unwrap()["id"], 42);
+        for (field, wrong) in [
+            ("name", json!("工资卡")),
+            ("type", json!("loan")),
+            ("currencies", json!(["USD"])),
+            ("account_revision", json!(2)),
+            ("receipt_id", json!(" ")),
+            ("committed", json!(false)),
+            ("deleted", json!(true)),
+            ("active", json!(false)),
+        ] {
+            let mut response = saved.clone();
+            response[field] = wrong;
+            assert!(created(&input, response).is_err(), "{field}");
         }
     }
 }

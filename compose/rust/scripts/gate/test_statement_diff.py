@@ -49,6 +49,20 @@ class StatementDiffTest(unittest.TestCase):
         self.assertEqual(map_cell(masked, {"样例": "商户"}), original)
         self.assertEqual(map_cell("  ", {"": "样例"}), "  ")
 
+    def test_receipt_comparison_ignores_account_setup(self):
+        import sqlite3
+        import json
+        from types import SimpleNamespace
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE cash_mutation_receipts(id,created_at,operation_kind,result_summary)")
+            summary = dict(inserted=2, entries=2, ledger_seq=2, drafts=0)
+            db.executemany("INSERT INTO cash_mutation_receipts VALUES(?,?,?,?)", [
+                (1,1,"account_create",'{"account_id":"1"}'), (2,2,"import_confirm",json.dumps(summary))])
+            def query(sql):
+                return list(db.execute(sql)) if "cash_mutation_receipts" in sql else []
+            result = gate["collect"](SimpleNamespace(query=query, when=str), str)
+            self.assertEqual(result[4], [("import_confirm", gate["receipt_shape"](summary))])
+
     def test_receipt_draft_count(self):
         receipt = dict(inserted=2, entries=2, ledger_seq=1, drafts=0)
         shape = gate["receipt_shape"]

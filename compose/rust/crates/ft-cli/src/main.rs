@@ -409,13 +409,15 @@ async fn run() -> Result<(), String> {
         Command::Account(AccountCommand::Create { name, account_type, currencies }) => {
             if currencies.len() > 100 { return Err("每个账户最多支持 100 个币种".into()); }
             let token = require_token(&state)?;
-            let value = send(
-                client
-                    .post(format!("{base}/api/v1/accounts"))
-                    .json(&serde_json::json!({ "name": name, "account_type": account_type, "currencies": currencies })),
-                Some(&token),
-            )
-            .await?;
+            let request = client.post(format!("{base}/api/v1/accounts"));
+            let value = if ft_contracts::investment::ACCOUNT_TYPES.contains(&account_type.as_str()) {
+                let body = ft_contracts::investment::CreateInvestmentAccount { name, account_type, currencies };
+                send(request.json(&body), Some(&token)).await?
+            } else {
+                let body = ft_contracts::cash_ledger::CreateCashAccount { name, r#type: account_type, currencies };
+                let response = send(request.header("Idempotency-Key", new_idempotency_key()).json(&body), Some(&token)).await?;
+                accounts::created(&body, response)?
+            };
             print_value(&value)?;
         }
         Command::Account(AccountCommand::AddCurrency { id, currency }) => {

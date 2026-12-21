@@ -87,9 +87,14 @@ def main():
     _, selected = call("POST", "/api/v1/auth/workspaces/%s/select" % workspace["id"], None, auth)
     check("切换返回用户", selected.get("user"), payload["user"])
     check("切换返回工作区", len(selected.get("workspaces", [])), 1)
-    status, account = call("POST", "/api/v1/accounts", json.dumps({"name": "零钱", "currencies": ["CNY"]}).encode(), json_auth)
-    assert status == 200, account
-    account_id = account["id"]
+    def create_account(name, key):
+        headers = dict(json_auth, **{"x-ft-workspace-id": workspace["id"], "idempotency-key": key})
+        data = {"type":"cash", "name":name, "currencies":["CNY"]}
+        status, account = call("POST", "/api/v1/accounts", json.dumps(data).encode(), headers)
+        assert status == 200 and account["committed"], account
+        return int(account["account_id"])
+
+    account_id = create_account("零钱", "fault-wallet")
 
     def new_batch():
         status, batch = call("POST", "/api/v1/cash-import/batches", None, auth)
@@ -169,11 +174,10 @@ def main():
     check("更换文件生成新 ID", old["batch_id"] != current["batch_id"], True)
     status, payload = confirm(old["batch_id"], "old-file")
     check("旧预览失效", (status, code(payload)), (409, "plan_changed"))
-    status, other = call("POST", "/api/v1/accounts", json.dumps({"name": "现金", "currencies": ["CNY"]}).encode(), json_auth)
-    assert status == 200, other
-    status, selected = preview(current["batch_id"], other["id"], reselect=True)
+    other_id = create_account("现金", "fault-cash")
+    status, selected = preview(current["batch_id"], other_id, reselect=True)
     assert status == 200, selected
-    check("使用明确选择的账户", selected["account_id"], other["id"])
+    check("使用明确选择的账户", selected["account_id"], other_id)
     status, payload = confirm(current["batch_id"], "old-account")
     check("换账户后旧预览失效", (status, code(payload)), (409, "plan_changed"))
 
@@ -263,19 +267,19 @@ def main():
                               body.encode(), auth)
         assert status == 200, result
         status, page = call("POST", f"/api/v1/cash-import/batches/{batch}/preview",
-                            json.dumps({"mappings": [["s1", account_id], ["s2", other["id"]]]}).encode(), json_auth)
+                            json.dumps({"mappings": [["s1", account_id], ["s2", other_id]]}).encode(), json_auth)
         assert status == 200, page
         status, result = confirm(page["batch_id"], f"split-{n}")
         check("组合支付和退款独立保存", (status, result.get("inserted")), (200, len(rows)))
     _, relations = call("GET", "/api/v1/ledger/pages?section=transaction_relations", None, auth)
     check("组合支付没有错误关联", relations["items"], [])
-    for account in [account_id, other["id"]]:
+    for account in [account_id, other_id]:
         _, page = call("GET", f"/api/v1/cash-records?account_id={account}", None, auth)
         aggregates = [r for r in page["items"] if r["counterparty"] in ("甲店", "乙店", "丙店") and not r["account_id"]]
         check("按组成账户筛选组合支付", len(aggregates), 3)
         for item in aggregates:
             _, detail = call("GET", "/api/v1/cash-records/%s" % item["id"], None, auth)
-            check("组成项账户", [c["account_id"] for c in detail["components"]], [account_id, other["id"]])
+            check("组成项账户", [c["account_id"] for c in detail["components"]], [account_id, other_id])
             check("组成项金额", [c["amount"] for c in detail["components"]],
                   [None, None] if item["state"] == "draft" else ["-30", "-70"])
 

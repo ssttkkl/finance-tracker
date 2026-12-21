@@ -358,7 +358,7 @@ def collect(database, restore):
 
     receipts = []
     for line in database.query(
-            "SELECT operation_kind, result_summary FROM cash_mutation_receipts ORDER BY created_at, id"):
+            "SELECT operation_kind, result_summary FROM cash_mutation_receipts WHERE operation_kind='import_confirm' ORDER BY created_at, id"):
         kind, summary = line
         parsed = json.loads(summary)
         # batch_id / receipt_id 是随机制品，结构与计数必须一致，值不比。

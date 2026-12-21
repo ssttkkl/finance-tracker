@@ -50,14 +50,16 @@
       "method": "POST",
       "path": "/api/v1/accounts",
       "auth": "primary",
+      "headers": {"x-ft-workspace-id": "${workspace_id}", "idempotency-key":"corpus-account"},
       "body": {
+        "type": "cash",
         "name": "零钱",
         "currencies": ["CNY"]
       },
       "expect": {
         "status": 200,
         "present": [
-          "id"
+          "account_id", "receipt_id"
         ]
       }
     },

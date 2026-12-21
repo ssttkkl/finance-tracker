@@ -38,7 +38,7 @@ pub(crate) async fn change_account(
     Ok(())
 }
 
-pub async fn update_account(
+pub async fn update_investment_account(
     state: &AppState,
     access: &WorkspaceAccess,
     account_id: i64,
@@ -58,6 +58,7 @@ pub async fn update_account(
     let mut map = serde_json::Map::new();
     map.insert("id".to_string(), json!(account_id));
     let mut tx = access.begin_write(state).await?;
+    require_investment_account(&mut tx, workspace, account_id).await?;
     change_account(&mut tx, workspace, account_id, trimmed, active, None).await?;
     let view = match &mut tx {
         WorkspaceTx::Sqlite(pool) => {
@@ -108,18 +109,18 @@ pub(crate) async fn require_account(
     tx: &mut WorkspaceTx,
     workspace: &str,
     id: i64,
-) -> FtResult<bool> {
-    const QUERY: &str = "SELECT active FROM accounts WHERE workspace_id=$1 AND id=$2";
+) -> FtResult<(bool, String)> {
+    const QUERY: &str = "SELECT active, type FROM accounts WHERE workspace_id=$1 AND id=$2";
     match tx {
         WorkspaceTx::Sqlite(db) => {
-            sqlx::query_scalar(QUERY)
+            sqlx::query_as(QUERY)
                 .bind(workspace)
                 .bind(id)
                 .fetch_optional(&mut **db)
                 .await
         }
         WorkspaceTx::Postgres(db) => {
-            sqlx::query_scalar(QUERY)
+            sqlx::query_as(QUERY)
                 .bind(workspace)
                 .bind(id)
                 .fetch_optional(&mut **db)
@@ -130,14 +131,24 @@ pub(crate) async fn require_account(
     .ok_or_else(|| FtError::not_found("account_not_found"))
 }
 
-pub async fn delete_account(
+async fn require_investment_account(
+    tx: &mut WorkspaceTx, workspace: &str, id: i64,
+) -> FtResult<bool> {
+    let (active, kind) = require_account(tx, workspace, id).await?;
+    if !ft_contracts::investment::ACCOUNT_TYPES.contains(&kind.as_str()) {
+        return Err(FtError::not_found("account_not_found"));
+    }
+    Ok(active)
+}
+
+pub async fn delete_investment_account(
     state: &AppState,
     access: &WorkspaceAccess,
     id: i64,
 ) -> FtResult<Value> {
     let mut tx = access.begin_write(state).await?;
     let workspace = &access.workspace;
-    let active = require_account(&mut tx, workspace, id).await?;
+    let active = require_investment_account(&mut tx, workspace, id).await?;
     remove_account(&mut tx, workspace, id, active).await?;
     tx.publish(workspace).await?;
     Ok(json!({"deleted":id}))

@@ -188,39 +188,28 @@ async fn create_account(
     headers: HeaderMap,
     Json(raw): Json<Value>,
 ) -> ApiResult<Value> {
-    if headers.contains_key("idempotency-key") || raw.get("type").is_some() {
-        let key = account_key(&headers)?;
-        return Ok(Json(account::create(&state, &access, &key, raw).await?));
+    if raw.get("account_type").is_some() {
+        let input: ft_contracts::investment::CreateInvestmentAccount =
+            serde_json::from_value(raw).map_err(|_| account::invalid())?;
+        return Ok(Json(ledger::create_investment_account(&state, &access, input).await?));
     }
-    let body: CreateAccountBody = serde_json::from_value(raw).map_err(|_| FtError::bad_request("account_payload_invalid"))?;
-    Ok(Json(ledger::create_account(&state, &access, &body.name, &body.account_type, &body.currencies).await?))
+    let key = account_key(&headers)?;
+    Ok(Json(account::create(&state, &access, &key, raw).await?))
 }
 
-#[derive(serde::Deserialize)]
-struct CreateAccountBody {
-    name: String,
-    #[serde(default = "default_account_type")]
-    account_type: String,
-    #[serde(default)]
-    currencies: Vec<String>,
-}
-
-fn default_account_type() -> String {
-    "cash".to_string()
-}
-
-async fn update_account(
+async fn update_investment_account(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(account_id): Path<i64>,
     Json(body): Json<UpdateAccountBody>,
 ) -> ApiResult<Value> {
     Ok(Json(
-        catalog::update_account(&state, &access, account_id, body.name.as_deref(), body.active).await?,
+        catalog::update_investment_account(&state, &access, account_id, body.name.as_deref(), body.active).await?,
     ))
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct UpdateAccountBody {
     name: Option<String>,
     active: Option<bool>,
@@ -942,7 +931,7 @@ async fn openapi_document(State(state): State<AppState>) -> Json<Value> {
 
 // ---- 旧形状写路径（批次 2）：账户/分类/流水维护、转账、计划、投影与成员 ----
 
-async fn legacy_delete_account(
+async fn delete_account(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(account_id): Path<String>,
@@ -956,10 +945,10 @@ async fn legacy_delete_account(
     if headers.contains_key("idempotency-key") || body != json!({}) {
         return Ok(Json(account::edit(&state,&access,&account_key(&headers)?,id,account::Change::Delete(body)).await?));
     }
-    Ok(Json(catalog::delete_account(&state, &access, id).await?))
+    Ok(Json(catalog::delete_investment_account(&state, &access, id).await?))
 }
 
-async fn legacy_patch_account(
+async fn patch_account(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(account_id): Path<String>,
@@ -972,7 +961,7 @@ async fn legacy_patch_account(
     }
     let name = body.get("name").and_then(Value::as_str);
     let active = body.get("active").and_then(Value::as_bool);
-    Ok(Json(catalog::update_account(&state, &access, id, name, active).await?))
+    Ok(Json(catalog::update_investment_account(&state, &access, id, name, active).await?))
 }
 
 async fn legacy_delete_category(
@@ -1263,7 +1252,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/auth/workspaces/{workspace_id}/members/{user_id}", delete(remove_member))
         .route("/api/v1/auth/workspaces/{workspace_id}/invitations", post(create_invitation))
         .route("/api/v1/accounts", post(create_account))
-        .route("/api/v1/accounts/{account_id}", patch(update_account))
+        .route("/api/v1/accounts/{account_id}", patch(update_investment_account))
         .route("/api/v1/cash-categories", post(create_category))
         .route("/api/v1/cash-categories/{category_id}", patch(update_category).delete(legacy_delete_category))
         .route("/api/v1/cash-records", post(create_cash_record))
@@ -1310,7 +1299,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-mutations/receipts/by-key/{key}", get(legacy_receipt_by_key_path))
         .route("/api/v1/cash-mutations/receipts/{receipt_id}/{*path}", get(legacy_receipt_path))
         .route("/openapi.json", get(openapi_document))
-        .route("/api/v1/accounts/by-id/{account_id}", get(legacy_account).patch(legacy_patch_account).delete(legacy_delete_account))
+        .route("/api/v1/accounts/by-id/{account_id}", get(legacy_account).patch(patch_account).delete(delete_account))
         .route("/api/v1/cash-categories/{category_id}/reorder", post(legacy_reorder_category))
         .route("/api/v1/cash-records/{transaction_id}/draft", patch(save_cash_draft))
         .route("/api/v1/cash-records/commands", post(manual_cash_command))

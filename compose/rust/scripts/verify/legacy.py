@@ -61,6 +61,18 @@ def error_code(payload):
     return payload.get("error", {}).get("code") if isinstance(payload, dict) else None
 
 
+def account_command(key, payload, method="POST", path="/api/v1/accounts"):
+    return json_call(method, path, payload, {"idempotency-key":key, "x-ft-workspace-id":WORKSPACE})
+
+
+def create_cash_account(name, key):
+    data = {"name":name, "type":"cash", "currencies":["CNY"]}
+    status, account, _ = account_command(key, data)
+    assert status == 200 and account["committed"] and account["account_revision"] == 1, account
+    assert account_command(key, data)[1] == account
+    return int(account["account_id"])
+
+
 def bootstrap():
     global TOKEN, WORKSPACE
     email = "legacy-%d@example.com" % os.getpid()
@@ -71,9 +83,7 @@ def bootstrap():
     assert status == 200, workspace
     WORKSPACE = workspace["id"]
     json_call("POST", "/api/v1/auth/workspaces/%s/select" % WORKSPACE)
-    status, account, _ = json_call("POST", "/api/v1/accounts", {"name": "零钱"})
-    assert status == 200, account
-    return account["id"]
+    return create_cash_account("零钱", "currency-account")
 
 
 def batch_one(account_id):
@@ -197,18 +207,34 @@ def batch_one(account_id):
 
 def batch_two():
     # 账户：改名、删除（有流水时拒绝）
-    status, spare, _ = json_call("POST", "/api/v1/accounts", {"name": "备用"})
-    check("准备备用账户", status, 200)
-    spare_id = spare["id"]
-    status, payload, _ = json_call("PATCH", "/api/v1/accounts/by-id/%d" % spare_id, {"name": "备用-改"})
+    spare_id = create_cash_account("备用", "spare")
+    path = f"/api/v1/accounts/by-id/{spare_id}"
+    status, payload, _ = account_command("rename", {"expected_revision":1,"patch":{"name":"备用-改"}}, "PATCH", path)
     check("账户改名", (status, payload.get("name")), (200, "备用-改"))
-    status, payload, _ = call("DELETE", "/api/v1/accounts/by-id/%d" % spare_id)
+    status, payload, _ = account_command("active", {"expected_revision":2}, "DELETE", path)
     check("启用账户拒删", (status, error_code(payload)), (409, "account_active"))
-    status, payload, _ = json_call("PATCH", "/api/v1/accounts/by-id/%d" % spare_id, {"active": False})
+    status, payload, _ = account_command("close", {"expected_revision":2,"patch":{"active":False}}, "PATCH", path)
     check("停用账户", (status, payload.get("active")), (200, False))
-    status, payload, _ = call("DELETE", "/api/v1/accounts/by-id/%d" % spare_id)
-    check("账户删除", (status, payload.get("deleted")), (200, spare_id))
-    status, payload, _ = call("DELETE", "/api/v1/accounts/by-id/1")
+    version = call("GET", "/api/v1/ledger/version")[1]
+    for method, route, data in [
+        ("PATCH", f"/api/v1/accounts/{spare_id}", {"name":"错误改名"}),
+        ("PATCH", path, {"name":"错误改名"}),
+        ("DELETE", path, None),
+        ("POST", "/api/v1/accounts", {"name":"绕过"}),
+        ("POST", "/api/v1/accounts", {"account_type":"cash","name":"绕过2"}),
+    ]:
+        status, _, _ = json_call(method, route, data)
+        check("拒绝无版本账户写入 " + method + route, status in (400, 404), True)
+    for method, route, data in [("POST", "/api/v1/accounts", ["钱包", "cash", ["CNY"]]),
+                                ("DELETE", path, [3])]:
+        key = "positional-" + method
+        status, payload, _ = account_command(key, data, method, route)
+        check("账户拒绝位置数组 " + method, (status, error_code(payload)), (400, "account_payload_invalid"))
+        check("拒绝后无收据 " + method, call("GET", "/api/v1/cash-mutations/receipts/by-key?key="+key)[0], 404)
+    check("拒绝后版本不变", call("GET", "/api/v1/ledger/version")[1], version)
+    status, payload, _ = account_command("remove", {"expected_revision":3}, "DELETE", path)
+    check("账户删除", (status, payload.get("deleted")), (200, True))
+    status, payload, _ = account_command("in-use", {"expected_revision":1}, "DELETE", "/api/v1/accounts/by-id/1")
     check("在用账户拒删", (status, error_code(payload)), (409, "account_in_use"))
 
     # 分类：排序与删除
@@ -238,9 +264,8 @@ def batch_two():
     check("拒绝临时命令数组", status, 400)
     status, payload, _ = call("GET", "/api/v1/cash-records/%d" % draft_id)
     check("正式流水保持不变", (status,payload.get("state")), (200,"posted"))
-    status, target, _ = json_call("POST", "/api/v1/accounts", {"name": "储蓄"})
-    check("准备转入账户", status, 200)
-    transfer = {"from_account_id": 1, "to_account_id": target["id"], "amount": "100.00",
+    target_id = create_cash_account("储蓄", "savings")
+    transfer = {"from_account_id": 1, "to_account_id": target_id, "amount": "100.00",
                 "currency": "CNY", "occurred_at": "2023-07-02T08:00:00Z"}
     status, before, _ = call("GET", "/api/v1/ledger/version")
     check("读取写入前版本", status, 200)
@@ -265,7 +290,7 @@ def batch_two():
         key = "removed-%d" % index
         headers = {"idempotency-key": key, "x-ft-workspace-id": WORKSPACE}
         if path == "cashflow/transfer/commands":
-            headers["x-ft-account-ids"] = "1,%s" % target["id"]
+            headers["x-ft-account-ids"] = "1,%s" % target_id
         status, payload, _ = json_call("POST", "/api/v1/" + path, body, headers)
         check("拒绝旧写入 " + path, status, expected)
         if path == "operations/sync":

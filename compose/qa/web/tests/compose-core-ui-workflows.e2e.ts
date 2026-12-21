@@ -455,12 +455,12 @@ test("从分类更多操作可以一次移到指定同级分类前", async ({ pa
   await page.screenshot({ path: info.outputPath("category-delete.png") });
   // 确认前有另一笔流水采用了这个分类。旧确认不能清空它。
   const createAccount = await page.request.post(`${baseURL}/api/v1/accounts`, {
-    headers: scopedHeaders, data: { name: "工资卡", currencies: ["CNY"] },
+    headers: { ...scopedHeaders, "Idempotency-Key": crypto.randomUUID() }, data: { name: "工资卡", type: "cash", currencies: ["CNY"] },
   });
   expect(createAccount.ok(), await createAccount.text()).toBe(true);
   const account = await createAccount.json();
   const record = await page.request.post(`${baseURL}/api/v1/cash-records/commands`, {
-    headers: { ...scopedHeaders, "Idempotency-Key": crypto.randomUUID(), "X-FT-Account-IDs": String(account.id) },
+    headers: { ...scopedHeaders, "Idempotency-Key": crypto.randomUUID(), "X-FT-Account-IDs": account.account_id },
     data: { account_name: "工资卡", amount: "-28", currency: "CNY", occurred_at: "2026-11-19T12:00:00Z",
       record_type: "consumption", category_id: breakfast.id, note: "门店" },
   });
@@ -509,7 +509,7 @@ test("在线导入从目录请求失败恢复并切换工作区", async ({ page,
   const second = await create("另一本账");
   const first = await create("当前账本");
   const account = await page.request.post(`${baseURL}/api/v1/accounts`, {
-    headers: { ...headers, "X-FT-Workspace-ID": first }, data: { name: "仅原账本可见", currencies: ["CNY"] },
+    headers: { ...headers, "X-FT-Workspace-ID": first, "Idempotency-Key": crypto.randomUUID() }, data: { name: "仅原账本可见", type: "cash", currencies: ["CNY"] },
   });
   expect(account.ok()).toBe(true);
   await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
@@ -955,18 +955,18 @@ test("批量设置分类只刷新在线收支列表", async ({ page, baseURL }, 
   });
   await page.addInitScript(value => localStorage.setItem("finance-tracker:session-token", value), token);
   const createAccount = await page.request.post(`${baseURL}/api/v1/accounts`, {
-    headers: scopedHeaders, data: { name: "工资卡", currencies: ["CNY"] },
+    headers: { ...scopedHeaders, "Idempotency-Key": crypto.randomUUID() }, data: { name: "工资卡", type: "cash", currencies: ["CNY"] },
   });
   expect(createAccount.ok(), await createAccount.text()).toBe(true);
   const account = await createAccount.json();
   const record = await page.request.post(`${baseURL}/api/v1/cash-records/commands`, {
-    headers: { ...scopedHeaders, "Idempotency-Key": crypto.randomUUID(), "X-FT-Account-IDs": String(account.id) },
+    headers: { ...scopedHeaders, "Idempotency-Key": crypto.randomUUID(), "X-FT-Account-IDs": account.account_id },
     data: { account_name: "工资卡", amount: "-28", currency: "CNY", occurred_at: "2026-11-19T12:00:00Z",
       record_type: "consumption", note: "门店" },
   });
   expect(record.ok(), await record.text()).toBe(true);
   const income = await page.request.post(`${baseURL}/api/v1/cash-records/commands`, {
-    headers: { ...scopedHeaders, "Idempotency-Key": crypto.randomUUID(), "X-FT-Account-IDs": String(account.id) },
+    headers: { ...scopedHeaders, "Idempotency-Key": crypto.randomUUID(), "X-FT-Account-IDs": account.account_id },
     data: { account_name: "工资卡", amount: "7", currency: "CNY", occurred_at: "2026-11-19T13:00:00Z",
       record_type: "income", note: "入账" },
   });

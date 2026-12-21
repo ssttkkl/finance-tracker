@@ -94,18 +94,18 @@ fn push(map: &mut Map<String, Value>, key: &str, value: Value) {
     map.insert(key.to_string(), value);
 }
 
-/// 建账户：CLI 与导入都需要一个可选的现金账户，服务端不预设币种或分类树。
-pub async fn create_account(
+pub async fn create_investment_account(
     state: &AppState,
     access: &WorkspaceAccess,
-    name: &str,
-    account_type: &str,
-    currencies: &[String],
+    input: ft_contracts::investment::CreateInvestmentAccount,
 ) -> FtResult<Value> {
+    if !ft_contracts::investment::ACCOUNT_TYPES.contains(&input.account_type.as_str()) {
+        return Err(crate::account::invalid());
+    }
     let mut tx = access.begin_write(state).await?;
-    let id = insert_account(&mut tx,&access.workspace,name,account_type,currencies).await?;
+    let id = insert_account(&mut tx, &access.workspace, &input.name, &input.account_type, &input.currencies).await?;
     tx.publish(&access.workspace).await?;
-    Ok(json!({"id":id,"name":name.trim(),"type":account_type.trim(),"active":true}))
+    Ok(json!({"id":id, "name":input.name.trim(), "type":input.account_type, "active":true}))
 }
 
 pub(crate) fn account_error(error:sqlx::Error)->FtError{

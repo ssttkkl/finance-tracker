@@ -1191,7 +1191,7 @@
    "kind": "http",
    "method": "DELETE",
    "path": "/api/v1/accounts/by-id/{account_id}",
-   "handler": "legacy_delete_account"
+   "handler": "delete_account"
   },
   {
    "kind": "http",
@@ -1203,13 +1203,13 @@
    "kind": "http",
    "method": "PATCH",
    "path": "/api/v1/accounts/by-id/{account_id}",
-   "handler": "legacy_patch_account"
+   "handler": "patch_account"
   },
   {
    "kind": "http",
    "method": "PATCH",
    "path": "/api/v1/accounts/{account_id}",
-   "handler": "update_account"
+   "handler": "update_investment_account"
   },
   {
    "kind": "http",
@@ -4305,7 +4305,7 @@
    {
     "method": "DELETE",
     "path": "/api/v1/accounts/by-id/{account_id}",
-    "handler": "legacy_delete_account"
+    "handler": "delete_account"
    },
    {
     "method": "GET",
@@ -4315,12 +4315,12 @@
    {
     "method": "PATCH",
     "path": "/api/v1/accounts/by-id/{account_id}",
-    "handler": "legacy_patch_account"
+    "handler": "patch_account"
    },
    {
     "method": "PATCH",
     "path": "/api/v1/accounts/{account_id}",
-    "handler": "update_account"
+    "handler": "update_investment_account"
    },
    {
     "method": "POST",

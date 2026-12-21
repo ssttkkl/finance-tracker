@@ -252,6 +252,9 @@ def interrupted_write(args, mode):
             data = response.read()
             conn.close()
             assert response.status == 200
+            if mode == "account_short":
+                body = json.loads(data)
+                data = json.dumps({field:body[field] for field in ("account_id","committed")}).encode()
             if submit and mode in ("disconnect", "missing", "wrong_batch"):
                 self.close_connection = True
                 return
@@ -464,6 +467,9 @@ def main():
     names = {a["name"] for a in account_list["accounts"]}
     record("account.list", {"支付宝", "微信", "建行"} <= names, str(sorted(names)))
 
+    calls, result = interrupted_write(["account","create","--name","异常回执"], "account_short")
+    record("account.create.incomplete", result.returncode != 0 and "protocol_error" in result.stderr and
+           len(calls) == 1 and bool(calls[0][2]))
     foreign = cli_json("account","create","--name","外币卡","--currency","USD","--currency","HKD")["id"]
     sample = os.path.join(WORK,"currency.csv")
     with open(sample,"w",encoding="utf-8") as out:

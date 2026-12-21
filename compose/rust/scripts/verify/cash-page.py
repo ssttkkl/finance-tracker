@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import uuid
 
 if not __debug__:
     raise RuntimeError("测试需要启用断言")
@@ -262,15 +263,15 @@ with tempfile.TemporaryDirectory() as temp:
     assert len(options["relation_types"]) == 3
     assert page(start_index=0)["total_count"] == 0
     assert int(sql("SELECT ledger_seq FROM workspaces")) == 1
-    def write(path, data, method="POST", status=200):
+    def write(path, data, method="POST", status=200, key=None):
         if path.startswith("cash-categories") and method != "DELETE" and "expected_revision" not in data:
             data = dict(data, expected_revision=catalog()["categories"]["revision"])
         before = page(start_index=0)
         conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
         conn.request(method, "/api/v1/" + path, json.dumps(data),
                      {"Authorization": "Bearer " + token, "Content-Type": "application/json",
-                      "x-ft-workspace-id": workspace, **({"Idempotency-Key": "fixture-"+str(before["projection_version"])}
-                                                       if path=="cash-records" else {})})
+                      "x-ft-workspace-id": workspace, **({"Idempotency-Key": key or "fixture-"+str(before["projection_version"])}
+                                                       if key or path=="cash-records" else {})})
         res = conn.getresponse()
         payload = res.read()
         conn.close()
@@ -280,9 +281,23 @@ with tempfile.TemporaryDirectory() as temp:
         page(409 if status == 200 else 200, start_index=0, expected_snapshot=before["snapshot"])
         return json.loads(payload)
 
-    write("accounts/" + account, {"name": "零钱账户", "active": True}, "PATCH")
-    write("accounts/by-id/" + account, {"name": "零钱"}, "PATCH")
-    write("accounts/99999", {"name": "不存在"}, "PATCH", 404)
+    def create_account(name, currencies=("CNY",), status=200):
+        saved = write("accounts", dict(name=name, type="cash", currencies=currencies),
+                      status=status, key=str(uuid.uuid4()))
+        if status == 200:
+            return int(saved["account_id"])
+
+    def edit_account(ref, patch, status=200, revision=None):
+        if revision is None:
+            revision = int(sql(f"SELECT revision FROM accounts WHERE id={int(ref)}"))
+        body = dict(expected_revision=revision)
+        if patch is not None:
+            body["patch"] = patch
+        return write(f"accounts/by-id/{ref}", body, "DELETE" if patch is None else "PATCH", status, str(uuid.uuid4()))
+
+    edit_account(account, {"name": "零钱账户", "active": True})
+    edit_account(account, {"name": "零钱"})
+    edit_account(99999, {"name": "不存在"}, 404, revision=1)
     commands = []
     empty = catalog(path="cash-categories")
     def category_command(path, method="POST", **fields):
@@ -326,7 +341,7 @@ with tempfile.TemporaryDirectory() as temp:
         """CREATE TRIGGER abort_publish BEFORE UPDATE OF ledger_seq ON workspaces
            BEGIN SELECT RAISE(ABORT,'publish failed'); END;""")
     try:
-        write("accounts/" + account, {"name": "未提交", "active": False}, "PATCH", 503)
+        edit_account(account, {"name": "未提交", "active": False}, 503)
         assert sql("SELECT name FROM accounts") == "零钱"
         write("cash-categories/" + category, {"name":"未提交", "sort_order": 6}, "PATCH", 503)
         assert sql("SELECT category_path FROM cash_categories WHERE name='早餐'") == f"/{category}/{child}/"
@@ -1014,11 +1029,11 @@ with tempfile.TemporaryDirectory() as temp:
     write(f"funding-relations/{link}", {}, status=400)
     write(f"accounts/{broker}", {"active": False}, "PATCH")
     write(f"accounts/by-id/{broker}", {}, "DELETE", 409)
-    spare = write("accounts", {"name": "备用"})["id"]
-    write(f"accounts/by-id/{spare}", {}, "DELETE", 409)
-    write(f"accounts/{spare}", {"active": False}, "PATCH")
-    write(f"accounts/by-id/{spare}", {}, "DELETE")
-    write(f"accounts/by-id/{spare}", {}, "DELETE", 404)
+    spare = create_account("备用")
+    edit_account(spare, None, 409)
+    edit_account(spare, {"active": False})
+    edit_account(spare, None)
+    edit_account(spare, None, 404, revision=2)
     guarded = write("cash-categories", {"name": "历史"})["id"]
     path = "cash-categories/" + guarded
     sql("""UPDATE cash_transactions SET category_id=(SELECT id FROM cash_categories WHERE name='历史')
@@ -2244,7 +2259,7 @@ with tempfile.TemporaryDirectory() as temp:
         body = dict(session_id=session,expected_session_revision=2,account_selections=[target(source,account)])
         prior = import_call("plans",body)
         original_name = sql(f"SELECT name FROM accounts WHERE id={account}")
-        write("accounts/"+account, {"name":"改名后再预览"}, "PATCH")
+        edit_account(account, {"name":"改名后再预览"})
         version = sql("SELECT ledger_seq FROM workspaces")
         count = sql("SELECT count(*) FROM cash_transactions")
         denied = submit(prior,"rename-old",status=409)
@@ -2262,7 +2277,7 @@ with tempfile.TemporaryDirectory() as temp:
         renewed = import_call("plans",dict(body,expected_session_revision=prior["session_revision"],
                                          previous_plan_id=prior["plan_id"]))
         assert renewed["plan_id"] != prior["plan_id"] and renewed["posted_count"] == 1
-        write("accounts/"+account, {"name":original_name}, "PATCH")
+        edit_account(account, {"name":original_name})
     renamed_account_invalidates_previews()
     # 按 Compose 请求保存组合支付草稿。回执不能代替读取实际流水。
     split_target = draft["transaction_id"]
@@ -4192,8 +4207,8 @@ with tempfile.TemporaryDirectory() as temp:
         assert response.status == status, (response.status, payload[:180])
         return json.loads(payload)
 
-    write("accounts", {"name": "错误币种", "currencies": ["CNY", "CNY"]}, status=400)
-    mobile_account = write("accounts", {"name": "工资卡", "currencies": ["CNY", "USD"]})["id"]
+    create_account("错误币种", ["CNY", "CNY"], status=400)
+    mobile_account = create_account("工资卡", ["CNY", "USD"])
     assert catalog()["accounts"][0]["currencies"] == ["CNY", "USD"]
     food = write("cash-categories", {"name": "餐饮"})["id"]
     data = dict(account_name="工资卡", amount="-12345678901234567890.123456789012345678",
@@ -4273,7 +4288,7 @@ COMMIT;
     assert page(start_index=0)["projection_version"] == initial + 2
 
     sql("UPDATE workspace_memberships SET role='admin'")
-    savings = write("accounts", {"name":"储蓄", "currencies":["CNY", "USD"]})["id"]
+    savings = create_account("储蓄", ["CNY", "USD"])
     def move(key, data, to=savings, status=200):
         return manual(data, key, status, f"{mobile_account},{to}", transfer=True)
 
@@ -4517,12 +4532,12 @@ COMMIT;
     account_call(dict(loan, name="证券账户", type="investment"), key="wrong-type", status=400)
     account_call(loan, key="transfer", status=409)
     account_call(account_id=account, status=404)
-    write("accounts/" + new_id, {"name": "新名称"}, "PATCH")
+    edit_account(new_id, {"name": "新名称"})
     fresh = account_call(account_id=new_id,key=None)
     assert fresh["name"] == "新名称" and fresh["account_revision"] == 2
     assert account_call(loan) == original and manual(None, key="loan", lookup=True) == proof
-    direct = write("accounts/" + new_id, {"name": "新名称2", "active": True}, "PATCH")
-    assert direct["revision"] == 3, direct
+    direct = edit_account(new_id, {"name": "新名称2", "active": True})
+    assert direct["account_revision"] == 3, direct
     version = page(start_index=0)["projection_version"]
     update = {"expected_revision": 3, "patch": {"active": False, "name": "停用", "currencies": ["CNY"]}}
     remove = {"expected_revision": 4}
@@ -4584,7 +4599,7 @@ COMMIT;
             ("account_aliases","alias_type,alias_value,created_at,updated_at","'card','alias',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP"),
             ("sync_cursors","source_type,cursor_value,updated_at","'sample','1',CURRENT_TIMESTAMP")]:
         ref = account_call(dict(loan, name=table), key=table)["account_id"]
-        write("accounts/" + ref, {"active": False}, "PATCH")
+        edit_account(ref, {"active": False})
         sql(f"INSERT INTO {table}(workspace_id,account_id,{fields}) VALUES ('{workspace}',{ref},{values})")
         before = page(start_index=0)["projection_version"]
         info = account_call(account_id=ref)

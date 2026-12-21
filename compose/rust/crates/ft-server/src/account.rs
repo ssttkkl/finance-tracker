@@ -61,6 +61,9 @@ pub async fn create(
     key: &str,
     raw: Value,
 ) -> FtResult<Value> {
+    if !raw.is_object() {
+        return Err(invalid());
+    }
     let digest = canonical_digest(&raw);
     let input: CreateCashAccount = serde_json::from_value(raw).map_err(|_| invalid())?;
     if !matches!(input.r#type.as_str(), "cash" | "loan" | "lend")
@@ -131,6 +134,9 @@ impl Change {
                 ));
             }
         };
+        if !raw.is_object() {
+            return Err(invalid());
+        }
         let (revision, patch) = if delete {
             let input: DeleteCashAccount = serde_json::from_value(raw).map_err(|_| invalid())?;
             (input.expected_revision, None)

@@ -65,8 +65,11 @@ def main():
     )
     assert status == 200, workspace
     call("POST", "/api/v1/auth/workspaces/%s/select" % workspace["id"], None, auth)
-    call("POST", "/api/v1/accounts", json.dumps({"name": "零钱"}).encode(),
-         dict(auth, **{"content-type": "application/json"}))
+    status, account = call("POST", "/api/v1/accounts",
+        json.dumps({"name":"零钱","type":"cash","currencies":["CNY"]}).encode(),
+        dict(auth, **{"content-type":"application/json","x-ft-workspace-id":workspace["id"],
+                      "idempotency-key":"limits-account"}))
+    assert status == 200, account
 
     def upload(filename, body):
         status, batch = call("POST", "/api/v1/cash-import/batches", None, auth)

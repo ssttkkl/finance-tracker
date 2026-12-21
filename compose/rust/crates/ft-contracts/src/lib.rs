@@ -15,6 +15,17 @@ pub mod cash_ledger {
     include!(concat!(env!("OUT_DIR"), "/cash_ledger.rs"));
 }
 pub mod investment {
+    pub const ACCOUNT_TYPES: &[&str] = &["investment", "security", "crypto"];
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct CreateInvestmentAccount {
+        pub name: String,
+        pub account_type: String,
+        #[serde(default)]
+        pub currencies: Vec<String>,
+    }
+
     use crate::{auth::Operation, cash_ledger::AccountReference};
     include!(concat!(env!("OUT_DIR"), "/investment.rs"));
 }

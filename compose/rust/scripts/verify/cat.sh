@@ -18,11 +18,7 @@ $CLI workspace create --name CAT >/dev/null
 T=$(python3 -c "import json;print(json.load(open('$D/cli.json'))['token'])")
 send() { curl -s -X "$1" "$B$2" -H "authorization: Bearer $T" -H 'content-type: application/json' --data-binary @"$3"; }
 
-printf '{"name":"微信零钱","currencies":["CNY"]}' > $D/a1.json
-echo "account create: $(send POST /accounts $D/a1.json)"
-printf '{"name":"微信零钱-改","active":true}' > $D/a2.json
-echo "account patch: $(send PATCH /accounts/1 $D/a2.json)"
-echo "account 404: $(send PATCH /accounts/999 $D/a2.json)"
+$CLI account create --name 微信零钱 --currency CNY || exit 1
 
 printf '{"expected_revision":0,"name":"餐饮","sort_order":1}' > $D/c1.json
 C1=$(send POST /cash-categories $D/c1.json)
