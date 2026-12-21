@@ -13,6 +13,8 @@
 
 ## 3. 任务拆分
 
+- [x] 用删除前的八个 Kotlin 源文件检查在线客户端边界，原有检查未发现本地账本查询、快照、存储、配对和解析入口。扩展现有检查后，要求旧样本失败、当前三端通过。 另用原生入口和快照分页路径复现脚本漏检。
+
 - [x] 先检查 JVM 产物残留的本地账单解析与收支查询入口，再移除已无正式调用的计算链和专用依赖，保留金额、表单、助手工具、会话和投资展示。助手测试改用服务端页面结果验证多币种与精确金额。
 
 - [x] 验证加密库只建立未决记账及助手所需结构。覆盖只访问助手、同库多会话、未决操作精度、关闭与删除失败、外部作用域。移除离线身份和账本缓存写入，检查各端存储入口。
@@ -154,6 +156,8 @@
 
 ## 4. 构建
 
+- [x] 扩展 scripts/verify/online-client.py，按生产源码目录扫描 Kotlin 与 iOS Swift 入口，覆盖历史本地账本和旧快照请求。
+
 - [x] 客户端退役本地账单解析、去重、关联、账本快照、筛选和汇总计算。删除专用 DTO、旧验证脚本、日历和工作簿依赖、旧 ABI 信息和仅用于本地算法的测试。保留 Rust 使用的月度样本与对照文件、表单精度和投资展示。助手只解析自己的 CSV，直接读取在线收支。
 
 - [x] 移除整账快照和离线身份读写、发布、夹具及两个未使用的建表入口。仅在打开加密存储时初始化未决操作日志并登记令牌摘要。助手首次访问也登记。各端存储测试改用真实未决操作，Android 设备测试绑定会话后读在线收支。
@@ -286,6 +290,8 @@
 - [ ] 投资计算与剩余存储依赖另行处理，当前范围排除投资。
 
 ## 5. 审查
+
+- [x] 独立 5a 复核验证脚本及功能地图。修复未扫描原生入口、未拦截旧快照请求的问题，复审无阻断。检查使用已知声明和路径，不能识别改名重写的算法。5b 未涉及生产接口和 UI。
 
 - [x] 独立 5a 和 5b 审查客户端与助手、旧脚本调用方、依赖及契约。已清理仍会生成旧代码的脚本和实施指引，保留时区识别、助手来源脱敏和版本校验。无界面或交互变更。另发现 CLI 性能脚本残留账户列表参数，归入 Rust 验证。
 
@@ -428,6 +434,8 @@
 
 ## 6. 测试与 QA
 
+- [x] 2026-12-21 21:25 CST，HEAD 与基线 67d0d9682。用 0c897ac8c 和其父提交中的八个历史文件验证 online-client.py，逐一报错。Android 主入口、Swift 和旧快照分页路径三个单独样本也全部命中。当前生产源码、gen-identity.py、gen-routes.py 与 gen-entrypoints.py 的 --check 均通过。
+
 - [x] 2026-12-21 21:18 CST，HEAD 与基线 0c897ac8c 加暂存改动。清理前 JVM 产物含 7 个旧快照、解析、配对或查询入口，清理后均不存在。shared:testAndroidHostTest 909 项、三个 JVM 模块 51 项、Android 设备测试编译、Android debug、JS 和 Wasm 测试编译、Web 开发构建通过。标准 iOS 目标仍受 Xcode 环境限制，临时副本直接链接同版 SQLCipher，Arm64 编译及模拟器 838 项通过。Chromium 在 127.0.0.1:29763 和 29764 验证在线导入、异常行、会话及币种 11 项通过。客户端测试数量随退役本地算法减少，保留 Rust 双库验证。
 
 - [x] 2026-12-21 21:01 CST，HEAD 与基线 f20a0f85e 加暂存改动。先在新库复现创建 ledger_cache_snapshots，修复后 shared:testAndroidHostTest 非投资 921 项、三个 JVM 模块 567 项、shared:compileAndroidDeviceTest、Android debug、JS/Wasm 测试编译和 Web 开发构建通过。标准 iOS 仍缺 Xcode 26.2 目标，仓库外临时副本直接链接已解析的同版 SQLCipher，Arm64 编译和模拟器单测 850 项通过。未跑设备及 Keychain 专项。Chromium 在 127.0.0.1:29763 和 29764 的导入、会话切换、重试和币种改动等 11 项通过。无服务端存储变更。
@@ -504,7 +512,6 @@
 
 - [x] 2026-12-17 23:22 CST，HEAD 和比较基线 607f1bf16。隔离暂存区 compose 下 ./gradlew --offline :shared:testAndroidHostTest --tests *CashSourcePresenceApiTest* --tests *FinanceApiClientTest* 21 项通过。临时副本直接链接已缓存的 SQLCipher 4.20.0 模拟器框架，:shared:compileKotlinIosArm64 和 :shared:iosSimulatorArm64Test 1105 项全部通过。仅共用测试变更，无 Web 或原生应用行为变化，无需浏览器、设备交互或数据库测试。标准 SwiftPM 构建仍待 iOS 26.2。
 
-- [ ] 本步标准 shared:compileKotlinIosArm64 及 shared:iosSimulatorArm64Test 因 Xcode 无 iOS 26.2 构建目标停在 dumpXcodebuildArgs。独立临时副本改为直接链接 SwiftPM 已解析的同版 SQLCipher 4.20.0 XCFramework，未改仓库配置。设备架构编译及邀请同范围 iOS 单测通过。全量测试见流水来源夹具验证。安装匹配平台后重跑标准流程。未执行设备交互。
 
 - [x] 邀请预览和接受，2026-12-17 23:19 CST，HEAD 与比较基线 a0a6deb7d。隔离暂存区，compose/rust 下 cargo build --locked、cargo test --workspace --locked（104 项）、三个生成检查、scripts/verify/run-all.sh 通过。SQLite 和显式 PostgreSQL 18 专库 _test 跑 corpus、fault、cli-e2e、legacy、session-expiry 和 workspace-matrix.py，匿名预览、限时、并发消费、重复使用和本人会话通过。20 轮预览 p95 为 2.14／2.20 ms，接受为 7.46／9.99 ms。三端共用数据映射，无界面组件或文案改动。compose 下 ./gradlew -Pkotlin.incremental=false --offline 跑 business-contracts、business-domain、client-operations 的 jvmTest，合同及客户端的 compileKotlinIosArm64、iosSimulatorArm64Test，shared:testAndroidHostTest（FinanceApi、Workspace、Access、Session、ApiContracts、Invitation），webApp:wasmJsBrowserDistribution 通过。Chromium 1440×1050 在 http://127.0.0.1:29745 注册、创建工作区、匿名预览、接受另一工作区邀请、进入对应账本，再访问原链接及不存在的邀请，分别收到 409 和 404 并提示索取新链接，控制台和网络无非预期错误。390×844 夹具覆盖换账号、预览和接受时已使用、接受时过期。OpenSpec 双 change 严格校验及 diff 检查。
 
@@ -571,7 +578,7 @@
 - [x] 2026-12-17 04:25 CST，HEAD 与基线 5233cfbea。成员接口从 501、Ktor 不支持和无效结果误接受转绿。生成检查、cargo build/test、双库业务矩阵 131/118/89/116 和 cash-page.py 通过，1010 行成员读取 SQLite / PostgreSQL 18 最慢 34.05 / 30.33 ms。JVM 965+35+43、iOS 模拟器契约与操作 38、Android 主机相关 537、Wasm 编译通过。尚无页面切换，沿用共享 iOS 构建限制。
 - [x] 2026-12-17 04:21 CST，基线与 HEAD b901ae1b9。Compose Web 生产包用 Chromium 在 127.0.0.1:29743 运行 compose-live-demo.e2e.ts，390×844 注册、退出、登录、创建工作区、刷新、失败和重试通过，未请求全账本。29745 与 29749 独立 SQLite 实测 CLI 写入 28 元，筛选请求中断后显示“网络异常”和原流水，重试成功后更新。撤销测试令牌后 401 回登录，同一账号重新登录后重读目录和列表。删除测试成员后 403 回工作区选择。预期之外无已知网络错误，初始流程控制台无错误。1280×820 复查桌面表格。截图在本机临时目录 tmp.gEq7ci3vpJ 的 populated.png、retained.png、wide-online.png。三端复用现有控件，中文资源检索、设计复审与 Hallmark audit 范围内 0 critical · 0 major · 0 minor。已提供本机 29747 演示，待用户反馈。
 - [x] 本步 Gradle shared:compileKotlinWasmJs、shared:testAndroidHostTest 483 项、business-domain、business-contracts、client-operations 的 jvmTest（965、35、42 项）及后两模块 compileKotlinIosArm64、iosSimulatorArm64Test（35、3 项）均通过。生产包构建与单独 Wasm 编译同时写同一路径曾导致编译报文件不存在，分开复跑通过。OpenSpec 严格校验、变更链接及差异检查通过。
-- [ ] shared:compileKotlinIosArm64 和 shared:iosSimulatorArm64Test 在 SwiftPM 的 dumpXcodebuildArgs 失败。xcodebuild -showsdks 能列出 26.2 SDK，通用 iOS 及模拟器构建目标不可用，simctl 仅有 18.3 运行时。待 Xcode 可用目标就绪后重跑。
+- [ ] 标准 iOS 验证。Xcode 能列出 26.2 SDK，但缺少 iOS 26.2 构建目标，模拟器仅有 18.3 运行时。目标就绪后在 compose 执行 ./gradlew :shared:compileKotlinIosArm64 :shared:iosSimulatorArm64Test。临时直连同版 SQLCipher 的编译与单测另列，未计为标准构建通过。
 - [x] 2026-12-17，HEAD 与比较基线 b901ae1b9。会话恢复、精确版本、拒绝访问、迟到响应、等值会话和管理页拒绝回归先失败后通过。cargo test --workspace --locked 74 项、build、ft-core clippy（沿用 time.rs 例外）、生成器三项 --check、SQLite run-all.sh、PostgreSQL 18 独立测试库 corpus、fault、cli、legacy（131、118、89、116）、过期及 CORS、双库 scripts/verify/cash-page.py 均通过。
 - [x] 目录漏字段、版本不符、请求次数与迟到结果回归先失败后通过。Gradle shared:compileKotlinWasmJs、shared:testAndroidHostTest 476 项、business-domain、business-contracts、client-operations 的 jvmTest（965、35、42 项）以及后两模块 compileKotlinIosArm64、iosSimulatorArm64Test（35、3 项）通过。shared 的 iOS 构建仍缺 Xcode 可用的 iOS 26.2 构建目标，生产入口切换后做浏览器验证。
 - [x] 2026-12-17 04:04 CST，HEAD 与基线 15a4d0acb。scripts/verify/cash-page.py 双库先报 501，最终 SQLite 与 PostgreSQL 18 独立 page_test 通过。覆盖超过千个账户、停用和投资账户、树序、祖先路径、分类版本与回滚、读权限及 1010 行分页。外部 CashLiveTest 读取双库实际响应通过。cargo test --workspace --locked 74 项、构建、ft-core clippy（排除既有 needless-question-mark）、三项生成器 --check、OpenSpec 严格校验与 git diff --check 通过。SQLite run-all.sh、PostgreSQL 专用测试库 corpus、fault、cli、legacy（131、118、89、116）、过期和 CORS 通过，最终祖先字段调整后补跑受影响的双库脚本和合同测试。
@@ -590,11 +597,12 @@
 - [x] 身份接口，2026-12-17，测试基线与 HEAD 为 `399b5d3ac`。旧登录样本换成 Rust 的 token 后，ApiContractsTest 先报 MissingFieldException。缺少用户 ID 或工作区列表的响应也曾覆盖原令牌，新增 FinanceApiClientTest 负例先失败后通过。隔离副本更改 token 字段及登录路径，`python3 rust/scripts/gen-identity.py --check` 报两份生成文件过期并退出 1，原件通过。路由和入口清单检查通过。
 - [x] compose/rust 的 `cargo build --locked`、`cargo test --workspace --locked`（46 项）和 SQLite `scripts/verify/run-all.sh` 通过。显式使用 PostgreSQL 18 独立 `_test` 库，双库 corpus、fault、cli-e2e、legacy 各 131、118、89、114 断言均通过。错误凭据修复前 22 条失败，修复后通过。两库真实会话到期及跨域组合头通过。
 - [x] compose 下 Gradle business-contracts、client-operations 的 jvmTest 共 72 项、iosSimulatorArm64Test 共 38 项均通过，两个模块 compileKotlinIosArm64 通过。shared:testAndroidHostTest 按 Session、Auth、FinanceApi、ApiContractsTest、Workspace、LedgerSyncApiTest、Credential 筛选 405 项均通过。qa/web 执行 npm run test:node 通过 44 项。
-- [ ] 2026-12-18 00:37 CST，HEAD 与比较基线 4a71e0c20，Android 主机隔离暂存。./gradlew :shared:testAndroidHostTest --tests *LocalCashImportRecoveryTest* 复现 45 项中 3 项过时断言。修正后重跑 Cash、FinanceApi、ApiContracts 和投资范围 448 项，446 通过，旧手工记账和账户响应 2 项无 Ktor 夹具跳过。FT_PAGE_FIXTURES 指向 Rust 投资双库结果，全量 :shared:testAndroidHostTest 1235 项，1209 通过，16 项仍依赖旧响应或运行地址失败，另 10 项跳过。三项版本断言通过。无产品代码改动，本步不需重跑 Web/iOS。旧夹具需逐项切换 Rust，未计为通过。
 
 - [ ] 测试及构建三端，Web 实际走通各流程及断网分支，演示确认。存储行为按双库验收。
 
 ## 7. 发布
+
+- [x] 认证、账户、收支和总览已按当前调用更新。导入、查账和记账恢复均独立于本地账本。仅补齐在线边界检查，不改设备存储、客户端行为或发布配置。沿用已有业务规则，不新增通用规范。
 
 - [x] 更新 Compose 说明、依赖清单、实施指引和性能入口。功能地图已有在线计算与设备存储说明。回退需保持在线会话和写入合同。沿用既有在线架构决策，无需新增通用规则。
 
