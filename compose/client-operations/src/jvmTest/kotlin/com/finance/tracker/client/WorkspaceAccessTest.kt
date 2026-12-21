@@ -12,10 +12,9 @@ class WorkspaceAccessTest {
         "workspaces":[{"id":"new","name":"家庭","role":"admin"},{"id":"old","name":"旅行","role":"editor"}],
         "id":"new","name":"家庭","role":"admin"}"""
 
-    private val list = """{"workspace":{"id":"w","name":"家庭"},
+    private val members = """{"workspace":{"id":"w","name":"家庭"},
         "members":[{"user_id":"owner","role":"admin","email":"owner@example.invalid","is_self":true,"created_at":"2026-12-01T12:00:00"},
                    {"user_id":"a/b","role":"viewer","email":"guest@example.invalid","is_self":false,"created_at":"2026-12-01T12:00:01"}]}"""
-    private val members = list.dropLast(1) + ""","items":""" + list.substringAfter("\"members\":")
     private val updated = members.dropLast(1) + ""","user_id":"a/b","role":"viewer"}"""
 
     @Test
@@ -43,7 +42,12 @@ class WorkspaceAccessTest {
         val access = ClientAccessOperations({ ClientHttpResponse(200, reply) }, { it })
         assertEquals("owner", access.members("t", "w").members.single { it.isSelf }.userId)
         assertEquals("workspace_conflict", assertFailsWith<ClientOperationFailure> { access.members("t", "other") }.code)
-        for (bad in listOf(members.replace("true", "false"), members.replace("false", "true"), members.replace("a/b", "owner"))) {
+        for (bad in listOf(
+            members.replace("members", "items"),
+            members.replace("true", "false"),
+            members.replace("false", "true"),
+            members.replace("a/b", "owner"),
+        )) {
             reply = bad
             assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> { access.members("t", "w") }.code)
         }

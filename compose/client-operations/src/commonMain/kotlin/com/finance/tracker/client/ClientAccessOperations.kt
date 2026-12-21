@@ -116,7 +116,7 @@ class ClientAccessOperations(
 
     suspend fun setRole(token: String?, workspace: String?, id: String, role: Role): WorkspaceMembersDto {
         val updated = identity.setMemberRole(token, workspaceQuery(workspace), encodeComponent(id), SetMemberRoleDto(role.name.lowercase()))
-        val result = WorkspaceMembersDto(updated.workspace, updated.members, updated.items)
+        val result = WorkspaceMembersDto(updated.workspace, updated.members)
         checkWorkspace(result, workspace)
         if (updated.userId != id || updated.role != role || result.members.none { it.userId == id && it.role == role }) {
             throw ClientOperationFailure("protocol_error")
@@ -145,7 +145,7 @@ class ClientAccessOperations(
         if (workspace != null && result.workspace.id != workspace) throw ClientOperationFailure("workspace_conflict", 409)
         val members = result.members
         if (result.workspace.id.isBlank() || result.workspace.name.trimWorkspaceName().isEmpty() ||
-            result.items != members || members.count { it.isSelf } != 1 ||
+            members.count { it.isSelf } != 1 ||
             members.any { it.userId.isBlank() || it.email.isBlank() } ||
             members.distinctBy { it.userId }.size != members.size
         ) throw ClientOperationFailure("protocol_error")

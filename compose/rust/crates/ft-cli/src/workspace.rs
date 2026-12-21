@@ -68,7 +68,6 @@ fn members(active: &str, value: auth::WorkspaceMembers) -> Result<Value, String>
     }
     let mut ids = std::collections::HashSet::new();
     if value.workspace.name.trim().is_empty()
-        || json!(value.members) != json!(value.items)
         || value.members.iter().filter(|m| m.is_self).count() != 1
         || value
             .members
@@ -266,7 +265,6 @@ pub(super) async fn execute(
                 auth::WorkspaceMembers {
                     workspace: m.workspace,
                     members: m.members,
-                    items: m.items,
                 },
             );
         }

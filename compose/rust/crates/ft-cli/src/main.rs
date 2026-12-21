@@ -439,7 +439,6 @@ mod workspace_tests {
         for value in [
             serde_json::json!({"workspace":["a","家庭"]}),
             serde_json::json!({"members":[["uid","mail","viewer",true,"date"]]}),
-            serde_json::json!({"items":[["uid","mail","viewer",true,"date"]]}),
         ] {
             assert!(decode_identity::<Value>(value).is_err());
         }
@@ -587,7 +586,7 @@ async fn identity_at<I: Serialize, O: serde::de::DeserializeOwned>(
 fn decode_identity<O: serde::de::DeserializeOwned>(value: Value) -> Result<O, String> {
     if !value.is_object()
         || ["user", "workspace"].iter().any(|k| value.get(*k).is_some_and(|v| !v.is_object()))
-        || ["workspaces", "members", "items"].iter().any(|k| value.get(*k)
+        || ["workspaces", "members"].iter().any(|k| value.get(*k)
             .is_some_and(|v| v.as_array().is_none_or(|list| list.iter().any(|w| !w.is_object()))))
     {
         return Err("protocol_error".into());

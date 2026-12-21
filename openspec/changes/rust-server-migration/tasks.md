@@ -1,5 +1,17 @@
 # 任务
 
+## 成员列表只返回一份
+
+- [x] 1. 思考。B 类。查询成员和修改角色时，身份合同让 Rust 复制一遍成员列表，客户端还要展开两份列表并逐项比较。成员邮箱、权限和本人信息重复传输。主规格要求维护成员、识别本人及校验工作区，没有第二套成员数据。沿用户不保留旧格式的决定清理重复字段。
+- [x] 2. 计划。两个读取入口和角色响应共用 members，删除 items 及比较。CLI 输出、URL、写入权限、事务、最后一名管理员和用户界面不变。服务端、CLI、三端同时更新，不做双读。
+- [x] 3. 拆分。先验证 Rust 响应字段集合和客户端只收到 members 时的处理，再同步身份合同、服务端、三端和测试夹具。
+- [x] 4. 构建。SQLite 首次返回多余的 items，WorkspaceAccessTest 两例因客户端要求第二份列表失败。删除重复字段，重新生成共享身份合同，更新 HTTP 和浏览器样本。增加只返回 items 时拒绝响应的客户端回归。
+- [x] 5. 审查。独立 5a 工程、范围、安全、DX 和 5b 防劣化与契约评审通过。保留成员唯一、本人、目标角色和工作区校验。已采纳仅旧字段的反例，未改页面、操作或文案，UI 复用与演示不适用。
+- [x] 6. 验证。2026-12-22 05:23 CST，HEAD 和基线 4f2df3a09 加本步。cargo test --locked --workspace 通过 232，投资 1 忽略。SQLite 和独立 PostgreSQL 18 测试库分别运行 workspace-matrix.py、web-origins.py、cli-e2e.sh、run-corpus.sh、legacy.sh，后三者各 149、122、158 条通过。成员查询 20 轮 p95 分别 3.66 和 13.54 ms。gen-identity.py --check、online-client.py、openspec validate --all --strict 43 项及 git diff --check 通过。
+  - 在工作树副本执行 :client-operations:jvmTest 31 项，:shared:testAndroidHostTest 传 FT_PAGE_FIXTURES 复用本机双库响应，排除投资专用集后 877 项。:shared:compileKotlinJs、:shared:compileKotlinWasmJs 和 :webApp:wasmJsBrowserDistribution 通过。Chromium 151 访问 http://127.0.0.1:29658/w/workspace-1/workspace-management，1440 × 950，使用接口样本完成取消移除、确认移除及生成邀请、防重复提交和角色展示，无 HTTP 或请求错误，控制台两条 wasmExports.memory 弃用提示。
+  - iOS 在临时副本直连同版 SQLCipher，:shared:compileKotlinIosArm64、:shared:compileKotlinIosSimulatorArm64 通过，:shared:iosSimulatorArm64Test 运行 SessionCacheRepositoryTest、AccessViewModelTest 57 项通过。标准工程待补 iOS 26.2 构建目标后复跑，未测真机。
+- [x] 7. 收尾。同步两份设计及身份合同。README、命令、词表和功能地图无独立第二份成员列表说明，产品操作和权限未变。不新增通用规范。服务端、CLI 和三端须一起发布或一起回退。无数据库变更，未部署。
+
 ## 普通账户命令中断后的收据
 
 - [x] 1. 思考。B 类。普通账户创建和补币种用操作键写入，却把连接中断、响应残缺直接报作失败，使用者无法区分已经保存和未提交。沿用已授权的 CLI 契约决定和可恢复写入规则。

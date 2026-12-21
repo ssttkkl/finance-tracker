@@ -115,7 +115,7 @@ class SessionCacheRepositoryTest {
             val body = when (request.method) {
                 io.ktor.http.HttpMethod.Post -> """{"id":"i","expires_at":"2027-01-01T00:00:00Z","token":"created-invite","role":"viewer","expires_in_days":7}"""
                 io.ktor.http.HttpMethod.Put -> {
-                    """{"workspace":{"id":"first","name":"First"},"members":$members,"items":$members,"user_id":"member","role":"editor"}"""
+                    """{"workspace":{"id":"first","name":"First"},"members":$members,"user_id":"member","role":"editor"}"""
                 }
                 else -> """{"ok":true,"removed":"member"}"""
             }
@@ -169,7 +169,7 @@ class SessionCacheRepositoryTest {
             assertEquals(io.ktor.http.HttpMethod.Get, request.method)
             entered.complete(Unit)
             reply.await()
-            respond("""{"workspace":{"id":"first","name":"First"},"members":$members,"items":$members}""",
+            respond("""{"workspace":{"id":"first","name":"First"},"members":$members}""",
                 headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"))
         })
         try {

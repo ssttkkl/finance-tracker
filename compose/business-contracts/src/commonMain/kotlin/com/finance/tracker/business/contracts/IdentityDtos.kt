@@ -114,7 +114,6 @@ data class MemberDto(
 data class WorkspaceMembersDto(
     val workspace: WorkspaceDetailsDto,
     @Required val members: List<MemberDto> = emptyList(),
-    @Required val items: List<MemberDto> = emptyList(),
 )
 
 @Serializable
@@ -126,7 +125,6 @@ data class SetMemberRoleDto(
 data class UpdatedMemberDto(
     val workspace: WorkspaceDetailsDto,
     @Required val members: List<MemberDto> = emptyList(),
-    @Required val items: List<MemberDto> = emptyList(),
     @SerialName("user_id") val userId: String,
     val role: Role,
 )

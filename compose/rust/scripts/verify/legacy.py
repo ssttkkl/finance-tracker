@@ -194,7 +194,7 @@ def batch_one(account_id):
     check("当前工作区", (status, payload.get("id")), (200, WORKSPACE))
     check("工作区成员数", payload.get("members"), 1)
     status, payload, _ = call("GET", "/api/v1/auth/members")
-    check("成员列表", (status, len(payload["items"])), (200, 1))
+    check("成员列表", (status, len(payload["members"])), (200, 1))
     status, payload, _ = json_call("POST", "/api/v1/auth/workspaces/%s/invitations" % WORKSPACE, {"role": "editor", "ttl_seconds": 600})
     check("建邀请", status, 200)
     token = payload["token"]

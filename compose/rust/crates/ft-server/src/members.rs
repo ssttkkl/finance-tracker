@@ -130,7 +130,6 @@ where
             id: workspace.to_owned(),
             name,
         },
-        items: members.clone(),
         members,
     })
 }
@@ -155,16 +154,11 @@ pub async fn set_member_role(
     if affected == 0 {
         return Err(FtError::not_found("workspace_member_not_found"));
     }
-    let WorkspaceMembers {
-        workspace,
-        members,
-        items,
-    } = updated_members(&mut tx, admin).await?;
+    let WorkspaceMembers { workspace, members } = updated_members(&mut tx, admin).await?;
     tx.commit().await?;
     Ok(UpdatedMember {
         workspace,
         members,
-        items,
         user_id: target.to_owned(),
         role: granted,
     })

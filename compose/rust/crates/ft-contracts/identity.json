@@ -17,7 +17,7 @@
     "DeletedWorkspace": {"extends": "SessionState", "deleted": "String"},
     "WorkspaceDetails": {"id": "String", "name": "String"},
     "Member": {"user_id": "String", "email": "String", "role": "Role", "is_self": "bool", "created_at": "String"},
-    "WorkspaceMembers": {"workspace": "WorkspaceDetails", "members": "Member[]", "items": "Member[]"},
+    "WorkspaceMembers": {"workspace": "WorkspaceDetails", "members": "Member[]"},
     "SetMemberRole": {"role": "String"},
     "UpdatedMember": {"extends": "WorkspaceMembers", "user_id": "String", "role": "Role"},
     "RemovedMember": {"removed": "String", "ok": "bool"},

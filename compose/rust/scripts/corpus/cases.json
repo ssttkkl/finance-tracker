@@ -640,6 +640,8 @@
       "path": "/api/v1/auth/workspaces/${workspace_id}/members",
       "expect": {
         "status": 200,
+        "absent": ["items"],
+        "items_path": "members",
         "min_items": 1
       }
     },

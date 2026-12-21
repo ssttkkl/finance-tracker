@@ -286,12 +286,12 @@ COMMIT;
             assert sql(f"SELECT role FROM workspace_memberships WHERE workspace_id='{wid}' AND user_id='{target}'") == "viewer"
     roster = call("members", "GET", "members", token)
     assert roster["workspace"] == {"id": wid, "name": "test"}
-    assert roster["members"] == roster["items"]
+    assert set(roster) == {"workspace","members"}
     assert [m["user_id"] for m in roster["members"] if m["is_self"]] == [uid]
     target = guest["user"]["id"]
     path = f"members/{target}?workspace_id={wid}"
     changed = call("role", "PUT", path, token, {"role": "editor"})
-    assert changed["members"] == changed["items"]
+    assert set(changed) == {"workspace","members","user_id","role"}
     assert changed["role"] == "editor" and changed["user_id"] == target
     assert [m["role"] for m in changed["members"] if m["user_id"] == target] == ["editor"]
     assert call("remove", "DELETE", path, token) == {"ok": True, "removed": target}

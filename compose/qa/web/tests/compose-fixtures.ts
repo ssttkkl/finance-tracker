@@ -453,7 +453,7 @@ export async function installComposeApiFixtures(
     { user_id: "member-id", email: "member@example.com", role: "editor", is_self: false, created_at: "2026-12-01T12:00:01" },
   ];
   const workspaceMembers = () => ({
-    workspace: { id: "workspace-1", name: state.workspaceName }, members, items: members,
+    workspace: { id: "workspace-1", name: state.workspaceName }, members,
   });
 
   await page.addInitScript((hasToken) => {
