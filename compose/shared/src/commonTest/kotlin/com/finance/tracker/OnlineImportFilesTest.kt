@@ -98,11 +98,12 @@ class OnlineImportFilesTest {
         }
         try {
             val task = prepare(client)
-            val accepted = mutableListOf<ImportContext>()
+            val session = task.createSession()
+            val accepted = mutableListOf(session)
             val batch = task.upload(listOf(
                 ImportUpload("bad",File { throw kotlinx.io.IOException("read") }),
                 ImportUpload("f1",File()), ImportUpload("f2",File()), ImportUpload("f3",File())
-            )) { accepted += it }
+            ), session) { accepted += it }
             assertEquals(listOf(1L,2L),accepted.mapNotNull { it.revision })
             assertEquals("secret.PDF",batch.context!!.files.single().displayName)
             assertEquals("bad",batch.localFailures.single().clientFileRef)
@@ -181,9 +182,9 @@ class OnlineImportFilesTest {
         }
         try {
             val task = prepare(client)
-            val failed = async { task.uploadToSession("session",listOf(ImportUpload("bad",File()))) }
+            val failed = async { task.upload(listOf(ImportUpload("bad",File())), view.toOnlineImportContext(emptyMap())) }
             waiting.await()
-            val success = task.uploadToSession("session",listOf(ImportUpload("f1",File())))
+            val success = task.upload(listOf(ImportUpload("f1",File())), view.toOnlineImportContext(emptyMap()))
             release.complete(Unit)
             assertEquals(success.context,failed.await().context)
             assertEquals(listOf("bad"),failed.await().interruption?.unprocessedFileRefs)
@@ -239,7 +240,7 @@ class OnlineImportFilesTest {
             val task = prepare(client)
             val old = async { runCatching { task.createSession() } }
             waiting.await()
-            assertEquals("session",task.createSession()?.sessionId)
+            assertEquals("session", task.createSession().sessionId)
             release.complete(Unit)
             assertTrue(old.await().isFailure)
             assertEquals("session",task.context("session").sessionId)
@@ -282,9 +283,9 @@ class OnlineImportFilesTest {
         try {
             val task = prepare(client)
             val revisions = mutableListOf<Long?>()
-            val first = async { task.uploadToSession("session",listOf(ImportUpload("f1",File()))) { revisions += it.revision } }
+            val first = async { task.upload(listOf(ImportUpload("f1",File())), view.toOnlineImportContext(emptyMap())) { revisions += it.revision } }
             firstStarted.await()
-            task.uploadToSession("session",listOf(ImportUpload("f2",File()))) { revisions += it.revision }
+            task.upload(listOf(ImportUpload("f2",File())), view.toOnlineImportContext(emptyMap())) { revisions += it.revision }
             release.complete(Unit)
             val final = first.await().context!!
             assertEquals(listOf<Long?>(3L,3L),revisions)
@@ -714,7 +715,7 @@ class OnlineImportFilesTest {
         }
         try {
             val task = prepare(client)
-            val batch = task.uploadToSession("session",listOf(ImportUpload("f2",File()),ImportUpload("f3",File())))
+            val batch = task.upload(listOf(ImportUpload("f2",File()),ImportUpload("f3",File())), view.toOnlineImportContext(emptyMap()))
             assertNull(batch.interruption)
             val ctx = assertNotNull(batch.context)
             assertEquals(listOf("ready","password_required","ready"),ctx.files.map { it.status })
@@ -745,7 +746,7 @@ class OnlineImportFilesTest {
         }
         try {
             val task = prepare(client)
-            val upload = task.uploadToSession("session",listOf(ImportUpload("f2",File())))
+            val upload = task.upload(listOf(ImportUpload("f2",File())), view.toOnlineImportContext(emptyMap()))
             val interruption = assertNotNull(upload.interruption)
             assertEquals(listOf("f2"),interruption.unprocessedFileRefs)
             assertEquals(id,interruption.diagnostic?.errorId)

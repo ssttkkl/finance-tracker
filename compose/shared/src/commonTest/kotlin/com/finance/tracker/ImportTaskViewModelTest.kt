@@ -690,7 +690,7 @@ class ImportTaskViewModelTest {
         vm.removeFile("second"); advanceUntilIdle()
         assertEquals(listOf("remove:2", "remove:3"), repo.events)
         repo.uploadHandler = { files, context, progress ->
-            assertEquals(4, context?.revision)
+            assertEquals(4, context.revision)
             repo.current = repo.current.copy(revision = 5, files = listOf(ImportContextFile("new", files.single().clientFileRef,
                 "synthetic.csv", "wechat", "ready", 1, emptyList(), false)))
             progress(repo.current)
@@ -756,8 +756,8 @@ class ImportTaskViewModelTest {
         val gate = CompletableDeferred<Unit>()
         repo.uploadHandler = { files, context, progress ->
             if (files.single().clientFileRef == "replacement") gate.await()
-            else assertEquals(3, context?.revision)
-            repo.current = repo.current.copy(revision = (context?.revision ?: 0) + 1)
+            else assertEquals(3, context.revision)
+            repo.current = repo.current.copy(revision = assertNotNull(context.revision) + 1)
             progress(repo.current)
             ImportUploadBatch(repo.current, emptyList(), null)
         }
@@ -799,11 +799,59 @@ class ImportTaskViewModelTest {
         assertEquals(ImportTaskPhase.PREPARE, vm.state.value.phase)
     } }
 
-    @Test fun firstLocalFileFailureAllowsNextFileToCreateSession() = runTest { task { vm, repo, store ->
+    @Test fun additionsWaitForTheFirstSessionPointerToBeSaved() = runTest { task { vm, repo, store ->
+        store.pointer = null
+        vm.restore(); advanceUntilIdle()
+        val gate = CompletableDeferred<Unit>()
+        store.beforeSave = { gate.await() }
+        repo.uploadHandler = { _, context, _ -> ImportUploadBatch(context, emptyList(), null) }
+        vm.upload(listOf(ImportUpload("first", taskFile()))); runCurrent()
+        vm.upload(listOf(ImportUpload("added", taskFile()))); runCurrent()
+        assertTrue(repo.uploadCalls.isEmpty())
+        assertNull(vm.state.value.context)
+        gate.complete(Unit); advanceUntilIdle()
+        assertEquals(listOf("first", "added"), repo.uploadCalls.flatMap { it.first })
+        assertEquals(1, repo.sessionCreateCalls)
+    } }
+
+    @Test fun failedSessionSaveCannotStartQueuedUploads() = runTest { task { vm, repo, store ->
+        store.pointer = null
+        vm.restore(); advanceUntilIdle()
+        store.failSave = true
+        val files = listOf(ImportUpload("first", taskFile()), ImportUpload("second", taskFile()))
+        repo.uploadHandler = { _, context, _ -> ImportUploadBatch(context, emptyList(), null) }
+        vm.upload(files); advanceUntilIdle()
+        assertTrue(repo.uploadCalls.isEmpty())
+        assertNull(store.pointer)
+        assertNull(vm.state.value.context)
+        assertEquals("import_recovery_unavailable", vm.state.value.errorCode)
+        assertEquals(listOf("first", "second"), vm.state.value.unprocessedFileRefs)
+        store.failSave = false
+        vm.upload(files); advanceUntilIdle()
+        assertEquals(listOf("first", "second"), repo.uploadCalls.flatMap { it.first })
+        assertEquals(ImportRecoveryPointer.Session(TASK_SESSION), store.pointer)
+    } }
+
+    @Test fun detachedSessionCreationCannotPublishOrStartUploading() = runTest { task { vm, repo, store ->
+        store.pointer = null
+        vm.restore(); advanceUntilIdle()
+        val gate = CompletableDeferred<Unit>()
+        repo.sessionCreate = { withContext(NonCancellable) { gate.await(); repo.current } }
+        vm.upload(listOf(ImportUpload("first", taskFile()))); runCurrent()
+        assertEquals(1, repo.sessionCreateCalls)
+        vm.detach()
+        gate.complete(Unit); advanceUntilIdle()
+        assertNull(vm.state.value.context)
+        assertNull(store.pointer)
+        assertTrue(repo.uploadCalls.isEmpty())
+    } }
+
+    @Test fun firstLocalFileFailureKeepsTheSameSessionForNextFile() = runTest { task { vm, repo, store ->
         store.pointer = null
         vm.restore(); advanceUntilIdle()
         repo.uploadHandler = { files, context, onContext ->
-            assertNull(context)
+            assertEquals(TASK_SESSION, context.sessionId)
+            assertEquals(ImportRecoveryPointer.Session(TASK_SESSION), store.pointer)
             if (files.single().clientFileRef == "bad") ImportUploadBatch(null, listOf(ImportLocalFileFailure("bad", "import_file_read_failed")), null)
             else {
                 val updated = repo.current.copy(files = listOf(ImportContextFile("good", "good", "good.csv", "wechat", "ready", 1, emptyList(), false)))
@@ -812,6 +860,7 @@ class ImportTaskViewModelTest {
             }
         }
         vm.upload(listOf(ImportUpload("bad", taskFile()), ImportUpload("good", taskFile()))); advanceUntilIdle()
+        assertEquals(1, repo.sessionCreateCalls)
         assertEquals(listOf("bad", "good"), repo.uploadCalls.flatMap { it.first })
         assertEquals(listOf("good"), vm.state.value.context?.files?.map { it.clientFileRef })
         assertEquals(listOf(ImportLocalFileFailure("bad", "import_file_read_failed")), vm.state.value.localFileFailures)
@@ -839,8 +888,8 @@ class ImportTaskViewModelTest {
         val session = repo.current.copy(sessionId = "split-session", revision = 0, files = emptyList())
         var sawSession: String? = null
         repo.sessionCreate = { session }
-        repo.uploadToSessionHandler = { sessionId, files, _, progress ->
-            sawSession = sessionId
+        repo.uploadHandler = { files, context, progress ->
+            sawSession = context.sessionId
             val updated = session.copy(files = files.map { ImportContextFile("ref", it.clientFileRef, it.file.name, "alipay", "ready", 1, emptyList(), false) })
             repo.current = updated
             progress(updated)
@@ -852,7 +901,24 @@ class ImportTaskViewModelTest {
         assertEquals("split-session", vm.state.value.context?.sessionId)
     } }
 
-    @Test fun failedFirstCreationAllowsRetryInsteadOfBlocking() = runTest { task { vm, repo, store ->
+    @Test fun failedCreationDoesNotReadFilesAndExplicitRetryCreatesOneSession() = runTest { task { vm, repo, store ->
+        store.pointer = null
+        vm.restore(); advanceUntilIdle()
+        repo.sessionCreate = { throw DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE) }
+        val first = ImportUpload("first", taskFile())
+        vm.upload(listOf(first)); advanceUntilIdle()
+        assertTrue(repo.uploadCalls.isEmpty())
+        assertNull(store.pointer)
+        assertTrue(vm.state.value.canAddFiles)
+        repo.sessionCreate = { repo.current }
+        repo.uploadHandler = { _, context, _ -> ImportUploadBatch(context, emptyList(), null) }
+        vm.upload(listOf(first)); advanceUntilIdle()
+        assertEquals(2, repo.sessionCreateCalls)
+        assertEquals(listOf("first"), repo.uploadCalls.single().first)
+        assertEquals(ImportRecoveryPointer.Session(TASK_SESSION), store.pointer)
+    } }
+
+    @Test fun failedFirstUploadAllowsRetryInsteadOfBlocking() = runTest { task { vm, repo, store ->
         store.pointer = null
         vm.restore(); advanceUntilIdle()
         repo.uploadHandler = { _, _, _ -> ImportUploadBatch(null, emptyList(), ImportUploadInterruption("request_failed", 0, null, listOf("first"))) }
@@ -934,9 +1000,10 @@ class ImportTaskViewModelTest {
         var maxActive = 0
         repo.uploadHandler = { files, context, onContext ->
             active++; maxActive = maxOf(maxActive, active)
-            if (context == null) firstGate.await() else restGate.await()
-            val base = context ?: ImportContext(TASK_SESSION, 0, "future", "open", emptyList(), emptyList(), ImportChoiceSet(), null, true, null)
-            val updated = base.copy(revision = (base.revision ?: 0) + 1,
+            assertEquals(TASK_SESSION, context.sessionId)
+            if (files.single().clientFileRef == "file1") firstGate.await() else restGate.await()
+            val base = repo.current
+            val updated = base.copy(revision = assertNotNull(base.revision) + 1,
                 files = base.files + ImportContextFile("ref-${files.single().clientFileRef}", files.single().clientFileRef,
                     files.single().file.name, "alipay", "ready", 1, emptyList(), false))
             repo.current = updated
@@ -952,16 +1019,17 @@ class ImportTaskViewModelTest {
         assertEquals(3, maxActive)
         restGate.complete(Unit)
         advanceUntilIdle()
+        assertEquals(1, repo.sessionCreateCalls)
         assertEquals(4, repo.uploadCalls.size)
+        assertEquals((1..4).map { "file$it" }, vm.state.value.context?.files?.map { it.clientFileRef })
     } }
 
     @Test fun uploadWaitsForRecoveredSessionBeforeCreatingNewOne() = runTest { task { vm, repo, store ->
         store.pointer = ImportRecoveryPointer.Session(TASK_SESSION)
         val gate = CompletableDeferred<Unit>()
         repo.contextGate = gate
-        repo.uploadHandler = { files, context, onContext ->
-            val base = context ?: error("recovered context required")
-            val updated = base.copy(revision = (base.revision ?: 0) + 1,
+        repo.uploadHandler = { files, base, onContext ->
+            val updated = base.copy(revision = assertNotNull(base.revision) + 1,
                 files = base.files + ImportContextFile("ref-${files.single().clientFileRef}", files.single().clientFileRef,
                     files.single().file.name, "alipay", "ready", 1, emptyList(), false))
             repo.current = updated
@@ -975,7 +1043,7 @@ class ImportTaskViewModelTest {
         assertTrue(repo.uploadCalls.isEmpty())
         gate.complete(Unit)
         advanceUntilIdle()
-        assertEquals(TASK_SESSION, repo.uploadCalls.single().second?.sessionId)
+        assertEquals(TASK_SESSION, repo.uploadCalls.single().second.sessionId)
     } }
 
     @Test fun fatalUploadMarksQueuedFilesAsUnprocessed() = runTest { task { vm, repo, _ ->
@@ -1256,12 +1324,11 @@ internal class TaskRepository : CashImportLifecycleRepository {
     var contextFailure: DomainFailure? = null
     var receiptFailure: DomainFailure? = null
     var uploadAction: (suspend (suspend (ImportContext) -> Unit) -> ImportUploadBatch)? = null
-    var uploadHandler: (suspend (List<ImportUpload>, ImportContext?, suspend (ImportContext) -> Unit) -> ImportUploadBatch)? = null
+    var uploadHandler: (suspend (List<ImportUpload>, ImportContext, suspend (ImportContext) -> Unit) -> ImportUploadBatch)? = null
     var sessionCreate: (suspend () -> ImportContext)? = null
-    var uploadToSessionHandler: (suspend (String, List<ImportUpload>, ImportContext?, suspend (ImportContext) -> Unit) -> ImportUploadBatch)? = null
     var sessionCreateCalls = 0
     var contextGate: CompletableDeferred<Unit>? = null
-    val uploadCalls = mutableListOf<Pair<List<String>, ImportContext?>>()
+    val uploadCalls = mutableListOf<Pair<List<String>, ImportContext>>()
     val events = mutableListOf<String>()
     var lastChoices: ImportChoiceSet? = null
     var beforePreview: suspend () -> Unit = {}
@@ -1307,17 +1374,13 @@ internal class TaskRepository : CashImportLifecycleRepository {
         resolveCalls += planId to idempotencyKey; return resolutions.removeFirst()
     }
     override suspend fun receipt(receiptId: String): ImportReceipt { receiptFailure?.let { throw it }; return taskReceipt() }
-    override suspend fun createSession(): ImportContext? {
+    override suspend fun createSession(): ImportContext {
         sessionCreateCalls++
-        return sessionCreate?.invoke()
+        return sessionCreate?.invoke() ?: current
     }
-    override suspend fun upload(files: List<ImportUpload>, context: ImportContext?, replacingFileRef: String?, onContext: suspend (ImportContext) -> Unit): ImportUploadBatch {
+    override suspend fun upload(files: List<ImportUpload>, context: ImportContext, replacingFileRef: String?, onContext: suspend (ImportContext) -> Unit): ImportUploadBatch {
         uploadCalls += files.map { it.clientFileRef } to context
         return uploadHandler?.invoke(files, context, onContext) ?: uploadAction?.invoke(onContext) ?: error("unused")
-    }
-    override suspend fun uploadToSession(sessionId: String, files: List<ImportUpload>, replacingFileRef: String?, onContext: suspend (ImportContext) -> Unit): ImportUploadBatch {
-        return uploadToSessionHandler?.invoke(sessionId, files, context(sessionId), onContext)
-            ?: super.uploadToSession(sessionId, files, replacingFileRef, onContext)
     }
     override suspend fun removeFile(sessionId: String, fileRef: String, revision: Long): ImportContext {
         return mutateFile("remove", revision)

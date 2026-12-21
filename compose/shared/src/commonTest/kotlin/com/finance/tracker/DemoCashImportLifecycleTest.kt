@@ -16,7 +16,7 @@ class DemoCashImportLifecycleTest {
     @Test fun previewItemsKeepNewestTransactionsFirst() = runTest {
         val graph = createDemoFinanceTrackerGraph()
         val repo = graph.cashImportRepository
-        val context = repo.upload(listOf(ImportUpload("demo-file", graph.demoStatement!!))).context!!
+        val context = repo.upload(listOf(ImportUpload("demo-file", graph.demoStatement!!)), repo.createSession()).context!!
         val plan = repo.preview(context.sessionId, context.revision!!, null, context.lastChoices ?: ImportChoiceSet())
         val dates = plan.items.map { it.display.occurredAt.orEmpty() }
         assertEquals(dates.sortedDescending(), dates)
@@ -25,7 +25,7 @@ class DemoCashImportLifecycleTest {
     @Test fun currentImportEntryEditsAndOriginalSubmissionAreVisibleInTheSameDemoLedger() = runTest {
         val graph = minimalImportGraph()
         val repo = graph.cashImportRepository
-        val context = repo.upload(listOf(ImportUpload("demo-file", graph.demoStatement!!))).context!!
+        val context = repo.upload(listOf(ImportUpload("demo-file", graph.demoStatement!!)), repo.createSession()).context!!
         val first = repo.preview(context.sessionId, context.revision!!, null, context.lastChoices ?: ImportChoiceSet())
         val detail = repo.item(first.planId, first.items.first().itemId)
         val choices = ImportChoiceSet(accountSelections = context.lastChoices!!.accountSelections,
@@ -45,7 +45,7 @@ class DemoCashImportLifecycleTest {
 
     @Test fun unmappedImportRemainsPendingDraftAndDoesNotEnterStatistics() = runTest {
         val graph = minimalImportGraph(); val repo = graph.cashImportRepository
-        val context = repo.upload(listOf(ImportUpload("demo-file", graph.demoStatement!!))).context!!
+        val context = repo.upload(listOf(ImportUpload("demo-file", graph.demoStatement!!)), repo.createSession()).context!!
         val choices = ImportChoiceSet(accountSelections = context.sourceAccounts.map { ImportAccountSelection(it.sourceAccountRef, ImportAccountTarget(null, null)) })
         val plan = repo.preview(context.sessionId, context.revision!!, null, choices)
         assertEquals(2L, plan.itemCounts["pending"])
@@ -70,7 +70,7 @@ class DemoCashImportLifecycleTest {
     }
     @Test fun importedDraftKeepsItsIdentityDuringOrdinarySaveAndExplicitFinalization() = runTest {
         val graph = minimalImportGraph(); val importer = graph.cashImportRepository
-        val context = importer.upload(listOf(ImportUpload("file", graph.demoStatement!!))).context!!
+        val context = importer.upload(listOf(ImportUpload("file", graph.demoStatement!!)), importer.createSession()).context!!
         val plan = importer.preview(context.sessionId, context.revision!!, null, ImportChoiceSet())
         importer.confirm(plan.planId, plan.sessionRevision, "draft-seed")
         val row = graph.financeRepository.fetchCashPage(CashFilters(state = "draft")).items.first()
@@ -94,7 +94,7 @@ class DemoCashImportLifecycleTest {
 
     @Test fun importedPublicEditingDoesNotChangeSourceFieldsInTheDemo() = runTest {
         val graph = minimalImportGraph(); val importer = graph.cashImportRepository
-        val context = importer.upload(listOf(ImportUpload("file", graph.demoStatement!!))).context!!
+        val context = importer.upload(listOf(ImportUpload("file", graph.demoStatement!!)), importer.createSession()).context!!
         val plan = importer.preview(context.sessionId, context.revision!!, null, context.lastChoices!!)
         importer.confirm(plan.planId, plan.sessionRevision, "posted-seed")
         val row = graph.financeRepository.fetchCashPage(CashFilters()).items.first { it.sourceType == "statement_import" }
@@ -109,7 +109,7 @@ class DemoCashImportLifecycleTest {
 
     @Test fun clearingAnImportAmountNeverCreatesACompleteDemoRecord() = runTest {
         val graph = minimalImportGraph(); val repo = graph.cashImportRepository
-        val context = repo.upload(listOf(ImportUpload("file", graph.demoStatement!!))).context!!
+        val context = repo.upload(listOf(ImportUpload("file", graph.demoStatement!!)), repo.createSession()).context!!
         val initial = repo.preview(context.sessionId, context.revision!!, null, ImportChoiceSet())
         val row = initial.items.first().members.single().rowRef!!
         val choices = ImportChoiceSet(rows = listOf(ImportRecordChoice(row, ImportRowDecision.APPLY,
@@ -123,7 +123,7 @@ class DemoCashImportLifecycleTest {
 
     @Test fun anImportAccountThatCannotHoldTheCurrencyDoesNotPostInTheDemo() = runTest {
         val graph = minimalImportGraph(); val repo = graph.cashImportRepository
-        val context = repo.upload(listOf(ImportUpload("file", graph.demoStatement!!))).context!!
+        val context = repo.upload(listOf(ImportUpload("file", graph.demoStatement!!)), repo.createSession()).context!!
         val initial = repo.preview(context.sessionId, context.revision!!, null, context.lastChoices!!)
         val row = initial.items.first().members.single().rowRef!!
         val choices = ImportChoiceSet(accountSelections = context.lastChoices!!.accountSelections,
@@ -135,7 +135,7 @@ class DemoCashImportLifecycleTest {
 
     @Test fun unknownImportedFieldsRemainNullInTheDemoLedger() = runTest {
         val graph = minimalImportGraph(); val repo = graph.cashImportRepository
-        val context = repo.upload(listOf(ImportUpload("file", graph.demoStatement!!))).context!!
+        val context = repo.upload(listOf(ImportUpload("file", graph.demoStatement!!)), repo.createSession()).context!!
         val initial = repo.preview(context.sessionId, context.revision!!, null, ImportChoiceSet())
         val row = initial.items.first().members.single().rowRef!!
         val choices = ImportChoiceSet(rows = listOf(ImportRecordChoice(row, ImportRowDecision.APPLY,
@@ -148,7 +148,7 @@ class DemoCashImportLifecycleTest {
 
     @Test fun anInvestmentAccountCannotPostOrFinalizeACashImportInTheDemo() = runTest {
         val graph = minimalImportGraph(); val repo = graph.cashImportRepository
-        val context = repo.upload(listOf(ImportUpload("file", graph.demoStatement!!))).context!!
+        val context = repo.upload(listOf(ImportUpload("file", graph.demoStatement!!)), repo.createSession()).context!!
         val initial = repo.preview(context.sessionId, context.revision!!, null, ImportChoiceSet())
         val row = initial.items.first().members.single().rowRef!!
         val choices = ImportChoiceSet(rows = listOf(ImportRecordChoice(row, ImportRowDecision.APPLY,

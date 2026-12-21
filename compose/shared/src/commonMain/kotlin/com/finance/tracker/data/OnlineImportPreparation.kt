@@ -98,30 +98,17 @@ internal class OnlineImportPreparation(
         return accept(task, view)
     }
 
-    override suspend fun uploadToSession(
-        sessionId: String, files: List<ImportUpload>, replacingFileRef: String?,
-        onContext: suspend (ImportContext) -> Unit,
-    ) = sendFiles(files, sessionId, null, replacingFileRef, onContext)
-
     override suspend fun upload(
-        files: List<ImportUpload>, context: ImportContext?, replacingFileRef: String?,
-        onContext: suspend (ImportContext) -> Unit,
-    ): ImportUploadBatch {
-        return sendFiles(files, context?.sessionId, context?.revision, replacingFileRef, onContext)
-    }
-
-    private suspend fun sendFiles(
-        files: List<ImportUpload>, id: String?, revision: Long?, replacingFileRef: String?,
+        files: List<ImportUpload>, context: ImportContext, replacingFileRef: String?,
         onContext: suspend (ImportContext) -> Unit,
     ): ImportUploadBatch {
         val inputs = files.toList()
         if (inputs.size !in 1..20 || inputs.distinctBy { it.clientFileRef }.size != inputs.size ||
-            replacingFileRef != null && (id == null || inputs.size != 1)) reject("import_payload_invalid", 422)
-        val sessionId = id ?: createSession().also { onContext(it) }.sessionId
-        val (task, current) = read(sessionId)
+            replacingFileRef != null && inputs.size != 1) reject("import_payload_invalid", 422)
+        val (task, current) = read(context.sessionId)
         accept(task, current)
         var view = current
-        if (replacingFileRef != null && revision != null && view.sessionRevision != revision) reject("session_changed")
+        if (replacingFileRef != null && view.sessionRevision != context.revision) reject("session_changed")
         val failures = mutableListOf<ImportLocalFileFailure>()
         suspend fun result(interruption: ImportUploadInterruption? = null) = mutex.withLock {
             if (active !== task) reject("session_changed")

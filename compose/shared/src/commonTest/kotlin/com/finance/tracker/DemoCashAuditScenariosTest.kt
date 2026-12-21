@@ -65,7 +65,7 @@ class DemoCashAuditScenariosTest {
 
     @Test fun builtInImportHasMultipleSourceGroupsAndReadOnlyDraftAndCurrencyScenarios() = runTest {
         val graph = createDemoFinanceTrackerGraph(); val repo = graph.cashImportRepository
-        val context = repo.upload(listOf(ImportUpload("audit-file", graph.demoStatement!!))).context!!
+        val context = repo.upload(listOf(ImportUpload("audit-file", graph.demoStatement!!)), repo.createSession()).context!!
         assertTrue(context.sourceAccounts.size >= 3)
         assertEquals(context.files.sumOf { it.recognizedRowCount ?: 0 }, context.sourceAccounts.sumOf { it.rowCount })
         val plan = repo.preview(context.sessionId, context.revision!!, null, context.lastChoices!!)

@@ -29,12 +29,14 @@ class DemoCashImportLifecycleRepository(private val finance: DemoFinanceReposito
     private val sourceRows = mutableMapOf<String, List<DemoImportRow>>()
     private val public = listOf("category_id", "note", "counterparty", "counterparty_account", "counterparty_account_attrs")
     private fun fail(code: String, status: Int = 409): Nothing = throw DomainFailure(code, status, FailureCategory.RECOVERABLE)
-    override suspend fun upload(files: List<ImportUpload>, context: ImportContext?, replacingFileRef: String?, onContext: suspend (ImportContext) -> Unit): ImportUploadBatch {
-        val old = context?.let { this.context(it.sessionId) }
-        if (old != null && old.state != "open") fail("session_closed")
+    override suspend fun upload(files: List<ImportUpload>, context: ImportContext, replacingFileRef: String?, onContext: suspend (ImportContext) -> Unit): ImportUploadBatch {
+        val old = this.context(context.sessionId)
+        if (old.state != "open") fail("session_closed")
+        val revision = old.revision ?: fail("session_changed")
+        if (replacingFileRef != null && revision != context.revision) fail("session_changed")
         if (files.any { it.file !is DemoStatementFileSource }) fail("demo_statement_only", 400)
-        val id = old?.sessionId ?: demoImportId()
-        val kept = old?.files.orEmpty().filterNot { it.fileRef == replacingFileRef }
+        val id = old.sessionId
+        val kept = old.files.filterNot { it.fileRef == replacingFileRef }
         val added = files.map { file ->
             val ref = replacingFileRef ?: "demo-file-${++next}"
             val rows = (file.file as DemoStatementFileSource).rows
@@ -42,9 +44,9 @@ class DemoCashImportLifecycleRepository(private val finance: DemoFinanceReposito
             ImportContextFile(ref, file.clientFileRef, file.file.name, "demo_bank", "ready", rows.size, emptyList(), false)
         }
         val groups = sourceGroups(kept + added)
-        val selected = old?.lastChoices?.accountSelections?.filter { selection -> groups.any { it.sourceAccountRef == selection.sourceAccountRef } }
-            ?: groups.map { ImportAccountSelection(it.sourceAccountRef, it.suggestion!!) }
-        val value = ImportContext(id, (old?.revision ?: 0) + 1, "2099-01-01T00:00:00Z", "open", kept + added,
+        val selected = old.lastChoices?.accountSelections.orEmpty().filter { selection -> groups.any { it.sourceAccountRef == selection.sourceAccountRef } }
+            .ifEmpty { groups.mapNotNull { group -> group.suggestion?.let { ImportAccountSelection(group.sourceAccountRef, it) } } }
+        val value = ImportContext(id, revision + 1, "2099-01-01T00:00:00Z", "open", kept + added,
             groups, ImportChoiceSet(accountSelections = selected), null, kept.isNotEmpty() || added.isNotEmpty(), null)
         contexts[id] = value; onContext(value)
         return ImportUploadBatch(value, emptyList(), null)

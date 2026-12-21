@@ -24,8 +24,7 @@ class CashImportTaskViewModel(
     private var job: Job? = null
     private var recoverySessionId: String? = null
     private var resolvedSubmission: ImportRecoveryPointer.Submission? = null
-    private data class QueuedUpload(val upload: ImportUpload, val replacingFileRef: String?)
-    private val uploadQueue = ArrayDeque<QueuedUpload>()
+    private val uploadQueue = ArrayDeque<ImportUpload>()
     private val uploadJobs = mutableSetOf<Job>()
     private val inFlightUploads = mutableSetOf<String>()
     private var uploadGeneration = 0
@@ -97,7 +96,7 @@ class CashImportTaskViewModel(
         }
         if (!state.value.canAddFiles) return
         val known = (state.value.context?.files?.map { it.clientFileRef }.orEmpty() +
-            uploadQueue.map { it.upload.clientFileRef } + inFlightUploads).toSet()
+            uploadQueue.map { it.clientFileRef } + inFlightUploads).toSet()
         val unique = files.filterNot { it.clientFileRef in known }
         val accepted = unique.take((20 - known.size).coerceAtLeast(0))
         val rejected = unique.drop(accepted.size)
@@ -116,7 +115,7 @@ class CashImportTaskViewModel(
         selectionOrder = maxOf(selectionOrder, savedOrder ?: 0L)
         for (file in accepted) {
             val ordered = ImportUpload(file.clientFileRef, file.file, file.password, file.sourceHint, ++selectionOrder)
-            uploadQueue.addLast(QueuedUpload(ordered, null))
+            uploadQueue.addLast(ordered)
         }
         pumpUploads(generation)
     }
@@ -130,7 +129,8 @@ class CashImportTaskViewModel(
         execute(state.value.beginRequest()) { request ->
             flushChoices(request)
             if (!current(request)) return@execute
-            val batch = repository.upload(files, state.value.context, replacingFileRef) { context ->
+            val session = state.value.context ?: return@execute
+            val batch = repository.upload(files, session, replacingFileRef) { context ->
                 if (!current(request)) throw CancellationException("import_task_detached")
                 adoptContext(request, context)
                 if (!current(request)) throw CancellationException("import_task_detached")
@@ -152,7 +152,7 @@ class CashImportTaskViewModel(
         }
         if (current.context == null) {
             if (current.activeRequest != null || recoverySessionId != null) return
-            if (uploadJobs.isEmpty() && uploadQueue.isNotEmpty()) startUpload(uploadQueue.removeFirst(), generation, creating = true)
+            if (uploadJobs.isEmpty() && uploadQueue.isNotEmpty()) startUpload(uploadQueue.removeFirst(), generation)
             return
         }
         if (current.previewDirty && current.activeUploads == 0 && current.activeRequest != null) return
@@ -169,34 +169,34 @@ class CashImportTaskViewModel(
             return
         }
         while (uploadJobs.size < MAX_CONCURRENT_IMPORT_UPLOADS && uploadQueue.isNotEmpty()) {
-            startUpload(uploadQueue.removeFirst(), generation, creating = false)
+            startUpload(uploadQueue.removeFirst(), generation)
         }
     }
 
     private fun dropQueuedAsUnprocessed(code: String = state.value.errorCode ?: "request_failed") {
         if (uploadQueue.isEmpty()) return
         mutableState.value = state.value.copy(
-            localFileFailures = state.value.localFileFailures + uploadQueue.map { ImportLocalFileFailure(it.upload.clientFileRef, code) },
-            unprocessedFileRefs = (state.value.unprocessedFileRefs + uploadQueue.map { it.upload.clientFileRef }).distinct())
+            localFileFailures = state.value.localFileFailures + uploadQueue.map { ImportLocalFileFailure(it.clientFileRef, code) },
+            unprocessedFileRefs = (state.value.unprocessedFileRefs + uploadQueue.map { it.clientFileRef }).distinct())
         uploadQueue.clear()
     }
 
-    private fun startUpload(item: QueuedUpload, generation: Int, creating: Boolean) {
+    private fun startUpload(item: ImportUpload, generation: Int) {
         val started = state.value.uploadStarted()
         if (started === state.value) {
             mutableState.value = state.value.copy(
-                unprocessedFileRefs = (state.value.unprocessedFileRefs + item.upload.clientFileRef).distinct())
+                unprocessedFileRefs = (state.value.unprocessedFileRefs + item.clientFileRef).distinct())
             return
         }
         mutableState.value = started
-        inFlightUploads += item.upload.clientFileRef
+        inFlightUploads += item.clientFileRef
         lateinit var launched: Job
         launched = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
-                uploadOne(item, generation, creating)
+                uploadOne(item, generation)
             } finally {
                 if (generation == uploadGeneration) {
-                    inFlightUploads -= item.upload.clientFileRef
+                    inFlightUploads -= item.clientFileRef
                     uploadJobs.remove(launched)
                     mutableState.value = state.value.uploadFinished()
                     pumpUploads(generation)
@@ -209,29 +209,25 @@ class CashImportTaskViewModel(
         launched.start()
     }
 
-    private suspend fun uploadOne(item: QueuedUpload, generation: Int, creating: Boolean) {
+    private suspend fun uploadOne(item: ImportUpload, generation: Int) {
         try {
-            val existing = state.value.context
-            val session = existing ?: repository.createSession()
-            if (session != null && existing == null) applyUploadedContext(session)
-            val batch = if (session != null) {
-                repository.uploadToSession(session.sessionId, listOf(item.upload), null) { context ->
-                    if (generation != uploadGeneration) throw CancellationException("import_task_detached")
-                    applyUploadedContext(context)
-                }
-            } else {
-                repository.upload(listOf(item.upload), null, null) { context ->
-                    if (generation != uploadGeneration) throw CancellationException("import_task_detached")
-                    applyUploadedContext(context)
-                }
+            val session = state.value.context ?: repository.createSession().also { created ->
+                if (generation != uploadGeneration) return
+                recovery.save(created.recoveryPointer())
+                if (generation != uploadGeneration) return
+                recoverySessionId = created.sessionId
+                mutableState.value = state.value.acceptUploadedContext(created)
+            }
+            val batch = repository.upload(listOf(item), session) { context ->
+                if (generation != uploadGeneration) throw CancellationException("import_task_detached")
+                applyUploadedContext(context)
             }
             if (generation != uploadGeneration) return
-            if (batch.context != null && state.value.context?.sessionId != batch.context.sessionId) applyUploadedContext(batch.context)
-            applyUploadOutcome(item, batch, creating)
+            applyUploadOutcome(item, batch)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (cause: Exception) {
             if (generation == uploadGeneration) {
-                if (cause is DomainFailure && cause.category == FailureCategory.RECOVERABLE && cause.code != "internal_error") applyUploadFailure(item, cause, creating)
+                if (cause is DomainFailure && cause.category == FailureCategory.RECOVERABLE && cause.code != "internal_error") applyUploadFailure(item, cause)
                 else stopForInternalFailure(cause)
             }
         }
@@ -244,29 +240,26 @@ class CashImportTaskViewModel(
         recovery.save(context.recoveryPointer())
     }
 
-    private fun applyUploadOutcome(item: QueuedUpload, batch: ImportUploadBatch, creating: Boolean) {
+    private fun applyUploadOutcome(item: ImportUpload, batch: ImportUploadBatch) {
         val local = batch.localFailures.distinctBy { it.clientFileRef }
         if (local.isNotEmpty()) mutableState.value = state.value.copy(
             localFileFailures = state.value.localFileFailures.filterNot { old -> local.any { it.clientFileRef == old.clientFileRef } } + local)
-        val interruption = batch.interruption
-        if (interruption == null && (local.isNotEmpty() || !(creating && state.value.context == null))) return
-        applyUploadInterruption(item, interruption, creating)
+        batch.interruption?.let { applyUploadInterruption(item, it) }
     }
 
-    private fun applyUploadFailure(item: QueuedUpload, failure: DomainFailure, creating: Boolean) =
+    private fun applyUploadFailure(item: ImportUpload, failure: DomainFailure) =
         applyUploadInterruption(item, ImportUploadInterruption(failure.code, failure.status, failure.receiptId,
-            listOf(item.upload.clientFileRef), failure.diagnostic), creating)
+            listOf(item.clientFileRef), failure.diagnostic))
 
-    private fun applyUploadInterruption(item: QueuedUpload, interruption: ImportUploadInterruption?, creating: Boolean) {
-        val failure = interruption ?: ImportUploadInterruption("request_failed", 0, null, listOf(item.upload.clientFileRef))
-        val fatal = (creating && state.value.context == null) || failure.code in FATAL_IMPORT_UPLOAD_CODES
-        val failedRefs = (failure.unprocessedFileRefs.ifEmpty { listOf(item.upload.clientFileRef) } +
-            if (fatal) uploadQueue.map { it.upload.clientFileRef } else emptyList()).distinct()
+    private fun applyUploadInterruption(item: ImportUpload, failure: ImportUploadInterruption) {
+        val fatal = state.value.context == null || failure.code in FATAL_IMPORT_UPLOAD_CODES
+        val failedRefs = (failure.unprocessedFileRefs.ifEmpty { listOf(item.clientFileRef) } +
+            if (fatal) uploadQueue.map { it.clientFileRef } else emptyList()).distinct()
         mutableState.value = state.value.copy(
             localFileFailures = state.value.localFileFailures.filterNot { it.clientFileRef in failedRefs } +
                 failedRefs.map { ImportLocalFileFailure(it, failure.code) },
             unprocessedFileRefs = (state.value.unprocessedFileRefs + failure.unprocessedFileRefs +
-                (if (fatal) uploadQueue.map { it.upload.clientFileRef } else emptyList())).distinct(),
+                (if (fatal) uploadQueue.map { it.clientFileRef } else emptyList())).distinct(),
             errorCode = failure.code.takeIf { fatal } ?: state.value.errorCode,
             errorDiagnostic = failure.diagnostic.takeIf { fatal } ?: state.value.errorDiagnostic,
             needsContextRefresh = state.value.needsContextRefresh || state.value.context != null)

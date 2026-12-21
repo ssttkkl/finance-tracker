@@ -148,17 +148,11 @@ data class ImportCurrencyRequirementResult(val accountId: String, val account: I
 enum class ImportWorkStage { PREPARING, SUBMITTING, REFRESHING, VERIFYING }
 
 interface CashImportPreparation {
-    /**
-     * Create an empty import session before any file is read. Implementations that
-     * still create a session inside upload may return null; the caller then uses
-     * the legacy upload path.
-     */
-    suspend fun createSession(): ImportContext? = null
-    /** Upload into an already-created session. */
-    suspend fun uploadToSession(sessionId: String, files: List<ImportUpload>, replacingFileRef: String? = null,
-        onContext: suspend (ImportContext) -> Unit = {}): ImportUploadBatch =
-        upload(files, context(sessionId), replacingFileRef, onContext)
-    suspend fun upload(files: List<ImportUpload>, context: ImportContext? = null, replacingFileRef: String? = null, onContext: suspend (ImportContext) -> Unit = {}): ImportUploadBatch
+    suspend fun createSession(): ImportContext
+    suspend fun upload(
+        files: List<ImportUpload>, context: ImportContext, replacingFileRef: String? = null,
+        onContext: suspend (ImportContext) -> Unit = {},
+    ): ImportUploadBatch
     suspend fun context(sessionId: String): ImportContext
     suspend fun removeFile(sessionId: String, fileRef: String, revision: Long): ImportContext
     suspend fun cancel(sessionId: String): ImportContext
