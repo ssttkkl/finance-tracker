@@ -6,22 +6,21 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
-class KtorCashMaintenanceRepository(private val api: FinanceApiClient,
-    private val captureRefresh: suspend () -> (suspend (String?) -> Unit) = { {} }) : CashMaintenanceRepository {
+class KtorCashMaintenanceRepository(private val api: FinanceApiClient) : CashMaintenanceRepository {
     private var operations: CashBusinessOperations? = null
     internal constructor(api: FinanceApiClient, operations: CashBusinessOperations) : this(api) { this.operations = operations }
 
-    override suspend fun associationTargets(transactionId: String, search: CashAssociationSearch) = guarded { api, refresh ->
+    override suspend fun associationTargets(transactionId: String, search: CashAssociationSearch) = guarded { api ->
         val value = api.readCashAssociationTargets(transactionId, search)
         CashAssociationPage(value.items.map { it.toDomain() }, value.nextCursor)
     }
-    override suspend fun currentGroup(projectionId: String): CashCurrentGroup = guarded { api, _ ->
+    override suspend fun currentGroup(projectionId: String): CashCurrentGroup = guarded { api ->
         val group = api.onlineCashMembers(projectionId)
         CashCurrentGroup(group.projectionVersion, group.members.map {
             CashCurrentMember(it.transactionId, it.rowRevision, it.confirmationStatus)
         })
     }
-    override suspend fun sources(projectionId: String): CashSourceEvidence = guarded { api, _ ->
+    override suspend fun sources(projectionId: String): CashSourceEvidence = guarded { api ->
         val result = api.onlineCashSources(projectionId)
         CashSourceEvidence(result.projectionVersion, result.projection.toDomain(), result.members.map { member ->
             val fields = member.fields
@@ -35,42 +34,36 @@ class KtorCashMaintenanceRepository(private val api: FinanceApiClient,
                 member.relations.map { CashSavedRelation(it.relationId, it.kind, it.state, it.active, it.rowRevision, it.decisionGroupId) })
         })
     }
-    override suspend fun record(transactionId: String) = guarded { api, _ -> api.onlineCashRecord(transactionId).toDomain() }
+    override suspend fun record(transactionId: String) = guarded { api -> api.onlineCashRecord(transactionId).toDomain() }
     override suspend fun saveDraft(transactionId: String, revision: Long, patch: StructuredObject, key: String): CashDraftSaveResult {
         val frozen = patch.toJsonObject()
-        return guarded(write = true) { api, refresh ->
-        val result = api.saveCashDraft(transactionId, revision, frozen, key)
-        val saved = CashDraftSaveResult(result.receipt.toDomain(), result.currentRecordStatus, result.currentRecord?.toDomain())
-        if (saved.receipt.committed) refresh(saved.receipt.ledgerSeq)
-        saved
+        return guarded(write = true) { api ->
+            val result = api.saveCashDraft(transactionId, revision, frozen, key)
+            CashDraftSaveResult(result.receipt.toDomain(), result.currentRecordStatus, result.currentRecord?.toDomain())
         }
     }
     override suspend fun preview(input: CashMaintenanceRequest): CashMaintenancePlan {
         val frozen = input.toDto()
-        return guarded { api, _ -> api.previewCashMaintenance(frozen).toDomain() }
+        return guarded { api -> api.previewCashMaintenance(frozen).toDomain() }
     }
-    override suspend fun plan(planId: String) = guarded { api, refresh -> api.readCashMaintenancePlan(planId).toDomain() }
-    override suspend fun currentPlan(contextId: String) = guarded { api, refresh -> api.readCurrentCashMaintenancePlan(contextId).toDomain() }
-    override suspend fun items(planId: String, cursor: String?, confirmationStatus: String) = guarded { api, refresh ->
+    override suspend fun plan(planId: String) = guarded { api -> api.readCashMaintenancePlan(planId).toDomain() }
+    override suspend fun currentPlan(contextId: String) = guarded { api -> api.readCurrentCashMaintenancePlan(contextId).toDomain() }
+    override suspend fun items(planId: String, cursor: String?, confirmationStatus: String) = guarded { api ->
         api.readCashMaintenanceItems(planId, cursor, confirmationStatus = confirmationStatus).toDomain()
     }
-    override suspend fun item(planId: String, itemId: String) = guarded { api, refresh -> api.readCashMaintenanceItem(planId, itemId).toDomain() }
-    override suspend fun commit(command: ImportFrozenCommand) = guarded(write = true) { api, refresh ->
-        val receipt = api.commitCashMaintenance(command.planId, command.revision, command.idempotencyKey).toDomain()
-        if (receipt.committed) refresh(receipt.ledgerSeq)
-        receipt
+    override suspend fun item(planId: String, itemId: String) = guarded { api -> api.readCashMaintenanceItem(planId, itemId).toDomain() }
+    override suspend fun commit(command: ImportFrozenCommand) = guarded(write = true) { api ->
+        api.commitCashMaintenance(command.planId, command.revision, command.idempotencyKey).toDomain()
     }
-    override suspend fun resolve(command: ImportFrozenCommand) = guarded { api, refresh ->
-        val result = api.resolveCashMutation(command.planId, command.idempotencyKey).toDomain()
-        if (result.status == "committed" && result.receipt?.committed == true) refresh(result.receipt.ledgerSeq)
-        result
+    override suspend fun resolve(command: ImportFrozenCommand) = guarded { api ->
+        api.resolveCashMutation(command.planId, command.idempotencyKey).toDomain()
     }
-    override suspend fun receiptByKey(key: String) = guarded { api, refresh ->
-        api.readCashMutationReceiptByKey(key).toDomain().also { if (it.committed) refresh(it.ledgerSeq) }
+    override suspend fun receiptByKey(key: String) = guarded { api ->
+        api.readCashMutationReceiptByKey(key).toDomain()
     }
-    private suspend fun <T> guarded(write: Boolean = false, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T = try {
+    private suspend fun <T> guarded(write: Boolean = false, action: suspend (FinanceApiClient) -> T): T = try {
         val bound = operations
-        if (bound == null) action(api, captureRefresh()) else bound.run(write, action)
+        if (bound == null) action(api) else bound.run(write, action)
     }
     catch (error: CancellationException) { throw error }
     catch (error: Exception) { throw error.toDomainFailure() }

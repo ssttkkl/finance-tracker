@@ -71,7 +71,7 @@ internal class OnlineAccountRepository(
 
     private suspend fun <T> online(write: Boolean = false, block: suspend FinanceApiClient.() -> T): T =
         try {
-            operations.run(write) { api, _ -> api.block() }
+            operations.run(write) { api -> api.block() }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {

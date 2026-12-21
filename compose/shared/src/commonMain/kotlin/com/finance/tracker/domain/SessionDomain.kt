@@ -49,7 +49,6 @@ class SessionRejection(val session: Session, val authenticationRequired: Boolean
 
 interface SessionRepository {
     val rejection: Flow<SessionRejection?> get() = flowOf(null)
-    val offline: Flow<Boolean> get() = flowOf(false)
     val ledgerSessionReady: Flow<Boolean> get() = flowOf(true)
     suspend fun hasStoredSessionToken(): Boolean
     suspend fun restoreSession(): Session

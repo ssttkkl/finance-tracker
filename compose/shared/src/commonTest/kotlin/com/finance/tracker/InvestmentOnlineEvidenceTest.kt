@@ -69,13 +69,13 @@ class InvestmentOnlineEvidenceTest {
         val origin = "https://api.example.invalid"
         val client = FinanceApiClient({ origin }, CategoryTokenStore(), engine)
         val operations = object : CashBusinessOperations {
-            override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T {
+            override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T {
                 assertFalse(write)
                 current = true
                 val scoped = client.boundTo(ApiCredentialSnapshot("synthetic-admin", origin), "ws") {
                     if (!current) throw kotlinx.coroutines.CancellationException("ledger_session_operation_superseded")
                 }
-                return action(scoped) { fail("投资读取不应下载账本快照") }
+                return action(scoped)
             }
         }
         try {

@@ -3,7 +3,6 @@ package com.finance.tracker.data
 import com.finance.tracker.domain.*
 import com.finance.tracker.business.contracts.CashPageRequestDto
 import com.finance.tracker.core.getLocalTimeZoneId
-import com.finance.tracker.data.mapping.toStructuredObject
 import kotlinx.coroutines.CancellationException
 
 class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRepository, CashCatalogRepository {
@@ -12,7 +11,7 @@ class KtorFinanceRepository(private val apiClient: FinanceApiClient) : FinanceRe
 
     private suspend fun <T> scoped(write: Boolean = false, action: suspend (FinanceApiClient) -> T): T = guarded {
         val bound = operations
-        if (bound == null) action(apiClient) else bound.run(write) { api, _ -> action(api) }
+        if (bound == null) action(apiClient) else bound.run(write) { api -> action(api) }
     }
 
     override suspend fun ledgerVersion(): Long = scoped { it.onlineLedgerVersion() }

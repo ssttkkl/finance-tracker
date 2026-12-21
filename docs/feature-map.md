@@ -2,7 +2,7 @@
 
 Rust 现金账单导入使用随包分发的 PDFium，PDF 和工作簿均在独立进程解析。解析结果和预览可暂存在内存或 R2，真实存储桶尚未联调。接入范围见[导入模块](import/feature-map.md)。
 
-Compose Web、Android 和 iOS 登录后在线读取工作区和收支账本。身份操作及工作区创建、切换使用 [Rust 身份合同](../compose/rust/crates/ft-contracts/identity.json)，创建或选择工作区后按当前会话读取数据。请求发不出去时显示“网络异常”。见[共享规则](shared/feature-map.md)和[工作区模块](workspace/feature-map.md)。
+Compose Web、Android 和 iOS 登录后在线读取工作区和收支账本。身份操作及工作区创建、切换使用 [Rust 身份合同](../compose/rust/crates/ft-contracts/identity.json)，创建或选择工作区后按当前会话读取数据。请求发不出去时显示“网络异常”，可以直接重试。启动、记账和查询收据都不需要下载收支账本。见[共享规则](shared/feature-map.md)和[工作区模块](workspace/feature-map.md)。
 
 本文是页面级功能、业务路径、实现证据、跨端覆盖与待办的统一盘点入口。按模块查页面，再进入模块文档查看入口、主路径、分支、失败恢复和实现证据；行为合同以 [OpenSpec 主规格](../openspec/specs/README.md) 为准。
 
@@ -51,7 +51,7 @@ flowchart TD
 
 [收支账本](cash-ledger/feature-map.md)的列表、筛选、分页、月度汇总、目录、流水详情和账单原文由 Rust 提供。Rust 支持记账时[新建账户](accounts/feature-map.md)、普通收入、支出、内部转账（含还款和换汇）及按操作 ID 查询收据。[账户修改与补齐币种](accounts/feature-map.md)已接入 Rust。Rust 支持同时修改手工转账的转出和转入流水，也可修改合并收支的备注和分类。独立草稿支持补填资金信息、分摊和转正式。新导入的流水保存支付方式和退款信息，修改草稿金额时同步更新。已有账单更新可以逐条处理，独立流水支持采用账单中的备注等信息、替换或清空账单原文。账本助手通过 Rust 代理模型、在线查账并在用户确认后记账。
 
-Rust 解析 XLSX 时按表头自动识别来源。银行账单同文件内的无编号重复消费按出现次数保留。完整覆盖见[导入回归夹具](import/cash-import-fixtures.md)。手工记账、转账及旧现金新增／校准已直接协调规范条目，保留原余额和投资行为；旧投影读取及服务端暂存导入 HTTP 方法已退役；物化表和内部旧编排尚待清理，离线状态呈现与重新联网完整流程、完整逐项导入结果页面和整个变更验收仍未完成。
+Rust 解析 XLSX 时按表头自动识别来源。银行账单同文件内的无编号重复消费按出现次数保留。完整覆盖见[导入回归夹具](import/cash-import-fixtures.md)。
 
 旧综合财务报表 `/api/v1/reports/finance` 已退役；账户余额和独立投资事件、持仓与估值读取保持。该接口不对应页面，现金汇总沿本机完整事实派生，边界见[投资模块](investment/feature-map.md)。
 

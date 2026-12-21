@@ -7,7 +7,6 @@ import com.finance.tracker.business.contracts.SessionDto
 import com.finance.tracker.business.contracts.UserDto
 import com.finance.tracker.business.contracts.WorkspaceDto
 import com.finance.tracker.business.contracts.Role
-import com.finance.tracker.business.contracts.LedgerVersionDto
 import com.finance.tracker.core.TokenStore
 import com.finance.tracker.data.*
 import com.finance.tracker.domain.LedgerCacheScope
@@ -66,12 +65,12 @@ class WebLedgerCacheErasureTest {
         } finally { eviction?.close(); old.clean(); fresh.clean() }
     }
 
-    @Test fun verifiedRestorationPrunesRealRevokedMaterialsBeforeRefreshingAndPublishing() = runTest {
+    @Test fun verifiedRestorationPrunesRealRevokedMaterialsWithoutDownloadingFacts() = runTest {
         val active = Fixture(); val revoked = Fixture(active.scope.apiOrigin, active.scope.principal, "revoked")
         val other = Fixture(active.scope.apiOrigin, ledgerOfflinePrincipal("other@example.test"), "other")
         val session = SessionDto(UserDto("synthetic@example.test"), active.scope.workspaceId,
             listOf(WorkspaceDto(active.scope.workspaceId, "Synthetic", Role.EDITOR)))
-        val snapshot = localCashLedgerOwnerSnapshot(); var requests = 0
+        var requests = 0
         var operation: LedgerSessionRestoration? = null
         val api = FinanceApiClient({ active.scope.apiOrigin }, object : TokenStore {
             var token: String? = "synthetic-restoration-token"
@@ -83,12 +82,6 @@ class WebLedgerCacheErasureTest {
             assertEquals("Bearer synthetic-restoration-token", request.headers[HttpHeaders.Authorization])
             val body = when (request.url.encodedPath) {
                 "/api/v1/auth/session" -> Json.encodeToString(session)
-                "/api/v1/ledger/version" -> {
-                    state(revoked.scope, false, false, false).await()
-                    state(other.scope, true, true, false).await()
-                    Json.encodeToString(LedgerVersionDto(snapshot.ledgerSeq))
-                }
-                "/api/v1/ledger/snapshot" -> Json.encodeToString(snapshot)
                 else -> error("Unexpected request")
             }
             respond(body, headers = headersOf(HttpHeaders.ContentType, "application/json"))
@@ -100,8 +93,11 @@ class WebLedgerCacheErasureTest {
             val recovery = LedgerSessionRestoration(api, ApiCredentialSnapshot("synthetic-restoration-token", active.scope.apiOrigin),
                 active.directory, ticket).also { operation = it }
             assertEquals(session, recovery.restore())
-            assertNotNull(recovery.page()); assertEquals(3, requests)
-            assertEquals(active.scope, active.directory.current(ticket))
+            assertEquals(1, requests)
+            state(revoked.scope, false, false, false).await()
+            state(other.scope, true, true, false).await()
+            assertNull(assertNotNull(recovery.cashCreationJournal()).read())
+            assertNull(active.directory.current(ticket))
             assertEquals(setOf(active.scope, other.scope), active.directory.scopes(ticket).toSet())
             assertEquals(otherDigest, digest(other.scope).await().toString())
             state(active.scope, true, true, true).await()

@@ -31,7 +31,7 @@ internal class OnlineImportPreparation(
 
     private suspend fun <T> online(write: Boolean = false, call: suspend FinanceApiClient.() -> T): T =
         try {
-            operations.run(write) { api, _ -> api.call() }
+            operations.run(write) { api -> api.call() }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {

@@ -38,9 +38,9 @@ Rust 的[收支编辑接口](../../compose/rust/crates/ft-server/src/cash_page/d
 
 现金发生时间在服务端录入、规范写集及共享记录值／行归一沿 UTC 1900 年至 2100 年（含首尾日期）校验；投资、系统时间、原始账单与筛选日期保持各自合同。普通现金、含现金端转账及现金编辑在提交前校验，端侧金额筛选限制整数 20 位／小数 18 位，完整金额汇总不受单笔输入精度截断。
 
-共享规则覆盖来源核心判断、候选召回、稳定提案引用、关系硬约束、镜像／退款／转账配对及端侧完整导入计算，后端复用同一规则。退款商户文本由两端共同调用 [normalizeCashMerchant](../../compose/business-domain/src/commonMain/kotlin/com/finance/tracker/business/domain/LocalCashMerchant.kt)，保留原 Java word／ROOT 语义；原 Kotlin 侧的独立对照测试随 `compose/backend` 一并删除，现由 Rust `ft-import` 的单测覆盖同一批向量。全历史规范事实由已鉴权快照提供，三端 [浏览 owner](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/core/LocalCashLedgerOwner.kt)按固定登录范围持有加密缓存，统一筛选、游标、全局选项、显式时区日期和完整月份统计。关键词按普通文字包含及忽略大小写处理，不改变导入商户匹配。启动、写入及已提交收据恢复刷新原会话，保存失败保留材料；离线状态呈现与重新联网完整流程及整个离线导入验收仍待完成。
+Rust 处理来源识别、关联候选、退款和转账配对，按工作区、筛选条件、时区和账本版本返回分页结果与完整月份的汇总。三端直接使用这些结果，不再下载账本快照来计算收支。
 
-正式[应用入口](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)使用 Ktor 请求收支分页、目录、流水详情、成员和账单原文。条目发生变化时隐藏过期的金额，点击重试重新读取详情。导入、记账及恢复、编辑、关联建议与助手尚未打通 Rust 端到端流程。
+正式[应用入口](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/app/FinanceTrackerGraph.kt)在线读取收支、目录、流水详情、成员和账单原文。条目发生变化时隐藏过期的金额，点击重试重新读取详情。请求发不出去时提示“网络异常”，下一次操作仍可直接发起。记账结果不确定时，在原会话下查找收据。
 
 [设置分类](../../compose/rust/crates/ft-server/src/catalog/classification.rs)和[批量删除](../../compose/rust/crates/ft-server/src/catalog/entry_deletion.rs)按收支 ID 和账本版本操作。三端和 [CLI](../../compose/README.md#删除收支) 都能先查看涉及的收支、流水和关联组数量。取消时保留选择。确认后整组删除并清理来源和相关候选，保留原流水与支付组成用于审计。列表有变化时需要重新选择。
 
@@ -85,8 +85,8 @@ Rust 的[收支编辑接口](../../compose/rust/crates/ft-server/src/cash_page/d
 - [`CashLedgerScreen.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/CashLedgerScreen.kt)
 - [`CashLedgerScrollbar.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/CashLedgerScrollbar.kt)
 - [`CashProjectionPagingSource.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/CashProjectionPagingSource.kt)
-- [`LocalFirstFinanceRepository.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/LocalFirstFinanceRepository.kt)
-- [`LocalCashLedgerReader.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/core/LocalCashLedgerReader.kt)
+- [`FinanceRepositoryImpl.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/FinanceRepositoryImpl.kt)
+- [`CashMaintenanceRepositoryImpl.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/CashMaintenanceRepositoryImpl.kt)
 - [`FinanceComponents.kt`](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/presentation/FinanceComponents.kt)
 - [`docs/shared/design-system/registry.yaml`](../shared/design-system/registry.yaml)
 - [`compose-cash-ledger-redesign/tasks.md`](../../openspec/changes/archive/2026-10-21-compose-cash-ledger-redesign/tasks.md)

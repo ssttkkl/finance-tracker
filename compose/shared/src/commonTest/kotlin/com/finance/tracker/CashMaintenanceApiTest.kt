@@ -19,10 +19,10 @@ class CashMaintenanceApiTest {
             calls += body(it)
         }
         val operations = object : CashBusinessOperations {
-            override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T {
+            override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T {
                 assertTrue(write)
                 val api = root.boundTo(ApiCredentialSnapshot("isolated-token", "https://api.example.test"), "ws")
-                return action(api) { fail("分类写入不应下载账本快照") }
+                return action(api)
             }
         }
         try {
@@ -148,26 +148,24 @@ class CashMaintenanceApiTest {
         assertEquals("pending", call!!.url.parameters["confirmation_status"])
         pages.close()
     }
-    @Test fun commitForwardsTheConfirmedLedgerSequenceAsTheRefreshFloor() = runTest {
+    @Test fun commitReturnsTheConfirmedLedgerSequence() = runTest {
         var call: HttpRequestData? = null
         val receipt = MUTATION_RECEIPT.replace("\"retained_transaction_id\"", "\"ledger_seq\":\"41\",\"retained_transaction_id\"")
         val api = client(receipt) { call = it }
-        val floors = mutableListOf<String?>()
-        KtorCashMaintenanceRepository(api) { { floor -> floors += floor } }.commit(ImportFrozenCommand("mp_one", 9, "key"))
-        assertEquals(listOf<String?>("41"), floors)
+        val result = KtorCashMaintenanceRepository(api).commit(ImportFrozenCommand("mp_one", 9, "key"))
+        assertEquals("41", result.ledgerSeq)
         assertEquals("/api/v1/cash-mutations/plans/mp_one/commit", call!!.url.encodedPath)
         api.close()
     }
 
-    @Test fun onlyACommittedResolutionRefreshesTheCache() = runTest {
+    @Test fun onlyACommittedResolutionReturnsAReceipt() = runTest {
         for (status in listOf("pending", "retry_original", "not_committed", "committed")) {
             val receipt = if (status == "committed") MUTATION_RECEIPT else "null"
             val api = client("""{"status":"$status","receipt":$receipt}""") {}
-            val floors = mutableListOf<String?>()
-            val result = KtorCashMaintenanceRepository(api) { { floor -> floors += floor } }
+            val result = KtorCashMaintenanceRepository(api)
                 .resolve(ImportFrozenCommand("mp_one", 9, "original-key"))
             assertEquals(status, result.status)
-            assertEquals(if (status == "committed") listOf<String?>(null) else emptyList(), floors)
+            assertEquals(status == "committed", result.receipt != null)
             api.close()
         }
     }
@@ -196,7 +194,7 @@ class CashMaintenanceApiTest {
     @Test fun boundFactoriesFreezeSelectionsAndPatchesWithoutDownloadingLedger() = runTest {
         val ids = mutableListOf("cash-entry:original")
         val patch = linkedMapOf<String, com.finance.tracker.domain.StructuredValue>("note" to com.finance.tracker.domain.StructuredText("original"))
-        val bodies = mutableListOf<JsonObject>(); val refreshes = mutableListOf<String?>()
+        val bodies = mutableListOf<JsonObject>()
         val api = FinanceApiClient({ "https://api.example.test" }, MaintenanceTokenStore(), MockEngine { request ->
             bodies += body(request)
             val response = when (request.url.encodedPath.substringAfterLast('/')) {
@@ -208,9 +206,9 @@ class CashMaintenanceApiTest {
             respond(response, headers = headersOf(HttpHeaders.ContentType, "application/json"))
         })
         val operations = object : CashBusinessOperations {
-            override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T {
+            override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T {
                 ids.clear(); patch["note"] = com.finance.tracker.domain.StructuredText("later")
-                return action(api) { refreshes += it }
+                return action(api)
             }
         }
         try {
@@ -218,7 +216,6 @@ class CashMaintenanceApiTest {
             assertEquals(9007199254740994L, result.projectionVersion)
             assertEquals(JsonArray(listOf(JsonPrimitive("cash-entry:original"))), bodies[0]["projection_ids"])
             assertEquals("9007199254740993", bodies[0].getValue("projection_version").jsonPrimitive.content)
-            assertEquals(emptyList<String?>(), refreshes)
             patch["note"] = com.finance.tracker.domain.StructuredText("original")
             KtorCashMaintenanceRepository(api, operations).preview(com.finance.tracker.domain.CashMaintenanceRequest(
                 "edit_entry", "11", 3, com.finance.tracker.domain.StructuredObject(patch), "entry", 1))
@@ -231,7 +228,6 @@ class CashMaintenanceApiTest {
             assertEquals(bodies[0]["projection_ids"], bodies[2]["projection_ids"])
             assertEquals(bodies[2] + ("confirmed" to JsonPrimitive(true)), bodies[3].toMap())
             assertEquals("9007199254740994", bodies[3].getValue("projection_version").jsonPrimitive.content)
-            assertEquals(emptyList<String?>(), refreshes)
         } finally { api.close() }
     }
 

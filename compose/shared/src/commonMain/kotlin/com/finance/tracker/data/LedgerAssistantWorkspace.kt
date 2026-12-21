@@ -50,7 +50,7 @@ internal class LedgerAssistantWorkspace(
             if (command == null || command.receipt != null) conversation
             else {
                 val receipt = try {
-                    useApi(write = false) { api, _ -> api.readCashMutationReceiptByKey(command.id) }
+                    useApi(write = false) { api -> api.readCashMutationReceiptByKey(command.id) }
                 } catch (_: ApiFailure) {
                     null
                 } catch (_: FinanceTransportFailure) {
@@ -211,14 +211,13 @@ internal class LedgerAssistantWorkspace(
         try {
             if (command.receipt == null) {
                 try {
-                    useApi(write = true) { api, refresh ->
+                    useApi(write = true) { api ->
                         val saved = api.executeFixedCashCommand(command, lookupFirst)
                         mutex.withLock {
                             val newest = current(id)
                             check(newest.draft?.command?.id == command.id)
                             recordReceipt(newest, saved).also(onUpdate)
                         }
-                        refresh(saved.ledgerSeq)
                     }
                 } catch (failure: ClientOperationFailure) {
                     if (failure.commitState == "not_committed") mutex.withLock {
@@ -336,7 +335,7 @@ internal class LedgerAssistantWorkspace(
         }
 
         return try {
-            val round = useApi(write = false) { api, _ ->
+            val round = useApi(write = false) { api ->
                 val messageId = delivery?.messageId ?: initial.messages.lastOrNull { it.delivery != null }?.delivery?.messageId
                 val skills = messageId?.let {
                     LedgerAssistantSkills(
@@ -465,11 +464,11 @@ internal class LedgerAssistantWorkspace(
         }
     }
 
-    private suspend fun <T> useApi(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T =
-        operations.run(write) { api, refresh ->
+    private suspend fun <T> useApi(write: Boolean, action: suspend (FinanceApiClient) -> T): T =
+        operations.run(write) { api ->
             if (api.expectedWorkspace != workspaceId || api.expectedPrincipalEmail != principal)
                 throw CancellationException("ledger_assistant_workspace_changed")
-            action(api, refresh)
+            action(api)
         }
 
     private suspend fun current(id: String): LedgerAssistantConversation = store.list().single { it.id == id }

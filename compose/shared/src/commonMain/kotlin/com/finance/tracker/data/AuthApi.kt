@@ -12,6 +12,11 @@ import kotlinx.serialization.Serializable
 
 suspend fun FinanceApiClient.hasStoredSessionToken(): Boolean = readToken() != null
 
+internal suspend fun FinanceApiClient.verifiedSession(credentials: ApiCredentialSnapshot): SessionDto {
+    if (credentials.token == null) throw ApiFailure("authentication_required", 401)
+    return session(credentials, preserveHttpRejectionOnBodyFailure = true)
+}
+
 suspend fun FinanceApiClient.session(): SessionDto = session(captureCredentials())
 
 internal suspend fun FinanceApiClient.session(credentials: ApiCredentialSnapshot,

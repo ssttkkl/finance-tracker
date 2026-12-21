@@ -27,18 +27,17 @@ class CashCreationApiTest {
         assertTrue(bodies.all { it["note"] == JsonPrimitive("") && "idempotency_key" !in it && "entry_id" !in it })
         api.close()
     }
-    @Test fun aSuccessfulCreationRefreshesTheLocalSnapshotOnce() = runTest {
+    @Test fun successfulCreationOnlySendsTheRequestedWrites() = runTest {
+        var requests = 0
         val api = FinanceApiClient({ "https://api.example.test" }, CreationTokenStore(), MockEngine {
+            requests++
             respond("""{"ok":true,"rows":[],"data":{}}""", HttpStatusCode.Created,
                 headersOf(HttpHeaders.ContentType, "application/json"))
         })
-        var refreshes = 0
-        var captures = 0
-        val repo = KtorCashCreationRepository(api) { captures++; { _ -> refreshes++ } }
+        val repo = KtorCashCreationRepository(api)
         val input = StructuredObject(emptyMap())
         repo.createRecord(input); repo.createTransfer(input)
-        assertEquals(2, refreshes)
-        assertEquals(2, captures)
+        assertEquals(2, requests)
         api.close()
     }
     @Test fun rejectedDirectCommandPreservesServerFailureWithoutRetry() = runTest {
@@ -47,10 +46,8 @@ class CashCreationApiTest {
             calls++; respond("""{"error":{"code":"invalid_record","message":"invalid"}}""", HttpStatusCode.UnprocessableEntity,
                 headersOf(HttpHeaders.ContentType, "application/json"))
         })
-        var refreshes = 0
-        val failure = assertFailsWith<DomainFailure> { KtorCashCreationRepository(api) { { _ -> refreshes++ } }.createRecord(StructuredObject(emptyMap())) }
+        val failure = assertFailsWith<DomainFailure> { KtorCashCreationRepository(api).createRecord(StructuredObject(emptyMap())) }
         assertEquals("invalid_record", failure.code); assertEquals(422, failure.status); assertEquals(1, calls)
-        assertEquals(0, refreshes)
         api.close()
     }
 
@@ -65,8 +62,8 @@ class CashCreationApiTest {
         try {
             val bound = api.boundTo(ApiCredentialSnapshot("other-token", "https://api.example.test"), "workspace", "other@example.test")
             val operations = object : CashBusinessOperations {
-                override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T =
-                    action(bound) {}
+                override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T =
+                    action(bound)
             }
             val repo = KtorCashCreationRepository(api, operations)
             val input = StructuredObject(mapOf(
@@ -116,8 +113,8 @@ class CashCreationApiTest {
         try {
             val bound = api.boundTo(ApiCredentialSnapshot("owner-token", "https://api.example.test"), "workspace", "owner@example.test")
             val operations = object : CashBusinessOperations {
-                override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T =
-                    action(bound) {}
+                override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T =
+                    action(bound)
             }
             val repo = KtorCashCreationRepository(api, operations) { journal }
             val draft = CashCreationDraft(CashOrdinaryInput(emptyMap()), CashTransferInput())

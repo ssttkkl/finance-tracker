@@ -36,7 +36,6 @@ internal suspend fun verifyCreationCommands(mode: CashCreationMode, fixture: Str
             val status = source.getValue("status").jsonPrimitive.int
             val response = source.getValue("body").jsonObject
             val calls = mutableListOf<HttpMethod>()
-            val refreshed = mutableListOf<String?>()
             val engine = MockEngine { call ->
                 assertEquals(workspace, call.headers["x-ft-workspace-id"])
                 calls += call.method
@@ -56,9 +55,9 @@ internal suspend fun verifyCreationCommands(mode: CashCreationMode, fixture: Str
             try {
                 val fixed = client.boundTo(ApiCredentialSnapshot("synthetic", "https://api.example.invalid", workspace), workspace, principal)
                 val operations = object : CashBusinessOperations {
-                    override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T {
+                    override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T {
                         assertTrue(write)
-                        return action(fixed) { refreshed.add(it) }
+                        return action(fixed)
                     }
                 }
                 val repository = KtorCashCreationRepository(client, operations)
@@ -69,8 +68,6 @@ internal suspend fun verifyCreationCommands(mode: CashCreationMode, fixture: Str
                     send()
                     assertEquals(listOf(HttpMethod.Post), calls)
                     resume()
-                    val version = response.getValue("ledger_seq").jsonPrimitive.content
-                    assertEquals(listOf<String?>(version, version), refreshed)
                     success++
                     exact = exact || input["amount"] == JsonPrimitive(precise)
                 } else {
@@ -87,7 +84,6 @@ internal suspend fun verifyCreationCommands(mode: CashCreationMode, fixture: Str
                         assertEquals(response.getValue("error").jsonObject.getValue("code").jsonPrimitive.content, failure.code)
                         rejected++
                     }
-                    assertTrue(refreshed.isEmpty())
                 }
                 assertEquals(if (status == 200) listOf(HttpMethod.Post, HttpMethod.Get) else listOf(HttpMethod.Post), calls)
             } finally { client.close() }

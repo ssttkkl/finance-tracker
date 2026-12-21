@@ -15,7 +15,7 @@ import kotlinx.serialization.json.contentOrNull
 /** 工具和记账确认卡共用当前会话的在线读接口。 */
 internal class OnlineAssistantReader(private val operations: CashBusinessOperations) : LedgerLocalReader {
     private suspend fun <T> read(block: suspend FinanceApiClient.() -> T): T =
-        operations.run { api, _ -> api.block() }
+        operations.run { api -> api.block() }
 
     override suspend fun ledgerVersion() = read { onlineLedgerVersion() }
 

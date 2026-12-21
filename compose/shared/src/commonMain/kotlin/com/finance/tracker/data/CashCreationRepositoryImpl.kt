@@ -14,8 +14,7 @@ import com.finance.tracker.client.freezeCashRecord
 import com.finance.tracker.client.freezeCashTransfer
 import com.finance.tracker.client.ClientPendingCommand
 
-class KtorCashCreationRepository(private val api: FinanceApiClient,
-    private val captureRefresh: suspend () -> (suspend (String?) -> Unit) = { {} }) : CashCreationRepository {
+class KtorCashCreationRepository(private val api: FinanceApiClient) : CashCreationRepository {
     private var operations: CashBusinessOperations? = null
     private var journal: (suspend (FinanceApiClient) -> CashCreationJournal)? = null
     internal constructor(api: FinanceApiClient, operations: CashBusinessOperations,
@@ -27,10 +26,10 @@ class KtorCashCreationRepository(private val api: FinanceApiClient,
     override val supportsDurableRecovery: Boolean get() = journal != null
 
     override suspend fun pending(workspaceId: String, principalEmail: String): CashCreationRecovery? =
-        bound(workspaceId, principalEmail) { fixed, _ -> checkNotNull(journal).invoke(fixed).read() }
+        bound(workspaceId, principalEmail) { fixed -> checkNotNull(journal).invoke(fixed).read() }
 
     override suspend fun acknowledgeRecovery(commandId: String, workspaceId: String, principalEmail: String) {
-        bound(workspaceId, principalEmail) { fixed, _ ->
+        bound(workspaceId, principalEmail) { fixed ->
             val storage = checkNotNull(journal).invoke(fixed)
             val saved = storage.read()
             if (saved != null && saved.command.id == commandId && saved.command.receipt != null) storage.swap(saved, null)
@@ -38,7 +37,7 @@ class KtorCashCreationRepository(private val api: FinanceApiClient,
     }
 
     override suspend fun saveRecovery(recovery: CashCreationRecovery, workspaceId: String, principalEmail: String, lookupFirst: Boolean) {
-        bound(workspaceId, principalEmail, write = true) { fixed, refresh ->
+        bound(workspaceId, principalEmail, write = true) { fixed ->
             val storage = checkNotNull(journal).invoke(fixed)
             val saved = storage.read()
             if (saved != null && saved.command.copy(receipt = null) != recovery.command.copy(receipt = null))
@@ -54,18 +53,17 @@ class KtorCashCreationRepository(private val api: FinanceApiClient,
             }
             if (original.command.receipt == null && !storage.swap(original, original.copy(command = original.command.copy(receipt = receipt))))
                 throw ClientOperationFailure("result_unknown", commitState = "unknown", operationId = original.command.id)
-            refresh(receipt.ledgerSeq)
         }
     }
 
     private suspend fun <T> bound(workspaceId: String, principalEmail: String, write: Boolean = false,
-        action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T {
+        action: suspend (FinanceApiClient) -> T): T {
         val operations = checkNotNull(operations)
         return try {
-            operations.run(write) { fixed, refresh ->
+            operations.run(write) { fixed ->
                 if (fixed.expectedWorkspace != workspaceId || fixed.expectedPrincipalEmail != principalEmail)
                     throw CancellationException("ledger_session_operation_superseded")
-                action(fixed, refresh)
+                action(fixed)
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { throw failure.toDomainFailure() }
@@ -84,9 +82,9 @@ class KtorCashCreationRepository(private val api: FinanceApiClient,
 
     private suspend fun save(mode: CashCreationMode, input: StructuredObject, key: String, accountIds: List<String>,
         workspaceId: String, principalEmail: String, lookupFirst: Boolean) {
-        bound(workspaceId, principalEmail, write = true) { fixed, refresh ->
+        bound(workspaceId, principalEmail, write = true) { fixed ->
             val command = freezeComposeCashCreation(mode, input, key, accountIds)
-            refresh(fixed.executeFixedCashCommand(command, lookupFirst).ledgerSeq)
+            fixed.executeFixedCashCommand(command, lookupFirst)
         }
     }
     private suspend fun send(path: String, input: StructuredObject) {
@@ -94,12 +92,9 @@ class KtorCashCreationRepository(private val api: FinanceApiClient,
         try {
             val bound = operations
             if (bound == null) {
-                val refresh = captureRefresh()
                 api.request<JsonObject>(HttpMethod.Post, path, frozen)
-                refresh(null)
-            } else bound.run(write = true) { fixed, refresh ->
+            } else bound.run(write = true) { fixed ->
                 fixed.request<JsonObject>(HttpMethod.Post, path, frozen)
-                refresh(null)
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { throw failure.toDomainFailure() }

@@ -55,11 +55,10 @@ fun createFinanceTrackerGraph(apiOrigin: String, tokenStore: TokenStore): Financ
     val remoteSessionRepository = KtorSessionRepository(apiClient)
     val sessionRepository = SessionCacheRepository(
         delegate = remoteSessionRepository,
-        diagnosticLogger = diagnosticLogger,
         apiOrigin = apiOrigin,
         captureCredentials = { apiClient.captureCredentials() },
         clearRejectedToken = { apiClient.clearTokenIfCurrent(it) },
-        createRestoration = { owner, ticket, credentials -> LedgerSessionRestoration(apiClient, credentials, owner, ticket, online = true) },
+        createRestoration = { owner, ticket, credentials -> LedgerSessionRestoration(apiClient, credentials, owner, ticket) },
         authenticate = { email, password, registering, owner, ticket ->
             if (registering) apiClient.registerWithCredentials(email, password, owner, ticket)
             else apiClient.loginWithCredentials(email, password, owner, ticket)

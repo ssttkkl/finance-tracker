@@ -56,11 +56,11 @@ class ImportAccountScopeTest {
             val patch = accountPatch("Original").fields.toMutableMap()
             val currencies = mutableListOf("CNY")
             val repository = OnlineAccountRepository(TaskRepository(), object : CashBusinessOperations {
-                override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T {
+                override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T {
                     assertTrue(write)
                     patch.clear()
                     currencies.clear()
-                    return action(api) {}
+                    return action(api)
                 }
             })
             val id = "9007199254740993"

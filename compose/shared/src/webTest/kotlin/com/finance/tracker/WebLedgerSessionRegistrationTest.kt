@@ -26,10 +26,10 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 class WebLedgerSessionRegistrationTest {
-    @Test fun restorationCombinesNativeFetchRejectionWithARealEncryptedColdReopen() = runTest {
+    @Test fun nativeFetchRejectionCannotRestoreAnEncryptedSession() = runTest {
         val fixture = Fixture("http://127.0.0.1:9")
         val client = PublicationClient(fixture.scope)
-        val api = FinanceApiClient({ fixture.scope.apiOrigin }, client)
+        val api = FinanceApiClient({ fixture.scope.apiOrigin }, client, allowInsecureHttp = true)
         var cache: LedgerStorage? = null
         var operation: LedgerSessionRestoration? = null
         try {
@@ -42,11 +42,7 @@ class WebLedgerSessionRegistrationTest {
             assertState(fixture.scope, true, true, false).await()
             val recovery = LedgerSessionRestoration(api, client.credentials, fixture.directory,
                 fixture.directory.begin(fixture.scope.apiOrigin)).also { operation = it }
-            assertEquals(publicationSession(), recovery.restore()) // Real native fetch rejection, not MockEngine I/O.
-            assertEquals(17, assertNotNull(recovery.options()).recordTypes.size)
-            assertEquals(0L, assertNotNull(recovery.categories()).revision)
-            assertEquals(listOf("Cash"), assertNotNull(recovery.accounts()).map { it.name })
-            assertNotNull(recovery.page())
+            assertFailsWith<kotlinx.io.IOException> { recovery.restore() }
             recovery.close()
             assertState(fixture.scope, true, true, false).await()
             createPlatformLedgerCacheErasure(fixture.scope, fixture.directory,
@@ -63,7 +59,9 @@ class WebLedgerSessionRegistrationTest {
     @Test fun restorationCancellationAfterRealFactoryOpenRetainsOwnershipUntilExplicitClose() = runTest {
         val fixture = Fixture("http://127.0.0.1:9")
         val client = PublicationClient(fixture.scope)
-        val api = FinanceApiClient({ fixture.scope.apiOrigin }, client)
+        val api = FinanceApiClient({ fixture.scope.apiOrigin }, client, MockEngine {
+            respond(Json.encodeToString(publicationSession()), headers = io.ktor.http.headersOf("Content-Type", "application/json"))
+        }, allowInsecureHttp = true)
         val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
         var cache: LedgerStorage? = null
         var operation: LedgerSessionRestoration? = null
@@ -77,18 +75,18 @@ class WebLedgerSessionRegistrationTest {
             seeded.close()
             val recovery = LedgerSessionRestoration(api, client.credentials, fixture.directory,
                 fixture.directory.begin(fixture.scope.apiOrigin)) { selected, existing, registration ->
-                assertTrue(existing)
+                assertFalse(existing)
                 val storage = createWebLedgerFactCache(selected, existingOnly = existing, registration = registration)
                 entered.complete(Unit); release.await()
                 storage
             }.also { operation = it }
-            restoring = launch { recovery.restore() }
+            recovery.restore()
+            restoring = launch { assertNotNull(recovery.cashCreationJournal()).read() }
             entered.await(); restoring.cancel(); browserTurn().await()
             assertFalse(restoring.isCompleted)
             assertState(fixture.scope, true, true, true).await()
             release.complete(Unit); restoring.join()
             assertTrue(restoring.isCancelled)
-            assertNull(recovery.page())
             recovery.close()
             assertState(fixture.scope, true, true, false).await()
         } finally {
@@ -116,14 +114,13 @@ class WebLedgerSessionRegistrationTest {
                 fixture.scope, initial, publicationSession())
             initial.close()
             val owner = LedgerSessionCacheOwner(client.api, fixture.directory,
-                fixture.directory.begin(fixture.scope.apiOrigin), fixture.scope, client.credentials) { existing, registration ->
-                assertTrue(existing)
-                val storage = createWebLedgerFactCache(fixture.scope, existingOnly = existing, registration = registration)
+                fixture.directory.begin(fixture.scope.apiOrigin), fixture.scope, client.credentials) { registration ->
+                val storage = createWebLedgerFactCache(fixture.scope, existingOnly = false, registration = registration)
                 entered.complete(Unit); release.await()
                 storage
             }
             owned = owner
-            reading = launch { owner.readOfflineSession() }
+            reading = launch { owner.cashCreationJournal().read() }
             entered.await(); reading.cancel(); browserTurn().await()
             assertFalse(reading.isCompleted)
             assertState(fixture.scope, true, true, true).await()
@@ -139,70 +136,6 @@ class WebLedgerSessionRegistrationTest {
                     owned?.close(); seed?.close()
                     createWebLedgerCacheErasure(fixture.scope, fixture.directory).clear()
                 } finally { client.api.close(); fixture.clean() }
-            }
-        }
-    }
-
-    @Test fun scopedOwnerRefreshAndColdRecoveryUseRealEncryptedMaterials() = runTest {
-        val fixture = Fixture()
-        val snapshot = localCashLedgerOwnerSnapshot()
-        var storedToken = "synthetic-owner-token"
-        var requests = 0
-        val api = FinanceApiClient({ fixture.scope.apiOrigin }, object : TokenStore {
-            override suspend fun get() = storedToken
-            override suspend fun set(value: String) { storedToken = value }
-            override suspend fun clear() = error("No logout in this storage composition test")
-        }, MockEngine { request ->
-            requests++
-            assertEquals(fixture.scope.apiOrigin, "https://" + request.url.host)
-            assertEquals("Bearer synthetic-owner-token", request.headers[io.ktor.http.HttpHeaders.Authorization])
-            if (request.url.encodedPath.startsWith("/api/v1/ledger/")) {
-                assertEquals("workspace", request.url.parameters["workspace_id"])
-            }
-            val body = when (request.url.encodedPath) {
-                "/api/v1/ledger/version" -> """{"ledger_seq":"${snapshot.ledgerSeq}"}"""
-                "/api/v1/ledger/snapshot" -> Json.encodeToString(snapshot)
-                "/api/v1/auth/session" -> throw kotlinx.io.IOException("synthetic disconnected session transport")
-                else -> error("Unexpected network request")
-            }
-            respond(body, headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"))
-        })
-        val credentials = ApiCredentialSnapshot(storedToken, fixture.scope.apiOrigin)
-        val first = LedgerSessionCacheOwner(api, fixture.directory, fixture.ticket(), fixture.scope, credentials) { existing, registration ->
-            assertFalse(existing)
-            createWebLedgerFactCache(fixture.scope, existingOnly = existing, registration = registration)
-        }
-        var second: LedgerSessionCacheOwner? = null
-        try {
-            first.refresh(publicationSession())
-            val page = assertNotNull(first.page())
-            assertEquals(2, requests)
-            assertState(fixture.scope, true, true, true).await()
-            first.close()
-            assertState(fixture.scope, true, true, false).await()
-            val ticket = fixture.directory.begin(fixture.scope.apiOrigin)
-            val recovered = LedgerSessionCacheOwner(api, fixture.directory, ticket, fixture.scope, credentials) { existing, registration ->
-                assertTrue(existing)
-                createWebLedgerFactCache(fixture.scope, existingOnly = existing, registration = registration)
-            }
-            second = recovered
-            assertEquals(publicationSession(), recovered.readOfflineSession())
-            assertEquals(page, recovered.page())
-            assertEquals(2, requests) // No HTTP during cold recovery or browsing.
-            assertEquals(publicationSession(), api.restoreSessionWithOfflineFallback(credentials) { recovered.readOfflineSession() })
-            assertEquals(3, requests) // One failed synthetic authentication request selects the existing encrypted identity.
-            first.close() // A completed old owner cannot interfere with the new lease.
-            assertEquals(page, recovered.page())
-            api.writeToken("later-login")
-            assertFailsWith<CancellationException> { recovered.page() }
-            recovered.close()
-            assertState(fixture.scope, true, true, false).await()
-        } finally {
-            withContext(NonCancellable) {
-                try {
-                    second?.close(); first.close()
-                    createWebLedgerCacheErasure(fixture.scope, fixture.directory).clear()
-                } finally { api.close(); fixture.clean() }
             }
         }
     }

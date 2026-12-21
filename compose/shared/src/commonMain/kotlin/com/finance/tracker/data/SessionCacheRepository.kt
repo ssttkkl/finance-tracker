@@ -1,15 +1,9 @@
 package com.finance.tracker.data
 
 import com.finance.tracker.domain.*
-import com.finance.tracker.core.DiagnosticLogger
-import com.finance.tracker.core.DiagnosticFeature
-import com.finance.tracker.core.DiagnosticAction
-import com.finance.tracker.core.NoOpDiagnosticLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -22,11 +16,7 @@ import kotlinx.coroutines.withContext
 internal class SessionSignOutFailure(val tokenFailure: Throwable, val cacheFailure: Throwable) :
     Exception(tokenFailure.message, tokenFailure)
 
-/**
- * Session repository that owns the local ledger lifecycle: one restoration per verified or
- * offline-restored session, plus the caches of the last verified identity and of rejected tokens.
- * It records only opaque principals and exposes the ready local reader for business reads.
- */
+/** 每次操作绑定已验证的会话，切换身份后拒绝发布旧结果。 */
 internal class SessionCacheRepository(
     private val delegate: SessionRepository,
     apiOrigin: String,
@@ -35,7 +25,6 @@ internal class SessionCacheRepository(
     private val createRestoration: suspend (LedgerSessionDirectory, LedgerSessionTicket, ApiCredentialSnapshot) -> LedgerSessionLocal,
     private val authenticate: suspend (String, String, Boolean, LedgerSessionDirectory, LedgerSessionTicket) -> AuthenticatedApiSession,
     private val bindSession: (ApiCredentialSnapshot) -> SessionRepository,
-    private val diagnosticLogger: DiagnosticLogger = NoOpDiagnosticLogger,
     private val directory: () -> LedgerSessionDirectory = {
         LedgerSessionDirectory(createPlatformLedgerSessionLocatorStorage())
     },
@@ -54,8 +43,6 @@ internal class SessionCacheRepository(
     private val rejected = MutableStateFlow<SessionRejection?>(null)
     override val rejection = rejected.map { it }
     private val publishedLocal = MutableStateFlow<ActiveLocal?>(null)
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    override val offline = publishedLocal.flatMapLatest { it?.local?.offline ?: flowOf(false) }.distinctUntilChanged()
     override val ledgerSessionReady = publishedLocal.map { it != null }.distinctUntilChanged()
     private var local: ActiveLocal?
         get() = publishedLocal.value
@@ -71,11 +58,7 @@ internal class SessionCacheRepository(
 
     private data class Identity(val principal: String)
 
-    /** Read eligibility and refresh order belong to this single published restoration. */
-    private class ActiveLocal(val local: LedgerSessionLocal, val session: Session, val generation: Long) {
-        var refreshEpoch = 0L
-        var readable = true
-    }
+    private class ActiveLocal(val local: LedgerSessionLocal, val session: Session, val generation: Long)
 
     internal fun businessOperations(api: FinanceApiClient): CashBusinessOperations = businessOperations(api, expected = null)
 
@@ -83,15 +66,14 @@ internal class SessionCacheRepository(
         businessOperations(api, expected = null, expectedSession = session)
 
     private fun businessOperations(api: FinanceApiClient, expected: ActiveLocal?, expectedSession: Session? = null): CashBusinessOperations = object : CashBusinessOperations {
-        override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T {
+        override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T {
             val original = expected ?: publishedLocal.value ?: throw DomainFailure("projection.unavailable", 503, FailureCategory.RECOVERABLE)
-            val (workspace, refresh, generation) = mutex.withLock {
+            val (workspace, generation) = mutex.withLock {
                 if (expectedSession != null && original.session !== expectedSession)
                     throw CancellationException("ledger_session_operation_superseded")
                 if (local !== original || this@SessionCacheRepository.generation != original.generation) throw CancellationException("ledger_session_operation_superseded")
-                if (write && original.local.offline.value) throw DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
                 val workspace = checkNotNull(original.session.activeWorkspaceId)
-                Triple(workspace, refreshFor(original, original.generation), original.generation)
+                workspace to original.generation
             }
             suspend fun checkCurrent() {
                 currentCoroutineContext().ensureActive()
@@ -106,19 +88,17 @@ internal class SessionCacheRepository(
                 mutex.withLock {
                     if (local !== original || this@SessionCacheRepository.generation != generation)
                         throw CancellationException("ledger_session_operation_superseded")
-                    if (write && original.local.offline.value)
-                        throw DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
                 }
             }
             checkCurrent()
-            return withRejectionCleanup(original, workspaceRead = !write) { action(bound, refresh) }.also { checkCurrent() }
+            return withRejectionCleanup(original, workspaceRead = !write) { action(bound) }.also { checkCurrent() }
         }
     }
 
     internal suspend fun openAssistantWorkspace(api: FinanceApiClient, session: Session): LedgerAssistantWorkspace {
         val active = mutex.withLock {
             val current = local ?: throw CancellationException("ledger_assistant_workspace_changed")
-            if (current.session !== session || current.generation != generation || !current.readable)
+            if (current.session !== session || current.generation != generation)
                 throw CancellationException("ledger_assistant_workspace_changed")
             current
         }
@@ -148,112 +128,6 @@ internal class SessionCacheRepository(
                 ensureScope(original)
                 return journal.swap(previous, next).also { ensureScope(original) }
             }
-        }
-    }
-
-    /** User-requested synchronization may retain an already readable cache only on transport loss. */
-    internal suspend fun refreshBrowsingFacts(): Boolean {
-        val original = publishedLocal.value ?: throw DomainFailure("projection.unavailable", 503, FailureCategory.RECOVERABLE)
-        return refreshBrowsingFacts(original)
-    }
-
-    private suspend fun refreshBrowsingFacts(original: ActiveLocal): Boolean {
-        val (generation, epoch, wasReadable) = mutex.withLock {
-            if (local !== original || this@SessionCacheRepository.generation != original.generation) throw CancellationException("ledger_session_operation_superseded")
-            val readable = original.readable
-            original.readable = false
-            Triple(original.generation, ++original.refreshEpoch, readable)
-        }
-        try {
-            withRejectionCleanup(original) { original.local.refreshFacts(null) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Throwable) {
-            val network = failure is DomainFailure && failure.code == "network_unavailable" && failure.status == 0
-            if (!network || !wasReadable) throw failure
-            mutex.withLock {
-                if (local !== original || this.generation != generation || original.refreshEpoch != epoch)
-                    throw CancellationException("ledger_session_refresh_superseded")
-                original.readable = true
-            }
-            return false
-        }
-        mutex.withLock {
-            if (local !== original || this.generation != generation || original.refreshEpoch != epoch)
-                throw CancellationException("ledger_session_refresh_superseded")
-            original.readable = true
-        }
-        return true
-    }
-
-    /** Bind each read to one publication and refresh epoch, for online and offline sessions alike. */
-    internal suspend fun localReader(): LedgerLocalReader? = mutex.withLock {
-        val active = local?.takeIf { it.readable && it.generation == this.generation } ?: return@withLock null
-        val generation = active.generation
-        val epoch = active.refreshEpoch
-        suspend fun checkCurrent() = mutex.withLock {
-            if (local !== active || this.generation != generation)
-                throw CancellationException("ledger_session_read_superseded")
-            if (!active.readable || active.refreshEpoch != epoch)
-                throw DomainFailure("read_snapshot_changed", 409, FailureCategory.RECOVERABLE)
-        }
-        suspend fun <T> read(block: suspend (LedgerSessionLocal) -> T): T {
-            currentCoroutineContext().ensureActive()
-            checkCurrent()
-            val result = block(active.local)
-            currentCoroutineContext().ensureActive()
-            checkCurrent()
-            return result
-        }
-        object : LedgerLocalReader {
-            override suspend fun page(filters: CashFiltersDto, timeZoneId: String?, cursor: String?,
-                startIndex: Int?, expectedLedgerSeq: Long?, limit: Int): CashPageDto? =
-                read { it.page(filters, timeZoneId, cursor, startIndex, expectedLedgerSeq, limit) }
-            override suspend fun ledgerVersion() = read { it.ledgerVersion() }
-            override suspend fun currentGroup(projectionId: String) = read { it.currentGroup(projectionId) }
-            override suspend fun record(transactionId: String) = read { it.record(transactionId) }
-            override suspend fun sourceRecords(projectionId: String) = read { it.sourceRecords(projectionId) }
-            override suspend fun categories(): CashCategoryDirectoryDto? = read { it.categories() }
-            override suspend fun options(): LedgerOptionsDto? = read { it.options() }
-            override suspend fun accounts(): List<AccountDto>? = read { it.accounts() }
-        }
-    }
-
-    /** Capture before the write; a late response cannot select a newer login or workspace. */
-    internal suspend fun captureRefresh(): suspend (String?) -> Unit {
-        val (active, generation) = mutex.withLock { local to (local?.generation ?: this.generation) }
-        return refreshFor(active, generation)
-    }
-
-    private fun refreshFor(active: ActiveLocal?, generation: Long): suspend (String?) -> Unit = refresh@ { committedLedgerSeq ->
-        if (active == null) return@refresh
-        try {
-            refreshCurrentFacts(active, generation, committedLedgerSeq)
-        } catch (cancelled: CancellationException) {
-            // An owner's supersession is not cancellation of the successful server write.
-            currentCoroutineContext().ensureActive()
-        } catch (failure: Throwable) {
-            recordTransportFailure(active, failure)
-            val domain = failure as? DomainFailure
-            // This secondary failure must never replace the server's successful result.
-            runCatching {
-                diagnosticLogger.record(DiagnosticFeature.CASH_LEDGER, DiagnosticAction.LOAD,
-                    domain?.code, domain?.status, failure::class.simpleName)
-            }
-        }
-    }
-
-    private suspend fun refreshCurrentFacts(active: ActiveLocal, generation: Long, committedLedgerSeq: String?) {
-        val epoch = mutex.withLock {
-            if (local !== active || this.generation != generation) throw CancellationException("ledger_session_operation_superseded")
-            active.readable = false
-            ++active.refreshEpoch
-        }
-        active.local.refreshFacts(committedLedgerSeq)
-        mutex.withLock {
-            if (local !== active || this.generation != generation || active.refreshEpoch != epoch)
-                throw CancellationException("ledger_session_refresh_superseded")
-            active.readable = true
         }
     }
 
@@ -457,21 +331,14 @@ internal class SessionCacheRepository(
             throw CancellationException("ledger_session_operation_superseded")
     }
 
-    /** Under mutex; the server still authorizes the actual write. */
-    private fun requireOnlineSession(original: ActiveLocal): ActiveLocal {
-        requireCurrentPublication(original)
-        if (original.local.offline.value) throw DomainFailure("network_unavailable", 0, FailureCategory.RECOVERABLE)
-        return original
-    }
-
     private suspend fun <T> workspaceWrite(managementScope: ManagementScope? = null, call: suspend SessionRepository.() -> T): T {
         val original = captureWriteSession()
         checkWorkspace(original, managementScope)
         return restoreMutex.withLock {
-            mutex.withLock { requireOnlineSession(original) }
+            mutex.withLock { requireCurrentPublication(original) }
             val bound = bindSession(ApiCredentialSnapshot(original.local.token, origin, original.session.activeWorkspaceId))
             currentCoroutineContext().ensureActive()
-            mutex.withLock { requireOnlineSession(original) }
+            mutex.withLock { requireCurrentPublication(original) }
             val result = withRejectionCleanup(original) { bound.call() }
             currentCoroutineContext().ensureActive()
             mutex.withLock { if (local !== original || generation != original.generation) superseded() }
@@ -487,7 +354,7 @@ internal class SessionCacheRepository(
             val (original, operationGeneration) = mutex.withLock {
                 if (selection != null && local !== selectingFrom) superseded()
                 selectingFrom?.let(::requireCurrentPublication)
-                val active = if (write) requireOnlineSession(checkNotNull(writeSession)) else local
+                val active = if (write) checkNotNull(writeSession).also(::requireCurrentPublication) else local
                 active to if (detachBefore) ++this.generation else this.generation
             }
             var generation = operationGeneration
@@ -563,22 +430,6 @@ internal class SessionCacheRepository(
         return failure
     }
 
-    private tailrec fun hasTransportSource(failure: Throwable?): Boolean = when (failure) {
-        is FinanceTransportFailure -> true
-        is com.finance.tracker.client.ClientNetworkUnavailable -> hasTransportSource(failure.cause)
-        is com.finance.tracker.client.ClientOperationFailure ->
-            failure.code == "result_unknown" && hasTransportSource(failure.cause)
-        is DomainFailure -> failure.code == "network_unavailable" && failure.status == 0 && hasTransportSource(failure.cause)
-        else -> false
-    }
-
-    private suspend fun recordTransportFailure(original: ActiveLocal?, failure: Throwable?) {
-        if (!hasTransportSource(failure) || original == null) return
-        mutex.withLock {
-            if (local === original && generation == original.generation) original.local.markOffline()
-        }
-    }
-
     /**
      * A server 401 proves the exact token its request used is invalid; only scopes whose encrypted
      * recovery record is bound to that token are erased, so a newer login's material is never
@@ -590,7 +441,6 @@ internal class SessionCacheRepository(
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (failure: Throwable) {
-        recordTransportFailure(original, failure)
         val apiFailure = (failure as? ApiFailure) ?: (failure.cause as? ApiFailure)
         val lostWorkspace = apiFailure != null && (
             apiFailure.status == 403 && apiFailure.code == "workspace_access_denied" ||

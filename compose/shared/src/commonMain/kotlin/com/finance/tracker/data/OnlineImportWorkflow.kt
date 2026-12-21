@@ -17,7 +17,7 @@ private class OnlineImportWorkflow(
 
     private suspend fun <T> request(write: Boolean = false, action: suspend FinanceApiClient.() -> T): T =
         try {
-            operations.run(write) { client, _ -> client.action() }
+            operations.run(write) { client -> client.action() }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {

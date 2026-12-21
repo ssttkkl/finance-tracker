@@ -48,8 +48,8 @@ class OnlineImportFilesTest {
 
     private fun prepare(api: FinanceApiClient): CashImportPreparation =
         OnlineImportPreparation(object : CashBusinessOperations {
-            override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient, suspend (String?) -> Unit) -> T): T =
-                action(api) { error("preview must not refresh the ledger") }
+            override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T =
+                action(api)
         }) { "UTC" }
 
     @Test fun preparationKeepsGoodFilesOnLocalAndNetworkFailure() = runTest {
@@ -441,8 +441,8 @@ class OnlineImportFilesTest {
             }
         }
         val operations = object : CashBusinessOperations {
-            override suspend fun <T> run(write:Boolean,action:suspend(FinanceApiClient,suspend(String?)->Unit)->T):T =
-                action(client) { error("no local ledger refresh") }
+            override suspend fun <T> run(write:Boolean,action:suspend(FinanceApiClient)->T):T =
+                action(client)
         }
         fun restart() = CashImportTaskViewModel(onlineImportRepository(operations),store) { "operation" }
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
@@ -512,8 +512,8 @@ class OnlineImportFilesTest {
             }
         }
         val operations = object : CashBusinessOperations {
-            override suspend fun <T> run(write:Boolean,action:suspend(FinanceApiClient,suspend(String?)->Unit)->T):T =
-                action(client) { error("no local ledger refresh") }
+            override suspend fun <T> run(write:Boolean,action:suspend(FinanceApiClient)->T):T =
+                action(client)
         }
         fun restart() = CashImportTaskViewModel(onlineImportRepository(operations),store())
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
