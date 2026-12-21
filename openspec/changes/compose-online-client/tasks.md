@@ -1,5 +1,11 @@
 # Compose 在线迁移
 
+## 清除旧流水查询
+
+[七阶段记录](../rust-server-migration/tasks.md#清除旧流水查询)。Web、Android、iOS 共用在线详情请求。移除未使用的旧读取方法和 Web 模拟路由，界面与交互不变。
+
+2026-12-22 06:07 CST，HEAD 和基线 024588195 加本步。online-client.py、非投资 Android 主机单测 878 项、client-operations JVM 31 项、共享 JS 和 Wasm 编译及 Web 生产构建通过。iOS Arm64 及模拟器编译、模拟器 CashMaintenanceApiTest 和 FinanceApiClientTest 共 38 项通过。因本机缺少所需的 Xcode iOS 26.2 构建目标，隔离副本直接链接同一 SQLCipher 框架，未验证标准 SwiftPM 构建和真机。Chromium 151，1440×1050，http://127.0.0.1:29658/ 进入工作区，首笔记账内新建账户、修改金额和备注、模拟保存响应 503 后取回收据、手工转账修改两端通过。详情均带工作区发 POST，无旧查询。除注入的 503 和 Wasm 访问内存的弃用提示外无异常。
+
 ## 文件渠道未识别
 
 三端按统一错误码恢复不能识别的文件，使用原有文件提示和重选操作。识别、失败恢复、独立审查、Web 和原生端验证见[七阶段记录](../rust-server-migration/tasks.md#先识别账单渠道再解析)。

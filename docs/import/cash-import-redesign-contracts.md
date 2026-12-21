@@ -119,16 +119,15 @@ Web、Android、iOS 和 CLI 都由 Rust 服务解析文件、计算预览并确�
 | 方法与路径 | 输入与输出 |
 |---|---|
 | `GET /ledger/version`、`POST /cash-ledger/page` | 读取账本版本以及指定时区和筛选下的收支与汇总 |
-| `GET /cash-records/{transaction_id}` | 详情维护字段、组成项、`row_revision`、`editable_fields`、当前问题和关联；不能被正常列表用来拼接统计 |
+| `POST /cash-ledger/record` | 在当前工作区按字符串 `transaction_id` 读取一笔流水的维护字段、组成项、修订、可编辑字段、当前问题和关联。列表和统计由收支查询提供 |
 | `PATCH /cash-records/{transaction_id}/draft` | `expected_revision` 与字段补丁；只保存草稿，即使完整也不转正式；返回已提交收据及读取时当前详情状态，详情暂不可读不抹去成功事实 |
 | `POST /cash-mutations/plans` | 正式编辑、草稿转正式、当前问题处理或详情内关系维护；返回同类不可变计划 |
 | `GET /cash-mutations/plans/{plan_id}` 及 `/items`、`/items/{preview_item_id}` | 读取维护计划的预计流水结果及详情，沿维护自己的权限、游标、修订和固定到期规则 |
 | `GET /cash-mutations/edit-contexts/{edit_context_id}/plan` | 重预览响应丢失时读取该上下文的当前计划；已消费返回原收据引用，不重新授权提交 |
 | `POST /cash-mutations/plans/{plan_id}/commit` | `Idempotency-Key`；统一字段约束及局部提交；返回 `MutationReceipt` 和最新定位 |
-| `GET /cash-records` | 活动父流水的辅助搜索，非主页投影列表，不授权任意新关系写入；支持搜索、日期及游标，最多每页 20 条 |
-| `POST /cash-records` | 手工新建正式流水的直接命令；公开字段见第 3.1 节，不创建维护计划，不承诺维护收据的重放语义 |
+| `GET /cash-records/{transaction_id}/association-targets` | 搜索当前流水可以关联的对象，按类型、日期、金额、账户和关键词缩小范围 |
+| `POST /cash-records/commands` | 普通记账须指定工作区、账户和操作键。请求中断后按原操作键查收据，详见[服务端合同](../../compose/README.md) |
 | `PUT /cash-projections/{projection_id}/category`、`PUT /cash-projections/categories` | `projection_id` 为稳定收支对象 ID（`cash-entry:<entry_id>`）；`projection_version/category_id`，批量另带明确 `projection_ids`，所选稳定收支对象的公共分类原子更新，来源成员不变，清空同样建立人工保护 |
-| `DELETE /cash-records/{transaction_id}` | `mode=delete_current_dissolve`（默认）或 `delete_all`；前者只删当前，后者删已确认连通组；直接命令，当前不要求行修订或幂等键 |
 | `POST /cash-projections/delete-impact` | `projection_ids/projection_version`；只读返回展示项、成员及关联影响计数 |
 | `DELETE /cash-projections` | 同一投影选择和发布版本，`confirmed=true`；原子删除所选投影全部成员，失效选择拒绝，不删除未选的受影响重建组 |
 
@@ -169,7 +168,7 @@ Web、Android、iOS 和 CLI 都由 Rust 服务解析文件、计算预览并确�
 
 请求仅接受当前意图的字段；`patch`、`issue_resolutions`、`relation_choices` 省略时为空，`maintain_relations` 不携带来源问题决定。`expected_revision`、每项 `expected_issue_revision` 和计划修订必须是受支持的正整数，不接受布尔或浮点数。每次最多处理 100 个当前问题；问题必须属于当前流水。`merge_into` 的目标字段是 `target_transaction_id/expected_target_revision`，其他问题决定不带目标字段；同次只能有一个合并目标，不能同时要求 `finalize_draft` 或 `create_independent`，也不隐式转正式目标草稿。关联决定使用 `suggestion_id/action/candidate_id/common_fields/inherit_common_fields`，实际允许动作和候选以该维护计划返回为准，不能由客户端构造执行清单。
 
-`edit_entry` 使用 `transaction_id/expected_revision` 定位当前成员，同时必须携带 `entry_id/expected_entry_revision` 校验稳定对象。导入独立与合并收支的 `patch` 均只允许公共字段；保留的 `edit_record` 也执行相同权限。`GET /cash-records/{transaction_id}` 返回 `record_origin` 与 `entry`（标识、修订、公共字段、人工字段、可编辑字段及 `supports_transfer_edit`），来源 `fields` 与公共值分别返回。计划单项详情的 `entry.fields/editable_fields` 表达预计公共值，正式导入来源成员的字段只读；预计 `display` 包含公共分类和对方账户信息。
+`edit_entry` 使用 `transaction_id/expected_revision` 定位当前成员，同时必须携带 `entry_id/expected_entry_revision` 校验稳定对象。导入独立与合并收支的 `patch` 均只允许公共字段；保留的 `edit_record` 也执行相同权限。`POST /cash-ledger/record` 返回 `record_origin` 与 `entry`（标识、修订、公共字段、人工字段、可编辑字段及 `supports_transfer_edit`），来源 `fields` 与公共值分别返回。计划单项详情的 `entry.fields/editable_fields` 表达预计公共值，正式导入来源成员的字段只读；预计 `display` 包含公共分类和对方账户信息。
 
 手工转账的财务修改使用 `edit_entry.member_patches`，恰含内部双端各一项 `transaction_id/patch`；公共属性仍放顶层 `patch`，不接受两端分别指定不同公共值。账户、币种、类型和完整最终图共同校验；两端、内部关系和余额同一事务保存，不能以单端补丁绕过。普通手工流水可修改全部合法业务字段，不能填写外部身份或参与配对。
 

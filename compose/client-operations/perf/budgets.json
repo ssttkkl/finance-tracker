@@ -1651,12 +1651,6 @@
   },
   {
    "kind": "http",
-   "method": "GET",
-   "path": "/api/v1/cash-records",
-   "handler": "legacy_cash_records"
-  },
-  {
-   "kind": "http",
    "method": "POST",
    "path": "/api/v1/cash-records",
    "handler": "create_investment_cash_record"
@@ -1666,12 +1660,6 @@
    "method": "POST",
    "path": "/api/v1/cash-records/commands",
    "handler": "manual_cash_command"
-  },
-  {
-   "kind": "http",
-   "method": "GET",
-   "path": "/api/v1/cash-records/{transaction_id}",
-   "handler": "legacy_cash_record"
   },
   {
    "kind": "http",
@@ -1828,18 +1816,6 @@
    "method": "GET",
    "path": "/api/v1/portfolio/summary",
    "handler": "portfolio_summary"
-  },
-  {
-   "kind": "http",
-   "method": "GET",
-   "path": "/api/v1/queries/accounts",
-   "handler": "legacy_accounts"
-  },
-  {
-   "kind": "http",
-   "method": "GET",
-   "path": "/api/v1/queries/transactions",
-   "handler": "legacy_cash_records"
   },
   {
    "kind": "http",
@@ -2330,7 +2306,7 @@
  },
  "routes": {
   "note": "Rust 服务端路由清单：implemented 来自 main.rs 和生成合同，not_migrated 来自旧 Kotlin 后端声明。",
-  "declaredTotal": 65,
+  "declaredTotal": 61,
   "implemented": [
    {
     "method": "GET",
@@ -2728,11 +2704,6 @@
     "handler": "legacy_put_projection_category"
    },
    {
-    "method": "GET",
-    "path": "/api/v1/cash-records",
-    "handler": "legacy_cash_records"
-   },
-   {
     "method": "POST",
     "path": "/api/v1/cash-records",
     "handler": "create_investment_cash_record"
@@ -2741,11 +2712,6 @@
     "method": "POST",
     "path": "/api/v1/cash-records/commands",
     "handler": "manual_cash_command"
-   },
-   {
-    "method": "GET",
-    "path": "/api/v1/cash-records/{transaction_id}",
-    "handler": "legacy_cash_record"
    },
    {
     "method": "GET",
@@ -2876,16 +2842,6 @@
     "method": "GET",
     "path": "/api/v1/portfolio/summary",
     "handler": "portfolio_summary"
-   },
-   {
-    "method": "GET",
-    "path": "/api/v1/queries/accounts",
-    "handler": "legacy_accounts"
-   },
-   {
-    "method": "GET",
-    "path": "/api/v1/queries/transactions",
-    "handler": "legacy_cash_records"
    },
    {
     "method": "POST",

@@ -754,14 +754,6 @@ export async function installComposeApiFixtures(
         ledger_seq: "0", created_at: "2026-11-19T00:00:00Z",
       }, 201);
     }
-    if (pathname === "/api/v1/cash-records/record-1" && method === "GET") {
-      return json({ transaction_id: "record-1", state: "posted", row_revision: 1, record_origin: "import",
-        confirmation_status: "confirmed", fields: cashRecord, editable_fields: [], issues: [], relations: [],
-        entry: { entry_id: "entry-1", revision: 1, fields: { note: cashRecord.note, counterparty: cashRecord.counterparty,
-          category_id: cashRecord.category_id, counterparty_account: "", counterparty_account_attrs: [] },
-          manual_fields: [], editable_fields: ["note", "counterparty", "category_id", "counterparty_account", "counterparty_account_attrs"],
-          supports_transfer_edit: false, original_note: "账单原始备注", original_note_token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } });
-    }
     if (pathname === "/api/v1/evidence/cash-projections/projection-1" && method === "GET") {
       return json({
         projection_version: 1,

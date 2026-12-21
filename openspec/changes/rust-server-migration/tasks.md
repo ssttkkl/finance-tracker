@@ -1,5 +1,15 @@
 # 任务
 
+## 清除旧流水查询
+
+- [x] 1. 思考。B 类。按 design-backend §6 约定，写集窗口已结束，仍有两条 queries 别名和两条旧流水读取。旧列表收到错误的账户过滤值时会退回整个工作区。旧详情分三次查询，结构与 Compose 测试中的手写响应不符。正式 CLI 和三端使用在线查询。
+- [x] 2. 计划。移除四条 GET、未调用的 Kotlin 请求和旧测试夹具，冻结路由基线标记退出。保留账户、关联候选、直接草稿、记账和投资写入。仅清理失效入口，不改用户操作和账本数据。
+- [x] 3. 拆分。先验证旧路由不返回数据、正式请求绑定工作区及大标识，迁移账户筛选组合支付、流水组成和金额断言，再删除实现，复核诊断和入口清单。
+- [x] 4. 构建。SQLite 上先复现四条旧 GET 全部返回 200，Android 的详情测试也收到 GET。移除请求和旧查询实现，改用真实的在线响应结构。旧集合路径保留投资 POST，GET 返回 405，其余三条未注册 GET 返回 501。正式查询的非法账户值返回 400。
+- [x] 5. 审查。独立复核 5a 和 5b，覆盖工作区隔离、接口调用方、标识精度、读写边界、测试替身和文档。四条 GET 均无正式调用方，未发现阻断项。无 UI 改动，组件审查不适用。
+- [x] 6. 验证。2026-12-22 06:07 CST，HEAD 和比较基线 024588195 加本步。cargo build --locked -p ft-server -p ft-cli 和 cargo test --workspace --locked 通过，241 项通过，投资 PostgreSQL 一项按暂停范围忽略。SQLite 与专用 PostgreSQL 18 测试库分别通过 scripts/verify/legacy.sh 161 项、fault.sh 123 项、scripts/e2e/cli-e2e.sh 149 项及 scripts/corpus/run-corpus.sh 122 项。gen-routes.py --check 和 gen-entrypoints.py --check 通过，114 条 HTTP 与 53 条 CLI，61 条历史必需入口无遗漏。三端检查见[客户端验证](../compose-online-client/tasks.md#清除旧流水查询)。openspec validate --all --strict、git diff --check 通过。
+- [x] 7. 收尾。同步导入合同、入口清单、性能预算及两端设计。总览、账本功能地图、词表和 CLI 文档仍符合现有在线入口，投资历史架构记录保留。执行已确认的清理决定，无新增通用规则。按提交整体回退，无数据迁移。未发布，迁移仍在进行。
+
 ## 先识别账单渠道再解析
 
 - [x] 1. 思考。B 类，恢复 statement-import 的快速格式探测。现有 PDF 合并所有页后判断渠道，CSV 构建整份行列副本，工作簿忽略工作表读取错误并优先采用首个来源。误把其他渠道当成当前渠道会影响导入。仅调整识别和失败传递，不改记账规则、账户选择或界面。
@@ -1233,7 +1243,7 @@ D5、D12 以 Rust 在线批次为唯一现金导入链路，客户端退出写�
 
 - [x] 上传安全：解压比、行数、字节数上限；zip/xls bomb 拒绝。实现：`FT_IMPORT_MAX_UPLOAD_BYTES`（默认 64MB，超限 413 `import_file_too_large`）、`FT_IMPORT_MAX_ROWS`（默认 100000，超限 422 `import_rows_too_large`）、`ft_import::xlsx_source::guard_archive`（只读 zip 中央目录声明体积：解压总量 >64MB 或压缩比 >200 且 >1MB 即 400 `import_archive_bomb`，4 个单测覆盖）。取证：`scripts/verify/{upload-limits.sh,upload-limits.py}` 双端各 4 条断言全过，炸弹载荷 3KB 声明 3MB。
 - [x] `cargo build --release --locked` 和 `scripts/perf/cli-bench.py`，双库各 9 个场景，5 次预热、30 次采样，延迟及 RSS 均在原预算内。含 1,000 笔重复与 1,000 笔新增的批次，processing 首屏 p95 为 6.2 / 6.9 ms，review 首屏为 5.1 / 9.1 ms。
-- [x] `scripts/gen-routes.py --check` 和 `scripts/gen-entrypoints.py --check` 通过，118 个性能清单入口与源码一致。路由已登记不代表业务语义完整。
+- [x] `scripts/gen-routes.py --check` 和 `scripts/gen-entrypoints.py --check` 通过，性能清单中的 HTTP 和 CLI 入口与源码一致。路由已登记不代表业务语义完整。
 - [ ] R2 真实存储桶未联调。需授权专用测试桶和隔离前缀后检查生产凭据权限、静态加密配置、条件创建、读取、删除及过期清理。按 D11 仅暂存解析结果、逐行原文、摘要及批次信息。
 - [x] 退役门禁使用 fault.py 请求四个旧路径，验证不再注册且账本版本不变。
 

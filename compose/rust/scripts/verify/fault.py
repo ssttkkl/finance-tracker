@@ -272,14 +272,21 @@ def main():
         check("组合支付和退款独立保存", (status, result.get("inserted")), (200, len(rows)))
     _, relations = call("GET", "/api/v1/ledger/pages?section=transaction_relations", None, auth)
     check("组合支付没有错误关联", relations["items"], [])
+    def ledger(path, query):
+        status, response = call("POST", "/api/v1/cash-ledger/" + path, json.dumps(query).encode(),
+                                {**json_auth, "x-ft-workspace-id": workspace["id"]})
+        assert status == 200, (path, status, code(response))
+        return response
+
     for account in [account_id, other_id]:
-        _, page = call("GET", f"/api/v1/cash-records?account_id={account}", None, auth)
-        aggregates = [r for r in page["items"] if r["counterparty"] in ("甲店", "乙店", "丙店") and not r["account_id"]]
-        check("按组成账户筛选组合支付", len(aggregates), 3)
+        page = ledger("page", {"filters":{"account_id":str(account)}, "timezone":"Asia/Shanghai", "limit":50})
+        aggregates = [row for row in page["items"] if len(row["component_accounts"]) == 2]
+        check("按组成账户筛选组合支付", sorted(r["counterparty"] for r in aggregates), sorted(["甲店","乙店","丙店"]))
         for item in aggregates:
-            _, detail = call("GET", "/api/v1/cash-records/%s" % item["id"], None, auth)
-            check("组成项账户", [c["account_id"] for c in detail["components"]], [account_id, other_id])
-            check("组成项金额", [c["amount"] for c in detail["components"]],
+            detail = ledger("record", {"transaction_id":item["transaction_id"]})
+            parts = detail["fields"]["components"]
+            check("组成项账户", [c["account_id"] for c in parts], [str(account_id), str(other_id)])
+            check("组成项金额", [c["amount"] for c in parts],
                   [None, None] if item["state"] == "draft" else ["-30", "-70"])
 
     # 成员权限以当前工作区为准，旧登录凭据不能保留之前的写权限。

@@ -61,6 +61,11 @@ def error_code(payload):
     return payload.get("error", {}).get("code") if isinstance(payload, dict) else None
 
 
+def current_record(transaction_id):
+    return json_call("POST", "/api/v1/cash-ledger/record", {"transaction_id":str(transaction_id)},
+                     {"x-ft-workspace-id": WORKSPACE})
+
+
 def account_command(key, payload, method="POST", path="/api/v1/accounts"):
     return json_call(method, path, payload, {"idempotency-key":key, "x-ft-workspace-id":WORKSPACE})
 
@@ -114,17 +119,28 @@ def batch_one(account_id):
     check("记一笔", status, 200)
     transaction_id = int(record["retained_transaction_id"])
     globals()["transaction_id_global"] = transaction_id
-    status, payload, _ = call("GET", "/api/v1/cash-records")
+    for path, expected in [
+        ("cash-records", 405), ("cash-records/%d" % transaction_id, 501),
+        ("queries/accounts", 501), ("queries/transactions", 501),
+    ]:
+        status, payload, _ = call("GET", "/api/v1/" + path)
+        check("已移除旧查询 " + path, status, expected)
+    scope = {"x-ft-workspace-id": WORKSPACE}
+    status, payload, _ = json_call("POST", "/api/v1/cash-ledger/page",
+                                   {"timezone":"Asia/Shanghai", "filters":{}, "limit":20}, scope)
     check("流水列表", status, 200)
-    check("流水条目", any(item["id"] == transaction_id for item in payload["items"]), True)
-    status, payload, _ = call("GET", "/api/v1/cash-records/%d" % transaction_id)
-    check("流水单条", (status, payload.get("id")), (200, transaction_id))
-    check("流水含分录与组成项", (isinstance(payload.get("entries"), list), isinstance(payload.get("components"), list)), (True, True))
-    check("流水金额规范化", payload.get("amount"), "-12.3")
+    check("流水条目", [item["transaction_id"] for item in payload["items"]], [str(transaction_id)])
+    status, payload, _ = json_call("POST", "/api/v1/cash-ledger/page",
+                                   {"timezone":"Asia/Shanghai", "filters":{"account_id":"bad"}, "limit":20}, scope)
+    check("无效账户不能扩大查询范围", (status, "items" in payload), (400, False))
+    status, payload, _ = current_record(transaction_id)
+    check("流水单条", (status, payload.get("transaction_id")), (200, str(transaction_id)))
+    check("流水含分录与组成项", (bool(payload["entry"]["entry_id"]), len(payload["fields"]["components"])), (True, 1))
+    check("流水金额规范化", payload["fields"]["amount"], "-12.3")
     status, payload, _ = call("GET", "/api/v1/cash-records/%d/association-targets" % transaction_id)
     check("手动流水不能添加关联", (status, error_code(payload)), (422, "relation_endpoint_incompatible"))
-    status, payload, _ = call("GET", "/api/v1/cash-records/999999")
-    check("流水不存在", (status, error_code(payload)), (404, "cash_record_not_found"))
+    status, payload, _ = current_record(999999)
+    check("流水不存在", (status, error_code(payload)), (404, "record_not_found"))
 
     # 分类
     status, payload, _ = json_call("POST", "/api/v1/cash-categories", {"name": "餐饮", "expected_revision": 0})
@@ -149,10 +165,6 @@ def batch_one(account_id):
         check(section + " 按账本版本读取", (status, page["ledger_seq"], len(page["items"])), (200, 3, 1))
         status, error, _ = call("GET", path + "&ledger_seq=2")
         check(section + " 拒绝旧版本", (status, error_code(error)), (409, "ledger_version_mismatch"))
-    status, payload, _ = call("GET", "/api/v1/queries/accounts")
-    check("queries/accounts", (status, len(payload["items"])), (200, 1))
-    status, payload, _ = call("GET", "/api/v1/queries/transactions")
-    check("queries/transactions", (status, len(payload["items"])), (200, 1))
 
     # 投资与融资
     status, payload, _ = call("GET", "/api/v1/investment-events")
@@ -284,7 +296,7 @@ def batch_two(account_id):
     status, payload, _ = json_call("POST", "/api/v1/cash-records/commands",
         {"commands":[{"type":"patch","transaction_id":draft_id,"state":"draft"}]}, dict(headers, **{"idempotency-key":"legacy-array"}))
     check("拒绝临时命令数组", status, 400)
-    status, payload, _ = call("GET", "/api/v1/cash-records/%d" % draft_id)
+    status, payload, _ = current_record(draft_id)
     check("正式流水保持不变", (status,payload.get("state")), (200,"posted"))
     target_id = create_cash_account("储蓄", "savings")
     transfer = {"from_account_id": 1, "to_account_id": target_id, "amount": "100.00",
@@ -293,8 +305,8 @@ def batch_two(account_id):
     check("读取写入前版本", status, 200)
     status, _, _ = call("DELETE", "/api/v1/cash-records/%d" % draft_id,
                         headers={"idempotency-key": "removed-delete"})
-    check("单条删除已下线", status, 405)
-    status, payload, _ = call("GET", "/api/v1/cash-records/%d" % draft_id)
+    check("单条删除已下线", status, 501)
+    status, payload, _ = current_record(draft_id)
     check("原流水仍有效", (status, payload.get("state")), (200, "posted"))
     cases = [
         ("cashflow/transfer", transfer, 501),
@@ -327,7 +339,6 @@ def batch_two(account_id):
     check("账户别名新建", (status, payload.get("created")), (200, True))
     status, payload, _ = json_call("POST", "/api/v1/relations/aliases", {"account_id": 1, "alias_type": "counterparty", "alias_value": "星巴克"})
     check("账户别名幂等", (status, payload.get("created")), (200, False))
-    status, payload, _ = call("GET", "/api/v1/cash-records/%d" % transaction_id_global)
     status, payload, _ = json_call("PUT", "/api/v1/cash-projections/%d/category" % transaction_id_global, {"category_id": None})
     check("拒绝无版本的数字流水分类请求", (status, error_code(payload)), (400, "payload_invalid"))
     status, payload, _ = json_call("PUT", "/api/v1/cash-projections/categories", {"assignments": [{"projection_id": transaction_id_global, "category_id": None}]})

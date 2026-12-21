@@ -67,8 +67,12 @@ class CashMaintenanceApiTest {
     @Test fun currentRecordKeepsNullPermissionsAndStableIdentity() = runTest {
         var call: HttpRequestData? = null
         val api = client(RECORD) { call = it }
-        val record = api.readCurrentCashRecord("9007199254740993")
-        assertEquals("/api/v1/cash-records/9007199254740993", call!!.url.encodedPath)
+        val scoped = api.boundTo(ApiCredentialSnapshot("isolated-token", "https://api.example.test"), "ws")
+        val record = scoped.onlineCashRecord("9007199254740993")
+        assertEquals(HttpMethod.Post, call!!.method)
+        assertEquals("/api/v1/cash-ledger/record", call!!.url.encodedPath)
+        assertEquals("ws", call!!.headers["X-FT-Workspace-ID"])
+        assertEquals(JsonPrimitive("9007199254740993"), body(call!!)["transaction_id"])
         assertEquals("Bearer isolated-token", call!!.headers[HttpHeaders.Authorization])
         assertEquals(JsonNull, record.fields["amount"])
         assertEquals("entry1", record.entry!!.entryId)
@@ -244,7 +248,7 @@ private class MaintenanceTokenStore : TokenStore {
     override suspend fun set(value: String) = Unit
     override suspend fun clear() = Unit
 }
-private const val RECORD = """{"record_origin":"import","transaction_id":"9007199254740993","state":"draft","row_revision":3,"confirmation_status":"pending","fields":{"amount":null,"note":"账单备注"},"editable_fields":["amount"],"entry":{"entry_id":"entry1","revision":8,"fields":{"note":"共同备注","category_id":null},"manual_fields":["note"],"editable_fields":["note","category_id"],"supports_transfer_edit":false,"original_note":"账单原始备注","original_note_token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"issues":[],"relations":[],"projection_ref":null}"""
+private const val RECORD = """{"record_origin":"import","transaction_id":"9007199254740993","state":"draft","row_revision":3,"confirmation_status":"pending","fields":{"amount":null,"note":"账单备注","counterparty":"","counterparty_account":"","source_payload":null,"occurred_at":null,"currency":"CNY"},"editable_fields":["amount"],"entry":{"entry_id":"entry1","revision":8,"fields":{"note":"共同备注","category_id":null,"counterparty":"","counterparty_account":"","counterparty_account_attrs":[]},"manual_fields":["note"],"editable_fields":["note","category_id"],"supports_transfer_edit":false,"original_note":"账单原始备注","original_note_token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"issues":[],"relations":[],"component_choices":[],"projection_ref":null}"""
 private const val PLAN = """{"plan_id":"mp_one","edit_context_id":"context","plan_revision":1,"expires_at":"2099-01-01T00:00:00Z","summary":{},"item_counts":{"all":0,"pending":0},"can_commit":true,"items":[],"pages":{"items":null},"invalidated_choices":[]}"""
 private const val RECEIPT = """{"receipt_id":"receipt1","plan_id":"mp_one","operation_kind":"save_draft","committed":true,"created_at":"2026-10-24T00:00:00Z","status":"completed","summary":{"saved_draft":1},"retained_transaction_id":"11"}"""
 

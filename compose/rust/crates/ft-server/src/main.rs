@@ -710,7 +710,7 @@ fn cors(origins: &[axum::http::HeaderValue]) -> CorsLayer {
 }
 
 
-// ---- 旧形状读路径（批次 1）：账户、流水、分类、选项、快照、计划与收据子路径 ----
+// ---- 账户、关联候选、分类和账本选项 ----
 
 async fn legacy_accounts(
     State(state): State<AppState>,
@@ -739,32 +739,6 @@ async fn legacy_account(
         return Ok(Json(account::read(&state, &access, id).await?));
     }
     Ok(Json(legacy::get_account(&state, &access.workspace, id).await?))
-}
-
-async fn legacy_cash_records(
-    State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
-    Query(query): Query<HashMap<String, String>>,
-) -> ApiResult<Value> {
-    let after = query.get("after").and_then(|value| value.parse().ok()).unwrap_or(0);
-    let limit = query
-        .get("limit")
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(200usize)
-        .min(1000);
-    let account = query.get("account_id").and_then(|value| value.parse().ok());
-    Ok(Json(legacy::list_cash_records(&state, &workspace, account, after, limit).await?))
-}
-
-async fn legacy_cash_record(
-    State(state): State<AppState>,
-    WorkspaceAccess { workspace, .. }: WorkspaceAccess,
-    Path(transaction_id): Path<String>,
-) -> ApiResult<Value> {
-    let id = transaction_id
-        .parse()
-        .map_err(|_| ApiError(FtError::not_found("cash_record_not_found")))?;
-    Ok(Json(legacy::get_cash_record(&state, &workspace, id).await?))
 }
 
 async fn legacy_association_targets(
@@ -1271,8 +1245,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/ledger-assistant/inference", get(assistant_policy).post(assistant_inference))
         .route("/api/v1/ledger/pages", get(ledger_pages))
         .route("/api/v1/accounts", get(legacy_accounts))
-        .route("/api/v1/cash-records", get(legacy_cash_records))
-        .route("/api/v1/cash-records/{transaction_id}", get(legacy_cash_record))
         .route("/api/v1/cash-records/{transaction_id}/association-targets", get(legacy_association_targets))
         .route("/api/v1/cash-categories", get(legacy_cash_categories))
         .route("/api/v1/cash-categories/{category_id}/deletion-impact", get(legacy_category_impact))
@@ -1281,8 +1253,6 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/investment-portfolio", get(legacy_investment_portfolio))
         .route("/api/v1/investment-portfolio/stream", get(legacy_investment_portfolio_stream))
         .route("/api/v1/funding-relations/pending", get(legacy_pending_funding))
-        .route("/api/v1/queries/accounts", get(legacy_accounts))
-        .route("/api/v1/queries/transactions", get(legacy_cash_records))
         .route("/api/v1/cash-mutations/plans/{plan_id}", get(cash_plan))
         .route("/api/v1/cash-mutations/plans/{plan_id}/items", get(cash_plan_items))
         .route("/api/v1/cash-mutations/plans/{plan_id}/items/{preview_item_id}", get(cash_plan_item))

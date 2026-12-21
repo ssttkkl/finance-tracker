@@ -1,5 +1,9 @@
 # 设计：Rust 服务端（前端不改）
 
+## 旧流水查询退出
+
+按[旧接口清理范围](design-backend.md)删除 GET /api/v1/queries/accounts、GET /api/v1/queries/transactions、GET /api/v1/cash-records 和 GET /api/v1/cash-records/{transaction_id}。账户列表保留 GET /api/v1/accounts，收支筛选和单笔流水详情分别走 POST /api/v1/cash-ledger/page 和 POST /api/v1/cash-ledger/record，均绑定当前工作区。原始流水分区走 GET /api/v1/ledger/pages。删除的路由沿用未注册路径和方法的统一处理，不做重定向或旧字段适配。
+
 ## 现金账单的格式探测
 
 按文件容器选择读取器。表格共用渠道判断，限制表头行数和内容，微信和支付宝按各自列名判断，银行按各自列组合判断。工作簿识别完成后再读取业务行，保留源行坐标。表头限前 128 行、256 KiB。CSV 的表头和正文按整份账单编码解码。XLSX 逐行读取，唯一匹配后检查 ZIP 内容、XML 结束标签和实体声明。旧 XLS 先通过已有 cfb 依赖读取工作簿目录和受限的 BIFF 表头，再使用 calamine 完整解析一次，复查同一张表的来源。工行 PDF 只用首页识别，打开一次文档并复用首页文本，继续读取后页时沿用首页确定的渠道。密码校验和解析预算仍由隔离进程执行。不能唯一识别渠道时返回 `import_channel_unrecognized`，文件损坏或缺少已识别渠道的必要列时返回解析失败，不再尝试其他渠道。上传失败仍可移除或重试，CLI 不创建预览。

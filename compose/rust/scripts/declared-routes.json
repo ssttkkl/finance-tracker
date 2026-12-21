@@ -116,12 +116,14 @@
   {
    "method": "GET",
    "path": "/api/v1/cash-records",
-   "source": "FinanceModule.kt"
+   "source": "FinanceModule.kt",
+   "retired": true
   },
   {
    "method": "GET",
    "path": "/api/v1/cash-records/{transaction_id}",
-   "source": "FinanceModule.kt"
+   "source": "FinanceModule.kt",
+   "retired": true
   },
   {
    "method": "GET",
@@ -167,12 +169,14 @@
   {
    "method": "GET",
    "path": "/api/v1/queries/accounts",
-   "source": "FinanceModule.kt"
+   "source": "FinanceModule.kt",
+   "retired": true
   },
   {
    "method": "GET",
    "path": "/api/v1/queries/transactions",
-   "source": "FinanceModule.kt"
+   "source": "FinanceModule.kt",
+   "retired": true
   },
   {
    "method": "GET",

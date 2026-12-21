@@ -18,9 +18,6 @@ suspend fun FinanceApiClient.readCashAssociationTargets(transactionId: String, s
             search.dateFrom, search.dateTo, search.cursor))
     }
 
-suspend fun FinanceApiClient.readCurrentCashRecord(transactionId: String): CashCurrentRecordDto =
-    request(HttpMethod.Get, "/api/v1/cash-records/${encodePathSegment(transactionId)}")
-
 suspend fun FinanceApiClient.saveCashDraft(transactionId: String, revision: Long, patch: JsonObject, key: String): CashDraftSaveDto {
     requireCashRevision(revision)
     return requestReceipt(HttpMethod.Patch, "/api/v1/cash-records/${encodePathSegment(transactionId)}/draft",
