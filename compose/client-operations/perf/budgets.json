@@ -1371,7 +1371,7 @@
    "kind": "http",
    "method": "POST",
    "path": "/api/v1/cash-import/accounts/currency-requirements",
-   "handler": "legacy_currency_requirements"
+   "handler": "ensure_account_currencies"
   },
   {
    "kind": "http",

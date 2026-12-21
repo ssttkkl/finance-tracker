@@ -91,7 +91,7 @@ Use the run configurations provided by the run widget in your IDE's toolbar. You
 
 修改和删除使用 `PATCH` 或 `DELETE /api/v1/accounts/by-id/{id}`，沿用工作区与操作键请求头。正文传 `expected_revision`，修改时另传 `patch`，可包含 `name`、`active`、`currencies`。先停用并解除引用才能删除。
 
-导入时用 `POST /api/v1/cash-import/accounts/currency-requirements` 补齐币种。请求体至多 65,536 字节，`items` 包含 1 至 100 项，每项传独立的 `idempotency_key`、字符串 `account_id`、`expected_revision` 和 `currencies`。账户和操作键各自唯一。格式错误整批拒绝，修订过期只影响该账户。
+导入时用 `POST /api/v1/cash-import/accounts/currency-requirements` 补齐币种。通过导入上下文查看各来源所需币种。补币种请求必须带工作区请求头，查询参数只允许同一工作区的 `workspace_id`，不接受批次 ID。请求体至多 65,536 字节，`items` 包含 1 至 100 项，每项传独立的 `idempotency_key`、字符串 `account_id`、`expected_revision` 和 `currencies`。账户和操作键各自唯一。格式错误整批拒绝，修订过期只影响该账户。
 
 普通记账用 `POST /api/v1/cash-records/commands`。工作区、账户和操作分别由 `x-ft-workspace-id`、`X-FT-Account-IDs` 和 `Idempotency-Key` 指定。账户需已启用并支持所选币种，建账户时可用 `currencies` 指定币种列表。响应中断后，按原键查询 `GET /api/v1/cash-mutations/receipts/by-key?key=...`。只传一次 `key`，按查询参数编码。操作键限 1 至 255 个可见 ASCII 字符，可含内部空格。收据的 `status` 为 `failed` 时没有入账，账户恢复后仍需重新发起保存。
 

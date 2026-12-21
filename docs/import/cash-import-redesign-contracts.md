@@ -210,7 +210,7 @@ Web、Android、iOS 和 CLI 都由 Rust 服务解析文件、计算预览并确�
 | `GET /accounts/by-id/{account_id}` | 返回当前字段、修订及可操作能力 |
 | `PATCH /accounts/by-id/{account_id}` | `expected_revision`、允许修改的账户字段；原子更新并增加修订 |
 | `DELETE /accounts/by-id/{account_id}` | JSON 正文 `expected_revision`、幂等键；只有普通删除规则允许且无使用引用时成功 |
-| `POST /cash-import/accounts/currency-requirements` | `items[]`，每项含 `idempotency_key`、`account_id`、`expected_revision`、`currencies`；逐项执行普通账户修改并返回 `updated`／`failed` |
+| `POST /cash-import/accounts/currency-requirements` | 只接收补币种命令，携带工作区请求头，查询参数只允许同一工作区的 `workspace_id`，不接受批次 ID。`items[]` 每项含 `idempotency_key`、`account_id`、`expected_revision`、`currencies`。逐项执行普通账户修改并返回 `updated`／`failed` |
 
 名称、启用状态和支持币种在本次需要的普通编辑范围内；账户类型沿用创建后固定的合同，不因为要撤销就开放任意类型修改。创建和补偿均用独立幂等键；前端记录每次已生效操作的键、前后修订和改动字段，重复补偿返回相同结果。`409 account_changed` 或 `409 account_in_use` 时不能强行覆盖／删除。
 

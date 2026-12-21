@@ -165,7 +165,7 @@ pub async fn fetch_batch(
     Ok(batch)
 }
 
-pub(crate) async fn batch_metadata(
+async fn batch_metadata(
     state: &AppState,
     workspace: &str,
     user_id: &str,

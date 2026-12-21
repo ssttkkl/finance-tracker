@@ -174,12 +174,31 @@ async fn ledger_pages(
     Ok(Json(ledger::page(&state, &access, section, cursor, query.ledger_seq, limit).await?))
 }
 
-fn account_key(headers: &HeaderMap) -> Result<String, ApiError> {
-    let key = idempotency_key(headers)?;
-    if !headers.contains_key("x-ft-workspace-id") {
+fn require_account_workspace(headers: &HeaderMap) -> Result<(), ApiError> {
+    if !headers.contains_key(ft_contracts::workspace::WORKSPACE_HEADER) {
         return Err(FtError::forbidden("workspace_access_denied").into());
     }
+    Ok(())
+}
+
+fn account_key(headers: &HeaderMap) -> Result<String, ApiError> {
+    let key = idempotency_key(headers)?;
+    require_account_workspace(headers)?;
     Ok(key)
+}
+
+async fn ensure_account_currencies(
+    State(state): State<AppState>,
+    access: WorkspaceAccess,
+    headers: HeaderMap,
+    Query(query): Query<Vec<(String, String)>>,
+    bytes: axum::body::Bytes,
+) -> ApiResult<Value> {
+    require_account_workspace(&headers)?;
+    if query.iter().any(|(key, _)| key != "workspace_id") {
+        return Err(account::invalid().into());
+    }
+    Ok(Json(account::ensure_currencies(&state, &access, &bytes).await?))
 }
 
 async fn create_account(
@@ -1104,38 +1123,6 @@ async fn parse_statement(state: &AppState, kind: worker::Kind, password: Option<
     Ok(Json(legacy::parsed_statement(doc)?))
 }
 
-async fn legacy_currency_requirements(
-    State(state): State<AppState>,
-    access: WorkspaceAccess,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
-    bytes: axum::body::Bytes,
-) -> ApiResult<Value> {
-    if bytes.len() > account::MAX_CURRENCY_BYTES {
-        return Err(account::invalid().into());
-    }
-    let body: Value = serde_json::from_slice(&bytes).map_err(|_| account::invalid())?;
-    if body.get("items").is_some() || (body.get("batch_id").is_none() && !query.contains_key("batch_id")) {
-        if !headers.contains_key("x-ft-workspace-id") {
-            return Err(FtError::forbidden("workspace_access_denied").into());
-        }
-        return Ok(Json(account::ensure_currencies(&state, &access, &bytes).await?));
-    }
-    let batch_id = body
-        .get("batch_id")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| query.get("batch_id").cloned())
-        .ok_or_else(|| ApiError(FtError::bad_request("payload_invalid")))?;
-    let result = legacy::currency_requirements(&state, &access.workspace, &access.user_id, &batch_id).await;
-    let (tx, _, writable) = access.begin_read_with_role(&state).await?;
-    tx.commit().await?;
-    if !writable {
-        return Err(FtError::forbidden("workspace_role_insufficient").into());
-    }
-    Ok(Json(result?))
-}
-
 async fn legacy_investment_import(
     State(state): State<AppState>,
     access: WorkspaceAccess,
@@ -1271,7 +1258,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/auth/workspace", get(legacy_current_workspace))
         .route("/api/v1/cash-import/xls/parse", post(legacy_parse_xls))
         .route("/api/v1/cash-import/pdf/parse", post(legacy_pdf_parse))
-        .route("/api/v1/cash-import/accounts/currency-requirements", post(legacy_currency_requirements))
+        .route("/api/v1/cash-import/accounts/currency-requirements", post(ensure_account_currencies))
         .route("/api/v1/investment-import", post(legacy_investment_import))
         .route("/api/v1/investment-portfolio/refresh", post(legacy_portfolio_refresh))
         .route("/api/v1/operations/sync", post(legacy_operations_sync))

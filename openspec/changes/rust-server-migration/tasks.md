@@ -1,5 +1,15 @@
 # 任务
 
+## 补币种只接受账户命令
+
+- [x] 1. 思考。B 类。旧批次读取与补币种共用一个 POST。只要正文含 items，旧查询参数就会被忽略，可能把读取误作账户修改。三端及 CLI 写入只提交 items，来源币种已通过导入上下文读取。
+- [x] 2. 计划。按用户不留兼容逻辑的决定与现有账户规格，移除按批次读取的分支及单独统计。只接受与工作区请求头一致的 workspace_id 查询参数，拒绝多余字段及位置数组。独立补币种、版本、操作键和收据不变。
+- [x] 3. 拆分。用混合请求验证账户内容和版本不变。将同工作区其他成员、过期和取消边界移到正式上下文，把暂存币种检查移到实际读取结果。复核双库与线上调用方。
+- [x] 4. 构建。先在 SQLite 复现批次参数夹带补币种指令返回 200、CNY 账户新增 USD 且版本从 1 变成 2。去掉旧查询及单独统计，由工作区校验和账户命令处理。来源币种读取使用导入上下文。
+- [x] 5. 审查。独立 5a 和 5b 覆盖权限、兼容分支、收据、请求结构和文档。复现位置数组可写入后，限制外层及各项均为对象，从原始请求解码以拒绝重复字段。浏览器验证发现三端附加 workspace_id，保留与工作区请求头一致的值，拒绝不同、重复或夹带批次的参数。复审通过，回归覆盖成功项、原键重放及失败时无版本变更和收据。无 UI 修改。
+- [x] 6. 验证。2026-12-22 06:25 CST，HEAD 和比较基线 2327570f0 加本步。cargo build --locked -p ft-server -p ft-cli、cargo test --workspace --locked 通过，241 项通过，投资 PostgreSQL 一项按范围忽略。SQLite 和专用 PostgreSQL 18 测试库各通过 scripts/verify/legacy.sh 178 项、fault.sh 123 项、scripts/e2e/cli-e2e.sh 149 项、scripts/corpus/run-corpus.sh 122 项、FT_TEST_PDF=1 下的 scripts/verify/cash-page.py。覆盖用户隔离、取消、过期、并发切换、格式错误不写、部分成功、原键重放及实际账单导入流程。Chromium 151，1440×1050，http://127.0.0.1:29658/ 中打开导入，微信同单号有效消费补 CNY、无方向行跳过、模拟 202 后重开处理明细通过。工作区请求头与查询一致。刷新中图标请求被浏览器取消，重载后返回 200，仅见 Wasm 内存访问弃用提示。未改三端代码。gen-routes.py --check、gen-entrypoints.py --check、online-client.py、openspec validate --all --strict、git diff --check 通过。
+- [x] 7. 收尾。同步服务端使用说明、导入合同和性能清单。用户已确认独立账户修改及清除旧逻辑，适用范围为导入补币种。功能地图、词表、CLI 及通用规范不变。无数据迁移，若需回退须保留误写防护，已提交的补币种与导入相互独立。真实 R2 留作上线前检查。
+
 ## 账本筛选选项
 
 - [x] 1. 思考。B 类。旧 options 只供旧客户端使用，查询单独截断账户和分类，Web 测试还返回另一套结构。线上三端已用 catalog 与 page，CLI 无调用。
@@ -466,7 +476,7 @@ D5、D12 以 Rust 在线批次为唯一现金导入链路，客户端退出写�
 
 - [x] 内存暂存容量先验证大字段扩张、会话和总量边界、重复键、拒绝后旧会话可读，再实施单份、会话和总量计量。
 
-- [x] 旧批次币种需求查询漏掉用户条件，按原会话隔离规格修复。先以同工作区另一编辑者验证 body 与 query 传参均拒绝，再验证本人可读、已关闭不可读。保留原成功响应及新 items 写入口。
+- [x] 来源币种只随本人导入上下文返回。同工作区其他编辑者、过期和关闭的会话不能读取。补币种仅接受 items 命令。
 
 - [x] 取消在线导入先验证无权限、重复取消、已过期、旧预览、提交竞争与账本不变，再接入同一工作区写事务。
 
@@ -682,7 +692,7 @@ D5、D12 以 Rust 在线批次为唯一现金导入链路，客户端退出写�
 
 - [x] 内存暂存按私有 JSON 实际字节计数，单份 25 MiB、会话 128 MiB、本地总量 256 MiB。预览按原工作区和身份重新加写锁，校验账本版本后更新批次。文件与预览在事务内共用版本发布逻辑。
 
-- [x] 币种需求复用按用户、工作区和批次读取的入口。拒绝已关闭或过期批次，读取错误不再当作空账户。
+- [x] 来源币种与当前导入会话一起读取，读取错误不能当作空账户。
 
 - [x] 取消在线导入使用当前会话加锁，取消与确认只有一个能成功。生成 Kotlin 调用，保留原入口。
 
@@ -969,7 +979,7 @@ D5、D12 以 Rust 在线批次为唯一现金导入链路，客户端退出写�
 
 - [x] 内存暂存 5a、5b 独立审查发现数据库拒绝更新可能继续占用新版本容量。改为条件更新后再暂存，明确提交拒绝释放新键，提交不明保留两个版本。SQLite 延迟约束及双连接读锁阻塞提交回归覆盖，独立复审通过。不影响页面。
 
-- [x] 取消在线导入 5a 和 5b 独立复核无阻断，补同工作区其他成员拒绝、空会话重复取消。旧批次币种需求读取缺少用户过滤，已修复并通过独立 5a 和 5b 复审。无页面变动。
+- [x] 取消在线导入 5a 和 5b 独立复核无阻断，补同工作区其他成员拒绝、空会话重复取消。来源币种读取复用会话权限。无页面变动。
 
 - [x] 文件操作独立 5a、5b 复审通过。重复的加密文件先按摘要判断，无需再次解析。CLI 替换请求在读正文前捕获原暂存键，写锁内复查。移除及原上传限制请求体。Axum 0.8.9 启用 multipart，cargo tree --locked -i multer 确认仅经 Axum 引入锁定的 multer 3.1.0。共享请求只新增移除，正式页面和本地存储未改变。
 
@@ -1213,7 +1223,7 @@ D5、D12 以 Rust 在线批次为唯一现金导入链路，客户端退出写�
 
 - [x] 2026-12-17 06:51 CST 内存暂存（HEAD 与基线 6c87dbaef）。双库 cash-page.py 以 13 MiB 单字段复现解析结果超限仍写入的问题，修复后 422 且保留修订 4 和旧预览。cargo test --locked -p ft-server import::staging 共 6 项通过，含并发预算、双连接冲突与延迟约束。会话与全局边界用小预算覆盖，未实测进程峰值。双库 cash-atomic.py（上传限制 1024）、cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用测试库 corpus、fault、cli-e2e、legacy（131、118、89、116 条）、双库会话过期和 CORS 通过。
 
-- [x] 2026-12-17 06:42 CST 币种需求隔离（HEAD 与基线 d4e654e57）。SQLite 和 PostgreSQL 18 page_test 运行 cash-page.py，另一编辑者从 200 修复为 404，覆盖请求体和查询参数、本人正常访问、过期和已取消会话。cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 专用测试库 corpus、fault、cli-e2e、legacy（131、118、89、116 条）和双库会话过期、CORS 通过。无前端改动。
+- [x] 币种读取隔离及写入验证见[补币种只接受账户命令](#补币种只接受账户命令)。2026-12-17 06:42 CST，HEAD 与基线 d4e654e57 的其他验证如下。cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 专用测试库 corpus、fault、cli-e2e、legacy（131、118、89、116 条）和双库会话过期、CORS 通过。无前端改动。
 
 - [x] 2026-12-17 06:40 CST 取消在线导入（HEAD 与基线 3d0c52058）。双库 cash-page.py 从 501 到通过，含重复、过期、空会话、同工作区其他成员、旧预览、提交竞争。Kotlin OnlineCashLedgerTest 拒绝错会话与未关闭响应从失败到通过。cargo build --locked、cargo test --workspace --locked、SQLite scripts/verify/run-all.sh、PostgreSQL 18 专用测试库 corpus、fault、cli-e2e、legacy（131、118、89、116 条）和双库会话过期、CORS 通过。gen-identity、gen-routes、gen-entrypoints --check 通过。Gradle 共享 Wasm 编译及相关 Android Host 测试、领域和契约与客户端操作 JVM 测试、契约和客户端操作 iOS 编译与模拟器测试通过。
 

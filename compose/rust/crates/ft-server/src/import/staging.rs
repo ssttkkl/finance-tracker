@@ -340,21 +340,6 @@ impl Staging {
         })
     }
 
-    pub async fn currencies(&self, key: &str) -> FtResult<Vec<String>> {
-        let entry = self.get(key).await?;
-        Ok(entry
-            .data
-            .files
-            .iter()
-            .flat_map(|file| &file.document.rows)
-            .filter(|row| row.issue.is_none())
-            .map(|row| row.currency.as_str())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .map(str::to_owned)
-            .collect())
-    }
-
     pub async fn row_count(&self, key: Option<&str>) -> FtResult<Option<usize>> {
         let Some(key) = key else { return Ok(None) };
         match self.get(key).await {

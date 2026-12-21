@@ -228,7 +228,6 @@ async fn conditional_write_restart_and_expiry() {
         .unwrap();
     drop(first);
     let next = backend();
-    assert_eq!(next.currencies(&key).await.unwrap(), ["CNY"]);
     let mut reads = Vec::new();
     for _ in 0..4 {
         reads.push(next.get(&key).await.unwrap());
@@ -250,6 +249,7 @@ async fn conditional_write_restart_and_expiry() {
     let page = import::page(&restored, "session", "id", 0, 20).unwrap();
     assert_eq!(page.total, 1);
     assert_eq!(page.items[0]["amount"], "18");
+    assert_eq!(page.items[0]["currency"], "CNY");
     drop(restored);
     assert!(next.get(&key).await.is_ok());
     task.abort();

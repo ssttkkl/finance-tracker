@@ -459,10 +459,11 @@ def batch_three():
     check("导入确认拒绝含制表符的操作键", (status, error_code(payload)),
           (400, "mutation_idempotency_key_required"))
 
-    status, payload, _ = json_call("POST", "/api/v1/cash-import/accounts/currency-requirements", {"batch_id": batch_id})
-    check("币种需求", (status, payload.get("required")), (200, ["CNY"]))
-    status, payload, _ = json_call("POST", "/api/v1/cash-import/accounts/currency-requirements", {"batch_id": "missing"})
-    check("未知批次币种", (status, error_code(payload)), (404, "import_batch_not_found"))
+    path = "/api/v1/cash-import/accounts/currency-requirements"
+    scope = {"x-ft-workspace-id": WORKSPACE}
+    for url, data in [(path, {"batch_id": batch_id}), (path + "?batch_id=" + batch_id, {})]:
+        status, payload, _ = json_call("POST", url, data, scope)
+        check("补币种不提供批次读取", (status, error_code(payload)), (400, "account_payload_invalid"))
 
     # 解析入口
     status, payload, _ = call("POST", "/api/v1/cash-import/xls/parse?kind=xlsx", wechat_xlsx(),
@@ -559,11 +560,46 @@ def batch_three():
     del relation_id
 
 
+def currency_command():
+    account = create_cash_account("补币种", "currency-target")
+    command = {"account_id": str(account), "expected_revision": 1,
+               "currencies": ["USD"], "idempotency_key": "currency-append"}
+    path = "/api/v1/cash-import/accounts/currency-requirements"
+    scope = {"x-ft-workspace-id": WORKSPACE}
+    version = call("GET", "/api/v1/ledger/version")[1]
+    positional = ["currency-append", str(account), 1, ["USD"]]
+    for url, body in [(path + "?batch_id=missing", {"items": [command]}),
+                      (path, {"batch_id": "missing", "items": [command]}),
+                      (path, [[command]]), (path, {"items": [positional]})]:
+        status, payload, _ = json_call("POST", url, body, scope)
+        check("拒绝不符合合同的补币种请求", (status, error_code(payload)), (400, "account_payload_invalid"))
+    status, payload, _ = call("GET", "/api/v1/accounts/by-id/%d" % account)
+    check("拒绝后不推进账本", call("GET", "/api/v1/ledger/version")[1], version)
+    check("拒绝后无补币种收据", call("GET", "/api/v1/cash-mutations/receipts/by-key?key=currency-append")[0], 404)
+    check("拒绝后不修改账户", (status, payload["currencies"], payload["revision"]), (200, ["CNY"], 1))
+    body = {"items": [command]}
+    status, _, _ = json_call("POST", path + "?workspace_id=other", body, scope)
+    check("补币种拒绝不同工作区", status, 403)
+    scoped = path + "?workspace_id=" + WORKSPACE
+    status, _, _ = json_call("POST", scoped + "&workspace_id=" + WORKSPACE, body, scope)
+    check("补币种拒绝重复工作区", status, 400)
+    status, _, _ = json_call("POST", scoped + "&batch_id=missing", body, scope)
+    check("工作区参数不掩盖批次参数", status, 400)
+    status, _, _ = json_call("POST", scoped, body)
+    check("补币种仍需工作区请求头", status, 403)
+    status, payload, _ = json_call("POST", scoped, body, scope)
+    check("补币种允许相同工作区", status, 200)
+    updated = payload["results"][0]
+    check("补币种返回成功收据", (updated["status"], bool(updated["account"]["receipt_id"])), ("updated", True))
+    check("原键重放返回同一收据", json_call("POST", path, body, scope)[1], payload)
+
+
 def main():
     global transaction_id_global
     account_id = bootstrap()
     batch_one(account_id)
     batch_three()
+    currency_command()
     batch_two(account_id)
     print("断言 %d 条，失败 %d 条" % (CHECKS, len(FAILURES)))
     for message in FAILURES:

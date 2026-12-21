@@ -56,7 +56,7 @@ pub async fn register_alias(
 mod balances;
 pub use balances::details;
 
-pub(crate) const MAX_CURRENCY_BYTES: usize = 65_536;
+const MAX_CURRENCY_BYTES: usize = 65_536;
 
 pub(crate) fn invalid() -> FtError {
     FtError::bad_request("account_payload_invalid")
@@ -330,10 +330,13 @@ fn currency_batch(raw: &[u8]) -> FtResult<Vec<(i64, String, Change)>> {
     if raw.len() > MAX_CURRENCY_BYTES {
         return Err(invalid());
     }
-    let batch: CurrencyRequirements = serde_json::from_slice(raw).map_err(|_| invalid())?;
-    if batch.items.is_empty() || batch.items.len() > 100 {
+    // Serde 也允许按字段顺序解码数组。先检查对象结构，再从原文解码以拒绝重复字段。
+    let body: Value = serde_json::from_slice(raw).map_err(|_| invalid())?;
+    let items = body.get("items").and_then(Value::as_array).ok_or_else(invalid)?;
+    if !(1..=100).contains(&items.len()) || !items.iter().all(Value::is_object) {
         return Err(invalid());
     }
+    let batch: CurrencyRequirements = serde_json::from_slice(raw).map_err(|_| invalid())?;
     let mut ids = std::collections::HashSet::new();
     let mut keys = std::collections::HashSet::new();
     let mut commands = Vec::with_capacity(batch.items.len());

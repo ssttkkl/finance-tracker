@@ -560,22 +560,18 @@ with tempfile.TemporaryDirectory() as temp:
 2023-06-14 09:00:00,退款,星巴克,退款,收入,28.00,零钱,已退款,R2,M2,
 """, encoding="utf-8")
     if pg:
-        # 读取账单期间切换工作区，CLI 和币种查询都不能返回先前的内容。
+        # 读取账单期间切换工作区，CLI 批次查询不能返回先前的内容。
         frozen = cli("import", "preview", str(bill), "--account-id", account)["batch_id"]
         def batch_read(suffix):
             conn = http.client.HTTPConnection(server.hostname, server.port, timeout=10)
             headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
-            if suffix == "currencies":
-                conn.request("POST", "/api/v1/cash-import/accounts/currency-requirements",
-                             json.dumps({"batch_id": frozen}), headers)
-            else:
-                conn.request("GET", "/api/v1/cash-import/batches/" + frozen + suffix, headers=headers)
+            conn.request("GET", "/api/v1/cash-import/batches/" + frozen + suffix, headers=headers)
             result = conn.getresponse()
             data = result.read()
             conn.close()
             assert result.status == 403 and "星巴克" not in data.decode(), (suffix, result.status)
             return json.loads(data)
-        for suffix in ("", "/sources", "/mapping", "/processing", "/review", "currencies"):
+        for suffix in ("", "/sources", "/mapping", "/processing", "/review"):
             deny_during_read("cash_import_batches", lambda: batch_read(suffix))
     def preview_files(files):
         prepared = cli("import", "prepare", *files)
@@ -1326,7 +1322,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert b"100 Continue" in interim.readline()
         while interim.readline().strip():
             pass
-    winner = import_call(race_path+"&client_file_ref=winner",bill.read_bytes())
+    import_call(race_path+"&client_file_ref=winner",bill.read_bytes())
     paused.send(bill.read_bytes())
     assert paused.getresponse().status == 409
     paused.close()
@@ -1464,9 +1460,9 @@ with tempfile.TemporaryDirectory() as temp:
     import_call("cancel", close, 403)
     sql("UPDATE workspace_memberships SET role='admin'")
     assert current_files() == full
-    currency_path = "accounts/currency-requirements"
-    currency_batch = {"batch_id": winner["batch_id"]}
-    assert import_call(currency_path, currency_batch)["required"] == ["CNY"]
+    source_request = dict(session_id=race_id)
+    source_accounts = import_call("context", source_request)["source_accounts"]
+    assert len(source_accounts) == 2 and all(group["currencies"] == ["CNY"] for group in source_accounts)
     own_state, owner_token = os.environ["FT_CLI_STATE"], token
     os.environ["FT_CLI_STATE"] = temp + "/other-state.json"
     cli("auth", "register", "--email", "editor@example.invalid", "--password", "password-123456")
@@ -1476,17 +1472,16 @@ with tempfile.TemporaryDirectory() as temp:
     sql(f"UPDATE user_sessions SET active_workspace_id='{workspace}' WHERE user_id='{editor}'")
     import_call("cancel", close, 404)
     import_call("context", close, 404)
-    import_call(currency_path, currency_batch, 404)
-    import_call(currency_path+"?batch_id="+winner["batch_id"], {}, 404)
+    import_call("context", source_request, 404)
     blank = dict(session_id=import_call("batches", {})["batch_id"])
     assert import_call("cancel", blank) == import_call("cancel", blank) == dict(**blank, state="closed", session_revision=2)
     os.environ["FT_CLI_STATE"], token = own_state, owner_token
     assert current_files() == full
-    assert import_call(currency_path+"?batch_id="+winner["batch_id"], {})["required"] == ["CNY"]
+    assert import_call("context", source_request)["source_accounts"] == source_accounts
     sql("UPDATE cash_import_batches SET expires_at='2000-01-01T00:00:00' WHERE session_id='"+race_id+"'")
-    import_call(currency_path, currency_batch, 410)
+    import_call("context", source_request, 410)
     import_call("cancel", {"session_id":race_id})
-    import_call(currency_path, currency_batch, 410)
+    import_call("context", source_request, 410)
     import_call("cancel", close, 403, False)
     import_call("cancel", {**close, "expected_session_revision":1}, 400)
     import_call("cancel", {"session_id":"other"}, 404)
@@ -5105,12 +5100,14 @@ COMMIT;
     stale_id = account_call(dict(loan, name="过期账户"), key="stale-account")["account_id"]
     version = page(start_index=0)["projection_version"]
     item = dict(account_id=new_id, expected_revision=1, currencies=["CNY","jpy"], idempotency_key="append")
-    for bad in [[dict(item, name="更名")], [item, dict(item, idempotency_key="other")],
+    second_array = ["tail", stale_id, 1, ["EUR"]]
+    for bad in [json.dumps([[item]]), [item, second_array], [dict(item, name="更名")], [item, dict(item, idempotency_key="other")],
                 [item, dict(item, account_id=stale_id)], [item, dict(item, account_id=stale_id, idempotency_key="tail", currencies=[])],
                 [dict(item, account_id=str(i+1), idempotency_key=f"n{i}") for i in range(101)],
                 '{"items":[],"items":['+json.dumps(item)+']}', " "*65537+json.dumps({"items":[item]})]:
         assert currencies(bad, 400)["error"]["code"] == "account_payload_invalid"
     assert page(start_index=0)["projection_version"] == version
+    assert sql("SELECT COUNT(*) FROM cash_mutation_receipts WHERE idempotency_key IN ('append','tail')") == "0"
     batch = [item, dict(item, account_id=stale_id, expected_revision=99, idempotency_key="outdated", currencies=["EUR"]),
              dict(item, account_id=savings_id, idempotency_key="another-append", currencies=["EUR"])]
     result = currencies(batch)

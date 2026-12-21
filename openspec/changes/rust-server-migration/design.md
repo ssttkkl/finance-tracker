@@ -1,5 +1,9 @@
 # 设计：Rust 服务端（前端不改）
 
+## 补币种只接受账户命令
+
+在 POST /api/v1/cash-import/context 中按来源读取当前用户在所选工作区的账单币种。POST /api/v1/cash-import/accounts/currency-requirements 只接收绑定工作区的 items 写入，正文和各项都必须是带字段名的对象，查询参数只允许与请求头一致的 workspace_id。拒绝位置数组、重复或多余字段。删除按 batch_id 推断读取、按 items 推断写入的分支。验证完整批次后再逐项执行普通账户修改，不改变操作键、权限、版本和部分成功规则。
+
 ## 账本筛选选项
 
 在线账本使用绑定工作区的 GET /api/v1/cash-ledger/catalog 读取账户和分类，用 POST /api/v1/cash-ledger/page 的 filter_options 获取查询选项。删除旧 GET /api/v1/cash-ledger/options 及其独立查询，不再维护两套分类读取。
