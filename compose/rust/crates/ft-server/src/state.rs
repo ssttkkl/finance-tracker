@@ -11,5 +11,6 @@ pub struct AppState {
     pub db: Db,
     pub config: Arc<Config>,
     pub drafts: crate::cash_page::draft::Store,
+    pub previews: crate::import::jobs::Queue,
     pub staging: crate::import::Staging,
 }

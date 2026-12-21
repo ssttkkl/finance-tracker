@@ -2,6 +2,12 @@
 //!
 //! 字段统一 `snake_case`（D13 允许与旧 Kotlin 契约不同，偏离记录在 `design.md` §5.1）。
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewJob {
+    pub job_id: String,
+}
+
 pub mod auth;
 pub mod cash_evidence;
 pub mod cash_ledger {

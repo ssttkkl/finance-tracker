@@ -18,6 +18,7 @@ use ft_import::funding::{Group, Line, Scan};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod allocation;
+pub(crate) mod jobs;
 pub(crate) mod confirmation;
 pub(crate) mod context;
 pub(crate) mod diagnostic;

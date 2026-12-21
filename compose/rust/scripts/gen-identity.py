@@ -196,7 +196,7 @@ def calls(schema=SCHEMA):
         elif name == "online_plan_processing":
             read = "readOnlineProcessing(body, response)"
         elif name == "create_online_plan":
-            read = "readOnlinePlan(body, response)"
+            read = "readOnlinePlan(body, awaitPreview(http, token, workspaceId, response))"
         elif name == "cancel_import":
             read = "readClosedImport(body.sessionId, response)"
         elif name == "cash_catalog":

@@ -196,19 +196,7 @@ pub(crate) async fn create_online_plan(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     request: Request,
-) -> ApiResult<OnlinePlanRef> {
-    super::diagnostic::preparing(
-        "row_planning",
-        create_online_plan_request(state, access, request),
-    )
-    .await
-}
-
-async fn create_online_plan_request(
-    state: AppState,
-    access: WorkspaceAccess,
-    request: Request,
-) -> ApiResult<OnlinePlanRef> {
+) -> Result<axum::response::Response, crate::ApiError> {
     if !request.headers().contains_key("x-ft-workspace-id") {
         return Err(FtError::forbidden("workspace_access_denied").into());
     }
@@ -225,6 +213,20 @@ async fn create_online_plan_request(
             }
         }
     }
+    super::jobs::schedule(state, access, move |state, access| async move {
+        let Json(plan) = super::diagnostic::preparing(
+            "row_planning",
+            create_online_plan_request(state, access, input),
+        ).await?;
+        Ok(super::jobs::Preview::Plan(plan))
+    }).await
+}
+
+async fn create_online_plan_request(
+    state: AppState,
+    access: WorkspaceAccess,
+    input: CreateOnlinePlan,
+) -> ApiResult<OnlinePlanRef> {
     let super::context::Snapshot {
         tx,
         seq,

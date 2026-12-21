@@ -147,6 +147,26 @@ class OnlineCashLedgerTest {
             ClientHttpResponse(200, json)
         }.createOnlinePlan("token","w",input)
         assertEquals("new",plan(body).planId)
+        val ticket = """{"job_id":"50a4a154-5c93-42ef-b6b4-fc25f25f66d8"}"""
+        var calls = 0
+        val queued = CashLedgerCalls { request ->
+            assertEquals("token", request.token)
+            assertEquals("w", request.headers["x-ft-workspace-id"])
+            if (calls++ > 0) {
+                assertEquals("/api/v1/cash-import/preview-jobs", request.path)
+                assertEquals(ticket, (request.body as ClientHttpBody.Json).text)
+            }
+            if (calls < 3) ClientHttpResponse(202, ticket) else ClientHttpResponse(200, body)
+        }
+        assertEquals("new", queued.createOnlinePlan("token","w",input).planId)
+        assertEquals(3, calls)
+        var invalidCalls = 0
+        val invalid = CashLedgerCalls {
+            ClientHttpResponse(202, if (invalidCalls++ == 0) ticket else ticket.replace("50a4","50a5"))
+        }
+        assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> {
+            invalid.createOnlinePlan("token","w",input)
+        }.code)
         for (bad in listOf(body.replace(":4",":3"),body.replace("new","old"),body.replace("new",""),
             body.replace("session\"", "foreign\""),body.replace(":1",":3"),body.replace(":0",":-1"))) {
             assertEquals("protocol_error", assertFailsWith<ClientOperationFailure> { plan(bad) }.code)

@@ -30,6 +30,8 @@
 
 ## 3. 任务拆分
 
+- [x] 预览并发回归先占满四个名额，验证两端排队、原会话权限、任务失效和最终结果。Web、Android、iOS 共用轮询实现，沿用现有处理中状态，CLI 不新增操作。
+
 - [x] 确认只暂存解析结果、逐行原文、摘要和会话所需信息。验证 CLI 默认和多币种建户、追加保留、预览和确认阻止缺币种入账。
 
 - [x] 对照隔离解析进程和暂存格式。先用缺少方向的微信转账验证暂存输出丢失标记和来源位置，再验证完整往返、隐私边界、行数限制、计量和双库导入。
@@ -214,6 +216,8 @@
 - [x] D11 解析结果先复现 r2 启动拒绝，再覆盖配置、条件写、完整性、过期、服务重启与失败恢复。分开记录本地测试与真实存储桶的验证边界。
 
 ## 4. 构建
+
+- [x] 服务进程以共享信号量限制 CLI 和 Compose 同时生成 4 个预览。排队返回 202，客户端保持原登录会话轮询，CLI 只展示最终 JSON。完成后短时保存引用，失败无需消费任务。
 
 - [x] CLI 支持建户时重复传入币种，省略用 CNY。追加时读取当前修订，保留原币种并校验回执。CLI 与 Compose 的预览发布、确认写入均在服务端检查账户及所需币种。客户端对缺币种的提示和操作单独验证。
 
@@ -602,7 +606,7 @@
 
 - [x] 在线预览账户选择 5a 发现未识别微信支付会阻止整批预览，已允许单独或混合为草稿并补零金额和 Kotlin 反例。5b 补充同一订单不同账户冲突及全部选择后 CLI 确认被拒，复审通过。未改 UI。
 
-- [ ] 5a、5b 指出四并发重算时单纯等待不能提供规格要求的处理中响应。排队语义待用户决定，单独保留，未进入当前交付。后台清理无阻断。
+- [x] 排队处理通过独立 5a 产品、工程、权限和差异复核，5b 契约复审无阻断。已修复读取暂存失败后任务丢失、错误返回绕过权限检查、请求大小和对象形状缺少限制等问题。前台断连不提前释放计算名额。沿用三端进度条，无新增 UI。
 
 - [x] 内存暂存 5a、5b 独立审查发现数据库拒绝更新可能继续占用新版本容量。改为条件更新后再暂存，明确提交拒绝释放新键，提交不明保留两个版本。SQLite 延迟约束及双连接读锁阻塞提交回归覆盖，独立复审通过。不影响页面。
 
@@ -633,6 +637,8 @@
 - [x] 5b 代码库防劣化检查（`compose/rust` 专项）：**重复 SQL 构造**——257 个字面量 / 213 条去重语句，其中 33 条是 `?N` 与 `$N`（含 cast 标记）的双写法，集中在 `import.rs`(7)、`auth.rs`(6)、`members.rs`(5)、`legacy_write.rs`(4)。结论：占比 15%，且已有 `legacy.rs::rewrite_postgres`（`?{ts}`/`?{json}`/`?{num}` 标记）作为收敛机制；**动作**：把该改写器上移到 `ft-store::dialect`，让这 33 条与 13 对辅助函数各留一份实现（预计 213 → 约 180 条语句、删掉 13 对函数），作为后续独立重构提交，本轮不做（跨 12 个文件的行为无关改写，收益是维护面而非功能）。**双端 match 复制**——62 处 `match &state.db`，一半两支只差占位符/cast，另一半是真实差异（`RETURNING` cast、boolean、聚合）。结论：不引入 sqlx 之上的通用执行器（需要 trait object 抽象，成本远大于收益）；只在写路径引入 `Tx` 包装收敛事务内重复。**`legacy.rs`/`legacy_write.rs` 拆分必要性**——874 / 1082 行，按「年代」而非「能力面」组织；`legacy_write.rs` 承载弃用写集入口，Compose 迁移后整块删除，**拆分无收益**，维持现状；`legacy.rs` 的读路径是长期资产，建议拆成 `legacy/{read,portfolio,parse}.rs`，随下一次触点做。**本轮直接修掉的劣化**：4 个 dead-code 告警清零（删除失效的 `decode_summary`、暂存条目的 `source_type` 字段与读取方法、`Principal.role` 字段及其每请求一次的多余 `workspaces_of` 查询）；`FT_PAGE_MAX_BYTES` 从「解析但不用」改为真正生效（分页载荷超限 413 `page_too_large`）；暂存过期条目在批次创建时顺手 `sweep()`；`ft-core` 去掉未使用的 `thiserror` 依赖。
 
 ## 6. 测试与 QA（验收门禁）
+
+- [x] 2026-12-21 12:19 CST，HEAD 与比较基线 7e8cf932c。隔离暂存区 cargo build --locked、cargo test --workspace --locked、三个生成检查、SQLite run-all.sh、PostgreSQL 18 corpus/fault/cli-e2e/legacy、双库 session-expiry.py、FT_TEST_PDF=1 cash-page.py 通过。PG 以表锁占满四个请求，检查第 5 个 202、跨会话拒绝、重复查询、数组和超限拒绝、CLI 只输出最终 JSON。Compose :client-operations:jvmTest、compileAndroidMain、iosSimulatorArm64Test 和 :webApp:wasmJsBrowserDistribution 通过。Chromium 127.0.0.1:29761 验证目录失败恢复、非法行和导入至待处理。排队分支在 127.0.0.1:29561 用真实预览响应模拟 202，1440×1050 检查任务、工作区、等待进度条截图 preview-queued.png 和重开明细，未见意外请求失败。进度条在 Web 未暴露为 progressbar，按截图检查。未跑设备交互。
 
 - [x] 2026-12-21 12:04 CST，HEAD 与比较基线 72511ce86，暂存区隔离构建。账户币种回归通过 cargo build --locked、cargo test --workspace --locked（199 通过，投资专项不计）、gen-routes.py 与 gen-entrypoints.py --check（156 个入口）、SQLite scripts/verify/run-all.sh 和 PostgreSQL 18 corpus、fault、cli-e2e、legacy（131、118、114、119 条），双库 session-expiry.py 及 FT_TEST_PDF=1 cash-page.py 通过。R2 实桶未联调。
 
@@ -851,6 +857,8 @@
 - [x] 弃用门禁：(a) 旧入口在窗口内可完成一次真实写集提交并返回收据；(b) 旧入口不接受新增字段（契约比对）；(c) 每次调用产生可读的用量计数；(d) 删除动作已在任务与规格中登记，等待 Compose 迁移触发。实现与取证：`compose/rust/scripts/verify/{deprecated.sh,deprecated.py}`（已纳入 `run-all.sh`）。双端各 16 条断言全过：`POST /cash-import/write-set` 返回 `succeeded` + 收据，同键重放 `replayed:true` 且收据 id 一致，收据 `request_digest` 64 位 + `result_summary` 可读；顶层新字段与 changes 新集合 422 `write_set_field_unsupported`，集合外非空 422 `write_set_scope_unsupported`；`GET /api/v1/diagnostics/deprecated-usage` 按调用方 × 小时窗读出 5 次调用；tasks.md 中的删除登记断言通过。
 
 ## 7. 发布
+
+- [x] 同步了预览排队规格、路线清单、入口预算及功能地图。CLI 的等待和单次输出是此业务决定，无新增通用规则。单进程重启会丢失排队状态，多实例需固定路由。回退须先停止接收新任务并排空队列，三端请求模板与服务端一起还原。
 
 - [x] 已更新 CLI 技能、Compose 说明、功能地图、D11 和导入契约。币种默认值与暂存范围属于本业务，已有数据最少化原则适用，无需新增通用规则。回滚须同步还原 CLI 和预览校验，不涉及表结构改动。未部署。
 

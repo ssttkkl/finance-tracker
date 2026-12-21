@@ -1158,9 +1158,9 @@ with tempfile.TemporaryDirectory() as temp:
 交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
 2025-01-01 12:00:00,购物,商户,组合,支出,100,余额&花呗,交易成功,mixed01,,
 """, encoding="utf-8")
-    def import_call(path, body, status=200, scoped=True, multipart=False, command_key=None):
+    def import_call(path, body, status=200, scoped=True, multipart=False, command_key=None, auth=None):
         conn = http.client.HTTPConnection(server.hostname, server.port, timeout=60)
-        headers = {"Authorization":"Bearer "+token}
+        headers = {"Authorization":"Bearer "+(auth or token)}
         if scoped:
             headers["x-ft-workspace-id"] = workspace
         if command_key is not None:
@@ -1451,7 +1451,46 @@ with tempfile.TemporaryDirectory() as temp:
     assert online_context()["session_revision"] == 3
     set_currencies(credit, ["CNY","USD"])
     before = sql("SELECT ledger_seq FROM workspaces")
-    plan = make_plan(selections)
+    def queued_plan():
+        prep = cli("import","prepare",str(bill))["preparation_id"]
+        import_call("preview-jobs",{"job_id":"x"*1025},413)
+        import_call(f"batches/{prep}/preview",{"mappings":{"x"*1048576:1}},413)
+        with subprocess.Popen(["psql","-XAtq","-v","ON_ERROR_STOP=1",url], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE,text=True) as writer, ThreadPoolExecutor(7) as pool:
+            writer.stdin.write("BEGIN; LOCK TABLE cash_import_batches IN ACCESS EXCLUSIVE MODE; SELECT 1;\n")
+            writer.stdin.flush()
+            assert writer.stdout.readline().strip() == "1"
+            try:
+                busy = [pool.submit(make_plan,selections,2,None,409) for _ in range(4)]
+                for _ in range(100):
+                    if sql("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%cash_import_batches%'")=="4":
+                        break
+                    time.sleep(0.02)
+                else:
+                    raise AssertionError("未等到四个并行预览")
+                ticket = pool.submit(make_plan,selections,3,None,202).result(3)
+                assert list(ticket)==["job_id"] and import_call("preview-jobs",ticket,202)==ticket
+                other = json.loads(Path(temp + "/other-state.json").read_text())["token"]
+                import_call("preview-jobs",ticket,404,auth=other)
+                import_call("preview-jobs",{"job_id":"unknown"},404)
+                pending = pool.submit(cli,"import","preview","--preparation-id",prep,"--map",f"s1={account}","--map",f"s2={credit}")
+                time.sleep(.3)
+                assert not pending.done()
+            finally:
+                writer.stdin.write("ROLLBACK;\n")
+                writer.stdin.flush()
+            for task in busy:
+                task.result()
+            assert pending.result()["batch_id"]
+            for _ in range(100):
+                result = import_call("preview-jobs",ticket,(200,202))
+                if result != ticket:
+                    import_call("preview-jobs",[ticket["job_id"]],400)
+                    assert import_call("preview-jobs",ticket) == result
+                    return result
+                time.sleep(.05)
+            raise AssertionError("预览任务没有完成")
+    plan = queued_plan() if pg else make_plan(selections)
     fail_staging(lambda: make_plan(selections,4,plan["plan_id"],status=500),"row_planning")
     assert online_context()["last_plan_id"] == plan["plan_id"]
     assert plan["session_id"] == online and plan["session_revision"] == 4 and plan["expires_at"] == base_context["expires_at"]

@@ -722,11 +722,23 @@ async fn preview_import(
         }
         _ => return Err("请指定文件或 --preparation-id".into()),
     };
-    let value = send(
-        client.post(format!("{base}/api/v1/cash-import/batches/{batch_id}/preview"))
-            .json(&ft_contracts::ImportPreview { reselect, account_id: input.account_id, mappings: input.mappings }),
-        Some(token),
-    ).await?;
+    let mut request = client.post(format!("{base}/api/v1/cash-import/batches/{batch_id}/preview"))
+        .json(&ft_contracts::ImportPreview { reselect, account_id: input.account_id, mappings: input.mappings });
+    let mut expected = None;
+    let value = loop {
+        let (status, value) = send_with_status(request, Some(token)).await?;
+        if status != reqwest::StatusCode::ACCEPTED {
+            break value;
+        }
+        let job: ft_contracts::PreviewJob = serde_json::from_value(value).map_err(|_| "import_preview_invalid")?;
+        if uuid::Uuid::try_parse(&job.job_id).is_err()
+            || expected.as_ref().is_some_and(|id| id != &job.job_id) {
+            return Err("import_preview_invalid".into());
+        }
+        request = client.post(format!("{base}/api/v1/cash-import/preview-jobs")).json(&job);
+        expected = Some(job.job_id);
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    };
     let page = serde_json::from_value(value).map_err(|e| e.to_string())?;
     Ok((uploaded, page))
 }
@@ -805,6 +817,10 @@ fn decode_identity<O: serde::de::DeserializeOwned>(value: Value) -> Result<O, St
 }
 
 async fn send(request: reqwest::RequestBuilder, token: Option<&str>) -> Result<Value, String> {
+    Ok(send_with_status(request, token).await?.1)
+}
+
+async fn send_with_status(request: reqwest::RequestBuilder, token: Option<&str>) -> Result<(reqwest::StatusCode, Value), String> {
     let request = match token {
         Some(token) => request.bearer_auth(token),
         None => request,
@@ -840,7 +856,7 @@ async fn send(request: reqwest::RequestBuilder, token: Option<&str>) -> Result<V
         }
         return Err(format!("{code} (HTTP {})", status.as_u16()));
     }
-    Ok(value)
+    Ok((status, value))
 }
 
 fn print_value(value: &impl serde::Serialize) -> Result<(), String> {

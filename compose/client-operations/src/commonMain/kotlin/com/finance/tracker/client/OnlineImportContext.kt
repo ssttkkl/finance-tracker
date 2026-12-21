@@ -6,6 +6,31 @@ import com.finance.tracker.business.contracts.ClosedImportDto
 import com.finance.tracker.business.contracts.OnlineImportContextDto
 import kotlinx.serialization.json.*
 
+@kotlinx.serialization.Serializable
+private data class PreviewJob(@kotlinx.serialization.SerialName("job_id") val id: String)
+
+private val jobId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+internal suspend fun awaitPreview(
+    http: ClientHttp, token: String, workspaceId: String, initial: ClientHttpResponse,
+): ClientHttpResponse {
+    var response = initial
+    var expected: PreviewJob? = null
+    while (response.status == 202) {
+        val job = readClientResponse(PreviewJob.serializer(), response)
+        if (!jobId.matches(job.id) || (expected != null && job != expected))
+            throw ClientOperationFailure("protocol_error")
+        expected = job
+        kotlinx.coroutines.delay(250)
+        response = http.request(
+            ClientHttpRequest("POST", "/api/v1/cash-import/preview-jobs", token,
+                ClientHttpBody.Json(clientJson.encodeToString(PreviewJob.serializer(), job)),
+                mapOf("x-ft-workspace-id" to workspaceId)),
+        )
+    }
+    return response
+}
+
 internal fun readOnlinePlan(input: CreateOnlinePlanDto, response: ClientHttpResponse): OnlinePlanRefDto {
     val plan = readClientResponse(OnlinePlanRefDto.serializer(), response)
     if (plan.sessionId != input.sessionId || plan.sessionId.isBlank() || plan.sessionRevision < 2 ||

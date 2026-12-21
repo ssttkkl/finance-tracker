@@ -573,7 +573,24 @@ for (const mixed of [false, true]) {
       await page.waitForTimeout(450);
       await clickStableComposeTarget(page, byId(page, "choice-overlay-menu").getByRole("button", { name: "转出账户", exact: true }).last());
     }
-    const planned = page.waitForResponse(r => r.url().endsWith("/cash-import/plans"));
+    // 真实服务生成预览，模拟已经占满计算名额的传输过程。
+    if (mixed) {
+      const job = { job_id: "04cdb04e-967a-4fc6-96f7-752e119b823c" };
+      let result: unknown;
+      await page.route("**/cash-import/plans", async route => {
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        result = await response.json();
+        await route.fulfill({ status: 202, json: job });
+      });
+      await page.route("**/cash-import/preview-jobs", async route => {
+        expect(route.request().postDataJSON()).toEqual(job);
+        expect(route.request().headers()["x-ft-workspace-id"]).toBe(workspace);
+        await page.screenshot({ path: info.outputPath("preview-queued.png") });
+        await route.fulfill({ status: 200, json: result });
+      });
+    }
+    const planned = page.waitForResponse(r => r.url().endsWith(mixed ? "/cash-import/preview-jobs" : "/cash-import/plans"));
     await page.waitForTimeout(450);
     await page.mouse.click(review.x + review.width / 2, review.y + review.height / 2);
     expect(await (await planned).json()).toMatchObject({ posted_count: mixed ? 1 : 0, draft_count: 0 });

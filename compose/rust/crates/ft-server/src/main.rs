@@ -13,6 +13,7 @@ use import::{
     confirmation::{confirm_online_import, online_import_receipt, resolve_online_import},
     context::import_context,
     files::{cancel_import, remove_import_file, upload_import_file},
+    jobs::poll_preview,
     online::create_online_plan,
     pages::{online_plan_detail, online_plan_items, online_plan_processing, online_plan_summary},
 };
@@ -325,9 +326,14 @@ async fn import_preview(
     State(state): State<AppState>,
     access: WorkspaceAccess,
     Path(batch_id): Path<String>,
-    Json(body): Json<ft_contracts::ImportPreview>,
-) -> ApiResult<ft_contracts::ImportPage> {
-    Ok(Json(import::preview(&state, &access, &batch_id, body, 200).await?))
+    request: axum::extract::Request,
+) -> Result<Response, ApiError> {
+    let bytes = axum::body::to_bytes(request.into_body(), 1024 * 1024).await
+        .map_err(|_| FtError::new(413, "import_payload_invalid"))?;
+    let body = import::files::object(&bytes)?;
+    import::jobs::schedule(state, access, move |state, access| async move {
+        Ok(import::jobs::Preview::Page(import::preview(&state, &access, &batch_id, body, 200).await?))
+    }).await
 }
 
 async fn import_processing(
@@ -1375,6 +1381,7 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/cash-import/batches/{batch_id}/files", post(upload_file))
         .route("/api/v1/cash-import/batches/{batch_id}/sources", get(import_sources))
         .route("/api/v1/cash-import/batches/{batch_id}/mapping", get(import_mapping))
+        .route("/api/v1/cash-import/preview-jobs", post(poll_preview))
         .route("/api/v1/cash-import/batches/{batch_id}/preview", post(import_preview))
         .route("/api/v1/cash-import/batches/{batch_id}/processing", get(import_processing))
         .route("/api/v1/cash-import/batches/{batch_id}/review", get(import_review))
@@ -1458,7 +1465,7 @@ async fn run() -> FtResult<()> {
     worker::probe().await?;
     let db = Db::connect(&config.database_url).await?;
     ft_store::migrate::migrate(&db).await?;
-    let state = AppState { db, config: Arc::new(config.clone()), staging: import::Staging::new(&config), drafts: Default::default() };
+    let state = AppState { db, previews: Default::default(), config: Arc::new(config.clone()), staging: import::Staging::new(&config), drafts: Default::default() };
     let _draft_cleanup = state.drafts.start_cleanup(config.sweep_interval);
     let _cleanup = state.staging.start_cleanup(config.sweep_interval, config.sweep_page_size);
     let app = router(state);

@@ -8,6 +8,7 @@ use crate::{auth, principal, ApiError, AppState};
 use ft_core::{error::FtResult, time::LedgerTime};
 use ft_store::Db;
 
+#[derive(Clone)]
 pub(crate) struct WorkspaceAccess {
     pub workspace: String,
     pub user_id: String,
@@ -52,6 +53,10 @@ impl FromRequestParts<AppState> for ReadWorkspace {
 }
 
 impl WorkspaceAccess {
+    pub(crate) fn same_session(&self, other: &Self) -> bool {
+        self.workspace == other.workspace && self.user_id == other.user_id && self.digest == other.digest
+    }
+
     async fn extract(
         parts: &mut Parts,
         state: &AppState,

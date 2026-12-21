@@ -101,7 +101,7 @@ class CashLedgerCalls(private val http: ClientHttp) {
             ClientHttpRequest("POST", "/api/v1/cash-import/plans", token,
                 ClientHttpBody.Json(clientJson.encodeToString(CreateOnlinePlanDto.serializer(), body)), mapOf("x-ft-workspace-id" to workspaceId)),
         )
-        return readOnlinePlan(body, response)
+        return readOnlinePlan(body, awaitPreview(http, token, workspaceId, response))
     }
 
     suspend fun cancelImport(token: String, workspaceId: String, body: ImportContextRequestDto): ClosedImportDto {

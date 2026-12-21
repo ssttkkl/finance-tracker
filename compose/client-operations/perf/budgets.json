@@ -1478,6 +1478,12 @@
   {
    "kind": "http",
    "method": "POST",
+   "path": "/api/v1/cash-import/preview-jobs",
+   "handler": "poll_preview"
+  },
+  {
+   "kind": "http",
+   "method": "POST",
    "path": "/api/v1/cash-import/receipt",
    "handler": "online_import_receipt"
   },
@@ -4496,6 +4502,11 @@
    },
    {
     "method": "POST",
+    "path": "/api/v1/cash-import/preview-jobs",
+    "handler": "poll_preview"
+   },
+   {
+    "method": "POST",
     "path": "/api/v1/cash-import/receipt",
     "handler": "online_import_receipt"
    },
@@ -5015,6 +5026,10 @@
    {
     "method": "POST",
     "path": "/api/v1/cash-import/plans/summary"
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/cash-import/preview-jobs"
    },
    {
     "method": "POST",

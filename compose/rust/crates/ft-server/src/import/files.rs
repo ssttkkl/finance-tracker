@@ -293,7 +293,7 @@ async fn upload_import_file_request(
 }
 
 // Serde 对具名结构体也接受按字段顺序传值的数组。导入合同只允许对象。
-pub(super) fn object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> FtResult<T> {
+pub(crate) fn object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> FtResult<T> {
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err(invalid());
     }
