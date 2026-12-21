@@ -35,12 +35,12 @@ internal class IdentityCalls(private val http: ClientHttp) {
         return readClientResponse(AuthResponseDto.serializer(), response)
     }
 
-    suspend fun session(token: String?): Pair<SessionDto, Boolean> {
+    suspend fun session(token: String?): SessionDto {
         val response = http.request(
             ClientHttpRequest("GET", "/api/v1/auth/session", token,
                 null, emptyMap()),
         )
-        return readClientResponse(SessionDto.serializer(), response) to response.supportsCompatibleReadPages
+        return readClientResponse(SessionDto.serializer(), response)
     }
 
     suspend fun createWorkspace(token: String?, body: CreateWorkspaceRequestDto): CreatedWorkspaceDto {

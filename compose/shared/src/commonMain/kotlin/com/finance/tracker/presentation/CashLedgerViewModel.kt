@@ -69,7 +69,7 @@ class CashLedgerViewModel(
                             val current = mutableState.value
                             if (current.filters == filters && current.listRevision == revision) {
                                 val code = cause.safeErrorCode()
-                                val retain = code == CASH_LEDGER_WORKER_FAILED || code == "network_unavailable"
+                                val retain = code == "network_unavailable"
                                 mutableState.value = current.copy(
                                     selectedIds = emptySet(),
                                     page = current.page.takeIf { retain },
@@ -83,7 +83,7 @@ class CashLedgerViewModel(
             ).flow
         }
         .cachedIn(viewModelScope)
-    private val retainWhileLoading = repository is CashCatalogRepository || cashLedgerUsesBackgroundQueries
+    private val retainWhileLoading = repository is CashCatalogRepository
     private var initialized = false
     fun initialize() {
         if (initialized) return

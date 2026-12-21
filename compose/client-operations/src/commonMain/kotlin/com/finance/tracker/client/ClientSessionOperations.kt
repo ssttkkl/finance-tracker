@@ -16,7 +16,7 @@ class ClientOperationFailure(
 ) : Exception(code, cause)
 class ClientNetworkUnavailable(cause: Throwable? = null) : Exception("network_unavailable", cause)
 
-data class ClientHttpResponse(val status: Int, val body: String, val supportsCompatibleReadPages: Boolean = false)
+data class ClientHttpResponse(val status: Int, val body: String)
 
 sealed interface ClientHttpBody {
     class Json(val text: String) : ClientHttpBody

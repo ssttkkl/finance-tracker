@@ -1,9 +1,4 @@
-import {
-  calculatePortfolioDisplay, prepareCashImportSnapshot, appendSnapshotPage,
-  readCashLedgerPage, inspectCachedLedgerVersion,
-} from "./FinanceTracker-cashImportWorker.mjs";
-
-const internalError = { code: "internal_error" };
+import { calculatePortfolioDisplay } from "./FinanceTracker-cashImportWorker.mjs";
 
 const operations = new Map([
   ["packJsonRequest", {
@@ -18,19 +13,8 @@ const operations = new Map([
       if (compressed.byteLength >= encoded.size) return { blob: encoded, compressed: false };
       return { blob: new Blob([compressed], { type: "application/json" }), compressed: true };
     },
-    failure: internalError,
   }],
-  ["investmentDisplay", { run: ({ portfolio, account, options }) => ({ body: calculatePortfolioDisplay(portfolio, account ?? null, options) }), failure: internalError }],
-  ["inspectSnapshot", { run: ({ workspace, text }) => ({ version: inspectCachedLedgerVersion(workspace, text) }), failure: internalError }],
-  ["appendSnapshotPage", {
-    run: ({ workspace, text }) => appendSnapshotPage(workspace, text),
-    failure: internalError,
-  }],
-  ["prepareSnapshot", { run: ({ workspace, text }) => prepareCashImportSnapshot(workspace, text), failure: internalError }],
-  ["readLedgerPage", {
-    run: ({ query, snapshot }) => ({ payload: readCashLedgerPage(query, snapshot ?? null) }),
-    failure: ledgerFailure,
-  }],
+  ["investmentDisplay", { run: ({ portfolio, account, options }) => ({ body: calculatePortfolioDisplay(portfolio, account ?? null, options) }) }],
 ]);
 
 self.onmessage = async ({ data }) => {
@@ -44,19 +28,9 @@ self.onmessage = async ({ data }) => {
     const result = await handler.run(payload);
     self.postMessage({ requestId, result });
   } catch (error) {
-    const { failure } = handler;
-    const result = typeof failure === "function" ? failure(error) : failure;
-    const failed = result === internalError
-      ? { ...internalError, phase: operation, kind: safeErrorKind(error) }
-      : result;
-    self.postMessage({ requestId, result: failed });
+    self.postMessage({ requestId, result: { code: "internal_error", phase: operation, kind: safeErrorKind(error) } });
   }
 };
-
-function ledgerFailure(error) {
-  // Keep the phase and safe exception category, never input data or exception messages.
-  return { payload: JSON.stringify({ code: "internal", phase: "ledger_query", kind: safeErrorKind(error) }) };
-}
 
 function safeErrorKind(error) {
   return error instanceof RangeError ? "range" : error instanceof TypeError ? "type" : "runtime";

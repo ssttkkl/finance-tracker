@@ -240,7 +240,7 @@ internal fun CashLedgerScreen(
     val referencesError = state.referencesErrorCode?.let { ledgerErrorText(it) }
     val appendError = (pagedRows.loadState.append as? LoadState.Error)?.error?.let { ledgerErrorText(ledgerPagingErrorCode(it)) }
     val prependError = (pagedRows.loadState.prepend as? LoadState.Error)?.error?.let { ledgerErrorText(ledgerPagingErrorCode(it)) }
-    val retryableReadFailure = state.listLoadErrorCode == CASH_LEDGER_WORKER_FAILED || state.listLoadErrorCode == "network_unavailable"
+    val retryableReadFailure = state.listLoadErrorCode == "network_unavailable"
     val retainList = retryableReadFailure && state.page != null && pagedRows.itemCount > 0
     val refreshError = state.listLoadErrorCode?.let { ledgerErrorText(it) }
     val fullRefreshError = refreshError.takeUnless { retainList }
@@ -991,7 +991,7 @@ internal fun CashProjectionMonthHeader(group: CashProjectionMonthGroup, compact:
 @Composable
 internal fun ledgerErrorText(code: String): String = if (code == "action_facts_refreshed") localizedText(code) else userError(
     DomainFailure(
-        code = if (code == CASH_LEDGER_WORKER_FAILED) "request_failed" else code,
+        code = code,
         status = 0,
         category = if (code == "unknown_error") FailureCategory.UNKNOWN else FailureCategory.RECOVERABLE,
     ),

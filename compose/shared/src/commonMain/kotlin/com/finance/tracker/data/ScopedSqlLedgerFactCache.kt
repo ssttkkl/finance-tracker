@@ -5,8 +5,6 @@ import com.finance.tracker.business.contracts.LedgerSnapshotDto
 import com.finance.tracker.business.contracts.SessionDto
 import com.finance.tracker.domain.LedgerCacheScope
 import com.finance.tracker.domain.CashCreationRecovery
-import com.finance.tracker.domain.LedgerSnapshotTextCache
-import com.finance.tracker.domain.PreparedLedgerSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -24,8 +22,7 @@ internal class ScopedSqlLedgerFactCache private constructor(
     private val closeDriver: suspend () -> Unit,
     private val eraseStorage: suspend () -> Unit,
     private val releaseStorage: suspend () -> Unit,
-    private val retainSnapshotText: Boolean,
-) : LedgerStorage, LedgerSnapshotTextCache {
+) : LedgerStorage {
     private val mutex = Mutex()
     private val closed = MutableStateFlow(false)
     private var driverClosed = false
@@ -36,8 +33,6 @@ internal class ScopedSqlLedgerFactCache private constructor(
     private var sessions: SqlLedgerSessionStore? = null // Access only while holding mutex.
     private var cashCreationStore: SqlCashCreationJournal? = null
     private var assistantStore: SqlLedgerAssistantConversations? = null
-    private data class RetainedSnapshot(val text: String, val ledgerVersion: Long)
-    private var retainedSnapshot: RetainedSnapshot? = null // Scoped owner and storage mutex.
 
     override suspend fun clearTokenRecords(token: String) {
         withCashCreation {
@@ -87,7 +82,7 @@ internal class ScopedSqlLedgerFactCache private constructor(
     private suspend fun <T> withAssistantStore(action: suspend (SqlLedgerAssistantConversations) -> T): T = mutex.withLock {
         currentCoroutineContext().ensureActive()
         requireActive()
-        val conversations = assistantStore ?: SqlLedgerAssistantConversations.open(driver, ::readSnapshotVersionLocked)
+        val conversations = assistantStore ?: SqlLedgerAssistantConversations.open(driver)
             .also { assistantStore = it }
         requireActive()
         action(conversations).also {
@@ -111,10 +106,10 @@ internal class ScopedSqlLedgerFactCache private constructor(
         /** closeDriver must await actual connection shutdown, including Worker/VFS handles. */
         suspend fun open(scope: LedgerCacheScope, driver: SqlDriver, closeDriver: suspend () -> Unit,
             eraseStorage: suspend () -> Unit, releaseStorage: suspend () -> Unit = {},
-            retainSnapshotText: Boolean = false): ScopedSqlLedgerFactCache = try {
+            ): ScopedSqlLedgerFactCache = try {
             val store = SqlLedgerSnapshotStore.open(driver)
             currentCoroutineContext().ensureActive()
-            ScopedSqlLedgerFactCache(scope, driver, store, closeDriver, eraseStorage, releaseStorage, retainSnapshotText)
+            ScopedSqlLedgerFactCache(scope, driver, store, closeDriver, eraseStorage, releaseStorage)
         } catch (failure: Throwable) {
             withContext(NonCancellable) {
                 try { closeDriver() }
@@ -124,54 +119,11 @@ internal class ScopedSqlLedgerFactCache private constructor(
         }
     }
 
-    override suspend fun readSnapshotText(scope: LedgerCacheScope): String? {
-        requireScope(scope)
-        return mutex.withLock {
-            requireActive()
-            val text = currentSnapshotText()
-            requireActive()
-            text
-        }
-    }
-
-    override suspend fun readSnapshotVersion(scope: LedgerCacheScope): Long? {
-        requireScope(scope)
-        return mutex.withLock {
-            requireActive()
-            val version = readSnapshotVersionLocked()
-            requireActive()
-            version
-        }
-    }
-
-    private suspend fun readSnapshotVersionLocked(): Long? = if (retainSnapshotText) {
-        currentSnapshotText()
-        retainedSnapshot?.ledgerVersion
-    } else store.read(scope)?.ledgerSeq?.toLong()
-
-    override suspend fun readPreparedSnapshot(scope: LedgerCacheScope): PreparedLedgerSnapshot? {
-        requireScope(scope)
-        return mutex.withLock {
-            requireActive()
-            val text = currentSnapshotText() ?: return@withLock null
-            val sequence = retainedSnapshot?.ledgerVersion?.toString() ?: store.decode(scope, text).ledgerSeq
-            requireActive()
-            PreparedLedgerSnapshot(text, scope.workspaceId, sequence)
-        }
-    }
-
-    private suspend fun currentSnapshotText(): String? = retainedSnapshot?.text ?: store.readText(scope)?.also { text ->
-        if (retainSnapshotText) {
-            val version = validateCachedLedgerVersion(scope.workspaceId, text) ?: store.decode(scope, text).ledgerSeq.toLong()
-            retainedSnapshot = RetainedSnapshot(text, version)
-        }
-    }
-
     override suspend fun read(scope: LedgerCacheScope): LedgerSnapshotDto? {
         requireScope(scope)
         return mutex.withLock {
             requireActive()
-            val snapshot = if (retainSnapshotText) currentSnapshotText()?.let { store.decode(scope, it) } else store.read(scope)
+            val snapshot = store.read(scope)
             requireActive()
             snapshot
         }
@@ -181,22 +133,7 @@ internal class ScopedSqlLedgerFactCache private constructor(
         requireScope(scope)
         mutex.withLock {
             requireActive()
-            retainedSnapshot = null // A failed acknowledgement can follow a successful storage write.
-            val text = store.replace(scope, snapshot)
-            if (retainSnapshotText) retainedSnapshot = RetainedSnapshot(text, snapshot.ledgerSeq.toLong())
-            requireActive()
-        }
-    }
-
-    override suspend fun replaceSnapshot(scope: LedgerCacheScope, snapshot: PreparedLedgerSnapshot) {
-        requireScope(scope)
-        check(snapshot.workspaceId == scope.workspaceId) { "ledger_snapshot_workspace_mismatch" }
-        val version = checkNotNull(snapshot.ledgerSeq.toLongOrNull()?.takeIf { it >= 0 }) { "ledger_version_invalid" }
-        mutex.withLock {
-            requireActive()
-            retainedSnapshot = null
-            store.replaceText(scope, snapshot.text)
-            if (retainSnapshotText) retainedSnapshot = RetainedSnapshot(snapshot.text, version)
+            store.replace(scope, snapshot)
             requireActive()
         }
     }
@@ -213,7 +150,7 @@ internal class ScopedSqlLedgerFactCache private constructor(
         requireScope(scope)
         return mutex.withLock {
             requireActive()
-            val hasFacts = if (retainSnapshotText) currentSnapshotText() != null else store.read(scope) != null
+            val hasFacts = store.read(scope) != null
             requireActive()
             if (!hasFacts) return@withLock null
             val session = sessionStore().read(scope, token)
@@ -226,7 +163,7 @@ internal class ScopedSqlLedgerFactCache private constructor(
         requireScope(scope)
         mutex.withLock {
             requireActive()
-            check(if (retainSnapshotText) currentSnapshotText() != null else store.read(scope) != null) { "ledger_cache_missing" }
+            check(store.read(scope) != null) { "ledger_cache_missing" }
             requireActive()
             sessionStore().save(scope, token, session)
             requireActive()
@@ -248,7 +185,6 @@ internal class ScopedSqlLedgerFactCache private constructor(
         mutex.withLock {
             check(termination == null || termination == requested) { "ledger_cache_close_mode_invalid" }
             termination = requested
-            retainedSnapshot = null
             if (!driverClosed) { closeDriver(); driverClosed = true }
             if (requested == Termination.ERASE) {
                 if (!erased) { eraseStorage(); erased = true }

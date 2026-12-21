@@ -1,8 +1,5 @@
 package com.finance.tracker.data
 
-import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_HEADER
-import com.finance.tracker.business.contracts.COMPATIBLE_READ_PAGES_VERSION
-import kotlinx.coroutines.flow.MutableStateFlow
 import com.finance.tracker.client.ClientHttp
 import com.finance.tracker.client.ClientHttpBody
 import com.finance.tracker.client.ClientHttpResponse
@@ -75,11 +72,6 @@ class FinanceApiClient private constructor(
     }
 
     internal val allowsBrowserJsonTransport: Boolean = shared?.allowsBrowserJsonTransport ?: (engine == null)
-    internal val pagedReadIdentity: MutableStateFlow<ApiCredentialSnapshot?> = shared?.pagedReadIdentity ?: MutableStateFlow(null)
-
-    internal fun supportsReadPages(credentials: ApiCredentialSnapshot): Boolean =
-        pagedReadIdentity.value?.let { it.token == credentials.token && it.apiOrigin == credentials.apiOrigin } == true
-
     internal suspend fun checkPageCredentials(credentials: ApiCredentialSnapshot) {
         requireCurrentRequest()
         if (readToken() != credentials.token || normalizeApiOrigin((shared ?: this).baseUrl(), allowInsecureHttp) != credentials.apiOrigin)
@@ -159,13 +151,11 @@ internal fun FinanceApiClient.clientHttp(
         check(expectedWorkspace == value) { "workspace_header_override" }
         true
     }
-    var supportsPages = false
     exchange(HttpMethod.parse(request.method), request.path,
         normalizeApiOrigin(credentials.apiOrigin, allowInsecureHttp), request.token, body, headers,
-        clearUnauthorizedToken = clearUnauthorizedToken, preserveHttpRejectionOnBodyFailure = preserveHttpRejectionOnBodyFailure,
-        onHeaders = { supportsPages = it[COMPATIBLE_READ_PAGES_HEADER] == COMPATIBLE_READ_PAGES_VERSION }) { status, response ->
+        clearUnauthorizedToken = clearUnauthorizedToken, preserveHttpRejectionOnBodyFailure = preserveHttpRejectionOnBodyFailure) { status, response ->
         if (status !in 200..299) rejectApiPayload(status, response, request.token, clearUnauthorizedToken)
-        ClientHttpResponse(status, response, supportsPages)
+        ClientHttpResponse(status, response)
     }
 }
 
@@ -200,7 +190,6 @@ internal suspend fun <T> FinanceApiClient.exchange(
     browserJson: Boolean = false,
     maxResponseBytes: Int? = null,
     beforeSend: suspend () -> Unit = {},
-    onHeaders: (io.ktor.http.Headers) -> Unit = {},
     readPayload: suspend (Int, String) -> T,
 ): T {
     check(extraHeaders.keys.none { it.equals("X-FT-Workspace-ID", ignoreCase = true) }) { "workspace_header_override" }
@@ -243,7 +232,6 @@ internal suspend fun <T> FinanceApiClient.exchange(
             }
         }
         val readResponse: suspend (HttpResponse) -> T = { response ->
-            onHeaders(response.headers)
             val status = response.status.value
             if (preserveHttpRejectionOnBodyFailure && status !in 200..299) rejectedStatus = status
             val text = if (maxResponseBytes == null) response.bodyAsText() else {
@@ -310,7 +298,7 @@ internal suspend fun FinanceApiClient.writeToken(value: String) = credentialMute
 
 /** Only called while holding this client's credentialMutex. */
 internal suspend fun FinanceApiClient.writeTokenLocked(value: String) {
-    try { tokenStore.set(value); pagedReadIdentity.value = null }
+    try { tokenStore.set(value) }
     catch (cancelled: CancellationException) { throw cancelled }
     catch (failure: Throwable) { throw ApiFailure("token_store_unavailable", 0, cause = failure) }
 }
@@ -318,7 +306,7 @@ internal suspend fun FinanceApiClient.writeTokenLocked(value: String) {
 internal suspend fun FinanceApiClient.clearTokenIfCurrent(expected: String?) {
     if (expected == null) return
     credentialMutex.withLock {
-        try { if (tokenStore.get() == expected) { tokenStore.clear(); pagedReadIdentity.value = null } }
+        try { if (tokenStore.get() == expected) { tokenStore.clear() } }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Throwable) { throw ApiFailure("token_store_unavailable", 0, cause = failure) }
     }

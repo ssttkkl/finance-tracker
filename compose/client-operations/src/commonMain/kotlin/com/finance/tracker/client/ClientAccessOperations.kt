@@ -34,12 +34,7 @@ class ClientAccessOperations(
         return auth
     }
 
-    suspend fun session(token: String?): SessionDto = sessionCapabilities(token).first
-
-    suspend fun sessionCapabilities(token: String?): Pair<SessionDto, Boolean> {
-        val (session, compatible) = identity.session(token)
-        return validateClientSession(session) to compatible
-    }
+    suspend fun session(token: String?): SessionDto = validateClientSession(identity.session(token))
 
     suspend fun logout(token: String?, clearOriginal: suspend () -> Unit): Boolean {
         var requestFailure: Throwable? = null

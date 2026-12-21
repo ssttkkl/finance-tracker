@@ -295,3 +295,25 @@ private fun restoreLeakedBrowserGlobalsInTest(): Unit = js("""(function() {
     if (globalThis.__ftSdkWorkerProbe) { globalThis.Worker = globalThis.__ftSdkWorkerProbe.original; delete globalThis.__ftSdkWorkerProbe; }
     if (globalThis.__ftFinalCloseProbe) { globalThis.Worker = globalThis.__ftFinalCloseProbe.Original; delete globalThis.__ftFinalCloseProbe; }
 })()""")
+
+private fun assertStorageMaterials(apiOrigin: String, principal: String, workspaceId: String,
+    expected: Boolean): Promise<JsAny?> = js("""(function() {
+    const scope = [apiOrigin, principal, workspaceId];
+    return import('/ledger-key-vault.mjs')
+        .then(vault => Promise.all([vault.readWebLedgerKey(scope), vault.webLedgerKeyId(scope)]))
+        .then(([key, id]) => {
+            const keyPresent = key !== null;
+            if (keyPresent) key.fill(0);
+            return navigator.storage.getDirectory()
+                .then(root => root.getDirectoryHandle('ft-ledger-cache-v1'))
+                .then(parent => parent.getDirectoryHandle(id))
+                .then(() => true, failure => {
+                    if (failure.name !== 'NotFoundError') throw failure;
+                    return false;
+                }).then(directoryPresent => {
+                    if (keyPresent !== expected || directoryPresent !== expected)
+                        throw new Error('Unexpected cache material presence: ' + JSON.stringify({ keyPresent, directoryPresent, expected }));
+                    return null;
+                });
+        });
+})()""")

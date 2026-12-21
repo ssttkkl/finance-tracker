@@ -2,9 +2,8 @@ let idleWorker;
 
 const startupTimeoutMs = 30_000;
 
-function createWorker({ name = "", onIdle, onClose } = {}) {
+function createWorker({ onIdle, onClose }) {
   const url = new URL("./assets/__ASSET_VERSION__/entry.mjs", import.meta.url);
-  url.hash = name;
   const worker = new Worker(url, { type: "module" });
   let pending;
   let ready = false;
@@ -104,32 +103,6 @@ export function packJsonRequest(body, compress = false) {
 
 export function investmentDisplay(portfolio, account, options) {
   return start("investmentDisplay", { portfolio, account, options });
-}
-
-export function inspectSnapshot(workspace, text) {
-  return start("inspectSnapshot", { workspace, text });
-}
-
-export function prepareSnapshot(workspace, text) {
-  return start("prepareSnapshot", { workspace, text });
-}
-
-export function createSnapshotReader() {
-  const slot = createWorker({ name: "ledger-snapshot" });
-  return {
-    append: (workspace, text) => slot.start("appendSnapshotPage", { workspace, text }),
-    close: slot.close,
-  };
-}
-
-export function createCashLedgerClient() {
-  const slot = createWorker({ name: "cash-ledger" });
-  const read = (query, snapshot) => slot.start("readLedgerPage", { query, snapshot });
-  return {
-    page: read,
-    read,
-    close: slot.close,
-  };
 }
 
 try {

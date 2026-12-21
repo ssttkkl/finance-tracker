@@ -43,8 +43,7 @@ internal suspend fun createWebLedgerFactCache(scope: LedgerCacheScope, existingO
                     finish()
                 }
             },
-            releaseStorage = { withContext(NonCancellable) { finish() } },
-            retainSnapshotText = true)
+            releaseStorage = { withContext(NonCancellable) { finish() } })
     } catch (failure: Throwable) {
         withContext(NonCancellable) {
             try { opened?.close()?.await(); driver?.close() }

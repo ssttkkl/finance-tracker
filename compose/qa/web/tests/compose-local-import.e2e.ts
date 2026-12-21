@@ -10,9 +10,9 @@ test("共享 Worker 支持取消并重建，不提供本地现金导入", async 
     first.cancel();
     const cancelled = await first.result.then(() => false, () => true);
     const response = await client.packJsonRequest("second").result;
-    return { cancelled, body: await response.blob.text(), preview: "startPreview" in client };
+    return { cancelled, body: await response.blob.text(), ledgerMethods: ["startPreview", "createSnapshotReader", "inspectSnapshot", "prepareSnapshot", "createCashLedgerClient"].filter(k => k in client) };
   });
-  expect(result).toEqual({ cancelled: true, body: "second", preview: false });
+  expect(result).toEqual({ cancelled: true, body: "second", ledgerMethods: [] });
 });
 
 async function waitForCanvasToSettle(page: import("@playwright/test").Page) {

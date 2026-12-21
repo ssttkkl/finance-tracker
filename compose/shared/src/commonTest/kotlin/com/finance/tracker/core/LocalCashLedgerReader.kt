@@ -31,6 +31,3 @@ internal class LocalCashLedgerReader(snapshot: LedgerSnapshotDto) {
 }
 
 internal data class LocalCashProjectionReferences(val projectionVersion: Long, val refs: List<CashMutationProjectionRefDto>)
-
-/** One immutable capture for the evidence and every source member's complete current record. */
-internal data class LocalCashSourceRecords(val evidence: CashSourceEvidenceDto, val records: Map<String, CashCurrentRecordDto>)

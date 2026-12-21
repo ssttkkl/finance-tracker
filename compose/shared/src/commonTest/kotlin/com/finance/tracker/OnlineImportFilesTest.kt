@@ -24,9 +24,11 @@ class OnlineImportFilesTest {
     private val view = OnlineImportContextDto("session", 2, "expires", "open",
         listOf(OnlineImportFileDto("saved", "f1", "icbc", 1, "ready", null)), emptyList(), false, null, emptyList(), emptyList())
     private val empty = view.copy(sessionRevision = 1, files = emptyList())
-    private class File(private val readAction: () -> Unit = {}) : BoundedFileSource {
-        override val name = "private-path/secret.PDF"
-        override val size = 4L
+    private class File(
+        override val name: String = "private-path/secret.PDF",
+        override val size: Long = 4L,
+        private val readAction: () -> Unit = {},
+    ) : BoundedFileSource {
         override val mediaType: String? = null
         override suspend fun read(): ByteArray = error("unbounded")
         override suspend fun readBounded(maxBytes: Int): ByteArray {
@@ -51,6 +53,25 @@ class OnlineImportFilesTest {
             override suspend fun <T> run(write: Boolean, action: suspend (FinanceApiClient) -> T): T =
                 action(api)
         }) { "UTC" }
+
+    @Test fun uploadRejectsInvalidMetadataAndBoundedReadFailuresBeforeSending() = runTest {
+        val client = api { error("unexpected upload") }
+        val blocked = File { error("unexpected file read") }
+        try {
+            for ((input, code) in listOf(
+                CashImportUploadInput("bad?", blocked) to "import_payload_invalid",
+                CashImportUploadInput("f", blocked, "x".repeat(1025)) to "import_payload_invalid",
+                CashImportUploadInput("f", File("bill.exe") { error("unsupported file") }) to "import_file_unsupported_type",
+                CashImportUploadInput("f", File(size = 100L * 1024 * 1024 + 1) { error("oversize file") }) to "import_file_too_large",
+                CashImportUploadInput("f", File { throw FileReadLimitExceeded() }) to "import_file_too_large",
+            )) {
+                assertEquals(code, assertFailsWith<ApiFailure> { client.uploadOnlineImportFile(empty, input) }.code)
+            }
+            assertFailsWith<CancellationException> {
+                client.uploadOnlineImportFile(empty, CashImportUploadInput("f", File { throw CancellationException() }))
+            }
+        } finally { root.close() }
+    }
 
     @Test fun preparationKeepsGoodFilesOnLocalAndNetworkFailure() = runTest {
         var sent = 0

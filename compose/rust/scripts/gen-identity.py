@@ -166,15 +166,12 @@ def calls(schema=SCHEMA):
             body = f"clientJson.encodeToString({types[request]}.serializer(), body)"
         payload = f"ClientHttpBody.Json({body})" if body else "null"
         result = types[response]
-        session = name == "session"
-        output = f"Pair<{result}, Boolean>" if session else result
-        lines.extend([f"    suspend fun {camel(name)}({args}): {output} {{",
+        lines.extend([f"    suspend fun {camel(name)}({args}): {result} {{",
                       "        val response = http.request(",
                       f'            ClientHttpRequest("{method}", "{path}", token,',
                       f"                {payload}, {headers}),",
                       "        )"])
-        extra = " to response.supportsCompatibleReadPages" if session else ""
-        read = "readOnlineCashPage(body, response)" if name == "cash_page" else f"readClientResponse({result}.serializer(), response){extra}"
+        read = "readOnlineCashPage(body, response)" if name == "cash_page" else f"readClientResponse({result}.serializer(), response)"
         if schema is INVESTMENT:
             read = f"readClientResponse(OnlineSerializer({result}.serializer()), response)"
         elif name in ("import_context", "remove_import_file"):

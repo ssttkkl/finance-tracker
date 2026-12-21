@@ -21,12 +21,9 @@ suspend fun FinanceApiClient.session(): SessionDto = session(captureCredentials(
 
 internal suspend fun FinanceApiClient.session(credentials: ApiCredentialSnapshot,
     preserveHttpRejectionOnBodyFailure: Boolean = false): SessionDto {
-    val previous = pagedReadIdentity.value
-    val (verified, pages) = access(credentials, preserveHttpRejectionOnBodyFailure = preserveHttpRejectionOnBodyFailure) {
-        sessionCapabilities(credentials.token)
+    return access(credentials, preserveHttpRejectionOnBodyFailure = preserveHttpRejectionOnBodyFailure) {
+        session(credentials.token)
     }
-    pagedReadIdentity.compareAndSet(previous, credentials.takeIf { pages && it.token != null })
-    return verified
 }
 
 suspend fun FinanceApiClient.restoreSession(attempts: Int = 3, retryDelayMillis: Long = 200): SessionDto {
