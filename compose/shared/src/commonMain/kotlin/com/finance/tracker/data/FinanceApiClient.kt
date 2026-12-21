@@ -163,14 +163,21 @@ internal suspend fun FinanceApiClient.rejectApiPayload(
     status: Int, responseText: String, token: String?, clearUnauthorizedToken: Boolean,
 ): Nothing {
     val code = apiErrorCode(status, responseText) ?: "request_failed"
-    val receiptId = runCatching {
-        ((apiJson.parseToJsonElement(responseText) as? JsonObject)?.get("receipt_id") as? JsonPrimitive)?.takeIf { it.isString }?.content
-            ?.takeIf { it.matches(Regex("[A-Za-z0-9_:.~-]{1,36}")) }
-    }.getOrNull()
-    val commitState = runCatching {
-        ((apiJson.parseToJsonElement(responseText) as? JsonObject)?.get("commit_state") as? JsonPrimitive)?.takeIf { it.isString }?.content
-            ?.takeIf { it in setOf("unknown", "not_committed") }
-    }.getOrNull()
+    val payload = runCatching { apiJson.parseToJsonElement(responseText) as? JsonObject }.getOrNull()
+    val receiptId = (payload?.get("receipt_id") as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ?.takeIf { it.matches(Regex("[A-Za-z0-9_:.~-]{1,36}")) }
+    val error = payload?.get("error") as? JsonObject
+    val evidence = listOfNotNull(payload, error, error?.get("details") as? JsonObject)
+    val commitState = when {
+        code == "result_unknown" -> "unknown"
+        evidence.any { part ->
+            "receipt_id" in part ||
+                "committed" in part && part["committed"] != JsonPrimitive(false) ||
+                "commit_state" in part && part["commit_state"] != JsonPrimitive("not_committed")
+        } -> "unknown"
+        evidence.any { "commit_state" in it } -> "not_committed"
+        else -> null
+    }
     val failure = ApiFailure(code, status, receiptId = receiptId, commitState = commitState,
         diagnostic = apiErrorDiagnostic(responseText))
     return rejectHttpFailure(failure, token, clearUnauthorizedToken)

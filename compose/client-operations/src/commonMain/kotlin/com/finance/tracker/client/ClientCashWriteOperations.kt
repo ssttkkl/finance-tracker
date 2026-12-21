@@ -127,11 +127,11 @@ suspend fun executeCashCommand(
         throw ClientOperationFailure("result_unknown", cause = failure, commitState = "unknown", operationId = command.id)
     } catch (failure: ClientOperationFailure) {
         if (failure.status in setOf(401, 403) && failure.commitState == "unknown") throw failure
-        if (cashWriteWasRejected(command.kind, failure.status, failure.code, failure.commitState))
-            throw ClientOperationFailure(failure.code, failure.status, failure, "not_committed", command.id)
         if (failure.commitState == "unknown" || failure.status == 408 || failure.status?.let { it >= 500 } == true ||
             failure.code in setOf("transport_error", "protocol_error"))
             throw ClientOperationFailure("result_unknown", failure.status, failure, "unknown", command.id)
+        if (cashWriteWasRejected(command.kind, failure.status, failure.code, failure.commitState))
+            throw ClientOperationFailure(failure.code, failure.status, failure, "not_committed", command.id)
         throw failure
     }
     return validateCashCommandReceipt(command, receipt)

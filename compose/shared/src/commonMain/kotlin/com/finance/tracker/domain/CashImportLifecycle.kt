@@ -122,7 +122,7 @@ data class ImportAccount(
 data class ImportCommitOutcome(val hasNewFailures: Boolean, val hasBusinessWrites: Boolean, val reasonCodes: List<String>)
 data class ImportReceipt(
     val receiptId: String, val planId: String?, val operationKind: String, val committed: Boolean,
-    val createdAt: String, val status: String?, val summary: Map<String, Long>, val legacyByAccount: Map<String, Long>,
+    val createdAt: String, val status: String?, val summary: Map<String, Long>,
     val needsAttentionCount: Long?, val pendingItemCount: Long?, val projectionVersion: Long?,
     val retainedTransactionId: String?,
     val accountId: String?, val accountRevision: Long?, val account: ImportAccount?,

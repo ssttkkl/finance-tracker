@@ -121,6 +121,24 @@ class CashMaintenanceApiTest {
         assertEquals(0, calls)
         api.close()
     }
+    @Test fun draftSaveRejectsContradictoryReceipt() = runTest {
+        val receipt = RECEIPT.dropLast(1) + ""","commit_state":"unknown"}"""
+        val api = client("""{"receipt":$receipt,"current_record_status":"unavailable"}""") {}
+        try {
+            assertFailsWith<ApiFailure> {
+                api.saveCashDraft("11", 3, buildJsonObject { put("note", "coffee") }, "draft-key")
+            }
+        } finally { api.close() }
+    }
+
+    @Test fun recoveryRejectsContradictoryReceipt() = runTest {
+        val receipt = MUTATION_RECEIPT.dropLast(1) + ""","commit_state":"unknown"}"""
+        val api = client("""{"status":"committed","receipt":$receipt}""") {}
+        try {
+            assertFailsWith<ApiFailure> { api.resolveCashMutation("mp_one", "original-key") }
+        } finally { api.close() }
+    }
+
     @Test fun draftSaveReturnsReceiptEvenWhenCurrentReadIsUnavailable() = runTest {
         var call: HttpRequestData? = null
         val api = client("""{"receipt":$RECEIPT,"current_record_status":"unavailable","current_record":null}""") { call = it }

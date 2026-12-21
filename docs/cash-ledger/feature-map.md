@@ -32,7 +32,7 @@ Rust 的[收支编辑接口](../../compose/rust/crates/ft-server/src/cash_page/d
 
 本机演示包含合成关系场景、导入样例和操作索引；API 专属路径保持实际接口，故障模式仅在演示服务启用，未新增产品页面。
 
-三端通过 Rust 服务查询收支、分类和账单原文，提交导入、删除、草稿和关联操作。记账或转账后未收到结果时，客户端保留原操作 ID，用它查找收据。验证范围见[客户端任务](../../openspec/changes/compose-online-client/tasks.md)。
+三端通过 Rust 服务查询收支、分类和账单原文，提交导入、删除、草稿和关联操作。记账、转账或编辑后，若响应中断或提交状态互相矛盾，客户端保留原操作 ID，恢复时先查[原收据](../../compose/shared/src/commonMain/kotlin/com/finance/tracker/data/ClientCashCommandAdapter.kt)。验证范围见[客户端任务](../../openspec/changes/compose-online-client/tasks.md)。
 
 本模块包含 **4 项页面级功能**：F-03 收支账本、F-04 收支详情与记账、F-07 收支分类管理、F-11 账本助手。F-04 由详情面板／表单承载，F-07 嵌入管理页；均保留独立任务编号。
 

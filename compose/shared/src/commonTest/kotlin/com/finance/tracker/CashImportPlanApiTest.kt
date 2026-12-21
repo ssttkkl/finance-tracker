@@ -41,9 +41,9 @@ class CashImportPlanApiTest {
         assertEquals(JsonPrimitive("ie_whole"), encoded["edit_ref"])
     }
 
-    @Test fun receiptCommitOutcomeDistinguishesNewErrorsAndPreservesLegacyAbsence() {
-        val legacy = apiJson.decodeFromString<CashMutationReceiptDto>(RECEIPT).toDomain()
-        assertNull(legacy.commitOutcome)
+    @Test fun receiptPreservesMissingOutcomeAndExplicitFailures() {
+        val withoutOutcome = apiJson.decodeFromString<CashMutationReceiptDto>(RECEIPT).toDomain()
+        assertNull(withoutOutcome.commitOutcome)
         val body = apiJson.parseToJsonElement(RECEIPT).jsonObject.toMutableMap()
         body["commit_outcome"] = buildJsonObject {
             put("has_new_failures", true); put("has_business_writes", false)
@@ -127,11 +127,11 @@ class CashImportPlanApiTest {
         }
     }
 
-    @Test fun receiptQueryPreservesLegacyKeyAndStringResultCursor() = runTest {
+    @Test fun receiptQueryPreservesOperationKeyAndStringResultCursor() = runTest {
         var call: HttpRequestData? = null
         val client = client(RECEIPT) { call = it }
-        client.readCashMutationReceiptByKey(" 旧键/空 格?& ")
-        assertEquals(" 旧键/空 格?& ", call!!.url.parameters["key"])
+        client.readCashMutationReceiptByKey("key_1:2.3~4-5")
+        assertEquals("key_1:2.3~4-5", call!!.url.parameters["key"])
         client.readCashMutationReceipt("receipt1")
         assertEquals("/api/v1/cash-mutations/receipts/receipt1", call!!.url.encodedPath)
         client.close()
@@ -145,14 +145,14 @@ class CashImportPlanApiTest {
         pages.close()
     }
 
-    @Test fun safeErrorsRetainOnlyKnownCommitState() = runTest {
+    @Test fun serviceFailureWithReceiptAlwaysLeavesOutcomeUnknown() = runTest {
         for (state in listOf("unknown", "not_committed", "invalid", "123", "null")) {
             val primitive = if (state in listOf("123", "null")) state else "\"$state\""
             val client = FinanceApiClient({ "https://api.example.test" }, PlanTokenStore(), MockEngine {
                 respond("""{"error":{"code":"commit_state_unknown","message":"private SQL /private/path"},"commit_state":$primitive,"receipt_id":"receipt1"}""", HttpStatusCode.ServiceUnavailable, headersOf(HttpHeaders.ContentType,"application/json"))
             })
             val failure = assertFailsWith<ApiFailure> { client.readCashMutationReceipt("receipt1") }
-            assertEquals(state.takeIf { it in listOf("unknown", "not_committed") }, failure.commitState)
+            assertEquals("unknown", failure.commitState)
             assertEquals("receipt1", failure.receiptId)
             assertEquals("commit_state_unknown", failure.message)
             client.close()
@@ -196,13 +196,9 @@ class CashImportPlanApiTest {
         client.close()
     }
 
-    @Test fun legacyReceiptDoesNotInventStatusOrCurrentProjectionFacts() = runTest {
-        val client = client("""{"receipt_id":"old1","plan_id":null,"operation_kind":"legacy_import","committed":true,"created_at":"2026-01-01T00:00:00Z","summary":{"new_rows":2},"legacy_by_account":{"旧账户":2}}""") {}
-        val receipt = client.readCashMutationReceipt("old1")
-        assertNull(receipt.status)
-        assertNull(receipt.pendingItemCount)
-        assertNull(receipt.projectionVersion)
-        assertEquals(2L, receipt.legacyByAccount["旧账户"])
+    @Test fun unsupportedReceiptCannotStandInForAnOnlineWrite() = runTest {
+        val client = client("""{"receipt_id":"old1","operation_kind":"legacy_import","committed":true,"created_at":"2026-01-01T00:00:00Z","legacy_by_account":{"历史":2}}""") {}
+        assertFailsWith<ApiFailure> { client.readCashMutationReceipt("old1") }
         client.close()
     }
 
@@ -214,17 +210,13 @@ class CashImportPlanApiTest {
         }
     }
 
-    @Test fun oldReceiptKeyCountsUnicodeCharactersAndNeverReplacesInvalidUnicode() = runTest {
+    @Test fun receiptLookupRequiresTheOriginalWriteKeyFormat() = runTest {
         val calls = mutableListOf<HttpRequestData>()
         val client = client(RECEIPT) { calls += it }
-        for (count in listOf(128, 255)) {
-            val key = "😀".repeat(count)
+        for (key in listOf("a", "a".repeat(255))) {
             client.readCashMutationReceiptByKey(key)
             assertEquals(key, calls.last().url.parameters["key"])
         }
-        assertEquals(2, calls.size)
-        client.readCashMutationReceiptByKey("bad?")
-        assertEquals("bad?", calls.last().url.parameters["key"])
         val invalidUnits = listOf(
             listOf(0x62, 0x61, 0x64, 0xd800),
             listOf(0xdc00, 0x62, 0x61, 0x64),
@@ -235,10 +227,10 @@ class CashImportPlanApiTest {
                 assertEquals(units, key.map { it.code })
             }
         }
-        for (key in listOf("😀".repeat(256)) + invalidKeys) {
+        for (key in listOf("", "a".repeat(256), "😀", "a/b", "bad?", "a b") + invalidKeys) {
             assertFailsWith<ApiFailure> { client.readCashMutationReceiptByKey(key) }
         }
-        assertEquals(3, calls.size)
+        assertEquals(2, calls.size)
         client.close()
     }
 
@@ -285,7 +277,7 @@ private class PlanTokenStore : TokenStore {
 }
 private const val PLAN = """{"plan_id":"ip_one","session_id":"s1","session_revision":4,"expires_at":"2099-01-01T00:00:00Z","summary":{"created_posted":1},"item_counts":{"all":1,"confirmed":1,"pending":0},"can_commit":true,"items":[{"preview_item_id":"item:1","confirmation_status":"confirmed","anticipated_state":"posted","display":{"occurred_at":"2026-01-01T01:00:00Z","amount":"0.00","currency":"CNY","counterparty":null,"note":null,"accounts":["账户"]},"statistics_eligible":true,"member_refs":[{"row_ref":"f1:r1","transaction_id":null}],"attention_reasons":[],"detail_available":true}],"file_results":[],"pages":{"items":null,"processing_details":null},"invalidated_choices":[]}"""
 private const val DETAIL = """{"preview_item_id":"item:1","members":[{"row_ref":"f1:r1","transaction_id":null,"planned_action":"save_draft","fields":{"amount":null,"note":"来源备注"},"editable_fields":["note","record_type"],"allowed_actions":["apply","defer"],"row_revision":null}],"field_diffs":[{"row_ref":"f1:r1","transaction_id":null,"field":"note","current":"人工备注","incoming":"来源备注","effective":null,"resolution":"protected"}],"issues":[{"code":"account_required","message":"请补充账户","field_path":"account_id","blocking_scope":"row","next_action":"edit","after_import_action":"open_home_item"}],"relation_choices":[{"suggestion_id":"sg_group","kind":"refund_offset","action":"defer","candidate_id":null,"candidates":[],"member_refs":[{"row_ref":"f1:r1"},{"transaction_id":"t2"}],"allowed_actions":["accept","defer","ignore"],"code":null}],"relation_effects":[]}"""
-private const val RECEIPT = """{"receipt_id":"receipt1","plan_id":"ip_one","operation_kind":"import","committed":true,"created_at":"2026-01-01T00:00:00Z","status":"partial","summary":{"created_posted":1,"skipped":1},"needs_attention_count":2,"pending_item_count":2,"projection_version":7,"retry_context_status":"available","retry_context_expires_at":"2099-01-01T00:00:00Z"}"""
+private const val RECEIPT = """{"receipt_id":"receipt1","plan_id":"ip_one","operation_kind":"import","committed":true,"created_at":"2026-01-01T00:00:00Z","status":"partial","summary":{"created_posted":1,"skipped":1},"needs_attention_count":2,"pending_item_count":2,"projection_version":7}"""
 private const val RESULT_PAGE = """{"items":[{"result_id":"9007199254740993","result_kind":"relation","item_ref":"sg_group","outcome":"failed","code":"pairing_failed","message":"配对未完成","transaction_id":"t1"}],"next_after":"9007199254740994","projection_refs":[{"transaction_id":"t1","projection_id":"p1"}],"projection_version":7}"""
 private const val ACCOUNT = """{"account_id":"9007199254740993","name":"账户","type":"cash","active":true,"currencies":["CNY"],"account_revision":7,"deleted":false,"capabilities":{"can_delete":false}}"""
 private const val SESSION = """{"session_id":"s_retry","session_revision":1,"expires_at":"2099-01-01T00:00:00Z","state":"open","files":[],"source_accounts":[],"last_preview_input":null,"last_plan_id":null,"receipt_id":null,"can_preview":true}"""

@@ -16,11 +16,10 @@ internal suspend fun FinanceApiClient.executeFixedCashCommand(
         commandRequest {
             try {
                 if (command.kind in setOf("cash_create_manual", "cash_create_transfer")) {
-                    request<CashCreationReceiptDto>(HttpMethod.Get, receiptLookupPath(originalKey),
-                        preserveHttpRejectionOnBodyFailure = true, requireResponseBody = true).checkedReceipt()
+                    requestReceipt<CashCreationReceiptDto>(HttpMethod.Get, receiptLookupPath(originalKey)).checkedReceipt()
                 } else readCashMutationReceiptByKey(originalKey)
             } catch (failure: ApiFailure) {
-                if (failure.status == 404 && failure.code == "receipt_not_found") null
+                if (failure.status == 404 && failure.code == "receipt_not_found" && failure.commitState != "unknown") null
                 else if (failure.status in setOf(401, 403)) throw ApiFailure(failure.code, failure.status, failure.receiptId,
                     "unknown", failure.diagnostic, failure).also { it.rejectedToken = failure.rejectedToken }
                 else throw failure
@@ -33,11 +32,11 @@ internal suspend fun FinanceApiClient.executeFixedCashCommand(
                 put("Idempotency-Key", original.id)
                 if (original.accountIds.isNotEmpty()) put("X-FT-Account-IDs", original.accountIds.joinToString(","))
             }
+            val method = HttpMethod.parse(original.method)
+            val body = FrozenJsonBody(original.body)
             if (original.kind in setOf("cash_create_manual", "cash_create_transfer")) {
-                request<CashCreationReceiptDto>(HttpMethod.parse(original.method), original.path, FrozenJsonBody(original.body),
-                    extraHeaders = headers, preserveHttpRejectionOnBodyFailure = true, requireResponseBody = true).checkedReceipt()
-            } else request<CashMutationReceiptDto>(HttpMethod.parse(original.method), original.path, FrozenJsonBody(original.body),
-                extraHeaders = headers, preserveHttpRejectionOnBodyFailure = true, requireResponseBody = true)
+                requestReceipt<CashCreationReceiptDto>(method, original.path, body, headers).checkedReceipt()
+            } else requestReceipt<CashMutationReceiptDto>(method, original.path, body, headers)
         }
     }).receipt
 

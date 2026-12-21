@@ -44,6 +44,65 @@ class CashCreationApiTest {
         }
     }
 
+    @Test fun conflictingReceiptsCannotClearTheOriginalCommand() = runTest {
+        val command = com.finance.tracker.client.freezeCashRecord(
+            com.finance.tracker.client.NewCashRecord("1", "-1.20", "CNY", "2026-11-19T12:00:00Z", "consumption"),
+            "Original", "write-key")
+        val methods = mutableListOf<HttpMethod>()
+        val api = FinanceApiClient({ "https://api.example.test" }, CreationTokenStore(), MockEngine { request ->
+            methods += request.method
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            if (methods.size <= 2) {
+                respond("""{"receipt_id":"one","committed":true,"operation_kind":"cash_create_manual","created_at":"2026-11-19T00:00:00Z","ledger_seq":"1","retained_transaction_id":"1","commit_outcome":null,"status":"success","commit_state":"unknown"}""",
+                    HttpStatusCode.OK, headers)
+            } else {
+                respond("""{"error":{"code":"invalid_record","details":{"commit_state":"unknown"}},"commit_state":"not_committed"}""",
+                    HttpStatusCode.BadRequest, headers)
+            }
+        })
+        try {
+            val fixed = api.boundTo(ApiCredentialSnapshot("token", "https://api.example.test"), "workspace", "owner@example.test")
+            for (lookup in listOf(false, true, false)) {
+                val failure = assertFailsWith<com.finance.tracker.client.ClientOperationFailure> {
+                    fixed.executeFixedCashCommand(command, lookupFirst = lookup)
+                }
+                assertEquals("result_unknown", failure.code)
+                assertEquals("unknown", failure.commitState)
+                assertEquals(command.id, failure.operationId)
+            }
+            assertEquals(listOf(HttpMethod.Post, HttpMethod.Get, HttpMethod.Post), methods)
+        } finally { api.close() }
+    }
+
+    @Test fun contradictoryRejectionsKeepTheOriginalOperation() = runTest {
+        val command = com.finance.tracker.client.freezeCashRecord(
+            com.finance.tracker.client.NewCashRecord("1", "-1.20", "CNY", "2026-11-19T12:00:00Z", "consumption"),
+            "Original", "write-key")
+        val cases = listOf(
+            HttpStatusCode.NotFound to """{"error":{"code":"receipt_not_found"},"receipt_id":"one"}""",
+            HttpStatusCode.BadRequest to """{"error":{"code":"invalid_record","details":{"committed":true}},"commit_state":"not_committed"}""",
+            HttpStatusCode.BadRequest to """{"error":{"code":"invalid_record","receipt_id":"one"}}""",
+            HttpStatusCode.BadRequest to """{"error":{"code":"invalid_record"},"commit_state":null}""",
+            HttpStatusCode.RequestTimeout to """{"error":{"code":"invalid_record"},"commit_state":"not_committed"}""",
+            HttpStatusCode.ServiceUnavailable to """{"error":{"code":"invalid_record"},"commit_state":"not_committed"}""",
+        )
+        for ((status, payload) in cases) {
+            val api = FinanceApiClient({ "https://api.example.test" }, CreationTokenStore(), MockEngine {
+                if (status == HttpStatusCode.NotFound) assertEquals(HttpMethod.Get, it.method)
+                respond(payload, status, headersOf(HttpHeaders.ContentType, "application/json"))
+            })
+            try {
+                val fixed = api.boundTo(ApiCredentialSnapshot("token", "https://api.example.test"), "workspace", "owner@example.test")
+                val failure = assertFailsWith<com.finance.tracker.client.ClientOperationFailure> {
+                    fixed.executeFixedCashCommand(command, lookupFirst = status == HttpStatusCode.NotFound)
+                }
+                assertEquals("result_unknown", failure.code)
+                assertEquals("unknown", failure.commitState)
+                assertEquals(command.id, failure.operationId)
+            } finally { api.close() }
+        }
+    }
+
     @Test fun keyedSaveNeverCrossesAUserInTheSameWorkspace() = runTest {
         var requests = 0
         val api = FinanceApiClient({ "https://api.example.test" }, CreationTokenStore(), MockEngine {

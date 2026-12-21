@@ -1,16 +1,23 @@
 package com.finance.tracker.data
 
+import com.finance.tracker.business.domain.isCashOperationKey
 import io.ktor.http.HttpMethod
+import kotlinx.serialization.json.Json
 
 private const val RECEIPTS = "/api/v1/cash-mutations/receipts"
 
-suspend fun FinanceApiClient.readCashMutationReceipt(receiptId: String): CashMutationReceiptDto =
-    request(HttpMethod.Get, receiptPath(receiptId))
+internal val receiptJson = Json(apiJson) { ignoreUnknownKeys = false }
 
-suspend fun FinanceApiClient.readCashMutationReceiptByKey(key: String): CashMutationReceiptDto {
-    return request(HttpMethod.Get, receiptLookupPath(key),
-        preserveHttpRejectionOnBodyFailure = true, requireResponseBody = true)
-}
+internal suspend inline fun <reified T> FinanceApiClient.requestReceipt(
+    method: HttpMethod, path: String, body: Any = NoRequestBody, headers: Map<String, String> = emptyMap(),
+): T = request(method, path, body, extraHeaders = headers, preserveHttpRejectionOnBodyFailure = true,
+    requireResponseBody = true, decodeResponse = { receiptJson.decodeFromString<T>(it) })
+
+suspend fun FinanceApiClient.readCashMutationReceipt(receiptId: String): CashMutationReceiptDto =
+    requestReceipt(HttpMethod.Get, receiptPath(receiptId))
+
+suspend fun FinanceApiClient.readCashMutationReceiptByKey(key: String): CashMutationReceiptDto =
+    requestReceipt(HttpMethod.Get, receiptLookupPath(key))
 
 suspend fun FinanceApiClient.readCashMutationResults(
     receiptId: String, kind: CashMutationResultKind, after: String = "0", limit: Int = 50,
@@ -25,16 +32,7 @@ suspend fun FinanceApiClient.resolveCashMutation(planId: String, idempotencyKey:
 
 private fun receiptPath(id: String) = "$RECEIPTS/${encodePathSegment(id)}"
 internal fun receiptLookupPath(key: String): String {
-    var index = 0
-    var count = 0
-    while (index < key.length) {
-        val character = key[index++]
-        if (character.isHighSurrogate()) {
-            if (index >= key.length || !key[index++].isLowSurrogate()) invalidCashInput()
-        } else if (character.isLowSurrogate()) invalidCashInput()
-        if (++count > 255) invalidCashInput()
-    }
-    if (count == 0) invalidCashInput()
+    if (!isCashOperationKey(key)) invalidCashInput()
     return appendQuery("$RECEIPTS/by-key", listOf("key" to key))
 }
 internal fun invalidCashInput(): Nothing = throw ApiFailure("import_input_invalid", 0)
@@ -46,6 +44,6 @@ internal fun cashPageQuery(cursor: String?, limit: Int): List<Pair<String, Strin
     return listOf("cursor" to cursor, "limit" to limit.toString())
 }
 internal fun cashKeyHeaders(key: String): Map<String, String> {
-    if (!com.finance.tracker.business.domain.isCashOperationKey(key)) invalidCashInput()
+    if (!isCashOperationKey(key)) invalidCashInput()
     return mapOf("Idempotency-Key" to key)
 }

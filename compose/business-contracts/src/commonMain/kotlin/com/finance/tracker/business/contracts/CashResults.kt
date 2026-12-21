@@ -42,7 +42,6 @@ data class CashMutationReceiptDto(
     @SerialName("created_at") val createdAt: String,
     val status: String? = null,
     val summary: Map<String, Long> = emptyMap(),
-    @SerialName("legacy_by_account") val legacyByAccount: Map<String, Long> = emptyMap(),
     @SerialName("needs_attention_count") val needsAttentionCount: Long? = null,
     @SerialName("pending_item_count") val pendingItemCount: Long? = null,
     @SerialName("projection_version") val projectionVersion: Long? = null,

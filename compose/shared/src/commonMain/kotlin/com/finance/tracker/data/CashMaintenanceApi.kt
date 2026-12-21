@@ -23,7 +23,7 @@ suspend fun FinanceApiClient.readCurrentCashRecord(transactionId: String): CashC
 
 suspend fun FinanceApiClient.saveCashDraft(transactionId: String, revision: Long, patch: JsonObject, key: String): CashDraftSaveDto {
     requireCashRevision(revision)
-    return request(HttpMethod.Patch, "/api/v1/cash-records/${encodePathSegment(transactionId)}/draft",
+    return requestReceipt(HttpMethod.Patch, "/api/v1/cash-records/${encodePathSegment(transactionId)}/draft",
         buildJsonObject { put("expected_revision", revision); put("patch", patch) }, cashKeyHeaders(key))
 }
 
@@ -62,7 +62,8 @@ internal suspend fun <T> FinanceApiClient.cashMaintenance(action: suspend Client
                 emptyMap(), preserveHttpRejectionOnBodyFailure = true) { status, text ->
                 if (status !in 200..299) api.rejectApiPayload(status, text, credentials.token, clearUnauthorizedToken = true)
                 try {
-                    apiJson.decodeFromString(response, text)
+                    val json = if (response == CashMutationResolveDto.serializer()) receiptJson else apiJson
+                    json.decodeFromString(response, text)
                 } catch (failure: kotlinx.serialization.SerializationException) {
                     throw ApiFailure("request_failed", status, cause = failure)
                 }

@@ -106,3 +106,10 @@ Compose MUST 使用服务端会话和预览。客户端可以保存当前任务�
 
 - **WHEN** 单份解析结果超过 25 MiB 或暂存对象超过 128 MiB
 - **THEN** 服务端 MUST 拒绝并返回 `import_session_draft_too_large`，既有批次状态保持不变
+
+## REMOVED Requirements
+
+### Requirement: 旧导入收据迁入统一结果而不伪造证据
+
+**Reason** 用户确认无旧数据，当前 Rust 服务使用新库。没有需要迁入的旧导入收据。
+**Migration** 不迁移旧库，不保留历史账户计数或旧键特例。现行收据按原用户、工作区和操作键读取。

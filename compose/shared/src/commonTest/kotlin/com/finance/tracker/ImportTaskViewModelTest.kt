@@ -1207,7 +1207,7 @@ class ImportTaskViewModelTest {
 
 private val TASK_SESSION = "a".repeat(43)
 private val TASK_PLAN = "ip_$TASK_SESSION.${"b".repeat(16)}"
-private fun taskReceipt() = ImportReceipt("receipt1", TASK_PLAN, "import", true, "2026-10-23T00:00:00Z", "complete", emptyMap(), emptyMap(), 0, 0, 1, null, null, null, null)
+private fun taskReceipt() = ImportReceipt("receipt1", TASK_PLAN, "import", true, "2026-10-23T00:00:00Z", "complete", emptyMap(), 0, 0, 1, null, null, null, null)
 private fun taskFile() = object : FileSource {
     override val name = "synthetic.csv"
     override val mediaType: String? = null
