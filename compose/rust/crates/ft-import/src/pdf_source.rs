@@ -261,51 +261,51 @@ mod tests {
     #[test]
     fn credit_rows_keep_settled_amount_and_summary() {
         let text = "中国工商银行信用卡历史明细（电子版）入账日期交易卡号收支交易币种交易金额入账币种入账金额账户余额对方户名对方账号摘要交易场所\
-                    2024-11-1918:32:245276610034020851借人民币41.76美元5.78-5.78消费XSOLLA *MAHJONGSOUL\
-                    2024-11-2113:18:246225990041051200贷人民币0.66人民币0.66-61.49转帐刷卡金入账-任务中心11月连续签到\
-                    2024-11-2210:02:516225990041051200借美元1.95人民币14.13-78.12消费PP*1414CODE";
+                    2025-01-0110:00:010000000000000101借人民币70.07美元10.01-10.01消费TEST *SHOP\
+                    2025-01-0210:00:020000000000000102贷人民币1.25人民币1.25-8.75转帐刷卡金入账-测试活动\
+                    2025-01-0310:00:030000000000000102借美元2.50人民币17.51-27.50消费TEST*STORE";
         let rows = parse_credit(text);
         assert_eq!(rows.len(), 3);
         let original: serde_json::Value = serde_json::from_str(rows[0].original.json().unwrap()).unwrap();
-        assert_eq!(original["入账金额"], "5.78");
-        assert_eq!(original["交易金额"], "41.76");
-        assert_eq!(original["账户余额"], "-5.78");
-        assert_eq!(rows[0].amount, "-5.78");
+        assert_eq!(original["入账金额"], "10.01");
+        assert_eq!(original["交易金额"], "70.07");
+        assert_eq!(original["账户余额"], "-10.01");
+        assert_eq!(rows[0].amount, "-10.01");
         assert_eq!(rows[0].note, "消费");
-        assert_eq!(rows[0].counterparty, "XSOLLA *MAHJONGSOUL");
-        assert_eq!(rows[1].amount, "0.66");
+        assert_eq!(rows[0].counterparty, "TEST *SHOP");
+        assert_eq!(rows[1].amount, "1.25");
         assert_eq!(rows[1].note, "转帐");
-        assert_eq!(rows[1].counterparty, "刷卡金入账-任务中心11月连续签到");
+        assert_eq!(rows[1].counterparty, "刷卡金入账-测试活动");
         // 美元消费按人民币入账金额落账
-        assert_eq!(rows[2].amount, "-14.13");
-        assert_eq!(rows[2].occurred_at, "2024-11-22 10:02:51");
+        assert_eq!(rows[2].amount, "-17.51");
+        assert_eq!(rows[2].occurred_at, "2025-01-03 10:00:03");
     }
 
     #[test]
     fn debit_rows_carry_signed_amount_and_counterparty() {
         let text = "中国工商银行借记账户历史明细（电子版）交易日期账号储种序号币种钞汇摘要地区收入/支出金额余额对方户名对方账号渠道\
-                    2026-08-0612:34:241614020101021984636活期00000人民币钞银联入账1614+28,579.2829,945.14黄文龙6236****0523网上银行\
-                    2026-09-1714:15:011614020101021984636活期00000人民币钞购汇还款1614-123.698,953.90黄文龙5276****0851手机银行";
+                    2025-02-0111:00:010000000000000000201活期00000人民币钞银联入账0001+12,345.6713,345.67测试商户0000****0301网上银行\
+                    2025-02-0211:00:020000000000000000201活期00000人民币钞购汇还款0001-100.2513,245.42测试商户0000****0301手机银行";
         let rows = parse_debit(text);
         assert_eq!(rows.len(), 2);
         let original: serde_json::Value = serde_json::from_str(rows[0].original.json().unwrap()).unwrap();
-        assert_eq!(original["收入/支出金额"], "+28,579.28");
+        assert_eq!(original["收入/支出金额"], "+12,345.67");
         assert_eq!(original["渠道"], "网上银行");
-        assert_eq!(original["对方账号"], "6236****0523");
-        assert_eq!(rows[0].amount, "28579.28");
-        assert_eq!(rows[0].counterparty, "黄文龙");
+        assert_eq!(original["对方账号"], "0000****0301");
+        assert_eq!(rows[0].amount, "12345.67");
+        assert_eq!(rows[0].counterparty, "测试商户");
         assert_eq!(rows[0].note, "银联入账");
-        assert_eq!(rows[1].amount, "-123.69");
-        assert_eq!(rows[1].occurred_at, "2026-09-17 14:15:01");
+        assert_eq!(rows[1].amount, "-100.25");
+        assert_eq!(rows[1].occurred_at, "2025-02-02 11:00:02");
     }
 
     #[test]
     fn bank_name_inside_a_transaction_is_preserved_across_page_breaks() {
-        let credit = parse_credit("2024-11-1918:32:245276610034020851借人民币41.76美元5.78-5.78消费中国工商银行上海分行本页交易笔数：1中国工商银行信用卡历史明细（电子版）");
+        let credit = parse_credit("2025-01-0110:00:010000000000000101借人民币70.07美元10.01-10.01消费中国工商银行上海分行本页交易笔数：1中国工商银行信用卡历史明细（电子版）");
         assert_eq!(credit[0].counterparty, "中国工商银行上海分行");
-        let debit = parse_debit("2026-08-0612:34:241614020101021984636活期00000人民币钞银联入账1614+28,579.2829,945.14中国工商银行股份有限公司6236****0523网上银行中国工商银行借记账户历史明细（电子版）");
+        let debit = parse_debit("2025-02-0111:00:010000000000000000201活期00000人民币钞银联入账0001+12,345.6713,345.67中国工商银行股份有限公司0000****0301网上银行中国工商银行借记账户历史明细（电子版）");
         assert_eq!(debit[0].counterparty, "中国工商银行股份有限公司");
-        assert!(debit[0].original.json().unwrap().contains("6236****0523"));
+        assert!(debit[0].original.json().unwrap().contains("0000****0301"));
         assert!(!debit[0].original.json().unwrap().contains("电子版"));
     }
 
@@ -315,7 +315,7 @@ mod tests {
             missing_transfer_direction: false,
             original: Default::default(),
             line: 1,
-            occurred_at: "2024-11-19 18:32:24".to_string(),
+            occurred_at: "2025-01-01 10:00:01".to_string(),
             amount: "-1".to_string(),
             currency: "CNY".to_string(),
             counterparty: String::new(),

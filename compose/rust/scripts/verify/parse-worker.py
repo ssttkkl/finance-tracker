@@ -41,9 +41,9 @@ assert doc["source_type"] == "icbc_credit" and len(doc["rows"]) == 1
 row, original, card, missing_direction = doc["rows"][0]
 assert missing_direction is False
 assert not {"original", "card", "missing_transfer_direction"}.intersection(row)
-assert row["amount"] == "-41.76" and json.loads(original) and card
+assert row["amount"] == "-70.07" and json.loads(original) and card
 assert parse(statement(CREDIT, "synthetic-only", "RC4-128"), "synthetic-only") == doc
-assert parse(statement(DEBIT))["rows"][0][0]["amount"] == "28579.28"
+assert parse(statement(DEBIT))["rows"][0][0]["amount"] == "12345.67"
 assert parse(b"%PDF-1.4 stub")["code"] == "import_pdf_unreadable"
 assert parse(b"bad", kind="xls")["code"] == "import_parse_failed"
 limit = invoke("pdf", statement(CREDIT + CREDIT[-1:]), limit=1)

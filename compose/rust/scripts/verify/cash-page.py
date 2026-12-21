@@ -3908,10 +3908,10 @@ with tempfile.TemporaryDirectory() as temp:
         refund_pdf = Path(temp) / "refund.pdf"
         refund_pdf.write_bytes(statement([*CREDIT[:2],CREDIT[2].replace("借人民币","贷人民币").replace("消费小店","退货小店")]))
         result = cli("import","run",str(refund_pdf),"--account-id",account)
-        assert result["confirm"]["inserted"] == 1 and "5276610034020851" not in str(result)
-        card = source_info("icbc_credit","5276610034020851")
-        assert card["_source_account_identifier"] == card["file_account_key"] == "5276610034020851"
-        assert card["source_display_name"] == "工商银行信用卡(0851)" and card["card_number"] == "0851"
+        assert result["confirm"]["inserted"] == 1 and "0000000000000101" not in str(result)
+        card = source_info("icbc_credit","0000000000000101")
+        assert card["_source_account_identifier"] == card["file_account_key"] == "0000000000000101"
+        assert card["source_display_name"] == "工商银行信用卡(0101)" and card["card_number"] == "0101"
         assert card["_is_refund"] is True and card["_refund_signal"] == "icbc_credit_return"
     print("首次导入本方账户、支付方式和退款标记通过")
 
